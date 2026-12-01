@@ -401,6 +401,22 @@ test("rules: a first-run set with audio and the scene sequencer off breaks the f
   assert_true(names(problems, "scene sequencer"), "the sequencer named:\n" .. listed(problems))
 end)
 
+test("r.set refuses a value just past a control's range and takes the value at its edge", function()
+  with_session({tier = "high"}, function(s)
+    local r = tool("recipe").helpers(s)
+    local spec = params:lookup_param("filter_freq").controlspec
+    local top, bottom = math.max(spec.minval, spec.maxval), math.min(spec.minval, spec.maxval)
+    r.set("filter_freq", top)
+    assert_equal(params:get("filter_freq"), top, "the top of the range is taken")
+    r.set("filter_freq", bottom)
+    local ok, message = pcall(r.set, "filter_freq", top + 100)
+    assert_true(not ok, "100 Hz past the top raises")
+    assert_true(tostring(message):find("r.set", 1, true) ~= nil, "naming r.set: " .. tostring(message))
+    ok = pcall(r.set, "filter_freq", bottom - 1)
+    assert_true(not ok, "1 Hz under the bottom raises")
+  end)
+end)
+
 test("a helper given a value the script does not take raises, naming itself", function()
   with_session({tier = "high"}, function(s)
     local r = tool("recipe").helpers(s)
