@@ -114,7 +114,10 @@ function recipe.helpers(session)
       tostring(S.patterns[voice][step])) end
     if attrs == nil then return end
     if type(attrs) ~= "table" then refuse(name, args, "attrs is a table or nil") end
-    if attrs.clear ~= nil and attrs.clear ~= true then refuse(name, args, "clear is true or absent") end
+    if attrs.clear ~= nil and type(attrs.clear) ~= "boolean" then
+      refuse(name, args, "clear is true, false or absent")
+    end
+    -- clear = false is no clear, as absent is (a recipe may pass a flag);
     -- clear = true: every attribute the step holds goes first (each set to
     -- nil, as the script clears one), so the step keeps only what attrs gives
     if attrs.clear then
