@@ -2104,31 +2104,68 @@ local function sliced_voice(option)
   return context, slice_voice_one(context, option)
 end
 
+-- Replace voice 1's audio: its source switched to the synth, or a new file
+-- bound into its slot
+local function replace_audio(context, S, replacement)
+  if replacement == "source" then
+    params:set("v1_source", S.constants.SOURCE_SYNTH)
+  else
+    load_buffer(1, context.audio_dir .. "replacement.wav")
+    for _, seconds in ipairs({0, 2}) do
+      context.polls.fire("bufferState", context.polls.buffer_state_value(1, S.buffers[1].loads_sent, seconds))
+    end
+  end
+end
+
 for _, replacement in ipairs({"source", "file"}) do
-  for _, lift_first in ipairs({true, false}) do
-    test("a replaced slice cannot stop the new " .. replacement .. ", key lifted first " .. tostring(lift_first) .. " (#1248)", function()
+  test("a replaced slice cannot stop the new " .. replacement .. ", key lifted first (#1248)", function()
+    local context, S = sliced_voice(3)
+    params:set("midi_note_off", 2)
+    params:set("v1_scan_mode", S.lib.scan.MODE.one_shot)
+    params:set("v1_buf_scan", 1)
+    note_on(context, 1, 36)
+    note_off(context, 1, 36)
+    replace_audio(context, S, replacement)
+    context.clock.run_for(2 / 48)
+    assert_equal(S.lib.notes.find(1, "midi", key_of(1, 36)), nil, "the old note was retired")
+    context.clock.run_for(0.75)
+    assert_true(S.voices[1].active, "the replacement still plays")
+  end)
+
+  -- #1287: the key is still down through the replacement, so its lift is
+  -- the last key's, which stops a release-mode voice as a plain key's does
+  for _, mode in ipairs({"wrap", "one_shot"}) do
+    test("a slice key held through a new " .. replacement .. " stops the voice when it lifts, scan mode "
+        .. mode .. " (#1287)", function()
       local context, S = sliced_voice(3)
       params:set("midi_note_off", 2)
-      params:set("v1_scan_mode", 3)
+      params:set("v1_scan_mode", S.lib.scan.MODE[mode])
       params:set("v1_buf_scan", 1)
       note_on(context, 1, 36)
-      if lift_first then note_off(context, 1, 36) end
-      if replacement == "source" then
-        params:set("v1_source", S.constants.SOURCE_SYNTH)
-      else
-        load_buffer(1, context.audio_dir .. "replacement.wav")
-        for _, seconds in ipairs({0, 2}) do
-          context.polls.fire("bufferState", context.polls.buffer_state_value(1, S.buffers[1].loads_sent, seconds))
-        end
-      end
-      if not lift_first then note_off(context, 1, 36) end
+      replace_audio(context, S, replacement)
       context.clock.run_for(2 / 48)
+      assert_true(S.voices[1].active, "the replacement plays while the key is down")
+      assert_true(S.midi_state.held[1][key_of(1, 36)], "the key is still down")
       assert_equal(S.lib.notes.find(1, "midi", key_of(1, 36)), nil, "the old note was retired")
-      context.clock.run_for(0.75)
-      assert_true(S.voices[1].active, "the replacement still plays")
+      note_off(context, 1, 36)
+      context.clock.run_for(0.5)
+      assert_true(not S.voices[1].active, "the last key's lift stops the voice")
+      assert_equal(S.midi_state.started[1], nil, "and clears started")
     end)
   end
 end
+
+test("a plain key held through a switch to a sliced source stops the voice when it lifts (#1287)", function()
+  local context, S = sliced_voice(3)
+  params:set("midi_note_off", 2)
+  params:set("v1_source", S.constants.SOURCE_SYNTH)
+  note_on(context, 1, 60)
+  params:set("v1_source", S.constants.SOURCE_SYNTH + 1)
+  assert_true(S.lib.slices.takes_notes(1) and S.voices[1].active, "the voice plays its slices now")
+  note_off(context, 1, 60)
+  context.clock.run_for(0.5)
+  assert_true(not S.voices[1].active, "the last key's lift stops the voice")
+end)
 
 test("note 36 plays slice 1 at the voice's own pitch, and a note outside the slices does nothing", function()
   local context, S = sliced_voice(3)
@@ -2588,8 +2625,13 @@ h.transition_table({
       check = midi_notes_checks({running = false, down = {36, 37}, after = stopped_under_keys})},
     {"keys down", "a reset", "no key", check = midi_notes_checks({running = false, started = false})},
     {"keys down", "a panic", "no key", check = midi_notes_checks({running = false, started = false})},
-    {"keys down", "a running voice's source switch", "no key",
-      check = midi_notes_checks({running = true, up = {36, 37}, gone = {36, 37}, started = true})},
+    {"keys down", "a running voice's source switch", "keys down",
+      check = midi_notes_checks({running = true, down = {36, 37}, lists = true, gone = {36, 37}, started = true,
+        after = function(context, S)
+          lift_all(context)
+          context.clock.run_for(MIDI_NOTES.past_the_slices)
+          assert_true(not S.voices[MIDI_NOTES.voice].active, "the last key's lift stops the voice (#1287)")
+        end})},
     {"keys down", "the LFO step, nothing plays to its end", "keys down", check = midi_notes_checks({running = true, down = {36, 37}})},
     {"keys down", "the LFO step, a note still plays to its end", "keys down", check = midi_notes_checks({running = true, down = {36, 37}})},
     {"keys down", "latch set, then the LFO step", "no key", check = midi_notes_checks({running = true, gone = {36, 37}})},

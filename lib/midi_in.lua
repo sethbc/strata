@@ -43,9 +43,7 @@ return function(S)
     note_voice = {},          -- per channel: note -> the list of voices its note on played
     started = {},             -- voice -> true: a MIDI note started it (a panic CC stops these)
   }
-  local slice_keys = {}  -- physically held MIDI keys played against the current audio
   for i = 1, NUM_VOICES do
-    slice_keys[i] = {}
     S.midi_state.bend[i] = 1
     S.midi_state.held[i] = {}
   end
@@ -262,7 +260,6 @@ return function(S)
         S.lib.notes.forget_owner(i, MIDI.owner)
       end
       S.midi_state.held[i] = {}
-      slice_keys[i] = {}
     end
     S.midi_state.note_voice = {}
     plain_pressure.channel, plain_pressure.key = {}, {}
@@ -349,34 +346,21 @@ return function(S)
   -- a one-shot slice plays to its end (a key never cuts one short)
   -- 3.7: per voice, a release-mode stop its last key's lift held back while
   -- a note of it played to its end (end_key). Only that sets it; a key down,
-  -- the voice's stop and its start clear it, so a restarted voice is never
+  -- a replacement of its audio, the voice's stop and its start clear it, so a restarted voice is never
   -- stopped by it. The LFO step below does the stop once no note of the
   -- voice plays to its end, whichever owner's ended last
   local stop_pending = {}
 
-  -- Replacement audio has no claim from the old slices, including keys
-  -- whose note already ran to its end and a last release waiting for it.
-  function M.retire_slice_keys(voice)
+  -- Replacement audio (a running voice's source switch, a bind of its
+  -- slot) cancels a stop held back for the old audio's note: a key already
+  -- lifted has no claim on the new audio (#1248). Keys still down stay
+  -- down, so the last one's lift stops a release-mode voice as ever (#1287)
+  function M.retire_pending_stop(voice)
     stop_pending[voice] = nil
-    for key in pairs(slice_keys[voice]) do
-      S.midi_state.held[voice][key] = nil
-      local channel, note = math.floor(key / MIDI.notes_per_channel), key % MIDI.notes_per_channel
-      local notes = S.midi_state.note_voice[channel]
-      local voices = notes and notes[note]
-      if voices then
-        for i, target in ipairs(voices) do
-          if target == voice then table.remove(voices, i); break end
-        end
-        if #voices == 0 then notes[note] = nil end
-        if next(notes) == nil then S.midi_state.note_voice[channel] = nil end
-      end
-    end
-    slice_keys[voice] = {}
   end
 
   local function end_key(voice_idx, key)
     local current = S.midi_state.held[voice_idx][key] == true
-    slice_keys[voice_idx][key] = nil
     S.midi_state.held[voice_idx][key] = nil
     if not current then return end
     local last = not has_current_key(voice_idx) and S.voices[voice_idx].active
@@ -486,7 +470,6 @@ return function(S)
     for _, voice_idx in ipairs(targets) do
       if not has_current_key(voice_idx) then S.lib.notes.release_owner(voice_idx, MIDI.owner) end
       S.midi_state.held[voice_idx][key] = true
-      slice_keys[voice_idx][key] = S.lib.slices.takes_notes(voice_idx) or nil
       stop_pending[voice_idx] = nil  -- a key down: its own lift decides again
       midi_note_on(voice_idx, note, velocity, channel, raw)
     end
