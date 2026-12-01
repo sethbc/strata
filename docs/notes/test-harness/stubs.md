@@ -4,10 +4,15 @@
 - A stub refuses what norns refuses: where matron reads an argument with `luaL_checkinteger`, `luaL_checkstring` or `luaL_checknumber`, the stub raises the same error, so a call that would stop a draw on the device fails its test (#475, #476). The calls checked: `screen.level`, `move`, `line`, `rect`, `text`, `text_right`, `text_center` and `text_extents`; the grid's and the arc's `led` and `all`; `clock.sleep`, `clock.sync` and `clock.cancel`. The other screen calls (`font_size`, `font_face`, `update`, `stroke`, `fill`, `clear`) check nothing; a new stubbed call that matron checks gets the same check.
 - `param.t` holds numeric type codes (`params.tOPTION`, ...). Never compare it with a string; a test enforces this, with either quote and either order.
 - Values are typed as matron pushes them (`matron/src/weaver.cc`). What it pushes with `lua_pushnumber` is a float, also for a whole number: every poll value (`poll.fire` rounds a number to the OSC wire's float32 before delivery), `clock.get_tempo()` and `clock.get_beats()`; norns' `util.time()` is `s + us / 1000000`, a float too. What it pushes with `lua_pushinteger` stays an integer: encoder deltas, keys, grid and arc events, MIDI bytes, metro stages and `audio.file_info`'s numbers. On Lua 5.3 a float slot builds `buf3.0_file` (#300), and LuaJIT, with one number type, cannot show it: run a new poll test on `lua`.
+- **The captured print is bounded**: past `PRINTED_LINES_MAX` lines the stubs' `print` raises and appends nothing (#1321).
 
 ## The stubs
 
 The stubs mirror the real norns libraries (`~/src/norns/lua`), so check behavior there before changing them.
+
+### Print
+
+After a quiet load (`h.load_strata` always is) `print` is the stubs': it appends each line to `context.printed` (and notes script errors). A tool or scratch script that loads Strata writes with `io.write` or `io.stderr:write`, never `print`. Past `PRINTED_LINES_MAX` (100000) lines it raises an error naming the loop and appends nothing (#1321).
 
 ### Params
 
