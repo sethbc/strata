@@ -380,11 +380,11 @@ test("a routing from an envelope to a fast destination is the engine's", functio
   assert_equal(#context.calls_named("stopFastEnv"), 0)
 end)
 
--- #1317: a route's sends are at least the engine's fade (20 ms) and a
--- control block apart (CHANGE_INTERVAL), so a second change never cuts the
--- first one's fade: a change 5 ms after a send waits for a later step, and
--- the latest routing is what goes. The fade is the engine's
--- fastLfoFadeSeconds
+-- #1317: a route's changes that start an engine fade (another source,
+-- voice or destination) are at least the engine's fade (20 ms) and a
+-- control block apart (CHANGE_INTERVAL), so a second never cuts the first
+-- one's fade: a move 5 ms after a move waits for a later step, and the
+-- latest routing is what goes. The fade is the engine's fastLfoFadeSeconds
 test("a route's second change waits out the first one's fade", function()
   local context, S, envelopes = loaded()
   local key, times = "env route 3", {}
@@ -394,24 +394,81 @@ test("a route's second change waits out the first one's fade", function()
     return sender(value)
   end
   route(S, 3, "env2", "v5_filter_freq", 50)
+  lfo_step(context, 4)
+  route(S, 3, "env2", "v4_filter_freq", 50)
   for _ = 1, 4 do
-    if #times == 0 then lfo_step(context) end
+    if #times < 2 then lfo_step(context) end
   end
-  assert_equal(#times, 1, "the first change is sent")
+  assert_equal(#times, 2, "the route and its first move are sent")
   context.set_time(util.time() + 0.005)
   route(S, 3, "env2", "v6_filter_freq", 50)
   route(S, 3, "env2", "v7_filter_freq", 50)
   for _ = 1, 6 do lfo_step(context) end
-  assert_equal(#times, 2, "the second change is sent once")
+  assert_equal(#times, 3, "the second move is sent once")
   local interval = 0.02 + 64 / 48000   -- the engine's fade and a control block
-  assert_true(times[2] - times[1] >= interval - 1e-9,
-    "no sooner than the interval: " .. (times[2] - times[1]) .. " s after the first")
+  assert_true(times[3] - times[2] >= interval - 1e-9,
+    "no sooner than the interval: " .. (times[3] - times[2]) .. " s after the first move")
   local last = context.calls_named("setFastEnv")
   assert_equal(call_text(last[#last]), "setFastEnv(2, 1, 6, 3, 0.5, 0.005, 0.2, 0, 0.2, -4, 0)", "the latest routing")
   local source = assert(io.open("lib/engine/StrataModulation.sc")):read("*a")
   local fade = tonumber(source:match("fastLfoFadeSeconds { %^([%d.]+) }"))
   assert_equal(fade, 0.02, "fastLfoFadeSeconds (StrataModulation.sc)")
   assert_near(envelopes.CHANGE_INTERVAL, fade + 64 / 48000, 1e-12, "the model's interval is the engine's fade and a block")
+end)
+
+-- #1317's spacing holds back only a change that starts an engine fade
+-- (another source, voice or destination than the last one sent): a depth
+-- sweep of one route goes at every 48 Hz step
+test("a route's depth sweep is sent at every step", function()
+  local context, S = loaded()
+  route(S, 3, "env2", "v5_filter_freq", 50)
+  lfo_step(context, 2)
+  context.clear_engine_calls()
+  for step = 1, 10 do
+    params:set("matrix_3_depth", 50 + step)
+    lfo_step(context)
+  end
+  assert_equal(#context.calls_named("setFastEnv"), 10, "one send a step: " .. calls_text(context, "setFastEnv"))
+end)
+
+-- A route held back for its fade takes none of the step's send slots
+-- (twelve a step): sixteen routes set and sent, routes 1-4 moved and sent
+-- in one step; 5 ms later routes 1-4 move again (held back: their fade has
+-- 20 ms to run) and routes 5-16 take a new depth, so the next step has
+-- twelve to send and sends them all; routes 1-4 go at a later step, each
+-- the fade and a block after its first move
+test("a route held back for its fade leaves the step's send slots to the others", function()
+  local context, S, envelopes = loaded()
+  local destinations = {"amp", "filter_freq", "grain_size"}
+  local function dest(k, shift) return "v" .. ((k + shift - 1) % 7 + 1) .. "_" .. destinations[(k - 1) % 3 + 1] end
+  local times = {}
+  for k = 1, 16 do
+    local key = "env route " .. k
+    local sender = S.engine_senders[key]
+    S.engine_senders[key] = function(value)
+      times[k] = util.time()
+      return sender(value)
+    end
+    route(S, k, "env2", dest(k, 0), 50)
+  end
+  lfo_step(context, 4)
+  for k = 1, 16 do assert_true(times[k] ~= nil, "route " .. k .. " sent") end
+  for k = 1, 4 do route(S, k, "env2", dest(k, 1), 50) end
+  lfo_step(context)
+  local first = times[1]
+  for k = 1, 4 do assert_equal(times[k], first, "route " .. k .. "'s first move in one step") end
+  context.set_time(util.time() + 0.005)
+  for k = 1, 4 do route(S, k, "env2", dest(k, 2), 50) end
+  for k = 5, 16 do params:set("matrix_" .. k .. "_depth", 60) end
+  context.clear_engine_calls()
+  lfo_step(context)
+  assert_equal(#context.calls_named("setFastEnv"), 12, "routes 5-16 in one step: " .. calls_text(context, "setFastEnv", true))
+  for k = 1, 4 do assert_equal(times[k], first, "route " .. k .. " held back") end
+  for _ = 1, 4 do lfo_step(context) end
+  for k = 1, 4 do
+    assert_true(times[k] - first >= envelopes.CHANGE_INTERVAL - 1e-9, "route " .. k .. " moved after its fade: " .. (times[k] - first))
+  end
+  assert_equal(#context.calls_named("setFastEnv"), 16, "and the four moves after")
 end)
 
 test("turning the routing off, to a Lua destination or to another source stops its route", function()

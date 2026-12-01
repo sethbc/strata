@@ -51,8 +51,9 @@ return function(S)
   M.CONTROL_BLOCK = ENV.control_block
   -- control blocks a second at norns' rate (750)
   local BLOCK_RATE = S.constants.NORNS_SAMPLE_RATE / ENV.control_block
-  -- A route's sends are at least the fade and a block apart (#1317), so a
-  -- change never reaches the engine while the last one still fades
+  -- A route's changes that start an engine fade (another source, voice or
+  -- destination) are at least the fade and a block apart (#1317), so one
+  -- never reaches the engine while the last one still fades
   M.CHANGE_INTERVAL = ENV.fade_seconds + 1 / BLOCK_RATE
 
   local function valid(voice_idx)
@@ -270,17 +271,30 @@ return function(S)
   -- the budget's own answer (expected_value). The round robin's send, made
   -- once per route, reads the routing when it runs (a send that waited is
   -- never an older one) and hands it on only when it differs
-  -- A route's last send (util.time(), as the engine sender sends it) holds
-  -- its next one back for CHANGE_INTERVAL: a send sooner is marked again
-  -- for a later step, which reads the routing then (the latest wins)
-  local route_keys, route_sends, last_sent = {}, {}, {}
-  local mark
+  -- Each route's last sent source, voice and destination, and when a send
+  -- last changed one of them (a fade began in the engine). A change of
+  -- them sooner than CHANGE_INTERVAL after that is held back: the step does
+  -- not mark the route (it takes no send slot) until the interval is over,
+  -- and the step then reads the routing (the latest wins). Any other change
+  -- (depth, times) goes at once
+  local route_keys, route_sends, last_route = {}, {}, {}
   local function expected(k) return S.lib.engine_sync.expected_value(route_keys[k]) end
+  local function held_back(k, want)
+    local last = last_route[k]
+    return want ~= nil and last ~= nil
+      and (want.source ~= last.source or want.voice ~= last.voice or want.destination ~= last.destination)
+      and util.time() - last.time < M.CHANGE_INTERVAL
+  end
   for k = 1, ENVELOPES.routes do
     local key = ENV.route_prefix .. k
     route_keys[k] = key
     S.engine_senders[key] = function(want)
-      last_sent[k] = util.time()
+      local last = last_route[k]
+      if want and (not last or want.source ~= last.source or want.voice ~= last.voice
+          or want.destination ~= last.destination) then
+        last_route[k] = {source = want.source, voice = want.voice, destination = want.destination,
+          time = last and util.time() or -math.huge}
+      end
       if want then
         engine.setFastEnv(k - 1, want.source - 1, want.voice - 1, want.destination, want.depth, want.attack,
           want.decay, want.sustain, want.release, want.curve, want.loop)
@@ -292,12 +306,12 @@ return function(S)
       local want, had = route_want(k), expected(k)
       if want == nil and not had then return end
       if want ~= nil and same(want, had) then return end
-      if last_sent[k] and util.time() - last_sent[k] < M.CHANGE_INTERVAL then mark(k); return end
+      if held_back(k, want) then return end
       S.lib.engine_sync.send_engine_value(key, want and copy(want) or false)
     end
   end
 
-  mark = function(k) S.lib.lfos.mark_due(route_keys[k], route_sends[k]) end
+  local function mark(k) S.lib.lfos.mark_due(route_keys[k], route_sends[k]) end
 
   -- Route k against its routing: marked when what it should carry differs
   -- from what the engine has or will have, or it should stop
@@ -305,6 +319,7 @@ return function(S)
     local had = expected(k)
     if not had and not source_voice(k) then return end
     local want = route_want(k)
+    if held_back(k, want) then return end
     if (want and not same(want, had)) or (not want and had) then mark(k) end
   end
 
