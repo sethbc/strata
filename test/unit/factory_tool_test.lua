@@ -907,18 +907,23 @@ end)
 -- turned on in the set's lines for verify.rules. Voice 1 runs in every
 -- scene, its amp gliding (both sides running: never reported) and its
 -- type types[n] (default 1 each); voice 2 runs where runs[n] and holds
--- amp amps[n] (default: stopped, 0.3)
+-- spec.param (default v2_amp) at amps[n] (default: stopped, 0.3); the
+-- sequencer's chances spec.chances ({next, previous, random}, default
+-- the script's)
 local tours = 0
 local function toured_set(spec)
   tours = tours + 1
   local key = "tour" .. tours
   local lines = {'return {key = "' .. key .. '", name = "' .. key .. '", version = 1, audio = {},',
     '  build = function(r)', '    r.set("scene_sequence_length", 4)', '    r.voice(1, true)'}
+  for index, id in ipairs(spec.chances and {"scene_chance_next", "scene_chance_previous", "scene_chance_random"} or {}) do
+    lines[#lines + 1] = string.format('    r.set("%s", %d)', id, spec.chances[index])
+  end
   local glide = {0.4, 0.5, 0.45, 0.4}
   for n = 1, 4 do
     local runs, amp, type_index = spec.runs and spec.runs[n], spec.amps and spec.amps[n] or 0.3, spec.types and spec.types[n] or 1
-    lines[#lines + 1] = string.format('    r.set("v1_type", %d); r.set("v1_amp", %s); r.voice(2, %s); r.set("v2_amp", %s);'
-      .. ' r.scene(%d, "s%d")', type_index, glide[n], tostring(runs == true), amp, n, n)
+    lines[#lines + 1] = string.format('    r.set("v1_type", %d); r.set("v1_amp", %s); r.voice(2, %s); r.set("%s", %.17g);'
+      .. ' r.scene(%d, "s%d")', type_index, glide[n], tostring(runs == true), spec.param or "v2_amp", amp, n, n)
   end
   lines[#lines + 1] = '  end}'
   local recipe = recipe_file(key, table.concat(lines, "\n") .. "\n")
@@ -928,13 +933,16 @@ local function toured_set(spec)
   return out, key
 end
 
--- The set's scene sequencer turned on in its set.params
-local function tour_on(out, key)
+-- A line of the set's set.params given another value
+local function set_line(out, key, id, value)
   local path = out .. key .. "/set.params"
-  local text, count = file_text(path):gsub('\n"scene_sequencer_enabled": 0\n', '\n"scene_sequencer_enabled": 1\n')
-  assert_equal(count, 1, "the sequencer's line turned on")
+  local text, count = file_text(path):gsub('\n"' .. id .. '": [^\n]*\n', '\n"' .. id .. '": ' .. value .. '\n')
+  assert_equal(count, 1, "the line " .. id .. " changed")
   write_text(path, text)
 end
+
+-- The set's scene sequencer turned on in its set.params
+local function tour_on(out, key) set_line(out, key, "scene_sequencer_enabled", 1) end
 
 -- verify.rules' problems that name a step of the tour
 local function tour_problems(out, key)
@@ -965,13 +973,61 @@ test("rules: a toured set's voice that drifts out on its way to stopping", funct
     and names(found, "v2_amp") and names(found, "0.5") and names(found, "0.2"), "the drift out:\n" .. listed(found))
 end)
 
-test("rules: a toured set's voice that sweeps in from other values", function()
+test("rules: a toured set's voice that starts at a step is not checked: it starts at its scene's values", function()
+  -- a fade starts a stopped voice only at its landing, with the new
+  -- scene's exact values and its own attack (lib/scenes.lua's apply_entries:
+  -- start_due, then toggle_voice after its last entry); a param reaches the
+  -- engine only while its voice runs, so the parked 0.2 is never heard
   local out, key = toured_set({runs = {false, false, true, false}, amps = {0.2, 0.2, 0.6, 0.6}})
   tour_on(out, key)
   local found = tour_problems(out, key)
+  assert_equal(#found, 0, "no fade problem for a voice sweeping in:\n" .. listed(found))
+end)
+
+test("rules: a step only the previous chance takes is walked when that chance is above 0", function()
+  -- voice 2 runs in s2 alone: forward, s2 -> s3 leaves it at 0.6 (clean);
+  -- backward, s2 -> s1 leaves it at 0.2 (it drifts out)
+  local out, key = toured_set({runs = {false, true, false, false}, amps = {0.2, 0.6, 0.6, 0.6}, chances = {50, 50, 0}})
+  tour_on(out, key)
+  local found = tour_problems(out, key)
   assert_equal(#found, 1, "one fade:\n" .. listed(found))
-  assert_true(names(found, 'S2 "s2" -> S3 "s3"') and names(found, "voice 2 runs only in S3") and names(found, "v2_amp"),
-    "the sweep in:\n" .. listed(found))
+  assert_true(names(found, 'S2 "s2" -> S1 "s1"') and names(found, "voice 2 runs only in S2"), "the backward step:\n" .. listed(found))
+  set_line(out, key, "scene_chance_previous", 0)
+  found = tour_problems(out, key)
+  assert_equal(#found, 0, "with the previous chance at 0 the step is never taken:\n" .. listed(found))
+end)
+
+test("rules: a step only the random chance takes is walked when that chance is above 0", function()
+  -- voice 2 runs in s1 alone, parked at its 0.5 in s2 and s4 (its forward
+  -- and backward neighbors) but at 0.2 in s3, which only a random draw reaches
+  local out, key = toured_set({runs = {true, false, false, false}, amps = {0.5, 0.5, 0.2, 0.5}, chances = {50, 0, 50}})
+  tour_on(out, key)
+  local found = tour_problems(out, key)
+  assert_equal(#found, 1, "one fade:\n" .. listed(found))
+  assert_true(names(found, 'S1 "s1" -> S3 "s3"'), "the random step:\n" .. listed(found))
+  set_line(out, key, "scene_chance_random", 0)
+  found = tour_problems(out, key)
+  assert_equal(#found, 0, "with the random chance at 0 the step is never taken:\n" .. listed(found))
+end)
+
+test("rules: a tour problem's value read back through the notes' amend call brings the set back", function()
+  local value = 7.3890560989306495  -- as an encoder leaves a value: no short decimal
+  local out, key = toured_set({runs = {true, false, false, false}, param = "v2_attack", amps = {value, 3, 3, value}})
+  tour_on(out, key)
+  local found = tour_problems(out, key)
+  assert_equal(#found, 1, "one fade:\n" .. listed(found))
+  -- the line holds the value as the script holds it (a control stores its
+  -- spec's map of the unmapped value, a few ulps from the one given), all
+  -- its digits: no %.6g rounding
+  local text = found[1]:match("v2_attack fades from (%S+) to ")
+  assert_true(math.abs(tonumber(text) - value) < 1e-12 * value, "the line's value: " .. tostring(text))
+  assert_true(tonumber(text) ~= tonumber(string.format("%.6g", value)), "not rounded to six digits: " .. tostring(text))
+  local script = recipe_file("amend-" .. key, 'return function(r, session) recall_scene(2, 0); r.set("v2_attack", '
+    .. text .. '); r.scene(2, "s2") end\n')
+  local ok, problems = tool("factory").amend(out, key, script)
+  assert_true(ok, "the amend passes the rules:\n" .. listed(problems))
+  found = tour_problems(out, key)
+  assert_equal(#found, 0, "the tour is clean after it:\n" .. listed(found))
 end)
 
 test("rules: a toured set whose resting voices hold the values they leave and return with passes", function()

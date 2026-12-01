@@ -352,17 +352,61 @@ end
 
 local function scene_label(S, slot) return "S" .. slot .. " \"" .. tostring(S.scenes[slot].name) .. "\"" end
 
+-- A number as the shortest text that reads back as it (tonumber): a
+-- value copied from a problem line into r.set is then the value itself
+-- (the meter's writer does the same; the two tools share no code)
+local function exact_text(value)
+  if type(value) ~= "number" then return tostring(value) end
+  for digits = 1, 17 do
+    local text = string.format("%." .. digits .. "g", value)
+    if tonumber(text) == value then return text end
+  end
+  return string.format("%.17g", value)
+end
+verify.exact_text = exact_text
+
+-- The steps of a tour over slots (the playable slots of its sequence, in
+-- order) the sequencer's chances can take, each {from, to} once: to the
+-- next slot (wrapping) when next is above 0, to the previous (wrapping)
+-- when previous is above 0, and every ordered pair of two slots when
+-- random is above 0 (lib/scenes.lua's next_slot draws by the three)
+local function tour_steps(slots, chances)
+  local steps, seen = {}, {}
+  local function add(from, to)
+    local name = from .. ">" .. to
+    if from ~= to and not seen[name] then
+      seen[name] = true
+      steps[#steps + 1] = {from = from, to = to}
+    end
+  end
+  local count = #slots
+  for position, from in ipairs(slots) do
+    if chances.next > 0 then add(from, slots[position % count + 1]) end
+  end
+  for position, from in ipairs(slots) do
+    if chances.previous > 0 then add(from, slots[(position - 2) % count + 1]) end
+  end
+  if chances.random > 0 then
+    for _, from in ipairs(slots) do
+      for _, to in ipairs(slots) do add(from, to) end
+    end
+  end
+  return steps
+end
+
 -- A toured set's fades (#1346), with its scene sequencer on: the set
--- loaded through the loader, the sequencer then stopped, and each step of
--- its tour (the playable slots of 1 to scene_sequence_length in order, and
--- the wrap from the last to the first; the script's own list) walked by
--- an instant recall of the scene it leaves. The fade's targets are the
--- script's own (scene_transition_targets, the list a fade steps, read from
--- the params as the recall left them): for a voice that runs in exactly
--- one of the two scenes, each target whose start and end differ is a
--- problem (it drifts out, or sweeps in). A voice that runs in both with
--- another type is a cut. A voice that runs in both with the same type
--- glides, which a scene may mean: not checked
+-- loaded through the loader, the sequencer then stopped, and every step its
+-- chances can take over the playable slots of 1 to scene_sequence_length
+-- (tour_steps; the slots and the chances are the set's, read from the
+-- script) walked by an instant recall of the scene it leaves. The fade's
+-- targets are the script's own (scene_transition_targets, the list a fade
+-- steps, read from the params as the recall left them): for a voice that
+-- runs before the step and is stopped after it, each target whose start
+-- and end differ is a problem (it is heard drifting out). A voice the
+-- step starts is started at the fade's end with its scene's exact values
+-- (apply_entries), so it is never heard moving: not checked. A voice that
+-- runs in both with another type is a cut. A voice that runs in both with
+-- the same type glides, which a scene may mean: not checked
 local function check_tour(s, dir, key, index, problem)
   local S = s.S
   local function tour_problem(text) problem("tour " .. text) end
@@ -372,24 +416,24 @@ local function check_tour(s, dir, key, index, problem)
   s:settle()
   params:set("scene_sequencer_enabled", 0)  -- the walk makes every recall itself
   local slots = S.lib.scenes.playable_slots(1, params:get("scene_sequence_length"))
-  if #slots < 2 then return end
-  for position, from in ipairs(slots) do
-    local to = slots[position % #slots + 1]
+  local chances = {next = params:get("scene_chance_next"), previous = params:get("scene_chance_previous"),
+    random = params:get("scene_chance_random")}
+  for _, step in ipairs(tour_steps(slots, chances)) do
+    local from, to = step.from, step.to
     recall_scene(from, 0)
-    local step = scene_label(S, from) .. " -> " .. scene_label(S, to) .. ": "
+    local label = scene_label(S, from) .. " -> " .. scene_label(S, to) .. ": "
     local before, after = S.scenes[from].data.voices, S.scenes[to].data.voices
     local targets = scene_transition_targets(S.scenes[to].data)
     for voice = 1, S.constants.NUM_VOICES do
       local was, will = before[voice].active == true, after[voice].active == true
       if was and will and before[voice].type ~= after[voice].type then
-        tour_problem(step .. "voice " .. voice .. " changes type while it runs (" .. tostring(before[voice].type)
+        tour_problem(label .. "voice " .. voice .. " changes type while it runs (" .. tostring(before[voice].type)
           .. " -> " .. tostring(after[voice].type) .. "): it is cut at the fade's end")
-      elseif was ~= will then
-        local runs_in = was and from or to
+      elseif was and not will then
         for _, target in ipairs(targets) do
           if target.voice == voice and differ(target.start, target.target) then
-            tour_problem(step .. "voice " .. voice .. " runs only in S" .. runs_in .. ": " .. target.id .. " fades from "
-              .. string.format("%.6g", target.start) .. " to " .. string.format("%.6g", target.target))
+            tour_problem(label .. "voice " .. voice .. " runs only in S" .. from .. ": " .. target.id .. " fades from "
+              .. exact_text(target.start) .. " to " .. exact_text(target.target))
           end
         end
       end
