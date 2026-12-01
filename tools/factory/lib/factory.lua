@@ -2,6 +2,9 @@
 -- The factory build tool (4.0, design section 4), run with lua (5.3) from
 -- the repository's root:
 --   lua tools/factory/lib/factory.lua build <recipe.lua> --out <dir> [--audio <dir>] [--first-run]
+--   lua tools/factory/lib/factory.lua pack <data dir> <pset number> <key> --out <dir> --audio-root <dir>
+--     --rendered <dir> [--first-run]
+--   lua tools/factory/lib/factory.lua amend <factory dir> <key> <script.lua>
 --   lua tools/factory/lib/factory.lua verify <dir>
 -- Exit status 0 only when every check passed; problems are written one a
 -- line. --out is a factory folder: the set goes to <dir>/<key>/ and
@@ -9,10 +12,14 @@
 -- version}), keeping the others; --first-run makes it the index's
 -- first_run. build opens a high-tier session (session.lua), runs the
 -- recipe with its helpers (recipe.lua), writes a PSET through params:write
--- (the hooks write the five side files), packs it into a temporary folder,
--- writes the index there, verifies the result (verify.lua) and only then
--- moves it into --out. Loaded with dofile, it is a table: build(recipe,
--- opts), verify(dir), main(args). Writes with io.write, never print (#1321).
+-- (the hooks write the five side files), packs it into a temporary folder
+-- (pack.lua), writes the index there, verifies the result (verify.lua) and
+-- only then moves it into --out. pack packs a norns' PSET (device.sh
+-- pull's data/ and audio/) the same way; amend loads a set in a session,
+-- runs a script on it and packs it over the set's folder. Loaded with
+-- dofile, it is a table: build(recipe, opts), pack(data_dir, number, key,
+-- opts), amend(dir, key, script), verify(dir), main(args). Writes with
+-- io.write, never print (#1321).
 
 local here = debug.getinfo(1, "S").source:match("^@(.-)[^/]*$")
 local REGISTRY_KEY = "factory_tool.factory"
@@ -23,16 +30,21 @@ local factory = {}
 local session = dofile(here .. "session.lua")
 local recipe = dofile(here .. "recipe.lua")
 local verify = dofile(here .. "verify.lua")
-factory.session, factory.recipe, factory.verify_module = session, recipe, verify
+local pack = dofile(here .. "pack.lua")
+factory.session, factory.recipe, factory.verify_module, factory.pack_module = session, recipe, verify, pack
 
 local PACK = {
   pset = "factory-build.pset",
-  side_files = {"scenes", "macros", "matrix", "gestures", "sequences"},
-  buffer_line = "^buf(%d+)_file$",
   key_pattern = "^[%w_%-]+$",
+  pset_file = "strata-%02d.pset",  -- a norns' PSET n
+  pset_max = 99,
+  recipes = here .. "sets/",  -- a draft's recipe names a set no index lists yet
 }
 
 local USAGE = "usage: lua tools/factory/lib/factory.lua build <recipe.lua> --out <dir> [--audio <dir>] [--first-run]\n"
+  .. "       lua tools/factory/lib/factory.lua pack <data dir> <pset number> <key> --out <dir> --audio-root <dir>"
+  .. " --rendered <dir> [--first-run]\n"
+  .. "       lua tools/factory/lib/factory.lua amend <factory dir> <key> <script.lua>\n"
   .. "       lua tools/factory/lib/factory.lua verify <dir>\n"
 
 local function shell_quote(text) return "'" .. tostring(text):gsub("'", "'\\''") .. "'" end
@@ -46,20 +58,6 @@ local function read_bytes(path)
   local bytes = file:read("*a")
   file:close()
   return bytes
-end
-
-local function write_bytes(path, bytes)
-  local file, problem = io.open(path, "wb")
-  if not file then error("cannot write " .. path .. ": " .. tostring(problem), 0) end
-  local written, write_problem = file:write(bytes)
-  local closed = file:close()
-  if not written or not closed then error("cannot write " .. path .. ": " .. tostring(write_problem), 0) end
-end
-
-local function copy_file(source, destination)
-  local bytes = read_bytes(source)
-  if not bytes then error("cannot read " .. source, 0) end
-  write_bytes(destination, bytes)
 end
 
 local function exists(path)
@@ -96,58 +94,6 @@ local function audio_of(rec, audio_dir)
   return audio
 end
 
--- Whether the loader would apply a PSET line for id (lib/factory.lua's
--- own tests decide: is_rig, record_param_ids, sound_param)
-local function kept(S, strata, id)
-  return not S.lib.factory.is_rig(id) and params.lookup[id] ~= nil and strata[id] == true
-    and S.lib.factory.sound_param(params:lookup_param(id))
-end
-
--- The local pack step (Task 3 replaces it with pack.lua): the PSET's lines
--- the loader would apply, buffer lines as bare names; the five side files
--- as set.*.data; set.samples.data from the session's records; the audio
-local function pack(s, rec, sources, pset_path, set_dir)
-  local S = s.S
-  local strata = {}
-  for _, id in ipairs(S.lib.params_setup.record_param_ids()) do strata[id] = true end
-  local names = {}  -- the session's path of each audio file -> its name
-  for name in pairs(sources) do names[s:audio_path(name)] = name end
-  local text = read_bytes(pset_path)
-  if not text then error("the PSET was not written: " .. pset_path, 0) end
-  local lines, used, files = {"-- " .. rec.name}, {}, {}
-  for line in text:gmatch("[^\n]+") do
-    local id, value = S.lib.params_setup.pset_line(line)
-    if id and kept(S, strata, id) then
-      local slot = id:match(PACK.buffer_line)
-      if slot then
-        slot = tonumber(slot)
-        local name = names[value]
-        if name then
-          lines[#lines + 1] = '"' .. id .. '": ' .. name
-          if not used[name] then
-            used[name] = true
-            files[name] = S.lib.samples.snapshot(slot) or {}
-          end
-        elseif value ~= "-" and value:sub(-1) ~= "/" then
-          error("slot " .. slot .. " holds audio that is not one of the recipe's: " .. tostring(value), 0)
-        end
-      else
-        lines[#lines + 1] = line
-      end
-    end
-  end
-  if not run("mkdir -p " .. shell_quote(set_dir .. "audio")) then error("cannot make " .. set_dir, 0) end
-  write_bytes(set_dir .. S.lib.factory.FACTORY.params_file, table.concat(lines, "\n") .. "\n")
-  local base = pset_path:gsub("%.pset$", "")
-  for _, name in ipairs(PACK.side_files) do
-    copy_file(base .. "." .. name .. ".data", set_dir .. S.lib.factory.FACTORY.side_base .. "." .. name .. ".data")
-  end
-  local written, why = S.lib.data_files.write(set_dir .. S.lib.factory.FACTORY.samples_file,
-    {version = S.lib.factory.FACTORY.set_version, files = files})
-  if not written then error("set.samples.data not written: " .. tostring(why), 0) end
-  for name in pairs(used) do copy_file(sources[name], set_dir .. "audio/" .. name) end
-end
-
 -- The index out_dir/index.data with the set's entry added or replaced
 -- (the others kept, in order), first_run the set's when asked, else kept;
 -- read and written by the script's own data files, into staging
@@ -175,6 +121,20 @@ local function write_index(S, out_dir, rec, first_run, staging)
   return written
 end
 
+-- The open session's own PSET written and packed into staging by
+-- pack.write, as a norns' would be: its data folder is the device's data
+-- folder, its audio folder the audio root and the prefix its buffer lines
+-- hold. Raises the packer's problems
+local function pack_session(s, set, rendered, staging)
+  local pset_path = norns.state.data .. PACK.pset
+  params:write(pset_path, set.name)
+  s:settle()
+  local source = {pset = pset_path, data_dir = norns.state.data, audio_root = _path.audio, audio_prefix = _path.audio,
+    rendered = rendered}
+  local ok, problems = pack.write(s.S, source, set.key, set.name, set.version, staging)
+  if not ok then error(table.concat(problems, "\n"), 0) end
+end
+
 -- The recipe run in a high-tier session and packed into staging: the
 -- index written there. The session is closed on every path
 local function make(rec, sources, opts, staging)
@@ -183,9 +143,9 @@ local function make(rec, sources, opts, staging)
     rec.build(recipe.helpers(s))
     s:settle()
     if #s.errors > 0 then error("the recipe's session reported errors:\n" .. table.concat(s.errors, "\n"), 0) end
-    local pset_path = norns.state.data .. PACK.pset
-    params:write(pset_path, rec.name)
-    pack(s, rec, sources, pset_path, staging .. rec.key .. "/")
+    -- the recipe's audio folder holds its rendered samples (with none, a
+    -- slot naming a file is refused)
+    pack_session(s, rec, opts.audio and folder(opts.audio) or (staging .. "no-audio/"), staging)
     return write_index(s.S, folder(opts.out), rec, opts.first_run, staging)
   end)
   s:close()
@@ -265,23 +225,25 @@ end
 -- true and its notes (none, or the old set's folder it could not clear
 -- away), or false and the problems (out as it was then, but where a
 -- problem says what a failed undo left)
-function factory.build(recipe_path, opts)
-  opts = opts or {}
-  if type(opts.out) ~= "string" or opts.out == "" then return false, {"build: give --out <dir>"} end
+-- A set made in a temporary folder by make(staging) (which writes
+-- staging/<key>/ and staging/index.data and returns the key and the
+-- index), verified there on both tiers and against the rules, and only
+-- then moved into out (a factory folder): build's, pack's and amend's
+-- one way into a factory folder. true and its notes, or false and the
+-- problems
+local function staged(what, out, make_set)
   local h = session.helpers()
   factory.builds = (factory.builds or 0) + 1
-  local staging = h.data_root .. "factory-build-" .. factory.builds .. "/"
+  local staging = h.data_root .. "factory-" .. what .. "-" .. factory.builds .. "/"
   local problems, notes = {}, {}
   local ok, failure = pcall(function()
-    local rec = load_recipe(recipe_path)
-    local sources = audio_of(rec, opts.audio)
     if not run("mkdir -p " .. shell_quote(staging)) then error("cannot make " .. staging, 0) end
-    local index = make(rec, sources, opts, staging)
-    local set_ok, set_problems = verify.set(staging, rec.key)
-    local rules_ok, rule_problems = verify.rules(staging, rec.key, index)
+    local key, index = make_set(staging)
+    local set_ok, set_problems = verify.set(staging, key)
+    local rules_ok, rule_problems = verify.rules(staging, key, index)
     for _, text in ipairs(set_problems) do problems[#problems + 1] = text end
     for _, text in ipairs(rule_problems) do problems[#problems + 1] = text end
-    if set_ok and rules_ok then notes = move_into(staging, folder(opts.out), rec.key) end
+    if set_ok and rules_ok then notes = move_into(staging, folder(out), key) end
   end)
   if not ok then problems[#problems + 1] = tostring(failure) end
   h.remove_tree(staging)
@@ -290,6 +252,176 @@ function factory.build(recipe_path, opts)
   local passed = #problems == 0
   for _, text in ipairs(notes) do problems[#problems + 1] = text end
   return passed, problems
+end
+
+function factory.build(recipe_path, opts)
+  opts = opts or {}
+  if type(opts.out) ~= "string" or opts.out == "" then return false, {"build: give --out <dir>"} end
+  return staged("build", opts.out, function(staging)
+    local rec = load_recipe(recipe_path)
+    local sources = audio_of(rec, opts.audio)
+    return rec.key, make(rec, sources, opts, staging)
+  end)
+end
+
+-- The set's {key, name, version}: out's index entry for key, else (a draft
+-- no index lists yet) its recipe's under tools/factory/lib/sets/
+local function set_entry(S, out, key)
+  local index = S.lib.data_files.read(out .. "index.data")
+  for _, entry in ipairs(type(index) == "table" and type(index.sets) == "table" and index.sets or {}) do
+    if type(entry) == "table" and entry.key == key then return {key = key, name = entry.name, version = entry.version} end
+  end
+  local path = PACK.recipes .. key .. ".lua"
+  if not exists(path) then
+    error("pack: " .. out .. "index.data lists no set " .. key .. ", and there is no recipe " .. path .. " to name it", 0)
+  end
+  local rec = load_recipe(path)
+  if rec.key ~= key then error("pack: the recipe " .. path .. " is the set " .. rec.key .. ", not " .. key, 0) end
+  return {key = key, name = rec.name, version = rec.version}
+end
+
+-- Pack a norns' PSET into opts.out, all or nothing: data_dir is device.sh
+-- pull's data/ (strata-NN.pset, its side files, samples.data, buffers.data,
+-- performance_active.data), number the PSET's (1 to 99); opts = {out,
+-- audio_root (pull's audio/), rendered (the set's rendered samples),
+-- first_run, audio_prefix (a test's: the path the device's dust/audio/
+-- had, default a norns')}. The set's name and version are --out's index
+-- entry's, else its recipe's
+function factory.pack(data_dir, number, key, opts)
+  opts = opts or {}
+  for _, field in ipairs({"out", "audio_root", "rendered"}) do
+    if type(opts[field]) ~= "string" or opts[field] == "" then return false, {"pack: give --" .. field:gsub("_", "-") .. " <dir>"} end
+  end
+  if type(data_dir) ~= "string" or data_dir == "" then return false, {"pack: give the data folder"} end
+  if type(number) ~= "number" or number % 1 ~= 0 or number < 1 or number > PACK.pset_max then
+    return false, {"pack: the PSET number is a whole number from 1 to " .. PACK.pset_max .. ", not " .. tostring(number)}
+  end
+  if type(key) ~= "string" or not key:match(PACK.key_pattern) then return false, {"pack: " .. tostring(key) .. " is no key"} end
+  local out = folder(opts.out)
+  return staged("pack", out, function(staging)
+    local s = session.open({tier = "high"})
+    local ok, result = pcall(function()
+      local set = set_entry(s.S, out, key)
+      local source = {pset = folder(data_dir) .. PACK.pset_file:format(number), data_dir = data_dir,
+        audio_root = opts.audio_root, audio_prefix = opts.audio_prefix, rendered = opts.rendered}
+      local packed, problems = pack.write(s.S, source, key, set.name, set.version, staging)
+      if not packed then error(table.concat(problems, "\n"), 0) end
+      return write_index(s.S, out, set, opts.first_run, staging)
+    end)
+    s:close()
+    if not ok then error(result, 0) end
+    return key, result
+  end)
+end
+
+-- git's output in dir ("" when git fails or dir is in no repository); a
+-- pipe's close result is not portable, so only the output is read
+local function git(dir, args)
+  local pipe = io.popen("git -C " .. shell_quote(dir) .. " " .. args .. " 2>/dev/null")
+  if not pipe then return "" end
+  local text = pipe:read("*a") or ""
+  pipe:close()
+  return text
+end
+
+-- Why an amend may not write the set's audio, or nil: when a release tag
+-- holds the commit that last changed dir/<key>/audio/ (git tag
+-- --contains), the audio packed (audio_dir) must be that commit's, file
+-- for file and byte for byte, unless the set's version in index.data is no
+-- longer that commit's (a raised version installs beside the old)
+local function release_problem(S, dir, key, version, audio_dir)
+  if git(dir, "rev-parse --is-inside-work-tree") ~= "true\n" then return nil end
+  local audio_path = key .. "/audio"
+  local sha = git(dir, "log -1 --format=%H -- " .. shell_quote(audio_path)):match("^(%x+)")
+  if not sha then return nil end
+  local tags = {}
+  for tag in git(dir, "tag --contains " .. sha):gmatch("[^\n]+") do tags[#tags + 1] = tag end
+  if #tags == 0 then return nil end
+  local committed, now, changed = {}, {}, {}
+  for path in git(dir, "ls-tree -z --name-only " .. sha .. " -- " .. shell_quote(audio_path .. "/")):gmatch("[^%z]+") do
+    committed[path:match("[^/]*$")] = true
+  end
+  local listing = io.popen("ls -A " .. shell_quote(audio_dir))
+  for name in listing:lines() do now[name] = true end
+  listing:close()
+  for name in pairs(now) do
+    if not committed[name] or git(dir, "show " .. shell_quote(sha .. ":./" .. audio_path .. "/" .. name))
+        ~= read_bytes(audio_dir .. name) then
+      changed[#changed + 1] = name
+    end
+  end
+  for name in pairs(committed) do
+    if not now[name] then changed[#changed + 1] = name end
+  end
+  if #changed == 0 then return nil end
+  table.sort(changed)
+  local tagged = S.lib.data_files.decode(git(dir, "show " .. shell_quote(sha .. ":./index.data")))
+  for _, entry in ipairs(type(tagged) == "table" and type(tagged.sets) == "table" and tagged.sets or {}) do
+    if type(entry) == "table" and entry.key == key and entry.version ~= version then return nil end
+  end
+  return "amend: " .. key .. "'s audio changes (" .. table.concat(changed, ", ") .. ") under version " .. version
+    .. ", which the release tag " .. table.concat(tags, ", ") .. " holds (commit " .. sha:sub(1, 12) .. "): raise the"
+    .. " set's version in index.data first, so its audio installs beside the old"
+end
+
+-- The session's errors, raised when there are any
+local function no_errors(s, what)
+  if #s.errors > 0 then error("amend: " .. what .. " reported errors:\n" .. table.concat(s.errors, "\n"), 0) end
+end
+
+-- Amend dir/<key>/ (dir a factory folder), all or nothing: a high-tier
+-- session whose script folder holds a copy of the set (and an index
+-- listing it alone, written after the start-up, so no first run loads)
+-- loads it through S.lib.factory.load to its end, runs script_path's
+-- function(r, session) with a recipe's helpers, writes a PSET and packs it
+-- over the set (its rendered samples are the set's own audio/), under the
+-- set's name and version in dir/index.data
+function factory.amend(dir, key, script_path)
+  if type(dir) ~= "string" or dir == "" then return false, {"amend: give the factory folder"} end
+  if type(key) ~= "string" or not key:match(PACK.key_pattern) then return false, {"amend: " .. tostring(key) .. " is no key"} end
+  dir = folder(dir)
+  local loaded, script = pcall(dofile, script_path)
+  if not loaded or type(script) ~= "function" then
+    return false, {"amend: the script " .. tostring(script_path) .. " returns no function(r, session): " .. tostring(script)}
+  end
+  local set_source = dir .. key .. "/"
+  if not exists(set_source .. "set.params") then return false, {"amend: no set " .. set_source} end
+  return staged("amend", dir, function(staging)
+    local script_dir = staging .. "script/"
+    local copy = script_dir .. "factory/" .. key .. "/"
+    if not run("mkdir -p " .. shell_quote(copy) .. " && cp -R " .. shell_quote(set_source .. ".") .. " " .. shell_quote(copy)) then
+      error("amend: cannot copy " .. set_source .. " into the session", 0)
+    end
+    local s = session.open({tier = "high", script_dir = script_dir})
+    local ok, result = pcall(function()
+      local S = s.S
+      local FACTORY = S.lib.factory.FACTORY
+      local index = S.lib.data_files.read(dir .. "index.data")
+      local set
+      for _, entry in ipairs(type(index) == "table" and type(index.sets) == "table" and index.sets or {}) do
+        if type(entry) == "table" and entry.key == key then set = {key = key, name = entry.name, version = entry.version} end
+      end
+      if not set then error("amend: " .. dir .. "index.data lists no set " .. key, 0) end
+      if not S.lib.data_files.write(script_dir .. FACTORY.folder .. FACTORY.index, {version = FACTORY.index_version, sets = {set}}) then
+        error("amend: the session's index could not be written", 0)
+      end
+      local started, refused = S.lib.factory.load(key)
+      if not started then error("amend: the set's load did not start (" .. tostring(refused) .. ")", 0) end
+      s:settle()
+      if S.lib.factory.loading() then error("amend: the set's load never ended", 0) end
+      no_errors(s, "the set's load")
+      script(recipe.helpers(s), s)
+      s:settle()
+      no_errors(s, "the script")
+      pack_session(s, set, set_source .. FACTORY.audio_folder, staging)
+      local refusal = release_problem(S, dir, key, set.version, staging .. key .. "/" .. FACTORY.audio_folder)
+      if refusal then error(refusal, 0) end
+      return write_index(S, dir, set, false, staging)
+    end)
+    s:close()
+    if not ok then error(result, 0) end
+    return key, result
+  end)
 end
 
 -- Verify every set dir/index.data lists: verify.set and verify.rules each
@@ -308,31 +440,52 @@ function factory.verify(dir)
 end
 
 -- The command line: the exit status (0 only when every check passed)
+-- A command's options from args[first] on (flags: {[flag] = field}, a
+-- field "first_run" taking no value): the options, or nil and the unknown
+-- flag
+local OPTIONS = {
+  build = {["--out"] = "out", ["--audio"] = "audio", ["--first-run"] = "first_run"},
+  pack = {["--out"] = "out", ["--audio-root"] = "audio_root", ["--rendered"] = "rendered", ["--first-run"] = "first_run"},
+}
+local function options(args, first, flags)
+  local opts, position = {}, first
+  while args[position] do
+    local field = flags[args[position]]
+    if not field then return nil, args[position] end
+    if field == "first_run" then opts.first_run, position = true, position + 1
+    else opts[field], position = args[position + 1], position + 2 end
+  end
+  return opts
+end
+
 function factory.main(args)
   local command = args[1]
   local ok, problems
+  local writes = command == "build" or command == "pack" or command == "amend"
+  local opts, unknown = {}, nil
+  if command == "build" then opts, unknown = options(args, 3, OPTIONS.build)
+  elseif command == "pack" then opts, unknown = options(args, 5, OPTIONS.pack) end
+  if not opts then
+    io.stderr:write("unknown option " .. tostring(unknown) .. "\n" .. USAGE)
+    return 2
+  end
+  local complete = (command == "build" and args[2] and opts.out)
+    or (command == "pack" and args[4] and tonumber(args[3]) and opts.out and opts.audio_root and opts.rendered)
+    or (command == "amend" and args[4] and not args[5])
+  if writes and not complete then
+    io.stderr:write(USAGE)
+    return 2
+  end
+  if writes and rawget(_G, "jit") then
+    io.stderr:write("sets are written with lua (5.3), never LuaJIT\n")
+    return 2
+  end
   if command == "build" then
-    local recipe_path, opts = args[2], {}
-    local position = 3
-    while args[position] do
-      local flag = args[position]
-      if flag == "--out" then opts.out, position = args[position + 1], position + 2
-      elseif flag == "--audio" then opts.audio, position = args[position + 1], position + 2
-      elseif flag == "--first-run" then opts.first_run, position = true, position + 1
-      else
-        io.stderr:write("unknown option " .. tostring(flag) .. "\n" .. USAGE)
-        return 2
-      end
-    end
-    if not recipe_path or not opts.out then
-      io.stderr:write(USAGE)
-      return 2
-    end
-    if rawget(_G, "jit") then
-      io.stderr:write("sets are written with lua (5.3), never LuaJIT\n")
-      return 2
-    end
-    ok, problems = factory.build(recipe_path, opts)
+    ok, problems = factory.build(args[2], opts)
+  elseif command == "pack" then
+    ok, problems = factory.pack(args[2], tonumber(args[3]), args[4], opts)
+  elseif command == "amend" then
+    ok, problems = factory.amend(args[2], args[3], args[4])
   elseif command == "verify" and args[2] then
     ok, problems = factory.verify(args[2])
   else

@@ -1,0 +1,2 @@
+### Added
+- The factory tool's `pack` and `amend` commands for contributors: `pack` turns a PSET saved on a high-tier norns (pulled with `tools/factory/device.sh pull`) into a factory set, refusing a slot that starts past 0, holds a take, or plays a file other than the set's rendered sample; `amend` loads a set, runs a script on it and writes it back, refusing changed audio under a version a release tag already holds.
