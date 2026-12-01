@@ -3774,6 +3774,38 @@ test("the 3.13 script's -c reports a missing single-run log as incomplete (#1085
   h.remove_tree(root)
 end)
 
+-- #1299: -c with no -n classifies every run the folder holds: the runs its
+-- current-run record names, or in an older folder with no record every run
+-- with a run-<i> log or status of either layout; an explicit -n larger
+-- than the record still reports the runs past it as incomplete
+test("the 3.13 script's -c without -n classifies every recorded or present run (#1299)", function()
+  local root = data_root .. "sc313-replay-count"
+  local recorded = root .. "/recorded"
+  write_shard_fixtures(recorded, { { 1, 0, "ok a\nENGINE CHECK PASSED\n" }, { 2, 1, "FAIL voices: a regression\n" } })
+  h.write_text(recorded .. "/current-run", "2 attempt-1\n")
+  local output = run_313_script(root, "-c -o " .. h.shell_quote(recorded))
+  assert_true(output:find("run 2: failed (FAIL voices: a regression)", 1, true) and output:find("passed 1 of 2;", 1, true)
+    and output:find("exit=1\n", 1, true), "the record's two runs are classified: " .. output)
+  output = run_313_script(root, "-c -n 3 -o " .. h.shell_quote(recorded))
+  assert_true(output:find("run 3: incomplete", 1, true) and output:find("passed 1 of 3;", 1, true)
+    and output:find("exit=1\n", 1, true), "an -n past the record reports the extra run incomplete: " .. output)
+  -- a legacy folder: run 2 failed and run 3 has only its status
+  local legacy = root .. "/legacy"
+  write_shard_fixtures(legacy, { { 1, 0, "ENGINE CHECK PASSED\n" }, { 2, 1, "FAIL voices: a regression\n" } })
+  h.write_text(legacy .. "/run-3.status", "0\n")
+  output = run_313_script(root, "-c -o " .. h.shell_quote(legacy))
+  assert_true(output:find("run 2: failed (FAIL voices: a regression)", 1, true) and output:find("run 3: incomplete", 1, true)
+    and output:find("passed 1 of 3;", 1, true) and output:find("exit=1\n", 1, true), "every present run is classified: " .. output)
+  -- a legacy folder of shard logs: run 2's only shard failed
+  local checkout = root .. "/checkout"
+  fake_313_checkout(checkout, { "alpha" }, "    exit 0")
+  write_shard_fixtures(checkout .. "/logs", { { "1-alpha", 0, "ENGINE CHECK PASSED\n" }, { "2-alpha", 1, "FAIL alpha: a regression\n" } })
+  output = run_fake_313(checkout, "-c -o logs")
+  assert_true(output:find("run 2: failed in alpha (FAIL alpha: a regression)", 1, true) and output:find("passed 1 of 2;", 1, true)
+    and output:find("exit=1\n", 1, true), "every present sharded run is classified: " .. output)
+  h.remove_tree(root)
+end)
+
 test("the 3.13 script classifies a run by its log (#545, #544)", function()
   local shell_quote, root = h.shell_quote, data_root .. "sc313-classify"
   os.execute("mkdir -p " .. shell_quote(root))
