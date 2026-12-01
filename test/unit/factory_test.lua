@@ -723,6 +723,37 @@ for _, prefix in ipairs({ 0, 16, 13 }) do
   end)
 end
 
+-- #1303: a source that exists but cannot be opened is a read error, not a
+-- missing sample: the load stops, unmarked, and the next load tries again
+test("a factory source that cannot be opened stops the load as a read error does", function()
+  local context, _, dir = session()
+  local source = dir .. "factory/dusk/audio/bell.wav"
+  local destination = install_dir(context) .. "bell.wav"
+  local size = params:get("v1_grain_size")
+  local open, refused = io.open, 0
+  io.open = function(path, mode)
+    if path == source then
+      refused = refused + 1
+      return nil, path .. ": Permission denied", 13
+    end
+    return open(path, mode)
+  end
+  local ok, why = pcall(function() assert_true(factory().load("dusk")); run_load(context) end)
+  io.open = open
+  assert_true(ok, tostring(why))
+  assert_true(refused > 0, "the source's open was refused")
+  assert_equal(#lines_with(context, "bell.wav is missing from the set"), 0, "an existing sample is not called missing")
+  assert_equal(#lines_with(context, "dusk not loaded: bell.wav could not be installed (" .. source
+    .. ": Permission denied)"), 1, "one line names the open error")
+  assert_true(not util.file_exists(destination), "nothing installed for it")
+  assert_true(not util.file_exists(destination .. ".part"), "no .part")
+  assert_near(params:get("v1_grain_size"), size, 1e-9, "no param of the set applied")
+  assert_equal(marked(context), nil, "the set is left unmarked")
+  assert_true(factory().load("dusk")); run_load(context)
+  assert_equal(file_text(destination), file_text(source), "the next load copies it")
+  assert_equal(marked(context), 1)
+end)
+
 test("a load refuses a key the index lists not, and one that is no key", function()
   session()
   assert_equal(select(2, factory().load("dawn")), "no set")

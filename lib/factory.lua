@@ -25,6 +25,7 @@ return function(S)
   local FACTORY_FORMAT_FLOOR = 1
   local FACTORY_INDEX_DATA_VERSION = 1
   local FACTORY_SET_DATA_VERSION = 1
+  local ENOENT = 2  -- no such file or directory on norns
 
   -- The names: the folders and files (folder and index under the script's
   -- folder, norns.state.path; marker under data/strata/; install_folder
@@ -262,10 +263,12 @@ return function(S)
     return true
   end
 
-  -- A file's size in bytes, or nil when it cannot be opened
+  -- A file's size in bytes; or nil and, when it is there but cannot be
+  -- opened (a permission or I/O error), the open's error (#1303); only
+  -- ENOENT is a missing file
   local function file_size(path)
-    local file = io.open(path, "rb")
-    if not file then return nil end
+    local file, problem, errno = io.open(path, "rb")
+    if not file then return nil, errno ~= ENOENT and tostring(problem) or nil end
     local size = file:seek("end")
     file:close()
     return size
@@ -276,7 +279,8 @@ return function(S)
   -- file's size left alone (one of another size, cut short by a power cut
   -- the copy's lack of fsync allows, is copied again through its .part).
   -- Returns the installed names ({[name] = true}) and the missing ones (one
-  -- line each), or nil when a copy failed (one line: the load stops)
+  -- line each), or nil when a copy failed or a source not installed could
+  -- not be opened (one line: the load stops, #1079, #1303)
   local function install(set, files)
     local folder = install_folder(set)
     util.make_dir(folder)
@@ -287,9 +291,12 @@ return function(S)
     for _, name in ipairs(names) do
       local destination = folder .. name
       local source = set_folder(set.key) .. FACTORY.audio_folder .. name
-      local source_size = file_size(source)
+      local source_size, unreadable = file_size(source)
       if util.file_exists(destination) and (source_size == nil or file_size(destination) == source_size) then
         installed[name] = true
+      elseif unreadable then
+        print("factory: " .. set.key .. " not loaded: " .. name .. " could not be installed (" .. unreadable .. ")")
+        return nil
       elseif source_size == nil then
         print("factory: " .. set.key .. ": " .. name .. " is missing from the set; its slot line is skipped")
         missing[name] = true
