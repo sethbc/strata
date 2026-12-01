@@ -95,22 +95,26 @@ return function(S)
   end
 
   -- Signed passes per second, matching slotScanPhase: freeze and hold stop
-  -- the automatic scan, while scrub moves in spans per second.
-  function M.span_rate(voice_idx, fraction)
+  -- the automatic scan, while scrub moves in spans per second. frozen (nil:
+  -- the voice's freeze now) is the freeze an estimate last integrated with,
+  -- so one brought up to now after a freeze changed uses the old (#1302)
+  function M.span_rate(voice_idx, fraction, frozen)
     local slot = voice_buffer_slot(voice_idx)
     local seconds = fraction * (S.buffers[slot] and S.buffers[slot].seconds or 0)
     local rate = S.lib.positions.scrub_rate(voice_idx)
-    if seconds > 0 and not S.lib.freeze.is_frozen(voice_idx) and not S.lib.positions.scan_held(voice_idx) then
+    if frozen == nil then frozen = S.lib.freeze.is_frozen(voice_idx) end
+    if seconds > 0 and not frozen and not S.lib.positions.scan_held(voice_idx) then
       rate = rate + engine_param_value(param_id(voice_idx, "buf_scan")) / seconds
     end
     return rate
   end
 
-  -- Seconds to cross one span at the current speed, or nil while stationary.
-  function M.pass_seconds(voice_idx, fraction)
+  -- Seconds to cross one span at the current speed (frozen as span_rate
+  -- takes it), or nil while stationary.
+  function M.pass_seconds(voice_idx, fraction, frozen)
     if not valid_voice(voice_idx) or not voice_uses_buffer(voice_idx) or type(fraction) ~= "number" then return nil end
     if M.mode(voice_idx) ~= MODE.one_shot then return nil end
-    local rate = M.span_rate(voice_idx, fraction)
+    local rate = M.span_rate(voice_idx, fraction, frozen)
     if rate ~= 0 then return 1 / math.abs(rate), rate end
     return nil, 0
   end

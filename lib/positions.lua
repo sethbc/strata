@@ -103,10 +103,11 @@ return function(S)
     if S.voices[voice_idx].active then engine.setGrainParam(voice_idx - 1, name, value) end
   end
 
-  -- The glide's rate changes: bring the playhead estimate up to now at the
-  -- old rate first
+  -- The glide's rate changes: bring the playhead estimate and the one-shot
+  -- passes (#1302) up to now at the old rate first
   local function set_scrub_rate(voice_idx, rate)
     S.lib.playheads.advance(voice_idx)
+    S.lib.notes.advance_passes(voice_idx)
     glide_rate[voice_idx] = rate
     send_grain(voice_idx, "scrubRate", rate)
   end
@@ -135,12 +136,15 @@ return function(S)
   end
 
   -- The hold changes (the holders were just changed to match): bring the
-  -- playhead estimate up to now first. Every grid's hold key shows it,
-  -- whoever changed it (a grid key, the arc, a grid that left, cleanup),
-  -- and so does BUFFER's ALT ring 1 (#934)
-  local hold_estimate_errors = {}
+  -- playhead estimate and the one-shot passes (#1302) up to now first, each
+  -- contained. Every grid's hold key shows it, whoever changed it (a grid
+  -- key, the arc, a grid that left, cleanup), and so does BUFFER's ALT ring
+  -- 1 (#934)
+  local hold_estimate_errors, hold_pass_errors = {}, {}
   local function set_scan_hold(voice_idx, on)
     S.lib.ui_frame.contained_call(hold_estimate_errors, voice_idx, "scan hold estimate", S.lib.playheads.advance, voice_idx)
+    S.lib.ui_frame.contained_call(hold_pass_errors, voice_idx, "scan hold pass estimate", S.lib.notes.advance_passes,
+      voice_idx)
     scan_hold[voice_idx] = on
     send_grain(voice_idx, "scanHold", on and 1 or 0)
     grid_redraw()

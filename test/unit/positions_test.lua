@@ -612,6 +612,35 @@ test("a fling glides and decays with the friction; 100% never glides", function(
   end
 end)
 
+-- #1302: every change of the glide's rate first brings the voice's one-shot
+-- passes up to now at the old rate, as it does the playhead
+test("each glide rate change advances the one-shot passes at the old rate first (#1302)", function()
+  local context, S = buffer_voices()
+  params:set("scrub_friction", 50)
+  local seen = {}
+  local real_advance = S.lib.notes.advance_passes
+  S.lib.notes.advance_passes = function(voice)
+    if voice == 1 then seen[#seen + 1] = S.lib.positions.scrub_rate(1) end
+    return real_advance(voice)
+  end
+  context.clear_engine_calls()
+  fling(context, S, 0.1, 0.3)
+  context.clock.run_for(1)
+  S.lib.positions.jump(1, 0.5)
+  S.lib.notes.advance_passes = real_advance
+  local sends = {}
+  for _, send in ipairs(grain_calls(context, "scrubRate")) do
+    if send.voice == 0 then sends[#sends + 1] = send end
+  end
+  assert_true(#sends >= 3, "the glide started, decayed and ended")
+  assert_equal(#seen, #sends, "one advance a change")
+  for index, send in ipairs(sends) do
+    local before = index == 1 and 0 or sends[index - 1].value
+    assert_near(seen[index], before, 1e-12, "change " .. index .. " advanced at the old rate")
+  end
+  assert_equal(sends[#sends].value, 0, "the jump ended the glide")
+end)
+
 -- An error inside the glide's clock never ends it: it is printed once with
 -- its traceback and the glide runs on to its end (#517)
 test("an error inside the glide is printed once and the glide runs on to its end (#517)", function()
