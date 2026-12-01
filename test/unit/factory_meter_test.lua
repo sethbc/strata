@@ -85,6 +85,18 @@ test("a scene's log starts its running voices and names no rig command", functio
   end)
 end)
 
+test("a scene's log says whether the patterns played in the recall's second", function()
+  with_meter(function(s)
+    local _, quiet = tool("meter").log(s, 1)
+    assert_equal(quiet.steps, false, "the fixture leaves the patterns stopped")
+    pattern_clock_start()
+    -- (how many of their hits fall in that second depends on the clock's
+    -- phase, which earlier sessions in the same process move: not counted)
+    local _, playing = tool("meter").log(s, 1)
+    assert_equal(playing.steps, true, "the patterns played during the recall's second")
+  end)
+end)
+
 test("the preamble holds a loadBuffer for each slot the set names and the set's tuning", function()
   with_meter(function(s)
     local preamble = tool("meter").preamble(s)
@@ -103,7 +115,68 @@ test("the preamble holds a loadBuffer for each slot the set names and the set's 
     for _, name in ipairs(FILE_COMMANDS) do
       if name ~= "loadBuffer" then assert_equal(#named(preamble, name), 0, "no " .. name .. " in the preamble") end
     end
+    assert_equal(#named(preamble, "setSlotGain"), 0, "the fixture's slot is not normalized: the script sends it no gain")
   end)
+end)
+
+test("a normalized slot's preamble sends the gain a norns plays it at", function()
+  -- the built set, its one file normalized in set.samples.data
+  local dir = fresh_folder("normalized")
+  os.execute("cp -R " .. shell_quote(built() .. ".") .. " " .. shell_quote(dir))
+  local samples = dir .. "probe/set.samples.data"
+  local s = tool("session").open({tier = "standard"})
+  local ok, err = pcall(function()
+    local value = assert(s.S.lib.data_files.read(samples))
+    value.files["tone.wav"].normalize = true
+    assert_true(s.S.lib.data_files.write(samples, value), "written")
+  end)
+  s:close()
+  if not ok then error(err, 0) end
+  local peak = assert(tool("wav").info(FIXTURE .. "audio/tone.wav")).peak
+  s = tool("meter").open(dir, "probe", "high")
+  ok, err = pcall(function()
+    local gains = named(tool("meter").preamble(s), "setSlotGain")
+    local expected = math.min(s.S.lib.samples.SAMPLES.max_gain, 1 / peak)
+    assert_true(expected > 1, "the fixture's tone is under full scale")
+    assert_equal(#gains, 1, "one gain")
+    assert_equal(gains[1][2], 0, "slot 1")
+    assert_true(math.abs(gains[1][3] - expected) < 1e-9, "1 / the file's peak, at most the script's maximum: "
+      .. tostring(gains[1][3]) .. " for " .. expected)
+  end)
+  s:close()
+  if not ok then error(err, 0) end
+end)
+
+test("the meter's limiter level is the master's own, read from the engine source", function()
+  local file = assert(io.open(h.repo_root .. "/lib/engine/StrataEffects.sc", "r"))
+  local source = file:read("*a")
+  file:close()
+  local master = source:find("SynthDef(\\strataMaster", 1, true)
+  assert_true(master ~= nil, "the engine has \\strataMaster")
+  local level = source:match("Limiter%.ar%(sig,%s*([%d%.]+)%)", master)
+  assert_true(level ~= nil, "\\strataMaster's limiter and its level")
+  assert_equal(tool("meter").METER.limiter_level, tonumber(level))
+end)
+
+test("a work folder the meter cannot make fails with one line and no traceback", function()
+  -- a file where the command line makes its folder
+  local blocker = data_root .. "meter-probe"
+  local file = assert(io.open(blocker, "w"))
+  file:write("in the way\n")
+  file:close()
+  local lines, stderr = {}, io.stderr
+  io.stderr = {write = function(self, ...)
+    for index = 1, select("#", ...) do lines[#lines + 1] = tostring((select(index, ...))) end
+    return self
+  end}
+  local ok, status = pcall(tool("meter").main, {built(), "probe"})
+  io.stderr = stderr
+  os.remove(blocker)
+  assert_true(ok, "main returns: " .. tostring(status))
+  assert_equal(status, 1)
+  local text = table.concat(lines)
+  assert_true(text:find("meter-probe", 1, true) ~= nil, "the line names the folder: " .. text)
+  assert_equal(select(2, text:gsub("\n", "")), 1, "one line: " .. text)
 end)
 
 test("the log file round-trips: numbers as numbers, paths as quoted strings", function()
@@ -159,6 +232,30 @@ test("a result line becomes a row in dBFS, limited when the signal before the li
   row = meter.row(meter.parse_result("4 0.5 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.9"), "fourth")
   assert_true(row:find("limited", 1, true) == nil, "0.9 did not: " .. row)
   assert_equal(meter.parse_result("4 0.5 nonsense"), nil, "a line that is no result")
+end)
+
+test("a result whose ring-out stopped at its limit carries a tail mark; one without the tail fields carries none", function()
+  local meter = tool("meter")
+  -- ... then whether the ring-out stopped at its limit, the level it had
+  -- reached, and the level after the clearDelay it then sent
+  local result = meter.parse_result("2 0.5 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.5 1 0.0251189 0.001")
+  assert_true(result ~= nil, "the tail fields parse")
+  assert_true(math.abs(result.tail - 0.0251189) < 1e-9, "the level the ring-out reached")
+  assert_true(math.abs(result.cleared - 0.001) < 1e-9, "the level after the clearDelay")
+  local row = meter.row(result, "second")
+  assert_true(row:find("tail -32", 1, true) ~= nil, "0.0251 is -32 dBFS: " .. row)
+  row = meter.row(meter.parse_result("2 0.5 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.5 0 0.0001 0"), "second")
+  assert_true(row:find("tail", 1, true) == nil, "a ring-out that ended under its level: " .. row)
+  row = meter.row(meter.parse_result("2 0.5 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.5"), "second")
+  assert_true(row:find("tail", 1, true) == nil, "no tail fields: " .. row)
+end)
+
+test("a scene whose patterns played in the recall's second carries a steps mark", function()
+  local meter = tool("meter")
+  local result = meter.parse_result("1 0.5 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.5")
+  assert_true(meter.row(result, "first", {steps = true}):find("steps", 1, true) ~= nil, "the mark")
+  assert_true(meter.row(result, "first", {steps = false}):find("steps", 1, true) == nil, "none without")
+  assert_true(meter.row(result, "first"):find("steps", 1, true) == nil, "none without marks")
 end)
 
 end

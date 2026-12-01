@@ -20,6 +20,7 @@ local main_args = {...}
 if package.loaded[REGISTRY_KEY] then return package.loaded[REGISTRY_KEY] end
 
 local session = dofile(here .. "session.lua")
+local wav = dofile(here .. "wav.lua")
 
 local meter = {}
 
@@ -133,18 +134,45 @@ local function set_file(s, path)
   return file
 end
 
+-- The gain a norns plays each normalized slot at, sent by the script's own
+-- S.lib.samples.send_gain (its rule and its maximum): on a norns the slot's
+-- peaks come from the peaks file the engine writes, which the session never
+-- reads, so for the call they are the file's peak by the tool's WAV reader
+-- (files: the set's file each slot loaded, by slot from 1)
+local function send_normalized_gains(S, files)
+  local waveforms, slots = S.lib.waveforms, {}
+  for slot in pairs(files) do slots[#slots + 1] = slot end
+  table.sort(slots)
+  for _, slot in ipairs(slots) do
+    local record = S.lib.samples.settings(slot)
+    local info = record and record.normalize and wav.info(files[slot])
+    if info then
+      local real_peaks = waveforms.peaks
+      waveforms.peaks = function(asked)
+        if asked == slot then return {info.peak} end
+        return real_peaks(asked)
+      end
+      local ok, problem = pcall(S.lib.samples.send_gain, slot)
+      waveforms.peaks = real_peaks
+      if not ok then error(problem, 0) end
+    end
+  end
+end
+
 -- Every engine call from the session's start to the end of the load (the
 -- start-up's, then the load's, its first scene's recall among them), with
 -- each loadBuffer naming the set's own file and no other file or record
 -- command; then the tuning and the scale sent again, so they are there
--- whatever the set's are. Played first, it leaves the engine as the session
--- left it after the load
+-- whatever the set's are, and each normalized slot's gain. Played first, it
+-- leaves the engine as the session left it after the load, and as a norns
+-- plays the set
 function meter.preamble(s)
-  local calls, log = {}, s:engine_log(0)
+  local calls, log, files = {}, s:engine_log(0), {}
   for index = 1, s.meter.loaded do
     local call = log[index]
     if call[1] == "loadBuffer" then
       call[3] = set_file(s, call[3])
+      files[call[2] + 1] = call[3]
       calls[#calls + 1] = call
     elseif not FILE_COMMANDS[call[1]] then
       calls[#calls + 1] = call
@@ -153,6 +181,7 @@ function meter.preamble(s)
   local mark = s:mark()
   s.S.lib.tuning.send()
   s.S.lib.variation.send_scale()
+  send_normalized_gains(s.S, files)
   for _, call in ipairs(s:engine_log(mark)) do calls[#calls + 1] = call end
   return calls
 end
@@ -173,7 +202,10 @@ end
 
 -- The engine calls of a recall of scene slot from a stopped engine: every
 -- running voice stopped, the scene recalled at once, the clocks run
--- recall_seconds, the effects sent whole; no file or record command
+-- recall_seconds, the effects sent whole; no file or record command. Then
+-- {steps = whether the patterns played during that second}: meter.scd
+-- plays the block without its timing, so such a scene gets only that
+-- second's steps
 function meter.log(s, slot)
   local S = s.S
   if type(S.scenes[slot]) ~= "table" or not S.scenes[slot].populated then
@@ -184,13 +216,15 @@ function meter.log(s, slot)
     if S.voices[voice].active then toggle_voice(voice) end
   end
   recall_scene(slot, 0)
+  local steps = S.lib.sequencer.play_state() == "playing"
   s:run_for(METER.recall_seconds)
+  steps = steps or S.lib.sequencer.play_state() == "playing"
   send_globals(S)
   local log = {}
   for _, call in ipairs(s:engine_log(mark)) do
     if not FILE_COMMANDS[call[1]] then log[#log + 1] = call end
   end
-  return log
+  return log, {steps = steps}
 end
 
 ---------------------------------------------------------------------------
@@ -315,19 +349,28 @@ end
 
 -- A result line: the slot, the master's peak, the mean squares of its left
 -- and right, of each of the eight bands (of the mono sum), and the peak
--- before the master's limiter (linear, as meter.scd measured them); nil for
--- a line that is no result
+-- before the master's limiter (linear, as meter.scd measured them); then,
+-- optionally, the ring-out before the scene: 1 when it stopped at its limit
+-- (0 when the output fell under its level), the level it had reached, and
+-- the level after the clearDelay it sent then (0 when it sent none). nil
+-- for a line that is no result. A result's tail and cleared are those
+-- levels when the ring-out stopped at its limit, else nil
+local RESULT = {measures = 4 + #METER.bands + 1, tail_fields = 3}
 function meter.parse_result(line)
   local values = {}
   for word in tostring(line):gmatch("%S+") do values[#values + 1] = tonumber(word) or false end
-  if #values ~= 4 + #METER.bands + 1 then return nil end
+  if #values ~= RESULT.measures and #values ~= RESULT.measures + RESULT.tail_fields then return nil end
   for _, value in ipairs(values) do
     if value == false then return nil end
   end
   local bands = {}
   for index = 1, #METER.bands do bands[index] = values[4 + index] end
-  return {slot = values[1], peak = values[2], left = values[3], right = values[4], bands = bands,
-    before_limiter = values[#values]}
+  local result = {slot = values[1], peak = values[2], left = values[3], right = values[4], bands = bands,
+    before_limiter = values[RESULT.measures]}
+  if #values > RESULT.measures and values[RESULT.measures + 1] == 1 then
+    result.tail, result.cleared = values[RESULT.measures + 2], values[RESULT.measures + 3]
+  end
+  return result
 end
 
 local LOG10 = math.log(10)
@@ -346,15 +389,22 @@ function meter.header()
 end
 
 -- A result as a row: dBFS at the master's output (the peak, the RMS of both
--- channels, each channel's RMS, each band's RMS), then "limited" when the
--- signal before the limiter passed its level
-function meter.row(result, name)
+-- channels, each channel's RMS, each band's RMS), then its marks:
+-- "limited" when the signal before the limiter passed its level, "tail
+-- <dB>" when the ring-out before it stopped at its limit with the output
+-- still at that level (the reverb's tail may have inflated the reading;
+-- the delay's was cleared), and "steps" when marks.steps (the patterns
+-- played in the recall's second, of which the scene got only that second)
+function meter.row(result, name, marks)
   local bands = {}
   for index, mean_square in ipairs(result.bands) do bands[index] = string.format("%6s", rms_decibels(mean_square)) end
-  local limited = (result.before_limiter > METER.limiter_level) and "limited" or ""
+  local flags = {}
+  if result.before_limiter > METER.limiter_level then flags[#flags + 1] = "limited" end
+  if result.tail then flags[#flags + 1] = string.format("tail %.0f", 20 * math.log(math.max(result.tail, 1e-12)) / LOG10) end
+  if type(marks) == "table" and marks.steps then flags[#flags + 1] = "steps" end
   local text = string.format(ROW, tostring(result.slot), tostring(name or ""), decibels(result.peak),
     rms_decibels((result.left + result.right) / 2), rms_decibels(result.left), rms_decibels(result.right),
-    table.concat(bands, " "), limited)
+    table.concat(bands, " "), table.concat(flags, " "))
   return (text:gsub("%s+$", ""))
 end
 
@@ -389,7 +439,8 @@ local function take_calls(opts)
     for slot = 1, s.S.constants.NUM_SCENES do
       local scene = s.S.scenes[slot]
       if type(scene) == "table" and scene.populated then
-        found[#found + 1] = {slot = slot, name = scene.name or "", calls = meter.log(s, slot)}
+        local calls, info = meter.log(s, slot)
+        found[#found + 1] = {slot = slot, name = scene.name or "", calls = calls, steps = info.steps}
       end
     end
     return taken, found
@@ -399,24 +450,9 @@ local function take_calls(opts)
   return preamble, scenes
 end
 
-function meter.main(args)
-  local opts, why = parse_args(args)
-  if not opts then
-    io.stderr:write(why, "\n", USAGE)
-    return 2
-  end
-  local ok, preamble, scenes = pcall(take_calls, opts)
-  if not ok then
-    io.stderr:write(tostring(preamble), "\n")
-    return 1
-  end
-  if #scenes == 0 then
-    io.stderr:write("meter: the set " .. opts.key .. " has no scene\n")
-    return 1
-  end
-  local h = session.helpers()
-  local work = h.data_root .. "meter-" .. opts.key .. "/"
-  os.execute("mkdir -p " .. shell_quote(work))
+-- The engine run: the commands written into work, the launcher run with
+-- meter.scd, a row printed a scene; the exit status
+local function measure(opts, preamble, scenes, work)
   local commands, results, log = work .. "commands.txt", work .. "results.txt", work .. "launcher.txt"
   meter.write(commands, preamble, scenes)
   local repo = absolute(here .. "../../..")
@@ -444,15 +480,47 @@ function meter.main(args)
   local missing = 0
   io.write(meter.header(), "\n")
   for _, scene in ipairs(scenes) do
-    if measured[scene.slot] then io.write(meter.row(measured[scene.slot], scene.name), "\n") else missing = missing + 1 end
+    if measured[scene.slot] then
+      io.write(meter.row(measured[scene.slot], scene.name, {steps = scene.steps}), "\n")
+    else
+      missing = missing + 1
+    end
   end
-  local status = 0
   if not ran or missing > 0 then
     io.stderr:write("meter: the engine run failed", missing > 0 and (" (" .. missing .. " scenes not measured)") or "",
       "; its output:\n", read_text(log) or "(none)\n")
-    status = 1
+    return 1
   end
+  return 0
+end
+
+function meter.main(args)
+  local opts, why = parse_args(args)
+  if not opts then
+    io.stderr:write(why, "\n", USAGE)
+    return 2
+  end
+  local ok, preamble, scenes = pcall(take_calls, opts)
+  if not ok then
+    io.stderr:write(tostring(preamble), "\n")
+    return 1
+  end
+  if #scenes == 0 then
+    io.stderr:write("meter: the set " .. opts.key .. " has no scene\n")
+    return 1
+  end
+  local h = session.helpers()
+  local work = h.data_root .. "meter-" .. opts.key .. "/"
+  if not succeeded(os.execute("mkdir -p " .. shell_quote(work) .. " 2>/dev/null")) then
+    io.stderr:write("meter: cannot make the folder " .. work .. "\n")
+    return 1
+  end
+  local measured, status = pcall(measure, opts, preamble, scenes, work)
   h.remove_tree(work)
+  if not measured then
+    io.stderr:write("meter: ", (tostring(status):gsub("\n", " ")), "\n")
+    return 1
+  end
   return status
 end
 

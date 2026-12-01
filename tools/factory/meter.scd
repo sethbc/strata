@@ -20,7 +20,9 @@
 // writes and posts its result line: the slot, the peak at the master's
 // output, the mean squares of its left and right and of eight octave bands
 // (63 Hz to 8 kHz) of their mono sum, and the peak of the master's input
-// before its limiter, all linear. The calls are played in order without the
+// before its limiter, all linear, then the ring-out before it (stopped at
+// its limit or not, its level, the level after the clearDelay sent at the
+// limit). The calls are played in order without the
 // session's timing. It ends with ENGINE CHECK PASSED when every scene was
 // measured, which the launcher requires.
 (
@@ -47,6 +49,8 @@ var bandFreqs = [63, 125, 250, 500, 1000, 2000, 4000, 8000];
 // The ring-out ends when the output's level is below this (linear)
 var silence = -70.dbamp;
 var loadTimeout = 30, replyTimeout = 5, callsPerSync = 32;
+// How long after a clearDelay the output's level is read (s)
+var clearSettleSeconds = 0.5;
 // The high tier's slots, as the tool's session runs them (session.TIERS)
 var highBufferSeconds = 60;
 var context, engine, commandTable, preamble, scenes, meterValues, levelBus, levelSynth;
@@ -161,20 +165,35 @@ var stopVoices = {
     server.sync;
 };
 
-// Wait until the output is below silence, at most ringOutLimit seconds
+// Wait until the output is below silence, at most ringOutLimit seconds:
+// [whether it stopped at the limit, the output's level then]
 var ringOut = {
     var start = Main.elapsedTime, level = 1;
     while { (level > silence) and: { (Main.elapsedTime - start) < ringOutLimit } } {
         0.25.wait;
         level = (busValues.(levelBus, 1) ? [1])[0];
     };
+    [level > silence, level]
 };
 
-// One scene: its block played, listened to for seconds, its result line
+// One scene: the voices stopped, the effects rung out (at the limit, the
+// delay emptied with its own clearDelay, so its tail cannot carry over;
+// the reverb's is left to the row's tail mark), its block played, listened
+// to for seconds, its result line: the measures, then the ring-out (1 when
+// it stopped at its limit, the level it had reached, and the level
+// clearSettleSeconds after the clearDelay, 0 without one)
 var measure = { arg scene;
-    var bus = Bus.control(server, meterValues), synth, values, line;
+    var bus = Bus.control(server, meterValues), synth, values, line, tail, cleared = 0;
     stopVoices.value;
-    ringOut.value;
+    tail = ringOut.value;
+    if (tail[0]) {
+        play.([\clearDelay]);
+        server.sync;
+        clearSettleSeconds.wait;
+        cleared = (busValues.(levelBus, 1) ? [0])[0];
+        ("meter: the ring-out before scene % stopped at its % s limit at % dBFS; clearDelay sent, % dBFS % s after".format(
+            scene[\slot], ringOutLimit, tail[1].ampdb.round(0.1), cleared.ampdb.round(0.1), clearSettleSeconds)).postln;
+    };
     playAll.(scene[\calls]);
     synth = Synth(\strataMeterScene, [\in, context.out_b, \out, bus], RootNode(server), \addToTail);
     seconds.wait;
@@ -182,7 +201,8 @@ var measure = { arg scene;
     synth.free;
     bus.free;
     if (values.isNil) { fail.("no reading for scene %".format(scene[\slot])) } {
-        line = ([scene[\slot]] ++ values.collect({ arg value; value.asFloat.asStringPrec(9) })).join(" ");
+        line = ([scene[\slot]] ++ (values ++ [if (tail[0]) { 1 } { 0 }, tail[1], cleared]).collect({ arg value;
+            value.asFloat.asStringPrec(9) })).join(" ");
         File.use(resultsPath, "a", { arg file; file.write(line ++ "\n") });
         ("meter scene % %: peak % dBFS, rms % dBFS".format(scene[\slot], scene[\name], values[0].ampdb.round(0.1),
             (((values[1] + values[2]) / 2).sqrt.ampdb).round(0.1))).postln;
