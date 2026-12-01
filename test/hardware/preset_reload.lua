@@ -1,8 +1,11 @@
 -- #1272's measurement: the marked PSET's reload with 0, 8 or 16 scenes
 -- during pattern playback. The procedure is in docs/notes/lua/scenes/pset.md
--- ("Pending norns measurement"). Run from matron's REPL with Strata loaded,
--- a fresh matron for each bank and revision, after saving anything worth
--- keeping (the bank's params replace the session's):
+-- ("Pending norns measurement"). It replaces the session's patterns,
+-- params and sixteen scenes, so it runs only inside the set-aside window
+-- (tools/factory/device.sh set-aside, which keeps the player's data folder
+-- as data/strata-kept-<date>; restore after): with no strata-kept-* folder
+-- beside the data folder it refuses. Run from matron's REPL with Strata
+-- loaded, a fresh matron for each bank and revision:
 --   reload = dofile(_path.code .. "strata/test/hardware/preset_reload.lua"); reload(16)
 -- or, on a revision without this file, from a workstation:
 --   tools/factory/device.sh run lua --file test/hardware/preset_reload.lua
@@ -12,8 +15,7 @@
 -- PSET 97, 98 or 99 (refusing when that PSET exists), loads it once to set
 -- its mark, starts the patterns, times the scenes read hook over five
 -- reloads, prints one line and removes its PSET and side files (single
--- files only). Live scenes no PSET holds are kept first as a backup
--- (scenes.data.bak), as a PSET load keeps them.
+-- files only), and puts pset-last.txt back when it names the removed PSET.
 local RELOAD = {
   psets = {[0] = 97, [8] = 98, [16] = 99},  -- the bank's PSET, by its number of scenes
   reloads = 5, settle_seconds = 1, gap_seconds = 1,
@@ -22,6 +24,8 @@ local RELOAD = {
   side_suffixes = {".scenes.data", ".macros.data", ".matrix.data", ".gestures.data", ".sequences.data"},
   status = "/proc/self/status",  -- matron's own: VmHWM, its peak resident memory
   hook = "scenes",
+  kept = "^strata%-kept%-%d%d%d%d%-%d%d%-%d%d/?$",  -- device.sh set-aside's folder, beside the data folder
+  pset_last = "pset-last.txt",  -- norns' last used PSET, in the data folder
 }
 
 return function(scenes)
@@ -36,6 +40,14 @@ return function(scenes)
     index = index + 1
   end
   assert(S and S.lib and S.lib.scenes, "load Strata first")
+  local set_aside = false
+  for _, entry in ipairs(util.scandir(_path.data)) do
+    if entry:match(RELOAD.kept) then set_aside = true end
+  end
+  if not set_aside then
+    error("the data folder is not set aside: run tools/factory/device.sh set-aside first (no strata-kept-* in "
+      .. _path.data .. ")")
+  end
   local base = norns.state.data .. norns.state.shortname .. "-" .. string.format("%02d", number)
   local files = {base .. ".pset"}
   for _, suffix in ipairs(RELOAD.side_suffixes) do files[#files + 1] = base .. suffix end
@@ -47,8 +59,15 @@ return function(scenes)
     if record.name == RELOAD.hook then hook = record end
   end
   assert(hook and hook.read, "no scenes PSET hook")
-  local kept, why = S.lib.scenes.back_up_live()
-  assert(kept, "the live scenes could not be kept: " .. tostring(why))
+  -- pset-last.txt as it was (nil: none), and norns' copy of it
+  local last_path = norns.state.data .. RELOAD.pset_last
+  local last_text
+  local last_file = io.open(last_path, "r")
+  if last_file then
+    last_text = last_file:read("*a")
+    last_file:close()
+  end
+  local last_number = norns.state.pset_last
 
   local function peak_kb()
     local file = io.open(RELOAD.status, "r")
@@ -63,6 +82,22 @@ return function(scenes)
     -- the PSET's hooks delete their side files and clear a mark naming it
     if params.action_delete then pcall(params.action_delete, files[1], nil, string.format("%02d", number)) end
     for _, path in ipairs(files) do os.remove(path) end
+    -- the last used PSET never names the removed one
+    local now = io.open(last_path, "r")
+    local now_text = now and now:read("*a")
+    if now then now:close() end
+    if now_text and tonumber(now_text:match("%d+")) == number and now_text ~= last_text then
+      if last_text then
+        local restored = io.open(last_path, "w")
+        if restored then
+          restored:write(last_text)
+          restored:close()
+        end
+      else
+        os.remove(last_path)
+      end
+    end
+    if norns.state.pset_last == number then norns.state.pset_last = last_number end
   end
 
   -- the bank

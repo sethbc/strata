@@ -742,20 +742,52 @@ end)
 -- #1272's measurement
 ---------------------------------------------------------------------------
 
-test("preset_reload refuses when PSET 98 exists, and removes its own files after a run", function()
-  local context = load_strata(); finish_startup(context)
-  local S = local_value("S")
+-- preset_reload.lua loaded with print kept and /proc absent (the stubs
+-- may run where it is): returns the trial and its printed lines
+local function reload_trial(context)
   local lines = {}
   local real_open = io.open
   local env = setmetatable({
     print = function(line) lines[#lines + 1] = tostring(line); context.printed[#context.printed + 1] = tostring(line) end,
-    -- the stubs run where /proc may be: here it is absent
     io = setmetatable({ open = function(path, mode)
       if tostring(path):match("^/proc/") then return nil, "absent" end
       return real_open(path, mode)
     end }, { __index = io }),
   }, { __index = _G })
-  local trial = assert(loadfile(h.repo_root .. "/test/hardware/preset_reload.lua", "t", env))()
+  return assert(loadfile(h.repo_root .. "/test/hardware/preset_reload.lua", "t", env))(), lines
+end
+
+-- The measurements run inside the set-aside window: the bank replaces the
+-- live scenes and patterns, which are then the first run's, not the player's
+test("preset_reload refuses unless the data folder is set aside, and runs when it is", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  S.lib.scenes.save(3)
+  local trial, lines = reload_trial(context)
+  local ok, why = pcall(trial, 0)
+  assert_true(not ok and tostring(why):find("device.sh set-aside", 1, true) ~= nil, "refused: " .. tostring(why))
+  assert_true(S.scenes[3].populated, "the live scenes are left alone")
+  assert_true(not exists(norns.state.data .. "strata-97.pset"), "nothing written")
+  mkdir(context.data_dir .. "strata-kept-2026-11-30")
+  trial(0)
+  context.clock.run_for(30)
+  assert_true((lines[#lines] or ""):match("^preset reload scenes=0 ") ~= nil, "the guard passes: " .. table.concat(lines, "\n"))
+end)
+
+test("preset_reload refuses when PSET 98 exists, and removes its own files after a run", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  mkdir(context.data_dir .. "strata-kept-2026-11-30")
+  S.lib.scenes.save(3)  -- live scenes no PSET holds: never kept as a .bak, they are the first run's
+  local pset_last = norns.state.data .. "pset-last.txt"
+  write_text(pset_last, "3\n")
+  -- norns' PSET menu marks the PSET it writes as the last used
+  local write = params.write
+  params.write = function(self, filename, name)
+    write(self, filename, name)
+    write_text(pset_last, tostring(filename) .. "\n")
+  end
+  local trial, lines = reload_trial(context)
   local pset = norns.state.data .. "strata-98.pset"
   write_text(pset, "-- the player's\n")
   local ok, why = pcall(trial, 8)
@@ -765,12 +797,16 @@ test("preset_reload refuses when PSET 98 exists, and removes its own files after
   os.remove(pset)
   trial(8)
   context.clock.run_for(30)
+  params.write = write
   local line = lines[#lines] or ""
   assert_true(line:match("^preset reload scenes=8 tier=standard median_ms=[%d%.]+ hwm_before_kb=n/a hwm_after_kb=n/a$") ~= nil,
     "the measurement's line: " .. table.concat(lines, "\n"))
   for _, suffix in ipairs({ ".pset", ".scenes.data", ".macros.data", ".matrix.data", ".gestures.data", ".sequences.data" }) do
     assert_true(not exists(norns.state.data .. "strata-98" .. suffix), "strata-98" .. suffix .. " removed")
   end
+  assert_equal(file_text(pset_last), "3\n", "pset-last.txt names no removed PSET")
+  local listed = command_output("ls -a " .. shell_quote(norns.state.data))
+  assert_true(not listed:find(".bak", 1, true), "no backup left beside the data: " .. listed)
   local populated = 0
   for slot = 1, 16 do if S.scenes[slot].populated then populated = populated + 1 end end
   assert_equal(populated, 8, "the bank held 8 scenes")
