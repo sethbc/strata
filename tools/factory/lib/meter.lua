@@ -145,7 +145,15 @@ local function send_normalized_gains(S, files)
   table.sort(slots)
   for _, slot in ipairs(slots) do
     local record = S.lib.samples.settings(slot)
-    local info = record and record.normalize and wav.info(files[slot])
+    local info, why
+    if record and record.normalize then
+      info, why = wav.info(files[slot])
+      -- measured at gain 1 it would read wrong: no reading at all instead (#1335)
+      if not info then
+        error("meter: slot " .. slot .. " is normalized, but the WAV reader cannot read its file " .. tostring(files[slot])
+          .. " (" .. tostring(why) .. "), so its gain is unknown", 0)
+      end
+    end
     if info then
       local real_peaks = waveforms.peaks
       waveforms.peaks = function(asked)
@@ -451,8 +459,9 @@ local function take_calls(opts)
 end
 
 -- The engine run: the commands written into work, the launcher run with
--- meter.scd, a row printed a scene; the exit status
-local function measure(opts, preamble, scenes, work)
+-- meter.scd, a row printed a scene; the exit status. A field, so a test can
+-- keep the engine run (sclang) from starting
+function meter.measure(opts, preamble, scenes, work)
   local commands, results, log = work .. "commands.txt", work .. "results.txt", work .. "launcher.txt"
   meter.write(commands, preamble, scenes)
   local repo = absolute(here .. "../../..")
@@ -515,7 +524,7 @@ function meter.main(args)
     io.stderr:write("meter: cannot make the folder " .. work .. "\n")
     return 1
   end
-  local measured, status = pcall(measure, opts, preamble, scenes, work)
+  local measured, status = pcall(meter.measure, opts, preamble, scenes, work)
   h.remove_tree(work)
   if not measured then
     io.stderr:write("meter: ", (tostring(status):gsub("\n", " ")), "\n")

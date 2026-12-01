@@ -22,11 +22,14 @@ local function tool(name)
   return loaded[name]
 end
 
+-- An os.execute result read the same on Lua 5.3 (true) and LuaJIT (0)
+local function succeeded(status, _, code) return status == true or status == 0 or code == 0 end
+
 local folders = 0
 local function fresh_folder(name)
   folders = folders + 1
   local dir = data_root .. "factory-meter-" .. name .. "-" .. folders .. "/"
-  os.execute("mkdir -p " .. shell_quote(dir))
+  assert_true(succeeded(os.execute("mkdir -p " .. shell_quote(dir))), "made " .. dir)
   return dir
 end
 
@@ -119,10 +122,10 @@ test("the preamble holds a loadBuffer for each slot the set names and the set's 
   end)
 end)
 
-test("a normalized slot's preamble sends the gain a norns plays it at", function()
-  -- the built set, its one file normalized in set.samples.data
-  local dir = fresh_folder("normalized")
-  os.execute("cp -R " .. shell_quote(built() .. ".") .. " " .. shell_quote(dir))
+-- A copy of the built set, its one file normalized in set.samples.data
+local function normalized_copy(name)
+  local dir = fresh_folder(name)
+  assert_true(succeeded(os.execute("cp -R " .. shell_quote(built() .. ".") .. " " .. shell_quote(dir))), "copied into " .. dir)
   local samples = dir .. "probe/set.samples.data"
   local s = tool("session").open({tier = "standard"})
   local ok, err = pcall(function()
@@ -132,9 +135,14 @@ test("a normalized slot's preamble sends the gain a norns plays it at", function
   end)
   s:close()
   if not ok then error(err, 0) end
+  return dir
+end
+
+test("a normalized slot's preamble sends the gain a norns plays it at", function()
+  local dir = normalized_copy("normalized")
   local peak = assert(tool("wav").info(FIXTURE .. "audio/tone.wav")).peak
-  s = tool("meter").open(dir, "probe", "high")
-  ok, err = pcall(function()
+  local s = tool("meter").open(dir, "probe", "high")
+  local ok, err = pcall(function()
     local gains = named(tool("meter").preamble(s), "setSlotGain")
     local expected = math.min(s.S.lib.samples.SAMPLES.max_gain, 1 / peak)
     assert_true(expected > 1, "the fixture's tone is under full scale")
@@ -145,6 +153,41 @@ test("a normalized slot's preamble sends the gain a norns plays it at", function
   end)
   s:close()
   if not ok then error(err, 0) end
+end)
+
+-- #1335: a normalized file the tool's WAV reader refuses would be measured
+-- at gain 1: the run fails instead, with one line naming the slot and file
+test("a normalized file the WAV reader cannot read fails the run with one line naming the slot and the file", function()
+  local dir = normalized_copy("unreadable")
+  -- the file as a 24-bit WAV by its header: the engine (and the stub) take
+  -- it, the tool's reader (16-bit only) does not
+  local path = dir .. "probe/audio/tone.wav"
+  local file = assert(io.open(path, "rb"))
+  local bytes = file:read("*a")
+  file:close()
+  local fmt = assert(bytes:find("fmt ", 13, true), "a fmt chunk")
+  bytes = bytes:sub(1, fmt + 21) .. string.char(24, 0) .. bytes:sub(fmt + 24)
+  file = assert(io.open(path, "wb"))
+  file:write(bytes)
+  file:close()
+  assert_true(tool("wav").info(path) == nil, "the reader refuses it")
+  local meter = tool("meter")
+  local lines, stderr, measure, started = {}, io.stderr, meter.measure, false
+  io.stderr = {write = function(self, ...)
+    for index = 1, select("#", ...) do lines[#lines + 1] = tostring((select(index, ...))) end
+    return self
+  end}
+  -- the engine run never starts in a test: it would run sclang
+  meter.measure = function() started = true return 0 end
+  local ok, status = pcall(meter.main, {dir, "probe"})
+  io.stderr, meter.measure = stderr, measure
+  assert_true(not started, "the engine run never started")
+  assert_true(ok, "main returns: " .. tostring(status))
+  assert_equal(status, 1, "the run fails")
+  local text = table.concat(lines)
+  assert_equal(select(2, text:gsub("\n", "")), 1, "one line: " .. text)
+  assert_true(text:find("slot 1", 1, true) ~= nil, "it names the slot: " .. text)
+  assert_true(text:find("tone.wav", 1, true) ~= nil, "and the file: " .. text)
 end)
 
 test("the meter's limiter level is the master's own, read from the engine source", function()
