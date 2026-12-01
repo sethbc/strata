@@ -31,6 +31,8 @@ local METER = {
   default_tier = "high",
   default_seconds = 20,
   max_seconds = 600,
+  -- --runs: how many times the set may be measured, a fresh engine run each
+  max_runs = 10,
   -- the longest the effects are left to ring out between scenes (s)
   ring_out_seconds = 15,
   -- the launcher's limit: a fixed part, then each scene's listening, its
@@ -51,7 +53,7 @@ meter.METER = METER
 local FILE_COMMANDS = {loadBuffer = true, saveBuffer = true, saveBufferRequest = true, bindSaveResults = true,
   requestSaveResult = true, recordBuffer = true, stopRecord = true, clearBuffer = true, analyzeBuffer = true}
 
-local USAGE = "usage: lua tools/factory/lib/meter.lua <factory dir> <key> [--tier high|standard] [--seconds 20]\n"
+local USAGE = "usage: lua tools/factory/lib/meter.lua <factory dir> <key> [--tier high|standard] [--seconds 20] [--runs 1]\n"
 
 local function shell_quote(text) return "'" .. tostring(text):gsub("'", "'\\''") .. "'" end
 local function succeeded(status, _, code) return status == true or status == 0 or code == 0 end
@@ -398,23 +400,79 @@ function meter.header()
   return string.format(ROW, "scene", "name", "peak", "rms", "left", "right", table.concat(bands, " "), ""):gsub("%s+$", "")
 end
 
--- A result as a row: dBFS at the master's output (the peak, the RMS of both
--- channels, each channel's RMS, each band's RMS), then its marks:
--- "limited" when the signal before the limiter passed its level, "tail
--- <dB>" when the ring-out before it stopped at its limit with the output
--- still at that level (the reverb's tail may have inflated the reading;
--- the delay's was cleared), and "steps" when marks.steps (the patterns
--- played in the recall's second, of which the scene got only that second)
-function meter.row(result, name, marks)
-  local bands = {}
-  for index, mean_square in ipairs(result.bands) do bands[index] = string.format("%6s", rms_decibels(mean_square)) end
+-- A row's marks: "limited" when the signal before the limiter passed its
+-- level, "tail <dB>" when the ring-out before it stopped at its limit,
+-- never having held silence, its last reading above silence at that level
+-- (the reverb's tail may have inflated the reading; the delay's was
+-- cleared), and "steps" when marks.steps (the patterns played in the
+-- recall's second, of which the scene got only that second)
+local function flags_of(result, marks)
   local flags = {}
   if result.before_limiter > METER.limiter_level then flags[#flags + 1] = "limited" end
   if result.tail then flags[#flags + 1] = string.format("tail %.0f", 20 * math.log(math.max(result.tail, 1e-12)) / LOG10) end
   if type(marks) == "table" and marks.steps then flags[#flags + 1] = "steps" end
+  return table.concat(flags, " ")
+end
+
+local function band_columns(result)
+  local bands = {}
+  for index, mean_square in ipairs(result.bands) do bands[index] = string.format("%6s", rms_decibels(mean_square)) end
+  return table.concat(bands, " ")
+end
+
+local function band_header()
+  local bands = {}
+  for index, name in ipairs(METER.bands) do bands[index] = string.format("%6s", name) end
+  return table.concat(bands, " ")
+end
+
+-- A result as a row: dBFS at the master's output (the peak, the RMS of both
+-- channels, each channel's RMS, each band's RMS), then its marks (flags_of)
+function meter.row(result, name, marks)
   local text = string.format(ROW, tostring(result.slot), tostring(name or ""), decibels(result.peak),
     rms_decibels((result.left + result.right) / 2), rms_decibels(result.left), rms_decibels(result.right),
-    table.concat(bands, " "), table.concat(flags, " "))
+    band_columns(result), flags_of(result, marks))
+  return (text:gsub("%s+$", ""))
+end
+
+-- Several runs' results of one scene as one (--runs): the mean of each
+-- mean square (left, right, each band), low and high the mean squares of
+-- the quietest and the loudest run (both channels), the highest peak, the
+-- highest input to the limiter, the loudest tail of any run that has one,
+-- and runs, their count
+function meter.aggregate(results)
+  local count, first = #results, results[1]
+  local aggregate = {slot = first.slot, runs = count, left = 0, right = 0, bands = {}, peak = 0, before_limiter = 0}
+  for index = 1, #first.bands do aggregate.bands[index] = 0 end
+  for _, result in ipairs(results) do
+    local both = (result.left + result.right) / 2
+    aggregate.left = aggregate.left + result.left / count
+    aggregate.right = aggregate.right + result.right / count
+    for index, mean_square in ipairs(result.bands) do aggregate.bands[index] = aggregate.bands[index] + mean_square / count end
+    aggregate.low = math.min(aggregate.low or both, both)
+    aggregate.high = math.max(aggregate.high or both, both)
+    aggregate.peak = math.max(aggregate.peak, result.peak)
+    aggregate.before_limiter = math.max(aggregate.before_limiter, result.before_limiter)
+    if result.tail then aggregate.tail = math.max(aggregate.tail or 0, result.tail) end
+  end
+  return aggregate
+end
+
+local SPREAD_ROW = "%-5s %-12s %6s %6s %6s %6s %6s %6s %s  %s"
+
+-- The header of several runs' rows: rms is the runs' mean, low and high the
+-- quietest and the loudest run
+function meter.spread_header()
+  return (string.format(SPREAD_ROW, "scene", "name", "peak", "rms", "low", "high", "left", "right", band_header(), ""):gsub("%s+$", ""))
+end
+
+-- An aggregate as a row: the highest peak, the mean RMS with the quietest
+-- and the loudest run beside it, the mean left and right and bands (all
+-- dBFS), then any run's marks
+function meter.spread_row(result, name, marks)
+  local text = string.format(SPREAD_ROW, tostring(result.slot), tostring(name or ""), decibels(result.peak),
+    rms_decibels((result.left + result.right) / 2), rms_decibels(result.low), rms_decibels(result.high),
+    rms_decibels(result.left), rms_decibels(result.right), band_columns(result), flags_of(result, marks))
   return (text:gsub("%s+$", ""))
 end
 
@@ -422,8 +480,10 @@ end
 -- The command line
 ---------------------------------------------------------------------------
 
-local function parse_args(args)
-  local opts = {dir = args[1], key = args[2], tier = METER.default_tier, seconds = METER.default_seconds}
+-- The command line's arguments: {dir, key, tier, seconds, runs}, or nil and
+-- why (main then writes the usage line)
+function meter.parse_args(args)
+  local opts = {dir = args[1], key = args[2], tier = METER.default_tier, seconds = METER.default_seconds, runs = 1}
   local position = 3
   while args[position] do
     local flag, value = args[position], args[position + 1]
@@ -431,6 +491,9 @@ local function parse_args(args)
       opts.tier = value
     elseif flag == "--seconds" and tonumber(value) and tonumber(value) > 0 and tonumber(value) <= METER.max_seconds then
       opts.seconds = tonumber(value)
+    elseif flag == "--runs" and tonumber(value) and tonumber(value) % 1 == 0 and tonumber(value) >= 1
+        and tonumber(value) <= METER.max_runs then
+      opts.runs = tonumber(value)
     else
       return nil, "bad option " .. tostring(flag) .. " " .. tostring(value)
     end
@@ -466,27 +529,40 @@ function meter.timeout(scene_count, seconds)
   return METER.timeout_base + scene_count * (seconds + METER.ring_out_seconds + METER.timeout_margin)
 end
 
--- The engine run: the commands written into work, the launcher run with
--- meter.scd, a row printed a scene; the exit status. A field, so a test can
+-- The scenes a run did not measure
+local function missing_of(measured, scenes)
+  local missing = 0
+  for _, scene in ipairs(scenes) do
+    if not measured[scene.slot] then missing = missing + 1 end
+  end
+  return missing
+end
+
+-- scsynth's port: STRATA_SC_PORT, else METER.default_port
+local function port_of()
+  local port = os.getenv("STRATA_SC_PORT")
+  if not port or port == "" then port = tostring(METER.default_port) end
+  return port
+end
+
+-- One engine run: the commands written into work, the launcher run with
+-- meter.scd (its own timeout), the results read: {[slot] = result}, then
+-- nil, or the launcher's output when it failed or left a scene unmeasured.
+-- A field, so a test can
 -- keep the engine run (sclang) from starting
 function meter.measure(opts, preamble, scenes, work)
   local commands, results, log = work .. "commands.txt", work .. "results.txt", work .. "launcher.txt"
   meter.write(commands, preamble, scenes)
+  os.remove(results)
   local repo = absolute(here .. "../../..")
-  local timeout = meter.timeout(#scenes, opts.seconds)
-  local port = os.getenv("STRATA_SC_PORT")
-  if not port or port == "" then port = tostring(METER.default_port) end
   local environment = {
     "STRATA_ENGINE_CHECK_SCRIPT=" .. shell_quote(repo .. "/tools/factory/meter.scd"),
     "STRATA_ENGINE_CHECK_ONE_SCLANG=1", "STRATA_ENGINE_CHECK_AREAS=",
-    "STRATA_SC_PORT=" .. shell_quote(port), "ENGINE_CHECK_TIMEOUT=" .. math.ceil(timeout),
+    "STRATA_SC_PORT=" .. shell_quote(port_of()), "ENGINE_CHECK_TIMEOUT=" .. math.ceil(meter.timeout(#scenes, opts.seconds)),
     "STRATA_METER_COMMANDS=" .. shell_quote(commands), "STRATA_METER_RESULTS=" .. shell_quote(results),
     "STRATA_METER_SECONDS=" .. number_text(opts.seconds), "STRATA_METER_RING_OUT=" .. METER.ring_out_seconds,
     "STRATA_METER_TIER=" .. opts.tier, "QT_QPA_PLATFORM=" .. shell_quote(os.getenv("QT_QPA_PLATFORM") or "offscreen"),
   }
-  io.write(string.format("meter: %s on the %s tier, %d scenes, %s s each, scsynth on port %s\n", opts.key, opts.tier,
-    #scenes, number_text(opts.seconds), port))
-  io.flush()
   local ran = succeeded(os.execute(table.concat(environment, " ") .. " /bin/sh " .. shell_quote(repo .. "/test/run_engine_check.sh")
     .. " > " .. shell_quote(log) .. " 2>&1"))
   local measured = {}
@@ -494,25 +570,57 @@ function meter.measure(opts, preamble, scenes, work)
     local result = meter.parse_result(line)
     if result then measured[result.slot] = result end
   end
-  local missing = 0
-  io.write(meter.header(), "\n")
-  for _, scene in ipairs(scenes) do
-    if measured[scene.slot] then
-      io.write(meter.row(measured[scene.slot], scene.name, {steps = scene.steps}), "\n")
-    else
-      missing = missing + 1
+  if ran and missing_of(measured, scenes) == 0 then return measured, nil end
+  return measured, read_text(log) or "(none)\n"
+end
+
+local function report_failure(what, missing, output)
+  io.stderr:write("meter: ", what, " failed", missing > 0 and (" (" .. missing .. " scenes not measured)") or "",
+    "; its output:\n", output or "(none)\n")
+end
+
+-- The runs and their table: one run prints a row a scene as it always has
+-- (header and rows, then any failure); several print each scene's mean and
+-- spread (meter.aggregate), or stop at the first run that fails. The exit
+-- status
+local function measure_runs(opts, preamble, scenes, work)
+  io.write(string.format("meter: %s on the %s tier, %d scenes, %s s each, %sscsynth on port %s\n", opts.key, opts.tier,
+    #scenes, number_text(opts.seconds), opts.runs > 1 and (opts.runs .. " runs, ") or "", port_of()))
+  io.flush()
+  if opts.runs == 1 then
+    local measured, failure = meter.measure(opts, preamble, scenes, work)
+    io.write(meter.header(), "\n")
+    for _, scene in ipairs(scenes) do
+      if measured[scene.slot] then io.write(meter.row(measured[scene.slot], scene.name, {steps = scene.steps}), "\n") end
     end
+    local missing = missing_of(measured, scenes)
+    if failure or missing > 0 then
+      report_failure("the engine run", missing, failure)
+      return 1
+    end
+    return 0
   end
-  if not ran or missing > 0 then
-    io.stderr:write("meter: the engine run failed", missing > 0 and (" (" .. missing .. " scenes not measured)") or "",
-      "; its output:\n", read_text(log) or "(none)\n")
-    return 1
+  local runs = {}
+  for run = 1, opts.runs do
+    local measured, failure = meter.measure(opts, preamble, scenes, work)
+    local missing = missing_of(measured, scenes)
+    if failure or missing > 0 then
+      report_failure("run " .. run .. " of " .. opts.runs, missing, failure)
+      return 1
+    end
+    runs[run] = measured
+  end
+  io.write(meter.spread_header(), "\n")
+  for _, scene in ipairs(scenes) do
+    local results = {}
+    for run = 1, opts.runs do results[run] = runs[run][scene.slot] end
+    io.write(meter.spread_row(meter.aggregate(results), scene.name, {steps = scene.steps}), "\n")
   end
   return 0
 end
 
 function meter.main(args)
-  local opts, why = parse_args(args)
+  local opts, why = meter.parse_args(args)
   if not opts then
     io.stderr:write(why, "\n", USAGE)
     return 2
@@ -532,7 +640,7 @@ function meter.main(args)
     io.stderr:write("meter: cannot make the folder " .. work .. "\n")
     return 1
   end
-  local measured, status = pcall(meter.measure, opts, preamble, scenes, work)
+  local measured, status = pcall(measure_runs, opts, preamble, scenes, work)
   h.remove_tree(work)
   if not measured then
     io.stderr:write("meter: ", (tostring(status):gsub("\n", " ")), "\n")
