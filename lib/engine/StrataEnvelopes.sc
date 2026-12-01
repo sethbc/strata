@@ -104,24 +104,30 @@
     // channel when a source change stays), falling to 0 in a line over
     // fastLfoFadeSeconds, so no channel steps (#1309, #1315); the level bus
     // takes that fade too while it is on the node's own channel, so a
-    // second source change within 20 ms carries the rest of it. Never
-    // triggered, the fade is 0 and the node writes what it did before
+    // second source change within 20 ms carries the rest of it. A move also
+    // sends t_enter, from which the node's own output rises on the channel
+    // it enters in the same line, 0 to 1 (#1316; the level bus holds the
+    // ramped level). Never triggered, the fade is 0 and the ramp exactly 1,
+    // and the node writes what it did before
     addEnvelopeDefs {
         var fade = this.fastLfoFadeSeconds, sink = this.envLevelSink;
         SynthDef(\strataEnvelope, { arg out, depth = 0, attack = 0.005, decay = 0.2, sustain = 0, release = 0.2, curve = -4,
-            loop = 0, hold = 0, t_hit = 0, gate = 1, t_fade = 0;
+            loop = 0, hold = 0, t_hit = 0, gate = 1, t_fade = 0, t_enter = 0;
             var ended = LocalIn.kr(1, 1), held = sustain > 0, level = \level.kr(sink), leave = \leave.kr(sink);
-            var trigger, shape, gateEnv, carried, sig;
+            var trigger, shape, gateEnv, falling, carried, sig;
             trigger = t_hit + ((loop > 0) * ended);
             shape = EnvGen.kr(Env([0, 1, sustain, sustain, 0], [attack, decay, hold * held, release * held], curve), trigger);
             // ended: the envelope has run to its end, or has never run
             LocalOut.kr(Done.kr(shape).max(PulseCount.kr(trigger) < 1));
             gateEnv = EnvGen.kr(Env.asr(fade, 1, fade), this.openedGate(gate), doneAction: 2);
+            // a line from 1 to 0 from t_fade (a Sweep reset by it)
+            falling = (1 - Sweep.kr(t_fade, fade.reciprocal)).max(0);
             // the level channel at t_fade (read before this node writes it in
-            // the block), times a line from 1 to 0 from then (a Sweep reset by
-            // t_fade; 0 before any)
-            carried = Latch.kr(In.kr(level), t_fade) * (1 - Sweep.kr(t_fade, fade.reciprocal)).max(0);
-            sig = shape * depth.lag(fade) * gateEnv;
+            // the block) in that line; 0 before any t_fade
+            carried = Latch.kr(In.kr(level), t_fade) * falling;
+            // after a move (t_enter, with its t_fade) the output rises in the
+            // same line's complement; never moved, the factor is exactly 1
+            sig = shape * depth.lag(fade) * gateEnv * (1 - (falling * Latch.kr(1, t_enter)));
             ReplaceOut.kr(level, sig + (carried * BinaryOpUGen('==', leave, out)));
             Out.kr(out, sig);
             Out.kr(leave, carried);
@@ -203,7 +209,7 @@
         };
         state[\nodeChannels][place[\synth]] = channel;
         this.sendToSynth(place[\synth].setMsg(\gate, 1,
-            *(controls ++ (if (oldChannel != channel) { [\leave, oldChannel, \t_fade, 1] } { [] }))));
+            *(controls ++ (if (oldChannel != channel) { [\leave, oldChannel, \t_fade, 1, \t_enter, 1] } { [] }))));
     }
 
     // stopFastEnv: release the route's node (20 ms); its channel is zeroed

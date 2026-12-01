@@ -247,8 +247,8 @@ var checkOutRingWriterSize = {
 // from one run to the next), so a def that grows by more than about two
 // steps fails here, where only the worst cases' floors guarded it before
 // (docs/notes/engine/memory.md). 3.7's envelope node (\strataEnvelope, the
-// envelopes area's) is measured beside them, under 12 KB
-var modulationLimitsKB = (lfo: 9, strataScatter: 45, strataFastOffsets: 13.5, strataEnvelope: 12);
+// envelopes area's) is measured beside them, under 13 KB
+var modulationLimitsKB = (lfo: 9, strataScatter: 45, strataFastOffsets: 13.5, strataEnvelope: 13);
 var checkModulationSizes = {
     var group = Group.after(engine.processGroup), controlBus = Bus.control(server, 40);
     var shapes = [\Sine, \Tri, \Square, \Up, \Down, \Sah, \Smooth, \Drunk];
