@@ -902,6 +902,101 @@ test("rules: a first-run set with audio and the scene sequencer off breaks the f
   assert_true(names(problems, "scene sequencer"), "the sequencer named:\n" .. listed(problems))
 end)
 
+-- A toured set's fixture (#1346): four scenes, s1 to s4, built by a
+-- recipe with the sequencer off (so the build's own rules pass), then
+-- turned on in the set's lines for verify.rules. Voice 1 runs in every
+-- scene, its amp gliding (both sides running: never reported) and its
+-- type types[n] (default 1 each); voice 2 runs where runs[n] and holds
+-- amp amps[n] (default: stopped, 0.3)
+local tours = 0
+local function toured_set(spec)
+  tours = tours + 1
+  local key = "tour" .. tours
+  local lines = {'return {key = "' .. key .. '", name = "' .. key .. '", version = 1, audio = {},',
+    '  build = function(r)', '    r.set("scene_sequence_length", 4)', '    r.voice(1, true)'}
+  local glide = {0.4, 0.5, 0.45, 0.4}
+  for n = 1, 4 do
+    local runs, amp, type_index = spec.runs and spec.runs[n], spec.amps and spec.amps[n] or 0.3, spec.types and spec.types[n] or 1
+    lines[#lines + 1] = string.format('    r.set("v1_type", %d); r.set("v1_amp", %s); r.voice(2, %s); r.set("v2_amp", %s);'
+      .. ' r.scene(%d, "s%d")', type_index, glide[n], tostring(runs == true), amp, n, n)
+  end
+  lines[#lines + 1] = '  end}'
+  local recipe = recipe_file(key, table.concat(lines, "\n") .. "\n")
+  local out = fresh_folder(key .. "-out")
+  local ok, problems = tool("factory").build(recipe, {out = out})
+  assert_true(ok, "the fixture set builds with its sequencer off:\n" .. listed(problems))
+  return out, key
+end
+
+-- The set's scene sequencer turned on in its set.params
+local function tour_on(out, key)
+  local path = out .. key .. "/set.params"
+  local text, count = file_text(path):gsub('\n"scene_sequencer_enabled": 0\n', '\n"scene_sequencer_enabled": 1\n')
+  assert_equal(count, 1, "the sequencer's line turned on")
+  write_text(path, text)
+end
+
+-- verify.rules' problems that name a step of the tour
+local function tour_problems(out, key)
+  local verify = tool("verify")
+  local _, problems = verify.rules(out, key, verify.index(out))
+  local found = {}
+  for _, problem in ipairs(problems) do
+    if problem:find("tour ", 1, true) then found[#found + 1] = problem end
+  end
+  return found, problems
+end
+
+test("rules: a toured set's voice that changes type while it runs is a cut", function()
+  local out, key = toured_set({types = {1, 2, 2, 1}})
+  tour_on(out, key)
+  local found = tour_problems(out, key)
+  assert_true(names(found, 'S1 "s1" -> S2 "s2"') and names(found, "voice 1 changes type"), "the cut:\n" .. listed(found))
+  assert_true(names(found, 'S3 "s3" -> S4 "s4"'), "and the cut back:\n" .. listed(found))
+  assert_equal(#found, 2, "two cuts and nothing else:\n" .. listed(found))
+end)
+
+test("rules: a toured set's voice that drifts out on its way to stopping", function()
+  local out, key = toured_set({runs = {true, false, false, false}, amps = {0.5, 0.2, 0.2, 0.5}})
+  tour_on(out, key)
+  local found = tour_problems(out, key)
+  assert_equal(#found, 1, "one fade:\n" .. listed(found))
+  assert_true(names(found, 'S1 "s1" -> S2 "s2"') and names(found, "voice 2 runs only in S1")
+    and names(found, "v2_amp") and names(found, "0.5") and names(found, "0.2"), "the drift out:\n" .. listed(found))
+end)
+
+test("rules: a toured set's voice that sweeps in from other values", function()
+  local out, key = toured_set({runs = {false, false, true, false}, amps = {0.2, 0.2, 0.6, 0.6}})
+  tour_on(out, key)
+  local found = tour_problems(out, key)
+  assert_equal(#found, 1, "one fade:\n" .. listed(found))
+  assert_true(names(found, 'S2 "s2" -> S3 "s3"') and names(found, "voice 2 runs only in S3") and names(found, "v2_amp"),
+    "the sweep in:\n" .. listed(found))
+end)
+
+test("rules: a toured set whose resting voices hold the values they leave and return with passes", function()
+  local out, key = toured_set({runs = {true, false, true, false}, amps = {0.5, 0.5, 0.5, 0.5}})
+  tour_on(out, key)
+  local found, problems = tour_problems(out, key)
+  assert_equal(#found, 0, "no tour problem (voice 1's glide is not one):\n" .. listed(found))
+  assert_equal(#problems, 0, "the rules pass:\n" .. listed(problems))
+end)
+
+test("rules: the tour's wrap from the last scene to the first alone carries a fault", function()
+  local out, key = toured_set({runs = {false, false, false, true}, amps = {0.2, 0.6, 0.6, 0.6}})
+  tour_on(out, key)
+  local found = tour_problems(out, key)
+  assert_equal(#found, 1, "one fade:\n" .. listed(found))
+  assert_true(names(found, 'S4 "s4" -> S1 "s1"') and names(found, "voice 2 runs only in S4"), "the wrap:\n" .. listed(found))
+end)
+
+test("rules: a set whose scene sequencer is off is not checked for its tour", function()
+  local out, key = toured_set({types = {1, 2, 2, 1}, runs = {true, false, false, false}, amps = {0.5, 0.2, 0.2, 0.5}})
+  local found, problems = tour_problems(out, key)
+  assert_equal(#found, 0, "no tour problem:\n" .. listed(found))
+  assert_equal(#problems, 0, "the rules pass:\n" .. listed(problems))
+end)
+
 test("r.step clears a step's notes with an empty list", function()
   with_session({tier = "high"}, function(s)
     local r, seq = tool("recipe").helpers(s), s.S.lib.sequencer
