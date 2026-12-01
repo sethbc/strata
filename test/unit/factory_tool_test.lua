@@ -1002,6 +1002,25 @@ test("rules: a step only the previous chance takes is walked when that chance is
   assert_equal(#found, 0, "with the previous chance at 0 the step is never taken:\n" .. listed(found))
 end)
 
+test("rules: the closing line names every chance that takes a faulty step, so its advice clears the tour", function()
+  -- the backward fault of the previous chance's test, with random above 0
+  -- too: random also takes s2 -> s1, so previous at 0 alone would not clear it
+  local out, key = toured_set({runs = {false, true, false, false}, amps = {0.2, 0.6, 0.6, 0.6}, chances = {50, 25, 25}})
+  tour_on(out, key)
+  local found, problems = tour_problems(out, key)
+  assert_equal(#found, 1, "one fade:\n" .. listed(found))
+  assert_true(names(found, 'S2 "s2" -> S1 "s1" (backward, by previous)'), "labeled by the first chance:\n" .. listed(found))
+  assert_true(names(problems, "every tour problem is on a step only scene_chance_previous or scene_chance_random allows:"
+    .. " with them at 0 the forward tour is clean"), "both chances named:\n" .. listed(problems))
+  set_line(out, key, "scene_chance_previous", 0)
+  found = tour_problems(out, key)
+  assert_equal(#found, 1, "previous at 0 alone leaves random taking the step:\n" .. listed(found))
+  set_line(out, key, "scene_chance_random", 0)
+  found, problems = tour_problems(out, key)
+  assert_equal(#found, 0, "with both at 0 the tour is clean:\n" .. listed(found))
+  assert_equal(#problems, 0, "the rules pass:\n" .. listed(problems))
+end)
+
 test("rules: a step only the random chance takes is walked when that chance is above 0", function()
   -- voice 2 runs in s1 alone, parked at its 0.5 in s2 and s4 (its forward
   -- and backward neighbors) but at 0.2 in s3, which only a random draw reaches
