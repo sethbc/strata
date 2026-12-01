@@ -22,7 +22,7 @@ var routes = 16;
 var nodeCounts, groupNodes, envNodes, channel, channelBus, readChannel, readAll, placeSynth, setEnv;
 var resetEnvelopes, withOffsetsPaused, tracker, sampleHit, gateVoice, restoreVoices;
 var checkState, checkCommands, checkPlaces, checkHits, checkShape, checkUngated, checkSustainZero, checkFromLevel;
-var checkEdit, checkSourceChange, checkSourceFade, checkMoveFade, checkEnterRamp, checkHitUnchanged, checkSecondChange, checkHeldAfterEnd, checkOwnSink, checkLoop, checkLoopPeriod, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
+var checkEdit, checkSourceChange, checkSourceFade, checkMoveFade, checkEnterRamp, checkHitUnchanged, checkSecondChange, checkHeldAfterEnd, checkLateRelease, checkOwnSink, checkLoop, checkLoopPeriod, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
 
 // [synths, groups] on the server, from one /status reply
 nodeCounts = {
@@ -581,6 +581,73 @@ checkHeldAfterEnd = {
     restoreVoices.value;
 };
 
+// A held change that sclang applies late dates its route's next fade
+// window from when it was applied, not from when its release was
+// scheduled (#1340: in a late SystemClock callback, SystemClock.seconds is
+// the scheduled time). The held amp route (voice 4's destination 4,
+// sustain 0.5), every change made from a SystemClock callback as a held
+// release is: moved to voice 5 at T, then to voice 6 at T + 5 ms (held
+// until T + 21.3 ms), with the interpreter busy from T + 15 ms to T + 42
+// ms, so the held move is applied at T + 42 ms or later; then moved back
+// to voice 4 at T + 43 ms, just after the window its scheduled release
+// would have dated (T + 42.7 ms). The window must end at least
+// envChangeSeconds after the busy spell ended (before the held move could
+// go), and the third move must be held. Read right after fastModGroup,
+// the channel the held move left (voice 5's) steps from one block to the
+// next by no more than a 20 ms ramp's (the level x a block / 20 ms, with
+// 5 %): a third move applied with the late one, before the fix, stepped
+// it 0.5 in one block whenever both reached the server in one period.
+// Within 0.4 s the third move has been applied, with one node
+checkLateRelease = {
+    var block = server.options.blockSize / server.sampleRate, fade = engine.fastLfoFadeSeconds;
+    var go = { arg voice; engine.setFastEnv(0, 2, voice, 4, 1.0, 0.01, 0.01, 0.5, 0.05, -4.0, 0) };
+    var left, steady, limit, place, nodes, applied, times = ();
+    gateVoice.(2, 1, 5.0);
+    server.sync;
+    go.(4);
+    server.sync;
+    command.(\retrigger, 2, 1.0);
+    0.2.wait; server.sync;
+    left = tracker.(\strataCheckEnvStep, 5, 4, 2);
+    steady = tracker.(\strataCheckEnvStep, 4, 4, 2);
+    server.sync; 0.1.wait; server.sync;
+    steady = [steady[0], steady[1], h.readBus(steady[1])];
+    steady[0].free; steady[1].free;
+    SystemClock.sched(0.05, {
+        var start = SystemClock.seconds;
+        left[0].set(\t_reset, 1);
+        go.(5);
+        SystemClock.sched(0.005, { go.(6); times[\secondHeld] = state[\held][0].notNil; nil });
+        SystemClock.sched(0.015, {
+            var until = start + 0.042;
+            while { Main.elapsedTime < until } { };
+            times[\busyEnd] = Main.elapsedTime;
+            nil
+        });
+        SystemClock.sched(0.043, {
+            times[\window] = state[\routes][0] !? { arg each; each[\fadeUntil] };
+            go.(4);
+            times[\thirdHeld] = state[\held][0].notNil;
+            nil
+        });
+        nil
+    });
+    0.4.wait; server.sync;
+    left = h.readBus(left[1]) ++ [left[0], left[1]];
+    place = state[\routes][0]; nodes = envNodes.value.size;
+    applied = place.notNil and: { place[\channel] == channel.(4, 4) };
+    limit = steady[2][1] * block / fade * 1.05;
+    check.((times[\secondHeld] == true) and: { times[\busyEnd].notNil } and: { times[\window].notNil }
+        and: { times[\window] >= (times[\busyEnd] + engine.envChangeSeconds) } and: { times[\thirdHeld] == true }
+        and: { ((steady[2][1] - 0.5).abs < 0.01) } and: { left[0] <= limit } and: { applied } and: { nodes == 1 },
+        "envelopes: a held change applied late dates the route's next fade window from when it ran (second move held %; window ends % ms after the busy spell, at least % needed; third move held %; left channel's largest step a block % against a ramp's %; third move applied %, % node)".format(
+            times[\secondHeld], times[\window] !? { arg window; times[\busyEnd] !? { arg busyEnd; ((window - busyEnd) * 1000).round(0.01) } },
+            (engine.envChangeSeconds * 1000).round(0.01), times[\thirdHeld], left[0].round(0.0001), limit.round(0.0001), applied, nodes));
+    left[2].free; left[3].free;
+    resetEnvelopes.value;
+    restoreVoices.value;
+};
+
 // Every node writes only its own engine's channels: a second engine on the
 // server (freeze.scd's) rebuilds \strataEnvelope with its own sink as the
 // default of level and leave, and that engine's bus is freed with it. Here
@@ -906,6 +973,7 @@ if (area.isNil or: { state.isNil }) {
     checkHitUnchanged.value;
     checkSecondChange.value;
     checkHeldAfterEnd.value;
+    checkLateRelease.value;
     checkOwnSink.value;
     checkUngated.value;
     checkSustainZero.value;
