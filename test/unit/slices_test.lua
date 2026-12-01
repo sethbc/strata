@@ -1122,6 +1122,38 @@ test("a type-only recall's release of the hold splits the pass where it landed (
   assert_equal(S.lib.notes.find(1, "midi", 2), nil, "released within a step of it")
 end)
 
+-- #1334: a jump restarts the engine's scan of the own note and of every
+-- extra note (t_scanReset reaches them all) and the playhead, so it
+-- restarts the notes' passes too: each lifted slice ends within a step of
+-- S.lib.playheads.finished, forward and back. A pass is 0.5 s; the jump
+-- comes 0.15 s in; from 0.8 the rest takes 0.1 s, from 0.1 it takes 0.45 s
+for _, case in ipairs({
+  {name = "forward", from = 0, to = 0.8, silent_after = 0.1},
+  {name = "back", from = 0.5, to = 0.1, silent_after = 0.45},
+}) do
+  test("a jump " .. case.name .. " restarts the lifted one-shot slices' passes with the engine's scan (#1334)", function()
+    local context, S = sliced(2, 4, 3)
+    params:set("v1_scan_mode", 3)
+    params:set("v1_buf_pos", case.from)
+    params:set("v1_buf_scan", 1)
+    S.lib.slices.play(1, 1, note(1))
+    S.lib.slices.play(1, 2, note(2))
+    S.lib.slices.note_off(1, "midi", 1)
+    S.lib.slices.note_off(1, "midi", 2)
+    context.clock.run_for(0.15)
+    assert_equal(S.lib.notes.find(1, "midi", 2), 2, case.name .. ": the extra note plays before the jump")
+    S.lib.positions.jump(1, case.to)
+    context.clock.run_for(case.silent_after - 0.01)
+    assert_true(not S.lib.playheads.finished(1), case.name .. ": the engine's restarted scan sounds")
+    assert_equal(S.lib.notes.find(1, "midi", 2), 2, case.name .. ": the extra note plays on")
+    assert_equal(S.lib.notes.find(1, "midi", 1), 1, case.name .. ": the own note plays on")
+    context.clock.run_for(0.01 + 1 / 48 + 0.002)
+    assert_true(S.lib.playheads.finished(1), case.name .. ": the engine's level is 0")
+    assert_equal(S.lib.notes.find(1, "midi", 2), nil, case.name .. ": the extra note released within a step")
+    assert_equal(S.lib.notes.find(1, "midi", 1), nil, case.name .. ": the own note ended within a step")
+  end)
+end
+
 test("switching to wrap releases a lifted one-shot slice (#1263)", function()
   local context, S = sliced(2, 4, 3)
   params:set("v1_scan_mode", 3)

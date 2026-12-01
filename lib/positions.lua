@@ -174,10 +174,20 @@ return function(S)
     end
   end
 
+  -- A running voice's scan restarts at 0 now: t_scanReset (it reaches the
+  -- own note and every extra note, setGrainSynths), the playhead's reset
+  -- and every held one-shot pass's restart (#1334)
+  local function send_scan_restart(voice_idx)
+    send_grain(voice_idx, "t_scanReset", 1)
+    S.lib.playheads.reset(voice_idx)
+    S.lib.notes.restart_passes(voice_idx)
+  end
+
   -- Jump a buffer voice to p (0-1 of the slot). Inside its loop buf_pos
   -- becomes p's place in the loop; outside, the loop becomes the whole slot
   -- and buf_pos p. A running voice's scan restarts, the playhead estimate
-  -- too, and a glide ends. Everything but those goes through params:set
+  -- and the notes' passes too, and a glide ends. Everything but those goes
+  -- through params:set
   function M.jump(voice_idx, p)
     if not buffer_voice(voice_idx) or type(p) ~= "number" or p ~= p then return end
     p = math.max(0, math.min(1, p))
@@ -194,17 +204,15 @@ return function(S)
       params:set(param_id(voice_idx, "buf_pos"), p)
     end
     end_glide(voice_idx)
-    send_grain(voice_idx, "t_scanReset", 1)
-    S.lib.playheads.reset(voice_idx)
+    send_scan_restart(voice_idx)
   end
 
-  -- Restart a running buffer voice's scan at 0 now, and the playhead with
-  -- it: t_scanReset and the playhead's reset (3.7: a scan mode change,
+  -- Restart a running buffer voice's scan at 0 now, and the playhead and
+  -- the passes with it (send_scan_restart; 3.7: a scan mode change,
   -- lib/scan.lua; the engine's mode change never restarts the scan itself)
   function M.restart_scan(voice_idx)
     if not buffer_voice(voice_idx) then return end
-    send_grain(voice_idx, "t_scanReset", 1)
-    S.lib.playheads.reset(voice_idx)
+    send_scan_restart(voice_idx)
   end
 
   -- Set a buffer voice's loop to [a, b] (fractions, a <= b): the start, then

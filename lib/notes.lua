@@ -239,6 +239,21 @@ return function(S)
   function M.advance_passes(voice) advance_voice_passes(voice, false) end
   function M.passes_rate_changed(voice) advance_voice_passes(voice, true) end
 
+  -- #1334: a voice-wide scan restart (t_scanReset, S.lib.positions: a jump,
+  -- a scan mode change) restarts the scan of the own note and of every
+  -- extra note in the engine (setGrainSynths), so every held pass of voice
+  -- restarts now: progress 0, counted from now at the rate now
+  function M.restart_passes(voice)
+    if not whole_in(voice, 1, NUM_VOICES) then return end
+    local now = util.time()
+    for slot = 1, NOTE_SLOTS do
+      local record = slots[voice][slot]
+      if record and record.held and record.pass and not record.ends_at then
+        record.pass.progress, record.pass.at, record.pass.rate = 0, now, pass_rate(record)
+      end
+    end
+  end
+
   -- #1288: a pass ends where the engine's level does (oneShotLevel,
   -- S.lib.playheads.finished): the gate position (#1314: buf_pos with the
   -- matrix's fast offset and the note's own position as sent,
