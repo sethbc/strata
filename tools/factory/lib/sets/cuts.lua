@@ -43,9 +43,12 @@
 --   (`clear = true`), every lane back to follow and the order off, then its
 --   own steps, lanes and order. A voice a scene stops is cleared the same
 --   way, since a step starts a stopped voice when the patterns play.
--- - `halves` leaves letter B used on voice 1 in the later scenes (its bar
---   kept, the order off): the helpers have no way to make a letter unused
---   again (the report of Task 7b's fix round says what one would call).
+-- - `halves` leaves letter B on voice 1 in the later scenes, with the order
+--   off: a second bar a player can switch to, which plays nothing unless
+--   they do. The helpers have no call that makes a letter unused again.
+-- - A voice a scene stops keeps the params it last had (`voice` sets only
+--   the running ones), so a player who starts it hears the sound it had in
+--   the set; that is meant, not a leak.
 -- - Voice 4 is given the pulse type (never heard on a buffer voice) because
 --   its own, sub, has no pan for a scene to keep.
 -- - Levels: the three files are normalized (the slot's gain brings each
