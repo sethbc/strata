@@ -61,7 +61,11 @@ local function fake_device(opts)
     "destination=''; command=''",
     "for a in \"$@\"; do destination=$command; command=$a; done",
     "[ \"$destination\" = " .. shell_quote("we@" .. HOST) .. " ] || { echo 'fake ssh: not the test device' >&2; exit 97; }",
+    "[ -f " .. shell_quote(root .. "/ssh-fails") .. " ] && { echo 'fake ssh: connection refused' >&2; exit 255; }",
     "case $command in *sudo*) exit 0 ;; esac",
+    -- a test's hook, run in the home folder with the command before it
+    "[ -f " .. shell_quote(root .. "/before-remote.sh") .. " ] && ( cd " .. shell_quote(home) .. " && /bin/sh "
+      .. shell_quote(root .. "/before-remote.sh") .. " \"$command\" )",
     "cd " .. shell_quote(home) .. " && exec /bin/sh -c \"$command\"" }
   write_executable(bin .. "/ssh", ssh)
   local rsync = { "#!/bin/sh", logged[1],
@@ -77,10 +81,28 @@ local function fake_device(opts)
   write_executable(bin .. "/rsync", rsync)
   write_executable(bin .. "/git", { "#!/bin/sh", logged[1],
     "case \" $* \" in *' archive '*) exec cat " .. shell_quote(root .. "/export.tar") .. " ;; esac", "exit 1" })
-  if opts.python then
-    write_executable(bin .. "/python3", { "#!/bin/sh", logged[1], "echo 'fake reply'" })
-  end
+  -- repl.py's stand-in: prints root/repl-answer and exits with
+  -- root/repl-status (by default matron's answer to the clear: no script)
+  write_executable(bin .. "/python3", { "#!/bin/sh", logged[1], "cat " .. shell_quote(root .. "/repl-answer"),
+    "exit \"$(cat " .. shell_quote(root .. "/repl-status") .. ")\"" })
+  write_text(root .. "/repl-answer", "# script clear\nstrata-device: script=none\n")
+  write_text(root .. "/repl-status", "0")
   local device = { root = root, home = home, log = log }
+  function device.repl(answer, status)
+    write_text(root .. "/repl-answer", answer)
+    write_text(root .. "/repl-status", tostring(status or 0))
+  end
+  -- a shell script run in the home folder before each remote command,
+  -- the command as $1
+  function device.before_remote(lines) write_text(root .. "/before-remote.sh", table.concat(lines, "\n") .. "\n") end
+  function device.ssh_fails() write_text(root .. "/ssh-fails", "") end
+  -- the index of the first logged call holding text, or nil
+  function device.first_call(text)
+    for index, line in ipairs(device.calls()) do
+      if line:find(text, 1, true) then return index end
+    end
+    return nil
+  end
   -- device.sh with these arguments (each shell-quoted here), on the fake
   -- PATH with no STRATA_NORNS_HOST unless env names one; returns its output
   -- (stdout and stderr) and its exit status
@@ -175,6 +197,23 @@ test("no host is read from a tracked file", function()
   end
 end)
 
+test("a host or commit that is no plain name is refused before ssh runs", function()
+  local device = fake_device()
+  device.export({ ["strata.lua"] = "-- new" })
+  for _, host in ipairs({ "-x", "-oProxyCommand=x", "a;b", "$(id)", "we@x", "x:y" }) do
+    local output, status = device.run({ host, "restart" })
+    assert_true(status ~= 0, "host " .. host .. " refused: " .. output)
+    assert_true(output:find("not a host name", 1, true) ~= nil, "host " .. host .. ": " .. output)
+  end
+  for _, commit in ipairs({ "-x", "a;b", "$(id)", "a b" }) do
+    local output, status = device.run({ HOST, "push", commit })
+    assert_true(status ~= 0, "commit " .. commit .. " refused: " .. output)
+    assert_true(output:find("not a commit", 1, true) ~= nil, "commit " .. commit .. ": " .. output)
+  end
+  assert_true(not device.reached(), "nothing reached a device: " .. table.concat(device.calls(), "\n"))
+  assert_true(device.first_call("git ") == nil, "no export was made")
+end)
+
 test("restart restarts the norns services and nothing else", function()
   local device = fake_device()
   local _, status = device.run({ HOST, "restart" })
@@ -248,6 +287,35 @@ test("a command given a path outside the three folders fails before ssh runs", f
     assert_true(status ~= 0, "PSET " .. number .. " refused: " .. output)
     assert_true(not device.reached(), "PSET " .. number .. ": before ssh ran")
   end
+end)
+
+-- rsync reads a path holding a colon as host:path
+test("a drafts or out folder whose path holds a colon is refused before rsync runs", function()
+  local device = fake_device()
+  device.export({ ["strata.lua"] = "-- new" })
+  device.file("dust/code/strata/strata.lua", "-- old")
+  local folder = device.root .. "/a:b"
+  mkdir(folder)
+  write_text(folder .. "/index.data", h.tabutil_text({ version = 1, sets = { { key = "tide", name = "tide", version = 1 } } }))
+  local output, status = device.run({ HOST, "push", "main", "--drafts", folder })
+  assert_true(status ~= 0 and output:find("colon", 1, true) ~= nil, "drafts refused: " .. output)
+  output, status = device.run({ HOST, "pull", "5", device.root .. "/out:1" })
+  assert_true(status ~= 0 and output:find("colon", 1, true) ~= nil, "out refused: " .. output)
+  assert_true(not device.reached(), "nothing reached a device: " .. table.concat(device.calls(), "\n"))
+  assert_true(device.first_call("git ") == nil, "no export was made")
+end)
+
+test("push fails, saying so, when it cannot ask whether a draft's installed audio is there", function()
+  local device = fake_device()
+  device.export({ ["strata.lua"] = "-- new" })
+  device.file("dust/code/strata/strata.lua", "-- old")
+  device.file("dust/audio/strata/factory/tide-1/a.wav")
+  local drafts = drafts_folder(device, { { key = "tide", name = "tide", version = 1 } })
+  device.ssh_fails()
+  local output, status = device.run({ HOST, "push", "main", "--drafts", drafts })
+  assert_true(status ~= 0, output)
+  assert_true(output:find("dust/audio/strata/factory/tide-1", 1, true) ~= nil and output:find("could not", 1, true) ~= nil,
+    "names the installed copy it could not check: " .. output)
 end)
 
 ---------------------------------------------------------------------------
@@ -325,9 +393,50 @@ test("set-aside refuses when a kept folder exists", function()
   assert_equal(device.text("dust/data/strata-kept-2026-11-30/strata-01.pset"), "older")
 end)
 
+-- The REPL's line that clears the script and asks what is loaded
+local CLEAR = "[--text=norns.script.clear()"
+
+test("set-aside ends the running script through the REPL before it renames the folder", function()
+  local device = fake_device()
+  device.file("dust/data/strata/strata-01.pset", "mine")
+  local output, status = device.run({ HOST, "set-aside" })
+  assert_equal(status, 0, output)
+  local clear, rename = device.first_call(CLEAR), device.first_call("mv --")
+  assert_true(clear ~= nil and rename ~= nil and clear < rename,
+    "the clear is sent and answered before the rename: " .. table.concat(device.calls(), "\n"))
+  assert_true(device.calls()[clear]:find("[5555]", 1, true) ~= nil, "to matron")
+end)
+
+test("set-aside and restore refuse, touching nothing, when the REPL does not answer", function()
+  local device = fake_device()
+  device.file("dust/data/strata/strata-01.pset", "mine")
+  device.repl("", 3)
+  local output, status = device.run({ HOST, "set-aside" })
+  assert_true(status ~= 0 and output:find("did not answer", 1, true) ~= nil, "set-aside refused: " .. output)
+  assert_true(device.first_call("mv --") == nil and device.has("dust/data/strata/strata-01.pset"), "no rename")
+  device.file("dust/data/strata-kept-" .. today() .. "/strata-01.pset", "kept")
+  output, status = device.run({ HOST, "restore" })
+  assert_true(status ~= 0 and output:find("did not answer", 1, true) ~= nil, "restore refused: " .. output)
+  assert_true(device.first_call("rm -f") == nil and device.first_call("mv --") == nil, "no delete and no rename")
+  assert_equal(device.text("dust/data/strata/strata-01.pset"), "mine")
+end)
+
+test("set-aside and restore refuse when a script is still loaded after the clear", function()
+  local device = fake_device()
+  device.file("dust/data/strata/strata-01.pset", "mine")
+  device.repl("# script clear\nstrata-device: script=strata\n")
+  local output, status = device.run({ HOST, "set-aside" })
+  assert_true(status ~= 0 and output:find("still loaded", 1, true) ~= nil, "set-aside refused: " .. output)
+  assert_true(device.first_call("mv --") == nil, "no rename")
+  device.file("dust/data/strata-kept-" .. today() .. "/strata-01.pset", "kept")
+  output, status = device.run({ HOST, "restore" })
+  assert_true(status ~= 0 and output:find("still loaded", 1, true) ~= nil, "restore refused: " .. output)
+  assert_true(device.first_call("rm -f") == nil and device.first_call("mv --") == nil, "no delete and no rename")
+end)
+
 test("restore refuses, listing the files, when the first run's folder holds a PSET", function()
   local device = fake_device()
-  device.file("dust/data/strata-kept-2026-11-30/strata-01.pset", "mine")
+  device.file("dust/data/strata-kept-" .. today() .. "/strata-01.pset", "mine")
   device.file("dust/data/strata/scenes.data")
   device.file("dust/data/strata/factory.data")
   device.file("dust/data/strata/strata-02.pset", "saved during the check")
@@ -338,7 +447,94 @@ test("restore refuses, listing the files, when the first run's folder holds a PS
     assert_true(output:find(name, 1, true) ~= nil, "lists " .. name .. ": " .. output)
   end
   assert_equal(device.text("dust/data/strata/strata-02.pset"), "saved during the check", "nothing removed")
-  assert_equal(device.text("dust/data/strata-kept-2026-11-30/strata-01.pset"), "mine", "the kept folder stays")
+  assert_equal(device.text("dust/data/strata-kept-" .. today() .. "/strata-01.pset"), "mine", "the kept folder stays")
+end)
+
+-- Every failure after the first change names the kept folder and says to
+-- run restore again
+local function says_kept(output, kept)
+  return output:find(kept, 1, true) ~= nil and output:find("run restore again", 1, true) ~= nil
+end
+
+test("restore removes an empty first-run folder and renames the kept one back", function()
+  local device = fake_device()
+  device.file("dust/data/strata-kept-" .. today() .. "/strata-01.pset", "mine")
+  mkdir(device.home .. "/dust/data/strata")
+  local output, status = device.run({ HOST, "restore" })
+  assert_equal(status, 0, output)
+  assert_equal(device.text("dust/data/strata/strata-01.pset"), "mine")
+end)
+
+test("restore deletes by name: a file written after the listing survives, and it says so", function()
+  local device = fake_device()
+  local kept = "dust/data/strata-kept-" .. today()
+  device.file(kept .. "/strata-01.pset", "mine")
+  device.file("dust/data/strata/scenes.data", "first run")
+  device.file("dust/data/strata/factory.data")
+  -- the player saves a PSET between restore's listing and its delete
+  device.before_remote({ 'case $1 in *"rm -f"*) echo late > dust/data/strata/strata-03.pset ;; esac' })
+  local output, status = device.run({ HOST, "restore" })
+  assert_true(status ~= 0, output)
+  assert_true(says_kept(output, kept), "names the kept folder and says to run restore again: " .. output)
+  assert_equal(device.text("dust/data/strata/strata-03.pset"), "late\n", "the late file survives")
+  assert_equal(device.text(kept .. "/strata-01.pset"), "mine", "the kept folder stays")
+  for _, line in ipairs(device.calls()) do
+    assert_true(not (line:match("^rsync ") and line:find("dust/data", 1, true)), "no mirror into the data folder: " .. line)
+  end
+end)
+
+test("restore says so when the rename back fails after the delete", function()
+  local device = fake_device()
+  local kept = "dust/data/strata-kept-" .. today()
+  device.file(kept .. "/strata-01.pset", "mine")
+  device.file("dust/data/strata/scenes.data", "first run")
+  -- something makes the data folder again between the delete and the rename
+  device.before_remote({ 'case $1 in *"mv --"*) mkdir -p dust/data/strata ;; esac' })
+  local output, status = device.run({ HOST, "restore" })
+  assert_true(status ~= 0, output)
+  assert_true(says_kept(output, kept), "names the kept folder and says to run restore again: " .. output)
+  assert_equal(device.text(kept .. "/strata-01.pset"), "mine", "the kept folder stays")
+end)
+
+test("restore refuses a kept folder from an earlier day unless --kept names it", function()
+  local device = fake_device()
+  device.file("dust/data/strata-kept-2026-11-30/strata-01.pset", "older")
+  device.file("dust/data/strata/scenes.data", "weeks of the player's scenes")
+  local output, status = device.run({ HOST, "restore" })
+  assert_true(status ~= 0 and output:find("--kept 2026-11-30", 1, true) ~= nil, "refused, naming --kept: " .. output)
+  assert_equal(device.text("dust/data/strata/scenes.data"), "weeks of the player's scenes", "nothing removed")
+  assert_true(device.first_call(CLEAR) == nil, "the script is left running")
+end)
+
+test("restore --kept an earlier day lists the current files with their dates and needs --yes", function()
+  local device = fake_device()
+  local kept = "dust/data/strata-kept-2026-11-30"
+  device.file(kept .. "/strata-01.pset", "older")
+  device.file("dust/data/strata/scenes.data", "first run")
+  local output, status = device.run({ HOST, "restore", "--kept", "2026-11-30" })
+  assert_true(status ~= 0 and output:find("--yes", 1, true) ~= nil, "refused without --yes: " .. output)
+  assert_true(output:find("scenes.data", 1, true) ~= nil and output:find(today(), 1, true) ~= nil,
+    "the current files with their dates: " .. output)
+  assert_equal(device.text("dust/data/strata/scenes.data"), "first run", "nothing removed")
+  output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--yes" })
+  assert_equal(status, 0, output)
+  assert_equal(device.text("dust/data/strata/strata-01.pset"), "older", "the named kept folder is back")
+  assert_true(not device.has(kept))
+  output, status = device.run({ HOST, "restore", "--kept", "2026-13-99", "--yes" })
+  assert_true(status ~= 0, "a date that is no date is refused: " .. output)
+end)
+
+test("restore accepts the engine's peaks files, buf1.peaks to buf8.peaks", function()
+  local device = fake_device()
+  device.file("dust/data/strata-kept-" .. today() .. "/strata-01.pset", "mine")
+  for slot = 1, 8 do device.file("dust/data/strata/buf" .. slot .. ".peaks") end
+  device.file("dust/data/strata/buf9.peaks")
+  local output, status = device.run({ HOST, "restore" })
+  assert_true(status ~= 0 and output:find("buf9.peaks", 1, true) ~= nil, "buf9.peaks is no slot's: " .. output)
+  os.remove(device.home .. "/dust/data/strata/buf9.peaks")
+  output, status = device.run({ HOST, "restore" })
+  assert_equal(status, 0, output)
+  assert_equal(device.text("dust/data/strata/strata-01.pset"), "mine")
 end)
 
 test("restore removes a first run's folder and renames the kept one back", function()
@@ -353,8 +549,12 @@ test("restore removes a first run's folder and renames the kept one back", funct
   device.file("dust/data/strata/factory.data")
   device.file("dust/data/strata/performance_active.data")
   mkdir(device.home .. "/dust/data/strata/tunings")
+  write_text(device.log, "")
   output, status = device.run({ HOST, "restore" })
   assert_equal(status, 0, output)
+  local clear, delete, rename = device.first_call(CLEAR), device.first_call("rm -f"), device.first_call("mv --")
+  assert_true(clear ~= nil and delete ~= nil and rename ~= nil and clear < delete and delete < rename,
+    "the clear is sent and answered before the delete and the rename: " .. table.concat(device.calls(), "\n"))
   assert_equal(device.text("dust/data/strata/scenes.data"), "my scenes", "the kept folder is back")
   assert_equal(table.concat(device.listing("dust/data/strata"), " "), "scenes.data strata-01.pset",
     "and only it")
@@ -386,7 +586,7 @@ test("restore's list holds every file a first run on the stubs writes", function
   local written = context.data_dir .. "strata"
   assert_true(exists(written .. "/factory.data"), "the first run marked its load")
   local device = fake_device()
-  device.file("dust/data/strata-kept-2026-11-30/strata-01.pset", "mine")
+  device.file("dust/data/strata-kept-" .. today() .. "/strata-01.pset", "mine")
   mkdir(device.home .. "/dust/data")
   os.execute("cp -R " .. shell_quote(written) .. " " .. shell_quote(device.home .. "/dust/data/strata"))
   local found = device.listing("dust/data/strata")
@@ -400,7 +600,8 @@ end)
 ---------------------------------------------------------------------------
 
 test("run sends Lua to port 5555 and sclang to port 5556 through repl.py", function()
-  local device = fake_device({ python = true })
+  local device = fake_device()
+  device.repl("fake reply\n")
   local script = device.root .. "/probe.lua"
   write_text(script, "return 1\n")
   local cases = { { { "lua", "print(1)" }, "[5555] [lua]", "[--text=print(1)]" },
@@ -497,6 +698,17 @@ test("repl.py offers bus.sp.nanomsg.org, sends one text frame and prints the rep
   output, status, payload, log = run_repl("sc", { "sc", "--wait", "5", "--text=1 + 1" })
   assert_equal(status, 0, output .. log)
   assert_equal(payload, "1 + 1\27", "sclang's code ends in ESC, as maiden sends it")
+end)
+
+-- device.sh's clear waits for matron's answer line, and a REPL that sends
+-- none is a refusal
+test("repl.py --until stops at the line it names, and exits 3 when it never comes", function()
+  local output, status, _, log = run_repl("until", { "lua", "--wait", "10", "--until", "received", "--text=x" })
+  assert_equal(status, 0, output .. log)
+  assert_true(output:find("received 2 bytes", 1, true) ~= nil, output)
+  output, status, _, log = run_repl("until-missed", { "lua", "--wait", "2", "--until", "strata-device: script=",
+    "--text=x" })
+  assert_equal(status, 3, "no such line: " .. output .. log)
 end)
 
 -- matron's REPL reads a line at a time (RX_BUF_LEN, 4096 bytes) and runs
