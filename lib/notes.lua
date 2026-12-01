@@ -169,12 +169,29 @@ return function(S)
   -- The seconds a one-shot buffer voice takes to pass fraction of its
   -- slot's valid region (S.lib.scan), or nil (no one shot, or a scan of
   -- 0); lib/slices.lua reads it through M.pass_seconds
-  local function pass_seconds(voice, fraction, frozen)
-    local seconds, rate = S.lib.scan.pass_seconds(voice, fraction, frozen)
+  local function pass_seconds(voice, fraction)
+    local seconds, rate = S.lib.scan.pass_seconds(voice, fraction)
     if finite(seconds) and seconds > 0 then return seconds, rate or 1 / seconds end
     return nil, rate
   end
   M.pass_seconds = pass_seconds
+
+  -- The span a pass crosses, as the engine has it (slotSpan): its region,
+  -- cut at the valid region's end (region_span), else the loop the engine
+  -- has now, which a loop edit or an offset on it changes (#1302)
+  local function pass_span(record)
+    local span = record.pass.region_span
+    if span then return span end
+    local prefix = "v" .. record.voice .. "_"
+    local start = util.clamp(engine_param_value(prefix .. "loop_start"), 0, 1)
+    return math.min(util.clamp(engine_param_value(prefix .. "loop_length"), 0, 1), 1 - start)
+  end
+
+  -- The pass's signed rate now, spans a second (nil out of one shot)
+  local function pass_rate(record)
+    local _, rate = pass_seconds(record.voice, pass_span(record))
+    return rate
+  end
 
   -- Explicit durations use wall time. A buffer pass measures movement, so
   -- freezing, holding or changing the scan speed also changes its end.
@@ -182,46 +199,45 @@ return function(S)
     record.ends_at = played.to_end and now + played.to_end or nil
     record.pass = nil
     if record.ends_at or not voice_uses_buffer(record.voice) or (record.slot == 1 and not played.hold_to_end) then return end
-    local fraction = played.region and played.region[2] or params:get("v" .. record.voice .. "_loop_length")
-    local _, rate = pass_seconds(record.voice, fraction)
-    if rate ~= nil then
-      record.pass = {fraction = fraction, progress = 0, at = now, moved = rate ~= 0,
-        was_frozen = S.lib.freeze.is_frozen(record.voice)}
+    local region = played.region
+    record.pass = {region_span = region and math.min(region[2], 1 - region[1]) or nil, progress = 0, at = now}
+    local rate = pass_rate(record)
+    if rate == nil then
+      record.pass = nil
+    else
+      record.pass.moved, record.pass.rate = rate ~= 0, rate
     end
   end
 
-  -- #1302: bring a pass's progress up to now at the rate it had since the
-  -- last time, then note the freeze now. frozen (nil: the freeze now) is
-  -- the freeze that time was in: a freeze's hook, which runs after the
-  -- change, passes the one the pass last saw (a hold or a glide brings it
-  -- up before its change). Returns the rate now (nil out of one shot)
-  local function advance_pass(record, now, frozen)
+  -- #1302: bring a pass's progress up to now, then keep the rate now. With
+  -- stored, the time since counts at the rate the pass last saw (a change's
+  -- notice, S.lib.scan.rate_changed, comes after the change), else at the
+  -- rate now. Returns the rate now (nil out of one shot)
+  local function advance_pass(record, now, stored)
     local pass = record.pass
-    local _, rate = pass_seconds(record.voice, pass.fraction, frozen)
+    local current = pass_rate(record)
+    local rate = current
+    if stored then rate = pass.rate end
     if rate then pass.progress = pass.progress + math.max(0, now - pass.at) * rate end
-    pass.at = math.max(now, pass.at)
-    pass.was_frozen = S.lib.freeze.is_frozen(record.voice)
-    local _, current = pass_seconds(record.voice, pass.fraction)
+    pass.at, pass.rate = math.max(now, pass.at), current
     return current
   end
 
-  -- #1302: every held pass of voice brought up to now (advance_pass), before
-  -- the scan hold or the glide's rate changes (S.lib.positions, beside
-  -- S.lib.playheads.advance) and, with the freeze each last saw, at a
-  -- freeze's change (the hook below: at_freeze true)
-  local function advance_voice_passes(voice, at_freeze)
+  -- #1302: every held pass of voice brought up to now (advance_pass): at
+  -- the rate now before the scan hold or the glide's rate changes
+  -- (S.lib.positions, beside S.lib.playheads.advance), at the rate each last
+  -- saw after any change of the voice's scan rate (passes_rate_changed,
+  -- from S.lib.scan.rate_changed)
+  local function advance_voice_passes(voice, stored)
     if not whole_in(voice, 1, NUM_VOICES) then return end
     local now = util.time()
     for slot = 1, NOTE_SLOTS do
       local record = slots[voice][slot]
-      if record and record.held and record.pass and not record.ends_at then
-        local frozen  -- nil: the freeze now
-        if at_freeze then frozen = record.pass.was_frozen end
-        advance_pass(record, now, frozen)
-      end
+      if record and record.held and record.pass and not record.ends_at then advance_pass(record, now, stored) end
     end
   end
   function M.advance_passes(voice) advance_voice_passes(voice, false) end
+  function M.passes_rate_changed(voice) advance_voice_passes(voice, true) end
 
   -- #1288: a pass ends where the engine's level does (oneShotLevel,
   -- S.lib.playheads.finished): the voice's buf_pos + the progress strictly
@@ -246,7 +262,7 @@ return function(S)
     if not record.hold_to_end then return false end
     local pass = record.pass
     if not pass or pass.moved then return true end
-    local _, rate = pass_seconds(record.voice, pass.fraction)
+    local rate = pass_rate(record)
     if rate and rate ~= 0 then pass.moved = true end
     return pass.moved
   end
@@ -1195,10 +1211,6 @@ return function(S)
   function M.recall_switched(voice)
     if whole_in(voice, 1, NUM_VOICES) and S.voices[voice].active and frozen_synth(voice) then cut_extras(voice) end
   end
-
-  -- #1302: a freeze's change brings the voice's passes up to now at the
-  -- freeze they last saw (a hook of its own: each is contained)
-  S.register_freeze_change(function(voice) advance_voice_passes(voice, true) end)
 
   -- A synth voice's freeze: its reference taken, its extra notes cut and
   -- forgotten (their sound is in the frozen ring); scaleNote resent (the

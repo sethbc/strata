@@ -182,16 +182,23 @@ return function(S)
   -- Record the value as sent, and when it reaches the engine count its
   -- messages and run the param's engine call (none when the value already
   -- went in a start's own messages)
+  -- #1302: the value stored, the scan hears of a change it reads
+  local function store_value(param_id, value)
+    local changed = S.engine_param_values[param_id] ~= value
+    S.engine_param_values[param_id] = value
+    if changed and S.lib.scan then S.lib.scan.engine_value_changed(param_id) end
+  end
+
   local function deliver(param_id, value, already_sent)
     local messages = engine_messages(param_id)
     if messages == 0 then
-      S.engine_param_values[param_id] = value
+      store_value(param_id, value)
       local sender = not_engine[param_id] and S.engine_senders[param_id]
       if sender and not already_sent then sender(value) end
       return
     end
     budget.sent = budget.sent + messages
-    S.engine_param_values[param_id] = value
+    store_value(param_id, value)
     local sender = S.engine_senders[param_id]
     if sender and not already_sent then sender(value) end
   end

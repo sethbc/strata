@@ -951,6 +951,99 @@ for _, stop in ipairs({"freeze", "hold"}) do
   end)
 end
 
+-- #1302 (fix round 1): every other change of the scan's rate splits the pass
+-- where it landed too, and the playhead with it. The slices move at 2 spans
+-- a second for 0.1 s, the clock stalls 0.2 s (0.6 of the pass gone), and
+-- the change halves the rate: the last 0.4 takes 0.4 s
+local function clock_tempo() return 60 / local_value("S").lib.params_setup.beat_seconds_now() end
+for _, case in ipairs({
+  {name = "a scan edit", change = function() params:set("v1_buf_scan", 0.5) end},
+  -- the matrix's and the LFOs' path: an extra offset, then the param's send
+  {name = "an offset on the scan", change = function(S)
+    S.lib.engine_sync.set_extra_offset("test", "v1_buf_scan", -0.5)
+    send_param_to_engine("v1_buf_scan", params:get("v1_buf_scan"))
+  end},
+  -- a file at twice the clock's tempo: stretch halves the scan
+  {name = "a follow change", setup = function(S)
+    local tempo = clock_tempo()
+    S.lib.samples.tempo = function() return 2 * tempo end
+  end, change = function() params:set("v1_follow", 2) end},
+  -- a following voice whose clock halves its tempo (its next step settles)
+  {name = "a tempo change", setup = function(S)
+    local tempo = clock_tempo()
+    S.lib.samples.tempo = function() return tempo end
+    params:set("v1_follow", 2)
+  end, change = function() params:set("clock_tempo", clock_tempo() / 2) end},
+}) do
+  test(case.name .. " in a stalled clock splits the pass where it landed (#1302)", function()
+    local context, S = sliced(2, 4, 3)
+    params:set("v1_scan_mode", 3)
+    params:set("v1_buf_scan", 1)
+    if case.setup then case.setup(S) end
+    S.lib.slices.play(1, 1, note(1))
+    S.lib.slices.play(1, 2, note(2))
+    context.clock.run_for(0.1)
+    context.set_time(util.time() + 0.2)  -- no step runs: the clock stalls
+    case.change(S)
+    context.clock.run_for(0.38)
+    assert_true(not S.lib.playheads.finished(1), case.name .. ": the engine sounds")
+    assert_equal(S.lib.notes.find(1, "midi", 2), 2, case.name .. ": inside its last 0.4 s")
+    context.clock.run_for(0.02 + 1 / 48 + 0.002)
+    assert_true(S.lib.playheads.finished(1), case.name .. ": the engine's level is 0")
+    assert_equal(S.lib.notes.find(1, "midi", 2), nil, case.name .. ": released within a step of it")
+    assert_equal(S.lib.notes.find(1, "midi", 1), nil, case.name .. ": the own note too")
+  end)
+end
+
+-- #1302 (fix round 1): a pass over the loop (a plain extra note on a
+-- one-shot voice) follows the loop the engine has: its length changes the
+-- span, so the rate. The whole 2 s slot at scan 1 is 0.5 spans a second:
+-- 0.2 s, then a stall of 0.6 s (0.4 gone), then the loop halves, 1 span a
+-- second: the last 0.6 takes 0.6 s
+test("a loop length change in a stalled clock splits a loop pass where it landed (#1302)", function()
+  local context, S = sliced(2)
+  params:set("v1_scan_mode", 3)
+  params:set("v1_buf_scan", 1)
+  S.lib.notes.play(1, {owner = "midi", key = 1, pitch = 60, velocity = 0.5, set_own = function() end})
+  S.lib.notes.play(1, {owner = "midi", key = 2, pitch = 64, velocity = 0.5, set_own = function() end})
+  assert_equal(S.lib.notes.find(1, "midi", 2), 2, "an extra note")
+  context.clock.run_for(0.2)
+  context.set_time(util.time() + 0.6)
+  params:set("v1_loop_length", 0.5)
+  context.clock.run_for(0.58)
+  assert_true(not S.lib.playheads.finished(1), "the engine sounds")
+  assert_equal(S.lib.notes.find(1, "midi", 2), 2, "inside its last 0.6 s")
+  context.clock.run_for(0.02 + 1 / 48 + 0.002)
+  assert_true(S.lib.playheads.finished(1), "the engine's level is 0")
+  assert_equal(S.lib.notes.find(1, "midi", 2), nil, "released within a step of it")
+end)
+
+-- #1302 (fix round 1): a recall that changes only a running buffer voice's
+-- type clears the hold (no grain restarts): the stall before it counts as
+-- held. 0.1 s at 2 spans a second, the hold, a stall of 0.2 s, the recall:
+-- the last 0.8 takes 0.4 s
+test("a type-only recall's release of the hold splits the pass where it landed (#1302)", function()
+  local context, S = sliced(2, 4, 3)
+  params:set("v1_scan_mode", 3)
+  params:set("v1_buf_scan", 1)
+  capture_scene(1)  -- the voice's first type
+  params:set("v1_type", 2)
+  S.lib.slices.play(1, 1, note(1))
+  S.lib.slices.play(1, 2, note(2))
+  context.clock.run_for(0.1)
+  S.lib.positions.hold_scan(1, true, "grid:1")
+  context.set_time(util.time() + 0.2)
+  recall_scene(1, 0)
+  assert_equal(params:get("v1_type"), 1, "the recall's type")
+  assert_true(not S.lib.positions.scan_held(1), "the recall let go of the hold")
+  context.clock.run_for(0.38)
+  assert_true(not S.lib.playheads.finished(1), "the engine sounds")
+  assert_equal(S.lib.notes.find(1, "midi", 2), 2, "inside its last 0.4 s")
+  context.clock.run_for(0.02 + 1 / 48 + 0.002)
+  assert_true(S.lib.playheads.finished(1), "the engine's level is 0")
+  assert_equal(S.lib.notes.find(1, "midi", 2), nil, "released within a step of it")
+end)
+
 test("switching to wrap releases a lifted one-shot slice (#1263)", function()
   local context, S = sliced(2, 4, 3)
   params:set("v1_scan_mode", 3)
