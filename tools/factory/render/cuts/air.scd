@@ -15,7 +15,11 @@ var cycle = 1 / seconds;  // every frequency is a whole multiple of this
 // A minor: A2 E3 A3 C4 E4 G4 A4 (MIDI), each partial a pair a cycle or two
 // apart, so they beat slowly
 var notes = [45, 52, 57, 60, 64, 67, 69];
-var partialLevel = 0.09, noiseLevel = 0.1;
+// The peak by construction: each side sums 14 partials of at most
+// partialLevel (each swell is 0..1) and the noise, clipped to ±1 before
+// noiseLevel, so 14 × 0.055 + 0.1 = 0.87, under -1 dBFS (0.891) whatever
+// the phases and swells do
+var partialLevel = 0.055, noiseLevel = 0.1;
 var whole, partials, def;
 
 whole = { |freq| (freq / cycle).round * cycle };
@@ -41,7 +45,7 @@ def = SynthDef(\cutsAir, {
 			// each swell 0..1, at a whole number of cycles in 12 s
 			SinOsc.ar(p[0], p[1]) * (SinOsc.ar(p[2], p[3]) * 0.5 + 0.5)
 		}.sum;
-		var air = BPF.ar(WhiteNoise.ar, 2600, 0.6) + (BPF.ar(WhiteNoise.ar, 5200, 0.8) * 0.5);
+		var air = (BPF.ar(WhiteNoise.ar, 2600, 0.6) + (BPF.ar(WhiteNoise.ar, 5200, 0.8) * 0.5)).clip2(1);
 		(tones * partialLevel) + (air * window * noiseLevel)
 	};
 	Out.ar(0, sides);
