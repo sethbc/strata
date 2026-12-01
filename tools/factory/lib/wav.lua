@@ -3,6 +3,7 @@
 -- WAV holds and its peak. Loaded with dofile (the tool and the tests):
 --   local wav = dofile("tools/factory/lib/wav.lua")
 --   wav.info(path) -> {channels, rate, bits, frames, peak} | nil, reason
+--   wav.samples(path, first_frame, count) -> {{left, right}, ...} | nil, reason
 -- peak is linear, the largest absolute sample over full scale (32768).
 -- string.unpack on Lua 5.3 (the tool's); byte arithmetic where there is
 -- none (LuaJIT, which the test suites also run on)
@@ -69,7 +70,8 @@ local function chunks(bytes)
   return fmt, data
 end
 
-function wav.info(path)
+-- A 16-bit PCM WAV's channels, rate, bits and data chunk, or nil and why
+local function open_pcm(path)
   local file, problem = io.open(path, "rb")
   if not file then return nil, "cannot open: " .. tostring(problem) end
   local bytes = file:read("*a") or ""
@@ -85,14 +87,45 @@ function wav.info(path)
   if format ~= PCM then return nil, "not PCM (format " .. format .. ")" end
   if bits ~= BITS then return nil, "not 16-bit (" .. bits .. " bits)" end
   if channels < 1 then return nil, "no channels" end
-  local samples = math.floor(#data / 2)
+  return { channels = channels, rate = rate, bits = bits, data = data }
+end
+
+function wav.info(path)
+  local pcm, reason = open_pcm(path)
+  if not pcm then return nil, reason end
+  local samples = math.floor(#pcm.data / 2)
   return {
-    channels = channels,
-    rate = rate,
-    bits = bits,
-    frames = math.floor(samples / channels),
-    peak = largest_sample(data, samples) / FULL_SCALE,
+    channels = pcm.channels,
+    rate = pcm.rate,
+    bits = pcm.bits,
+    frames = math.floor(samples / pcm.channels),
+    peak = largest_sample(pcm.data, samples) / FULL_SCALE,
   }
+end
+
+-- `count` frames from frame `first_frame` on (0-based), each a list of its
+-- channels' samples over full scale (-1 to under 1); fewer where the file
+-- ends first. nil and why for a file wav.info refuses or a negative first frame
+function wav.samples(path, first_frame, count)
+  if type(first_frame) ~= "number" or first_frame < 0 or type(count) ~= "number" or count < 0 then
+    return nil, "not a frame range: " .. tostring(first_frame) .. ", " .. tostring(count)
+  end
+  local pcm, reason = open_pcm(path)
+  if not pcm then return nil, reason end
+  local channels = pcm.channels
+  local total = math.floor(#pcm.data / 2 / channels)
+  local frames = {}
+  for frame = first_frame, math.min(first_frame + count, total) - 1 do
+    local values = {}
+    for channel = 1, channels do
+      local at = (frame * channels + channel - 1) * 2 + 1
+      local value = unsigned(pcm.data, at, 2)
+      if value >= FULL_SCALE then value = value - 2 * FULL_SCALE end
+      values[channel] = value / FULL_SCALE
+    end
+    frames[#frames + 1] = values
+  end
+  return frames
 end
 
 return wav
