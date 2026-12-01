@@ -1,0 +1,128 @@
+-- #1272's measurement: the marked PSET's reload with 0, 8 or 16 scenes
+-- during pattern playback. The procedure is in docs/notes/lua/scenes/pset.md
+-- ("Pending norns measurement"). Run from matron's REPL with Strata loaded,
+-- a fresh matron for each bank and revision, after saving anything worth
+-- keeping (the bank's params replace the session's):
+--   reload = dofile(_path.code .. "strata/test/hardware/preset_reload.lua"); reload(16)
+-- or, on a revision without this file, from a workstation:
+--   tools/factory/device.sh run lua --file test/hardware/preset_reload.lua
+--   tools/factory/device.sh run lua --wait 20 "strata_file(16)"
+-- It builds the bank (seven voices, four three-note steps a 16-step
+-- pattern, voice 1's grain size varied between the scenes), saves it as
+-- PSET 97, 98 or 99 (refusing when that PSET exists), loads it once to set
+-- its mark, starts the patterns, times the scenes read hook over five
+-- reloads, prints one line and removes its PSET and side files (single
+-- files only). Live scenes no PSET holds are kept first as a backup
+-- (scenes.data.bak), as a PSET load keeps them.
+local RELOAD = {
+  psets = {[0] = 97, [8] = 98, [16] = 99},  -- the bank's PSET, by its number of scenes
+  reloads = 5, settle_seconds = 1, gap_seconds = 1,
+  steps = {1, 5, 9, 13}, chord = {0, 2, 4},  -- each voice's four steps, each three scale degrees
+  grain_size = {low = 0.05, step = 0.025},  -- voice 1's grain size in scene n: low + (n - 1) * step
+  side_suffixes = {".scenes.data", ".macros.data", ".matrix.data", ".gestures.data", ".sequences.data"},
+  status = "/proc/self/status",  -- matron's own: VmHWM, its peak resident memory
+  hook = "scenes",
+}
+
+return function(scenes)
+  local number = RELOAD.psets[scenes]
+  assert(number, "choose 0, 8 or 16 scenes")
+  local S
+  local index = 1
+  while true do
+    local name, value = debug.getupvalue(init, index)
+    if not name then break end
+    if name == "S" then S = value; break end
+    index = index + 1
+  end
+  assert(S and S.lib and S.lib.scenes, "load Strata first")
+  local base = norns.state.data .. norns.state.shortname .. "-" .. string.format("%02d", number)
+  local files = {base .. ".pset"}
+  for _, suffix in ipairs(RELOAD.side_suffixes) do files[#files + 1] = base .. suffix end
+  for _, path in ipairs(files) do
+    if util.file_exists(path) then error("PSET " .. number .. " exists (" .. path .. "): move it aside first") end
+  end
+  local hook
+  for _, record in ipairs(S.registry.pset_hooks) do
+    if record.name == RELOAD.hook then hook = record end
+  end
+  assert(hook and hook.read, "no scenes PSET hook")
+  local kept, why = S.lib.scenes.back_up_live()
+  assert(kept, "the live scenes could not be kept: " .. tostring(why))
+
+  local function peak_kb()
+    local file = io.open(RELOAD.status, "r")
+    if not file then return "n/a" end
+    local text = file:read("*a") or ""
+    file:close()
+    return text:match("VmHWM:%s*(%d+)%s*kB") or "n/a"
+  end
+
+  local function remove_files()
+    os.remove(files[1])
+    -- the PSET's hooks delete their side files and clear a mark naming it
+    if params.action_delete then pcall(params.action_delete, files[1], nil, string.format("%02d", number)) end
+    for _, path in ipairs(files) do os.remove(path) end
+  end
+
+  -- the bank
+  pattern_clock_stop()
+  local sequencer = S.lib.sequencer
+  local level = S.constants.MAX_STEP_LEVEL
+  for voice = 1, S.constants.NUM_VOICES do
+    for step = 1, S.constants.PATTERN_LENGTH do
+      sequencer.set_level(voice, step, 0)
+      sequencer.set_step_attr(voice, step, "notes", nil)
+    end
+    for _, step in ipairs(RELOAD.steps) do
+      sequencer.set_level(voice, step, level)
+      sequencer.set_step_attr(voice, step, "notes", RELOAD.chord)
+    end
+  end
+  for slot = 1, S.constants.NUM_SCENES do
+    S.scenes[slot] = {name = "", populated = false, data = {}}
+  end
+  S.current_scene = 0  -- no scene
+  for slot = 1, scenes do
+    params:set("v1_grain_size", RELOAD.grain_size.low + (slot - 1) * RELOAD.grain_size.step)
+    S.lib.scenes.save(slot)
+  end
+  local written, failure = xpcall(function()
+    params:write(number, "preset reload " .. scenes)
+    params:read(number)  -- loaded once: the mark is set
+    pattern_clock_start()
+  end, debug.traceback)
+  if not written then
+    pattern_clock_stop()
+    remove_files()
+    error(failure)
+  end
+
+  return clock.run(function()
+    local original = hook.read
+    local times = {}
+    local ok, problem = xpcall(function()
+      clock.sleep(RELOAD.settle_seconds)
+      local before = peak_kb()
+      hook.read = function(...)
+        local start = util.time()
+        original(...)
+        times[#times + 1] = (util.time() - start) * 1000
+      end
+      for _ = 1, RELOAD.reloads do
+        params:read(number)
+        clock.sleep(RELOAD.gap_seconds)
+      end
+      hook.read = original
+      local after = peak_kb()
+      assert(#times == RELOAD.reloads, "the scenes hook ran " .. #times .. " times in " .. RELOAD.reloads .. " reloads")
+      table.sort(times)
+      print(string.format("preset reload scenes=%d tier=%s median_ms=%.2f hwm_before_kb=%s hwm_after_kb=%s",
+        scenes, tostring(S.performance.tier), times[math.ceil(#times / 2)], before, after))
+    end, debug.traceback)
+    hook.read = original
+    pattern_clock_stop()
+    remove_files()
+    if not ok then error(problem) end
+  end)
+end

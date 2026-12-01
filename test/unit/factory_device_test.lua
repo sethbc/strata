@@ -1,0 +1,571 @@
+-- test/unit/factory_device_test.lua
+-- The device helper (4.0 design §6, plan Task 6): tools/factory/device.sh
+-- and tools/factory/repl.py, and #1272's measurement,
+-- test/hardware/preset_reload.lua. No test reaches a device: device.sh runs
+-- on a PATH whose first folder holds a fake ssh, rsync and git (and, for
+-- `run`, python3), each logging its arguments; the fake ssh runs the remote
+-- command in a folder standing for the device's home (never a sudo
+-- command), the fake rsync passes its arguments to the real rsync with the
+-- device's host replaced by that folder, and the fake git answers `archive`
+-- with a tar made here. repl.py is run against a WebSocket server of this
+-- file's own on 127.0.0.1. See docs/notes/tools/factory-device.md.
+-- Run alone: lua test/run.lua factory_device
+
+return function(h)
+local test, assert_true, assert_equal = h.test, h.assert_true, h.assert_equal
+local load_strata, local_value, finish_startup = h.load_strata, h.local_value, h.finish_startup
+local write_text, file_text, data_root, shell_quote = h.write_text, h.file_text, h.data_root, h.shell_quote
+
+-- The host every fake answers to: no real host's name
+local HOST = "test-device"
+
+local function command_output(command)
+  local pipe = assert(io.popen(command))
+  local output = pipe:read("*a")
+  pipe:close()
+  return output
+end
+
+local repo = command_output("cd " .. shell_quote(h.repo_root) .. " && pwd"):gsub("%s+$", "")
+local DEVICE = repo .. "/tools/factory/device.sh"
+local REPL = repo .. "/tools/factory/repl.py"
+
+local function real_tool(name)
+  local path = command_output("command -v " .. name .. " 2>/dev/null"):gsub("%s+$", "")
+  assert_true(path:sub(1, 1) == "/", "the device tests need " .. name .. " on PATH")
+  return path
+end
+
+local function exists(path) return os.execute("test -e " .. shell_quote(path)) == true or false end
+local function mkdir(path) os.execute("mkdir -p " .. shell_quote(path)) end
+
+local function write_executable(path, lines)
+  write_text(path, table.concat(lines, "\n") .. "\n")
+  os.execute("chmod +x " .. shell_quote(path))
+end
+
+-- A fake device of its own: root/home (the device's home folder),
+-- root/bin (the fakes), root/log.txt (each fake's call, one line:
+-- "<tool> [arg] [arg] ..."), root/export.tar (git archive's answer)
+local devices = 0
+local function fake_device(opts)
+  opts = opts or {}
+  devices = devices + 1
+  local root = data_root .. "device-" .. devices
+  local home, bin, log = root .. "/home", root .. "/bin", root .. "/log.txt"
+  mkdir(home); mkdir(bin)
+  write_text(log, "")
+  local logged = { "{ printf '%s' \"$(basename \"$0\")\"; for a in \"$@\"; do printf ' [%s]' \"$a\"; done; printf '\\n'; } >> "
+    .. shell_quote(log) }
+  local ssh = { "#!/bin/sh", logged[1],
+    "destination=''; command=''",
+    "for a in \"$@\"; do destination=$command; command=$a; done",
+    "[ \"$destination\" = " .. shell_quote("we@" .. HOST) .. " ] || { echo 'fake ssh: not the test device' >&2; exit 97; }",
+    "case $command in *sudo*) exit 0 ;; esac",
+    "cd " .. shell_quote(home) .. " && exec /bin/sh -c \"$command\"" }
+  write_executable(bin .. "/ssh", ssh)
+  local rsync = { "#!/bin/sh", logged[1],
+    "prefix=" .. shell_quote("we@" .. HOST .. ":"),
+    "n=$#",
+    "while [ $n -gt 0 ]; do",
+    "  a=$1; shift; n=$((n - 1))",
+    "  case $a in \"$prefix\"*) a=" .. shell_quote(home .. "/") .. "\"${a#\"$prefix\"}\" ;; -*) ;;"
+      .. " *:*) echo \"fake rsync: a remote path left: $a\" >&2; exit 98 ;; esac",
+    "  set -- \"$@\" \"$a\"",
+    "done",
+    "exec " .. shell_quote(real_tool("rsync")) .. " \"$@\"" }
+  write_executable(bin .. "/rsync", rsync)
+  write_executable(bin .. "/git", { "#!/bin/sh", logged[1],
+    "case \" $* \" in *' archive '*) exec cat " .. shell_quote(root .. "/export.tar") .. " ;; esac", "exit 1" })
+  if opts.python then
+    write_executable(bin .. "/python3", { "#!/bin/sh", logged[1], "echo 'fake reply'" })
+  end
+  local device = { root = root, home = home, log = log }
+  -- device.sh with these arguments (each shell-quoted here), on the fake
+  -- PATH with no STRATA_NORNS_HOST unless env names one; returns its output
+  -- (stdout and stderr) and its exit status
+  function device.run(args, env)
+    local words = {}
+    for i, word in ipairs(args) do words[i] = shell_quote(word) end
+    local output = command_output("cd " .. shell_quote(root) .. " && env -u STRATA_NORNS_HOST "
+      .. "PATH=" .. shell_quote(bin .. ":/usr/bin:/bin") .. " TMPDIR=" .. shell_quote(root) .. " " .. (env or "")
+      .. " /bin/sh " .. shell_quote(DEVICE) .. " " .. table.concat(words, " ") .. " 2>&1; echo \"exit=$?\"")
+    local status = tonumber(output:match("exit=(%d+)%s*$"))
+    return output:gsub("exit=%d+%s*$", ""), status
+  end
+  function device.calls()
+    local lines = {}
+    for line in file_text(log):gmatch("[^\n]+") do lines[#lines + 1] = line end
+    return lines
+  end
+  function device.reached()
+    for _, line in ipairs(device.calls()) do
+      if line:match("^ssh ") or line:find("we@", 1, true) then return true end
+    end
+    return false
+  end
+  function device.file(path, text)
+    mkdir((home .. "/" .. path):match("^(.*)/[^/]*$"))
+    write_text(home .. "/" .. path, text or path)
+  end
+  function device.has(path) return exists(home .. "/" .. path) end
+  function device.text(path) return file_text(home .. "/" .. path) end
+  -- the names under a device folder, sorted, folders ending in /
+  function device.listing(path)
+    local names = {}
+    local listed = command_output("cd " .. shell_quote(home .. "/" .. path) .. " && find . -mindepth 1 -printf '%y %P\\n' | sort")
+    for kind, name in listed:gmatch("(%a) ([^\n]+)") do names[#names + 1] = name .. (kind == "d" and "/" or "") end
+    return names
+  end
+  -- export.tar from files {[path] = text}
+  function device.export(files)
+    local folder = root .. "/export-src"
+    for path, text in pairs(files) do
+      mkdir((folder .. "/" .. path):match("^(.*)/[^/]*$"))
+      write_text(folder .. "/" .. path, text)
+    end
+    os.execute("tar -cf " .. shell_quote(root .. "/export.tar") .. " -C " .. shell_quote(folder) .. " .")
+  end
+  return device
+end
+
+-- A drafts folder: index.data listing sets {key, name, version}, and a
+-- set.params in each set's folder
+local function drafts_folder(device, sets)
+  local folder = device.root .. "/drafts"
+  mkdir(folder)
+  write_text(folder .. "/index.data", h.tabutil_text({ version = 1, sets = sets, first_run = sets[1].key }))
+  for _, set in ipairs(sets) do
+    if not set.key:find("/", 1, true) then
+      mkdir(folder .. "/" .. set.key)
+      write_text(folder .. "/" .. set.key .. "/set.params", '"v1_level": 0.5\n')
+    end
+  end
+  return folder
+end
+
+local function contains(list, value)
+  for _, item in ipairs(list) do if item == value then return true end end
+  return false
+end
+
+local function today() return os.date("%Y-%m-%d") end
+
+---------------------------------------------------------------------------
+-- The host
+---------------------------------------------------------------------------
+
+test("no host is read from a tracked file", function()
+  local device = fake_device()
+  local output, status = device.run({})
+  assert_true(status ~= 0, "no host and no command fails")
+  assert_true(output:find("usage: tools/factory/device.sh", 1, true) ~= nil, "with its usage line: " .. output)
+  output, status = device.run({ "restart" })
+  assert_true(status ~= 0 and output:find("usage: tools/factory/device.sh", 1, true) ~= nil,
+    "a command with no host given and none in STRATA_NORNS_HOST: the usage line: " .. output)
+  assert_true(not device.reached(), "nothing reached a device")
+  local _, from_environment = device.run({ "restart" }, "STRATA_NORNS_HOST=" .. HOST)
+  assert_equal(from_environment, 0, "the host from STRATA_NORNS_HOST")
+  -- the helper's own files name no host: every ssh and rsync target is we@$host
+  for _, path in ipairs({ DEVICE, REPL }) do
+    local text = file_text(path)
+    for target in text:gmatch("we@([^%s\"':/]+)") do
+      assert_true(target:sub(1, 1) == "$", path .. " names a host: we@" .. target)
+    end
+  end
+end)
+
+test("restart restarts the norns services and nothing else", function()
+  local device = fake_device()
+  local _, status = device.run({ HOST, "restart" })
+  assert_equal(status, 0)
+  local calls = device.calls()
+  assert_equal(#calls, 1, "one call: " .. table.concat(calls, "\n"))
+  assert_true(calls[1]:match("^ssh ") and calls[1]:find("[sudo systemctl restart norns-sclang norns-main]", 1, true),
+    calls[1])
+end)
+
+---------------------------------------------------------------------------
+-- push
+---------------------------------------------------------------------------
+
+test("push sends the named commit's export and removes only the pushed drafts' installed audio", function()
+  local device = fake_device()
+  device.export({ ["strata.lua"] = "-- the script", ["lib/state.lua"] = "-- a module" })
+  device.file("dust/code/strata/old.lua")
+  device.file("dust/code/strata/factory/gone/set.params")
+  device.file("dust/audio/strata/factory/tide-1/a.wav")
+  device.file("dust/audio/strata/factory/cuts-1/beat.wav")
+  device.file("dust/audio/strata/factory/tide-2/b.wav")
+  device.file("dust/audio/strata/2026-11-30-buf1.wav")
+  local drafts = drafts_folder(device, { { key = "tide", name = "tide", version = 1 },
+    { key = "chime", name = "chime", version = 1 } })
+  local output, status = device.run({ HOST, "push", "1d1315cf", "--drafts", drafts })
+  assert_equal(status, 0, output)
+  local archived = false
+  for _, line in ipairs(device.calls()) do
+    if line:match("^git ") and line:find("[archive]", 1, true) and line:find("[1d1315cf]", 1, true) then archived = true end
+  end
+  assert_true(archived, "git archive of the named commit: " .. table.concat(device.calls(), "\n"))
+  assert_equal(device.text("dust/code/strata/strata.lua"), "-- the script", "the export is pushed")
+  assert_equal(device.text("dust/code/strata/lib/state.lua"), "-- a module")
+  assert_true(not device.has("dust/code/strata/old.lua"), "what the export lacks is deleted")
+  assert_true(device.has("dust/code/strata/factory/index.data") and device.has("dust/code/strata/factory/tide/set.params"),
+    "the drafts are pushed as the factory folder")
+  assert_true(not device.has("dust/code/strata/factory/gone"), "the factory folder holds the drafts only")
+  assert_true(not device.has("dust/audio/strata/factory/tide-1"), "a pushed draft's installed copy is removed")
+  assert_true(device.has("dust/audio/strata/factory/cuts-1/beat.wav"), "a set not pushed keeps its copy")
+  assert_true(device.has("dust/audio/strata/factory/tide-2/b.wav"), "another version of a pushed set is kept")
+  assert_true(device.has("dust/audio/strata/2026-11-30-buf1.wav"), "the player's audio is left alone")
+  assert_true(device.has("dust/audio/strata/factory"), "the install folder stays")
+end)
+
+test("push leaves the device's .git alone", function()
+  local device = fake_device()
+  device.export({ ["strata.lua"] = "-- new" })
+  device.file("dust/code/strata/.git/HEAD", "ref: refs/heads/main\n")
+  device.file("dust/code/strata/.git/objects/pack/p.pack", "pack")
+  device.file("dust/code/strata/strata.lua", "-- old")
+  local output, status = device.run({ HOST, "push", "main" })
+  assert_equal(status, 0, output)
+  assert_equal(device.text("dust/code/strata/.git/HEAD"), "ref: refs/heads/main\n", "a maiden install stays a git checkout")
+  assert_equal(device.text("dust/code/strata/.git/objects/pack/p.pack"), "pack")
+  assert_equal(device.text("dust/code/strata/strata.lua"), "-- new")
+end)
+
+test("a command given a path outside the three folders fails before ssh runs", function()
+  local device = fake_device()
+  device.export({ ["strata.lua"] = "-- new" })
+  device.file("dust/data/strata/scenes.data")
+  local drafts = drafts_folder(device, { { key = "../../../data/strata", name = "x", version = 1 } })
+  local output, status = device.run({ HOST, "push", "main", "--drafts", drafts })
+  assert_true(status ~= 0, "refused: " .. output)
+  assert_true(output:find("outside the three folders", 1, true) ~= nil, output)
+  assert_true(not device.reached(), "before ssh or rsync ran: " .. table.concat(device.calls(), "\n"))
+  assert_true(device.has("dust/data/strata/scenes.data"))
+  for _, number in ipairs({ "../1", "0", "100", "-1", "1x" }) do
+    output, status = device.run({ HOST, "pull", number, device.root .. "/out" })
+    assert_true(status ~= 0, "PSET " .. number .. " refused: " .. output)
+    assert_true(not device.reached(), "PSET " .. number .. ": before ssh ran")
+  end
+end)
+
+---------------------------------------------------------------------------
+-- pull
+---------------------------------------------------------------------------
+
+test("pull copies a PSET's files and the audio its buffer lines name", function()
+  local device = fake_device()
+  local data = "dust/data/strata/"
+  device.file(data .. "strata-05.pset", table.concat({ "-- tuned",
+    '"buf1_file": /home/we/dust/audio/strata/factory/cuts-1/beat.wav',
+    '"buf2_file": /home/we/dust/audio/strata/factory/cuts-1/beat.wav',
+    '"buf3_file": /home/we/dust/audio/strata/factory/cuts-1/an air.wav\r',
+    '"buf4_file": /home/we/dust/audio/',
+    '"buf5_file": -', '"v1_level": 0.5', "" }, "\n"))
+  for _, suffix in ipairs({ ".scenes.data", ".macros.data", ".matrix.data", ".gestures.data", ".sequences.data" }) do
+    device.file(data .. "strata-05" .. suffix)
+  end
+  for _, name in ipairs({ "samples.data", "buffers.data", "performance_active.data", "strata-06.pset" }) do
+    device.file(data .. name)
+  end
+  device.file("dust/audio/strata/factory/cuts-1/beat.wav", "beat")
+  device.file("dust/audio/strata/factory/cuts-1/an air.wav", "air")
+  device.file("dust/audio/strata/factory/cuts-1/unused.wav", "unused")
+  local out = device.root .. "/pulled"
+  local output, status = device.run({ HOST, "pull", "5", out })
+  assert_equal(status, 0, output)
+  local names = {}
+  for name in command_output("ls " .. shell_quote(out .. "/data")):gmatch("[^\n]+") do names[#names + 1] = name end
+  assert_equal(table.concat(names, " "), "buffers.data performance_active.data samples.data strata-05.gestures.data "
+    .. "strata-05.macros.data strata-05.matrix.data strata-05.pset strata-05.scenes.data strata-05.sequences.data",
+    "the PSET, its five side files and the three data files")
+  assert_equal(file_text(out .. "/audio/strata/factory/cuts-1/beat.wav"), "beat", "at its path under dust/audio/")
+  assert_equal(file_text(out .. "/audio/strata/factory/cuts-1/an air.wav"), "air", "a name with a space")
+  assert_true(not exists(out .. "/audio/strata/factory/cuts-1/unused.wav"), "only the files the lines name")
+  local copies = 0
+  for _, line in ipairs(device.calls()) do
+    if line:find("beat.wav]", 1, true) then copies = copies + 1 end
+  end
+  assert_equal(copies, 1, "two slots naming one file copy it once")
+end)
+
+test("pull refuses a buffer line outside the factory audio, copying no audio", function()
+  local device = fake_device()
+  local data = "dust/data/strata/"
+  device.file(data .. "strata-07.pset", '"buf1_file": /home/we/dust/audio/strata/factory/cuts-1/beat.wav\n'
+    .. '"buf2_file": /home/we/dust/audio/tape/mine.wav\n')
+  for _, name in ipairs({ "strata-07.scenes.data", "strata-07.macros.data", "strata-07.matrix.data",
+      "strata-07.gestures.data", "strata-07.sequences.data", "samples.data", "buffers.data", "performance_active.data" }) do
+    device.file(data .. name)
+  end
+  device.file("dust/audio/strata/factory/cuts-1/beat.wav", "beat")
+  device.file("dust/audio/tape/mine.wav", "mine")
+  local out = device.root .. "/pulled"
+  local output, status = device.run({ HOST, "pull", "07", out })
+  assert_true(status ~= 0, output)
+  assert_true(output:find("/home/we/dust/audio/tape/mine.wav", 1, true) ~= nil, "names the line: " .. output)
+  for _, line in ipairs(device.calls()) do
+    assert_true(not line:find("dust/audio", 1, true), "no audio copied: " .. line)
+  end
+end)
+
+---------------------------------------------------------------------------
+-- set-aside and restore
+---------------------------------------------------------------------------
+
+test("set-aside refuses when a kept folder exists", function()
+  local device = fake_device()
+  device.file("dust/data/strata/strata-01.pset", "mine")
+  device.file("dust/data/strata-kept-2026-11-30/strata-01.pset", "older")
+  local output, status = device.run({ HOST, "set-aside" })
+  assert_true(status ~= 0, output)
+  assert_true(output:find("strata-kept-2026-11-30", 1, true) ~= nil, "names the kept folder: " .. output)
+  assert_equal(device.text("dust/data/strata/strata-01.pset"), "mine", "nothing moved")
+  assert_equal(device.text("dust/data/strata-kept-2026-11-30/strata-01.pset"), "older")
+end)
+
+test("restore refuses, listing the files, when the first run's folder holds a PSET", function()
+  local device = fake_device()
+  device.file("dust/data/strata-kept-2026-11-30/strata-01.pset", "mine")
+  device.file("dust/data/strata/scenes.data")
+  device.file("dust/data/strata/factory.data")
+  device.file("dust/data/strata/strata-02.pset", "saved during the check")
+  device.file("dust/data/strata/strata-02.scenes.data")
+  local output, status = device.run({ HOST, "restore" })
+  assert_true(status ~= 0, output)
+  for _, name in ipairs({ "strata-02.pset", "strata-02.scenes.data", "scenes.data", "factory.data" }) do
+    assert_true(output:find(name, 1, true) ~= nil, "lists " .. name .. ": " .. output)
+  end
+  assert_equal(device.text("dust/data/strata/strata-02.pset"), "saved during the check", "nothing removed")
+  assert_equal(device.text("dust/data/strata-kept-2026-11-30/strata-01.pset"), "mine", "the kept folder stays")
+end)
+
+test("restore removes a first run's folder and renames the kept one back", function()
+  local device = fake_device()
+  device.file("dust/data/strata/strata-01.pset", "mine")
+  device.file("dust/data/strata/scenes.data", "my scenes")
+  local output, status = device.run({ HOST, "set-aside" })
+  assert_equal(status, 0, output)
+  assert_true(device.has("dust/data/strata-kept-" .. today() .. "/strata-01.pset"), "set aside under today's date")
+  assert_true(not device.has("dust/data/strata"))
+  device.file("dust/data/strata/scenes.data", "first run")
+  device.file("dust/data/strata/factory.data")
+  device.file("dust/data/strata/performance_active.data")
+  mkdir(device.home .. "/dust/data/strata/tunings")
+  output, status = device.run({ HOST, "restore" })
+  assert_equal(status, 0, output)
+  assert_equal(device.text("dust/data/strata/scenes.data"), "my scenes", "the kept folder is back")
+  assert_equal(table.concat(device.listing("dust/data/strata"), " "), "scenes.data strata-01.pset",
+    "and only it")
+  assert_true(not device.has("dust/data/strata-kept-" .. today()), "no kept folder left")
+end)
+
+test("restore refuses when nothing was set aside", function()
+  local device = fake_device()
+  device.file("dust/data/strata/scenes.data", "mine")
+  local output, status = device.run({ HOST, "restore" })
+  assert_true(status ~= 0, output)
+  assert_true(output:find("nothing was set aside", 1, true) ~= nil, output)
+  assert_equal(device.text("dust/data/strata/scenes.data"), "mine")
+end)
+
+-- The list is not written from memory: a first run on the stubs (the
+-- fixture's set, dusk, is its first run), a minute of it and its cleanup,
+-- then restore over the folder it wrote
+test("restore's list holds every file a first run on the stubs writes", function()
+  local script_dir = data_root .. "device-first-run-script/"
+  mkdir(script_dir .. "factory")
+  os.execute("cp -R " .. shell_quote(h.repo_root .. "/test/fixtures/factory/") .. ". " .. shell_quote(script_dir .. "factory/"))
+  h.write_performance_active({ tier = "standard", buffer_seconds = 16, max_grains = 128, history_seconds = 4,
+    reason = "test" })
+  local context = load_strata({ script_dir = script_dir })
+  context.clock.run_for(60)
+  assert_true(local_value("S").lib.factory.loading() == false, "the first run's load ended")
+  cleanup()
+  local written = context.data_dir .. "strata"
+  assert_true(exists(written .. "/factory.data"), "the first run marked its load")
+  local device = fake_device()
+  device.file("dust/data/strata-kept-2026-11-30/strata-01.pset", "mine")
+  mkdir(device.home .. "/dust/data")
+  os.execute("cp -R " .. shell_quote(written) .. " " .. shell_quote(device.home .. "/dust/data/strata"))
+  local found = device.listing("dust/data/strata")
+  local output, status = device.run({ HOST, "restore" })
+  assert_equal(status, 0, "the first run wrote " .. table.concat(found, " ") .. ": " .. output)
+  assert_equal(device.text("dust/data/strata/strata-01.pset"), "mine")
+end)
+
+---------------------------------------------------------------------------
+-- run and the REPL client
+---------------------------------------------------------------------------
+
+test("run sends Lua to port 5555 and sclang to port 5556 through repl.py", function()
+  local device = fake_device({ python = true })
+  local script = device.root .. "/probe.lua"
+  write_text(script, "return 1\n")
+  local cases = { { { "lua", "print(1)" }, "[5555] [lua]", "[--text=print(1)]" },
+    { { "sc", "--wait", "5", "s.queryAllNodes" }, "[5556] [sc] [--wait] [5]", "[--text=s.queryAllNodes]" },
+    { { "lua", "--file", script }, "[5555] [lua]", "[--file=" .. script .. "]" } }
+  for _, case in ipairs(cases) do
+    local args = { HOST, "run" }
+    for _, word in ipairs(case[1]) do args[#args + 1] = word end
+    local output, status = device.run(args)
+    assert_equal(status, 0, output)
+    assert_true(output:find("fake reply", 1, true) ~= nil, "the reply printed: " .. output)
+    local calls = device.calls()
+    local call = calls[#calls]
+    assert_true(call:find("[" .. REPL .. "] [" .. HOST .. "] " .. case[2], 1, true) ~= nil
+      and call:find(case[3], 1, true) ~= nil, call)
+  end
+  local output, status = device.run({ HOST, "run", "js", "1" })
+  assert_true(status ~= 0 and output:find("usage", 1, true) ~= nil, "only lua or sc: " .. output)
+end)
+
+-- A WebSocket server on 127.0.0.1 standing for a norns' REPL: it checks
+-- the client's handshake asks for bus.sp.nanomsg.org, keeps the one text
+-- frame it is sent and answers with one text frame
+local SERVER = [[
+import base64, hashlib, socket, struct, sys
+port_file, payload_file = sys.argv[1], sys.argv[2]
+server = socket.socket()
+server.bind(("127.0.0.1", 0))
+server.listen(1)
+server.settimeout(20)
+with open(port_file + ".part", "w") as f:
+    f.write(str(server.getsockname()[1]))
+import os
+os.rename(port_file + ".part", port_file)
+conn, _ = server.accept()
+conn.settimeout(20)
+request = b""
+while b"\r\n\r\n" not in request:
+    request += conn.recv(4096)
+headers = dict(line.split(": ", 1) for line in request.decode().split("\r\n")[1:] if ": " in line)
+assert headers.get("Sec-WebSocket-Protocol") == "bus.sp.nanomsg.org", headers
+accept = base64.b64encode(hashlib.sha1((headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+conn.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+              "Sec-WebSocket-Accept: " + accept + "\r\nSec-WebSocket-Protocol: bus.sp.nanomsg.org\r\n\r\n").encode())
+def read(n):
+    data = b""
+    while len(data) < n:
+        chunk = conn.recv(n - len(data))
+        if not chunk:
+            raise SystemExit("closed")
+        data += chunk
+    return data
+first, second = read(2)
+assert first == 0x81 and second & 0x80, (first, second)
+length = second & 0x7F
+if length == 126:
+    length = struct.unpack(">H", read(2))[0]
+elif length == 127:
+    length = struct.unpack(">Q", read(8))[0]
+mask = read(4)
+payload = bytes(b ^ mask[i % 4] for i, b in enumerate(read(length)))
+with open(payload_file, "wb") as f:
+    f.write(payload)
+reply = ("received %d bytes\n" % len(payload)).encode()
+conn.sendall(bytes([0x81, len(reply)]) + reply)
+conn.close()
+]]
+
+-- repl.py run against SERVER with these arguments after the host and
+-- port; returns its output and exit status, and the payload SERVER kept
+local function run_repl(name, args)
+  local folder = data_root .. "repl-" .. name
+  mkdir(folder)
+  write_text(folder .. "/server.py", SERVER)
+  local port_file, payload_file = folder .. "/port", folder .. "/payload"
+  local python = real_tool("python3")
+  local words = {}
+  for i, word in ipairs(args) do words[i] = shell_quote(word) end
+  local output = command_output("( " .. shell_quote(python) .. " -I " .. shell_quote(folder .. "/server.py") .. " "
+    .. shell_quote(port_file) .. " " .. shell_quote(payload_file) .. " > " .. shell_quote(folder .. "/server.log") .. " 2>&1 & "
+    .. "n=0; while [ ! -s " .. shell_quote(port_file) .. " ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done; "
+    .. shell_quote(python) .. " -I " .. shell_quote(REPL) .. " 127.0.0.1 \"$(cat " .. shell_quote(port_file) .. ")\" "
+    .. table.concat(words, " ") .. " 2>&1; echo \"exit=$?\"; wait )")
+  local status = tonumber(output:match("exit=(%d+)"))
+  local payload = exists(payload_file) and file_text(payload_file) or nil
+  return output:gsub("exit=%d+%s*$", ""), status, payload, file_text(folder .. "/server.log")
+end
+
+test("repl.py offers bus.sp.nanomsg.org, sends one text frame and prints the reply", function()
+  local output, status, payload, log = run_repl("text", { "lua", "--wait", "5", "--text=print('hi')" })
+  assert_equal(status, 0, output .. log)
+  assert_equal(payload, "print('hi')\n", "a line of Lua ends in a newline")
+  assert_true(output:find("received 12 bytes", 1, true) ~= nil, "the reply printed: " .. output)
+  output, status, payload, log = run_repl("sc", { "sc", "--wait", "5", "--text=1 + 1" })
+  assert_equal(status, 0, output .. log)
+  assert_equal(payload, "1 + 1\27", "sclang's code ends in ESC, as maiden sends it")
+end)
+
+-- matron's REPL reads a line at a time (RX_BUF_LEN, 4096 bytes) and runs
+-- each line that parses alone, so a file is sent as lines that each parse
+-- and together load the file's chunk, run once into strata_file
+test("repl.py sends a Lua file as lines of at most 4096 bytes that load its chunk", function()
+  local entries = {}
+  for i = 1, 400 do entries[i] = string.format("%q", "entry " .. i .. " \"quoted\" \\ é\t") end
+  local file = data_root .. "repl-file.lua"
+  write_text(file, "-- a comment\nlocal entries = {" .. table.concat(entries, ",\n") .. "}\n"
+    .. "return function(n) return n * 2, #entries, entries[400] end\n")
+  local output, status, payload, log = run_repl("file", { "lua", "--wait", "5", "--file=" .. file })
+  assert_equal(status, 0, output .. log)
+  assert_true(#file_text(file) > 4096, "the file is longer than one of matron's lines")
+  local env = setmetatable({}, { __index = _G })
+  local lines = 0
+  for line in payload:gmatch("([^\n]*)\n") do
+    lines = lines + 1
+    assert_true(#line + 1 <= 4096, "line " .. lines .. " fits matron's buffer: " .. #line)
+    local chunk = assert(load(line, "=line", "t", env), "line " .. lines .. " parses alone")
+    chunk()
+  end
+  assert_true(lines > 2, "sent as several lines")
+  local doubled, count, last = env.strata_file(21)
+  assert_equal(doubled, 42)
+  assert_equal(count, 400)
+  assert_equal(last, "entry 400 \"quoted\" \\ é\t", "every byte arrives")
+end)
+
+---------------------------------------------------------------------------
+-- #1272's measurement
+---------------------------------------------------------------------------
+
+test("preset_reload refuses when PSET 98 exists, and removes its own files after a run", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  local lines = {}
+  local real_open = io.open
+  local env = setmetatable({
+    print = function(line) lines[#lines + 1] = tostring(line); context.printed[#context.printed + 1] = tostring(line) end,
+    -- the stubs run where /proc may be: here it is absent
+    io = setmetatable({ open = function(path, mode)
+      if tostring(path):match("^/proc/") then return nil, "absent" end
+      return real_open(path, mode)
+    end }, { __index = io }),
+  }, { __index = _G })
+  local trial = assert(loadfile(h.repo_root .. "/test/hardware/preset_reload.lua", "t", env))()
+  local pset = norns.state.data .. "strata-98.pset"
+  write_text(pset, "-- the player's\n")
+  local ok, why = pcall(trial, 8)
+  assert_true(not ok and tostring(why):find("PSET 98 exists", 1, true) ~= nil, tostring(why))
+  assert_equal(file_text(pset), "-- the player's\n", "the player's PSET is left alone")
+  assert_true(not exists(norns.state.data .. "strata-98.scenes.data"), "nothing written")
+  os.remove(pset)
+  trial(8)
+  context.clock.run_for(30)
+  local line = lines[#lines] or ""
+  assert_true(line:match("^preset reload scenes=8 tier=standard median_ms=[%d%.]+ hwm_before_kb=n/a hwm_after_kb=n/a$") ~= nil,
+    "the measurement's line: " .. table.concat(lines, "\n"))
+  for _, suffix in ipairs({ ".pset", ".scenes.data", ".macros.data", ".matrix.data", ".gestures.data", ".sequences.data" }) do
+    assert_true(not exists(norns.state.data .. "strata-98" .. suffix), "strata-98" .. suffix .. " removed")
+  end
+  local populated = 0
+  for slot = 1, 16 do if S.scenes[slot].populated then populated = populated + 1 end end
+  assert_equal(populated, 8, "the bank held 8 scenes")
+  assert_true(S.scene_file.pset == nil, "no mark names the removed PSET")
+  local notes = S.lib.sequencer.step_attr(7, 13, "notes")
+  assert_equal(notes and #notes, 3, "voice 7's step 13 holds three notes")
+  assert_true(not S.pattern_playing, "the patterns stopped at the end")
+end)
+
+end
