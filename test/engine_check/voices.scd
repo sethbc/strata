@@ -5,8 +5,8 @@
 // its velocity, the Resonator's ceiling and level, the strataMod guard, the
 // controls the engine refuses as param names, what a voice param sends a
 // buffer voice's grain synth, commands to a stopped voice or a bad index,
-// the FM and Ring voices' subsonic block, and the direction of the Pulse
-// voice's res.
+// the FM voice's pan and center level (#1245, #1293), the FM and Ring
+// voices' subsonic block, and the direction of the Pulse voice's res.
 { arg h;
 var engine = h.engine, server = h.server, context = h.context;
 var check = { arg condition, message; h.check(condition, message) };
@@ -944,6 +944,64 @@ check.(engine.synths[\voice4].isNil, "voiceOff forgets the stopped voice's synth
     check.((center.size == 2) and: { sides.every({ arg peak, channel;
         (peak > 0.01) and: { (center[channel] / peak).inclusivelyBetween(0.69, 0.73) }
     }) }, "voices: FM center plays both sides at equal-power gain (#1245; center %, hard-pan levels %)".format(center, sides));
+    group.free; server.sync; levels.free; audio.free;
+}.value;
+// At center an FM voice plays 3.9.0's level (#1293): \strataCheckFM390 is
+// 3.9.0's \strataFM, whose Pan2 of the stereo wobble summed two pans into
+// each side (cos + sin of the pan angle, 1.414 at center). Each def starts
+// right after a RandSeed of the same seed, next to it in the group (a
+// synth's unit constructors run in its first block, in node order, so
+// nothing draws between the seed and them), so their five LFNoise1s draw
+// the same values (at index 0 and modFreq 0 they hold them): the two carry
+// the same wobble on each side, which the matching side ratios show, and
+// each side's center peak is within 0.5 dB of 3.9.0's.
+{
+    var group = Group.tail(server), audio = Bus.audio(server, 4), levels = Bus.control(server, 4);
+    var silent = engine.silentBus.index, seed = 1293, peaks, ratios, args;
+    SynthDef(\strataCheckFMSeed, { arg seed = 0; RandSeed.kr(1, seed); Line.kr(0, 0, 0.05, doneAction: 2) }).add;
+    SynthDef(\strataCheckFM390, {
+        arg out, gate=1, freq=80, ratio=1.5, index=2,
+            modFreq=0.05, amp=0.25, pan=0,
+            modBus1=0, modBus2=0, modBus3=0,
+            modAmpAmt1=0, modAmpAmt2=0, modAmpAmt3=0,
+            modFreqAmt1=0, modFreqAmt2=0, modFreqAmt3=0,
+            t_trig=0, velocity=1, bend=1, kill=0,
+            noteGate=1, noteBend=1, noteAmp=1, noteMain=0, attackTime=5, releaseTime=10;
+        var sig, mod, env, carrier, modFreqVal, modAmp, modulation;
+        env = engine.voiceEnvelope(gate, kill, noteGate, attackTime, releaseTime);
+        modulation = engine.voiceModulation(freq, bend, amp, [modBus1, modBus2, modBus3],
+            [modAmpAmt1, modAmpAmt2, modAmpAmt3], [modFreqAmt1, modFreqAmt2, modFreqAmt3], t_trig, velocity, noteBend, noteAmp);
+        modFreqVal = modulation[\modFreq];
+        modAmp = modulation[\modAmp];
+        modFreq = LFNoise1.kr(0.1).range(modFreq * 0.5, modFreq * 2);
+        ratio = ratio + LFNoise1.kr(0.08).range(-0.1, 0.1);
+        index = engine.noteMainValue(\strataFM, index, noteMain) * LFNoise1.kr(0.12).range(0.5, 1.5);
+        mod = SinOsc.ar(modFreqVal * ratio) * modFreqVal * index;
+        carrier = engine.subsonicBlock(SinOsc.ar(modFreqVal + mod));
+        sig = carrier * LFNoise1.kr([modFreq, modFreq * 1.1]).range(0.3, 1);
+        sig = Pan2.ar(sig, pan);
+        Out.ar(out, sig * env * modAmp);
+    }).add;
+    server.sync;
+    args = [\freq, 220, \index, 0, \modFreq, 0, \attackTime, 0.01, \modBus1, silent, \modBus2, silent, \modBus3, silent];
+    server.makeBundle(nil, {
+        Synth(\strataCheckFMSeed, [\seed, seed], group, \addToTail);
+        Synth(\strataFM, [\out, audio.index] ++ args, group, \addToTail);
+        Synth(\strataCheckFMSeed, [\seed, seed], group, \addToTail);
+        Synth(\strataCheckFM390, [\out, audio.index + 2] ++ args, group, \addToTail);
+    });
+    [0, 2].do({ arg offset;
+        Synth(\strataCheckChannelPeaks, [\in, audio.index + offset, \out, levels.index + offset], group, \addToTail);
+    });
+    server.sync; 0.2.wait;
+    group.set(\t_reset, 1); 0.25.wait;
+    peaks = readBus.(levels);
+    ratios = (peaks.size == 4).if({ [peaks[0] / peaks[2].max(1e-9), peaks[1] / peaks[3].max(1e-9)] }, { [0, 0] });
+    check.((peaks.size == 4) and: { peaks[2] > 0.01 } and: { peaks[3] > 0.01 }
+        and: { (ratios[0] / ratios[1].max(1e-9)).ampdb.abs < 0.01 }
+        and: { ratios.every({ arg each; each.ampdb.abs <= 0.5 }) },
+        "voices: an FM voice at center plays 3.9.0's level on each side (#1293; within 0.5 dB: % dB, peaks % against 3.9.0's %)".format(
+            ratios.collect({ arg each; each.ampdb.round(0.01) }), peaks.keep(2).round(0.0001), peaks.drop(2).round(0.0001)));
     group.free; server.sync; levels.free; audio.free;
 }.value;
 
