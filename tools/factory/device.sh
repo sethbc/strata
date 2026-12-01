@@ -410,7 +410,7 @@ restore() {
   kept=$found
   if [ "$date" != "$(date +%Y-%m-%d)" ]; then
     if [ -z "$named" ]; then
-      die "$kept was set aside on $date, not today, so dust/data/strata may hold the player's own files since; nothing was touched. To restore it anyway: restore --kept $date"
+      die "$kept was set aside on $date, not today, so dust/data/strata may hold the player's own files since; nothing was touched. To restore it anyway, in two steps: restore --kept $date shows the files dust/data/strata holds now, with their dates, and the same command with --yes restores"
     fi
     echo "dust/data/strata now holds (modified, name):"
     remote 'if [ -d dust/data/strata ]; then cd dust/data/strata && find . -mindepth 1 -printf "  %TY-%Tm-%Td %TH:%TM  %P\n"; fi' ||
@@ -455,7 +455,13 @@ EOF
       removal="$removal; if [ -d $path ]; then rmdir -- $path; fi"
     done
     removal="$removal; rmdir -- dust/data/strata"
-    if ! remote "$removal"; then
+    removal_status=0
+    remote "$removal" || removal_status=$?
+    # 255 is ssh's own: the command never ran, or the connection dropped
+    if [ "$removal_status" -eq 255 ]; then
+      restore_failed "the connection failed during the removal, so dust/data/strata may be as it was"
+    fi
+    if [ "$removal_status" -ne 0 ]; then
       left=$(remote 'cd dust/data/strata && find . -mindepth 1 -printf "  %P\n"' 2> /dev/null || true)
       restore_failed "dust/data/strata still holds files that are not a first run's (written since the listing?):$newline$left"
     fi

@@ -62,6 +62,9 @@ local function fake_device(opts)
     "for a in \"$@\"; do destination=$command; command=$a; done",
     "[ \"$destination\" = " .. shell_quote("we@" .. HOST) .. " ] || { echo 'fake ssh: not the test device' >&2; exit 97; }",
     "[ -f " .. shell_quote(root .. "/ssh-fails") .. " ] && { echo 'fake ssh: connection refused' >&2; exit 255; }",
+    -- a connection that drops for the commands holding root/ssh-fails-on's text
+    "[ -f " .. shell_quote(root .. "/ssh-fails-on") .. " ] && case $command in *\"$(cat " .. shell_quote(root .. "/ssh-fails-on")
+      .. ")\"*) echo 'fake ssh: connection dropped' >&2; exit 255 ;; esac",
     "case $command in *sudo*) exit 0 ;; esac",
     -- a test's hook, run in the home folder with the command before it
     "[ -f " .. shell_quote(root .. "/before-remote.sh") .. " ] && ( cd " .. shell_quote(home) .. " && /bin/sh "
@@ -96,6 +99,8 @@ local function fake_device(opts)
   -- the command as $1
   function device.before_remote(lines) write_text(root .. "/before-remote.sh", table.concat(lines, "\n") .. "\n") end
   function device.ssh_fails() write_text(root .. "/ssh-fails", "") end
+  -- ssh exits 255 (the connection failed) for a remote command holding text
+  function device.ssh_fails_on(text) write_text(root .. "/ssh-fails-on", text) end
   -- the index of the first logged call holding text, or nil
   function device.first_call(text)
     for index, line in ipairs(device.calls()) do
@@ -483,6 +488,22 @@ test("restore deletes by name: a file written after the listing survives, and it
   end
 end)
 
+test("restore says the connection failed when its removal's ssh fails (#1323)", function()
+  local device = fake_device()
+  local kept = "dust/data/strata-kept-" .. today()
+  device.file(kept .. "/strata-01.pset", "mine")
+  device.file("dust/data/strata/scenes.data", "first run")
+  device.ssh_fails_on("; rmdir -- dust/data/strata")
+  local output, status = device.run({ HOST, "restore" })
+  assert_true(status ~= 0, output)
+  assert_true(output:find("connection failed", 1, true) ~= nil, "says the connection failed: " .. output)
+  assert_true(says_kept(output, kept), "names the kept folder and says to run restore again: " .. output)
+  assert_true(output:find("written since the listing", 1, true) == nil, "does not blame a late file: " .. output)
+  assert_true(output:find("still holds files", 1, true) == nil, "prints no list of what is left: " .. output)
+  assert_equal(device.text(kept .. "/strata-01.pset"), "mine", "the kept folder stays")
+  assert_true(device.first_call("mv --") == nil, "no rename ran: " .. table.concat(device.calls(), "\n"))
+end)
+
 test("restore says so when the rename back fails after the delete", function()
   local device = fake_device()
   local kept = "dust/data/strata-kept-" .. today()
@@ -504,6 +525,16 @@ test("restore refuses a kept folder from an earlier day unless --kept names it",
   assert_true(status ~= 0 and output:find("--kept 2026-11-30", 1, true) ~= nil, "refused, naming --kept: " .. output)
   assert_equal(device.text("dust/data/strata/scenes.data"), "weeks of the player's scenes", "nothing removed")
   assert_true(device.first_call(CLEAR) == nil, "the script is left running")
+end)
+
+test("restore's refusal of an earlier day's folder names both steps (#1323)", function()
+  local device = fake_device()
+  device.file("dust/data/strata-kept-2026-11-30/strata-01.pset", "older")
+  device.file("dust/data/strata/scenes.data", "weeks of the player's scenes")
+  local output, status = device.run({ HOST, "restore" })
+  assert_true(status ~= 0, output)
+  assert_true(output:find("restore --kept 2026-11-30", 1, true) ~= nil, "names --kept <that date>: " .. output)
+  assert_true(output:find("--yes", 1, true) ~= nil, "names --yes: " .. output)
 end)
 
 test("restore --kept an earlier day lists the current files with their dates and needs --yes", function()
