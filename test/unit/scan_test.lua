@@ -361,6 +361,36 @@ test("pass_seconds is the region's time in one shot and nil otherwise", function
   assert_equal(S.lib.scan.pass_seconds(1, 0.25), nil, "scan 0: nil")
 end)
 
+-- #1336: the slot's length is an input of the scan's rate: each change of
+-- it (a load's report, a clear, a take) tells every voice reading the
+-- slot, after the change, and no other voice
+test("a change of a slot's length tells the voices reading it (#1336)", function()
+  local context, S = loaded(8)
+  params:set("v2_source", S.constants.SOURCE_SYNTH + 1)
+  params:set("v3_source", S.constants.SOURCE_SYNTH + 2)
+  local told = {}
+  local rate_changed = S.lib.scan.rate_changed
+  S.lib.scan.rate_changed = function(voice_idx)
+    table.insert(told, string.format("%d@%g", voice_idx, S.buffers[voice_buffer_slot(voice_idx)].seconds))
+    return rate_changed(voice_idx)
+  end
+  local function heard() local text = table.concat(told, " "); told = {}; return text end
+  load_buffer(1, context.audio_dir .. "loop.wav")
+  if S.buffers[1].awaiting_zero then
+    context.polls.fire("bufferState", context.polls.buffer_state_value(1, S.buffers[1].loads_sent, 0))
+  end
+  heard()
+  context.polls.fire("bufferState", context.polls.buffer_state_value(1, S.buffers[1].loads_sent, 4))
+  assert_equal(heard(), "1@4 2@4", "a load's new length: voices 1 and 2, after the change")
+  context.polls.fire("bufferState", context.polls.buffer_state_value(1, S.buffers[1].loads_sent, 4))
+  assert_equal(heard(), "", "the same length again tells nothing")
+  clear_buffer(1)
+  assert_equal(heard(), "1@0 2@0", "a clear")
+  S.buffers[2].seconds = 3
+  record_buffer(2)
+  assert_equal(heard(), "3@0", "a replace take empties its slot")
+end)
+
 test("a scan mode change restarts the engine's scan and the playhead", function()
   local context, S = loaded(8)
   params:set("v1_buf_pos", 0)

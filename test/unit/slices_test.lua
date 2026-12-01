@@ -1096,6 +1096,32 @@ test("a loop length change in a stalled clock splits a loop pass where it landed
   assert_equal(S.lib.notes.find(1, "midi", 2), nil, "released within a step of it")
 end)
 
+-- #1336: the slot's length is a span_rate input (the engine's slotScanSpeed
+-- reads its frames), so a load's new length splits a loop pass where it
+-- landed, and the playhead with it. The whole 2 s slot at scan 1 is 0.5
+-- spans a second: 0.2 s, then a stall of 0.6 s (0.4 gone), then a 4 s
+-- file's report, 0.25 spans a second: the last 0.6 takes 2.4 s
+test("a slot's new length in a stalled clock splits a loop pass where it landed (#1336)", function()
+  local context, S = sliced(2)
+  params:set("v1_scan_mode", 3)
+  params:set("v1_buf_scan", 1)
+  S.lib.notes.play(1, {owner = "midi", key = 1, pitch = 60, velocity = 0.5, set_own = function() end})
+  S.lib.notes.play(1, {owner = "midi", key = 2, pitch = 64, velocity = 0.5, set_own = function() end})
+  assert_equal(S.lib.notes.find(1, "midi", 2), 2, "an extra note")
+  context.clock.run_for(0.2)
+  context.set_time(util.time() + 0.6)
+  load_buffer(1, context.audio_dir .. "longer.wav")
+  if S.buffers[1].awaiting_zero then report(context, 1, 0) end
+  report(context, 1, 4)
+  assert_equal(S.buffers[1].seconds, 4, "the slot holds 4 s now")
+  context.clock.run_for(2.38)
+  assert_true(not S.lib.playheads.finished(1), "the engine sounds")
+  assert_equal(S.lib.notes.find(1, "midi", 2), 2, "inside its last 2.4 s")
+  context.clock.run_for(0.02 + 1 / 48 + 0.002)
+  assert_true(S.lib.playheads.finished(1), "the engine's level is 0")
+  assert_equal(S.lib.notes.find(1, "midi", 2), nil, "released within a step of it")
+end)
+
 -- #1302 (fix round 1): a recall that changes only a running buffer voice's
 -- type clears the hold (no grain restarts): the stall before it counts as
 -- held. 0.1 s at 2 spans a second, the hold, a stall of 0.2 s, the recall:
