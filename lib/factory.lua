@@ -281,9 +281,12 @@ return function(S)
   -- in name order, a clock.sleep(0) after each; a file there of the set's
   -- file's size left alone (one of another size, cut short by a power cut
   -- the copy's lack of fsync allows, is copied again through its .part).
+  -- The source is opened first: an installed copy is taken only when it
+  -- has the source's size, so a source missing or unopenable never takes
+  -- one, and the copy is left as it is (#1331).
   -- Returns the installed names ({[name] = true}) and the missing ones (one
-  -- line each), or nil when a copy failed or a source not installed could
-  -- not be opened (one line: the load stops, #1079, #1303)
+  -- line each), or nil when a copy failed or a source could not be opened
+  -- (one line: the load stops, #1079, #1303)
   local function install(set, files)
     local folder = install_folder(set)
     util.make_dir(folder)
@@ -295,14 +298,14 @@ return function(S)
       local destination = folder .. name
       local source = set_folder(set.key) .. FACTORY.audio_folder .. name
       local source_size, unreadable = file_size(source)
-      if util.file_exists(destination) and (source_size == nil or file_size(destination) == source_size) then
-        installed[name] = true
-      elseif unreadable then
+      if unreadable then
         print("factory: " .. set.key .. " not loaded: " .. name .. " could not be installed (" .. unreadable .. ")")
         return nil
       elseif source_size == nil then
         print("factory: " .. set.key .. ": " .. name .. " is missing from the set; its slot line is skipped")
         missing[name] = true
+      elseif util.file_exists(destination) and file_size(destination) == source_size then
+        installed[name] = true
       else
         local copied, why = copy_file(source, destination)
         if not copied then

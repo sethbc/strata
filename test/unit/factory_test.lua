@@ -989,6 +989,54 @@ test("a factory source that cannot be opened stops the load as a read error does
   assert_equal(marked(context), 1)
 end)
 
+-- #1331: an installed copy is never taken without its source's size to
+-- compare: a source there that cannot be opened stops the load whatever
+-- copy is installed (one cut short, or one whole), and leaves that copy
+test("a source that cannot be opened stops the load over any installed copy, which stays", function()
+  for _, kind in ipairs({ "cut short", "whole" }) do
+    local context, _, dir = session()
+    local source = dir .. "factory/dusk/audio/bell.wav"
+    local destination = install_dir(context) .. "bell.wav"
+    local installed_text = kind == "whole" and file_text(source) or "cut short"
+    util.make_dir(install_dir(context))
+    write_text(destination, installed_text)
+    local size, slot_2 = params:get("v1_grain_size"), params:get("buf2_file")
+    local open = io.open
+    io.open = function(path, mode)
+      if path == source then return nil, path .. ": Permission denied", 13 end
+      return open(path, mode)
+    end
+    local ok, why = pcall(function() assert_true(factory().load("dusk")); run_load(context) end)
+    io.open = open
+    assert_true(ok, tostring(why))
+    assert_equal(#lines_with(context, "dusk not loaded: bell.wav could not be installed (" .. source
+      .. ": Permission denied)"), 1, kind .. ": one line names the open error")
+    assert_equal(file_text(destination), installed_text, kind .. ": the installed copy is left as it was")
+    assert_true(not util.file_exists(destination .. ".part"), kind .. ": no .part")
+    assert_equal(params:get("buf2_file"), slot_2, kind .. ": the slot is not given the copy")
+    assert_near(params:get("v1_grain_size"), size, 1e-9, kind .. ": no param of the set applied")
+    assert_equal(marked(context), nil, kind .. ": the set is left unmarked")
+  end
+end)
+
+-- #1331: a source missing from the set (ENOENT) is a missing sample even
+-- with a copy installed: one line, its slot line skipped, the copy left
+test("a source missing from the set is skipped though a copy is installed, which stays", function()
+  local context, _, dir = session()
+  local destination = install_dir(context) .. "bell.wav"
+  util.make_dir(install_dir(context))
+  write_text(destination, "cut short")
+  assert_true(os.remove(dir .. "factory/dusk/audio/bell.wav"), "the set's source removed")
+  local slot_2 = params:get("buf2_file")
+  assert_true(factory().load("dusk")); run_load(context)
+  assert_equal(#lines_with(context, "dusk: bell.wav is missing from the set; its slot line is skipped"), 1,
+    "one line names the missing sample")
+  assert_equal(params:get("buf2_file"), slot_2, "its slot line is skipped: the copy is not loaded")
+  assert_equal(file_text(destination), "cut short", "the installed copy is left as it was")
+  assert_equal(params:get("buf1_file"), install_dir(context) .. "pad.wav", "the rest loads")
+  assert_equal(marked(context), 1, "and the load is whole, as for any missing sample")
+end)
+
 test("a load refuses a key the index lists not, and one that is no key", function()
   session()
   assert_equal(select(2, factory().load("dawn")), "no set")
