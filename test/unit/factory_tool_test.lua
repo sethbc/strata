@@ -1,0 +1,334 @@
+-- test/unit/factory_tool_test.lua
+-- The factory build tool (4.0, Task 2, design section 4): a session (the
+-- real script on the stubs, tools/factory/lib/session.lua), a recipe's
+-- helpers (recipe.lua), the checks of a set (verify.lua) and build
+-- (factory.lua). The tool's modules are loaded with dofile; every folder a
+-- test makes is under h.data_root. The tool writes with io.write, never
+-- print, and so does this file (#1321).
+-- Run alone: lua test/run.lua factory_tool
+
+return function(h)
+local test, assert_true, assert_equal = h.test, h.assert_true, h.assert_equal
+local data_root, shell_quote, write_text, file_text = h.data_root, h.shell_quote, h.write_text, h.file_text
+
+local TOOL = h.repo_root .. "/tools/factory/lib/"
+local FIXTURE = h.repo_root .. "/test/fixtures/factory_tool/"
+local TONE = FIXTURE .. "audio/tone.wav"
+local SIDE_FILES = {"scenes", "macros", "matrix", "gestures", "sequences"}
+
+-- A module of the tool, loaded once (each test that needs one loads it, so
+-- a missing module fails the tests that use it, not the file)
+local loaded = {}
+local function tool(name)
+  loaded[name] = loaded[name] or dofile(TOOL .. name .. ".lua")
+  return loaded[name]
+end
+
+-- A fresh folder under the suite's own
+local folders = 0
+local function fresh_folder(name)
+  folders = folders + 1
+  local dir = data_root .. "factory-tool-" .. name .. "-" .. folders .. "/"
+  os.execute("mkdir -p " .. shell_quote(dir))
+  return dir
+end
+
+local function exists(path)
+  local file = io.open(path, "rb")
+  if file then file:close() end
+  return file ~= nil
+end
+
+-- Whether any of the problems holds text (plain)
+local function names(problems, text)
+  for _, problem in ipairs(problems or {}) do
+    if tostring(problem):find(text, 1, true) then return true end
+  end
+  return false
+end
+
+local function listed(problems) return table.concat(problems or {}, "\n") end
+
+-- fn(session) inside an open session, closed on every path
+local function with_session(opts, fn)
+  local s = tool("session").open(opts)
+  local ok, err = pcall(fn, s)
+  s:close()
+  if not ok then error(err, 0) end
+end
+
+-- The fixture recipe built once into a factory folder of its own that
+-- already lists another set (kept, with its first run); returns the folder
+local built_dir
+local function built()
+  if built_dir then return built_dir end
+  local out = fresh_folder("out")
+  write_text(out .. "index.data", h.tabutil_text({version = 1, first_run = "other",
+    sets = {{key = "other", name = "other", version = 2}}}))
+  local ok, problems = tool("factory").build(FIXTURE .. "recipe.lua", {out = out, audio = FIXTURE .. "audio/"})
+  assert_true(ok, "the fixture builds:\n" .. listed(problems))
+  built_dir = out
+  return out
+end
+
+-- A copy of the built factory folder, to change one thing in
+local function built_copy(name)
+  local dir = fresh_folder(name)
+  os.execute("cp -R " .. shell_quote(built() .. ".") .. " " .. shell_quote(dir))
+  return dir
+end
+
+-- A 16-bit mono 48 kHz WAV of frames frames, silent but for one sample
+-- at peak (linear) in the middle; no string.pack (LuaJIT has none)
+local function little_endian(value, width)
+  local bytes = {}
+  for index = 1, width do
+    bytes[index] = string.char(value % 256)
+    value = math.floor(value / 256)
+  end
+  return table.concat(bytes)
+end
+local function write_wav(path, frames, peak)
+  local sample = math.floor(peak * 32768 + 0.5)
+  local middle = math.floor(frames / 2)
+  local data = string.rep("\0\0", middle) .. little_endian(sample, 2) .. string.rep("\0\0", frames - middle - 1)
+  local header = "RIFF" .. little_endian(36 + #data, 4) .. "WAVE" .. "fmt " .. little_endian(16, 4)
+    .. little_endian(1, 2) .. little_endian(1, 2) .. little_endian(48000, 4) .. little_endian(96000, 4)
+    .. little_endian(2, 2) .. little_endian(16, 2) .. "data" .. little_endian(#data, 4)
+  write_text(path, header .. data)
+end
+
+-- A built set's scenes ({version, scenes = {[slot] = scene}}), read and
+-- written through a session's own data files (a test's change, never the
+-- tool's): change(scenes) gets the slots
+local function change_data(path, change)
+  with_session({tier = "standard"}, function(s)
+    local value = assert(s.S.lib.data_files.read(path))
+    change(value.scenes)
+    assert_true(s.S.lib.data_files.write(path, value), "written: " .. path)
+  end)
+end
+
+test("a session opens the real script on the high tier and closes clean", function()
+  local s = tool("session").open({tier = "high"})
+  assert_equal(s.S.performance.tier, "high")
+  local folder = s.context.data_dir
+  s:close()
+  assert_true(not exists(folder .. "strata/performance_active.data"), "the session's folder is gone")
+end)
+
+test("a session on the standard tier runs standard, its printed lines and engine calls readable", function()
+  with_session({tier = "standard"}, function(s)
+    assert_equal(s.S.performance.tier, "standard")
+    assert_true(#s:printed() > 0, "the start-up printed its lines")
+    local mark = s:mark()
+    toggle_voice(3)
+    local log = s:engine_log(mark)
+    assert_true(#log > 0, "toggling a voice sent engine calls")
+    local found = false
+    for _, call in ipairs(log) do found = found or (call[1] == "voiceOn" and call[2] == 2) end
+    assert_true(found, "voiceOn for voice 3 (engine index 2) is in the log")
+  end)
+end)
+
+test("settle answers for the engine, so a loaded file has settings", function()
+  with_session({tier = "high", audio = {["tone.wav"] = TONE}}, function(s)
+    local r = tool("recipe").helpers(s)
+    r.file(1, "tone.wav", {tempo = 96, mode = 2, count = 4})
+    s:settle()
+    assert_equal(s.S.lib.samples.settings(1).count, 4)
+    assert_equal(s.S.lib.samples.settings(1).tempo, 96)
+    assert_equal(s.S.lib.slices.count(1), 4, "four equal slices")
+    assert_equal(s.S.lib.buffers.status(1), "loaded")
+  end)
+end)
+
+test("the fixture recipe builds a set the loader takes on both tiers", function()
+  local out = built()
+  local set = out .. "probe/"
+  for _, name in ipairs({"set.params", "set.samples.data", "audio/tone.wav"}) do
+    assert_true(exists(set .. name), "the set holds " .. name)
+  end
+  for _, name in ipairs(SIDE_FILES) do
+    assert_true(exists(set .. "set." .. name .. ".data"), "the set holds set." .. name .. ".data")
+  end
+  assert_equal(file_text(set .. "audio/tone.wav"), file_text(TONE), "the audio is copied byte for byte")
+  local verify = tool("verify")
+  local index = assert(verify.index(out))
+  local keys = {}
+  for _, entry in ipairs(index.sets) do keys[entry.key] = entry end
+  assert_true(keys.probe ~= nil and keys.probe.name == "probe" and keys.probe.version == 1, "the index lists probe")
+  assert_true(keys.other ~= nil and keys.other.version == 2, "the index keeps the set it listed")
+  assert_equal(index.first_run, "other", "the index keeps its first run")
+  local ok, problems = verify.set(out, "probe")
+  assert_true(ok, "verify.set:\n" .. listed(problems))
+  ok, problems = verify.rules(out, "probe", index)
+  assert_true(ok, "verify.rules:\n" .. listed(problems))
+end)
+
+test("the clean lines are what the fixture's clean load prints on both tiers, and it prints nothing else", function()
+  local out, verify = built(), tool("verify")
+  local matched = {}
+  for _, tier in ipairs({"standard", "high"}) do
+    with_session({tier = tier}, function(s)
+      local dir = s.context.script_dir .. "factory/"
+      os.execute("mkdir -p " .. shell_quote(dir .. "probe") .. " && cp -R " .. shell_quote(out .. "probe/.") .. " "
+        .. shell_quote(dir .. "probe/") .. " && cp " .. shell_quote(out .. "index.data") .. " " .. shell_quote(dir))
+      local from = #s:printed()
+      assert_true(s.S.lib.factory.load("probe"), tier .. ": the load starts")
+      s:settle()
+      local lines = s:printed()
+      assert_true(#lines > from, tier .. ": the load printed its information lines")
+      for position = from + 1, #lines do
+        local found = false
+        for index, pattern in ipairs(verify.CLEAN_LINES) do
+          if lines[position]:match(pattern) then found, matched[index] = true, true end
+        end
+        assert_true(found, tier .. ": a clean line: " .. lines[position])
+      end
+      assert_equal(s.S.current_scene, 1, tier .. ": the first scene is recalled")
+    end)
+  end
+  for index, pattern in ipairs(verify.CLEAN_LINES) do
+    assert_true(matched[index], "the fixture's load prints a line of " .. pattern)
+  end
+end)
+
+test("a built set.params holds no rig line and no line the loader would refuse", function()
+  local text = assert(file_text(built() .. "probe/set.params"))
+  with_session({tier = "high"}, function(s)
+    local factory, setup = s.S.lib.factory, s.S.lib.params_setup
+    local strata = {}
+    for _, id in ipairs(setup.record_param_ids()) do strata[id] = true end
+    local lines, buffers = 0, 0
+    for line in text:gmatch("[^\n]+") do
+      local id, value = setup.pset_line(line)
+      if id then
+        lines = lines + 1
+        assert_true(not factory.is_rig(id), "no rig line: " .. line)
+        assert_true(params.lookup[id] ~= nil and strata[id], "a Strata param: " .. line)
+        assert_true(factory.sound_param(params:lookup_param(id)), "a sound param: " .. line)
+        if id:match("^buf%d+_file$") then
+          buffers = buffers + 1
+          assert_equal(value, "tone.wav", "a buffer line names its bare file")
+        end
+      end
+    end
+    assert_true(lines > 100, "the set names its sound params (" .. lines .. " lines)")
+    assert_equal(buffers, 1, "one buffer line: slot 1's")
+  end)
+end)
+
+test("a recipe that raises leaves nothing in --out", function()
+  local dir = fresh_folder("broken")
+  local recipe = dir .. "broken.lua"
+  write_text(recipe, 'return {key = "broken", name = "broken", version = 1, audio = {},\n'
+    .. '  build = function(r) r.voice(1, true); error("this recipe fails on purpose") end}\n')
+  local out = dir .. "out/"
+  local ok, problems = tool("factory").build(recipe, {out = out})
+  assert_true(not ok, "the build fails")
+  assert_true(names(problems, "fails on purpose"), "the recipe's error is a problem:\n" .. listed(problems))
+  assert_true(not exists(out .. "index.data"), "no index in --out")
+  assert_true(not exists(out .. "broken/set.params"), "no set in --out")
+end)
+
+test("the command line exits 0 only when every check passed, a problem a line", function()
+  local command = "cd " .. shell_quote(h.repo_root) .. " && lua tools/factory/lib/factory.lua verify "
+  local function run(dir)
+    local log = dir .. "verify.log"
+    local status, _, code = os.execute(command .. shell_quote(dir) .. " > " .. shell_quote(log) .. " 2>&1")
+    return (status == true or status == 0 or code == 0), file_text(log) or ""
+  end
+  local function probe_only(dir)  -- the copy's index lists probe alone (the build's also lists another)
+    write_text(dir .. "index.data", h.tabutil_text({version = 1, sets = {{key = "probe", name = "probe", version = 1}}}))
+    return dir
+  end
+  local passed, text = run(probe_only(built_copy("cli-clean")))
+  assert_true(passed, "a clean set exits 0:\n" .. text)
+  local broken = probe_only(built_copy("cli-broken"))
+  write_text(broken .. "probe/set.params", file_text(broken .. "probe/set.params") .. '"no_such_param": 1\n')
+  passed, text = run(broken)
+  assert_true(not passed, "a refused line exits non-zero")
+  assert_true(text:find("no_such_param", 1, true) ~= nil, "the problem is written:\n" .. text)
+end)
+
+test("verify fails a set whose load prints a line that is not a clean load's", function()
+  local verify = tool("verify")
+  local skipped = built_copy("skipped")
+  local params_path = skipped .. "probe/set.params"
+  write_text(params_path, '"v1_amp": loud\n' .. file_text(params_path))
+  local ok, problems = verify.set(skipped, "probe")
+  assert_true(not ok, "a skipped line fails")
+  assert_true(names(problems, "v1_amp"), "the skipped line is named:\n" .. listed(problems))
+  local refused = built_copy("refused")
+  params_path = refused .. "probe/set.params"
+  write_text(params_path, file_text(params_path) .. '"no_such_param": 1\n')
+  ok, problems = verify.set(refused, "probe")
+  assert_true(not ok, "a refused line fails")
+  assert_true(names(problems, "no_such_param"), "the refused line is named:\n" .. listed(problems))
+end)
+
+test("rules: nine scenes, a 13-character name, five extra notes, a 17 s file, a peak over 0.891", function()
+  local verify = tool("verify")
+  local cases = {
+    {name = "nine", text = "9 scenes", change = function(dir)
+      change_data(dir .. "probe/set.scenes.data", function(scenes)
+        for slot = 5, 9 do
+          scenes[slot] = h.deep_copy(scenes[1])
+          scenes[slot].name = "extra " .. slot
+        end
+      end)
+    end},
+    {name = "long", text = "13 characters", change = function(dir)
+      change_data(dir .. "probe/set.scenes.data", function(scenes) scenes[2].name = "thirteen char" end)
+    end},
+    {name = "notes", text = "5 extra notes", change = function(dir)
+      change_data(dir .. "probe/set.scenes.data", function(scenes)
+        scenes[4].data.steps[2][3] = {notes = {0, 2, 4, 6}}  -- voice 2: 3 extra, with voice 1's 2
+      end)
+    end},
+    {name = "long-file", text = "17.0 s", change = function(dir)
+      write_wav(dir .. "probe/audio/tone.wav", 17 * 48000, 0.5)
+    end},
+    {name = "loud", text = "peak 0.950", change = function(dir)
+      write_wav(dir .. "probe/audio/tone.wav", 12000, 0.95)
+    end},
+  }
+  for _, case in ipairs(cases) do
+    local dir = built_copy(case.name)
+    case.change(dir)
+    local ok, problems = verify.rules(dir, "probe", verify.index(dir))
+    assert_true(not ok, case.name .. ": the rules fail")
+    assert_true(names(problems, case.text), case.name .. ": a problem names " .. case.text .. ":\n" .. listed(problems))
+  end
+end)
+
+test("rules: a first-run set with audio and the scene sequencer off breaks the first run's rule", function()
+  local verify = tool("verify")
+  local dir = built_copy("first-run")
+  local index = verify.index(dir)
+  index.first_run = "probe"
+  local ok, problems = verify.rules(dir, "probe", index)
+  assert_true(not ok, "the rules fail")
+  assert_true(names(problems, "first-run set has audio"), "audio named:\n" .. listed(problems))
+  assert_true(names(problems, "scene sequencer"), "the sequencer named:\n" .. listed(problems))
+end)
+
+test("a helper given a value the script does not take raises, naming itself", function()
+  with_session({tier = "high"}, function(s)
+    local r = tool("recipe").helpers(s)
+    local ok, message = pcall(r.lane_length, 1, "chance", 99)
+    assert_true(not ok, "lane_length refuses 99")
+    assert_true(tostring(message):find("lane_length", 1, true) ~= nil, "the message names lane_length: " .. tostring(message))
+    ok, message = pcall(r.scene, 1, "thirteen char")
+    assert_true(not ok and tostring(message):find("scene", 1, true) ~= nil, "a 13-character name: " .. tostring(message))
+    ok, message = pcall(r.set, "v1_amp", 7)
+    assert_true(not ok and tostring(message):find("set", 1, true) ~= nil, "an amp out of range: " .. tostring(message))
+    ok, message = pcall(r.set, "no_such_param", 1)
+    assert_true(not ok and tostring(message):find("no_such_param", 1, true) ~= nil, "no param: " .. tostring(message))
+    ok, message = pcall(r.file, 1, "missing.wav", {})
+    assert_true(not ok and tostring(message):find("file", 1, true) ~= nil, "no such audio: " .. tostring(message))
+  end)
+end)
+
+end
