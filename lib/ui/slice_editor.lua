@@ -197,7 +197,8 @@ return function(S)
   end
 
   -- Nudge the selected marker d nudges (fine: ALT's), in whole frames at the
-  -- slot's rate; the first marker never moves
+  -- slot's rate; the first marker never moves. One with no room its way
+  -- flashes too close (#1312)
   function M.nudge(d, fine)
     if not editor.open or d == 0 or not frames(editor.slot) then return end
     local slot = editor.slot
@@ -206,7 +207,7 @@ return function(S)
     if index <= 1 then return end
     local by = round(d * (fine and EDITOR.fine_nudge_seconds or EDITOR.nudge_seconds) * rate(slot))
     if by == 0 then return end
-    S.lib.slices.nudge_marker(slot, index, by)
+    if not S.lib.slices.nudge_marker(slot, index, by) then flash(EDITOR.flashes.close) end
     request_redraw()
   end
 

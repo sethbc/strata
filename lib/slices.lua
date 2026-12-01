@@ -282,8 +282,12 @@ return function(S)
     return set_markers(slot, list, true, #list)
   end
 
+  local function sign(value) return value > 0 and 1 or (value < 0 and -1 or 0) end
+
   -- Move marker index (never the first) by frames, stopping min_seconds
-  -- short of its neighbors (the next one, or the slot's end)
+  -- short of its neighbors (the next one, or the slot's end). A nudge moves
+  -- its own way or not at all (#1312): false when the cut already sits at
+  -- or past the limit it moves toward (a cut stored in the end's 10 ms)
   function M.nudge_marker(slot, index, frames)
     local list = M.markers(slot)
     if not list or not whole_in(index, 2, #list) or not finite(frames) then return false end
@@ -293,7 +297,9 @@ return function(S)
     local low = list[index - 1] + gap
     local high = math.min(list[index + 1] or total, total) - gap
     if low > high then return false end
-    list[index] = util.clamp(math.floor(list[index] + frames + 0.5), low, high)
+    local moved = util.clamp(math.floor(list[index] + frames + 0.5), low, high)
+    if sign(moved - list[index]) ~= sign(frames) then return false end
+    list[index] = moved
     return set_markers(slot, list, true, #list)
   end
 
