@@ -600,6 +600,20 @@ test("a new cut within 10 ms of stored close cuts is refused, and either of them
   assert_equal(list_text(S.lib.slices.markers(1)), "{0, 24000, 72000}")
 end)
 
+-- Each of the two moves only away from the other, to the first place clear of its 10 ms (#1312, #1313)
+for _, case in ipairs({
+  {3, -48, false, "{0, 24000, 24096, 72000}", "24096 toward 24000: refused"},
+  {3, 48, true, "{0, 24000, 24480, 72000}", "24096 away: to 10 ms after 24000"},
+  {2, -48, true, "{0, 23616, 24096, 72000}", "24000 away: to 10 ms before 24096"},
+  {2, 48, false, "{0, 24000, 24096, 72000}", "24000 toward 24096: refused"},
+}) do
+  test("a nudge of a stored close cut: " .. case[5] .. " (#1313)", function()
+    local _, S = stored_close_cuts()
+    assert_equal(S.lib.slices.nudge_marker(1, case[1], case[2]), case[3], case[5])
+    assert_equal(list_text(S.lib.slices.markers(1)), case[4])
+  end)
+end
+
 test("selecting Equal while peaks are pending cuts the confirmed file when they arrive", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
