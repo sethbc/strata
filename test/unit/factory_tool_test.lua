@@ -8,7 +8,7 @@
 -- Run alone: lua test/run.lua factory_tool
 
 return function(h)
-local test, assert_true, assert_equal = h.test, h.assert_true, h.assert_equal
+local test, assert_true, assert_equal, assert_near = h.test, h.assert_true, h.assert_equal, h.assert_near
 local data_root, shell_quote, write_text, file_text = h.data_root, h.shell_quote, h.write_text, h.file_text
 
 local TOOL = h.repo_root .. "/tools/factory/lib/"
@@ -246,6 +246,271 @@ local function out_state(out)
   listing:close()
   return table.concat(parts, "\n")
 end
+
+-- A device folder, made at run time: a high-tier session runs the fixture
+-- recipe (and change(s, r), when given), saves PSET 7 in its data folder
+-- and has its data folder (the device's dust/data/strata/) and audio folder
+-- (dust/audio/) copied out before it closes. extra_audio adds files to the
+-- session's audio ({[name] = path}). Returns pack's source: the PSET, the
+-- data folder, the audio root, the audio folder's path in the session (the
+-- prefix its buffer lines hold) and the fixture's audio as the rendered
+-- samples
+local PSET_SEVEN = "strata-07.pset"
+local function device_folder(name, change, extra_audio)
+  local dir = fresh_folder(name)
+  local audio = {["tone.wav"] = TONE}
+  for file, path in pairs(extra_audio or {}) do audio[file] = path end
+  local source = {pset = dir .. "data/" .. PSET_SEVEN, data_dir = dir .. "data/", audio_root = dir .. "audio/",
+    rendered = FIXTURE .. "audio/"}
+  local recipe = dofile(FIXTURE .. "recipe.lua")
+  with_session({tier = "high", audio = audio}, function(s)
+    local r = tool("recipe").helpers(s)
+    recipe.build(r)
+    if change then change(s, r) end
+    s:settle()
+    params:write(norns.state.data .. PSET_SEVEN, "probe")
+    s:settle()
+    assert_true(#s.errors == 0, "the session reported no errors:\n" .. listed(s.errors))
+    source.audio_prefix = _path.audio
+    os.execute("cp -R " .. shell_quote(norns.state.data) .. " " .. shell_quote(dir .. "data") .. " && cp -R "
+      .. shell_quote(_path.audio) .. " " .. shell_quote(dir .. "audio"))
+  end)
+  return source
+end
+
+-- The fixture's device folder, made once; a copy of it to change one
+-- thing in (the source's paths moved into the copy)
+local device_dir
+local function device_copy(name)
+  device_dir = device_dir or device_folder("device")
+  local dir = fresh_folder(name)
+  local base = device_dir.data_dir:match("^(.*/)data/$")
+  os.execute("cp -R " .. shell_quote(base .. ".") .. " " .. shell_quote(dir))
+  return {pset = dir .. "data/" .. PSET_SEVEN, data_dir = dir .. "data/", audio_root = dir .. "audio/",
+    audio_prefix = device_dir.audio_prefix, rendered = device_dir.rendered}
+end
+
+-- A data file of a device folder, read and written through a session's
+-- own data files (a test's change, never the tool's): change(value)
+local function change_device_data(path, change)
+  with_session({tier = "high"}, function(s)
+    local value = assert(s.S.lib.data_files.read(path))
+    change(value)
+    assert_true(s.S.lib.data_files.write(path, value), "written: " .. path)
+  end)
+end
+
+-- pack.set into a fresh folder: ok, problems, the folder
+local function packed(name, source)
+  local out = fresh_folder(name)
+  local ok, problems = tool("pack").set(source, "probe", "probe", 1, out)
+  return ok, problems, out
+end
+
+-- A packed set's folder made a factory folder of its own (an index listing
+-- it alone), so verify can load it
+local function as_factory(out)
+  write_text(out .. "index.data", h.tabutil_text({version = 1, sets = {{key = "probe", name = "probe", version = 1}}}))
+  return out
+end
+
+-- A session draws the random sequences at its start from math.random:
+-- seeded alike, two sessions draw alike
+local SAME_DRAWS = 1201
+test("a device folder packs to the set its recipe built", function()
+  local recipe_out = fresh_folder("device-pack-built")
+  math.randomseed(SAME_DRAWS)
+  local built_ok, build_problems = tool("factory").build(FIXTURE .. "recipe.lua", {out = recipe_out, audio = FIXTURE .. "audio/"})
+  assert_true(built_ok, "the fixture builds:\n" .. listed(build_problems))
+  math.randomseed(SAME_DRAWS)
+  local ok, problems, out = packed("device-pack", device_folder("device-pack-source"))
+  assert_true(ok, "the device folder packs:\n" .. listed(problems))
+  local mine, theirs = out .. "probe/", recipe_out .. "probe/"
+  assert_equal(file_text(mine .. "set.params"), file_text(theirs .. "set.params"), "set.params, line for line")
+  assert_equal(file_text(mine .. "audio/tone.wav"), file_text(theirs .. "audio/tone.wav"), "the audio, byte for byte")
+  with_session({tier = "high"}, function(s)
+    local data_files = s.S.lib.data_files
+    for _, name in ipairs({"scenes", "macros", "matrix", "gestures", "sequences", "samples"}) do
+      local file = "set." .. name .. ".data"
+      local a, b = data_files.read(mine .. file), data_files.read(theirs .. file)
+      assert_true(a ~= nil, "the packed set holds " .. file)
+      assert_equal(data_files.encode(a), data_files.encode(b), file .. ", as a table")
+    end
+  end)
+  local listing = io.popen("ls -A " .. shell_quote(mine .. "audio"))
+  local files = listing:read("*a")
+  listing:close()
+  assert_equal(files, "tone.wav\n", "the audio folder holds the slot's file alone")
+  math.randomseed(os.time())
+end)
+
+test("the pack command packs a device folder into --out under the name and version --out's index gives", function()
+  local source = device_copy("command-source")
+  local out = seeded_out("command-out", "probe")
+  write_text(out .. "index.data", h.tabutil_text({version = 1, sets = {{key = "probe", name = "probe", version = 3}}}))
+  local number = tonumber(PSET_SEVEN:match("(%d+)"))
+  local ok, problems = tool("factory").pack(source.data_dir, number, "probe", {out = out, audio_root = source.audio_root,
+    audio_prefix = source.audio_prefix, rendered = source.rendered, first_run = false})
+  assert_true(ok, "the pack passes:\n" .. listed(problems))
+  assert_true(not exists(out .. "probe/old.txt"), "the old set is replaced whole")
+  assert_equal(file_text(out .. "probe/set.params"):match("^[^\n]*"), "-- probe", "the set's name from the index")
+  local index = assert(tool("verify").index(out))
+  assert_equal(index.sets[1].version, 3, "the version is kept")
+  ok, problems = tool("factory").pack(source.data_dir, number, "nameless", {out = out, audio_root = source.audio_root,
+    audio_prefix = source.audio_prefix, rendered = source.rendered})
+  assert_true(not ok and names(problems, "nameless"), "a key no index or recipe names is refused:\n" .. listed(problems))
+end)
+
+test("pack refuses a slot with a start other than 0, naming the slot", function()
+  local source = device_copy("start")
+  change_device_data(source.data_dir .. "buffers.data", function(value) value.starts[1] = 0.1 end)
+  local ok, problems, out = packed("start-out", source)
+  assert_true(not ok, "the pack fails")
+  assert_true(names(problems, "slot 1") and names(problems, "start"), "the slot and its start named:\n" .. listed(problems))
+  assert_true(not exists(out .. "probe"), "no set is written")
+end)
+
+test("pack refuses a slot holding a take, naming the slot", function()
+  local source = device_copy("take")
+  local take = "strata/scratch/buf1.wav"
+  os.execute("mkdir -p " .. shell_quote(source.audio_root .. "strata/scratch"))
+  write_text(source.audio_root .. take, file_text(TONE))
+  local text = file_text(source.pset):gsub('("buf1_file": )[^\n]*', function(key) return key .. source.audio_prefix .. take end)
+  write_text(source.pset, text)
+  local ok, problems = packed("take-out", source)
+  assert_true(not ok, "the pack fails")
+  assert_true(names(problems, "slot 1") and names(problems, "take"), "the slot and its take named:\n" .. listed(problems))
+end)
+
+test("pack refuses a slot whose file is not one of the set's rendered samples, naming the slot", function()
+  local source = device_copy("unrendered")
+  source.rendered = fresh_folder("rendered-empty")
+  write_wav(source.rendered .. "other.wav", 12000, 0.5)
+  local ok, problems = packed("unrendered-out", source)
+  assert_true(not ok, "the pack fails")
+  assert_true(names(problems, "slot 1") and names(problems, "tone.wav") and names(problems, "rendered"),
+    "the slot, its file and the rendered samples named:\n" .. listed(problems))
+end)
+
+test("pack refuses a slot whose file on the device differs in bytes from the rendered sample", function()
+  -- a stale installed copy: the device was not playing what the repository would ship
+  local source = device_copy("stale")
+  write_wav(source.audio_root .. "tone.wav", 12000, 0.25)
+  local ok, problems = packed("stale-out", source)
+  assert_true(not ok, "the pack fails")
+  assert_true(names(problems, "slot 1") and names(problems, "differs"), "the slot and the difference named:\n" .. listed(problems))
+end)
+
+test("pack refuses a data folder whose active tier is standard", function()
+  local source = device_copy("standard")
+  write_text(source.data_dir .. "performance_active.data",
+    "tier standard\nbuffer_seconds 16\nmax_grains 128\nhistory_seconds 16\nreason test\n")
+  local ok, problems = packed("standard-out", source)
+  assert_true(not ok, "the pack fails")
+  assert_true(names(problems, "standard"), "the tier named:\n" .. listed(problems))
+end)
+
+test("two slots naming one file pack it once", function()
+  local source = device_folder("two-slots", function(s)
+    params:set("buf2_file", s:audio_path("tone.wav"))
+    s:settle()
+  end)
+  local ok, problems, out = packed("two-slots-out", source)
+  assert_true(ok, "the pack passes:\n" .. listed(problems))
+  local text = file_text(out .. "probe/set.params")
+  assert_true(text:find('"buf1_file": tone.wav\n', 1, true) ~= nil, "slot 1 names the file:\n" .. text)
+  assert_true(text:find('"buf2_file": tone.wav\n', 1, true) ~= nil, "slot 2 names the file")
+  local listing = io.popen("ls -A " .. shell_quote(out .. "probe/audio"))
+  local files = listing:read("*a")
+  listing:close()
+  assert_equal(files, "tone.wav\n", "the file is copied once")
+  with_session({tier = "high"}, function(s)
+    local value = assert(s.S.lib.data_files.read(out .. "probe/set.samples.data"))
+    local count = 0
+    for _ in pairs(value.files) do count = count + 1 end
+    assert_equal(count, 1, "one record")
+    assert_equal(value.files["tone.wav"].count, 4, "the file's record")
+  end)
+  local verified, verify_problems = tool("verify").set(as_factory(out), "probe")
+  assert_true(verified, "the set loads:\n" .. listed(verify_problems))
+end)
+
+test("a file whose name the loader would not accept is refused by name", function()
+  -- "my loop.wav": the loader's file-name rule decides; pack says which file and why
+  local rendered = fresh_folder("named-rendered")
+  for _, file in ipairs({"tone.wav", "my loop.wav", " lead.wav"}) do write_text(rendered .. file, file_text(TONE)) end
+  local spaced = device_folder("spaced", function(s)
+    params:set("buf2_file", s:audio_path("my loop.wav"))
+    s:settle()
+  end, {["my loop.wav"] = TONE})
+  spaced.rendered = rendered
+  local ok, problems, out = packed("spaced-out", spaced)
+  assert_true(ok, "the loader takes a space inside a name, so pack does:\n" .. listed(problems))
+  assert_true(file_text(out .. "probe/set.params"):find('"buf2_file": my loop.wav\n', 1, true) ~= nil, "slot 2 names it")
+  local verified, verify_problems = tool("verify").set(as_factory(out), "probe")
+  assert_true(verified, "the set loads it:\n" .. listed(verify_problems))
+  -- a leading space: a set.params line would read the name without it
+  local leading = device_folder("leading", function(s)
+    params:set("buf2_file", s:audio_path(" lead.wav"))
+    s:settle()
+  end, {[" lead.wav"] = TONE})
+  leading.rendered = rendered
+  ok, problems, out = packed("leading-out", leading)
+  assert_true(not ok, "the pack fails")
+  assert_true(names(problems, "slot 2") and names(problems, '" lead.wav"') and names(problems, '"lead.wav"'),
+    "the file named, and how the loader would read it:\n" .. listed(problems))
+  assert_true(not exists(out .. "probe"), "no set is written")
+end)
+
+-- An amend script (its text) in a fresh folder: its path
+local function amend_script(name, text)
+  local path = fresh_folder(name) .. name .. ".lua"
+  write_text(path, text)
+  return path
+end
+
+local AMP_SCRIPT = 'return function(r, session)\n  r.set("v1_amp", 0.2)\n  r.scene(1, "first")\nend\n'
+
+test("amend loads the set, applies the script, and writes a set that verifies", function()
+  -- the script sets v1_amp 0.2 and saves scene 1 again; the amended set's scene 1 holds 0.2
+  local dir = as_factory(built_copy("amend"))
+  local ok, problems = tool("factory").amend(dir, "probe", amend_script("amp", AMP_SCRIPT))
+  assert_true(ok, "the amend passes:\n" .. listed(problems))
+  with_session({tier = "high"}, function(s)
+    local value = assert(s.S.lib.data_files.read(dir .. "probe/set.scenes.data"))
+    assert_near(value.scenes[1].data.voices[1].values.amp, 0.2, 1e-9, "scene 1 holds the new amp")
+    assert_equal(value.scenes[1].name, "first", "scene 1 keeps its name")
+    assert_true(value.scenes[4].populated, "the other scenes are kept")
+  end)
+  assert_equal(file_text(dir .. "probe/audio/tone.wav"), file_text(TONE), "the audio is kept, byte for byte")
+  local verify = tool("verify")
+  local verified, verify_problems = verify.set(dir, "probe")
+  assert_true(verified, "the amended set loads:\n" .. listed(verify_problems))
+  verified, verify_problems = verify.rules(dir, "probe", verify.index(dir))
+  assert_true(verified, "the amended set keeps the rules:\n" .. listed(verify_problems))
+end)
+
+test("amend refuses changed audio under an unchanged version when the set is in a release tag", function()
+  local dir = as_factory(built_copy("amend-tagged"))
+  local git = "git -C " .. shell_quote(dir) .. " -c user.name=factory -c user.email=factory@example.invalid"
+    .. " -c commit.gpgsign=false "
+  local status, _, code = os.execute(git .. "init -q && " .. git .. "add -A && " .. git .. "commit -q -m set && "
+    .. git .. "tag v9.0.0")
+  assert_true(status == true or status == 0 or code == 0, "a repository with the set in a release tag")
+  local ok, problems = tool("factory").amend(dir, "probe", amend_script("amp-unchanged", AMP_SCRIPT))
+  assert_true(ok, "the audio unchanged, the amend passes under the tag:\n" .. listed(problems))
+  write_wav(dir .. "probe/audio/tone.wav", 12000, 0.25)  -- a sample rendered again
+  local before = out_state(dir)
+  ok, problems = tool("factory").amend(dir, "probe", amend_script("amp-tagged", AMP_SCRIPT))
+  assert_true(not ok, "the amend fails")
+  assert_true(names(problems, "v9.0.0") and names(problems, "tone.wav") and names(problems, "version 1"),
+    "the tag, the file and the version named:\n" .. listed(problems))
+  assert_equal(out_state(dir), before, "the factory folder is as it was")
+  -- the set's version raised: its audio installs beside the old, so the amend passes
+  write_text(dir .. "index.data", h.tabutil_text({version = 1, sets = {{key = "probe", name = "probe", version = 2}}}))
+  ok, problems = tool("factory").amend(dir, "probe", amend_script("amp-raised", AMP_SCRIPT))
+  assert_true(ok, "under version 2 the amend passes:\n" .. listed(problems))
+end)
 
 -- A recipe file (its text) in a fresh folder: its path
 local function recipe_file(name, text)
