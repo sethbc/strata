@@ -520,6 +520,15 @@ test("a cut stored within 10 ms of the end can itself be deleted; a new one ther
   assert_equal(list_text(S.lib.slices.markers(1)), "{0, 48000, 95900}", "the stored cuts stay")
 end)
 
+test("a cut stored within 10 ms of the end leaves it only by its own nudge toward the start, for good (#1290)", function()
+  local _, S = stored_end_cut()
+  assert_true(S.lib.slices.nudge_marker(1, 3, -48), "a nudge of the stored end cut toward the start")
+  assert_equal(list_text(S.lib.slices.markers(1)), "{0, 48000, 95520}", "it lands 10 ms from the end")
+  assert_equal(S.lib.slices.nudge_marker(1, 3, 48), false, "and cannot go back into the last 10 ms")
+  assert_true(S.lib.slices.add_marker(1, 24000), "another cut's edit")
+  assert_equal(list_text(S.lib.slices.markers(1)), "{0, 24000, 48000, 95520}", "keeps it where it is")
+end)
+
 -- #1312: a nudge moves a cut its own way or not at all
 test("a nudge toward the end of a cut stored 2 ms from the end is refused as too close (#1312)", function()
   local context, S = stored_end_cut()
