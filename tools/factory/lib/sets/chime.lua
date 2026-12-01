@@ -33,7 +33,7 @@
 --   voice's level) and slide moves the main control. With no keyboard it
 --   plays a sparse pattern by itself. Try: play the patterns, then play
 --   along on MIDI channel 7 (the fm voice) or 6 (the karplus voice), or
---   select the voice with E2 in omni mode.
+--   set SETUP's `channels` row to omni and select the voice with E2.
 
 -- tools/factory/lib/sets/chime.lua: the recipe (4.0, Task 7d). The comment
 -- above is the set's part of the user page; this one is for the builder.
