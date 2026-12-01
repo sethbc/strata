@@ -2786,6 +2786,7 @@ local GUARDED_RECURSIVE_DELETES = {
   ["test/helpers.lua"] = 'os.execute("rm -rf -- " .. shell_quote(target))',
   ["test/engine_check.scd"] = '("rm -rf -- " ++ scratchRoot.shellQuote).systemCmd;',
   ["test/run_engine_check.sh"] = '[ -d "$work_dir" ] && rm -rf -- "$work_dir" ;;',
+  ["tools/factory/device.sh"] = 'rsync -rlpt --delete "$@" -- "$source/" "$target/"',
 }
 
 -- An rm with r, R or --recursive in any of its options, before or after its
