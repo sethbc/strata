@@ -1,3 +1,6 @@
+### Added
+- The scene meter takes `--runs <n>` (up to 10): it measures the set that many times and prints each scene's mean level with its quietest and loudest run, since a single reading moves by several dB between runs.
+
 ### Fixed
 - The scene meter waits for a delay clear to end before it plays the next scene, so a scene that shortens the delay keeps its first echoes (#1335).
 - The scene meter fails with one line naming the slot and the file when it cannot read a normalized sample, rather than measuring it at the wrong gain (#1335).

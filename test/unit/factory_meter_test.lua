@@ -178,7 +178,7 @@ test("a normalized file the WAV reader cannot read fails the run with one line n
     return self
   end}
   -- the engine run never starts in a test: it would run sclang
-  meter.measure = function() started = true return 0 end
+  meter.measure = function() started = true return {} end
   local ok, status = pcall(meter.main, {dir, "probe"})
   io.stderr, meter.measure = stderr, measure
   assert_true(not started, "the engine run never started")
@@ -335,6 +335,123 @@ test("a result whose ring-out stopped at its limit carries a tail mark; one with
   assert_true(row:find("tail", 1, true) == nil, "a ring-out that ended under its level: " .. row)
   row = meter.row(meter.parse_result("2 0.5 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.5"), "second")
   assert_true(row:find("tail", 1, true) == nil, "no tail fields: " .. row)
+end)
+
+test("--runs takes a whole number from 1 to 10, 1 by default, and refuses anything else", function()
+  local meter = tool("meter")
+  assert_equal(meter.parse_args({"dir", "key"}).runs, 1)
+  assert_equal(meter.parse_args({"dir", "key", "--runs", "3"}).runs, 3)
+  assert_equal(meter.parse_args({"dir", "key", "--runs", "10", "--tier", "standard"}).runs, 10)
+  for _, bad in ipairs({"0", "11", "2.5", "-1", "three"}) do
+    assert_equal(meter.parse_args({"dir", "key", "--runs", bad}), nil, "--runs " .. bad)
+  end
+  assert_equal(meter.parse_args({"dir", "key", "--runs"}), nil, "--runs with no value")
+  local lines, stderr = {}, io.stderr
+  io.stderr = {write = function(self, ...)
+    for index = 1, select("#", ...) do lines[#lines + 1] = tostring((select(index, ...))) end
+    return self
+  end}
+  local ok, status = pcall(meter.main, {"dir", "key", "--runs", "11"})
+  io.stderr = stderr
+  assert_true(ok, tostring(status))
+  assert_equal(status, 2, "wrong arguments")
+  assert_true(table.concat(lines):find("usage: ", 1, true) ~= nil, "the usage line: " .. table.concat(lines))
+  assert_true(table.concat(lines):find("--runs", 1, true) ~= nil, "which names --runs")
+end)
+
+-- A result line of the given RMS-making mean squares (left and right),
+-- bands, peak, peak before the limiter and tail fields
+local function result_line(slot, peak, left, right, band, before, tail)
+  local bands = {}
+  for index = 1, 8 do bands[index] = tostring(band) end
+  return table.concat({slot, peak, left, right, table.concat(bands, " "), before, tail or "0 0 0"}, " ")
+end
+
+test("several runs of a scene make one result: mean squares averaged, the lowest and highest run, the loudest peak, any run's marks", function()
+  local meter = tool("meter")
+  local runs = {
+    meter.parse_result(result_line(2, 0.25, 0.01, 0.01, 0.001, 0.5)),
+    meter.parse_result(result_line(2, 0.5, 0.001, 0.001, 0.003, 0.97)),
+    meter.parse_result(result_line(2, 0.3, 0.004, 0.004, 0.002, 0.6, "1 0.05 0.001")),
+  }
+  local result = meter.aggregate(runs)
+  assert_equal(result.slot, 2)
+  assert_equal(result.runs, 3)
+  assert_true(math.abs(result.left - 0.005) < 1e-12, "the left's mean square: " .. result.left)
+  assert_true(math.abs(result.right - 0.005) < 1e-12)
+  assert_true(math.abs(result.bands[1] - 0.002) < 1e-12, "each band's mean square: " .. result.bands[1])
+  assert_true(math.abs(result.low - 0.001) < 1e-12, "the quietest run's mean square: " .. result.low)
+  assert_true(math.abs(result.high - 0.01) < 1e-12, "the loudest run's")
+  assert_equal(result.peak, 0.5, "the highest peak")
+  assert_equal(result.before_limiter, 0.97, "the highest input to the limiter")
+  assert_true(math.abs(result.tail - 0.05) < 1e-12, "a tail from any run")
+  local row = meter.spread_row(result, "second", {steps = true})
+  -- 0.005 is -23.0 dBFS; 0.001 -30.0; 0.01 -20.0; the peak 0.5 -6.0
+  for _, text in ipairs({"second", "-23.0", "-30.0", "-20.0", "-6.0", "limited", "tail -26", "steps"}) do
+    assert_true(row:find(text, 1, true) ~= nil, text .. " in: " .. row)
+  end
+  local header = meter.spread_header()
+  for _, text in ipairs({"rms", "low", "high", "peak", "8k"}) do
+    assert_true(header:find(text, 1, true) ~= nil, text .. " in: " .. header)
+  end
+  local quiet = meter.aggregate({meter.parse_result(result_line(1, 0.25, 0.01, 0.01, 0.001, 0.5)),
+    meter.parse_result(result_line(1, 0.25, 0.01, 0.01, 0.001, 0.5))})
+  local plain = meter.spread_row(quiet, "first")
+  for _, text in ipairs({"limited", "tail", "steps"}) do
+    assert_true(plain:find(text, 1, true) == nil, "no " .. text .. " in: " .. plain)
+  end
+end)
+
+-- meter.main over the built fixture with the engine run stubbed (never
+-- sclang): measured(run) gives each run's results by slot; the output
+-- written with io.write, the status and the runs made
+local function main_with_runs(args, measured)
+  local meter = tool("meter")
+  local out, measure, write, runs = {}, meter.measure, io.write, 0
+  meter.measure = function()
+    runs = runs + 1
+    return measured(runs)
+  end
+  io.write = function(...)
+    for index = 1, select("#", ...) do out[#out + 1] = tostring((select(index, ...))) end
+  end
+  local ok, status = pcall(meter.main, args)
+  meter.measure, io.write = measure, write
+  assert_true(ok, tostring(status))
+  return table.concat(out), status, runs
+end
+
+local function fixture_results(scale)
+  local results = {}
+  for slot = 1, 4 do results[slot] = tool("meter").parse_result(result_line(slot, 0.3, 0.01 * scale, 0.01 * scale, 0.001, 0.5)) end
+  return results
+end
+
+test("one run prints today's table: the header and a row a scene", function()
+  local meter = tool("meter")
+  local text, status, runs = main_with_runs({built(), "probe"}, function() return fixture_results(1) end)
+  assert_equal(status, 0)
+  assert_equal(runs, 1, "one engine run")
+  assert_true(text:find("\n" .. meter.header() .. "\n", 1, true) ~= nil, "the one-run header: " .. text)
+  local names = {"first", "second", "third", "fourth"}
+  for slot = 1, 4 do
+    assert_true(text:find(meter.row(fixture_results(1)[slot], names[slot], {steps = false}) .. "\n", 1, true) ~= nil,
+      "scene " .. slot .. "'s one-run row: " .. text)
+  end
+  assert_true(text:find(meter.spread_header(), 1, true) == nil, "no spread columns")
+  assert_true(text:find("runs", 1, true) == nil, "the first line as today: " .. text)
+end)
+
+test("three runs print each scene's mean with its lowest and highest run", function()
+  local meter = tool("meter")
+  local scales = {1, 0.1, 0.4}
+  local text, status, runs = main_with_runs({built(), "probe", "--runs", "3"}, function(run) return fixture_results(scales[run]) end)
+  assert_equal(status, 0)
+  assert_equal(runs, 3, "three engine runs")
+  assert_true(text:find("3 runs", 1, true) ~= nil, "the first line says how many: " .. text)
+  assert_true(text:find("\n" .. meter.spread_header() .. "\n", 1, true) ~= nil, "the spread header: " .. text)
+  -- mean square 0.005 (-23.0), lowest 0.001 (-30.0), highest 0.01 (-20.0)
+  assert_true(text:find("first%s+%-10%.5%s+%-23%.0%s+%-30%.0%s+%-20%.0") ~= nil, "scene 1's row: " .. text)
 end)
 
 test("a scene whose patterns played in the recall's second carries a steps mark", function()
