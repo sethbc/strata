@@ -346,9 +346,10 @@ return function(S)
   -- a one-shot slice plays to its end (a key never cuts one short)
   -- 3.7: per voice, a release-mode stop its last key's lift held back while
   -- a note of it played to its end (end_key). Only that sets it; a key down,
-  -- a replacement of its audio, the voice's stop and its start clear it, so a restarted voice is never
-  -- stopped by it. The LFO step below does the stop once no note of the
-  -- voice plays to its end, whichever owner's ended last
+  -- a replacement of its audio, the voice's stop and its start clear it, so
+  -- a restarted voice is never stopped by it. The LFO step below does the
+  -- stop once no note of the voice plays to its end, whichever owner's
+  -- ended last
   local stop_pending = {}
 
   -- Replacement audio (a running voice's source switch, a bind of its
