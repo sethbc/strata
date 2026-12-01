@@ -1342,22 +1342,78 @@ end
 -- new own record (a step's hit while MIDI holds a lifted slice), so the own
 -- note's pass restarts there too: 0.15 s into slice 1's 0.5 s pass, a hit;
 -- the slice plays 0.5 s from it
-test("a retrigger restarts a lifted own one-shot slice's pass with the engine's scan (#1347)", function()
+for _, source in ipairs({"step", "note"}) do
+  test("a " .. source .. " retrigger restarts a lifted own one-shot slice's pass with the engine's scan (#1347)",
+    function()
+      local context, S = sliced(2, 4, 3)
+      params:set("v1_scan_mode", 3)
+      params:set("v1_buf_scan", 1)
+      S.lib.slices.play(1, 1, note(1))
+      S.lib.slices.note_off(1, "midi", 1)
+      context.clock.run_for(0.15)
+      S.lib.engine_sync.retrigger(1, 0.5, source)
+      assert_equal(S.lib.notes.find(1, "midi", 1), 1, source .. ": the retrigger made no new own record")
+      context.clock.run_for(0.48)
+      assert_true(not S.lib.playheads.finished(1), source .. ": the engine's restarted scan sounds")
+      assert_equal(S.lib.notes.find(1, "midi", 1), 1, source .. ": the own note plays on")
+      context.clock.run_for(0.02 + 1 / 48 + 0.002)
+      assert_true(S.lib.playheads.finished(1), source .. ": the engine's level is 0")
+      assert_equal(S.lib.notes.find(1, "midi", 1), nil, source .. ": the own note ended within a step")
+    end)
+end
+
+-- #1347: an extra note's start is a hit too (slot 2), but the engine
+-- restarts only that note's scan, so the own note's pass runs on: a lifted
+-- slice 1, slice 2 struck 0.15 s in, slice 1 still ends at 0.5 s
+test("an extra note's hit leaves the own one-shot pass running (#1347)", function()
   local context, S = sliced(2, 4, 3)
   params:set("v1_scan_mode", 3)
   params:set("v1_buf_scan", 1)
   S.lib.slices.play(1, 1, note(1))
   S.lib.slices.note_off(1, "midi", 1)
   context.clock.run_for(0.15)
-  S.lib.engine_sync.retrigger(1, 0.5, "step")
-  assert_equal(S.lib.notes.find(1, "midi", 1), 1, "the retrigger made no new own record")
-  context.clock.run_for(0.48)
-  assert_true(not S.lib.playheads.finished(1), "the engine's restarted scan sounds")
+  assert_equal(S.lib.slices.play(1, 2, note(2)), 2, "slice 2 in an extra slot")
+  context.clock.run_for(0.33)
   assert_equal(S.lib.notes.find(1, "midi", 1), 1, "the own note plays on")
   context.clock.run_for(0.02 + 1 / 48 + 0.002)
-  assert_true(S.lib.playheads.finished(1), "the engine's level is 0")
-  assert_equal(S.lib.notes.find(1, "midi", 1), nil, "the own note ended within a step")
+  assert_equal(S.lib.notes.find(1, "midi", 1), nil, "the own pass ended where it would have")
+  assert_equal(S.lib.notes.find(1, "midi", 2), 2, "slice 2 plays its own pass")
 end)
+
+-- #1347: the hook acts only on a one-shot buffer voice: in wrap or bounce
+-- (no pass) and on a voice with no buffer (its synth) a retrigger leaves the
+-- held own note as it was, still held a second later
+local function slots_text(S)
+  local parts = {}
+  for _, entry in ipairs(S.lib.notes.slots(1)) do
+    parts[#parts + 1] = string.format("%d:%s:%s:%s:%s", entry.slot, tostring(entry.key), tostring(entry.held),
+      tostring(entry.parked), tostring(entry.hold_to_end))
+  end
+  return table.concat(parts, " ")
+end
+for _, case in ipairs({
+  {name = "wrap", mode = 1}, {name = "bounce", mode = 2}, {name = "a voice with no buffer", mode = 3, synth = true},
+}) do
+  test("a retrigger leaves the held own note alone in " .. case.name .. " (#1347)", function()
+    local context, S = sliced(2, 4, 3)
+    params:set("v1_buf_scan", 1)
+    params:set("v1_scan_mode", case.mode)
+    if case.synth then
+      params:set("v1_source", S.constants.SOURCE_SYNTH)
+      S.lib.notes.play(1, {owner = "midi", key = 1, pitch = 60, velocity = 0.5, set_own = function() end})
+    else
+      S.lib.slices.play(1, 1, note(1))
+    end
+    context.clock.run_for(0.15)
+    local before = slots_text(S)
+    assert_true(before ~= "", case.name .. ": an own note held")
+    S.lib.engine_sync.retrigger(1, 0.5, "note")
+    assert_equal(slots_text(S), before, case.name .. ": the retrigger changed no record")
+    context.clock.run_for(1)
+    assert_equal(S.lib.notes.find(1, "midi", 1), 1, case.name .. ": the key still holds its note")
+    assert_true(not S.lib.notes.plays_to_end(1), case.name .. ": nothing plays to an end")
+  end)
+end
 
 -- #1344: a change of the own note's region (regionLength) restarts the
 -- engine's own scan and the playhead, so the own note's pass restarts
