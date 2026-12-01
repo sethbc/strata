@@ -44,16 +44,18 @@
     // of its node and settings), nodeChannels (each envelope node -> the
     // channel it writes, until it ends), levels (a control bus of one
     // channel per route, where the route's node writes what it puts on its
-    // channel, so a source change's new node can fade from it: #1309; a
-    // freed control bus keeps its last value on the server, so it starts at
-    // 0), received (what each command last took, for the engine check) and
-    // stopped (true until start: the area not started yet). While it is
-    // true, and once the engine is past stop (pastStop, from free's stop
-    // phase, #942), commands and hits do nothing, and no node's end
+    // channel, so a source change's new node or a moved node can fade from
+    // it: #1309, #1315; then one sink channel, envLevelSink, the default of
+    // a node's level and leave; a freed control bus keeps its last value on
+    // the server, so it starts at 0), received (what each command last
+    // took, for the engine check) and stopped (true until start: the area
+    // not started yet). While it is true, and once the engine is past stop
+    // (pastStop, from free's stop phase, #942), commands and hits do
+    // nothing, and no node's end
     // restarts or zeroes anything
     allocEnvelopes {
         var state = areaState[\envelopes];
-        state[\levels] = Bus.control(context.server, this.numEnvRoutes);
+        state[\levels] = Bus.control(context.server, this.numEnvRoutes + 1);
         state[\levels].setAll(0);
         state[\routes] = Array.newClear(this.numEnvRoutes);
         state[\nodeChannels] = IdentityDictionary.new;
@@ -74,6 +76,10 @@
         nodes.do({ arg synth; this.sendToSynth(synth.freeMsg) });
     }
 
+    // The level bus's sink: the channel after the routes' (a node started
+    // without level or leave writes there, never a live channel)
+    envLevelSink { ^areaState[\envelopes][\levels].index + this.numEnvRoutes }
+
     // The routes' level bus (after every node is freed: free runs every
     // stop first). After an alloc that failed before allocEnvelopes the
     // place is nil, which answers free
@@ -90,39 +96,46 @@
     // ms) on one channel, under a 20 ms ASR on gate that frees the node at
     // its release's end. Control rate, no delay line or table (LocalIn.kr
     // keeps one value in the graph). What it writes also goes to its
-    // route's channel of the level bus (level, every start passes it; the
-    // default is route 0's, a bus of the area's own). With carry 1 (a
-    // source change's new node, #1309) it adds the level its route's old
-    // node last wrote there, read in its first block, falling to 0 in a
-    // line over fastLfoFadeSeconds, so the channel never steps; with carry
-    // 0 (every other start) that term is 0 and it writes what it did before
+    // route's channel of the level bus (level; every start passes it, the
+    // default is the sink). At t_fade it latches what that channel holds
+    // (for a source change's new node, started with t_fade 1, its route's
+    // old node's last block; for a moved node, its own last block on the
+    // channel it leaves) and writes it to leave, the channel left (the same
+    // channel when a source change stays), falling to 0 in a line over
+    // fastLfoFadeSeconds, so no channel steps (#1309, #1315); the level bus
+    // takes that fade too while it is on the node's own channel, so a
+    // second source change within 20 ms carries the rest of it. Never
+    // triggered, the fade is 0 and the node writes what it did before
     addEnvelopeDefs {
-        var fade = this.fastLfoFadeSeconds, firstLevel = areaState[\envelopes][\levels].index;
+        var fade = this.fastLfoFadeSeconds, sink = this.envLevelSink;
         SynthDef(\strataEnvelope, { arg out, depth = 0, attack = 0.005, decay = 0.2, sustain = 0, release = 0.2, curve = -4,
-            loop = 0, hold = 0, t_hit = 0, gate = 1, carry = 0;
-            var ended = LocalIn.kr(1, 1), held = sustain > 0, level = \level.kr(firstLevel), trigger, shape, gateEnv, carried, sig;
+            loop = 0, hold = 0, t_hit = 0, gate = 1, t_fade = 0;
+            var ended = LocalIn.kr(1, 1), held = sustain > 0, level = \level.kr(sink), leave = \leave.kr(sink);
+            var trigger, shape, gateEnv, carried, sig;
             trigger = t_hit + ((loop > 0) * ended);
             shape = EnvGen.kr(Env([0, 1, sustain, sustain, 0], [attack, decay, hold * held, release * held], curve), trigger);
             // ended: the envelope has run to its end, or has never run
             LocalOut.kr(Done.kr(shape).max(PulseCount.kr(trigger) < 1));
             gateEnv = EnvGen.kr(Env.asr(fade, 1, fade), this.openedGate(gate), doneAction: 2);
-            // the level bus as the node starts (a latch whose trigger is high
-            // from its first block), times a line from carry to 0
-            carried = Latch.kr(In.kr(level), 1) * Line.kr(carry, 0, fade);
-            sig = (shape * depth.lag(fade) * gateEnv) + carried;
-            ReplaceOut.kr(level, sig);
+            // the level channel at t_fade (read before this node writes it in
+            // the block), times a line from 1 to 0 from then (a Sweep reset by
+            // t_fade; 0 before any)
+            carried = Latch.kr(In.kr(level), t_fade) * (1 - Sweep.kr(t_fade, fade.reciprocal)).max(0);
+            sig = shape * depth.lag(fade) * gateEnv;
+            ReplaceOut.kr(level, sig + (carried * BinaryOpUGen('==', leave, out)));
             Out.kr(out, sig);
+            Out.kr(leave, carried);
         }).add;
     }
 
     // A route's node from its place (its controls) and its route's level
-    // channel, at the tail of fastModGroup, watched until it ends; carry
-    // true (a source change on the same channel) fades in the old node's
-    // last level
-    startFastEnv { arg route, place, carry = false;
-        var state = areaState[\envelopes];
-        var synth = Synth(\strataEnvelope, place[\controls] ++ [\level, state[\levels].index + route, \carry, carry.binaryValue],
-            areaState[\modulation][\fastModGroup], \addToTail);
+    // channel, at the tail of fastModGroup, watched until it ends; leave (a
+    // source change's: the channel the old node wrote) fades the old node's
+    // last level out there
+    startFastEnv { arg route, place, leave;
+        var state = areaState[\envelopes], args = place[\controls] ++ [\level, state[\levels].index + route], synth;
+        if (leave.notNil) { args = args ++ [\leave, leave, \t_fade, 1] };
+        synth = Synth(\strataEnvelope, args, areaState[\modulation][\fastModGroup], \addToTail);
         ^this.areaCall(\watchFastEnv, route, synth, place[\channel])
     }
 
@@ -155,9 +168,9 @@
     // Edits keep the active segment of a route from the same source.
     // A new source gets a fresh generator, including when the old node
     // is releasing. Only the source's own hits (or its loop) start it.
-    // On the same channel the new node fades from the old one's last level
-    // over 20 ms (#1309: an amp offset is read unlagged); a source change
-    // that also moves the route zeroes its old channel, as a move does
+    // The channel a change leaves (the old node's, for a source change; the
+    // node's own old one, for a move) fades from its last level over 20 ms,
+    // never a /c_fill (#1309, #1315: an amp offset is read unlagged)
     setFastEnv { arg route, source, voice, destination, depth, attack, decay, sustain, release, curve, loop;
         var state = areaState[\envelopes], place = state[\routes][route], channel = this.fastModChannel(voice, 0, destination);
         var controls = [\out, channel, \depth, depth, \attack, attack, \decay, decay, \sustain, sustain, \release, release,
@@ -181,16 +194,13 @@
                 var old = place[\synth];
                 this.sendToSynth(old.freeMsg);
                 state[\nodeChannels].removeAt(old);
-                place[\synth] = this.areaCall(\startFastEnv, route, place, oldChannel == channel);
-                if ((oldChannel != channel) and: { this.envChannelUnwritten(oldChannel) }) {
-                    this.zeroFastModChannels(oldChannel, 1);
-                };
+                place[\synth] = this.areaCall(\startFastEnv, route, place, oldChannel);
             });
             ^this
         };
         state[\nodeChannels][place[\synth]] = channel;
-        this.sendToSynth(*([place[\synth].setMsg(\gate, 1, *controls)]
-            ++ (if ((oldChannel != channel) and: { this.envChannelUnwritten(oldChannel) }) { [['/c_fill', oldChannel, 1, 0]] } { [] })));
+        this.sendToSynth(place[\synth].setMsg(\gate, 1,
+            *(controls ++ (if (oldChannel != channel) { [\leave, oldChannel, \t_fade, 1] } { [] }))));
     }
 
     // stopFastEnv: release the route's node (20 ms); its channel is zeroed
