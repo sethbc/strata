@@ -146,7 +146,11 @@ return function(S)
   -- id (M.set_text_default; 3.8)
   -- read_changed: the ids the last read set to their default (no line for
   -- them) when that changed them (3.8, the tuning's PSET hook reads it)
-  local pset = {number_params = {}, record_params = {}, text_defaults = {}, read_changed = {}}
+  -- kept: the player's settings a PSET with no line for them leaves as they
+  -- are, never to their default (#1291: the scene overwrite interval; a
+  -- line still sets it, and a factory set never does: FACTORY.rig)
+  local pset = {number_params = {}, record_params = {}, text_defaults = {}, read_changed = {},
+    kept = {scene_confirm_seconds = true}}
 
   -- The text a PSET read gives text param id when the file has no line for
   -- it (3.8: tuning_name and tuning_tones, lib/tuning.lua); a text param
@@ -284,6 +288,7 @@ return function(S)
   --    line for goes to its default (#628): a PSET saved before the param
   --    existed loads its default, never the session's value. norns writes
   --    a line for every saved param, so a PSET saved now is untouched.
+  --    But the player's settings (pset.kept, #1291) keep their value.
   --    Before the PSET hooks.
   -- 1. Every number param pset.number_params lists is rounded to its step,
   --    a whole number (#554): one saved holding a fraction (norns' PARAMS
@@ -303,7 +308,7 @@ return function(S)
     if text then
       local named, defaulted = pset.named_ids(text, order), 0
       for _, id in ipairs(M.record_param_ids()) do
-        local default = not named[id] and M.load_default(params:lookup_param(id))
+        local default = not named[id] and not pset.kept[id] and M.load_default(params:lookup_param(id))
         if default then
           if params:get(id) ~= default then pset.read_changed[id] = true end
           params:set(id, default, silent)

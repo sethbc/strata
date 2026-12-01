@@ -942,6 +942,27 @@ test("a PSET line that is missing still means the default (#628)", function()
   for id, value in pairs(SESSION_3_4) do assert_near(params:get(id), value, 1e-9, id .. " as the PSET saved it") end
 end)
 
+-- #1291: the scene overwrite interval is the player's setting: a PSET with
+-- no line for it (saved before it existed) keeps the session's, silently or
+-- not; a PSET with a line still sets it
+test("a PSET without the overwrite interval's line keeps the session's (#1291)", function()
+  local context = load_strata({ data_subdir = "pset_confirm_seconds" }); finish_startup(context)
+  util.make_dir(context.data_dir)
+  local new_path, old_path = context.data_dir .. "new.pset", context.data_dir .. "old.pset"
+  params:set("scene_confirm_seconds", 7)
+  params:write(new_path, "new")
+  local old_text, dropped = h.file_text(new_path):gsub('"scene_confirm_seconds"[^\n]*\n', "")
+  assert_equal(dropped, 1, "the PSET written now has the interval's line")
+  h.write_text(old_path, old_text)
+  for _, silent in ipairs({ false, true }) do
+    params:set("scene_confirm_seconds", 20)
+    params:read(old_path, silent)
+    assert_equal(params:get("scene_confirm_seconds"), 20, "no line: the session's interval kept, silent " .. tostring(silent))
+    params:read(new_path, silent)
+    assert_equal(params:get("scene_confirm_seconds"), 7, "a line: the PSET's interval, silent " .. tostring(silent))
+  end
+end)
+
 -- #951: a silent PSET read (params:read(n, true), a script's or a mod's)
 -- runs no param action, and add_voice_param's action is the one writer of
 -- S.voices[v].values: after the read, each voice param's stored value is
