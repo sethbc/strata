@@ -51,13 +51,15 @@ local function pack(...) return {n = select("#", ...), ...} end
 
 local function whole(value) return type(value) == "number" and value == math.floor(value) end
 
--- The tolerance a param's read-back is held to: a control's step or
--- quantum of its range (a control stores its value quantized), else exact
-local function tolerance(param)
+-- The tolerance a param's read-back of value is held to: a control's step
+-- (a control stores its value rounded to it; its quantum is only an
+-- encoder turn's size), plus a small part of the value for the float
+-- error of its spec's map and unmap. A value past the range is clipped by
+-- more than that, so it raises
+local function tolerance(param, value)
+  local epsilon = 1e-9 * math.max(1, math.abs(value))
   local spec = param.controlspec
-  if not spec then return 1e-9 end
-  local range = math.abs((spec.maxval or 0) - (spec.minval or 0))
-  return math.max(1e-6, spec.step or 0, (spec.quantum or 0) * range)
+  return epsilon + (spec and spec.step or 0)
 end
 
 function recipe.helpers(session)
@@ -85,7 +87,7 @@ function recipe.helpers(session)
     params:set(id, value)
     local got = params:get(id)
     if type(value) == "number" and type(got) == "number" then
-      if math.abs(got - value) > tolerance(param) then return "it holds " .. tostring(got) end
+      if math.abs(got - value) > tolerance(param, value) then return "it holds " .. tostring(got) end
     elseif got ~= value then
       return "it holds " .. shown(got)
     end
