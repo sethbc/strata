@@ -75,15 +75,17 @@
 # failed; otherwise status 0 passes. The detail of a collector failure
 # says what else the log shows: its first FAIL, ERROR, *** ERROR: or
 # "Strata invariant broken" line, the cap's kill, exit 137, the signal,
-# or that the check itself passed (status 0 with no failure line, cap
-# kill or signal). A sharded run that did not pass takes the class of its
-# worst shard (the first in that order, after passed; of two alike, the
-# first in the run's order), and the summary names that shard, then any
-# other shard that did not pass; a run -c finds incomplete says which
-# logs are missing. The summary counts runs by class (and the incomplete
-# ones), then for sharded runs their shards by class (and the missing
-# ones: a run's other shards show only there) and names the slowest
-# shard; the exit status is 0 only when every run passed.
+# the check's own ENGINE CHECK FAILED: line if the log has no failure
+# line, cap kill or signal, or that the check itself passed if it exited
+# 0 with none of those. A sharded run that did not pass takes the class
+# of its worst shard (the first in that order, after passed; of two
+# alike, the first in the run's order), and the summary names that
+# shard, then any other shard that did not pass; a run -c finds
+# incomplete says which logs are missing. The summary counts runs by
+# class (and the incomplete ones), then for sharded runs their shards by
+# class (and the missing ones: a run's other shards show only there) and
+# names the slowest shard; the exit status is 0 only when every run
+# passed.
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)

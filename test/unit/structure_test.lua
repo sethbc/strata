@@ -3902,6 +3902,8 @@ test("the Docker runner checks the log for failures even at status zero (#1193)"
     { line = fail .. "\n" .. COLLECTOR_LINE, verdict = "collector failure (#211; count errors; " .. fail .. ")", status = 1 },
     -- #1308: a server error is the failure line a collector detail names
     { line = server_error .. "\n" .. COLLECTOR_LINE, verdict = "collector failure (#211; count errors; " .. server_error .. ")", status = 1 },
+    -- with no failure line, cap kill or signal, the check's own failure line
+    { line = COLLECTOR_LINE .. "\n" .. startup, verdict = "collector failure (#211; count errors; " .. startup .. ")", status = 1 },
   }) do
     write_shard_fixtures(root, { { 1, 0, case.line .. "\nENGINE CHECK PASSED\n" } })
     local output = run_313_script(root, "-c -o " .. h.shell_quote(root))
