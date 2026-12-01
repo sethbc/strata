@@ -374,19 +374,23 @@ local TOUR_CHANCES = {
 }
 
 -- The steps of a tour over slots (the playable slots of its sequence, in
--- order) the sequencer's chances can take, each {from, to, chance} once,
--- named by the first chance that allows it: to the next slot (wrapping)
--- when next is above 0, to the previous (wrapping) when previous is above
--- 0, and every ordered pair of two slots when random is above 0
--- (lib/scenes.lua's next_slot draws by the three)
+-- order) the sequencer's chances can take, each {from, to, chance,
+-- allowed} once: chance the first that allows it (its name), allowed every
+-- chance kind that does (what must go to 0 for the step never to be
+-- taken): to the next slot (wrapping) when next is above 0, to the
+-- previous (wrapping) when previous is above 0, and every ordered pair of
+-- two slots when random is above 0 (lib/scenes.lua's next_slot draws by
+-- the three)
 local function tour_steps(slots, chances)
-  local steps, seen = {}, {}
+  local steps, by_name = {}, {}
   local function add(from, to, chance)
     local name = from .. ">" .. to
-    if from ~= to and not seen[name] then
-      seen[name] = true
-      steps[#steps + 1] = {from = from, to = to, chance = chance}
+    if from == to then return end
+    if not by_name[name] then
+      by_name[name] = {from = from, to = to, chance = chance, allowed = {}}
+      steps[#steps + 1] = by_name[name]
     end
+    by_name[name].allowed[chance.kind] = true
   end
   local count = #slots
   for position, from in ipairs(slots) do
@@ -422,7 +426,7 @@ end
 local function check_tour(s, dir, key, index, problem)
   local S = s.S
   local function tour_problem(text) problem("tour " .. text) end
-  local faulty = {}  -- the chance kinds whose steps hold a problem
+  local faulty = {}  -- every chance kind that allows a step holding a problem
   local why = install_set(s, dir, key, find_entry(index, key) or {name = key, version = 1})
   if why then return tour_problem("not walked: " .. why) end
   if not S.lib.factory.load(key) then return tour_problem("not walked: the set did not load") end
@@ -436,7 +440,7 @@ local function check_tour(s, dir, key, index, problem)
     recall_scene(from, 0)
     local label = scene_label(S, from) .. " -> " .. scene_label(S, to) .. " (" .. step.chance.label .. "): "
     local function step_problem(text)
-      faulty[step.chance.kind] = true
+      for kind in pairs(step.allowed) do faulty[kind] = true end
       tour_problem(label .. text)
     end
     local before, after = S.scenes[from].data.voices, S.scenes[to].data.voices
