@@ -6,3 +6,4 @@
 - The engine check's save-restart fixture starts a writer again on fresh ports when another program took its port, and reports running out of ports as that, not as a lost save.
 - Moving an envelope routed to a fast setting to another voice or setting while it holds a level fades the setting it leaves over 20 ms instead of stepping it.
 - Moving an envelope routed to a fast setting to another voice or setting brings its level into the new setting over 20 ms instead of stepping it there.
+- Two quick changes to an envelope routed to a fast setting no longer cut the first change's fade short: the second waits for it.

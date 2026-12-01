@@ -44,10 +44,16 @@ return function(S)
     control_block = 64,
     restart_blocks = 1,
     float_bits = 23,
+    -- #1317: the engine's fade of a route's change (its
+    -- fastLfoFadeSeconds, a unit test compares them)
+    fade_seconds = 0.02,
   }
   M.CONTROL_BLOCK = ENV.control_block
   -- control blocks a second at norns' rate (750)
   local BLOCK_RATE = S.constants.NORNS_SAMPLE_RATE / ENV.control_block
+  -- A route's sends are at least the fade and a block apart (#1317), so a
+  -- change never reaches the engine while the last one still fades
+  M.CHANGE_INTERVAL = ENV.fade_seconds + 1 / BLOCK_RATE
 
   local function valid(voice_idx)
     return type(voice_idx) == "number" and voice_idx % 1 == 0 and voice_idx >= 1 and voice_idx <= NUM_VOICES
@@ -264,12 +270,17 @@ return function(S)
   -- the budget's own answer (expected_value). The round robin's send, made
   -- once per route, reads the routing when it runs (a send that waited is
   -- never an older one) and hands it on only when it differs
-  local route_keys, route_sends = {}, {}
+  -- A route's last send (util.time(), as the engine sender sends it) holds
+  -- its next one back for CHANGE_INTERVAL: a send sooner is marked again
+  -- for a later step, which reads the routing then (the latest wins)
+  local route_keys, route_sends, last_sent = {}, {}, {}
+  local mark
   local function expected(k) return S.lib.engine_sync.expected_value(route_keys[k]) end
   for k = 1, ENVELOPES.routes do
     local key = ENV.route_prefix .. k
     route_keys[k] = key
     S.engine_senders[key] = function(want)
+      last_sent[k] = util.time()
       if want then
         engine.setFastEnv(k - 1, want.source - 1, want.voice - 1, want.destination, want.depth, want.attack,
           want.decay, want.sustain, want.release, want.curve, want.loop)
@@ -281,11 +292,12 @@ return function(S)
       local want, had = route_want(k), expected(k)
       if want == nil and not had then return end
       if want ~= nil and same(want, had) then return end
+      if last_sent[k] and util.time() - last_sent[k] < M.CHANGE_INTERVAL then mark(k); return end
       S.lib.engine_sync.send_engine_value(key, want and copy(want) or false)
     end
   end
 
-  local function mark(k) S.lib.lfos.mark_due(route_keys[k], route_sends[k]) end
+  mark = function(k) S.lib.lfos.mark_due(route_keys[k], route_sends[k]) end
 
   -- Route k against its routing: marked when what it should carry differs
   -- from what the engine has or will have, or it should stop

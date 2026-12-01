@@ -22,7 +22,7 @@ var routes = 16;
 var nodeCounts, groupNodes, envNodes, channel, channelBus, readChannel, readAll, placeSynth, setEnv;
 var resetEnvelopes, withOffsetsPaused, tracker, sampleHit, gateVoice, restoreVoices;
 var checkState, checkCommands, checkPlaces, checkHits, checkShape, checkUngated, checkSustainZero, checkFromLevel;
-var checkEdit, checkSourceChange, checkSourceFade, checkMoveFade, checkEnterRamp, checkOwnSink, checkLoop, checkLoopPeriod, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
+var checkEdit, checkSourceChange, checkSourceFade, checkMoveFade, checkEnterRamp, checkSecondChange, checkOwnSink, checkLoop, checkLoopPeriod, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
 
 // [synths, groups] on the server, from one /status reply
 nodeCounts = {
@@ -443,6 +443,50 @@ checkEnterRamp = {
     restoreVoices.value;
 };
 
+// A second change of a route within 20 ms keeps the first one's fade whole
+// (#1317): the held amp route (voice 4's destination 4, sustain 0.5) moved
+// to voice 5, then 5 ms later either given another source or moved again
+// to voice 6. Read right after fastModGroup, the channel the first change
+// left steps from one block to the next by no more than a 20 ms ramp's
+// (the level x a block / 20 ms, with 5 %), as does the channel the second
+// change leaves; within 0.15 s the second change has been applied (the
+// route's source or channel), the first channel reads 0, and the route has
+// one node
+checkSecondChange = {
+    var block = server.options.blockSize / server.sampleRate, fade = engine.fastLfoFadeSeconds;
+    var set = { arg source, voice;
+        setEnv.(0, source, voice, 4, depth: 1.0, attack: 0.01, decay: 0.01, sustain: 0.5, release: 0.05) };
+    gateVoice.(2, 1, 5.0);
+    gateVoice.(3, 1, 5.0);
+    server.sync;
+    [[3, 5, "a source change"], [2, 6, "a second move"]].do({ arg second;
+        var first = tracker.(\strataCheckEnvStep, 4, 4, 2), middle = tracker.(\strataCheckEnvStep, 5, 4, 2);
+        var steady, left, between, place, nodes, limit, applied;
+        set.(2, 4);
+        server.sync;
+        command.(\retrigger, 2, 1.0);
+        0.1.wait; server.sync;
+        first[0].set(\t_reset, 1);
+        0.1.wait; server.sync;
+        steady = h.readBus(first[1]);
+        server.makeBundle(nil, { first[0].set(\t_reset, 1); middle[0].set(\t_reset, 1); set.(2, 5) });
+        0.005.wait;
+        set.(second[0], second[1]);
+        0.15.wait; server.sync;
+        left = h.readBus(first[1]); between = h.readBus(middle[1]);
+        place = state[\routes][0]; nodes = envNodes.value.size;
+        applied = place.notNil and: { place[\source] == second[0] } and: { place[\channel] == channel.(second[1], 4) };
+        limit = steady[1] * block / fade * 1.05;
+        check.(((steady[1] - 0.5).abs < 0.01) and: { left[0] <= limit } and: { between[0] <= limit } and: { left[1].abs < 1e-6 }
+            and: { applied } and: { nodes == 1 },
+            "envelopes: a move and then % 5 ms later keep each left channel's fade whole (largest steps a block % and % against a ramp's %; first channel then %; the second change applied %, % node)"
+                .format(second[2], left[0].round(0.0001), between[0].round(0.0001), limit.round(0.0001), left[1], applied, nodes));
+        [first, middle].do({ arg each; each[0].free; each[1].free });
+        resetEnvelopes.value;
+    });
+    restoreVoices.value;
+};
+
 // Every node writes only its own engine's channels: a second engine on the
 // server (freeze.scd's) rebuilds \strataEnvelope with its own sink as the
 // default of level and leave, and that engine's bus is freed with it. Here
@@ -765,6 +809,7 @@ if (area.isNil or: { state.isNil }) {
     checkSourceFade.value;
     checkMoveFade.value;
     checkEnterRamp.value;
+    checkSecondChange.value;
     checkOwnSink.value;
     checkUngated.value;
     checkSustainZero.value;
