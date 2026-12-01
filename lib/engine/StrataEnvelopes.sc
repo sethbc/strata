@@ -17,6 +17,14 @@
     // S.constants.MATRIX_SLOTS is the same number (a docs test compares them)
     numEnvRoutes { ^16 }
 
+    // The control block (frames) a looping envelope's period is counted in
+    // (#1301): norns' scsynth runs 64-frame blocks, and \strataEnvelope's
+    // segments each take whole blocks and its loop starts again a block
+    // after its end. Lua's model (lib/envelopes.lua, ENV.control_block)
+    // counts the same blocks (a unit test compares the two); the engine
+    // check holds its server's block to it
+    envControlBlockFrames { ^64 }
+
     // The envelopes area (order 190, after modulation's 160: fastModGroup
     // exists from its start)
     strataAreaEnvelopes {
