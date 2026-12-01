@@ -2896,10 +2896,10 @@ end
 -- The runner's command, run from `checkout` on that PATH with the fake
 -- sclang at root/sclang, in two parts: the setup, then the runner itself
 -- (a command of its own, to run in the background). The setup clears the
--- caller's areas and one-sclang settings (one exported while working on an
+-- caller's areas, one-sclang and script settings (one exported while working on an
 -- area must not change what the tests see); `environment` holds the run's
 -- own assignments; `tmpdir` is its TMPDIR (default root)
-local RUNNER_CALLER_SETTINGS = "unset STRATA_ENGINE_CHECK_AREAS STRATA_ENGINE_CHECK_ONE_SCLANG && "
+local RUNNER_CALLER_SETTINGS = "unset STRATA_ENGINE_CHECK_AREAS STRATA_ENGINE_CHECK_ONE_SCLANG STRATA_ENGINE_CHECK_SCRIPT && "
 local function runner_command(root, checkout, environment, timeout, norns_dir, tmpdir)
   local shell_quote = h.shell_quote
   return "cd " .. shell_quote(checkout) .. " && " .. RUNNER_CALLER_SETTINGS,
@@ -3180,6 +3180,28 @@ test("the engine check runner runs named areas, or every area with STRATA_ENGINE
   assert_equal(#calls, 0, "a value other than 1 or empty starts nothing: " .. output)
   assert_true(output:find("STRATA_ENGINE_CHECK_ONE_SCLANG must be 1 or empty, got \"yes\"\nexit=2\n", 1, true) ~= nil,
     "and fails the start: " .. output)
+end)
+
+-- 4.0's scene meter (tools/factory/meter.scd) runs under the same runner:
+-- the one hook is the script sclang is given
+test("the engine runner runs the script STRATA_ENGINE_CHECK_SCRIPT names, and engine_check.scd without it", function()
+  local function script_run(name, environment)
+    return run_fake_runner(name, { environment = environment, body = function(_, quoted)
+      return { 'echo "$3" >> ' .. quoted("calls.txt"), 'echo "ENGINE CHECK PASSED"' }
+    end })
+  end
+  -- the runner names its own scripts by their absolute paths
+  local pipe = io.popen("cd " .. h.shell_quote(repo_root) .. " && pwd")
+  local repo = pipe:read("*l")
+  pipe:close()
+  local meter = repo .. "/tools/factory/meter.scd"
+  local output, calls = script_run("script-named", "STRATA_ENGINE_CHECK_ONE_SCLANG=1 STRATA_ENGINE_CHECK_SCRIPT=" .. h.shell_quote(meter))
+  assert_equal(table.concat(calls, "\n"), meter, "sclang runs the named script: " .. output)
+  assert_true(output:find("exit=0", 1, true) ~= nil, output)
+  output, calls = script_run("script-default", "STRATA_ENGINE_CHECK_ONE_SCLANG=1")
+  assert_equal(table.concat(calls, "\n"), repo .. "/test/engine_check.scd", "the engine check without it: " .. output)
+  output, calls = script_run("script-empty", "STRATA_ENGINE_CHECK_ONE_SCLANG=1 STRATA_ENGINE_CHECK_SCRIPT=")
+  assert_equal(table.concat(calls, "\n"), repo .. "/test/engine_check.scd", "and when it is empty: " .. output)
 end)
 
 test("the engine check runner starts no sclang when it cannot read the workflow's shards (#671)", function()

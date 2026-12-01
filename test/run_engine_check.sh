@@ -307,8 +307,10 @@ trap stop_on_signal INT TERM HUP
 output="$work_dir/output.txt"
 set +e
 # started from the temp dir: anything the check writes to its working
-# directory is removed with it, never left in the caller's directory
-(cd "$work_dir" && STRATA_CHECK_TMPDIR="$work_dir" exec "$@" "$sclang" -l "$work_dir/sclang_conf.yaml" "$script_dir/engine_check.scd") > "$output" 2>&1 &
+# directory is removed with it, never left in the caller's directory. The
+# script is $STRATA_ENGINE_CHECK_SCRIPT when set (an absolute path: the
+# scene meter's, tools/factory/meter.scd), engine_check.scd otherwise
+(cd "$work_dir" && STRATA_CHECK_TMPDIR="$work_dir" exec "$@" "$sclang" -l "$work_dir/sclang_conf.yaml" "${STRATA_ENGINE_CHECK_SCRIPT:-$script_dir/engine_check.scd}") > "$output" 2>&1 &
 sclang_pid=$!
 started_at=$(date +%s)
 # Without a timeout command this loop enforces the limit itself

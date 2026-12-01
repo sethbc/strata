@@ -1,0 +1,164 @@
+-- test/unit/factory_meter_test.lua
+-- The scene meter's Lua half (4.0, Task 5, design section 5): a built
+-- set's load and each scene's recall as the engine calls a session sends
+-- (tools/factory/lib/meter.lua), and the commands file meter.scd plays.
+-- The SuperCollider half is a drafting aid no test runs (it needs sclang
+-- and a scsynth): docs/notes/tools/factory-meter.md. The tool writes with
+-- io.write, never print, and so does this file (#1321).
+-- Run alone: lua test/run.lua factory_meter
+
+return function(h)
+local test, assert_true, assert_equal = h.test, h.assert_true, h.assert_equal
+local data_root, shell_quote = h.data_root, h.shell_quote
+
+local TOOL = h.repo_root .. "/tools/factory/lib/"
+local FIXTURE = h.repo_root .. "/test/fixtures/factory_tool/"
+
+-- A module of the tool, loaded once (each test that needs one loads it, so
+-- a missing module fails the tests that use it, not the file)
+local loaded = {}
+local function tool(name)
+  loaded[name] = loaded[name] or dofile(TOOL .. name .. ".lua")
+  return loaded[name]
+end
+
+local folders = 0
+local function fresh_folder(name)
+  folders = folders + 1
+  local dir = data_root .. "factory-meter-" .. name .. "-" .. folders .. "/"
+  os.execute("mkdir -p " .. shell_quote(dir))
+  return dir
+end
+
+-- The fixture recipe (the set "probe") built once into a factory folder
+local built_dir
+local function built()
+  if built_dir then return built_dir end
+  local out = fresh_folder("out")
+  local ok, problems = tool("factory").build(FIXTURE .. "recipe.lua", {out = out, audio = FIXTURE .. "audio/"})
+  assert_true(ok, "the fixture builds:\n" .. table.concat(problems or {}, "\n"))
+  built_dir = out
+  return out
+end
+
+-- fn(session) in a meter session over the built set, closed on every path
+local function with_meter(fn)
+  local s = tool("meter").open(built(), "probe", "high")
+  local ok, err = pcall(fn, s)
+  s:close()
+  if not ok then error(err, 0) end
+end
+
+local function named(calls, name)
+  local found = {}
+  for _, call in ipairs(calls) do
+    if call[1] == name then found[#found + 1] = call end
+  end
+  return found
+end
+
+-- The commands that read or write a file or record: a set's sound never
+-- needs one, and a scene's block never holds one
+local FILE_COMMANDS = {"loadBuffer", "saveBuffer", "saveBufferRequest", "bindSaveResults", "requestSaveResult",
+  "recordBuffer", "stopRecord", "clearBuffer", "analyzeBuffer"}
+
+test("a scene's log starts its running voices and names no rig command", function()
+  with_meter(function(s)
+    -- scene 4 runs voices 1 and 3; the load left scene 1 (voice 1) running
+    local log = tool("meter").log(s, 4)
+    local starts = named(log, "voiceOn")
+    assert_equal(#starts, 2, "a voiceOn for each running voice")
+    assert_equal(starts[1][2], 0, "voice 1 first")
+    assert_equal(starts[2][2], 2, "then voice 3")
+    assert_true(#named(log, "setReverb") > 0, "the reverb's whole state is in the scene's block")
+    for _, name in ipairs(FILE_COMMANDS) do
+      assert_equal(#named(log, name), 0, "no " .. name .. " in a scene's block")
+    end
+    -- from a stopped engine: the voices the load left running are stopped first
+    local first_start
+    for index, call in ipairs(log) do
+      if call[1] == "voiceOn" then first_start = first_start or index end
+    end
+    local stopped = false
+    for index = 1, first_start - 1 do stopped = stopped or (log[index][1] == "voiceOff" and log[index][2] == 0) end
+    assert_true(stopped, "voice 1 is stopped before the recall starts it again")
+  end)
+end)
+
+test("the preamble holds a loadBuffer for each slot the set names and the set's tuning", function()
+  with_meter(function(s)
+    local preamble = tool("meter").preamble(s)
+    local loads = named(preamble, "loadBuffer")
+    assert_equal(#loads, 1, "one load: the set names one slot")
+    assert_equal(loads[1][2], 0, "slot 1")
+    assert_equal(loads[1][3], built() .. "probe/audio/tone.wav", "the set's own file, which outlives the session")
+    local tuning = named(preamble, "setTuning")
+    assert_true(#tuning > 0, "the tuning is sent")
+    assert_equal(tuning[#tuning][2], 12, "ji normal: twelve tones")
+    assert_equal(tuning[#tuning][3], 1200, "an octave")
+    local tones = named(preamble, "setTuningTone")
+    assert_true(#tones >= 12, "each tone follows")
+    assert_true(math.abs(tones[#tones][3] - 1088.2687) < 1e-3, "ji normal's last tone")
+    assert_true(#named(preamble, "setScale") > 0, "the scale is sent")
+    for _, name in ipairs(FILE_COMMANDS) do
+      if name ~= "loadBuffer" then assert_equal(#named(preamble, name), 0, "no " .. name .. " in the preamble") end
+    end
+  end)
+end)
+
+test("the log file round-trips: numbers as numbers, paths as quoted strings", function()
+  local meter = tool("meter")
+  local path = fresh_folder("file") .. "commands.txt"
+  local preamble = {{"loadBuffer", 0, "/a folder/it's \"tone\".wav", 0}, {"setTuning", 12, 1200}, {"setTuningTone", 1, 111.7313}}
+  local scenes = {
+    {slot = 1, name = "first", calls = {{"voiceOn", 0, 100.0, 0.4, -0.25, 0.1, 20.0, 1.0}, {"setGrainParam", 0, "grainProb", 0.1}}},
+    {slot = 4, name = "a \"named\" one", calls = {{"setReverb", 0.43, 0.8, 0.5, 1}}},
+  }
+  meter.write(path, preamble, scenes)
+  local file = assert(io.open(path, "r"))
+  local text = file:read("*a")
+  file:close()
+  assert_true(text:find('\nloadBuffer 0 "/a folder/it\'s \\"tone\\".wav" 0\n', 1, true) ~= nil, "a path is one quoted string:\n" .. text)
+  assert_true(text:find("\nsetTuningTone 1 111.7313\n", 1, true) ~= nil, "a number is written as a number:\n" .. text)
+  local read_preamble, read_scenes = meter.read(path)
+  assert_equal(#read_preamble, #preamble)
+  for index, call in ipairs(preamble) do
+    for position, value in ipairs(call) do
+      assert_equal(type(read_preamble[index][position]), type(value), "the type of preamble " .. index .. "'s " .. position)
+      assert_equal(read_preamble[index][position], value, "preamble " .. index .. "'s " .. position)
+    end
+  end
+  assert_equal(#read_scenes, 2)
+  for index, scene in ipairs(scenes) do
+    assert_equal(read_scenes[index].slot, scene.slot)
+    assert_equal(read_scenes[index].name, scene.name)
+    assert_equal(#read_scenes[index].calls, #scene.calls)
+    for call_index, call in ipairs(scene.calls) do
+      assert_equal(#read_scenes[index].calls[call_index], #call)
+      for position, value in ipairs(call) do
+        assert_equal(type(read_scenes[index].calls[call_index][position]), type(value))
+        assert_equal(read_scenes[index].calls[call_index][position], value)
+      end
+    end
+  end
+end)
+
+test("a result line becomes a row in dBFS, limited when the signal before the limiter passed its threshold", function()
+  local meter = tool("meter")
+  -- slot, peak, mean squares left and right, eight bands' mean squares, the peak before the limiter
+  local result = meter.parse_result("4 0.5 0.01 0.0001 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0 0.97")
+  assert_equal(result.slot, 4)
+  local row = meter.row(result, "fourth")
+  assert_true(row:find("fourth", 1, true) ~= nil, row)
+  assert_true(row:find("-6.0", 1, true) ~= nil, "the peak, 0.5: -6.0 dBFS: " .. row)
+  assert_true(row:find("-23.0", 1, true) ~= nil, "the RMS of 0.01 and 0.0001: -23.0 dBFS: " .. row)
+  assert_true(row:find("-20.0", 1, true) ~= nil, "the left RMS: -20.0 dBFS: " .. row)
+  assert_true(row:find("-40.0", 1, true) ~= nil, "the right RMS: -40.0 dBFS: " .. row)
+  assert_true(row:find("-inf", 1, true) ~= nil, "an empty band: " .. row)
+  assert_true(row:find("limited", 1, true) ~= nil, "0.97 passed the limiter's 0.95: " .. row)
+  row = meter.row(meter.parse_result("4 0.5 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.01 0.9"), "fourth")
+  assert_true(row:find("limited", 1, true) == nil, "0.9 did not: " .. row)
+  assert_equal(meter.parse_result("4 0.5 nonsense"), nil, "a line that is no result")
+end)
+
+end

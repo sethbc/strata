@@ -26,6 +26,7 @@ On Linux the files area runs `test/engine_check/fixtures/save-restart.py` with t
 `test/run_engine_check.sh [path/to/norns]`:
 - compiles `lib/Engine_Strata.sc` against the real norns `sc/core` classes (default `~/src/norns`, or `$NORNS_DIR`);
 - boots a local scsynth with its output on a private bus (silent) and runs `test/engine_check.scd`, which drives every engine command.
+- gives sclang `$STRATA_ENGINE_CHECK_SCRIPT` instead when it is set, an absolute path (the one hook, for the scene meter's `tools/factory/meter.scd`: `docs/notes/tools/factory-meter.md`); a structure test runs both with the fake sclang.
 
 Full runs (#671):
 - With `$STRATA_ENGINE_CHECK_AREAS` unset or empty the run is CI's shards: the `engine-shard` matrix of `.github/workflows/test.yml`, read at each start through `test/run_engine_check_313.sh -l`, the one reader of that list. The script runs itself once a shard (`STRATA_ENGINE_CHECK_AREAS=<shard>`), one after another on the same `$STRATA_SC_PORT`, so each shard is a run of its own: its own sclang, work folder, timeout, deadline and server stop. Every shard runs, a failed one too; then one line a shard (`shard <areas>: passed in <n> s`, or `shard <areas>: failed in <n> s (exit <status>)`) and the result (`ENGINE CHECK PASSED: <n> of <n> shards`, or `ENGINE CHECK FAILED: <k> of <n> shards failed: <areas>; <areas>`). The script exits 0 only when every shard passed.
