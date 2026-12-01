@@ -197,11 +197,11 @@ The cost follows the count of `\strataGrainBuf` at each case: about 60-70 KB at 
 
 ## 3.7: envelope nodes (package 1c)
 
-The envelopes area's node, `\strataEnvelope` (`docs/notes/engine/envelopes.md`), is one per route, sixteen at most (`numEnvRoutes`), at the tail of `fastModGroup`: control rate, no delay line or table. The memory check measures it beside the modulation area's nodes (`memory: an envelope node takes under 9 KB of the pool`; twenty nodes, by allocation probes) and runs sixteen looping routes (`setFastEnv(route, route % 7, route % 7, route % 5, 0.5, 0.01, 0.05, 0.5, 0.05, -4, 1)`) through every worst case and both pool cases on both tiers, beside the six engine LFOs and scatter (`fastModGroup` counted at every probe: 6 LFO, 1 scatter, 1 offset and 16 envelope nodes, `[6, 1, 1, 16]`). Measured on the package's branch (`main` at 51ff1514 with 1c alone; with 1a's changes the batch measures them where Wave 1's packages meet, ruling 37), the memory area alone, before the change and after it, KB free (the probes' resolution is 10 KB):
+The envelopes area's node, `\strataEnvelope` (`docs/notes/engine/envelopes.md`), is one per route, sixteen at most (`numEnvRoutes`), at the tail of `fastModGroup`: control rate, no delay line or table. The memory check measures it beside the modulation area's nodes (`memory: an envelope node takes under 13 KB of the pool`, 9 KB in 3.7, raised with each of 4.0's fades: `docs/notes/engine/envelopes.md`, Memory; twenty nodes, by allocation probes) and runs sixteen looping routes (`setFastEnv(route, route % 7, route % 7, route % 5, 0.5, 0.01, 0.05, 0.5, 0.05, -4, 1)`) through every worst case and both pool cases on both tiers, beside the six engine LFOs and scatter (`fastModGroup` counted at every probe: 6 LFO, 1 scatter, 1 offset and 16 envelope nodes, `[6, 1, 1, 16]`). Measured on the package's branch (`main` at 51ff1514 with 1c alone; with 1a's changes the batch measures them where Wave 1's packages meet, ruling 37), the memory area alone, before the change and after it, KB free (the probes' resolution is 10 KB):
 
 | Case | 3.14.1 before | 3.14.1 after | 3.13 before | 3.13 after |
 |---|---|---|---|---|
-| `\strataEnvelope` node | | 6.7 | | 6.7 |
+| `\strataEnvelope` node | | 6.7 (10.1 since #1316) | | 6.7 (10.1 since #1316) |
 | idle, standard | 6580 | 6580 | 6580 | 6580 |
 | standard: spaced, restarted | 4840 | 4740 | 4840 | 4740 |
 | standard: burst | 4850 | 4740 | 4840 | 4740 |
