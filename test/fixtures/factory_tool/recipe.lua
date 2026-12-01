@@ -7,7 +7,7 @@
 -- Scenes:
 -- 1 `first`: voice 1 on a pattern, the tone in slot 1 sliced in four.
 -- 2 `second`: voice 2 joins, reading the tone.
--- 3 `third`: voice 1 alone, on letters A and B.
+-- 3 `third`: voice 1 alone, on letters A and B (B its own pattern, a chord on its step 3).
 -- 4 `fourth`: voices 1 and 3, one step a chord of three notes.
 
 return {
@@ -26,7 +26,7 @@ return {
     r.voice(1, true)
     r.voice(2, false)
     r.pattern(1, {15, 0, 0, 0, 8, 0, 0, 0, 15, 0, 0, 0, 8, 0, 0, 0})
-    r.step(1, 5, 10, {prob = 50})
+    r.step(1, 5, 8, {prob = 50})
     r.scene(1, "first")
 
     r.set("v2_source", 2)  -- buffer slot 1
@@ -34,7 +34,12 @@ return {
     r.scene(2, "second")
 
     r.voice(2, false)
+    -- letter B: switch to it, write its own steps, switch back to A
+    r.letter(1, "B")
+    r.pattern(1, {0, 0, 15, 0, 0, 0, 15, 0, 0, 0, 15, 0, 0, 0, 15, 0})
+    r.step(1, 3, 15, {notes = {0, 4}})
     r.lane_length(1, "chance", 8)
+    r.letter(1, "A")
     r.letters(1, {"A", "B"})
     r.scene(3, "third")
 
