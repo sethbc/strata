@@ -58,6 +58,7 @@
         state[\levels] = Bus.control(context.server, this.numEnvRoutes + 1);
         state[\levels].setAll(0);
         state[\routes] = Array.newClear(this.numEnvRoutes);
+        state[\held] = Array.newClear(this.numEnvRoutes);
         state[\nodeChannels] = IdentityDictionary.new;
         state[\received] = IdentityDictionary.new;
         state[\stopped] = true;
@@ -72,6 +73,7 @@
     stopEnvelopes {
         var state = areaState[\envelopes], nodes = state[\nodeChannels].keys;
         state[\routes] = Array.newClear(this.numEnvRoutes);
+        state[\held] = Array.newClear(this.numEnvRoutes);
         state[\nodeChannels] = IdentityDictionary.new;
         nodes.do({ arg synth; this.sendToSynth(synth.freeMsg) });
     }
@@ -193,6 +195,9 @@
         var oldChannel, sourceChanged;
         if (state[\stopped] or: { this.pastStop }) { ^this };
         if (place.isNil) {
+            // a set that finds no place is the latest: a change held for a
+            // place since forgotten is dropped
+            state[\held][route] = nil;
             place = (source: source, channel: channel, controls: controls, running: true);
             state[\routes][route] = place;
             place[\synth] = this.startFastEnv(route, place);
@@ -200,11 +205,11 @@
         };
         // a change after a held one waits with it (the latest wins); a
         // change that would start a fade while the last one fades is held
-        if (place[\held].notNil) { place[\held] = held; ^this };
+        if (state[\held][route].notNil) { state[\held][route] = held; ^this };
         if (((place[\source] != source) or: { place[\channel] != channel })
             and: { place[\fadeUntil].notNil } and: { SystemClock.seconds < place[\fadeUntil] }) {
-            place[\held] = held;
-            this.areaCall(\holdFastEnv, route, place);
+            state[\held][route] = held;
+            this.areaCall(\holdFastEnv, route, place[\fadeUntil]);
             ^this
         };
         oldChannel = place[\channel];
@@ -228,21 +233,24 @@
             *(controls ++ (if (oldChannel != channel) { [\leave, oldChannel, \t_fade, 1, \t_enter, 1] } { [] }))));
     }
 
-    // A held change goes when its route's fade ends, if the route is still
-    // the same place and the change still held (a stop drops it)
-    holdFastEnv { arg route, place;
-        SystemClock.sched((place[\fadeUntil] - SystemClock.seconds).max(0), {
-            this.areaCall(\releaseHeldFastEnv, route, place);
+    // A held change (areaState[\envelopes][\held], one place per route) goes
+    // when its route's fade ends, if it is still held (a stop drops it, and
+    // so does a set that found the route without a place): to its place,
+    // or as a fresh set if its route's node ended and the place was
+    // forgotten meanwhile, so the latest change is never lost
+    holdFastEnv { arg route, until;
+        SystemClock.sched((until - SystemClock.seconds).max(0), {
+            this.areaCall(\releaseHeldFastEnv, route);
             nil
         });
     }
 
-    releaseHeldFastEnv { arg route, place;
+    releaseHeldFastEnv { arg route;
         var state = areaState[\envelopes], held;
-        if (state[\stopped] or: { this.pastStop } or: { state[\routes][route] !== place }) { ^this };
-        held = place[\held];
+        if (state[\stopped] or: { this.pastStop }) { ^this };
+        held = state[\held][route];
         if (held.isNil) { ^this };
-        place[\held] = nil;
+        state[\held][route] = nil;
         this.setFastEnv(route, *held);
     }
 
@@ -251,7 +259,7 @@
     // change is dropped: the stop is later
     stopFastEnv { arg route;
         var place = areaState[\envelopes][\routes][route];
-        if (place.notNil) { place[\held] = nil };
+        areaState[\envelopes][\held][route] = nil;
         if (place.notNil and: { place[\running] }) {
             place[\running] = false;
             this.sendToSynth(place[\synth].setMsg(\gate, 0));

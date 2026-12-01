@@ -22,7 +22,7 @@ var routes = 16;
 var nodeCounts, groupNodes, envNodes, channel, channelBus, readChannel, readAll, placeSynth, setEnv;
 var resetEnvelopes, withOffsetsPaused, tracker, sampleHit, gateVoice, restoreVoices;
 var checkState, checkCommands, checkPlaces, checkHits, checkShape, checkUngated, checkSustainZero, checkFromLevel;
-var checkEdit, checkSourceChange, checkSourceFade, checkMoveFade, checkEnterRamp, checkSecondChange, checkOwnSink, checkLoop, checkLoopPeriod, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
+var checkEdit, checkSourceChange, checkSourceFade, checkMoveFade, checkEnterRamp, checkSecondChange, checkHeldAfterEnd, checkOwnSink, checkLoop, checkLoopPeriod, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
 
 // [synths, groups] on the server, from one /status reply
 nodeCounts = {
@@ -487,6 +487,43 @@ checkSecondChange = {
     restoreVoices.value;
 };
 
+// A held change is applied even when the route's node ended first
+// (#1317): a move, a stop and a set with a new channel in one go (the set
+// held: the move's fade runs), then the released node freed and its end
+// handled at once, long before the hold's 21 ms (a stop's 20 ms release
+// can end first by a hair). Within 0.15 s the route holds the last set: a
+// place on its channel and source, running, with one node
+checkHeldAfterEnd = {
+    var set = { arg voice;
+        setEnv.(0, 2, voice, 4, depth: 1.0, attack: 0.01, decay: 0.01, sustain: 0.5, release: 0.05) };
+    var place, nodes, ended;
+    gateVoice.(2, 1, 5.0);
+    set.(4);
+    server.sync;
+    command.(\retrigger, 2, 1.0);
+    0.1.wait; server.sync;
+    set.(5);
+    command.(\stopFastEnv, 0);
+    set.(6);
+    // the node freed, and its end handled at once (fastEnvEnded, as its
+    // onFree calls it; the onFree's own call later finds the node no
+    // longer its place's), inside the hold: the route is forgotten before
+    // the held set goes
+    state[\routes][0] !? { arg released; released[\synth] !? { arg synth;
+        server.sendMsg('/n_free', synth.nodeID);
+        engine.areaCall(\fastEnvEnded, 0, synth);
+    } };
+    ended = state[\routes][0].isNil;
+    0.15.wait; server.sync;
+    place = state[\routes][0]; nodes = envNodes.value;
+    check.(ended and: { place.notNil } and: { place[\running] == true } and: { place[\source] == 2 } and: { place[\channel] == channel.(6, 4) }
+        and: { nodes.size == 1 },
+        "envelopes: a held change is applied when the route's node ended first (ended first %; then place %, running %, channel % of %, % node)".format(
+            ended, place.notNil, place !? { place[\running] }, place !? { place[\channel] }, channel.(6, 4), nodes.size));
+    resetEnvelopes.value;
+    restoreVoices.value;
+};
+
 // Every node writes only its own engine's channels: a second engine on the
 // server (freeze.scd's) rebuilds \strataEnvelope with its own sink as the
 // default of level and leave, and that engine's bus is freed with it. Here
@@ -810,6 +847,7 @@ if (area.isNil or: { state.isNil }) {
     checkMoveFade.value;
     checkEnterRamp.value;
     checkSecondChange.value;
+    checkHeldAfterEnd.value;
     checkOwnSink.value;
     checkUngated.value;
     checkSustainZero.value;
