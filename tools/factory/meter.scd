@@ -51,6 +51,8 @@ var silence = -70.dbamp;
 var loadTimeout = 30, replyTimeout = 5, callsPerSync = 32;
 // How long after a clearDelay the output's level is read (s)
 var clearSettleSeconds = 0.5;
+// After a clearDelay's own time the next scene waits this much more (s)
+var clearWaitMargin = 0.05;
 // The high tier's slots, as the tool's session runs them (session.TIERS)
 var highBufferSeconds = 60;
 var context, engine, commandTable, preamble, scenes, meterValues, levelBus, levelSynth;
@@ -176,23 +178,36 @@ var ringOut = {
     [level > silence, level]
 };
 
+// How long a clearDelay sent now keeps the delay's return muted (s, #1335):
+// the delay time in force (the engine's kept control, which the last
+// setDelay played set) and the engine's own clear constants (its refill
+// margin, the tap's closed time, the fade back in), then clearWaitMargin
+var clearSeconds = {
+    var time = engine.areaState[\effects][\controls][\delay][\time] ? 0;
+    time.max(0) + engine.delayClearMargin + engine.delayClearClosedSeconds + engine.delayClearOpenSeconds + clearWaitMargin
+};
+
 // One scene: the voices stopped, the effects rung out (at the limit, the
-// delay emptied with its own clearDelay, so its tail cannot carry over;
-// the reverb's is left to the row's tail mark), its block played, listened
-// to for seconds, its result line: the measures, then the ring-out (1 when
-// it stopped at its limit, the level it had reached, and the level
-// clearSettleSeconds after the clearDelay, 0 without one)
+// delay emptied with its own clearDelay, so its tail cannot carry over,
+// and the clear waited out, so the scene's own delay return is there from
+// its start; the reverb's tail is left to the row's tail mark), its block
+// played, listened to for seconds, its result line: the measures, then
+// the ring-out (1 when it stopped at its limit, the level it had reached,
+// and the level clearSettleSeconds after the clearDelay, 0 without one)
 var measure = { arg scene;
-    var bus = Bus.control(server, meterValues), synth, values, line, tail, cleared = 0;
+    var bus = Bus.control(server, meterValues), synth, values, line, tail, cleared = 0, wait;
     stopVoices.value;
     tail = ringOut.value;
     if (tail[0]) {
+        wait = clearSeconds.value;
         play.([\clearDelay]);
         server.sync;
         clearSettleSeconds.wait;
         cleared = (busValues.(levelBus, 1) ? [0])[0];
-        ("meter: the ring-out before scene % stopped at its % s limit at % dBFS; clearDelay sent, % dBFS % s after".format(
-            scene[\slot], ringOutLimit, tail[1].ampdb.round(0.1), cleared.ampdb.round(0.1), clearSettleSeconds)).postln;
+        (wait - clearSettleSeconds).max(0).wait;
+        ("meter: the ring-out before scene % stopped at its % s limit at % dBFS; clearDelay sent, % dBFS % s after, % s waited".format(
+            scene[\slot], ringOutLimit, tail[1].ampdb.round(0.1), cleared.ampdb.round(0.1), clearSettleSeconds,
+            wait.max(clearSettleSeconds).round(0.001))).postln;
     };
     playAll.(scene[\calls]);
     synth = Synth(\strataMeterScene, [\in, context.out_b, \out, bus], RootNode(server), \addToTail);
