@@ -22,7 +22,7 @@ var routes = 16;
 var nodeCounts, groupNodes, envNodes, channel, channelBus, readChannel, readAll, placeSynth, setEnv;
 var resetEnvelopes, withOffsetsPaused, tracker, sampleHit, gateVoice, restoreVoices;
 var checkState, checkCommands, checkPlaces, checkHits, checkShape, checkUngated, checkSustainZero, checkFromLevel;
-var checkEdit, checkSourceChange, checkSourceFade, checkMoveFade, checkEnterRamp, checkSecondChange, checkHeldAfterEnd, checkOwnSink, checkLoop, checkLoopPeriod, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
+var checkEdit, checkSourceChange, checkSourceFade, checkMoveFade, checkEnterRamp, checkHitUnchanged, checkSecondChange, checkHeldAfterEnd, checkOwnSink, checkLoop, checkLoopPeriod, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
 
 // [synths, groups] on the server, from one /status reply
 nodeCounts = {
@@ -443,6 +443,63 @@ checkEnterRamp = {
     restoreVoices.value;
 };
 
+// A start from a hit is the pre-#1316 graph's, sample for sample (#1316):
+// \strataCheckEnvPre1316 is \strataEnvelope as it was before the move ramp
+// (no t_enter). A node of each, never moved, with the same controls on
+// buses of their own, started in one bundle, gets the same hit in one
+// bundle, a plain one and one that loops; a check-only comparer after both
+// reads them every block from the hit: the largest difference is exactly
+// 0, and the shape ran (its peak at least 0.9 of the depth)
+checkHitUnchanged = {
+    var fade = engine.fastLfoFadeSeconds, group = Group.after(modulation[\fastModGroup]);
+    var outs = Bus.control(server, 4), sinks = Bus.control(server, 4), compared = Bus.control(server, 4), comparers, values;
+    var settings = [[\loop, 0, \hold, 0.1], [\loop, 1, \hold, 0]];
+    SynthDef(\strataCheckEnvPre1316, { arg out, depth = 0, attack = 0.005, decay = 0.2, sustain = 0, release = 0.2, curve = -4,
+        loop = 0, hold = 0, t_hit = 0, gate = 1, t_fade = 0;
+        var ended = LocalIn.kr(1, 1), held = sustain > 0, level = \level.kr(0), leave = \leave.kr(0);
+        var trigger, shape, gateEnv, carried, sig;
+        trigger = t_hit + ((loop > 0) * ended);
+        shape = EnvGen.kr(Env([0, 1, sustain, sustain, 0], [attack, decay, hold * held, release * held], curve), trigger);
+        LocalOut.kr(Done.kr(shape).max(PulseCount.kr(trigger) < 1));
+        gateEnv = EnvGen.kr(Env.asr(fade, 1, fade), engine.openedGate(gate), doneAction: 2);
+        carried = Latch.kr(In.kr(level), t_fade) * (1 - Sweep.kr(t_fade, fade.reciprocal)).max(0);
+        sig = shape * depth.lag(fade) * gateEnv;
+        ReplaceOut.kr(level, sig + (carried * BinaryOpUGen('==', leave, out)));
+        Out.kr(out, sig);
+        Out.kr(leave, carried);
+    }).add;
+    SynthDef(\strataCheckEnvCompare, { arg a, b, out, t_reset = 0;
+        var x = In.kr(a, 1), y = In.kr(b, 1);
+        Out.kr(out, [RunningMax.kr((x - y).abs, t_reset), RunningMax.kr(x, t_reset)]);
+    }).add;
+    server.sync;
+    server.makeBundle(nil, {
+        settings.do({ arg extra, index;
+            var common = [\depth, 0.8, \attack, 0.03, \decay, 0.05, \sustain, 0.6, \release, 0.05, \curve, -4] ++ extra;
+            [\strataEnvelope, \strataCheckEnvPre1316].do({ arg name, which;
+                var channel = (2 * index) + which;
+                Synth(name, common ++ [\out, outs.index + channel, \level, sinks.index + channel, \leave, sinks.index + channel],
+                    group, \addToHead);
+            });
+        });
+    });
+    comparers = settings.collect({ arg extra, index;
+        Synth(\strataCheckEnvCompare, [\a, outs.index + (2 * index), \b, outs.index + (2 * index) + 1,
+            \out, compared.index + (2 * index)], group, \addToTail)
+    });
+    server.sync; 0.1.wait;
+    server.makeBundle(nil, {
+        group.set(\t_hit, 1);
+        comparers.do(_.set(\t_reset, 1));
+    });
+    0.6.wait; server.sync;
+    values = h.readBus(compared).clump(2);
+    check.(values.every({ arg pair; (pair[0] == 0) and: { pair[1] >= (0.8 * 0.9) } }),
+        "envelopes: a start from a hit is the pre-#1316 graph's, sample for sample (never moved; [largest difference, peak] plain and looping: %)".format(values));
+    group.free; server.sync;
+    [outs, sinks, compared].do(_.free);
+};
+
 // A second change of a route within 20 ms keeps the first one's fade whole
 // (#1317): the held amp route (voice 4's destination 4, sustain 0.5) moved
 // to voice 5, then 5 ms later either given another source or moved again
@@ -846,6 +903,7 @@ if (area.isNil or: { state.isNil }) {
     checkSourceFade.value;
     checkMoveFade.value;
     checkEnterRamp.value;
+    checkHitUnchanged.value;
     checkSecondChange.value;
     checkHeldAfterEnd.value;
     checkOwnSink.value;
