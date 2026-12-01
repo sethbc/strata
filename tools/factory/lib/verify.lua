@@ -365,30 +365,39 @@ local function exact_text(value)
 end
 verify.exact_text = exact_text
 
+-- The chances a step can come from, in the order a step is named by
+-- (the first that allows it): each its param, and how a line says it
+local TOUR_CHANCES = {
+  {kind = "next", param = "scene_chance_next", label = "forward, by next"},
+  {kind = "previous", param = "scene_chance_previous", label = "backward, by previous"},
+  {kind = "random", param = "scene_chance_random", label = "a draw, by random"},
+}
+
 -- The steps of a tour over slots (the playable slots of its sequence, in
--- order) the sequencer's chances can take, each {from, to} once: to the
--- next slot (wrapping) when next is above 0, to the previous (wrapping)
--- when previous is above 0, and every ordered pair of two slots when
--- random is above 0 (lib/scenes.lua's next_slot draws by the three)
+-- order) the sequencer's chances can take, each {from, to, chance} once,
+-- named by the first chance that allows it: to the next slot (wrapping)
+-- when next is above 0, to the previous (wrapping) when previous is above
+-- 0, and every ordered pair of two slots when random is above 0
+-- (lib/scenes.lua's next_slot draws by the three)
 local function tour_steps(slots, chances)
   local steps, seen = {}, {}
-  local function add(from, to)
+  local function add(from, to, chance)
     local name = from .. ">" .. to
     if from ~= to and not seen[name] then
       seen[name] = true
-      steps[#steps + 1] = {from = from, to = to}
+      steps[#steps + 1] = {from = from, to = to, chance = chance}
     end
   end
   local count = #slots
   for position, from in ipairs(slots) do
-    if chances.next > 0 then add(from, slots[position % count + 1]) end
+    if chances.next > 0 then add(from, slots[position % count + 1], TOUR_CHANCES[1]) end
   end
   for position, from in ipairs(slots) do
-    if chances.previous > 0 then add(from, slots[(position - 2) % count + 1]) end
+    if chances.previous > 0 then add(from, slots[(position - 2) % count + 1], TOUR_CHANCES[2]) end
   end
   if chances.random > 0 then
     for _, from in ipairs(slots) do
-      for _, to in ipairs(slots) do add(from, to) end
+      for _, to in ipairs(slots) do add(from, to, TOUR_CHANCES[3]) end
     end
   end
   return steps
@@ -406,10 +415,14 @@ end
 -- step starts is started at the fade's end with its scene's exact values
 -- (apply_entries), so it is never heard moving: not checked. A voice that
 -- runs in both with another type is a cut. A voice that runs in both with
--- the same type glides, which a scene may mean: not checked
+-- the same type glides, which a scene may mean: not checked. Each line names the chance
+-- its step comes from; when every problem is on a step only previous or
+-- random allows, one last line says so: with those at 0 the forward tour
+-- is clean
 local function check_tour(s, dir, key, index, problem)
   local S = s.S
   local function tour_problem(text) problem("tour " .. text) end
+  local faulty = {}  -- the chance kinds whose steps hold a problem
   local why = install_set(s, dir, key, find_entry(index, key) or {name = key, version = 1})
   if why then return tour_problem("not walked: " .. why) end
   if not S.lib.factory.load(key) then return tour_problem("not walked: the set did not load") end
@@ -421,23 +434,35 @@ local function check_tour(s, dir, key, index, problem)
   for _, step in ipairs(tour_steps(slots, chances)) do
     local from, to = step.from, step.to
     recall_scene(from, 0)
-    local label = scene_label(S, from) .. " -> " .. scene_label(S, to) .. ": "
+    local label = scene_label(S, from) .. " -> " .. scene_label(S, to) .. " (" .. step.chance.label .. "): "
+    local function step_problem(text)
+      faulty[step.chance.kind] = true
+      tour_problem(label .. text)
+    end
     local before, after = S.scenes[from].data.voices, S.scenes[to].data.voices
     local targets = scene_transition_targets(S.scenes[to].data)
     for voice = 1, S.constants.NUM_VOICES do
       local was, will = before[voice].active == true, after[voice].active == true
       if was and will and before[voice].type ~= after[voice].type then
-        tour_problem(label .. "voice " .. voice .. " changes type while it runs (" .. tostring(before[voice].type)
+        step_problem("voice " .. voice .. " changes type while it runs (" .. tostring(before[voice].type)
           .. " -> " .. tostring(after[voice].type) .. "): it is cut at the fade's end")
       elseif was and not will then
         for _, target in ipairs(targets) do
           if target.voice == voice and differ(target.start, target.target) then
-            tour_problem(label .. "voice " .. voice .. " runs only in S" .. from .. ": " .. target.id .. " fades from "
+            step_problem("voice " .. voice .. " runs only in S" .. from .. ": " .. target.id .. " fades from "
               .. exact_text(target.start) .. " to " .. exact_text(target.target))
           end
         end
       end
     end
+  end
+  if next(faulty) and not faulty.next then
+    local names = {}
+    for _, chance in ipairs(TOUR_CHANCES) do
+      if faulty[chance.kind] then names[#names + 1] = chance.param end
+    end
+    problem("every tour problem is on a step only " .. table.concat(names, " or ") .. " allows: with "
+      .. (#names > 1 and "them" or "it") .. " at 0 the forward tour is clean")
   end
 end
 

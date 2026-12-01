@@ -944,13 +944,13 @@ end
 -- The set's scene sequencer turned on in its set.params
 local function tour_on(out, key) set_line(out, key, "scene_sequencer_enabled", 1) end
 
--- verify.rules' problems that name a step of the tour
+-- verify.rules' problems that name a step of the tour ("<key>: tour S<a> ..."), and all its problems
 local function tour_problems(out, key)
   local verify = tool("verify")
   local _, problems = verify.rules(out, key, verify.index(out))
   local found = {}
   for _, problem in ipairs(problems) do
-    if problem:find("tour ", 1, true) then found[#found + 1] = problem end
+    if problem:find(": tour S", 1, true) then found[#found + 1] = problem end
   end
   return found, problems
 end
@@ -967,10 +967,11 @@ end)
 test("rules: a toured set's voice that drifts out on its way to stopping", function()
   local out, key = toured_set({runs = {true, false, false, false}, amps = {0.5, 0.2, 0.2, 0.5}})
   tour_on(out, key)
-  local found = tour_problems(out, key)
+  local found, problems = tour_problems(out, key)
   assert_equal(#found, 1, "one fade:\n" .. listed(found))
-  assert_true(names(found, 'S1 "s1" -> S2 "s2"') and names(found, "voice 2 runs only in S1")
+  assert_true(names(found, 'S1 "s1" -> S2 "s2" (forward, by next): voice 2 runs only in S1')
     and names(found, "v2_amp") and names(found, "0.5") and names(found, "0.2"), "the drift out:\n" .. listed(found))
+  assert_true(not names(problems, "forward tour is clean"), "no closing line on a forward fault:\n" .. listed(problems))
 end)
 
 test("rules: a toured set's voice that starts at a step is not checked: it starts at its scene's values", function()
@@ -991,7 +992,11 @@ test("rules: a step only the previous chance takes is walked when that chance is
   tour_on(out, key)
   local found = tour_problems(out, key)
   assert_equal(#found, 1, "one fade:\n" .. listed(found))
-  assert_true(names(found, 'S2 "s2" -> S1 "s1"') and names(found, "voice 2 runs only in S2"), "the backward step:\n" .. listed(found))
+  assert_true(names(found, 'S2 "s2" -> S1 "s1" (backward, by previous): voice 2 runs only in S2'),
+    "the backward step:\n" .. listed(found))
+  local _, problems = tour_problems(out, key)
+  assert_true(names(problems, "every tour problem is on a step only scene_chance_previous allows: with it at 0 the forward tour is clean"),
+    "the closing line:\n" .. listed(problems))
   set_line(out, key, "scene_chance_previous", 0)
   found = tour_problems(out, key)
   assert_equal(#found, 0, "with the previous chance at 0 the step is never taken:\n" .. listed(found))
@@ -1004,7 +1009,11 @@ test("rules: a step only the random chance takes is walked when that chance is a
   tour_on(out, key)
   local found = tour_problems(out, key)
   assert_equal(#found, 1, "one fade:\n" .. listed(found))
-  assert_true(names(found, 'S1 "s1" -> S3 "s3"'), "the random step:\n" .. listed(found))
+  assert_true(names(found, 'S1 "s1" -> S3 "s3" (a draw, by random): voice 2 runs only in S1'), "the random step:\n" .. listed(found))
+  local _, problems = tour_problems(out, key)
+  assert_true(names(problems, "every tour problem is on a step only scene_chance_random allows: with it at 0 the forward tour is clean"),
+    "the closing line:\n" .. listed(problems))
+  assert_true(problems[#problems]:find("forward tour is clean", 1, true) ~= nil, "it ends the problems:\n" .. listed(problems))
   set_line(out, key, "scene_chance_random", 0)
   found = tour_problems(out, key)
   assert_equal(#found, 0, "with the random chance at 0 the step is never taken:\n" .. listed(found))
