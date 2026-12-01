@@ -5,3 +5,4 @@
 - A lifted one-shot slice no longer counts as ended early when its voice's slice region is cleared or changed while it plays (turning the slices option off, a step's slice ending): its pass restarts with the scan the change restarts (#1344).
 - A scene recall that changes only a running buffer voice's type no longer restarts its scan behind the playhead's back: the unchanged slice region is not sent again (#1347).
 - A lifted one-shot slice no longer counts as ended early when a step retriggers its voice while it plays: its pass restarts with the scan the retrigger restarts (#1347).
+- A held note on a one-shot voice switched to another slot, or from its synth to a slot, now ends where the engine's restarted note does, not early with a cut or never (#1349).

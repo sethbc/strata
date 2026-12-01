@@ -1234,6 +1234,15 @@ return function(S)
       M.retire_regions(voice)
       own_regions[voice] = nil
       end_retired_notes(voice)
+      -- #1349: the engine starts every live extra note again (restartNotes:
+      -- a buffer note's scan at 0), so each held one's pass starts again
+      -- now over the loop (its region notes went with the switch): a fresh
+      -- one on a one-shot buffer voice, none on any other (set_note_end)
+      local now = util.time()
+      for slot = 2, NOTE_SLOTS do
+        local record = slots[voice][slot]
+        if record and record.held and not record.ends_at then set_note_end(record, {}, now) end
+      end
     end
     local record = slots[voice][1]
     if reason == "start" and record and record.held and frozen_synth(voice) then
