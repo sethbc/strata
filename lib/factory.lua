@@ -75,6 +75,7 @@ return function(S)
   local function is_file_name(value)
     return type(value) == "string" and value ~= "" and not value:find("/", 1, true) and value ~= "." and value ~= ".."
   end
+  M.is_file_name = is_file_name  -- a field (4.0): the packer asks the loader
 
   ---------------------------------------------------------------------------
   -- The rig and the parser

@@ -197,6 +197,21 @@ test("sound_param is the loader's test", function()
   assert_equal(factory().sound_param(nil), false, "no param")
 end)
 
+-- 4.0: the loader's rule for a file of a set's audio folder is the module's,
+-- so the packer asks the loader which names a set may hold
+test("is_file_name is the loader's rule for a set's file", function()
+  load_strata()
+  local is_file_name = factory().is_file_name
+  assert_equal(type(is_file_name), "function", "a field of the loader")
+  for _, name in ipairs({"tone.wav", "my loop.wav", " lead.wav"}) do
+    assert_equal(is_file_name(name), true, name .. " is a bare name")
+  end
+  for _, name in ipairs({"", ".", "..", "audio/tone.wav", "/tone.wav"}) do
+    assert_equal(is_file_name(name), false, "\"" .. name .. "\" is no file of the set's audio")
+  end
+  assert_equal(is_file_name(nil), false, "no name")
+end)
+
 -- A value of param other than its load default, or nil: a control's at a
 -- quarter or three quarters of its range, a number's or an option's next
 -- (or previous), a binary's other, a text param a probe text (a text with
