@@ -50,6 +50,9 @@ var bandFreqs = [63, 125, 250, 500, 1000, 2000, 4000, 8000];
 // for longer than the delay time in force and silenceHoldMargin (s)
 var silence = -70.dbamp;
 var silenceHoldMargin = 0.5;
+// The ring-out reads the level this often (s), and each reading covers at
+// least the last levelWindowSeconds, longer than the time between reads
+var levelReadSeconds = 0.25, levelWindowSeconds = 0.5;
 var loadTimeout = 30, replyTimeout = 5, callsPerSync = 32;
 // How long after a clearDelay the output's level is read (s)
 var clearSettleSeconds = 0.5;
@@ -172,19 +175,22 @@ var stopVoices = {
     server.sync;
 };
 
-// Wait until the output has stayed below silence for longer than the
-// delay time in force and silenceHoldMargin, at most ringOutLimit seconds
-// (#1343: with a long delay the echoes of a short burst come seconds apart,
-// and the output falls under the level between two of them while the line
-// still holds them; held that long, a quiet stretch has seen the next echo
-// if there is one): [whether it stopped at the limit, the output's level:
-// at the limit the last reading above silence, else the last reading]
+// Wait until the output has stayed below silence for longer than the hold
+// (ringOutHold), at most ringOutLimit seconds (#1343: with a long delay the
+// echoes of a short burst come seconds apart, and the output falls under
+// the level between two of them while the line still holds them). Each
+// reading is the output's peak over the last levelWindowSeconds or more
+// (the level synth's first channel), longer than the time between reads,
+// so no echo, however short, passes between two of them unseen; held for
+// the hold, a quiet stretch has met the next echo if there is one:
+// [whether it stopped at the limit, the output's level: at the limit the
+// last reading above silence, else the last reading]
 var ringOut = {
-    var start = Main.elapsedTime, hold = delayInForce.value + silenceHoldMargin;
+    var start = Main.elapsedTime, hold = ringOutHold.value;
     var level = 1, lastLoud = 1, quietSince, held = false;
     while { held.not and: { (Main.elapsedTime - start) < ringOutLimit } } {
-        0.25.wait;
-        level = (busValues.(levelBus, 1) ? [1])[0];
+        levelReadSeconds.wait;
+        level = (busValues.(levelBus, 2) ? [1])[0];
         if (level > silence) { quietSince = nil; lastLoud = level } {
             quietSince = quietSince ? Main.elapsedTime;
             held = (Main.elapsedTime - quietSince) > hold;
@@ -198,6 +204,20 @@ var ringOut = {
 // clipped), clipped as \strataDelay clips it (delayTimeRange)
 var delayInForce = {
     (engine.areaState[\effects][\controls][\delay][\time] ? delayTimeRange[0]).clip(delayTimeRange[0], delayTimeRange[1])
+};
+
+// Whether an echo can come back: the delay runs (not bypassed: the
+// engine's kept bypass) and its return is above 0 (its kept mix)
+var delayReturns = {
+    var effects = engine.areaState[\effects];
+    (effects[\bypassed][\delay] != true) and: { (effects[\controls][\delay][\mix] ? 0) > 0 }
+};
+
+// How long the output must stay under silence before the ring-out ends
+// (s): the delay time in force and silenceHoldMargin while an echo can
+// come back, silenceHoldMargin alone otherwise
+var ringOutHold = {
+    if (delayReturns.value) { delayInForce.value + silenceHoldMargin } { silenceHoldMargin }
 };
 
 // How long a clearDelay sent now keeps the delay's return muted (s, #1335):
@@ -224,7 +244,7 @@ var measure = { arg scene;
         play.([\clearDelay]);
         server.sync;
         clearSettleSeconds.wait;
-        cleared = (busValues.(levelBus, 1) ? [0])[0];
+        cleared = (busValues.(levelBus, 2) ? [0, 0])[1];
         (wait - clearSettleSeconds).max(0).wait;
         ("meter: the ring-out before scene % stopped at its % s limit at % dBFS; clearDelay sent, % dBFS % s after, % s waited".format(
             scene[\slot], ringOutLimit, tail[1].ampdb.round(0.1), cleared.ampdb.round(0.1), clearSettleSeconds,
@@ -291,11 +311,19 @@ var run = {
             Out.kr(out, A2K.kr(values));
         }).add;
         meterValues = 1 + 2 + bandFreqs.size + 1;
+        // The output's level, two ways: the peak over the window that
+        // ended at the last tick and the one running (Peak reset each
+        // levelWindowSeconds, the last window's held by a Latch of the
+        // value just before the reset), so it covers the last window or
+        // more at every moment, for the ring-out; and a fast peak follower,
+        // for the level just after a clearDelay
         SynthDef(\strataMeterLevel, { arg in, out;
-            Out.kr(out, A2K.kr(PeakFollower.ar(In.ar(in, 2).abs.reduce(\max), 0.999)));
+            var sig = In.ar(in, 2).abs.reduce(\max), tick = Impulse.ar(levelWindowSeconds.reciprocal);
+            var current = Peak.ar(sig, tick), previous = Latch.ar(Delay1.ar(current), tick);
+            Out.kr(out, A2K.kr([current.max(previous), PeakFollower.ar(sig, 0.999)]));
         }).add;
         server.sync;
-        levelBus = Bus.control(server, 1);
+        levelBus = Bus.control(server, 2);
         levelSynth = Synth(\strataMeterLevel, [\in, context.out_b, \out, levelBus], RootNode(server), \addToTail);
 
         playAll.(preamble);
