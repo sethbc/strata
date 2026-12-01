@@ -352,12 +352,24 @@ checkClearHistory = {
 // Each target every 0.5 ms across both versions' edges beside the same
 // sweep uncleared: the cleared return's largest sample step stays within
 // the uncleared one's in every case, and the tap closed (the return
-// differs from the uncleared one) in at least half of them
+// differs from the uncleared one) in at least half of the feedback-0 cases.
+// Only those count: at feedback 0.4 a cleared return still lacks the loop's
+// earlier repeats when the window opens (a difference of about 0.027),
+// whether the sweep closes the tap or not, so they would pass the count
+// with the targets off the edge.
+// The issue's acceptance asked for a sweep near 1 s/s at several press
+// times; this uses one press time, a corner of about 5-6 s/s and targets
+// every 0.5 ms instead. Near 1 s/s the tap reads an almost fixed point of
+// the input, so the uncleared sweep's own sample steps go to about 0 and
+// no reopen fade could stay within them (the reviewer's 18 sweeps there
+// all read the reference's step); a corner closes the tap for a block or
+// two where the reference still moves, and the targets place it on the
+// edge within the block either version adds
 checkClearSweepEdge = {
     var rate = server.sampleRate, freq = rate / ((0.04 * rate).round + server.options.blockSize);
     var targets = (0 .. 10).collect({ arg index; 0.1925 + (index * 0.0005) }) ++ [0.2];
     var input = [\sine, 0.1, \freq, freq, \sineFrom, 0.1, \phase, pi/2], window = [[0.58, 0.9]];
-    var cases = List.new, results, pairs, closed, worst;
+    var cases = List.new, results, pairs, unfed, closed, worst;
     [0, 0.4].do({ arg feedback;
         targets.do({ arg target;
             var delay = [\time, 0.04, \feedback, feedback], time = [0.04, target, 0.04, 0.6, 0.6107], ref = cases.size;
@@ -373,11 +385,13 @@ checkClearSweepEdge = {
         var uncleared = results[pair * 2], cleared = results[(pair * 2) + 1];
         [cases[(pair * 2) + 1][\label], windowField.(cleared, 0, 6), windowField.(uncleared, 0, 6), windowField.(cleared, 0, 5)]
     });
-    closed = pairs.count({ arg each; each[3] > 0.01 });
+    // the feedback-0 cases are the first half
+    unfed = pairs.copyRange(0, targets.size - 1);
+    closed = unfed.count({ arg each; each[3] > 0.01 });
     worst = pairs.maxItem({ arg each; each[1] / each[2].max(1e-9) });
-    check.(pairs.every({ arg each; (each[2] > 0) and: { each[1] <= (each[2] + 1e-5) } }) and: { closed >= (pairs.size div: 2) },
-        "delay: a time swept across the refill edge after Clear keeps the return and the feedback continuous: the cleared return's largest sample step within the uncleared sweep's in each of % cases (the largest against its uncleared step: % against % at %), the tap closed in % of them".format(
-            pairs.size, worst[1].round(0.00001), worst[2].round(0.00001), worst[0], closed));
+    check.(pairs.every({ arg each; (each[2] > 0) and: { each[1] <= (each[2] + 1e-5) } }) and: { closed >= (unfed.size div: 2) },
+        "delay: a time swept across the refill edge after Clear keeps the return and the feedback continuous: the cleared return's largest sample step within the uncleared sweep's in each of % cases (the largest against its uncleared step: % against % at %), the tap closed in % of the % at feedback 0".format(
+            pairs.size, worst[1].round(0.00001), worst[2].round(0.00001), worst[0], closed, unfed.size));
 };
 
 // A clear ends without a step (#308's kind of click): a steady sine at 0.5,
