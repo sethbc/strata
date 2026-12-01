@@ -176,8 +176,11 @@ if [ -z "${STRATA_ENGINE_CHECK_AREAS:-}" ] && [ -z "${STRATA_ENGINE_CHECK_ONE_SC
 fi
 
 # The run's temporary folder; the exit trap deletes it, and only a folder
-# made from this template (#134)
+# made from this template (#134). A relative TMPDIR is resolved from the
+# caller's directory, like the norns path (#1305): sclang starts inside the
+# folder, where a relative path to its config would not resolve
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/strata-engine-run.XXXXXX") || exit 2
+work_dir=$(CDPATH= cd -- "$work_dir" && pwd) || exit 2
 remove_work_dir() {
   case $work_dir in
     /*/strata-engine-run.??????) [ -d "$work_dir" ] && rm -rf -- "$work_dir" ;;
