@@ -69,6 +69,7 @@ Ports:
 Setup:
 - Needs SuperCollider: sclang is `$SCLANG` if set, else `sclang` on `PATH`, else the macOS app path.
 - The record area needs `python3` on `PATH`: its #565 check sends two `recordBuffer` messages from outside sclang while it holds sclang, through a short python3 script it writes to its folder. CI's runner has python3, and the 3.13 image installs it explicitly (`test/docker/sc313/Dockerfile`). The script exits after 10 s if its go file never appears, so a check that dies early leaves no sender waiting.
+- On Linux the files area needs `python3` on `PATH` too: its restart check runs `test/engine_check/fixtures/save-restart.py`, which starts two more sclang processes, each booting its own scsynth, on language and server ports it takes from the system (never the run's `$STRATA_SC_PORT`), and kills the first at its file's handoff. Without python3 the check fails as `files: after an abrupt sclang restart, every stereo frame survives the old fallback's rename attempt`, which reads like a save regression.
 - On Linux scsynth also needs a running JACK server. CI and local runs use a dummy driver: `jackd --no-realtime -d dummy -r 48000 -p 1024 &` (check with `jack_lsp`). `QT_QPA_PLATFORM=offscreen` keeps sclang headless.
 
 ### The engine check on SuperCollider 3.13 or 3.14.1 (Docker)
