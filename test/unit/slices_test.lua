@@ -917,6 +917,40 @@ for _, case in ipairs({
   end)
 end
 
+-- #1302: a pass is advanced at the old rate before a freeze, a hold or the
+-- glide changes it, so a change the LFO clock wakes late after still splits
+-- the interval where it landed. The slice moves for 0.2 s, the clock stalls
+-- 0.2 s (the slice still moving: 0.8 of its pass gone), the stop lands, and
+-- after a still stretch the thaw leaves 0.2 of the pass: 0.1 s
+for _, stop in ipairs({"freeze", "hold"}) do
+  test("a " .. stop .. " in a stalled clock splits the pass where it landed (#1302)", function()
+    local context, S = sliced(2, 4, 3)
+    params:set("v1_scan_mode", 3)
+    params:set("v1_buf_scan", 1)
+    S.lib.slices.play(1, 1, note(1))
+    S.lib.slices.play(1, 2, note(2))
+    context.clock.run_for(0.2)
+    context.set_time(util.time() + 0.2)  -- no step runs: the clock stalls
+    local function set_stop(on)
+      if stop == "freeze" then
+        params:set("v1_freeze", on and 1 or 0)
+      else
+        S.lib.positions.hold_scan(1, on, "test")
+      end
+    end
+    set_stop(true)
+    context.clock.run_for(0.3)
+    assert_equal(S.lib.notes.find(1, "midi", 2), 2, stop .. ": still")
+    set_stop(false)
+    context.clock.run_for(0.08)
+    assert_equal(S.lib.notes.find(1, "midi", 2), 2, stop .. ": inside its last 0.1 s")
+    assert_true(not S.lib.playheads.finished(1), stop .. ": the engine sounds")
+    context.clock.run_for(0.02 + 1 / 48 + 0.002)
+    assert_true(S.lib.playheads.finished(1), stop .. ": the engine's level is 0")
+    assert_equal(S.lib.notes.find(1, "midi", 2), nil, stop .. ": released within a step of it")
+  end)
+end
+
 test("switching to wrap releases a lifted one-shot slice (#1263)", function()
   local context, S = sliced(2, 4, 3)
   params:set("v1_scan_mode", 3)

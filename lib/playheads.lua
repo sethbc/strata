@@ -23,7 +23,8 @@ return function(S)
   local MODE = {wrap = 1, bounce = 2, one_shot = 3}
 
   -- per voice: {phase = the scan's phase (0-1 in wrap, 0-2 in bounce,
-  -- unbounded in one shot), at = the time it is true at, beat = the beat}
+  -- unbounded in one shot), at = the time it is true at, beat = the beat,
+  -- was_frozen = the voice's freeze then (#1302)}
   local heads = {}
   local clock_id
   -- the page-5 grids' LED levels as of their last redraw (nil: none shown)
@@ -67,9 +68,9 @@ return function(S)
   -- The scan's rate in spans a second, as the engine has it: the scan is
   -- a speed (1 crosses the span in its own length of audio), stopped by
   -- freeze and the hold; the glide adds its rate in spans a second
-  local function scan_effective(voice_idx)
+  local function scan_effective(voice_idx, frozen)
     local _, length = span(voice_idx)
-    return S.lib.scan.span_rate(voice_idx, length)
+    return S.lib.scan.span_rate(voice_idx, length, frozen)
   end
 
   -- A phase kept in its mode's range: 0-1 in wrap, 0-2 in bounce (two
@@ -84,15 +85,18 @@ return function(S)
   -- Forget a voice's phase: its scan restarts at 0 now
   function M.reset(voice_idx)
     if not valid_voice(voice_idx) then return end
-    heads[voice_idx] = {phase = 0, at = util.time(), beat = clock.get_beats()}
+    heads[voice_idx] = {phase = 0, at = util.time(), beat = clock.get_beats(),
+      was_frozen = S.lib.freeze.is_frozen(voice_idx)}
   end
 
   -- Bring a voice's phase up to now at the rate it has now: over the time
   -- since, or for a voice that follows the tempo (S.lib.scan.following)
   -- over the beats since at the beat's length now, so its estimate stays
   -- on the beat (a beat that goes back counts none). The positions module
-  -- calls it before it changes the hold or the glide's rate
-  function M.advance(voice_idx)
+  -- calls it before it changes the hold or the glide's rate. frozen (nil:
+  -- the freeze now) is the freeze the time since was in: a freeze's hook,
+  -- which runs after the change, passes the one the head last saw (#1302)
+  local function advance_with(voice_idx, frozen)
     if not valid_voice(voice_idx) then return end
     local head = heads[voice_idx]
     if not head then
@@ -107,10 +111,13 @@ return function(S)
       else
         seconds = math.max(now - head.at, 0)
       end
-      if seconds > 0 then head.phase = kept(voice_idx, head.phase + scan_effective(voice_idx) * seconds) end
+      if seconds > 0 then head.phase = kept(voice_idx, head.phase + scan_effective(voice_idx, frozen) * seconds) end
     end
-    head.at, head.beat = math.max(now, head.at), beat
+    head.at, head.beat, head.was_frozen = math.max(now, head.at), beat, S.lib.freeze.is_frozen(voice_idx)
   end
+
+  -- Bring a voice's phase up to now at the rate it has now (advance_with)
+  function M.advance(voice_idx) advance_with(voice_idx, nil) end
 
   -- buf_pos, the phase up to now in its mode's range, and the mode
   local function scan_state(voice_idx)
@@ -286,6 +293,11 @@ return function(S)
   -- Every grain restart (a voiceOn, a running voice's source switch)
   -- restarts the engine's scan at 0
   S.register_grain_restart(function(voice_idx) M.reset(voice_idx) end)
+  -- #1302: a freeze's change brings the estimate up to now at the old freeze
+  S.register_freeze_change(function(voice_idx)
+    local head = valid_voice(voice_idx) and heads[voice_idx]
+    advance_with(voice_idx, head and head.was_frozen)
+  end)
   -- A hit on a one-shot voice's own note restarts its scan (the engine's
   -- positionsHit, a retrigger's); sends nothing
   S.register_voice_hit({name = "playheads", hit = function(voice_idx, info)
