@@ -30,7 +30,6 @@ return function(S)
 
   -- The live files' folder
   local LIVE_DIR = _path.data .. "strata/"
-  local ENOENT = 2  -- no such file or directory on norns
   -- skipped: how an unusable file's line ends while reading only (3.8)
   local SIDE_FILES = {skipped = "a factory file, never moved: skipped"}
   M.SIDE_FILES = SIDE_FILES
@@ -197,10 +196,11 @@ return function(S)
       if not written then print("error: " .. spec.name .. " not saved to " .. path .. " (" .. tostring(detail) .. ")") end
     end
     -- Whether path names nothing: a rename to its own name finds no entry
-    -- (data_files' free backup name's test); any other answer keeps it
+    -- (data_files' free backup name's test, its ENOENT); any other answer
+    -- keeps it
     local function gone(path)
       local present, _, errno = os.rename(path, path)
-      return not present and errno == ENOENT
+      return not present and errno == S.lib.data_files.ENOENT
     end
 
     function files.write(path)

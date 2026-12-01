@@ -22,7 +22,10 @@
 
 return function(S)
   local M = {}
-  local ENOENT = 2  -- no such file or directory on norns
+  -- no such file or directory on norns: the one errno that means a missing
+  -- file (M.ENOENT, read by lib/side_files.lua and lib/factory.lua too)
+  local ENOENT = 2
+  M.ENOENT = ENOENT
 
   local DATA_FILES = {
     -- a larger file is not read: 3.9's 4a tripled it from 4 MB, keeping it

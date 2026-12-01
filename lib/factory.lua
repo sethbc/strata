@@ -25,7 +25,6 @@ return function(S)
   local FACTORY_FORMAT_FLOOR = 1
   local FACTORY_INDEX_DATA_VERSION = 1
   local FACTORY_SET_DATA_VERSION = 1
-  local ENOENT = 2  -- no such file or directory on norns
 
   -- The names: the folders and files (folder and index under the script's
   -- folder, norns.state.path; marker under data/strata/; install_folder
@@ -265,10 +264,10 @@ return function(S)
 
   -- A file's size in bytes; or nil and, when it is there but cannot be
   -- opened (a permission or I/O error), the open's error (#1303); only
-  -- ENOENT is a missing file
+  -- ENOENT (S.lib.data_files.ENOENT) is a missing file
   local function file_size(path)
     local file, problem, errno = io.open(path, "rb")
-    if not file then return nil, errno ~= ENOENT and tostring(problem) or nil end
+    if not file then return nil, errno ~= S.lib.data_files.ENOENT and tostring(problem) or nil end
     local size = file:seek("end")
     file:close()
     return size
