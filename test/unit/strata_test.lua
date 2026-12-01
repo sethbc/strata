@@ -79,6 +79,25 @@ test("the start-up clock waits for a first-run load and stands down after its re
   end
 end)
 
+-- 4.0: toggle_voice toggles, so a voice 1 started while the first run's
+-- load ran (a MIDI note, a grid press) is left running when the load fails
+test("a voice 1 started while a first-run load runs stays running after the load fails", function()
+  local state = "loading"
+  local context = load_strata({ before_init = function()
+    local_value("S").lib.factory.first_run = function() return state end
+  end })
+  local voices = local_value("voices")
+  context.clock.run_for(0.2)
+  toggle_voice(1)
+  assert_true(voices[1].active, "voice 1 started during the wait")
+  state = "failed"
+  finish_startup(context)
+  context.clock.run_for(0.1)
+  assert_true(voices[1].active, "voice 1 still running after the start-up clock")
+  assert_true(voices[2].active, "voice 2 started as before")
+  assert_equal(STARTUP.clock, nil, "the clock has ended")
+end)
+
 test("cleanup stops everything and darkens controllers (M9)", function()
   local context = load_strata()
   local grid_device = context.grid.plug(1, 16, 16)

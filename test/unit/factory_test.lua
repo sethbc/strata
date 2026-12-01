@@ -703,39 +703,76 @@ test("a load during a running fade ends on the set's scene with no fade running"
   assert_equal(S.current_scene, 2, "the set's scene is still current")
 end)
 
--- Review Focus 2: a load is the same whatever plays before it
-test("the same set loaded twice ends the same and marks once", function()
+-- Review Focus 2: a load is the same whatever plays before it, and writes
+-- the marker once
+test("the same set loaded twice ends the same and writes the marker once each time", function()
   local context, S = session({ prepare = function(dir) write_set_scenes(dir, { [2] = { 3 }, [5] = { 4, 6 } }) end })
   player_scene()
-  assert_true(factory().load("dusk")); run_load(context)
+  -- the marker's writes in a load, counted where the loader asks for them
+  -- (S.lib.data_files.write, which itself skips a file whose text is
+  -- unchanged, so the card's writes alone would show none the second time)
+  local function load_counting_marker_writes()
+    local real_write, writes = S.lib.data_files.write, 0
+    S.lib.data_files.write = function(path, ...)
+      if path == context.data_dir .. "strata/factory.data" then writes = writes + 1 end
+      return real_write(path, ...)
+    end
+    local ok, why = pcall(function() assert_true(factory().load("dusk")); run_load(context) end)
+    S.lib.data_files.write = real_write
+    assert_true(ok, tostring(why))
+    return writes
+  end
+  assert_equal(load_counting_marker_writes(), 1, "the first load writes the marker once")
   local first = running_voices()
   assert_equal(first, "3")
   run_voices({ 1, 7 })
-  assert_true(factory().load("dusk")); run_load(context)
+  assert_equal(load_counting_marker_writes(), 1, "the second load writes it once")
   assert_equal(running_voices(), first, "the second load ends as the first")
   assert_equal(S.current_scene, 2)
-  local count = 0
-  for _ in pairs(marker(context).loaded) do count = count + 1 end
-  assert_equal(count, 1, "one set marked")
-  assert_equal(marked(context), 1, "at its version")
+  assert_equal(marked(context), 1, "marked at its version")
 end)
 
--- The params are applied before the scenes are read; the sequencer's first
--- pass waits a tick, so it moves from the set's scenes after the load's own
--- recall, never from the player's old ones (a pin: this holds before 4.0)
+-- The params are applied before the scenes are read, so a set that turns
+-- the scene sequencer on starts it mid-load; its first pass waits a tick
+-- (lib/scenes.lua), so it makes no recall before the set's scenes are in
+-- place: the load's own recall is the first, and the sequencer's first pass
+-- recalls a slot of the set's scenes, never one of the player's
 test("a set that turns the scene sequencer on moves first from its own first scene", function()
   local context, S = session({ prepare = function(dir)
     write_set_file(dir, "set.params", set_params({ '"scene_sequencer_enabled": 1' }))
-    write_set_scenes(dir, { [2] = { 3 } })
+    write_set_scenes(dir, { [2] = { 3 }, [4] = { 4 } })
   end })
   for slot = 1, 4 do
     run_voices({ 4 + slot % 3 })
     capture_scene(slot)
   end
   run_voices({ 1, 2 })
-  assert_true(factory().load("dusk")); run_load(context)
+  local player_table = S.scenes
+  local real, recalls = recall_scene, {}
+  recall_scene = function(slot, ...)
+    recalls[#recalls + 1] = { slot = slot, scenes = S.scenes }
+    return real(slot, ...)
+  end
+  local ok, why = pcall(function()
+    assert_true(factory().load("dusk")); run_load(context)
+    for _ = 1, 1000 do
+      if #recalls > 1 then break end
+      context.clock.advance()
+    end
+  end)
+  recall_scene = real
+  assert_true(ok, tostring(why))
+  local set_table = S.scenes
+  assert_true(set_table ~= player_table, "the load took the set's scenes")
   assert_equal(params:get("scene_sequencer_enabled"), 1, "the set's sequencer is on")
-  context.clock.advance()
+  assert_true(#recalls > 1, "the sequencer's first pass recalled")
+  for index, recall in ipairs(recalls) do
+    assert_true(recall.scenes == set_table, "recall " .. index .. " (scene " .. tostring(recall.slot)
+      .. ") came after the set's scenes were in place")
+  end
+  assert_equal(recalls[1].slot, 2, "the load's own recall is the first: the set's lowest scene")
+  assert_true(recalls[2].slot == 2 or recalls[2].slot == 4, "the sequencer picked a scene of the set, not "
+    .. tostring(recalls[2].slot))
   assert_equal(running_voices(), "3", "the set's scene's voices, never the player's")
 end)
 
