@@ -179,16 +179,19 @@ return function(S)
   -- failed: the ids whose sender raised on a waiting value (reported once)
   local budget = {window = -math.huge, sent = 0, pending = {}, order = {}, failed = {}}
 
-  -- Record the value as sent, and when it reaches the engine count its
-  -- messages and run the param's engine call (none when the value already
-  -- went in a start's own messages)
-  -- #1302: the value stored, the scan hears of a change it reads
+  -- Store a param's value as the engine has it (S.engine_param_values),
+  -- the one place it is stored: deliver's and record_as_sent's. A value
+  -- that changed is told to the scan (#1302: S.lib.scan.engine_value_changed
+  -- acts on a voice's scan or loop, whose rate its estimates read)
   local function store_value(param_id, value)
     local changed = S.engine_param_values[param_id] ~= value
     S.engine_param_values[param_id] = value
     if changed and S.lib.scan then S.lib.scan.engine_value_changed(param_id) end
   end
 
+  -- Record the value as sent, and when it reaches the engine count its
+  -- messages and run the param's engine call (none when the value already
+  -- went in a start's own messages)
   local function deliver(param_id, value, already_sent)
     local messages = engine_messages(param_id)
     if messages == 0 then
@@ -326,7 +329,7 @@ return function(S)
   -- this module's own sends
   function M.record_as_sent(param_id, value)
     drop_pending(param_id)
-    S.engine_param_values[param_id] = value
+    store_value(param_id, value)
   end
 
   -- Count n engine messages (a whole number, at least 0) a module sent
