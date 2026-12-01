@@ -2155,6 +2155,21 @@ for _, replacement in ipairs({"source", "file"}) do
   end
 end
 
+-- #1287: a bind retires the old notes at once but ends them at the next
+-- LFO step, so a lift before that step is held back by the retired one-shot
+-- note and the LFO step stops the voice once it has ended
+test("a slice key lifted straight after a new file stops the voice at the next steps (#1287)", function()
+  local context, S = sliced_voice(3)
+  params:set("midi_note_off", 2)
+  params:set("v1_scan_mode", S.lib.scan.MODE.one_shot)
+  params:set("v1_buf_scan", 1)
+  note_on(context, 1, 36)
+  replace_audio(context, S, "file")
+  note_off(context, 1, 36)
+  context.clock.run_for(1.5)
+  assert_true(not S.voices[1].active, "the last key's lift stops the voice")
+end)
+
 test("a plain key held through a switch to a sliced source stops the voice when it lifts (#1287)", function()
   local context, S = sliced_voice(3)
   params:set("midi_note_off", 2)
