@@ -960,6 +960,79 @@ for _, moved in ipairs({"extra", "own"}) do
   end)
 end
 
+-- #1337: an engine LFO on the position writes ((2u - 1) x depth + offset)
+-- on the channel fastModPosition reads, and Lua models it (home_m): at
+-- depth 1% and offset +50% (+1 half range, +0.5) the pass from buf_pos 0 at
+-- 2 spans a second is silent near 0.25 s. A random shape's draws are the
+-- engine's own: its offset alone counts
+local function lfo_on_position(context, S, shape, depth, offset)
+  local index
+  for i, destination in ipairs(local_value("LFO_DESTINATIONS")) do
+    if destination.key == "v1_buf_pos" then index = i end
+  end
+  assert_true(S.lib.matrix.set_home(1, S.lib.lfos.destination_id(index)), "LFO 1 aimed at v1 pos")
+  params:set("strata_lfo1_shape", shape)
+  params:set("strata_lfo1_depth", depth)
+  params:set("strata_lfo1_offset", offset)
+  params:set("strata_lfo1", 1)
+  lfo_step(context, 3)
+end
+
+test("an engine LFO's offset on the position moves the one-shot end (#1337)", function()
+  local context, S = sliced(2, 4, 3)
+  params:set("v1_scan_mode", 3)
+  params:set("v1_buf_scan", 1)
+  lfo_on_position(context, S, 1, 1, 50)
+  assert_true(S.lib.lfos.place(1) == "engine", "the LFO runs in the engine")
+  S.lib.slices.play(1, 1, note(1))
+  S.lib.slices.play(1, 2, note(2))
+  S.lib.slices.note_off(1, "midi", 1)
+  S.lib.slices.note_off(1, "midi", 2)
+  context.clock.run_for(0.24)
+  assert_true(not S.lib.playheads.finished(1), "the engine still sounds")
+  assert_equal(S.lib.notes.find(1, "midi", 2), 2, "the extra note plays on")
+  context.clock.run_for(0.02 + 1 / 48 + 0.002)
+  assert_true(S.lib.playheads.finished(1), "past 1 with the LFO's offset")
+  assert_equal(S.lib.notes.find(1, "midi", 2), nil, "the extra note released within a step")
+  assert_equal(S.lib.notes.find(1, "midi", 1), nil, "the own note ended within a step")
+end)
+
+test("a random-shape engine LFO on the position adds its offset alone (#1337)", function()
+  local context, S = sliced(2, 4, 3)
+  params:set("v1_scan_mode", 3)
+  lfo_on_position(context, S, 6, 100, 50)  -- s&h
+  assert_true(S.lib.lfos.place(1) == "engine", "the LFO runs in the engine")
+  assert_near(S.lib.playheads.gate_position(1), 0.5, 1e-9, "buf_pos 0 + 0.5 x its offset of +1 half range")
+end)
+
+-- #1337: an envelope route on the position (a playing routing from env1,
+-- the engine's: S.lib.envelopes.owns) writes the envelope x its depth,
+-- which Lua models (S.lib.envelopes.value). At depth +100% (+1 half range)
+-- and a 10 s linear decay the gate is 0.5 x (1 - t / 10): the pass from
+-- buf_pos 0 at 2 spans a second is silent near 0.256 s
+test("an envelope route on the position moves the one-shot end (#1337)", function()
+  local context, S = sliced(2, 4, 3)
+  params:set("v1_scan_mode", 3)
+  params:set("v1_buf_scan", 1)
+  params:set("v1_env_decay", 10)
+  params:set("v1_env_curve", 0)
+  assert_true(S.lib.matrix.set_routing(3, "env1", "v1_buf_pos"))
+  params:set("matrix_3_depth", 100)
+  lfo_step(context, 3)
+  assert_true(S.lib.envelopes.owns(3), "the route is the engine's")
+  S.lib.slices.play(1, 1, note(1))
+  S.lib.slices.play(1, 2, note(2))
+  S.lib.slices.note_off(1, "midi", 1)
+  S.lib.slices.note_off(1, "midi", 2)
+  context.clock.run_for(0.245)
+  assert_true(not S.lib.playheads.finished(1), "the engine still sounds")
+  assert_equal(S.lib.notes.find(1, "midi", 2), 2, "the extra note plays on")
+  context.clock.run_for(0.02 + 1 / 48 + 0.002)
+  assert_true(S.lib.playheads.finished(1), "past 1 with the route")
+  assert_equal(S.lib.notes.find(1, "midi", 2), nil, "the extra note released within a step")
+  assert_equal(S.lib.notes.find(1, "midi", 1), nil, "the own note ended within a step")
+end)
+
 -- #1314: a step's slice that still sounds when its step hits again (here
 -- because the matrix's offset on the position moved its end later) is
 -- played again in its live slot, as the sequencer plays it (its owner and

@@ -13,6 +13,9 @@
 return function(S)
   local M = {}
   local NUM_VOICES = S.constants.NUM_VOICES
+  local NUM_LFOS = S.constants.NUM_LFOS
+  -- the envelope routes (lib/envelopes.lua's, one per matrix routing)
+  local NUM_ROUTES = S.constants.ENVELOPES.routes
   local PLAYHEADS = S.constants.PLAYHEADS
   -- the page the grids show positions on (design 3.3 section 9)
   local POSITION_PAGE = S.constants.GRID_PAGES.positions
@@ -168,15 +171,48 @@ return function(S)
     return phase
   end
 
+  -- #1337: what Lua knows of the engine's own writers on a voice's fast
+  -- destination, in half ranges: each engine LFO playing there (its node
+  -- writes (2u - 1) x depth + offset, which home_m models; a random shape's
+  -- draws are the engine's own, so only its offset counts) and each
+  -- envelope route there (S.lib.envelopes.owns: the envelope of its source,
+  -- S.lib.envelopes.value, x its depth, as the route's node writes it)
+  local function engine_writers(voice_idx, destination)
+    local lfos, envelopes, sum = S.lib.lfos, S.lib.envelopes, 0
+    for n = 1, NUM_LFOS do
+      local fast = lfos.place(n) == "engine" and lfos.destination(n).fast
+      if fast and fast.voice == voice_idx and fast.destination == destination then
+        if lfos.LFO.random_shapes[params:string(lfos.param_id(n, "shape"))] then
+          sum = sum + 2 * params:get(lfos.param_id(n, "offset")) / 100
+        else
+          sum = sum + (lfos.home_m(n) or 0)
+        end
+      end
+    end
+    for k = 1, NUM_ROUTES do
+      local source = envelopes.source_voice(k)  -- nil (most routings) skips the matrix's examination
+      if source and envelopes.owns(k) then
+        local id, depth = S.lib.matrix.playing(k)
+        local route_voice, route_destination = lfos.fast_destination(id)
+        if route_voice == voice_idx and route_destination == destination then
+          sum = sum + envelopes.value(source) * depth / 100
+        end
+      end
+    end
+    return sum
+  end
+
   -- #1314: the position a one-shot level reads (the engine's
   -- fastModPosition, before the phase): buf_pos + the position's half range
   -- x (the matrix's fast offset on it, as sent: S.engine_param_values under
-  -- lib/matrix.lua's channel key, and a note's position expression as sent,
-  -- note_position, nil for none), clipped to 0-1. The engine LFOs, scatter
-  -- and envelope routes on the position add to it there, which Lua cannot know
+  -- lib/matrix.lua's channel key; what Lua knows of the engine LFOs and
+  -- envelope routes on it, #1337; and a note's position expression as
+  -- sent, note_position, nil for none), clipped to 0-1. Scatter adds to it
+  -- there too, which Lua cannot know
   function M.gate_position(voice_idx, note_position)
     local destination = S.lib.lfos.FAST_DESTINATIONS.buf_pos
     local fast = S.engine_param_values["matrix fast " .. voice_idx .. " " .. destination] or 0
+    fast = fast + engine_writers(voice_idx, destination)
     local offset = S.lib.lfos.LFO.fast_half_ranges[destination] * (fast + (note_position or 0))
     return util.clamp(engine_param_value(param_id(voice_idx, "buf_pos")) + offset, 0, 1)
   end
