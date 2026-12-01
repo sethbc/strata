@@ -193,8 +193,6 @@ local function make(rec, sources, opts, staging)
   return result
 end
 
--- Move the staged set and index into out: an old set of the key is moved
--- into staging first (removed with it)
 -- A move across folders (mv: a copy when they are on two filesystems):
 -- whether it worked. A field, so a test can make one fail
 function factory.mv(from, to)
@@ -211,15 +209,22 @@ end
 -- failure. The new set and index first go beside the old ones under
 -- hidden names (the moves that may copy across filesystems); then three
 -- renames inside out put them in place, each undone if a later one
--- fails; the old set ends in staging, removed with it. After a failure
--- the new set and index under their hidden names are moved back into
--- staging; the old set never is: if it could not be put back it stays
--- under its hidden name, and the error says where
+-- fails; the old set then goes to staging, removed with it. After a
+-- failure the new set and index under their hidden names are moved back
+-- into staging; the old set never is: if it could not be put back it
+-- stays under its hidden name, and the error says where. When taking the
+-- new set back out fails too, the error says it was left in place beside
+-- the old index. Returns the notes of a move that worked: the old set's
+-- folder, when it could not be cleared away
 local function move_into(staging, out, key)
   if not run("mkdir -p " .. shell_quote(out)) then error("cannot make " .. out, 0) end
   local target, index = out .. key, out .. "index.data"
   local new_set, new_index, old_set = out .. "." .. key .. ".new", out .. ".index.data.new", out .. "." .. key .. ".old"
-  if exists(old_set) then error("an old set an earlier build could not put back is at " .. old_set, 0) end
+  if exists(old_set) then
+    error("an earlier build left an old set of " .. key .. " at " .. old_set .. " (it either could not be put back"
+      .. " after a failed build or could not be cleared away after one that worked; that build's message says"
+      .. " which): look at it, then move it away or delete it", 0)
+  end
   local function fail(why)
     for position, path in ipairs({new_set, new_index}) do
       if exists(path) then factory.mv(path, staging .. "left-" .. position) end
@@ -241,23 +246,32 @@ local function move_into(staging, out, key)
     fail("cannot move the set into " .. target)
   end
   if not factory.rename(new_index, index) then
-    factory.rename(target, new_set)
+    if not factory.rename(target, new_set) then
+      fail("cannot move the index into " .. index .. ", and the new set could not be taken back out: it is left at "
+        .. target .. " beside the old index, so " .. out .. " is not consistent")
+    end
     if had_old then factory.rename(old_set, target) end
     fail("cannot move the index into " .. index)
   end
-  if had_old then factory.mv(old_set, staging .. "replaced") end
+  if had_old and not factory.mv(old_set, staging .. "replaced") then
+    return {"the set and the index are in place, but the old set could not be cleared away: " .. old_set
+      .. " can be deleted (the next build refuses while it is there)"}
+  end
+  return {}
 end
 
 -- Build a recipe into opts.out (a factory folder), all or nothing:
 -- opts = {out = <dir>, audio = <dir or nil>, first_run = <boolean>}.
--- true, {} or false and the problems (nothing in out then)
+-- true and its notes (none, or the old set's folder it could not clear
+-- away), or false and the problems (out as it was then, but where a
+-- problem says what a failed undo left)
 function factory.build(recipe_path, opts)
   opts = opts or {}
   if type(opts.out) ~= "string" or opts.out == "" then return false, {"build: give --out <dir>"} end
   local h = session.helpers()
   factory.builds = (factory.builds or 0) + 1
   local staging = h.data_root .. "factory-build-" .. factory.builds .. "/"
-  local problems = {}
+  local problems, notes = {}, {}
   local ok, failure = pcall(function()
     local rec = load_recipe(recipe_path)
     local sources = audio_of(rec, opts.audio)
@@ -267,11 +281,15 @@ function factory.build(recipe_path, opts)
     local rules_ok, rule_problems = verify.rules(staging, rec.key, index)
     for _, text in ipairs(set_problems) do problems[#problems + 1] = text end
     for _, text in ipairs(rule_problems) do problems[#problems + 1] = text end
-    if set_ok and rules_ok then move_into(staging, folder(opts.out), rec.key) end
+    if set_ok and rules_ok then notes = move_into(staging, folder(opts.out), rec.key) end
   end)
   if not ok then problems[#problems + 1] = tostring(failure) end
   h.remove_tree(staging)
-  return #problems == 0, problems
+  -- a note (an old set's folder left behind) is printed but fails nothing:
+  -- the set is built, verified and in place
+  local passed = #problems == 0
+  for _, text in ipairs(notes) do problems[#problems + 1] = text end
+  return passed, problems
 end
 
 -- Verify every set dir/index.data lists: verify.set and verify.rules each
