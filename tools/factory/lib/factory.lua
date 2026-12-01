@@ -195,20 +195,57 @@ end
 
 -- Move the staged set and index into out: an old set of the key is moved
 -- into staging first (removed with it)
+-- A move across folders (mv: a copy when they are on two filesystems):
+-- whether it worked. A field, so a test can make one fail
+function factory.mv(from, to)
+  return run("mv -f -- " .. shell_quote(from) .. " " .. shell_quote(to))
+end
+
+-- A rename inside one folder (atomic): whether it worked. A field, so a
+-- test can make one fail
+function factory.rename(from, to)
+  return os.rename(from, to) == true
+end
+
+-- Move the staged set and index into out, leaving out as it was on any
+-- failure. The new set and index first go beside the old ones under
+-- hidden names (the moves that may copy across filesystems); then three
+-- renames inside out put them in place, each undone if a later one
+-- fails; the old set ends in staging, removed with it. After a failure
+-- the new set and index under their hidden names are moved back into
+-- staging; the old set never is: if it could not be put back it stays
+-- under its hidden name, and the error says where
 local function move_into(staging, out, key)
   if not run("mkdir -p " .. shell_quote(out)) then error("cannot make " .. out, 0) end
-  local target = out .. key
-  if exists(target .. "/.") or exists(target) then
-    if not run("mv -- " .. shell_quote(target) .. " " .. shell_quote(staging .. "replaced")) then
-      error("cannot move the old " .. target .. " aside", 0)
+  local target, index = out .. key, out .. "index.data"
+  local new_set, new_index, old_set = out .. "." .. key .. ".new", out .. ".index.data.new", out .. "." .. key .. ".old"
+  if exists(old_set) then error("an old set an earlier build could not put back is at " .. old_set, 0) end
+  local function fail(why)
+    for position, path in ipairs({new_set, new_index}) do
+      if exists(path) then factory.mv(path, staging .. "left-" .. position) end
+    end
+    if exists(old_set) then why = why .. "; the old set could not be put back: it is at " .. old_set end
+    error(why, 0)
+  end
+  for _, path in ipairs({new_set, new_index}) do  -- a hidden name an earlier failed build left
+    if exists(path) and not factory.mv(path, staging .. "earlier-" .. path:match("[^/]*$")) then
+      error("cannot clear " .. path, 0)
     end
   end
-  if not run("mv -- " .. shell_quote(staging .. key) .. " " .. shell_quote(target)) then
-    error("cannot move the set into " .. target, 0)
+  if not factory.mv(staging .. key, new_set) then fail("cannot copy the set into " .. out) end
+  if not factory.mv(staging .. "index.data", new_index) then fail("cannot copy the index into " .. out) end
+  local had_old = exists(target)
+  if had_old and not factory.rename(target, old_set) then fail("cannot move the old " .. target .. " aside") end
+  if not factory.rename(new_set, target) then
+    if had_old then factory.rename(old_set, target) end
+    fail("cannot move the set into " .. target)
   end
-  if not run("mv -f -- " .. shell_quote(staging .. "index.data") .. " " .. shell_quote(out .. "index.data")) then
-    error("cannot move the index into " .. out, 0)
+  if not factory.rename(new_index, index) then
+    factory.rename(target, new_set)
+    if had_old then factory.rename(old_set, target) end
+    fail("cannot move the index into " .. index)
   end
+  if had_old then factory.mv(old_set, staging .. "replaced") end
 end
 
 -- Build a recipe into opts.out (a factory folder), all or nothing:
