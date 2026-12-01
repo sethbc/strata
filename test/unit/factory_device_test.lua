@@ -323,11 +323,16 @@ test("mirror refuses an unsafe source and never runs rsync (#1324)", function()
     .. 'echo mirrored\n')
   local file = device.root .. "/a-file"
   write_text(file, "not a folder")
+  -- a real folder holding a colon, so only the colon check can refuse it
+  local colon_folder = device.root .. "/a:b"
+  mkdir(colon_folder)
+  -- each row's refusal text is its own check's: the first three quote the source
+  -- (the colon or empty or / branch), and none of them says "not a folder"
   local cases = {
     { "empty", "", "refusing to mirror from ''" },
     { "/", "/", "refusing to mirror from '/'" },
-    { "a colon", device.root .. "/a:b", "refusing to mirror from" },
-    { "not a folder", file, "not a folder" },
+    { "a colon", colon_folder, "refusing to mirror from '" .. colon_folder .. "'" },
+    { "not a folder", file, "refusing to mirror from " .. file .. ": not a folder" },
   }
   for _, case in ipairs(cases) do
     local output = command_output("cd " .. shell_quote(device.root) .. " && env -u STRATA_NORNS_HOST PATH="
@@ -336,6 +341,9 @@ test("mirror refuses an unsafe source and never runs rsync (#1324)", function()
       .. " push 2>&1; echo \"exit=$?\"")
     assert_true(output:find(case[3], 1, true) ~= nil, case[1] .. " refused: " .. output)
     assert_true(not output:find("exit=0", 1, true) and output:find("mirrored", 1, true) == nil, case[1] .. " ended the script: " .. output)
+    if case[1] ~= "not a folder" then
+      assert_true(output:find("not a folder", 1, true) == nil, case[1] .. " is refused by its own check: " .. output)
+    end
   end
   for _, line in ipairs(device.calls()) do
     assert_true(not line:match("^rsync "), "rsync never ran: " .. line)
