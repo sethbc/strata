@@ -471,6 +471,51 @@ test("a route held back for its fade leaves the step's send slots to the others"
   assert_equal(#context.calls_named("setFastEnv"), 16, "and the four moves after")
 end)
 
+-- The same set-up, and the voice's envelope param is edited in the step:
+-- the edit marks the routes the voice fires, held-back ones included
+-- (#1322), which then took four of the twelve slots for nothing
+local function held_back_scene(context, S)
+  local destinations = {"amp", "filter_freq", "grain_size"}
+  local function dest(k, shift) return "v" .. ((k + shift - 1) % 7 + 1) .. "_" .. destinations[(k - 1) % 3 + 1] end
+  for k = 1, 16 do route(S, k, "env2", dest(k, 0), 50) end
+  lfo_step(context, 4)
+  for k = 1, 4 do route(S, k, "env2", dest(k, 1), 50) end
+  lfo_step(context)
+  context.set_time(util.time() + 0.005)
+  for k = 1, 4 do route(S, k, "env2", dest(k, 2), 50) end
+  return dest
+end
+
+test("a voice's envelope edit leaves a held-back route's send slot to the others (#1322)", function()
+  local context, S = loaded()
+  held_back_scene(context, S)
+  for k = 5, 16 do params:set("matrix_" .. k .. "_depth", 60) end
+  params:set("v2_env_attack", 0.3)
+  context.clear_engine_calls()
+  lfo_step(context)
+  local sent = context.calls_named("setFastEnv")
+  assert_equal(#sent, 12, "routes 5-16 in one step: " .. calls_text(context, "setFastEnv", true))
+  for _, call in ipairs(sent) do
+    assert_true(call.args[1] >= 4, "a held-back route was sent: " .. call_text(call))
+  end
+end)
+
+test("a held-back route's param edit is sent when its hold ends (#1322)", function()
+  local context, S, envelopes = loaded()
+  held_back_scene(context, S)
+  params:set("v2_env_attack", 0.3)
+  lfo_step(context)
+  context.set_time(util.time() + envelopes.CHANGE_INTERVAL)
+  context.clear_engine_calls()
+  lfo_step(context, 4)
+  local sent = {}
+  for _, call in ipairs(context.calls_named("setFastEnv")) do sent[call.args[1]] = call end
+  for k = 0, 3 do
+    assert_true(sent[k] ~= nil, "route " .. (k + 1) .. " sent after its hold")
+    assert_near(sent[k].args[6], params:get("v2_env_attack"), 1e-6, "route " .. (k + 1) .. " carries the edited attack")
+  end
+end)
+
 test("turning the routing off, to a Lua destination or to another source stops its route", function()
   local context, S = loaded()
   local function stops() return calls_text(context, "stopFastEnv") end
