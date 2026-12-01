@@ -483,7 +483,6 @@ local function held_back_scene(context, S)
   lfo_step(context)
   context.set_time(util.time() + 0.005)
   for k = 1, 4 do route(S, k, "env2", dest(k, 2), 50) end
-  return dest
 end
 
 test("a voice's envelope edit leaves a held-back route's send slot to the others (#1322)", function()
@@ -500,7 +499,9 @@ test("a voice's envelope edit leaves a held-back route's send slot to the others
   end
 end)
 
-test("a held-back route's param edit is sent when its hold ends (#1322)", function()
+-- The edit rides on the pending move's send after the hold, which reads the
+-- live params (the move alone forces that send; this shows what a player meets)
+test("a held-back route is sent with its edited param when its hold ends (#1322)", function()
   local context, S, envelopes = loaded()
   held_back_scene(context, S)
   params:set("v2_env_attack", 0.3)
