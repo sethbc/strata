@@ -187,6 +187,9 @@ return function(S)
     if rate ~= nil then record.pass = {fraction = fraction, progress = 0, at = now, moved = rate ~= 0} end
   end
 
+  -- #1288: a pass ends where the engine's level does (oneShotLevel,
+  -- S.lib.playheads.finished): the voice's buf_pos + the progress strictly
+  -- past 1 or below 0 (exactly 1 sounds)
   local function reached_end(record, now)
     if record.ends_at then return now >= record.ends_at end
     local pass = record.pass
@@ -199,7 +202,8 @@ return function(S)
     if rate ~= 0 then pass.moved = true end
     pass.progress = pass.progress + math.max(0, now - pass.at) * rate
     pass.at = now
-    return math.abs(pass.progress) >= 1
+    local sum = engine_param_value("v" .. record.voice .. "_buf_pos") + pass.progress
+    return sum > 1 or sum < 0
   end
 
   -- A slice struck at rest still has a pass to follow. Its key can end it
