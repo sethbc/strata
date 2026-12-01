@@ -73,9 +73,10 @@
 # kill: stopped from outside); crashed (a signal with none of those: #131);
 # a remaining ENGINE CHECK FAILED: report is failed; otherwise status 0
 # passes. The detail of a collector failure says what else the log
-# shows. A sharded run that did not pass takes the class of its worst shard
-# (the first in that order, after passed; of two alike, the first in the
-# run's order), and the summary names that shard, then any other shard that
+# shows: its first FAIL, ERROR, *** ERROR: or "Strata invariant broken"
+# line, the cap's kill, exit 137 or the signal. A sharded run that did
+# not pass takes the class of its worst shard (the first in that order,
+# after passed; of two alike, the first in the run's order), and the summary names that shard, then any other shard that
 # did not pass; a run -c finds incomplete says which logs are missing.
 # The summary counts runs by class (and the incomplete ones), then for
 # sharded runs their shards by class (and the missing ones: a run's other
