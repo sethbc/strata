@@ -46,8 +46,10 @@ var deadline = { var given = setting.("STRATA_ENGINE_CHECK_DEADLINE").asInteger;
 var scratch = workDir +/+ "meter";
 // The bands' centers (Hz), an octave wide each
 var bandFreqs = [63, 125, 250, 500, 1000, 2000, 4000, 8000];
-// The ring-out ends when the output's level is below this (linear)
+// The ring-out ends when the output's level has stayed below this (linear)
+// for longer than the delay time in force and silenceHoldMargin (s)
 var silence = -70.dbamp;
+var silenceHoldMargin = 0.5;
 var loadTimeout = 30, replyTimeout = 5, callsPerSync = 32;
 // How long after a clearDelay the output's level is read (s)
 var clearSettleSeconds = 0.5;
@@ -170,15 +172,25 @@ var stopVoices = {
     server.sync;
 };
 
-// Wait until the output is below silence, at most ringOutLimit seconds:
-// [whether it stopped at the limit, the output's level then]
+// Wait until the output has stayed below silence for longer than the
+// delay time in force and silenceHoldMargin, at most ringOutLimit seconds
+// (#1343: with a long delay the echoes of a short burst come seconds apart,
+// and the output falls under the level between two of them while the line
+// still holds them; held that long, a quiet stretch has seen the next echo
+// if there is one): [whether it stopped at the limit, the output's level:
+// at the limit the last reading above silence, else the last reading]
 var ringOut = {
-    var start = Main.elapsedTime, level = 1;
-    while { (level > silence) and: { (Main.elapsedTime - start) < ringOutLimit } } {
+    var start = Main.elapsedTime, hold = delayInForce.value + silenceHoldMargin;
+    var level = 1, lastLoud = 1, quietSince, held = false;
+    while { held.not and: { (Main.elapsedTime - start) < ringOutLimit } } {
         0.25.wait;
         level = (busValues.(levelBus, 1) ? [1])[0];
+        if (level > silence) { quietSince = nil; lastLoud = level } {
+            quietSince = quietSince ? Main.elapsedTime;
+            held = (Main.elapsedTime - quietSince) > hold;
+        };
     };
-    [level > silence, level]
+    [held.not, if (held) { level } { if (quietSince.isNil) { level } { lastLoud } }]
 };
 
 // The delay time in force (s): the engine's kept control, which the last
