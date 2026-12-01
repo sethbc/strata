@@ -125,9 +125,9 @@ test("every rig group's params are rig, and no other Strata param is", function(
       assert_true(factory().is_rig(id), group_id .. "'s " .. id .. " is rig")
     end
   end
-  -- of Strata's own params outside those groups, only the two named in
-  -- between are rig
-  local between = { tempo = true, seq_follow_transport = true }
+  -- of Strata's own params outside those groups, only the three named in
+  -- between are rig (#1291: the scene overwrite interval is the player's)
+  local between = { tempo = true, seq_follow_transport = true, scene_confirm_seconds = true }
   for _, id in ipairs(local_value("S").lib.params_setup.record_param_ids()) do
     if not in_group[id] and between[id] then
       assert_true(factory().is_rig(id), id .. " is rig")
@@ -290,6 +290,22 @@ test("a rig line and norns' own are refused", function()
   end
   assert_equal(#lines_with(context, "the line for no_such_param is refused (no param)"), 1, "a line naming no param too")
 end)
+
+-- #1291: the scene overwrite interval is the player's setting, not sound: a
+-- load leaves it alone, with or without a line for it (one is refused)
+for _, with_line in ipairs({ false, true }) do
+  test("a load keeps the scene overwrite interval, " .. (with_line and "a line refused" or "no line"), function()
+    local context = session({ prepare = with_line and function(dir)
+      write_set_file(dir, "set.params", set_params({ '"scene_confirm_seconds": 5' }))
+    end or nil })
+    params:set("scene_confirm_seconds", 20)
+    assert_true(factory().load("dusk")); run_load(context)
+    assert_equal(params:get("scene_confirm_seconds"), 20, "the player's interval survives the load")
+    assert_equal(#lines_with(context, "the line for scene_confirm_seconds is refused (a rig param)"), with_line and 1 or 0,
+      "a line for it is refused with one line")
+    assert_equal(marked(context), 1, "the load ends whole")
+  end)
+end
 
 test("a sound param the file lacks goes to its default, a text param too", function()
   local context, S = session()

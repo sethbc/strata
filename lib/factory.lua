@@ -34,7 +34,8 @@ return function(S)
   -- order; voice_presets reads no file: it clears the voices' preset names,
   -- as at a PSET read, #861), the marker's backup suffix; the rig (the params a set never
   -- moves: every param of these menu groups and every id these patterns
-  -- match, ruling 52); the list's layout and texts
+  -- match, ruling 52; the scene overwrite interval is the player's, #1291);
+  -- the list's layout and texts
   local FACTORY = {
     folder = "factory/", index = "index.data", marker = "factory.data", data_folder = "strata/",
     params_file = "set.params", samples_file = "set.samples.data", side_base = "set", audio_folder = "audio/",
@@ -46,7 +47,7 @@ return function(S)
         "strata_tape", "strata_record", "strata_input"},
       patterns = {"^midi_", "^mpe_", "^v%d+_out_", "^v%d+_zone", "^cc_out%d+_", "^crow_", "^jf_", "^wsyn_", "^txo_",
         "^tapeloop", "^record_source$", "^record_feedback$", "^record_loop$", "^record_threshold$", "^record_sync$",
-        "^record_beats$", "^input_follow_gain$", "^tempo$", "^seq_follow_transport$"},
+        "^record_beats$", "^input_follow_gain$", "^tempo$", "^seq_follow_transport$", "^scene_confirm_seconds$"},
     },
     list = {visible = 6, first_y = 18, spacing = 7, value_right = 124, version_gap = 4, levels = {selected = 15, other = 4}},
     texts = {none = "none", loading = "loading", refused = "set not loaded"},
