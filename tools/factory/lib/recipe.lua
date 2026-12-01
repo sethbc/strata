@@ -15,7 +15,7 @@ if package.loaded[REGISTRY_KEY] then return package.loaded[REGISTRY_KEY] end
 local recipe = {}
 
 -- The helpers' names, in the order the notes give them
-recipe.NAMES = {"set", "voice", "step", "pattern", "macro", "route", "lfo_home", "file", "lane_length", "letters",
+recipe.NAMES = {"set", "voice", "step", "pattern", "macro", "route", "lfo_home", "file", "lane_length", "letter", "letters",
   "tuning", "scene"}
 
 -- The record fields r.file sets through S.lib.samples.set, in order (mode
@@ -239,6 +239,21 @@ function recipe.helpers(session)
     S.lib.pattern_letters.set_order(voice, order)
     local got = S.lib.pattern_letters.order(voice)
     if not same_list(got, order) then refuse("letters", args, "the order holds " .. shown(got)) end
+  end
+
+  -- Switch the voice to a letter now (the patterns are stopped during a
+  -- build): the playing pattern is stored under its letter, and r.step,
+  -- r.pattern and r.lane_length then write the letter's own (a letter
+  -- never used starts as a copy of the playing one)
+  function r.letter(voice, letter)
+    local args = pack(voice, letter)
+    check_voice("letter", args, voice)
+    local known = false
+    for _, name in ipairs(S.lib.pattern_letters.LETTERS) do known = known or name == letter end
+    if not known then refuse("letter", args, "no letter " .. tostring(letter)) end
+    S.lib.pattern_letters.switch_now(voice, letter)
+    local current = S.lib.pattern_letters.current(voice)
+    if current ~= letter then refuse("letter", args, "the voice plays " .. tostring(current)) end
   end
 
   function r.tuning(name)

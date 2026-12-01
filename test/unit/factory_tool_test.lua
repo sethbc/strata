@@ -374,6 +374,11 @@ test("rules: nine scenes, a 13-character name, five extra notes, a 17 s file, a 
         scenes[4].data.steps[2][3] = {notes = {0, 2, 4, 6}}  -- voice 2: 3 extra, with voice 1's 2
       end)
     end},
+    {name = "letter-notes", text = "scene 3 has 5 extra notes", change = function(dir)
+      change_data(dir .. "probe/set.scenes.data", function(scenes)
+        scenes[3].data.variations[1].slots.B.steps[3] = {notes = {0, 1, 2, 3, 4, 5}}  -- letter B, not playing
+      end)
+    end},
     {name = "long-file", text = "17.0 s", change = function(dir)
       write_wav(dir .. "probe/audio/tone.wav", 17 * 48000, 0.5)
     end},
@@ -399,6 +404,65 @@ test("rules: a first-run set with audio and the scene sequencer off breaks the f
   assert_true(not ok, "the rules fail")
   assert_true(names(problems, "first-run set has audio"), "audio named:\n" .. listed(problems))
   assert_true(names(problems, "scene sequencer"), "the sequencer named:\n" .. listed(problems))
+end)
+
+local A_LEVELS = {15, 0, 0, 0, 8, 0, 0, 0, 15, 0, 0, 0, 8, 0, 0, 0}  -- the fixture's letter A, voice 1
+local B_LEVELS = {0, 0, 15, 0, 0, 0, 15, 0, 0, 0, 15, 0, 0, 0, 15, 0}  -- its letter B
+
+local function levels_of(voice)
+  local S, list = h.local_value("S"), {}
+  for step = 1, S.constants.PATTERN_LENGTH do list[step] = S.patterns[voice][step] end
+  return table.concat(list, " ")
+end
+
+test("r.letter switches the pattern the recipe's steps go to", function()
+  with_session({tier = "high"}, function(s)
+    local r = tool("recipe").helpers(s)
+    local letters = s.S.lib.pattern_letters
+    r.pattern(1, A_LEVELS)
+    r.letter(1, "B")
+    assert_equal(letters.current(1), "B", "voice 1 plays B")
+    r.pattern(1, B_LEVELS)
+    r.step(1, 3, 15, {notes = {0, 4}})
+    r.letter(1, "A")
+    assert_equal(letters.current(1), "A", "voice 1 plays A again")
+    assert_equal(levels_of(1), table.concat(A_LEVELS, " "), "A's steps are A's")
+    assert_equal(s.S.lib.sequencer.step_attr(1, 3, "notes"), nil, "A's step 3 has no chord")
+    r.letter(1, "B")
+    assert_equal(levels_of(1), table.concat(B_LEVELS, " "), "B's steps are B's")
+    assert_equal(#s.S.lib.sequencer.step_attr(1, 3, "notes"), 2, "B's step 3 holds its chord")
+  end)
+end)
+
+test("r.letter refuses a voice or a letter the script does not have", function()
+  with_session({tier = "high"}, function(s)
+    local r = tool("recipe").helpers(s)
+    for _, args in ipairs({{0, "B"}, {s.S.constants.NUM_VOICES + 1, "B"}, {1, "E"}, {1, "b"}, {1, nil}}) do
+      local ok, message = pcall(r.letter, args[1], args[2])
+      assert_true(not ok, "refused: " .. tostring(args[1]) .. " " .. tostring(args[2]))
+      assert_true(tostring(message):find("r.letter(", 1, true) ~= nil, "naming r.letter: " .. tostring(message))
+    end
+    assert_equal(s.S.lib.pattern_letters.current(1), "A", "nothing switched")
+  end)
+end)
+
+test("a built set keeps letter B's own steps", function()
+  local out = built()
+  with_session({tier = "high"}, function(s)
+    local dir = s.context.script_dir .. "factory/"
+    os.execute("mkdir -p " .. shell_quote(dir .. "probe") .. " && cp -R " .. shell_quote(out .. "probe/.") .. " "
+      .. shell_quote(dir .. "probe/") .. " && cp " .. shell_quote(out .. "index.data") .. " " .. shell_quote(dir))
+    assert_true(s.S.lib.factory.load("probe"), "the load starts")
+    s:settle()
+    recall_scene(3, 0)
+    s:settle()
+    local letters = s.S.lib.pattern_letters
+    assert_equal(letters.current(1), "A", "scene 3 plays A")
+    assert_equal(levels_of(1), table.concat(A_LEVELS, " "), "A's steps are A's")
+    letters.switch_now(1, "B")
+    assert_equal(levels_of(1), table.concat(B_LEVELS, " "), "B's steps are B's")
+    assert_equal(#s.S.lib.sequencer.step_attr(1, 3, "notes"), 2, "B's step 3 holds its chord")
+  end)
 end)
 
 test("r.set refuses a value just past a control's range and takes the value at its edge", function()
