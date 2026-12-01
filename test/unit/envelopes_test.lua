@@ -380,6 +380,40 @@ test("a routing from an envelope to a fast destination is the engine's", functio
   assert_equal(#context.calls_named("stopFastEnv"), 0)
 end)
 
+-- #1317: a route's sends are at least the engine's fade (20 ms) and a
+-- control block apart (CHANGE_INTERVAL), so a second change never cuts the
+-- first one's fade: a change 5 ms after a send waits for a later step, and
+-- the latest routing is what goes. The fade is the engine's
+-- fastLfoFadeSeconds
+test("a route's second change waits out the first one's fade", function()
+  local context, S, envelopes = loaded()
+  local key, times = "env route 3", {}
+  local sender = S.engine_senders[key]
+  S.engine_senders[key] = function(value)
+    times[#times + 1] = util.time()
+    return sender(value)
+  end
+  route(S, 3, "env2", "v5_filter_freq", 50)
+  for _ = 1, 4 do
+    if #times == 0 then lfo_step(context) end
+  end
+  assert_equal(#times, 1, "the first change is sent")
+  context.set_time(util.time() + 0.005)
+  route(S, 3, "env2", "v6_filter_freq", 50)
+  route(S, 3, "env2", "v7_filter_freq", 50)
+  for _ = 1, 6 do lfo_step(context) end
+  assert_equal(#times, 2, "the second change is sent once")
+  local interval = 0.02 + 64 / 48000   -- the engine's fade and a control block
+  assert_true(times[2] - times[1] >= interval - 1e-9,
+    "no sooner than the interval: " .. (times[2] - times[1]) .. " s after the first")
+  local last = context.calls_named("setFastEnv")
+  assert_equal(call_text(last[#last]), "setFastEnv(2, 1, 6, 3, 0.5, 0.005, 0.2, 0, 0.2, -4, 0)", "the latest routing")
+  local source = assert(io.open("lib/engine/StrataModulation.sc")):read("*a")
+  local fade = tonumber(source:match("fastLfoFadeSeconds { %^([%d.]+) }"))
+  assert_equal(fade, 0.02, "fastLfoFadeSeconds (StrataModulation.sc)")
+  assert_near(envelopes.CHANGE_INTERVAL, fade + 64 / 48000, 1e-12, "the model's interval is the engine's fade and a block")
+end)
+
 test("turning the routing off, to a Lua destination or to another source stops its route", function()
   local context, S = loaded()
   local function stops() return calls_text(context, "stopFastEnv") end
