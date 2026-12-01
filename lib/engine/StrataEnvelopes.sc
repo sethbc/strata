@@ -128,13 +128,16 @@
         }).add;
     }
 
-    // A route's node from its place (its controls) and its route's level
-    // channel, at the tail of fastModGroup, watched until it ends; leave (a
-    // source change's: the channel the old node wrote) fades the old node's
-    // last level out there
+    // A route's node from its place (its controls), its route's level
+    // channel and a leave, at the tail of fastModGroup, watched until it
+    // ends; leave (a source change's: the channel the old node wrote) fades
+    // the old node's last level out there. Without one the node's leave is
+    // this engine's sink, never the def's default: a second engine on the
+    // server rebuilds the def with its own sink, freed with it
     startFastEnv { arg route, place, leave;
-        var state = areaState[\envelopes], args = place[\controls] ++ [\level, state[\levels].index + route], synth;
-        if (leave.notNil) { args = args ++ [\leave, leave, \t_fade, 1] };
+        var state = areaState[\envelopes], synth;
+        var args = place[\controls] ++ [\level, state[\levels].index + route, \leave, leave ? this.envLevelSink];
+        if (leave.notNil) { args = args ++ [\t_fade, 1] };
         synth = Synth(\strataEnvelope, args, areaState[\modulation][\fastModGroup], \addToTail);
         ^this.areaCall(\watchFastEnv, route, synth, place[\channel])
     }

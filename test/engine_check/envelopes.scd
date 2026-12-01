@@ -22,7 +22,7 @@ var routes = 16;
 var nodeCounts, groupNodes, envNodes, channel, channelBus, readChannel, readAll, placeSynth, setEnv;
 var resetEnvelopes, withOffsetsPaused, tracker, sampleHit, gateVoice, restoreVoices;
 var checkState, checkCommands, checkPlaces, checkHits, checkShape, checkUngated, checkSustainZero, checkFromLevel;
-var checkEdit, checkSourceChange, checkSourceFade, checkMoveFade, checkLoop, checkLoopPeriod, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
+var checkEdit, checkSourceChange, checkSourceFade, checkMoveFade, checkOwnSink, checkLoop, checkLoopPeriod, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
 
 // [synths, groups] on the server, from one /status reply
 nodeCounts = {
@@ -388,6 +388,34 @@ checkMoveFade = {
     restoreVoices.value;
 };
 
+// Every node writes only its own engine's channels: a second engine on the
+// server (freeze.scd's) rebuilds \strataEnvelope with its own sink as the
+// default of level and leave, and that engine's bus is freed with it. Here
+// the def is rebuilt with a scratch bus as the sink (set to a sentinel),
+// then a route starts a node, which must get this engine's sink: the
+// scratch sink keeps its sentinel (a node writing it would overwrite it
+// with 0, as the first writer of a block)
+checkOwnSink = {
+    var levels = state[\levels], scratch = Bus.control(server, routes + 1), sentinel = 0.75, kept, nodes;
+    scratch.setAll(sentinel);
+    protect {
+        state[\levels] = scratch;
+        engine.areaCall(\addEnvelopeDefs);
+    } { state[\levels] = levels };
+    server.sync;
+    setEnv.(0, 5, 5, 2);
+    server.sync; 0.2.wait; server.sync;
+    kept = h.readBusValue(Bus.new(\control, scratch.index + routes, 1, server));
+    nodes = envNodes.value.size;
+    resetEnvelopes.value;
+    engine.areaCall(\addEnvelopeDefs);
+    server.sync;
+    scratch.free;
+    check.((kept == sentinel) and: { nodes == 1 },
+        "envelopes: a node started after the def was rebuilt with another sink writes nothing outside its own engine's channels (the other sink % of %, % node)".format(
+            kept, sentinel, nodes));
+};
+
 // A voice that is not gated holds nothing, whatever its gateSeconds: the
 // release follows the decay at once. Voice 6 has never had a seqGate (nil
 // until Lua sends one), and one with seqGate 0 sent is the same
@@ -681,6 +709,7 @@ if (area.isNil or: { state.isNil }) {
     checkSourceChange.value;
     checkSourceFade.value;
     checkMoveFade.value;
+    checkOwnSink.value;
     checkUngated.value;
     checkSustainZero.value;
     checkFromLevel.value;
