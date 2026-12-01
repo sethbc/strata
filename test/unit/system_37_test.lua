@@ -788,6 +788,14 @@ local function sliced_loop()
   params:set("rseq1_clock", option_index("rseq1_clock", "voice 1"))
   assert_true(S.lib.matrix.set_routing(SYSTEM.routings.sequence, "rseq1", "v1_buf_pos"), "rseq1 to v1 pos")
   params:set("matrix_" .. SYSTEM.routings.sequence .. "_depth", SYSTEM.depth)
+  -- #1314: rseq1's values pinned (what lua 5.3 draws from the seed), so the
+  -- slices' ends, which its offset on the position moves, are the same on
+  -- lua and luajit (their math.random differ)
+  local pinned = {0.522, -0.651, 0.639, -0.936, 0.285, -0.343, 0.768, -0.460,
+    0.196, -0.376, -0.099, 0.614, -0.259, 0.284, 0.915, -0.668}
+  for index, value in ipairs(pinned) do
+    assert_true(S.lib.random_sequences.set_value(1, index, value), "rseq1 value " .. index .. " pinned")
+  end
   -- the chain
   capture_scene(1); capture_scene(2)
   params:set("seq_chain", 1); params:set("seq_chain_from", 1); params:set("seq_chain_scenes", SYSTEM.chain.scenes)

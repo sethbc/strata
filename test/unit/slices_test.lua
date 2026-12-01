@@ -917,6 +917,84 @@ for _, case in ipairs({
   end)
 end
 
+-- #1314: the engine's one-shot level reads the position with its fast
+-- offset and the note's own position added (fastModPosition: buf_pos +
+-- 0.5 x (the offset + notePos), clipped to 0-1, before the phase), so the
+-- Lua end adds what Lua sends: the matrix's fast offset on the position,
+-- a voice-wide half range of +1 here (+0.5), and each note's position
+-- expression. Forward from buf_pos 0 at 2 spans a second, +0.5 is silent at
+-- 0.25 s
+test("a matrix offset on the position moves the one-shot end (#1314)", function()
+  local context, S = sliced(2, 4, 3)
+  params:set("v1_scan_mode", 3)
+  params:set("v1_buf_scan", 1)
+  S.lib.engine_sync.send_engine_value("matrix fast 1 " .. S.lib.lfos.FAST_DESTINATIONS.buf_pos, 1)
+  S.lib.slices.play(1, 1, note(1))
+  S.lib.slices.play(1, 2, note(2))
+  context.clock.run_for(0.24)
+  assert_true(not S.lib.playheads.finished(1), "the engine still sounds")
+  assert_equal(S.lib.notes.find(1, "midi", 2), 2, "the extra note plays on")
+  context.clock.run_for(0.01 + 1 / 48 + 0.002)
+  assert_true(S.lib.playheads.finished(1), "past 1 with the offset")
+  assert_equal(S.lib.notes.find(1, "midi", 2), nil, "the extra note released within a step")
+  assert_equal(S.lib.notes.find(1, "midi", 1), nil, "the own note ended within a step")
+end)
+
+for _, moved in ipairs({"extra", "own"}) do
+  test("the " .. moved .. " note's position expression moves its own one-shot end (#1314)", function()
+    local context, S = sliced(2, 4, 3)
+    params:set("v1_scan_mode", 3)
+    params:set("v1_buf_scan", 1)
+    local ahead = {expression = {position = 1}}  -- +0.5
+    S.lib.slices.play(1, 1, note(1, moved == "own" and ahead or nil))
+    S.lib.slices.play(1, 2, note(2, moved == "extra" and ahead or nil))
+    context.clock.run_for(0.24)
+    assert_equal(S.lib.notes.find(1, "midi", 2), 2, moved .. ": the extra note plays on")
+    assert_equal(S.lib.notes.find(1, "midi", 1), 1, moved .. ": the own note plays on")
+    assert_true(not S.lib.playheads.finished(1), moved .. ": the voice's own scan sounds")
+    context.clock.run_for(0.01 + 1 / 48 + 0.002)
+    local moved_key, other_key = moved == "own" and 1 or 2, moved == "own" and 2 or 1
+    assert_equal(S.lib.notes.find(1, "midi", moved_key), nil, moved .. ": its own position ended it")
+    assert_true(S.lib.notes.find(1, "midi", other_key) ~= nil, moved .. ": the other note plays on")
+    assert_equal(S.lib.playheads.finished(1), moved == "own", moved .. ": the own scan follows the own note's position")
+  end)
+end
+
+-- #1314: a step's slice that still sounds when its step hits again (here
+-- because the matrix's offset on the position moved its end later) is
+-- played again in its live slot, as the sequencer plays it (its owner and
+-- key, extra_only): the slot's noteOn again with its region kept, no other
+-- slot, no node for the voice's own note, the held count and the cap as
+-- they were. buf_pos 0.5 alone ends the slice at 0.25 s; the offset of -1
+-- half range (-0.5) moves its gate to 0, so it sounds to 0.5 s
+test("a step's slice still sounding when its step hits again is played again in its live slot (#1314)", function()
+  local context, S = sliced(2, 4, 3)
+  params:set("v1_scan_mode", 3)
+  params:set("v1_buf_scan", 1)
+  params:set("v1_buf_pos", 0.5)
+  S.lib.engine_sync.send_engine_value("matrix fast 1 " .. S.lib.lfos.FAST_DESTINATIONS.buf_pos, -1)
+  local SEQ = S.lib.sequencer.SEQ
+  local function step_hit()
+    return S.lib.slices.play(1, 2, {owner = SEQ.note_owner, key = SEQ.slice_key_prefix .. 2, velocity = 0.5,
+      park = false, extra_only = true})
+  end
+  S.lib.slices.play(1, 1, note(1))  -- the own note holds slice 1
+  local slot = step_hit()
+  assert_true(slot and slot > 1, "the step's slice in a slot of its own")
+  local held, cap = S.lib.notes.held(1), params:get("v1_note_cap")
+  context.clock.run_for(0.4)
+  assert_true(not S.lib.playheads.finished(1), "the voice still sounds")
+  assert_equal(S.lib.notes.find(1, SEQ.note_owner, SEQ.slice_key_prefix .. 2), slot, "the slice still sounds")
+  context.clear_engine_calls()
+  assert_equal(step_hit(), slot, "the step's next hit takes its live slot again")
+  assert_equal(call_texts(context, {noteOn = true, noteOff = true, noteRegion = true, voiceOn = true}),
+    "noteOn(0, " .. (slot - 1) .. ", 60, 261.6256, 1, 0.5)", "one noteOn in that slot, its region kept, nothing else")
+  assert_equal(S.lib.notes.held(1), held, "no note more")
+  assert_equal(params:get("v1_note_cap"), cap, "the cap as it was")
+  context.clock.run_for(0.5 + 1 / 48 + 0.002)
+  assert_equal(S.lib.notes.find(1, SEQ.note_owner, SEQ.slice_key_prefix .. 2), nil, "its new pass ends in its turn")
+end)
+
 -- #1302: a pass is advanced at the old rate before a freeze, a hold or the
 -- glide changes it, so a change the LFO clock wakes late after still splits
 -- the interval where it landed. The slice moves for 0.2 s, the clock stalls
