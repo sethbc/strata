@@ -622,6 +622,7 @@ return function(S)
     buffer.take_number, buffer.take_unsaved = nil, false
     buffer.awaiting_zero = false
     buffer.seconds = 0
+    S.lib.scan.slot_length_changed(slot)  -- #1336
     buffer.confirm_since = nil
     buffer.path = nil
     buffer.missing_path = nil
@@ -1007,6 +1008,7 @@ return function(S)
       buffer.peaks_unavailable = peaks_unavailable
       if buffer.seconds ~= seconds then
         buffer.seconds = seconds
+        S.lib.scan.slot_length_changed(slot)  -- #1336
         request_redraw()
         if S.lib.grid_core.any_page(S.constants.GRID_PAGES.sources) or S.lib.grid_core.any_page(S.constants.GRID_PAGES.positions, 2) then grid_redraw() end
       end
@@ -1018,6 +1020,7 @@ return function(S)
     local overview_changed = changed or buffer.peaks_unavailable ~= peaks_unavailable
     buffer.peaks_unavailable = peaks_unavailable
     buffer.seconds = seconds
+    if changed then S.lib.scan.slot_length_changed(slot) end  -- #1336
     local has_audio = seconds > 0
     -- the first report after a replace take was canceled (the engine sends
     -- it right after "canceled") says what the take left: audio means it had

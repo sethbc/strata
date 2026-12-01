@@ -129,6 +129,16 @@ return function(S)
       S.lib.notes.passes_rate_changed, voice_idx)
   end
 
+  -- #1336: a slot's length (S.buffers[slot].seconds: span_rate's span in
+  -- seconds, as the engine's slotScanSpeed reads the slot's frames)
+  -- changed: every buffer voice reading the slot is told, after the change
+  -- (lib/buffers.lua's and lib/record.lua's writes of it call this)
+  function M.slot_length_changed(slot)
+    for voice_idx = 1, NUM_VOICES do
+      if voice_buffer_slot(voice_idx) == slot then M.rate_changed(voice_idx) end
+    end
+  end
+
   -- The engine values a voice's scan rate reads (lib/engine_sync.lua tells
   -- engine_value_changed of every one it stores): v<i>_buf_scan (its
   -- edits, the matrix's and the LFOs' offsets, tempo follow's factor) and

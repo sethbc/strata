@@ -108,6 +108,7 @@ return function(S)
         local seconds = buffer.seconds
         cancel_recording(slot, take)
         buffer.seconds = seconds
+        S.lib.scan.slot_length_changed(slot)  -- #1336
         S.lib.buffers.settle_kept_state(slot)
       else
         settle_buffer_slot(slot)
@@ -248,6 +249,7 @@ return function(S)
       -- after this one) shows audio: the take had not prepared the slot,
       -- and buffer_state_changed puts back what it replaced
       buffer.name, buffer.path, buffer.loaded, buffer.seconds = "empty", nil, false, 0
+      S.lib.scan.slot_length_changed(slot)  -- #1336
       buffer.take_number = nil
       buffer.settled_empty = false
       buffer.kept_state = take.previous
@@ -366,7 +368,10 @@ return function(S)
         set_buffer_file_param(slot, _path.audio)
         -- the engine reports 0 s until the take completes; a synced take's
         -- slot keeps its length until the engine prepares it and says so
-        if delay <= 0 then buffer.seconds = 0 end
+        if delay <= 0 then
+          buffer.seconds = 0
+          S.lib.scan.slot_length_changed(slot)  -- #1336
+        end
         -- an armed take's timer starts at its recording report
         if not armed then start_take_timer(slot, seconds) end
       elseif not loop and not armed then
