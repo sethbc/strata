@@ -319,7 +319,8 @@ var checkVoiceSynthSizes = {
 
 // What one \strataDelay, \strataReverb and \strataReverbFDN take of the
 // pool (3.8: the delay's line and shimmer's rings are buffers, ordinary
-// RAM, so only the graphs are left): twenty nodes of each on private buses,
+// RAM, so only the graphs are left): twenty nodes of each reverb and
+// delayCount delays (below) on private buses,
 // on one set of check buffers of the engine's sizes (a line, two rings and
 // 3.9's sixteen FDN line buffers: every node passes them, since a bufnum
 // left out is buffer 0). The limits are 2a's, with both shimmer loops
@@ -329,6 +330,14 @@ var checkVoiceSynthSizes = {
 // its freeze, 103.6 KB measured, and about 6 KB of room; 235 KB, 229 KB
 // measured, while its lines were DelayL's own memory)
 var delayDefLimitKB = 30, reverbDefLimitKB = 130, fdnDefLimitKB = 110;
+// The delay is measured over delayCount nodes, not twenty (#1294): the
+// Clear corrections took it to 29.5 KB over twenty, where one 16.9 KB probe
+// is a 0.84 KB step and one step more (30.3) failed the check with the code
+// unchanged. Over 128 a step is about 0.13 KB, and the reading (28.8 KB on
+// 3.14.1 and 3.13) leaves about nine of them under 30, so the limit stays;
+// a line requires at least two. 128 nodes take about 3.7 MB of the pool's
+// 7.5 MB free at idle (the head guard's 256 would not fit)
+var delayCount = 128;
 var checkDelaySize = {
     var privateBus = Bus.audio(server, 2), group = Group.after(engine.processGroup), line, rings, lines, sizes;
     line = 2.collect({ Buffer.alloc(server, engine.delayLineFrames, 1) });
@@ -337,7 +346,8 @@ var checkDelaySize = {
     server.sync;
     sizes = [\strataDelay, \strataReverb, \strataReverbFDN].collect({ arg name;
         sizeOf.({ Synth(name, [\in, privateBus, \delayIn, privateBus, \out, privateBus, \bufL, line[0], \bufR, line[1],
-            \shiftL, rings[0], \shiftR, rings[1], \lineBuf, lines[0], \mix, 1], group) })
+            \shiftL, rings[0], \shiftR, rings[1], \lineBuf, lines[0], \mix, 1], group) },
+            if (name == \strataDelay) { delayCount } { 20 })
     });
     [\strataDelay, \strataReverb, \strataReverbFDN].do({ arg name, index;
         var limit = [delayDefLimitKB, reverbDefLimitKB, fdnDefLimitKB][index];
@@ -345,6 +355,9 @@ var checkDelaySize = {
             "memory: % takes % KB of the pool (at most % KB, by allocation probes)".format("\\" ++ name, sizes[index].round(0.1),
                 limit));
     });
+    check.((delayDefLimitKB - sizes[0]) >= (2 * probeKB / delayCount),
+        "memory: \\strataDelay's limit is at least two of its measurement's steps above its reading (% KB of % KB, % nodes, steps of % KB)".format(
+            sizes[0].round(0.01), delayDefLimitKB, delayCount, (probeKB / delayCount).round(0.001)));
     group.free; server.sync; (line ++ rings ++ lines).do(_.free); privateBus.free;
 };
 
