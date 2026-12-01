@@ -2,6 +2,7 @@
 import ctypes
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import signal
@@ -9,12 +10,64 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import wave
 
 
 FIXTURES = Path(__file__).resolve().parent
 FRAMES = 4096
+# A writer whose chosen server port another program took before its scsynth
+# bound it is started again on fresh ports, at most PORT_TRIES times in all
+# (#1306); then the fixture exits PORTS_UNAVAILABLE (EX_TEMPFAIL), which the
+# files area reads as no free ports, never as a lost frame
+PORT_TRIES = 3
+PORTS_UNAVAILABLE = 75
+BOOT_SECONDS = 30
+# what the writer's log shows for a taken port: the check runner's own
+# refusal (a server answered on it) or scsynth's failed bind
+PORT_TAKEN = re.compile(rb"already has a server|address in use", re.IGNORECASE)
+# The files area's exercise of a taken port (#1306): "first" takes the old
+# writer's first server port the moment it is chosen, with a socket that
+# answers nothing, as another program could; "all" takes every server port
+# chosen for the old writer and answers sclang's /status as a server would
+TAKE_PORTS = os.environ.get("STRATA_RESTART_TAKE_PORTS", "")
+
+
+class TakenPort:
+    """A UDP socket on a writer's chosen server port, until closed."""
+
+    def __init__(self, port, answer):
+        self.socket = socket.socket(type=socket.SOCK_DGRAM)
+        self.socket.bind(("127.0.0.1", port))
+        self.socket.settimeout(0.1)
+        self.open = True
+        self.thread = threading.Thread(target=self.serve, args=(answer,), daemon=True)
+        self.thread.start()
+
+    def serve(self, answer):
+        while self.open:
+            try:
+                message, address = self.socket.recvfrom(1024)
+            except (socket.timeout, OSError):
+                continue
+            if answer and message.startswith(b"/status\0"):
+                self.socket.sendto(b"/status.reply\0\0\0,\0\0\0", address)
+
+    def close(self):
+        self.open = False
+        self.thread.join()
+        self.socket.close()
+
+
+class PortsUnavailable(RuntimeError):
+    """No try got the ports it chose: the harness failed, not a save."""
+
+
+def take_port(role, attempt, port):
+    if role == "old" and (TAKE_PORTS == "all" or (TAKE_PORTS == "first" and attempt == 1)):
+        return TakenPort(port, TAKE_PORTS == "all")
+    return None
 
 
 def write_input(path, polarity):
@@ -36,26 +89,60 @@ def check_pcm(path, expected, stage):
             raise AssertionError(f"{stage}: {path.name} differs from the expected stereo PCM")
 
 
-def start_writer(sclang, directory, role, writers):
-    temp = directory / role
-    temp.mkdir()
-    # Keep both sockets bound during selection so sclang cannot claim its
-    # own scsynth's port when it starts alongside the outer runner.
+def choose_ports():
+    # Both sockets stay bound while the kernel picks, so the two ports
+    # differ. They close before the writer binds them, so another program
+    # can take one in between: start_writer then tries fresh ports (#1306)
     with socket.socket(type=socket.SOCK_DGRAM) as language, socket.socket(type=socket.SOCK_DGRAM) as server:
         language.bind(("", 0))
         server.bind(("", 0))
-        language_port = str(language.getsockname()[1])
-        server_port = str(server.getsockname()[1])
-    env = dict(os.environ, STRATA_CHECK_TMPDIR=str(temp), STRATA_RESTART_DIR=str(directory),
-               STRATA_SC_PORT=server_port, STRATA_ENGINE_CHECK_AREAS="files")
-    if role == "old":
-        env["PATH"] = str(directory / "bin") + os.pathsep + env["PATH"]
+        return language.getsockname()[1], server.getsockname()[1]
+
+
+def booted(process, temp):
+    """Whether the writer's server booted (the runner writes its pid file then) before the writer ended."""
+    deadline = time.monotonic() + BOOT_SECONDS
+    while not (temp / "scsynth.pid").exists():
+        if process.poll() is not None:
+            return False
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"restart: a writer's server did not boot within {BOOT_SECONDS} s")
+        time.sleep(0.02)
+    return True
+
+
+def start_writer(sclang, directory, role, writers):
+    temp = directory / role
+    temp.mkdir()
     config = Path(os.environ["STRATA_CHECK_TMPDIR"]) / "sclang_conf.yaml"
-    with (temp / "output").open("wb") as log:
-        process = subprocess.Popen([sclang, "-u", language_port, "-l", config, FIXTURES.parents[1] / "engine_check.scd",
-                                    "save-restart", role], cwd=temp, env=env, stdout=log, stderr=log)
-    writers.append((process, int(server_port), temp / "scsynth.pid"))
-    return process
+    for attempt in range(1, PORT_TRIES + 1):
+        language_port, server_port = choose_ports()
+        taken = take_port(role, attempt, server_port)
+        env = dict(os.environ, STRATA_CHECK_TMPDIR=str(temp), STRATA_RESTART_DIR=str(directory),
+                   STRATA_SC_PORT=str(server_port), STRATA_ENGINE_CHECK_AREAS="files")
+        if role == "old":
+            env["PATH"] = str(directory / "bin") + os.pathsep + env["PATH"]
+        try:
+            with (temp / "output").open("wb") as log:
+                process = subprocess.Popen([sclang, "-u", str(language_port), "-l", config,
+                                            FIXTURES.parents[1] / "engine_check.scd", "save-restart", role],
+                                           cwd=temp, env=env, stdout=log, stderr=log)
+            writers.append((process, server_port, temp / "scsynth.pid"))
+            if booted(process, temp):
+                return process
+        finally:
+            if taken is not None:
+                taken.close()
+        # It ended before its server booted, which left no server to quit.
+        # A taken port is tried again on fresh ports; its log is kept aside
+        # (not relayed: its failure lines are not the run's)
+        writers.pop()
+        if not PORT_TAKEN.search((temp / "output").read_bytes()):
+            raise RuntimeError(f"restart: the {role} writer ended before its server booted")
+        (temp / "output").rename(temp / f"output.port-{server_port}")
+        print(f"restart: the {role} writer's server port {server_port} was taken (try {attempt} of {PORT_TRIES})",
+              flush=True)
+    raise PortsUnavailable(f"restart: no free ports for the {role} writer in {PORT_TRIES} tries")
 
 
 def wait_for_file(process, directory, pattern):
@@ -182,10 +269,13 @@ if __name__ == "__main__":
         signal.signal(sig, interrupted)
     directory = Path(sys.argv[2])
     writers = []
+    ports_error = None
     try:
         run(sys.argv[1], directory, writers)
+    except PortsUnavailable as error:
+        ports_error = error
     finally:
-        primary = sys.exc_info()[1]
+        primary = sys.exc_info()[1] or ports_error
         cleanup_error = None
         try:
             stop_children(writers)
@@ -206,3 +296,6 @@ if __name__ == "__main__":
                 raise cleanup_error
             sys.stdout.flush()
             print(f"restart: cleanup also failed: {cleanup_error}", file=sys.stderr)
+    if ports_error is not None:
+        print(ports_error, flush=True)
+        sys.exit(PORTS_UNAVAILABLE)
