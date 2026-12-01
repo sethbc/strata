@@ -310,6 +310,39 @@ test("a drafts or out folder whose path holds a colon is refused before rsync ru
   assert_true(device.first_call("git ") == nil, "no export was made")
 end)
 
+-- No command line reaches mirror with one of these sources (push's sources
+-- are its own export and a drafts folder checked first), so the script is
+-- run with its command dispatch cut off and a call to mirror in its place:
+-- the script's own mirror, on the fakes. These pin existing behavior.
+test("mirror refuses an unsafe source and never runs rsync (#1324)", function()
+  local device = fake_device()
+  local text = command_output("sed '/^case \\$command in$/,$d' " .. shell_quote(DEVICE))
+  assert_true(text:find("mirror()", 1, true) ~= nil and text:find("case $command in", 1, true) == nil, "the dispatch is cut")
+  local script = device.root .. "/mirror-only.sh"
+  write_text(script, text .. 'mirror "$MIRROR_SOURCE" "we@$host:dust/code/strata" --checksum\n'
+    .. 'echo mirrored\n')
+  local file = device.root .. "/a-file"
+  write_text(file, "not a folder")
+  local cases = {
+    { "empty", "", "refusing to mirror from ''" },
+    { "/", "/", "refusing to mirror from '/'" },
+    { "a colon", device.root .. "/a:b", "refusing to mirror from" },
+    { "not a folder", file, "not a folder" },
+  }
+  for _, case in ipairs(cases) do
+    local output = command_output("cd " .. shell_quote(device.root) .. " && env -u STRATA_NORNS_HOST PATH="
+      .. shell_quote(device.root .. "/bin:/usr/bin:/bin") .. " TMPDIR=" .. shell_quote(device.root)
+      .. " MIRROR_SOURCE=" .. shell_quote(case[2]) .. " /bin/sh " .. shell_quote(script) .. " " .. HOST
+      .. " push 2>&1; echo \"exit=$?\"")
+    assert_true(output:find(case[3], 1, true) ~= nil, case[1] .. " refused: " .. output)
+    assert_true(not output:find("exit=0", 1, true) and output:find("mirrored", 1, true) == nil, case[1] .. " ended the script: " .. output)
+  end
+  for _, line in ipairs(device.calls()) do
+    assert_true(not line:match("^rsync "), "rsync never ran: " .. line)
+  end
+  assert_true(not device.reached(), "nothing reached a device")
+end)
+
 test("push fails, saying so, when it cannot ask whether a draft's installed audio is there", function()
   local device = fake_device()
   device.export({ ["strata.lua"] = "-- new" })
