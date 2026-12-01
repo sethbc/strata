@@ -1,3 +1,4 @@
 ### Fixed
 
 - An FM voice at center, its default pan, plays at 3.9.0's level again (the hard-pan fix had made it 6 dB quieter); panned hard left or right, its open side is now 6 dB louder than in 3.9.0, and the other side is silent.
+- Changing the source of an envelope routed to a fast setting while it holds a level fades that level out over 20 ms instead of stepping it, so a voice's level no longer clicks.

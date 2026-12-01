@@ -22,7 +22,7 @@ var routes = 16;
 var nodeCounts, groupNodes, envNodes, channel, channelBus, readChannel, readAll, placeSynth, setEnv;
 var resetEnvelopes, withOffsetsPaused, tracker, sampleHit, gateVoice, restoreVoices;
 var checkState, checkCommands, checkPlaces, checkHits, checkShape, checkUngated, checkSustainZero, checkFromLevel;
-var checkEdit, checkSourceChange, checkLoop, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
+var checkEdit, checkSourceChange, checkSourceFade, checkLoop, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
 
 // [synths, groups] on the server, from one /status reply
 nodeCounts = {
@@ -108,6 +108,12 @@ SynthDef(\strataCheckEnvSampler, { arg in, out, t_start = 0;
 }).add;
 SynthDef(\strataCheckEnvPeak, { arg in, out, t_reset = 0;
     Out.kr(out, RunningMax.kr(In.kr(in, 1).abs, t_reset));
+}).add;
+// ... the largest change of its input from one block to the next since
+// t_reset, and the input
+SynthDef(\strataCheckEnvStep, { arg in, out, t_reset = 0;
+    var value = In.kr(in, 1);
+    Out.kr(out, [RunningMax.kr((value - Delay1.kr(value)).abs, t_reset), value]);
 }).add;
 SynthDef(\strataCheckEnvCount, { arg in, out, t_reset = 0, window = 0.5;
     var open = Sweep.kr(t_reset, 1) < window;
@@ -287,6 +293,48 @@ checkSourceChange = {
                 .format(releasing, before, after, control, fired, nodes));
         resetEnvelopes.value;
     });
+};
+
+// A source change on a route whose output is nonzero fades it (#1309): an
+// amp route (destination 4, which the stage reads unlagged) held at its
+// sustain, 0.5, on a gated voice's hit, then moved to another source on the
+// same channel, running and (stopped in the change's bundle) releasing.
+// Read right after fastModGroup, the channel's largest step from one block
+// to the next stays within a 20 ms ramp's (the level x a block / 20 ms,
+// fastLfoFadeSeconds, with 5 % for rounding; a step to 0 in one block is
+// the level), against the steady sustain's (under 1e-4) in the 0.1 s
+// before; it reaches 0 (the new source has not fired) within 0.1 s, with
+// one node for the route
+checkSourceFade = {
+    var block = server.options.blockSize / server.sampleRate, fade = engine.fastLfoFadeSeconds;
+    var set = { arg source; setEnv.(0, source, 4, 4, depth: 1.0, attack: 0.01, decay: 0.01, sustain: 0.5, release: 0.05) };
+    gateVoice.(2, 1, 5.0);
+    server.sync;
+    [false, true].do({ arg releasing;
+        var stepper = tracker.(\strataCheckEnvStep, 4, 4, 2), steady, after, nodes, limit;
+        set.(2);
+        server.sync;
+        command.(\retrigger, 2, 1.0);
+        0.1.wait; server.sync;
+        stepper[0].set(\t_reset, 1);
+        0.1.wait; server.sync;
+        steady = h.readBus(stepper[1]);
+        server.makeBundle(nil, {
+            stepper[0].set(\t_reset, 1);
+            if (releasing) { command.(\stopFastEnv, 0) };
+            set.(3);
+        });
+        0.1.wait; server.sync;
+        after = h.readBus(stepper[1]); nodes = envNodes.value.size;
+        limit = steady[1] * block / fade * 1.05;
+        check.(((steady[1] - 0.5).abs < 0.01) and: { steady[0] < 1e-4 } and: { after[0] <= limit } and: { after[1].abs < 1e-6 }
+            and: { nodes == 1 },
+            "envelopes: a source change fades a route's output to the new source's over 20 ms (releasing %; largest step a block % against a ramp's %, steady % at %; then % with % node)"
+                .format(releasing, after[0].round(0.0001), limit.round(0.0001), steady[0], steady[1].round(0.001), after[1], nodes));
+        stepper[0].free; stepper[1].free;
+        resetEnvelopes.value;
+    });
+    restoreVoices.value;
 };
 
 // A voice that is not gated holds nothing, whatever its gateSeconds: the
@@ -550,6 +598,7 @@ if (area.isNil or: { state.isNil }) {
     checkShape.value;
     checkEdit.value;
     checkSourceChange.value;
+    checkSourceFade.value;
     checkUngated.value;
     checkSustainZero.value;
     checkFromLevel.value;
