@@ -331,10 +331,13 @@ return function(S)
     end
   end)
 
-  -- A voice's param changed: each route it fires is marked
+  -- A voice's param changed: each route it fires is marked, but one held
+  -- back (#1322): it would take a send slot to send nothing, and the step
+  -- reconciles it, with the new value, once its hold is over
   local function mark_routes_of(voice_idx)
     for k = 1, ENVELOPES.routes do
-      if source_voice(k) == voice_idx and route_want(k) then mark(k) end
+      local want = route_want(k)
+      if source_voice(k) == voice_idx and want and not held_back(k, want) then mark(k) end
     end
   end
 
