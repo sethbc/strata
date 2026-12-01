@@ -389,6 +389,38 @@ test("a silent preset honors a selected file whose folder stays out of PARAMETER
   assert_equal(params:get("buf2_file"), _path.audio, "the native browser keeps the safe display")
 end)
 
+-- #1304: norns' read keeps a CRLF line's CR in the value; it is the line's
+-- ending, not the path's, so the file loads without it, silent or not
+for _, silent in ipairs({ false, true }) do
+  test("a CRLF PSET loads its buffer file without the CR, silent " .. tostring(silent) .. " (#1304)", function()
+    local context = load_strata(); finish_startup(context)
+    local preset = context.data_dir .. "crlf-buffers.pset"
+    local bell, drone = context.audio_dir .. "bell.wav", context.audio_dir .. "drone.wav"
+    load_buffer(1, drone); state_report(context, 1, 1, 4)
+    h.write_text(preset, "-- crlf\r\n" .. '"buf1_file": ' .. bell .. "\r\n")
+    context.clear_engine_calls()
+    params:read(preset, silent)
+    local loads = context.calls_named("loadBuffer")
+    assert_equal(#loads, 1, "the preset's file is loaded")
+    assert_equal(loads[1] and loads[1].args[2], bell, "by its path without the CR")
+    assert_equal(params:get("buf1_file"), bell, "PARAMETERS shows the clean path")
+  end)
+end
+
+test("a buffer file path with a CR inside, a NUL or a newline is still refused (#1304)", function()
+  local context = load_strata(); finish_startup(context)
+  local drone = context.audio_dir .. "drone.wav"
+  load_buffer(1, drone); state_report(context, 1, 1, 4)
+  local param = params:lookup_param("buf1_file")
+  context.clear_engine_calls()
+  for _, path in ipairs({ context.audio_dir .. "a\rb.wav", context.audio_dir .. "bell.wav\r\r",
+      context.audio_dir .. "a" .. string.char(0) .. "b.wav\r", context.audio_dir .. "a\nb.wav\r" }) do
+    param:set(path)
+  end
+  assert_equal(#context.calls_named("loadBuffer"), 0, "none of them loads")
+  assert_equal(params:get("buf1_file"), drone, "the slot's file stays")
+end)
+
 test("whole and loop exports wait until replacement succeeds or restores the old file (#1262)", function()
   h.write_performance_active({tier = "high", buffer_seconds = 60, max_grains = 128, history_seconds = 60,
     reason = "high: setting"})
