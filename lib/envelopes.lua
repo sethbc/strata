@@ -276,7 +276,13 @@ return function(S)
   -- them sooner than CHANGE_INTERVAL after that is held back: the step does
   -- not mark the route (it takes no send slot) until the interval is over,
   -- and the step then reads the routing (the latest wins). Any other change
-  -- (depth, times) goes at once
+  -- (depth, times) goes at once. A stop keeps them, with when it went: a
+  -- set within CHANGE_INTERVAL of it moves the engine's releasing node (a
+  -- fade, as before the stop), while a later one finds the node ended and
+  -- the route forgotten, so the engine starts a fresh node with no fade, as
+  -- for a route's first send, and the spacing forgets the route (#1338).
+  -- The interval is the release (the fade) and a block: a set close to its
+  -- end is taken as a fade, so Lua never spaces less than the engine holds
   local route_keys, route_sends, last_route = {}, {}, {}
   local function expected(k) return S.lib.engine_sync.expected_value(route_keys[k]) end
   local function held_back(k, want)
@@ -289,16 +295,20 @@ return function(S)
     local key = ENV.route_prefix .. k
     route_keys[k] = key
     S.engine_senders[key] = function(want)
-      local last = last_route[k]
-      if want and (not last or want.source ~= last.source or want.voice ~= last.voice
-          or want.destination ~= last.destination) then
-        last_route[k] = {source = want.source, voice = want.voice, destination = want.destination,
-          time = last and util.time() or -math.huge}
-      end
+      local last, now = last_route[k], util.time()
       if want then
+        if last and last.stopped and now - last.stopped >= M.CHANGE_INTERVAL then last = nil end
+        if not last or want.source ~= last.source or want.voice ~= last.voice
+            or want.destination ~= last.destination then
+          last_route[k] = {source = want.source, voice = want.voice, destination = want.destination,
+            time = last and now or -math.huge}
+        else
+          last.stopped = nil
+        end
         engine.setFastEnv(k - 1, want.source - 1, want.voice - 1, want.destination, want.depth, want.attack,
           want.decay, want.sustain, want.release, want.curve, want.loop)
       else
+        if last and not last.stopped then last.stopped = now end
         engine.stopFastEnv(k - 1)
       end
     end

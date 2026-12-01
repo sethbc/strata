@@ -431,6 +431,62 @@ test("a route's depth sweep is sent at every step", function()
   assert_equal(#context.calls_named("setFastEnv"), 10, "one send a step: " .. calls_text(context, "setFastEnv"))
 end)
 
+-- #1338: a stop whose node has ended (its 20 ms release, and a block, over)
+-- leaves the engine no place for the route, so the route's next set starts
+-- a fresh node with no fade, as its first ever send does: a move 5 ms after
+-- it goes at the next step, not held for the interval. A set within the
+-- release, which moves the releasing node, still starts a fade, and a move
+-- 5 ms after it waits for the interval. Either way the move is sent once
+for _, case in ipairs({
+  {name = "a set after a stop's release starts no fade", wait = 1, held = false},
+  {name = "a set within a stop's release starts a fade", wait = 0, held = true},
+}) do
+  test(case.name .. " (#1338)", function()
+    local context, S, envelopes = loaded()
+    local key, sends = "env route 3", {}
+    local sender = S.engine_senders[key]
+    S.engine_senders[key] = function(value)
+      sends[#sends + 1] = {time = util.time(), voice = value and value.voice or "stop"}
+      return sender(value)
+    end
+    local function last() return sends[#sends] end
+    route(S, 3, "env2", "v5_filter_freq", 50)
+    lfo_step(context, 3)
+    set_binary_param("matrix_3", 0)
+    for _ = 1, 4 do
+      if last().voice ~= "stop" then lfo_step(context) end
+    end
+    assert_equal(last().voice, "stop", "the route is stopped")
+    context.clock.run_for(case.wait)
+    set_binary_param("matrix_3", 1)
+    route(S, 3, "env2", "v4_filter_freq", 50)
+    for _ = 1, 4 do
+      if last().voice ~= 4 then lfo_step(context) end
+    end
+    assert_equal(last().voice, 4, "the new route is sent")
+    local set_at = last().time
+    if not case.held then
+      assert_true(set_at - sends[#sends - 1].time >= envelopes.CHANGE_INTERVAL, "the stop's release is over")
+    else
+      assert_true(set_at - sends[#sends - 1].time < envelopes.CHANGE_INTERVAL, "the set is within the stop's release")
+    end
+    context.set_time(util.time() + 0.005)
+    route(S, 3, "env2", "v6_filter_freq", 50)
+    local moves = {}
+    for _ = 1, 6 do
+      lfo_step(context)
+      if last().voice == 6 and moves[#moves] ~= last() then moves[#moves + 1] = last() end
+    end
+    assert_equal(#moves, 1, "the move is sent once")
+    local after = moves[1].time - set_at
+    if case.held then
+      assert_true(after >= envelopes.CHANGE_INTERVAL - 1e-9, "held for the interval: " .. after .. " s after the set")
+    else
+      assert_true(after < envelopes.CHANGE_INTERVAL, "at the next step, not held: " .. after .. " s after the set")
+    end
+  end)
+end
+
 -- A route held back for its fade takes none of the step's send slots
 -- (twelve a step): sixteen routes set and sent, routes 1-4 moved and sent
 -- in one step; 5 ms later routes 1-4 move again (held back: their fade has
