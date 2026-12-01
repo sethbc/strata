@@ -29,7 +29,7 @@ var startCheckDelay, allocLine, runCases, guarded, withIgnoredLines;
 // BufDelayC at the rounded time, plus LocalIn's one feedback block
 var heldPeriod = { arg time; ((time * server.sampleRate).round + server.options.blockSize) / server.sampleRate };
 var checkHeldLoop, checkLoopBehavior, checkClearEdge, checkFreezeCommand, checkLiftAfterFreedFreeze, checkIgnoredValues;
-var checkClearCommand, checkFreshEngine, checkClearHistory;
+var checkClearCommand, checkFreshEngine, checkClearHistory, checkClearSweepEdge;
 var times = [0.375, 0.30928];
 // the audio channels the server's allocator holds (#807: the area gives
 // back every bus it allocates), how many it held as the area began, and
@@ -321,6 +321,55 @@ checkClearHistory = {
             closedStep, sweepStep));
 };
 
+// A delay time swept across the refill edge after Clear (#1310): the tap
+// closes when the swept time reaches discarded history and opens again once
+// the new history covers it. The time steps from 0.04 s to a target at 0.6 s
+// and back at about 0.61 s, so its lagged value rises at about 5 s/s and
+// falls at about 6 s/s from a corner. Cleared at 0.48 s, the corner just
+// crosses the edge (age less the 5 ms margin) at targets 0.1925-0.194 s on
+// 3.14.1 and 0.1945-0.1965 s on 3.13 (a block later): the tap closes for a
+// block or two, inside the return's 3 ms fade, and the edge is behind it
+// again. Further up (0.2 s) it closes for longer. Before the fix the return
+// reopened at a partial gain from its held sample to the live tap (14 times
+// the uncleared sweep's largest step), and every close dropped the feedback
+// to 0 at a block's edge, a step the return played later (at feedback 0.4,
+// six times the uncleared step with the shortest close alone). A slow sine
+// (its own steps small) of one cycle a loop period (about 24 Hz), so the
+// loop's repeats add in phase and the refill after the clear, a part of
+// that sum, is never louder than the uncleared loop (at 20 Hz the repeats
+// partly cancel, and the refill's steps were 10% larger before the sweep
+// began, as checkClearEdge says).
+// Each target every 0.5 ms across both versions' edges beside the same
+// sweep uncleared: the cleared return's largest sample step stays within
+// the uncleared one's in every case, and the tap closed (the return
+// differs from the uncleared one) in at least half of them
+checkClearSweepEdge = {
+    var rate = server.sampleRate, freq = rate / ((0.04 * rate).round + server.options.blockSize);
+    var targets = (0 .. 10).collect({ arg index; 0.1925 + (index * 0.0005) }) ++ [0.2];
+    var input = [\sine, 0.1, \freq, freq, \sineFrom, 0.1, \phase, pi/2], window = [[0.58, 0.9]];
+    var cases = List.new, results, pairs, closed, worst;
+    [0, 0.4].do({ arg feedback;
+        targets.do({ arg target;
+            var delay = [\time, 0.04, \feedback, feedback], time = [0.04, target, 0.04, 0.6, 0.6107], ref = cases.size;
+            cases.add((input: input, delay: delay, steps: (time: time), windows: window));
+            cases.add((inputFrom: ref, delay: delay, steps: (time: time, t_clear: [0, 1, 1, 0.48, 1e9]), ref: ref,
+                windows: window, label: "feedback % to % s".format(feedback, target.round(0.0001))));
+        });
+    });
+    results = runCases.(cases, 1.0);
+    // per case: its label, the cleared return's largest step, the
+    // uncleared one's, and their largest difference
+    pairs = (cases.size div: 2).collect({ arg pair;
+        var uncleared = results[pair * 2], cleared = results[(pair * 2) + 1];
+        [cases[(pair * 2) + 1][\label], windowField.(cleared, 0, 6), windowField.(uncleared, 0, 6), windowField.(cleared, 0, 5)]
+    });
+    closed = pairs.count({ arg each; each[3] > 0.01 });
+    worst = pairs.maxItem({ arg each; each[1] / each[2].max(1e-9) });
+    check.(pairs.every({ arg each; (each[2] > 0) and: { each[1] <= (each[2] + 1e-5) } }) and: { closed >= (pairs.size div: 2) },
+        "delay: a time swept across the refill edge after Clear keeps the return and the feedback continuous: the cleared return's largest sample step within the uncleared sweep's in each of % cases (the largest against its uncleared step: % against % at %), the tap closed in % of them".format(
+            pairs.size, worst[1].round(0.00001), worst[2].round(0.00001), worst[0], closed));
+};
+
 // A clear ends without a step (#308's kind of click): a steady sine at 0.5,
 // feedback 0.4, time 0.375 s, cleared at 2 s. Across the window's end
 // (about 2.38 s, where the return opens again) and one delay time after it
@@ -472,6 +521,7 @@ guarded.("the held loop", checkHeldLoop);
 guarded.("the loop's behavior", checkLoopBehavior);
 guarded.("the clear's edge", checkClearEdge);
 guarded.("cleared line and pitch-shifter history", checkClearHistory);
+guarded.("a sweep across the refill edge", checkClearSweepEdge);
 guarded.("setDelayFreeze", checkFreezeCommand);
 guarded.("a lift after a freed freeze", checkLiftAfterFreedFreeze);
 guarded.("setDelayFreeze's ignored values", checkIgnoredValues);

@@ -333,10 +333,11 @@ var delayDefLimitKB = 30, reverbDefLimitKB = 130, fdnDefLimitKB = 110;
 // The delay is measured over delayCount nodes, not twenty (#1294): the
 // Clear corrections took it to 29.5 KB over twenty, where one 16.9 KB probe
 // is a 0.84 KB step and one step more (30.3) failed the check with the code
-// unchanged. Over 128 a step is about 0.13 KB, and the reading (28.8 KB on
-// 3.14.1 and 3.13) leaves about nine of them under 30, so the limit stays;
-// a line requires at least two. 128 nodes take about 3.7 MB of the pool's
-// 7.5 MB free at idle (the head guard's 256 would not fit)
+// unchanged. Over 128 a step is about 0.13 KB: the reading was 28.8 KB on
+// 3.14.1 and 3.13, and #1310's shortest close took it to 29.5, about four
+// steps under 30, so the limit stays (it would rise if a reading came
+// within two); a line requires at least two. 128 nodes take about 3.8 MB of
+// the pool's 7.5 MB free at idle (the head guard's 256 would not fit)
 var delayCount = 128;
 var checkDelaySize = {
     var privateBus = Bus.audio(server, 2), group = Group.after(engine.processGroup), line, rings, lines, sizes;
