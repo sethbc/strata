@@ -747,7 +747,7 @@ return function(S)
   -- poll sends nothing. A new hit before the cleanup step owns its region.
   function M.retire_regions(voice)
     retired_regions[voice] = true
-    S.lib.midi_in.retire_slice_keys(voice)
+    S.lib.midi_in.retire_pending_stop(voice)
     if own_regions[voice] then own_regions[voice].retired = true end
     for slot = 1, NOTE_SLOTS do
       local record = slots[voice][slot]
