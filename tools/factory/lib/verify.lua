@@ -12,6 +12,9 @@
 --     first-run set's rule).
 --   verify.index(dir) -> index | nil, why: dir/index.data, read by the
 --     script's own reader.
+--   verify.recall_problem(slot, scene, current, running) -> why | nil:
+--     verify.set's check of the state after a load, on its own so a test
+--     can see it fail (no set can make the loader disagree).
 -- dir is a factory folder: dir/index.data and dir/<key>/. Loaded with
 -- dofile; writes nothing but its sessions' temporary folders.
 
@@ -111,22 +114,27 @@ local function kind_of(line)
   return "a line a clean load never prints"
 end
 
--- The voices running now, joined ("1 3"), and the scene's
-local function running(S)
-  local list = {}
-  for voice = 1, S.constants.NUM_VOICES do
-    if S.voices[voice].active then list[#list + 1] = voice end
+-- Why the state after a load is not the set's first scene recalled, or
+-- nil: slot and scene, the set's lowest-numbered populated scene (nil: it
+-- has none); current, the scene now current; running, each voice's active
+-- flag now (a list, voice 1 first; its length is the voices counted)
+function verify.recall_problem(slot, scene, current, running)
+  if not slot then return "the set has no scene to recall" end
+  if current ~= slot then
+    return "scene " .. slot .. " is not recalled after the load (current " .. tostring(current) .. ")"
   end
-  return table.concat(list, " ")
-end
-local function scene_voices(S, scene)
-  local list = {}
-  for voice = 1, S.constants.NUM_VOICES do
-    local data = type(scene.data) == "table" and scene.data or {}
-    local entry = type(data.voices) == "table" and data.voices[voice]
-    if type(entry) == "table" and entry.active then list[#list + 1] = voice end
+  local data = type(scene) == "table" and type(scene.data) == "table" and scene.data or {}
+  local voices = type(data.voices) == "table" and data.voices or {}
+  local now, wanted = {}, {}
+  for voice = 1, #running do
+    if running[voice] then now[#now + 1] = voice end
+    if type(voices[voice]) == "table" and voices[voice].active then wanted[#wanted + 1] = voice end
   end
-  return table.concat(list, " ")
+  now, wanted = table.concat(now, " "), table.concat(wanted, " ")
+  if now ~= wanted then
+    return "the voices running after the load (" .. now .. ") are not scene " .. slot .. "'s (" .. wanted .. ")"
+  end
+  return nil
 end
 
 -- The set copied into the session's script folder, with an index listing
@@ -185,14 +193,10 @@ local function load_on(tier, dir, key, problems)
     end
     for _, err in ipairs(s.errors) do problem(err) end
     local slot, scene = first_scene(S, dir, key)
-    if not slot then
-      problem("the set has no scene to recall")
-    elseif S.current_scene ~= slot then
-      problem("scene " .. slot .. " is not recalled after the load (current " .. tostring(S.current_scene) .. ")")
-    elseif running(S) ~= scene_voices(S, scene) then
-      problem("the voices running after the load (" .. running(S) .. ") are not scene " .. slot .. "'s ("
-        .. scene_voices(S, scene) .. ")")
-    end
+    local running = {}
+    for voice = 1, S.constants.NUM_VOICES do running[voice] = S.voices[voice].active == true end
+    local recall = verify.recall_problem(slot, scene, S.current_scene, running)
+    if recall then problem(recall) end
     return true
   end)
   if not ok then

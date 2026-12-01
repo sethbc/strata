@@ -117,6 +117,14 @@ test("a session opens the real script on the high tier and closes clean", functi
   assert_true(not exists(folder .. "strata/performance_active.data"), "the session's folder is gone")
 end)
 
+test("close gives print back as it was before the session opened", function()
+  local before = print
+  local s = tool("session").open({tier = "standard"})
+  assert_true(print ~= before, "the session prints through its own print")
+  s:close()
+  assert_true(print == before, "print is what it was")
+end)
+
 test("a session on the standard tier runs standard, its printed lines and engine calls readable", function()
   with_session({tier = "standard"}, function(s)
     assert_equal(s.S.performance.tier, "standard")
@@ -353,6 +361,24 @@ test("verify fails a set whose load prints a line that is not a clean load's", f
   ok, problems = verify.set(refused, "probe")
   assert_true(not ok, "a refused line fails")
   assert_true(names(problems, "no_such_param"), "the refused line is named:\n" .. listed(problems))
+end)
+
+test("verify's recall check fails a scene not recalled and voices that are not the scene's", function()
+  local recall_problem = tool("verify").recall_problem
+  local scene = {populated = true, name = "x", data = {voices = {{active = true}, {active = false}, {active = true}}}}
+  local running = {true, false, true, false}
+  assert_equal(recall_problem(2, scene, 2, running), nil, "scene 2 recalled, its voices running: no problem")
+  local problem = recall_problem(2, scene, 1, running)
+  assert_true(problem ~= nil and problem:find("scene 2 is not recalled", 1, true) ~= nil, "another scene: " .. tostring(problem))
+  problem = recall_problem(2, scene, 0, running)
+  assert_true(problem ~= nil and problem:find("current 0", 1, true) ~= nil, "no scene: " .. tostring(problem))
+  problem = recall_problem(2, scene, 2, {true, true, true, false})
+  assert_true(problem ~= nil and problem:find("(1 2 3)", 1, true) ~= nil and problem:find("(1 3)", 1, true) ~= nil,
+    "a voice too many, both lists named: " .. tostring(problem))
+  problem = recall_problem(2, scene, 2, {true, false, false, false})
+  assert_true(problem ~= nil and problem:find("are not scene 2's", 1, true) ~= nil, "a voice missing: " .. tostring(problem))
+  problem = recall_problem(nil, nil, 0, running)
+  assert_true(problem ~= nil and problem:find("no scene to recall", 1, true) ~= nil, "no scene: " .. tostring(problem))
 end)
 
 test("rules: nine scenes, a 13-character name, five extra notes, a 17 s file, a peak over 0.891", function()

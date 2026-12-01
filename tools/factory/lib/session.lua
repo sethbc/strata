@@ -194,6 +194,7 @@ function Session:close()
   self.closed = true
   open_session = nil
   self:take_errors()
+  print = self.print_before  -- what print was before the session opened
   session.helpers().remove_tree(self.root)
 end
 
@@ -215,7 +216,8 @@ function session.open(opts)
       error("session.open: audio is {[bare name] = path}, not " .. tostring(name) .. " = " .. tostring(path), 2)
     end
   end
-  local self = setmetatable({root = root, errors = {}, lines = {}, answered = 0, audio = {}, closed = false}, Session)
+  local self = setmetatable({root = root, errors = {}, lines = {}, answered = 0, audio = {}, closed = false,
+    print_before = print}, Session)
   open_session = self
   local ok, problem = pcall(function()
     h.write_performance_active(tier)
