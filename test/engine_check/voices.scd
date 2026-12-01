@@ -946,6 +946,23 @@ check.(engine.synths[\voice4].isNil, "voiceOff forgets the stopped voice's synth
     }) }, "voices: FM center plays both sides at equal-power gain (#1245; center %, hard-pan levels %)".format(center, sides));
     group.free; server.sync; levels.free; audio.free;
 }.value;
+// fmPanGain is the FM voice's alone (#1293): every voice def's Balance2
+// is read from its graph, and only \strataFM's takes fmPanGain as its
+// level; the Folder and the Ring, whose stereo pairs pan through Balance2
+// at unity as in 3.9.0, keep a level of 1 (a gain there made them 6 dB
+// louder at every pan, and their crossmod with them: the subsonic checks
+// compare a voice with its own peak, so no level check saw it)
+{
+    var levels = voiceDefs.collect({ arg name;
+        var def = SynthDescLib.global.at(name) !? { arg desc; desc.def };
+        [name, def !? { def.children.select({ arg unit; unit.isKindOf(Balance2) }).collect({ arg unit; unit.inputs[3] }) }]
+    });
+    var withGain = levels.select({ arg pair; pair[1].notNil and: { pair[1].includes(engine.fmPanGain) } }).collect(_.first);
+    var unity = [\strataFolder, \strataRing].collect({ arg name; levels.detect({ arg pair; pair[0] == name }) !? { arg pair; pair[1] } });
+    check.((withGain == [\strataFM]) and: { unity.every({ arg each; each == [1] }) },
+        "voices: only the FM voice's Balance2 takes fmPanGain, and the Folder and Ring pan at unity as in 3.9.0 (#1293; defs with the gain %, Folder and Ring levels %)".format(
+            withGain, unity));
+}.value;
 // At center an FM voice plays 3.9.0's level (#1293): \strataCheckFM390 is
 // 3.9.0's \strataFM, whose Pan2 of the stereo wobble summed two pans into
 // each side (cos + sin of the pan angle, 1.414 at center). Each def starts
