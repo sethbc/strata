@@ -1087,6 +1087,22 @@ test("a sender that is not the engine's is delivered, counts nothing and takes n
   assert_equal(sync.expected_value("not_engine_probe"), 150, "its value is recorded")
 end)
 
+-- #1302: every stored value that changed is told to the scan
+-- (S.lib.scan.engine_value_changed, which acts on a scan or loop value),
+-- a delivered send's and record_as_sent's alike
+test("a delivered send and record_as_sent each tell the scan of a stored value that changed (#1302)", function()
+  local _, S = buffer_voice()
+  local sync = S.lib.engine_sync
+  local told = {}
+  local real = S.lib.scan.engine_value_changed
+  S.lib.scan.engine_value_changed = function(id) told[#told + 1] = id; return real(id) end
+  send_param_to_engine("v1_buf_scan", 0.5)
+  sync.record_as_sent("v1_loop_length", 0.5)
+  sync.record_as_sent("v1_loop_length", 0.5)  -- unchanged: not told again
+  S.lib.scan.engine_value_changed = real
+  assert_equal(table.concat(told, " "), "v1_buf_scan v1_loop_length", "each change told once")
+end)
+
 -- #649 (ruling 93): the budget's exception. A discrete switch (a recall's,
 -- a transition's end, a morph crossing) goes at once, whole, in recall
 -- order, uncounted, even inside deferrable with the window full; a
