@@ -1247,6 +1247,38 @@ test("a slot's new length in a stalled clock splits a loop pass where it landed 
   assert_equal(S.lib.notes.find(1, "midi", 2), nil, "released within a step of it")
 end)
 
+-- #1349: a running voice's source switch restarts every live extra note in
+-- the engine (restartNotes: a buffer note's scan at 0), so each held extra
+-- note's pass starts again there, over the loop: from slot 1 to slot 2
+-- (2 s each, scan 1: 2 s a pass) 1 s into the pass, and from the synth
+-- source, where the note had no pass, to slot 1; either way the note now
+-- plays 2 s from the switch
+for _, case in ipairs({
+  {name = "from slot 1 to slot 2", from = 1, to = 2, before = 1},
+  {name = "from the synth to slot 1", from = 0, to = 1, before = 0.3},
+}) do
+  test("a running voice's switch " .. case.name .. " restarts a held extra note's pass with the engine's note (#1349)",
+    function()
+      local context, S = sliced(2)
+      settle_load(context, 2, context.audio_dir .. "other.wav", 2)
+      params:set("v1_source", S.constants.SOURCE_SYNTH + case.from)
+      params:set("v1_scan_mode", 3)
+      params:set("v1_buf_scan", 1)
+      S.lib.notes.play(1, {owner = "midi", key = 1, pitch = 60, velocity = 0.5, set_own = function() end})
+      S.lib.notes.play(1, {owner = "midi", key = 2, pitch = 64, velocity = 0.5, set_own = function() end})
+      assert_equal(S.lib.notes.find(1, "midi", 2), 2, case.name .. ": an extra note")
+      context.clock.run_for(case.before)
+      params:set("v1_source", S.constants.SOURCE_SYNTH + case.to)
+      assert_equal(S.lib.notes.find(1, "midi", 2), 2, case.name .. ": the switch keeps the plain note")
+      context.clock.run_for(1.98)
+      assert_true(not S.lib.playheads.finished(1), case.name .. ": the engine sounds")
+      assert_equal(S.lib.notes.find(1, "midi", 2), 2, case.name .. ": the restarted note plays on")
+      context.clock.run_for(0.02 + 1 / 48 + 0.002)
+      assert_true(S.lib.playheads.finished(1), case.name .. ": the engine's level is 0")
+      assert_equal(S.lib.notes.find(1, "midi", 2), nil, case.name .. ": released within a step of it")
+    end)
+end
+
 -- #1302 (fix round 1): a recall that changes only a running buffer voice's
 -- type clears the hold (no grain restarts): the stall before it counts as
 -- held. 0.1 s at 2 spans a second, the hold, a stall of 0.2 s, the recall:
