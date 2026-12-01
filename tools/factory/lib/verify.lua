@@ -41,6 +41,7 @@ local RULES = {
   rate = 48000, bits = 16, max_seconds = 16, peak = 0.891, max_channels = 2, max_bytes = 8388608,
   standard_exempt = {"^v%d+_freeze_mode$"},
   seconds_tolerance = 1e-6,
+  tour_epsilon = 1e-9,  -- a fade's start and end that differ by less are the same value
 }
 verify.RULES = RULES
 
@@ -342,6 +343,60 @@ local function check_audio(S, set_dir, problem)
   return names
 end
 
+-- Whether two values a fade steps between differ (beyond the float error
+-- of a param's set and read)
+local function differ(a, b)
+  if type(a) ~= "number" or type(b) ~= "number" then return a ~= b end
+  return math.abs(a - b) > RULES.tour_epsilon * math.max(1, math.abs(a), math.abs(b))
+end
+
+local function scene_label(S, slot) return "S" .. slot .. " \"" .. tostring(S.scenes[slot].name) .. "\"" end
+
+-- A toured set's fades (#1346), with its scene sequencer on: the set
+-- loaded through the loader, the sequencer then stopped, and each step of
+-- its tour (the playable slots of 1 to scene_sequence_length in order, and
+-- the wrap from the last to the first; the script's own list) walked by
+-- an instant recall of the scene it leaves. The fade's targets are the
+-- script's own (scene_transition_targets, the list a fade steps, read from
+-- the params as the recall left them): for a voice that runs in exactly
+-- one of the two scenes, each target whose start and end differ is a
+-- problem (it drifts out, or sweeps in). A voice that runs in both with
+-- another type is a cut. A voice that runs in both with the same type
+-- glides, which a scene may mean: not checked
+local function check_tour(s, dir, key, index, problem)
+  local S = s.S
+  local function tour_problem(text) problem("tour " .. text) end
+  local why = install_set(s, dir, key, find_entry(index, key) or {name = key, version = 1})
+  if why then return tour_problem("not walked: " .. why) end
+  if not S.lib.factory.load(key) then return tour_problem("not walked: the set did not load") end
+  s:settle()
+  params:set("scene_sequencer_enabled", 0)  -- the walk makes every recall itself
+  local slots = S.lib.scenes.playable_slots(1, params:get("scene_sequence_length"))
+  if #slots < 2 then return end
+  for position, from in ipairs(slots) do
+    local to = slots[position % #slots + 1]
+    recall_scene(from, 0)
+    local step = scene_label(S, from) .. " -> " .. scene_label(S, to) .. ": "
+    local before, after = S.scenes[from].data.voices, S.scenes[to].data.voices
+    local targets = scene_transition_targets(S.scenes[to].data)
+    for voice = 1, S.constants.NUM_VOICES do
+      local was, will = before[voice].active == true, after[voice].active == true
+      if was and will and before[voice].type ~= after[voice].type then
+        tour_problem(step .. "voice " .. voice .. " changes type while it runs (" .. tostring(before[voice].type)
+          .. " -> " .. tostring(after[voice].type) .. "): it is cut at the fade's end")
+      elseif was ~= will then
+        local runs_in = was and from or to
+        for _, target in ipairs(targets) do
+          if target.voice == voice and differ(target.start, target.target) then
+            tour_problem(step .. "voice " .. voice .. " runs only in S" .. runs_in .. ": " .. target.id .. " fades from "
+              .. string.format("%.6g", target.start) .. " to " .. string.format("%.6g", target.target))
+          end
+        end
+      end
+    end
+  end
+end
+
 function verify.rules(dir, key, index)
   dir = folder(dir)
   local problems = {}
@@ -356,6 +411,7 @@ function verify.rules(dir, key, index)
       if #audio > 0 then problem("the first-run set has audio") end
       if lines.scene_sequencer_enabled ~= "1" then problem("the first-run set leaves the scene sequencer off") end
     end
+    if lines.scene_sequencer_enabled == "1" then check_tour(s, dir, key, index, problem) end
     return true
   end)
   if not ok then
