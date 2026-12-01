@@ -22,7 +22,7 @@ var routes = 16;
 var nodeCounts, groupNodes, envNodes, channel, channelBus, readChannel, readAll, placeSynth, setEnv;
 var resetEnvelopes, withOffsetsPaused, tracker, sampleHit, gateVoice, restoreVoices;
 var checkState, checkCommands, checkPlaces, checkHits, checkShape, checkUngated, checkSustainZero, checkFromLevel;
-var checkEdit, checkSourceChange, checkSourceFade, checkMoveFade, checkOwnSink, checkLoop, checkLoopPeriod, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
+var checkEdit, checkSourceChange, checkSourceFade, checkMoveFade, checkEnterRamp, checkOwnSink, checkLoop, checkLoopPeriod, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
 
 // [synths, groups] on the server, from one /status reply
 nodeCounts = {
@@ -388,6 +388,61 @@ checkMoveFade = {
     restoreVoices.value;
 };
 
+// A route that enters a channel ramps it up (#1316): the same held amp
+// route (voice 4's destination 4, sustain 0.5) moved with its source to
+// another voice (5) and to another destination of its voice (3). Read right
+// after fastModGroup, the channel it enters steps from one block to the
+// next by no more than a 20 ms ramp's (the level x a block / 20 ms, with
+// 5 % for rounding; the node used to write its level there at once)
+// against that channel's steady step before (under 1e-4, unwritten); it
+// reaches the level within 0.1 s, and the level bus a later fade reads
+// holds the ramped level (the route's channel of \levels, read with the
+// entered channel in the move's first blocks, never above it)
+checkEnterRamp = {
+    var block = server.options.blockSize / server.sampleRate, fade = engine.fastLfoFadeSeconds;
+    var set = { arg voice, destination;
+        setEnv.(0, 2, voice, destination, depth: 1.0, attack: 0.01, decay: 0.01, sustain: 0.5, release: 0.05) };
+    var levelSampler = SynthDef(\strataCheckEnvLevelPair, { arg in, level, out, t_start = 0;
+        var elapsed = Sweep.kr(t_start, 1), pair = [In.kr(in, 1), In.kr(level, 1)];
+        Out.kr(out, [0.002, 0.006, 0.012].collect({ arg time; pair.collect({ arg value; Latch.kr(value, elapsed >= time) }) }).flat);
+    }).add;
+    gateVoice.(2, 1, 5.0);
+    server.sync;
+    [[5, 4, "to another voice"], [4, 3, "to another destination"]].do({ arg move;
+        var held = tracker.(\strataCheckEnvStep, 4, 4, 2), entered = tracker.(\strataCheckEnvStep, move[0], move[1], 2);
+        var pairs = Bus.control(server, 6), sampler, steady, before, after, level, nodes, limit, early;
+        set.(4, 4);
+        server.sync;
+        command.(\retrigger, 2, 1.0);
+        0.1.wait; server.sync;
+        held[0].set(\t_reset, 1); entered[0].set(\t_reset, 1);
+        0.1.wait; server.sync;
+        steady = h.readBus(held[1]); before = h.readBus(entered[1]);
+        sampler = Synth(\strataCheckEnvLevelPair, [\in, channel.(move[0], move[1]), \level, state[\levels].index, \out, pairs],
+            modulation[\fastModGroup], \addAfter);
+        server.sync;
+        server.makeBundle(nil, {
+            entered[0].set(\t_reset, 1);
+            sampler.set(\t_start, 1);
+            set.(move[0], move[1]);
+        });
+        0.1.wait; server.sync;
+        after = h.readBus(entered[1]); nodes = envNodes.value.size;
+        early = h.readBus(pairs).clump(2);
+        limit = steady[1] * block / fade * 1.05;
+        check.(((steady[1] - 0.5).abs < 0.01) and: { before[0] < 1e-4 } and: { after[0] <= limit }
+            and: { (after[1] - steady[1]).abs < 0.01 } and: { nodes == 1 }
+            and: { early.every({ arg pair; (pair[0] < (steady[1] * 0.9)) and: { (pair[1] - pair[0]).abs < 1e-6 } }) },
+            "envelopes: a route moved % ramps the channel it enters over 20 ms (largest step a block % against a ramp's %, before %; then % of %, % node; [entered, level bus] early %)"
+                .format(move[2], after[0].round(0.0001), limit.round(0.0001), before[0], after[1].round(0.001), steady[1].round(0.001),
+                    nodes, early.round(0.001)));
+        [held, entered].do({ arg each; each[0].free; each[1].free });
+        sampler.free; pairs.free;
+        resetEnvelopes.value;
+    });
+    restoreVoices.value;
+};
+
 // Every node writes only its own engine's channels: a second engine on the
 // server (freeze.scd's) rebuilds \strataEnvelope with its own sink as the
 // default of level and leave, and that engine's bus is freed with it. Here
@@ -709,6 +764,7 @@ if (area.isNil or: { state.isNil }) {
     checkSourceChange.value;
     checkSourceFade.value;
     checkMoveFade.value;
+    checkEnterRamp.value;
     checkOwnSink.value;
     checkUngated.value;
     checkSustainZero.value;
