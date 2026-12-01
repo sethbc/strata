@@ -95,29 +95,55 @@ return function(S)
   end
 
   -- Signed passes per second, matching slotScanPhase: freeze and hold stop
-  -- the automatic scan, while scrub moves in spans per second. frozen (nil:
-  -- the voice's freeze now) is the freeze an estimate last integrated with,
-  -- so one brought up to now after a freeze changed uses the old (#1302)
-  function M.span_rate(voice_idx, fraction, frozen)
+  -- the automatic scan, while scrub moves in spans per second.
+  function M.span_rate(voice_idx, fraction)
     local slot = voice_buffer_slot(voice_idx)
     local seconds = fraction * (S.buffers[slot] and S.buffers[slot].seconds or 0)
     local rate = S.lib.positions.scrub_rate(voice_idx)
-    if frozen == nil then frozen = S.lib.freeze.is_frozen(voice_idx) end
-    if seconds > 0 and not frozen and not S.lib.positions.scan_held(voice_idx) then
+    if seconds > 0 and not S.lib.freeze.is_frozen(voice_idx) and not S.lib.positions.scan_held(voice_idx) then
       rate = rate + engine_param_value(param_id(voice_idx, "buf_scan")) / seconds
     end
     return rate
   end
 
-  -- Seconds to cross one span at the current speed (frozen as span_rate
-  -- takes it), or nil while stationary.
-  function M.pass_seconds(voice_idx, fraction, frozen)
+  -- Seconds to cross one span at the current speed, or nil while stationary.
+  function M.pass_seconds(voice_idx, fraction)
     if not valid_voice(voice_idx) or not voice_uses_buffer(voice_idx) or type(fraction) ~= "number" then return nil end
     if M.mode(voice_idx) ~= MODE.one_shot then return nil end
-    local rate = M.span_rate(voice_idx, fraction, frozen)
+    local rate = M.span_rate(voice_idx, fraction)
     if rate ~= 0 then return 1 / math.abs(rate), rate end
     return nil, 0
   end
+
+  -- #1302: a voice's scan rate changed (its scan, an offset or factor on
+  -- it, its loop, freeze, the hold, the glide): the playhead and every held
+  -- one-shot pass are brought up to now at the rate they last saw, each
+  -- contained, so the time before the change counts at the old rate however
+  -- late the next step comes. Called after the change
+  local rate_change_errors = {playheads = {}, notes = {}}
+  function M.rate_changed(voice_idx)
+    if not valid_voice(voice_idx) then return end
+    S.lib.ui_frame.contained_call(rate_change_errors.playheads, voice_idx, "scan rate estimate",
+      S.lib.playheads.rate_changed, voice_idx)
+    S.lib.ui_frame.contained_call(rate_change_errors.notes, voice_idx, "scan rate pass estimate",
+      S.lib.notes.passes_rate_changed, voice_idx)
+  end
+
+  -- The engine values a voice's scan rate reads (lib/engine_sync.lua tells
+  -- engine_value_changed of every one it stores): v<i>_buf_scan (its
+  -- edits, the matrix's and the LFOs' offsets, tempo follow's factor) and
+  -- the loop, the span of a pass without a region
+  local rate_inputs = {}
+  for voice_idx = 1, NUM_VOICES do
+    for _, key in ipairs({"buf_scan", "loop_start", "loop_length"}) do rate_inputs[param_id(voice_idx, key)] = voice_idx end
+  end
+  function M.engine_value_changed(id)
+    local voice_idx = rate_inputs[id]
+    if voice_idx then M.rate_changed(voice_idx) end
+  end
+
+  -- A freeze's hooks run after the change: so does the notice
+  S.register_freeze_change(function(voice_idx) M.rate_changed(voice_idx) end)
 
   -- What each voice's engine was last given: its scan factor and its rate
   local applied = {}

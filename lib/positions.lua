@@ -104,12 +104,14 @@ return function(S)
   end
 
   -- The glide's rate changes: bring the playhead estimate and the one-shot
-  -- passes (#1302) up to now at the old rate first
+  -- passes (#1302) up to now at the old rate first, and tell the scan of the
+  -- change after (S.lib.scan.rate_changed: they keep the new rate)
   local function set_scrub_rate(voice_idx, rate)
     S.lib.playheads.advance(voice_idx)
     S.lib.notes.advance_passes(voice_idx)
     glide_rate[voice_idx] = rate
     send_grain(voice_idx, "scrubRate", rate)
+    S.lib.scan.rate_changed(voice_idx)
   end
 
   -- End a voice's glide clock (a handle of S.lib.clocks): stopped, so one
@@ -147,6 +149,7 @@ return function(S)
       voice_idx)
     scan_hold[voice_idx] = on
     send_grain(voice_idx, "scanHold", on and 1 or 0)
+    S.lib.scan.rate_changed(voice_idx)
     grid_redraw()
     request_redraw()
   end
@@ -935,6 +938,9 @@ return function(S)
       glide_rate[voice_idx], scan_hold[voice_idx], holders[voice_idx] = 0, false, {}
       engine.setGrainParam(voice_idx - 1, "scrubRate", 0)
       engine.setGrainParam(voice_idx - 1, "scanHold", 0)
+      -- #1302: a recall that changes only the type restarts no grains, so
+      -- the time before counts at the rate the estimates last saw
+      S.lib.scan.rate_changed(voice_idx)
     end,
     voice_rows = {
       section = "bookmarks",
