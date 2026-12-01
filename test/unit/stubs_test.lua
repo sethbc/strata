@@ -635,6 +635,27 @@ test("the runner adds the clock errors to a failing test's own error (#51)", fun
   assert_equal(#context.clock.take_errors(), 0, "the runner claimed them")
 end)
 
+test("the captured print stops a loop that prints what it reads (#1321)", function()
+  local context = load_strata({}); finish_startup(context)
+  local ok, message = pcall(function()
+    for _, line in ipairs(context.printed) do print("again", line) end
+  end)
+  assert_true(not ok, "the loop fails")
+  assert_true(tostring(message):find("context.printed", 1, true), "names the list: " .. tostring(message))
+  assert_true(tostring(message):find("#1321", 1, true), "names the issue: " .. tostring(message))
+  assert_equal(#context.printed, stubs.PRINTED_LINES_MAX, "the list stops at the limit")
+  local errors_before = #stubs.script_errors
+  assert_true(not pcall(print, "more"), "a later print fails too")
+  assert_equal(#context.printed, stubs.PRINTED_LINES_MAX, "and appends nothing")
+  assert_equal(#stubs.script_errors, errors_before, "and notes no script error")
+  context.take_script_errors()
+end)
+
+test("a quiet load's own printing is far under the capture's limit", function()
+  local context = load_strata({}); finish_startup(context)
+  assert_true(#context.printed * 100 < stubs.PRINTED_LINES_MAX, "printed " .. #context.printed)
+end)
+
 -- The frame clock's parts, the playhead tick and the menu-close hooks catch
 -- an error, print one "strata: ... failed" line and carry on. The harness
 -- treats that line as it treats a clock error (#473)

@@ -89,6 +89,10 @@
 
 local stubs = {}
 
+-- The most lines a quiet load's print captures in context.printed (#1321)
+local PRINTED_LINES_MAX = 100000
+stubs.PRINTED_LINES_MAX = PRINTED_LINES_MAX
+
 local function shallow_copy(source)
   local copy = {}
   for key, value in pairs(source) do copy[key] = value end
@@ -3572,6 +3576,10 @@ function stubs.install(options)
       local parts = {}
       for index = 1, select("#", ...) do parts[index] = tostring((select(index, ...))) end
       local line = table.concat(parts, "\t")
+      if #context.printed >= PRINTED_LINES_MAX then
+        error("the script printed more than " .. PRINTED_LINES_MAX
+          .. " lines: is a loop printing what it reads from context.printed? (#1321)", 2)
+      end
       table.insert(context.printed, line)
       note_script_error(line)
     end
