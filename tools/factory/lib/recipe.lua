@@ -114,14 +114,29 @@ function recipe.helpers(session)
       tostring(S.patterns[voice][step])) end
     if attrs == nil then return end
     if type(attrs) ~= "table" then refuse(name, args, "attrs is a table or nil") end
+    if attrs.clear ~= nil and attrs.clear ~= true then refuse(name, args, "clear is true or absent") end
+    -- clear = true: every attribute the step holds goes first (each set to
+    -- nil, as the script clears one), so the step keeps only what attrs gives
+    if attrs.clear then
+      local held = {}
+      for key in pairs(S.pattern_steps[voice][step] or {}) do held[#held + 1] = key end
+      for _, key in ipairs(held) do S.lib.sequencer.set_step_attr(voice, step, key, nil) end
+      if S.pattern_steps[voice][step] ~= nil then refuse(name, args, "the step still holds attributes") end
+    end
     local keys = {}
-    for key in pairs(attrs) do keys[#keys + 1] = key end
+    for key in pairs(attrs) do
+      if key ~= "clear" then keys[#keys + 1] = key end
+    end
     table.sort(keys)
     for _, key in ipairs(keys) do
       local value = attrs[key]
       S.lib.sequencer.set_step_attr(voice, step, key, value)
       local got = S.lib.sequencer.step_attr(voice, step, key)
-      local took = (type(value) == "table" and same_list(got, value)) or got == value
+      -- an empty notes list clears the step's notes: the script stores none
+      -- (set_step_attr), so it reads back as nil
+      local wanted = value
+      if type(value) == "table" and next(value) == nil then wanted = nil end
+      local took = (type(wanted) == "table" and same_list(got, wanted)) or got == wanted
       if not took then refuse(name, args, "the step's " .. tostring(key) .. " holds " .. shown(got)) end
     end
   end

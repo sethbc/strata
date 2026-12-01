@@ -471,6 +471,62 @@ test("rules: a first-run set with audio and the scene sequencer off breaks the f
   assert_true(names(problems, "scene sequencer"), "the sequencer named:\n" .. listed(problems))
 end)
 
+test("r.step clears a step's notes with an empty list", function()
+  with_session({tier = "high"}, function(s)
+    local r, seq = tool("recipe").helpers(s), s.S.lib.sequencer
+    r.step(1, 3, 15, {notes = {0, 2, 4}, prob = 50})
+    r.step(1, 3, 0, {notes = {}})
+    assert_equal(seq.step_attr(1, 3, "notes"), nil, "the step holds no notes")
+    assert_equal(seq.step_attr(1, 3, "prob"), 50, "its other attributes stay")
+    assert_equal(s.S.patterns[1][3], 0, "its level is 0")
+  end)
+end)
+
+test("r.step's clearing call leaves a step with no attributes", function()
+  with_session({tier = "high"}, function(s)
+    local r = tool("recipe").helpers(s)
+    r.step(1, 3, 15, {notes = {0, 2, 4}, prob = 50, ratchet = 2})
+    r.step(1, 3, 0, {clear = true})
+    assert_equal(s.S.patterns[1][3], 0, "level 0")
+    assert_equal(s.S.pattern_steps[1][3], nil, "no attribute left")
+    r.step(1, 4, 15, {notes = {0, 4}, prob = 25})
+    r.step(1, 4, 10, {clear = true, prob = 75})
+    assert_equal(s.S.lib.sequencer.step_attr(1, 4, "notes"), nil, "the clear came first: no notes")
+    assert_equal(s.S.lib.sequencer.step_attr(1, 4, "prob"), 75, "then the attributes given")
+    local ok, message = pcall(r.step, 1, 5, 0, {clear = "yes"})
+    assert_true(not ok and tostring(message):find("r.step(", 1, true) ~= nil, "clear is true or absent: " .. tostring(message))
+  end)
+end)
+
+test("a later scene of a built set holds no notes on a step an earlier scene gave a chord, once the recipe clears it", function()
+  local recipe = recipe_file("cleared", 'return {key = "cleared", name = "cleared", version = 1, audio = {},\n'
+    .. '  build = function(r)\n'
+    .. '    r.voice(1, true); r.voice(2, false)\n'
+    .. '    r.step(1, 3, 15, {notes = {0, 2, 4}})\n'
+    .. '    r.scene(1, "chord")\n'
+    .. '    r.step(1, 3, 0, {clear = true})\n'
+    .. '    for n = 2, 4 do r.scene(n, "after " .. n) end\n'
+    .. '  end}\n')
+  local out = fresh_folder("cleared-out")
+  local ok, problems = tool("factory").build(recipe, {out = out})
+  assert_true(ok, "the set builds:\n" .. listed(problems))
+  with_session({tier = "high"}, function(s)
+    local dir = s.context.script_dir .. "factory/"
+    os.execute("mkdir -p " .. shell_quote(dir .. "cleared") .. " && cp -R " .. shell_quote(out .. "cleared/.") .. " "
+      .. shell_quote(dir .. "cleared/") .. " && cp " .. shell_quote(out .. "index.data") .. " " .. shell_quote(dir))
+    assert_true(s.S.lib.factory.load("cleared"), "the load starts")
+    s:settle()
+    local seq = s.S.lib.sequencer
+    assert_equal(#seq.step_attr(1, 3, "notes"), 3, "scene 1, recalled by the load, holds its chord")
+    for n = 2, 4 do
+      recall_scene(n, 0)
+      s:settle()
+      assert_equal(seq.step_attr(1, 3, "notes"), nil, "scene " .. n .. " holds no notes on step 3")
+      assert_equal(s.S.pattern_steps[1][3], nil, "scene " .. n .. ": step 3 holds no attribute")
+    end
+  end)
+end)
+
 local A_LEVELS = {15, 0, 0, 0, 8, 0, 0, 0, 15, 0, 0, 0, 8, 0, 0, 0}  -- the fixture's letter A, voice 1
 local B_LEVELS = {0, 0, 15, 0, 0, 0, 15, 0, 0, 0, 15, 0, 0, 0, 15, 0}  -- its letter B
 
