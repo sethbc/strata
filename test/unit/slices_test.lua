@@ -965,16 +965,19 @@ end
 -- depth 1% and offset +50% (+1 half range, +0.5) the pass from buf_pos 0 at
 -- 2 spans a second is silent near 0.25 s. A random shape's draws are the
 -- engine's own: its offset alone counts
-local function lfo_on_position(context, S, shape, depth, offset)
+local function aim_lfo(S, n, key, shape, depth, offset)
   local index
   for i, destination in ipairs(local_value("LFO_DESTINATIONS")) do
-    if destination.key == "v1_buf_pos" then index = i end
+    if destination.key == key then index = i end
   end
-  assert_true(S.lib.matrix.set_home(1, S.lib.lfos.destination_id(index)), "LFO 1 aimed at v1 pos")
-  params:set("strata_lfo1_shape", shape)
-  params:set("strata_lfo1_depth", depth)
-  params:set("strata_lfo1_offset", offset)
-  params:set("strata_lfo1", 1)
+  assert_true(S.lib.matrix.set_home(n, S.lib.lfos.destination_id(index)), "LFO " .. n .. " aimed at " .. key)
+  params:set("strata_lfo" .. n .. "_shape", shape)
+  params:set("strata_lfo" .. n .. "_depth", depth)
+  params:set("strata_lfo" .. n .. "_offset", offset)
+  params:set("strata_lfo" .. n, 1)
+end
+local function lfo_on_position(context, S, shape, depth, offset)
+  aim_lfo(S, 1, "v1_buf_pos", shape, depth, offset)
   lfo_step(context, 3)
 end
 
@@ -982,8 +985,14 @@ test("an engine LFO's offset on the position moves the one-shot end (#1337)", fu
   local context, S = sliced(2, 4, 3)
   params:set("v1_scan_mode", 3)
   params:set("v1_buf_scan", 1)
+  -- LFOs on another voice's position and on this voice's size: not in the sum
+  aim_lfo(S, 2, "v2_buf_pos", 1, 1, 50)
+  aim_lfo(S, 3, "v1_grain_size", 1, 1, 50)
   lfo_on_position(context, S, 1, 1, 50)
   assert_true(S.lib.lfos.place(1) == "engine", "the LFO runs in the engine")
+  assert_true(S.lib.lfos.place(2) == "engine" and S.lib.lfos.place(3) == "engine", "the other two run in the engine")
+  assert_near(S.lib.playheads.gate_position(1), 0.5 * S.lib.lfos.home_m(1), 1e-9,
+    "LFO 1 alone counts: none on another voice or another destination")
   S.lib.slices.play(1, 1, note(1))
   S.lib.slices.play(1, 2, note(2))
   S.lib.slices.note_off(1, "midi", 1)
@@ -1018,13 +1027,21 @@ test("an envelope route on the position moves the one-shot end (#1337)", functio
   params:set("v1_env_curve", 0)
   assert_true(S.lib.matrix.set_routing(3, "env1", "v1_buf_pos"))
   params:set("matrix_3_depth", 100)
+  -- routes from the same envelope to another voice's position and to this
+  -- voice's size: not in the sum
+  assert_true(S.lib.matrix.set_routing(4, "env1", "v2_buf_pos"))
+  params:set("matrix_4_depth", 100)
+  assert_true(S.lib.matrix.set_routing(5, "env1", "v1_grain_size"))
+  params:set("matrix_5_depth", 100)
   lfo_step(context, 3)
-  assert_true(S.lib.envelopes.owns(3), "the route is the engine's")
+  assert_true(S.lib.envelopes.owns(3) and S.lib.envelopes.owns(4) and S.lib.envelopes.owns(5), "the routes are the engine's")
   S.lib.slices.play(1, 1, note(1))
   S.lib.slices.play(1, 2, note(2))
   S.lib.slices.note_off(1, "midi", 1)
   S.lib.slices.note_off(1, "midi", 2)
   context.clock.run_for(0.245)
+  assert_near(S.lib.playheads.gate_position(1), 0.5 * S.lib.envelopes.value(1), 1e-9,
+    "route 3 alone counts: none to another voice or another destination")
   assert_true(not S.lib.playheads.finished(1), "the engine still sounds")
   assert_equal(S.lib.notes.find(1, "midi", 2), 2, "the extra note plays on")
   context.clock.run_for(0.02 + 1 / 48 + 0.002)
