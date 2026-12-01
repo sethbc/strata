@@ -1446,7 +1446,11 @@ test.("record: the peaks file of the new length is in place when it is reported"
 // the peaks mover stopped the write stays open (peaksMoverTimeout, then a
 // subprocess rename); a whole periodic cycle stepped meanwhile
 // (requestValue runs the poll's function) reports slot 4 at its old 1 s,
-// then at 4 s once the file of 4 s is in place
+// then at 4 s once the file of 4 s is in place. The announcement is the
+// write's action, a step after the file appears: it waits for the mover's
+// acknowledgment, which a slow mover holds until peaksMoverTimeout's
+// fallback ends the wait, so the second reading waits for it, bounded,
+// never a fixed time (#1330)
 test.("record: the periodic bufferState never announces an arming's length before its peaks file", {
     var path = writeLevelFile.("quarter-second.wav", 1, 0.25), v = sampleRate.round.asInteger, d = (4 * sampleRate).round.asInteger;
     var mover = engine.areaState[\waveform][\mover], poll = engine.bufferStatePoll, peaksPath = engine.peaksPath(4).standardizePath;
@@ -1464,7 +1468,7 @@ test.("record: the periodic bufferState never announces an arming's length befor
     fileDuring = peaksFileFrames.(peaksPath);
     ("kill -CONT " ++ mover[\pid]).systemCmd;
     h.waitFor({ peaksFileFrames.(peaksPath) == d }, 3);
-    0.1.wait;
+    h.waitFor({ slotValue.(cycle.value) !? { arg value; (value - (base + 4)).abs < 0.005 } ? false }, 3);
     after = slotValue.(cycle.value);
     fileAfter = peaksFileFrames.(peaksPath);
     h.command(\stopRecord, 4);
