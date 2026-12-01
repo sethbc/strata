@@ -306,26 +306,34 @@ var tempFilesBefore = tempFloatFiles.value;
 // chosen (STRATA_RESTART_TAKE_PORTS first), so every run exercises the
 // retry on fresh ports (#1306), then once with every port it chooses taken
 // by a socket answering /status (all): it gives up after three tries and
-// exits 75, which reads as no free ports, never as a lost frame
+// exits 75, which reads as no free ports, never as a lost frame. A fixture
+// still running at the deadline (no exit code) reads as that, too
 if (thisProcess.platform.name == \linux) {
-    var script = h.testDir +/+ "engine_check/fixtures/save-restart.py", portsUnavailable = 75, status;
+    var script = h.testDir +/+ "engine_check/fixtures/save-restart.py", portsUnavailable = 75, deadline = 105, status;
+    var unfinished = { arg take;
+        check.(false, "files: the save-restart fixture (%) did not finish within % s (the harness, not a lost frame)".format(take, deadline));
+    };
     var runFixture = { arg take, folder;
         var code;
         ("STRATA_RESTART_TAKE_PORTS=" ++ take ++ " python3 " ++ script.shellQuote ++ " "
             ++ File.realpath("/proc/self/exe").shellQuote ++ " " ++ (scratchRoot +/+ folder).shellQuote).unixCmd({ arg exit; code = exit });
-        waitFor.({ code.notNil }, 105);
+        waitFor.({ code.notNil }, deadline);
         code
     };
     status = runFixture.("first", "restart");
-    if (status == portsUnavailable) {
+    case
+    { status.isNil } { unfinished.("first") }
+    { status == portsUnavailable } {
         check.(false, "files: the save-restart fixture found no free ports for a writer in three tries (exit 75: the harness, not a lost frame)");
     } {
         check.(status == 0,
             "files: after an abrupt sclang restart, every stereo frame survives the old fallback's rename attempt");
     };
     status = runFixture.("all", "restart-ports");
-    check.(status == portsUnavailable,
-        "files: a writer whose every chosen port is taken ends the save-restart fixture as no free ports (exit 75), not a lost frame (exit %)".format(status));
+    if (status.isNil) { unfinished.("all") } {
+        check.(status == portsUnavailable,
+            "files: a writer whose every chosen port is taken ends the save-restart fixture as no free ports (exit 75), not a lost frame (exit %)".format(status));
+    };
 };
 
 check.(engine.tryPerform(\bufferSaveResultValue, 3, 2, true) == (((2 * 2) + 1) * engine.numBuffers + 3).asFloat
