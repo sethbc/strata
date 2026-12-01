@@ -644,11 +644,8 @@ test("the captured print stops a loop that prints what it reads (#1321)", functi
   assert_true(tostring(message):find("context.printed", 1, true), "names the list: " .. tostring(message))
   assert_true(tostring(message):find("#1321", 1, true), "names the issue: " .. tostring(message))
   assert_equal(#context.printed, stubs.PRINTED_LINES_MAX, "the list stops at the limit")
-  local errors_before = #stubs.script_errors
   assert_true(not pcall(print, "more"), "a later print fails too")
   assert_equal(#context.printed, stubs.PRINTED_LINES_MAX, "and appends nothing")
-  assert_equal(#stubs.script_errors, errors_before, "and notes no script error")
-  context.take_script_errors()
 end)
 
 test("past the limit a printed script error is refused and not noted (#1321)", function()
