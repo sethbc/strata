@@ -73,13 +73,13 @@ local function kept(S, strata, id)
     and S.lib.factory.sound_param(params:lookup_param(id))
 end
 
--- Why the bare name cannot be a set's file, or nil: the loader reads a
--- set.params line through S.lib.params_setup.pset_line, so the name must
--- come back from its line as it is (a leading space or a line break would
--- not), and lib/factory.lua's file name rule (no folder, not . or ..)
+-- Why the bare name cannot be a set's file, or nil, asked of the loader:
+-- its file name rule (S.lib.factory.is_file_name), and its line reader
+-- (S.lib.params_setup.pset_line), which must give the name back from its
+-- set.params line as it is (a leading space or a line break would not)
 local function name_problem(S, slot, name)
   local _, read = S.lib.params_setup.pset_line('"buf' .. slot .. '_file": ' .. name)
-  if name == "" or name == "." or name == ".." or name:find("[/\r\n]") or read ~= name then
+  if not S.lib.factory.is_file_name(name) or name:find("[\r\n]") or read ~= name then
     return "slot " .. slot .. " names the file \"" .. name .. "\", which the loader would read from a set.params"
       .. " line as \"" .. tostring(read) .. "\": rename the sample so its name has no leading space or line break"
   end
