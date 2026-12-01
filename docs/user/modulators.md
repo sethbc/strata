@@ -54,7 +54,7 @@ Each voice has one envelope, **EN1** to **EN7**, fired by that voice's own hits:
 - **Sustain**: 0 to 1 (0 by default). At 0 the envelope is an attack and a decay, whatever the hold.
 - **The hold** is the hit's gate length: on a gated voice (its step mode gate, or pulse with a step while the patterns play), the step's gate (a step's own gate length, or the voice's); on a voice that is not gated, none, so the release follows the decay. A long step gives a long envelope.
 - **Curve** (-8 to 8, -4 by default) bends all three slopes: below 0 a slope moves fast first and then slowly, above 0 the other way, at 0 it is straight.
-- **Loop** (off by default): on, the envelope starts again each time it ends, an LFO of its own shape that runs whether or not its voice plays; a hit still restarts it. Turned off, it finishes the cycle it is in.
+- **Loop** (off by default): on, the envelope starts again each time it ends, an LFO of its own shape that runs whether or not its voice plays; a hit still restarts it. Turned off, it finishes the cycle it is in. Each cycle runs a few milliseconds longer than its times add up to (they count in the engine's steps of 1.3 ms, and the loop waits one before starting again), the same on every destination, so one envelope on a fast and a slow setting stays in step.
 - A new hit starts the attack from the level the envelope is at, so quick hits never jump down to 0.
 - With the loop off, an envelope that has ended stays at 0 until its next hit: lengthening its times after it ended, by hand, from a scene or from a PSET, does not bring it back.
 

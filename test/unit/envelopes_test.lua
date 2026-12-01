@@ -91,10 +91,13 @@ test("sustain 0 is attack and decay; a new hit starts from the level it is at; l
   assert_near(shape(LINEAR, 0, 0.2, 0.5), 0.5, 1e-9, "from 0.5")
   assert_near(shape(LINEAR, 0.05, 0.2, 0.5), 0.75, 1e-9, "half way from 0.5 to 1")
   assert_near(shape(LINEAR, 0.1, 0.2, 0.5), 1, 1e-9)
-  -- loop: the envelope starts again from 0 each time it ends
+  -- loop: the envelope starts again from 0 each time it ends, a cycle of
+  -- 153 control blocks (75 + 75, a block each for the hold and the release
+  -- of no time, and a block to start again: #1301)
   local looped = {attack = 0.1, decay = 0.1, sustain = 0, release = 0.1, curve = 0, loop = true}
-  assert_near(shape(looped, 0.25, 0, 0), shape(ad, 0.05, 0, 0), 1e-9, "the second cycle's attack")
-  assert_near(shape(looped, 0.45, 0, 0.5), shape(ad, 0.05, 0, 0), 1e-9, "a later cycle starts from 0")
+  local cycle = 153 * 64 / 48000
+  assert_near(shape(looped, cycle + 0.05, 0, 0), shape(ad, 0.05, 0, 0), 1e-9, "the second cycle's attack")
+  assert_near(shape(looped, 2 * cycle + 0.05, 0, 0.5), shape(ad, 0.05, 0, 0), 1e-9, "a later cycle starts from 0")
   assert_near(shape(looped, 0.05, 0, 0.5), 0.75, 1e-9, "the first cycle from the level of the hit")
   -- through the model: voice 2's second hit starts from the level the first reached
   set_envelope(2, 0.1, 0.1, 0.5, 0.1, 0, false)
@@ -116,8 +119,48 @@ test("sustain 0 is attack and decay; a new hit starts from the level it is at; l
   local from = envelopes.value(3)
   context.set_time(101.25)
   assert_near(envelopes.value(3), shape(looped, 0.15, 0, from), 1e-9, "a hit restarts the loop")
-  context.set_time(101.35)
+  context.set_time(101.1 + cycle + 0.05)
   assert_near(envelopes.value(3), shape(looped, 0.05, 0, 0), 1e-9, "and it loops on")
+end)
+
+-- #1301: a looping envelope's cycle is the engine node's, in control blocks
+-- (64 frames at 48 kHz, 1/750 s; the engine check's checkLoopPeriod holds
+-- the node's to the same counts): each segment takes its time x 750
+-- rounded down (the time as the float the engine is sent) and at least one
+-- block, and the loop starts again a block after its end. So the model's
+-- phase after 30 s of a 0.205 s loop (156 blocks, 0.208 s, where the exact
+-- cycle drifted 3 ms a cycle) is the engine's, and the block is the
+-- engine's envControlBlockFrames
+test("a looping envelope's period is the engine's: whole control blocks a segment, and a block to start again", function()
+  local _, _, envelopes = loaded()
+  local shape = envelopes.shape
+  local block = 64 / 48000
+  local cases = {
+    {set = {attack = 0.005, decay = 0.2, sustain = 0, release = 0.2, curve = -4, loop = true}, hold = 0, blocks = 156},
+    {set = {attack = 0.1, decay = 0.1, sustain = 0, release = 0.1, curve = 0, loop = true}, hold = 0, blocks = 153},
+    {set = {attack = 0.0071, decay = 0.0502, sustain = 0, release = 0.2, curve = -4, loop = true}, hold = 0, blocks = 45},
+    -- sustain: the hold and the release take their blocks (75 + 75 + 150 + 75 + 1)
+    {set = {attack = 0.1, decay = 0.1, sustain = 0.5, release = 0.1, curve = 0, loop = true}, hold = 0.2, blocks = 376},
+    -- 0.7 is sent as 0.69999998807907: 524.99999 blocks, so 524 (+ 225 + 3)
+    {set = {attack = 0.7, decay = 0.3, sustain = 0, release = 0.1, curve = 0, loop = true}, hold = 0, blocks = 752},
+  }
+  for _, case in ipairs(cases) do
+    local period = case.blocks * block
+    local label = string.format("%g/%g/%g: ", case.set.attack, case.set.decay, case.set.sustain)
+    local cycles = math.ceil(30 / period)
+    for _, x in ipairs({0.25, 0.5, 0.75}) do
+      local t = x * period
+      assert_near(shape(case.set, cycles * period + t, case.hold, 0), shape(case.set, t, case.hold, 0), 1e-6,
+        label .. "after " .. cycles .. " cycles (30 s) the phase is the first cycle's at " .. x)
+    end
+    assert_equal(shape(case.set, cycles * period - block / 2, case.hold, 0), 0, label .. "the restart block reads 0")
+    assert_true(shape(case.set, cycles * period + 1.5 * block, case.hold, 0) > 0, label .. "the next cycle has started")
+  end
+  -- the block is the engine's
+  local source = assert(io.open("lib/engine/StrataEnvelopes.sc")):read("*a")
+  local engine_block = tonumber(source:match("envControlBlockFrames { %^(%d+) }"))
+  assert_equal(engine_block, 64, "envControlBlockFrames (StrataEnvelopes.sc)")
+  assert_equal(envelopes.CONTROL_BLOCK, engine_block, "the model's block is the engine's")
 end)
 
 test("an edited attack stays latched and the next hit takes the new time", function()
@@ -151,8 +194,10 @@ end)
 
 test("a hit on a gated voice holds for its gate length, and on an ungated one for none", function()
   local context, S, envelopes = loaded()
-  set_envelope(2, 0.01, 0.01, 0.5, 0.1, 0, false)
-  set_envelope(3, 0.01, 0.01, 0.5, 0.1, 0, false)
+  -- attack and decay in whole control blocks (6 and 9: 0.02 s), as the
+  -- engine node counts them (#1301)
+  set_envelope(2, 0.008, 0.012, 0.5, 0.1, 0, false)
+  set_envelope(3, 0.008, 0.012, 0.5, 0.1, 0, false)
   params:set("v2_seq_gate", 2)  -- on
   params:set("v2_seq_gate_length", 8)
   local gate = S.lib.sequencer.gate_seconds(2)
@@ -163,7 +208,10 @@ test("a hit on a gated voice holds for its gate length, and on an ungated one fo
   context.set_time(200 + 0.02 + gate / 2)
   assert_near(envelopes.value(2), 0.5, 1e-9, "held at the sustain")
   context.set_time(200 + 0.02 + gate + 0.05)
-  assert_near(envelopes.value(2), 0.25, 1e-9, "half the release after the gate")
+  local released = envelopes.shape({attack = 0.008, decay = 0.012, sustain = 0.5, release = 0.1, curve = 0, loop = false},
+    0.02 + gate + 0.05, gate, 0)
+  assert_near(envelopes.value(2), released, 1e-9, "the hold is the gate length")
+  assert_near(released, 0.25, 0.01, "half the release after the gate (the hold in whole blocks)")
   -- a step's own gate length (info.gate_seconds)
   context.set_time(210)
   S.lib.engine_sync.retrigger(2, 1, "step", 0.1)
@@ -173,7 +221,8 @@ test("a hit on a gated voice holds for its gate length, and on an ungated one fo
   context.set_time(220)
   S.lib.engine_sync.retrigger(3, 1, "note")
   context.set_time(220 + 0.02 + 0.05)
-  assert_near(envelopes.value(3), 0.25, 1e-9, "the release at once")
+  -- (a hold of no time takes the engine's one control block, #1301)
+  assert_near(envelopes.value(3), 0.5 - 0.5 * (0.05 - 64 / 48000) / 0.1, 1e-9, "the release at once")
   context.set_time(220 + 0.2)
   assert_near(envelopes.value(3), 0, 1e-9, "over")
 end)
@@ -184,7 +233,7 @@ end)
 test("a pulse voice's envelope model holds as the engine's does", function()
   local context, S, envelopes = loaded()
   local seq = S.lib.sequencer
-  set_envelope(2, 0.01, 0.01, 0.5, 0.1, 0, false)
+  set_envelope(2, 0.008, 0.012, 0.5, 0.1, 0, false)
   params:set("v2_seq_gate_length", 8)
   local gate = seq.gate_seconds(2)
   assert_equal(seq.step_mode(2), "pulse", "the default mode")
@@ -192,7 +241,8 @@ test("a pulse voice's envelope model holds as the engine's does", function()
   context.set_time(200)
   S.lib.engine_sync.retrigger(2, 1, "note")
   context.set_time(200 + 0.02 + 0.05)
-  assert_near(envelopes.value(2), 0.25, 1e-9, "no step: the release at once")
+  -- (a hold of no time takes the engine's one control block, #1301)
+  assert_near(envelopes.value(2), 0.5 - 0.5 * (0.05 - 64 / 48000) / 0.1, 1e-9, "no step: the release at once")
   -- a step past step 1, the patterns playing: the rule holds, and so does the model
   seq.set_level(2, 9, 15)
   pattern_clock_start()
@@ -202,13 +252,16 @@ test("a pulse voice's envelope model holds as the engine's does", function()
   context.set_time(210 + 0.02 + gate / 2)
   assert_near(envelopes.value(2), 0.5, 1e-9, "held at the sustain for the gate length")
   context.set_time(210 + 0.02 + gate + 0.05)
-  assert_near(envelopes.value(2), 0.25, 1e-9, "half the release after the gate")
+  local released = envelopes.shape({attack = 0.008, decay = 0.012, sustain = 0.5, release = 0.1, curve = 0, loop = false},
+    0.02 + gate + 0.05, gate, 0)
+  assert_near(envelopes.value(2), released, 1e-9, "the hold is the gate length")
+  assert_near(released, 0.25, 0.01, "half the release after the gate (the hold in whole blocks)")
   pattern_clock_stop()
   -- stopped: open again, no hold
   context.set_time(220)
   S.lib.engine_sync.retrigger(2, 1, "note")
   context.set_time(220 + 0.02 + 0.05)
-  assert_near(envelopes.value(2), 0.25, 1e-9, "the patterns stopped: the release at once")
+  assert_near(envelopes.value(2), 0.5 - 0.5 * (0.05 - 64 / 48000) / 0.1, 1e-9, "the patterns stopped: the release at once")
 end)
 
 test("each voice's envelope follows its own hits", function()
@@ -510,12 +563,14 @@ test("turning loop off finishes the cycle it is in, as the engine does", functio
   context.set_time(400)
   S.lib.engine_sync.retrigger(3, 1, "step")
   params:set("v3_env_loop", 2)
-  -- the third cycle (0.4 to 0.6 s), 0.05 s into its attack
-  context.set_time(400.45)
+  -- the third cycle (0.408 to 0.612 s: 153 control blocks a cycle, #1301),
+  -- 0.05 s into its attack
+  local cycle = 153 * 64 / 48000
+  context.set_time(400 + 2 * cycle + 0.05)
   assert_near(envelopes.value(3), shape(ad, 0.05, 0, 0), 1e-9, "the third cycle's attack")
   params:set("v3_env_loop", 1)
   assert_near(envelopes.value(3), shape(ad, 0.05, 0, 0), 1e-9, "loop off: the cycle runs on")
-  context.set_time(400.55)
+  context.set_time(400 + 2 * cycle + 0.15)
   assert_near(envelopes.value(3), shape(ad, 0.15, 0, 0), 1e-9, "its decay")
   context.set_time(400.65)
   assert_equal(envelopes.value(3), 0, "it ends and does not start again")
@@ -663,7 +718,7 @@ local function model_enter(state)
     if state == "ended" then context.set_time(501) end
     if state == "looping" then
       params:set(model_param("env_loop"), 2)
-      context.set_time(500.5)  -- the third cycle (0.41 to 0.615 s)
+      context.set_time(500.5)  -- the third cycle (0.416 to 0.624 s: 156 control blocks a cycle, #1301)
     end
   end
 end
@@ -726,14 +781,14 @@ h.transition_table({
       hit_now_from(level)()
     end },
     { "looping", "time passes", "looping", check = function()
-      -- 1.5 s after the hit: 0.065 s into the eighth cycle, in its decay
+      -- 1.5 s after the hit: 0.044 s into the eighth cycle, in its decay
       local level = model_level(1.5, nil, true)
       assert_true(level > 0, "the next cycles play: " .. level)
       assert_near(model_value(), level, 1e-9, "each cycle again from 0")
     end },
     { "looping", "the loop on", "looping" },
     { "looping", "the loop off", "running", check = function()
-      assert_near(model_hit().time, 500.41, 1e-9, "the hit moved to the third cycle's start")
+      assert_near(model_hit().time, 500 + 2 * 156 * 64 / 48000, 1e-9, "the hit moved to the third cycle's start")
     end },
     { "looping", "a longer decay", "looping", check = function()
       assert_near(model_value(), model_level(0.5, nil, true), 1e-9, "this cycle keeps its original decay")

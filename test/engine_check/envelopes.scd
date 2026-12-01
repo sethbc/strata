@@ -22,7 +22,7 @@ var routes = 16;
 var nodeCounts, groupNodes, envNodes, channel, channelBus, readChannel, readAll, placeSynth, setEnv;
 var resetEnvelopes, withOffsetsPaused, tracker, sampleHit, gateVoice, restoreVoices;
 var checkState, checkCommands, checkPlaces, checkHits, checkShape, checkUngated, checkSustainZero, checkFromLevel;
-var checkEdit, checkSourceChange, checkSourceFade, checkLoop, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
+var checkEdit, checkSourceChange, checkSourceFade, checkLoop, checkLoopPeriod, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
 
 // [synths, groups] on the server, from one /status reply
 nodeCounts = {
@@ -114,6 +114,16 @@ SynthDef(\strataCheckEnvPeak, { arg in, out, t_reset = 0;
 SynthDef(\strataCheckEnvStep, { arg in, out, t_reset = 0;
     var value = In.kr(in, 1);
     Out.kr(out, [RunningMax.kr((value - Delay1.kr(value)).abs, t_reset), value]);
+}).add;
+// ... and, for a looping envelope, its rises past 0.5 since t_reset, and
+// the shortest and longest time between two of them, in control blocks
+// (each rise latches the block count; the previous rise's is the latch's
+// value a block before)
+SynthDef(\strataCheckEnvPeriod, { arg in, out, t_reset = 0;
+    var up = In.kr(in, 1) > 0.5, rise = up * (1 - Delay1.kr(up)), now = Sweep.kr(t_reset, ControlRate.ir);
+    var last = Latch.kr(now, rise), interval = last - Latch.kr(Delay1.kr(last), rise);
+    var count = PulseCount.kr(rise, t_reset), valid = rise * (count >= 2);
+    Out.kr(out, [count, RunningMin.kr(Select.kr(valid, [1e9, interval]), t_reset), RunningMax.kr(Select.kr(valid, [0, interval]), t_reset)]);
 }).add;
 SynthDef(\strataCheckEnvCount, { arg in, out, t_reset = 0, window = 0.5;
     var open = Sweep.kr(t_reset, 1) < window;
@@ -420,6 +430,36 @@ checkLoop = {
     resetEnvelopes.value;
 };
 
+// A looping envelope's period, in control blocks (#1301), which Lua's
+// model (S.lib.envelopes) follows: each segment takes whole blocks (on
+// 3.13, its time x the control rate, rounded down, and at least one: a
+// hold or release of no time takes one), and the loop starts again a
+// block after its end (the end reaches LocalIn a block later). The
+// server's block is engine.envControlBlockFrames' (64), Lua's
+// ENV.control_block (a unit test compares them). Three routes loop at once
+// with no hit, sustain 0, for 3.2 s: attack 0.005 and decay 0.2 (the
+// defaults, 0.205 s: 3 + 150 + 1 + 1 + 1 = 156 blocks, 0.208 s), 0.1 and
+// 0.1 (75 + 75 + 3 = 153) and 0.0071 and 0.0502 (5.325 and 37.65 blocks:
+// 5 + 37 + 3 = 45); every cycle measured has its count of blocks exactly.
+// The three are the same on 3.14.1, whose EnvGen carries each segment's
+// fraction into the next (none of them crosses a whole block)
+checkLoopPeriod = {
+    var settings = [[0.005, 0.2, 156], [0.1, 0.1, 153], [0.0071, 0.0502, 45]];
+    var probes = settings.collect({ arg each, index; tracker.(\strataCheckEnvPeriod, 6, index, 3) }), values;
+    settings.do({ arg each, index; setEnv.(index, 6, 6, index, attack: each[0], decay: each[1], sustain: 0.0, release: 0.2, loop: 1) });
+    server.sync; 0.3.wait;
+    server.makeBundle(nil, { probes.do({ arg probe; probe[0].set(\t_reset, 1) }) });
+    3.2.wait; server.sync;
+    values = probes.collect({ arg probe; h.readBus(probe[1]) });
+    check.((server.options.blockSize == engine.envControlBlockFrames)
+        and: { [settings, values].flop.every({ arg pair; var blocks = pair[0][2], read = pair[1];
+            (read[0] >= ((3.2 * server.sampleRate / server.options.blockSize / blocks).floor - 1)) and: { read[1] == blocks } and: { read[2] == blocks } }) },
+        "envelopes: a looping envelope's period is its segments in whole control blocks, each at least one, and a block to start again (server block % of %; [attack, decay, blocks]: %; [rises, shortest, longest]: %)".format(
+            server.options.blockSize, engine.envControlBlockFrames, settings, values));
+    probes.do({ arg probe; probe[0].free; probe[1].free });
+    resetEnvelopes.value;
+};
+
 // Depth is the peak's: -2 reads -2; and two routes on one channel add
 // (depths 0.3 and 0.2, sustain 1, a gated voice: 0.5 while both hold)
 checkDepth = {
@@ -603,6 +643,7 @@ if (area.isNil or: { state.isNil }) {
     checkSustainZero.value;
     checkFromLevel.value;
     checkLoop.value;
+    checkLoopPeriod.value;
     checkDepth.value;
     checkSeries.value;
     checkZeroing.value;

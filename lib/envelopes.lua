@@ -37,7 +37,17 @@ return function(S)
     ms_below = 0.9995,     -- s: a time shown in ms below it, in s from it
     section = "envelopes",
     route_prefix = "env route ",
+    -- #1301: the engine node's control block (frames; its
+    -- envControlBlockFrames, a unit test compares them), the blocks its loop
+    -- waits after its end, and the float's 23 bits of mantissa (a time
+    -- reaches the engine as a 32-bit float)
+    control_block = 64,
+    restart_blocks = 1,
+    float_bits = 23,
   }
+  M.CONTROL_BLOCK = ENV.control_block
+  -- control blocks a second at norns' rate (750)
+  local BLOCK_RATE = S.constants.NORNS_SAMPLE_RATE / ENV.control_block
 
   local function valid(voice_idx)
     return type(voice_idx) == "number" and voice_idx % 1 == 0 and voice_idx >= 1 and voice_idx <= NUM_VOICES
@@ -77,11 +87,33 @@ return function(S)
     return from + (to - from) * (1 - math.exp(curve * x)) / (1 - math.exp(curve))
   end
 
+  -- A time as the engine receives it, a 32-bit float (OSC's f): rounded to
+  -- 24 significant bits, half to even. A time is positive and normal
+  local function as_float(x)
+    if x <= 0 or x ~= x or x == math.huge then return x end
+    local exponent = math.floor(math.log(x) / math.log(2))
+    if 2 ^ exponent > x then exponent = exponent - 1 elseif 2 ^ (exponent + 1) <= x then exponent = exponent + 1 end
+    local scale = 2 ^ (ENV.float_bits - exponent)
+    local scaled = x * scale
+    local rounded = math.floor(scaled + 0.5)
+    if rounded - scaled == 0.5 and rounded % 2 == 1 then rounded = rounded - 1 end
+    return rounded / scale
+  end
+
+  -- A segment's time in the engine node (#1301): EnvGen.kr counts it in
+  -- control blocks, its time x the control rate rounded down (SuperCollider
+  -- 3.13, norns'), and at least one, so a hold or release of no time takes a
+  -- block
+  local function engine_time(duration)
+    return math.max(1, math.floor(as_float(duration) * BLOCK_RATE)) / BLOCK_RATE
+  end
+
   -- EnvGen takes a segment's destination, duration and curve when entering
   -- it. Edits during the segment take effect at the next boundary (#1233).
+  -- The duration is the engine's, in whole blocks
   local function latch(hit, segment, start, target, duration, curve)
     hit.segment, hit.started = segment, start
-    hit.from, hit.target, hit.duration, hit.curve = hit.target, target, duration, curve
+    hit.from, hit.target, hit.duration, hit.curve = hit.target, target, engine_time(duration), curve
   end
 
   local function start_hit(set, now, from, hold)
@@ -103,11 +135,17 @@ return function(S)
       elseif hit.segment == "hold" then
         latch(hit, "release", boundary, 0, set.sustain > 0 and set.release or 0, set.curve)
       elseif set.loop then
-        -- Every edit advances the old settings first. Whole cycles after
-        -- this boundary therefore share one shape, even after a long sleep.
-        local cycle = set.attack + set.decay + (set.sustain > 0 and (hit.hold + set.release) or 0)
-        if cycle <= 0 then hit.ended = true; return 0 end
-        hit.time = boundary + math.floor((now - boundary) / cycle) * cycle
+        -- The node starts again a block after its end (its end reaches
+        -- LocalIn a block later), reading 0 until then (#1301). Every edit
+        -- advances the old settings first. Whole cycles after this restart
+        -- therefore share one shape, each segment in the engine's blocks,
+        -- even after a long sleep.
+        local restart = boundary + ENV.restart_blocks / BLOCK_RATE
+        if now < restart then return 0 end
+        local held = set.sustain > 0
+        local cycle = engine_time(set.attack) + engine_time(set.decay) + engine_time(held and hit.hold or 0)
+          + engine_time(held and set.release or 0) + ENV.restart_blocks / BLOCK_RATE
+        hit.time = restart + math.floor((now - restart) / cycle) * cycle
         latch(hit, "attack", hit.time, 1, set.attack, set.curve)
       else
         hit.ended = true
