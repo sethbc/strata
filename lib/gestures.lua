@@ -822,11 +822,10 @@ return function(S)
       local pattern, playing = recorder.pattern, recorder.state == "playing"
       if recorder.state == "recording" then recording = recording + 1 end
       if (pattern.rec == 1) ~= (recorder.state == "recording") then return "G" .. k .. " records out of its state" end
-      -- norns' Metro keeps is_running, the harness's timer running; a clock
-      -- runs while its coroutine is not dead
-      local metro = pattern.metro
-      local metro_live = metro.is_running
-      if metro_live == nil then metro_live = metro.running end
+      -- a metro runs while is_running, which norns' Metro and the harness's
+      -- timer alike set in start and stop (nil before a first start); a
+      -- clock runs while its coroutine is not dead
+      local metro_live = pattern.metro.is_running
       if recorder.run and not S.lib.clocks.alive(recorder.run) then
         return "G" .. k .. "'s clock " .. tostring(recorder.clock) .. " no longer runs"
       end
