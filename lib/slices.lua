@@ -139,19 +139,25 @@ return function(S)
     end
     table.sort(sorted)
     local gap = math.ceil(SLICES.min_seconds * (rate or SLICES.default_rate))
-    -- A hand edit leaves a stored cut within gap of the end as it is (#1290):
-    -- the end rule holds a cut the edit adds or moves, never one stored before
-    local stored_end = {}
+    -- A hand edit leaves the stored cuts as they are (#1290, #1313): the end
+    -- rule and the spacing hold the cut the edit adds or moves, never a
+    -- stored cut against the end or another stored cut. Counted per frame,
+    -- so an add on a stored cut is a second cut there, and dropped
+    local stored = {}
     if minimum_count then
       for _, frame in ipairs(record.markers or {}) do
-        if frame < frames and frames - frame < gap then stored_end[frame] = true end
+        if frame < frames then stored[frame] = (stored[frame] or 0) + 1 end
       end
     end
-    local kept = {}
+    local kept, kept_stored = {}, {}
     for _, frame in ipairs(sorted) do
-      local clear_of_end = frames - frame >= gap or stored_end[frame]
-      if #kept == 0 or (frame - kept[#kept] >= gap and clear_of_end and #kept < SLICES.max) then
+      local was_stored = (stored[frame] or 0) > 0
+      local clear_of_end = was_stored or frames - frame >= gap
+      local spaced = #kept == 0 or (was_stored and kept_stored[#kept]) or frame - kept[#kept] >= gap
+      if #kept == 0 or (spaced and clear_of_end and #kept < SLICES.max) then
         kept[#kept + 1] = frame
+        kept_stored[#kept] = was_stored
+        if was_stored then stored[frame] = stored[frame] - 1 end
       end
     end
     -- Hand edits affect only visible cuts. The rest belong to the longer file.

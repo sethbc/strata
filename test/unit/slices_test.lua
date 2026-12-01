@@ -563,6 +563,43 @@ test("a nudge into a neighbor's 10 ms is refused, never turned around (#1312)", 
   assert_equal(list_text(S.lib.slices.markers(1)), "{0, 480, 20000}", "nothing moved")
 end)
 
+-- #1313: Strata's own set_markers never stores two cuts within 10 ms, but
+-- samples.data's reader checks only their order (S.lib.samples'
+-- valid_markers, 3.9.0's too), so a file written elsewhere, or a file
+-- replaced at its path by one at a higher rate (the same frames, a wider
+-- gap), holds them. Like #1290's, they stand through edits of other cuts
+local function stored_close_cuts()
+  local context, S = sliced(2)
+  assert_true(S.lib.samples.set(1, "mode", 2))
+  assert_true(S.lib.samples.set(1, "markers", {0, 24000, 24096, 72000}), "the store takes cuts 2 ms apart")
+  S.lib.samples.set(1, "frames", 96000); S.lib.samples.set(1, "rate", 48000)
+  assert_equal(S.lib.slices.count(1), 4, "all four cuts play")
+  return context, S
+end
+
+for _, case in ipairs({
+  {"an add elsewhere", function(slices) return slices.add_marker(1, 48000) end, "{0, 24000, 24096, 48000, 72000}"},
+  {"deleting another cut", function(slices) return slices.delete_marker(1, 4) end, "{0, 24000, 24096}"},
+  {"nudging another cut", function(slices) return slices.nudge_marker(1, 4, 100) end, "{0, 24000, 24096, 72100}"},
+}) do
+  test("stored cuts 2 ms apart survive " .. case[1] .. " (#1313)", function()
+    local _, S = stored_close_cuts()
+    assert_true(case[2](S.lib.slices), case[1] .. " succeeds")
+    assert_equal(list_text(S.lib.slices.markers(1)), case[3], "the close cuts stay")
+    local playable = S.lib.slices.playable_markers(1)
+    assert_equal(playable[2], 24000); assert_equal(playable[3], 24096, "and both still play")
+  end)
+end
+
+test("a new cut within 10 ms of stored close cuts is refused, and either of them can be deleted (#1313)", function()
+  local _, S = stored_close_cuts()
+  assert_equal(S.lib.slices.add_marker(1, 24400), false, "within 10 ms of 24096")
+  assert_equal(S.lib.slices.add_marker(1, 24096), false, "on a stored cut")
+  assert_equal(list_text(S.lib.slices.markers(1)), "{0, 24000, 24096, 72000}", "nothing added")
+  assert_true(S.lib.slices.delete_marker(1, 3), "deleting the second of the two")
+  assert_equal(list_text(S.lib.slices.markers(1)), "{0, 24000, 72000}")
+end)
+
 test("selecting Equal while peaks are pending cuts the confirmed file when they arrive", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
