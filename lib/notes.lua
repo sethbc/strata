@@ -243,15 +243,25 @@ return function(S)
   -- a scan mode change) restarts the scan of the own note and of every
   -- extra note in the engine (setGrainSynths), so every held pass of voice
   -- restarts now: progress 0, counted from now at the rate now
+  local function restart_pass(record, now)
+    if record and record.held and record.pass and not record.ends_at then
+      record.pass.progress, record.pass.at, record.pass.rate = 0, now, pass_rate(record)
+    end
+  end
   function M.restart_passes(voice)
     if not whole_in(voice, 1, NUM_VOICES) then return end
     local now = util.time()
-    for slot = 1, NOTE_SLOTS do
-      local record = slots[voice][slot]
-      if record and record.held and record.pass and not record.ends_at then
-        record.pass.progress, record.pass.at, record.pass.rate = 0, now, pass_rate(record)
-      end
-    end
+    for slot = 1, NOTE_SLOTS do restart_pass(slots[voice][slot], now) end
+  end
+
+  -- #1344: the own region changed on a running voice (set_own_region's
+  -- send): the engine restarts the own grain synth's scan at its
+  -- regionLength, so the own note's pass restarts there, over the span the
+  -- engine now plays (the region, cut at the valid region's end, or the loop)
+  local function restart_own_pass(voice, region)
+    local record = slots[voice][1]
+    if record and record.pass then record.pass.region_span = region and math.min(region[2], 1 - region[1]) or nil end
+    restart_pass(record, util.time())
   end
 
   -- #1288: a pass ends where the engine's level does (oneShotLevel,
@@ -532,6 +542,7 @@ return function(S)
     own_regions[voice] = copy_region(region)
     if S.voices[voice].active then
       M.sync_own_region(voice)
+      restart_own_pass(voice, region)
       count(2)
       if not one_shot_hit then S.lib.playheads.reset(voice) end
     end
