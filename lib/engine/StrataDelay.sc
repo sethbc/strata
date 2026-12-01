@@ -34,6 +34,13 @@
     // falls silent at once, without a step
     delayClearFade { ^0.003 }
 
+    // The tap's shortest close after a clear (s, #1310): the return's fade
+    // and more than a control block, whichever block Sweep counts its first
+    // in (3.13 and 3.14 differ), so a tap a swept time closes reopens only
+    // on a return already faded to 0, never from its held sample at a
+    // partial gain
+    delayClearClosedSeconds { ^0.005 }
+
     // The feedback's and the return's fade back in as a clear's window ends
     // (s): the line takes what it returns again, and a gain stepped back up
     // in one control block wrote a step into the line, heard one delay time
@@ -113,7 +120,8 @@
         // Time the refill from the latest press, even inside a previous refill.
         // A moving tap must also have that much new history at both ends of its
         // block (BufDelayC interpolates a control-rate time over the block).
-        // The margin lets the old LocalIn block and cubic read neighbors pass.
+        // The margin lets the old LocalIn block, the feedback's fade block (its
+        // held sample, older than the press) and cubic read neighbors pass.
         // 3.8's shimmer (shimmer 0-1, lagged fxMixLag; shimmerRatio 0.5-4;
         // design §7.4): the feedback is a blend of the delayed signal and its
         // shifted copy (shimmerShift, on the delay's two shimmer rings shiftL
@@ -137,7 +145,10 @@
             var age = Sweep.kr(t_clear, 1), uncleared = 1 - SetResetFF.kr(t_clear);
             var oldestTap = delayTime.max(Delay1.kr(delayTime));
             var refill = Latch.kr(delayTime, t_clear).max(oldestTap) + this.delayClearMargin;
-            var open = uncleared.max(age >= refill);
+            // The new history covers the tap; once it has not, the tap stays
+            // closed for delayClearClosedSeconds from the close (#1310)
+            var eligible = age >= refill, sinceClose = Sweep.kr(1 - eligible, 1);
+            var open = uncleared.max(eligible * (sinceClose >= this.delayClearClosedSeconds));
             // Both shimmer heads may use the complete ring until the first
             // Clear. After it, allow one clock block and two cubic-read frames.
             var freshFrames = Select.kr(uncleared, [
@@ -156,8 +167,11 @@
             var shifted = this.shimmerShift(tap, [shiftL, shiftR], shimmerRatio.clip(0.5, 4), freshFrames);
             var fed = tap + ((shifted - tap) * shimmer.clip(0, 1).lag(this.fxMixLag));
             var feedbackGain = feedback.clip(0, 0.95).max(hold) * this.delayClearGain(open, ControlRate.ir);
-            // A shimmer head can still be playing on the block that closes.
-            LocalOut.ar(Select.ar(open, [silence, fed]) * feedbackGain);
+            // A shimmer head can still be playing on the block that closes, so
+            // the feedback holds its last eligible sample there, as the return
+            // does, and its gain ramps it to 0 over that block (#1310: a
+            // switch to silence at the block's edge wrote a step into the line)
+            LocalOut.ar(Gate.ar(fed, open) * feedbackGain);
             Out.ar(out, returnTap * this.delayClearGain(open, 1 / this.delayClearFade)
                 * mix.clip(0, 1).lag(this.fxMixLag));
         }).add;
