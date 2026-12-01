@@ -274,7 +274,7 @@
             sig = SinOsc.ar(modFreq * [1, 1.002]);
             sig = (sig * foldAmt).fold2(1);
             sig = LPF.ar(sig, 2000 + (LFNoise1.kr(0.1) * 1000));
-            sig = Balance2.ar(sig[0], sig[1], pan, this.fmPanGain);
+            sig = Balance2.ar(sig[0], sig[1], pan);
 
             Out.ar(out, sig * env * modAmp);
         }).add;
@@ -436,7 +436,7 @@
 
             // Gentle filtering
             sig = LPF.ar(sig, 3000 + (LFNoise1.kr(0.1) * 1000));
-            sig = Balance2.ar(sig[0], sig[1], pan, this.fmPanGain);
+            sig = Balance2.ar(sig[0], sig[1], pan);
 
             Out.ar(out, sig * env * modAmp);
         }).add;
