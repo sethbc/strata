@@ -36,10 +36,13 @@
 #       before #581 (for studying #131)
 #   -l  prints the shards a sharded run would use, one a line, and starts
 #       nothing
-#   -c  classifies the runs already in the -o folder (i = 1..n, either
-#       layout) and starts nothing. Use the latest launch's run count and
-#       shard list to select its logs. For older folders without a record,
-#       infer each layout from its logs and the workflow's shard list
+#   -c  classifies the runs already in the -o folder (either layout) and
+#       starts nothing. Use the latest launch's run count and shard list to
+#       select its logs. For older folders without a record, infer each
+#       layout from its logs and the workflow's shard list. Without -n it
+#       covers every run there: the record's count, or in an older folder
+#       up to the highest run with a run-<i> log or status (#1299); -n sets
+#       the count instead
 #   path/to/norns defaults to $NORNS_DIR, else ~/src/norns.
 #   STRATA_ENGINE_CHECK_AREAS, set and not empty, runs those areas in one
 #   container per run, as before #581. It, ENGINE_CHECK_TIMEOUT (which
@@ -87,6 +90,7 @@ usage="usage: $0 [-s version] [-n runs] [-j parallel] [-o log_dir] [-1] [-l] [-c
 
 version=3.13
 runs=1
+runs_given=
 parallel=1
 log_dir=
 classify_only=
@@ -95,7 +99,7 @@ one_process=
 while getopts s:n:j:o:cl1 flag; do
   case $flag in
     s) version=$OPTARG ;;
-    n) runs=$OPTARG ;;
+    n) runs=$OPTARG runs_given=1 ;;
     j) parallel=$OPTARG ;;
     o) log_dir=$OPTARG ;;
     c) classify_only=1 ;;
@@ -347,6 +351,26 @@ elif [ -n "$classify_only" ]; then
     if [ -e "$log" ]; then shards=$(read_shards) || exit 2; fi
     break
   done
+fi
+
+# -c with no -n covers every run in the folder (#1299): the runs the record
+# names, or in an older folder the highest run with a run-<i> log or status
+# of either layout (a run below it with neither is incomplete). At least
+# one, so a blank record or an empty folder reports run 1 incomplete.
+if [ -n "$classify_only" ] && [ -z "$runs_given" ]; then
+  if [ -n "$recorded" ]; then
+    runs=$recorded_runs
+  else
+    runs=0
+    for file in "$log_dir"/run-*.log "$log_dir"/run-*.status; do
+      [ -e "$file" ] || continue
+      number=${file##*/run-}
+      number=${number%%[-.]*}
+      case $number in ''|0*|*[!0-9]*) continue ;; esac
+      [ "$number" -le "$runs" ] || runs=$number
+    done
+  fi
+  [ "$runs" -ge 1 ] || runs=1
 fi
 
 # classify <log> <status file>: sets class (collector, failed, capped,
