@@ -256,6 +256,13 @@ end
 -- prefix its buffer lines hold) and the fixture's audio as the rendered
 -- samples
 local PSET_SEVEN = "strata-07.pset"
+
+-- A shell command that must work (its result read the portable way)
+local function run_ok(command, what)
+  local status, _, code = os.execute(command)
+  assert_true(status == true or status == 0 or code == 0, what .. ": " .. command)
+end
+
 local function device_folder(name, change, extra_audio)
   local dir = fresh_folder(name)
   local audio = {["tone.wav"] = TONE}
@@ -272,8 +279,8 @@ local function device_folder(name, change, extra_audio)
     s:settle()
     assert_true(#s.errors == 0, "the session reported no errors:\n" .. listed(s.errors))
     source.audio_prefix = _path.audio
-    os.execute("cp -R " .. shell_quote(norns.state.data) .. " " .. shell_quote(dir .. "data") .. " && cp -R "
-      .. shell_quote(_path.audio) .. " " .. shell_quote(dir .. "audio"))
+    run_ok("cp -R " .. shell_quote(norns.state.data) .. " " .. shell_quote(dir .. "data") .. " && cp -R "
+      .. shell_quote(_path.audio) .. " " .. shell_quote(dir .. "audio"), "the device folder is copied out")
   end)
   return source
 end
@@ -285,7 +292,7 @@ local function device_copy(name)
   device_dir = device_dir or device_folder("device")
   local dir = fresh_folder(name)
   local base = device_dir.data_dir:match("^(.*/)data/$")
-  os.execute("cp -R " .. shell_quote(base .. ".") .. " " .. shell_quote(dir))
+  run_ok("cp -R " .. shell_quote(base .. ".") .. " " .. shell_quote(dir), "the device folder is copied")
   return {pset = dir .. "data/" .. PSET_SEVEN, data_dir = dir .. "data/", audio_root = dir .. "audio/",
     audio_prefix = device_dir.audio_prefix, rendered = device_dir.rendered}
 end
@@ -305,6 +312,23 @@ local function packed(name, source)
   local out = fresh_folder(name)
   local ok, problems = tool("pack").set(source, "probe", "probe", 1, out)
   return ok, problems, out
+end
+
+-- pack.set refused, into an --out that held an index and another set:
+-- the refusal names text (a text only that refusal prints), no set of
+-- probe is written and --out is byte for byte as it was. The problems
+local function refused(name, source, text)
+  local out = fresh_folder(name)
+  write_text(out .. "index.data", h.tabutil_text({version = 1, sets = {{key = "other", name = "other", version = 1}}}))
+  run_ok("mkdir -p " .. shell_quote(out .. "other"), "another set's folder")
+  write_text(out .. "other/set.params", "-- other\n")
+  local before = out_state(out)
+  local ok, problems = tool("pack").set(source, "probe", "probe", 1, out)
+  assert_true(not ok, name .. ": the pack fails")
+  assert_true(names(problems, text), name .. ": the refusal says " .. text .. ":\n" .. listed(problems))
+  assert_true(not exists(out .. "probe"), name .. ": no set is written")
+  assert_equal(out_state(out), before, name .. ": --out is byte for byte as it was")
+  return problems
 end
 
 -- A packed set's folder made a factory folder of its own (an index listing
@@ -364,50 +388,84 @@ end)
 test("pack refuses a slot with a start other than 0, naming the slot", function()
   local source = device_copy("start")
   change_device_data(source.data_dir .. "buffers.data", function(value) value.starts[1] = 0.1 end)
-  local ok, problems, out = packed("start-out", source)
-  assert_true(not ok, "the pack fails")
-  assert_true(names(problems, "slot 1") and names(problems, "start"), "the slot and its start named:\n" .. listed(problems))
-  assert_true(not exists(out .. "probe"), "no set is written")
+  local problems = refused("start-out", source, "from a start of 0.1 s, not 0")
+  assert_true(names(problems, "slot 1"), "the slot named:\n" .. listed(problems))
 end)
 
 test("pack refuses a slot holding a take, naming the slot", function()
   local source = device_copy("take")
   local take = "strata/scratch/buf1.wav"
-  os.execute("mkdir -p " .. shell_quote(source.audio_root .. "strata/scratch"))
+  run_ok("mkdir -p " .. shell_quote(source.audio_root .. "strata/scratch"), "the take folder")
   write_text(source.audio_root .. take, file_text(TONE))
   local text = file_text(source.pset):gsub('("buf1_file": )[^\n]*', function(key) return key .. source.audio_prefix .. take end)
   write_text(source.pset, text)
-  local ok, problems = packed("take-out", source)
-  assert_true(not ok, "the pack fails")
-  assert_true(names(problems, "slot 1") and names(problems, "take"), "the slot and its take named:\n" .. listed(problems))
+  local problems = refused("take-out", source, "holds a take")
+  assert_true(names(problems, "slot 1"), "the slot named:\n" .. listed(problems))
 end)
 
 test("pack refuses a slot whose file is not one of the set's rendered samples, naming the slot", function()
   local source = device_copy("unrendered")
   source.rendered = fresh_folder("rendered-empty")
   write_wav(source.rendered .. "other.wav", 12000, 0.5)
-  local ok, problems = packed("unrendered-out", source)
-  assert_true(not ok, "the pack fails")
-  assert_true(names(problems, "slot 1") and names(problems, "tone.wav") and names(problems, "rendered"),
-    "the slot, its file and the rendered samples named:\n" .. listed(problems))
+  local problems = refused("unrendered-out", source, "which is not one of the set's rendered samples")
+  assert_true(names(problems, "slot 1") and names(problems, "tone.wav"), "the slot and its file named:\n" .. listed(problems))
 end)
 
 test("pack refuses a slot whose file on the device differs in bytes from the rendered sample", function()
   -- a stale installed copy: the device was not playing what the repository would ship
   local source = device_copy("stale")
   write_wav(source.audio_root .. "tone.wav", 12000, 0.25)
-  local ok, problems = packed("stale-out", source)
-  assert_true(not ok, "the pack fails")
-  assert_true(names(problems, "slot 1") and names(problems, "differs"), "the slot and the difference named:\n" .. listed(problems))
+  local problems = refused("stale-out", source, "differs in bytes from the rendered")
+  assert_true(names(problems, "slot 1"), "the slot named:\n" .. listed(problems))
 end)
 
 test("pack refuses a data folder whose active tier is standard", function()
   local source = device_copy("standard")
   write_text(source.data_dir .. "performance_active.data",
     "tier standard\nbuffer_seconds 16\nmax_grains 128\nhistory_seconds 16\nreason test\n")
-  local ok, problems = packed("standard-out", source)
-  assert_true(not ok, "the pack fails")
-  assert_true(names(problems, "standard"), "the tier named:\n" .. listed(problems))
+  refused("standard-out", source, "active tier is standard")
+end)
+
+test("pack refuses a slot whose buffers.data names another file than its PSET line", function()
+  local source = device_copy("other-file")
+  change_device_data(source.data_dir .. "buffers.data", function(value) value.paths[1] = source.audio_prefix .. "else.wav" end)
+  local problems = refused("other-file-out", source, "so the start the PSET played is unknown")
+  assert_true(names(problems, "slot 1"), "the slot named:\n" .. listed(problems))
+end)
+
+test("pack refuses a slot when the data folder has no buffers.data", function()
+  local source = device_copy("no-buffers")
+  assert_true(os.remove(source.data_dir .. "buffers.data"), "buffers.data removed")
+  local problems = refused("no-buffers-out", source, "has no buffers.data, so its start is unknown")
+  assert_true(names(problems, "slot 1"), "the slot named:\n" .. listed(problems))
+end)
+
+test("pack refuses a buffer line outside the device's audio folder", function()
+  local source = device_copy("outside")
+  source.audio_prefix = "/home/we/dust/audio/"  -- a norns' prefix: the session's lines are outside it
+  local problems = refused("outside-out", source, "outside the device's audio folder /home/we/dust/audio/")
+  assert_true(names(problems, "slot 1"), "the slot named:\n" .. listed(problems))
+end)
+
+test("pack refuses a slot whose file the audio root does not hold", function()
+  local source = device_copy("no-copy")
+  assert_true(os.remove(source.audio_root .. "tone.wav"), "the device's copy removed")
+  local problems = refused("no-copy-out", source, "tone.wav, which is not under " .. source.audio_root)
+  assert_true(names(problems, "slot 1"), "the slot named:\n" .. listed(problems))
+end)
+
+test("pack refuses two files of one name with different settings, naming both slots", function()
+  local source = device_folder("two-records", function(s)
+    local path = _path.audio .. "sub/tone.wav"
+    run_ok("mkdir -p " .. shell_quote(_path.audio .. "sub") .. " && cp " .. shell_quote(TONE) .. " " .. shell_quote(path),
+      "a second tone.wav in another folder")
+    params:set("buf2_file", path)
+    s:settle()
+    assert_true(s.S.lib.samples.set(2, "tempo", 120), "slot 2's file gets a tempo of its own")
+    s:settle()
+  end)
+  local problems = refused("two-records-out", source, "with different settings")
+  assert_true(names(problems, "slots 1 and 2") and names(problems, "tone.wav"), "both slots and the name:\n" .. listed(problems))
 end)
 
 test("two slots naming one file pack it once", function()
@@ -455,11 +513,8 @@ test("a file whose name the loader would not accept is refused by name", functio
     s:settle()
   end, {[" lead.wav"] = TONE})
   leading.rendered = rendered
-  ok, problems, out = packed("leading-out", leading)
-  assert_true(not ok, "the pack fails")
-  assert_true(names(problems, "slot 2") and names(problems, '" lead.wav"') and names(problems, '"lead.wav"'),
-    "the file named, and how the loader would read it:\n" .. listed(problems))
-  assert_true(not exists(out .. "probe"), "no set is written")
+  problems = refused("leading-out", leading, "which the loader would read from a set.params line as \"lead.wav\"")
+  assert_true(names(problems, "slot 2") and names(problems, '" lead.wav"'), "the slot and the file named:\n" .. listed(problems))
 end)
 
 -- An amend script (its text) in a fresh folder: its path
@@ -681,6 +736,85 @@ test("the command line exits 0 only when every check passed, a problem a line", 
   passed, text = run(broken)
   assert_true(not passed, "a refused line exits non-zero")
   assert_true(text:find("no_such_param", 1, true) ~= nil, "the problem is written:\n" .. text)
+end)
+
+-- The tool's command line as a user types it (the words shell-quoted),
+-- run with lua from the repository's root: its exit status and output
+local function command_line(words, log)
+  local quoted = {}
+  for index, word in ipairs(words) do quoted[index] = shell_quote(word) end
+  local status, _, code = os.execute("cd " .. shell_quote(h.repo_root) .. " && lua tools/factory/lib/factory.lua "
+    .. table.concat(quoted, " ") .. " > " .. shell_quote(log) .. " 2>&1")
+  -- Lua 5.3 gives the exit code; LuaJIT the wait status
+  if type(code) ~= "number" then code = (status == true and 0) or (type(status) == "number" and math.floor(status / 256)) or -1 end
+  return code, file_text(log) or ""
+end
+
+-- A device folder as a norns' pull gives it: the session's audio folder in
+-- every path the PSET, buffers.data and samples.data hold made a norns'
+-- dust/audio/, so pack's default prefix reads it
+local function norns_device_copy(name)
+  local source, norns_audio = device_copy(name), "/home/we/dust/audio/"
+  local prefix = source.audio_prefix
+  local function moved(path)
+    return (type(path) == "string" and path:sub(1, #prefix) == prefix) and (norns_audio .. path:sub(#prefix + 1)) or path
+  end
+  local text = file_text(source.pset):gsub('("buf%d+_file": )([^\n]*)', function(key, value) return key .. moved(value) end)
+  write_text(source.pset, text)
+  change_device_data(source.data_dir .. "buffers.data", function(value)
+    for slot, path in pairs(value.paths) do value.paths[slot] = moved(path) end
+  end)
+  change_device_data(source.data_dir .. "samples.data", function(value)
+    for _, entry in ipairs(value.files) do entry.path = moved(entry.path) end
+  end)
+  source.audio_prefix = nil
+  return source
+end
+
+test("the pack command line packs as typed, exits 0 only when every check passed, and refuses a missing or unknown flag", function()
+  local source = norns_device_copy("cli-pack-source")
+  local out = seeded_out("cli-pack-out", "probe")
+  local number = PSET_SEVEN:match("(%d+)")
+  local log = out .. "../cli-pack.log"
+  local words = {"pack", source.data_dir, number, "probe", "--out", out, "--audio-root", source.audio_root,
+    "--rendered", source.rendered}
+  local code, text = command_line(words, log)
+  assert_equal(code, 0, "a clean pack exits 0:\n" .. text)
+  assert_true(text:find("pack: every check passed", 1, true) ~= nil, "it says so:\n" .. text)
+  assert_true(file_text(out .. "probe/set.params"):find('"buf1_file": tone.wav\n', 1, true) ~= nil, "the set is in --out")
+  local before = out_state(out)
+  words[#words + 1] = "--first-run"  -- a first-run set must have no audio: the rules fail
+  code, text = command_line(words, log)
+  assert_equal(code, 1, "a pack that fails a check exits 1:\n" .. text)
+  assert_true(text:find("first-run set has audio", 1, true) ~= nil, "the problem is written, a line:\n" .. text)
+  assert_true(text:find("every check passed", 1, true) == nil, "and no line says it passed")
+  assert_equal(out_state(out), before, "--out is as it was")
+  code, text = command_line({"pack", source.data_dir, number, "probe", "--out", out, "--audio-root", source.audio_root}, log)
+  assert_equal(code, 2, "a missing --rendered exits 2:\n" .. text)
+  assert_true(text:find("usage: ", 1, true) ~= nil, "with the usage line:\n" .. text)
+  code, text = command_line({"pack", source.data_dir, number, "probe", "--out", out, "--audio-root", source.audio_root,
+    "--rendered", source.rendered, "--audio", source.rendered}, log)
+  assert_equal(code, 2, "an unknown flag exits 2:\n" .. text)
+  assert_true(text:find("unknown option --audio", 1, true) ~= nil and text:find("usage: ", 1, true) ~= nil,
+    "named, with the usage line:\n" .. text)
+  assert_equal(out_state(out), before, "--out is as it was")
+end)
+
+test("the amend command line amends as typed, exits 0 only when every check passed, and refuses a missing argument", function()
+  local dir = as_factory(built_copy("cli-amend"))
+  local log = dir .. "../cli-amend.log"
+  local code, text = command_line({"amend", dir, "probe", amend_script("cli-amp", AMP_SCRIPT)}, log)
+  assert_equal(code, 0, "a clean amend exits 0:\n" .. text)
+  assert_true(text:find("amend: every check passed", 1, true) ~= nil, "it says so:\n" .. text)
+  local before = out_state(dir)
+  code, text = command_line({"amend", dir, "probe",
+    amend_script("cli-raises", 'return function(r, session) error("this script fails on purpose", 0) end\n')}, log)
+  assert_equal(code, 1, "an amend whose script raises exits 1:\n" .. text)
+  assert_true(text:find("this script fails on purpose", 1, true) ~= nil, "the problem is written:\n" .. text)
+  assert_equal(out_state(dir), before, "the factory folder is as it was")
+  code, text = command_line({"amend", dir, "probe"}, log)
+  assert_equal(code, 2, "a missing script exits 2:\n" .. text)
+  assert_true(text:find("usage: ", 1, true) ~= nil, "with the usage line:\n" .. text)
 end)
 
 test("verify fails a set whose load prints a line that is not a clean load's", function()
