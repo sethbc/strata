@@ -641,6 +641,46 @@ test("each glide rate change advances the one-shot passes at the old rate first 
   assert_equal(sends[#sends].value, 0, "the jump ended the glide")
 end)
 
+-- #1289: a type-only sync (reason "type") leaves the scan hold, its holders
+-- and the glide as they were: no scrubRate or scanHold, the playhead kept;
+-- a scene recall and a source switch still reset them
+test("a type-only sync keeps the scan hold, its holders and the glide (#1289)", function()
+  local context, S = buffer_voices()
+  local positions = S.lib.positions
+  capture_scene(1)  -- voice 1 running on the buffer, its first type
+  params:set("scrub_friction", 50)
+  fling(context, S, 0.1, 0.3)
+  context.clock.run_for(0.08 + 0.001)
+  local rate = positions.scrub_rate(1)
+  assert_true(rate ~= 0, "gliding")
+  positions.hold_scan(1, true, "grid:1")
+  local phase = S.lib.playheads.phase(1)
+  context.clear_engine_calls()
+  params:set("v1_type", 2)
+  assert_equal(#context.calls_named("setVoiceType"), 1, "the type edit")
+  for _, name in ipairs({"scrubRate", "scanHold"}) do
+    for _, send in ipairs(grain_calls(context, name)) do
+      assert_true(send.voice ~= 0, "the type edit sent " .. name)
+    end
+  end
+  assert_true(positions.scan_held(1), "still held")
+  assert_true(positions.holds_scan(1, "grid:1"), "by its holder")
+  assert_equal(positions.scrub_rate(1), rate, "the glide runs on")
+  assert_near(S.lib.playheads.phase(1), phase, 1e-9, "the playhead kept")
+  context.clock.run_for(0.2)
+  assert_true(positions.scrub_rate(1) ~= 0 and positions.scrub_rate(1) < rate, "the glide decays on")
+  -- a recall that changes the type syncs the voice in full: it resets them
+  recall_scene(1, 0)
+  assert_equal(params:get("v1_type"), 1, "the recall's type")
+  assert_true(not positions.scan_held(1) and not positions.holds_scan(1, "grid:1"), "a recall lets go")
+  assert_equal(positions.scrub_rate(1), 0, "and ends the glide")
+  -- and so does a source switch
+  positions.hold_scan(1, true, "grid:1")
+  params:set("v1_source", S.constants.SOURCE_SYNTH + 2)
+  assert_true(not positions.scan_held(1) and not positions.holds_scan(1, "grid:1"), "a source switch lets go")
+  assert_equal(positions.scrub_rate(1), 0, "and ends the glide")
+end)
+
 -- An error inside the glide's clock never ends it: it is printed once with
 -- its traceback and the glide runs on to its end (#517)
 test("an error inside the glide is printed once and the glide runs on to its end (#517)", function()

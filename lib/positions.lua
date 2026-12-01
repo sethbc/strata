@@ -926,8 +926,10 @@ return function(S)
     end,
     scene_defaults = scene_defaults,
     scene_ranges = scene_ranges,
-    -- a started voice never inherits a glide or a hold
-    sync = function(voice_idx)
+    -- a started voice never inherits a glide or a hold; a type edit's sync
+    -- (reason "type") keeps both, and the holders, as they are (#1289)
+    sync = function(voice_idx, reason)
+      if reason == "type" then return end
       stop_glide_clock(voice_idx)
       turns[voice_idx] = nil
       glide_rate[voice_idx], scan_hold[voice_idx], holders[voice_idx] = 0, false, {}
