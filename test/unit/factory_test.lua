@@ -92,6 +92,46 @@ local function set_params(extra)
   return table.concat(lines, "\n") .. "\n"
 end
 
+-- Voices running exactly those of the list `running`, each toggled as needed
+local function run_voices(running)
+  local S, wanted = local_value("S"), {}
+  for _, voice in ipairs(running) do wanted[voice] = true end
+  for voice = 1, S.constants.NUM_VOICES do
+    if S.voices[voice].active ~= (wanted[voice] == true) then toggle_voice(voice) end
+  end
+end
+
+-- The running voices' numbers, joined ("3 4")
+local function running_voices()
+  local S, list = local_value("S"), {}
+  for voice = 1, S.constants.NUM_VOICES do
+    if S.voices[voice].active then list[#list + 1] = voice end
+  end
+  return table.concat(list, " ")
+end
+
+-- The copy's set.scenes.data made by the script's own save (4.0): a session
+-- of its own captures each slot of `slots` ({[slot] = the voices running})
+-- and writes a PSET, whose scenes side file replaces the set's
+local function write_set_scenes(dir, slots)
+  local builder = load_strata(); finish_startup(builder)
+  for slot, running in pairs(slots) do
+    run_voices(running)
+    capture_scene(slot)
+  end
+  params:write(builder.data_dir .. "set-scenes.pset")
+  write_set_file(dir, "set.scenes.data", assert(file_text(builder.data_dir .. "set-scenes.scenes.data")))
+  cleanup()
+end
+
+-- The player's own scene 1, voice 5 alone, then voices 1 and 2 running as
+-- the start leaves them: a recall of the player's table shows
+local function player_scene()
+  run_voices({ 5 })
+  capture_scene(1)
+  run_voices({ 1, 2 })
+end
+
 -- The samples.data entry's settings of path, or nil
 local function stored_settings(context, path)
   context.clock.run_for(0.11)  -- the store's write waits 0.1 s
@@ -145,6 +185,16 @@ test("every rig group's params are rig, and no other Strata param is", function(
     "seq_follow_transport", "tapeloop_level", "crow_out1_source" }) do
     assert_equal(factory().is_rig(id), true, id .. " is rig")
   end
+end)
+
+-- 4.0: the loader's test for a param a set may set is the module's, so the
+-- packer asks the loader and cannot drift from it
+test("sound_param is the loader's test", function()
+  load_strata()
+  assert_equal(factory().sound_param(params:lookup_param("v1_amp")), true)
+  assert_equal(factory().sound_param(params:lookup_param("delay_clear")), false)  -- a trigger
+  assert_equal(factory().sound_param(params:lookup_param("tempo")), false, "a rig param")
+  assert_equal(factory().sound_param(nil), false, "no param")
 end)
 
 -- A value of param other than its load default, or nil: a control's at a
@@ -556,6 +606,139 @@ test("a load during a scene fade ends the fade first: the set's sound stays", fu
   end
 end)
 
+-- 4.0 (design section 2): a load ends by recalling the set's lowest-numbered
+-- scene, at once and directly, after the side files and before the marker
+test("a load ends by recalling the set's lowest-numbered scene", function()
+  local context, S = session({ prepare = function(dir) write_set_scenes(dir, { [2] = { 3 }, [5] = { 4, 6 } }) end })
+  player_scene()
+  assert_equal(running_voices(), "1 2", "the session starts with voices 1 and 2 running")
+  local real, marked_at_recall = recall_scene, "no recall"
+  recall_scene = function(...)
+    marked_at_recall = marked(context)
+    return real(...)
+  end
+  local ok, why = pcall(function() assert_true(factory().load("dusk")); run_load(context) end)
+  recall_scene = real
+  assert_true(ok, tostring(why))
+  assert_equal(S.voices[3].active, true, "scene 2's voice runs")
+  assert_equal(S.voices[1].active, false, "a voice scene 2 stops is stopped")
+  assert_equal(running_voices(), "3", "scene 2's voices alone")
+  assert_equal(S.current_scene, 2, "scene 2 is current")
+  assert_equal(marked_at_recall, nil, "the recall comes before the marker")
+  assert_equal(marker(context).loaded.dusk, 1, "the load is marked after the recall")
+end)
+
+test("the recall is not deferred by quantize_actions", function()
+  -- the set's set.params holds "quantize_actions": 3 (bar): it is a sound
+  -- param, so a value set before the load would be reset to off by the load
+  -- itself and the test could not fail
+  local context, S = session({ prepare = function(dir)
+    write_set_file(dir, "set.params", set_params({ '"quantize_actions": 3' }))
+    write_set_scenes(dir, { [2] = { 3 } })
+  end })
+  player_scene()
+  assert_true(factory().load("dusk")); run_load(context)
+  assert_equal(params:get("quantize_actions"), 3, "the set's bar quantize")
+  assert_equal(S.voices[3].active, true, "recalled when the load ends, not at the next bar")
+  assert_equal(running_voices(), "3")
+end)
+
+test("a set with no populated scene recalls nothing and loads as before", function()
+  local context, S = session()
+  player_scene()
+  assert_true(factory().load("dusk")); run_load(context)
+  assert_equal(S.scenes[1].populated, false, "the set's scenes, all empty, are taken")
+  assert_equal(running_voices(), "1 2", "no voice started or stopped")
+  assert_near(params:get("v1_grain_size"), 0.31, 1e-9, "the set's sound")
+  assert_equal(marked(context), 1, "the load is marked")
+end)
+
+test("a set whose scenes file is missing or skipped never recalls the player's scene", function()
+  for _, case in ipairs({ { why = "no set.scenes.data" }, { why = "an unusable one", text = "garbage" } }) do
+    local context, S = session({ prepare = function(dir)
+      if case.text then write_set_file(dir, "set.scenes.data", case.text)
+      else os.remove(dir .. "factory/dusk/set.scenes.data") end
+    end })
+    player_scene()
+    assert_true(factory().load("dusk")); run_load(context)
+    assert_equal(S.scenes[1].populated, true, case.why .. ": the player's scene 1 is still in S.scenes")
+    assert_equal(S.voices[5].active, false, case.why .. ": voice 5 as it was before the load")
+    assert_equal(running_voices(), "1 2", case.why .. ": no voice started or stopped")
+    assert_equal(marked(context), 1, case.why .. ": the set is still marked")
+  end
+end)
+
+test("a recall that raises leaves the set unmarked", function()
+  local context, S = session({ prepare = function(dir) write_set_scenes(dir, { [2] = { 3 } }) end })
+  local real, calls = recall_scene, 0
+  recall_scene = function()
+    calls = calls + 1
+    error("a probe's failing recall")
+  end
+  local ok, why = pcall(function() assert_true(factory().load("dusk")); run_load(context) end)
+  recall_scene = real
+  assert_true(ok, tostring(why))
+  assert_equal(calls, 1, "the load recalled once")
+  local errors = context.clock.take_errors()
+  assert_equal(#errors, 1, "the load's clock raised once")
+  assert_true(errors[1]:find("a probe's failing recall", 1, true) ~= nil, errors[1])
+  assert_equal(S.factory_clock, nil, "the clock is gone")
+  assert_equal(marker(context).loaded.dusk, nil)
+end)
+
+-- Review Focus 1: the load cancels a running fade (#859) and its own recall
+-- is instant, so no fade runs after it and none lands later
+test("a load during a running fade ends on the set's scene with no fade running", function()
+  local context, S = session({ prepare = function(dir) write_set_scenes(dir, { [2] = { 3 } }) end })
+  player_scene()
+  recall_scene(1, 60)
+  context.clock.run_for(2)
+  assert_true(S.scene_transition_active, "a fade to the player's scene runs")
+  assert_true(factory().load("dusk")); run_load(context)
+  assert_true(not S.scene_transition_active, "no fade runs after the load")
+  assert_equal(running_voices(), "3", "the set's scene")
+  assert_equal(S.current_scene, 2)
+  context.clock.run_for(70)
+  assert_equal(running_voices(), "3", "nothing lands later")
+  assert_equal(S.current_scene, 2, "the set's scene is still current")
+end)
+
+-- Review Focus 2: a load is the same whatever plays before it
+test("the same set loaded twice ends the same and marks once", function()
+  local context, S = session({ prepare = function(dir) write_set_scenes(dir, { [2] = { 3 }, [5] = { 4, 6 } }) end })
+  player_scene()
+  assert_true(factory().load("dusk")); run_load(context)
+  local first = running_voices()
+  assert_equal(first, "3")
+  run_voices({ 1, 7 })
+  assert_true(factory().load("dusk")); run_load(context)
+  assert_equal(running_voices(), first, "the second load ends as the first")
+  assert_equal(S.current_scene, 2)
+  local count = 0
+  for _ in pairs(marker(context).loaded) do count = count + 1 end
+  assert_equal(count, 1, "one set marked")
+  assert_equal(marked(context), 1, "at its version")
+end)
+
+-- The params are applied before the scenes are read; the sequencer's first
+-- pass waits a tick, so it moves from the set's scenes after the load's own
+-- recall, never from the player's old ones (a pin: this holds before 4.0)
+test("a set that turns the scene sequencer on moves first from its own first scene", function()
+  local context, S = session({ prepare = function(dir)
+    write_set_file(dir, "set.params", set_params({ '"scene_sequencer_enabled": 1' }))
+    write_set_scenes(dir, { [2] = { 3 } })
+  end })
+  for slot = 1, 4 do
+    run_voices({ 4 + slot % 3 })
+    capture_scene(slot)
+  end
+  run_voices({ 1, 2 })
+  assert_true(factory().load("dusk")); run_load(context)
+  assert_equal(params:get("scene_sequencer_enabled"), 1, "the set's sequencer is on")
+  context.clock.advance()
+  assert_equal(running_voices(), "3", "the set's scene's voices, never the player's")
+end)
+
 test("audio installs once; a new version installs beside the old", function()
   local context, _, dir = session()
   assert_true(factory().load("dusk")); run_load(context)
@@ -899,6 +1082,53 @@ test("a start that finds pending runs that load again, though a scenes file now 
   assert_true(wrote["drone.wav.part"] and wrote["pad.wav.part"], "the other two copied")
   assert_equal(marker(context).pending, nil, "pending cleared at its end")
   assert_equal(marked(context), 1)
+end)
+
+-- 4.0 (design section 2): the start-up's own voice starts stand down for a
+-- first-run load, so the voices running one second in are the first scene's
+test("after a first run the voices running one second in are the first scene's", function()
+  local context = session({ first_run = true, unstarted = true, prepare = function(dir)
+    write_set_scenes(dir, { [1] = { 3, 4 } })
+  end })
+  assert_equal(factory().first_run(), "loading", "the first run's load runs")
+  context.clock.run_for(1)
+  local S = local_value("S")
+  for v = 1, S.constants.NUM_VOICES do assert_equal(S.voices[v].active, v == 3 or v == 4, "voice " .. v) end
+  assert_equal(factory().first_run(), "recalled")
+  assert_equal(STARTUP.clock, nil, "the start-up clock has ended")
+end)
+
+test("a first run whose set cannot load starts voices 1 and 2 as before", function()
+  local context = session({ first_run = true, unstarted = true, prepare = function(dir)
+    os.remove(dir .. "factory/dusk/set.params")
+  end })
+  context.clock.run_for(1)
+  local S = local_value("S")
+  assert_equal(S.voices[1].active, true); assert_equal(S.voices[2].active, true)
+  assert_equal(factory().first_run(), "failed")
+end)
+
+-- a pin: the voices start as before 4.0
+test("a start with no first run reports none and starts voices 1 and 2", function()
+  local context = session({ unstarted = true })
+  context.clock.run_for(1)
+  assert_equal(running_voices(), "1 2")
+  assert_equal(factory().first_run(), "none")
+end)
+
+test("a start that finds the marker's pending set waits for its load as a first run does", function()
+  local first = load_strata()
+  cleanup()
+  util.make_dir(first.data_dir .. "strata/")
+  write_text(first.data_dir .. "strata/factory.data", h.tabutil_text({ version = 1, pending = "dusk", loaded = {} }))
+  local context = session({ first_run = true, unstarted = true, data_subdir = folder_of(first), prepare = function(dir)
+    write_set_scenes(dir, { [1] = { 3, 4 } })
+  end })
+  assert_equal(factory().first_run(), "loading", "the pending load runs")
+  context.clock.run_for(1)
+  assert_equal(running_voices(), "3 4", "one second in, the set's scene's voices")
+  assert_equal(factory().first_run(), "recalled")
+  assert_equal(marker(context).pending, nil, "pending cleared")
 end)
 
 test("a player whose scenes file was found gets loaded = {} and no load", function()

@@ -227,11 +227,19 @@ S.register_start(S.constants.START_ORDER.e1_settings, function()
   norns.enc.sens(1, E1_TICKS_PER_PAGE)
 end)
 
--- Start with the first two voices: voice 1 at once, voice 2 later
+-- Start with the first two voices: voice 1 at once, voice 2 later. A
+-- first-run load (4.0) is waited for a frame at a time; one that ended by
+-- recalling its set's scene starts no voice
 S.register_start(S.constants.START_ORDER.startup_clock, function()
   cancel_startup_clock()
   STARTUP.clock = clock.run(function()
-    toggle_voice(1)
+    while S.lib.factory.first_run() == "loading" do clock.sleep(1 / UI_PAGES.FRAMES_PER_SECOND) end
+    if S.lib.factory.first_run() == "recalled" then
+      STARTUP.clock = nil
+      return
+    end
+    -- toggle_voice toggles: leave voice 1 alone if something started it while a load ran
+    if not S.voices[1].active then toggle_voice(1) end
     clock.sleep(STARTUP.voice_delay_seconds)
     STARTUP.clock = nil
     -- toggle_voice toggles: leave voice 2 alone if a MIDI note or grid press started it meanwhile

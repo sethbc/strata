@@ -8,13 +8,16 @@
 -- (S.lib.scenes.back_up_live), the sound params set from set.params in menu
 -- order (a rig param's line, FACTORY.rig, and norns' own refused; a sound
 -- param without a line to its load default), the side files read through
--- their PSET hooks inside S.lib.side_files.read_only, the set's name flashed
+-- their PSET hooks inside S.lib.side_files.read_only, the set's first
+-- populated scene recalled at once (4.0; only when the read took the set's
+-- scenes), the set's name flashed
 -- and factory.data (the marker: the sets loaded, by version, and a first
--- run's pending set) written. The start step runs a first run's load; the
+-- run's pending set) written. The start step runs a first run's load (its
+-- outcome is first_run(), which the start-up clock waits on); the
 -- cleanup step cancels the clock and closes the list; SETUP's factory sets row opens the list
 -- (a modal owner). Fields of this module's table: FACTORY, sets, load,
--- loading, parse_params, is_rig, open_list, close_list, is_open. See
--- docs/notes/lua/factory.md.
+-- loading, first_run, parse_params, is_rig, sound_param, open_list,
+-- close_list, is_open. See docs/notes/lua/factory.md.
 
 return function(S)
   local M = {}
@@ -314,13 +317,14 @@ return function(S)
 
   -- Whether a param may take a set's line or its load default: a Strata
   -- record param that is not rig, is saved and is no trigger, separator or
-  -- group
+  -- group (a field, 4.0: the packer asks the loader)
   local function sound_param(param)
     if param == nil or M.is_rig(param.id) or param.save == false then return false end
     if param.t == params.tSEPARATOR or param.t == params.tGROUP or param.t == params.tTRIGGER then return false end
     if param.t == params.tBINARY and param.behavior == "trigger" then return false end
     return true
   end
+  M.sound_param = sound_param
 
   -- A line's value for param, as norns' read takes it, or nil and why: a
   -- text param the text; a file param its file in the install folder
@@ -401,7 +405,23 @@ return function(S)
     end)
   end
 
-  -- Step 6: a whole load is marked (loaded[key] = its version, pending
+  -- Step 6 (4.0): when this load's read replaced the scenes (take_scenes
+  -- puts a new table in S.scenes; a missing or skipped file leaves the
+  -- player's, which are never recalled), the lowest-numbered populated one
+  -- recalled at once and directly, never through the action quantizer.
+  -- Whether that scene is now current
+  local function recall_first_scene(scenes_before)
+    if S.scenes == scenes_before then return false end
+    for slot = 1, S.constants.NUM_SCENES do
+      if S.scenes[slot].populated then
+        recall_scene(slot, 0)
+        return S.current_scene == slot
+      end
+    end
+    return false
+  end
+
+  -- Step 7: a whole load is marked (loaded[key] = its version, pending
   -- cleared), the name flashed
   local function finish(set)
     local marker = read_marker()
@@ -436,23 +456,35 @@ return function(S)
     -- from here the live file is set aside: whatever the rest does (the
     -- set's scenes taken or not, a step that raises), the scenes in memory
     -- are written back before the step ends
+    local recalled
     local ran, failure = pcall(function()
       -- step 4 begins: a running scene fade ends where it is, so none of
       -- its later steps or its landing sets params over the set's (#859)
       cancel_scene_transition()
       apply_params(set, lines, installed, missing)
+      local scenes_before = S.scenes
       read_side_files(set)
+      recalled = recall_first_scene(scenes_before)
     end)
     S.lib.scenes.autosave()
     if not ran then error(failure, 0) end
     finish(set)
+    return recalled
   end
 
   function M.loading() return S.factory_clock ~= nil end
 
+  -- What this start's first-run load did (4.0): "none" (the start began
+  -- none), "loading" (until its clock ends), "recalled" (it ended by
+  -- recalling a scene) or "failed" (it ended any other way). The start-up
+  -- clock waits on it (strata.lua)
+  local first_run = "none"
+  function M.first_run() return first_run end
+
   -- Load the set key: true, or false and why ("loading": one runs; "no
-  -- set": the index lists none of that key; "unreadable": its files)
-  function M.load(key)
+  -- set": the index lists none of that key; "unreadable": its files).
+  -- on_end (the first run's) is told whether the load ended by a recall
+  local function start_load(key, on_end)
     if S.factory_clock then return false, "loading" end
     if not is_key(key) then return false, "no set" end
     local set = find_set(read_index(), key)
@@ -469,11 +501,23 @@ return function(S)
     end
     local lines = M.parse_params(text)
     S.factory_clock = clock.run(function()
-      local ran, failure = pcall(run_load, set, files, lines)
+      local ran, outcome = pcall(run_load, set, files, lines)
       S.factory_clock = nil
-      if not ran then error(failure, 0) end
+      if on_end then on_end(ran and outcome == true) end
+      if not ran then error(outcome, 0) end
     end)
     return true
+  end
+
+  function M.load(key) return start_load(key) end
+
+  -- The first run's load (or a pending one's): "loading" before it starts,
+  -- its outcome when its clock ends, "failed" when load refuses it
+  local function load_first_run(key)
+    first_run = "loading"
+    local started = start_load(key, function(recalled) first_run = recalled and "recalled" or "failed" end)
+    if not started then first_run = "failed" end
+    return started
   end
 
   -- cleanup()'s step: the load's clock canceled where it is (a copy cut
@@ -505,7 +549,7 @@ return function(S)
     local marker, found = read_marker()
     if not marker then return end
     if marker.pending and find_set(index, marker.pending) then
-      if not M.load(marker.pending) then write_marker({loaded = marker.loaded}) end
+      if not load_first_run(marker.pending) then write_marker({loaded = marker.loaded}) end
       return
     end
     if found then
@@ -513,7 +557,7 @@ return function(S)
       return
     end
     if S.scene_file.start_outcome == "missing" and index.first_run then
-      if write_marker({pending = index.first_run, loaded = {}}) and not M.load(index.first_run) then
+      if write_marker({pending = index.first_run, loaded = {}}) and not load_first_run(index.first_run) then
         write_marker({loaded = {}})
       end
       return
