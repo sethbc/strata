@@ -1,0 +1,2 @@
+### Fixed
+- The karplus voice no longer leaves a DC offset in its output (#1345): each pluck's mean stayed in the string for the whole decay, eating headroom, pushing the standard tier's reverb into the master limiter, leaning panned scenes and making a level meter read the string louder than it sounds. The string's tone, decay, plucks and loudness are unchanged (its lowest note, 20 Hz, is 1.2 dB softer; nothing from 30 Hz up changes by more than 0.3 dB).
