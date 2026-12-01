@@ -2897,13 +2897,13 @@ end
 -- (a command of its own, to run in the background). The setup clears the
 -- caller's areas and one-sclang settings (one exported while working on an
 -- area must not change what the tests see); `environment` holds the run's
--- own assignments
+-- own assignments; `tmpdir` is its TMPDIR (default root)
 local RUNNER_CALLER_SETTINGS = "unset STRATA_ENGINE_CHECK_AREAS STRATA_ENGINE_CHECK_ONE_SCLANG && "
-local function runner_command(root, checkout, environment, timeout, norns_dir)
+local function runner_command(root, checkout, environment, timeout, norns_dir, tmpdir)
   local shell_quote = h.shell_quote
   return "cd " .. shell_quote(checkout) .. " && " .. RUNNER_CALLER_SETTINGS,
     environment .. " PATH=" .. shell_quote(root .. "/bin") .. " SCLANG=" .. shell_quote(root .. "/sclang")
-    .. " ENGINE_CHECK_TIMEOUT=" .. (timeout or 30) .. " TMPDIR=" .. shell_quote(root)
+    .. " ENGINE_CHECK_TIMEOUT=" .. (timeout or 30) .. " TMPDIR=" .. shell_quote(tmpdir or root)
     .. " STRATA_SC_PORT=57399 /bin/sh test/run_engine_check.sh " .. shell_quote(norns_dir or (root .. "/norns")) .. " 2>&1"
 end
 
@@ -3077,7 +3077,7 @@ local function runner_checkout(name, shards, lister)
 end
 
 -- Runs the runner (from options.checkout, else the repository, with
--- options.environment) against a fake sclang: "#!/bin/sh", then
+-- options.environment and TMPDIR options.tmpdir) against a fake sclang: "#!/bin/sh", then
 -- options.body(root, quoted), where quoted(file) is root/file shell-quoted.
 -- With options.driver the runner runs in the background, its PID in
 -- root/runner.pid, while that shell runs ($runner is the PID), then is
@@ -3088,7 +3088,7 @@ local function run_fake_runner(name, options)
   local function quoted(file) return shell_quote(root .. "/" .. file) end
   h.write_text(root .. "/sclang", "#!/bin/sh\n" .. table.concat(options.body(root, quoted), "\n") .. "\n")
   os.execute("chmod +x " .. quoted("sclang"))
-  local setup, runner = runner_command(root, options.checkout or repo_root, options.environment or "", nil, options.norns_dir)
+  local setup, runner = runner_command(root, options.checkout or repo_root, options.environment or "", nil, options.norns_dir, options.tmpdir)
   local run = setup .. runner .. "; echo exit=$?"
   if options.driver then
     run = setup .. "( " .. runner .. " & runner=$!; echo $runner > " .. quoted("runner.pid") .. "; "
@@ -3114,6 +3114,24 @@ test("the engine runner resolves a relative norns checkout before starting sclan
     assert_true(output:find("exit=0", 1, true), output)
   end
   h.remove_tree(checkout)
+end)
+
+-- #1305: a relative TMPDIR is resolved from the caller's directory, so the
+-- sclang started inside the work folder still finds its config, and the
+-- folder is removed after the run
+test("the engine runner resolves a relative TMPDIR before starting sclang (#1305)", function()
+  local checkout = runner_checkout("relative-tmpdir")
+  os.execute("mkdir -p " .. h.shell_quote(checkout .. "/tmp"))
+  local output = run_fake_runner("relative-tmpdir", { checkout = checkout, tmpdir = "tmp",
+    environment = "CDPATH=. STRATA_ENGINE_CHECK_AREAS=structure", body = function()
+      return { [[if [ "$1" = -l ] && [ -f "$2" ]; then echo "ENGINE CHECK PASSED"; else echo "FAIL no config at $2"; exit 1; fi]] }
+    end })
+  assert_true(output:find("exit=0", 1, true), output)
+  local listing = io.popen("ls -A " .. h.shell_quote(checkout .. "/tmp"))
+  local left = listing:read("*a")
+  listing:close()
+  h.remove_tree(checkout)
+  assert_equal(left, "", "no work folder is left behind: " .. output)
 end)
 
 -- The fake sclang records its areas (calls.txt) and whether two ran at
