@@ -12,7 +12,7 @@ The stubs mirror the real norns libraries (`~/src/norns/lua`), so check behavior
 
 ### Print
 
-After a quiet load (`h.load_strata` always is) `print` is the stubs': it appends each line to `context.printed` (and notes script errors). A tool or scratch script that loads Strata writes with `io.write` or `io.stderr:write`, never `print`. Past `PRINTED_LINES_MAX` (100000) lines it raises an error naming the loop and appends nothing (#1321).
+After `h.load_strata` (every harness load is quiet) `print` is the stubs': it appends each line to `context.printed` (and notes script errors). A tool or scratch script that loads Strata writes with `io.write` or `io.stderr:write`, never `print`. Past `PRINTED_LINES_MAX` (100000) lines it raises an error naming the loop and appends nothing (#1321).
 
 ### Params
 
