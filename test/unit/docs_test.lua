@@ -4308,6 +4308,29 @@ test("params.md names every Strata group in menu order and every param of a voic
   assert_true(checked >= 7 * 40, "every voice's params were checked, " .. checked)
 end)
 
+-- MAIN's user page lists each voice type's main parameter, in type order,
+-- with the label the screen draws (the record's main label) (#1341)
+test("main.md lists every voice type's main parameter and its label, in type order (#1341)", function()
+  load_strata()
+  local S = local_value("S")
+  local lines, inside = {}, false
+  for line in (read_repo_file("docs/user/pages/main.md") .. "\n"):gmatch("([^\n]*)\n") do
+    if line:find("The main parameter is:", 1, true) then
+      inside = true
+    elseif inside then
+      local name, label = line:match("^    %- (%a+):.-%(`([%w_]+)`%)%s*$")
+      if not name then break end
+      lines[#lines + 1] = {name = name:lower(), label = label}
+    end
+  end
+  local list = S.lib.types.list()
+  assert_equal(#lines, #list, "one line for each of the voice types")
+  for index, record in ipairs(list) do
+    assert_equal(lines[index] and lines[index].name, record.name, "line " .. index .. "'s type name")
+    assert_equal(lines[index] and lines[index].label, record.main.label, record.name .. "'s main label")
+  end
+end)
+
 -- Each voice type's synthesis params, as the VOICE page, MAIN and
 -- PARAMETERS show them: a table per type (3.8: S.lib.types.list()) under
 -- its bold name, a row per key of its param_order (amp and pan are

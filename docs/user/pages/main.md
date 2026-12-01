@@ -39,6 +39,11 @@ The right column shows the selected voice:
     - Pulse: pulse width (`width`)
     - Karplus: decay time (`decay`)
     - Ring: frequency ratio (`ratio`)
+    - Wave: place in the bank of eight wavetables (`morph`)
+    - Additive: how fast the partials fall away (`tilt`)
+    - Noise: width of the resonances (`q`)
+    - Saw: shape of each saw (`width`)
+    - Formant: scale on both formants (`form`)
     - any voice whose source is a buffer: buffer position (`pos`)
   - a voice whose source is the input or a voice: grain size, grain density and grain pitch (`pitch`, a ratio).
 
