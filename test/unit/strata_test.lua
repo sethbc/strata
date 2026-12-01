@@ -57,6 +57,28 @@ test("init's start-up clock is stored, ends after starting voice 2 and is cancel
   assert_equal(#context.calls_named("voiceOn"), voice_ons, "no voiceOn after cleanup")
 end)
 
+-- 4.0: the start-up clock waits, a frame at a time, while the first run's
+-- load runs (S.lib.factory.first_run() "loading"); after a recall it starts
+-- no voice, after a failure voices 1 and 2 as before
+test("the start-up clock waits for a first-run load and stands down after its recall", function()
+  for _, outcome in ipairs({ "recalled", "failed" }) do
+    local state = "loading"
+    local context = load_strata({ before_init = function()
+      local_value("S").lib.factory.first_run = function() return state end
+    end })
+    local voices = local_value("voices")
+    context.clock.run_for(1)
+    assert_true(not voices[1].active and not voices[2].active, outcome .. ": no voice while the load runs")
+    assert_true(STARTUP.clock ~= nil, outcome .. ": the start-up clock waits")
+    state = outcome
+    context.clock.run_for(0.1)
+    assert_equal(voices[1].active, outcome == "failed", outcome .. ": voice 1")
+    finish_startup(context)
+    assert_equal(voices[2].active, outcome == "failed", outcome .. ": voice 2")
+    assert_equal(STARTUP.clock, nil, outcome .. ": the clock has ended")
+  end
+end)
+
 test("cleanup stops everything and darkens controllers (M9)", function()
   local context = load_strata()
   local grid_device = context.grid.plug(1, 16, 16)

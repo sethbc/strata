@@ -89,7 +89,7 @@ The sequence (`START_ORDER` in `lib/constants.lua`):
 | 112 | join the arpeggiator's shuffle to the LFO clock's step hooks, once (`START_ORDER.arp`; sends nothing) (3.8) | `lib/arp.lua` |
 | 113 | read the voice preset library from data/strata/voices.data (`START_ORDER.voice_presets_load`; missing: an empty library; one it cannot use is set aside, and one that cannot be set aside blocks every write this session) (3.8) | `lib/voice_presets.lua` |
 | 117 | with a factory index in the script's folder (3.8 ships none: then nothing is read further and nothing written), read `factory.data`: a pending set the index lists loads again (a load refused for its files clears `pending`, #847); no marker, no scenes file found at this start (`S.scene_file.start_outcome` `"missing"`) and a first-run set write `{pending = <key>, loaded = {}}` and start its load, not awaited; no marker otherwise writes `{loaded = {}}`; an unusable one is set aside and written afresh (`START_ORDER.factory_first_run`, ruling 51, 3.8) | `lib/factory.lua` |
-| 120 | the start-up clock (below) | `strata.lua` |
+| 120 | the start-up clock (below; it waits for a first-run load, 4.0) | `strata.lua` |
 | 125 | check every global LFO destination's param, then start the LFO clock (`S.lfo_clock`, 48 Hz, 3.4) | `lib/lfos.lua` |
 | 130 | start the frame clock (`start_frame_clock`) | `lib/ui/frame.lua` |
 | 140 | start the peaks read loop (`S.lib.waveforms.read_clock`, one tick per frame) | `lib/waveforms.lua` |
@@ -103,12 +103,17 @@ Adding a step:
 - A new resource gets its start in the module that owns it, at a free order at its place in this sequence (the orders are spaced by 10), next to its cleanup step.
 - The test "init runs every registered start step in today's order" (`test/unit/structure_test.lua`) logs each step's observable effects (engine calls, polls, metros, clocks, devices, files read, redraws, prints). It fails if a step moves, merges with another or is missing. Add the new step and its effects to `start_steps()` there.
 
-The start-up clock starts voice 1 at once and voice 2 `STARTUP.voice_delay_seconds` (0.5 s) later, from a clock (`clock.sleep` works only inside `clock.run`):
+The start-up clock starts voice 1 at once and voice 2 `STARTUP.voice_delay_seconds` (0.5 s) later, from a clock (`clock.sleep` works only inside `clock.run`). A first-run load (step 117, a first run or a pending set) is waited for first, a frame at a time, while `S.lib.factory.first_run()` is `"loading"`; when the load ended by recalling its set's first scene (`"recalled"`) the clock starts no voice, so the voices running one second in are exactly the scene's; otherwise (`"none"`, `"failed"`) it starts voices 1 and 2 as before, each only if nothing started it meanwhile (4.0, `docs/notes/lua/factory.md`):
 
 ```lua
 cancel_startup_clock()
 STARTUP.clock = clock.run(function()
-  toggle_voice(1)
+  while S.lib.factory.first_run() == "loading" do clock.sleep(1 / UI_PAGES.FRAMES_PER_SECOND) end
+  if S.lib.factory.first_run() == "recalled" then
+    STARTUP.clock = nil
+    return
+  end
+  if not S.voices[1].active then toggle_voice(1) end
   clock.sleep(STARTUP.voice_delay_seconds)
   STARTUP.clock = nil
   -- leave voice 2 alone if a MIDI note or grid press started it meanwhile
