@@ -168,12 +168,26 @@ return function(S)
     return phase
   end
 
-  -- Whether a one-shot voice has played out: buf_pos + the phase strictly
-  -- past 1 or below 0, where the engine's level is 0 (exactly 1 sounds)
+  -- #1314: the position a one-shot level reads (the engine's
+  -- fastModPosition, before the phase): buf_pos + the position's half range
+  -- x (the matrix's fast offset on it, as sent: S.engine_param_values under
+  -- lib/matrix.lua's channel key, and a note's position expression as sent,
+  -- note_position, nil for none), clipped to 0-1. The engine LFOs, scatter
+  -- and envelope routes on the position add to it there, which Lua cannot know
+  function M.gate_position(voice_idx, note_position)
+    local destination = S.lib.lfos.FAST_DESTINATIONS.buf_pos
+    local fast = S.engine_param_values["matrix fast " .. voice_idx .. " " .. destination] or 0
+    local offset = S.lib.lfos.LFO.fast_half_ranges[destination] * (fast + (note_position or 0))
+    return util.clamp(engine_param_value(param_id(voice_idx, "buf_pos")) + offset, 0, 1)
+  end
+
+  -- Whether a one-shot voice has played out: its gate position (with the
+  -- own note's position as sent) + the phase strictly past 1 or below 0,
+  -- where the engine's level is 0 (exactly 1 sounds)
   function M.finished(voice_idx)
     if not running_buffer_voice(voice_idx) then return false end
-    local buf_pos, phase, mode = scan_state(voice_idx)
-    local sum = buf_pos + phase
+    local _, phase, mode = scan_state(voice_idx)
+    local sum = M.gate_position(voice_idx, S.lib.notes.sent_position(voice_idx, 1)) + phase
     return mode == MODE.one_shot and (sum > 1 or sum < 0)
   end
 

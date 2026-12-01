@@ -240,8 +240,10 @@ return function(S)
   function M.passes_rate_changed(voice) advance_voice_passes(voice, true) end
 
   -- #1288: a pass ends where the engine's level does (oneShotLevel,
-  -- S.lib.playheads.finished): the voice's buf_pos + the progress strictly
-  -- past 1 or below 0 (exactly 1 sounds)
+  -- S.lib.playheads.finished): the gate position (#1314: buf_pos with the
+  -- matrix's fast offset and the note's own position as sent,
+  -- S.lib.playheads.gate_position) + the progress strictly past 1 or below 0
+  -- (exactly 1 sounds)
   local function reached_end(record, now)
     if record.ends_at then return now >= record.ends_at end
     local pass = record.pass
@@ -252,7 +254,8 @@ return function(S)
       return pass.lifted
     end
     if rate ~= 0 then pass.moved = true end
-    local sum = engine_param_value("v" .. record.voice .. "_buf_pos") + pass.progress
+    local note_position = sent[record.voice][record.slot].position
+    local sum = S.lib.playheads.gate_position(record.voice, note_position) + pass.progress
     return sum > 1 or sum < 0
   end
 
@@ -785,6 +788,13 @@ return function(S)
     end
     release_slot(voice, slot)
     return true
+  end
+
+  -- #1314: the position expression slot of voice last sent (half ranges,
+  -- what the engine's notePos holds), 0 for a bad index
+  function M.sent_position(voice, slot)
+    if not whole_in(voice, 1, NUM_VOICES) or not whole_in(slot, 1, NOTE_SLOTS) then return 0 end
+    return sent[voice][slot].position
   end
 
   -- 3.7: whether a held note of voice plays to its end (hold_to_end)
