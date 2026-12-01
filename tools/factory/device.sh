@@ -22,8 +22,10 @@ usage: tools/factory/device.sh [<host>] <command> ...  (the host, else $STRATA_N
   pull <pset number> <out dir>      a PSET's files to <out dir>/data/, its audio to <out dir>/audio/
   run lua|sc [--wait <s>] <text>    a line to matron (5555) or sclang (5556), the reply printed
   run lua|sc [--wait <s>] --file <path>
-  set-aside                         dust/data/strata renamed to dust/data/strata-kept-<YYYY-MM-DD>
-  restore                           a first run's dust/data/strata removed, the kept folder renamed back
+  set-aside                         the script ended, dust/data/strata renamed to dust/data/strata-kept-<YYYY-MM-DD>
+  restore [--kept <YYYY-MM-DD> [--yes]]
+                                    the script ended, a first run's dust/data/strata removed, today's
+                                    kept folder renamed back (an earlier day's only when named, with --yes)
 EOF
   exit 2
 }
@@ -40,10 +42,18 @@ repo=$(cd "$here/../.." && pwd)
 # runs a first run on the test stubs for a minute, then its cleanup, and
 # requires restore to accept every name it finds; notes.data and
 # performance.data a probe saw too, and pset-last.txt and strata.pmap are
-# norns' own. Files, then folders (a folder's own contents are files too)
+# norns' own. The peaks files buf1.peaks to buf8.peaks are added by hand
+# too: the engine writes them (StrataWaveform.sc) and rebuilds each at
+# every load into its slot, so they hold nothing of the player's. Files,
+# then folders (a folder's own contents are files too)
 FIRST_RUN_FILES="scenes.data factory.data samples.data buffers.data gestures.data io.data macros.data matrix.data
-  sequences.data notes.data performance.data performance_active.data pset-last.txt strata.pmap"
+  sequences.data notes.data performance.data performance_active.data pset-last.txt strata.pmap
+  buf1.peaks buf2.peaks buf3.peaks buf4.peaks buf5.peaks buf6.peaks buf7.peaks buf8.peaks"
 FIRST_RUN_FOLDERS="tunings"
+# matron's answer to the clear, and the seconds the clear may take (the
+# script's cleanup writes its files)
+CLEAR_MARK="strata-device: script="
+CLEAR_SECONDS=30
 
 is_command() {
   case $1 in push | restart | pull | run | set-aside | restore) return 0 ;; esac
@@ -115,15 +125,17 @@ make_work() {
 # test/unit/structure_test.lua): mirror <source> <target> [rsync options]
 # makes the folder target hold exactly what source holds, deleting whatever
 # else it held. target is push's dust/code/strata or its factory/, a pushed
-# draft's installed audio dust/audio/strata/factory/<key>-<version>, the
-# first run's dust/data/strata, or this run's own scratch folder; any other
-# is an error
+# draft's installed audio dust/audio/strata/factory/<key>-<version>, or
+# this run's own scratch folder; any other is an error, and so is a source
+# that is not a named folder (an empty name would make it /)
 mirror() {
   source=$1
   target=$2
   shift 2
+  case $source in '' | / | *:*) die "refusing to mirror from '$source'" ;; esac
+  [ -d "$source" ] || die "refusing to mirror from $source: not a folder"
   case $target in
-    "we@$host:dust/code/strata" | "we@$host:dust/code/strata/factory" | "we@$host:dust/data/strata") ;;
+    "we@$host:dust/code/strata" | "we@$host:dust/code/strata/factory") ;;
     "we@$host:dust/audio/strata/factory/"*)
       name=${target#"we@$host:dust/audio/strata/factory/"}
       case $name in '' | */* | . | ..) die "refusing to delete $target" ;; esac
@@ -136,9 +148,36 @@ mirror() {
   rsync -rlpt --delete "$@" -- "$source/" "$target/"
 }
 
-# A remote folder's presence: yes or nothing
+# A remote folder's presence: yes or no; an error (a failed ssh, any other
+# answer) ends the script, naming the folder
 remote_folder() {
-  remote "if [ -d $(q "$1") ]; then echo yes; fi"
+  answer=$(remote "if [ -d $(q "$1") ]; then echo yes; else echo no; fi") || answer=""
+  case $answer in
+    yes | no) printf '%s\n' "$answer" ;;
+    *) die "could not ask the device whether $1 is there" ;;
+  esac
+}
+
+# A path on the workstation rsync is given: one holding a colon would be
+# read as host:path
+check_local() {
+  case $1 in *:*) die "refusing $1: a path holding a colon, which rsync reads as a host" ;; esac
+}
+
+# The running script ended through matron's REPL, so its cleanup writes into
+# the folder it was loaded from and nothing writes after: norns.script.clear()
+# and then matron's norns.state.name, which must be none. A REPL that does
+# not answer, or a script still loaded, ends the script before anything is
+# touched
+end_script() {
+  answer=$(python3 "$here/repl.py" "$host" 5555 lua --wait "$CLEAR_SECONDS" --until "$CLEAR_MARK" \
+    "--text=norns.script.clear(); print(\"strata-device: \" .. \"script=\" .. tostring(norns.state.name))" 2>&1) || true
+  loaded=$(printf '%s\n' "$answer" | sed -n "s/^$CLEAR_MARK//p" | tail -n 1)
+  case $loaded in
+    none) echo "the running script ended (norns.script.clear())" ;;
+    '') die "matron's REPL did not answer the clear within $CLEAR_SECONDS s; nothing was touched" ;;
+    *) die "a script is still loaded after the clear ($loaded); nothing was touched" ;;
+  esac
 }
 
 # The sets an index.data lists, "<key> <version>" a line (data_files'
@@ -169,6 +208,7 @@ push() {
   esac
   sets=""
   if [ -n "$drafts" ]; then
+    check_local "$drafts"
     [ -f "$drafts/index.data" ] || die "no index.data in $drafts"
     sets=$(index_sets "$drafts/index.data")
     [ -n "$sets" ] || die "$drafts/index.data lists no set"
@@ -194,9 +234,10 @@ EOF
   if [ -n "$sets" ]; then
     while read -r key version <&3; do
       installed="dust/audio/strata/factory/$key-$version"
-      if [ "$(remote_folder "$installed")" = yes ]; then
+      there=$(remote_folder "$installed") || die "the installed copy $installed may be stale: remove it before loading the set"
+      if [ "$there" = yes ]; then
         mirror "$empty" "we@$host:$installed"
-        remote "rmdir -- $(q "$installed")"
+        remote "rmdir -- $(q "$installed")" || die "could not remove the emptied $installed"
         echo "removed the installed copy $installed"
       fi
     done 3<< EOF
@@ -226,6 +267,7 @@ pull() {
   files="$base.pset $base.scenes.data $base.macros.data $base.matrix.data $base.gestures.data $base.sequences.data
     dust/data/strata/samples.data dust/data/strata/buffers.data dust/data/strata/performance_active.data"
   for file in $files; do check_path "$file"; done
+  check_local "$out"
   if [ -e "$out/data" ] || [ -e "$out/audio" ]; then die "$out already holds data/ or audio/: pull into a new folder"; fi
   mkdir -p "$out/data" "$out/audio"
   for file in $files; do
@@ -296,11 +338,30 @@ set_aside() {
   kept="dust/data/strata-kept-$(date +%Y-%m-%d)"
   check_path dust/data/strata
   check_path "$kept"
-  found=$(kept_folders)
+  found=$(kept_folders) || die "could not list the kept folders on the device; nothing was set aside"
   [ -z "$found" ] || die "a kept folder exists already: $found (restore it first)"
-  [ "$(remote_folder dust/data/strata)" = yes ] || die "no dust/data/strata to set aside"
-  remote "if [ -e $(q "$kept") ]; then exit 1; fi; mv -- dust/data/strata $(q "$kept")"
+  there=$(remote_folder dust/data/strata) || exit 1
+  [ "$there" = yes ] || die "no dust/data/strata to set aside"
+  end_script
+  remote "if [ -e $(q "$kept") ]; then exit 1; fi; mv -- dust/data/strata $(q "$kept")" ||
+    die "could not rename dust/data/strata to $kept; nothing was set aside"
   echo "dust/data/strata set aside as $kept; run restore before the session ends"
+}
+
+# A date as set-aside names a kept folder: YYYY-MM-DD
+check_date() {
+  case $1 in
+    [0-9][0-9][0-9][0-9]-0[1-9]-0[1-9] | [0-9][0-9][0-9][0-9]-0[1-9]-[12][0-9] | [0-9][0-9][0-9][0-9]-0[1-9]-3[01]) ;;
+    [0-9][0-9][0-9][0-9]-1[0-2]-0[1-9] | [0-9][0-9][0-9][0-9]-1[0-2]-[12][0-9] | [0-9][0-9][0-9][0-9]-1[0-2]-3[01]) ;;
+    *) die "not a date (YYYY-MM-DD): $1" ;;
+  esac
+}
+
+# A failure of restore after it began to change things: what happened, and
+# that the kept folder still holds the data set aside
+restore_failed() {
+  printf 'device.sh: restore stopped: %s\n%s still holds the data set aside; run restore again.\n' "$1" "$kept" >&2
+  exit 1
 }
 
 # Whether "<type> <name>" (find's %y %P) is something a first run writes
@@ -318,19 +379,54 @@ first_run_entry() {
   return 1
 }
 
-# restore
+# restore [--kept <YYYY-MM-DD> [--yes]]
 restore() {
-  [ $# -eq 0 ] || usage
-  found=$(kept_folders)
+  named=""
+  confirmed=""
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --kept)
+        [ $# -ge 2 ] || usage
+        named=$2
+        shift 2
+        ;;
+      --yes)
+        confirmed=yes
+        shift
+        ;;
+      *) usage ;;
+    esac
+  done
+  if [ -n "$confirmed" ] && [ -z "$named" ]; then usage; fi
+  if [ -n "$named" ]; then check_date "$named"; fi
+  kept=""
+  found=$(kept_folders) || die "could not list the kept folders on the device; nothing was touched"
   [ -n "$found" ] || die "nothing was set aside: no dust/data/strata-kept-* folder"
-  case $found in *"$newline"*) die "more than one kept folder: $found" ;; esac
+  case $found in *"$newline"*) die "more than one kept folder, so none was restored: $found" ;; esac
+  check_path "$found"
+  date=${found#dust/data/strata-kept-}
+  [ "$found" != "$date" ] || die "not a kept folder: $found"
+  if [ -n "$named" ] && [ "$named" != "$date" ]; then die "no kept folder of $named: the kept folder is $found"; fi
   kept=$found
-  check_path "$kept"
-  case $kept in dust/data/strata-kept-*) ;; *) die "not a kept folder: $kept" ;; esac
-  listing=$(remote 'if [ -d dust/data/strata ]; then cd dust/data/strata && find . -mindepth 1 -printf "%y %P\n"; fi')
+  if [ "$date" != "$(date +%Y-%m-%d)" ]; then
+    if [ -z "$named" ]; then
+      die "$kept was set aside on $date, not today, so dust/data/strata may hold the player's own files since; nothing was touched. To restore it anyway: restore --kept $date"
+    fi
+    echo "dust/data/strata now holds (modified, name):"
+    remote 'if [ -d dust/data/strata ]; then cd dust/data/strata && find . -mindepth 1 -printf "  %TY-%Tm-%Td %TH:%TM  %P\n"; fi' ||
+      die "could not list dust/data/strata; nothing was touched"
+    if [ -z "$confirmed" ]; then
+      die "$kept is from $date, not today: add --yes to remove what is listed above and rename $kept back; nothing was touched"
+    fi
+  fi
+  end_script
+  listing=$(remote 'if [ -d dust/data/strata ]; then echo present; cd dust/data/strata && find . -mindepth 1 -printf "%y %P\n"; fi') ||
+    die "could not list dust/data/strata; nothing was touched"
   if [ -n "$listing" ]; then
+    listing=$(printf '%s\n' "$listing" | sed '1d')
     extra=""
     while IFS= read -r entry <&3; do
+      [ -n "$entry" ] || continue
       first_run_entry "$entry" || extra="$extra  ${entry#* }$newline"
     done 3<< EOF
 $listing
@@ -347,11 +443,25 @@ EOF
     fi
     echo "removing the first run's dust/data/strata, which holds:"
     printf '%s\n' "$listing" | sed 's/^[a-z] /  /'
-    make_work
-    mirror "$empty" "we@$host:dust/data/strata"
-    remote "rmdir -- dust/data/strata"
+    # by name, in one command: a file written since the listing is no name
+    # of the list, so it stays and the last rmdir fails
+    removal="set -e"
+    for name in $FIRST_RUN_FILES; do
+      path=$(q "dust/data/strata/$name")
+      removal="$removal; if [ -f $path ]; then rm -f -- $path; fi"
+    done
+    for name in $FIRST_RUN_FOLDERS; do
+      path=$(q "dust/data/strata/$name")
+      removal="$removal; if [ -d $path ]; then rmdir -- $path; fi"
+    done
+    removal="$removal; rmdir -- dust/data/strata"
+    if ! remote "$removal"; then
+      left=$(remote 'cd dust/data/strata && find . -mindepth 1 -printf "  %P\n"' 2> /dev/null || true)
+      restore_failed "dust/data/strata still holds files that are not a first run's (written since the listing?):$newline$left"
+    fi
   fi
-  remote "if [ -e dust/data/strata ]; then exit 1; fi; mv -- $(q "$kept") dust/data/strata"
+  remote "if [ -e dust/data/strata ]; then exit 1; fi; mv -- $(q "$kept") dust/data/strata" ||
+    restore_failed "could not rename $kept back to dust/data/strata (is there a dust/data/strata again?)"
   echo "$kept renamed back to dust/data/strata"
 }
 

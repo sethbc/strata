@@ -9,7 +9,9 @@ docs/notes/tools/factory-device.md). A norns serves matron's REPL on port
 bus.sp.nanomsg.org, whose text messages go to the process's standard input
 and whose output comes back as text messages. This client makes the
 handshake, sends one text frame and prints every text frame that comes
-back within --wait seconds (2 by default). Python's standard library only.
+back within --wait seconds (2 by default), or until a line starting with
+--until's text has come (exit 3 when it never does). Python's standard
+library only.
 
 matron reads a line at a time (4096 bytes at most) and runs each line that
 parses alone, as maiden's REPL does: Lua text is sent with a newline after
@@ -36,6 +38,7 @@ CONNECT_SECONDS = 10
 FILE_CHUNK_BYTES = 900
 LUA_END, SC_END = "\n", "\x1b"
 OPCODE_TEXT, OPCODE_CLOSE, OPCODE_PING, OPCODE_PONG = 0x1, 0x8, 0x9, 0xA
+UNTIL_MISSED = 3  # the exit status when --until's line never came
 
 
 def lua_string(data):
@@ -157,6 +160,7 @@ def main():
     parser.add_argument("port", type=int)
     parser.add_argument("language", choices=["lua", "sc"])
     parser.add_argument("--wait", type=float, default=2.0, help="seconds to print the replies for")
+    parser.add_argument("--until", help="stop at the first reply line starting with this text; exit 3 without one")
     what = parser.add_mutually_exclusive_group(required=True)
     what.add_argument("--text")
     what.add_argument("--file")
@@ -178,7 +182,8 @@ def main():
         send_frame(sock, OPCODE_TEXT, text.encode("utf-8"))
         deadline = time.monotonic() + args.wait
         message = b""
-        while True:
+        received = ""
+        while not (args.until and any(line.startswith(args.until) for line in received.splitlines())):
             left = deadline - time.monotonic()
             if left <= 0:
                 break
@@ -196,7 +201,9 @@ def main():
                 continue
             message += payload
             if final:
-                sys.stdout.write(message.decode("utf-8", "replace"))
+                text = message.decode("utf-8", "replace")
+                received += text
+                sys.stdout.write(text)
                 sys.stdout.flush()
                 message = b""
     finally:
@@ -205,6 +212,8 @@ def main():
         except OSError:
             pass
         sock.close()
+    if args.until and not any(line.startswith(args.until) for line in received.splitlines()):
+        return UNTIL_MISSED
     return 0
 
 
