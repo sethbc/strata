@@ -15,8 +15,10 @@
 -- end, a line of the processes and the seconds, then the same totals.
 -- --shard K/N takes only shard K of N of the unit files (helpers.lua's
 -- shard_files: every file in exactly one, whatever the filter). --dir DIR
--- reads the unit files from DIR (the runner's own tests); --only NAME and
--- --report PATH are the parallel run's processes' own.
+-- reads the unit files from DIR: the runner's own tests, and CI's save
+-- reload test (test/fixtures/save-result-registry, run with NORNS_DIR set
+-- to a norns checkout at the pinned commit); --only NAME and --report PATH
+-- are the parallel run's processes' own.
 --
 -- Exits 2 on a malformed option (a usage line), else non-zero if any test
 -- fails, no unit file matches, a unit file fails to load or registers no
