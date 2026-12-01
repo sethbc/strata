@@ -201,6 +201,50 @@ test("the meter's limiter level is the master's own, read from the engine source
   assert_equal(tool("meter").METER.limiter_level, tonumber(level))
 end)
 
+-- The engine's own text (the meter's SuperCollider half and the engine's
+-- sources are read, never their numbers copied into a test)
+local function source_text(path)
+  local file = assert(io.open(h.repo_root .. "/" .. path, "r"))
+  local text = file:read("*a")
+  file:close()
+  return text
+end
+
+-- The delay def's range for its time: \strataDelay's time.clip(low, high)
+local function delay_time_range()
+  local low, high = source_text("lib/engine/StrataDelay.sc"):match("time%.clip%(([%d%.]+),%s*([%d%.]+)%)")
+  assert_true(low ~= nil, "\\strataDelay clips its time")
+  return tonumber(low), tonumber(high)
+end
+
+test("meter.scd clips the delay time it waits on to the delay def's own range", function()
+  local low, high = delay_time_range()
+  local scd_low, scd_high = source_text("tools/factory/meter.scd"):match("var delayTimeRange = %[([%d%.]+),%s*([%d%.]+)%]")
+  assert_true(scd_low ~= nil, "meter.scd names its delayTimeRange")
+  assert_equal(tonumber(scd_low), low)
+  assert_equal(tonumber(scd_high), high)
+end)
+
+test("the launcher's timeout covers every scene's worst case: its listening, the ring-out's limit and the longest clear", function()
+  local meter = tool("meter")
+  local delay = source_text("lib/engine/StrataDelay.sc")
+  local clear = 0
+  for _, name in ipairs({"delayClearMargin", "delayClearClosedSeconds", "delayClearOpenSeconds"}) do
+    local value = delay:match(name .. " { %^([%d%.]+) }")
+    assert_true(value ~= nil, "the engine names " .. name)
+    clear = clear + tonumber(value)
+  end
+  local margin = source_text("tools/factory/meter.scd"):match("var clearWaitMargin = ([%d%.]+);")
+  assert_true(margin ~= nil, "meter.scd names its clearWaitMargin")
+  local _, longest = delay_time_range()
+  local worst = meter.METER.ring_out_seconds + longest + clear + tonumber(margin)
+  for _, case in ipairs({{scenes = 1, seconds = 20}, {scenes = 8, seconds = 20}, {scenes = 8, seconds = 600}}) do
+    local timeout = meter.timeout(case.scenes, case.seconds)
+    assert_true(timeout >= meter.METER.timeout_base + case.scenes * (case.seconds + worst),
+      case.scenes .. " scenes of " .. case.seconds .. " s: " .. tostring(timeout))
+  end
+end)
+
 test("a work folder the meter cannot make fails with one line and no traceback", function()
   -- a file where the command line makes its folder
   local blocker = data_root .. "meter-probe"
