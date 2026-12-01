@@ -6,7 +6,8 @@
 // controls the engine refuses as param names, what a voice param sends a
 // buffer voice's grain synth, commands to a stopped voice or a bad index,
 // the FM voice's pan and center level (#1245, #1293), the FM and Ring
-// voices' subsonic block, and the direction of the Pulse voice's res.
+// voices' subsonic block, the Karplus voice's DC (#1345), and the
+// direction of the Pulse voice's res.
 { arg h;
 var engine = h.engine, server = h.server, context = h.context;
 var check = { arg condition, message; h.check(condition, message) };
@@ -107,6 +108,70 @@ var checkKarplusMutants = {
         check.(velocityOnlyScalesAccents.(mutant[0], true) == mutant[2],
             "the strict velocity check % % under the Karplus allowance".format(
                 if (mutant[2]) { "accepts" } { "rejects" }, mutant[3]));
+    });
+};
+
+// The Karplus voice leaves no DC in its output (#1345): a pluck loads one
+// period of a noise burst into the string, whose mean Pluck's damping passes
+// at unity, so it stayed in the loop for the whole decay while the tone died
+// under it (more so at a high pitch, more passes a second, and with heavy
+// damping, which cuts the tone and not DC). Each channel's mean over
+// karplusDCSeconds (6 s) must be under karplusDCCeiling (2 %) of its RMS,
+// with the RMS above karplusDCFloor (it sounds): four \strataKarplus synths
+// on private buses plucking themselves (excite) at 50 and 600 Hz with light
+// and heavy damping (0.1, 0.9), then the engine's Karplus voice (5) on its
+// voice bus, plucked by retrigger every 0.5 s (velocity 1 and 0.6) with heavy
+// damping, at 50 and at 600 Hz. Without a blocker the mean was 11-53 % of
+// the RMS in every such case; with subsonicBlock on the strings under 0.1 %.
+var checkKarplusDC = {
+    var karplusDCCeiling = 0.02, karplusDCSeconds = 6, karplusDCFloor = 1e-4;
+    var silent = engine.silentBus.index, karplus = 5, saved = engine.voiceControls[karplus].copy;
+    var selfCases = [[50, 0.1, 2], [50, 0.9, 0.3], [600, 0.1, 0.3], [600, 0.9, 2]];
+    var group = Group.tail(server), audio = Bus.audio(server, 2 * selfCases.size);
+    var levels = Bus.control(server, 4 * selfCases.size), results = List.new(selfCases.size + 2), values;
+    // each channel's mean and RMS since t_reset: [meanL, meanR, rmsL, rmsR]
+    SynthDef(\strataCheckMeanRms, { arg in, out, t_reset = 0;
+        var reset = T2A.ar(t_reset), count = Sweep.ar(reset, SampleRate.ir).max(1), sig = In.ar(in, 2);
+        Out.kr(out, A2K.kr((Integrator.ar(sig, 1 - reset) / count) ++ (Integrator.ar(sig.squared, 1 - reset) / count).sqrt));
+    }).add;
+    server.sync;
+    selfCases.do({ arg case, index;
+        Synth(\strataKarplus, [\out, audio.index + (2 * index), \freq, case[0], \damping, case[1], \excite, case[2],
+            \modBus1, silent, \modBus2, silent, \modBus3, silent], group, \addToHead);
+        Synth(\strataCheckMeanRms, [\in, audio.index + (2 * index), \out, levels.index + (4 * index)], group, \addToTail);
+    });
+    server.sync; 0.5.wait;
+    group.set(\t_reset, 1); karplusDCSeconds.wait;
+    values = readBus.(levels);
+    selfCases.do({ arg case, index;
+        results.add(["self-plucking at % Hz, damping %, excite % Hz".format(*case), values.copyRange(4 * index, (4 * index) + 3)]);
+    });
+    group.free; server.sync; levels.free; audio.free;
+    [50.0, 600.0].do({ arg freq;
+        var bus = Bus.control(server, 4), probe;
+        command.(\setGrainSource, karplus, 0);
+        command.(\setVoiceParam, karplus, \damping, 0.9);
+        command.(\setVoiceParam, karplus, \excite, 0.1);
+        server.sync;
+        command.(\voiceOn, karplus, freq, 0.35, 0.0, 0.1, 10.0, 1.0);
+        server.sync; 0.5.wait;
+        probe = Synth(\strataCheckMeanRms, [\in, engine.granBuses[karplus], \out, bus.index], engine.voiceGroup, \addAfter);
+        server.sync;
+        probe.set(\t_reset, 1);
+        (karplusDCSeconds * 2).do({ arg count; command.(\retrigger, karplus, [1.0, 0.6].wrapAt(count)); 0.5.wait });
+        results.add(["plucked by retrigger at % Hz, damping 0.9".format(freq), readBus.(bus)]);
+        probe.free; server.sync; bus.free;
+        command.(\voiceOff, karplus);
+        h.stopAllVoices;
+    });
+    engine.voiceControls[karplus] = saved;
+    results.do({ arg result;
+        var means = result[1].keep(2), rms = result[1].drop(2);
+        check.((result[1].size == 4) and: { rms.every({ arg each; each > karplusDCFloor }) }
+            and: { means.every({ arg mean, channel; mean.abs < (rms[channel] * karplusDCCeiling) }) },
+            "voices: the Karplus voice leaves no DC, %: each channel's mean under % of its RMS (#1345; means %, RMS %, mean / RMS %)".format(
+                result[0], karplusDCCeiling, means.round(0.00001), rms.round(0.00001),
+                means.collect({ arg mean, channel; (mean.abs / rms[channel].max(1e-9)).round(0.0001) })));
     });
 };
 
@@ -1023,6 +1088,7 @@ check.(engine.synths[\voice4].isNil, "voiceOff forgets the stopped voice's synth
 }.value;
 
 checkSubsonic.value;
+checkKarplusDC.value;
 checkPulseRes.value;
 h.stopAllVoices;
 }

@@ -396,6 +396,16 @@
                 coef: damping.linlin(0, 1, 0.1, 0.9)
             )];
 
+            // A pluck loads one period of the burst into the string, and
+            // its mean (PinkNoise's own is about +0.06, and a period's
+            // window holds more) is DC, which Pluck's damping passes at
+            // unity: it stayed in the loop for the whole decay while the
+            // tone died under it (#1345). subsonicBlock takes it out of
+            // both strings, before the voice bus (#309's rule); the
+            // fundamental of the lowest string, 20 Hz, loses 1.2 dB, and
+            // nothing from 30 Hz up loses more than 0.3
+            sig = this.subsonicBlock(sig);
+
             sig = Balance2.ar(sig[0], sig[1], pan);
             sig = LPF.ar(sig, 4000);  // Gentle high-frequency roll-off
 
