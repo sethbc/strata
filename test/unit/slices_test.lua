@@ -481,6 +481,45 @@ test("a hand or generated cut leaves at least ten milliseconds at the end", func
   assert_equal(list_text(S.lib.slices.markers(1)), "{0, 95520}")
 end)
 
+-- #1290: a cut stored 2 ms from the end (3.9.0 data, or made on a longer
+-- load) is the player's and still plays; it never blocks another edit
+local function stored_end_cut()
+  local context, S = sliced(2)
+  assert_true(S.lib.samples.set(1, "mode", 2))
+  S.lib.samples.set(1, "markers", {0, 48000, 95900})
+  S.lib.samples.set(1, "frames", 96000); S.lib.samples.set(1, "rate", 48000)
+  assert_equal(S.lib.slices.count(1), 3, "all three cuts play")
+  return context, S
+end
+
+for _, case in ipairs({
+  {"an add mid-file", function(slices) return slices.add_marker(1, 24000) end, "{0, 24000, 48000, 95900}"},
+  {"deleting the middle cut", function(slices) return slices.delete_marker(1, 2) end, "{0, 95900}"},
+  {"nudging the middle cut", function(slices) return slices.nudge_marker(1, 2, 100) end, "{0, 48100, 95900}"},
+}) do
+  test("a cut stored within 10 ms of the end survives " .. case[1] .. " (#1290)", function()
+    local _, S = stored_end_cut()
+    assert_true(case[2](S.lib.slices), case[1] .. " succeeds")
+    assert_equal(list_text(S.lib.slices.markers(1)), case[3], "the stored end cut stays")
+    local last = S.lib.slices.count(1)
+    assert_equal(S.lib.slices.playable_markers(1)[last], 95900, "and still plays")
+    assert_equal(S.lib.slices.region(1, last)[1], 95900 / 96000, "as the last slice")
+    assert_equal(S.lib.samples.settings(1).edited, true, "a hand edit")
+  end)
+end
+
+test("a cut stored within 10 ms of the end can itself be deleted; a new one there is refused (#1290)", function()
+  local _, S = stored_end_cut()
+  assert_true(S.lib.slices.delete_marker(1, 3), "deleting the stored end cut")
+  assert_equal(list_text(S.lib.slices.markers(1)), "{0, 48000}")
+  assert_equal(S.lib.slices.add_marker(1, 95900), false, "a new cut 2 ms from the end")
+  assert_equal(S.lib.slices.add_marker(1, 95521), false, "a new cut 479 frames from the end")
+  assert_equal(list_text(S.lib.slices.markers(1)), "{0, 48000}", "nothing added")
+  _, S = stored_end_cut()
+  assert_equal(S.lib.slices.add_marker(1, 95500), false, "a new cut within 10 ms of the stored end cut")
+  assert_equal(list_text(S.lib.slices.markers(1)), "{0, 48000, 95900}", "the stored cuts stay")
+end)
+
 test("selecting Equal while peaks are pending cuts the confirmed file when they arrive", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")

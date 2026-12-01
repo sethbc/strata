@@ -139,9 +139,18 @@ return function(S)
     end
     table.sort(sorted)
     local gap = math.ceil(SLICES.min_seconds * (rate or SLICES.default_rate))
+    -- A hand edit leaves a stored cut within gap of the end as it is (#1290):
+    -- the end rule holds a cut the edit adds or moves, never one stored before
+    local stored_end = {}
+    if minimum_count then
+      for _, frame in ipairs(record.markers or {}) do
+        if frame < frames and frames - frame < gap then stored_end[frame] = true end
+      end
+    end
     local kept = {}
     for _, frame in ipairs(sorted) do
-      if #kept == 0 or (frame - kept[#kept] >= gap and frames - frame >= gap and #kept < SLICES.max) then
+      local clear_of_end = frames - frame >= gap or stored_end[frame]
+      if #kept == 0 or (frame - kept[#kept] >= gap and clear_of_end and #kept < SLICES.max) then
         kept[#kept + 1] = frame
       end
     end
