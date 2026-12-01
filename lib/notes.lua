@@ -1242,6 +1242,17 @@ return function(S)
     end
   end)
 
+  -- #1347: a hit on a one-shot voice's own note (a retrigger: the engine's
+  -- positionsHit restarts the own scan, and lib/playheads.lua's voice_hit
+  -- hook the playhead) restarts the own note's pass, also when the hit made
+  -- no new own record (a step's hit while another owner holds a lifted
+  -- slice); sends nothing
+  S.register_voice_hit({name = "notes", hit = function(voice, info)
+    if whole_in(voice, 1, NUM_VOICES) and info.slot == 1 and S.lib.scan.mode(voice) == S.lib.scan.MODE.one_shot then
+      restart_pass(slots[voice][1], util.time())
+    end
+  end})
+
   -- Rulings 58 and 59 (#690): a running voice whose source a recall switched
   -- (lib/scenes.lua's apply_entries calls this for each, once every entry is
   -- applied: an instant recall, a fade's landing, a morph's discrete

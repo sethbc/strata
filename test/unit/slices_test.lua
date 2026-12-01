@@ -1305,6 +1305,28 @@ for _, case in ipairs({
   end)
 end
 
+-- #1347 (C): a retrigger of a one-shot voice restarts the engine's own scan
+-- (positionsHit) and the playhead (its voice_hit hook) though it makes no
+-- new own record (a step's hit while MIDI holds a lifted slice), so the own
+-- note's pass restarts there too: 0.15 s into slice 1's 0.5 s pass, a hit;
+-- the slice plays 0.5 s from it
+test("a retrigger restarts a lifted own one-shot slice's pass with the engine's scan (#1347)", function()
+  local context, S = sliced(2, 4, 3)
+  params:set("v1_scan_mode", 3)
+  params:set("v1_buf_scan", 1)
+  S.lib.slices.play(1, 1, note(1))
+  S.lib.slices.note_off(1, "midi", 1)
+  context.clock.run_for(0.15)
+  S.lib.engine_sync.retrigger(1, 0.5, "step")
+  assert_equal(S.lib.notes.find(1, "midi", 1), 1, "the retrigger made no new own record")
+  context.clock.run_for(0.48)
+  assert_true(not S.lib.playheads.finished(1), "the engine's restarted scan sounds")
+  assert_equal(S.lib.notes.find(1, "midi", 1), 1, "the own note plays on")
+  context.clock.run_for(0.02 + 1 / 48 + 0.002)
+  assert_true(S.lib.playheads.finished(1), "the engine's level is 0")
+  assert_equal(S.lib.notes.find(1, "midi", 1), nil, "the own note ended within a step")
+end)
+
 -- #1344: a change of the own note's region (regionLength) restarts the
 -- engine's own scan and the playhead, so the own note's pass restarts
 -- there over the span the engine now plays. A lifted slice 1 (a pass of
