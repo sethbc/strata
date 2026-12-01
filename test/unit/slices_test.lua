@@ -795,6 +795,41 @@ test("editing synth type preserves the playing slice and buffer scan phase", fun
   cleanup()
 end)
 
+-- #1347 (A): a recall that changes only a running buffer voice's type
+-- runs a full voice sync; its own region is unchanged, so the sync resends
+-- no regionLength (which would restart the engine's own scan with no
+-- playhead or pass restart) and the scan runs on. A source switch, whose
+-- grain restart forgets the region, still sends the clear
+test("a type-only recall resends no unchanged own region and keeps the scan (#1347)", function()
+  local context, S = sliced(2, 4, 2)
+  capture_scene(1)  -- the voice's first type
+  params:set("v1_type", 2)
+  S.lib.slices.play(1, 3, note(1))
+  params:set("v1_buf_scan", 1)
+  context.clock.run_for(0.125)
+  assert_near(S.lib.playheads.phase(1), 0.25, 1e-6, "the scan has advanced")
+  context.clear_engine_calls()
+  recall_scene(1, 0)
+  assert_equal(params:get("v1_type"), 1, "the recall's type")
+  for _, call in ipairs(context.calls_named("setGrainParam")) do
+    assert_true(call.args[2] ~= "regionLength" and call.args[2] ~= "t_scanReset",
+      "the recall restarted the own scan via " .. call.args[2])
+  end
+  assert_near(S.lib.playheads.phase(1), 0.25, 1e-6, "the playhead runs on, as the engine's scan does")
+  local function switch_lengths(slot)
+    context.clear_engine_calls()
+    params:set("v1_source", S.constants.SOURCE_SYNTH + slot)
+    local lengths = {}
+    for _, call in ipairs(context.calls_named("setGrainParam")) do
+      if call.args[2] == "regionLength" then lengths[#lengths + 1] = tostring(call.args[3]) end
+    end
+    return table.concat(lengths, " ")
+  end
+  assert_equal(switch_lengths(2), "0", "a switch forgets the region: its sync sends the clear")
+  assert_equal(switch_lengths(1), "", "a switch with no region to clear sends none")
+  cleanup()
+end)
+
 test("overlap: each note takes a slot with its own region", function()
   local context, S = sliced(2, 4, 3)
   params:set("v1_note_cap", 3)  -- slots 1-3: the next note takes the slot let go

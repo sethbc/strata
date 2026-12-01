@@ -62,8 +62,10 @@ return function(S)
   local slots, ended, sent, references, lowered = {}, {}, {}, {}, {}
   -- 3.7: own_regions[v] the own note's region ({start, length}, nil: the
   -- loop's); regions_sent[v][s] the region the engine keeps for extra slot s
-  -- ({0, 0} until a noteRegion, and again after the voice's stop)
-  local own_regions, regions_sent, retired_regions = {}, {}, {}
+  -- ({0, 0} until a noteRegion, and again after the voice's stop);
+  -- own_sent[v] the own region last sent (nil: none since load, the
+  -- engine's 0, 0), which the engine keeps for the voice's own grain synths
+  local own_regions, regions_sent, retired_regions, own_sent = {}, {}, {}, {}
   local NO_REGION = {0, 0}
   -- The flush: the notes due, in the order first marked
   local flush = {queue = {}, stopped = false, hooked = false}
@@ -511,12 +513,17 @@ return function(S)
   -- Send the own region as it is (setGrainParam regionStart, then
   -- regionLength: 0 and 0 for none): set_own_region's send, and the slices
   -- record's sync on starts, source changes and recalls, so this
-  -- module is the own region's one sender (the final review's M-5)
-  function M.sync_own_region(voice)
+  -- module is the own region's one sender (the final review's M-5). With
+  -- only_change (#1347: a running voice's sync), nothing when the engine
+  -- already keeps that region: its regionLength would restart the own scan
+  -- with no playhead or pass restart (a type-only recall's sync)
+  function M.sync_own_region(voice, only_change)
     if not whole_in(voice, 1, NUM_VOICES) then return end
     local wanted = own_regions[voice] or NO_REGION
+    if only_change and same_region(wanted, own_sent[voice]) then return end
     engine.setGrainParam(voice - 1, "regionStart", wanted[1])
     engine.setGrainParam(voice - 1, "regionLength", wanted[2])
+    own_sent[voice] = copy_region(wanted)
   end
 
   -- Set the own note's region ({start, length} fractions of the slot's

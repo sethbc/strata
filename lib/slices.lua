@@ -572,9 +572,11 @@ return function(S)
       })
     end,
     -- A type edit keeps the running scan. Other syncs send the own region
-    -- (a clear for none), before voiceOn at a start so the first slice plays.
+    -- (a clear for none), before voiceOn at a start so the first slice plays;
+    -- a running voice's (a source switch's, a recall's) only when the engine
+    -- keeps another (#1347: a resend's regionLength restarts the own scan)
     sync = function(voice, reason)
-      if reason ~= "type" then S.lib.notes.sync_own_region(voice) end
+      if reason ~= "type" then S.lib.notes.sync_own_region(voice, S.voices[voice].active) end
     end,
     scene_defaults = {[SLICES.key] = SLICES.off},
     discrete = {[SLICES.key] = {1, #SLICES.options}},
