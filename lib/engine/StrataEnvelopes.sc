@@ -83,6 +83,15 @@
     // than this after the route's last one is held until then (#1317)
     envChangeSeconds { ^this.fastLfoFadeSeconds + (context.server.options.blockSize / context.server.sampleRate) }
 
+    // The time a route's change is made and dated from (s): when it runs,
+    // not when it was scheduled. In a SystemClock callback (a held
+    // change's release) SystemClock.seconds is the callback's scheduled
+    // time, however late sclang runs it, so a late release would date its
+    // fade window too early and a later change could cut that fade (#1340);
+    // Main.elapsedTime is the same clock read now (never earlier than the
+    // scheduled time, which the max keeps)
+    envNow { ^Main.elapsedTime.max(SystemClock.seconds) }
+
     // The level bus's sink: the channel after the routes' (a node started
     // without level or leave writes there, never a live channel)
     envLevelSink { ^areaState[\envelopes][\levels].index + this.numEnvRoutes }
@@ -207,14 +216,14 @@
         // change that would start a fade while the last one fades is held
         if (state[\held][route].notNil) { state[\held][route] = held; ^this };
         if (((place[\source] != source) or: { place[\channel] != channel })
-            and: { place[\fadeUntil].notNil } and: { SystemClock.seconds < place[\fadeUntil] }) {
+            and: { place[\fadeUntil].notNil } and: { this.envNow < place[\fadeUntil] }) {
             state[\held][route] = held;
             this.areaCall(\holdFastEnv, route, place[\fadeUntil]);
             ^this
         };
         oldChannel = place[\channel];
         sourceChanged = place[\source] != source;
-        if (sourceChanged or: { oldChannel != channel }) { place[\fadeUntil] = SystemClock.seconds + this.envChangeSeconds };
+        if (sourceChanged or: { oldChannel != channel }) { place[\fadeUntil] = this.envNow + this.envChangeSeconds };
         place[\source] = source;
         place[\channel] = channel;
         place[\controls] = controls;
@@ -237,7 +246,9 @@
     // when its route's fade ends, if it is still held (a stop drops it, and
     // so does a set that found the route without a place): to its place,
     // or as a fresh set if its route's node ended and the place was
-    // forgotten meanwhile, so the latest change is never lost
+    // forgotten meanwhile, so the latest change is never lost. The delay
+    // is counted from SystemClock.seconds, as SystemClock.sched counts it
+    // (from the calling thread's time), so the release is due at until
     holdFastEnv { arg route, until;
         SystemClock.sched((until - SystemClock.seconds).max(0), {
             this.areaCall(\releaseHeldFastEnv, route);
