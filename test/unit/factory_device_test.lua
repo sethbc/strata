@@ -36,7 +36,13 @@ local function real_tool(name)
   return path
 end
 
-local function exists(path) return os.execute("test -e " .. shell_quote(path)) == true or false end
+-- os.execute's result is true or nil on Lua 5.2 and later, the wait status
+-- (a number, 0 for success) on 5.1 and a plain LuaJIT: never test its truth
+local function exists(path)
+  local result = os.execute("test -e " .. shell_quote(path))
+  if type(result) == "number" then return result == 0 end
+  return result == true
+end
 local function mkdir(path) os.execute("mkdir -p " .. shell_quote(path)) end
 
 local function write_executable(path, lines)
@@ -181,6 +187,27 @@ local function today() return os.date("%Y-%m-%d") end
 ---------------------------------------------------------------------------
 -- The host
 ---------------------------------------------------------------------------
+
+-- os.execute returns true or nil on Lua 5.2 and later, and the wait status
+-- as a number on 5.1 and a plain LuaJIT (0 is success there)
+test("exists answers the same under an os.execute that returns a number (#1326)", function()
+  local present = data_root .. "exists-probe"
+  write_text(present, "here")
+  local missing = data_root .. "exists-probe-missing"
+  local real = os.execute
+  local ok, why = pcall(function()
+    os.execute = function(command)
+      local result, _, code = real(command)
+      if command == nil or type(result) == "number" then return result end
+      return (code or 0) * 256
+    end
+    assert_true(exists(present) == true, "a path that exists")
+    assert_true(exists(missing) == false, "a path that does not")
+  end)
+  os.execute = real
+  assert_true(ok, tostring(why))
+  assert_true(exists(present) == true and exists(missing) == false, "and under the real os.execute")
+end)
 
 test("no host is read from a tracked file", function()
   local device = fake_device()
