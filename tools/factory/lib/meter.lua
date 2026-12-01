@@ -34,7 +34,9 @@ local METER = {
   -- the longest the effects are left to ring out between scenes (s)
   ring_out_seconds = 15,
   -- the launcher's limit: a fixed part, then each scene's listening, its
-  -- ring-out and a margin (s)
+  -- ring-out and a margin (s) that holds meter.scd's wait after a
+  -- clearDelay (at most the delay's longest time, 5.4 s, and the clear's
+  -- margins: a test reads them from the sources) and the scene's sends
   timeout_base = 180, timeout_margin = 15,
   -- scsynth's port when STRATA_SC_PORT is not set (not the check's 57110)
   default_port = 57170,
@@ -458,6 +460,12 @@ local function take_calls(opts)
   return preamble, scenes
 end
 
+-- The launcher's limit for a run of scene_count scenes listened to for
+-- seconds each (s): ENGINE_CHECK_TIMEOUT
+function meter.timeout(scene_count, seconds)
+  return METER.timeout_base + scene_count * (seconds + METER.ring_out_seconds + METER.timeout_margin)
+end
+
 -- The engine run: the commands written into work, the launcher run with
 -- meter.scd, a row printed a scene; the exit status. A field, so a test can
 -- keep the engine run (sclang) from starting
@@ -465,7 +473,7 @@ function meter.measure(opts, preamble, scenes, work)
   local commands, results, log = work .. "commands.txt", work .. "results.txt", work .. "launcher.txt"
   meter.write(commands, preamble, scenes)
   local repo = absolute(here .. "../../..")
-  local timeout = METER.timeout_base + #scenes * (opts.seconds + METER.ring_out_seconds + METER.timeout_margin)
+  local timeout = meter.timeout(#scenes, opts.seconds)
   local port = os.getenv("STRATA_SC_PORT")
   if not port or port == "" then port = tostring(METER.default_port) end
   local environment = {

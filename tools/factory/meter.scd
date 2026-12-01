@@ -53,6 +53,9 @@ var loadTimeout = 30, replyTimeout = 5, callsPerSync = 32;
 var clearSettleSeconds = 0.5;
 // After a clearDelay's own time the next scene waits this much more (s)
 var clearWaitMargin = 0.05;
+// \strataDelay's range for its time (s): its time.clip, which the engine
+// does not name (a test compares the two)
+var delayTimeRange = [0.01, 5.4];
 // The high tier's slots, as the tool's session runs them (session.TIERS)
 var highBufferSeconds = 60;
 var context, engine, commandTable, preamble, scenes, meterValues, levelBus, levelSynth;
@@ -178,13 +181,19 @@ var ringOut = {
     [level > silence, level]
 };
 
+// The delay time in force (s): the engine's kept control, which the last
+// setDelay played set and which setDelay keeps as it came (finite, not
+// clipped), clipped as \strataDelay clips it (delayTimeRange)
+var delayInForce = {
+    (engine.areaState[\effects][\controls][\delay][\time] ? delayTimeRange[0]).clip(delayTimeRange[0], delayTimeRange[1])
+};
+
 // How long a clearDelay sent now keeps the delay's return muted (s, #1335):
 // the delay time in force (the engine's kept control, which the last
 // setDelay played set) and the engine's own clear constants (its refill
 // margin, the tap's closed time, the fade back in), then clearWaitMargin
 var clearSeconds = {
-    var time = engine.areaState[\effects][\controls][\delay][\time] ? 0;
-    time.max(0) + engine.delayClearMargin + engine.delayClearClosedSeconds + engine.delayClearOpenSeconds + clearWaitMargin
+    delayInForce.value + engine.delayClearMargin + engine.delayClearClosedSeconds + engine.delayClearOpenSeconds + clearWaitMargin
 };
 
 // One scene: the voices stopped, the effects rung out (at the limit, the
