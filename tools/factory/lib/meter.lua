@@ -397,7 +397,7 @@ local ROW = "%-5s %-12s %6s %6s %6s %6s %s  %s"
 function meter.header()
   local bands = {}
   for index, name in ipairs(METER.bands) do bands[index] = string.format("%6s", name) end
-  return string.format(ROW, "scene", "name", "peak", "rms", "left", "right", table.concat(bands, " "), ""):gsub("%s+$", "")
+  return (string.format(ROW, "scene", "name", "peak", "rms", "left", "right", table.concat(bands, " "), ""):gsub("%s+$", ""))
 end
 
 -- A row's marks: "limited" when the signal before the limiter passed its

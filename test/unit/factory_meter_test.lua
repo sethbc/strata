@@ -432,14 +432,13 @@ test("one run prints today's table: the header and a row a scene", function()
   local text, status, runs = main_with_runs({built(), "probe"}, function() return fixture_results(1) end)
   assert_equal(status, 0)
   assert_equal(runs, 1, "one engine run")
-  assert_true(text:find("\n" .. meter.header() .. "\n", 1, true) ~= nil, "the one-run header: " .. text)
+  -- the whole text: the first line, the header, a row a scene in slot order
+  local port = os.getenv("STRATA_SC_PORT")
+  if not port or port == "" then port = tostring(meter.METER.default_port) end
+  local expected = {string.format("meter: probe on the high tier, 4 scenes, 20 s each, scsynth on port %s", port), meter.header()}
   local names = {"first", "second", "third", "fourth"}
-  for slot = 1, 4 do
-    assert_true(text:find(meter.row(fixture_results(1)[slot], names[slot], {steps = false}) .. "\n", 1, true) ~= nil,
-      "scene " .. slot .. "'s one-run row: " .. text)
-  end
-  assert_true(text:find(meter.spread_header(), 1, true) == nil, "no spread columns")
-  assert_true(text:find("runs", 1, true) == nil, "the first line as today: " .. text)
+  for slot = 1, 4 do expected[#expected + 1] = meter.row(fixture_results(1)[slot], names[slot], {steps = false}) end
+  assert_equal(text, table.concat(expected, "\n") .. "\n")
 end)
 
 test("three runs print each scene's mean with its lowest and highest run", function()
