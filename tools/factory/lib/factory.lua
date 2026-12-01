@@ -280,40 +280,6 @@ local function set_entry(S, out, key)
   return {key = key, name = rec.name, version = rec.version}
 end
 
--- Pack a norns' PSET into opts.out, all or nothing: data_dir is device.sh
--- pull's data/ (strata-NN.pset, its side files, samples.data, buffers.data,
--- performance_active.data), number the PSET's (1 to 99); opts = {out,
--- audio_root (pull's audio/), rendered (the set's rendered samples),
--- first_run, audio_prefix (a test's: the path the device's dust/audio/
--- had, default a norns')}. The set's name and version are --out's index
--- entry's, else its recipe's
-function factory.pack(data_dir, number, key, opts)
-  opts = opts or {}
-  for _, field in ipairs({"out", "audio_root", "rendered"}) do
-    if type(opts[field]) ~= "string" or opts[field] == "" then return false, {"pack: give --" .. field:gsub("_", "-") .. " <dir>"} end
-  end
-  if type(data_dir) ~= "string" or data_dir == "" then return false, {"pack: give the data folder"} end
-  if type(number) ~= "number" or number % 1 ~= 0 or number < 1 or number > PACK.pset_max then
-    return false, {"pack: the PSET number is a whole number from 1 to " .. PACK.pset_max .. ", not " .. tostring(number)}
-  end
-  if type(key) ~= "string" or not key:match(PACK.key_pattern) then return false, {"pack: " .. tostring(key) .. " is no key"} end
-  local out = folder(opts.out)
-  return staged("pack", out, function(staging)
-    local s = session.open({tier = "high"})
-    local ok, result = pcall(function()
-      local set = set_entry(s.S, out, key)
-      local source = {pset = folder(data_dir) .. PACK.pset_file:format(number), data_dir = data_dir,
-        audio_root = opts.audio_root, audio_prefix = opts.audio_prefix, rendered = opts.rendered}
-      local packed, problems = pack.write(s.S, source, key, set.name, set.version, staging)
-      if not packed then error(table.concat(problems, "\n"), 0) end
-      return write_index(s.S, out, set, opts.first_run, staging)
-    end)
-    s:close()
-    if not ok then error(result, 0) end
-    return key, result
-  end)
-end
-
 -- git's output in dir ("" when git fails or dir is in no repository); a
 -- pipe's close result is not portable, so only the output is read
 local function git(dir, args)
@@ -324,11 +290,13 @@ local function git(dir, args)
   return text
 end
 
--- Why an amend may not write the set's audio, or nil: when a release tag
--- holds the commit that last changed dir/<key>/audio/ (git tag
--- --contains), the audio packed (audio_dir) must be that commit's, file
--- for file and byte for byte, unless the set's version in index.data is no
--- longer that commit's (a raised version installs beside the old)
+-- Why pack or amend may not write the set's audio over dir/<key>/, or
+-- nil (the one check of both, so an installed copy never keeps old audio
+-- under its version): when a release tag holds the commit that last
+-- changed dir/<key>/audio/ (git tag --contains), the audio packed
+-- (audio_dir) must be that commit's, file for file and byte for byte,
+-- unless the set's version is no longer that commit's index.data's (a
+-- raised version installs beside the old)
 local function release_problem(S, dir, key, version, audio_dir)
   if git(dir, "rev-parse --is-inside-work-tree") ~= "true\n" then return nil end
   local audio_path = key .. "/audio"
@@ -359,9 +327,45 @@ local function release_problem(S, dir, key, version, audio_dir)
   for _, entry in ipairs(type(tagged) == "table" and type(tagged.sets) == "table" and tagged.sets or {}) do
     if type(entry) == "table" and entry.key == key and entry.version ~= version then return nil end
   end
-  return "amend: " .. key .. "'s audio changes (" .. table.concat(changed, ", ") .. ") under version " .. version
+  return key .. "'s audio changes (" .. table.concat(changed, ", ") .. ") under version " .. version
     .. ", which the release tag " .. table.concat(tags, ", ") .. " holds (commit " .. sha:sub(1, 12) .. "): raise the"
     .. " set's version in index.data first, so its audio installs beside the old"
+end
+
+-- Pack a norns' PSET into opts.out, all or nothing: data_dir is device.sh
+-- pull's data/ (strata-NN.pset, its side files, samples.data, buffers.data,
+-- performance_active.data), number the PSET's (1 to 99); opts = {out,
+-- audio_root (pull's audio/), rendered (the set's rendered samples),
+-- first_run, audio_prefix (a test's: the path the device's dust/audio/
+-- had, default a norns')}. The set's name and version are --out's index
+-- entry's, else its recipe's
+function factory.pack(data_dir, number, key, opts)
+  opts = opts or {}
+  for _, field in ipairs({"out", "audio_root", "rendered"}) do
+    if type(opts[field]) ~= "string" or opts[field] == "" then return false, {"pack: give --" .. field:gsub("_", "-") .. " <dir>"} end
+  end
+  if type(data_dir) ~= "string" or data_dir == "" then return false, {"pack: give the data folder"} end
+  if type(number) ~= "number" or number % 1 ~= 0 or number < 1 or number > PACK.pset_max then
+    return false, {"pack: the PSET number is a whole number from 1 to " .. PACK.pset_max .. ", not " .. tostring(number)}
+  end
+  if type(key) ~= "string" or not key:match(PACK.key_pattern) then return false, {"pack: " .. tostring(key) .. " is no key"} end
+  local out = folder(opts.out)
+  return staged("pack", out, function(staging)
+    local s = session.open({tier = "high"})
+    local ok, result = pcall(function()
+      local set = set_entry(s.S, out, key)
+      local source = {pset = folder(data_dir) .. PACK.pset_file:format(number), data_dir = data_dir,
+        audio_root = opts.audio_root, audio_prefix = opts.audio_prefix, rendered = opts.rendered}
+      local packed, problems = pack.write(s.S, source, key, set.name, set.version, staging)
+      if not packed then error(table.concat(problems, "\n"), 0) end
+      local refusal = release_problem(s.S, out, key, set.version, staging .. key .. "/" .. s.S.lib.factory.FACTORY.audio_folder)
+      if refusal then error(refusal, 0) end
+      return write_index(s.S, out, set, opts.first_run, staging)
+    end)
+    s:close()
+    if not ok then error(result, 0) end
+    return key, result
+  end)
 end
 
 -- The session's errors, raised when there are any

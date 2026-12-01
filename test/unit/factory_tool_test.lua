@@ -490,13 +490,20 @@ test("amend loads the set, applies the script, and writes a set that verifies", 
   assert_true(verified, "the amended set keeps the rules:\n" .. listed(verify_problems))
 end)
 
-test("amend refuses changed audio under an unchanged version when the set is in a release tag", function()
-  local dir = as_factory(built_copy("amend-tagged"))
+-- The built set as a factory folder of its own in a git repository of
+-- the test's own, committed and in the release tag v9.0.0
+local function tagged_factory(name)
+  local dir = as_factory(built_copy(name))
   local git = "git -C " .. shell_quote(dir) .. " -c user.name=factory -c user.email=factory@example.invalid"
     .. " -c commit.gpgsign=false "
   local status, _, code = os.execute(git .. "init -q && " .. git .. "add -A && " .. git .. "commit -q -m set && "
     .. git .. "tag v9.0.0")
   assert_true(status == true or status == 0 or code == 0, "a repository with the set in a release tag")
+  return dir
+end
+
+test("amend refuses changed audio under an unchanged version when the set is in a release tag", function()
+  local dir = tagged_factory("amend-tagged")
   local ok, problems = tool("factory").amend(dir, "probe", amend_script("amp-unchanged", AMP_SCRIPT))
   assert_true(ok, "the audio unchanged, the amend passes under the tag:\n" .. listed(problems))
   write_wav(dir .. "probe/audio/tone.wav", 12000, 0.25)  -- a sample rendered again
@@ -510,6 +517,31 @@ test("amend refuses changed audio under an unchanged version when the set is in 
   write_text(dir .. "index.data", h.tabutil_text({version = 1, sets = {{key = "probe", name = "probe", version = 2}}}))
   ok, problems = tool("factory").amend(dir, "probe", amend_script("amp-raised", AMP_SCRIPT))
   assert_true(ok, "under version 2 the amend passes:\n" .. listed(problems))
+end)
+
+test("pack refuses changed audio under an unchanged version when the set is in a release tag", function()
+  local dir = tagged_factory("pack-tagged")
+  local source = device_copy("pack-tagged-source")
+  local number = tonumber(PSET_SEVEN:match("(%d+)"))
+  local function pack_into()
+    return tool("factory").pack(source.data_dir, number, "probe", {out = dir, audio_root = source.audio_root,
+      audio_prefix = source.audio_prefix, rendered = source.rendered})
+  end
+  local ok, problems = pack_into()
+  assert_true(ok, "the audio unchanged, the pack passes under the tag:\n" .. listed(problems))
+  -- a sample rendered again, and played on the device
+  source.rendered = fresh_folder("pack-tagged-rendered")
+  write_wav(source.rendered .. "tone.wav", 12000, 0.25)
+  write_text(source.audio_root .. "tone.wav", file_text(source.rendered .. "tone.wav"))
+  local before = out_state(dir)
+  ok, problems = pack_into()
+  assert_true(not ok, "the pack fails")
+  assert_true(names(problems, "v9.0.0") and names(problems, "tone.wav") and names(problems, "version 1"),
+    "the tag, the file and the version named:\n" .. listed(problems))
+  assert_equal(out_state(dir), before, "the factory folder is as it was")
+  write_text(dir .. "index.data", h.tabutil_text({version = 1, sets = {{key = "probe", name = "probe", version = 2}}}))
+  ok, problems = pack_into()
+  assert_true(ok, "under version 2 the pack passes:\n" .. listed(problems))
 end)
 
 -- A recipe file (its text) in a fresh folder: its path
