@@ -330,6 +330,29 @@ test("a refused PSET write reports failure until a regular reread or deletion cl
   assert_equal(data_files.read(side).version, 1)
 end)
 
+-- #1292: a refused file removed outside Strata leaves nothing to protect, so
+-- the next save writes, and no backup changes
+test("a refused PSET side file removed outside Strata lets the PSET save again (#1292)", function()
+  local context, S = loaded()
+  local files, state = probe(S)
+  local base = context.data_dir .. "strata-07"
+  local side = base .. ".probe.data"
+  local outcomes = {}
+  local hook = files.pset_hook(nil, nil, function(written) table.insert(outcomes, written) end)
+  local backups = fill_backups(S, side)
+  write_text(side, "unreadable")
+  hook.read(base)
+  hook.write(base)
+  assert_equal(outcomes[1], false, "while the refused file is there, the save is refused")
+  assert_equal(file_text(side), "unreadable", "and the file is kept")
+  assert(os.remove(side))
+  state.data = { x = 1292 }
+  hook.write(base)
+  assert_equal(outcomes[2], true, "nothing is left to protect, so the save writes")
+  assert_equal(S.lib.data_files.read(side).probes.x, 1292, "the side file holds the current data")
+  for n, path in ipairs(backups) do assert_equal(file_text(path), "older copy " .. n, path .. " unchanged") end
+end)
+
 test("side files: a spec is checked when it is made", function()
   local context, S = loaded()
   for _, field in ipairs({ "name", "contents", "key", "live_file", "side_suffix", "backup_suffix", "capture",
