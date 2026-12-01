@@ -3506,10 +3506,13 @@ end)
 
 -- #816: a full run in one sclang (every area, no shards) has room under the
 -- runner's default timeout: at least ENGINE_TIMEOUT_ROOM times the sum of the
--- workflow's area times (read through h.workflow_area_times, the #491 and
--- #731 tests' reader), so a new area cannot close the gap unnoticed; and the
--- docs say the default and the deadline, 30 s under it, as they are
+-- workflow's area times plus ENGINE_TIMEOUT_MARGIN s (read through
+-- h.workflow_area_times, the #491 and #731 tests' reader), so a new area
+-- cannot close the gap unnoticed; and the docs say the default and the
+-- deadline, 30 s under it, as they are (#1296: the margin, 150 s, is 100 s of
+-- areas, so the test fails while room is left)
 local ENGINE_TIMEOUT_ROOM = 1.5
+local ENGINE_TIMEOUT_MARGIN = 150
 local function engine_timeout_problems(workflow, runner)
   local problems = {}
   local stated = h.workflow_area_times(workflow)
@@ -3517,22 +3520,26 @@ local function engine_timeout_problems(workflow, runner)
   local default = tonumber(runner:match("ENGINE_CHECK_TIMEOUT:%-(%d+)}") or "")
   if not stated then problems[#problems + 1] = "the workflow has no area times" end
   if not default then problems[#problems + 1] = "the runner has no default timeout (ENGINE_CHECK_TIMEOUT:-<seconds>)" end
-  if stated and default and default < ENGINE_TIMEOUT_ROOM * stated then
+  if stated and default and default < ENGINE_TIMEOUT_ROOM * stated + ENGINE_TIMEOUT_MARGIN then
     problems[#problems + 1] = "the default timeout, " .. default .. " s, is under " .. ENGINE_TIMEOUT_ROOM
-      .. " times the area times' " .. stated .. " s (" .. ENGINE_TIMEOUT_ROOM * stated .. " s)"
+      .. " times the area times' " .. stated .. " s plus a margin of " .. ENGINE_TIMEOUT_MARGIN .. " s ("
+      .. ENGINE_TIMEOUT_ROOM * stated + ENGINE_TIMEOUT_MARGIN .. " s)"
   end
   return problems
 end
 
-test("the engine check's default timeout is half as much again as a full run's area times (#816)", function()
+test("the engine check's default timeout is half as much again as a full run's area times, and 150 s more (#816, #1296)", function()
   local workflow, runner = read_repo_file(".github/workflows/test.yml"), read_repo_file("test/run_engine_check.sh")
   assert_equal(table.concat(engine_timeout_problems(workflow, runner), " | "), "", "the default timeout's room")
   -- #816's figures: 1733 s of areas (CI run 44395161831) against 1800 s
   local planted = "  # Area times on SuperCollider 3.13 at 3.8 (s):\n  # lifecycle 1000,\n  # record 733: 1733 s in all.\n"
   assert_equal(table.concat(engine_timeout_problems(planted, "sclang_timeout=${ENGINE_CHECK_TIMEOUT:-1800}\n"), " | "),
-    "the default timeout, 1800 s, is under 1.5 times the area times' 1733 s (2599.5 s)", "#816's 1800 s is refused")
+    "the default timeout, 1800 s, is under 1.5 times the area times' 1733 s plus a margin of 150 s (2749.5 s)", "#816's 1800 s is refused")
   assert_equal(table.concat(engine_timeout_problems(planted, "sclang_timeout=${ENGINE_CHECK_TIMEOUT:-2700}\n"), " | "),
-    "", "2700 s has room for 1733 s")
+    "the default timeout, 2700 s, is under 1.5 times the area times' 1733 s plus a margin of 150 s (2749.5 s)",
+    "#1296: 2700 s leaves under 150 s over 1.5 times 1733 s")
+  assert_equal(table.concat(engine_timeout_problems(planted, "sclang_timeout=${ENGINE_CHECK_TIMEOUT:-2750}\n"), " | "),
+    "", "2750 s has room for 1733 s")
   assert_equal(#engine_timeout_problems("", ""), 2, "no table and no default are both refused")
   local default = tonumber(runner:match("ENGINE_CHECK_TIMEOUT:%-(%d+)}"))
   for _, path in ipairs({ "docs/checks.md", "docs/notes/test-harness/engine-check-runner.md", "docs/notes/engine/structure.md",
