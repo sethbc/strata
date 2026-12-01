@@ -1253,6 +1253,36 @@ for _, case in ipairs({
   end)
 end
 
+-- #1344: a change of the own note's region (regionLength) restarts the
+-- engine's own scan and the playhead, so the own note's pass restarts
+-- there over the span the engine now plays. A lifted slice 1 (a pass of
+-- 0.5 s), 0.15 s in: the option off clears the region (the whole 2 s slot,
+-- 0.5 spans a second: 2 s from buf_pos 0); a set of {0.5, 0.5} plays a
+-- 1 s span at 1 span a second: 1 s
+for _, case in ipairs({
+  {name = "cleared", change = function() params:set("v1_slices", 1) end, silent_after = 2},
+  {name = "set", change = function(S) S.lib.notes.set_own_region(1, {0.5, 0.5}) end, silent_after = 1},
+}) do
+  test("the own region " .. case.name .. " mid-pass restarts the own note's pass with the engine's scan (#1344)",
+    function()
+      local context, S = sliced(2, 4, 3)
+      params:set("v1_scan_mode", 3)
+      params:set("v1_buf_scan", 1)
+      S.lib.slices.play(1, 1, note(1))
+      S.lib.slices.note_off(1, "midi", 1)
+      context.clock.run_for(0.15)
+      assert_equal(S.lib.notes.find(1, "midi", 1), 1, case.name .. ": the own note plays before the change")
+      case.change(S)
+      context.clock.run_for(case.silent_after - 0.02)
+      assert_true(not S.lib.playheads.finished(1), case.name .. ": the engine's restarted scan sounds")
+      assert_equal(S.lib.notes.find(1, "midi", 1), 1, case.name .. ": the own note plays on")
+      assert_true(S.lib.notes.plays_to_end(1), case.name .. ": it still plays to its end")
+      context.clock.run_for(0.02 + 1 / 48 + 0.002)
+      assert_true(S.lib.playheads.finished(1), case.name .. ": the engine's level is 0")
+      assert_equal(S.lib.notes.find(1, "midi", 1), nil, case.name .. ": the own note ended within a step")
+    end)
+end
+
 test("switching to wrap releases a lifted one-shot slice (#1263)", function()
   local context, S = sliced(2, 4, 3)
   params:set("v1_scan_mode", 3)
