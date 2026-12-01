@@ -22,7 +22,7 @@ var routes = 16;
 var nodeCounts, groupNodes, envNodes, channel, channelBus, readChannel, readAll, placeSynth, setEnv;
 var resetEnvelopes, withOffsetsPaused, tracker, sampleHit, gateVoice, restoreVoices;
 var checkState, checkCommands, checkPlaces, checkHits, checkShape, checkUngated, checkSustainZero, checkFromLevel;
-var checkEdit, checkSourceChange, checkSourceFade, checkLoop, checkLoopPeriod, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
+var checkEdit, checkSourceChange, checkSourceFade, checkMoveFade, checkLoop, checkLoopPeriod, checkDepth, checkSeries, checkZeroing, checkIgnored, checkLeft;
 
 // [synths, groups] on the server, from one /status reply
 nodeCounts = {
@@ -347,6 +347,47 @@ checkSourceFade = {
     restoreVoices.value;
 };
 
+// A route that leaves a channel fades it (#1315): an amp route (voice 4's
+// destination 4) held at its sustain, 0.5, on a gated voice's hit, then
+// moved to another voice (5), to another destination of the same voice
+// (3), and to another voice with a source change (3). Read right after
+// fastModGroup, the channel it leaves steps from one block to the next by
+// no more than a 20 ms ramp's (the level x a block / 20 ms, with 5 % for
+// rounding; /c_fill stepped it by the level in one block), against the
+// steady sustain's (under 1e-4) in the 0.1 s before; it reads 0 within
+// 0.1 s, and the route has one node
+checkMoveFade = {
+    var block = server.options.blockSize / server.sampleRate, fade = engine.fastLfoFadeSeconds;
+    var set = { arg source, voice, destination;
+        setEnv.(0, source, voice, destination, depth: 1.0, attack: 0.01, decay: 0.01, sustain: 0.5, release: 0.05) };
+    gateVoice.(2, 1, 5.0);
+    server.sync;
+    [[2, 5, 4, "to another voice"], [2, 4, 3, "to another destination"], [3, 5, 4, "to another voice with a source change"]].do({ arg move;
+        var stepper = tracker.(\strataCheckEnvStep, 4, 4, 2), steady, after, nodes, limit;
+        set.(2, 4, 4);
+        server.sync;
+        command.(\retrigger, 2, 1.0);
+        0.1.wait; server.sync;
+        stepper[0].set(\t_reset, 1);
+        0.1.wait; server.sync;
+        steady = h.readBus(stepper[1]);
+        server.makeBundle(nil, {
+            stepper[0].set(\t_reset, 1);
+            set.(move[0], move[1], move[2]);
+        });
+        0.1.wait; server.sync;
+        after = h.readBus(stepper[1]); nodes = envNodes.value.size;
+        limit = steady[1] * block / fade * 1.05;
+        check.(((steady[1] - 0.5).abs < 0.01) and: { steady[0] < 1e-4 } and: { after[0] <= limit } and: { after[1].abs < 1e-6 }
+            and: { nodes == 1 },
+            "envelopes: a route moved % fades the channel it leaves over 20 ms (largest step a block % against a ramp's %, steady % at %; then % with % node)"
+                .format(move[3], after[0].round(0.0001), limit.round(0.0001), steady[0], steady[1].round(0.001), after[1], nodes));
+        stepper[0].free; stepper[1].free;
+        resetEnvelopes.value;
+    });
+    restoreVoices.value;
+};
+
 // A voice that is not gated holds nothing, whatever its gateSeconds: the
 // release follows the decay at once. Voice 6 has never had a seqGate (nil
 // until Lua sends one), and one with seqGate 0 sent is the same
@@ -639,6 +680,7 @@ if (area.isNil or: { state.isNil }) {
     checkEdit.value;
     checkSourceChange.value;
     checkSourceFade.value;
+    checkMoveFade.value;
     checkUngated.value;
     checkSustainZero.value;
     checkFromLevel.value;

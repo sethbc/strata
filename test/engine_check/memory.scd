@@ -247,8 +247,8 @@ var checkOutRingWriterSize = {
 // from one run to the next), so a def that grows by more than about two
 // steps fails here, where only the worst cases' floors guarded it before
 // (docs/notes/engine/memory.md). 3.7's envelope node (\strataEnvelope, the
-// envelopes area's) is measured beside them, under 11 KB
-var modulationLimitsKB = (lfo: 9, strataScatter: 45, strataFastOffsets: 13.5, strataEnvelope: 11);
+// envelopes area's) is measured beside them, under 12 KB
+var modulationLimitsKB = (lfo: 9, strataScatter: 45, strataFastOffsets: 13.5, strataEnvelope: 12);
 var checkModulationSizes = {
     var group = Group.after(engine.processGroup), controlBus = Bus.control(server, 40);
     var shapes = [\Sine, \Tri, \Square, \Up, \Down, \Sah, \Smooth, \Drunk];
@@ -258,8 +258,11 @@ var checkModulationSizes = {
     var sizes = if (missing.notEmpty) { [] } {
         defNames.collect({ arg name;
             sizeOf.({ arg index;
+                // an envelope node's level and leave on this check's own
+                // bus, never the engine's routes' level bus
                 Synth(name, [\out, controlBus.index + (if (name == \strataFastOffsets or: { name == \strataScatter }) { 0 } { index }),
-                    \rate, 10, \depth, 0.5, \loop, 1], group)
+                    \rate, 10, \depth, 0.5, \loop, 1]
+                    ++ (if (name == \strataEnvelope) { [\level, controlBus.index + 20 + index, \leave, controlBus.index + 20 + index] } { [] }), group)
             })
         })
     };

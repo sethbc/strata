@@ -4,3 +4,4 @@
 - Changing the source of an envelope routed to a fast setting while it holds a level fades that level out over 20 ms instead of stepping it, so a voice's level no longer clicks.
 - A looping envelope routed to a slow setting stays in step with the same envelope on a fast setting: both now take each cycle's few extra milliseconds as the engine does.
 - The engine check's save-restart fixture starts a writer again on fresh ports when another program took its port, and reports running out of ports as that, not as a lost save.
+- Moving an envelope routed to a fast setting to another voice or setting while it holds a level fades the setting it leaves over 20 ms instead of stepping it.
