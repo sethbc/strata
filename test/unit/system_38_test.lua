@@ -130,6 +130,7 @@ end)
 -- to the full sync the recall sends each voice whose source or type it
 -- changes (voices 1 and 2). The grid sequencer's 1b re-based the recording
 -- for its step mode (three seqGate 0 lines; the fixture's header says why).
+-- #1347 leaves out those syncs' four unchanged own region lines.
 -- Every package keeps both green
 local SCENE = {
   seed = 38,  -- math.randomseed, before the load
@@ -143,6 +144,11 @@ local SCENE = {
     -- gs-1a: the floor in the recall's full syncs (grid sequencer design §1)
     {kind = "drop", match = '^setGrainParam%(%d+, "gateFloor", 0%)$', count = 2,
       why = "gs-1a: the recall's full sync of voices 1 and 2 (source and type changed) sends the gate's floor, 0"},
+    -- #1347: a running voice's sync sends the own region only when the
+    -- engine keeps another (a resend restarts the own scan); voices 1 and 2
+    -- have none, and the engine keeps 0, 0, so their syncs send none
+    {kind = "drop", side = "fixture", match = '^setGrainParam%([01], "region%a+", 0%)$', count = 4,
+      why = "#1347: the recall's full syncs of voices 1 and 2 resend no unchanged own region (0, 0)"},
   },
 }
 
