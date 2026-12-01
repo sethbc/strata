@@ -1,0 +1,364 @@
+-- tools/factory/lib/verify.lua
+-- The checks of a set folder (4.0, design sections 1, 4 and 7):
+--   verify.set(dir, key) -> ok, problems: the set loaded through the real
+--     loader (S.lib.factory.load) on the standard and the high tier, each in
+--     a fresh session over a script folder holding only it; a problem for
+--     every line the load printed that is not one of verify.CLEAN_LINES (a
+--     refused param and a skipped line among them), and when the voices
+--     running after the load are not exactly its lowest-numbered scene's.
+--   verify.rules(dir, key, index) -> ok, problems: the plan's Global
+--     Constraints a file can show (scene count and names, extra notes, the
+--     standard tier's ranges, each audio file's format, length and peak, the
+--     first-run set's rule).
+--   verify.index(dir) -> index | nil, why: dir/index.data, read by the
+--     script's own reader.
+-- dir is a factory folder: dir/index.data and dir/<key>/. Loaded with
+-- dofile; writes nothing but its sessions' temporary folders.
+
+local here = debug.getinfo(1, "S").source:match("^@(.-)[^/]*$")
+local REGISTRY_KEY = "factory_tool.verify"
+if package.loaded[REGISTRY_KEY] then return package.loaded[REGISTRY_KEY] end
+
+local session = dofile(here .. "session.lua")
+local wav = dofile(here .. "wav.lua")
+
+local verify = {}
+
+-- The lines a clean load prints (Lua patterns, each anchored), taken from
+-- the fixture's clean load on both tiers; any other line fails a set
+verify.CLEAN_LINES = {
+  "^scenes loaded from .+%.scenes%.data$",
+  "^scenes saved to .+scenes%.data$",
+  "^buffer paths saved to .+buffers%.data$",
+}
+
+-- The rules' values (the plan's Global Constraints)
+local RULES = {
+  min_scenes = 4, max_scenes = 8, name_max = 12, extra_notes = 4,
+  rate = 48000, bits = 16, max_seconds = 16, peak = 0.891, max_channels = 2, max_bytes = 8388608,
+  standard_exempt = {"^v%d+_freeze_mode$"},
+  seconds_tolerance = 1e-6,
+}
+verify.RULES = RULES
+
+local TIERS = {"standard", "high"}
+local SET_FILES = {params = "set.params", samples = "set.samples.data", scenes = "set.scenes.data", audio = "audio/"}
+
+local function shell_quote(text) return "'" .. tostring(text):gsub("'", "'\\''") .. "'" end
+local function succeeded(status, _, code) return status == true or status == 0 or code == 0 end
+
+local function read_bytes(path)
+  local file = io.open(path, "rb")
+  if not file then return nil end
+  local bytes = file:read("*a")
+  file:close()
+  return bytes
+end
+
+-- fn(s) in an open session of the tier, closed on every path: fn's
+-- results, or false and the error as one problem
+local function in_session(tier, fn)
+  local s = session.open({tier = tier})
+  local ok, first, second = pcall(fn, s)
+  s:close()
+  if not ok then return false, {tostring(first)} end
+  return first, second
+end
+
+local function find_entry(index, key)
+  for _, entry in ipairs(type(index) == "table" and type(index.sets) == "table" and index.sets or {}) do
+    if type(entry) == "table" and entry.key == key then return entry end
+  end
+  return nil
+end
+
+-- dir/index.data in an open session: the index, or nil and why
+local function read_index(S, dir)
+  local value, problem, detail = S.lib.data_files.read(dir .. "index.data")
+  if value == nil then return nil, "index.data: " .. tostring(problem) .. (detail and (" (" .. tostring(detail) .. ")") or "") end
+  if type(value) ~= "table" or type(value.sets) ~= "table" then return nil, "index.data lists no sets" end
+  return value
+end
+
+local function folder(dir) return (dir:sub(-1) == "/") and dir or (dir .. "/") end
+
+function verify.index(dir)
+  dir = folder(dir)
+  local s = session.open({tier = "standard"})
+  local ok, index, why = pcall(read_index, s.S, dir)
+  s:close()
+  if not ok then return nil, tostring(index) end
+  return index, why
+end
+
+---------------------------------------------------------------------------
+-- verify.set
+---------------------------------------------------------------------------
+
+local function clean(line)
+  for _, pattern in ipairs(verify.CLEAN_LINES) do
+    if line:match(pattern) then return true end
+  end
+  return false
+end
+
+local function kind_of(line)
+  if line:find(" is refused (", 1, true) then return "a refused param" end
+  if line:find(" is skipped", 1, true) or line:find(" is missing from the set", 1, true)
+      or line:find("is not installed", 1, true) then
+    return "a skipped line"
+  end
+  return "a line a clean load never prints"
+end
+
+-- The voices running now, joined ("1 3"), and the scene's
+local function running(S)
+  local list = {}
+  for voice = 1, S.constants.NUM_VOICES do
+    if S.voices[voice].active then list[#list + 1] = voice end
+  end
+  return table.concat(list, " ")
+end
+local function scene_voices(S, scene)
+  local list = {}
+  for voice = 1, S.constants.NUM_VOICES do
+    local data = type(scene.data) == "table" and scene.data or {}
+    local entry = type(data.voices) == "table" and data.voices[voice]
+    if type(entry) == "table" and entry.active then list[#list + 1] = voice end
+  end
+  return table.concat(list, " ")
+end
+
+-- The set copied into the session's script folder, with an index listing
+-- it alone (the loader reads the folder as a norns' script folder): nil,
+-- or why it could not be
+local function install_set(s, dir, key, entry)
+  local FACTORY = s.S.lib.factory.FACTORY
+  local source = dir .. key .. "/"
+  if not read_bytes(source .. SET_FILES.params) then return "the set has no " .. source .. SET_FILES.params end
+  local target = s.context.script_dir .. FACTORY.folder .. key .. "/"
+  if not succeeded(os.execute("mkdir -p " .. shell_quote(target) .. " && cp -R " .. shell_quote(source .. ".") .. " "
+      .. shell_quote(target))) then
+    return "the set could not be copied into the session"
+  end
+  local index = {version = FACTORY.index_version, sets = {{key = key, name = entry.name, version = entry.version}}}
+  if not s.S.lib.data_files.write(s.context.script_dir .. FACTORY.folder .. FACTORY.index, index) then
+    return "the session's index could not be written"
+  end
+  return nil
+end
+
+-- The set's lowest-numbered populated scene in its own scenes file: the
+-- slot and the scene, or nil
+local function first_scene(S, dir, key)
+  local value = S.lib.data_files.read(dir .. key .. "/" .. SET_FILES.scenes)
+  local slots = type(value) == "table" and type(value.scenes) == "table" and value.scenes or {}
+  for slot = 1, S.constants.NUM_SCENES do
+    if type(slots[slot]) == "table" and slots[slot].populated then return slot, slots[slot] end
+  end
+  return nil
+end
+
+-- The set loaded on one tier: its problems appended to problems
+local function load_on(tier, dir, key, problems)
+  local function problem(text) problems[#problems + 1] = tier .. ": " .. text end
+  local ok, failure = in_session(tier, function(s)
+    local S = s.S
+    local index, why = read_index(S, dir)
+    local entry = index and find_entry(index, key)
+    why = (not entry) and (why or ("index.data lists no set " .. key)) or install_set(s, dir, key, entry)
+    if why then
+      problem(why)
+      return true
+    end
+    local from = #s:printed()
+    local started, refused = S.lib.factory.load(key)
+    if not started then
+      problem("the load did not start (" .. tostring(refused) .. ")")
+    else
+      s:settle()
+      if S.lib.factory.loading() then problem("the load never ended") end
+    end
+    local lines = s:printed()
+    for position = from + 1, #lines do
+      if not clean(lines[position]) then problem(kind_of(lines[position]) .. ": " .. lines[position]) end
+    end
+    for _, err in ipairs(s.errors) do problem(err) end
+    local slot, scene = first_scene(S, dir, key)
+    if not slot then
+      problem("the set has no scene to recall")
+    elseif S.current_scene ~= slot then
+      problem("scene " .. slot .. " is not recalled after the load (current " .. tostring(S.current_scene) .. ")")
+    elseif running(S) ~= scene_voices(S, scene) then
+      problem("the voices running after the load (" .. running(S) .. ") are not scene " .. slot .. "'s ("
+        .. scene_voices(S, scene) .. ")")
+    end
+    return true
+  end)
+  if not ok then
+    for _, text in ipairs(failure) do problem(text) end
+  end
+end
+
+function verify.set(dir, key)
+  dir = folder(dir)
+  local problems = {}
+  for _, tier in ipairs(TIERS) do load_on(tier, dir, key, problems) end
+  return #problems == 0, problems
+end
+
+---------------------------------------------------------------------------
+-- verify.rules
+---------------------------------------------------------------------------
+
+-- A scene's extra notes: over its voices, each voice's largest step chord
+-- (its playing pattern's and its letters') less one
+local function extra_notes(S, scene)
+  local data = type(scene.data) == "table" and scene.data or {}
+  local total = 0
+  for voice = 1, S.constants.NUM_VOICES do
+    local largest = 0
+    local function walk(steps)
+      if type(steps) ~= "table" then return end
+      for _, attrs in pairs(steps) do
+        if type(attrs) == "table" and type(attrs.notes) == "table" then largest = math.max(largest, #attrs.notes) end
+      end
+    end
+    walk(type(data.steps) == "table" and data.steps[voice])
+    local letters = type(data.variations) == "table" and data.variations[voice]
+    for _, pattern in pairs(type(letters) == "table" and type(letters.slots) == "table" and letters.slots or {}) do
+      walk(type(pattern) == "table" and pattern.steps)
+    end
+    if largest > 1 then total = total + largest - 1 end
+  end
+  return total
+end
+
+local function check_scenes(S, set_dir, problem)
+  local value, why = S.lib.data_files.read(set_dir .. SET_FILES.scenes)
+  if type(value) ~= "table" or type(value.scenes) ~= "table" then
+    problem(SET_FILES.scenes .. " cannot be read (" .. tostring(why) .. ")")
+    return
+  end
+  local count = 0
+  for slot = 1, S.constants.NUM_SCENES do
+    local scene = value.scenes[slot]
+    if type(scene) == "table" and scene.populated then
+      count = count + 1
+      local name = tostring(scene.name or "")
+      if #name > RULES.name_max then
+        problem("scene " .. slot .. "'s name \"" .. name .. "\" is " .. #name .. " characters, at most " .. RULES.name_max)
+      end
+      local extra = extra_notes(S, scene)
+      if extra > RULES.extra_notes then
+        problem("scene " .. slot .. " has " .. extra .. " extra notes, at most " .. RULES.extra_notes)
+      end
+    end
+  end
+  if count < RULES.min_scenes or count > RULES.max_scenes then
+    problem(count .. " scenes, " .. RULES.min_scenes .. " to " .. RULES.max_scenes .. " allowed")
+  end
+end
+
+-- A param's range on this (the standard) tier: low, high; nil for a param
+-- with none (text, file)
+local function range_of(param)
+  if param.controlspec then
+    local spec = param.controlspec
+    return math.min(spec.minval, spec.maxval), math.max(spec.minval, spec.maxval)
+  end
+  if param.t == params.tNUMBER then return param.min, param.max end
+  if param.t == params.tOPTION then return 1, param.count end
+  if param.t == params.tBINARY then return 0, 1 end
+  return nil
+end
+
+local function exempt(id)
+  for _, pattern in ipairs(RULES.standard_exempt) do
+    if id:match(pattern) then return true end
+  end
+  return false
+end
+
+local function check_params(S, set_dir, problem)
+  local text = read_bytes(set_dir .. SET_FILES.params)
+  if not text then
+    problem(SET_FILES.params .. " cannot be read")
+    return {}
+  end
+  local lines = S.lib.factory.parse_params(text)
+  local ids = {}
+  for id in pairs(lines) do ids[#ids + 1] = id end
+  table.sort(ids)
+  for _, id in ipairs(ids) do
+    if S.lib.factory.is_rig(id) then problem("a rig line: " .. id) end
+    local param = params.lookup[id] and params:lookup_param(id)
+    local low, high
+    if param then low, high = range_of(param) end
+    if low and not exempt(id) then
+      local value = tonumber(lines[id])
+      if value == nil or value < low or value > high then
+        problem("the line " .. id .. " = " .. tostring(lines[id]) .. " is outside the standard tier's range ("
+          .. low .. " to " .. high .. ")")
+      end
+    end
+  end
+  return lines
+end
+
+local function check_audio(S, set_dir, problem)
+  local value, why = S.lib.data_files.read(set_dir .. SET_FILES.samples)
+  if value == nil and why == "missing" then return {} end
+  if type(value) ~= "table" or type(value.files) ~= "table" then
+    problem(SET_FILES.samples .. " cannot be read (" .. tostring(why) .. ")")
+    return {}
+  end
+  local names, bytes = {}, 0
+  for name in pairs(value.files) do names[#names + 1] = name end
+  table.sort(names)
+  for _, name in ipairs(names) do
+    local path = set_dir .. SET_FILES.audio .. name
+    local where = SET_FILES.audio .. name
+    local info, reason = wav.info(path)
+    if not info then
+      problem(where .. ": " .. tostring(reason))
+    else
+      bytes = bytes + #(read_bytes(path) or "")
+      if info.rate ~= RULES.rate then problem(where .. " is " .. info.rate .. " Hz, not " .. RULES.rate) end
+      if info.bits ~= RULES.bits then problem(where .. " is " .. info.bits .. "-bit, not " .. RULES.bits) end
+      if info.channels > RULES.max_channels then problem(where .. " has " .. info.channels .. " channels") end
+      local seconds = info.frames / info.rate
+      if seconds > RULES.max_seconds + RULES.seconds_tolerance then
+        problem(string.format("%s is %.1f s, at most %d", where, seconds, RULES.max_seconds))
+      end
+      if info.peak > RULES.peak then problem(string.format("%s has peak %.3f, at most %.3f", where, info.peak, RULES.peak)) end
+    end
+  end
+  if bytes > RULES.max_bytes then problem("the audio is " .. bytes .. " bytes, at most " .. RULES.max_bytes) end
+  return names
+end
+
+function verify.rules(dir, key, index)
+  dir = folder(dir)
+  local problems = {}
+  local function problem(text) problems[#problems + 1] = key .. ": " .. text end
+  local set_dir = dir .. key .. "/"
+  local ok, failure = in_session("standard", function(s)
+    local S = s.S
+    check_scenes(S, set_dir, problem)
+    local lines = check_params(S, set_dir, problem)
+    local audio = check_audio(S, set_dir, problem)
+    if type(index) == "table" and index.first_run == key then
+      if #audio > 0 then problem("the first-run set has audio") end
+      if lines.scene_sequencer_enabled ~= "1" then problem("the first-run set leaves the scene sequencer off") end
+    end
+    return true
+  end)
+  if not ok then
+    for _, text in ipairs(failure) do problem(text) end
+  end
+  return #problems == 0, problems
+end
+
+package.loaded[REGISTRY_KEY] = verify
+return verify
