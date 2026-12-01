@@ -877,11 +877,45 @@ test("a reversing scrub retraces the moving slice before expiry (#1263)", functi
   S.lib.slices.play(1, 2, note(2))
   context.clock.run_for(0.25)
   rate = -2
-  context.clock.run_for(0.3)
+  context.clock.run_for(0.2)
   assert_equal(S.lib.notes.find(1, "midi", 2), 2, "back near its start")
-  context.clock.run_for(0.55)
-  assert_equal(S.lib.notes.find(1, "midi", 2), nil, "a whole pass in reverse")
+  -- #1288: back past its start (buf_pos 0 + the pass below 0) the engine's
+  -- level is 0, so the note ends within a step, not after a whole pass back
+  context.clock.run_for(0.05 + 1 / 48 + 0.002)
+  assert_equal(S.lib.notes.find(1, "midi", 2), nil, "ended back past its start")
+  assert_equal(S.lib.notes.find(1, "midi", 1), nil, "the own pass too")
 end)
+
+-- #1288: a one-shot pass ends where the engine's level does (oneShotLevel:
+-- buf_pos + the pass outside 0-1), as S.lib.playheads.finished says, for the
+-- own note and an extra note; a slice is a quarter of 2 s, a pass 0.5 s
+for _, case in ipairs({
+  {name = "forward from position 0.5", scan = 1, position = 0.5, silent_at = 0.25},
+  {name = "backward from position 0", scan = -1, position = 0, silent_at = 0},
+}) do
+  test("a lifted one-shot slice ends where the engine's level does: " .. case.name .. " (#1288)", function()
+    local context, S = sliced(2, 4, 3)
+    params:set("v1_scan_mode", 3)
+    params:set("v1_buf_pos", case.position)
+    params:set("v1_buf_scan", case.scan)
+    S.lib.slices.play(1, 1, note(1))
+    S.lib.slices.play(1, 2, note(2))
+    S.lib.slices.note_off(1, "midi", 1)
+    S.lib.slices.note_off(1, "midi", 2)
+    if case.silent_at > 0 then
+      context.clock.run_for(case.silent_at - 0.01)
+      assert_true(not S.lib.playheads.finished(1), case.name .. ": the engine still sounds")
+      assert_equal(S.lib.notes.find(1, "midi", 2), 2, case.name .. ": the extra note plays on")
+      assert_equal(S.lib.notes.find(1, "midi", 1), 1, case.name .. ": the own note plays on")
+      context.clock.run_for(0.01)
+    end
+    context.clock.run_for(1 / 48 + 0.002)
+    assert_true(S.lib.playheads.finished(1), case.name .. ": the engine's level is 0")
+    assert_equal(S.lib.notes.find(1, "midi", 2), nil, case.name .. ": the extra note released within a step")
+    assert_equal(S.lib.notes.find(1, "midi", 1), nil, case.name .. ": the own note ended within a step")
+    assert_true(not S.lib.notes.plays_to_end(1), case.name .. ": nothing plays to its end")
+  end)
+end
 
 test("switching to wrap releases a lifted one-shot slice (#1263)", function()
   local context, S = sliced(2, 4, 3)
