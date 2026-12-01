@@ -219,17 +219,104 @@ test("a built set.params holds no rig line and no line the loader would refuse",
   end)
 end)
 
+-- An --out that already holds an index and a set of key (two files of
+-- its own), so a failed build can be seen to leave both alone
+local function seeded_out(name, key)
+  local out = fresh_folder(name)
+  write_text(out .. "index.data", h.tabutil_text({version = 1, sets = {{key = key, name = "old " .. key, version = 1}}}))
+  os.execute("mkdir -p " .. shell_quote(out .. key))
+  write_text(out .. key .. "/set.params", "-- old " .. key .. "\n")
+  write_text(out .. key .. "/old.txt", "the old set's own file\n")
+  return out
+end
+
+-- What --out holds: every file under it, sorted, each with its bytes
+local function out_state(out)
+  local listing = io.popen("cd " .. shell_quote(out) .. " && find . -print | LC_ALL=C sort")
+  local parts = {}
+  for path in listing:lines() do parts[#parts + 1] = path .. "\n" .. (file_text(out .. path) or "<folder>") end
+  listing:close()
+  return table.concat(parts, "\n")
+end
+
+-- A recipe file (its text) in a fresh folder: its path
+local function recipe_file(name, text)
+  local path = fresh_folder(name) .. name .. ".lua"
+  write_text(path, text)
+  return path
+end
+
 test("a recipe that raises leaves nothing in --out", function()
-  local dir = fresh_folder("broken")
-  local recipe = dir .. "broken.lua"
-  write_text(recipe, 'return {key = "broken", name = "broken", version = 1, audio = {},\n'
+  local recipe = recipe_file("broken", 'return {key = "broken", name = "broken", version = 1, audio = {},\n'
     .. '  build = function(r) r.voice(1, true); error("this recipe fails on purpose") end}\n')
-  local out = dir .. "out/"
+  local out = seeded_out("broken-out", "broken")
+  local before = out_state(out)
   local ok, problems = tool("factory").build(recipe, {out = out})
   assert_true(not ok, "the build fails")
   assert_true(names(problems, "fails on purpose"), "the recipe's error is a problem:\n" .. listed(problems))
-  assert_true(not exists(out .. "index.data"), "no index in --out")
-  assert_true(not exists(out .. "broken/set.params"), "no set in --out")
+  assert_equal(out_state(out), before, "--out is byte for byte as it was")
+end)
+
+test("a set that fails its checks leaves --out as it was", function()
+  local recipe = recipe_file("short", 'return {key = "short", name = "short", version = 1, audio = {},\n'
+    .. '  build = function(r) for n = 1, 3 do r.scene(n, "s" .. n) end end}\n')
+  local out = seeded_out("short-out", "short")
+  local before = out_state(out)
+  local ok, problems = tool("factory").build(recipe, {out = out})
+  assert_true(not ok, "the build fails")
+  assert_true(names(problems, "3 scenes"), "the rule is a problem:\n" .. listed(problems))
+  assert_equal(out_state(out), before, "--out is byte for byte as it was")
+end)
+
+-- The fixture built over a seeded --out while the first move whose
+-- destination is fail_to (a path under out) fails, as a copy across
+-- filesystems or a rename can (the moves after it, putting things back,
+-- work): --out as it was
+local function failed_replace(name, fail_to)
+  local factory = tool("factory")
+  local out = seeded_out(name, "probe")
+  local before = out_state(out)
+  local real_mv, real_rename = factory.mv, factory.rename
+  local failed = false
+  local function failing(real)
+    return function(from, to)
+      if to == out .. fail_to and not failed then
+        failed = true
+        return false
+      end
+      return real(from, to)
+    end
+  end
+  factory.mv = failing(real_mv)
+  if real_rename then factory.rename = failing(real_rename) end
+  local ran, ok, problems = pcall(factory.build, FIXTURE .. "recipe.lua", {out = out, audio = FIXTURE .. "audio/"})
+  factory.mv, factory.rename = real_mv, real_rename
+  assert_true(ran, "build returns: " .. tostring(ok))
+  assert_true(not ok, "the build fails")
+  assert_true(#problems > 0, "a problem names the failed move")
+  assert_equal(out_state(out), before, "--out is byte for byte as it was")
+end
+
+test("a build over a set of its key replaces it whole and leaves no hidden name", function()
+  local out = seeded_out("replace", "probe")
+  local ok, problems = tool("factory").build(FIXTURE .. "recipe.lua", {out = out, audio = FIXTURE .. "audio/"})
+  assert_true(ok, "the build passes:\n" .. listed(problems))
+  assert_true(not exists(out .. "probe/old.txt"), "the old set's own file is gone")
+  assert_true(file_text(out .. "probe/set.params"):find('"v1_amp"', 1, true) ~= nil, "the new set.params")
+  local listing = io.popen("ls -A " .. shell_quote(out))
+  local entries = {}
+  for entry in listing:lines() do entries[#entries + 1] = entry end
+  listing:close()
+  table.sort(entries)
+  assert_equal(table.concat(entries, " "), "index.data probe", "--out holds the index and the set alone")
+end)
+
+test("a replace whose move of the set fails leaves --out as it was", function()
+  failed_replace("set-move", "probe")
+end)
+
+test("a replace whose move of the index fails leaves --out as it was", function()
+  failed_replace("index-move", "index.data")
 end)
 
 test("the command line exits 0 only when every check passed, a problem a line", function()
