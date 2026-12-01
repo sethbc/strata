@@ -651,6 +651,17 @@ test("the captured print stops a loop that prints what it reads (#1321)", functi
   context.take_script_errors()
 end)
 
+test("past the limit a printed script error is refused and not noted (#1321)", function()
+  local context = load_strata({}); finish_startup(context)
+  pcall(function() for _, line in ipairs(context.printed) do print("again", line) end end)
+  context.take_script_errors()
+  for _ = 1, 3 do
+    assert_true(not pcall(print, "strata: page draw failed: refused"), "each later call raises")
+  end
+  assert_equal(#context.printed, stubs.PRINTED_LINES_MAX, "nothing appended")
+  assert_equal(#context.take_script_errors(), 0, "no script error noted for a refused line")
+end)
+
 test("a quiet load's own printing is far under the capture's limit", function()
   local context = load_strata({}); finish_startup(context)
   assert_true(#context.printed * 100 < stubs.PRINTED_LINES_MAX, "printed " .. #context.printed)
