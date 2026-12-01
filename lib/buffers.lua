@@ -232,7 +232,11 @@ return function(S)
   -- Keep the native File's shape for PARAMETERS' picker and E3 navigation,
   -- but build the list through the same quoted directory reader as BUFFER.
   local selected_files = {}  -- the requested file, even when its folder is hidden from PARAMETERS
+  -- A value's one trailing CR is its line's ending (a PSET written with
+  -- CRLF lines: norns' read keeps it, #1304), never the path's; a CR left
+  -- anywhere, a NUL or a newline refuses the path (#1203)
   local function set_file_selection(param, path, silent)
+    if type(path) == "string" then path = path:gsub("\r$", "") end
     if type(path) ~= "string" or path:find("[%z\r\n]") then
       selected_files[param.id] = nil
       return
