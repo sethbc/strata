@@ -57,6 +57,14 @@
     // floor, an extra note down to noteOn's 8 Hz) holds there
     karplusMaxDelay { ^0.0839 }
 
+    // The FM voice's level through its Balance2 (#1293): 3.9.0's Pan2 of
+    // the stereo wobble summed two pans into each side, cos + sin of the
+    // pan angle (1.414 at center, 1 at either end), where Balance2 gives
+    // 0.707 at center and 1 at the ends (#1245). 2 puts center, the type's
+    // default pan, back at 3.9.0's level; a hard-panned voice's open side is
+    // then 6 dB above 3.9.0's (whose hard pan still sounded on both sides)
+    fmPanGain { ^2 }
+
     // The ranges (s) of every voice def's attackTime and releaseTime (a
     // later Lua param's spec is compared with them)
     attackTimeRange { ^#[0.005, 30] }
@@ -240,7 +248,7 @@
             carrier = this.subsonicBlock(SinOsc.ar(modFreqVal + mod));
 
             sig = carrier * LFNoise1.kr([modFreq, modFreq * 1.1]).range(0.3, 1);
-            sig = Balance2.ar(sig[0], sig[1], pan);
+            sig = Balance2.ar(sig[0], sig[1], pan, this.fmPanGain);
 
             Out.ar(out, sig * env * modAmp);
         }).add;
@@ -266,7 +274,7 @@
             sig = SinOsc.ar(modFreq * [1, 1.002]);
             sig = (sig * foldAmt).fold2(1);
             sig = LPF.ar(sig, 2000 + (LFNoise1.kr(0.1) * 1000));
-            sig = Balance2.ar(sig[0], sig[1], pan);
+            sig = Balance2.ar(sig[0], sig[1], pan, this.fmPanGain);
 
             Out.ar(out, sig * env * modAmp);
         }).add;
@@ -428,7 +436,7 @@
 
             // Gentle filtering
             sig = LPF.ar(sig, 3000 + (LFNoise1.kr(0.1) * 1000));
-            sig = Balance2.ar(sig[0], sig[1], pan);
+            sig = Balance2.ar(sig[0], sig[1], pan, this.fmPanGain);
 
             Out.ar(out, sig * env * modAmp);
         }).add;
