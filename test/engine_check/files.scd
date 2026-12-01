@@ -310,6 +310,10 @@ var tempFilesBefore = tempFloatFiles.value;
 // still running at the deadline (no exit code) reads as that, too
 if (thisProcess.platform.name == \linux) {
     var script = h.testDir +/+ "engine_check/fixtures/save-restart.py", portsUnavailable = 75, deadline = 105, grace = 30, status;
+    // the program each fixture's session is started with (util-linux): the
+    // area says so when it is missing, never runs the fixture without it
+    // (its shell would exit 127, which reads as a lost frame)
+    var setsid = "setsid";
     // Stop a fixture past its deadline with everything it started (#1342),
     // found from what its launch recorded, never by a name (other runs'
     // sclang and scsynth may share the machine). The fixture leads a
@@ -340,7 +344,7 @@ if (thisProcess.platform.name == \linux) {
     // `deadline` s and was stopped, and ended whether its end was reported
     var runFixture = { arg command, folder, deadline, grace;
         var result = (ended: false), pidFile = folder ++ ".pid", shell;
-        shell = ("setsid " ++ command ++ " " ++ folder.shellQuote ++ " & p=$!; echo $p > " ++ pidFile.shellQuote
+        shell = (setsid ++ " " ++ command ++ " " ++ folder.shellQuote ++ " & p=$!; echo $p > " ++ pidFile.shellQuote
             ++ "; trap 'kill -TERM -- -$p 2>/dev/null' INT TERM HUP; wait $p").unixCmd({ arg exit;
             result[\status] = exit; result[\ended] = true;
         });
@@ -362,49 +366,58 @@ if (thisProcess.platform.name == \linux) {
     // goes on, with everything it started (#1342): a stub that notes
     // SIGTERM without obeying it, holds a UDP port and has a child and an
     // orphaned grandchild (re-parented away from it, holding its output).
-    // Its run reads as unfinished, never as an exit status
-    var stub = scratchRoot +/+ "stuck-fixture.py", stuck = scratchRoot +/+ "stuck", stubStarted, stubResult, pids, port;
+    // Its run reads as unfinished, never as an exit status. Each of the
+    // three ends by itself after `stubLife` s: a stop that fails, which the
+    // check is there to catch, leaves no more than that of them (they
+    // ignore or escape every SIGTERM the runner and the shell send)
+    var stub = scratchRoot +/+ "stuck-fixture.py", stuck = scratchRoot +/+ "stuck", stubLife = 60, stubStarted, stubResult, pids, port;
     // whether process `pid` runs (a zombie has ended)
     var running = { arg pid; ("grep -q '^State:[[:space:]]*[^Z]' /proc/" ++ pid.asInteger ++ "/status 2>/dev/null").systemCmd == 0 };
-    File.use(stub, "w", { arg file; file.write([
-        "import os, signal, socket, subprocess, sys, time",
-        "folder = sys.argv[1]",
-        "os.mkdir(folder)",
-        "signal.signal(signal.SIGTERM, lambda signum, frame: open(os.path.join(folder, 'terminated'), 'w').close())",
-        "udp = socket.socket(type=socket.SOCK_DGRAM)",
-        "udp.bind(('127.0.0.1', 0))",
-        "child = subprocess.Popen(['sleep', '601'])",
-        "subprocess.run(['sh', '-c', 'sleep 602 & echo $! > \"$0/orphan\"', folder])",
-        "with open(os.path.join(folder, 'pids'), 'w') as pids:",
-        "    pids.write(f'{udp.getsockname()[1]} {os.getpid()} {child.pid}\\n')",
-        "while True:",
-        "    time.sleep(1)",
-        ""].join("\n")) });
-    stubStarted = Main.elapsedTime;
-    stubResult = runFixture.("python3 " ++ stub.shellQuote, stuck, 2, 1);
-    pids = ["pids", "orphan"].collect({ arg name; var path = stuck +/+ name; if (File.exists(path)) { File.readAllString(path) } { "" } })
-        .join(" ").split($ ).reject({ arg word; word.stripWhiteSpace.isEmpty }).collect(_.asInteger);
-    port = if (pids.notEmpty) { pids.removeAt(0) } { 0 };
-    check.(stubResult[\exit].isNil and: { File.exists(stuck +/+ "terminated") },
-        "files: a fixture still running at its deadline reads as unfinished and gets SIGTERM itself, not only its shell (exit %)".format(stubResult[\exit]));
-    check.(stubResult[\ended] and: { pids.size == 3 } and: { pids.every({ arg pid; running.(pid).not }) }
-        and: { ("python3 -c \"import socket; socket.socket(type=socket.SOCK_DGRAM).bind(('127.0.0.1', " ++ port ++ "))\"").systemCmd == 0 }
-        and: { Main.elapsedTime - stubStarted < 10 },
-        "files: and, ignoring it, is killed with all it started (a child and an orphaned grandchild) before the area goes on, its port free and its end reported (pids %, still running %, % s)"
-            .format(pids, pids.select(running), (Main.elapsedTime - stubStarted).round(0.1)));
-    status = fixture.("first", "restart");
-    case
-    { status.isNil } {}
-    { status == portsUnavailable } {
-        check.(false, "files: the save-restart fixture found no free ports for a writer in three tries (exit 75: the harness, not a lost frame)");
+    if (("command -v " ++ setsid ++ " > /dev/null").systemCmd != 0) {
+        check.(false, "files: the save-restart fixture needs % (util-linux) on PATH; without it neither fixture run was made (the harness, not a lost frame)".format(setsid));
     } {
-        check.(status == 0,
-            "files: after an abrupt sclang restart, every stereo frame survives the old fallback's rename attempt");
-    };
-    status = fixture.("all", "restart-ports");
-    if (status.notNil) {
-        check.(status == portsUnavailable,
-            "files: a writer whose every chosen port is taken ends the save-restart fixture as no free ports (exit 75), not a lost frame (exit %)".format(status));
+        File.use(stub, "w", { arg file; file.write([
+            "import os, signal, socket, subprocess, sys, time",
+            "life = %".format(stubLife),
+            "end = time.monotonic() + life",
+            "folder = sys.argv[1]",
+            "os.mkdir(folder)",
+            "signal.signal(signal.SIGTERM, lambda signum, frame: open(os.path.join(folder, 'terminated'), 'w').close())",
+            "udp = socket.socket(type=socket.SOCK_DGRAM)",
+            "udp.bind(('127.0.0.1', 0))",
+            "child = subprocess.Popen(['sleep', str(life)])",
+            "subprocess.run(['sh', '-c', 'sleep \"$1\" & echo $! > \"$0/orphan\"', folder, str(life)])",
+            "with open(os.path.join(folder, 'pids'), 'w') as pids:",
+            "    pids.write(f'{udp.getsockname()[1]} {os.getpid()} {child.pid}\\n')",
+            "while time.monotonic() < end:",
+            "    time.sleep(1)",
+            ""].join("\n")) });
+        stubStarted = Main.elapsedTime;
+        stubResult = runFixture.("python3 " ++ stub.shellQuote, stuck, 2, 1);
+        pids = ["pids", "orphan"].collect({ arg name; var path = stuck +/+ name; if (File.exists(path)) { File.readAllString(path) } { "" } })
+            .join(" ").split($ ).reject({ arg word; word.stripWhiteSpace.isEmpty }).collect(_.asInteger);
+        port = if (pids.notEmpty) { pids.removeAt(0) } { 0 };
+        check.(stubResult[\exit].isNil and: { File.exists(stuck +/+ "terminated") },
+            "files: a fixture still running at its deadline reads as unfinished and gets SIGTERM itself, not only its shell (exit %)".format(stubResult[\exit]));
+        check.(stubResult[\ended] and: { pids.size == 3 } and: { pids.every({ arg pid; running.(pid).not }) }
+            and: { ("python3 -c \"import socket; socket.socket(type=socket.SOCK_DGRAM).bind(('127.0.0.1', " ++ port ++ "))\"").systemCmd == 0 }
+            and: { Main.elapsedTime - stubStarted < 10 },
+            "files: and, ignoring it, is killed with all it started (a child and an orphaned grandchild) before the area goes on, its port free and its end reported (pids %, still running %, % s)"
+                .format(pids, pids.select(running), (Main.elapsedTime - stubStarted).round(0.1)));
+        status = fixture.("first", "restart");
+        case
+        { status.isNil } {}
+        { status == portsUnavailable } {
+            check.(false, "files: the save-restart fixture found no free ports for a writer in three tries (exit 75: the harness, not a lost frame)");
+        } {
+            check.(status == 0,
+                "files: after an abrupt sclang restart, every stereo frame survives the old fallback's rename attempt");
+        };
+        status = fixture.("all", "restart-ports");
+        if (status.notNil) {
+            check.(status == portsUnavailable,
+                "files: a writer whose every chosen port is taken ends the save-restart fixture as no free ports (exit 75), not a lost frame (exit %)".format(status));
+        };
     };
 };
 
