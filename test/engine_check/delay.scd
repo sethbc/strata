@@ -300,7 +300,14 @@ checkClearHistory = {
         (input: [\sine, 0.1, \sineFrom, 0.1, \freq, 20, \phase, pi/2], delay: short,
             steps: (time: [0.04, 0.6, 0.6, 0.75, 1e9]), windows: [[0.74, 0.95]]),
         (inputFrom: 7, delay: short, steps: (t_clear: atEnd, time: [0.04, 0.6, 0.6, 0.75, 1e9]),
-            windows: [[0.74, 0.95]])
+            windows: [[0.74, 0.95]]),
+        // Lengthen the tap inside the refill window (#1311: the state table's
+        // "clearing, setDelay with a longer time" row, where 3.9.0 replayed
+        // the discarded tone): the window would end at about 0.525 s, and the
+        // time goes to 0.6 s at 0.5 s. A refill without oldestTap waits only
+        // for the latched 0.04 s and reads the old tone from 0.53 s on
+        (inputFrom: 2, delay: short, steps: (t_clear: atEnd, time: [0.04, 0.6, 0.6, 0.5, 1e9]),
+            windows: [[0.25, 0.43], [0.55, 1.25]])
     ], 1.8);
     var peak = { arg i, w = 0; windowField.(results[i], w, 4) };
     var sweepStep = windowField.(results[7], 0, 6), closedStep = windowField.(results[8], 0, 6);
@@ -311,6 +318,9 @@ checkClearHistory = {
         "delay: a short cleared line cannot retrieve old shimmer (before %, after %)".format(peak.(2), peak.(2, 1)));
     check.((peak.(3) > 0.09) and: { peak.(3, 1) < 1e-6 },
         "delay: lengthening the tap after Clear cannot retrieve the discarded tone (before %, after %)".format(peak.(3), peak.(3, 1)));
+    check.((peak.(9) > 0.09) and: { peak.(9, 1) < 1e-6 },
+        "delay: lengthening the tap inside a Clear's refill window cannot retrieve the discarded tone (before %, after %)".format(
+            peak.(9), peak.(9, 1)));
     check.((peak.(4) > 0.09) and: { peak.(4, 1) < 1e-6 },
         "delay: a full-range time sweep cannot cross back into discarded audio for part of a block (peak %)".format(peak.(4, 1)));
     check.((peak.(5) > 0.02) and: { peak.(6) > 0.02 } and: { windowField.(results[6], 0, 5) < 1e-6 },
