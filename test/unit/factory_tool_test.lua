@@ -276,30 +276,40 @@ test("a set that fails its checks leaves --out as it was", function()
   assert_equal(out_state(out), before, "--out is byte for byte as it was")
 end)
 
--- The fixture built over a seeded --out while the first move whose
--- destination is fail_to (a path under out) fails, as a copy across
--- filesystems or a rename can (the moves after it, putting things back,
--- work): --out as it was
-local function failed_replace(name, fail_to)
+-- The fixture built into out while some moves fail, as a copy across
+-- filesystems or a rename can: rules is a list of {to = <path under out,
+-- or nil for any>, from = <path under out, or nil for any>}, each failing
+-- the first move it matches (the moves after it work). build's ok and
+-- problems
+local function build_with_failing_moves(out, rules)
   local factory = tool("factory")
-  local out = seeded_out(name, "probe")
-  local before = out_state(out)
   local real_mv, real_rename = factory.mv, factory.rename
-  local failed = false
+  local used = {}
   local function failing(real)
     return function(from, to)
-      if to == out .. fail_to and not failed then
-        failed = true
-        return false
+      for index, rule in ipairs(rules) do
+        if not used[index] and (rule.to == nil or to == out .. rule.to)
+            and (rule.from == nil or from == out .. rule.from) then
+          used[index] = true
+          return false
+        end
       end
       return real(from, to)
     end
   end
-  factory.mv = failing(real_mv)
-  if real_rename then factory.rename = failing(real_rename) end
+  factory.mv, factory.rename = failing(real_mv), failing(real_rename)
   local ran, ok, problems = pcall(factory.build, FIXTURE .. "recipe.lua", {out = out, audio = FIXTURE .. "audio/"})
   factory.mv, factory.rename = real_mv, real_rename
   assert_true(ran, "build returns: " .. tostring(ok))
+  return ok, problems
+end
+
+-- The fixture built over a seeded --out while the first move whose
+-- destination is fail_to fails (putting things back works): --out as it was
+local function failed_replace(name, fail_to)
+  local out = seeded_out(name, "probe")
+  local before = out_state(out)
+  local ok, problems = build_with_failing_moves(out, {{to = fail_to}})
   assert_true(not ok, "the build fails")
   assert_true(#problems > 0, "a problem names the failed move")
   assert_equal(out_state(out), before, "--out is byte for byte as it was")
@@ -325,6 +335,35 @@ end)
 
 test("a replace whose move of the index fails leaves --out as it was", function()
   failed_replace("index-move", "index.data")
+end)
+
+test("when the index's move and taking the new set back both fail, the error says the set was left", function()
+  -- over an old set: the new set left at <out>probe, the old one at .probe.old
+  local out = seeded_out("undo-old", "probe")
+  local ok, problems = build_with_failing_moves(out, {{to = "index.data"}, {from = "probe", to = ".probe.new"}})
+  assert_true(not ok, "the build fails")
+  assert_true(names(problems, "left at " .. out .. "probe beside the old index"), "the new set named:\n" .. listed(problems))
+  assert_true(names(problems, out .. ".probe.old"), "the old set named:\n" .. listed(problems))
+  -- into an --out with an index and no set of the key
+  out = fresh_folder("undo-new")
+  write_text(out .. "index.data", h.tabutil_text({version = 1, sets = {}}))
+  ok, problems = build_with_failing_moves(out, {{to = "index.data"}, {from = "probe", to = ".probe.new"}})
+  assert_true(not ok, "the build fails")
+  assert_true(names(problems, "left at " .. out .. "probe beside the old index"), "the new set named:\n" .. listed(problems))
+  assert_true(not names(problems, ".probe.old"), "no old set to name:\n" .. listed(problems))
+end)
+
+test("a build whose old set cannot be cleared away passes, names the folder, and the next build says why it refuses", function()
+  local out = seeded_out("clear", "probe")
+  local ok, problems = build_with_failing_moves(out, {{from = ".probe.old"}})
+  assert_true(ok, "the set is built, verified and in place:\n" .. listed(problems))
+  assert_true(file_text(out .. "probe/set.params"):find('"v1_amp"', 1, true) ~= nil, "the new set is in place")
+  assert_true(names(problems, out .. ".probe.old") and names(problems, "can be deleted"),
+    "the old folder named, and that it can be deleted:\n" .. listed(problems))
+  ok, problems = tool("factory").build(FIXTURE .. "recipe.lua", {out = out, audio = FIXTURE .. "audio/"})
+  assert_true(not ok, "the next build refuses")
+  assert_true(names(problems, out .. ".probe.old") and names(problems, "an earlier build left"),
+    "the refusal says an earlier build left it:\n" .. listed(problems))
 end)
 
 test("the command line exits 0 only when every check passed, a problem a line", function()
