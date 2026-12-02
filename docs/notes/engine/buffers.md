@@ -26,7 +26,7 @@
 
 ## The polls' encodings
 
-Each of the seven polls (engine → Lua) carries one float. A slot's engine `index` is 0-based (Lua slot `index + 1`). For polls that name a command, the engine and Lua count from 1 per slot. The table uses `load` for `bufferLoads` (Lua's `loads_sent`), `save` for `bufferSaves` (`saves_sent`), `record` for `recordCounts` (`records_sent`) and `count` for the slot's `analyzeBuffer` commands (`analyses` in both).
+Each of the eight polls (engine → Lua, one row each below) carries one float. A slot's engine `index` is 0-based (Lua slot `index + 1`). For polls that name a command, the engine and Lua count from 1 per slot. The table uses `load` for `bufferLoads` (Lua's `loads_sent`), `save` for `bufferSaves` (`saves_sent`), `record` for `recordCounts` (`records_sent`) and `count` for the slot's `analyzeBuffer` commands (`analyses` in both).
 
 | Poll | Sent | Value (engine function) | The rest |
 |---|---|---|---|
@@ -37,6 +37,7 @@ Each of the seven polls (engine → Lua) carries one float. A slot's engine `ind
 | `recordState` | once per change of a recording's state, not periodic | `((record * 4) + state) * numBuffers + index`, state 0 armed, 1 recording, 2 ended and kept, 3 canceled (`recordStateValue`) | `docs/notes/engine/record.md` (recordState, The state table); Lua: `docs/notes/lua/record.md`, where a take whose "ended" or "canceled" never comes, a replace take's or a playable recording's, settles by its fallback (#904) |
 | `takeWriteFailed` | once per kept take whose scratch write ends unwritten, not periodic | `record * numBuffers + index` (`takeWriteFailedValue`) | `docs/notes/engine/record.md` (takeWriteFailed); Lua: `docs/notes/lua/buffers.md` |
 | `freezeEnded` (3.8, #858) | once per freeze the engine ended itself (a hold abandoned), not periodic | `ended * numVoices + voice`, `ended` the voice's count of them from 1 (`freezeEndedValue`) | `docs/notes/engine/freeze.md`; Lua: `docs/notes/lua/freeze.md` |
+| `commandCheck` (#1391) | once per well-formed `checkCommands`, not periodic | `number * 2^17 + slots * 2^9 + buckets`: the check's number modulo `commandCheckNumbers` + 1, a bit for each slot whose load count took Lua's and one for each bucket whose difference is not its baseline (`checkCommands`) | `docs/notes/engine/structure.md` (Commands); Lua: `docs/notes/lua/engine-gate.md` |
 
 For the five polls from `bufferLoadFailed` through `takeWriteFailed`, `index = value % numBuffers` and `rest = floor(value / numBuffers)`. For reports with an `emptied` or `failed` flag, `rest % 2` is the flag and `floor(rest / 2)` is the command number. For `recordState`, the state is `rest % 4` and the record number is `floor(rest / 4)`. For `takeWriteFailed`, the record number is `rest`. For `freezeEnded`, Lua's voice is `value % numVoices + 1` and the count is `floor(value / numVoices)`. See Polls above for `bufferState`.
 
