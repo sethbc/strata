@@ -135,6 +135,33 @@ end)
 
 -- norns paints a path at stroke() or fill() with the level in force then,
 -- not the one set when screen.line or screen.rect built it (#474)
+-- matron's screen_rect is cairo_rectangle (it adds to the path) and
+-- screen_fill is cairo_fill (the whole path, by cairo's default nonzero
+-- rule: matron sets no fill rule), so several rects fill at once, and a
+-- rect with a negative width, drawn the other way round, cuts a hole in
+-- one drawn the right way: what pycairo lit for these two outlines
+test("the screen stub fills a path of rects by the nonzero rule, as cairo does (#1380)", function()
+  local context = load_strata()
+  screen.clear()
+  screen.level(7)
+  screen.rect(1, 1, 4, 4); screen.rect(4, 2, -2, 2)
+  screen.rect(8, 1, 6, 6); screen.rect(13, 2, -4, 4)
+  screen.fill()
+  local cairo_lit = { ".####...######", ".#..#...#....#", ".#..#...#....#", ".####...#....#", "........#....#",
+    "........######" }
+  local pixels = h.stubs.lit_pixels(context.screen)
+  for row, line in ipairs(cairo_lit) do
+    for column = 1, #line do
+      local x, y = column - 1, row
+      local lit = line:sub(column, column) == "#"
+      assert_equal(pixels[x .. "," .. y], lit and 7 or nil, string.format("%d,%d as cairo lit it", x, y))
+    end
+  end
+  assert_equal(context.screen.calls.rect, 4, "the stub counts the calls a frame makes")
+  assert_equal(context.screen.calls.fill, 1)
+  assert_equal(context.screen.call_count, 7, "clear, level, four rects and a fill")
+end)
+
 test("the screen stub records a path at the level it is painted with (#474)", function()
   local context = load_strata(); finish_startup(context)
   screen.clear()

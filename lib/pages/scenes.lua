@@ -147,7 +147,10 @@ return function(S)
     return S.lib.scenes.bank_of(S.cursors.scene) or S.scenes_page.bank
   end
 
-  local function draw_slot(slot, index, cursor)
+  -- empty_boxes: the empty slots' boxes, {x, y, ...}, drawn after the
+  -- slots as one path and one fill at level 2 (#1380 review: a screen
+  -- call is an event for matron's screen thread)
+  local function draw_slot(slot, index, cursor, empty_boxes)
     local x, y = slot_position(index)
     local level = S.lib.scenes.shows_current(slot) and 15 or 4
     screen.level(level)
@@ -158,8 +161,7 @@ return function(S)
       screen.rect(box_x, box_y, box_size, box_size)
       screen.fill()
     else
-      screen.level(2)
-      S.lib.ui_text.box(box_x, box_y, box_size, box_size)
+      empty_boxes[#empty_boxes + 1], empty_boxes[#empty_boxes + 2] = box_x, box_y
     end
     local name_x, name_width = x + SCENES_PAGE.name_offset, SCENES_PAGE.name_width
     if S.scene_sequencer_enabled and slot == S.scene_sequencer_position then
@@ -202,8 +204,16 @@ return function(S)
   local function redraw_scenes()
     local cursor = S.cursors.scene
     local first = (shown_bank() - 1) * SCENE_BANK_SIZE
+    local empty_boxes = {}
     for index = 1, SCENE_BANK_SIZE do
-      draw_slot(first + index, index, cursor)
+      draw_slot(first + index, index, cursor, empty_boxes)
+    end
+    if #empty_boxes > 0 then
+      screen.level(2)
+      for n = 1, #empty_boxes, 2 do
+        S.lib.ui_text.box_path(empty_boxes[n], empty_boxes[n + 1], SCENES_PAGE.box_size, SCENES_PAGE.box_size)
+      end
+      screen.fill()
     end
     draw_fields(cursor)
   end

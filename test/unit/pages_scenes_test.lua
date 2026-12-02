@@ -47,10 +47,14 @@ test("SCENES shows eight slots in two columns", function()
     if slot ~= 1 and slot ~= 5 then assert_true(entry.y > number_entry(slot - 1).y, "rows descend in a column") end
   end
   assert_true(right_x > left_x, "two columns")
-  -- a box per slot: filled when populated
+  -- a box per slot: filled when populated (the pixels a norns lights: an
+  -- empty slot's box is a rect and its inside drawn the other way round)
   local filled = 0
   for _, rect in ipairs(context.screen.rects) do
-    if rect.y > 9 and rect.y < 46 and rect.w == 5 and rect.h == 5 and rect.filled then filled = filled + 1 end
+    if rect.y > 9 and rect.y < 46 and rect.w == 5 and rect.h == 5 then
+      local box = h.lit_box(context, rect.x, rect.y, 5, 5)
+      if box and box.filled then filled = filled + 1 end
+    end
   end
   assert_equal(filled, 2, "slots 2 and 3 draw a filled box")
   -- the current scene is bright, a populated other one dimmer
@@ -74,6 +78,15 @@ end)
 -- the boxes are filled edges, where the layout means them: the cursor box
 -- closed on four sides around number and box with a clear pixel inside,
 -- clear of the header above it and of the next slot below
+-- #1380 review: the empty slots' boxes are one path and one fill, two
+-- rects a box, so the frame makes no more screen calls than when the
+-- boxes were stroked (105; 131 with four filled edges a box)
+test("SCENES' frame makes no more screen calls than its stroked boxes did (#1380)", function()
+  local context = started_on_scenes()
+  redraw()
+  assert_true(context.screen.call_count <= 105, context.screen.call_count .. " calls, at most 105")
+end)
+
 test("SCENES' cursor and slot boxes light the pixels the layout means (#1380)", function()
   local context, S = started_on_scenes()
   local PAGE = S.lib.pages_scenes.layout

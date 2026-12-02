@@ -2805,23 +2805,33 @@ function stubs.stroke_pixels(subpaths, cap)
 end
 
 -- The pixels a norns lights for what the screen stub recorded, but the
--- texts: each filled rect's (the pixels whose centers it covers: x to
--- x + w - 1 by y to y + h - 1 on whole pixels) and each stroke's
--- (stubs.stroke_pixels), clipped to 128x64, as {["x,y"] = level}, painted
--- in the order the draw painted them (`painted`, set at each fill or
--- stroke), so a later one wins a pixel both light
+-- texts, as {["x,y"] = level}, clipped to 128x64: each fill's and each
+-- stroke's, painted in the order the draw painted them (`painted`, set at
+-- each fill or stroke), so a later one wins a pixel both light. A fill
+-- lights its path's rects as cairo_fill does by the nonzero rule (matron
+-- sets no fill rule): a pixel whose center its rects wind round, each +1
+-- or, drawn the other way round (a negative width or height), -1, to a
+-- sum other than 0; so a rect inside another drawn the other way leaves
+-- a hole (S.lib.ui_text.box_path). A stroke lights stubs.stroke_pixels'.
 -- "x,y" with whole numbers: LuaJIT's math.ceil(-0.5) is -0, which a
 -- plain concatenation writes "-0"
 local PIXEL_KEY = "%d,%d"
 function stubs.lit_pixels(screen)
-  local painted = {}
+  local fills, order = {}, {}
   for _, rect in ipairs(screen.rects) do
-    if rect.filled then painted[#painted + 1] = rect end
+    if rect.filled then
+      local key = rect.painted or 0
+      if not fills[key] then
+        fills[key] = {painted = key, level = rect.level, rects = {}}
+        order[#order + 1] = fills[key]
+      end
+      table.insert(fills[key].rects, rect)
+    end
   end
-  for _, stroke in ipairs(screen.strokes) do painted[#painted + 1] = stroke end
-  table.sort(painted, function(a, b) return (a.painted or 0) < (b.painted or 0) end)
+  for _, stroke in ipairs(screen.strokes) do order[#order + 1] = stroke end
+  table.sort(order, function(a, b) return (a.painted or 0) < (b.painted or 0) end)
   local pixels = {}
-  for _, shape in ipairs(painted) do
+  for _, shape in ipairs(order) do
     if shape.pixels then
       for _, pixel in ipairs(shape.pixels) do
         if pixel[1] >= 0 and pixel[1] < SCREEN_WIDTH and pixel[2] >= 0 and pixel[2] < SCREEN_HEIGHT then
@@ -2829,10 +2839,20 @@ function stubs.lit_pixels(screen)
         end
       end
     else
-      for x = math.max(0, math.ceil(shape.x - 0.5)), math.min(SCREEN_WIDTH, math.ceil(shape.x + shape.w - 0.5)) - 1 do
-        for y = math.max(0, math.ceil(shape.y - 0.5)), math.min(SCREEN_HEIGHT, math.ceil(shape.y + shape.h - 0.5)) - 1 do
-          pixels[PIXEL_KEY:format(x, y)] = shape.level
+      local winding = {}
+      for _, rect in ipairs(shape.rects) do
+        local direction = ((rect.w < 0) ~= (rect.h < 0)) and -1 or 1
+        local left, right = math.min(rect.x, rect.x + rect.w), math.max(rect.x, rect.x + rect.w)
+        local top, bottom = math.min(rect.y, rect.y + rect.h), math.max(rect.y, rect.y + rect.h)
+        for x = math.max(0, math.ceil(left - 0.5)), math.min(SCREEN_WIDTH, math.ceil(right - 0.5)) - 1 do
+          for y = math.max(0, math.ceil(top - 0.5)), math.min(SCREEN_HEIGHT, math.ceil(bottom - 0.5)) - 1 do
+            local key = PIXEL_KEY:format(x, y)
+            winding[key] = (winding[key] or 0) + direction
+          end
         end
+      end
+      for key, sum in pairs(winding) do
+        if sum ~= 0 then pixels[key] = shape.level end
       end
     end
   end
@@ -2933,6 +2953,20 @@ local function make_screen()
   function screen.update() end
   function screen.font_size() end
   function screen.font_face() end
+  -- every screen call since the last screen.clear(), clear included, by
+  -- name (screen.calls[name]) and in all (screen.call_count): each is an
+  -- event matron's screen thread runs, the cost of a frame (#1380)
+  screen.calls, screen.call_count = {}, 0
+  for name, call in pairs(screen) do
+    if type(call) == "function" then
+      screen[name] = function(...)
+        if name == "clear" then screen.calls, screen.call_count = {}, 0 end
+        screen.calls[name] = (screen.calls[name] or 0) + 1
+        screen.call_count = screen.call_count + 1
+        return call(...)
+      end
+    end
+  end
   return screen
 end
 

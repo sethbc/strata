@@ -1472,13 +1472,14 @@ local function text_span(entry)
 end
 
 -- #1380: the pages draw lines as filled one-pixel rects (S.lib.ui_text's
--- vline and hline, and a box's edges): each such rect the last draw filled
--- as a line {x1, y1, x2, y2, level}, both ends included
+-- vline and hline): each such rect the last draw filled as a line {x1, y1,
+-- x2, y2, level}, both ends included. A box's inside, a rect drawn the
+-- other way round (S.lib.ui_text.box_path), is no line
 local function drawn_lines(context)
   local screen = context.screen or context  -- a context or its screen
   local lines = {}
   for _, rect in ipairs(screen.rects) do
-    if rect.filled and (rect.w == 1 or rect.h == 1) then
+    if rect.filled and rect.w > 0 and rect.h > 0 and (rect.w == 1 or rect.h == 1) then
       table.insert(lines, { x1 = rect.x, y1 = rect.y, x2 = rect.x + rect.w - 1, y2 = rect.y + rect.h - 1,
         level = rect.level })
     end
