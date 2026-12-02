@@ -22,6 +22,10 @@ return function(S)
   local slot_clocks = {}
   -- per slot, while a take records: what S.lib.record.state reports
   local takes = {}
+  -- per slot: a take its fallback settled with no report from the engine,
+  -- kept until a load, a clear, a new recording or cleanup, so a late
+  -- "recording" report of it is followed (#1382, follow_late_start)
+  local settled_takes = {}
   -- per slot: the clock's tempo at the start of its newest recording made
   -- with record_sync on (3.7: the take's tempo once it ends), else nil
   local synced_tempos = {}
@@ -56,6 +60,7 @@ return function(S)
   function M.end_take(slot)
     M.cancel_timer(slot)
     takes[slot] = nil
+    settled_takes[slot] = nil
   end
 
   -- Run the slot's clock in `role`: the one it held ends first; `seconds`
@@ -79,6 +84,7 @@ return function(S)
       local entry = slot_clocks[slot]
       if entry then S.lib.clocks.cancel(entry.handle) end
       set_slot_clock(slot, nil)
+      settled_takes[slot] = nil
     end
   end
 
@@ -112,6 +118,8 @@ return function(S)
         S.lib.buffers.settle_kept_state(slot)
       else
         settle_buffer_slot(slot)
+        -- (after the settle, whose end_take forgets any older one)
+        settled_takes[slot] = take
       end
       S.lib.buffers.display_changed()
     end)
@@ -282,8 +290,36 @@ return function(S)
       if takes[slot] ~= take or not S.buffers[slot].recording then return end
       if take.phase == "armed" then S.buffers[slot].take_unsaved = true end
       end_playable(slot)
+      if take.phase == "recording" then settled_takes[slot] = take end
       S.lib.buffers.display_changed()
     end)
+  end
+
+  -- A "recording" report of a take its fallback settled (#1382): since
+  -- #1369 the engine starts a take only once a sync after the slot's
+  -- zeroing answers, with no overall limit, so on a server far behind a
+  -- take with no delay can start after its fallback (its length and
+  -- BUFFER_SETTLE.fallback_seconds from the send) has settled the slot.
+  -- The engine records real audio, so Lua follows it rather than refusing
+  -- it: the take is the slot's again, recording (a replace take's slot
+  -- empty, as the engine's is; a dub's with no path until its "ended"),
+  -- and the report's own branch then starts its timer, or, for a take K3
+  -- had stopped, its fallback (finishing). Returns the take, or nil when
+  -- the report is not of the slot's settled take
+  local function follow_late_start(slot, number)
+    local take = settled_takes[slot]
+    local buffer = S.buffers[slot]
+    if not take or take.number ~= number or number ~= buffer.records_sent or buffer.recording then return nil end
+    settled_takes[slot] = nil
+    takes[slot] = take
+    buffer.recording = true
+    if take.kind == "take" then
+      buffer.loaded, buffer.settled_empty, buffer.name, buffer.path = false, false, "empty", nil
+      S.lib.samples.unbind(slot)
+    else
+      buffer.loaded, buffer.path = buffer.seconds > 0, nil
+    end
+    return take
   end
 
   -- Record into a slot with the record params, or, if the slot is armed or
@@ -300,6 +336,7 @@ return function(S)
       -- a playable recording ends with the engine's "ended" report (or its
       -- fallback, #904); a take settles from the engine's seconds (or its
       -- fallback)
+      if takes[slot] then takes[slot].stopped = true end
       if takes[slot] and takes[slot].kind == "take" then
         M.cancel_timer(slot)
         finish_buffer_take(slot)
@@ -345,6 +382,7 @@ return function(S)
       -- last, the wall clock modulo 1000 s at the send (a float32 keeps
       -- about 61 us there): the engine starts a synced take delay after it,
       -- however long the command waits for a busy sclang (#565)
+      settled_takes[slot] = nil
       engine.recordBuffer(slot - 1, seconds, params:get("record_level"), feedback, params:get("record_source") - 1,
         threshold, loop and 1 or 0, delay, util.time() % 1000)
       synced_tempos[slot] = params:get("record_sync") > 1
@@ -447,6 +485,7 @@ return function(S)
     local state_code = rest % 4
     local number = math.floor(rest / 4)
     local buffer = S.buffers[slot]
+    if buffer and state_code == STATE_RECORDING and not takes[slot] then follow_late_start(slot, number) end
     local take = takes[slot]
     if not buffer or not take or not buffer.recording or number ~= buffer.records_sent or take.number ~= number then
       return
@@ -461,7 +500,10 @@ return function(S)
       -- runs or the recording has ended (finishing, or a dub's fallback):
       -- whatever else the slot's clock is (#870)
       local role = M.clock_role(slot)
-      if (take.kind == "take" or not take.loop) and role ~= "take" and role ~= "fallback"
+      if take.stopped and role == nil then
+        -- a take K3 stopped that its fallback had settled (#1382)
+        if take.kind == "take" then finish_buffer_take(slot) else start_playable_fallback(slot, take) end
+      elseif (take.kind == "take" or not take.loop) and role ~= "take" and role ~= "fallback"
         and not buffer.finishing then
         start_take_timer(slot, take.seconds)
       end
