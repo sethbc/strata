@@ -285,7 +285,9 @@ settle_engine() {
         sleep 1
         ;;
       *)
-        shown=$(printf '%s' "$answer" | tr '\n' '|' | cut -c "1-$ANSWER_SHOWN")
+        # plain text only: newlines as |, every other byte that is no
+        # printable ASCII (CR, ESC, UTF-8) as ?
+        shown=$(printf '%s' "$answer" | tr '\n' '|' | LC_ALL=C tr -c ' -~' '?' | cut -c "1-$ANSWER_SHOWN")
         echo "sclang's answer about the engine could not be read (received: \"$shown\"); waiting $ENGINE_FALLBACK_SECONDS s instead"
         sleep "$ENGINE_FALLBACK_SECONDS"
         break

@@ -702,6 +702,16 @@ test("set-aside waits a fixed time when sclang's answer cannot be read, and show
       .. table.concat(device.calls(), "\n"))
     assert_true(device.first_call(".part") ~= nil and device.first_call(".part") < rename, "the .part check still runs")
   end
+  -- an answer in another form (a false with a trailing CR, terminal codes)
+  -- takes the fallback, and its line shows only plain text
+  local odd = fake_device()
+  odd.file("dust/data/strata/strata-01.pset", "mine")
+  odd.repl_sc("strata-device: engine=false\r\n\27[0m done\n")
+  local shown, odd_status = odd.run({ HOST, "set-aside" })
+  assert_equal(odd_status, 0, shown)
+  local line = shown:match("[^\n]*could not be read[^\n]*") or ""
+  assert_true(line:find('engine=false?|?[0m done"', 1, true) ~= nil, "control characters shown as ?: " .. line)
+  assert_true(not line:find("[%c]"), "no control character printed: " .. line)
   -- a clean answer waits no fixed time
   local device = fake_device()
   device.file("dust/data/strata/strata-01.pset", "mine")
