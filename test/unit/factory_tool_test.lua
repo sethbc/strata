@@ -590,6 +590,46 @@ test("pack refuses a PSET line whose id the script does not know, naming each (#
   local problems = refused("unknown-id-out", source, "v1_old_amp")
   assert_true(names(problems, "filter_old_q"), "every unknown id named:\n" .. listed(problems))
   assert_true(names(problems, "the script does not know"), "and why:\n" .. listed(problems))
+  assert_true(names(problems, "--drop '^nb_'"), "and how to drop a foreign mod's params:\n" .. listed(problems))
+end)
+
+test("pack drops on purpose, and says so, a line whose id a --drop pattern matches (#1358)", function()
+  local source = device_copy("drop")
+  write_text(source.pset, file_text(source.pset) .. '"nb_jf_level": 3\n"nb_jf_mode": 1\n')
+  source.drop = {"^nb_"}
+  local out = fresh_folder("drop-out")
+  local ok, problems, notes = tool("pack").set(source, "probe", "probe", 1, out)
+  assert_true(ok, "the pack passes:\n" .. listed(problems))
+  assert_true(names(notes, "dropped by --drop ^nb_: nb_jf_level") and names(notes, "dropped by --drop ^nb_: nb_jf_mode"),
+    "each dropped line said:\n" .. listed(notes))
+  assert_true(file_text(out .. "probe/set.params"):find("nb_jf", 1, true) == nil, "neither is packed")
+end)
+
+test("pack refuses a --drop pattern that matches one of the set's sound params (#1358)", function()
+  local source = device_copy("drop-sound")
+  source.drop = {"^nb_", "^v1_am"}
+  local problems = refused("drop-sound-out", source, "--drop ^v1_am matches v1_amp")
+  assert_true(not names(problems, "--drop ^nb_ matches"), "the foreign pattern is not refused:\n" .. listed(problems))
+end)
+
+test("pack refuses a PSET whose side file the script's own write did not make, naming it (#1362)", function()
+  -- the gestures file's write refused in the pack's session: the probe finds no file for that hook
+  local source, session = device_copy("side-refused"), tool("session")
+  local real_open = session.open
+  session.open = function(opts)
+    local s = real_open(opts)
+    local data_files = s.S.lib.data_files
+    local real_write = data_files.write
+    data_files.write = function(path, ...)
+      if tostring(path):match("probe%.gestures%.data$") then return false, "refused on purpose" end
+      return real_write(path, ...)
+    end
+    return s
+  end
+  local ran, ok, problems = pcall(tool("pack").set, source, "probe", "probe", 1, fresh_folder("side-refused-out"))
+  session.open = real_open
+  assert_true(ran, "pack.set returns: " .. tostring(ok))
+  assert_true(not ok and names(problems, "gestures"), "the side file named:\n" .. listed(problems))
 end)
 
 test("pack drops a rig line and norns' own line quietly, known or not (#1358)", function()
@@ -1044,6 +1084,16 @@ test("the pack command line packs as typed, exits 0 only when every check passed
   assert_true(text:find("unknown option --audio", 1, true) ~= nil and text:find("usage: ", 1, true) ~= nil,
     "named, with the usage line:\n" .. text)
   assert_equal(out_state(out), before, "--out is as it was")
+end)
+
+test("the pack command line takes --drop more than once, each pattern its own (#1358)", function()
+  local source = norns_device_copy("cli-drop-source")
+  write_text(source.pset, file_text(source.pset) .. '"nb_jf_level": 3\n"wsyn_old_ramp": 2\n')
+  local out = seeded_out("cli-drop-out", "probe")
+  local code, text = command_line({"pack", source.data_dir, PSET_SEVEN:match("(%d+)"), "probe", "--out", out,
+    "--audio-root", source.audio_root, "--rendered", source.rendered, "--drop", "^nb_", "--drop", "^zz_"}, out .. "../cli-drop.log")
+  assert_equal(code, 0, "an unknown rig id (wsyn_) is dropped quietly, nb_ by its pattern:\n" .. text)
+  assert_true(text:find("dropped by --drop ^nb_: nb_jf_level", 1, true) ~= nil, "the drop is said:\n" .. text)
 end)
 
 test("the amend command line amends as typed, exits 0 only when every check passed, and refuses a missing argument", function()

@@ -3,7 +3,7 @@
 -- the repository's root:
 --   lua tools/factory/lib/factory.lua build <recipe.lua> --out <dir> [--audio <dir>] [--first-run]
 --   lua tools/factory/lib/factory.lua pack <data dir> <pset number> <key> --out <dir> --audio-root <dir>
---     --rendered <dir> [--first-run]
+--     --rendered <dir> [--first-run] [--drop <pattern>]...
 --   lua tools/factory/lib/factory.lua amend <factory dir> <key> <script.lua>
 --   lua tools/factory/lib/factory.lua verify <dir>
 -- Exit status 0 only when every check passed; problems are written one a
@@ -46,7 +46,7 @@ local PACK = {
 
 local USAGE = "usage: lua tools/factory/lib/factory.lua build <recipe.lua> --out <dir> [--audio <dir>] [--first-run]\n"
   .. "       lua tools/factory/lib/factory.lua pack <data dir> <pset number> <key> --out <dir> --audio-root <dir>"
-  .. " --rendered <dir> [--first-run]\n"
+  .. " --rendered <dir> [--first-run] [--drop <pattern>]...\n"
   .. "       lua tools/factory/lib/factory.lua amend <factory dir> <key> <script.lua>\n"
   .. "       lua tools/factory/lib/factory.lua verify <dir>\n"
 
@@ -551,19 +551,28 @@ end
 
 -- The command line: the exit status (0 only when every check passed)
 -- A command's options from args[first] on (flags: {[flag] = field}, a
--- field "first_run" taking no value): the options, or nil and the unknown
--- flag
+-- field "first_run" taking no value, a field "drop" one value each time it
+-- is given, #1358): the options, or nil and the unknown flag
 local OPTIONS = {
   build = {["--out"] = "out", ["--audio"] = "audio", ["--first-run"] = "first_run"},
-  pack = {["--out"] = "out", ["--audio-root"] = "audio_root", ["--rendered"] = "rendered", ["--first-run"] = "first_run"},
+  pack = {["--out"] = "out", ["--audio-root"] = "audio_root", ["--rendered"] = "rendered", ["--first-run"] = "first_run",
+    ["--drop"] = "drop"},
 }
 local function options(args, first, flags)
   local opts, position = {}, first
   while args[position] do
     local field = flags[args[position]]
     if not field then return nil, args[position] end
-    if field == "first_run" then opts.first_run, position = true, position + 1
-    else opts[field], position = args[position + 1], position + 2 end
+    if field == "first_run" then
+      opts.first_run, position = true, position + 1
+    elseif field == "drop" then
+      if args[position + 1] == nil then return nil, args[position] .. " (with no pattern)" end
+      opts.drop = opts.drop or {}
+      opts.drop[#opts.drop + 1] = args[position + 1]
+      position = position + 2
+    else
+      opts[field], position = args[position + 1], position + 2
+    end
   end
   return opts
 end
