@@ -1192,8 +1192,9 @@ return function(S)
   -- The load a player asks for (request_load): while a scene is unsaved, the
   -- first request arms until armed_until, confirm_seconds long, and a second
   -- inside it loads. start_flash_seconds: how long the start's hint row names
-  -- a file that could not be read (lib/buffers.lua's too)
-  local SCENE_LOAD = {confirm_seconds = 2, armed_until = 0, start_flash_seconds = 4}
+  -- a file that could not be read (lib/buffers.lua's too). kept_suffix: the
+  -- names of a scenes file set aside as unreadable or older (#1385)
+  local SCENE_LOAD = {confirm_seconds = 2, armed_until = 0, start_flash_seconds = 4, kept_suffix = ".kept"}
   M.SCENE_LOAD = SCENE_LOAD
 
   -- Write the scenes: true and "written" or "unchanged" (the file already
@@ -1227,13 +1228,13 @@ return function(S)
   end
 
   -- A data file that failed to load must survive the next save: move it to
-  -- the first free of <file>.bak, <file>.bak.2 ... (S.lib.data_files.set_aside:
-  -- a backup never replaces an earlier one, #466). Returns the backup's
-  -- name, or nil if that failed, and the caller then blocks its auto-save.
-  -- A field of this module's table: lib/buffers.lua uses it for
-  -- buffers.data.
-  local function move_aside_unloadable_file(data_file, label)
-    local backup_file, move_error = S.lib.data_files.set_aside(data_file, ".bak")
+  -- the first free of <file><suffix>, <file><suffix>.2 ... (suffix .bak
+  -- unless given; S.lib.data_files.set_aside: a backup never replaces an
+  -- earlier one, #466). Returns the backup's name, or nil if that failed,
+  -- and the caller then blocks its auto-save. A field of this module's
+  -- table: lib/buffers.lua uses it for buffers.data.
+  local function move_aside_unloadable_file(data_file, label, suffix)
+    local backup_file, move_error = S.lib.data_files.set_aside(data_file, suffix or ".bak")
     if backup_file then
       print("unloadable " .. label .. " file kept as " .. backup_file)
       return backup_file
@@ -1243,10 +1244,13 @@ return function(S)
     return nil
   end
 
-  -- problem: "unreadable", or "older" for a format below the floor
+  -- problem: "unreadable", or "older" for a format below the floor. The
+  -- copy takes names of its own, scenes.data.kept, .kept.2 ...
+  -- (SCENE_LOAD.kept_suffix, #1385's ruling): never one of a load's nine
+  -- backups, so it never gives way to one
   local function preserve_unloadable_scene_file(problem)
     problem = problem or "unreadable"
-    local backup = move_aside_unloadable_file(scene_data_file, "scenes")
+    local backup = move_aside_unloadable_file(scene_data_file, "scenes", SCENE_LOAD.kept_suffix)
     if not backup then S.scene_autosave_blocked = true end
     S.scene_file.load_problem, S.scene_file.backup = problem, backup
     return problem

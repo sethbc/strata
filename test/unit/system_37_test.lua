@@ -268,8 +268,8 @@ test("a 3.6 scenes file is set aside whole; a 3.6 PSET and a version 2 buffers.d
   local NUM_VOICES = S.constants.NUM_VOICES
   -- the scenes: 3.6.0 writes format 7, below the floor, so the file is set
   -- aside whole and reads as older; no slot is filled
-  assert_equal(S.lib.data_files.read(dir .. "scenes.data.bak").version, 7, "3.6.0 writes format 7")
-  assert_equal(file_text(dir .. "scenes.data.bak"), files["scenes.data"], "the scenes file set aside whole")
+  assert_equal(S.lib.data_files.read(dir .. "scenes.data.kept").version, 7, "3.6.0 writes format 7")
+  assert_equal(file_text(dir .. "scenes.data.kept"), files["scenes.data"], "the scenes file set aside whole")
   assert_true(not util.file_exists(dir .. "scenes.data"), "and moved")
   assert_equal(S.scene_file.problem, "older", "it reads as older")
   for slot = 1, S.constants.NUM_SCENES do
@@ -356,7 +356,7 @@ test("a scenes file older than format 10 and a version 1 buffers.data are set as
     assert_true(not S.scenes[slot].populated, "scene " .. slot .. ": nothing converted")
   end
   assert_equal(#context.calls_named("loadBuffer"), 0, "no slot reloads")
-  assert_equal(file_text(dir .. "scenes.data.bak"), scenes_7, "the scenes file set aside whole")
+  assert_equal(file_text(dir .. "scenes.data.kept"), scenes_7, "the scenes file set aside whole")
   assert_equal(file_text(dir .. "buffers.data.bak"), buffers_text, "the buffers file set aside whole")
   assert_equal(S.scene_file.problem, "older"); assert_equal(S.buffer_file.problem, "unreadable")
   -- a session that saves both files writes beside the backups, which stay
@@ -364,7 +364,7 @@ test("a scenes file older than format 10 and a version 1 buffers.data are set as
   load_buffer(1, drone)
   context.clock.run_for(1)
   cleanup()
-  assert_equal(file_text(dir .. "scenes.data.bak"), scenes_7, "the scenes backup never overwritten")
+  assert_equal(file_text(dir .. "scenes.data.kept"), scenes_7, "the scenes backup never overwritten")
   assert_equal(file_text(dir .. "buffers.data.bak"), buffers_text, "the buffers backup never overwritten")
   assert_equal(context.tab.load(dir .. "scenes.data").version, S.constants.SCENE_DATA_VERSION, "scenes in the build's format")
   assert_equal(context.tab.load(dir .. "buffers.data").version, S.constants.BUFFER_DATA_VERSION,
@@ -374,7 +374,7 @@ test("a scenes file older than format 10 and a version 1 buffers.data are set as
   write_text(dir_8 .. "scenes.data", scenes_8)
   context = load_strata({data_subdir = subdir_8})
   S = local_value("S")
-  assert_equal(file_text(dir_8 .. "scenes.data.bak"), scenes_8, "a format 8 file set aside whole")
+  assert_equal(file_text(dir_8 .. "scenes.data.kept"), scenes_8, "a format 8 file set aside whole")
   assert_equal(S.scene_file.problem, "older", "and older")
   for slot = 1, S.constants.NUM_SCENES do
     assert_true(not S.scenes[slot].populated, "format 8, scene " .. slot .. ": nothing converted")
@@ -463,8 +463,8 @@ test("format 9's scenes are set aside as older; its PSET loads", function()
   local context = load_strata({data_subdir = subdir}); finish_startup(context)
   local S = local_value("S")
   -- the live scenes file: format 9, below the floor, set aside whole
-  assert_equal(S.lib.data_files.read(dir .. "scenes.data.bak").version, 9, "the groundwork wrote format 9")
-  assert_equal(file_text(dir .. "scenes.data.bak"), live_text, "set aside whole")
+  assert_equal(S.lib.data_files.read(dir .. "scenes.data.kept").version, 9, "the groundwork wrote format 9")
+  assert_equal(file_text(dir .. "scenes.data.kept"), live_text, "set aside whole")
   assert_equal(S.scene_file.problem, "older", "it reads as older")
   for slot = 1, S.constants.NUM_SCENES do assert_true(not S.scenes[slot].populated, "scene " .. slot .. ": none") end
   -- the PSET and its side files: the scenes side file is set aside (its one
