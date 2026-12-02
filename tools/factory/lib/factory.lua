@@ -39,6 +39,8 @@ local PACK = {
   pset = "factory-build.pset",
   pset_file = "strata-%02d.pset",  -- a norns' PSET n
   pset_max = 99,
+  raw_folder = "raw/",  -- pack's first pass, inside staging
+  same_value = 1e-9,  -- relative: a PSET's value and the set's that differ by less are one (a float's error)
   recipes = here .. "sets/",  -- a draft's recipe names a set no index lists yet
 }
 
@@ -128,26 +130,30 @@ end
 -- hold. The PSET holds the set's first scene's state (#1354): any fade is
 -- canceled and the lowest-numbered populated scene recalled at once, as
 -- the load recalls it, then params:write, with no clock step between.
--- Raises the packer's problems
+-- Raises the packer's problems; returns the slot recalled
 local function pack_session(s, set, rendered, staging)
   local S = s.S
   local pset_path = norns.state.data .. PACK.pset
   cancel_scene_transition()
+  local recalled
   for slot = 1, S.constants.NUM_SCENES do
     if S.scenes[slot].populated then
-      recall_scene(slot, 0)
+      recalled = slot
       break
     end
   end
+  if recalled then recall_scene(recalled, 0) end
   params:write(pset_path, set.name)
   s:settle()
   local source = {pset = pset_path, data_dir = norns.state.data, audio_root = _path.audio, audio_prefix = _path.audio,
     rendered = rendered}
   local ok, problems = pack.write(s.S, source, set.key, set.name, set.version, staging)
   if not ok then error(table.concat(problems, "\n"), 0) end
+  return recalled
 end
 
 local release_problem  -- below: pack's and amend's release check, build's too (#1362)
+local reload  -- below: amend's and pack's load and save
 
 -- The recipe run in a high-tier session and packed into staging: the
 -- release check over --out, then the index written there. The session is
@@ -263,12 +269,15 @@ local function staged(what, out, make_set)
   local problems, notes = {}, {}
   local ok, failure = pcall(function()
     if not run("mkdir -p " .. shell_quote(staging)) then error("cannot make " .. staging, 0) end
-    local key, index = make_set(staging)
+    local key, index, made_notes = make_set(staging)
+    for _, text in ipairs(made_notes or {}) do notes[#notes + 1] = text end  -- printed, failing nothing
     local set_ok, set_problems = verify.set(staging, key)
     local rules_ok, rule_problems = verify.rules(staging, key, index)
     for _, text in ipairs(set_problems) do problems[#problems + 1] = text end
     for _, text in ipairs(rule_problems) do problems[#problems + 1] = text end
-    if set_ok and rules_ok then notes = move_into(staging, folder(out), key) end
+    if set_ok and rules_ok then
+      for _, text in ipairs(move_into(staging, folder(out), key)) do notes[#notes + 1] = text end
+    end
   end)
   if not ok then problems[#problems + 1] = tostring(failure) end
   h.remove_tree(staging)
@@ -376,35 +385,125 @@ function factory.pack(data_dir, number, key, opts)
   if type(key) ~= "string" then return false, {"pack: " .. tostring(key) .. " is no key"} end
   local out = folder(opts.out)
   return staged("pack", out, function(staging)
+    -- the first pass: the PSET's lines and files packed as they are, with
+    -- every refusal, into a folder of staging's own
+    local raw = staging .. PACK.raw_folder
     local s = session.open({tier = "high"})
-    local ok, result = pcall(function()
+    local ok, set, dropped = pcall(function()
       if not key:match(s.S.lib.factory.FACTORY.key_pattern) then error("pack: " .. key .. " is no key", 0) end
-      local set = set_entry(s.S, out, key)
+      local entry = set_entry(s.S, out, key)
       local source = {pset = folder(data_dir) .. PACK.pset_file:format(number), data_dir = data_dir,
-        audio_root = opts.audio_root, audio_prefix = opts.audio_prefix, rendered = opts.rendered}
-      local packed, problems = pack.write(s.S, source, key, set.name, set.version, staging)
+        audio_root = opts.audio_root, audio_prefix = opts.audio_prefix, rendered = opts.rendered, drop = opts.drop}
+      local packed, problems, notes = pack.write(s.S, source, key, entry.name, entry.version, raw)
       if not packed then error(table.concat(problems, "\n"), 0) end
-      local refusal = release_problem(s.S, out, key, set.version, staging .. key .. "/" .. s.S.lib.factory.FACTORY.audio_folder)
-      if refusal then error(refusal, 0) end
-      return write_index(s.S, out, set, opts.first_run, staging)
+      return entry, notes
     end)
     s:close()
-    if not ok then error(result, 0) end
-    return key, result
+    if not ok then error(set, 0) end
+    -- the second (#1354): that set loaded as a norns loads it and saved as
+    -- build saves, so set.params holds its first scene's values; what the
+    -- device's PSET held otherwise is said, not refused
+    local index, notes = reload("pack", raw .. key .. "/", set, staging, out, opts.first_run, nil, true)
+    for _, text in ipairs(notes) do dropped[#dropped + 1] = text end
+    return key, index, dropped
   end)
 end
 
 -- The session's errors, raised when there are any
-local function no_errors(s, what)
-  if #s.errors > 0 then error("amend: " .. what .. " reported errors:\n" .. table.concat(s.errors, "\n"), 0) end
+local function no_errors(s, command, what)
+  if #s.errors > 0 then error(command .. ": " .. what .. " reported errors:\n" .. table.concat(s.errors, "\n"), 0) end
 end
 
--- Amend dir/<key>/ (dir a factory folder), all or nothing: a high-tier
--- session whose script folder holds a copy of the set (and an index
--- listing it alone, written after the start-up, so no first run loads)
--- loads it through S.lib.factory.load to its end, runs script_path's
--- function(r, session) with a recipe's helpers, writes a PSET and packs it
--- over the set (its rendered samples are the set's own audio/), under the
+-- What a pack replaced (#1354): each line of the packed set.params
+-- (final_text) whose value in the pulled PSET's lines (raw_text, as the
+-- first pass packed them) differed, as notes: the drift's keys
+-- (pack.DRIFT_KEYS, which the drift walks on every running voice ten times
+-- a second) summed up in one line with their count, every other line named
+-- with both values, and a closing line naming the scene they came from
+local function replaced_notes(S, raw_text, final_text, slot)
+  local raw, notes, drifted = S.lib.factory.parse_params(raw_text), {}, 0
+  local seen = {}
+  for line in final_text:gmatch("[^\n]+") do
+    local id, value = S.lib.params_setup.pset_line(line)
+    if id and not seen[id] then
+      seen[id] = true
+      local was = raw[id]
+      local a, b = tonumber(was), tonumber(value)
+      local same = (a and b) and math.abs(a - b) <= PACK.same_value * math.max(1, math.abs(a), math.abs(b)) or was == value
+      if not same then
+        local key = id:match("^v%d+_(.+)$")
+        local drift = false
+        for _, name in ipairs(pack.DRIFT_KEYS) do drift = drift or key == name end
+        if drift then
+          drifted = drifted + 1
+        else
+          notes[#notes + 1] = "pack: " .. id .. " was " .. tostring(was or "missing") .. " in the PSET; the set holds " .. value
+        end
+      end
+    end
+  end
+  if drifted > 0 then
+    table.insert(notes, 1, "pack: the drift's keys (" .. table.concat(pack.DRIFT_KEYS, ", ") .. ") differed on " .. drifted
+      .. " line" .. (drifted == 1 and "" or "s") .. " of the PSET (the drift walks them on every running voice)")
+  end
+  if #notes > 0 then
+    notes[#notes + 1] = "pack: the set's values are scene " .. tostring(slot) .. "'s, which a load recalls: a change meant"
+      .. " to ship must be saved into its scene on the device"
+  end
+  return notes
+end
+
+-- A set's folder (set_source, the files of a set {key, name, version})
+-- loaded through the loader in a holding high-tier session, whose script
+-- folder holds a copy of it and an index listing it alone (written after
+-- the start-up, so no first run loads); script(r, s) run when given; then
+-- saved as build saves (pack_session: the first scene recalled with no
+-- fade, params:write) and packed into staging with the set's own audio/ as
+-- the rendered samples; the release check over out, and the index written
+-- there (first_run as build takes it). amend's and pack's second pass.
+-- The index written and, with notes, replaced_notes against set_source's
+-- set.params. The session is closed on every path
+function reload(command, set_source, set, staging, out, first_run, script, notes)
+  local s = session.open({tier = "high", hold = true})
+  local ok, index, said = pcall(function()
+    local S = s.S
+    local FACTORY = S.lib.factory.FACTORY
+    local key = set.key
+    -- the set copied into the session's script folder, after its start-up
+    local script_dir = s.context.script_dir
+    local copy = script_dir .. FACTORY.folder .. key .. "/"
+    if not run("mkdir -p " .. shell_quote(copy) .. " && cp -R " .. shell_quote(set_source .. ".") .. " " .. shell_quote(copy)) then
+      error(command .. ": cannot copy " .. set_source .. " into the session", 0)
+    end
+    if not S.lib.data_files.write(script_dir .. FACTORY.folder .. FACTORY.index, {version = FACTORY.index_version, sets = {set}}) then
+      error(command .. ": the session's index could not be written", 0)
+    end
+    local started, refused = S.lib.factory.load(key)
+    if not started then error(command .. ": the set's load did not start (" .. tostring(refused) .. ")", 0) end
+    s:settle()
+    if S.lib.factory.loading() then error(command .. ": the set's load never ended", 0) end
+    no_errors(s, command, "the set's load")
+    if script then
+      script(recipe.helpers(s), s)
+      s:settle()
+      no_errors(s, command, "the script")
+    end
+    local slot = pack_session(s, set, set_source .. FACTORY.audio_folder, staging)
+    local refusal = release_problem(S, out, key, set.version, staging .. key .. "/" .. FACTORY.audio_folder)
+    if refusal then error(refusal, 0) end
+    local written = write_index(S, out, set, first_run, staging)
+    local lines = notes and replaced_notes(S, read_bytes(set_source .. FACTORY.params_file) or "",
+      read_bytes(staging .. key .. "/" .. FACTORY.params_file) or "", slot) or {}
+    return written, lines
+  end)
+  s:close()
+  if not ok then error(index, 0) end
+  return index, said
+end
+
+-- Amend dir/<key>/ (dir a factory folder), all or nothing: the set loaded
+-- through the loader, script_path's function(r, session) run with a
+-- recipe's helpers, then saved and packed over the set (reload), under the
 -- set's name and version in dir/index.data
 function factory.amend(dir, key, script_path)
   if type(dir) ~= "string" or dir == "" then return false, {"amend: give the factory folder"} end
@@ -416,43 +515,22 @@ function factory.amend(dir, key, script_path)
   end
   local set_source = dir .. key .. "/"
   return staged("amend", dir, function(staging)
-    local s = session.open({tier = "high", hold = true})
-    local ok, result = pcall(function()
+    -- the key, the set and its entry, asked in a session of their own
+    local s = session.open({tier = "high"})
+    local ok, set = pcall(function()
       local S = s.S
       local FACTORY = S.lib.factory.FACTORY
       if not key:match(FACTORY.key_pattern) then error("amend: " .. key .. " is no key", 0) end
       if not exists(set_source .. FACTORY.params_file) then error("amend: no set " .. set_source, 0) end
-      -- the set copied into the session's script folder, after its start-up
-      local script_dir = s.context.script_dir
-      local copy = script_dir .. FACTORY.folder .. key .. "/"
-      if not run("mkdir -p " .. shell_quote(copy) .. " && cp -R " .. shell_quote(set_source .. ".") .. " " .. shell_quote(copy)) then
-        error("amend: cannot copy " .. set_source .. " into the session", 0)
-      end
       local index = S.lib.data_files.read(dir .. FACTORY.index)
-      local set
       for _, entry in ipairs(type(index) == "table" and type(index.sets) == "table" and index.sets or {}) do
-        if type(entry) == "table" and entry.key == key then set = {key = key, name = entry.name, version = entry.version} end
+        if type(entry) == "table" and entry.key == key then return {key = key, name = entry.name, version = entry.version} end
       end
-      if not set then error("amend: " .. dir .. "index.data lists no set " .. key, 0) end
-      if not S.lib.data_files.write(script_dir .. FACTORY.folder .. FACTORY.index, {version = FACTORY.index_version, sets = {set}}) then
-        error("amend: the session's index could not be written", 0)
-      end
-      local started, refused = S.lib.factory.load(key)
-      if not started then error("amend: the set's load did not start (" .. tostring(refused) .. ")", 0) end
-      s:settle()
-      if S.lib.factory.loading() then error("amend: the set's load never ended", 0) end
-      no_errors(s, "the set's load")
-      script(recipe.helpers(s), s)
-      s:settle()
-      no_errors(s, "the script")
-      pack_session(s, set, set_source .. FACTORY.audio_folder, staging)
-      local refusal = release_problem(S, dir, key, set.version, staging .. key .. "/" .. FACTORY.audio_folder)
-      if refusal then error(refusal, 0) end
-      return write_index(S, dir, set, false, staging)
+      error("amend: " .. dir .. "index.data lists no set " .. key, 0)
     end)
     s:close()
-    if not ok then error(result, 0) end
-    return key, result
+    if not ok then error(set, 0) end
+    return key, reload("amend", set_source, set, staging, dir, false, script)
   end)
 end
 
