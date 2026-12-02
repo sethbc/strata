@@ -15,8 +15,9 @@
 --                        or nil, "unreadable" and why
 --   read_text(path)      a file's bytes, or nil
 --   set_aside(path, s)   rename path to its first free backup name (a
---                        load's backup of the live scenes: one backup gives
---                        way when every name is taken, #1385)
+--                        load's backup of the live scenes: the names kept
+--                        in time order, and one backup giving way when
+--                        every name is taken, #1385)
 --   problems()           the files with a problem this session, as read,
 --                        set_aside and write found them (3.9, #895), for
 --                        SETUP's rows
@@ -539,7 +540,7 @@ return function(S)
   end
 
   -- The backup that gives way, its number and why: the oldest (lowest
-  -- number, the names filling in order) that holds the same bytes as a
+  -- number, fill_in_order keeping the names in time order) that holds the same bytes as a
   -- later backup or as path ("copy": nothing is lost), else the oldest
   -- readable file ("oldest"); nil when no name holds a readable file
   local function backup_to_give_way(path, names)
@@ -559,36 +560,67 @@ return function(S)
     return nil
   end
 
-  -- Move path to the newest name, dropping names[victim]: path first to
-  -- the temporary <file><suffix>.part (a failure leaves all as it was),
-  -- then each later name down one (the first rename replaces the victim,
-  -- the only file lost), then the temporary to the newest name. A later
-  -- step that fails puts the temporary in the name just freed; the name it
-  -- landed under, or nil and why (path back in place where it can be)
+  -- A load's set-aside with a name free (fix round 1, finding 1): the
+  -- names stay in time order, the lowest number the oldest, whatever freed
+  -- a name (a hand, an older Strata). Each taken name moves down into the
+  -- lowest free one, in order (every rename goes into a free name, so
+  -- nothing is replaced), then path is renamed straight to the name after
+  -- the last. A move that fails stops the moves: path then goes after the
+  -- highest name still taken, or into the lowest gap when that is the
+  -- last name (out of order, nothing lost). The name path landed under,
+  -- or nil and why (path still in place)
+  local function fill_in_order(path, names)
+    local taken = {}
+    for number, name in ipairs(names) do
+      local free, problem = name_is_free(name)
+      if free == nil then return nil, problem end
+      if not free then taken[#taken + 1] = number end
+    end
+    local filled = 0
+    for index, number in ipairs(taken) do
+      if number ~= index and not os.rename(names[number], names[index]) then break end
+      filled = index
+    end
+    local highest = filled == #taken and #taken or taken[#taken]
+    local landing = highest < #names and names[highest + 1] or names[filled + 1]
+    local landed, problem = os.rename(path, landing)
+    if not landed then return nil, tostring(problem) end
+    return landing
+  end
+
+  -- A load's set-aside with every name taken: names[victim] gives way, and
+  -- path lands as the newest name (fix round 1, finding 2: path keeps its
+  -- own name until its one rename straight to its backup name, so a stop
+  -- at any step leaves it under a name no start deletes). The victim moves
+  -- first to <file><suffix>.dropped (a failure leaves all as it was; a
+  -- stop leaves it there, the ruled loss, replaced or removed by the next
+  -- give-way), then each later name moves down one into the name just
+  -- freed, then path is renamed to the last name, then the victim's copy
+  -- is removed. A move that fails puts every moved name back and the
+  -- victim in its place. The name path landed under, or nil and why
   local function give_way(path, names, victim)
-    local temporary = names[1] .. ".part"
-    local free, problem = name_is_free(temporary)
-    if not free then return nil, problem or (temporary .. " is in the way") end
-    local moved, move_problem = os.rename(path, temporary)
-    if not moved then return nil, tostring(move_problem) end
-    local landing = victim
+    local dropped = names[1] .. ".dropped"
+    local moved, problem = os.rename(names[victim], dropped)
+    if not moved then return nil, tostring(problem) end
+    -- names[victim + 1 .. last + 1] had moved down one: back up, then the victim back
+    local function undo(last)
+      for number = last, victim, -1 do os.rename(names[number], names[number + 1]) end
+      os.rename(dropped, names[victim])
+    end
     for number = victim, #names - 1 do
       local shifted, shift_problem = os.rename(names[number + 1], names[number])
       if not shifted then
-        if number == victim then
-          os.rename(temporary, path)  -- nothing dropped: all as it was
-          return nil, tostring(shift_problem)
-        end
-        break  -- names[number] is free (it moved down a step ago)
+        undo(number - 1)
+        return nil, tostring(shift_problem)
       end
-      landing = number + 1
     end
-    local landed, land_problem = os.rename(temporary, names[landing])
+    local landed, land_problem = os.rename(path, names[#names])
     if not landed then
-      os.rename(temporary, path)
+      undo(#names - 1)
       return nil, tostring(land_problem)
     end
-    return names[landing]
+    os.remove(dropped)
+    return names[#names]
   end
 
   -- Move path out of the way, to its first free backup name: that name, or
@@ -606,23 +638,26 @@ return function(S)
     record.backup = backup
   end
 
-  -- may_give_way (#1385, a load's backup of the live scenes): with every
-  -- name taken, one backup gives way (backup_to_give_way, give_way), and a
-  -- third value says which: {name = <its name>, reason = "copy" or "oldest"}
+  -- may_give_way (#1385, a load's backup of the live scenes): the names
+  -- kept in time order (fill_in_order) and, with every name taken, one
+  -- backup giving way (backup_to_give_way, give_way), a third value saying
+  -- which: {name = <its name>, reason = "copy" or "oldest"}
   function M.set_aside(path, suffix, may_give_way)
     local backup, problem = free_backup_name(path, suffix)
-    if not backup and may_give_way and problem == ALL_TAKEN then
+    if may_give_way and (backup or problem == ALL_TAKEN) then
       local names = {}
       for number = 1, DATA_FILES.backups do names[number] = backup_name(path, suffix, number) end
-      local victim, reason = backup_to_give_way(path, names)
-      if victim then
-        local landed, give_way_problem = give_way(path, names, victim)
-        if not landed then
-          note_set_aside(path, nil)
-          return nil, give_way_problem
-        end
+      local victim, reason, landed, move_problem
+      if backup then
+        landed, move_problem = fill_in_order(path, names)
+      else
+        victim, reason = backup_to_give_way(path, names)
+        if victim then landed, move_problem = give_way(path, names, victim) end
+      end
+      if backup or victim then
         note_set_aside(path, landed)
-        return landed, nil, {name = names[victim], reason = reason}
+        if not landed then return nil, move_problem end
+        return landed, nil, victim and {name = names[victim], reason = reason} or nil
       end
     end
     if not backup then

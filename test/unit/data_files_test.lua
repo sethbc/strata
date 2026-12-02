@@ -475,7 +475,7 @@ local function fill_nine(path, texts)
 end
 local function nine_texts(path)
   local texts = {}
-  for number = 1, 9 do texts[number] = file_text(backup_of(path, number)) end
+  for number = 1, 9 do texts[number] = file_text(backup_of(path, number)) or "-" end
   return table.concat(texts, "|")
 end
 
@@ -493,7 +493,7 @@ test("with every name taken, a set-aside that may give way drops the oldest back
   assert_equal(nine_texts(path), "backup 2|backup 3|backup 4|backup 5|backup 6|backup 7|backup 8|backup 9|live",
     "the oldest gone, the rest one down, the file last")
   assert_true(not util.file_exists(path), "moved, not copied")
-  assert_true(not util.file_exists(backup_of(path, 1) .. ".part"), "no temporary left")
+  assert_true(not util.file_exists(backup_of(path, 1) .. ".dropped"), "the dropped backup's copy removed")
   write_text(path, "live 2")
   assert_equal(data_files.set_aside(path, ".bak", true), backup_of(path, 9))
   assert_equal(nine_texts(path), "backup 3|backup 4|backup 5|backup 6|backup 7|backup 8|backup 9|live|live 2",
@@ -529,7 +529,9 @@ test("a set-aside that may give way drops nothing while a name is free, and no f
   os.remove(backup_of(path, 5))
   write_text(path, "live")
   local moved, _, gave_way = data_files.set_aside(path, ".bak", true)
-  assert_equal(moved, backup_of(path, 5), "the free name"); assert_equal(gave_way, nil, "nothing gave way")
+  assert_equal(moved, backup_of(path, 9), "the newest name, the later ones moved down into the gap")
+  assert_equal(gave_way, nil, "nothing gave way")
+  assert_equal(nine_texts(path), "backup 1|backup 2|backup 3|backup 4|backup 6|backup 7|backup 8|backup 9|live")
   -- nine folders: no file to give way, refused as before
   local folders = context.data_dir .. "folders.data"
   for number = 1, 9 do os.execute("mkdir -p " .. h.shell_quote(backup_of(folders, number))) end
@@ -537,6 +539,109 @@ test("a set-aside that may give way drops nothing while a name is free, and no f
   local none, problem = data_files.set_aside(folders, ".bak", true)
   assert_equal(none, nil); assert_equal(problem, "every backup name is taken")
   assert_equal(file_text(folders), "live", "the file in place")
+end)
+
+-- #1385 fix round 1, finding 1: a name freed by hand (or by an older
+-- Strata) is filled from the end, the later names moving down into it, so
+-- the lowest number is always the oldest and the backup just made is never
+-- the one that gives way (the review's sequence)
+test("a backup made in a freed name is never the next to give way (#1385)", function()
+  local context = load_strata()
+  local data_files = local_value("S").lib.data_files
+  local path = context.data_dir .. "order.data"
+  fill_nine(path, {})
+  os.remove(backup_of(path, 1))
+  write_text(path, "load 1")
+  assert_equal(data_files.set_aside(path, ".bak", true), backup_of(path, 9), "the first load's backup is the newest")
+  write_text(path, "load 2")
+  local moved, _, gave_way = data_files.set_aside(path, ".bak", true)
+  assert_equal(moved, backup_of(path, 9))
+  assert_equal(gave_way.name, backup_of(path, 1)); assert_equal(gave_way.reason, "oldest")
+  assert_equal(nine_texts(path), "backup 3|backup 4|backup 5|backup 6|backup 7|backup 8|backup 9|load 1|load 2",
+    "the oldest gave way, never the backup just made")
+  -- two gaps in the middle: closed in order, the file after the last
+  local gaps = context.data_dir .. "gaps.data"
+  fill_nine(gaps, {})
+  os.remove(backup_of(gaps, 4)); os.remove(backup_of(gaps, 7))
+  write_text(gaps, "live")
+  assert_equal(data_files.set_aside(gaps, ".bak", true), backup_of(gaps, 8))
+  assert_equal(nine_texts(gaps), "backup 1|backup 2|backup 3|backup 5|backup 6|backup 8|backup 9|live|-")
+end)
+
+-- #1385 fix round 1, finding 2: a power cut at any step of a set-aside
+-- never leaves the live file only in a name a start may delete (the
+-- engine's deleteStaleParts sweeps *.part in the data folder), and never
+-- loses a backup but the one ruled to give way; the next load puts the
+-- names back in time order. Every rename and remove after the first n
+-- raises, as a stop there would leave the card
+local function stop_after(count, fn)
+  local real_rename, real_remove, done = os.rename, os.remove, 0
+  local function step(real)
+    return function(from, to)
+      if to ~= nil and from == to then return real(from, to) end  -- a name's lookup, no change
+      if done >= count then error("power cut", 0) end
+      done = done + 1
+      return real(from, to)
+    end
+  end
+  os.rename, os.remove = step(real_rename), step(real_remove)
+  local ok, failure = pcall(fn)
+  os.rename, os.remove = real_rename, real_remove
+  return ok, failure, done
+end
+local function sweep_parts(folder)
+  local listing = io.popen("ls -1 " .. h.shell_quote(folder) .. " 2>/dev/null")
+  for name in listing:lines() do
+    if name:match("%.part$") then os.remove(folder .. name) end
+  end
+  listing:close()
+end
+-- The texts at the nine names, in name order, as ranks (backup n: n, the
+-- live file: 10): strictly rising when the names are in time order
+local function in_time_order(path)
+  local last = 0
+  for number = 1, 9 do
+    local text = file_text(backup_of(path, number))
+    if text then
+      local rank = text == "live" and 10 or tonumber(text:match("^backup (%d)$"))
+      if not rank or rank <= last then return false end
+      last = rank
+    end
+  end
+  return true
+end
+
+test("a stop at any step of a give-way keeps the live file and every backup but the one ruled (#1385)", function()
+  local context = load_strata()
+  local data_files = local_value("S").lib.data_files
+  for _, case in ipairs({ { gap = nil, lost = 1 }, { gap = 3, lost = nil } }) do
+    for count = 0, 13 do
+      local folder = context.data_dir .. "stop-" .. (case.gap or "full") .. "-" .. count .. "/"
+      os.execute("mkdir -p " .. h.shell_quote(folder))
+      local path = folder .. "scenes.data"
+      fill_nine(path, {})
+      if case.gap then os.remove(backup_of(path, case.gap)) end
+      write_text(path, "live")
+      local what = (case.gap and "a gap" or "all nine") .. ", a stop after " .. count .. " steps"
+      stop_after(count, function() data_files.set_aside(path, ".bak", true) end)
+      sweep_parts(folder)  -- the next start's deleteStaleParts
+      local held, kept = file_text(path) == "live", {}
+      for number = 1, 9 do
+        local text = file_text(backup_of(path, number))
+        if text == "live" then held = true elseif text then kept[text] = true end
+      end
+      assert_true(held, what .. ": the live file is under a name no start deletes")
+      for number = 1, 9 do
+        if number ~= case.lost and number ~= case.gap then
+          assert_true(kept["backup " .. number], what .. ": backup " .. number .. " kept")
+        end
+      end
+      -- started again: the next load's set-aside (if the file is still in
+      -- place) leaves the names in time order
+      if util.file_exists(path) then assert_true(data_files.set_aside(path, ".bak", true) ~= nil, what .. ": set aside again") end
+      assert_true(in_time_order(path), what .. ": the names in time order after the next load: " .. nine_texts(path))
+    end
+  end
 end)
 
 test("a give-way whose move of the file fails leaves all nine and the file as they were (#1385)", function()
@@ -548,7 +653,7 @@ test("a give-way whose move of the file fails leaves all nine and the file as th
   local before = nine_texts(path)
   local real_rename = os.rename
   os.rename = function(from, to)
-    if to == backup_of(path, 1) .. ".part" then return nil, "refused" end
+    if from ~= to then return nil, "refused" end  -- the first move fails
     return real_rename(from, to)
   end
   local ok, moved, problem, gave_way = pcall(data_files.set_aside, path, ".bak", true)
