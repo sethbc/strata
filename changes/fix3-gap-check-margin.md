@@ -1,0 +1,2 @@
+### Fixed
+- The engine check's two gap reader checks in the positions area no longer depend on when sclang reads within a one-shot pass (#1401): a server-side probe, reset before the command that brings the slot's length, latches whether each voice sounded and for how long (one pass of 0.5 s), and the take records the check's tone instead of being filled afterward, so a stalled sclang on a loaded runner only reads the silence after the pass later instead of failing the shard.
