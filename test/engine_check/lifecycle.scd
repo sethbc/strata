@@ -1431,6 +1431,24 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
         dropped
     };
     var aboveNow = { var base = UniqueID.id; { arg msg; msg[1] > base } };
+    // The first count values of server buffer bufnum (at most its size), read
+    // straight from the server
+    var serverValues = { arg bufnum, count = 64;
+        var info = Condition(false), got = Condition(false), frames, values;
+        OSCFunc({ arg msg; frames = msg[2] * msg[3]; info.test = true; info.signal }, '/b_info', server.addr,
+            argTemplate: [bufnum]).oneShot;
+        server.sendMsg('/b_query', bufnum);
+        h.awaitReply(info, 2);
+        count = count.min(frames ? 0);
+        if (count < 1) { [] } {
+            OSCFunc({ arg msg; values = msg.copyToEnd(4); got.test = true; got.signal }, '/b_setn', server.addr,
+                argTemplate: [bufnum, 0]).oneShot;
+            server.sendMsg('/b_getn', bufnum, 0, count);
+            h.awaitReply(got, 2);
+            values
+        }
+    };
+    var fileText = { arg file; if (File.exists(file)) { File.readAllString(file) } };
     var peakBuffer = { arg msg; msg[1] == engine.slotPeakBuffer(slot).bufnum };
     var frameBus = { arg msg; msg[1] == engine.recordFrameBuses[slot].index };
     var loaded = { (engine.bufferFrames[slot] > 0) and: { engine.loadsSuperseded(slot) >= engine.bufferLoads[slot] } };
@@ -1592,10 +1610,16 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
     // Then a load on it whose sync never comes, and its free meanwhile:
     // the free returns at once, and the wait still ends at its bound (as a
     // routine after a free waited for the server before), its responder
-    // with it
+    // with it. A script reload builds the next engine within that bound,
+    // in the same settings folder: the freed engine's late step must touch
+    // neither the server's buffers (a freed Buffer's nil bufnum goes out as
+    // buffer 0) nor the peaks file the two share. A second load, deferred
+    // behind a full set of load snapshots (seven stand-ins and the first
+    // load's), would be drained by the first one's snapshot removal: on
+    // the freed engine it must not read into the server either
     [\once, \all].do({ arg mode;
         var target = CroneAudioContext.new(server), built, saved = [Engine_Strata.settingsDir, Engine_Strata.modelPath];
-        var loadOn, pending, freeSeconds, ended, lostThen;
+        var loadOn, pending, freeSeconds, ended, lostThen, next, nextTarget, before, after, deferred;
         target.out_b = Bus.audio(server, 2);
         Engine_Strata.settingsDir = h.tempDir +/+ "sync-bound-settings-%/".format(mode);
         Engine_Strata.modelPath = h.tempDir +/+ "no-board-model";
@@ -1615,11 +1639,34 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
             withholding.('/synced', aboveNow.value, \all, {
                 loadOn.value(['/command/loadBuffer', 0, path, 0]);
                 pending = h.waitFor({ responders.('/synced') > respondersBefore[0] }, 3);
+                (built.numBuffers - 1).do({ arg each;
+                    built.areaState[\buffers][\snapshots].add(h.tempDir +/+ "sync-bound-stand-in-%.part".format(each))
+                });
+                loadOn.value(['/command/loadBuffer', 1, path, 0]);
+                deferred = h.waitFor({ built.areaState[\buffers][\deferredLoads][1].notNil }, 3);
                 lostThen = built.areaState[\lostReplies] !? { arg lostOf; lostOf[\count] } ? 0;
                 start = Main.elapsedTime;
                 h.freeEngine(built);
                 freeSeconds = Main.elapsedTime - start;
+                nextTarget = CroneAudioContext.new(server);
+                nextTarget.out_b = Bus.audio(server, 2);
+                saved = [Engine_Strata.settingsDir, Engine_Strata.modelPath];
+                Engine_Strata.settingsDir = h.tempDir +/+ "sync-bound-settings-%/".format(mode);
+                Engine_Strata.modelPath = h.tempDir +/+ "no-board-model";
+                Engine_Strata.new(nextTarget, { arg made; next = made });
+                h.waitFor({ next.notNil }, 8);
+                Engine_Strata.settingsDir = saved[0]; Engine_Strata.modelPath = saved[1];
+                before = [serverValues.(0), next !? { fileText.(next.peaksPath(0)) }];
                 ended = h.waitFor({ responders.('/synced') == respondersBefore[0] }, 5 + 1);
+                h.waitFor({ false }, 1);  // a peaks write's rename, had one started
+                after = [serverValues.(0), next !? { fileText.(next.peaksPath(0)) }];
+                check.(next.notNil and: { deferred } and: { after == before },
+                    "lifecycle: a freed engine's load that gives up after the next engine is built, and the load deferred behind it, leave server buffer 0 and the shared peaks file as they were (#1352; deferred %, buffer 0 kept %, peaks file kept %; first values % then %)"
+                        .format(deferred, after[0] == before[0], after[1] == before[1], before[0].keep(4), after[0].keep(4)));
+                next !? { h.freeEngine(next) };
+                h.waitFor({ false }, 0.2);
+                [nextTarget.ig, nextTarget.xg, nextTarget.og].do(_.free);
+                (nextTarget.in_b ++ nextTarget.amp_in_b ++ nextTarget.amp_out_b ++ nextTarget.pitch_in_b ++ [nextTarget.out_b]).do(_.free);
                 check.(pending and: { freeSeconds < 1 } and: { ended }
                     and: { (built.areaState[\lostReplies] !? { arg lostOf; lostOf[\count] } ? 0) == (lostThen + 1) },
                     "lifecycle: an engine freed while a sync waits frees at once, and the wait ends at its bound, its responder with it (#1352; waiting %, free % s, ended %, % /synced responders, % before)"
