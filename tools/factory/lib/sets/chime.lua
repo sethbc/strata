@@ -28,12 +28,17 @@
 --   moved to D, under a shimmer a fifth up. Try: change `root` in SETUP's
 --   scale & tuning editor and hear both voices follow it.
 -- 5 `hands`: set for a MIDI keyboard: the scale off, so every key plays
---   one of the twelve just tones; each key opens an envelope on the
---   voice's filter, pressure opens the filter (or raises the karplus
---   voice's level) and slide moves the main control. With no keyboard it
---   plays a sparse pattern by itself. Try: play the patterns, then play
---   along on MIDI channel 7 (the fm voice) or 6 (the karplus voice), or
---   set SETUP's `channels` row to omni and select the voice with E2.
+--   one of the twelve just tones. With the patterns stopped an fm voice
+--   holds a low, dark note and a karplus string plucks itself about every
+--   seven seconds; press K2 on SEQ and the fm voice plays a sparse
+--   pattern. Each key, and each of the fm voice's steps, opens an
+--   envelope on its voice's filter. Pressure (aftertouch) opens the fm
+--   voice's filter and swells the karplus voice's note. Try: play along
+--   on MIDI channel 7 (the fm voice) or 6 (the karplus voice), or set
+--   SETUP's `channels` row to omni and select the voice with E2. An MPE
+--   controller, with `channels` set to `mpe selected`, also slides: its
+--   slide moves the voice's main control (the fm voice's index, the
+--   karplus voice's decay).
 
 -- tools/factory/lib/sets/chime.lua: the recipe (4.0, Task 7d). The comment
 -- above is the set's part of the user page; this one is for the builder.
