@@ -882,25 +882,35 @@ check.(synthNames.(context.xg).size == before, "the voice starts again after a s
 
 // A buffer-sourced voice (a grain and a mod synth, no voice synth) re-gates too,
 // its slot holding audio (#1379: a releasing reader of a slot that reads 0 s
-// fades and a new one starts, positions' check)
-command.(\loadBuffer, 3, stereoPath, 0); h.awaitLoad(3);
+// fades and a new one starts, positions' check). Slot 4 holds a 0.1 s
+// file at the server rate (bufRateScale 1), so M1's reload below moves
+// both its length and its rate
+h.writeTestFile(h.tempDir +/+ "lifecycle-server-rate.wav", server.sampleRate,
+    (0.1 * server.sampleRate).round.asInteger, [0.25, 0.25]);
+command.(\loadBuffer, 3, h.tempDir +/+ "lifecycle-server-rate.wav", 0); h.awaitLoad(3);
+File.delete(h.tempDir +/+ "lifecycle-server-rate.wav");
 oldTrio = voiceTrio.(6);
 command.(\voiceOff, 6); h.awaitSync;
 command.(\voiceOn, 6, 100.0, 0.25, 0.0, 0.3, 10.0, 1.0); h.awaitSync;
 after = voiceTrio.(6);
 check.((synthNames.(context.xg).size == before) and: { after[0].isNil } and: { after[1] === oldTrio[1] }
     and: { after[2] === oldTrio[2] } and: { getControl.(after[1], \gate) == 1 }
-    and: { getControl.(after[1], \grainSize).equalWithPrecision(0.3) }, "a buffer-sourced voice re-gates its grain and mod synths");
+    and: { getControl.(after[1], \grainSize).equalWithPrecision(0.3) }
+    and: { getControl.(after[1], \bufFrames) == (0.1 * server.sampleRate).round }
+    and: { getControl.(after[1], \bufRateScale).equalWithPrecision(1) },
+    "a buffer-sourced voice re-gates its grain and mod synths (bufFrames %, bufRateScale %)".format(
+        getControl.(after[1], \bufFrames), getControl.(after[1], \bufRateScale)));
 // The slot changes while the voice releases: the re-gated grain synth
-// takes its new length and rate (M1). Slot 4 holds a 0.1 s take at the server rate.
+// takes its new length and rate (M1): a file at 22050 Hz after one at the
+// server rate.
 command.(\voiceOff, 6); h.awaitSync;
 command.(\loadBuffer, 3, stereoPath, 0); h.awaitLoad(3);    // 11025 frames at 22050 Hz
 command.(\voiceOn, 6, 100.0, 0.25, 0.0, 0.3, 10.0, 1.0); h.awaitSync;
 after = voiceTrio.(6);
 check.((after[1] === oldTrio[1]) and: { getControl.(after[1], \bufFrames) == 11025 }
     and: { getControl.(after[1], \bufRateScale).equalWithPrecision(22050 / server.sampleRate) },
-    "a re-gated buffer grain synth takes a slot change made during its release (bufFrames %)".format(
-        getControl.(after[1], \bufFrames)));
+    "a re-gated buffer grain synth takes a slot change made during its release (bufFrames %, bufRateScale %)".format(
+        getControl.(after[1], \bufFrames), getControl.(after[1], \bufRateScale)));
 
 // A source switch while the voice is releasing: voiceOn builds the new
 // source's grain synth and re-gates the mod synth; the old voice and
