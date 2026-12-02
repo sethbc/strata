@@ -57,8 +57,9 @@
 -- place of size x density (0.25-16, 2 when first turned on: 1.0 a pass at
 -- full level, a loop that never dies). Every voice here keeps the default
 -- shape (the Hann) and the density cloud, and the header names both as
--- what to leave where the scene puts them. FX's density (`master_density`, 0.1-2, 1 in every scene)
--- multiplies every voice's density, so it multiplies a loop's gain too.
+-- what to leave where the scene puts them. FX's density
+-- (`master_density`, 0.1-2, 1 in every scene) multiplies every voice's
+-- density, so it multiplies a loop's gain too.
 -- In `loopback` every voice's grains have size x density at most 1.5
 -- (LOOPBACK_OVERLAP), so any voice there the player switches to read
 -- itself (the header's gesture) gains at most 0.75 a pass at full level

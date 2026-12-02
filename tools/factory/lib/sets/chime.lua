@@ -19,8 +19,9 @@
 -- 2 `choir`: formant and additive voices singing three-note chords in C
 --   minor, two voices at a time, four extra notes in all (the standard
 --   pool). Try: play the patterns and listen to the pure minor thirds;
---   turn voice 3's `form` on MAIN and its timbre shifts, or its `vowel` on
---   VOICE for another vowel.
+--   then, on MAIN, pick voice 3 with E2, press K2 until `>` is on `form`
+--   (its first field) and turn E3: its timbre shifts. Or turn its `vowel`
+--   on VOICE for another vowel.
 -- 3 `ladder`: a wave voice whose grains climb a chord of the scale and
 --   come back down (intervals `chord`, arp `up-down`), over a soft
 --   additive pad, in C lydian. Try: play the patterns: each step moves the
