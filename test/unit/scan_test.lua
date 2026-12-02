@@ -418,6 +418,41 @@ test("a slot that reads 0 s keeps its last length in the scan's rate (#1368)", f
   assert_equal(S.lib.scan.span_rate(2, 1), 0, "slot 3 never held audio: no scan")
 end)
 
+-- #1379: a reader the engine starts while its slot reads 0 s has no valid
+-- length (slotGrainReader's validFrames 0) and its scan waits for one; a
+-- reader live before the gap keeps the last length (#1368). Voice 1 on 8 s
+-- at scan 1, then a clear: voice 2 started in it on the same slot stands
+-- still while voice 1 scans on; the slot's next length (4 s) starts voice
+-- 2's scan from its arrival. A running voice's source switch onto a slot
+-- that reads 0 s (one that held 3 s, cleared) waits as well
+test("a reader started while its slot reads 0 s scans from the length's arrival (#1379)", function()
+  local context, S = loaded(8)
+  params:set("v1_buf_scan", 1)
+  params:set("v2_buf_scan", 1)
+  clear_buffer(1)
+  params:set("v2_source", S.constants.SOURCE_SYNTH + 1)
+  if not S.voices[2].active then toggle_voice(2) end
+  assert_true(S.voices[2].active, "voice 2 runs")
+  local playheads = S.lib.playheads
+  local first, second = playheads.phase(1), playheads.phase(2)
+  context.clock.run_for(1)
+  assert_near(playheads.phase(1) - first, 0.125, 1e-6, "voice 1, live before the clear, scans on at 8 s's")
+  assert_near(playheads.phase(2) - second, 0, 1e-9, "voice 2, started in the clear, waits")
+  S.buffers[1].seconds = 4
+  S.lib.scan.slot_length_changed(1)
+  first, second = playheads.phase(1), playheads.phase(2)
+  context.clock.run_for(1)
+  assert_near(playheads.phase(1) - first, 0.25, 1e-6, "voice 1 at the new 4 s")
+  assert_near(playheads.phase(2) - second, 0.25, 1e-6, "voice 2 scans from the length's arrival, at 4 s's")
+  S.buffers[3].seconds = 3
+  S.lib.scan.slot_length_changed(3)
+  clear_buffer(3)
+  params:set("v1_source", S.constants.SOURCE_SYNTH + 3)
+  first = playheads.phase(1)
+  context.clock.run_for(1)
+  assert_near(playheads.phase(1) - first, 0, 1e-9, "a switch onto a slot that reads 0 s waits too")
+end)
+
 test("a scan mode change restarts the engine's scan and the playhead", function()
   local context, S = loaded(8)
   params:set("v1_buf_pos", 0)

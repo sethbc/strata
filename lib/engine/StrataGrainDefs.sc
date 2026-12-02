@@ -444,7 +444,8 @@
     // (StrataLoop.sc) starts it where it ends inside the region. While the
     // slot reads empty (bufFrames 0: cleared, reloading or recording, faded
     // out by the level) the last valid length is held, so the grains fading
-    // out keep their size and place.
+    // out keep their size and place; a reader started while it reads empty
+    // has no valid length and its scan waits for one (#1379).
     // 3.7 (design §2, §3.4, §4.4): scan, an Event of the def's scan
     // controls (nil for a check-only reader: wrap, the loop, no follow rate,
     // no gain, no sync), becomes the scan state (slotScanState): the scan's
@@ -471,8 +472,13 @@
             var readRate = frameRate.abs.max(0.001);  // never 0: the duration divides by it
             var grainDur = dur.min((validFrames - grainEndMargin).max(0) / (readRate * SampleRate.ir));
             var grainFrames = grainDur * SampleRate.ir * readRate;
+            // #1379: a reader started while the slot reads 0 s has no valid
+            // length yet (validFrames 0): its scan waits for one, so its pass
+            // starts when the length arrives (without the factor its speed
+            // would be a span of one frame, and a one shot would end its pass
+            // within a block)
             var scanPhase = this.slotScanPhase(bufScan, freeze, scrubRate, scanHold, t_scanReset,
-                this.slotScanSpeed(bufRateScale, (span[1] - span[0]) * validFrames), state);
+                this.slotScanSpeed(bufRateScale, (span[1] - span[0]) * validFrames) * (validFrames > 0), state);
             var spreadDraw = TRand.ar(posSpread * -0.5, posSpread * 0.5, trig);
             var start, level;
             // (bufPos + the phase, which the position and the one-shot level share)

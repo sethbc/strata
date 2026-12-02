@@ -170,9 +170,10 @@ return function(S)
 
   -- The seconds a one-shot buffer voice takes to pass fraction of its
   -- slot's valid region (S.lib.scan), or nil (no one shot, or a scan of
-  -- 0); lib/slices.lua reads it through M.pass_seconds
-  local function pass_seconds(voice, fraction)
-    local seconds, rate = S.lib.scan.pass_seconds(voice, fraction)
+  -- 0); lib/slices.lua reads it through M.pass_seconds. reader (a note
+  -- slot, #1379): that reader's scan, 0 while it waits for a length
+  local function pass_seconds(voice, fraction, reader)
+    local seconds, rate = S.lib.scan.pass_seconds(voice, fraction, reader)
     if finite(seconds) and seconds > 0 then return seconds, rate or 1 / seconds end
     return nil, rate
   end
@@ -189,9 +190,10 @@ return function(S)
     return math.min(util.clamp(engine_param_value(prefix .. "loop_length"), 0, 1), 1 - start)
   end
 
-  -- The pass's signed rate now, spans a second (nil out of one shot)
+  -- The pass's signed rate now, spans a second (nil out of one shot), as
+  -- its slot's reader scans (#1379: 0 while it waits for a length)
   local function pass_rate(record)
-    local _, rate = pass_seconds(record.voice, pass_span(record))
+    local _, rate = pass_seconds(record.voice, pass_span(record), record.slot)
     return rate
   end
 
@@ -650,8 +652,12 @@ return function(S)
 
   -- An extra note starts in slot (free, or stolen in place): its first
   -- expression, then its noteOn; a hit (the voice_hit hooks, 3.7) unless
-  -- it is a step's chord's, whose step is the one hit
-  local function start_extra(voice, slot, played, now)
+  -- it is a step's chord's, whose step is the one hit. #1379: in a free
+  -- slot the engine starts a new synth, a reader that waits for a length
+  -- while its slot reads 0 s; in place (in_place) the engine's live synth
+  -- takes the noteOn and its wait goes on as it was
+  local function start_extra(voice, slot, played, now, in_place)
+    if not in_place then S.lib.scan.reader_started(voice, slot) end
     local record = new_record(voice, slot, played, now)
     set_note_end(record, played, now)
     slots[voice][slot] = record
@@ -799,7 +805,7 @@ return function(S)
       local victim = oldest(function(record) return record.voice == voice and record.slot <= cap end, now)
       if victim then
         forget(victim, now)
-        return start_extra(voice, victim.slot, played, now)
+        return start_extra(voice, victim.slot, played, now, true)
       end
     end
     -- 6. nothing can be stolen: slot 1, the newest note winning
@@ -1259,10 +1265,12 @@ return function(S)
       -- #1349: the engine starts every live extra note again (restartNotes:
       -- a buffer note's scan at 0), so each held one's pass starts again
       -- now over the loop (its region notes went with the switch): a fresh
-      -- one on a one-shot buffer voice, none on any other (set_note_end)
+      -- one on a one-shot buffer voice, none on any other (set_note_end);
+      -- #1379: each restarted note is a new reader on the new slot
       local now = util.time()
       for slot = 2, NOTE_SLOTS do
         local record = slots[voice][slot]
+        if record then S.lib.scan.reader_started(voice, slot) end
         if record and record.held and not record.ends_at then set_note_end(record, {}, now) end
       end
     end

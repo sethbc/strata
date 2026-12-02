@@ -19,6 +19,7 @@ var saved = engine.grainControls[voice].copy;
 var compare, position, reading, slope, setGrain, hookReset, values, probe, moved, restarted, before, after, stepFrames, frames, grain;
 var levelBus, levelProbe, level, scanState, checkScanModes, checkOneShot, checkRetriggerRestart, checkSpeed, checkSyncScan;
 var checkRegionRestart, checkRegionHitOneRestart, checkScanControls, withIgnoredLines, nodeCount, checkSyncScanEdges, checkOneShotAgrees;
+var checkGapReaders, gapPath = h.tempDir +/+ "positions-gap.wav", noteVoice = 3, savedNote = engine.grainControls[noteVoice].copy;
 
 // 3.7's scan state (StrataPositions.sc) for a check def: the mode, the loop
 // 0/1 as the span, no region, no sync unless given
@@ -503,6 +504,100 @@ checkScanControls = {
             .format(feeds, wrong));
 };
 
+// #1379: a one-shot reader STARTED while its slot reads 0 s (no valid length
+// yet: its validFrames, a Gate on bufFrames > 0, starts at 0) waits for one:
+// its scan does not run until the slot's length arrives, so its pass starts
+// then and ends one pass later (a reader already live keeps the last length,
+// #1368). On otherSlot (0.5 s, the right channel 1), in each of the three
+// gaps: a clear (then a load gives the length), a load's own gap (between its
+// zero report and its length report) and a replace take (the length at its
+// end; the take is silence, so the right channel is filled with 1 again).
+// In each gap the own grain synth of `voice` and an extra note of noteVoice
+// (whose own note plays at amp 0) start: a source switch and a noteOn. The
+// level of each voice, 0.25 s and 0.7 s after the length arrived: sounding
+// inside the pass, silent after it (the readers left on otherSlot by each
+// case's end are silenced by the next case's emptying: bufFrames 0)
+checkGapReaders = {
+    var gapSeconds = 0.5, gapFrames = (gapSeconds * server.sampleRate).round.asInteger;
+    var noteLevelBus = Bus.control(server, 1), noteProbe, noteLevel = { readBus.(noteLevelBus)[0] };
+    var setGrainOf = { arg which ... pairs; pairs.pairsDo({ arg name, value; command.(\setGrainParam, which, name, value) }) };
+    var results = List.new;
+    var startReaders = {
+        var frames = engine.bufferFrames[otherSlot];
+        command.(\setGrainSource, voice, otherSlot + 1);
+        command.(\setGrainSource, noteVoice, otherSlot + 1);
+        command.(\noteOn, noteVoice, 1, 60.0, 220.0, 1.0, 1.0);
+        frames
+    };
+    var measure = { arg name, framesAtStart, inGap;
+        var early, late;
+        engine.buffersR[otherSlot].fill(0, engine.bufferFrames[otherSlot], 1);
+        h.awaitSync;
+        0.25.wait;
+        early = [level.value, noteLevel.value];
+        0.45.wait;
+        late = [level.value, noteLevel.value];
+        results.add([name, framesAtStart, inGap, early, late]);
+        command.(\noteOff, noteVoice, 1, 1);
+        command.(\setGrainSource, voice, slot + 1);
+        command.(\setGrainSource, noteVoice, slot + 1);
+        h.awaitSync;
+    };
+    var frames, inGap;
+    h.writeTestFile(gapPath, server.sampleRate, gapFrames, [0, 1]);
+    [voice, noteVoice].do({ arg which;
+        setGrainOf.(which, \posSpread, 0, \panSpread, 0, \panJitter, 0, \bufPos, 0, \bufScan, 1, \loopStart, 0,
+            \loopLength, 1, \regionStart, 0, \regionLength, 0, \scrubRate, 0, \scanHold, 0, \scanMode, 2);
+    });
+    command.(\setGrainSource, noteVoice, slot + 1);
+    command.(\voiceOn, noteVoice, 200.0, 0.5, 0.0, 0.04, 200.0, 1.0);
+    command.(\noteExpression, noteVoice, 0, 1.0, 0.0, 0.0, 0.0, 0.0);
+    command.(\setNotePool, 2);
+    h.awaitSync;
+    noteProbe = Synth.before(engine.synths[engine.voiceMixKey(noteVoice)], \strataCheckScanLevel,
+        [\in, engine.voicePathBus(noteVoice, 1).index, \peaks, noteLevelBus.index]);
+    // slot's gain 0: the readers each switch leaves fading on slot are silent
+    command.(\setSlotGain, slot, 0.0);
+    command.(\loadBuffer, otherSlot, gapPath, 0);
+    h.awaitLoad(otherSlot);
+
+    // a clear: the readers start in it, wait 0.15 s, then a load
+    command.(\clearBuffer, otherSlot);
+    frames = startReaders.value;
+    h.awaitSync;
+    0.15.wait;
+    inGap = [level.value, noteLevel.value];
+    command.(\loadBuffer, otherSlot, gapPath, 0);
+    h.awaitLoad(otherSlot);
+    measure.(\clear, frames, inGap);
+
+    // a load's gap: the load's zero report is made in its command, the
+    // length comes once the file is read
+    command.(\loadBuffer, otherSlot, gapPath, 0);
+    frames = startReaders.value;
+    h.awaitLoad(otherSlot);
+    measure.(\load, frames, nil);
+
+    // a replace take (feedback 0, no loop) of the slot's length
+    command.(\recordBuffer, otherSlot, gapSeconds, 1.0, 0, 0, 0, 0, 0);
+    frames = startReaders.value;
+    h.awaitTake(otherSlot, nil, 5 + gapSeconds);
+    measure.(\take, frames, nil);
+
+    noteProbe.free; noteLevelBus.free;
+    command.(\setSlotGain, slot, 1.0);
+    command.(\voiceOff, noteVoice);
+    command.(\setNotePool, 0);
+    setGrainOf.(voice, \scanMode, 0, \bufScan, 0);
+    h.awaitSync;
+    check.(results.every({ arg each;
+        (each[1] == 0) and: { each[2].isNil or: { each[2].every({ arg value; value < 1e-4 }) } }
+            and: { each[3].every({ arg value; value > 0.01 }) } and: { each[4].every({ arg value; value < 1e-4 }) }
+    }) and: { results.size == 3 },
+        "positions: a one-shot reader started while its slot reads 0 s waits for the length, then plays one pass (#1379) ([gap, frames at the start, levels in the gap, [own, extra] 0.25 s and 0.7 s after the length]: %)"
+            .format(results.asArray));
+};
+
 // (the switch check above left the voice on the empty otherSlot: back to the
 // slot of known contents, whose new grain synth the probes still hear)
 command.(\setGrainSource, voice, slot + 1);
@@ -517,14 +612,18 @@ checkSyncScanEdges.value;
 checkRegionRestart.value;
 checkRegionHitOneRestart.value;
 checkScanControls.value;
+checkGapReaders.value;
 
 probe.free; levelProbe.free; levelBus.free;
 command.(\voiceOff, voice);
 h.stopAllVoices;
 command.(\setGrainSource, voice, 0);
 command.(\clearBuffer, slot);
+command.(\clearBuffer, otherSlot);
 engine.grainControls[voice] = saved;
+engine.grainControls[noteVoice] = savedNote;
 h.awaitSync;
 out.free; posBus.free;
 File.delete(path);
+File.delete(gapPath);
 }
