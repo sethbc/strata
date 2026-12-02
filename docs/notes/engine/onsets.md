@@ -9,6 +9,7 @@
 - `bufferOnsetsValue` stays one line of the shape `name { arg ...; ^expr }`: the docs test evaluates it to feed Lua's handler, as it does the other polls'.
 - **A strength is the rise in level** (log2 of the ratio over the four hops before, less 1, scaled so the strongest is 1), never the plain ratio, so a hit after silence never flattens the others to `0.000` (`"onsets: a strength is the rise in level: ..."`).
 - The candidates of a pass are transient: never params, scene fields or PSET values (design 3.7 §3.3).
+- **A pass's sync after the server's temporary writes is bounded** (`strataSync`, #1352; `fileSyncSeconds`): a give-up reports the analysis failed, never reads temporaries that may be half written ([lifecycle.md](lifecycle.md), Bounded waits for a server reply).
 
 ## Owns
 

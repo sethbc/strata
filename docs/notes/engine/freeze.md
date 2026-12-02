@@ -22,6 +22,7 @@
 - **The kept `freeze` control is 1 while frozen and 0 after an unfreeze**: `freezeVoice` sets 1 where it sets `\frozen`, `unfreezeVoice` 0, so a mode change (unfreeze, then freeze) leaves 1 and a grain synth a start or re-gate builds is frozen too.
 - **Real-time memory.** A spectral writer takes about 80 KB of the pool (two 2048-frame FFT chains; their FFT buffers are server buffers, outside the pool); a spectral input freeze runs it beside the voice's plain writer (a few KB more than 3.2's replacement did). The `memory` area's high run engages spectral freeze on every voice, and the floor it holds the pool to and what it leaves free are in [memory.md](memory.md).
 - **Buffer memory.** The copy rings are ordinary RAM (`b_alloc`), allocated once by the rings area beside the voice rings: 7 × 2 × 4 s at the server rate, 10.8 MB at 48 kHz, on both tiers, counted in the high tier's step-down (`highMemoryBytes`, [performance.md](performance.md)). Their bufnums never change.
+- **The copy's sync is bounded** (`strataSync`, #1352): a give-up counts the attempt as one with no answer (`missing`, as a head read the server never answered) and the copy is made again, within `copyAttempts` ([lifecycle.md](lifecycle.md), Bounded waits for a server reply).
 
 ## The freeze area
 
