@@ -2985,6 +2985,16 @@ class Trace1391(unittest.TestCase):
         self.assertEqual(trace1391.osc_message(data[:-8]), ("/n_go", [1001, 2, -1]))
         self.assertEqual(trace1391.osc_message(b"\x00\x01"), (None, []))
 
+    def test_a_server_command_sent_by_number_is_named(self):
+        # sclang sends Synth.newMsg's [9, ...] and freeMsg's [11, ...] with the
+        # command's number as the address (an int32), as scsynth takes them
+        import struct
+        data = osc_bytes("/x", ["strataGrainRing", 1200, 0, 3])
+        numbered = struct.pack(">i", 9) + data[4:]
+        self.assertEqual(trace1391.osc_message(numbered), ("/s_new", ["strataGrainRing", 1200, 0, 3]))
+        freed = struct.pack(">i", 11) + osc_bytes("/x", [1200])[4:]
+        self.assertEqual(trace1391.osc_message(freed), ("/n_free", [1200]))
+
     def test_a_bundle_gives_its_messages(self):
         import struct
         inner = osc_bytes("/s_new", ["strataGrainRing", 1200, 0, 3])
