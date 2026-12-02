@@ -75,6 +75,8 @@ Voice Bus → Mod Synth → Mod Bus → Other Voice Synths (cross-modulation)
 
 ## Troubleshooting
 
+- **`clock.lua:62: bad argument #1 to 'resume' (thread expected)` in maiden after loading a script again**: harmless, and norns' own. A clock whose wait ends while norns is still waiting to start the reload has its wake delivered after the old script's clocks are gone, and norns prints this line once for each such clock. Strata stops its clocks at the very start of its cleanup, so this is rare (about one reload in seven on a device), but no script can prevent it entirely, since norns' own clocks do it too. Nothing is lost and nothing else happens; ignore the line.
+
 - **No sound at all after loading the script again**: the screen and the keys work but nothing sounds, and maiden's last lines are `free engine` and `CroneEngine.free`. Before loading Strata again norns frees the old engine and waits for the audio server's answer; if that answer is lost, no engine loads. Strata reads the server's answers as it frees and starts so this does not happen; if it ever does, SYSTEM > RESTART brings the sound back (loading the script again does not).
 
 ## Development

@@ -244,8 +244,11 @@ return function(S)
   -- its wait ends, also while cleanup() runs, and delivers it after the
   -- clear, when clock.resume finds no coroutine and raises (clock.lua:62).
   -- The later steps' file writes take a card's time, so canceling first
-  -- leaves only a resume posted between the clear's start and this step
-  -- (a print and an OSC send): norns' own, for any script with a clock.
+  -- leaves only a resume posted while the load itself waited in matron's
+  -- queue (first in, first out): it arrives after the load, when norns'
+  -- clock.cleanup has removed every coroutine, whatever the script did:
+  -- norns' own, for any script (its own clock.add_params clocks too), a
+  -- harmless line in maiden (docs/notes/lua/clocks.md, #1384).
   -- The modules' own steps cancel theirs again, which ends nothing more
   S.register_cleanup(S.constants.CLEANUP_ORDER.clocks_early, function()
     for timer in pairs(M.metros) do
