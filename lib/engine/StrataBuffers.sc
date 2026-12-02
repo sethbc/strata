@@ -577,13 +577,18 @@
                     this.fileSyncSeconds(frames, sampleRate));
                 failWatcher.free;
                 this.areaCall(\removeLoadSnapshot, snapshot);
-                if (readFailed) {
+                // nothing more once the engine is past its stop (#1352): the
+                // wait can outlive the free by its bound, and the next
+                // engine may hold the server's buffers by then (a freed
+                // Buffer's nil bufnum goes out as buffer 0). The slot change
+                // free's stop makes (stopBuffers) fails the guard below too
+                if (readFailed and: { this.pastStop.not }) {
                     this.areaCall(\reportFailedLoadRead, index, load, change, "the server could not read sound file " ++ path);
                 } {
                     // the file's rate goes to the peaks file and becomes the
                     // slot's with its frames, so the slot is never at the
                     // file's rate with 0 frames (#946)
-                    if (slotChanges[index] == change) {
+                    if ((slotChanges[index] == change) and: { this.pastStop.not }) {
                         this.storeSlotPeaks(index, peaks);
                         this.areaCall(\writeSlotPeaks, index, frames, {
                             bufferSampleRates[index] = sampleRate;
