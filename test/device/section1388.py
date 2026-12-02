@@ -55,6 +55,44 @@ def run_one(rig, name, long_path):
     return None, "timeout"
 
 
+def load_steps_proof(rig):
+    """#1408: the probe shown failing where its files are missing: a read
+    with no decode, and a read after one of the decoded files is deleted
+    (both must read failed), beside a whole decode and read (done); voices
+    playing, buffer 8 empty, as load_steps runs it (judge.load_steps_proof)."""
+    long_path = section3.make_signals(rig)["long"]
+    kept = norns.keep_files(rig, KEPT)
+    out = {}
+    rig.listen(SECTION)
+    try:
+        rig.report('clear_buffer(8); rig.goto_page("MAIN"); rig.mute_all(false); rig.start_all(); rig.status()',
+                   "status")
+        reply = rig.device.sc(probe_text(long_path), wait=10.0, until="load steps ready")
+        out["probe"] = re.findall(r"load steps ready.*", reply)
+        rig.device.sc("~loadSteps.run(\\cleanup)", wait=2.0)
+        out["no_decode"] = {"read": run_one(rig, "read", long_path)[1]}
+        out["missing_file"] = {"decode": run_one(rig, "decode", long_path)[1]}
+        out["missing_file"]["split"] = run_one(rig, "split", long_path)[1]  # the mono files (skipped above 16 s)
+        rig.device.sc('File.delete(~loadSteps[\\snapshot][\\paths].first); postln("rig-deleted")', wait=3.0,
+                      until="rig-deleted")
+        out["missing_file"]["read"] = run_one(rig, "read", long_path)[1]
+        rig.device.sc("~loadSteps.run(\\cleanup)", wait=2.0)
+        out["whole"] = {"decode": run_one(rig, "decode", long_path)[1]}
+        out["whole"]["split"] = run_one(rig, "split", long_path)[1]
+        out["whole"]["read"] = run_one(rig, "read", long_path)[1]
+        rig.device.sc("~loadSteps.run(\\cleanup)", wait=2.0)
+    finally:
+        rig.device.sc("~loadSteps !? { ~loadSteps.run(\\cleanup) }", wait=2.0)
+        time.sleep(1)
+        rig.report("clear_buffer(8); rig.stop_all(); rig.status()", "status")
+        norns.put_back_files(rig, kept)
+        out["consoles"], out["faults"] = rig.quiet()
+    out["proved"], out["text"] = judge.load_steps_proof(out)
+    rig.save_json(SECTION, "load-steps-proof", out)
+    rig.log("#1408 load-steps proof: %s" % out["text"])
+    return 0 if out["proved"] else 1
+
+
 def load_steps(rig, limit="0", trials="3"):
     """The steps' xruns at the running tier and slot length, with the cores
     at 600 MHz when `limit` is 600 (the rig's put-back restores them)."""
@@ -117,6 +155,12 @@ SC_TICK_ON = ('~rigTicker !? { ~rigTicker.stop }; ~rigTickGap = 0; ~rigTickLast 
 SC_TICK_RESET = '~rigTickGap = 0; ~rigTickLast = Main.elapsedTime; postln("rig-tick reset")'
 SC_TICK_READ = 'postln("rig-tick " ++ ~rigTickGap.max(Main.elapsedTime - ~rigTickLast))'
 SC_TICK_OFF = '~rigTicker !? { ~rigTicker.stop }; ~rigTicker = nil; postln("rig-tick off")'
+# the engine check's decode alone (checkLoadTimes): at most a standard
+# slot's frames of the file, three times, in the running engine
+SC_DECODES = ('~rigDecodes = 3.collect({ var source = SoundFile.openRead("%s"), began = Main.elapsedTime, took; '
+              'Crone.engine.fileDecodes(source, (%d * source.sampleRate).asInteger.min(Crone.engine.loadCheckAtOnceFrames), '
+              'false, nil, nil, nil); took = Main.elapsedTime - began; source.close; took }); '
+              'postln("rig-decodes " ++ ~rigDecodes.join(","))')
 # the ticker's proof: sclang held this long by a busy loop
 SC_STALL = 'var until = Main.elapsedTime + %s; while { Main.elapsedTime < until } { 100.do({ 1.0.sqrt }) }; postln("rig-stalled")'
 STALL_S = 0.5
@@ -144,14 +188,16 @@ def load_gaps(rig, trials="3"):
     into it (as much as the slot holds), each with JACK's xruns read 3 s
     after it is loaded and sclang's largest gap (SC_TICK_*) from just
     before the load_buffer to then; first the ticker's proof (an injected
-    STALL_S stall must read as one) and a quiet QUIET_S's xruns and gap."""
+    STALL_S stall must read as one), the decode alone (SC_DECODES, the
+    engine check's measure for its bound) and a quiet QUIET_S's xruns and
+    gap."""
     path = long_300(rig)
     status = rig.status()
     run = rig.this_run()
     name = "load-gaps-%s-%ss-%s" % (status.get("tier"), status.get("slot_seconds"), (run.get("commit") or "unknown")[:8])
     kept = norns.keep_files(rig, KEPT)
     out = {"tier": status.get("tier"), "slot_seconds": int(status.get("slot_seconds")), "commit": run.get("commit"),
-           "cpu_limited": section7.cpus_limited(rig), "trials": []}
+           "cpu_limited": section7.cpus_limited(rig), "trials": [], "shams": []}
     rig.listen(SECTION)
     rig.device.sc(SC_TICK_ON, wait=3, until="rig-tick on")
     try:
@@ -160,6 +206,9 @@ def load_gaps(rig, trials="3"):
         rig.device.sc(SC_TICK_RESET, wait=3, until="rig-tick reset")
         rig.device.sc(SC_STALL % STALL_S, wait=5, until="rig-stalled")
         out["proof"] = {"stall_s": STALL_S, "gap_s": tick_read(rig)}
+        found = re.findall(r"rig-decodes ([\d.,e-]+)", rig.device.sc(SC_DECODES % (path, out["slot_seconds"]), wait=30,
+                                                                       until="rig-decodes"))
+        out["decodes_s"] = [round(float(x), 4) for x in found[-1].split(",")] if found else []
         section7.xrun_count(rig)
         rig.device.sc(SC_TICK_RESET, wait=3, until="rig-tick reset")
         time.sleep(QUIET_S)
@@ -180,6 +229,24 @@ def load_gaps(rig, trials="3"):
                 rig.recurrence("#1388", "%d xruns at a load (%s, %s s slots, %s)" % (
                     trial["xruns"], out["tier"], out["slot_seconds"], (run.get("commit") or "")[:8]),
                     "1388/%s.json" % name)
+            rig.report("clear_buffer(8); rig.status()", "status")
+            time.sleep(4)
+            # the sham: every call of the trial but the load, as long
+            section7.xrun_count(rig)
+            rig.device.sc(SC_TICK_RESET, wait=3, until="rig-tick reset")
+            began = time.time()
+            rig.report("rig.status()", "status")
+            while True:  # wait_loaded's polls, for as long as the load took
+                rig.device.lua_value("rig.state().buffers[8].seconds")
+                rig.device.lua_value("rig.state().lib.buffers.status(8)")
+                if time.time() - began >= load_s:
+                    break
+                time.sleep(0.25)
+            sham_gap = tick_read(rig)
+            time.sleep(3)
+            sham = {"gap_s": sham_gap, "xruns": section7.xrun_count(rig)}
+            out["shams"].append(sham)
+            rig.log("%s sham: %s" % (name, sham))
             rig.report("clear_buffer(8); rig.status()", "status")
             time.sleep(4)
     finally:
@@ -214,8 +281,9 @@ def judge_load_steps(rig):
                 outs["%s s, %s, %s" % (found.group(2), found.group(1),
                                        "600 MHz" if found.group(3) == "600mhz" else "full speed")] = json.load(handle)
     table = judge.load_steps(outs)
+    table["proof"] = judge.load_steps_proof(rig.read_json(os.path.join(SECTION, "load-steps-proof.json"), None))[1]
     rig.save_json(SECTION, "load-steps-table", {k: v for k, v in table.items() if k != "text"})
-    rig.write_evidence(SECTION, "load-steps-table.md", table["text"] + "\n")
+    rig.write_evidence(SECTION, "load-steps-table.md", table["text"] + "\n\nThe probe's proof (#1408): " + table["proof"] + "\n")
     rig.log("#1388 load steps: costly %s\n%s" % (table["costly"], table["text"]))
     return 0
 

@@ -22,7 +22,8 @@
 ~loadSteps[\slot] = 7;
 ~loadSteps[\path] = "RIG_LONG_FILE";
 ~loadSteps[\state] = \idle;
-~loadSteps[\frames] = { var e = ~loadSteps[\e]; (e.bufferSeconds * e.context.server.sampleRate).asInteger };
+~loadSteps[\frames] = { var e = ~loadSteps[\e], file = SoundFile.openRead(~loadSteps[\path]), frames; frames = file.numFrames.min([(file.sampleRate * e.bufferSeconds).floor.asInteger, e.buffersL[~loadSteps[\slot]].numFrames].minItem); file.close; frames };
+// (as loadSlot: the lesser of the file, from its start, and the slot at the file's rate)
 ~loadSteps[\snapshot] = nil;
 // the files a step reads, each there, else an Error naming it
 ~loadSteps[\needFiles] = { arg paths;

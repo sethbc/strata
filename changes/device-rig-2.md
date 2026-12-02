@@ -5,3 +5,7 @@
 ### Fixed
 - The device rig's load-steps probe follows the load since #1388's fix and fails loudly when a file it reads is missing (#1408).
 - The engine gate's notes name the device rig's steps that set its run-time settings (#1411).
+- The device rig no longer excuses a silent voice under the CM3 proxy with another run's figure (#1406).
+- The device rig's reload check (3.4) needs buffers that held audio before, each back at its length (#1407).
+- The device rig's set-load checks (17.2, 17.4) show the named set loaded, and 17.2 finds cuts in SETUP's list by its key (#1409).
+- The device rig counts norns' own documented clock resume line apart from other errors after a reload (#1410).

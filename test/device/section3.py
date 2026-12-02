@@ -195,7 +195,8 @@ def long_save(rig):
 def restored(rig):
     """3.4: buffers 6 and 7 hold files; Strata reloaded: the buffers come
     back, and SETUP's status lines say how many were restored."""
-    out = {"before": {slot: rig.device.lua_value("rig.state().lib.buffers.status(%d)" % slot) for slot in range(1, 9)}}
+    out = {"before": {slot: rig.device.lua_value("rig.state().lib.buffers.status(%d)" % slot) for slot in range(1, 9)},
+           "seconds_before": {slot: rig.device.lua_value("rig.state().buffers[%d].seconds" % slot) for slot in range(1, 9)}}
     rig.listen(SECTION)
     rig.load_script()
     for _ in range(60):

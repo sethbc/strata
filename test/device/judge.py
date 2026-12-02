@@ -179,11 +179,15 @@ def restored(out):
     loaded_after = sorted(str(s) for s, v in out["after"].items() if v == "loaded")
     lines = [t for t in out.get("setup_texts") or [] if re.match(r"buffers: \d+ restored", t)]
     said = int(re.match(r"buffers: (\d+)", lines[0]).group(1)) if lines else None
+    before_seconds = {str(s): v for s, v in (out.get("seconds_before") or {}).items()}
     problems = []
     if loaded_after != loaded_before:
         problems.append("loaded before %s, after %s" % (loaded_before, loaded_after))
     if said != len(loaded_before):
         problems.append("SETUP said %s restored, %d were loaded" % (said, len(loaded_before)))
+    for slot in loaded_before:
+        if before_seconds and slot in loaded_after and abs(float(seconds.get(slot) or 0) - float(before_seconds.get(slot) or 0)) > 0.01:
+            problems.append("buffer %s came back %s s long, %s s before" % (slot, seconds.get(slot), before_seconds.get(slot)))
     problems += ["a console fault: " + line for line in unfiled(out.get("faults"))]
     filed, _ = filed_faults(out.get("faults"))
     notes = []
@@ -198,7 +202,14 @@ def restored(out):
                 ", ".join("%s: %s s" % (s, seconds.get(s)) for s in loaded_after),
                 lines[0] if lines else "no buffers line", faults_text(out.get("faults")),
                 ("; " + "; ".join(notes)) if notes else ""))
-    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+    if problems:
+        return FAILED, "; ".join(problems) + ". " + what
+    # #1407: a reload with nothing to restore checks nothing; the step sets up buffers 6 and 7
+    if not ("6" in loaded_before and "7" in loaded_before):
+        return NOT_DONE, "buffers 6 and 7 were not both loaded before the reload, so nothing was shown restored; " + what
+    if not before_seconds:
+        return NOT_DONE, "the lengths before the reload were not recorded (rerun `step restored`); " + what
+    return PASSED, what
 
 
 def is_tour(landings):
@@ -260,6 +271,31 @@ def first_run(report):
     return PROXY, what
 
 
+# a set's load, in matron's console: lib/scenes.lua's line for the set's scenes file
+SET_SCENES_LINE = re.compile(r"scenes loaded from \S*/factory/(\w+)/set\.scenes\.data")
+
+
+def loaded_sets(lines):
+    """The factory sets whose scenes loaded, in order, from matron's
+    console lines."""
+    return [found.group(1) for found in (SET_SCENES_LINE.search(line) for line in lines) if found]
+
+
+def set_shown_loaded(key, loaded, ends_on, first_scene_name):
+    """#1409: the problems with showing that set `key` was loaded: the
+    last set whose scenes loaded is `key`, and the scene it ends on bears
+    the name of `key`'s own first scene (read from its file)."""
+    problems = []
+    if not loaded or loaded[-1] != key:
+        problems.append("no load of %s in matron's console (sets loaded: %s)" % (key, loaded or "none"))
+    name = (ends_on or {}).get("name")
+    if not first_scene_name:
+        problems.append("its own first scene's name not read")
+    elif name != first_scene_name:
+        problems.append("ended on scene %r, not its first scene %r" % (name, first_scene_name))
+    return problems
+
+
 def tour_stop(out):
     """17.2: seq turned off mid-dwell keeps the scene; cuts ends on its
     first scene; a reload loads no set."""
@@ -278,6 +314,8 @@ def tour_stop(out):
     after = out.get("after_load_scene") or {}
     if after.get("scene") != "1":
         problems.append("cuts ended on scene %s" % after.get("scene"))
+    problems += ["cuts: " + p for p in set_shown_loaded("cuts", out.get("loaded_sets") or [], after,
+                                                       out.get("first_scene_name"))]
     if (out.get("reload_status") or {}).get("first_run") != "none" or out.get("reload_factory_lines"):
         problems.append("the reload: first run %s, factory lines %s" % ((out.get("reload_status") or {}).get("first_run"),
                                                                           out.get("reload_factory_lines")))
@@ -392,6 +430,8 @@ def each_set(outs):
             items["17.4"] += ["%s %s: a console fault: %s" % (tier, key, line) for line in unfiled(faults)]
             if (entry.get("ends_on") or {}).get("scene") != "1":
                 items["17.4"].append("%s %s ended on scene %s" % (tier, key, (entry.get("ends_on") or {}).get("scene")))
+            items["17.4"] += ["%s %s: %s" % (tier, key, problem) for problem in set_shown_loaded(
+                key, loaded_sets(entry.get("console") or []), entry.get("ends_on"), entry.get("first_scene_name"))]
             if entry.get("patterns_on") != "true":
                 items["17.4"].append("%s %s: K2 on SEQ did not start the patterns" % (tier, key))
             if key == "cuts" and not (entry.get("install") or {}).get("second_copied_nothing"):
@@ -551,6 +591,23 @@ LOAD_STEP_READ_AFTER_S = 3.0  # section1388 reads the xruns this long after a st
 COSTLY_EXCESS = 2  # a step costs when its trials' median excess is at least this
 
 
+def load_steps_proof(proof):
+    """(proved, text): the load-steps probe (section1388.load_steps_proof)
+    reads failed where its files are missing (a read with no decode, a
+    read after one decoded file is deleted) and done on a whole decode and
+    read, so a done in its table means the step ran (#1408)."""
+    if not proof:
+        return False, "the load-steps probe not shown failing (step load_steps_proof)"
+    wanted = (("no_decode", "read", "failed"), ("missing_file", "decode", "done"), ("missing_file", "read", "failed"),
+              ("whole", "decode", "done"), ("whole", "read", "done"))
+    wrong = ["%s's %s read %s (wanted %s)" % (case, step, (proof.get(case) or {}).get(step), state)
+             for case, step, state in wanted if (proof.get(case) or {}).get(step) != state]
+    if wrong:
+        return False, "the load-steps probe's proof failed: " + "; ".join(wrong)
+    return True, ("the probe read failed with no decode and with a decoded file deleted, and done on a whole decode "
+                  "and read")
+
+
 def load_steps(outs):
     """#1388's table: {condition: section1388's out} -> each step's xruns in
     each condition, and their excess over its own trial's median count (the
@@ -602,7 +659,10 @@ def load_steps(outs):
 # #1388 and #1404 after the fix (section1388.load_gaps): each load's xruns
 # and sclang's largest gap (a 1 ms ticker in sclang) while voices play
 FIX_1388_COMMIT = "085a86bb"  # landing 11 (#1403): the commit a run must hold to judge the fix
-LOAD_GAP_BOUND_S = 0.1  # GAP_BOUND_MS's felt wait: sclang serving no command longer than this at a load is felt
+# the engine check's own rule for a load's largest gap (test/engine_check/buffers.scd, checkLoadTimes):
+# under this many times the check's decode alone (at most a standard slot's frames, timed in the same run)
+LOAD_GAP_DECODES = 3
+LOAD_GAP_SLACK_S = 0.005  # and this
 STALL_SEEN = 0.8  # the ticker's proof: an injected stall of sclang reads at least this share of its length
 
 
@@ -618,41 +678,59 @@ def fixed_runs(runs):
 
 
 def load_xruns_1388(runs):
-    """#1388: 0 xruns at every load of a 16 s and a 60 s slot with voices
-    playing, on the fixed commit (a run of the commit before the fix is
-    the contrast, told)."""
+    """#1388: no more xruns at the loads of a 16 s and a 60 s slot with
+    voices playing than at as many shams (every call of a load trial but
+    the load: the rig's own background), on the fixed commit (a run of
+    the commit before the fix is the contrast, told). #1388 expects 0."""
     by_length = fixed_runs(runs)
-    parts = ["%d s slots: %s xruns at the loads (%s in a quiet %d s)" % (
-        length, [t["xruns"] for t in run["trials"]], run["quiet"]["xruns"], run["quiet"]["seconds"])
-        for length, run in sorted(by_length.items())]
+    parts, over, unshammed = [], [], []
+    for length, run in sorted(by_length.items()):
+        loads = [t["xruns"] for t in run["trials"]]
+        shams = [t["xruns"] for t in run["shams"]] if "shams" in run else None
+        parts.append("%d s slots: %s xruns at the loads, %s at as many shams (%s in a quiet %d s)" % (
+            length, loads, shams, run["quiet"]["xruns"], run["quiet"]["seconds"]))
+        if shams is None:
+            unshammed.append(str(length))
+        elif sum(loads) > sum(shams):
+            over.append("%d s slots: %d xruns at the loads against %d at the shams" % (length, sum(loads), sum(shams)))
     before = ["before the fix (70464358), %s s slots: %s" % (run["slot_seconds"], [t["xruns"] for t in run["trials"]])
               for run in runs if (run.get("commit") or "").startswith("70464358")]
     what = "; ".join(parts + before)
-    if any(t["xruns"] for length in (16, 60) if length in by_length for t in by_length[length]["trials"]):
-        return FAILED, what
-    if 16 not in by_length or 60 not in by_length:
-        return NOT_YET, "not measured at %s s slots; %s" % (
-            " and ".join(str(n) for n in (16, 60) if n not in by_length), what)
+    if over:
+        return FAILED, "; ".join(over) + ". " + what
+    missing = [str(n) for n in (16, 60) if n not in by_length]
+    if missing or unshammed:
+        return NOT_YET, "%s%s%s" % ("not measured at %s s slots; " % " and ".join(missing) if missing else "",
+                                    "no shams at %s s slots; " % " and ".join(unshammed) if unshammed else "", what)
     return PASSED, what
 
 
 def load_gap_1404(runs):
     """#1404: the largest stretch sclang serves no command during a 16 s,
-    60 s and 300 s load is under LOAD_GAP_BOUND_S, on the fixed commit,
+    60 s and 300 s load is under the engine check's bound (LOAD_GAP_DECODES
+    times the decode alone timed in the run, and LOAD_GAP_SLACK_S): a
+    snapshot's writeback no longer holds it, on the fixed commit,
     once the ticker read an injected stall (STALL_SEEN) in each run; the
     quiet gap and the commit before the fix's figures told."""
     by_length = fixed_runs(runs)
-    parts, problems, blind = [], [], []
+    parts, problems, blind, undecoded = [], [], [], []
     for length, run in sorted(by_length.items()):
         gaps = [t["gap_s"] for t in run["trials"]]
-        parts.append("%d s: largest gaps %s ms (quiet %s ms; a %s s stall read %s s)" % (
-            length, [round(g * 1000, 1) for g in gaps], round(run["quiet"]["gap_s"] * 1000, 1),
-            run["proof"]["stall_s"], run["proof"]["gap_s"]))
+        decodes = sorted(run.get("decodes_s") or [])
+        bound = LOAD_GAP_DECODES * decodes[len(decodes) // 2] + LOAD_GAP_SLACK_S if decodes else None
+        parts.append("%d s: largest gaps %s ms (quiet %s ms; bound %s ms, %d times the decode alone %s ms and %.0f ms; "
+                     "a %s s stall read %s s)" % (
+                         length, [round(g * 1000, 1) for g in gaps], round(run["quiet"]["gap_s"] * 1000, 1),
+                         round(bound * 1000, 1) if bound else None, LOAD_GAP_DECODES,
+                         [round(d * 1000, 1) for d in decodes], LOAD_GAP_SLACK_S * 1000,
+                         run["proof"]["stall_s"], run["proof"]["gap_s"]))
         if run["proof"]["gap_s"] < STALL_SEEN * run["proof"]["stall_s"]:
             blind.append("%d s" % length)
-        elif max(gaps) >= LOAD_GAP_BOUND_S:
+        elif bound is None:
+            undecoded.append("%d s" % length)
+        elif max(gaps) >= bound:
             problems.append("%d s: sclang served no command for %.0f ms (bound %.0f ms)" % (
-                length, max(gaps) * 1000, LOAD_GAP_BOUND_S * 1000))
+                length, max(gaps) * 1000, bound * 1000))
     parts += ["before the fix (70464358), %s s: %s ms" % (run["slot_seconds"], [round(t["gap_s"] * 1000, 1)
                                                                               for t in run["trials"]])
               for run in runs if (run.get("commit") or "").startswith("70464358")]
@@ -660,9 +738,10 @@ def load_gap_1404(runs):
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
     missing = [str(n) for n in (16, 60, 300) if n not in by_length]
-    if blind or missing:
-        return NOT_YET, "%s%s%s" % ("the ticker missed its stall at %s; " % ", ".join(blind) if blind else "",
-                                    "not measured at %s s; " % ", ".join(missing) if missing else "", what)
+    if blind or missing or undecoded:
+        return NOT_YET, "%s%s%s%s" % ("the ticker missed its stall at %s; " % ", ".join(blind) if blind else "",
+                                      "no decode timed at %s; " % ", ".join(undecoded) if undecoded else "",
+                                      "not measured at %s s; " % ", ".join(missing) if missing else "", what)
     return PASSED, what
 
 
@@ -746,10 +825,10 @@ def cm3_load(out, item):
     the 600 MHz limit both holding, norns' CPU readout under 85 %, no xrun
     over the proxy's own idle background at the same clock (the device-rig notes' Open
     findings), a listen with no silence, dropout or zero run, no unfiled console
-    fault, the engine probe whole and, for 7.3, no voice silent alone that
-    is not #1391's (a voice that falls silent after the same switches at
-    full speed too, `full_speed_silent`, is #1391's, not the proxy's). A
-    failure reads `fails under the proxy`, with the clock sweep."""
+    fault, the engine probe whole and, for 7.3, no voice silent alone,
+    whatever another run measured (#1406: the step's own in-band counts
+    tell #1391's part). A failure reads `fails under the proxy`, with the
+    clock sweep."""
     problems, notes = [], []
     if out.get("tier") != "standard":
         problems.append("the standard tier was not running (%s)" % out.get("tier"))
@@ -775,13 +854,7 @@ def cm3_load(out, item):
     if not listen:
         problems.append("no listen")
     silent = out.get("voices_silent") or []
-    if silent and out.get("full_speed_silent"):
-        switches = out.get("switches") or {}
-        lost = ("; the switches lost %d of %d engine commands" % (
-            switches["lua_sent"] - switches["sclang_received"], switches["lua_sent"])) if switches else ""
-        notes.append("voices silent alone %s: #1391's, not the proxy's (voices fall silent after the same switches "
-                     "at full speed too: %s%s)" % (silent, out["full_speed_silent"], lost))
-    elif silent:
+    if silent:  # never excused by another run's figure (#1406); the step's own counts tell #1391's part
         problems.append("voices silent alone: %s" % silent)
     probe = out.get("probe") or {}
     if not probe.get("engine") or probe.get("missing"):
@@ -903,13 +976,35 @@ def reproduced_1386(out, before_seen, before_count, after=()):
                       "engine check (a stage withheld and recovered)" % (before_count, len(rows)))
 
 
+# #1384: norns' own `clock.lua:62 ... 'resume'` line after a reload (docs/user/technical.md,
+# Troubleshooting: harmless, about one reload in seven on a device; the rig's 50 reloads: 7)
+RESUME_LINE = re.compile(r"core/clock\.lua:62: bad argument #1 to 'resume'")
+RESUME_TRACE = re.compile(r"^\s*(stack traceback:|\S*core/clock\.lua:62: in function 'core/clock\.resume')\s*$")
+RESUME_LINES_PER_RELOAD = 1  # over this many a reload, even norns' own line fails
+
+
 def reload_errors(faults, count):
     """#1384: no error line in maiden's (matron's) stream over `count`
-    reloads (faults: consoles.scan's (kind, line) of matron's console)."""
-    if faults:
-        return FAILED, "%d error lines in matron's stream over %d reloads: %s" % (
-            len(faults), count, "; ".join(line[:120] for _, line in faults[:3]))
-    return PASSED, "no error line in matron's stream over %d reloads" % count
+    reloads (faults: consoles.scan's (kind, line) of matron's console),
+    norns' own resume line and its own traceback lines counted apart and
+    told, up to RESUME_LINES_PER_RELOAD a reload (#1410)."""
+    resumes, others, after_resume = 0, [], False
+    for kind, line in faults:
+        if RESUME_LINE.search(line):
+            resumes, after_resume = resumes + 1, True
+        elif after_resume and RESUME_TRACE.match(line):
+            continue
+        else:
+            after_resume = False
+            others.append((kind, line))
+    own = "%d of norns' own `clock.lua:62 ... 'resume'` lines (harmless, documented; bound %d a reload)" % (
+        resumes, RESUME_LINES_PER_RELOAD)
+    if others:
+        return FAILED, "%d error lines in matron's stream over %d reloads: %s; and %s" % (
+            len(others), count, "; ".join(line[:120] for _, line in others[:3]), own)
+    if resumes > RESUME_LINES_PER_RELOAD * count:
+        return FAILED, "%s over %d reloads: more than the bound" % (own, count)
+    return PASSED, "no other error line in matron's stream over %d reloads; %s" % (count, own)
 
 
 def backup_number(name):
