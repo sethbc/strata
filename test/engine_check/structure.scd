@@ -282,9 +282,12 @@ var checkFreeAfterDeadFirst = {
     elapsed = second[1];
     given = target.areaState[\freeGivenUp];
     check.(second[0] and: { counts[\stops] == 1 } and: { counts[\frees] == 0 } and: { elapsed >= (bound - 0.1) } and: { elapsed < (bound + 1) }
-        and: { (given !? { given[\count] == 1 }) == true },
-        "structure: a second free whose first was stopped part way waits its bound, posts one line and frees nothing (#1387; bound %, returned %, after % s, stops %, frees %, %)".format(
-            bound, second[0], elapsed.round(0.01), counts[\stops], counts[\frees], given !? { given[\count] }));
+        and: { (given !? { given[\count] == 1 }) == true }
+        // (the line says the first may still finish, and when to restart)
+        and: { ["may still finish", "SYSTEM > RESTART"].every({ arg words; given[\line].find(words).notNil }) },
+        "structure: a second free whose first was stopped part way waits its bound, posts one line saying the first may still finish and when to restart norns, and frees nothing (#1387; bound %, returned %, after % s, stops %, frees %, lines %, the line's advice %)".format(
+            bound, second[0], elapsed.round(0.01), counts[\stops], counts[\frees], given !? { given[\count] },
+            given !? { ["may still finish", "SYSTEM > RESTART"].collect({ arg words; given[\line].find(words).notNil }) }));
     target.syncGiveUpSeconds = nil;
     finishFree.(target, areas);
     h.teardownSync("free engine after a stopped free");
