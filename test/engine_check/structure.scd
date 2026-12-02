@@ -152,7 +152,7 @@ var checkFreeContained = {
 var replyStretchCeiling = 95, replyTotalCeilings = (alloc: 400, free: 340);
 var checkReplyFlood = {
     var counts = Dictionary.new, stretches = List.new, stretch = 0, total = 0, counting = false, freed = false, left = 0;
-    var counter, target, alloc, free, nodes;
+    var counter, target, alloc, free, nodes, seconds = ();
     var take = { var taken = (counts: counts, stretches: stretches.add(stretch).asArray, total: total);
         counts = Dictionary.new; stretches = List.new; stretch = 0; total = 0; taken };
     counter = { arg msg, time, addr;
@@ -171,7 +171,9 @@ var checkReplyFlood = {
     thisProcess.addOSCRecvFunc(counter);
     protect {
         counting = true;
+        seconds[\alloc] = Main.elapsedTime;
         target = h.startEngine;
+        seconds[\alloc] = Main.elapsedTime - seconds[\alloc];
         alloc = take.value;
         h.commandTo(target, \setNotePool, 14);
         target.numVoices.do({ arg voice;
@@ -182,16 +184,19 @@ var checkReplyFlood = {
         h.awaitSync("reply flood: voices, notes and LFOs started"); 0.3.wait;
         nodes = h.synthNames(target.context.xg).size;
         take.value;
+        seconds[\free] = Main.elapsedTime;
         h.freeEngine(target);
+        seconds[\free] = Main.elapsedTime - seconds[\free];
         freed = true;
         h.awaitSync("reply flood: after free");
         free = take.value;
     } { counting = false; thisProcess.removeOSCRecvFunc(counter) };
     [[\alloc, alloc], [\free, free]].do({ arg pair;
         var name = pair[0], taken = pair[1];
+        // (the time the build or the free took, for the notes: lifecycle.md)
         check.(taken[\stretches].maxItem <= replyStretchCeiling,
-            "structure: no stretch of an engine's % passes % replies to sclang (#1387; % in all, stretches %: %)".format(
-                name, replyStretchCeiling, taken[\total], taken[\stretches], taken[\counts].asSortedArray));
+            "structure: no stretch of an engine's % passes % replies to sclang (#1387; % in all, stretches %: %; % s)".format(
+                name, replyStretchCeiling, taken[\total], taken[\stretches], taken[\counts].asSortedArray, seconds[name].round(0.001)));
         check.(taken[\total] <= replyTotalCeilings[name],
             "structure: an engine's % makes the server send sclang at most % replies (#1387; %, % synths running)".format(
                 name, replyTotalCeilings[name], taken[\total], if (name == \free) { nodes } { 0 }));
@@ -222,7 +227,83 @@ var checkFreeReentry = {
     check.(forked and: { runs == 1 } and: { order.asArray == [\first, \second] },
         "structure: a second free while the first waits for the server waits for it and frees nothing again (#1387; second begun %, the waveform area's free ran % times, returns %)".format(
             forked, runs, order.asArray));
+    // what free leaves to say a free is under way keeps no thread, function
+    // or condition (round 2: on norns the first free's thread is Crone's
+    // setEngine fork, whose function keeps its home frames, #211)
+    {
+        var kept = (target.areaState[\freeing] ? ()).values.select({ arg value;
+            value.isKindOf(Thread) or: { value.isKindOf(Function) } or: { value.isKindOf(Condition) } });
+        check.(target.areaState[\freeing].notNil and: { kept.isEmpty },
+            "structure: once free has returned, its record of the free under way holds no thread, function or condition (#211, #1387; %)".format(
+                target.areaState[\freeing] !? { arg freeing; freeing.keys.asArray.sort.collect({ arg key; [key, freeing[key].class] }) }));
+    }.value;
     h.teardownSync("free engine twice");
+};
+
+// A free whose routine dies part way (#1387's review, round 2): norns'
+// deinit waits on free with no bound, so a second free waiting on a first
+// that never finishes would hang every later engine load. A first free
+// stopped in its stop pass's drain: the second waits its bound
+// (freeWaitSeconds, here 3 x a give-up of 0.4 s), posts one line and frees
+// nothing (no area's stop or free runs again). A first free that raises
+// outside every area's try (its stop pass's drain, given a give-up
+// serverReply cannot add to): its ensure marks the free done, so the
+// second returns at once, freeing nothing. Each engine's free pass, which
+// the dead free never reached, is run alone afterward.
+var checkFreeAfterDeadFirst = {
+    var finishFree = { arg target, areas;
+        target.areaState[\freeing] = nil;
+        target.runAreaPhases(areas, \free);
+        target.instVarPut(\areas, nil);  // (h.freeEngine's free then returns at once)
+        h.freeEngine(target);
+    };
+    var counted = { arg target, areas, counts, onLastStop;
+        var waveform = areas.detect({ arg area; area[\name] == \waveform }), freeBefore = waveform[\free], stopBefore = areas.first[\stop];
+        waveform[\free] = { counts[\frees] = counts[\frees] + 1; freeBefore.value };
+        areas.first[\stop] = { stopBefore.value; counts[\stops] = counts[\stops] + 1; onLastStop.value };
+    };
+    // (the second free in a routine of its own, waited for past its bound,
+    // so a free that never returns fails the check instead of hanging it)
+    var secondFree = { arg target, wait;
+        var returned = false, start = Main.elapsedTime;
+        Routine({ target.free; returned = true }).play(SystemClock);
+        h.waitFor({ returned }, wait);
+        [returned, Main.elapsedTime - start]
+    };
+    var target, areas, counts, first, second, elapsed, bound, given, raised;
+    // the first free stopped part way
+    target = h.startEngine; areas = target.instVarAt(\areas); counts = (frees: 0, stops: 0);
+    counted.(target, areas, counts, { if (counts[\stops] == 1) { SystemClock.sched(0, { first.stop; nil }) } });
+    target.syncGiveUpSeconds = 0.4;
+    first = Routine({ target.free }).play(SystemClock);
+    h.waitFor({ counts[\stops] == 1 }, 3); 0.1.wait;
+    bound = if (target.respondsTo(\freeWaitSeconds)) { target.freeWaitSeconds } { 1.2 };
+    second = secondFree.(target, bound + 1.5);
+    elapsed = second[1];
+    given = target.areaState[\freeGivenUp];
+    check.(second[0] and: { counts[\stops] == 1 } and: { counts[\frees] == 0 } and: { elapsed >= (bound - 0.1) } and: { elapsed < (bound + 1) }
+        and: { (given !? { given[\count] == 1 }) == true },
+        "structure: a second free whose first was stopped part way waits its bound, posts one line and frees nothing (#1387; bound %, returned %, after % s, stops %, frees %, %)".format(
+            bound, second[0], elapsed.round(0.01), counts[\stops], counts[\frees], given !? { given[\count] }));
+    target.syncGiveUpSeconds = nil;
+    finishFree.(target, areas);
+    h.teardownSync("free engine after a stopped free");
+    // the first free raising part way
+    target = h.startEngine; areas = target.instVarAt(\areas); counts = (frees: 0, stops: 0);
+    counted.(target, areas, counts, nil);
+    target.syncGiveUpSeconds = ();  // (start + () raises in serverReply)
+    first = Routine({ raised = try { target.free; false } { true } }).play(SystemClock);
+    h.waitFor({ raised.notNil }, 3);
+    target.syncGiveUpSeconds = nil;
+    second = secondFree.(target, 2);
+    elapsed = second[1];
+    check.((raised == true) and: { second[0] } and: { counts[\stops] == 1 } and: { counts[\frees] == 0 } and: { elapsed < 0.5 }
+        and: { target.areaState[\freeGivenUp].isNil },
+        "structure: a second free whose first raised part way returns at once, freeing nothing (#1387; first raised %, returned %, after % s, stops %, frees %)".format(
+            raised, second[0], elapsed.round(0.01), counts[\stops], counts[\frees]));
+    0.2.wait;  // (the raised drain's /synced ends its responder)
+    finishFree.(target, areas);
+    h.teardownSync("free engine after a raised free");
 };
 
 // An engine built with the server's address replaced by a forwarding
@@ -918,6 +999,7 @@ checkVoiceHit.value;
 checkFreeContained.value;
 checkReplyFlood.value;
 checkFreeReentry.value;
+checkFreeAfterDeadFirst.value;
 checkStartRecovers.value;
 checkStartBundles.value;
 checkAllocRolledBack.value;
