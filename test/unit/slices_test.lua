@@ -1279,6 +1279,42 @@ for _, case in ipairs({
     end)
 end
 
+-- #1367: a scan mode change restarts the engine's scan of every extra note
+-- (t_scanReset, setGrainSynths) and scanMode reaches each one's synth, so
+-- a held extra note started in wrap or bounce (no pass) plays one pass from
+-- a switch to one shot and goes silent: its pass starts there, as a note
+-- started in one shot gets one (set_note_end). A plain note over the loop
+-- (2 s slot, scan 1: 2 s), with the playhead's end; a slice in an extra
+-- slot over its region (a quarter: 0.5 s)
+for _, case in ipairs({
+  {name = "from wrap", mode = 1, pass = 2},
+  {name = "from bounce", mode = 2, pass = 2},
+  {name = "a slice's region from wrap", mode = 1, pass = 0.5, slice = true},
+}) do
+  test("a switch to one shot " .. case.name .. " gives a held extra note a pass with the engine's (#1367)", function()
+    local context, S = sliced(2, 4, 3)
+    params:set("v1_scan_mode", case.mode)
+    params:set("v1_buf_scan", 1)
+    if case.slice then
+      S.lib.slices.play(1, 1, note(1))
+      assert_equal(S.lib.slices.play(1, 2, note(2)), 2, case.name .. ": slice 2 in an extra slot")
+    else
+      params:set("v1_slices", 1)
+      S.lib.notes.play(1, {owner = "midi", key = 1, pitch = 60, velocity = 0.5, set_own = function() end})
+      S.lib.notes.play(1, {owner = "midi", key = 2, pitch = 64, velocity = 0.5, set_own = function() end})
+    end
+    assert_equal(S.lib.notes.find(1, "midi", 2), 2, case.name .. ": an extra note")
+    context.clock.run_for(0.5)
+    params:set("v1_scan_mode", 3)
+    context.clock.run_for(case.pass - 0.02)
+    if not case.slice then assert_true(not S.lib.playheads.finished(1), case.name .. ": the engine sounds") end
+    assert_equal(S.lib.notes.find(1, "midi", 2), 2, case.name .. ": the note plays its pass")
+    context.clock.run_for(0.02 + 1 / 48 + 0.002)
+    if not case.slice then assert_true(S.lib.playheads.finished(1), case.name .. ": the engine's level is 0") end
+    assert_equal(S.lib.notes.find(1, "midi", 2), nil, case.name .. ": released within a step of it")
+  end)
+end
+
 -- #1302 (fix round 1): a recall that changes only a running buffer voice's
 -- type clears the hold (no grain restarts): the stall before it counts as
 -- held. 0.1 s at 2 spans a second, the hold, a stall of 0.2 s, the recall:

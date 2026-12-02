@@ -250,10 +250,21 @@ return function(S)
       record.pass.progress, record.pass.at, record.pass.rate = 0, now, pass_rate(record)
     end
   end
+  -- #1367: a held extra note with no pass (started in wrap or bounce) gets
+  -- a fresh one over its region or the loop (set_note_end), so a restart
+  -- that comes with a switch to one shot ends it where the engine's does;
+  -- out of one shot set_note_end makes none
   function M.restart_passes(voice)
     if not whole_in(voice, 1, NUM_VOICES) then return end
     local now = util.time()
-    for slot = 1, NOTE_SLOTS do restart_pass(slots[voice][slot], now) end
+    for slot = 1, NOTE_SLOTS do
+      local record = slots[voice][slot]
+      if slot > 1 and record and record.held and not record.pass and not record.ends_at then
+        set_note_end(record, {region = record.region}, now)
+      else
+        restart_pass(record, now)
+      end
+    end
   end
 
   -- #1344: the own region changed on a running voice (set_own_region's
