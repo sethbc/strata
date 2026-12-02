@@ -319,11 +319,23 @@ return function(S)
   local function follow_late_start(slot, number)
     local take = settled_takes[slot]
     local buffer = S.buffers[slot]
+    -- (a take settled as lost left no take_number: only a load, a clear
+    -- or a new recording, each of which forgets it, ends its following)
     if not take or take.number ~= number or number ~= buffer.records_sent or buffer.recording
-      or buffer.take_number ~= number then return nil end
+      or (buffer.take_number ~= number and not take.lost) then return nil end
     settled_takes[slot] = nil
     takes[slot] = take
     buffer.recording = true
+    if take.lost then
+      -- what the verdict put back, or would put back at the next report,
+      -- is no longer the slot's: the engine records into it
+      take.lost = nil
+      buffer.kept_state = nil
+      if take.kind == "take" then
+        set_buffer_file_param(slot, _path.audio)
+        S.lib.waveforms.changed(slot)
+      end
+    end
     if take.kind == "take" then
       buffer.loaded, buffer.settled_empty, buffer.name, buffer.path = false, false, "empty", nil
       S.lib.samples.unbind(slot)
@@ -434,7 +446,8 @@ return function(S)
   -- #1391: the engine gate found a buffer command lost at sclang's socket
   -- in a span that sent the slot a recordBuffer. The slot's newest take,
   -- if the engine never reported it (no recordState of its number came),
-  -- never reached the engine: it ends as a canceled one does (its timer
+  -- is taken as never having reached the engine (until a late report of
+  -- it says otherwise, #1414): it ends as a canceled one does (its timer
   -- canceled, a replace take's slot back to what the engine still holds),
   -- with "buf <n> rec lost" in the header. True when it ended one
   function M.recording_lost(slot)
@@ -442,6 +455,13 @@ return function(S)
     if not buffer or not take or take.heard or take.number ~= buffer.records_sent then return false end
     if not buffer.recording and not buffer.finishing then return false end
     cancel_recording(slot, take)
+    -- the verdict may come before the take's first report (#1414: a take
+    -- with no delay reports first at "recording", after its slot's fade
+    -- and a sync): kept as the slot's settled take, so a late "recording"
+    -- report of it revives it (follow_late_start) until a load, a clear
+    -- or a new recording; one that never reached the engine sends none
+    take.lost = true
+    settled_takes[slot] = take
     header_flash("buf " .. slot .. " rec lost")  -- a failure: on every page (#878)
     S.lib.buffers.display_changed()
     return true
