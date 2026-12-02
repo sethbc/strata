@@ -4295,6 +4295,15 @@ test("a check that did not measure says so on an unmeasured line, never an ok on
   assert_true(runner:find('("unmeasured " ++ message).postln', 1, true) ~= nil, "which posts the unmeasured line")
   assert_true(read_repo_text("test/engine_check/envelopes.scd"):find('h.notMeasured("envelopes: a held change applied late', 1, true) ~= nil,
     "the late-release check's stalls go through it")
+  -- the checks root defeats, each with its line where it does not measure
+  -- (an if with no else once dropped two without a word: fix round 1)
+  for _, case in ipairs({ { "files", 'h.notMeasured("files: deleteStaleParts leaves' }, { "files", 'h.notMeasured("files: a peaks result stays pending' },
+      { "files", 'h.notMeasured("files: an unsearchable receipt directory refuses the save' },
+      { "buffers", 'h.notMeasured("buffers: a snapshot the directory will not unlink' },
+      { "performance", 'h.notMeasured("performance: an old high active file that cannot be removed' },
+      { "performance", 'h.notMeasured("performance: a .part that cannot be flushed' } }) do
+    assert_true(read_repo_text("test/engine_check/" .. case[1] .. ".scd"):find(case[2], 1, true) ~= nil, case[1] .. ": " .. case[2])
+  end
 end)
 
 test("the workflow reads only, keeps no credentials and pins by full commit (#490, #533)", function()

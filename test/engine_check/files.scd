@@ -1234,7 +1234,9 @@ checkLongSave.value;
         File.use(receipt, "w", { arg f; f.write("1000-33-01234567890123456789012345678901\nextra") });
         checkRefusal.("a malformed receipt");
         ("chmod 000 " ++ receipt.dirname.shellQuote).systemCmd;
-        if (try { File.mtime(receipt); false } { true }) { checkRefusal.("an unsearchable receipt directory") };
+        if (try { File.mtime(receipt); false } { true }) { checkRefusal.("an unsearchable receipt directory") } {
+            h.notMeasured("files: an unsearchable receipt directory refuses the save and preserves the existing WAV: a directory without search permission is still searchable here, as root");
+        };
         ("chmod 700 " ++ receipt.dirname.shellQuote).systemCmd;
         File.delete(receipt);
         File.delete(receipt.dirname);
