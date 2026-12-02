@@ -4006,6 +4006,19 @@ test("a sharded run with a collector shard is a collector failure whatever its o
   h.remove_tree(checkout)
 end)
 
+-- #1353: a sync's retry line (a lost datagram survived) is never a failure,
+-- a crash or a collector line to the classifier
+local SYNC_RETRY_LINE = "sync memory: a flood of probes, after \"memory: a voice's mix stage takes under 42 KB of the pool (40.45 KB)\": retry /sync 1077 after 1 s without /synced"
+
+test("a log with a sync's retry line passes the 3.13 classifier (#1353)", function()
+  local shell_quote, root = h.shell_quote, data_root .. "sc313-sync-retry"
+  write_shard_fixtures(root, { { "1", 0, "ok   memory: a check\n" .. SYNC_RETRY_LINE .. "\nENGINE CHECK PASSED\n" } })
+  local output = run_313_script(root, "-c -n 1 -o " .. shell_quote(root))
+  assert_true(output:find("run 1: passed", 1, true) ~= nil and output:find("passed 1 of 1; failed 0", 1, true) ~= nil
+    and output:find("exit=0", 1, true) ~= nil, "a retry line is no failure: " .. output)
+  h.remove_tree(root)
+end)
+
 test("a capped or killed log with collector errors is a collector failure that says so (#687)", function()
   local shell_quote, root = h.shell_quote, data_root .. "sc313-collector-capped"
   write_shard_fixtures(root, {
@@ -4107,6 +4120,28 @@ test("every engine check area and the runner sync only through h.awaitSync (#134
   assert_equal(stripped, "a \n b \nc \"/t/*/x\"; s.sync;", "both comment forms are stripped, never inside a string")
   assert_true(("h.awaitSync;"):find("%.sync%f[^%w_]") == nil and ("s.sync;"):find("%.sync%f[^%w_]") ~= nil,
     "the scan passes h.awaitSync and finds s.sync")
+end)
+
+-- #1353: the runner's filtered log keeps a sync's retry line, as it keeps
+-- the teardown barrier's, and its pass test does not take it for a failure
+test("the runner's filtered log shows a sync's retry, and its pass test passes it (#1353)", function()
+  local runner = read_repo_text("test/run_engine_check.sh")
+  local keep = runner:match('\ngrep %-E "(.-)" "%$output" || true\n')
+  local fails = runner:match('! grep %-qE "(.-)" "%$output"; then')
+  assert_true(keep ~= nil and fails ~= nil, "the runner's log filter and its pass test are found")
+  local root = data_root .. "runner-sync-filter"
+  os.execute("mkdir -p " .. h.shell_quote(root))
+  local sample = assert(io.open(root .. "/output.txt", "w"))
+  sample:write("CroneEngine adding command\nsync memory: a stage, after \"memory: a check\": retry /sync 1077 after 1 s without /synced\n")
+  sample:close()
+  local function grep(pattern)
+    local pipe = io.popen("grep -E " .. h.shell_quote(pattern) .. " " .. h.shell_quote(root .. "/output.txt"))
+    local found = pipe:read("*a"); pipe:close(); return found
+  end
+  assert_equal(grep(keep), "sync memory: a stage, after \"memory: a check\": retry /sync 1077 after 1 s without /synced\n",
+    "the filter keeps the retry line and drops the rest")
+  assert_equal(grep(fails), "", "the pass test finds nothing to fail in a retry line")
+  h.remove_tree(root)
 end)
 
 test("the workflow reads only, keeps no credentials and pins by full commit (#490, #533)", function()
