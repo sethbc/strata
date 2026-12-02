@@ -1011,6 +1011,47 @@ test("a locked voice keeps its whole lock tag in the filter & sends section, or 
   assert_true(found ~= nil, "a layout state for it")
 end)
 
+-- #1377 review: the voice's name is cut to the room its prefix and lock
+-- tag leave, measured by their advance (spaces counted), so the line's ink
+-- ends line_gap blank pixels before the section's, locked or not: a
+-- type's list name is at most 5 characters today, so the test lends it a
+-- long one
+test("VOICE's voice line ends line_gap px before its section, locked or not (#1377)", function()
+  local context = load_strata(); finish_startup(context)
+  show_page("VOICE")
+  local S = local_value("S")
+  local LAYOUT = S.lib.pages_voice.LAYOUT
+  local record = S.lib.types.of(1)
+  local list_name = record.list_name
+  record.list_name = string.rep("W", 24)
+  S.selected_voice = 1
+  put_cursor(S, "v1_filter_mix")
+  for _, locked in ipairs({false, true}) do
+    if (S.locked[1] or false) ~= locked then toggle_lock(1) end
+    for _, active in ipairs({false, true}) do
+      S.voices[1].active = active
+      redraw()
+      local voice_entry, section_entry
+      for _, entry in ipairs(texts_on_row(context, SECTION_Y)) do
+        if entry.x == 0 then voice_entry = entry end
+        if entry.align == "right" then section_entry = entry end
+      end
+      local where = (locked and "locked" or "unlocked") .. (active and ", running" or ", stopped")
+      local voice_right = h.stubs.ink_width(voice_entry.text) - 1
+      local section_left = h.stubs.text_left(section_entry)
+      assert_true(section_left - voice_right - 1 >= LAYOUT.line_gap, where .. ": '" .. voice_entry.text .. "' ends "
+        .. (section_left - voice_right - 1) .. " px before '" .. section_entry.text .. "'")
+      if locked then
+        assert_true(voice_entry.text:find("%[L%]$") ~= nil, where .. ": the whole lock tag kept")
+      else
+        assert_true(voice_entry.text:find("WWW", 1, true) ~= nil, where .. ": the long name is cut, not dropped")
+      end
+    end
+  end
+  record.list_name = list_name
+  if S.locked[1] then toggle_lock(1) end
+end)
+
 test("the mute and solo rows end VOICE's last section and E3 sets them", function()
   local context = load_strata(); finish_startup(context)
   show_page("VOICE")

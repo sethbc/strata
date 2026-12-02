@@ -584,7 +584,7 @@ test("ten dots from x 32 clear the play mark; S16 clears REC", function()
   local _, rec_right = text_span(rec)
   local scene_left, scene_right = text_span(scene)
   -- right-aligned at 127 by its ink (#1377): the ink ends at 126, the box a blank column on
-  assert_equal(scene_right, 128, "S16 ends at x 127")
+  assert_equal(scene_right, 128, "S16's box to x 127 (text_span's right, 128, is past it): its ink to 126, then a blank column")
   assert_true(rec_right < scene_left, "REC ends before S16 begins")
   assert_screen_layout(context, "every indicator and S16")
   S.buffers[1].recording = false
