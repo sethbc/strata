@@ -322,15 +322,17 @@ return function(S)
   end
 
   -- The global bucket's repair: the whole global state from Lua's values,
-  -- through each owner's registered resend (S.register_engine_resend), in
-  -- registration order, each contained; a one-shot the span sent is named,
-  -- never sent again
+  -- through each owner's registered global resend (S.register_engine_resend
+  -- without voice), in registration order, each contained; a one-shot the
+  -- span sent is named, never sent again
   local function repair_global(one_shot_end)
     local names = {}
     for _, record in ipairs(S.registry.engine_resend) do
-      local ok, problem = xpcall(record.fn, debug.traceback)
-      names[#names + 1] = record.name
-      if not ok then print("strata: engine check: the resend of " .. record.name .. " failed: " .. tostring(problem)) end
+      if not record.voice then
+        local ok, problem = xpcall(record.fn, debug.traceback)
+        names[#names + 1] = record.name
+        if not ok then print("strata: engine check: the resend of " .. record.name .. " failed: " .. tostring(problem)) end
+      end
     end
     local line = "strata: engine check: global commands missed; sent again: " .. table.concat(names, ", ")
     if one_shot_end > 0 then

@@ -188,3 +188,7 @@ function toggle_pattern_step(voice_idx, step)
   S.patterns[voice_idx][step] = ...
 end
 ```
+
+## The engine gate's resend (#1391)
+
+The per-voice record `gate length` (`S.register_engine_resend` with `voice`), run first by a voice's repair (`docs/notes/lua/engine-gate.md`): it forgets `gate_sent[voice]`, so the record's sync in the voice's set sends `gateSeconds` again (a gated voice's); without it a lost gate length was recorded as sent and the sync skipped it.

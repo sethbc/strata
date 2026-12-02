@@ -317,6 +317,22 @@ return function(S)
     end
   end
 
+  -- #1391: a voice's repair sends each of its fast channels Lua holds a
+  -- value for (expected_value: the one waiting in the budget, else the one
+  -- last sent, which a lost send recorded all the same) again, a 0 too:
+  -- no set carries them (the keys never start v<i>_), the engine keeps an
+  -- offset through voiceOn, and the step sends a channel again only when
+  -- its sum moves from that value, so a lost one, a routing's final 0
+  -- among them, would stay
+  S.register_engine_resend({name = "matrix fast offsets", voice = true, fn = function(voice)
+    local sync = S.lib.engine_sync
+    for destination = 0, S.constants.NUM_FAST_DESTINATIONS - 1 do
+      local key = "matrix fast " .. voice .. " " .. destination
+      local value = sync.expected_value(key)
+      if value ~= nil then sync.send_engine_value(key, value) end
+    end
+  end})
+
   local function channel(id)
     local known = channels[id]
     if known then return known end
