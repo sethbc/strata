@@ -844,6 +844,12 @@ return function(S)
     drain()
   end
 
+  -- For tests: one step of every LFO and the hooks now, as the clock's.
+  -- Since #1391 the send budget's window is the engine gate's (0.02 s),
+  -- shorter than a step (1/48 s): a test that needs two steps in one
+  -- window runs them here
+  function M.step_now() step_all() end
+
   -- The clock runs from its start step to cleanup (the invariant); sleep
   -- is outside every deferrable write
   local clock_runs = false

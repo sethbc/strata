@@ -44,7 +44,9 @@ local function stub_state_source(extra_registry)
     -- 3.8's (each lib/grid/pages/ file registers its page as it loads)
     .. " register_grid_page = function() end,"
     -- 3.8's (each lib/types/ file registers its voice type as it loads)
-    .. " register_voice_type = function() end } end"
+    .. " register_voice_type = function() end,"
+    -- #1391's (each owner of global engine state registers its resend as it loads)
+    .. " register_engine_resend = function() end } end"
 end
 
 test("watch_writes preserves errors opening missing files for reading and writing", function()

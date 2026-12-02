@@ -84,7 +84,7 @@ return function(S)
   local error_lines = {}
 
   local function window_index(now)
-    return math.floor(now / GATE.window_seconds + 1e-6)
+    return math.floor(now / GATE.window_seconds + GATE.window_tolerance)
   end
 
   local function room()

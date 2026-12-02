@@ -249,8 +249,11 @@ return function(S)
     flush_pending()
   end
 
+  -- The engine gate's windows (#1391): the same tolerance, so the flush
+  -- clock's wake at a window's start counts in that window, in the gate's
+  -- count as in the budget's
   local function current_window()
-    return math.floor(util.time() / ENGINE_BUDGET.window_seconds)
+    return math.floor(util.time() / ENGINE_BUDGET.window_seconds + S.constants.ENGINE_GATE.window_tolerance)
   end
 
   -- Start the flush clock if it is not running: it sleeps to the next

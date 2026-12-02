@@ -358,8 +358,11 @@ return {
   SCENE_NAME_MAX = 12,    -- Characters in a scene name
   -- The deferrable sends' budget (lib/engine_sync.lua): at most
   -- messages_per_window sends per window_seconds; a deferrable send past it
-  -- waits for the next window
-  ENGINE_BUDGET = {messages_per_window = 150, window_seconds = 0.1},
+  -- waits for the next window. Since #1391 its window is the engine gate's
+  -- (ENGINE_GATE.window_seconds), so one window's deferrable sends (an LFO
+  -- tick, a flush) never pass 30 of the gate's 100: ENGINE_GATE.hit_room
+  -- are left for what goes at once. 1500 a second, as 150 a 0.1 s was
+  ENGINE_BUDGET = {messages_per_window = 30, window_seconds = 0.02},
   -- #1391: the engine gate (lib/engine_gate.lua). At most
   -- commands_per_window engine commands go out per window_seconds (the
   -- rest wait, in order: the one value the device rig varies); a check of
@@ -374,7 +377,14 @@ return {
   -- two the buffers module sends again until answered: a lost one costs
   -- nothing), every other command in the global one: the engine's
   -- commandBuckets lists the same (a docs test)
-  ENGINE_GATE = {window_seconds = 0.02, commands_per_window = 100, checks = true, check_seconds = 1, reply_seconds = 0.5,
+  -- hit_room: the commands a gate window keeps past the budget's
+  -- (commands_per_window - ENGINE_BUDGET.messages_per_window, engine_sync_test):
+  -- a step's worst (seven retriggers, the whole note pool's 16 noteOn, the
+  -- notes flush's 16 noteExpression: 39) with room for hand edits
+  -- window_tolerance: a window is floor(time / window_seconds +
+  -- window_tolerance), the gate's and the budget's alike, so a clock that
+  -- wakes at a window's start (a float hair before it) is in it
+  ENGINE_GATE = {window_seconds = 0.02, commands_per_window = 100, hit_room = 70, window_tolerance = 1e-6, checks = true, check_seconds = 1, reply_seconds = 0.5,
     check_retries = 2, repairs_per_check = 2, give_up = 3, count_modulus = 2 ^ 24,
     voice_commands = {"voiceOn", "voiceOff", "retrigger", "setVoiceParam", "setGrainParam", "setGrainSource",
       "setVoiceType", "setModSource", "setModAmpAmt", "setModFreqAmt", "setModSpeed", "setFastOffset", "noteOn",

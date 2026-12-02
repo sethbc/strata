@@ -25,6 +25,10 @@ local function lfo_step(context, count)
   for _ = 1, count or 1 do context.clock.advance_until(local_value("S").lfo_clock) end
 end
 
+-- One LFO step now, in the current budget window (#1391: the window is
+-- the gate's 0.02 s, shorter than a step)
+local function step_in_window() local_value("S").lib.lfos.step_now() end
+
 -- A seeded source the test moves: its value is source.value
 local function seeded(S, key, range, value)
   local source = { value = value }
@@ -427,13 +431,13 @@ test("matrix: a fast send past the budget waits and goes out first in the next w
   route(S, 1, "macro1", "v3_grain_pitch", 50)
   local window = math.floor(util.time() / budget.window_seconds)
   fill = true
-  context.clear_engine_calls(); lfo_step(context)
+  context.clear_engine_calls(); step_in_window()
   fill = false
   assert_equal(math.floor(util.time() / budget.window_seconds), window, "the step shares the window")
   assert_equal(#context.calls_named("setFastOffset"), 0, "the window's 150 are spent: the offset waits")
   assert_equal(sync.budget_state().pending, 1, "one value waits")
   params:set("macro_1", 0.6)                      -- a newer sum: 0.3
-  context.clear_engine_calls(); lfo_step(context)
+  context.clear_engine_calls(); step_in_window()
   assert_equal(math.floor(util.time() / budget.window_seconds), window, "still the same window")
   assert_equal(#context.calls_named("setFastOffset"), 0, "it still waits")
   assert_equal(sync.budget_state().pending, 1, "one value for the channel, the newest")
@@ -463,11 +467,11 @@ test("matrix: a fast sum that returns to 0 while its send waits sends 0, never t
   end)
   route(S, 1, "macro1", "v3_grain_pitch", 50)
   fill = true
-  lfo_step(context)                               -- 0.5 waits for the next window
+  step_in_window()                                -- 0.5 waits for the next window
   fill = false
   assert_equal(sync.budget_state().pending, 1, "the sum waits")
   params:set("matrix_1_depth", 0)                 -- the routing stops in the same window
-  context.clear_engine_calls(); lfo_step(context)
+  context.clear_engine_calls(); step_in_window()
   h.wake(context, "engine_budget_clock")
   lfo_step(context, 3)
   local fast = fast_calls(context, 2, 0)
@@ -484,10 +488,10 @@ test("matrix: a fast sum back at the delivered value while another waits sends i
   local arm, window = full_window(context, S)
   assert_near(last_fast(context, 2, 0), 0.5, 1e-9, "0.5 delivered")
   params:set("macro_1", 1)                        -- 1.0 waits in a full window
-  arm(true); context.clear_engine_calls(); lfo_step(context); arm(false)
+  arm(true); context.clear_engine_calls(); step_in_window(); arm(false)
   assert_equal(S.lib.engine_sync.budget_state().pending, 1, "1.0 waits")
   params:set("macro_1", 0.5)                      -- back at the delivered 0.5, the same window
-  lfo_step(context)
+  step_in_window()
   assert_equal(math.floor(util.time() / S.constants.ENGINE_BUDGET.window_seconds), window, "one window")
   h.wake(context, "engine_budget_clock")
   lfo_step(context, 3)
@@ -506,10 +510,10 @@ test("matrix: a Lua sum back at the delivered value while another waits sends it
   local arm, window = full_window(context, S)
   assert_near(sent_reverb(context), 0.4, 1e-9, "0.4 delivered")
   params:set("macro_1", 1)                        -- 0.5 waits in a full window
-  arm(true); context.clear_engine_calls(); lfo_step(context); arm(false)
+  arm(true); context.clear_engine_calls(); step_in_window(); arm(false)
   assert_equal(S.lib.engine_sync.budget_state().pending, 1, "0.5 waits")
   params:set("macro_1", 0.5)                      -- back at the delivered 0.4, the same window
-  lfo_step(context)
+  step_in_window()
   assert_equal(math.floor(util.time() / S.constants.ENGINE_BUDGET.window_seconds), window, "one window")
   h.wake(context, "engine_budget_clock")
   lfo_step(context, 3)
@@ -528,14 +532,14 @@ test("matrix: a Lua sum back at its handed value while another writer's waits se
   local arm, window = full_window(context, S)
   assert_near(sent_reverb(context), 0.4, 1e-9, "0.4 delivered")
   params:set("macro_1", 1)                        -- the matrix hands 0.5 to a full window
-  arm(true); context.clear_engine_calls(); lfo_step(context); arm(false)
+  arm(true); context.clear_engine_calls(); step_in_window(); arm(false)
   assert_equal(S.lib.engine_sync.budget_state().pending, 1, "0.5 waits")
   -- a deferrable writer (a macro apply, morph, a gesture's playback) sets the
   -- stored value: its action's 0.4 + 0.2 waits in the matrix's place
   S.lib.engine_sync.deferrable(function() params:set("reverb_mix", 0.4) end)
   assert_equal(S.lib.engine_sync.budget_state().pending, 1, "0.6 waits for the key")
   params:set("macro_1", 0.5)                      -- 0.4 + 0.1: back at the 0.5 the matrix handed
-  lfo_step(context)
+  step_in_window()
   assert_equal(math.floor(util.time() / S.constants.ENGINE_BUDGET.window_seconds), window, "one window")
   h.wake(context, "engine_budget_clock")
   lfo_step(context, 3)

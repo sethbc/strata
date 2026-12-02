@@ -230,7 +230,7 @@ test("every apply's sends are deferrable, and 16 full macros moving stay inside 
   local per_window = {}
   for id, sender in pairs(S.engine_senders) do
     S.engine_senders[id] = function(value)
-      local window = math.floor(util.time() / window_seconds)
+      local window = math.floor(util.time() / window_seconds + S.constants.ENGINE_GATE.window_tolerance)
       per_window[window] = (per_window[window] or 0) + 1
       return sender(value)
     end
