@@ -205,10 +205,22 @@ local function check_slot(context, slot, value)
   return {name = name, path = value, record = sample_record(context.samples, value)}
 end
 
--- The first --drop pattern an id matches (source.drop), or nil
+-- Whether id matches a --drop pattern, or nil and the refusal when Lua
+-- raises on it (a malformed pattern raises only on a subject that reaches
+-- its bad element, so every find is guarded, not one try at the start)
+local function drop_match(pattern, id)
+  local ran, found = pcall(string.find, id, pattern)
+  if not ran then return nil, "pack: --drop " .. pattern .. " is no Lua pattern: " .. tostring(found) end
+  return found ~= nil
+end
+
+-- The first --drop pattern an id matches (source.drop), or nil; and the
+-- refusal of a malformed one
 local function dropping(context, id)
   for _, pattern in ipairs(context.source.drop) do
-    if id:find(pattern) then return pattern end
+    local found, refusal = drop_match(pattern, id)
+    if refusal then return nil, refusal end
+    if found then return pattern end
   end
   return nil
 end
@@ -223,8 +235,12 @@ local function read_lines(context, text)
   local lines, files, problems, unknown, notes = {}, {}, {}, {}, {}
   for line in text:gmatch("[^\n]+") do
     local id, value = S.lib.params_setup.pset_line(line)
-    local pattern = id and dropping(context, id)
-    if pattern then
+    local pattern, refusal
+    if id then pattern, refusal = dropping(context, id) end
+    if refusal then
+      problems[#problems + 1] = refusal
+      id = nil
+    elseif pattern then
       notes[#notes + 1] = "dropped by --drop " .. pattern .. ": " .. id
       id = nil
     end
@@ -268,7 +284,12 @@ local function drop_problems(S, drop)
   local ids = S.lib.params_setup.record_param_ids()
   for _, pattern in ipairs(drop) do
     for _, id in ipairs(ids) do
-      if id:find(pattern) and not S.lib.factory.is_rig(id) and S.lib.factory.sound_param(params:lookup_param(id)) then
+      local found, refusal = drop_match(pattern, id)
+      if refusal then
+        problems[#problems + 1] = refusal
+        break
+      end
+      if found and not S.lib.factory.is_rig(id) and S.lib.factory.sound_param(params:lookup_param(id)) then
         problems[#problems + 1] = "--drop " .. pattern .. " matches " .. id .. ", one of the set's sound params: a --drop"
           .. " pattern names only params the script does not have"
         break

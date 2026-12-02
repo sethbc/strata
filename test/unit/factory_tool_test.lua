@@ -518,7 +518,7 @@ test("pack's list of the drift's keys is every param drift_update walks (#1354)"
   end)
 end)
 
-test("pack writes the first scene's values of a PSET the drift walked after the recall, in one line (#1354)", function()
+test("pack writes the first scene's values of a PSET the drift walked after the recall, naming each line under one heading (#1354)", function()
   -- on a device the drift's metro moves v<i>_grain_pitch (and a buffer
   -- voice's buf_pos) of every running voice ten times a second
   local ok, problems, lines, scene = pack_device("drifted", {after_recall = function()
@@ -526,9 +526,29 @@ test("pack writes the first scene's values of a PSET the drift walked after the 
   end})
   assert_true(ok, "the pack passes:\n" .. listed(problems))
   holds_scene_one(lines, scene, "drifted")
-  assert_true(names(problems, "the drift's keys (grain_pitch, buf_pos) differed on 1 line"),
-    "the drift summed up in one line:\n" .. listed(problems))
-  assert_true(not names(problems, "v1_grain_pitch was"), "and not named a line each:\n" .. listed(problems))
+  assert_true(names(problems, "grain_pitch and buf_pos move by themselves on a device"),
+    "the drift's heading line:\n" .. listed(problems))
+  local named = 0
+  for _, problem in ipairs(problems) do
+    if problem:find("_grain_pitch was ", 1, true) or problem:find("_buf_pos was ", 1, true) then named = named + 1 end
+  end
+  assert_equal(named, 1, "voice 1's drifted pitch named with both values, no voice whose value held:\n" .. listed(problems))
+  local line = ""
+  for _, problem in ipairs(problems) do
+    if problem:find("v1_grain_pitch was ", 1, true) then line = problem end
+  end
+  -- numbers, not text: LuaJIT writes 1.0 as 1
+  local was, holds = tonumber(line:match("was (%S+) in the PSET")), tonumber(line:match("the set holds (%S+)$"))
+  assert_true(was ~= nil and was ~= 1 and holds == 1, "both values, the drifted and scene 1's: " .. line)
+end)
+
+test("pack's set may be keyed raw: its staging folder's own names take no key (#1354)", function()
+  local source = device_copy("keyed-raw")
+  local out = seeded_out("keyed-raw-out", "raw")
+  local ok, problems = tool("factory").pack(source.data_dir, tonumber(PSET_SEVEN:match("(%d+)")), "raw",
+    {out = out, audio_root = source.audio_root, audio_prefix = source.audio_prefix, rendered = source.rendered})
+  assert_true(ok, "the pack passes:\n" .. listed(problems))
+  assert_true(exists(out .. "raw/set.params") and not exists(out .. "raw/old.txt"), "the new set replaced the old")
 end)
 
 test("pack writes scene 1's value over a live value the device never saved into it, and says so (#1354)", function()
@@ -603,6 +623,18 @@ test("pack drops on purpose, and says so, a line whose id a --drop pattern match
   assert_true(names(notes, "dropped by --drop ^nb_: nb_jf_level") and names(notes, "dropped by --drop ^nb_: nb_jf_mode"),
     "each dropped line said:\n" .. listed(notes))
   assert_true(file_text(out .. "probe/set.params"):find("nb_jf", 1, true) == nil, "neither is packed")
+end)
+
+test("pack refuses a malformed --drop pattern by name, with Lua's reason, wherever its error comes (#1358)", function()
+  -- each raises only on a subject that reaches its bad element
+  for index, case in ipairs({{pattern = "^nb_[", why = "malformed pattern"}, {pattern = "nb[", why = "malformed pattern"},
+      {pattern = "x%f", why = "missing '['"}}) do
+    local source = device_copy("drop-malformed-" .. index)
+    write_text(source.pset, file_text(source.pset) .. '"nb_x_level": 3\n')
+    source.drop = {case.pattern}
+    local problems = refused("drop-malformed-out-" .. index, source, "--drop " .. case.pattern .. " is no Lua pattern")
+    assert_true(names(problems, case.why), case.pattern .. ": Lua's reason:\n" .. listed(problems))
+  end
 end)
 
 test("pack refuses a --drop pattern that matches one of the set's sound params (#1358)", function()

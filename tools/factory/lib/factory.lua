@@ -39,7 +39,7 @@ local PACK = {
   pset = "factory-build.pset",
   pset_file = "strata-%02d.pset",  -- a norns' PSET n
   pset_max = 99,
-  raw_folder = "raw/",  -- pack's first pass, inside staging
+  raw_folder = ".raw/",  -- pack's first pass, inside staging: a leading dot, which no key (FACTORY.key_pattern) holds
   same_value = 1e-9,  -- relative: a PSET's value and the set's that differ by less are one (a float's error)
   recipes = here .. "sets/",  -- a draft's recipe names a set no index lists yet
 }
@@ -416,12 +416,14 @@ end
 
 -- What a pack replaced (#1354): each line of the packed set.params
 -- (final_text) whose value in the pulled PSET's lines (raw_text, as the
--- first pass packed them) differed, as notes: the drift's keys
--- (pack.DRIFT_KEYS, which the drift walks on every running voice ten times
--- a second) summed up in one line with their count, every other line named
--- with both values, and a closing line naming the scene they came from
+-- first pass packed them) differed, as notes, each named with both values,
+-- none hidden: the drift's keys (pack.DRIFT_KEYS, which move by themselves
+-- on a device: the drift, and mutation where a scene turns it on; at most
+-- one line a voice and key) under one heading saying a small difference is
+-- expected and a large one an unsaved turn, then every other line, then a
+-- closing line naming the scene they came from
 local function replaced_notes(S, raw_text, final_text, slot)
-  local raw, notes, drifted = S.lib.factory.parse_params(raw_text), {}, 0
+  local raw, notes, drifted = S.lib.factory.parse_params(raw_text), {}, {}
   local seen = {}
   for line in final_text:gmatch("[^\n]+") do
     local id, value = S.lib.params_setup.pset_line(line)
@@ -434,17 +436,17 @@ local function replaced_notes(S, raw_text, final_text, slot)
         local key = id:match("^v%d+_(.+)$")
         local drift = false
         for _, name in ipairs(pack.DRIFT_KEYS) do drift = drift or key == name end
-        if drift then
-          drifted = drifted + 1
-        else
-          notes[#notes + 1] = "pack: " .. id .. " was " .. tostring(was or "missing") .. " in the PSET; the set holds " .. value
-        end
+        local text = "pack: " .. (drift and "  " or "") .. id .. " was " .. tostring(was or "missing")
+          .. " in the PSET; the set holds " .. value
+        if drift then drifted[#drifted + 1] = text else notes[#notes + 1] = text end
       end
     end
   end
-  if drifted > 0 then
-    table.insert(notes, 1, "pack: the drift's keys (" .. table.concat(pack.DRIFT_KEYS, ", ") .. ") differed on " .. drifted
-      .. " line" .. (drifted == 1 and "" or "s") .. " of the PSET (the drift walks them on every running voice)")
+  if #drifted > 0 then
+    table.insert(drifted, 1, "pack: " .. table.concat(pack.DRIFT_KEYS, " and ") .. " move by themselves on a device (the"
+      .. " drift, and mutation where a scene turns it on): a small difference below is expected, a large one is a turn"
+      .. " not saved into its scene")
+    for index = #drifted, 1, -1 do table.insert(notes, 1, drifted[index]) end
   end
   if #notes > 0 then
     notes[#notes + 1] = "pack: the set's values are scene " .. tostring(slot) .. "'s, which a load recalls: a change meant"
