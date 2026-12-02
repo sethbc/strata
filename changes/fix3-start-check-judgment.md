@@ -1,0 +1,3 @@
+### Fixed
+- A voice's freeze could do nothing for a whole session after a script load that lost a message: the engine started a missing part of a voice again but no longer counted it as the voice's own. The engine's check of its start and the voice's own start check now agree, and the check starts again only what the engine still holds (#1396).
+- **Restart norns after updating** (SYSTEM > RESTART): two changed engine files, `lib/engine/StrataPersistent.sc` and `lib/engine/StrataFreeze.sc`, which SuperCollider compiles only at a restart (maiden's `;restart` does not load them). No engine file was added, renamed or deleted.

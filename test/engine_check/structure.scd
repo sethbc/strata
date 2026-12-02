@@ -342,6 +342,59 @@ var isStageOf = { arg msg, voice;
     (commandOf.(msg) == \s_new) and: { msg[1].asString == "strataVoiceMix" } and: { at.notNil } and: { msg[at + 1] == voice }
 };
 
+// A ring writer lost at the engine's start whose start judgment
+// (judgeWriterStart, 0.5 s after it) comes before the start's check's
+// answer (#1396: the check's first /g_queryTree withheld, so its answer
+// comes with the resend a second later). The judgment found the writer
+// missing and forgot it, then the check started it again under its old
+// id: the server ran a writer the engine no longer held, and the voice's
+// freeze did nothing all session. The judgment waits for the start's
+// check, which owns a node lost at the start until it has answered: the
+// engine ends its start holding, under the voice's ringWrite key, the one
+// writer the server runs for the ring, and a hold freeze pauses it.
+var checkStartCheckBeforeJudgment = {
+    var writers = 0, queries = 0, built = buildThrough.({ arg msg, unit;
+        ((commandOf.(msg) == \s_new) and: { msg[1].asString == "strataRingWrite" } and: { writers = writers + 1; writers == 3 })
+        or: { (commandOf.(msg) == \g_queryTree) and: { queries = queries + 1; queries == 1 } }
+    }), target = built[0];
+    var key = target.ringWriterKeys[2], phase = target.areaState[\rings][\phaseBuses][2], nodes, held, first, paused;
+    h.awaitSync("start check before judgment");
+    (2 * target.startConfirmWait).wait;
+    nodes = childrenOf.(target.voiceGroup).select({ arg node; node[1] == \strataRingWrite }).collect(_[0]);
+    held = target.ringWriterKeys.collect({ arg each; target.synths[each] !? _.nodeID });
+    h.commandTo(target, \setGrainParam, 2, \freeze, 1.0);
+    h.awaitSync("start check before judgment: a hold"); 0.1.wait;
+    first = h.readBusValue(phase); 0.2.wait;
+    paused = h.readBusValue(phase) == first;
+    h.commandTo(target, \setGrainParam, 2, \freeze, 0.0);
+    check.((queries >= 2) and: { target.synths[key].notNil } and: { nodes == held } and: { paused },
+        "structure: a ring writer lost at the start and judged before the start's check answers is the engine's writer once the check starts it again, and a hold freeze pauses its ring (#1396; queries %, the engine holds %, voiceGroup's writers %, ring paused %)".format(
+            queries, held, nodes, paused));
+    h.freeEngine(target);
+    h.teardownSync("free engine after a late start check");
+};
+
+// The start's check starts again only a node the engine still holds
+// (#1396): one whose holder (its key in synths) now names another node,
+// replaced meanwhile (a stage's bad-value replacement, its restart, an
+// effect's bypass), or none, is left alone, with a line, so the server
+// never runs a second stage, writer or effect the engine does not hold.
+// Called on a built engine with the record of a stage the engine holds no
+// more (its id unused, its key naming the running stage) and a tree that
+// lacks it.
+var checkStartCheckHeld = {
+    var target = h.startEngine, key = target.voiceMixKey(4), group = target.voiceMixGroup(4), stale = 99000 + 4;
+    var msg = [9, \strataVoiceMix, stale, 1, group.nodeID] ++ target.voiceMixArgs(4), skipped;
+    target.restartMissingNodes([msg], ['/g_queryTree.reply', 0, target.context.xg.nodeID, 0], IdentityDictionary[stale -> key]);
+    h.awaitSync("start check: a node the engine holds no more");
+    skipped = target.areaState[\persistent][\skipped];
+    check.((childrenOf.(group) == [[target.synths[key].nodeID, \strataVoiceMix]]) and: { (skipped !? { skipped[\count] == 1 }) == true },
+        "structure: the start's check leaves alone a missing node whose holder names another node now, with a line (#1396; the group holds %, skipped %)".format(
+            childrenOf.(group), skipped));
+    h.freeEngine(target);
+    h.teardownSync("free engine after a node held no more");
+};
+
 // A stage whose /s_new never reached the server at the engine's start
 // (#1386: on a device one stage's /s_new arrived before its group, and the
 // voice was silent all session) is started again by the start's check, in
@@ -1004,6 +1057,8 @@ checkReplyFlood.value;
 checkFreeReentry.value;
 checkFreeAfterDeadFirst.value;
 checkStartRecovers.value;
+checkStartCheckBeforeJudgment.value;
+checkStartCheckHeld.value;
 checkStartBundles.value;
 checkAllocRolledBack.value;
 checkFreeAfterPartialAlloc.value;

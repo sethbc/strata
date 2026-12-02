@@ -22,10 +22,16 @@
     // voice's stage, silent all session). A bundle that places a node into
     // a group an earlier bundle made waits for the server's replies first
     // (drainReplies: one bounded sync), so that group is there. Each
-    // creation is kept for the start's check (confirmPersistentNodes).
+    // creation is kept for the start's check (confirmPersistentNodes), a
+    // synth's with its holder, its key in synths (#1396), and the check is
+    // pending from the first (startCheckPending) until it has answered or
+    // given up.
     startPersistent { arg func;
         var state = areaState[\persistent], server = context.server, messages;
-        if (state[\made].isNil) { state[\made] = List.new; state[\unsynced] = IdentitySet.new };
+        if (state[\made].isNil) {
+            state[\made] = List.new; state[\unsynced] = IdentitySet.new; state[\holders] = IdentityDictionary.new;
+            state[\checkPending] = true;
+        };
         messages = server.makeBundle(false, func);
         if (messages.any({ arg msg; this.persistentPlace(msg) !? { arg place; state[\unsynced].includes(place[1]) } ? false })) {
             this.areaCall(\drainReplies, "the engine's start");
@@ -35,7 +41,18 @@
         messages.do({ arg msg;
             if (this.persistentPlace(msg).notNil) { state[\made].add(msg) };
             if (this.persistentCommand(msg) == \g_new) { state[\unsynced].add(msg[1]) };
+            if (this.persistentCommand(msg) == \s_new) {
+                synths.keysValuesDo({ arg key, node; if (node.nodeID == msg[2]) { state[\holders][msg[2]] = key } });
+            };
         });
+    }
+
+    // Whether the start's check has yet to answer (#1396): a node lost at
+    // the start is the check's until then, so a start judgment of its own
+    // (judgeWriterStart) waits for it instead of forgetting the node the
+    // check is about to start again
+    startCheckPending {
+        ^(areaState !? { areaState[\persistent] } !? { arg state; state[\checkPending] == true }) ? false
     }
 
     // A message's command if it makes a node (\s_new, \g_new), else nil
@@ -63,13 +80,16 @@
     // (alloc's, norns' setEngine's) alloc waits for it, so the engine
     // reports itself ready with its nodes in place.
     confirmPersistentNodes {
-        var state = areaState[\persistent], made = state[\made], condition = Condition(false), xg = context.xg.nodeID;
+        var state = areaState[\persistent], made = state[\made], holders = state[\holders], condition = Condition(false);
+        var xg = context.xg.nodeID;
         state[\made] = nil;
         state[\unsynced] = nil;
-        if (made.isNil) { ^this };
+        state[\holders] = nil;
+        if (made.isNil) { state[\checkPending] = false; ^this };
         this.serverReply("the start's check of its nodes", "going on unchecked", '/g_queryTree.reply', [0, xg],
             ['/g_queryTree', xg, 0], { arg reply;
-                if (reply.notNil and: { this.pastStop.not }) { this.areaCall(\restartMissingNodes, made, reply) };
+                if (reply.notNil and: { this.pastStop.not }) { this.areaCall(\restartMissingNodes, made, reply, holders) };
+                state[\checkPending] = false;
                 condition.test = true;
                 condition.signal;
             });
@@ -85,8 +105,13 @@
     // one bundle, in that order, so a group and the nodes started again in
     // it arrive together, as at the start. One console line each, and the
     // count and the last line in areaState[\persistent][\restarted] (the
-    // engine check reads them).
-    restartMissingNodes { arg made, reply;
+    // engine check reads them). A synth whose holder (holders: its key in
+    // synths) names another node now, or none, is no longer the engine's
+    // (replaced meanwhile: a stage's bad-value replacement or its restart,
+    // an effect's bypass) and is left alone, with a line of its own, counted
+    // in [\skipped] (#1396): started again, the server would run a node
+    // the engine does not hold.
+    restartMissingNodes { arg made, reply, holders;
         var present = IdentitySet.new, state = areaState[\persistent], i = 4, again = List.new;
         // the root's id and child count precede the depth-first records:
         // each record is an id and a child count, a synth's (-1) its def
@@ -96,6 +121,16 @@
         };
         made.do({ arg msg, index;
             var id = this.persistentNodeID(msg), place = this.persistentPlace(msg), resend = msg.copy, later, line;
+            var holder = holders !? { holders[id] };
+            if (present.includes(id).not and: { holder.notNil } and: { (synths[holder] !? _.nodeID) != id }) {
+                line = "strata: node % (%) was missing after the engine's start and the engine holds another in its place; not started again".format(
+                    id, msg[1]);
+                line.postln;
+                if (state[\skipped].isNil) { state[\skipped] = (count: 0, line: "") };
+                state[\skipped][\count] = state[\skipped][\count] + 1;
+                state[\skipped][\line] = line;
+                present.add(id);  // (as if there, for the places of those after it)
+            };
             if (present.includes(id).not) {
                 if (place[0] <= 1) {
                     later = made.copyToEnd(index + 1).detect({ arg each;
