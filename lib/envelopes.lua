@@ -325,11 +325,14 @@ return function(S)
 
   -- #1391: the engine gate's global repair: every route its whole want
   -- again through its sender (setFastEnv), or its stop (stopFastEnv, a
-  -- no-op where no node runs), so a lost stop never leaves one playing
+  -- no-op where no node runs), so a lost stop never leaves one playing. A
+  -- route whose change the spacing holds back (#1338: a fade the engine is
+  -- still in) is left to its reconcile, which sends it when the interval
+  -- is over
   S.register_engine_resend({name = "envelope routes", fn = function()
     for k = 1, ENVELOPES.routes do
       local want = route_want(k)
-      S.engine_senders[route_keys[k]](want and copy(want) or false)
+      if not held_back(k, want) then S.engine_senders[route_keys[k]](want and copy(want) or false) end
     end
   end})
 
