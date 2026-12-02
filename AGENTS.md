@@ -92,7 +92,7 @@ A top-level module `lib/<name>.lua` the table leaves out is `S.lib.<name>`, its 
 | the test harness (`test/norns_stubs.lua`, `test/sync_check.lua`, ...) | | `docs/notes/test-harness.md` | stubs_test.lua, docs_test.lua |
 | the page renders (`test/render_pages.lua`, `test/render_pages.py`, run on demand) | | `docs/notes/lua/ui/layout-and-renders.md` | ui_layout_test.lua (the JSON dump) |
 
-Each screen page, grid page, grid layout and the arc's page rings have their own user page (`docs/user/pages/<page>.md`, `docs/user/grid/pages/<page>.md`, `docs/user/grid/<size>.md`, `docs/user/arc.md`), notes file and unit test file, so the work on one page or layout edits only its own files.
+Each screen page, grid page, grid layout and the arc's page rings have their own user page (`docs/user/pages/<page>.md`, `docs/user/grid/pages/<page>.md`, `docs/user/grid/<size>.md`, `docs/user/arc.md`), notes file and unit test file, so the work on one page or layout edits only its own files. The release history and future ideas are in `docs/history.md`.
 
 ### Lua modules and `S`
 
@@ -157,11 +157,11 @@ Details, and how to register each kind of record: `docs/notes/lua/state-and-voic
 | `engine.noteRegion(voice, slot, start, length)` | `"iiff"` | Voice 0-6's extra slot 1-7: start and length 0-1 of the valid region (length 0 = the loop) |
 | `engine.syncScan(voice, phase)` | `"if"` | Voice 0-6's own scan phase, 0-2 passes |
 | `engine.setSlotGain(slot, gain)` | `"if"` | Slot 0-7's gain, 0-16 |
-| `engine.checkCommands(number, ack, mask, v1,v2,v3,v4,v5,v6,v7,global,buffers, l1,l2,l3,l4,l5,l6,l7,l8)` | `"iiiiiiiiiiiiiiiiiiii"` | The engine gate's check, answered on `commandCheck` |
+| `engine.checkCommands(number, ack, mask, v1,v2,v3,v4,v5,v6,v7,global,buffers, l1,l2,l3,l4,l5,l6,l7,l8)` | `"iiiiiiiiiiiiiiiiiiii"` | The gate's check: number 1-127, ack (0 none), its mask (9 bits), counts mod 2^24, slot loads. Answered on `commandCheck` |
 
 **Guarded commands** ignore an out-of-range index or a non-finite continuous argument with one console line; a continuous argument out of the ranges above is clipped, or ignored alike by `setTuning` and `setTuningTone` (`docs/notes/engine/modulation.md`, `docs/notes/engine/envelopes.md`, `docs/notes/engine/notes.md`, `docs/notes/engine/positions.md`, `docs/notes/engine/effects.md`, `docs/notes/engine/tuning.md`, `docs/notes/engine/onsets.md`): `setFastLfo`, `stopFastLfo`, `syncFastLfo`, `setScatter`, `setFastOffset`, `setFastEnv`, `stopFastEnv`, `noteOn`, `noteOff`, `noteExpression`, `setNotePool`, `noteRegion`, `syncScan`, `setSlotGain`, `analyzeBuffer`, `setDelay`, `setDelayFreeze`, `setReverbFreeze`, `setTuning`, `setTuningTone`, `setShimmer`.
 
-**Polls** (engine → Lua) pack each report into one float, and Lua matches each report to the command it names or, for `freezeEnded`, the engine's count of the freezes it ended (`docs/notes/lua/freeze.md`), and `commandCheck` to its check's number (`docs/notes/lua/engine-gate.md`): `docs/notes/engine/buffers.md` (Polls, The polls' encodings), `docs/notes/engine/record.md`, `docs/notes/lua/buffers.md` and `docs/notes/lua/record.md`.
+**Polls** (engine → Lua) pack each report into one float, and Lua matches each report to the command it names or, for `freezeEnded`, the engine's count of the freezes it ended (`docs/notes/lua/freeze.md`): `docs/notes/engine/buffers.md` (Polls, The polls' encodings), `docs/notes/engine/record.md`, `docs/notes/lua/buffers.md` and `docs/notes/lua/record.md`.
 
 **Index conversion**: voices are 0-indexed in SC and 1-indexed in Lua, so always pass `voice_idx - 1`. Mod sources go through `engine_mod_source()` (Lua 0 = none / 1-7 → SC -1 / 0-6).
 
@@ -219,7 +219,7 @@ The engine's (under docs/notes/engine/):
 - **The engine runs the tier Lua reads**: `parseActivePerformance` stays identical to `S.lib.performance.parse_active_text`, the step-down arithmetic matches what the areas allocate (`fixedBufferBytes`), and the poll's slot length only ever lowers Lua's `S.performance.buffer_seconds`. `docs/notes/engine/performance.md`, `docs/notes/lua/performance.md`
 
 The Lua side's, across modules:
-- **The engine gate** (#1391): every engine command goes through `S.lib.engine_gate` (norns' `engine.commands` funcs wrapped at its start step, put back at cleanup), paced, in order, never dropped while the script runs; the engine counts commands in Lua's buckets (`commandBuckets`). `docs/notes/lua/engine-gate.md`
+- **The engine gate** (#1391): every engine command goes through `S.lib.engine_gate`: paced, in order, never dropped while the script runs, counted in `commandBuckets`. `docs/notes/lua/engine-gate.md`
 - **Param → engine**: a control param's action calls `send_param_to_engine(id, value)` with an `S.engine_senders[id]` entry, never `engine.*`; a command carrying several params reads the others with `engine_param_value(id)`; LFOs never `params:set` their destination. `docs/notes/lua/engine-sync.md`, `docs/notes/lua/lfos.md`
 - **Scenes**: a new captured field needs `validate_scene` coverage and a `fill_scene` default; discrete keys switch at the end of a transition, never crossfade; a recall sends one full sync per running voice whose source or type changed; a scene's synth keys are its own type's. `docs/notes/lua/scenes.md`
 - **Data files** (`scenes.data`, `buffers.data`, `macros.data`, `matrix.data`, `gestures.data`, `sequences.data`, `samples.data`, `grids.data`, `notes.data`, `io.data`, `factory.data`, `voices.data`) are written only through `S.lib.data_files.write` and read only through `S.lib.data_files.read`, never `tab.save` or `tab.load`; no backup is replaced while names remain. `docs/notes/lua/data-files.md`, `docs/notes/lua/scenes.md`, `docs/notes/lua/buffers.md`

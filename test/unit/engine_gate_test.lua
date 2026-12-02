@@ -618,6 +618,128 @@ test("a transition's end, paced: its switches in order, waiting in the gate, lan
   for v = 1, S.constants.NUM_VOICES do assert_true(S.voices[v].active, "voice " .. v .. " runs") end
 end)
 
+-- #1391's review, minor 5: a repaired running voice's voiceOn resets slot
+-- 0's expression in the engine, so the own note's goes again
+test("a repaired running voice gets its own note's expression again after its voiceOn (#1391)", function()
+  local context, S, gate = gate_state()
+  settle_checks(context, S)
+  assert_true(S.voices[1].active, "voice 1 runs")
+  S.lib.notes.play(1, {owner = "midi", key = 60, pitch = 60, velocity = 0.5, set_own = function() end})
+  assert_true(S.lib.notes.set_expression(1, 1, {bend = 1.5}), "a bend on the own note")
+  context.clock.run_for(0.1)  -- the flush sends it
+  settle_checks(context, S)
+  engine.setGrainParam(0, "grainProb", 0.5)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local number = last_check(context)[1]
+  context.clear_engine_calls()
+  answer(context, number, 0, 1)
+  context.clock.run_for(0.2)
+  local voice_on, expression
+  for index, call in ipairs(context.engine_calls) do
+    if call.name == "voiceOn" and call.args[1] == 0 then voice_on = index end
+    if call.name == "noteExpression" and call.args[1] == 0 and call.args[2] == 0 then expression = index end
+  end
+  assert_true(voice_on ~= nil, "the repair's voiceOn")
+  assert_true(expression ~= nil and expression > voice_on, "the own note's expression after it")
+  h.assert_near(context.engine_calls[expression].args[3], 1.5, 1e-9, "with its bend")
+end)
+
+-- minor 6: a command counts only once norns' func has sent it
+test("a command whose norns func raises counts nothing, at once or queued, and a queued one is printed with its name and a traceback (#1391)", function()
+  local context, S, gate = gate_state(true)
+  settle_checks(context, S)
+  local before = gate.counts()
+  assert_true(not pcall(engine.setGrainParam, 0, "grainProb", nil), "norns' func raises on a nil")
+  assert_equal(gate.counts()[1], before[1], "the raising command counted nothing")
+  -- queued: a window's worth first, then the raising one waits
+  for _ = 1, S.constants.ENGINE_GATE.commands_per_window do engine.setMasterDrift(0.01) end
+  engine.setGrainParam(0, "grainProb", nil)
+  assert_true(gate.waiting() > 0, "it waits")
+  before = gate.counts()
+  context.clock.run_for(0.1)
+  assert_equal(gate.counts()[1], before[1], "queued, it counted nothing either")
+  assert_equal(printed_with(context, "stack traceback"), 1, "with a traceback")
+  h.claim_script_errors(context, 1, "strata: engine gate: queued setGrainParam failed: ", "must be a number")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.5)
+  assert_equal(printed_with(context, "strata: engine check: voice 1"), 0, "and no repair follows")
+end)
+
+-- minor 7: the cleanup step that puts norns' funcs back runs after every
+-- step that sends, and the steps are written in their order
+test("the gate's cleanup step runs after the last step that sends, and CLEANUP_ORDER is written in order (#1391)", function()
+  local S = select(2, gate_state())
+  local order = S.constants.CLEANUP_ORDER
+  assert_true(order.engine_gate > order.voices_off, "after the voices' voiceOff")
+  assert_true(order.engine_gate > order.modal_owners, "after the modal owners close")
+  local text = assert(io.open(h.repo_root .. "/lib/constants.lua")):read("*a")
+  local block = text:match("local CLEANUP_ORDER = (%b{})")
+  local last = -math.huge
+  for name, number in block:gmatch("\n%s*([%w_]+)%s*=%s*(%d+)") do
+    assert_true(tonumber(number) > last, name .. " (" .. number .. ") is written after a lower step")
+    last = tonumber(number)
+  end
+end)
+
+-- minor 9: a queue past queue_warning gets one console line, and another
+-- once it has emptied and grows past it again
+test("a queue past its warning bound gets one console line, again after it empties (#1391)", function()
+  local context, S, gate = gate_state(true)
+  local bound = S.constants.ENGINE_GATE.queue_warning
+  assert_true(type(bound) == "number" and bound > S.constants.ENGINE_GATE.commands_per_window, "a named bound")
+  for _ = 1, bound + S.constants.ENGINE_GATE.commands_per_window + 1 do engine.setMasterDrift(0.01) end
+  assert_equal(printed_with(context, "strata: engine gate: " .. bound .. " commands wait"), 1, "one line")
+  context.clock.run_for(1)
+  assert_equal(gate.waiting(), 0, "drained")
+  for _ = 1, bound + S.constants.ENGINE_GATE.commands_per_window + 1 do engine.setMasterDrift(0.01) end
+  assert_equal(printed_with(context, "strata: engine gate: " .. bound .. " commands wait"), 2, "again")
+  context.clock.run_for(1)
+end)
+
+-- The device rig's two settings (the notes' "On a device"): the window's
+-- size and whether checks run, fields of S.lib.engine_gate set at run time
+test("the window's size and the checks are settable at run time (#1391)", function()
+  local context, S, gate = gate_state(true)
+  settle_checks(context, S)
+  assert_equal(gate.settings.commands_per_window, S.constants.ENGINE_GATE.commands_per_window, "from the constant")
+  gate.settings.commands_per_window = 10
+  for _ = 1, 25 do engine.setMasterDrift(0.01) end
+  assert_equal(gate.waiting(), 15, "ten a window")
+  context.clock.run_for(0.2)
+  gate.settings.commands_per_window = S.constants.ENGINE_GATE.commands_per_window
+  gate.settings.checks = false
+  context.clear_engine_calls()
+  engine.setMasterDrift(0.01)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds * 3)
+  assert_equal(#named(context, "checkCommands"), 0, "no check while they are off")
+  gate.settings.checks = true
+  engine.setMasterDrift(0.01)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  assert_true(#named(context, "checkCommands") >= 1, "checks again once on")
+end)
+
+-- minor 17: the stub engine's checkCommands (test/norns_stubs.lua) runs the
+-- vectors the engine check's structure area runs against the engine
+-- (test/command_check_vectors.txt), so the copy cannot drift from it
+test("the stub's checkCommands answers the shared check vectors as the engine does (#1391)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  local area = context.engine_commands_area
+  local modulus = S.constants.ENGINE_GATE.count_modulus
+  local taken, loads = {}, {}
+  for bucket = 0, S.constants.NUM_VOICES + 1 do taken[bucket] = area.taken[bucket] end
+  for slot = 0, S.constants.NUM_BUFFERS - 1 do loads[slot] = area.loads[slot] end
+  local steps = h.command_check_vectors()
+  assert_true(#steps >= 8, "the vectors: " .. #steps .. " steps")
+  for index, step in ipairs(steps) do
+    local args = {step.number, step.ack, step.mask}
+    for bucket = 0, S.constants.NUM_VOICES + 1 do args[#args + 1] = (taken[bucket] + step.counts[bucket + 1]) % modulus end
+    for slot = 0, S.constants.NUM_BUFFERS - 1 do args[#args + 1] = (loads[slot] + step.loads[slot + 1]) % modulus end
+    engine.checkCommands((table.unpack or unpack)(args))
+    local wanted = step.number % (S.constants.ENGINE_GATE.check_numbers + 1) * 2 ^ 17 + step.slots * 2 ^ 9 + step.buckets
+    assert_equal(area.answer, wanted, "step " .. index .. " (" .. step.text .. ")")
+  end
+end)
+
 test("cleanup drops what waits and stops the gate's clocks (#1391)", function()
   local context, S, gate = gate_state()
   mid_window(context, S)
@@ -807,6 +929,7 @@ test("the gate's buckets, modulus and check are the engine's commands area's (#1
   end
   assert_equal(next(engine_kinds), nil, "the engine buckets no other command")
   assert_equal(spec.command_count_modulus, gate.count_modulus, "one modulus")
+  assert_equal(spec.command_check_numbers, gate.check_numbers, "one range of check numbers")
   assert_equal(h.signatures.checkCommands, string.rep("i", 3 + S.constants.NUM_VOICES + 2 + S.constants.NUM_BUFFERS),
     "checkCommands: number, ack, mask, the buckets' counts, the slots' loads")
   for name in pairs(h.signatures) do

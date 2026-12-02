@@ -270,7 +270,6 @@ local CLEANUP_ORDER = {
   scrub_glide = 124,        -- lib/positions.lua: the scrub glides and the scan holds
   waveforms = 126,          -- lib/waveforms.lua: the peaks read loop
   engine_budget = 127,      -- lib/engine_sync.lua: the deferred sends' flush clock (3.4)
-  engine_gate = 129,        -- lib/engine_gate.lua: norns' engine funcs back, what waits dropped, its clocks canceled (#1391)
   buffer_start_reload = 128,  -- lib/buffers.lua: a long file's pending start reload
   buffer_polls = 130,       -- lib/buffers.lua: the polls and recording timers
   slices_poll = 131,        -- lib/slices.lua: the bufferOnsets poll stopped, its read clock canceled (3.7)
@@ -293,6 +292,7 @@ local CLEANUP_ORDER = {
   io_midi_out = 151,        -- lib/io/midi_out.lua: after the remote let its ports go, which paid the offs owed there (#1010), the MPE zones taken down (#789), the express queue dropped, nothing more sent (3.6)
   io_ports = 152,           -- lib/io/ports.lua: the hot-plug handlers found back, the vport events cleared (3.6)
   voices_off = 160,         -- lib/engine_sync.lua: a voiceOff per running voice (reaches no handler on norns)
+  engine_gate = 165,        -- lib/engine_gate.lua: norns' engine funcs back, what waits dropped, its clocks canceled; after the last step that sends (#1391)
   grids_dark = 170,         -- lib/grid/core.lua
   arc_dark = 180,           -- lib/arc/core.lua
   clocks = 190,             -- lib/clocks.lua: the clock helper's retired clocks canceled, after every other step (3.9)
@@ -386,6 +386,12 @@ return {
   -- wakes at a window's start (a float hair before it) is in it
   ENGINE_GATE = {window_seconds = 0.02, commands_per_window = 100, hit_room = 70, window_tolerance = 1e-6, checks = true, check_seconds = 1, reply_seconds = 0.5,
     check_retries = 2, repairs_per_check = 2, give_up = 3, count_modulus = 2 ^ 24,
+    -- a check's number runs 1..check_numbers (the engine's
+    -- commandCheckNumbers, a docs test): it fits the answer's float32
+    check_numbers = 127,
+    -- one console line when this many commands wait: the newest then lands
+    -- queue_warning / commands_per_window windows late (200 ms at 1000)
+    queue_warning = 1000,
     voice_commands = {"voiceOn", "voiceOff", "retrigger", "setVoiceParam", "setGrainParam", "setGrainSource",
       "setVoiceType", "setModSource", "setModAmpAmt", "setModFreqAmt", "setModSpeed", "setFastOffset", "noteOn",
       "noteOff", "noteExpression", "noteRegion", "syncScan"},

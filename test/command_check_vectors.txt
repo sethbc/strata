@@ -1,0 +1,34 @@
+# The engine's checkCommands (lib/engine/StrataCommands.sc), as test vectors
+# (#1391). Two readers run the same steps, in order, from one start:
+#  - the engine check's structure area (test/engine_check/structure.scd)
+#    against the engine, its counts and loads as it found them;
+#  - engine_gate_test.lua against the stub engine's copy (test/norns_stubs.lua).
+# A step is one check:
+#   number ack mask | counts | loads | buckets slots
+# counts: what Lua's count is ahead of the engine's taken count, per bucket
+# (voices 1-7, the global one, the buffers'); loads: Lua's loads ahead of the
+# engine's at the start, per slot 1-8 (the engine takes Lua's on a
+# difference, so a later step's offset is still from the start). buckets and
+# slots: the answer's two masks (bit 0 the first). The answer is
+# number % (check_numbers + 1) * 2^17 + slots * 2^9 + buckets.
+1 0 0 | 0 0 0 0 0 0 0 0 0 | 0 0 0 0 0 0 0 0 | 0 0
+# Lua sent one more to voice 3 than the engine took: voice 3 differs
+2 1 0 | 0 0 1 0 0 0 0 0 0 | 0 0 0 0 0 0 0 0 | 4 0
+3 1 0 | 0 0 1 0 0 0 0 0 0 | 0 0 0 0 0 0 0 0 | 4 0
+# repaired at answer 3: acknowledged, the difference is the baseline
+4 3 4 | 0 0 1 0 0 0 0 0 0 | 0 0 0 0 0 0 0 0 | 0 0
+# an acknowledgment of an older answer moves nothing
+5 3 4 | 0 0 1 0 0 0 0 0 0 | 0 0 0 0 0 0 0 0 | 0 0
+# one more lost: differs from the baseline
+6 5 0 | 0 0 2 0 0 0 0 0 0 | 0 0 0 0 0 0 0 0 | 4 0
+# acknowledged; a load Lua counted and the engine never took: slot 6 taken
+7 6 4 | 0 0 2 0 0 0 0 0 0 | 0 0 0 0 0 1 0 0 | 0 32
+# back to the start's loads: taken again
+8 7 0 | 0 0 2 0 0 0 0 0 0 | 0 0 0 0 0 0 0 0 | 0 32
+# the global and the buffers' buckets
+9 8 0 | 0 0 2 0 0 0 0 1 1 | 0 0 0 0 0 0 0 0 | 384 0
+10 9 384 | 0 0 2 0 0 0 0 1 1 | 0 0 0 0 0 0 0 0 | 0 0
+# Lua's count behind the engine's (modulo the count modulus): differs
+11 10 0 | -1 0 2 0 0 0 0 1 1 | 0 0 0 0 0 0 0 0 | 1 0
+# the last number
+127 11 1 | -1 0 2 0 0 0 0 1 1 | 0 0 0 0 0 0 0 0 | 0 0

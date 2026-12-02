@@ -175,8 +175,8 @@ local function load_strata(options)
   -- window has room for any burst, so its commands reach the stub engine
   -- as they are sent, in the same order, and no check is sent
   if not options.paced_engine then
-    local gate = shared_state().constants.ENGINE_GATE
-    if gate then gate.commands_per_window, gate.checks = math.huge, false end
+    local gate = shared_state().lib.engine_gate
+    if gate then gate.settings.commands_per_window, gate.settings.checks = math.huge, false end
   end
   if options.before_init then options.before_init(context) end
   init()
@@ -872,6 +872,30 @@ end
 -- stripped. Headings and tables inside code fences do not count; the table
 -- must come before the section's next heading. Raises on a file it cannot
 -- read, no such heading, no such table under it, or a column missing
+-- #1391: the engine's checkCommands as test vectors
+-- (test/command_check_vectors.txt, which the engine check's structure area
+-- reads too): each step {number, ack, mask, counts, loads, buckets, slots,
+-- text}, counts and loads as offsets from the engine's at the start
+local function command_check_vectors()
+  local file = assert(io.open(test_dir .. "/command_check_vectors.txt", "r"))
+  local steps = {}
+  for line in file:lines() do
+    if line:match("%S") and not line:match("^%s*#") then
+      local head, counts, loads, answer = line:match("^([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
+      local function numbers(text)
+        local found = {}
+        for value in text:gmatch("%-?%d+") do found[#found + 1] = tonumber(value) end
+        return found
+      end
+      local h3, a2 = numbers(head), numbers(answer)
+      steps[#steps + 1] = {number = h3[1], ack = h3[2], mask = h3[3], counts = numbers(counts), loads = numbers(loads),
+        buckets = a2[1], slots = a2[2], text = line}
+    end
+  end
+  file:close()
+  return steps
+end
+
 local function notes_table(path, machine, number)
   if number ~= nil and not (type(number) == "number" and number >= 1 and number == math.floor(number)) then
     error("notes_table: the table's number is a whole number from 1, not " .. tostring(number), 2)
@@ -1990,6 +2014,7 @@ return {
   signatures = signatures,
   engine_polls = engine_polls,
   engine_spec = engine_spec,
+  command_check_vectors = command_check_vectors,
   data_root = data_root,
   shell_quote = shell_quote,
   remove_tree = remove_tree,

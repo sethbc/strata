@@ -14,6 +14,10 @@
     // Counts are taken modulo this (Lua's ENGINE_GATE.count_modulus)
     commandCountModulus { ^16777216 }
 
+    // A check's number runs 1..this (Lua's ENGINE_GATE.check_numbers): the
+    // answer keeps it modulo this + 1, so it fits a float32 with the masks
+    commandCheckNumbers { ^127 }
+
     // The commands that carry their voice (0-based) first and count in its
     // bucket, and the buffers' commands: Lua's ENGINE_GATE.voice_commands
     // and buffer_commands list the same (a docs test). Every other command
@@ -134,7 +138,7 @@
         });
         state[\lastNumber] = number;
         state[\lastDiff] = diff;
-        state[\answer] = (((number % 128) << (count + numBuffers)) | (slots << count) | differ).asFloat;
+        state[\answer] = (((number % (this.commandCheckNumbers + 1)) << (count + numBuffers)) | (slots << count) | differ).asFloat;
         state[\poll] !? { arg poll; poll.update(state[\answer]) };
     }
 }

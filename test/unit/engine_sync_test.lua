@@ -97,6 +97,53 @@ test("a start sends setVoiceType after setGrainSource and before voiceOn", funct
   assert_equal(#context.calls_named("setVoiceType"), 1, "once")
 end)
 
+-- #1391: resend_voice, the engine gate's repair of a voice (beside the
+-- start it repeats): a running voice gets a start's whole set again, in a
+-- start's order, and stays running; a stopped one gets voiceOff, its stop
+-- hooks, then its source, type and kept values, never a start
+test("resend_voice sends a running voice a start's whole set again, in a start's order, and it runs on (#1391)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  if S.voices[2].active then toggle_voice(2) end
+  context.clear_engine_calls()
+  toggle_voice(2)
+  local function names()
+    local list = {}
+    for _, call in ipairs(context.engine_calls) do
+      if call.args[1] == 1 then list[#list + 1] = call.name .. " " .. tostring(call.args[2]) end
+    end
+    return table.concat(list, "; ")
+  end
+  local start = names()
+  context.clear_engine_calls()
+  S.lib.engine_sync.resend_voice(2)
+  -- a running voice's sync sends its envelope times with its kept values
+  -- too (voiceOn resets them: both go after it again, as at a start)
+  local resent = names():gsub("setVoiceParam attackTime; setVoiceParam releaseTime; (setGrainParam arpOn)", "%1", 1)
+  assert_equal(resent, start, "the start's set, in its order, the own region with it")
+  assert_true(S.voices[2].active, "the voice runs on")
+  S.lib.engine_sync.resend_voice(0); S.lib.engine_sync.resend_voice(S.constants.NUM_VOICES + 1)
+end)
+
+test("resend_voice sends a stopped voice voiceOff, its stop hooks, its source, type and kept values, never a start (#1391)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  if S.voices[4].active then toggle_voice(4) end
+  local stopped = 0
+  S.register_voice_stop(function(voice) if voice == 4 then stopped = stopped + 1 end end)
+  context.clear_engine_calls()
+  S.lib.engine_sync.resend_voice(4)
+  local first = {}
+  for index, call in ipairs(context.engine_calls) do first[call.name] = first[call.name] or index end
+  assert_equal(first.voiceOff, 1, "voiceOff first")
+  assert_equal(context.engine_calls[1].args[1], 3, "voice 4's")
+  assert_equal(stopped, 1, "its stop hooks ran")
+  assert_true(first.setGrainSource > first.voiceOff and first.setVoiceType > first.setGrainSource, "then source, type")
+  assert_true((first.setGrainParam or 0) > first.setVoiceType, "then its kept values")
+  assert_equal(first.voiceOn, nil, "never a start")
+  assert_true(not S.voices[4].active, "the voice stays stopped")
+end)
+
 test("a start sends the source and every grain value before voiceOn, the voice-level values after", function()
   local context = load_strata(); finish_startup(context)
   local voices = local_value("voices")

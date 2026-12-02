@@ -907,6 +907,9 @@ return function(S)
     local function value(key, stored) return part_value(carried, voice_idx, key, stored) end
     local function stored(key) return voice.values[key] end
     forget_sent_voice_values(voice_idx)
+    -- what the engine may have missed is not what Lua recorded as sent: the
+    -- own region goes with the set, as at a start
+    S.lib.notes.forget_own_region_sent(voice_idx)
     M.send_grain_source(voice_idx)
     M.send_voice_type(voice_idx)
     send_parts(voice_idx, parts, "kept", carried)
