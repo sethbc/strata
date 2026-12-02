@@ -83,7 +83,7 @@ See [Tunings](../voices-and-grains.md#tunings).
 
 ## Factory sets
 
-K3 on **factory sets** opens a list of the sets that came with Strata: each a name and its version (`dusk  v1`). No set ships yet, so the list says `none`. While it is open the header reads `SETS` in place of the page's name.
+K3 on **factory sets** opens a list of the sets that came with Strata: each a name and its version (`tide  v1`). The sets, what a load changes and keeps, and what to try in each set are in [Factory Sets](../factory-sets.md); a copy of Strata that holds no set lists `none`. While it is open the header reads `SETS` in place of the page's name.
 
 - **E2** - move between the sets
 - **K3** - load the set under the cursor. While a scene of this session is not on disk the first K3 only shows `K3 again: drop unsaved`, and a second K3 within 2 seconds loads, as **load scenes** asks. While a set is still loading K3 only shows `loading`
@@ -93,4 +93,4 @@ A set changes the sound only: the voices, grains, effects, LFOs, macros, matrix,
 
 A load ends on the set's first scene: once its sound and scenes are in, the lowest-numbered scene it holds is recalled at once, with no fade and without waiting for **quantize actions**, so the voices that play are that scene's (voices it stops stop, voices you were playing that it does not run stop too) and the tempo becomes the one that scene holds. A set without scenes, or whose scenes cannot be read, recalls nothing, and your own scenes are never recalled by a load.
 
-The first time Strata starts on a fresh card, with no scenes of yours, it loads the set a release names for a first run, once, and starts by playing that set's first scene instead of voices 1 and 2 (if the set cannot load, voices 1 and 2 start as usual). No set ships yet, so for now nothing loads.
+The first time Strata starts on a fresh card, with no scenes of yours, it loads the set a release names for a first run, once, and starts by playing that set's first scene instead of voices 1 and 2 (if the set cannot load, voices 1 and 2 start as usual). That set is `tide`, which tours its scenes by itself: [Factory Sets](../factory-sets.md#the-first-run) says how to stop the tour and load another set. A copy of Strata that holds no set loads nothing.
