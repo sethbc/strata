@@ -973,6 +973,132 @@ test("an overdub of an empty slot that starts after its fallback is followed by 
   assert_true(S.lib.samples.is_bound(3), "bound: it holds audio")
 end)
 
+-- #1395: a take's "recording" report is its start, wherever it falls
+-- against the take's clocks: before its length (from the send) has run
+-- out, while its fallback waits, or after a settle (the fallback's, or a
+-- periodic 0 s report's). The take then records for its length from the
+-- report, and settles on its audio at "ended"
+local function late_report(context, slot, state)
+  local buffers = local_value("S").buffers
+  context.polls.fire("recordState", record_state_value(buffers[slot].records_sent, state, slot))
+end
+local function slot_report(context, slot, seconds)
+  local buffers = local_value("S").buffers
+  context.polls.fire("bufferState", context.polls.buffer_state_value(slot, buffers[slot].loads_sent, seconds))
+end
+
+test("a replace take whose recording report arrives while its fallback waits records its length from the report (#1395)", function()
+  local context = load_strata(); finish_startup(context); h.show_page("BUFFER")
+  local S = local_value("S")
+  local buffers = S.buffers
+  params:set("record_duration", 4)
+  record_buffer(1); slot_report(context, 1, 0)
+  context.clock.run_for(6)                          -- the 4 s timer has run out: the fallback waits until 9 s
+  assert_equal(S.lib.buffers.status(1), "finishing"); assert_equal(S.lib.record.clock_role(1), "fallback")
+  late_report(context, 1, 1)                        -- the engine starts now: it records until 10 s
+  local state = late_take_state(context, 1)
+  assert_equal(state.status, "recording", "the slot records again"); assert_equal(state.clock, "take")
+  assert_true(not state.free); assert_true(state.rec)
+  context.clock.run_for(1.5); slot_report(context, 1, 0)   -- a periodic 0 s report while it records
+  context.clock.run_for(1.7)                        -- 9.2 s: past the old fallback, the engine still records
+  state = late_take_state(context, 1)
+  assert_equal(state.status, "recording", "still recording at 9.2 s"); assert_true(not state.free)
+  context.clock.run_for(0.85)                       -- 10.05 s: its length from the report has run out
+  assert_equal(S.lib.buffers.status(1), "finishing"); assert_equal(S.lib.record.clock_role(1), "fallback")
+  slot_report(context, 1, 4); late_report(context, 1, 2)
+  state = late_take_state(context, 1)
+  assert_equal(state.status, "loaded"); assert_equal(buffers[1].name, "take 1")
+  assert_equal(buffers[1].path, scratch_take_path(1)); assert_equal(state.clock, nil); assert_equal(state.phase, nil)
+end)
+
+test("a dub of an empty slot whose recording report arrives while its fallback waits records its length from the report (#1395)", function()
+  local context = load_strata(); finish_startup(context); h.show_page("BUFFER")
+  local S = local_value("S")
+  local buffers = S.buffers
+  params:set("record_feedback", 50); params:set("record_duration", 4)
+  record_buffer(3)
+  context.clock.run_for(6)
+  assert_equal(S.lib.record.clock_role(3), "fallback", "its length ran out: the fallback waits")
+  late_report(context, 3, 1); slot_report(context, 3, 4)
+  local state = late_take_state(context, 3)
+  assert_equal(state.status, "dub"); assert_equal(state.clock, "take", "its length's timer runs from the report")
+  assert_true(state.dub); assert_true(state.head ~= nil)
+  context.clock.run_for(3.2)                        -- 9.2 s: past the old fallback, the engine still dubs
+  state = late_take_state(context, 3)
+  assert_equal(state.status, "dub", "still a dub at 9.2 s")
+  assert_true(buffers[3].path ~= scratch_take_path(3), "no scratch path before the engine has written it")
+  context.clock.run_for(0.8)
+  late_report(context, 3, 2)
+  state = late_take_state(context, 3)
+  assert_equal(state.status, "loaded"); assert_equal(buffers[3].name, "take 3")
+  assert_equal(buffers[3].path, scratch_take_path(3)); assert_equal(state.clock, nil)
+end)
+
+test("a replace take whose recording report comes before its length has run out records its length from the report (#1395)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  params:set("record_duration", 4)
+  record_buffer(1); slot_report(context, 1, 0)
+  context.clock.run_for(3)
+  late_report(context, 1, 1)                        -- the engine records from 3 s to 7 s
+  assert_equal(S.lib.record.clock_role(1), "take")
+  context.clock.run_for(2.5); slot_report(context, 1, 0)   -- 5.5 s: a periodic 0 s report
+  assert_equal(S.lib.buffers.status(1), "recording", "not finishing at 4 s, so the 0 s report settles nothing")
+  context.clock.run_for(1.55)                       -- 7.05 s
+  assert_equal(S.lib.buffers.status(1), "finishing")
+  slot_report(context, 1, 4)
+  assert_equal(S.lib.buffers.status(1), "loaded"); assert_equal(local_value("S").buffers[1].name, "take 1")
+end)
+
+test("a replace take settled empty by a periodic report follows its late recording report (#1395)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  local buffers = S.buffers
+  params:set("record_duration", 4)
+  record_buffer(1); slot_report(context, 1, 0)
+  context.clock.run_for(5.5); slot_report(context, 1, 0)   -- finishing since 4 s: the 0 s report settles it
+  assert_equal(S.lib.buffers.status(1), "empty"); assert_equal(S.lib.record.clock_role(1), nil)
+  late_report(context, 1, 1)
+  assert_equal(S.lib.buffers.status(1), "recording", "Lua follows the engine"); assert_true(not S.lib.buffers.is_free(1))
+  assert_equal(S.lib.record.clock_role(1), "take")
+  context.clock.run_for(2); slot_report(context, 1, 0)
+  assert_equal(S.lib.buffers.status(1), "recording", "a 0 s report while it records settles nothing")
+  context.clock.run_for(2.05); slot_report(context, 1, 4); late_report(context, 1, 2)
+  assert_equal(S.lib.buffers.status(1), "loaded"); assert_equal(buffers[1].name, "take 1")
+  assert_equal(S.lib.record.clock_role(1), nil)
+end)
+
+test("a stopped take's recording report while its fallback waits leaves the fallback as it is (#1395)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  params:set("record_duration", 4)
+  record_buffer(1); slot_report(context, 1, 0)
+  context.clock.run_for(1); record_buffer(1)        -- K3: the fallback waits until 6 s
+  context.clock.run_for(2); late_report(context, 1, 1)
+  assert_equal(S.lib.buffers.status(1), "finishing", "stopped: it finishes")
+  assert_equal(S.lib.record.clock_role(1), "fallback")
+  slot_report(context, 1, 0.2)
+  assert_equal(S.lib.buffers.status(1), "loaded", "its length settles it")
+end)
+
+test("a late report after a load or a clear sent while the take still waits changes nothing (#1395)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  params:set("record_duration", 4)
+  for slot = 1, 4 do record_buffer(slot); slot_report(context, slot, 0) end
+  context.clock.run_for(2)
+  load_buffer(1, "/tmp/a.wav"); clear_buffer(2)    -- while recording
+  context.clock.run_for(4)
+  load_buffer(3, "/tmp/c.wav"); clear_buffer(4)    -- while the fallback waits
+  for slot = 1, 4 do late_report(context, slot, 1) end
+  assert_equal(S.lib.buffers.status(1), "loading"); assert_equal(S.lib.buffers.status(3), "loading")
+  assert_equal(S.lib.buffers.status(2), "empty"); assert_equal(S.lib.buffers.status(4), "empty")
+  for slot = 1, 4 do
+    assert_equal(S.lib.record.state(slot), nil, "slot " .. slot .. ": no take")
+    assert_true(S.lib.record.clock_role(slot) ~= "take", "slot " .. slot .. ": no take timer")
+  end
+end)
+
 test("a late report after a load, a clear or a new recording changes nothing (#1382)", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
