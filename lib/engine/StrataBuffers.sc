@@ -295,9 +295,28 @@
     // per engine. The snapshot is an Event: path, its name (the key
     // snapshots and unremovedSnapshots hold, no file itself), paths, its
     // files' names (loadSnapshotPaths), and files, their SoundFiles while
-    // written. nil when it cannot be made, \busy while all are taken
-    openLoadSnapshot { arg index, load, channels, rate;
-        var live = areaState[\buffers][\snapshots], key, paths, files = List.new(2), created = false, opened = true;
+    // written. nil when it cannot be made, \busy while all are taken.
+    // interleaved (a standard slot's load of a stereo or multichannel
+    // file, whose check runs in its command): the check writes the played
+    // pair as it decodes it, interleaved, to one more file, the stage
+    // (loadSnapshotStagePath: stage, its SoundFile, stagePath), one write a
+    // chunk, and a routine splits it into the two mono files after the
+    // command (splitLoadSnapshot), so no command splits a whole file
+    openLoadSnapshot { arg index, load, channels, rate, interleaved = false;
+        var live = areaState[\buffers][\snapshots], key, paths, files = List.new(2), created = false, opened = true, stage, stagePath;
+        var open = { arg path, count;
+            var reserved, file;
+            if (opened) {
+                reserved = File(path, "wx");
+                if (reserved.isOpen) {
+                    if (created.not) { created = true; live.add(key) };
+                    reserved.close;
+                    file = SoundFile.openWrite(path, "WAV", "float", count, rate);
+                };
+                if (file.isNil) { opened = false };
+            };
+            file
+        };
         this.retryLoadSnapshotCleanup;
         if (live.size >= numBuffers) {
             ^if (live.size > areaState[\buffers][\unremovedSnapshots].size) { \busy }
@@ -306,25 +325,19 @@
         paths = this.loadSnapshotPaths(key, channels);
         try {
             File.mkdir(scratchDir);
-            paths.do({ arg path;
-                var reserved, file;
-                if (opened) {
-                    reserved = File(path, "wx");
-                    if (reserved.isOpen) {
-                        if (created.not) { created = true; live.add(key) };
-                        reserved.close;
-                        file = SoundFile.openWrite(path, "WAV", "float", 1, rate);
-                    };
-                    if (file.isNil) { opened = false } { files.add(file) };
-                };
-            });
+            paths.do({ arg path; open.(path, 1) !? { arg file; files.add(file) } });
+            if (interleaved and: { channels > 1 }) {
+                stagePath = this.loadSnapshotStagePath(key);
+                stage = open.(stagePath, 2);
+            };
         } { opened = false };
         if (opened.not) {
             files.do({ arg file; try { file.close } });
+            stage !? { try { stage.close } };
             if (created) { this.removeLoadSnapshot(key) };
             ^nil
         };
-        ^(path: key, paths: paths, files: files.asArray)
+        ^(path: key, paths: paths, files: files.asArray, stage: stage, stagePath: stagePath)
     }
 
     // A snapshot's files: its name and -L.part, then -R.part for a stereo
@@ -334,9 +347,13 @@
         ^["L", "R"].keep(channels.clip(1, 2)).collect({ arg side; key ++ "-" ++ side ++ ".part" })
     }
 
+    // An interleaved snapshot's stage (openLoadSnapshot): its name and -LR.part
+    loadSnapshotStagePath { arg key; ^key ++ "-LR.part" }
+
     // Close a snapshot's files still open for writing
     closeLoadSnapshot { arg snapshot;
         snapshot[\files].do({ arg file; if (file.isOpen) { file.close } });
+        snapshot[\stage] !? { arg stage; if (stage.isOpen) { stage.close } };
     }
 
     retryLoadSnapshotCleanup {
@@ -347,7 +364,7 @@
     // already gone counts), and the name stays accounted for until all are
     removeLoadSnapshot { arg path;
         var retry = areaState[\buffers][\unremovedSnapshots];
-        var gone = this.loadSnapshotPaths(path, 2).collect({ arg file;
+        var gone = (this.loadSnapshotPaths(path, 2) ++ [this.loadSnapshotStagePath(path)]).collect({ arg file;
             try { File.delete(file) or: { File.type(file) == \not_found } } { false }
         });
         if (gone.every(_ == true)) {
@@ -395,16 +412,63 @@
         });
     }
 
-    // Every file of a snapshot, closed and read back, holds the frames
-    checkedLoadSnapshot { arg snapshot, frames;
-        this.closeLoadSnapshot(snapshot);
-        snapshot[\paths].do({ arg path;
+    // Every file of a snapshot, closed and read back, holds the frames: an
+    // interleaved one's stage, until it is split (splitLoadSnapshot), else
+    // its mono files
+    checkedLoadSnapshot { arg snapshot, frames, split = false;
+        var stage = snapshot[\stage];
+        if (stage.notNil and: { split.not }) {
+            if (stage.isOpen) { stage.close };
+            ^this.checkedLoadFiles([snapshot[\stagePath]], frames)
+        };
+        snapshot[\files].do({ arg file; if (file.isOpen) { file.close } });
+        ^this.checkedLoadFiles(snapshot[\paths], frames)
+    }
+
+    checkedLoadFiles { arg paths, frames;
+        paths.do({ arg path;
             var info = SoundFile.openRead(path);
             if (info.isNil or: { protect { info.numFrames != frames } { info.close } }) {
                 Error("load snapshot is missing or short").throw;
             };
         });
         ^true
+    }
+
+    // In a routine (applyLoad): an interleaved snapshot's stage, which its
+    // load's command wrote and checked, read back a chunk at a time (a
+    // fresh array each read, freshReadArray) and split into its two mono
+    // files (writeLoadSnapshot), yielding after every chunk (yieldToCommands)
+    // so no command waits longer than one chunk's read, split and writes
+    // (#1388). Answers true once both files hold the frames
+    // (checkedLoadSnapshot), a String saying why it failed, or nil when
+    // keepGoing answers false after a chunk (the slot changed: it stops
+    // there). The stage goes with the snapshot (removeLoadSnapshot)
+    splitLoadSnapshot { arg snapshot, frames, keepGoing;
+        var stage = SoundFile.openRead(snapshot[\stagePath]), done = 0, chunk, decoded, result;
+        if (stage.isNil) { ^"cannot read load stage " ++ snapshot[\stagePath] };
+        result = try {
+            while { (done < frames) and: { result.isNil } } {
+                chunk = this.freshReadArray(loadCheckFrames.min(frames - done) * 2);
+                stage.readData(chunk);
+                decoded = chunk.size div: 2;
+                case
+                { decoded < 1 } { result = "load stage % is short".format(snapshot[\stagePath]) }
+                { this.writeLoadSnapshot(snapshot, chunk, decoded, true).not } { result = "cannot write load snapshot" }
+                {
+                    done = done + decoded;
+                    if (done < frames) {
+                        this.yieldToCommands(0);
+                        if (keepGoing.value.not) { result = \superseded };
+                    };
+                };
+            };
+            if (result.isNil) { this.checkedLoadSnapshot(snapshot, frames, true) } { result };
+        } { arg error;
+            "cannot split load stage % (%)".format(snapshot[\stagePath], error.tryPerform(\what) ? error.class.name)
+        };
+        try { stage.close };
+        ^if (result == \superseded) { nil } { result }
     }
 
     // Read up to bufferSeconds of a sound file into a slot (channel 0 to the
@@ -455,7 +519,9 @@
         frames = (file.numFrames - startFrame).min(slotFrames);
         damaged = "sound file " ++ path ++ " is damaged (it stops decoding early)";
         if (frames < 1) { file.close; ^failedLoad.("sound file " ++ path ++ " is empty") };
-        snapshot = this.openLoadSnapshot(index, load, file.numChannels, sampleRate);
+        // a file checked at once stages its played pair interleaved, so the
+        // command writes what it checked and splits nothing (#1388)
+        snapshot = this.openLoadSnapshot(index, load, file.numChannels, sampleRate, frames <= this.loadCheckAtOnceFrames);
         if (snapshot.isNil) { file.close; ^failedLoad.("cannot stage sound file " ++ path) };
         if (snapshot == \busy) { snapshot = nil };
         file.seek(startFrame, 0);
@@ -591,9 +657,16 @@
         bufferLoadFailedPoll.update(this.bufferLoadFailedValue(index, load, emptied));
     }
 
-    // snapshot: openLoadSnapshot's, its files checked (checkedLoadSnapshot)
+    // snapshot: openLoadSnapshot's, its files checked (checkedLoadSnapshot).
+    // An interleaved one (a standard slot's stereo load, its stage written
+    // and checked in the command) is split into its mono files in a routine
+    // beside the fade (splitLoadSnapshot, yielding after every chunk,
+    // #1388); the reads wait for both. A split that fails reports the load
+    // failed with the slot emptied, as a failed read does; one the slot
+    // changed during reports nothing.
     applyLoad { arg index, load, path, frames, sampleRate, snapshot, peaks, change;
         var readFailed, failWatcher, bufnums, paths = snapshot[\paths];
+        var split = snapshot[\stage].isNil, faded = false;
         var read = {
             // Preserve the emptied failure for a drive removed during the
             // fade. The original supplies no audio here: the server takes
@@ -646,13 +719,34 @@
         };
         if (change.isNil) {
             change = this.beginCheckedLoad(index, load);
+        } {
+            faded = true; // a deferred load has already faded and emptied the slot
+        };
+        if (split.not) {
+            fork({
+                var result = this.areaCall(\splitLoadSnapshot, snapshot, frames, { slotChanges[index] == change });
+                if ((result == true) and: { slotChanges[index] == change } and: { this.pastStop.not }) {
+                    split = true;
+                    if (faded) { read.value };
+                } {
+                    this.closeLoadSnapshot(snapshot);
+                    this.areaCall(\removeLoadSnapshot, snapshot[\path]);
+                    if (result.isString and: { slotChanges[index] == change } and: { this.pastStop.not }) {
+                        this.areaCall(\reportFailedLoadRead, index, load, change, result);
+                    };
+                };
+            }, SystemClock);
+        };
+        if (faded) { if (split) { read.value } } {
             this.afterSlotFade(index, change, {
                 buffersL[index].zero;
                 buffersR[index].zero;
-                read.value;
-            }, { this.areaCall(\removeLoadSnapshot, snapshot[\path]) });
-        } {
-            read.value; // a deferred load has already faded and emptied the slot
+                faded = true;
+                if (split) { read.value };
+            }, {
+                // a split still running sees the change and removes the snapshot itself
+                if (split) { this.areaCall(\removeLoadSnapshot, snapshot[\path]) }
+            });
         };
     }
 
