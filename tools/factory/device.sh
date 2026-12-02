@@ -210,9 +210,22 @@ check_new_folder() {
   parent=$(dirname -- "$1")
   [ -d "$parent" ] || die "no folder $parent to make the copy in; nothing was touched"
   parent=$(cd -P -- "$parent" && pwd -P)
-  trees=$(git -C "$repo" worktree list --porcelain | sed -n 's/^worktree //p') ||
-    die "could not list the repository's working trees to keep the copy out of them; nothing was touched"
-  [ -n "$trees" ] || trees=$repo
+  # in a repository, git must list its working trees (a failure refuses);
+  # with no repository around the script (an exported copy) there is none
+  # to protect but the script's own folder
+  inside=$(git -C "$repo" rev-parse --git-dir 2>&1) && inside=yes || {
+    case $inside in
+      *"not a git repository"*) inside=no ;;
+      *) die "could not tell whether $repo is a repository ($(printf '%s' "$inside" | head -n 1)); nothing was touched" ;;
+    esac
+  }
+  trees=$repo
+  if [ "$inside" = yes ]; then
+    listing=$(git -C "$repo" worktree list --porcelain 2>&1) ||
+      die "could not list the repository's working trees to keep the copy out of them ($(printf '%s' "$listing" | head -n 1)); nothing was touched"
+    trees=$(printf '%s\n' "$listing" | sed -n 's/^worktree //p')
+    [ -n "$trees" ] || die "git listed no working tree of the repository; nothing was touched"
+  fi
   while IFS= read -r tree <&3; do
     [ -d "$tree" ] || continue
     tree=$(cd -P -- "$tree" && pwd -P)

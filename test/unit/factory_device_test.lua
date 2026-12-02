@@ -102,9 +102,12 @@ local function fake_device(opts)
     "exit 0" }
   write_executable(bin .. "/rsync", rsync)
   write_executable(bin .. "/git", { "#!/bin/sh", logged[1],
+    -- a git that fails for the calls holding root/git-fails-on's text
+    "[ -f " .. shell_quote(root .. "/git-fails-on") .. " ] && case \" $* \" in *\"$(cat "
+      .. shell_quote(root .. "/git-fails-on") .. ")\"*) echo 'fatal: the fake git failed' >&2; exit 128 ;; esac",
     "case \" $* \" in *' archive '*) exec cat " .. shell_quote(root .. "/export.tar") .. " ;;",
-    -- the repository's working trees, from the real git (a read)
-    "  *' worktree list '*) exec " .. shell_quote(real_tool("git")) .. " \"$@\" ;; esac", "exit 1" })
+    -- the repository's working trees, from the real git (reads)
+    "  *' worktree list '* | *' rev-parse '*) exec " .. shell_quote(real_tool("git")) .. " \"$@\" ;; esac", "exit 1" })
   -- repl.py's stand-in: prints root/repl-answer (sclang's port:
   -- root/repl-answer-sc) and exits with root/repl-status (by default
   -- matron's answer to the clear, no script, and sclang's, no engine)
@@ -136,6 +139,7 @@ local function fake_device(opts)
   function device.rsync_fails_on(text) write_text(root .. "/rsync-fails-on", text) end
   function device.after_rsync(lines) write_text(root .. "/after-rsync.sh", table.concat(lines, "\n") .. "\n") end
   function device.ssh_reply_lost_on(text) write_text(root .. "/ssh-reply-lost-on", text) end
+  function device.git_fails_on(text) write_text(root .. "/git-fails-on", text) end
   -- a shell script run in the home folder before each remote command,
   -- the command as $1
   function device.before_remote(lines) write_text(root .. "/before-remote.sh", table.concat(lines, "\n") .. "\n") end
@@ -153,15 +157,27 @@ local function fake_device(opts)
   -- PATH with no STRATA_NORNS_HOST unless env names one, and a home folder
   -- of the fake workstation's own; returns its output (stdout and stderr)
   -- and its exit status
-  function device.run(args, env)
+  function device.run(args, env, script)
     local words = {}
     for i, word in ipairs(args) do words[i] = shell_quote(word) end
     local output = command_output("cd " .. shell_quote(root) .. " && env -u STRATA_NORNS_HOST "
       .. "PATH=" .. shell_quote(bin .. ":/usr/bin:/bin") .. " TMPDIR=" .. shell_quote(root)
       .. " HOME=" .. shell_quote(device.workstation_home) .. " " .. (env or "")
-      .. " /bin/sh " .. shell_quote(DEVICE) .. " " .. table.concat(words, " ") .. " 2>&1; echo \"exit=$?\"")
+      .. " /bin/sh " .. shell_quote(script or DEVICE) .. " " .. table.concat(words, " ") .. " 2>&1; echo \"exit=$?\"")
     local status = tonumber(output:match("exit=(%d+)%s*$"))
     return output:gsub("exit=%d+%s*$", ""), status
+  end
+  -- device.run for a refusal whose target folder must never be made (one in
+  -- the repository or another real folder): the folder is not there before,
+  -- ssh fails for the run (every copy needs ssh first, so a regressed check
+  -- still makes nothing), and the folder is not there after
+  function device.run_refused(args, folder)
+    assert_true(not exists(folder), folder .. " is not there before the run")
+    write_text(root .. "/ssh-fails", "")
+    local output, status = device.run(args)
+    os.remove(root .. "/ssh-fails")
+    assert_true(not exists(folder), folder .. " was made: " .. output)
+    return output, status
   end
   function device.calls()
     local lines = {}
@@ -416,7 +432,7 @@ test("mirror refuses an unsafe source and never runs rsync (#1324)", function()
   for _, case in ipairs(cases) do
     local output = command_output("cd " .. shell_quote(device.root) .. " && env -u STRATA_NORNS_HOST PATH="
       .. shell_quote(device.root .. "/bin:/usr/bin:/bin") .. " TMPDIR=" .. shell_quote(device.root)
-      .. " MIRROR_SOURCE=" .. shell_quote(case[2]) .. " /bin/sh " .. shell_quote(script) .. " " .. HOST
+      .. " HOME=" .. shell_quote(device.workstation_home) .. " MIRROR_SOURCE=" .. shell_quote(case[2]) .. " /bin/sh " .. shell_quote(script) .. " " .. HOST
       .. " push 2>&1; echo \"exit=$?\"")
     assert_true(output:find(case[3], 1, true) ~= nil, case[1] .. " refused: " .. output)
     assert_true(not output:find("exit=0", 1, true) and output:find("mirrored", 1, true) == nil, case[1] .. " ended the script: " .. output)
@@ -1017,28 +1033,23 @@ test("restore's copy holds every file it removed, at a new folder outside the re
   local value = confirm_value((device.run({ HOST, "restore", "--kept", "2026-11-30" })))
   -- refused before ssh: a copy folder in the repository, one already there, one with no parent
   mkdir(device.root .. "/taken")
-  for _, case in ipairs({ { repo .. "/strata-copy", "repository" }, { device.root .. "/taken", "already there" },
+  for _, case in ipairs({ { repo .. "/strata-copy", "working tree" }, { device.root .. "/taken/copy", "already there", device.root .. "/taken" },
       { device.root .. "/no/such/parent", "no folder" } }) do
     write_text(device.log, "")
-    local output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value, "--copy-to", case[1] })
+    local args = { HOST, "restore", "--kept", "2026-11-30", "--confirm", value, "--copy-to", case[3] or case[1] }
+    local output, status = device.run_refused(args, case[1])
     assert_true(status ~= 0 and output:find(case[2], 1, true) ~= nil, case[1] .. " refused: " .. output)
     assert_true(not device.reached(), case[1] .. ": before ssh")
   end
-  assert_true(not exists(repo .. "/strata-copy"), "nothing made in the repository")
   -- nor in any other working tree of the repository (#1363): the first
   -- `git worktree list` names is the main one
   local trees = command_output("git -C " .. shell_quote(repo) .. " worktree list --porcelain")
   for tree in trees:gmatch("worktree ([^\n]+)") do
     if tree ~= repo then
       write_text(device.log, "")
-      -- ssh fails for this run, so a run that passed the check could make
-      -- nothing in that tree (the check comes before ssh)
-      device.ssh_fails()
-      local output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value,
-        "--copy-to", tree .. "/strata-copy-test" })
-      os.remove(device.root .. "/ssh-fails")
+      local output, status = device.run_refused({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value,
+        "--copy-to", tree .. "/strata-copy-test" }, tree .. "/strata-copy-test")
       assert_true(status ~= 0 and output:find("working tree", 1, true) ~= nil, tree .. " refused: " .. output)
-      assert_true(not exists(tree .. "/strata-copy-test"), "nothing made in " .. tree)
       assert_true(device.first_call("ssh ") == nil, tree .. ": before ssh")
       break
     end
@@ -1056,6 +1067,46 @@ test("restore's copy holds every file it removed, at a new folder outside the re
   assert_equal(device.text("dust/data/strata/strata-01.pset"), "older", "the kept folder is back")
   assert_equal(table.concat(device.listing("dust/data/strata"), " "), "strata-01.pset", "and only it")
   assert_true(not device.has("dust/data/strata-kept-2026-11-30"))
+end)
+
+-- The working trees the copy is kept out of come from git: a git that fails
+-- inside the repository refuses, naming it; a helper with no repository
+-- around it (an exported copy) has no working tree but its own folder (#1359)
+test("restore refuses a copy folder when git cannot list the working trees", function()
+  local device = earlier_day()
+  local value = confirm_value((device.run({ HOST, "restore", "--kept", "2026-11-30" })))
+  device.git_fails_on("worktree list")
+  write_text(device.log, "")
+  local output, status = device.run_refused({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value,
+    "--copy-to", device.root .. "/copy" }, device.root .. "/copy")
+  assert_true(not device.reached(), "refused before ssh: " .. output)
+  local refusal = output:match("device%.sh: ([^\n]*working trees[^\n]*)") or ""
+  assert_true(status ~= 0 and refusal:find("the fake git failed", 1, true) ~= nil, "refused, naming git's failure: " .. output)
+  assert_equal(device.text("dust/data/strata/scenes.data"), "first run", "nothing removed")
+end)
+
+test("restore from an exported copy, with no repository, guards only the script's own folder", function()
+  local device = earlier_day()
+  local export = device.root .. "/export"
+  mkdir(export .. "/tools/factory")
+  os.execute("cp " .. shell_quote(DEVICE) .. " " .. shell_quote(REPL) .. " " .. shell_quote(export .. "/tools/factory/"))
+  local script = export .. "/tools/factory/device.sh"
+  assert_true(command_output("git -C " .. shell_quote(export) .. " rev-parse --git-dir 2>&1"):find("not a git repository", 1, true)
+    ~= nil, "the export is in no repository")
+  local value = confirm_value((device.run({ HOST, "restore", "--kept", "2026-11-30" }, nil, script)))
+  assert_true(value ~= nil)
+  write_text(device.log, "")
+  device.ssh_fails()
+  local output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value,
+    "--copy-to", export .. "/copy" }, nil, script)
+  os.remove(device.root .. "/ssh-fails")
+  assert_true(status ~= 0 and output:find("working tree", 1, true) ~= nil, "its own folder refused: " .. output)
+  assert_true(not exists(export .. "/copy"), "nothing made in it")
+  output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value,
+    "--copy-to", device.root .. "/copy" }, nil, script)
+  assert_equal(status, 0, "a copy elsewhere goes ahead: " .. output)
+  assert_equal(file_text(device.root .. "/copy/scenes.data"), "first run")
+  assert_equal(device.text("dust/data/strata/strata-01.pset"), "older")
 end)
 
 -- The case the guard is for: a session ended with the data set aside, and
