@@ -8,8 +8,9 @@
 # written into the repository. The device's user is we, and every path on
 # it is under one of three folders of its home: dust/code/strata,
 # dust/data/strata (with its kept copy dust/data/strata-kept-<date>) and
-# dust/audio/strata/factory. A path outside them is an error before ssh
-# runs, and the one recursive delete is mirror(), below. See
+# dust/audio/strata (its factory/ and save_latency.lua's save-latency/). A
+# path outside them is an error before ssh runs, and the one recursive
+# delete is mirror(), below. See
 # docs/notes/tools/factory-device.md.
 
 set -eu
@@ -22,6 +23,7 @@ usage: tools/factory/device.sh [<host>] <command> ...  (the host, else $STRATA_N
   pull <pset number> <out dir>      a PSET's files to <out dir>/data/, its audio to <out dir>/audio/
   run lua|sc [--wait <s>] <text>    a line to matron (5555) or sclang (5556), the reply printed
   run lua|sc [--wait <s>] --file <path>
+  take-saves <new dir>              save_latency.lua's WAVs copied to <new dir>, then removed from the device
   set-aside                         the script ended, dust/data/strata renamed to dust/data/strata-kept-<YYYY-MM-DD>
   restore                           the script ended, a first run's dust/data/strata removed, today's
                                     kept folder renamed back
@@ -67,9 +69,18 @@ CONTENT_LISTING='{ find . -mindepth 1 -type d -exec printf "dir %s\n" {} +;
 # Where an earlier day's restore copies dust/data/strata by default: a new
 # folder under this, named for the host and the time
 COPIES_FOLDER=strata-device-copies
+# sclang's answer to whether the engine is freed (Crone.engine is nil once
+# its deinit has run: norns' Script.clear only sends /engine/free), how
+# many times it is asked, a second apart, and how many times the data
+# folder is looked at, a second apart, for an engine write's .part
+ENGINE_MARK="strata-device: engine="
+ENGINE_TRIES=10
+PART_TRIES=5
+# test/hardware/save_latency.lua's saves (#1276), which take-saves empties
+SAVES_FOLDER=dust/audio/strata/save-latency
 
 is_command() {
-  case $1 in push | restart | pull | run | set-aside | restore) return 0 ;; esac
+  case $1 in push | restart | pull | run | take-saves | set-aside | restore) return 0 ;; esac
   return 1
 }
 
@@ -100,10 +111,11 @@ check_path() {
   case $1 in
     dust/code/strata | dust/code/strata/* | dust/data/strata | dust/data/strata/*) return 0 ;;
     dust/audio/strata/factory | dust/audio/strata/factory/*) return 0 ;;
+    dust/audio/strata/save-latency | dust/audio/strata/save-latency/*) return 0 ;;
     dust/data/strata-kept-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) return 0 ;;
     dust/data/strata-kept-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/*) return 0 ;;
   esac
-  die "refusing $1: outside the three folders (dust/code/strata, dust/data/strata and its kept copy, dust/audio/strata/factory)"
+  die "refusing $1: outside the three folders (dust/code/strata, dust/data/strata and its kept copy, dust/audio/strata/factory and save-latency)"
 }
 
 # A word quoted for the device's shell
@@ -177,11 +189,26 @@ check_local() {
   case $1 in *:*) die "refusing $1: a path holding a colon, which rsync reads as a host" ;; esac
 }
 
+# A folder on the workstation a copy from the device is made in, checked
+# before anything reaches the device: no colon, outside this checkout, new
+# (never a folder a run made before), in a folder that is there
+check_new_folder() {
+  check_local "$1"
+  [ ! -e "$1" ] && [ ! -L "$1" ] || die "$1 is already there: name a new folder; nothing was touched"
+  parent=$(dirname -- "$1")
+  [ -d "$parent" ] || die "no folder $parent to make the copy in; nothing was touched"
+  parent=$(cd -P -- "$parent" && pwd -P)
+  checkout=$(cd -P -- "$repo" && pwd -P)
+  case "$parent/" in
+    "$checkout"/*) die "$1 is inside the repository's checkout: name a folder outside it; nothing was touched" ;;
+  esac
+}
+
 # The running script ended through matron's REPL, so its cleanup writes into
 # the folder it was loaded from and nothing writes after: norns.script.clear()
 # and then matron's norns.state.name, which must be none. A REPL that does
 # not answer, or a script still loaded, ends the script before anything is
-# touched
+# touched. Then the engine settled (settle_engine, given $1)
 end_script() {
   answer=$(python3 "$here/repl.py" "$host" 5555 lua --wait "$CLEAR_SECONDS" --until "$CLEAR_MARK" \
     "--text=norns.script.clear(); print(\"strata-device: \" .. \"script=\" .. tostring(norns.state.name))" 2>&1) || true
@@ -191,6 +218,55 @@ end_script() {
     '') die "matron's REPL did not answer the clear within $CLEAR_SECONDS s; nothing was touched" ;;
     *) die "a script is still loaded after the clear ($loaded); nothing was touched" ;;
   esac
+  settle_engine "${1:-}"
+}
+
+# A by-hand removal of one file of dust/data/strata, as the maintainer types it
+removal_line() {
+  printf '  ssh %s "rm -- %s"\n' "we@$host" "$(q "dust/data/strata/$1")"
+}
+
+# norns' Script.clear frees the engine asynchronously (it sends
+# /engine/free to sclang, whose deinit runs after matron has answered), and
+# a peaks file the engine staged as a .part is renamed by its mover after
+# that: so before a rename or a listing, sclang's Crone.engine must be nil
+# (else the script ends, touching nothing), and dust/data/strata must hold
+# no .part: one that stays ends the script, named with its removal, when $1
+# is refuse-parts (set-aside), and is left to restore's listing otherwise,
+# which refuses it with the rest of what no first run writes
+settle_engine() {
+  tries=0
+  while :; do
+    answer=$(python3 "$here/repl.py" "$host" 5556 sc --wait 5 --until "$ENGINE_MARK" \
+      "--text=postln(\"strata-device: \" ++ \"engine=\" ++ Crone.engine.isNil)" 2>&1) || true
+    freed=$(printf '%s\n' "$answer" | sed -n "s/^$ENGINE_MARK//p" | tail -n 1)
+    [ "$freed" = true ] && break
+    tries=$((tries + 1))
+    [ "$tries" -lt "$ENGINE_TRIES" ] ||
+      die "sclang did not answer that the engine is freed (Crone.engine.isNil: ${freed:-no answer}); nothing was touched"
+    sleep 1
+  done
+  tries=0
+  while :; do
+    parts=$(remote 'if [ -d dust/data/strata ]; then cd dust/data/strata && find . -mindepth 1 -name "*.part" -print | sed "s|^\./||"; fi') ||
+      die "could not look for an engine write's .part in dust/data/strata; nothing was touched"
+    [ -n "$parts" ] || break
+    tries=$((tries + 1))
+    if [ "$tries" -ge "$PART_TRIES" ]; then
+      if [ "$1" != refuse-parts ]; then
+        echo "the engine is freed; dust/data/strata still holds an engine write's .part"
+        return 0
+      fi
+      {
+        echo "dust/data/strata still holds an engine write's .part, left by a write cut short; nothing was touched."
+        echo "Remove each by hand, then run the command again:"
+        printf '%s\n' "$parts" | while IFS= read -r part; do removal_line "$part"; done
+      } >&2
+      exit 1
+    fi
+    sleep 1
+  done
+  echo "the engine is freed, and no write of its is left in dust/data/strata"
 }
 
 # The sets an index.data lists, "<key> <version>" a line (data_files'
@@ -239,7 +315,8 @@ EOF
   tar -x -f "$work/export.tar" -C "$work/export"
   if [ -n "$drafts" ]; then
     mirror "$work/export" "we@$host:dust/code/strata" --checksum --exclude=/.git --exclude=/factory
-    mirror "$drafts" "we@$host:dust/code/strata/factory" --checksum
+    # a build's leftover .<key>.old or .<key>.new is no draft
+    mirror "$drafts" "we@$host:dust/code/strata/factory" --checksum --exclude='/.*'
   else
     mirror "$work/export" "we@$host:dust/code/strata" --checksum --exclude=/.git
   fi
@@ -278,11 +355,23 @@ pull() {
   nn=$(printf '%02d' "${number#0}")
   base="dust/data/strata/strata-$nn"
   files="$base.pset $base.scenes.data $base.macros.data $base.matrix.data $base.gestures.data $base.sequences.data
-    dust/data/strata/samples.data dust/data/strata/buffers.data dust/data/strata/performance_active.data"
-  for file in $files; do check_path "$file"; done
+    dust/data/strata/performance_active.data"
+  # the script writes these only on a change or at its cleanup, and pack
+  # takes a data folder without them (no samples: the defaults; no
+  # buffers.data: refused only for a PSET that loads audio)
+  optional="dust/data/strata/samples.data dust/data/strata/buffers.data"
+  for file in $files $optional; do check_path "$file"; done
   check_local "$out"
   if [ -e "$out/data" ] || [ -e "$out/audio" ]; then die "$out already holds data/ or audio/: pull into a new folder"; fi
+  present=$(remote "for f in $(for file in $optional; do printf '%s ' "$(q "$file")"; done); do if [ -f \"\$f\" ]; then printf '%s\\n' \"\$f\"; fi; done") ||
+    die "could not ask the device which of samples.data and buffers.data it holds"
   mkdir -p "$out/data" "$out/audio"
+  for file in $optional; do
+    case "$newline$present$newline" in
+      *"$newline$file$newline"*) files="$files $file" ;;
+      *) echo "no ${file##*/} on the device (the script has written none yet): pulled without it" ;;
+    esac
+  done
   for file in $files; do
     rsync -st -- "we@$host:$file" "$out/data/" || die "could not copy $file"
   done
@@ -340,6 +429,49 @@ run() {
   python3 "$here/repl.py" "$host" "$port" "$language" --wait "$wait" "$@"
 }
 
+# take-saves <new dir>: test/hardware/save_latency.lua's WAVs (in
+# SAVES_FOLDER, a folder only it writes) copied to a new folder on the
+# workstation, the copy checked, then each removed by name, and the folder
+# with rmdir: never a recursive delete. A .part (a save still written) or
+# anything but a WAV refuses, touching nothing
+take_saves() {
+  [ $# -eq 1 ] || usage
+  out=$1
+  check_new_folder "$out"
+  check_path "$SAVES_FOLDER"
+  names=$(remote "if [ -d $(q "$SAVES_FOLDER") ]; then cd $(q "$SAVES_FOLDER") && find . -mindepth 1 -print | sed 's|^\./||'; fi") ||
+    die "could not list $SAVES_FOLDER; nothing was touched"
+  [ -n "$names" ] || die "no WAV in $SAVES_FOLDER to take; nothing was touched"
+  wavs=""
+  while IFS= read -r name <&3; do
+    case $name in
+      */* | .* | *[!A-Za-z0-9._-]*) die "$SAVES_FOLDER holds $name, which no save names; nothing was touched" ;;
+      *.wav) check_path "$SAVES_FOLDER/$name"; wavs="$wavs $name" ;;
+      *) die "$SAVES_FOLDER holds $name, not a finished save (a .part is a save still written: wait for it); nothing was touched" ;;
+    esac
+  done 3<< EOF
+$names
+EOF
+  mkdir -- "$out" || die "could not make $out; nothing was touched"
+  for name in $wavs; do
+    rsync -st -- "we@$host:$SAVES_FOLDER/$name" "$out/" || die "could not copy $SAVES_FOLDER/$name to $out, so nothing was removed"
+  done
+  # the copies' cksums, compared again on the device in the removal's own command
+  # shellcheck disable=SC2086 # the names are checked words
+  sums=$(cd -- "$out" && cksum -- $wavs | LC_ALL=C sort) || die "could not read the copies in $out, so nothing was removed"
+  removal="set -e; now=\$(cd $(q "$SAVES_FOLDER") && cksum --$wavs | LC_ALL=C sort); [ \"\$now\" = $(q "$sums") ] || exit 3"
+  for name in $wavs; do removal="$removal; rm -f -- $(q "$SAVES_FOLDER/$name")"; done
+  removal="$removal; rmdir -- $(q "$SAVES_FOLDER") 2> /dev/null || true"
+  status=0
+  remote "$removal" || status=$?
+  case $status in
+    0) ;;
+    3) die "a WAV in $SAVES_FOLDER differs from its copy in $out, so nothing was removed" ;;
+    *) die "the removal in $SAVES_FOLDER failed (exit $status): the copies are in $out; list the folder before taking again" ;;
+  esac
+  echo "took save_latency.lua's WAVs to $out:$(printf ' %s' $wavs)"
+}
+
 # The kept folders on the device, a line each
 kept_folders() {
   remote 'for k in dust/data/strata-kept-*; do if [ -e "$k" ]; then printf "%s\n" "$k"; fi; done'
@@ -355,7 +487,7 @@ set_aside() {
   [ -z "$found" ] || die "a kept folder exists already: $found (restore it first)"
   there=$(remote_folder dust/data/strata) || exit 1
   [ "$there" = yes ] || die "no dust/data/strata to set aside"
-  end_script
+  end_script refuse-parts
   remote "if [ -e $(q "$kept") ]; then exit 1; fi; mv -- dust/data/strata $(q "$kept")" ||
     die "could not rename dust/data/strata to $kept; nothing was set aside"
   echo "dust/data/strata set aside as $kept; run restore before the session ends"
@@ -390,21 +522,6 @@ first_run_entry() {
     [ "$name" = "$allowed_name" ] && return 0
   done
   return 1
-}
-
-# The copy folder an earlier day's restore makes (copy_dir), checked before
-# anything reaches the device: on the workstation, outside this checkout,
-# new (never a folder a run made before), in a folder that is there
-check_copy_dir() {
-  check_local "$copy_dir"
-  [ ! -e "$copy_dir" ] && [ ! -L "$copy_dir" ] || die "$copy_dir is already there: name a new folder; nothing was touched"
-  parent=$(dirname -- "$copy_dir")
-  [ -d "$parent" ] || die "no folder $parent to make the copy in; nothing was touched"
-  parent=$(cd -P -- "$parent" && pwd -P)
-  checkout=$(cd -P -- "$repo" && pwd -P)
-  case "$parent/" in
-    "$checkout"/*) die "$copy_dir is inside the repository's checkout: name a folder outside it; nothing was touched" ;;
-  esac
 }
 
 # dust/data/strata's contents (CONTENT_LISTING), or nothing when it is not
@@ -461,7 +578,7 @@ restore() {
   if [ -n "$copy_dir" ] && [ -z "$confirm" ]; then usage; fi
   case $confirm in *[!0-9]*) die "not a value from restore --kept's listing: $confirm" ;; esac
   if [ -n "$named" ]; then check_date "$named"; fi
-  if [ -n "$copy_dir" ]; then check_copy_dir; fi
+  if [ -n "$copy_dir" ]; then check_new_folder "$copy_dir"; fi
   kept=""
   found=$(kept_folders) || die "could not list the kept folders on the device; nothing was touched"
   [ -n "$found" ] || die "nothing was set aside: no dust/data/strata-kept-* folder"
@@ -488,9 +605,18 @@ restore() {
     present=yes
     listing=$(printf '%s\n' "$listing" | sed '1d')
     extra=""
+    leftovers=""
+    others=""
     while IFS= read -r entry <&3; do
       [ -n "$entry" ] || continue
-      first_run_entry "$entry" || extra="$extra  ${entry#* }$newline"
+      first_run_entry "$entry" && continue
+      extra="$extra  ${entry#* }$newline"
+      # what this session leaves that the helper knows: an interrupted
+      # preset_reload's PSET 97 to 99 and its side files, an engine write's .part
+      case $entry in
+        "f strata-9"[789].* | "f "*.part) leftovers="$leftovers${entry#* }$newline" ;;
+        *) others="$others  ${entry#* }$newline" ;;
+      esac
     done 3<< EOF
 $listing
 EOF
@@ -501,6 +627,20 @@ EOF
         printf '%s\n' "$listing" | sed 's/^[a-z] /  /'
         echo "Not a first run's:"
         printf '%s' "$extra"
+        if [ -n "$earlier" ]; then
+          echo "These may be the player's own, written since $date: nothing here removes them. Copy dust/data/strata"
+          echo "off the device (rsync -rt we@$host:dust/data/strata/ <new dir>/) and settle them by hand before restoring."
+        else
+          if [ -n "$leftovers" ]; then
+            echo "Left by this session (an interrupted preset_reload's PSET 97 to 99, an engine write's .part): remove each by hand, then run restore again:"
+            printf '%s' "$leftovers" | while IFS= read -r name; do removal_line "$name"; done
+          fi
+          if [ -n "$others" ]; then
+            echo "Not left by anything this helper knows (a PSET saved during the session?): copy each off the device first"
+            echo "(rsync -t we@$host:dust/data/strata/<name> <dir>/), then remove it by hand and run restore again:"
+            printf '%s' "$others"
+          fi
+        fi
       } >&2
       exit 1
     fi
@@ -525,7 +665,7 @@ EOF
         copies="${HOME:?}/$COPIES_FOLDER"
         mkdir -p -- "$copies" || die "could not make $copies; nothing was touched"
         copy_dir="$copies/$host-$(date +%Y-%m-%d-%H%M%S)"
-        check_copy_dir
+        check_new_folder "$copy_dir"
       fi
       copy_data
       guard="; now=\$(cd dust/data/strata && $CONTENT_LISTING); [ \"\$now\" = $(q "$contents") ] || exit 3"
@@ -561,7 +701,21 @@ EOF
       restore_failed "dust/data/strata still holds files that are not a first run's (written since the listing?):$newline$left"
     fi
   fi
-  remote "if [ -e dust/data/strata ]; then exit 1; fi; mv -- $(q "$kept") dust/data/strata" ||
+  rename_status=0
+  remote "if [ -e dust/data/strata ]; then exit 1; fi; mv -- $(q "$kept") dust/data/strata" || rename_status=$?
+  if [ "$rename_status" -eq 255 ]; then
+    # the connection dropped: the rename may have gone through, its reply lost
+    state=$(remote "if [ -e $(q "$kept") ]; then echo kept; elif [ -d dust/data/strata ]; then echo restored; fi" 2> /dev/null) || state=""
+    case $state in
+      restored)
+        echo "the connection dropped as $kept was renamed back, but the rename went through: $kept renamed back to dust/data/strata"
+        return 0
+        ;;
+      kept) restore_failed "the connection dropped before $kept was renamed back" ;;
+      *) restore_failed "the connection dropped during the rename back, and the device could not be asked again: if $kept is gone and dust/data/strata is there, the restore is done" ;;
+    esac
+  fi
+  [ "$rename_status" -eq 0 ] ||
     restore_failed "could not rename $kept back to dust/data/strata (is there a dust/data/strata again?)"
   echo "$kept renamed back to dust/data/strata"
 }
@@ -573,5 +727,6 @@ case $command in
   run) run "$@" ;;
   set-aside) set_aside "$@" ;;
   restore) restore "$@" ;;
+  take-saves) take_saves "$@" ;;
   *) usage ;;
 esac

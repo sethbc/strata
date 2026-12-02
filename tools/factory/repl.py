@@ -9,8 +9,9 @@ docs/notes/tools/factory-device.md). A norns serves matron's REPL on port
 bus.sp.nanomsg.org, whose text messages go to the process's standard input
 and whose output comes back as text messages. This client makes the
 handshake, sends one text frame and prints every text frame that comes
-back within --wait seconds (2 by default), or until a line starting with
---until's text has come (exit 3 when it never does). Python's standard
+back within --wait seconds (2 by default), or until a whole line (its
+newline come) starting with --until's text has come (exit 3 when it never
+does). Python's standard
 library only.
 
 matron reads a line at a time (4096 bytes at most) and runs each line that
@@ -70,6 +71,12 @@ def lua_file_lines(path):
     lines.append("strata_file_parts, strata_file = nil, assert(load(table.concat(strata_file_parts), "
                  + name + "))()")
     return "\n".join(lines)
+
+
+def has_line(received, start):
+    """Whether received holds a whole line (its newline come) starting with
+    start: a frame can end inside a line, whose rest comes in the next."""
+    return any(line.startswith(start) for line in received.split("\n")[:-1])
 
 
 def read_exactly(sock, count):
@@ -160,7 +167,7 @@ def main():
     parser.add_argument("port", type=int)
     parser.add_argument("language", choices=["lua", "sc"])
     parser.add_argument("--wait", type=float, default=2.0, help="seconds to print the replies for")
-    parser.add_argument("--until", help="stop at the first reply line starting with this text; exit 3 without one")
+    parser.add_argument("--until", help="stop at the first whole reply line starting with this text; exit 3 without one")
     what = parser.add_mutually_exclusive_group(required=True)
     what.add_argument("--text")
     what.add_argument("--file")
@@ -183,7 +190,7 @@ def main():
         deadline = time.monotonic() + args.wait
         message = b""
         received = ""
-        while not (args.until and any(line.startswith(args.until) for line in received.splitlines())):
+        while not (args.until and has_line(received, args.until)):
             left = deadline - time.monotonic()
             if left <= 0:
                 break
@@ -212,7 +219,7 @@ def main():
         except OSError:
             pass
         sock.close()
-    if args.until and not any(line.startswith(args.until) for line in received.splitlines()):
+    if args.until and not has_line(received, args.until):
         return UNTIL_MISSED
     return 0
 

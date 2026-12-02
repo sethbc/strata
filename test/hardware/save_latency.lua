@@ -1,5 +1,10 @@
 -- Run from Maiden's matron REPL with Strata playing. See the device protocol
--- in docs/notes/engine/files.md. Each writer makes one normal user WAV.
+-- in docs/notes/engine/files.md. Each writer makes one normal user WAV, in
+-- a folder of its own, dust/audio/strata/save-latency/ (under the name the
+-- script gives a save), which tools/factory/device.sh take-saves copies to
+-- the workstation for the PCM hash step and then empties, file by file.
+local SAVES_FOLDER = "strata/save-latency/"  -- under _path.audio
+
 return function(writers)
   assert(writers == 1 or writers == 2 or writers == 3 or writers == 4, "choose 1 to 4 writers")
   -- Read the running script's actual pending receipts without adding a
@@ -33,12 +38,22 @@ return function(writers)
     local ok, problem = xpcall(function()
       _norns.audio_get_xrun_count()  -- reset matron's counter for this trial
       local last = util.time()
-      for slot = 1, writers do
-        starts[slot] = util.time()
-        lengths[slot] = S.buffers[slot].seconds
-        assert(save_buffer(slot), "save refused in slot " .. slot)
-        paths[slot] = S.buffers[slot].pending_saves[1].path
+      -- the saves' names, moved into SAVES_FOLDER for these saves only (the
+      -- engine makes the folder); _G's, as the script's own save calls it
+      local save_path = _G.buffer_save_path
+      _G.buffer_save_path = function(...)
+        return _G._path.audio .. SAVES_FOLDER .. save_path(...):match("[^/]+$")
       end
+      local sent_all, refusal = pcall(function()
+        for slot = 1, writers do
+          starts[slot] = util.time()
+          lengths[slot] = S.buffers[slot].seconds
+          assert(save_buffer(slot), "save refused in slot " .. slot)
+          paths[slot] = S.buffers[slot].pending_saves[1].path
+        end
+      end)
+      _G.buffer_save_path = save_path
+      if not sent_all then error(refusal, 0) end
       while pending > 0 do
         local now = util.time()
         max_gap = math.max(max_gap, now - last)
