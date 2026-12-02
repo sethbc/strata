@@ -463,6 +463,102 @@ test("a backup never replaces an earlier one", function()
   assert_equal(file_text(path), "fifth", "the file itself is untouched")
 end)
 
+-- #1385 (the ruling): with every name taken by a file, a set-aside that may
+-- give way (a load's backup of the live scenes) drops one backup, the one
+-- whose loss costs least: the oldest copy of another kept file or of the
+-- file set aside, else the oldest (.bak, the names filling in order). The
+-- later names move down one, so .bak stays the oldest, and the file lands
+-- as .bak.9, through the temporary <file><suffix>.part
+local function backup_of(path, number) return path .. ".bak" .. (number > 1 and ("." .. number) or "") end
+local function fill_nine(path, texts)
+  for number = 1, 9 do write_text(backup_of(path, number), texts[number] or ("backup " .. number)) end
+end
+local function nine_texts(path)
+  local texts = {}
+  for number = 1, 9 do texts[number] = file_text(backup_of(path, number)) end
+  return table.concat(texts, "|")
+end
+
+test("with every name taken, a set-aside that may give way drops the oldest backup (#1385)", function()
+  local context = load_strata()
+  local data_files = local_value("S").lib.data_files
+  local path = context.data_dir .. "g.data"
+  fill_nine(path, {})
+  write_text(path, "live")
+  local moved, problem, gave_way = data_files.set_aside(path, ".bak", true)
+  assert_equal(problem, nil)
+  assert_equal(moved, backup_of(path, 9), "the newest name")
+  assert_equal(type(gave_way), "table", "what gave way is reported")
+  assert_equal(gave_way.name, backup_of(path, 1)); assert_equal(gave_way.reason, "oldest")
+  assert_equal(nine_texts(path), "backup 2|backup 3|backup 4|backup 5|backup 6|backup 7|backup 8|backup 9|live",
+    "the oldest gone, the rest one down, the file last")
+  assert_true(not util.file_exists(path), "moved, not copied")
+  assert_true(not util.file_exists(backup_of(path, 1) .. ".part"), "no temporary left")
+  write_text(path, "live 2")
+  assert_equal(data_files.set_aside(path, ".bak", true), backup_of(path, 9))
+  assert_equal(nine_texts(path), "backup 3|backup 4|backup 5|backup 6|backup 7|backup 8|backup 9|live|live 2",
+    "the next oldest goes next")
+end)
+
+test("with every name taken, a copy gives way before the oldest (#1385)", function()
+  local context = load_strata()
+  local data_files = local_value("S").lib.data_files
+  local path = context.data_dir .. "d.data"
+  -- .bak.4 and .bak.7 hold the same bytes: the older copy goes
+  fill_nine(path, { [4] = "same", [7] = "same" })
+  write_text(path, "live")
+  local moved, _, gave_way = data_files.set_aside(path, ".bak", true)
+  assert_equal(moved, backup_of(path, 9))
+  assert_equal(gave_way.name, backup_of(path, 4)); assert_equal(gave_way.reason, "copy")
+  assert_equal(nine_texts(path), "backup 1|backup 2|backup 3|backup 5|backup 6|same|backup 8|backup 9|live",
+    "the copy at .bak.4 gone, the names after it one down")
+  -- .bak.3 holds the file set aside: it goes
+  fill_nine(path, { [3] = "live again" })
+  write_text(path, "live again")
+  moved, _, gave_way = data_files.set_aside(path, ".bak", true)
+  assert_equal(gave_way.name, backup_of(path, 3)); assert_equal(gave_way.reason, "copy")
+  assert_equal(nine_texts(path),
+    "backup 1|backup 2|backup 4|backup 5|backup 6|backup 7|backup 8|backup 9|live again")
+end)
+
+test("a set-aside that may give way drops nothing while a name is free, and no folder (#1385)", function()
+  local context = load_strata()
+  local data_files = local_value("S").lib.data_files
+  local path = context.data_dir .. "f.data"
+  fill_nine(path, {})
+  os.remove(backup_of(path, 5))
+  write_text(path, "live")
+  local moved, _, gave_way = data_files.set_aside(path, ".bak", true)
+  assert_equal(moved, backup_of(path, 5), "the free name"); assert_equal(gave_way, nil, "nothing gave way")
+  -- nine folders: no file to give way, refused as before
+  local folders = context.data_dir .. "folders.data"
+  for number = 1, 9 do os.execute("mkdir -p " .. h.shell_quote(backup_of(folders, number))) end
+  write_text(folders, "live")
+  local none, problem = data_files.set_aside(folders, ".bak", true)
+  assert_equal(none, nil); assert_equal(problem, "every backup name is taken")
+  assert_equal(file_text(folders), "live", "the file in place")
+end)
+
+test("a give-way whose move of the file fails leaves all nine and the file as they were (#1385)", function()
+  local context = load_strata()
+  local data_files = local_value("S").lib.data_files
+  local path = context.data_dir .. "w.data"
+  fill_nine(path, {})
+  write_text(path, "live")
+  local before = nine_texts(path)
+  local real_rename = os.rename
+  os.rename = function(from, to)
+    if to == backup_of(path, 1) .. ".part" then return nil, "refused" end
+    return real_rename(from, to)
+  end
+  local ok, moved, problem, gave_way = pcall(data_files.set_aside, path, ".bak", true)
+  os.rename = real_rename
+  assert_true(ok, tostring(moved))
+  assert_equal(moved, nil); assert_equal(problem, "refused"); assert_equal(gave_way, nil)
+  assert_equal(nine_texts(path), before, "all nine as they were")
+  assert_equal(file_text(path), "live", "the file in place")
+end)
+
 test("setting a file aside skips unreadable backups, directories and dangling links (#1072)", function()
   local context = load_strata()
   local data_files = local_value("S").lib.data_files
