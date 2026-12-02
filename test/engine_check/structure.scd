@@ -205,7 +205,7 @@ var checkReplyFlood = {
 // port.)
 var buildThrough = { arg drop;
     var real = server.addr, units = List.new, standIn, target;
-    var pass = { arg msgs; var kept = msgs.reject({ arg msg; drop.(msg) }); units.add(msgs); kept };
+    var pass = { arg msgs; var kept = msgs.reject({ arg msg; drop.(msg, msgs) }); units.add(msgs); kept };
     standIn = (addr: real.addr, port: real.port, hostname: real.hostname, socket: real.socket, isLocal: real.isLocal,
         hasBundle: false,
         sendMsg: { arg self ... msg; if (pass.([msg]).notEmpty) { real.sendMsg(*msg) } },
@@ -235,13 +235,16 @@ var isStageOf = { arg msg, voice;
 // its place (the tail of its mix group, under the node the engine holds),
 // with one line (counted in areaState[\persistent][\restarted])
 var checkStartRecovers = {
-    var dropped = 0, writers = 0, built = buildThrough.({ arg msg;
+    var dropped = 0, writers = 0, wholeUnit, built = buildThrough.({ arg msg, unit;
         // (the first of each only: the check's own sends go through) the
-        // sixth voice's stage, and the third ring writer, which goes back
-        // before the fourth, at the tail of voiceGroup as it was
+        // sixth voice's stage, the third ring writer, which goes back
+        // before the fourth, at the tail of voiceGroup as it was, and the
+        // third voice's whole bundle, its mix group and its stage
         ((dropped == 0) and: { isStageOf.(msg, 5) } and: { dropped = 1; true })
         or: { (commandOf.(msg) == \s_new) and: { msg[1].asString == "strataRingWrite" }
             and: { writers = writers + 1; writers == 3 } }
+        or: { (wholeUnit.isNil or: { wholeUnit === unit }) and: { unit.any({ arg each; isStageOf.(each, 2) }) }
+            and: { wholeUnit = unit; true } }
     }), target = built[0], units = built[1];
     var withheld = units.any({ arg unit; unit.any({ arg msg; isStageOf.(msg, 5) }) });
     var stage = target.synths[target.voiceMixKey(5)], group = target.voiceMixGroup(5), children, restarted, ringOrder;
@@ -254,7 +257,18 @@ var checkStartRecovers = {
             withheld, children, stage !? _.nodeID));
     check.(ringOrder == target.ringWriterKeys.collect({ arg key; target.synths[key] !? _.nodeID }),
         "structure: a ring writer withheld at the engine's start is started again in its place among the others (#1386; voiceGroup's writers %)".format(ringOrder));
-    check.((restarted !? { restarted[\count] == 2 and: { restarted[\line].find(stage.nodeID.asString).notNil } }) == true,
+    // the third voice's group and stage: both back, the group between the
+    // second's and the fourth's, sent again as one bundle (#1386's review)
+    {
+        var groups = target.areaState[\mix][\mixGroups].collect(_.nodeID), held = childrenOf.(target.voiceMixGroup(2));
+        var order = childrenOf.(target.processGroup).collect(_[0]).select({ arg id; groups.includes(id) });
+        var again = units.select({ arg unit; unit.any({ arg each; (commandOf.(each) == \g_new) and: { each[1] == groups[2] } }) });
+        check.((order == groups) and: { held == [[target.synths[target.voiceMixKey(2)].nodeID, \strataVoiceMix]] }
+            and: { again.size == 2 } and: { again.last.any({ arg each; isStageOf.(each, 2) }) },
+            "structure: a mix group and its stage withheld at the engine's start are started again in their place, in one bundle (#1386; mix groups %, the group holds %, bundles naming the group %)".format(
+                order, held, again.collect({ arg unit; unit.collect({ arg each; commandOf.(each) }) })));
+    }.value;
+    check.((restarted !? { restarted[\count] == 4 and: { restarted[\line].find(stage.nodeID.asString).notNil } }) == true,
         "structure: the start's check posts one line for each node it started again (#1386; %)".format(restarted));
     h.freeEngine(target);
     h.teardownSync("free engine after a withheld stage");
