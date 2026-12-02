@@ -200,18 +200,28 @@ check_local() {
 }
 
 # A folder on the workstation a copy from the device is made in, checked
-# before anything reaches the device: no colon, outside this checkout, new
-# (never a folder a run made before), in a folder that is there
+# before anything reaches the device: no colon, outside every working tree
+# of the repository (git worktree list: the main checkout and each worktree,
+# physical paths), new (never a folder a run made before), in a folder that
+# is there
 check_new_folder() {
   check_local "$1"
   [ ! -e "$1" ] && [ ! -L "$1" ] || die "$1 is already there: name a new folder; nothing was touched"
   parent=$(dirname -- "$1")
   [ -d "$parent" ] || die "no folder $parent to make the copy in; nothing was touched"
   parent=$(cd -P -- "$parent" && pwd -P)
-  checkout=$(cd -P -- "$repo" && pwd -P)
-  case "$parent/" in
-    "$checkout"/*) die "$1 is inside the repository's checkout: name a folder outside it; nothing was touched" ;;
-  esac
+  trees=$(git -C "$repo" worktree list --porcelain | sed -n 's/^worktree //p') ||
+    die "could not list the repository's working trees to keep the copy out of them; nothing was touched"
+  [ -n "$trees" ] || trees=$repo
+  while IFS= read -r tree <&3; do
+    [ -d "$tree" ] || continue
+    tree=$(cd -P -- "$tree" && pwd -P)
+    case "$parent/" in
+      "$tree"/*) die "$1 is inside a working tree of the repository ($tree): name a folder outside it; nothing was touched" ;;
+    esac
+  done 3<< EOF
+$trees
+EOF
 }
 
 # The running script ended through matron's REPL, so its cleanup writes into
@@ -470,7 +480,16 @@ take_saves() {
     case $name in
       */* | .* | *[!A-Za-z0-9._-]*) die "$SAVES_FOLDER holds $name, which no save names; nothing was touched" ;;
       *.wav) check_path "$SAVES_FOLDER/$name"; wavs="$wavs $name" ;;
-      *) die "$SAVES_FOLDER holds $name, not a finished save (a .part is a save still written: wait for it); nothing was touched" ;;
+      *.part)
+        {
+          echo "device.sh: $SAVES_FOLDER holds $name, a save still written or left by one cut short; nothing was touched."
+          echo "Wait for a running save to end; a crashed one's is never swept (the engine sweeps only audio/strata/ itself"
+          echo "and its scratch folder): remove it by hand, then take again:"
+          printf '  ssh %s "rm -- %s"\n' "we@$host" "$(q "$SAVES_FOLDER/$name")"
+        } >&2
+        exit 1
+        ;;
+      *) die "$SAVES_FOLDER holds $name, not a finished save; nothing was touched" ;;
     esac
   done 3<< EOF
 $names
@@ -484,15 +503,20 @@ EOF
   sums=$(cd -- "$out" && cksum -- $wavs | LC_ALL=C sort) || die "could not read the copies in $out, so nothing was removed"
   removal="set -e; now=\$(cd $(q "$SAVES_FOLDER") && cksum --$wavs | LC_ALL=C sort); [ \"\$now\" = $(q "$sums") ] || exit 3"
   for name in $wavs; do removal="$removal; rm -f -- $(q "$SAVES_FOLDER/$name")"; done
-  removal="$removal; rmdir -- $(q "$SAVES_FOLDER") 2> /dev/null || true"
+  # what arrived after the copy stays, and is named
+  removal="$removal; if ! rmdir -- $(q "$SAVES_FOLDER") 2> /dev/null; then cd $(q "$SAVES_FOLDER") && find . -mindepth 1 -print | sed 's|^\\./||'; fi"
   status=0
-  remote "$removal" || status=$?
+  left=$(remote "$removal") || status=$?
   case $status in
     0) ;;
     3) die "a WAV in $SAVES_FOLDER differs from its copy in $out, so nothing was removed" ;;
     *) die "the removal in $SAVES_FOLDER failed (exit $status): the copies are in $out; list the folder before taking again" ;;
   esac
   echo "took save_latency.lua's WAVs to $out:$(printf ' %s' $wavs)"
+  if [ -n "$left" ]; then
+    echo "left on the device in $SAVES_FOLDER (arrived after the copy; take again for them):"
+    printf '%s\n' "$left" | sed 's/^/  /'
+  fi
 }
 
 # The kept folders on the device, a line each
@@ -514,6 +538,7 @@ set_aside() {
   remote "if [ -e $(q "$kept") ]; then exit 1; fi; mv -- dust/data/strata $(q "$kept")" ||
     die "could not rename dust/data/strata to $kept; nothing was set aside"
   echo "dust/data/strata set aside as $kept; run restore before the session ends"
+  echo "the preset reload measurement takes this folder's name: strata_file(<scenes>, \"${kept##*/}\")"
 }
 
 # A date as set-aside names a kept folder: YYYY-MM-DD
@@ -529,6 +554,7 @@ check_date() {
 # that the kept folder still holds the data set aside
 restore_failed() {
   printf 'device.sh: restore stopped: %s\n%s still holds the data set aside; run restore again.\n' "$1" "$kept" >&2
+  if [ -n "${copied_to:-}" ]; then printf 'The copy of dust/data/strata is at %s.\n' "$copied_to" >&2; fi
   exit 1
 }
 
@@ -565,6 +591,7 @@ copy_data() {
     die "could not read the copy at $copy_dir, so nothing was removed; $kept still holds the data set aside"
   [ "$copied" = "$contents" ] ||
     die "the copy at $copy_dir differs from dust/data/strata, so nothing was removed; $kept still holds the data set aside"
+  copied_to=$copy_dir
   echo "copied dust/data/strata to $copy_dir (every file checked)"
 }
 
