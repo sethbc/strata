@@ -1285,6 +1285,48 @@ for _, case in ipairs({
   end)
 end
 
+-- #1379: an extra note the engine starts while its slot reads 0 s is a
+-- reader with no valid length (slotGrainReader's validFrames 0), and its
+-- scan waits for one: its pass starts when the length arrives. A one-shot
+-- extra note struck in each gap over the 2 s slot at scan 1, the own reader
+-- live from before it (#1368): held through 2.2 s of gap, longer than a
+-- pass at the old length; then 2 s arrive (the load's report; a load after
+-- the clear; the take's length, as lib/record.lua writes it) and the note
+-- ends one pass, 2 s, after their arrival
+for _, case in ipairs({
+  {name = "a load's gap", gap = function(context)
+    load_buffer(1, context.audio_dir .. "loop.wav")
+    report(context, 1, 0)
+  end, back = function(context) report(context, 1, 2) end},
+  {name = "a clear", gap = function() clear_buffer(1) end,
+    back = function(context) settle_load(context, 1, context.audio_dir .. "loop.wav", 2) end},
+  {name = "a replace take", gap = function() record_buffer(1) end, back = function()
+    local S = local_value("S")
+    S.buffers[1].seconds = 2
+    S.lib.scan.slot_length_changed(1)
+  end},
+}) do
+  test("a one-shot extra note struck in " .. case.name .. " plays its pass from the length's arrival (#1379)", function()
+    local context, S = sliced(2)
+    params:set("v1_scan_mode", 3)
+    params:set("v1_buf_scan", 1)
+    S.lib.notes.play(1, {owner = "midi", key = 1, pitch = 60, velocity = 0.5, set_own = function() end})
+    case.gap(context)
+    assert_equal(S.buffers[1].seconds, 0, case.name .. ": the slot reads 0 s")
+    S.lib.notes.play(1, {owner = "midi", key = 2, pitch = 64, velocity = 0.5, set_own = function() end})
+    assert_equal(S.lib.notes.find(1, "midi", 2), 2, case.name .. ": an extra note")
+    local before = S.lib.playheads.phase(1)
+    context.clock.run_for(2.2)
+    assert_near(S.lib.playheads.phase(1) - before, 1.1, 0.02, case.name .. ": the own reader scans on at 2 s's")
+    assert_equal(S.lib.notes.find(1, "midi", 2), 2, case.name .. ": held through the gap, its pass waiting")
+    case.back(context)
+    context.clock.run_for(1.98)
+    assert_equal(S.lib.notes.find(1, "midi", 2), 2, case.name .. ": inside its last 0.02 s")
+    context.clock.run_for(0.02 + 1 / 48 + 0.002)
+    assert_equal(S.lib.notes.find(1, "midi", 2), nil, case.name .. ": released within a step of 2 s after the length")
+  end)
+end
+
 -- #1349: a running voice's source switch restarts every live extra note in
 -- the engine (restartNotes: a buffer note's scan at 0), so each held extra
 -- note's pass starts again there, over the loop: from slot 1 to slot 2

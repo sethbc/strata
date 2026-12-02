@@ -24,6 +24,8 @@ return function(S)
   local LAST_POSITION = 0.999999
   -- scan_mode's option indices (lib/scan.lua)
   local MODE = {wrap = 1, bounce = 2, one_shot = 3}
+  -- the own grain synth's note slot, as S.lib.scan's readers count them
+  local OWN_READER = 1
 
   -- per voice: {phase = the scan's phase (0-1 in wrap, 0-2 in bounce,
   -- unbounded in one shot), at = the time it is true at, beat = the beat,
@@ -73,11 +75,13 @@ return function(S)
   -- The scan's rate in spans a second, as the engine has it: the scan is
   -- a speed (1 crosses the span in its own length of audio), stopped by
   -- freeze and the hold; the glide adds its rate in spans a second. nil
-  -- unless a buffer voice runs
+  -- unless a buffer voice runs. The playhead is the own grain synth's
+  -- scan (OWN_READER), which waits for a length if it started while its
+  -- slot read 0 s (#1379)
   local function scan_effective(voice_idx)
     if not running_buffer_voice(voice_idx) then return nil end
     local _, length = span(voice_idx)
-    return S.lib.scan.span_rate(voice_idx, length)
+    return S.lib.scan.span_rate(voice_idx, length, OWN_READER)
   end
 
   -- A phase kept in its mode's range: 0-1 in wrap, 0-2 in bounce (two
@@ -354,8 +358,13 @@ return function(S)
   end
 
   -- Every grain restart (a voiceOn, a running voice's source switch)
-  -- restarts the engine's scan at 0
-  S.register_grain_restart(function(voice_idx) M.reset(voice_idx) end)
+  -- restarts the engine's scan at 0, in a new own grain synth: #1379, one
+  -- started while its slot reads 0 s waits for a length (S.lib.scan's
+  -- reader_started, here: this hook runs before the scan's and the notes')
+  S.register_grain_restart(function(voice_idx)
+    S.lib.scan.reader_started(voice_idx, OWN_READER)
+    M.reset(voice_idx)
+  end)
   -- A hit on a one-shot voice's own note restarts its scan (the engine's
   -- positionsHit, a retrigger's); sends nothing
   S.register_voice_hit({name = "playheads", hit = function(voice_idx, info)

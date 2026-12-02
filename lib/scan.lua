@@ -112,23 +112,56 @@ return function(S)
     return last_seconds[slot] or 0
   end
 
+  -- #1379: the readers the engine started while their slot read 0 s. Such
+  -- a reader has no valid length to keep (validFrames starts at 0), and
+  -- its scan waits for one (slotGrainReader): waiting[voice][note_slot] is
+  -- true from its start (reader_started: note slot 1 the own grain synth,
+  -- from lib/playheads.lua's grain-restart hook; 2 and up an extra note's
+  -- synth, from lib/notes.lua) until the slot's next length
+  -- (slot_length_changed); a reader live before a gap is never waiting
+  local NOTE_SLOTS = S.constants.NOTE_SLOTS
+  local waiting = {}
+  for voice_idx = 1, NUM_VOICES do waiting[voice_idx] = {} end
+
+  local function valid_note_slot(note_slot)
+    return type(note_slot) == "number" and note_slot >= 1 and note_slot <= NOTE_SLOTS and note_slot % 1 == 0
+  end
+
+  -- The engine started a new synth for a voice's note slot (1 its own
+  -- grain synth): it waits for a length while the buffer slot it reads
+  -- reads 0 s
+  function M.reader_started(voice_idx, note_slot)
+    if not valid_voice(voice_idx) or not valid_note_slot(note_slot) then return end
+    local buffer = voice_uses_buffer(voice_idx) and S.buffers[voice_buffer_slot(voice_idx)]
+    waiting[voice_idx][note_slot] = buffer and (buffer.seconds or 0) <= 0 or nil
+  end
+
+  function M.waiting(voice_idx, note_slot)
+    return valid_voice(voice_idx) and valid_note_slot(note_slot) and waiting[voice_idx][note_slot] == true
+  end
+
   -- Signed passes per second, matching slotScanPhase: freeze and hold stop
-  -- the automatic scan, while scrub moves in spans per second.
-  function M.span_rate(voice_idx, fraction)
+  -- the automatic scan, while scrub moves in spans per second. With
+  -- note_slot (the reader: 1 the own grain synth, 2 and up an extra note's)
+  -- a reader still waiting for a length has no automatic scan (#1379)
+  function M.span_rate(voice_idx, fraction, note_slot)
     local slot = voice_buffer_slot(voice_idx)
     local seconds = fraction * M.scan_seconds(slot)
     local rate = S.lib.positions.scrub_rate(voice_idx)
+    if note_slot and M.waiting(voice_idx, note_slot) then seconds = 0 end
     if seconds > 0 and not S.lib.freeze.is_frozen(voice_idx) and not S.lib.positions.scan_held(voice_idx) then
       rate = rate + engine_param_value(param_id(voice_idx, "buf_scan")) / seconds
     end
     return rate
   end
 
-  -- Seconds to cross one span at the current speed, or nil while stationary.
-  function M.pass_seconds(voice_idx, fraction)
+  -- Seconds to cross one span at the current speed, or nil while
+  -- stationary; note_slot as span_rate's (nil: the voice's scan, whatever
+  -- any reader waits for)
+  function M.pass_seconds(voice_idx, fraction, note_slot)
     if not valid_voice(voice_idx) or not voice_uses_buffer(voice_idx) or type(fraction) ~= "number" then return nil end
     if M.mode(voice_idx) ~= MODE.one_shot then return nil end
-    local rate = M.span_rate(voice_idx, fraction)
+    local rate = M.span_rate(voice_idx, fraction, note_slot)
     if rate ~= 0 then return 1 / math.abs(rate), rate end
     return nil, 0
   end
@@ -151,11 +184,19 @@ return function(S)
   -- seconds, as the engine's slotScanSpeed reads the slot's frames)
   -- changed: every buffer voice reading the slot is told, after the change
   -- (lib/buffers.lua's and lib/record.lua's writes of it call this; a
-  -- write of 0 leaves the rate at the last length, scan_seconds)
+  -- write of 0 leaves the rate at the last length, scan_seconds). #1379: a
+  -- length above 0 ends the wait of every reader on the slot, before the
+  -- notice, so the time before it counts at the rate each last saw (0
+  -- while waiting) and the pass runs from the length's arrival
   function M.slot_length_changed(slot)
     M.scan_seconds(slot)
+    local buffer = S.buffers[slot]
+    local arrived = buffer ~= nil and (buffer.seconds or 0) > 0
     for voice_idx = 1, NUM_VOICES do
-      if voice_buffer_slot(voice_idx) == slot then M.rate_changed(voice_idx) end
+      if voice_buffer_slot(voice_idx) == slot then
+        if arrived then waiting[voice_idx] = {} end
+        M.rate_changed(voice_idx)
+      end
     end
   end
 
