@@ -175,13 +175,18 @@
     // Event with the area's order and phases (see alloc). Each Event gets
     // its name: <Name> with its first letter lowercased (\rings for
     // strataAreaRings). Two areas with one order are an error. Returned in
-    // ascending order.
+    // ascending order. An allocState hook that allocated buffers is
+    // followed by a drain (drainReplies, #1387), so alloc reads one area's
+    // /done replies before the next area allocates its own.
     strataAreas {
         var found = List.new, orders = IdentityDictionary.new;
         this.class.methods.do({ arg method;
             var selector = method.name.asString, area, name;
             if ((selector.size > 10) and: { selector.beginsWith("strataArea") } and: { selector[10].isUpper }) {
                 area = this.areaCall(method.name);
+                area[\allocState] !? { arg hook;
+                    area[\allocState] = { this.areaCall(\drainAfter, hook, "the engine's start") };
+                };
                 name = (selector[10].toLower.asString ++ selector.copyToEnd(11)).asSymbol;
                 if (orders[area[\order]].notNil) {
                     Error("Strata: the % and % areas share order %".format(orders[area[\order]], name, area[\order])).throw;
@@ -236,14 +241,60 @@
     // is left behind by another's error. free runs it over every area;
     // alloc's rollback over the areas whose start or allocState began.
     // The stop phase first marks the engine past stop (pastStop), before
-    // any area's stop runs.
+    // any area's stop runs. The replies the phases make are read as they
+    // go (#1387): once after every area's stop (drainReplies: an /n_end per
+    // node freed), and after each area's free that freed buffers
+    // (drainAfter: a /done per buffer), so free returns with none left for
+    // sclang to read, and norns' deinit's own sync, whose wait has no
+    // bound, meets an empty socket.
     runAreaPhases { arg list, phase;
+        if (areaState.notNil) { areaState[\drainLost] = nil };
         if ((phase == \stop) and: { areaState.notNil }) { areaState[\pastStop] = true };
         list.reverseDo({ arg area;
-            try { area[phase].value } { arg error;
-                this.warnInvariant("the % area's % raised: %".format(area[\name], phase, error.errorString));
+            var hook = {
+                try { area[phase].value } { arg error;
+                    this.warnInvariant("the % area's % raised: %".format(area[\name], phase, error.errorString));
+                };
             };
+            if (phase == \free) { this.areaCall(\drainAfter, hook, "the engine's free") } { hook.value };
         });
+        if (phase == \stop) { this.areaCall(\drainReplies, "the engine's stop") };
+    }
+
+    // Wait until the server has answered everything sent before (one
+    // strataSync), so the replies it made (a /done per buffer, an /n_end
+    // per node) are read before the engine asks for more (#1387). sclang
+    // reads its socket only between language calls, and alloc and free
+    // each ran as one long stretch: the replies of an alloc (about 285
+    // behind one stretch) or a free (about 285) overflow a Pi 4's socket
+    // (about 190), and a reply the kernel drops is lost for good. Paced by
+    // area (drainAfter: alloc's allocState through strataAreas, free's
+    // free here; free's stop once at its end), no stretch passes one
+    // area's replies (the window
+    // bank's 120 the most). Only in a routine (nothing can wait outside
+    // one; alloc and norns' deinit run in one), and not once a drain of
+    // the same phase was given up (the server not answering: each would
+    // wait its bound), which posts its line and goes on.
+    drainReplies { arg what;
+        if (areaState.isNil or: { areaState[\drainLost] == true } or: { thisThread.isKindOf(Routine).not }) { ^this };
+        if (this.areaCall(\strataSync, what, "going on").not) { areaState[\drainLost] = true };
+    }
+
+    // Run hook (an area's allocState or free), then drain if it allocated
+    // or freed a buffer (each one /done; an area with none costs no sync,
+    // a round trip and a block of the server's)
+    drainAfter { arg hook, what;
+        var before = this.cachedBufferCount;
+        hook.value;
+        if (this.cachedBufferCount != before) { this.areaCall(\drainReplies, what) };
+    }
+
+    // The buffers sclang holds on this server (Buffer's cache: every
+    // allocation adds one, every free takes one away)
+    cachedBufferCount {
+        var count = 0;
+        Buffer.cachedBuffersDo(context.server, { count = count + 1 });
+        ^count
     }
 
     // Whether the engine is past stop (#942): true once runAreaPhases has

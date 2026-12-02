@@ -73,6 +73,10 @@ Voice Stage ─ dry ────────── Filter ───────�
 Voice Bus → Mod Synth → Mod Bus → Other Voice Synths (cross-modulation)
 ```
 
+## Troubleshooting
+
+- **No sound at all after loading the script again**: the screen and the keys work but nothing sounds, and maiden's last lines are `free engine` and `CroneEngine.free`. Before loading Strata again norns frees the old engine and waits for the audio server's answer; if that answer is lost, no engine loads. Strata reads the server's answers as it frees and starts so this does not happen; if it ever does, SYSTEM > RESTART brings the sound back (loading the script again does not).
+
 ## Development
 
 Off-device checks (no norns needed):

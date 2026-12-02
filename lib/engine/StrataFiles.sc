@@ -23,7 +23,10 @@
                 this.areaCall(\deleteStaleParts)
             },
             addCommands: { this.areaCall(\addFileCommands) },
-            free: { this.areaCall(\retireWavWrites) }
+            // in stop, which runs without a yield: free reads the server's
+            // replies between areas (#1387), and a save's reply read there
+            // must find the writes retired
+            stop: { this.areaCall(\retireWavWrites) }
         )
     }
 
