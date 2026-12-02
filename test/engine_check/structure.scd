@@ -496,6 +496,19 @@ var checkAllocRolledBack = {
     // every area that had begun stops and frees what it partly made without
     // raising (an area phase that raised would be reported in a line; the
     // message names the phases without quoting the lines)
+    // the waveform area's peaks mover (a shell reading a FIFO, started in
+    // its allocState, before the effects area's start raised) is stopped:
+    // its FIFO closed and its shell gone; and the files area's writes are
+    // retired (#1387's review: both stop in stop now, which the rollback
+    // runs only for areas whose start began)
+    {
+        var mover = built.areaState[\waveform][\mover];
+        var exited = mover.notNil and: { h.waitFor({ mover[\exited] == true }, 3) };
+        check.(mover.notNil and: { mover[\file].isNil } and: { mover[\freed] == true } and: { exited }
+            and: { built.areaState[\files][\retired] == true },
+            "structure: alloc that raises stops the peaks mover (its FIFO closed, its shell gone) and retires the files area's writes (#499, #1387; mover %, FIFO open %, shell exited %, writes retired %)".format(
+                mover.notNil, mover !? { mover[\file].notNil }, exited, built.areaState[\files][\retired]));
+    }.value;
     check.(lines.isEmpty, "structure: alloc's rollback raises in no area's stop or free (% reported: %)".format(lines.size,
         lines.collect({ arg line; line.copyRange(line.find("the ") ? 0, (line.find(" raised") ? line.size) - 1) })));
     check.(built.commands.notEmpty and: { defsLeft.isEmpty },

@@ -25,8 +25,11 @@
             addCommands: { this.areaCall(\addFileCommands) },
             // in stop, which runs without a yield: free reads the server's
             // replies between areas (#1387), and a save's reply read there
-            // must find the writes retired
-            stop: { this.areaCall(\retireWavWrites) }
+            // must find the writes retired; and again in free (a second
+            // retire finds nothing left), for an alloc that raises before
+            // this area's start, whose rollback runs no stop here
+            stop: { this.areaCall(\retireWavWrites) },
+            free: { this.areaCall(\retireWavWrites) }
         )
     }
 

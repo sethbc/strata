@@ -12,9 +12,15 @@
             allocState: { this.areaCall(\allocWaveformState) },
             // the mover stops in stop, which runs without a yield: free reads
             // the server's replies between areas (#1387), and a rename's
-            // result read there must find the engine freed
+            // result read there must find the engine freed; and again in
+            // free (a second stop does nothing), as an alloc that raises
+            // runs stop only for the areas whose start began, but free for
+            // every area whose allocState did, and the mover starts there
             stop: { this.areaCall(\stopPeaksMover) },
-            free: { areaState[\waveform][\peakBuffers].do({ arg buffer; buffer.free }) }
+            free: {
+                this.areaCall(\stopPeaksMover);
+                areaState[\waveform][\peakBuffers].do({ arg buffer; buffer.free })
+            }
         )
     }
 
