@@ -88,10 +88,16 @@
         if (made.isNil) { state[\checkPending] = false; ^this };
         this.serverReply("the start's check of its nodes", "going on unchecked", '/g_queryTree.reply', [0, xg],
             ['/g_queryTree', xg, 0], { arg reply;
-                if (reply.notNil and: { this.pastStop.not }) { this.areaCall(\restartMissingNodes, made, reply, holders) };
-                state[\checkPending] = false;
-                condition.test = true;
-                condition.signal;
+                // (cleared and signaled whatever the restarts do: left
+                // pending, every first writer's judgment would wait for good,
+                // and alloc with it)
+                protect {
+                    if (reply.notNil and: { this.pastStop.not }) { this.areaCall(\restartMissingNodes, made, reply, holders) };
+                } {
+                    state[\checkPending] = false;
+                    condition.test = true;
+                    condition.signal;
+                };
             });
         if (thisThread.isKindOf(Routine)) { condition.wait };
     }
@@ -129,29 +135,29 @@
                 if (state[\skipped].isNil) { state[\skipped] = (count: 0, line: "") };
                 state[\skipped][\count] = state[\skipped][\count] + 1;
                 state[\skipped][\line] = line;
-                present.add(id);  // (as if there, for the places of those after it)
-            };
-            if (present.includes(id).not) {
-                if (place[0] <= 1) {
-                    later = made.copyToEnd(index + 1).detect({ arg each;
-                        (this.persistentPlace(each) == place) and: { present.includes(this.persistentNodeID(each)) }
-                    });
-                };
-                later !? {
-                    if (this.persistentCommand(msg) == \s_new) {
-                        resend[3] = if (place[0] == 1) { 2 } { 3 }; resend[4] = this.persistentNodeID(later)
-                    } {
-                        resend[2] = if (place[0] == 1) { 2 } { 3 }; resend[3] = this.persistentNodeID(later)
+            } {
+                if (present.includes(id).not) {
+                    if (place[0] <= 1) {
+                        later = made.copyToEnd(index + 1).detect({ arg each;
+                            (this.persistentPlace(each) == place) and: { present.includes(this.persistentNodeID(each)) }
+                        });
                     };
+                    later !? {
+                        if (this.persistentCommand(msg) == \s_new) {
+                            resend[3] = if (place[0] == 1) { 2 } { 3 }; resend[4] = this.persistentNodeID(later)
+                        } {
+                            resend[2] = if (place[0] == 1) { 2 } { 3 }; resend[3] = this.persistentNodeID(later)
+                        };
+                    };
+                    again.add(resend);
+                    present.add(id);
+                    line = "strata: node % (%) was missing after the engine's start; started again".format(id,
+                        if (this.persistentCommand(msg) == \s_new) { msg[1] } { "a group" });
+                    line.postln;
+                    if (state[\restarted].isNil) { state[\restarted] = (count: 0, line: "") };
+                    state[\restarted][\count] = state[\restarted][\count] + 1;
+                    state[\restarted][\line] = line;
                 };
-                again.add(resend);
-                present.add(id);
-                line = "strata: node % (%) was missing after the engine's start; started again".format(id,
-                    if (this.persistentCommand(msg) == \s_new) { msg[1] } { "a group" });
-                line.postln;
-                if (state[\restarted].isNil) { state[\restarted] = (count: 0, line: "") };
-                state[\restarted][\count] = state[\restarted][\count] + 1;
-                state[\restarted][\line] = line;
             };
         });
         if (again.notEmpty) { context.server.sendBundle(nil, *again) };

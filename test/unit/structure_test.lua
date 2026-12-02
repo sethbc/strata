@@ -1886,37 +1886,48 @@ end)
 -- The lifecycle notes' list of bounded waits (Bounded waits for a server
 -- reply), which their "Must not break" rule points to, names every engine
 -- method that waits on the server through strataSync, serverReply,
--- bufferValues, busValue or a drain (drainReplies), so a new wait cannot
--- go unlisted (#1397: alloc's and free's drains and the start's check
+-- bufferValues, busValue or a drain (drainReplies), or on a Condition it
+-- builds itself (serverAnswers, writerNodeIDs, ringHeadFrame), in a row of
+-- its table, so a new wait cannot go unlisted (#1397: alloc's and free's
+-- drains, the start's check and the three with Conditions of their own
 -- were missing), and the second free's wait (awaitFirstFree, a poll of
--- its own); the rule admits the recording's repeated sync
+-- its own); the rule admits the recording's repeated sync and names no
+-- one wait of another kind
 test("the lifecycle notes list every engine method that waits on the server, with the second free's wait (#1352, #1397)", function()
   local file = assert(io.open(repo_root .. "/docs/notes/engine/lifecycle.md", "r"))
   local notes = file:read("*a")
   file:close()
   local section = notes:match("\n## Bounded waits for a server reply.-\n(.*)$")
   assert_true(section ~= nil, "docs/notes/engine/lifecycle.md has its Bounded waits section")
+  local rows = {}
+  for row in (section .. "\n"):gmatch("\n(|[^\n]*)") do rows[#rows + 1] = row end
+  local table_text = table.concat(rows, "\n")
   local waits = { strataSync = true, serverReply = true, bufferValues = true, busValue = true, drainReplies = true }
   local missing, seen = {}, {}
   for _, file in ipairs(engine_files()) do
     local current
     for line in (stubs.strip_sc_comments(file.text) .. "\n"):gmatch("([^\n]*)\n") do
       current = line:match("^    %*?([a-z][%w_]*) {") or current
+      local calls = line:find("Condition%(") ~= nil
       for callee in pairs(waits) do
-        local calls = line:find("this%." .. callee .. "%(") or line:find("areaCall%(\\" .. callee .. "%f[^%w_]")
-        if calls and current and not waits[current] and not seen[current] then
-          seen[current] = true
-          if not section:find("`" .. current .. "`", 1, true) then missing[#missing + 1] = file.path .. ": " .. current end
-        end
+        calls = calls or line:find("this%." .. callee .. "%(") or line:find("areaCall%(\\" .. callee .. "%f[^%w_]")
+      end
+      if calls and current and not waits[current] and not seen[current] then
+        seen[current] = true
+        if not table_text:find("`" .. current .. "`", 1, true) then missing[#missing + 1] = file.path .. ": " .. current end
       end
     end
   end
-  assert_true(seen.drainAfter and seen.confirmPersistentNodes and seen.prepareTake, "the scan finds the waits (drainAfter, confirmPersistentNodes, prepareTake)")
+  assert_true(seen.drainAfter and seen.confirmPersistentNodes and seen.prepareTake and seen.serverAnswers
+    and seen.writerNodeIDs and seen.ringHeadFrame,
+    "the scan finds the waits (drainAfter, confirmPersistentNodes, prepareTake, serverAnswers, writerNodeIDs, ringHeadFrame)")
   assert_equal(#missing, 0, "waiting methods the Bounded waits list does not name: " .. table.concat(missing, ", "))
   assert_true(section:find("`awaitFirstFree`", 1, true) ~= nil, "the list names the second free's wait (awaitFirstFree)")
   local rule = notes:match("%- %*%*No wait for a server reply without a bound%*%*[^\n]*")
   assert_true(rule ~= nil and not rule:find("never waits", 1, true) and rule:find("syncs again", 1, true) ~= nil,
     "the rule admits the recording's repeated sync (no \"never waits\")")
+  assert_true(not rule:find("the one wait of another kind", 1, true),
+    "the rule names no one wait of another kind (serverAnswers, writerNodeIDs and ringHeadFrame wait on their own Conditions)")
 end)
 
 -- Reusing a FloatArray across SoundFile readData calls makes sclang 3.13
