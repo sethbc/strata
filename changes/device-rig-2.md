@@ -10,3 +10,4 @@
 - The device rig's set-load checks (17.2, 17.4) show the named set loaded, and 17.2 finds cuts in SETUP's list by its key (#1409).
 - The device rig counts norns' own documented clock resume line apart from other errors after a reload (#1410).
 - The device rig judges #1388 and #1404 over every run of a commit known to hold the fix, each xrun at a load named with the file that holds it, #1388 needing the CM3 proxy's figure; a judge given no evidence of its check reads NOT YET, never a pass or a crash.
+- The device rig reads evidence older than a field a rule reads as a check not made (NOT YET, naming the step to rerun), never as a failure (17.2, 17.3, 17.4).

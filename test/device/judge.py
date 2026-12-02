@@ -282,18 +282,23 @@ def loaded_sets(lines):
 
 
 def set_shown_loaded(key, loaded, ends_on, first_scene_name):
-    """#1409: the problems with showing that set `key` was loaded: the
-    last set whose scenes loaded is `key`, and the scene it ends on bears
-    the name of `key`'s own first scene (read from its file)."""
-    problems = []
-    if not loaded or loaded[-1] != key:
+    """#1409: whether set `key` was shown loaded: the last set whose scenes
+    loaded is `key`, and the scene it ends on bears the name of `key`'s own
+    first scene (read from its file). Returns (problems, unmeasured): a
+    part with nothing to read (`loaded` None: matron's console not saved;
+    the name not read, or evidence older than it) is a check not made,
+    never a problem."""
+    problems, unmeasured = [], []
+    if loaded is None:
+        unmeasured.append("matron's console not saved, so its load not read")
+    elif not loaded or loaded[-1] != key:
         problems.append("no load of %s in matron's console (sets loaded: %s)" % (key, loaded or "none"))
     name = (ends_on or {}).get("name")
     if not first_scene_name:
-        problems.append("its own first scene's name not read")
+        unmeasured.append("its own first scene's name not read")
     elif name != first_scene_name:
         problems.append("ended on scene %r, not its first scene %r" % (name, first_scene_name))
-    return problems
+    return problems, unmeasured
 
 
 def tour_stop(out):
@@ -314,8 +319,8 @@ def tour_stop(out):
     after = out.get("after_load_scene") or {}
     if after.get("scene") != "1":
         problems.append("cuts ended on scene %s" % after.get("scene"))
-    problems += ["cuts: " + p for p in set_shown_loaded("cuts", out.get("loaded_sets") or [], after,
-                                                       out.get("first_scene_name"))]
+    shown, unmeasured = set_shown_loaded("cuts", out.get("loaded_sets"), after, out.get("first_scene_name"))
+    problems += ["cuts: " + p for p in shown]
     if (out.get("reload_status") or {}).get("first_run") != "none" or out.get("reload_factory_lines"):
         problems.append("the reload: first run %s, factory lines %s" % ((out.get("reload_status") or {}).get("first_run"),
                                                                           out.get("reload_factory_lines")))
@@ -326,7 +331,11 @@ def tour_stop(out):
             "factory line; %s" % (
                 out.get("into_dwell_s"), before.get("scene"), stopped.get("scene"), len(held), after.get("scene"),
                 (out.get("reload_status") or {}).get("first_run"), faults_text(faults)))
-    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+    if problems:
+        return FAILED, "; ".join(problems) + ". " + what
+    if unmeasured:
+        return NOT_YET, "cuts: %s (rerun `step tour_stop`). %s" % ("; ".join(unmeasured), what)
+    return PASSED, what
 
 
 def restore(out):
@@ -335,8 +344,7 @@ def restore(out):
     problems = []
     before, after = out.get("sums_set_aside"), out.get("sums_restored")
     if not before:
-        problems.append("no checksums of the data folder from before set-aside: nothing to compare")
-        changed = []
+        changed = []  # nothing to compare: a check not made (below), never a failure
     else:
         changed = sorted(k for k in set(before) | set(after or {}) if before.get(k) != (after or {}).get(k))
         if changed:
@@ -349,7 +357,12 @@ def restore(out):
             "had before set-aside%s; Strata then started with no first run (%s)" % (
                 "none" if not out.get("kept_left") else out["kept_left"], len(before or {}),
                 "" if not changed else " but for %d" % len(changed), (out.get("status") or {}).get("first_run")))
-    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+    if problems:
+        return FAILED, "; ".join(problems) + ". " + what
+    if not before:
+        return NOT_YET, ("no checksums of the data folder from before set-aside, so nothing compared (rerun "
+                         "`step first_run`, which takes them, then `step restore`). " + what)
+    return PASSED, what
 
 
 def recorder_window(reads):
@@ -432,15 +445,24 @@ def each_set(outs):
             items["17.4"] += ["%s %s: a console fault: %s" % (tier, key, line) for line in unfiled(faults)]
             if (entry.get("ends_on") or {}).get("scene") != "1":
                 items["17.4"].append("%s %s ended on scene %s" % (tier, key, (entry.get("ends_on") or {}).get("scene")))
-            items["17.4"] += ["%s %s: %s" % (tier, key, problem) for problem in set_shown_loaded(
-                key, loaded_sets(entry.get("console") or []), entry.get("ends_on"), entry.get("first_scene_name"))]
-            if entry.get("patterns_on") != "true":
+            # a field the evidence lacks (older than the rule that reads it, or not read) is a check not made
+            shown, unread = set_shown_loaded(key, loaded_sets(entry["console"]) if "console" in entry else None,
+                                             entry.get("ends_on"), entry.get("first_scene_name"))
+            items["17.4"] += ["%s %s: %s" % (tier, key, problem) for problem in shown]
+            unmeasured["17.4"] += ["%s %s: %s" % (tier, key, part) for part in unread]
+            if "patterns_on" not in entry:
+                unmeasured["17.4"].append("%s %s: the patterns' start not read" % (tier, key))
+            elif entry.get("patterns_on") != "true":
                 items["17.4"].append("%s %s: K2 on SEQ did not start the patterns" % (tier, key))
-            if key == "cuts" and not (entry.get("install") or {}).get("second_copied_nothing"):
+            if key == "cuts" and "second_copied_nothing" not in (entry.get("install") or {}):
+                unmeasured["17.4"].append("%s cuts: the second load's copies not read" % tier)
+            elif key == "cuts" and not entry["install"]["second_copied_nothing"]:
                 items["17.4"].append("%s cuts: the second load copied samples again" % tier)
             if "CM3" in tier and key == "mirror" and entry.get("freeze_modes_hold") is False:
                 items["17.4"].append("%s mirror: a spectral freeze mode did not hold as hold" % tier)
-            if "CM3" in tier and (entry.get("tier") != "standard" or not entry.get("cpu_limited")):
+            if "CM3" in tier and ("tier" not in entry or "cpu_limited" not in entry):
+                unmeasured["17.4"].append("%s %s: whether the proxy held not read" % (tier, key))
+            elif "CM3" in tier and (entry.get("tier") != "standard" or not entry.get("cpu_limited")):
                 items["17.4"].append("%s %s: the proxy did not hold (tier %s, CPU limited %s)" % (
                     tier, key, entry.get("tier"), entry.get("cpu_limited")))
             if "CM3" in tier and entry.get("refused"):
@@ -465,7 +487,7 @@ def each_set(outs):
                 figures["17.7"].append("%s %s with steps: peak at most %.1f dB, clicks %s" % (
                     tier, key, max(step_peaks), [sum(s.get("clicks") or []) for s in steps]))
         if "CM3" in tier and "mirror" in out and "freeze_modes_hold" not in out["mirror"]:
-            items["17.4"].append("%s mirror: the spectral freeze modes not measured" % tier)
+            unmeasured["17.4"].append("%s mirror: the spectral freeze modes not measured" % tier)
         unmeasured["17.4"] += ["%s %s: not measured" % (tier, key) for key in EACH_SET_KEYS if key not in out]
     tiers = sorted(outs)
     both = any("Pi 4" in t for t in tiers) and any("CM3" in t for t in tiers)
