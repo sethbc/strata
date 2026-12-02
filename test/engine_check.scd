@@ -405,6 +405,15 @@ var awaitSync = { arg stage, onLost, messages;
         false
     }
 };
+// A sync of the run's setup, before any area (#1353): a server that never
+// answers it leaves the defs or the context in doubt, and every area after
+// would fail for that. So a give-up stops the run: one error naming the
+// stage, which the run's handler reports as an exception, as one in an area.
+var setupSync = { arg stage;
+    awaitSync.(stage, {
+        Error("setup: the server did not answer the setup's sync (%) within % s; the run stops".format(stage, replySeconds)).throw
+    })
+};
 
 // Depth-first list of synth def names under a node, from /g_queryTree.
 var synthNames = { arg group, teardownStage;
@@ -1198,10 +1207,10 @@ runChecks = {
             var x = BufRd.ar(1, bufA, phase, 0, 1), y = BufRd.ar(1, bufB, phase + offsetB, 0, 1);
             Out.kr(out, [A2K.kr(Peak.ar((x - y).abs, t_reset)), A2K.kr(Peak.ar(x.abs, t_reset))]);
         }).add;
-        awaitSync.("setup: the check's defs");
+        setupSync.("the check's defs");
         context = CroneAudioContext.new(server);
         context.out_b = Bus.audio(server, 2);  // keep the check silent
-        awaitSync.("setup: the check's context");
+        setupSync.("the check's context");
 
         // Polls send to Crone.remoteAddr (matron on norns); capture them here
         Crone.remoteAddr = NetAddr.localAddr;
@@ -1216,7 +1225,7 @@ runChecks = {
         "compiled and allocated Engine_Strata".postln;
         readVoiceDefs.(engine);
         addDefs32.(engine);
-        awaitSync.("setup: 3.2's defs");
+        setupSync.("3.2's defs");
         defaultScratchDir = engine.scratchDir;
         // never write into ~/dust from the check; a nested dir also tests mkdir on demand
         engine.scratchDir = scratchRoot +/+ "nested/scratch/";
