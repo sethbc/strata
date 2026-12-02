@@ -139,6 +139,12 @@ test("SCENES' cursor and slot boxes light the pixels the layout means (#1380)", 
     assert_true(box and not box.filled, "slot " .. slot .. ": its empty box an outline where the layout puts it")
     assert_true(pixels[(x + PAGE.box_offset - 1) .. "," .. (y - 1)] == nil, "slot " .. slot .. ": a clear column before its box")
   end
+  -- #1399's ruling: the page has no row to spare. The last row's cursor
+  -- box keeps one clear row above the fields' ink (their tallest glyphs 5
+  -- rows above the baseline), so the grid cannot move down to clear the
+  -- flash; the right column's first box starts lower instead
+  local last_bottom = PAGE.first_row_y + (PAGE.rows_per_column - 1) * PAGE.row_spacing + 1
+  assert_equal(PAGE.fields_y[1] - 5 - last_bottom, 2, "one clear row between the last cursor box and the fields' ink")
   S.lib.pages_scenes.move_cursor(1); redraw()
   for y = PAGE.first_row_y - PAGE.box_size - 2, PAGE.first_row_y + 1 do
     assert_equal(h.stubs.lit_pixels(context.screen)["0," .. y], 15, "the left column's box shows its left side at x 0, y " .. y)
