@@ -585,8 +585,8 @@ end)
 
 -- #633: a deferrable source (a macro, morph, gesture playback) moving an
 -- engine LFO's control params sends through the round robin and the send
--- budget; a hand edit still goes at the next step, uncapped, and so does a
--- scene fade's step, which sets its params outside deferrable (#875)
+-- budget; a hand edit still goes at the next step, uncapped (a scene fade's
+-- step sets its params inside deferrable since #1413: the next test)
 test("engine LFOs a macro moves at 30 Hz stay inside the round robin's 12 a step and the budget's count (#633)", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
@@ -667,6 +667,68 @@ test("engine LFOs a macro moves at 30 Hz stay inside the round robin's 12 a step
   local calls = calls_with(context, "setFastLfo", 2)
   assert_equal(#calls, 1, "the hand edit goes in the next step")
   assert_near(calls[1].args[6], 0.55, 1e-9, "with its depth")
+end)
+
+-- #1413: a scene fade's step sets its params inside deferrable, so an
+-- engine LFO's rate, depth and offset the fade moves are a deferrable
+-- source's edits: through the round robin (here held full by 12 keys due
+-- every step) and the send budget, never at the next step outside them
+-- (before, each step's edit went at once, uncapped). The landing still
+-- ends on the scene's exact values: nothing is left stale behind the cap
+test("a scene fade's LFO edits go through the round robin and land on the scene's exact values (#1413)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  S.drift_metro:stop()
+  aim(1, "v3 pitch")
+  params:set(lfo_id(1, "rate"), 0.25); params:set(lfo_id(1, "depth"), 20); params:set(lfo_id(1, "offset"), 0)
+  params:set(lfo_id(1), 1)
+  capture_scene(1)
+  params:set(lfo_id(1, "rate"), 2); params:set(lfo_id(1, "depth"), 60); params:set(lfo_id(1, "offset"), 25)
+  capture_scene(2)
+  recall_scene(1, 0)
+  lfo_step(context, 2)
+  S.lib.lfos.on_step(function()
+    for k = 1, 12 do S.lib.lfos.mark_due(probe_key(k), function() end) end
+  end)
+  -- each setFastLfo, whether a budget's delivery made it (an engine sender)
+  local inside, sends = 0, {}
+  for id, sender in pairs(S.engine_senders) do
+    S.engine_senders[id] = function(value)
+      inside = inside + 1
+      local ok, problem = pcall(sender, value)
+      inside = inside - 1
+      if not ok then error(problem, 0) end
+    end
+  end
+  local real = engine.setFastLfo
+  engine.setFastLfo = function(...)
+    if (...) == 0 then
+      table.insert(sends, {counted = inside > 0, fading = S.scene_transition_active, rate = select(5, ...),
+        depth = select(6, ...), offset = select(7, ...)})
+    end
+    return real(...)
+  end
+  local ok, problem = pcall(function()
+    recall_scene(2, 2)
+    context.clock.run_for(2.1)
+    assert_true(not S.scene_transition_active, "the fade has landed")
+    lfo_step(context, 4)
+  end)
+  rawset(engine, "setFastLfo", nil)
+  if not ok then error(problem, 0) end
+  local during = 0
+  for index, send in ipairs(sends) do
+    if send.fading then
+      during = during + 1
+      assert_true(send.counted, "setFastLfo " .. index .. " during the fade went through the round robin and the budget")
+    end
+  end
+  assert_true(during > 0, "the fade moved the LFO's node: " .. during .. " sends")
+  local last = sends[#sends]
+  assert_near(last.rate, 2, 1e-9, "the scene's exact rate")
+  assert_near(last.depth, 0.6, 1e-9, "the scene's exact depth")
+  assert_near(last.offset, 2 * 25 / 100, 1e-9, "the scene's exact offset")
+  assert_near(params:get(lfo_id(1, "depth")), 60, 1e-9, "the depth param on the scene's")
 end)
 
 -- 3.7 (decision 24): the list by voice, each destination stored by its key

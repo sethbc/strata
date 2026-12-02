@@ -812,9 +812,18 @@ return function(S)
           local outer_setting = fade_step_setting
           local stepped, step_error = xpcall(function()
             fade_step_setting = true
-            for _, target in ipairs(targets) do
-              if not (target.voice and released[target.voice]) then set_scene_value(target.id, step_value(target, mix)) end
-            end
+            -- the step's values go through the send budget, as morph's do
+            -- (#1413): coalesced per engine value, at most 30 a gate
+            -- window, so the hits keep the gate's other 70 and a value the
+            -- window cannot take goes later with its newest step's value
+            -- (the last step's after the landing, which sends at once only
+            -- what it changes). Without it two scenes apart everywhere
+            -- queued 3000 commands in the gate and held a hit 0.3 s
+            S.lib.engine_sync.deferrable(function()
+              for _, target in ipairs(targets) do
+                if not (target.voice and released[target.voice]) then set_scene_value(target.id, step_value(target, mix)) end
+              end
+            end)
             -- the through-zero switches, once, at the first step from the midpoint
             if mix >= 0.5 and not switched then
               switched = true
