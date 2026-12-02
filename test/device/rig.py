@@ -30,6 +30,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -221,6 +222,11 @@ class Rig:
             runs[os.path.relpath(moved, self.out)] = runs.pop(relative)
         runs[relative] = dict(run or self.this_run())
         self.write_json_atomic("runs.json", runs)
+        if moved:
+            # a recurrence the earlier run recorded names the file it now has
+            recurrences, changed = relocate_recurrences(self.out, self.read_json("recurrences.json", {}))
+            if changed:
+                self.write_results(recurrences=recurrences)
         return path
 
     def this_run(self):
@@ -749,6 +755,48 @@ def keep_earlier(path):
         target = "%s-%s-%d%s" % (base, stamp, count, suffix)
     os.rename(path, target)
     return target
+
+
+KEPT_STAMP = re.compile(r"^-(\d{8}-\d{6})(?:-\d+)?$")
+
+
+def kept_versions(out, relative):
+    """The files keep_earlier moved an evidence file's earlier runs aside
+    to: [(the time it was written, its path under `out`)], oldest first."""
+    folder, name = os.path.split(relative)
+    base, suffix = os.path.splitext(name)
+    found = []
+    if not os.path.isdir(os.path.join(out, folder)):
+        return found
+    for other in os.listdir(os.path.join(out, folder)):
+        if other.startswith(base + "-") and other.endswith(suffix):
+            stamp = KEPT_STAMP.match(other[len(base):len(other) - len(suffix)] if suffix else other[len(base):])
+            if stamp:
+                found.append((time.mktime(time.strptime(stamp.group(1), "%Y%m%d-%H%M%S")),
+                              os.path.join(folder, other)))
+    return sorted(found)
+
+
+def relocate_recurrences(out, recurrences):
+    """Each recurrence pointed at the file that holds it: one recorded at or
+    before an earlier run's file of its evidence's name was written (that
+    file since moved aside by keep_earlier) names that kept file; a later
+    one keeps the name. Returns (recurrences, whether any changed)."""
+    changed = False
+    for seen in recurrences.values():
+        for entry in seen:
+            evidence = entry.get("evidence") or ""
+            if not evidence or "," in evidence or "*" in evidence:
+                continue
+            versions = kept_versions(out, evidence)
+            try:
+                at = time.mktime(time.strptime(entry.get("at") or "", "%Y-%m-%d %H:%M:%S"))
+            except ValueError:
+                continue
+            holder = next((path for stamp, path in versions if at <= stamp), evidence)
+            if holder != evidence:
+                entry["evidence"], changed = holder, True
+    return recurrences, changed
 
 
 COPY_SUFFIXES = (".txt", ".json", ".md", ".log", ".csv", ".py", ".scd", ".png")

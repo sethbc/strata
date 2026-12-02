@@ -814,6 +814,66 @@ class Bookkeeping(unittest.TestCase):
             with open(os.path.join(folder, "R.md"), encoding="utf-8") as handle:
                 self.assertIn("| #1386 | 2 |", handle.read())
 
+    def test_a_recurrence_follows_its_file_when_a_later_run_moves_it_aside(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, r = self.rig(folder)
+            r.write_json_atomic("expected.json", {"commit": "abc"})
+            path = r.save_json("1388", "load-gaps-high-60s-abc", {"trials": [{"xruns": 1}]})
+            written = time.mktime(time.strptime("2026-12-02 16:06:26", "%Y-%m-%d %H:%M:%S"))
+            os.utime(path, (written, written))
+            r.write_json_atomic("recurrences.json", {"#1388": [
+                {"at": "2026-12-02 16:06:12", "what": "1 xruns at a load", "evidence": "1388/load-gaps-high-60s-abc.json"},
+                {"at": "2026-12-02 16:09:40", "what": "1 xruns at a load", "evidence": "1388/load-gaps-high-60s-abc.json"}]})
+            r.save_json("1388", "load-gaps-high-60s-abc", {"trials": [{"xruns": 1}]})  # the later run's file
+            seen = r.read_json("recurrences.json", {})["#1388"]
+            self.assertEqual(seen[0]["evidence"], "1388/load-gaps-high-60s-abc-20261202-160626.json")
+            self.assertEqual(seen[1]["evidence"], "1388/load-gaps-high-60s-abc.json")  # the later run's own
+            self.assertTrue(os.path.exists(os.path.join(folder, seen[0]["evidence"])))
+
+    def test_rejudge_points_a_recurrence_at_the_kept_file_that_holds_it(self):
+        import rejudge
+        with tempfile.TemporaryDirectory() as folder:
+            _, r = self.rig(folder)
+            os.makedirs(os.path.join(folder, "1388"))
+            for name in ("load-gaps-high-60s-abc-20261202-160626.json", "load-gaps-high-60s-abc.json"):
+                with open(os.path.join(folder, "1388", name), "w", encoding="utf-8") as handle:
+                    handle.write("{}")
+            later = time.mktime(time.strptime("2026-12-02 16:10:30", "%Y-%m-%d %H:%M:%S"))
+            os.utime(os.path.join(folder, "1388", "load-gaps-high-60s-abc.json"), (later, later))
+            r.write_json_atomic("recurrences.json", {"#1388": [
+                {"at": "2026-12-02 16:06:12", "what": "1 xruns at a load", "evidence": "1388/load-gaps-high-60s-abc.json"},
+                {"at": "2026-12-02 05:31:16", "what": "2 xruns", "evidence": "1388/load-xruns-standard-16s-full.json"}]})
+            rejudge.rejudge(r, only=["#1388"])
+            seen = r.read_json("recurrences.json", {})["#1388"]
+            self.assertEqual(seen[0]["evidence"], "1388/load-gaps-high-60s-abc-20261202-160626.json")
+            self.assertEqual(seen[1]["evidence"], "1388/load-xruns-standard-16s-full.json")  # no kept versions: left
+
+    def test_judge_load_gaps_reads_every_run_s_file_the_kept_ones_too(self):
+        import section1388
+        fixed = judge.FIX_1388_COMMITS[0]
+        with tempfile.TemporaryDirectory() as folder:
+            _, r = self.rig(folder)
+            os.makedirs(os.path.join(folder, "1388"))
+
+            def run(seconds, xruns, shams=None):
+                out = {"slot_seconds": seconds, "tier": "high", "commit": fixed, "cpu_limited": False,
+                       "proof": {"stall_s": 0.5, "gap_s": 0.5}, "quiet": {"seconds": 20, "xruns": 0, "gap_s": 0.009},
+                       "decodes_s": [0.045] * 3, "trials": [{"load_s": 1.0, "xruns": x, "gap_s": 0.02} for x in xruns]}
+                if shams is not None:
+                    out["shams"] = [{"xruns": x} for x in shams]
+                return out
+            files = {"load-gaps-high-16s-%s.json" % fixed[:8]: run(16, (0, 0, 0), (0, 0, 0)),
+                     "load-gaps-high-60s-%s-20261202-160626.json" % fixed[:8]: run(60, (0, 1, 0)),
+                     "load-gaps-high-60s-%s.json" % fixed[:8]: run(60, (0, 0, 0), (0, 0, 0))}
+            for name, out in files.items():
+                with open(os.path.join(folder, "1388", name), "w", encoding="utf-8") as handle:
+                    json.dump(out, handle)
+            section1388.judge_load_gaps(r)
+            entry = r.read_json("verdicts.json", {})["#1388"]
+            self.assertEqual(entry["verdict"], judge.FAILED, entry["what"])
+            self.assertIn("-20261202-160626.json", entry["what"])
+            self.assertIn("-20261202-160626.json", entry["evidence"])
+
     def test_a_verdict_keeps_the_recurrences(self):
         with tempfile.TemporaryDirectory() as folder:
             _, r = self.rig(folder)
@@ -1652,6 +1712,107 @@ class Judges(unittest.TestCase):
         self.assertEqual(judge.soak(silent)[0], "FAILED")
 
 
+class EmptyEvidence(unittest.TestCase):
+    """Every judge given no evidence of its check (an empty list, a missing
+    count) reads NOT YET or fails, never PASSED or PROXY, and never raises:
+    an empty list passing an `all(...)` or a loop that checks nothing, or a
+    max, min or index of an empty list."""
+
+    def not_passed(self, result):
+        verdict, what = result
+        self.assertNotIn(verdict, (judge.PASSED, judge.PROXY), what)
+        return verdict, what
+
+    def test_17_4_with_no_set_measured_on_either_tier_is_not_yet(self):
+        verdicts = judge.each_set({"Pi 4": {}, "CM3 proxy": {}})
+        self.assertEqual(verdicts["17.4"][0], judge.NOT_YET, verdicts["17.4"][1])
+        self.assertIn("not measured", verdicts["17.4"][1])
+
+    def test_17_4_with_a_set_missing_on_a_tier_is_not_yet(self):
+        def entry(key):
+            return {"ends_on": {"scene": "1", "name": key + " one"}, "first_scene_name": key + " one",
+                    "patterns_on": "true", "install": {"second_copied_nothing": True}, "freeze_modes_hold": True,
+                    "tier": "standard", "cpu_limited": True,
+                    "console": ["scenes loaded from /x/factory/%s/set.scenes.data" % key],
+                    "still": {"1": {"rms_db": [-20, -20], "peak_db": [-10, -10]}},
+                    "steps": {"1": {"rms_db": [-20, -20], "peak_db": [-10, -10], "clicks": [0, 0]}}}
+        whole = {key: entry(key) for key in judge.EACH_SET_KEYS}
+        self.assertEqual(judge.each_set({"Pi 4": whole, "CM3 proxy": whole})["17.4"][0], judge.PROXY)
+        short = {key: entry(key) for key in judge.EACH_SET_KEYS[:-1]}
+        verdict, what = judge.each_set({"Pi 4": whole, "CM3 proxy": short})["17.4"]
+        self.assertEqual(verdict, judge.NOT_YET, what)
+        self.assertIn(judge.EACH_SET_KEYS[-1], what)
+        # a reading with no channels does not crash the figures
+        hollow = dict(whole, tide=dict(entry("tide"), still={"1": {"rms_db": [], "peak_db": []}}))
+        judge.each_set({"Pi 4": hollow, "CM3 proxy": whole})
+
+    def test_6_1_without_the_processes_pids_is_not_a_pass(self):
+        summary = {"minutes": 30, "listens": [{"silent": [False, False]}], "faults": [], "xruns": {"strata": 0}}
+        self.not_passed(judge.soak(dict(summary, pids={})))
+        self.not_passed(judge.soak(dict(summary, pids={"matron": [], "sclang": ["2"], "scsynth": ["3"]})))
+        self.assertEqual(judge.soak(dict(summary, pids={"matron": ["1"], "sclang": ["2"], "scsynth": ["3"]}))[0],
+                         judge.PASSED)
+
+    def test_the_soak_after_a_reload_without_pids_is_not_a_pass(self):
+        self.not_passed(judge.soak_crash({"minutes": 30, "pids": {}, "faults": []}))
+        self.assertEqual(judge.soak_crash({"minutes": 30, "faults": [],
+                                           "pids": {"matron": ["1"], "sclang": ["2"], "scsynth": ["3"]}})[0],
+                         judge.PASSED)
+
+    def test_1350_with_no_reading_is_not_yet(self):
+        self.assertEqual(judge.karplus_level({"pitches_hz": [], "readings": {}})[0], judge.NOT_YET)
+        reading = {"loudest": {"rms_db": -20.0}, "peak_db": -10.0}
+        part = {"pitches_hz": [110], "readings": {"karplus": {"110": reading}, "wave": {"110": reading}}}
+        verdict, what = judge.karplus_level(part)  # fm never read at 110 Hz
+        self.assertEqual(verdict, judge.NOT_YET, what)
+        self.assertIn("fm at 110 Hz", what)
+
+    def test_1392_with_no_type_measured_is_not_yet(self):
+        out = {"tier": "standard", "cpu_limited": True, "seconds": 15.0, "single": {}, "seven": {}}
+        self.assertEqual(judge.type_costs(out)[0], judge.NOT_YET)
+        out = dict(out, single={"wave": 3}, seven={"key": "wave", "xruns": 9})
+        self.assertEqual(judge.type_costs(out)[0], judge.PROXY)
+
+    def test_the_cm3_proxy_s_load_with_its_xruns_unread_is_not_a_pass(self):
+        out = {"tier": "standard", "cpu_limited": True, "jack_cpu_max": 50.0, "window_s": 20,
+               "listen": {"silent": [False, False]}, "probe": {"engine": True, "missing": []}, "faults": []}
+        verdict, what = self.not_passed(judge.cm3_load(out, "7.2"))
+        self.assertEqual(verdict, judge.NOT_YET, what)
+        self.assertEqual(judge.cm3_load(dict(out, xruns=0), "7.2")[0], judge.PROXY)
+
+    def test_the_reloads_with_no_reload_are_not_yet(self):
+        out = {"reloads": [], "times": [], "count": 0}
+        self.assertEqual(judge.reloads(out)[0], judge.NOT_YET)
+        self.assertEqual(judge.reloads({"reloads": [], "times": []})[0], judge.NOT_YET)
+        self.assertEqual(judge.reproduced_1386(out, 3, 50)[0], judge.NOT_YET)
+        self.assertEqual(judge.reload_errors([], 0)[0], judge.NOT_YET)
+
+    def test_1385_with_no_trial_is_not_yet_and_an_empty_trial_does_not_crash(self):
+        self.assertEqual(judge.backups_gave_way([])[0], judge.NOT_YET)
+        self.not_passed(judge.backups_gave_way([{"before": {}, "after": {}, "loaded": True, "flashes": ["x"]}]))
+
+    def test_1389_without_the_checksums_before_is_not_yet(self):
+        out = {"status": 0, "kept_left": [], "sums_before": {}, "sums_restored": {}, "sets": ["cuts"]}
+        self.assertEqual(judge.restore_after_sets(out)[0], judge.NOT_YET)
+
+    def test_the_pixel_check_with_no_state_is_not_yet(self):
+        self.assertEqual(judge.pixel_exact({})[0], judge.NOT_YET)
+        self.assertEqual(judge.pixel_exact({}, issue="#1377", checks={"type_name_gap": True,
+                                                                       "stub_calls_equal": True})[0], judge.NOT_YET)
+
+    def test_4_4_with_no_send_tried_is_not_a_pass(self):
+        filters = {"lowpass": {"low": 0, "mid": -10, "high": -40}, "highpass": {"low": -40, "mid": -10, "high": 0},
+                   "bandpass": {"low": -30, "mid": 0, "high": -30}, "off": {"low": 0, "mid": 0, "high": 0}}
+        out = {"filters": filters, "sends": {}, "fdn": {"tier": "standard"},
+               "bypass": {"toggles": 4, "clicks": 0, "control_clicks": 0, "acted": True}}
+        verdict, what = self.not_passed(judge.filter_sends(out))
+        self.assertIn("no send", what)
+
+    def test_the_load_steps_table_with_no_trial_does_not_crash(self):
+        table = judge.load_steps({"16 s, full speed": {"trials": []}})
+        self.assertEqual(table["cells"], {})
+
+
 class ProofPlaces(unittest.TestCase):
     """The proof checks where it found what it injected: a pair of clicks
     1.000 s apart (sample-timed in the server), and a gap 1.000 s after a
@@ -1805,33 +1966,113 @@ class Technique6(unittest.TestCase):
         self.assertEqual(table["cells"]["read"]["16 s, full speed"]["not_done"], ["failed", "skipped"])
         self.assertIn("1 failed", table["text"])
 
-    def load_gaps(self, seconds, xruns=(0, 0, 0), gaps=(0.090, 0.095, 0.085), proof=0.501, commit="085a86bb",
-                  decodes=(0.077, 0.078, 0.076), shams=(0, 0, 0)):
-        return {"slot_seconds": seconds, "tier": "high", "commit": commit, "cpu_limited": False,
-                "proof": {"stall_s": 0.5, "gap_s": proof}, "quiet": {"seconds": 20, "xruns": 0, "gap_s": 0.008},
-                "decodes_s": list(decodes),
-                "trials": [{"load_s": 2.0, "xruns": x, "gap_s": g} for x, g in zip(xruns, gaps)],
-                "shams": [{"xruns": x} for x in shams]}
+    FIXED = "085a86bbb132eb571a1d8d0a02e8b9930fdb6006"
 
-    def test_1388_passes_with_no_xrun_at_a_16_s_and_a_60_s_load(self):
-        verdict, what = judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60)])
+    def load_gaps(self, seconds, xruns=(0, 0, 0), gaps=(0.090, 0.095, 0.085), proof=0.501, commit=FIXED,
+                  decodes=(0.077, 0.078, 0.076), shams=(0, 0, 0), limited=False, file=None):
+        out = {"slot_seconds": seconds, "tier": "standard" if limited else "high", "commit": commit,
+               "cpu_limited": limited, "proof": {"stall_s": 0.5, "gap_s": proof},
+               "quiet": {"seconds": 20, "xruns": 0, "gap_s": 0.008}, "decodes_s": list(decodes),
+               "trials": [{"load_s": 2.0, "xruns": x, "gap_s": g} for x, g in zip(xruns, gaps)],
+               "shams": [{"xruns": x} for x in shams]}
+        if file:
+            out["file"] = file
+        return out
+
+    def proxy(self, **change):
+        return self.load_gaps(16, **dict({"xruns": (40, 39, 40), "shams": (38, 41, 37), "limited": True}, **change))
+
+    def test_1388_passes_with_no_xrun_at_a_16_s_and_a_60_s_load_and_the_proxy_s_figure_given(self):
+        verdict, what = judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60), self.proxy()])
         self.assertEqual(verdict, judge.PASSED, what)
-        self.assertEqual(judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60, xruns=(0, 1, 0))])[0],
-                         judge.FAILED)
-        self.assertEqual(judge.load_xruns_1388([self.load_gaps(16)])[0], judge.NOT_YET)  # no 60 s run
+        self.assertIn("CM3 proxy", what)
+        self.assertIn("119 xruns at 3 loads", what)  # the proxy's figure, told and not judged
+        self.assertEqual(judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60, xruns=(0, 1, 0)),
+                                                self.proxy()])[0], judge.FAILED)
+        self.assertEqual(judge.load_xruns_1388([self.load_gaps(16), self.proxy()])[0], judge.NOT_YET)  # no 60 s run
         # the shams (every call of a load trial but the load) are the background: an xrun they match is not the load's
-        background = [self.load_gaps(16), self.load_gaps(60, xruns=(0, 1, 0), shams=(1, 0, 0))]
+        background = [self.load_gaps(16), self.load_gaps(60, xruns=(0, 1, 0), shams=(1, 0, 0)), self.proxy()]
         verdict, what = judge.load_xruns_1388(background)
         self.assertEqual(verdict, judge.PASSED, what)
         self.assertIn("shams", what)
-        self.assertEqual(judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60, xruns=(1, 1, 0), shams=(1, 0, 0))])[0],
-                         judge.FAILED)
+        self.assertEqual(judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60, xruns=(1, 1, 0), shams=(1, 0, 0)),
+                                                self.proxy()])[0], judge.FAILED)
         unshammed = self.load_gaps(60)
         del unshammed["shams"]
-        self.assertEqual(judge.load_xruns_1388([self.load_gaps(16), unshammed])[0], judge.NOT_YET)  # no background
+        self.assertEqual(judge.load_xruns_1388([self.load_gaps(16), unshammed, self.proxy()])[0],
+                         judge.NOT_YET)  # no background
         # a run of the commit before the fix is the contrast, never the verdict
         before = self.load_gaps(60, xruns=(2, 2, 3), commit="70464358")
-        self.assertEqual(judge.load_xruns_1388([self.load_gaps(16), before])[0], judge.NOT_YET)
+        verdict, what = judge.load_xruns_1388([self.load_gaps(16), before, self.proxy()])
+        self.assertEqual(verdict, judge.NOT_YET)
+        self.assertIn("before the fix (70464358)", what)
+
+    def test_1388_without_the_cm3_proxy_s_figure_is_not_yet_and_says_so(self):
+        verdict, what = judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60)])
+        self.assertEqual(verdict, judge.NOT_YET, what)
+        self.assertIn("the CM3 proxy's figure not given", what)
+        # a proxy run at another commit gives no figure either
+        verdict, what = judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60), self.proxy(commit="2bb38fc4")])
+        self.assertEqual(verdict, judge.NOT_YET, what)
+
+    def test_1388_pools_every_run_of_the_fixed_commit_and_names_the_file_holding_an_xrun(self):
+        earlier = self.load_gaps(60, xruns=(0, 1, 0), file="1388/load-gaps-high-60s-085a86bb-20261202-160626.json")
+        del earlier["shams"]  # the first runs had no shams
+        later = self.load_gaps(60, xruns=(0,) * 8, gaps=(0.016,) * 8, shams=(0,) * 8,
+                               file="1388/load-gaps-high-60s-085a86bb.json")
+        verdict, what = judge.load_xruns_1388([self.load_gaps(16), earlier, later, self.proxy()])
+        self.assertEqual(verdict, judge.FAILED, what)
+        self.assertIn("1 xrun at 11 loads", what)
+        self.assertIn("0 at 8 shams", what)
+        self.assertIn("1 at 1388/load-gaps-high-60s-085a86bb-20261202-160626.json", what)
+        # order never matters: the later file first reads the same
+        self.assertEqual(judge.load_xruns_1388([later, self.proxy(), earlier, self.load_gaps(16)])[0], judge.FAILED)
+        # a run of another commit sorting after the fixed one never replaces it
+        other = self.load_gaps(60, xruns=(0, 0, 0), commit="2bb38fc4")
+        self.assertEqual(judge.load_xruns_1388([self.load_gaps(16), earlier, later, other, self.proxy()])[0],
+                         judge.FAILED)
+
+    def test_1388_counts_only_runs_of_a_commit_known_to_hold_the_fix(self):
+        for commit in ("2bb38fc4", None, ""):
+            runs = [self.load_gaps(16, commit=commit), self.load_gaps(60, commit=commit), self.proxy(commit=commit)]
+            verdict, what = judge.load_xruns_1388(runs)
+            self.assertEqual(verdict, judge.NOT_YET, (commit, what))
+            self.assertIn("not counted", what)
+        verdict, what = judge.load_xruns_1388([self.load_gaps(16, commit="2bb38fc4"), self.load_gaps(60, commit=None)])
+        self.assertIn("2bb38fc4", what)
+        self.assertIn("commit not recorded", what)
+        # a fixed set complete beside a run the rig cannot place: not a pass while that run is unplaced
+        verdict, what = judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60), self.proxy(),
+                                               self.load_gaps(60, commit="2bb38fc4")])
+        self.assertEqual(verdict, judge.NOT_YET, what)
+        # every known commit, by its whole hash or its first eight characters
+        for known in judge.FIX_1388_COMMITS:
+            runs = [self.load_gaps(16, commit=known[:8]), self.load_gaps(60, commit=known), self.proxy(commit=known)]
+            self.assertEqual(judge.load_xruns_1388(runs)[0], judge.PASSED)
+        self.assertFalse(hasattr(judge, "FIX_1388_COMMIT"))  # the one commit no judge read
+
+    def test_1388_and_1404_with_no_trials_are_not_yet_never_passed_or_a_crash(self):
+        empty = [self.load_gaps(n, xruns=(), gaps=(), shams=()) for n in (16, 60, 300)] + [
+            self.proxy(xruns=(), gaps=(), shams=())]
+        verdict, what = judge.load_xruns_1388(empty)
+        self.assertEqual(verdict, judge.NOT_YET, what)
+        self.assertIn("no load", what)
+        verdict, what = judge.load_gap_1404(empty)
+        self.assertEqual(verdict, judge.NOT_YET, what)
+        self.assertIn("no load", what)
+        self.assertEqual(judge.load_xruns_1388([])[0], judge.NOT_YET)
+        self.assertEqual(judge.load_gap_1404([])[0], judge.NOT_YET)
+
+    def test_1404_counts_only_runs_of_a_commit_known_to_hold_the_fix_and_pools_them(self):
+        runs = [self.load_gaps(n, commit="2bb38fc4") for n in (16, 60, 300)]
+        verdict, what = judge.load_gap_1404(runs)
+        self.assertEqual(verdict, judge.NOT_YET, what)
+        self.assertIn("not counted", what)
+        # an earlier fixed run's long gap is judged, whichever file sorts last
+        bound = judge.LOAD_GAP_DECODES * 0.077 + judge.LOAD_GAP_SLACK_S
+        late = self.load_gaps(60, gaps=(0.01, bound + 0.01, 0.01))
+        self.assertEqual(judge.load_gap_1404([self.load_gaps(16), late, self.load_gaps(60), self.load_gaps(300)])[0],
+                         judge.FAILED)
 
     def test_1404_bounds_sclang_s_largest_gap_at_each_load_once_its_measure_saw_a_stall(self):
         runs = [self.load_gaps(16), self.load_gaps(60), self.load_gaps(300)]
@@ -2202,12 +2443,12 @@ class Landing10(unittest.TestCase):
         self.assertIn("a: 1 then 2", judge.restore_after_sets(dict(out, sums_restored={"a": "2"}))[1])
 
     def test_the_soak_after_a_reload_fails_only_on_a_crash_or_a_fault_line(self):
-        summary = {"minutes": 30, "pids": {"sclang": ["1", "1"], "scsynth": ["2", "2"]}, "faults": [],
-                   "xruns": {"strata": 4}}
+        summary = {"minutes": 30, "pids": {"matron": ["5", "5"], "sclang": ["1", "1"], "scsynth": ["2", "2"]},
+                   "faults": [], "xruns": {"strata": 4}}
         verdict, what = judge.soak_crash(summary)
         self.assertEqual(verdict, "PASSED")
         self.assertIn("4 xruns of Strata's own (#1388, not judged here)", what)
-        crashed = dict(summary, pids={"sclang": ["1", "3"], "scsynth": ["2", "2"]})
+        crashed = dict(summary, pids={"matron": ["5"], "sclang": ["1", "3"], "scsynth": ["2", "2"]})
         self.assertIn("sclang restarted", judge.soak_crash(crashed)[1])
         collector = dict(summary, faults=[["sclang-1.txt", "grey count", "grey count error"]])
         self.assertEqual(judge.soak_crash(collector)[0], "FAILED")
@@ -2572,6 +2813,12 @@ class Honesty(unittest.TestCase):
     def test_every_threshold_is_its_pinned_value_or_its_last_logged_change(self):
         problems = rule_log_problems(all_thresholds(), pinned_thresholds(), read_rule_log())
         self.assertEqual(problems, [])
+
+    def test_the_commits_a_fix_is_judged_at_are_a_rule_too(self):
+        # a commit added to the list a fix's runs must hold changes what counts: logged like a threshold
+        self.assertEqual(all_thresholds()["FIX_1388_COMMITS"], list(judge.FIX_1388_COMMITS))
+        current = dict(all_thresholds(), FIX_1388_COMMITS=list(judge.FIX_1388_COMMITS) + ["2bb38fc4"])
+        self.assertTrue(rule_log_problems(current, pinned_thresholds(), read_rule_log()))
 
     def test_a_measure_s_constant_changed_without_a_log_entry_fails(self):
         # wavmeasure's and consoles' constants and numeric defaults are rules too (the click and dropout floors,
@@ -3331,13 +3578,15 @@ class Portable(unittest.TestCase):
 
 
 def judge_thresholds():
-    """judge.py's thresholds: its upper-case module constants that are numbers or tuples of numbers."""
+    """judge.py's thresholds: its upper-case module constants that are numbers or tuples of numbers, and the
+    commits each fix is judged at (FIX_<issue>_COMMITS)."""
     out = {}
     for name, value in vars(judge).items():
         if not re.match(r"^[A-Z][A-Z0-9_]*$", name) or isinstance(value, bool):
             continue
         if isinstance(value, (int, float)) or (isinstance(value, tuple) and value
-                                                and all(isinstance(v, (int, float)) for v in value)):
+                                                and all(isinstance(v, (int, float)) for v in value)) or (
+                re.match(r"^FIX_\d+_COMMITS$", name) and isinstance(value, tuple)):
             out[name] = list(value) if isinstance(value, tuple) else value
     return out
 

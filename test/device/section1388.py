@@ -182,7 +182,7 @@ def long_300(rig):
     return norns.home() + "/%s/%s" % (RIG_AUDIO, LONG_300)
 
 
-def load_gaps(rig, trials="3"):
+def load_gaps(rig, trials="3", limit="0"):
     """#1388 and #1404 after the fix, on the running tier and slot length:
     seven voices playing, buffer 8 empty, `trials` loads of a 300 s file
     into it (as much as the slot holds), each with JACK's xruns read 3 s
@@ -190,11 +190,15 @@ def load_gaps(rig, trials="3"):
     before the load_buffer to then; first the ticker's proof (an injected
     STALL_S stall must read as one), the decode alone (SC_DECODES, the
     engine check's measure for its bound) and a quiet QUIET_S's xruns and
-    gap."""
+    gap. With `limit` 600 the cores run at 600 MHz (the CM3 proxy, after
+    `step tier standard 16`; the rig's put-back restores them): the figure
+    #1388's acceptance asks to be given."""
+    limited = section7.limit_cpus(rig) if str(limit) == "600" else False
     path = long_300(rig)
     status = rig.status()
     run = rig.this_run()
-    name = "load-gaps-%s-%ss-%s" % (status.get("tier"), status.get("slot_seconds"), (run.get("commit") or "unknown")[:8])
+    name = "load-gaps-%s-%ss-%s%s" % (status.get("tier"), status.get("slot_seconds"), "600mhz-" if limited else "",
+                                      (run.get("commit") or "unknown")[:8])
     kept = norns.keep_files(rig, KEPT)
     out = {"tier": status.get("tier"), "slot_seconds": int(status.get("slot_seconds")), "commit": run.get("commit"),
            "cpu_limited": section7.cpus_limited(rig), "trials": [], "shams": []}
@@ -258,13 +262,20 @@ def load_gaps(rig, trials="3"):
     return judge_load_gaps(rig)
 
 
+# every load_gaps run's file: its own name, or the name rig.keep_earlier
+# moved it aside to (a time added) when a later run of the same name came
+LOAD_GAPS_FILE = re.compile(r"^load-gaps-\w+-\d+s-(?:600mhz-)?\w+(?:-\d{8}-\d{6}(?:-\d+)?)?\.json$")
+
+
 def judge_load_gaps(rig):
-    """#1388's and #1404's rows from every 1388/load-gaps-*.json."""
+    """#1388's and #1404's rows from every 1388/load-gaps-*.json, the files
+    earlier runs of the same name were moved aside to included: each judge
+    pools every run of a commit known to hold the fix."""
     runs, files = [], []
     for file in sorted(os.listdir(rig.folder(SECTION))):
-        if re.match(r"load-gaps-\w+-\d+s-\w+\.json$", file):
+        if LOAD_GAPS_FILE.match(file):
             with open(os.path.join(rig.folder(SECTION), file), encoding="utf-8") as handle:
-                runs.append(json.load(handle))
+                runs.append(dict(json.load(handle), file="%s/%s" % (SECTION, file)))
             files.append("%s/%s" % (SECTION, file))
     rig.verdict("#1388", *judge.load_xruns_1388(runs), evidence=", ".join(files))
     rig.verdict("#1404", *judge.load_gap_1404(runs), evidence=", ".join(files))
