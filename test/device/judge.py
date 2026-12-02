@@ -11,8 +11,11 @@ PASSED, FAILED, PROXY, NOT_YET, NOT_DONE = "PASSED", "FAILED", "PROXY", "NOT YET
 # console faults of findings already filed: named with their issue, they do
 # not fail an item (the finding is counted, not reported again); any other
 # fault fails it
+# norns' own clock module: /home/<user>/norns/lua/core/clock.lua, or the bare name at a line's start or after
+# a space; never a script's file of the same name (dust/code/strata/lib/core/clock.lua)
+NORNS_CLOCK = r"(?:(?<=\s)|^)(?:/home/[^/\s]+/norns/lua/)?core/clock\.lua:62"
 FILED = [
-    ("#1384", re.compile(r"core/clock\.lua:62: bad argument #1 to 'resume'")),
+    ("#1384", re.compile(NORNS_CLOCK + r": bad argument #1 to 'resume'")),
     ("#1384", re.compile(r"metro_stop\(\): pthread_cancel\(\) failed")),
     # only when the run's engine probe saw a mix stage missing (rig.quiet
     # marks the line): any other /s_new Group not found is another bug's
@@ -175,6 +178,7 @@ def long_save(out, slot=6):
 def restored(out):
     """3.4: the buffers come back after a reload, and SETUP says how many."""
     seconds = {str(s): v for s, v in (out.get("seconds_after") or {}).items()}
+    after_read = "seconds_after" in out
     loaded_before = sorted(str(s) for s, v in out["before"].items() if v == "loaded")
     loaded_after = sorted(str(s) for s, v in out["after"].items() if v == "loaded")
     lines = [t for t in out.get("setup_texts") or [] if re.match(r"buffers: \d+ restored", t)]
@@ -185,7 +189,10 @@ def restored(out):
         problems.append("loaded before %s, after %s" % (loaded_before, loaded_after))
     if said != len(loaded_before):
         problems.append("SETUP said %s restored, %d were loaded" % (said, len(loaded_before)))
+    hollow = [slot for slot in loaded_before if before_seconds and float(before_seconds.get(slot) or 0) <= 0]
     for slot in loaded_before:
+        if slot in hollow or not after_read:
+            continue  # no audio held before, or the lengths after not read: nothing to compare
         if before_seconds and slot in loaded_after and abs(float(seconds.get(slot) or 0) - float(before_seconds.get(slot) or 0)) > 0.01:
             problems.append("buffer %s came back %s s long, %s s before" % (slot, seconds.get(slot), before_seconds.get(slot)))
     problems += ["a console fault: " + line for line in unfiled(out.get("faults"))]
@@ -209,6 +216,11 @@ def restored(out):
         return NOT_DONE, "buffers 6 and 7 were not both loaded before the reload, so nothing was shown restored; " + what
     if not before_seconds:
         return NOT_DONE, "the lengths before the reload were not recorded (rerun `step restored`); " + what
+    if hollow:
+        return NOT_DONE, ("buffer %s held 0 s before the reload, so no audio was shown restored (a slot must hold "
+                          "more than 0 s; rerun `step restored`); " % ", ".join(hollow)) + what
+    if not after_read:
+        return NOT_DONE, "the lengths after the reload were not recorded (rerun `step restored`); " + what
     return PASSED, what
 
 
@@ -343,7 +355,7 @@ def restore(out):
     (every file's checksum), removes the kept folder; Strata starts on it."""
     problems = []
     before, after = out.get("sums_set_aside"), out.get("sums_restored")
-    if not before:
+    if not before or after is None:
         changed = []  # nothing to compare: a check not made (below), never a failure
     else:
         changed = sorted(k for k in set(before) | set(after or {}) if before.get(k) != (after or {}).get(k))
@@ -351,8 +363,9 @@ def restore(out):
             problems.append("files differ from before set-aside: %s" % ", ".join(changed[:10]))
     if out.get("kept_left"):
         problems.append("kept folders left: %s" % out["kept_left"])
-    if (out.get("status") or {}).get("first_run") != "none":
-        problems.append("Strata ran a first run after the restore (%s)" % (out.get("status") or {}).get("first_run"))
+    first_run = (out.get("status") or {}).get("first_run")
+    if first_run is not None and first_run != "none":
+        problems.append("Strata ran a first run after the restore (%s)" % first_run)
     what = ("restore accepted the folder and removed it (%s left); the data folder's %d files have the checksums they "
             "had before set-aside%s; Strata then started with no first run (%s)" % (
                 "none" if not out.get("kept_left") else out["kept_left"], len(before or {}),
@@ -362,6 +375,10 @@ def restore(out):
     if not before:
         return NOT_YET, ("no checksums of the data folder from before set-aside, so nothing compared (rerun "
                          "`step first_run`, which takes them, then `step restore`). " + what)
+    if after is None:
+        return NOT_YET, "no checksums of the data folder after the restore, so nothing compared (rerun `step restore`). " + what
+    if first_run is None:
+        return NOT_YET, "Strata's status after the restore not read (rerun `step restore`). " + what
     return PASSED, what
 
 
@@ -568,9 +585,8 @@ def soak(summary):
         for kind in ("silent", "dropouts", "zero_runs", "clicks"):
             if any(listen.get(kind) or []):
                 problems.append("listen %d: %s %s" % (index + 1, kind, listen.get(kind)))
-    if not summary.get("listens"):
-        problems.append("no listen")
-    held = not problems  # #6's own requirement for the row: sclang never crashes or goes silent
+    unheard = not summary.get("listens")  # no listen taken: whether it went silent is not known
+    held = not problems and not unheard  # #6's own requirement for the row: sclang never crashes or goes silent
     xruns = summary.get("xruns") or {}
     if xruns.get("strata", 0) > 0:
         problems.append("%d xruns of Strata's own (the recorder's measured cost is none: "
@@ -584,6 +600,8 @@ def soak(summary):
     if unread and not problems:
         return NOT_YET, "the pids of %s not read: whether a process restarted is not known. %s" % (
             ", ".join(unread), what)
+    if unheard and not problems:
+        return NOT_YET, "no listen taken: whether the sound went silent is not known (rerun the soak). " + what
     if problems and held and not unread:
         # only xruns fail it: the item's own requirement held, and the row says so first
         return FAILED, ("#6's own requirement for this row, that sclang never crashes, held (one pid each, no console "
@@ -1177,8 +1195,8 @@ def reproduced_1386(out, before_seen, before_count, after=()):
 
 # #1384: norns' own `clock.lua:62 ... 'resume'` line after a reload (docs/user/technical.md,
 # Troubleshooting: harmless, about one reload in seven on a device; the rig's 50 reloads: 7)
-RESUME_LINE = re.compile(r"core/clock\.lua:62: bad argument #1 to 'resume'")
-RESUME_TRACE = re.compile(r"^\s*(stack traceback:|\S*core/clock\.lua:62: in function 'core/clock\.resume')\s*$")
+RESUME_LINE = re.compile(NORNS_CLOCK + r": bad argument #1 to 'resume'")
+RESUME_TRACE = re.compile(r"^\s*(stack traceback:|" + NORNS_CLOCK + r": in function 'core/clock\.resume')\s*$")
 RESUME_LINES_PER_RELOAD = 0.14  # the rate measured: 7 lines in 50 reloads (L10/reloads.json)
 
 
@@ -1281,7 +1299,7 @@ def restore_after_sets(out):
     sets, accepts the folder (the backups the loads made removed by name)
     and puts the data folder back as it was."""
     problems = []
-    if out.get("status") != 0:
+    if out.get("status") is not None and out.get("status") != 0:
         problems.append("restore refused (%s): %s" % (out.get("status"), (out.get("text") or "")[-200:]))
     if out.get("kept_left"):
         problems.append("a kept folder left: %s" % out["kept_left"])
@@ -1297,6 +1315,8 @@ def restore_after_sets(out):
         return FAILED, "; ".join(problems) + ". " + what
     if not before:
         return NOT_YET, "no checksums of the data folder from before set-aside: nothing compared. " + what
+    if out.get("status") is None:
+        return NOT_YET, "restore's exit status not read (rerun the step). " + what
     return PASSED, what
 
 
@@ -1643,20 +1663,24 @@ def filter_sends(out):
     high, the FDN's tail free of narrow peaks (the proof: a steady tone
     in front makes one)."""
     problems, parts = [], []
-    filters = out["filters"]
-    low, high, band, off = (filters[k] for k in ("lowpass", "highpass", "bandpass", "off"))
-    if low["low"] - low["high"] < FILTER_SLOPE_DB:
+    filters = out.get("filters") or {}
+    measured = all(k in filters for k in ("lowpass", "highpass", "bandpass", "off"))
+    low, high, band, off = (filters.get(k) for k in ("lowpass", "highpass", "bandpass", "off"))
+    if not measured:
+        pass
+    elif low["low"] - low["high"] < FILTER_SLOPE_DB:
         problems.append("the lowpass does not cut")
-    if high["high"] - high["low"] < FILTER_SLOPE_DB:
+    if measured and high["high"] - high["low"] < FILTER_SLOPE_DB:
         problems.append("the highpass does not cut")
-    if band["mid"] - max(band["low"], band["high"]) < BAND_PEAK_DB:
+    if measured and band["mid"] - max(band["low"], band["high"]) < BAND_PEAK_DB:
         problems.append("the bandpass does not pass a band")
-    if max(off.values()) - min(off.values()) > FLAT_DB:
+    if measured and max(off.values()) - min(off.values()) > FLAT_DB:
         problems.append("the measure is blind: unfiltered noise did not read flat")
-    parts.append("lowpass low-high %.1f dB, highpass high-low %.1f dB, bandpass over its sides %.1f dB, off within "
+    if measured:
+        parts.append("lowpass low-high %.1f dB, highpass high-low %.1f dB, bandpass over its sides %.1f dB, off within "
                  "%.1f dB" % (low["low"] - low["high"], high["high"] - high["low"],
                               band["mid"] - max(band["low"], band["high"]), max(off.values()) - min(off.values())))
-    for voice, sends in sorted(out["sends"].items()):
+    for voice, sends in sorted((out.get("sends") or {}).items()):
         for name in ("delay", "reverb"):
             if sends[name] < LATE_SILENT_DB or sends[name + "_off"] >= LATE_SILENT_DB:
                 problems.append("voice %s's %s send does not work (%.1f dB, %.1f dB at 0)" % (
@@ -1664,16 +1688,22 @@ def filter_sends(out):
         parts.append("voice %s: delay %.1f dB, reverb %.1f dB (each silent at 0)" % (voice, sends["delay"],
                                                                                       sends["reverb"]))
     judged = list(parts)
-    pending = [] if out["sends"] else ["the sends (no send tried)"]
+    pending = ([] if measured else ["the filters (not measured)"]) + (
+        [] if out.get("sends") else ["the sends (no send tried)"])
     fdn = out.get("fdn") or {}
     if fdn.get("tier") == "high" and fdn.get("proof_kind") != "rings":
         pending.append("the FDN's tail (its proof was a steady tone, not a tail that rings: the %.0f dB line has "
                        "never read a ringing tail)" % RINGING_DB)
         parts.append("the FDN's tail: narrowest peak %.1f dB over its neighborhood" % fdn["ringing_db"])
-    bypass = out["bypass"]
-    parts.append("%d bypass toggles: %d clicks (untoggled: %d)" % (bypass["toggles"], bypass["clicks"],
-                                                                  bypass["control_clicks"]))
-    if "acted" not in bypass:
+    bypass = out.get("bypass")
+    if bypass is None:
+        pending.append("the bypass toggles (not measured)")
+    else:
+        parts.append("%d bypass toggles: %d clicks (untoggled: %d)" % (bypass["toggles"], bypass["clicks"],
+                                                                      bypass["control_clicks"]))
+    if bypass is None:
+        pass
+    elif "acted" not in bypass:
         pending.append("the bypass toggles (never shown to act: a no-op bypass would pass \"no click\")")
     else:
         if not bypass["acted"]:
@@ -1812,16 +1842,18 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
     verdict."""
     proved, proof_text = count_proof(proof)
     told = []
-    spread = hook_losses(hooks, False)
+    spread, hooked = hook_losses(hooks, False), hook_losses(hooks, True)
     if (raw or {}).get("windows"):
         told.append("checks off, one trial each window (the switches about %s commands): %s; %s" % (
             max([e.get("lua_sent") or 0 for row in raw["windows"] for e in row["events"]] or [0]),
             "; ".join("at %s a window: %s" % (row["window"], ", ".join(
                 "%s %s of %s lost in %.2f s" % (e["event"], counts_lost(e), e.get("lua_sent"), e.get("seconds") or 0)
                 for e in row["events"])) for row in raw["windows"]),
-            ("a run's loss varies run to run: 7.3's switches without the hooks lost %d to %d by the engine's own "
-             "count over %d runs (hook-cost.json), so one trial's figure is no result" % (
-                 min(spread), max(spread), len(spread))) if spread else "the run-to-run spread not measured"))
+            ("a run's loss varies run to run, and these are counted with the rig's hooks on, so the spread that "
+             "applies is with them: %d to %d lost by the engine's own count in 7.3's switches over %d runs with "
+             "the hooks (%d to %d without; hook-cost.json), so one trial's figure is no result" % (
+                 min(hooked), max(hooked), len(hooked), min(spread or [0]), max(spread or [0])))
+            if hooked else "the run-to-run spread not measured"))
     if lateness:
         told.append("a step's hit behind a seven-voice recall: %s" % lateness.get("text"))
     if spread:
