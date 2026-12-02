@@ -21,15 +21,17 @@ return function(S)
   -- source on y 18, state, [L], [T] and [F] on y 26 (fixed x, so nothing
   -- moves as they come and go; "OFF [L] [T] [F]" fills it to x 127), the three fields on y 34/42/50 (the cursor, the
   -- label, the value right-aligned). The name gives way to the source:
-  -- it is cut to end name_gap px before it. 3.4: the mark (~) follows the
-  -- name, mark_gap px after its ink, while the engine's modulation moves
-  -- the voice, and the name is cut by its width and mark_gap more, so the
-  -- mark ends 2 px before the source (y 26 is full). #1025: a field a step lock or a step's note
+  -- it is cut to end name_gap px before it (a space's advance, so with
+  -- fit_text's pixel the two are a word space apart on a device, #1377).
+  -- 3.4: the mark (~) follows the name, mark_gap px after its ink, while
+  -- the engine's modulation moves the voice, and the name is cut by its
+  -- width and mark_gap more, so the mark ends a word space before the
+  -- source (y 26 is full). #1025: a field a step lock or a step's note
   -- holds shows step_lock_tag in its label's place, at the field's level,
   -- and its value whole (the controller's ruling: beside the label and the
   -- tag, a freq from 100 Hz would lose its unit)
   local LAYOUT = {
-    left = 65, right = 127, divider_x = 62, name_y = 18, name_gap = 1,
+    left = 65, right = 127, divider_x = 62, name_y = 18, name_gap = 4,
     state_y = 26, lock_x = 84, trig_x = 99, freeze_x = 113, field_rows = {34, 42, 50}, label_x = 71,
     bright = 15, dim = 4, trig_level = 8, field_count = 3, modulated_mark = "~", mark_gap = 1,
     count_from = 2,  -- the voice list shows a voice's held notes from two (3.5)

@@ -134,9 +134,11 @@ end)
 
 -- #1377: a norns measures the ink, so the name keeps a blank pixel after
 -- its ink and name_gap more before the source's ink, as a device draws them
--- (the source right-aligned by its ink, stubs.text_left): every type, on
--- every kind of source, with and without the modulation mark
-test("MAIN's name ends name_gap and a pixel before the source, as a norns draws them (#1377)", function()
+-- (the source right-aligned by its ink, stubs.text_left): at least a word
+-- space's blank (a space's advance and the glyph's blank column), so the
+-- two never read as one word (the device showed RESONATOsynth, 2 px apart):
+-- every type, on every kind of source, with and without the modulation mark
+test("MAIN's name ends a word space before the source, as a norns draws them (#1377)", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
   local LAYOUT = S.lib.pages_main.LAYOUT
@@ -159,7 +161,7 @@ test("MAIN's name ends name_gap and a pixel before the source, as a norns draws 
       local last = mark or name
       local ink_right = h.stubs.text_left(last) + h.stubs.ink_width(last.text) - 1
       local source_ink_left = h.stubs.text_left(source)
-      assert_true(source_ink_left - ink_right - 1 >= LAYOUT.name_gap + 1,
+      assert_true(source_ink_left - ink_right - 1 >= math.max(LAYOUT.name_gap + 1, h.stubs.text_width(" ") + 1),
         where .. ": '" .. name.text .. "' ends " .. (source_ink_left - ink_right - 1) .. " px before '" .. source.text .. "'")
       if mark then
         assert_equal(mark.x, LAYOUT.left + h.stubs.ink_width(name.text) + LAYOUT.mark_gap, where .. ": the mark mark_gap px after the name")
