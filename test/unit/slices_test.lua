@@ -1327,6 +1327,51 @@ for _, case in ipairs({
   end)
 end
 
+-- #1379: an unchecked load over audio zeroes the slot in the engine's
+-- command, and Lua knows that window until the zero report (the slot's
+-- awaiting_zero): an extra note struck in it is a reader with no length, as
+-- one struck after the report is, so it waits for the length too
+test("a one-shot extra note struck before a load's zero report waits for the length too (#1379)", function()
+  local context, S = sliced(2)
+  params:set("v1_scan_mode", 3)
+  params:set("v1_buf_scan", 1)
+  S.lib.notes.play(1, {owner = "midi", key = 1, pitch = 60, velocity = 0.5, set_own = function() end})
+  load_buffer(1, context.audio_dir .. "loop.wav")
+  assert_true(S.buffers[1].awaiting_zero, "the load waits for its zero report")
+  assert_equal(S.buffers[1].seconds, 2, "Lua still reads the old length")
+  S.lib.notes.play(1, {owner = "midi", key = 2, pitch = 64, velocity = 0.5, set_own = function() end})
+  assert_equal(S.lib.notes.find(1, "midi", 2), 2, "an extra note")
+  report(context, 1, 0)
+  context.clock.run_for(2.2)
+  assert_equal(S.lib.notes.find(1, "midi", 2), 2, "held through the gap, its pass waiting")
+  report(context, 1, 2)
+  context.clock.run_for(1.98)
+  assert_equal(S.lib.notes.find(1, "midi", 2), 2, "inside its last 0.02 s")
+  context.clock.run_for(0.02 + 1 / 48 + 0.002)
+  assert_equal(S.lib.notes.find(1, "midi", 2), nil, "released within a step of 2 s after the length")
+end)
+
+-- #1379: a load that fails before the engine zeroes the slot (not emptied)
+-- leaves the slot its audio and length, so a note struck in its zeroing
+-- window plays one pass at that length from its start once the failure
+-- ends the window
+test("a one-shot extra note struck before a load fails unemptied plays at the kept length (#1379)", function()
+  local context, S = sliced(2)
+  params:set("v1_scan_mode", 3)
+  params:set("v1_buf_scan", 1)
+  S.lib.notes.play(1, {owner = "midi", key = 1, pitch = 60, velocity = 0.5, set_own = function() end})
+  load_buffer(1, context.audio_dir .. "loop.wav")
+  assert_true(S.buffers[1].awaiting_zero, "the load waits for its zero report")
+  S.lib.notes.play(1, {owner = "midi", key = 2, pitch = 64, velocity = 0.5, set_own = function() end})
+  context.polls.fire("bufferLoadFailed", (S.buffers[1].loads_sent * 2) * S.constants.NUM_BUFFERS)
+  assert_true(not S.buffers[1].awaiting_zero, "the failure ends the window")
+  assert_equal(S.buffers[1].seconds, 2, "the slot keeps its length")
+  context.clock.run_for(1.98)
+  assert_equal(S.lib.notes.find(1, "midi", 2), 2, "inside its last 0.02 s")
+  context.clock.run_for(0.02 + 1 / 48 + 0.002)
+  assert_equal(S.lib.notes.find(1, "midi", 2), nil, "released within a step of 2 s, at the kept length")
+end)
+
 -- #1349: a running voice's source switch restarts every live extra note in
 -- the engine (restartNotes: a buffer note's scan at 0), so each held extra
 -- note's pass starts again there, over the loop: from slot 1 to slot 2
@@ -1358,6 +1403,54 @@ for _, case in ipairs({
       assert_equal(S.lib.notes.find(1, "midi", 2), nil, case.name .. ": released within a step of it")
     end)
 end
+
+-- #1379: the switch's restart of every live extra note makes each a new
+-- reader on the new slot, so onto a slot that reads 0 s (slot 2: it held
+-- 1 s, then a clear) a held extra note's pass waits for that slot's length
+-- (counted at slot 2's last 1 s it would end 1 s after the switch); 2 s
+-- come 2.2 s later and the note ends 2 s after them
+test("a running voice's switch onto a slot that reads 0 s makes a held extra note wait for its length (#1379)", function()
+  local context, S = sliced(2)
+  settle_load(context, 2, context.audio_dir .. "other.wav", 1)
+  clear_buffer(2)
+  params:set("v1_scan_mode", 3)
+  params:set("v1_buf_scan", 1)
+  S.lib.notes.play(1, {owner = "midi", key = 1, pitch = 60, velocity = 0.5, set_own = function() end})
+  S.lib.notes.play(1, {owner = "midi", key = 2, pitch = 64, velocity = 0.5, set_own = function() end})
+  assert_equal(S.lib.notes.find(1, "midi", 2), 2, "an extra note")
+  context.clock.run_for(0.3)
+  params:set("v1_source", S.constants.SOURCE_SYNTH + 2)
+  context.clock.run_for(2.2)
+  assert_equal(S.lib.notes.find(1, "midi", 2), 2, "held: the restarted note waits for slot 2's length")
+  settle_load(context, 2, context.audio_dir .. "other.wav", 2)
+  context.clock.run_for(1.98)
+  assert_equal(S.lib.notes.find(1, "midi", 2), 2, "inside its last 0.02 s")
+  context.clock.run_for(0.02 + 1 / 48 + 0.002)
+  assert_equal(S.lib.notes.find(1, "midi", 2), nil, "released within a step of 2 s after the length")
+end)
+
+-- #1379: a note that steals in place (the cap reached: the voice's oldest
+-- extra note under it) reaches the engine's live synth, which restarts its
+-- scan and keeps the length it holds: an extra note struck with audio, then
+-- a clear, then a note that takes its slot in place plays one pass at the
+-- slot's last length (2 s) from its start, as the engine's reader does
+test("a one-shot note stolen in place inside a gap keeps the live reader's length (#1379)", function()
+  local context, S = sliced(2)
+  params:set("v1_scan_mode", 3)
+  params:set("v1_buf_scan", 1)
+  params:set("v1_note_cap", 2)
+  S.lib.notes.play(1, {owner = "midi", key = 1, pitch = 60, velocity = 0.5, set_own = function() end})
+  S.lib.notes.play(1, {owner = "midi", key = 2, pitch = 64, velocity = 0.5, set_own = function() end})
+  assert_equal(S.lib.notes.find(1, "midi", 2), 2, "an extra note")
+  clear_buffer(1)
+  context.clock.run_for(0.1)  -- (a steal takes a note at least NOTES.cut_seconds old)
+  S.lib.notes.play(1, {owner = "midi", key = 3, pitch = 67, velocity = 0.5, set_own = function() end})
+  assert_equal(S.lib.notes.find(1, "midi", 3), 2, "the new note took slot 2 in place")
+  context.clock.run_for(1.98)
+  assert_equal(S.lib.notes.find(1, "midi", 3), 2, "inside its last 0.02 s")
+  context.clock.run_for(0.02 + 1 / 48 + 0.002)
+  assert_equal(S.lib.notes.find(1, "midi", 3), nil, "released within a step of 2 s, at the live reader's length")
+end)
 
 -- #1367: a scan mode change restarts the engine's scan of every extra note
 -- (t_scanReset, setGrainSynths) and scanMode reaches each one's synth, so

@@ -127,17 +127,34 @@ return function(S)
     return type(note_slot) == "number" and note_slot >= 1 and note_slot <= NOTE_SLOTS and note_slot % 1 == 0
   end
 
-  -- The engine started a new synth for a voice's note slot (1 its own
-  -- grain synth): it waits for a length while the buffer slot it reads
-  -- reads 0 s
-  function M.reader_started(voice_idx, note_slot)
-    if not valid_voice(voice_idx) or not valid_note_slot(note_slot) then return end
-    local buffer = voice_uses_buffer(voice_idx) and S.buffers[voice_buffer_slot(voice_idx)]
-    waiting[voice_idx][note_slot] = buffer and (buffer.seconds or 0) <= 0 or nil
+  -- Whether the engine's slot reads 0 s as far as Lua can know: its
+  -- reported 0 s, or an unchecked load over audio before its zero report
+  -- (lib/buffers.lua's awaiting_zero: the engine zeroes the slot in that
+  -- load's command). A checked load zeroes it when its check ends, which
+  -- Lua learns only from the report
+  local function reads_empty(buffer)
+    return buffer ~= nil and ((buffer.seconds or 0) <= 0 or buffer.awaiting_zero == true)
   end
 
+  local function voice_buffer(voice_idx)
+    return voice_uses_buffer(voice_idx) and S.buffers[voice_buffer_slot(voice_idx)] or nil
+  end
+
+  -- The engine started a new synth for a voice's note slot (1 its own
+  -- grain synth): it waits for a length while the buffer slot it reads
+  -- reads 0 s (reads_empty)
+  function M.reader_started(voice_idx, note_slot)
+    if not valid_voice(voice_idx) or not valid_note_slot(note_slot) then return end
+    waiting[voice_idx][note_slot] = reads_empty(voice_buffer(voice_idx)) or nil
+  end
+
+  -- A marked reader waits while its slot still reads 0 s: a load that
+  -- fails before the engine zeroes the slot (awaiting_zero ends, the old
+  -- length kept) leaves the engine's reader with that length, so the mark
+  -- no longer counts
   function M.waiting(voice_idx, note_slot)
     return valid_voice(voice_idx) and valid_note_slot(note_slot) and waiting[voice_idx][note_slot] == true
+      and reads_empty(voice_buffer(voice_idx))
   end
 
   -- Signed passes per second, matching slotScanPhase: freeze and hold stop
