@@ -63,8 +63,9 @@
 -- values that are not a type's own (the grains, the envelope's attack and
 -- release, the voice's filter, the crossmod amounts). So those are one
 -- table a voice for the whole set (VOICE_BASE), and only a type's own keys
--- (freq, amp, pan and the type's params) change with the role. Voice 1,
--- resting in undertow between two subs, plays one sub table throughout.
+-- (freq, amp, pan and the type's params) change with the role. Voice 1
+-- rests in glass and breath and again in undertow, each time between two
+-- subs, so it plays one sub table throughout.
 --
 -- The first run: `low tide`'s wave (voice 2) has a half-second attack, so
 -- a first run is heard within about a second of the load; the sub (2 s)
@@ -78,7 +79,7 @@ local TEMPO = 70  -- every scene's tempo (a rig param: the scenes keep it)
 local TYPE = {resonator = 1, fm = 2, folder = 3, sub = 4, pulse = 5, karplus = 6, ring = 7, wave = 8, additive = 9,
   noise = 10, saw = 11, formant = 12}
 local FILTER = {lowpass = 1, highpass = 2, bandpass = 3}
-local GATE = {accent = 1}
+local GATE = {accent = 1, pulse = 4}  -- pulse: v<i>_seq_gate's default
 local DIVISION = {dotted_quarter = 10}
 local SHAPE = {sine = 1, tri = 2, drunk = 8}
 local OCTAVE_UP = 3
@@ -245,13 +246,16 @@ return {
 
     -- The quiet baseline every scene starts from: the voices are placed by
     -- each scene (place), so only their discrete crossmod sources and the
-    -- string's steps are cleared here
+    -- plucking voices' steps and step gates are cleared here
     local function baseline()
       for i = 1, NUM_VOICES do
         r.voice(i, false)
         r.set("v" .. i .. "_mod_source_1", 0)
       end
-      for _, i in ipairs(PLUCK_VOICES) do r.pattern(i, SILENT) end
+      for _, i in ipairs(PLUCK_VOICES) do
+        r.pattern(i, SILENT)
+        r.set("v" .. i .. "_seq_gate", GATE.pulse)  -- back to the default; glass and open water set accent
+      end
       for n = 1, NUM_LFOS do r.set("strata_lfo" .. n, 0) end
       r.set("master_density", 1)
       r.set("drift_amount", 0.01)
