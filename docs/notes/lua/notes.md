@@ -160,3 +160,5 @@ Tests: `test/unit/notes_test.lua` (the tier's default on standard and high, note
 ## The engine gate's resend (#1391)
 
 The record `note pool` (`S.register_engine_resend`) sends `setNotePool` again (`resend_pool`) when the engine gate finds the global bucket's count differing (`docs/notes/lua/engine-gate.md`).
+
+#1391's repair of a running voice (the engine gate): `forget_own_region_sent(voice)` makes the slices record's sync send the own region with the resend (it sends it on a change only, #1347), and `resend_own_expression(voice)` sends the own note's expression again after the repair's `voiceOn`, which reset slot 0's in the engine (`sent` takes the neutral values first).

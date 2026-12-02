@@ -564,6 +564,7 @@ function stubs.engine_spec_from_source(source)
     for name in list:gmatch("\\([%a_][%w_]*)") do spec.command_buckets[name] = kind end
   end
   spec.command_count_modulus = engine_number(source, "commandCountModulus")
+  spec.command_check_numbers = engine_number(source, "commandCheckNumbers")
 
   for name, low, high in source:gmatch("([%a_][%w_]*)%.round%.clip%(%s*(%-?%d+)%s*,%s*(%-?%d+)%s*%)") do
     local range = { tonumber(low), tonumber(high) }
@@ -3773,7 +3774,8 @@ function stubs.install(options)
       end
     end
     commands_area.last_number, commands_area.last_diff = number, diff
-    local value = (number % 128) * 2 ^ (bucket_count + command_spec.num_buffers) + slots * 2 ^ bucket_count + differ
+    local value = (number % (command_spec.command_check_numbers + 1)) * 2 ^ (bucket_count + command_spec.num_buffers)
+      + slots * 2 ^ bucket_count + differ
     commands_area.answer = value
     if context.engine_answers_checks then context.polls.fire("commandCheck", value) end
   end

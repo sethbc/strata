@@ -32,7 +32,6 @@ return function(S)
   -- the answer's fields: number * 2^(8 + buckets) + slots * 2^buckets + buckets
   local SLOT_SHIFT = 2 ^ NUM_BUCKETS
   local NUMBER_SHIFT = SLOT_SHIFT * 2 ^ NUM_BUFFERS
-  local NUMBERS = 127  -- a check's number, 1..NUMBERS, fits the answer's float32
   local ANSWER_POLL = "commandCheck"
   -- a command's arguments i..n, nils kept (no table.unpack in CI's LuaJIT)
   local function unpack(args, i, n)
@@ -87,10 +86,14 @@ return function(S)
     return math.floor(now / GATE.window_seconds + GATE.window_tolerance)
   end
 
+  -- For the device rig (the notes' "On a device"): the window's size and
+  -- whether checks run, set at run time; from ENGINE_GATE at each load
+  M.settings = {commands_per_window = GATE.commands_per_window, checks = GATE.checks}
+
   local function room()
     local index = window_index(util.time())
     if index ~= window.index then window.index, window.sent = index, 0 end
-    return GATE.commands_per_window - window.sent
+    return M.settings.commands_per_window - window.sent
   end
 
   local function waiting() return queue.last - queue.first + 1 end
@@ -105,36 +108,44 @@ return function(S)
     if valid then last_buffer_command[slot + 1] = command end
   end
 
-  -- One command on the wire: counted (a check's own is not), then norns' func
+  -- One command on the wire: norns' func, then, once it has sent it,
+  -- counted (a check's own is not). A func that raises (a nil argument)
+  -- sent nothing, so nothing counts: the engine's count and Lua's agree
   local function wire(item)
+    item.original(unpack(item.args, 1, item.n))
     window.sent = window.sent + 1
     if item.bucket then
       counts[item.bucket] = (counts[item.bucket] + 1) % GATE.count_modulus
       check.total = check.total + 1
       if item.bucket == BUFFER_BUCKET then note_buffer_command(item) end
       if item.bucket == GLOBAL_BUCKET and one_shots[item.name] then one_shot_span[#one_shot_span + 1] = item.name end
-      if GATE.checks and check.due == nil and check.outstanding == nil then
+      if M.settings.checks and check.due == nil and check.outstanding == nil then
         check.due = util.time() + GATE.check_seconds
         ensure_check_clock()
       end
     end
-    item.original(unpack(item.args, 1, item.n))
   end
 
   -- The waiting commands the window has room for, in order. One that
-  -- raises is printed once per message and the rest still go
+  -- raises is printed once per message, with its name and a traceback (its
+  -- caller has long returned: the line is all that is left of it), and the
+  -- rest still go
   local function drain()
     while queue.first <= queue.last and room() > 0 do
       local item = queue[queue.first]
       queue[queue.first] = nil
       queue.first = queue.first + 1
-      local ok, problem = pcall(wire, item)
+      local ok, problem = xpcall(function() wire(item) end, debug.traceback)
       if not ok then
-        local line = "strata: engine gate: " .. item.name .. " failed: " .. tostring(problem)
-        if not error_lines[line] then error_lines[line] = true; print(line) end
+        local message = tostring(problem):match("^[^\n]*")
+        local key = item.name .. ": " .. message
+        if not error_lines[key] then
+          error_lines[key] = true
+          print("strata: engine gate: queued " .. item.name .. " failed: " .. tostring(problem))
+        end
       end
     end
-    if queue.first > queue.last then queue.first, queue.last = 1, 0 end
+    if queue.first > queue.last then queue.first, queue.last = 1, 0; gate.warned = false end
   end
 
   -- The flush clock (#654's way): never canceled while the script runs; it
@@ -161,6 +172,12 @@ return function(S)
     else
       queue.last = queue.last + 1
       queue[queue.last] = item
+      if not gate.warned and waiting() >= GATE.queue_warning then
+        gate.warned = true
+        print("strata: engine gate: " .. GATE.queue_warning .. " commands wait; the newest lands about "
+          .. math.floor(GATE.queue_warning / M.settings.commands_per_window * GATE.window_seconds * 1000 + 0.5)
+          .. " ms late")
+      end
       ensure_flush_clock()
     end
   end
@@ -240,7 +257,7 @@ return function(S)
   -- any command, only while nothing waits (so every command counted before
   -- it is on the wire ahead of it)
   local function send_check()
-    check.number = check.number % NUMBERS + 1
+    check.number = check.number % GATE.check_numbers + 1
     local loads = {}
     for slot = 1, NUM_BUFFERS do loads[slot] = S.buffers[slot].loads_sent % GATE.count_modulus end
     local retries = check.outstanding and check.outstanding.retries + 1 or 0
@@ -265,7 +282,10 @@ return function(S)
         local now = util.time()
         local outstanding = check.outstanding
         local wake
-        if outstanding then
+        if not M.settings.checks then
+          check.outstanding, check.due = nil, nil
+          break
+        elseif outstanding then
           wake = outstanding.sent_at + GATE.reply_seconds
         elseif check.due then
           wake = check.due
@@ -296,6 +316,7 @@ return function(S)
   local function repair_voice(voice)
     S.lib.notes.release_extras(voice)
     S.lib.engine_sync.resend_voice(voice)
+    if S.voices[voice].active then S.lib.notes.resend_own_expression(voice) end
     print("strata: engine check: voice " .. voice .. " missed commands; its whole set sent again ("
       .. (S.voices[voice].active and "running" or "stopped") .. ")")
   end

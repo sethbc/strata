@@ -848,6 +848,27 @@ return function(S)
     end
   end
 
+  -- #1391: the engine gate's repair of a running voice (resend_voice)
+  -- cannot trust what Lua recorded as sent: the own region goes again with
+  -- the start's set (the slices record's sync sends it on a change only)
+  function M.forget_own_region_sent(voice)
+    -- (nil reads as the loop's region: a value no region equals)
+    if whole_in(voice, 1, NUM_VOICES) then own_sent[voice] = {false, false} end
+  end
+
+  -- #1391: after the engine gate's repair of a running voice: its voiceOn
+  -- reset slot 0's expression in the engine, so sent records the neutral
+  -- values, and the own note's expression goes again when it is not neutral
+  function M.resend_own_expression(voice)
+    if not whole_in(voice, 1, NUM_VOICES) then return end
+    sent[voice][1] = copy_expression(NOTES.neutral)
+    local own = slots[voice][1]
+    if own and S.voices[voice].active and not same_expression(own.expression, NOTES.neutral) then
+      send_expression(voice, 1, own.expression)
+      count(1)
+    end
+  end
+
   -- A note held to its end (3.7's hold_to_end) is left alone: false. A note
   -- in no slot may be the arpeggiator's (3.8: S.lib.arp.release)
   function M.release(voice, owner, key)

@@ -1192,10 +1192,10 @@ local CLEANUP_STEPS = { "clocks early", "tempo handler", "menu watch", "scenes s
   "quantized actions", "scene sequencer", "scene transition",
   "morph clock", "macro clock", "factory clock", "zones learn", "matrix learn", "notes flush", "lfos", "playheads clock", "scan holds", "waveform loop",
   "engine budget",
-  "buffer start reload", "engine gate", "buffer polls and timers", "slices poll", "record poll", "freeze poll", "input meter", "voice picker", "scale editor", "flashes", "modal owners",
+  "buffer start reload", "buffer polls and timers", "slices poll", "record poll", "freeze poll", "input meter", "voice picker", "scale editor", "flashes", "modal owners",
   "targets ended",
   "remote closing", "ii stopped", "crow lines", "controllers", "remote", "osc event", "tape off", "midi handler", "midi out",
-  "midi ports", "voices off", "grids dark", "arc dark", "clocks" }
+  "midi ports", "voices off", "engine gate", "grids dark", "arc dark", "clocks" }
 
 test("cleanup runs every registered step in today's order", function()
   local context = load_strata()  -- init's start-up clock still waits to start voice 2

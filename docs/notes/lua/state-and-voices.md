@@ -168,7 +168,6 @@ The sequence (`CLEANUP_ORDER` in `lib/constants.lua`):
 | 126 | stop the peaks read loop (`S.lib.waveforms.stop`) | `lib/waveforms.lua` |
 | 127 | cancel the send budget's flush clock (`S.engine_budget_clock`) and drop the values waiting for it (3.4; the engine is already freed, #461) | `lib/engine_sync.lua` |
 | 128 | cancel each slot's pending start reload of a long file | `lib/buffers.lua` |
-| 129 | stop the `commandCheck` poll, drop the commands waiting in the engine gate, cancel its flush and check clocks and put norns' `engine.commands` funcs back, so no later script inherits the wrappers (#1391; the engine is already freed, #461) | `lib/engine_gate.lua` |
 | 130 | stop the buffer polls and the recording timers (the engine finishes or frees any recording itself) | `lib/buffers.lua` |
 | 131 | stop the `bufferOnsets` poll and cancel the clock that reads the onsets files (`CLEANUP_ORDER.slices_poll`) (3.7) | `lib/slices.lua` |
 | 132 | stop the `recordState` poll and forget the takes | `lib/record.lua` |
@@ -190,6 +189,7 @@ The sequence (`CLEANUP_ORDER` in `lib/constants.lua`):
 | 151 | take down each MPE zone MIDI out set up on a port with its device there that nothing holds (#789), then drop its express queue and send nothing more (`CLEANUP_ORDER.io_midi_out`, after the targets ended every note at 142, whose offs went out, and the remote let its ports go at 147, which paid the offs owed there, #1010; before the ports go at 152) (3.6) | `lib/io/midi_out.lua` |
 | 152 | put back the `midi.add` and `midi.remove` the start step found, clear every vport `event` the ports set and forget their listeners (3.6) | `lib/io/ports.lua` |
 | 160 | `engine.voiceOff` for every running voice, each followed by the voice-stop hooks (3.5) (it reaches no handler on norns: the engine is already freed, above) | `lib/engine_sync.lua` |
+| 165 | stop the `commandCheck` poll, drop the commands waiting in the engine gate, cancel its flush and check clocks and put norns' `engine.commands` funcs back, after the last step that sends (160: a cleanup step that sends goes through the gate, as every command does), so no later script inherits the wrappers (#1391; the engine is already freed, #461) | `lib/engine_gate.lua` |
 | 170 | clear every grid vport's key handler, put its grid back to rotation 0 and leave it dark, set `grid.add`/`grid.remove` to no-ops | `lib/grid/core.lua` |
 | 180 | clear the arc vport's handlers, leave the arc dark, set `arc.add`/`arc.remove` to no-ops | `lib/arc/core.lua` |
 | 190 | cancel every clock the clock helper retired that still waits for its wake (`CLEANUP_ORDER.clocks`, last of all: step 170 ends the grids' hold clocks; 3.9) | `lib/clocks.lua` |

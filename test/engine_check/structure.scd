@@ -840,12 +840,20 @@ var checkVoiceHit = {
 // commandCheck: number << 17 | slots << 9 | buckets, a bucket differing
 // when Lua's count less the engine's is not the baseline the last
 // acknowledged repair left, a slot when its load count is not Lua's (which
-// the engine then takes). Ends with slot 5's load count as it was
+// the engine then takes). The checks are the shared vectors
+// (test/command_check_vectors.txt, which engine_gate_test.lua runs against
+// the stub engine's copy). Ends with areaState[\commands], the slots' load
+// counts and voice 2's grain controls as it found them
 var checkCommandCounts = {
-    var voices = engine.numVoices, buckets = voices + 2, failed = List.new, taken, loads, sent, answers;
+    var voices = engine.numVoices, buckets = voices + 2, failed = List.new, taken, loads, answers, steps;
+    var state = engine.areaState[\commands], modulus = engine.commandCountModulus;
+    // areaState[\commands] as found: put back at the end, so a later area's
+    // counts start where this one found them
+    var foundState = (taken: state[\taken].copy, baseline: state[\baseline].copy, lastNumber: state[\lastNumber],
+        lastDiff: state[\lastDiff].copy, answer: state[\answer]);
     // voice 2's grain controls as found: the counted setGrainParam below is
     // put back, so a later area (variation's grainProb check) finds them so
-    var foundControls = engine.grainControls[2].copy;
+    var foundControls = engine.grainControls[2].copy, foundLoads = engine.bufferLoads.copy;
     var expect = { arg what, got, wanted; if (got != wanted) { failed.add([what, got, wanted]) } };
     // (the poll's value comes back over OSC, so wait for it)
     var check1391 = { arg number, ack, mask, counts, slotLoads;
@@ -855,39 +863,56 @@ var checkCommandCounts = {
         answers = h.pollValues(\commandCheck);
         if (answers.size > before) { answers.last.asInteger } { nil };
     };
+    // the vectors' steps: [number, ack, mask, counts, loads, buckets, slots, text]
+    var readVectors = {
+        var found = List.new;
+        File.readAllString(h.testDir +/+ "command_check_vectors.txt").split($\n).do({ arg line;
+            var parts, numbers;
+            if (line.stripWhiteSpace.notEmpty and: { line.stripWhiteSpace[0] != $# }) {
+                parts = line.split($|);
+                numbers = parts.collect({ arg part; part.split($ ).reject(_.isEmpty).collect(_.asInteger) });
+                found.add([numbers[0][0], numbers[0][1], numbers[0][2], numbers[1], numbers[2],
+                    numbers[3][0], numbers[3][1], line]);
+            };
+        });
+        found
+    };
     CronePollRegistry.getPollFromName(\commandCheck).start;  // Lua starts it at its start step
     expect.(\format, formatOf.(\checkCommands), "i".dup(3 + buckets + engine.numBuffers).join);
     expect.(\voiceBucket, engine.commandBucket(\setGrainParam, [nil, 2, \grainProb, 0.5]), 2);
     expect.(\voiceOutOfRange, engine.commandBucket(\voiceOff, [nil, voices]), voices);
     expect.(\bufferBucket, engine.commandBucket(\loadBuffer, [nil, 0, "x", 0]), voices + 1);
     expect.(\globalBucket, engine.commandBucket(\setFilter, [nil, 1000.0, 0.5, 0, 1.0]), voices);
-    taken = engine.commandsTaken; loads = engine.bufferLoads.copy;
-    expect.(\equal, check1391.(1, 0, 0, taken, loads), 1 << 17);
-    expect.(\checkUncounted, engine.commandsTaken, taken);
+    expect.(\numbers, engine.commandCheckNumbers, 127);
+    taken = engine.commandsTaken;
     command.(\setGrainParam, 2, \grainProb, 0.5);
-    expect.(\counted, engine.commandsTaken[2], (taken[2] + 1) % engine.commandCountModulus);
-    // Lua sent two to voice 3's bucket, the engine took one
-    sent = taken.copy; sent[2] = sent[2] + 2;
-    expect.(\lost, check1391.(2, 1, 0, sent, loads), (2 << 17) | (1 << 2));
-    expect.(\stillLost, check1391.(3, 1, 0, sent, loads), (3 << 17) | (1 << 2));
-    // repaired at answer 3: the next check acknowledges it
-    expect.(\acknowledged, check1391.(4, 3, 1 << 2, sent, loads), 4 << 17);
-    expect.(\staleAck, check1391.(5, 3, 1 << 2, sent, loads), 5 << 17);
-    sent[2] = sent[2] + 1;
-    expect.(\lostAgain, check1391.(6, 5, 0, sent, loads), (6 << 17) | (1 << 2));
-    // a load Lua counted and the engine never took: the engine takes Lua's count
-    sent = engine.commandsTaken; sent[2] = sent[2] + 2;
-    loads = loads.copy; loads[5] = loads[5] + 1;
-    expect.(\loadLost, check1391.(7, 6, 1 << 2, sent, loads), (7 << 17) | (1 << (buckets + 5)));
-    expect.(\loadTaken, engine.bufferLoads[5], loads[5]);
-    loads[5] = loads[5] - 1;
-    check1391.(8, 7, 0, sent, loads);
-    expect.(\loadBack, engine.bufferLoads[5], loads[5]);
+    expect.(\counted, engine.commandsTaken[2], (taken[2] + 1) % modulus);
+    // the vectors, from the counts and loads as they are now
+    steps = readVectors.value;
+    expect.(\vectors, steps.size >= 8, true);
+    taken = engine.commandsTaken; loads = engine.bufferLoads.copy;
+    steps.do({ arg step, index;
+        var counts = Array.fill(buckets, { arg bucket; (taken[bucket] + step[3][bucket]) % modulus });
+        var slotLoads = Array.fill(engine.numBuffers, { arg slot; (loads[slot] + step[4][slot]) % modulus });
+        var wanted = ((step[0] % (engine.commandCheckNumbers + 1)) << 17) | (step[6] << 9) | step[5];
+        expect.(("step " ++ (index + 1) ++ ": " ++ step[7]).asSymbol, check1391.(step[0], step[1], step[2], counts, slotLoads), wanted);
+        expect.(\checkUncounted, engine.commandsTaken, taken);
+    });
+    expect.(\loadsBack, engine.bufferLoads, foundLoads);
     command.(\setGrainParam, 2, \grainProb, foundControls[\grainProb] ? 1.0);  // the def's default
     engine.grainControls[2] = foundControls;
     expect.(\grainControlsBack, engine.grainControls[2], foundControls);
+    // areaState[\commands] put back, and seen back
+    state[\taken] = foundState[\taken].copy; state[\baseline] = foundState[\baseline].copy;
+    state[\lastNumber] = foundState[\lastNumber]; state[\lastDiff] = foundState[\lastDiff].copy;
+    state[\answer] = foundState[\answer];
+    expect.(\takenBack, engine.commandsTaken, foundState[\taken]);
+    expect.(\baselineBack, state[\baseline], foundState[\baseline]);
+    expect.(\lastNumberBack, state[\lastNumber], foundState[\lastNumber]);
+    expect.(\lastDiffBack, state[\lastDiff], foundState[\lastDiff]);
+    expect.(\answerBack, state[\answer], foundState[\answer]);
     CronePollRegistry.getPollFromName(\commandCheck).stop;  // as the check found it
-    check.(failed.isEmpty, "structure: commands count by bucket and checkCommands answers on commandCheck (#1391) (wrong: %)"
+    check.(failed.isEmpty, "structure: commands count by bucket and checkCommands answers the shared vectors on commandCheck, its state put back (#1391) (wrong: %)"
         .format(failed.asArray));
 };
 
