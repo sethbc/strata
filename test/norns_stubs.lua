@@ -2943,13 +2943,18 @@ local function make_screen()
   -- between building it and painting it wins (cairo's source color at
   -- cairo_stroke or cairo_fill, #474)
   local paints = 0  -- fills and strokes so far, for lit_pixels' order
-  -- Boxes sharing one fill must not overlap (#1380 review): by the nonzero
-  -- rule a box's inside, drawn the other way round, cancels another's edge
-  -- where they meet, and lit_pixels would draw that wrong picture as a
-  -- norns would. So a fill holding a box (a rect drawn the other way
-  -- round, S.lib.ui_text.box_path) raises when two of its rects drawn the
-  -- right way share a pixel; rects alone may overlap (their union lights)
-  local function refuse_overlapping_boxes()
+  -- Boxes sharing one fill stay a clear pixel apart (#1398). By the
+  -- nonzero rule alone a box (S.lib.ui_text.box_path: the box, and its
+  -- inside drawn the other way round) winds 1 on its ring and 0 inside, so
+  -- one fill would light the union of its boxes, as lit_pixels draws it;
+  -- cairo's fill of rects (pycairo 1.29.0 on cairo 1.18.4) agrees for
+  -- boxes a clear pixel apart, but where boxes touch or overlap it
+  -- sometimes loses a box's bottom edge (test/cairo_fixtures.py's two
+  -- "lost" cases), which this model cannot foresee. So a fill holding a
+  -- box (a rect drawn the other way round) raises when any two of its
+  -- rects drawn the right way touch or share a pixel, corners included;
+  -- rects alone may (cairo lights their union, as here)
+  local function refuse_touching_boxes()
     local has_box = false
     for index = path_first_rect, #screen.rects do
       local rect = screen.rects[index]
@@ -2957,25 +2962,39 @@ local function make_screen()
     end
     if not has_box then return end
     local owner = {}
+    local function pixels_of(rect, visit)
+      for x = math.ceil(rect.x - 0.5), math.ceil(rect.x + rect.w - 0.5) - 1 do
+        for y = math.ceil(rect.y - 0.5), math.ceil(rect.y + rect.h - 0.5) - 1 do visit(x, y) end
+      end
+    end
     for index = path_first_rect, #screen.rects do
       local rect = screen.rects[index]
       if rect.w > 0 and rect.h > 0 then
-        for x = math.ceil(rect.x - 0.5), math.ceil(rect.x + rect.w - 0.5) - 1 do
-          for y = math.ceil(rect.y - 0.5), math.ceil(rect.y + rect.h - 0.5) - 1 do
-            local key = string.format("%d,%d", x, y)
-            if owner[key] then
-              error(string.format("screen.fill: boxes in one fill overlap at %s (rects %d and %d of the path): "
-                .. "draw them apart or in fills of their own", key, owner[key] - path_first_rect + 1,
-                index - path_first_rect + 1), 3)
+        pixels_of(rect, function(x, y) owner[string.format("%d,%d", x, y)] = index end)
+      end
+    end
+    for index = path_first_rect, #screen.rects do
+      local rect = screen.rects[index]
+      if rect.w > 0 and rect.h > 0 then
+        pixels_of(rect, function(x, y)
+          for dx = -1, 1 do
+            for dy = -1, 1 do
+              local key = string.format("%d,%d", x + dx, y + dy)
+              local other = owner[key]
+              if other and other ~= index then
+                error(string.format("screen.fill: boxes in one fill touch or overlap at %s (rects %d and %d of "
+                  .. "the path), where cairo can lose a box's edge: keep them a clear pixel apart or fill them "
+                  .. "one by one", string.format("%d,%d", x, y), math.min(index, other) - path_first_rect + 1,
+                  math.max(index, other) - path_first_rect + 1), 0)
+              end
             end
-            owner[key] = index
           end
-        end
+        end)
       end
     end
   end
   local function end_path(filled)
-    if filled then refuse_overlapping_boxes() end
+    if filled then refuse_touching_boxes() end
     paints = paints + 1
     for index = path_first_line, #screen.lines do
       screen.lines[index].filled, screen.lines[index].level = filled, screen.current_level
