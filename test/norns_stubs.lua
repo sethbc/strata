@@ -2935,7 +2935,39 @@ local function make_screen()
   -- between building it and painting it wins (cairo's source color at
   -- cairo_stroke or cairo_fill, #474)
   local paints = 0  -- fills and strokes so far, for lit_pixels' order
+  -- Boxes sharing one fill must not overlap (#1380 review): by the nonzero
+  -- rule a box's inside, drawn the other way round, cancels another's edge
+  -- where they meet, and lit_pixels would draw that wrong picture as a
+  -- norns would. So a fill holding a box (a rect drawn the other way
+  -- round, S.lib.ui_text.box_path) raises when two of its rects drawn the
+  -- right way share a pixel; rects alone may overlap (their union lights)
+  local function refuse_overlapping_boxes()
+    local has_box = false
+    for index = path_first_rect, #screen.rects do
+      local rect = screen.rects[index]
+      if rect.w < 0 or rect.h < 0 then has_box = true end
+    end
+    if not has_box then return end
+    local owner = {}
+    for index = path_first_rect, #screen.rects do
+      local rect = screen.rects[index]
+      if rect.w > 0 and rect.h > 0 then
+        for x = math.ceil(rect.x - 0.5), math.ceil(rect.x + rect.w - 0.5) - 1 do
+          for y = math.ceil(rect.y - 0.5), math.ceil(rect.y + rect.h - 0.5) - 1 do
+            local key = string.format("%d,%d", x, y)
+            if owner[key] then
+              error(string.format("screen.fill: boxes in one fill overlap at %s (rects %d and %d of the path): "
+                .. "draw them apart or in fills of their own", key, owner[key] - path_first_rect + 1,
+                index - path_first_rect + 1), 3)
+            end
+            owner[key] = index
+          end
+        end
+      end
+    end
+  end
   local function end_path(filled)
+    if filled then refuse_overlapping_boxes() end
     paints = paints + 1
     for index = path_first_line, #screen.lines do
       screen.lines[index].filled, screen.lines[index].level = filled, screen.current_level

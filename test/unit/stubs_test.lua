@@ -140,6 +140,7 @@ end)
 -- rule: matron sets no fill rule), so several rects fill at once, and a
 -- rect with a negative width, drawn the other way round, cuts a hole in
 -- one drawn the right way: what pycairo lit for these two outlines
+-- (`python3 test/cairo_fixtures.py fill`, pycairo 1.29.0 on cairo 1.18.4)
 test("the screen stub fills a path of rects by the nonzero rule, as cairo does (#1380)", function()
   local context = load_strata()
   screen.clear()
@@ -160,6 +161,38 @@ test("the screen stub fills a path of rects by the nonzero rule, as cairo does (
   assert_equal(context.screen.calls.rect, 4, "the stub counts the calls a frame makes")
   assert_equal(context.screen.calls.fill, 1)
   assert_equal(context.screen.call_count, 7, "clear, level, four rects and a fill")
+end)
+
+-- #1380 review: boxes sharing one fill must not overlap. By the nonzero
+-- rule one box's inside, drawn the other way round, cancels another's
+-- edge where they meet (and two edges add up), so overlapping boxes light
+-- other pixels than two boxes drawn apart, and the stub's picture would
+-- agree with the wrong one. A fill holding a box (a rect drawn the other
+-- way round) whose rects drawn the right way share a pixel raises
+test("the screen stub refuses a fill whose boxes overlap (#1380)", function()
+  local context = load_strata()
+  local ui_text = local_value("S").lib.ui_text
+  local function fill_raises(draw)
+    screen.clear()
+    draw()
+    local ok, message = pcall(screen.fill)
+    return not ok, tostring(message)
+  end
+  local raised, message = fill_raises(function() ui_text.box_path(0, 0, 6, 6); ui_text.box_path(1, 1, 4, 4) end)
+  assert_true(raised, "a 4x4 box inside a 6x6 in one fill")
+  assert_true(message:find("overlap", 1, true) ~= nil and message:find("1,1", 1, true) ~= nil,
+    "the message names the overlap and a pixel the boxes share: " .. message)
+  assert_true(fill_raises(function() ui_text.box_path(0, 0, 4, 4); ui_text.box_path(3, 0, 4, 4) end),
+    "two boxes sharing an edge column")
+  assert_true(fill_raises(function() ui_text.box_path(0, 0, 4, 4); screen.rect(2, 2, 3, 3) end),
+    "a box and a filled rect over it")
+  assert_true(not fill_raises(function() ui_text.box_path(0, 0, 4, 4); ui_text.box_path(4, 0, 4, 4) end),
+    "two boxes side by side, touching")
+  assert_true(not fill_raises(function() screen.rect(0, 0, 4, 4); screen.rect(2, 2, 4, 4) end),
+    "filled rects alone may overlap: the nonzero rule lights their union")
+  assert_true(not fill_raises(function() ui_text.box_path(0, 0, 1, 5); ui_text.box_path(2, 0, 2, 2) end),
+    "thin boxes apart")
+  screen.clear()
 end)
 
 test("the screen stub records a path at the level it is painted with (#474)", function()

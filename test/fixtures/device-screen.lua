@@ -61,7 +61,7 @@ return {
     {name = "SEQ's cursor", path = {"rect", 9, 12, 6, 6}, lit = {x1 = 8, x2 = 14, y1 = 11, y2 = 17}},
   },
   -- Diagonal polylines, which no screenshot measured: the pixels cairo
-  -- itself lights for them (pycairo 1.29 on cairo 1.18.4, an ARGB32
+  -- itself lights for them (pycairo 1.29.0 on cairo 1.18.4, an ARGB32
   -- 128x64 surface with antialiasing off and line width 1, as screen.cc
   -- sets it up; that cairo lights the eight device cases above exactly as
   -- the device did). Points on half pixels, square caps where `cap` says,
@@ -94,7 +94,9 @@ return {
   -- passes S.lib.ui_text.polyline as it strokes them (pixel centers) and
   -- the pixels cairo itself lights for them with square caps, drawn as
   -- cairo_polylines are. pages_lfo_test holds the page and the stub's
-  -- model to them: a change to the waves regenerates these with cairo
+  -- model to them: a change to the waves regenerates these with cairo.
+  -- Both lists come from test/cairo_fixtures.py (`polylines`, and
+  -- `lfo-waves` on what test/cairo_fixtures.lua dumps), run on demand
   lfo_waves = {
     {shape = "sine",
       points = {{12.5, 16.5}, {13.5, 15.5}, {14.5, 15.5}, {15.5, 14.5}, {16.5, 14.5}, {17.5, 13.5}, {18.5, 13.5}, {19.5, 12.5}, {20.5, 12.5}, {21.5, 12.5}, {22.5, 11.5}, {23.5, 11.5}, {24.5, 11.5}, {25.5, 11.5}, {26.5, 11.5}, {27.5, 11.5}, {28.5, 11.5}, {29.5, 12.5}, {30.5, 12.5}, {31.5, 12.5}, {32.5, 13.5}, {33.5, 13.5}, {34.5, 14.5}, {35.5, 14.5}, {36.5, 15.5}, {37.5, 16.5}, {38.5, 16.5}, {39.5, 17.5}, {40.5, 18.5}, {41.5, 18.5}, {42.5, 19.5}, {43.5, 19.5}, {44.5, 20.5}, {45.5, 20.5}, {46.5, 20.5}, {47.5, 21.5}, {48.5, 21.5}, {49.5, 21.5}, {50.5, 21.5}, {51.5, 21.5}, {52.5, 21.5}, {53.5, 21.5}, {54.5, 20.5}, {55.5, 20.5}, {56.5, 20.5}, {57.5, 19.5}, {58.5, 19.5}, {59.5, 18.5}, {60.5, 18.5}, {61.5, 17.5}, {62.5, 17.5}, {63.5, 16.5}},
