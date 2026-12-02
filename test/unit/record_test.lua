@@ -1138,6 +1138,133 @@ test("a late report after a load, a clear or a new recording changes nothing (#1
   assert_equal(S.lib.record.state(1), nil); assert_equal(S.lib.record.state(2), nil)
 end)
 
+-- #1414: a take with no delay and no threshold sends no report at its
+-- command; the engine's first is "recording", after the slot's fade (60
+-- ms) and a sync. A check answered in that gap with the buffers' bucket
+-- differing (another slot's buffer command lost in the same span) ends
+-- the take as lost though the engine records it. The take is then kept
+-- as its slot's settled one, so its late reports revive it, as #1382's
+-- late start does; a take the engine never had sends none and stays lost
+
+-- Slot 2 loaded with 3 s of audio and a 2 s replace take sent into it,
+-- at the gate's own window with the checks Lua sends answered by the test
+local function take_in_the_gap()
+  local context = load_strata({paced_engine = true}); finish_startup(context)
+  context.clock.run_for(1)
+  context.engine_answers_checks = false  -- the test answers each check
+  local S = local_value("S")
+  load_buffer(2, "/tmp/a.wav"); slot_report(context, 2, 3)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local checks = context.calls_named("checkCommands")
+  if #checks > 0 then context.polls.fire("commandCheck", checks[#checks].args[1] * 131072) end  -- all agree
+  params:set("record_duration", 2)
+  return context, S
+end
+
+-- Answer the newest check with the buffers' bucket differing
+local function answer_buffers_differ(context, S)
+  local checks = context.calls_named("checkCommands")
+  assert_true(#checks > 0, "a check went")
+  local buffers_bit = 2 ^ (S.constants.NUM_VOICES + 1)
+  context.polls.fire("commandCheck", checks[#checks].args[1] * 131072 + buffers_bit)
+end
+
+test("a take the engine started, settled as lost before its first report, is followed by its late reports (#1414)", function()
+  local context, S = take_in_the_gap()
+  local buffers = S.buffers
+  context.clear_engine_calls()
+  record_buffer(2)
+  local number = buffers[2].records_sent
+  -- the check goes check_seconds after the command; the engine's
+  -- "recording" report has not come yet when its answer does
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  answer_buffers_differ(context, S)
+  assert_equal(S.lib.record.state(2), nil, "the verdict ended the take")
+  assert_equal(S.lib.ui_flash.text("header"), "buf 2 rec lost", "with its flash")
+  -- the engine's reports of the take it did start: its 0 s, then "recording"
+  slot_report(context, 2, 0)
+  context.polls.fire("recordState", record_state_value(number, 1, 2))
+  local state = S.lib.record.state(2)
+  assert_true(state ~= nil, "Lua follows the engine: the take records again")
+  assert_equal(S.lib.buffers.status(2), "recording")
+  assert_true(not S.lib.buffers.is_free(2), "the slot is not free")
+  assert_equal(state.phase, "recording"); assert_equal(S.lib.record.clock_role(2), "take", "its timer runs from the report")
+  assert_true(not S.lib.samples.is_bound(2), "unbound while it records")
+  assert_equal(buffers[2].kept_state, nil, "what the take replaced is not put back")
+  context.clock.run_for(2.05)
+  assert_equal(S.lib.buffers.status(2), "finishing", "its length later it finishes")
+  slot_report(context, 2, 2)
+  context.polls.fire("recordState", record_state_value(number, 2, 2))
+  assert_equal(S.lib.buffers.status(2), "loaded", "it settles on the take's audio")
+  assert_equal(buffers[2].name, "take 2"); assert_equal(buffers[2].seconds, 2)
+  assert_equal(S.lib.record.clock_role(2), nil, "no clock left")
+end)
+
+test("a take settled as lost and reported after the slot's audio was put back records again (#1414)", function()
+  local context, S = take_in_the_gap()
+  local buffers = S.buffers
+  record_buffer(2)
+  local number = buffers[2].records_sent
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  answer_buffers_differ(context, S)
+  slot_report(context, 2, 3)                        -- a report of the old audio, sent before the engine's fade
+  assert_equal(S.lib.buffers.status(2), "loaded", "the replaced audio is put back")
+  assert_equal(params:get("buf2_file"), "/tmp/a.wav", "and its file param")
+  context.polls.fire("recordState", record_state_value(number, 1, 2))
+  assert_equal(S.lib.buffers.status(2), "recording", "the late report revives the take")
+  assert_true(not S.lib.samples.is_bound(2), "unbound: the engine emptied the slot")
+  assert_equal(buffers[2].path, nil, "no path: the slot holds the take, not the file")
+  assert_equal(params:get("buf2_file"), _path.audio, "the file param back at its folder, as at the take's send")
+end)
+
+test("a take revived before any length report is not put back by a later report of audio (#1414)", function()
+  local context, S = take_in_the_gap()
+  local buffers = S.buffers
+  record_buffer(2)
+  local number = buffers[2].records_sent
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  answer_buffers_differ(context, S)
+  assert_true(buffers[2].kept_state ~= nil, "the cancel keeps what the take replaced, for the next report")
+  context.polls.fire("recordState", record_state_value(number, 1, 2))   -- before any length report
+  assert_equal(S.lib.buffers.status(2), "recording", "the late report revives the take")
+  slot_report(context, 2, 1)                        -- the engine reports the audio the take records
+  assert_equal(S.lib.buffers.status(2), "recording", "still recording: the old file is not put back")
+  assert_true(buffers[2].name ~= "a.wav" and buffers[2].path ~= "/tmp/a.wav", "the slot does not go back to the old file")
+  assert_equal(params:get("buf2_file"), _path.audio, "its file param is not the old file's")
+  assert_true(not S.lib.samples.is_bound(2), "and the old file's settings are not bound again")
+end)
+
+test("a take whose recordBuffer was lost settles as lost and stays so (#1414)", function()
+  local context, S = take_in_the_gap()
+  local buffers = S.buffers
+  context.lose_engine_calls(1)
+  record_buffer(2)
+  assert_equal(context.lost_engine_calls[1].name, "recordBuffer", "the recording was lost")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  answer_buffers_differ(context, S)
+  assert_equal(S.lib.record.state(2), nil, "ended")
+  assert_equal(S.lib.ui_flash.text("header"), "buf 2 rec lost", "its flash")
+  slot_report(context, 2, 3)                        -- the engine still holds the old audio
+  assert_equal(S.lib.buffers.status(2), "loaded", "back to the audio it replaced")
+  context.clock.run_for(10)
+  assert_equal(S.lib.record.state(2), nil, "nothing revives it")
+  assert_equal(S.lib.buffers.status(2), "loaded"); assert_equal(buffers[2].name, "a.wav")
+end)
+
+test("a take settled as lost is not revived by a late report once the slot was loaded or cleared (#1414)", function()
+  for _, change in ipairs({"load", "clear"}) do
+    local context, S = take_in_the_gap()
+    record_buffer(2)
+    local number = S.buffers[2].records_sent
+    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+    answer_buffers_differ(context, S)
+    if change == "load" then load_buffer(2, "/tmp/b.wav") else clear_buffer(2) end
+    context.polls.fire("recordState", record_state_value(number, 1, 2))
+    assert_equal(S.lib.record.state(2), nil, change .. ": the report is ignored")
+    assert_true(not S.buffers[2].recording, change .. ": the slot does not record")
+  end
+end)
+
 -- #870: the slot's one clock has a role, and a role's clock is not taken
 -- for another's: a take timer starts at the "recording" report whatever
 -- other clock the slot holds
@@ -1547,114 +1674,6 @@ test("a playable recording into a slot at another rate says so in the header on 
     assert_true(not other.text:find("(rate)", 1, true), "no replaced (rate) anywhere: " .. other.text)
   end
   h.assert_screen_layout(context, "MAIN with a rate's replace flash")
-end)
-
--- #1414: a take with no delay and no threshold sends no report at its
--- command; the engine's first is "recording", after the slot's fade (60
--- ms) and a sync. A check answered in that gap with the buffers' bucket
--- differing (another slot's buffer command lost in the same span) ends
--- the take as lost though the engine records it. The take is then kept
--- as its slot's settled one, so its late reports revive it, as #1382's
--- late start does; a take the engine never had sends none and stays lost
-
--- Slot 2 loaded with 3 s of audio and a 2 s replace take sent into it,
--- at the gate's own window with the checks Lua sends answered by the test
-local function take_in_the_gap()
-  local context = load_strata({paced_engine = true}); finish_startup(context)
-  context.clock.run_for(1)
-  context.engine_answers_checks = false  -- the test answers each check
-  local S = local_value("S")
-  load_buffer(2, "/tmp/a.wav"); slot_report(context, 2, 3)
-  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
-  local checks = context.calls_named("checkCommands")
-  if #checks > 0 then context.polls.fire("commandCheck", checks[#checks].args[1] * 131072) end  -- all agree
-  params:set("record_duration", 2)
-  return context, S
-end
-
--- Answer the newest check with the buffers' bucket differing
-local function answer_buffers_differ(context, S)
-  local checks = context.calls_named("checkCommands")
-  assert_true(#checks > 0, "a check went")
-  local buffers_bit = 2 ^ (S.constants.NUM_VOICES + 1)
-  context.polls.fire("commandCheck", checks[#checks].args[1] * 131072 + buffers_bit)
-end
-
-test("a take the engine started, settled as lost before its first report, is followed by its late reports (#1414)", function()
-  local context, S = take_in_the_gap()
-  local buffers = S.buffers
-  context.clear_engine_calls()
-  record_buffer(2)
-  local number = buffers[2].records_sent
-  -- the check goes check_seconds after the command; the engine's
-  -- "recording" report has not come yet when its answer does
-  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
-  answer_buffers_differ(context, S)
-  assert_equal(S.lib.record.state(2), nil, "the verdict ended the take")
-  assert_equal(S.lib.ui_flash.text("header"), "buf 2 rec lost", "with its flash")
-  -- the engine's reports of the take it did start: its 0 s, then "recording"
-  slot_report(context, 2, 0)
-  context.polls.fire("recordState", record_state_value(number, 1, 2))
-  local state = S.lib.record.state(2)
-  assert_true(state ~= nil, "Lua follows the engine: the take records again")
-  assert_equal(S.lib.buffers.status(2), "recording")
-  assert_true(not S.lib.buffers.is_free(2), "the slot is not free")
-  assert_equal(state.phase, "recording"); assert_equal(S.lib.record.clock_role(2), "take", "its timer runs from the report")
-  assert_true(not S.lib.samples.is_bound(2), "unbound while it records")
-  assert_equal(buffers[2].kept_state, nil, "what the take replaced is not put back")
-  context.clock.run_for(2.05)
-  assert_equal(S.lib.buffers.status(2), "finishing", "its length later it finishes")
-  slot_report(context, 2, 2)
-  context.polls.fire("recordState", record_state_value(number, 2, 2))
-  assert_equal(S.lib.buffers.status(2), "loaded", "it settles on the take's audio")
-  assert_equal(buffers[2].name, "take 2"); assert_equal(buffers[2].seconds, 2)
-  assert_equal(S.lib.record.clock_role(2), nil, "no clock left")
-end)
-
-test("a take settled as lost and reported after the slot's audio was put back records again (#1414)", function()
-  local context, S = take_in_the_gap()
-  local buffers = S.buffers
-  record_buffer(2)
-  local number = buffers[2].records_sent
-  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
-  answer_buffers_differ(context, S)
-  slot_report(context, 2, 3)                        -- a report of the old audio, sent before the engine's fade
-  assert_equal(S.lib.buffers.status(2), "loaded", "the replaced audio is put back")
-  context.polls.fire("recordState", record_state_value(number, 1, 2))
-  assert_equal(S.lib.buffers.status(2), "recording", "the late report revives the take")
-  assert_true(not S.lib.samples.is_bound(2), "unbound: the engine emptied the slot")
-  assert_equal(buffers[2].path, nil, "no path: the slot holds the take, not the file")
-end)
-
-test("a take whose recordBuffer was lost settles as lost and stays so (#1414)", function()
-  local context, S = take_in_the_gap()
-  local buffers = S.buffers
-  context.lose_engine_calls(1)
-  record_buffer(2)
-  assert_equal(context.lost_engine_calls[1].name, "recordBuffer", "the recording was lost")
-  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
-  answer_buffers_differ(context, S)
-  assert_equal(S.lib.record.state(2), nil, "ended")
-  assert_equal(S.lib.ui_flash.text("header"), "buf 2 rec lost", "its flash")
-  slot_report(context, 2, 3)                        -- the engine still holds the old audio
-  assert_equal(S.lib.buffers.status(2), "loaded", "back to the audio it replaced")
-  context.clock.run_for(10)
-  assert_equal(S.lib.record.state(2), nil, "nothing revives it")
-  assert_equal(S.lib.buffers.status(2), "loaded"); assert_equal(buffers[2].name, "a.wav")
-end)
-
-test("a take settled as lost is not revived by a late report once the slot was loaded or cleared (#1414)", function()
-  for _, change in ipairs({"load", "clear"}) do
-    local context, S = take_in_the_gap()
-    record_buffer(2)
-    local number = S.buffers[2].records_sent
-    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
-    answer_buffers_differ(context, S)
-    if change == "load" then load_buffer(2, "/tmp/b.wav") else clear_buffer(2) end
-    context.polls.fire("recordState", record_state_value(number, 1, 2))
-    assert_equal(S.lib.record.state(2), nil, change .. ": the report is ignored")
-    assert_true(not S.buffers[2].recording, change .. ": the slot does not record")
-  end
 end)
 
 end
