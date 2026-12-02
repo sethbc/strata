@@ -5717,4 +5717,206 @@ for _, kind in ipairs({"preset", "preset without side file", "disk"}) do
   end)
 end
 
+-- #1413: a transition's steps set their values inside deferrable, so its
+-- sends are coalesced per engine value and held to the send budget (30 a
+-- 20 ms window), as the morph's are; the hits keep the gate's other 70.
+-- Two scenes whose every voice control differs, all seven voices running,
+-- at the gate's own window: before the fix a 0.5 s fade sent 5429
+-- commands, 3028 waited in the gate at once, a step's hit sent halfway
+-- waited about 330 ms and the last value landed at about 1.1 s
+
+-- Scene 1 the state, scene 2 every v<i>_ control param drawn at random
+-- (seed 7, the review's probe), all seven voices running in both; with
+-- discrete (a function of S), scene 2 also differs in what it changes
+local function scenes_differing_everywhere(discrete)
+  local context = load_strata({paced_engine = true}); finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  S.drift_metro:stop()
+  for v = 1, S.constants.NUM_VOICES do if not S.voices[v].active then toggle_voice(v) end end
+  context.clock.run_for(1)
+  capture_scene(1)
+  math.randomseed(7)
+  for _, p in ipairs(params.params) do
+    if p.t == params.tCONTROL and p.id and p.id:match("^v%d_") then params:set_raw(p.id, math.random()) end
+  end
+  if discrete then discrete(S) end
+  capture_scene(2)
+  recall_scene(1, 0)
+  context.clock.run_for(3)
+  return context, S
+end
+
+-- Run a transition to scene 2 of `seconds`, sending a step's hit (voice
+-- 1's retrigger) at hit_at, and step the clocks by 5 ms (on_step(t) after
+-- each) until the transition has landed and nothing waits in the budget
+-- or the gate. Returns {sent (the commands, checks left out), most_waiting
+-- (in the gate at once), max_pending (in the budget), hit_wait (s),
+-- landed_at and quiet_at (s from the recall: the landing, the last value
+-- on the wire)}
+local function measure_transition(context, S, seconds, hit_at, on_step)
+  local gate, sync = S.lib.engine_gate, S.lib.engine_sync
+  local first = #context.engine_calls + 1
+  recall_scene(2, seconds)
+  local tick = 0.005
+  local result = {most_waiting = gate.waiting(), max_pending = sync.budget_state().pending}
+  local t, hit_index, hit_sent = 0, nil, nil
+  local function hit_landed()
+    for index = hit_index + 1, #context.engine_calls do
+      if context.engine_calls[index].name == "retrigger" then return true end
+    end
+    return false
+  end
+  while t < seconds + 3 do
+    if not hit_index and t >= hit_at then
+      hit_index, hit_sent = #context.engine_calls, t
+      sync.retrigger(1, 1, "step")
+      if hit_landed() then result.hit_wait = 0 end
+    end
+    context.clock.run_for(tick); t = t + tick
+    if on_step then on_step(t) end
+    result.most_waiting = math.max(result.most_waiting, gate.waiting())
+    result.max_pending = math.max(result.max_pending, sync.budget_state().pending)
+    if hit_index and not result.hit_wait and hit_landed() then result.hit_wait = t - hit_sent end
+    if not S.scene_transition_active and not result.landed_at then result.landed_at = t end
+    if result.landed_at and result.hit_wait and gate.waiting() == 0 and sync.budget_state().pending == 0 then
+      result.quiet_at = t
+      break
+    end
+  end
+  local sent = 0
+  for index = first, #context.engine_calls do
+    if context.engine_calls[index].name ~= "checkCommands" then sent = sent + 1 end
+  end
+  result.sent = sent
+  return result
+end
+
+test("a 0.5 s transition between scenes differing everywhere holds to the send budget: hits on time (#1413)", function()
+  local context, S = scenes_differing_everywhere()
+  local gate, budget = S.constants.ENGINE_GATE, S.constants.ENGINE_BUDGET
+  local seconds = 0.5
+  local result = measure_transition(context, S, seconds, seconds / 2)
+  -- the continuous sends never pass the budget's 30 a window, so the gate
+  -- never holds the hits' share
+  assert_true(result.most_waiting <= gate.hit_room,
+    "the gate holds less than the hits' share at once: " .. result.most_waiting .. " (before: 3028)")
+  -- a hit sent halfway goes at once, or at most one window later
+  assert_true(result.hit_wait <= gate.window_seconds + 1e-9,
+    "the mid-fade hit lands within one window: " .. string.format("%.3f s", result.hit_wait) .. " (before: 0.33 s)")
+  assert_true(result.sent <= (seconds + 0.25) / gate.window_seconds * budget.messages_per_window + gate.commands_per_window,
+    "the transition sends within its budget: " .. result.sent .. " commands (before: 5429)")
+  assert_true(result.landed_at <= seconds + 0.03, "the transition lands on time: " .. result.landed_at)
+  -- the values the budget could not carry at the last step go within
+  -- about ten windows of the landing (each of about 300 engine values once)
+  assert_true(result.quiet_at <= seconds + 0.25,
+    "the last value is on the wire within 0.25 s of the transition's time: " .. string.format("%.3f s", result.quiet_at)
+      .. " (before: about 1.1 s)")
+end)
+
+test("a 2 s transition (the default) between scenes differing everywhere: hits on time (#1413)", function()
+  local context, S = scenes_differing_everywhere()
+  local gate = S.constants.ENGINE_GATE
+  local seconds = 2
+  local result = measure_transition(context, S, seconds, seconds / 2)
+  assert_true(result.most_waiting <= gate.hit_room,
+    "the gate holds less than the hits' share at once: " .. result.most_waiting .. " (before: 178)")
+  assert_true(result.hit_wait <= gate.window_seconds + 1e-9,
+    "the mid-fade hit lands within one window: " .. string.format("%.3f s", result.hit_wait) .. " (before: 0.04 s)")
+  assert_true(result.quiet_at <= seconds + 0.25,
+    "the last value is on the wire within 0.25 s of the transition's time: " .. string.format("%.3f s", result.quiet_at))
+end)
+
+test("a transition held to the send budget ends on the scene's exact values in Lua and the engine (#1413)", function()
+  local context, S = scenes_differing_everywhere()
+  measure_transition(context, S, 0.5, 0.25)
+  local checked = 0
+  for _, entry in ipairs(S.lib.scenes.scene_entries(S.scenes[2].data)) do
+    if entry.kind == "continuous" and entry.voice then
+      -- (a scene holds a control's get(), which a recall sets again up to
+      -- an ulp of its spec's map, #977)
+      local value = params:get(entry.id)
+      assert_near(value, entry.value, 1e-9 * math.max(1, math.abs(entry.value)), entry.id .. ": the scene's value")
+      local engine_value = S.engine_param_values[entry.id]
+      if engine_value ~= nil then
+        checked = checked + 1
+        assert_equal(engine_value, value, entry.id .. ": the engine has the landing's exact value")
+      end
+    end
+  end
+  assert_true(checked > 200, "the engine's values checked: " .. checked)
+  assert_equal(S.lib.engine_sync.budget_state().pending, 0, "nothing still waits")
+end)
+
+test("a transition held to the send budget switches its discrete keys at the landing, never before (#1413)", function()
+  local context, S = scenes_differing_everywhere(function() params:set("v1_grain_mode", 2) end)
+  local function mode_sends()
+    local sends = {}
+    for _, call in ipairs(context.engine_calls) do
+      if call.name == "setGrainParam" and call.args[1] == 0 and call.args[2] == "grainMode" then
+        sends[#sends + 1] = call.args[3]
+      end
+    end
+    return sends
+  end
+  assert_equal(params:get("v1_grain_mode"), 1, "scene 1's grain mode")
+  local before = #mode_sends()
+  local landing_sends
+  measure_transition(context, S, 0.5, 0.25, function()
+    if S.scene_transition_active then
+      assert_equal(params:get("v1_grain_mode"), 1, "the grain mode waits for the landing")
+      assert_equal(#mode_sends(), before, "no grain mode sent during the fade")
+    elseif not landing_sends then
+      landing_sends = mode_sends()
+    end
+  end)
+  assert_equal(params:get("v1_grain_mode"), 2, "the landing switches the grain mode")
+  assert_equal(#landing_sends, before + 1, "the grain mode reaches the engine in the landing's tick")
+  assert_equal(landing_sends[#landing_sends], 1, "as the engine's 0-based mode")
+end)
+
+test("a recall during a transition held to the send budget wins: no fade value lands after it (#1413)", function()
+  local context, S = scenes_differing_everywhere()
+  recall_scene(2, 0.5)
+  context.clock.run_for(0.25)
+  recall_scene(1, 0)
+  context.clock.run_for(1)
+  assert_equal(S.lib.engine_sync.budget_state().pending, 0, "nothing still waits")
+  assert_equal(S.lib.engine_gate.waiting(), 0, "nothing waits in the gate")
+  local checked = 0
+  for _, entry in ipairs(S.lib.scenes.scene_entries(S.scenes[1].data)) do
+    if entry.kind == "continuous" and entry.voice and S.engine_param_values[entry.id] ~= nil then
+      checked = checked + 1
+      assert_equal(S.engine_param_values[entry.id], params:get(entry.id), entry.id .. ": the recall's value, not the fade's")
+    end
+  end
+  assert_true(checked > 200, "the engine's values checked: " .. checked)
+end)
+
+-- An ordinary transition, a few values apart: the budget never fills, so
+-- it sends what it did before #1413, command for command (pinned, measured
+-- before the fix)
+local SMALL_TRANSITION_COMMANDS = 72  -- 20 setFilter, 17 setReverb, 35 setGrainParam
+test("a small transition sends what it did before the send budget held transitions (#1413)", function()
+  local context = load_strata({paced_engine = true}); finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  S.drift_metro:stop()
+  capture_scene(1)
+  params:set("v2_grain_size", 0.3); params:set("v2_filter_freq", 900); params:set("reverb_mix", 0.6)
+  params:set("filter_freq", 4000)
+  capture_scene(2)
+  recall_scene(1, 0)
+  context.clock.run_for(3)
+  local first = #context.engine_calls + 1
+  recall_scene(2, 2)
+  context.clock.run_for(3)
+  local names = {}
+  for index = first, #context.engine_calls do
+    local call = context.engine_calls[index]
+    if call.name ~= "checkCommands" then names[#names + 1] = call.name end
+  end
+  assert_equal(#names, SMALL_TRANSITION_COMMANDS, "the small transition's commands: " .. table.concat(names, " "))
+end)
+
 end

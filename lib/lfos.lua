@@ -687,10 +687,10 @@ return function(S)
   -- Bring the engine to LFO n's settings (a node while keeps_node: on,
   -- with a fast home, at any depth, #925): a start, a stop, a new voice,
   -- destination or shape, a hand edit (edited) or a clocked LFO's new tempo
-  -- at once, outside the round robin (at most one send per LFO a step; a
-  -- scene fade's step is a hand edit here: it sets its params outside
-  -- deferrable, #875); an edit by a deferrable source (deferred: a macro,
-  -- morph, gesture playback), a modulated rate past engine_rate_threshold,
+  -- at once, outside the round robin (at most one send per LFO a step); an
+  -- edit by a deferrable source (deferred: a macro, morph, gesture
+  -- playback, a scene fade's step, which sets its params inside deferrable
+  -- since #1413), a modulated rate past engine_rate_threshold,
   -- a depth past send_threshold and an offset that moved (a silent read
   -- sets it without its action, #634) through the round robin and the send
   -- budget; then the sync a start, a restart, a shape or phase change or a
@@ -951,9 +951,9 @@ return function(S)
 
   -- A control param's edit (rate, depth, offset, phase, mod amounts): the
   -- next step sends it (a control param's action never calls the engine),
-  -- at once for a hand edit (and a scene fade's step, which sets its params
-  -- outside deferrable, #875); an edit made while S.deferrable_write is set
-  -- (a macro apply, morph, gesture playback) through the round robin and
+  -- at once for a hand edit; an edit made while S.deferrable_write is set
+  -- (a macro apply, morph, gesture playback, a scene fade's step, which
+  -- sets its params inside deferrable since #1413) through the round robin and
   -- the send budget (#633), a phase edit as a sync alone (its param moved
   -- from phase_seen: reconcile_engine)
   local function edited(n, sync)
