@@ -335,40 +335,40 @@ if (fields.isNil) {
 // dropped the /synced that followed). h.awaitSync waits for its own reply,
 // sends the same /sync once more after a second without one, and gives up
 // after 5 s with a line naming what it waited for. The first reply dropped,
-// then every reply withheld.
+// then every reply withheld. Only the helper's own replies are touched (its
+// IDs are above the one noted before): a /sync sent just before it, as an
+// engine routine's would be, still gets its reply. (The scan for bare syncs
+// is test/unit/structure_test.lua's.)
 [true, false].do({ arg allowRetry;
     var dispatcher = OSCFunc.defaultDispatcher, first, seen = 0, lost, answered, start, elapsed, filter;
+    var otherID = UniqueID.next, otherHeard = false, other, before;
+    other = OSCFunc({ otherHeard = true }, '/synced', server.addr, argTemplate: [otherID]);
+    before = UniqueID.id;
     filter = { arg msg, time, addr, port;
-        if ((addr == server.addr) and: { msg[0] == '/synced' } and: { first.isNil or: { msg == first } }) {
+        if ((addr == server.addr) and: { msg[0] == '/synced' } and: { msg[1] > before }
+            and: { first.isNil or: { msg == first } }) {
             seen = seen + 1;
             if (first.isNil) { first = msg } { if (allowRetry) { dispatcher.value(msg, time, addr, port) } };
         } { dispatcher.value(msg, time, addr, port) }
     };
     thisProcess.replaceOSCRecvFunc(dispatcher, filter);
     protect {
+        server.sendMsg('/sync', otherID);
         start = Main.elapsedTime;
         answered = h.awaitSync("a sync whose reply is lost", { arg message; lost = message });
         elapsed = Main.elapsedTime - start;
-    } { thisProcess.replaceOSCRecvFunc(filter, dispatcher) };
+    } { thisProcess.replaceOSCRecvFunc(filter, dispatcher); other.free };
     if (allowRetry) {
-        check.((answered == true) and: { lost.isNil } and: { seen == 2 },
-            "performance: a sync whose first /synced is lost completes on the second (#1348; % replies in % s, %)".format(
-                seen, elapsed.round(0.01), lost));
+        check.((answered == true) and: { lost.isNil } and: { seen == 2 } and: { otherHeard },
+            "performance: a sync whose first /synced is lost completes on the second, and another sync's reply still arrives (#1348; % replies in % s, %, the other's reply %)".format(
+                seen, elapsed.round(0.01), lost, otherHeard));
     } {
-        check.((answered == false) and: { seen == 2 } and: { elapsed < 6 } and: { lost.notNil }
+        check.((answered == false) and: { seen == 2 } and: { elapsed < 6 } and: { lost.notNil } and: { otherHeard }
             and: { lost.contains("a sync whose reply is lost") } and: { lost.contains("/synced") } and: { lost.contains("5 s") },
-            "performance: a sync whose replies are all lost gives up within 5 s, with a line naming it (#1348; % replies in % s: %)".format(
-                seen, elapsed.round(0.01), lost));
+            "performance: a sync whose replies are all lost gives up within 5 s, with a line naming it (#1348; % replies in % s: %; the other's reply %)".format(
+                seen, elapsed.round(0.01), lost, otherHeard));
     };
 });
-// ... and the three areas a lost reply hung (buffers, performance, memory)
-// wait on the server only through it, never a bare sync
-result = [\buffers, \performance, \memory].select({ arg name;
-    var code = File.readAllString(h.testDir +/+ "engine_check" +/+ name ++ ".scd").split($\n).collect({ arg line;
-        line.find("//") !? { arg at; line.copyRange(0, at - 1) } ? line }).join("\n");
-    code.findRegexp("server\\.sync").notEmpty
-});
-check.(result.isEmpty, "performance: the buffers, performance and memory areas sync only through h.awaitSync (#1348; a bare sync in %)".format(result));
 
 // A crash's .part in the settings folder: deleted at alloc once stale, a fresh one kept
 dir = root +/+ "stale/";
