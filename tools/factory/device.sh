@@ -399,14 +399,17 @@ EOF
 
 # What restart runs on the device, after its settings (restart() puts
 # them first): the three services stopped (matron, sclang, JACK) and
-# started (JACK, sclang, matron), then, polling once a second until the
-# bound, matron's and sclang's REPLs asked through repl.py's own text run
+# started (JACK, sclang, matron), then, polling about once a second (the
+# bound is checked after each whole poll, so the last one may overrun it by
+# its own length), matron's and sclang's REPLs asked through repl.py's own text run
 # by the device's python3 against 127.0.0.1 (0: answered, 4: refused, 3:
 # took the connection but no answer) and jack_lsp -c read for scsynth's
 # ports and the four connections Crone.finishBoot makes with crone's. All
 # three in one poll: exit 0; at the bound: exit 4, a line for each that is
 # not up and the services' states. Exit 5: nothing restarted (a tool
-# missing); 1: systemctl failed
+# missing); 1: systemctl failed, with each unit's state: a failed stop
+# still starts them and waits, and then fails (one that kept running did
+# not restart); a failed start ends it
 RESTART_SCRIPT='
 for tool in python3 jack_lsp; do
   command -v "$tool" > /dev/null 2>&1 || { echo "the device has no $tool to check the restart with; nothing was restarted"; exit 5; }
@@ -414,9 +417,22 @@ done
 stop_order=""
 for unit in $services; do stop_order="$unit${stop_order:+ }$stop_order"; done
 deadline=$(( $(date +%s) + seconds ))
-sudo systemctl stop $stop_order || { echo "systemctl could not stop $stop_order"; exit 1; }
+states() {
+  for unit in $services; do printf "  %s: %s\n" "$unit" "$(systemctl is-active "$unit" 2> /dev/null)"; done
+}
+stopped=yes
+if ! sudo systemctl stop $stop_order; then
+  stopped=""
+  echo "systemctl could not stop $stop_order; the units now:"
+  states
+  echo "starting them all the same, and waiting for them in this session"
+fi
 sudo systemctl reset-failed $stop_order > /dev/null 2>&1 || true
-sudo systemctl start $services || { echo "systemctl could not start $services"; exit 1; }
+if ! sudo systemctl start $services; then
+  echo "systemctl could not start $services; the units now:"
+  states
+  exit 1
+fi
 ask() {
   python3 -c "$repl" 127.0.0.1 "$1" "$2" --wait "$poll" --until "$mark" "--text=$3" > /dev/null 2>&1
   case $? in
@@ -446,12 +462,14 @@ while :; do
   fi
   if [ -z "$missing" ]; then
     echo "matron, sclang and scsynth are up"
-    exit 0
+    [ -n "$stopped" ] && exit 0
+    echo "but the stop failed: a unit it could not stop kept running and did not restart (an engine change may not be loaded)"
+    exit 1
   fi
   if [ "$(date +%s)" -ge "$deadline" ]; then
     echo "not up within $seconds s of the restart:"
     printf "%s" "$missing" | sed "s/^/  /"
-    for unit in $services; do printf "  %s: %s\n" "$unit" "$(systemctl is-active "$unit" 2> /dev/null)"; done
+    states
     exit 4
   fi
   sleep 1
