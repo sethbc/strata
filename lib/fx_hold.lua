@@ -108,6 +108,15 @@ return function(S)
   end})
 
   local delay, reverb = M.FX_HOLD.delay, M.FX_HOLD.reverb
+
+  -- #1391: the engine gate's global repair: each freeze from its param
+  -- (after S.lib.voice_mix's bypasses); the delay's clear is a one-shot,
+  -- never resent
+  S.register_engine_resend({name = "freezes", fn = function()
+    for _, id in ipairs({delay.freeze_id, reverb.freeze_id}) do
+      if params.lookup[id] then send_param_to_engine(id, params:get(id)) end
+    end
+  end})
   S.register_fx_params({
     name = "hold",
     count = 3,

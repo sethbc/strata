@@ -323,6 +323,16 @@ return function(S)
 
   local function mark(k) S.lib.lfos.mark_due(route_keys[k], route_sends[k]) end
 
+  -- #1391: the engine gate's global repair: every route its whole want
+  -- again through its sender (setFastEnv), or its stop (stopFastEnv, a
+  -- no-op where no node runs), so a lost stop never leaves one playing
+  S.register_engine_resend({name = "envelope routes", fn = function()
+    for k = 1, ENVELOPES.routes do
+      local want = route_want(k)
+      S.engine_senders[route_keys[k]](want and copy(want) or false)
+    end
+  end})
+
   -- Route k against its routing: marked when what it should carry differs
   -- from what the engine has or will have, or it should stop
   local function reconcile(k)

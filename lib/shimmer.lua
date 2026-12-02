@@ -47,7 +47,10 @@ return function(S)
 
   -- The one sender of all three: the amounts and the interval as the
   -- engine has them (engine_param_value: an LFO's offset included)
-  local function send_shimmer()
+  local send_shimmer
+  -- #1391: the engine gate's global repair
+  S.register_engine_resend({name = "shimmer", fn = function() send_shimmer() end})
+  send_shimmer = function()
     engine.setShimmer(engine_param_value(SHIMMER.amounts[1].id), engine_param_value(SHIMMER.amounts[2].id),
       ratio_of(engine_param_value(SHIMMER.interval_id)))
   end

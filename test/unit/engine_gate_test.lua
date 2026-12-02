@@ -372,7 +372,7 @@ test("a check with no answer is asked again, at most check_retries times (#1391)
   assert_equal(printed_with(context, "strata: engine check: no answer"), 1, "then one console line")
 end)
 
-test("the global bucket sends the effects and the scale again (#1391)", function()
+test("the global bucket resends the whole global state through each owner's registered resend, named on the console (#1391)", function()
   local context, S, gate = gate_state()
   settle_checks(context, S)
   engine.setFilter(1000, 0.5, 0, 1)
@@ -381,9 +381,133 @@ test("the global bucket sends the effects and the scale again (#1391)", function
   context.clear_engine_calls()
   answer(context, number, 0, 128)
   context.clock.run_for(0.2)
-  for _, name in ipairs({"setFilter", "setDelay", "setReverb", "setMasterDrift", "setScale"}) do
-    assert_true(#named(context, name) >= 1, name .. " sent again")
+  local NUM_LFOS, ROUTES = S.constants.NUM_LFOS, S.constants.ENVELOPES.routes
+  local expected = {setFilter = 1, setDelay = 1, setReverb = 1, setMasterDrift = 1, setShimmer = 1, setScale = 1,
+    setTuning = 1, setNotePool = 1, stopFastLfo = NUM_LFOS, stopFastEnv = ROUTES, setScatter = 1,
+    setSlotGain = S.constants.NUM_BUFFERS, setBypass = 2, setDelayFreeze = 1, setReverbFreeze = 1}
+  for name, count in pairs(expected) do
+    assert_equal(#named(context, name), count, name .. " sent again")
   end
+  assert_true(#named(context, "setTuningTone") >= 1, "the tuning's tones with it")
+  assert_equal(#named(context, "clearDelay"), 0, "a one-shot never")
+  local names = {}
+  for _, record in ipairs(S.registry.engine_resend) do names[#names + 1] = record.name end
+  assert_true(#names >= 11, "every owner registered its resend")
+  assert_equal(printed_with(context, "global commands missed; sent again: " .. table.concat(names, ", ")), 1,
+    "the console line names each")
+  -- the bypasses before the freezes (a bypass ends its effect's freeze first)
+  local order = {}
+  for index, call in ipairs(context.engine_calls) do
+    if call.name == "setBypass" or call.name == "setDelayFreeze" then order[#order + 1] = call.name end
+  end
+  assert_equal(table.concat(order, " "), "setBypass setBypass setDelayFreeze", "bypasses, then freezes")
+end)
+
+-- A global command lost at the socket, end to end: the stub engine loses
+-- the first command named lost_name that action sends, the next check
+-- finds the global bucket differing, and the repair resends; returns the
+-- calls made after the loss
+local function lose_global(context, S, lost_name, action)
+  context.clock.run_for(2)
+  context.clear_engine_calls()
+  context.lose_engine_call(lost_name)
+  action()
+  assert_equal(context.lost_engine_calls[#context.lost_engine_calls].name, lost_name, lost_name .. " was lost")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.3)
+  assert_true(printed_with(context, "global commands missed") >= 1, "the check found the global bucket differing")
+end
+
+local function last_named(context, name)
+  local found = named(context, name)
+  return found[#found]
+end
+
+test("a lost bypass is resent from its param (#1391)", function()
+  local context, S = gate_state(true)
+  lose_global(context, S, "setBypass", function() params:set("delay_bypass", 1) end)
+  local delay_bypass = nil
+  for _, call in ipairs(named(context, "setBypass")) do if call[1] == 0 then delay_bypass = call end end
+  assert_true(delay_bypass ~= nil and delay_bypass[2] == 1, "the delay's setBypass(0, 1) again")
+end)
+
+test("a lost freeze release is resent from its param, so the delay stops looping (#1391)", function()
+  local context, S = gate_state(true)
+  params:set("delay_freeze", 1)
+  lose_global(context, S, "setDelayFreeze", function() params:set("delay_freeze", 0) end)
+  local call = last_named(context, "setDelayFreeze")
+  assert_true(call ~= nil and call[1] == 0, "setDelayFreeze(0) again")
+end)
+
+test("a lost delay clear is named on the console and never sent again (#1391)", function()
+  local context, S = gate_state(true)
+  lose_global(context, S, "clearDelay", function() params:set("delay_clear", 1) end)
+  assert_equal(#named(context, "clearDelay"), 0, "never resent")
+  assert_equal(printed_with(context, "not sent again: clearDelay"), 1, "named")
+end)
+
+test("a lost effect, drift or shimmer value is resent from its param (#1391)", function()
+  local context, S = gate_state(true)
+  lose_global(context, S, "setFilter", function() params:set("filter_freq", 500) end)
+  local call = last_named(context, "setFilter")
+  assert_true(call ~= nil and math.abs(call[1] - 500) < 1e-6, "setFilter at 500 Hz again")
+end)
+
+test("a lost fast LFO stop is resent: an LFO turned off stops in the engine (#1391)", function()
+  local context, S = gate_state(true)
+  local lfos = S.lib.lfos
+  for index, destination in ipairs(S.LFO_DESTINATIONS or local_value("LFO_DESTINATIONS")) do
+    if destination.label == "v3 pitch" then S.lib.matrix.set_home(1, lfos.destination_id(index)) end
+  end
+  params:set("strata_lfo1", 1)
+  context.clock.run_for(0.2)
+  assert_true(lfos.is_engine_run(1), "LFO 1 runs in the engine")
+  lose_global(context, S, "stopFastLfo", function() params:set("strata_lfo1", 0); context.clock.run_for(0.1) end)
+  local stops = 0
+  for _, call in ipairs(named(context, "stopFastLfo")) do if call[1] == 0 then stops = stops + 1 end end
+  assert_true(stops >= 1, "stopFastLfo(0) again")
+end)
+
+test("a running fast LFO is resent whole with its phase (#1391)", function()
+  local context, S = gate_state(true)
+  local lfos = S.lib.lfos
+  for index, destination in ipairs(local_value("LFO_DESTINATIONS")) do
+    if destination.label == "v3 pitch" then S.lib.matrix.set_home(1, lfos.destination_id(index)) end
+  end
+  params:set("strata_lfo1", 1)
+  lose_global(context, S, "setFastLfo", function() params:set("strata_lfo1_shape", 3); context.clock.run_for(0.1) end)
+  local call = last_named(context, "setFastLfo")
+  assert_true(call ~= nil and call[1] == 0 and call[4] == 2, "setFastLfo(0, ...) with the new shape again")
+  assert_true(last_named(context, "syncFastLfo") ~= nil, "and its phase")
+end)
+
+test("a lost scatter change is resent from its params (#1391)", function()
+  local context, S = gate_state(true)
+  lose_global(context, S, "setScatter", function() params:set("scatter_depth", 40); context.clock.run_for(0.1) end)
+  local call = last_named(context, "setScatter")
+  assert_true(call ~= nil, "setScatter again")
+  assert_equal(call[2], params:get("scatter_rate"), "with the current rate")
+end)
+
+test("a lost slot gain is resent for every slot (#1391)", function()
+  local context, S = gate_state(true)
+  lose_global(context, S, "setSlotGain", function() S.lib.samples.send_gain(3) end)
+  local slots = {}
+  for _, call in ipairs(named(context, "setSlotGain")) do slots[call[1]] = true end
+  assert_true(slots[2], "slot 3's gain again")
+end)
+
+test("a tuning that lost one tone is resent whole (#1391)", function()
+  local context, S = gate_state(true)
+  lose_global(context, S, "setTuningTone", function() S.lib.tuning.send() end)
+  assert_true(#named(context, "setTuning") >= 2, "the tuning begun again")
+  assert_true(#named(context, "setTuningTone") >= 1, "with its tones")
+end)
+
+test("a lost scale or note pool is resent (#1391)", function()
+  local context, S = gate_state(true)
+  lose_global(context, S, "setScale", function() S.lib.variation.send_scale() end)
+  assert_true(last_named(context, "setScale") ~= nil, "setScale again")
+  assert_true(last_named(context, "setNotePool") ~= nil, "the pool with the rest")
 end)
 
 test("cleanup drops what waits and stops the gate's clocks (#1391)", function()

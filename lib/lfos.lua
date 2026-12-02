@@ -661,6 +661,21 @@ return function(S)
     end
   end
 
+  -- #1391: the engine gate's global repair: each LFO the engine should
+  -- run gets its whole node again and its phase (a node is replaced, never
+  -- stacked: the engine's setFastLfo), every other a stop (a no-op where
+  -- no node runs), so a lost stop never leaves one modulating
+  S.register_engine_resend({name = "engine LFOs", fn = function()
+    for n = 1, NUM_LFOS do
+      if keeps_node(n) then
+        send_fast_lfo(n, engine_want(n))
+        engine.syncFastLfo(n - 1, M.phase(n))
+      else
+        engine.stopFastLfo(n - 1)
+      end
+    end
+  end})
+
   -- Whether a clocked LFO's base rate (its division at the tempo) moved past
   -- engine_rate_threshold since the engine got it: a tempo change, sent in
   -- the step that sees it, ahead of the round robin, so a tempo change reaches it within one step

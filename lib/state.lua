@@ -64,6 +64,8 @@ return function()
     scene_applied = {},     -- {name, fn = fn()}, run once by every apply_entries after its flag clears (lib/scenes.lua)
     -- 3.8's (design §2.1), read at init
     voice_types = {},       -- the voice types (register_voice_type), in type order: lib/types/<key>.lua, S.lib.types
+    -- #1391's, read at each use
+    engine_resend = {},     -- {name, fn = fn()}, each owner's resend of its global engine state (lib/engine_gate.lua)
   }
 
   -- The registries init reads once (voice_params, scene_fields,
@@ -833,6 +835,20 @@ return function()
     local where = require_named(record, "scene_applied", kind, "name", SCENE_APPLIED_FIELDS)
     require_functions(record, where, {"fn"})
     table.insert(M.registry.scene_applied, record)
+  end
+
+  -- #1391's engine_resend, read at each use, so it stays open: {name, fn
+  -- = fn()}. The engine gate's global repair runs each, in registration
+  -- order, contained, when a check finds the global bucket's count
+  -- differing: fn sends its owner's whole global engine state from Lua's
+  -- values (a start or a stop, whichever the state is), and never a
+  -- one-shot
+  local ENGINE_RESEND_FIELDS = {name = true, fn = true}
+  function M.register_engine_resend(record)
+    local kind = "register_engine_resend"
+    local where = require_named(record, "engine_resend", kind, "name", ENGINE_RESEND_FIELDS)
+    require_functions(record, where, {"fn"})
+    table.insert(M.registry.engine_resend, record)
   end
 
   -- A macro target (lib/macros.lua's catalog lists each after the matrix

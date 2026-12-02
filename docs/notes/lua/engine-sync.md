@@ -200,3 +200,7 @@ Lua keeps eleven records of what it sent the engine, each read to decide what to
 | `state[n].engine` (`lib/lfos.lua`) | an engine-run LFO's settings as last sent (`setFastLfo`), and that its node exists | `send_fast_lfo` | `reconcile_engine` once the LFO is off or its home is no longer fast (`stopFastLfo` sent; a depth of 0 keeps it, #925); cleanup; a load |
 | the envelope routes' records, `S.engine_param_values["env route <k>"]` (`lib/envelopes.lua`) | a route's settings as last sent (`setFastEnv`), or `false` once `stopFastEnv` went; read through `expected_value`, so a waiting one counts | the budget's `deliver` | a load only: a voice's sync forgets `v<i>_` ids, never these |
 | the matrix's fast channels' records, `S.engine_param_values["matrix fast <voice> <destination>"]` (`lib/matrix.lua`) | the offset sum a fast channel last sent (`setFastOffset`), read through `expected_value` | the budget's `deliver` | a load only: the engine's offset node keeps its value across a voice's sync, stop and start |
+
+## The engine gate's resend (#1391)
+
+The record `effects` (`S.register_engine_resend`) sends the filter, delay and reverb again through their senders (each sends its whole command) and the drift, from the params, when the engine gate finds the global bucket's count differing (`docs/notes/lua/engine-gate.md`).

@@ -166,6 +166,8 @@ return function(S)
   end
 
   -- The scale to the engine: setScale(root, mask)
+  -- #1391: the engine gate's global repair
+  S.register_engine_resend({name = "scale", fn = function() M.send_scale() end})
   function M.send_scale()
     engine.setScale(M.root(), M.scale_mask())
   end

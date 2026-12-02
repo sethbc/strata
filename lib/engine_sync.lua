@@ -600,6 +600,14 @@ return function(S)
   S.engine_senders.delay_to_reverb = send_reverb_to_engine
   S.engine_senders.drift_amount = function(value) engine.setMasterDrift(value) end
 
+  -- #1391: the engine gate's global repair: the filter, delay and reverb
+  -- (each sender sends its whole command) and the drift, from the params
+  S.register_engine_resend({name = "effects", fn = function()
+    for _, id in ipairs({"filter_freq", "delay_time", "reverb_mix", "drift_amount"}) do
+      if params.lookup[id] then send_param_to_engine(id, params:get(id)) end
+    end
+  end})
+
   -- The source each voice's engine has (what engine.setGrainSource last
   -- sent), per voice. A running voice whose source changes gets a new
   -- grain synth, so the grain-restart hooks run (S.registry.grain_restart)

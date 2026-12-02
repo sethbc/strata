@@ -257,6 +257,18 @@ return function(S)
     end,
   })
 
+  -- #1391: the engine gate's global repair: each bypass from its param.
+  -- Registered ahead of S.lib.fx_hold's freezes (included later), so a
+  -- lifted bypass re-creates its effect before its freeze is sent, and a
+  -- bypassed one (its freeze released first, design §7.3) is bypassed
+  -- before its freeze's 0
+  S.register_engine_resend({name = "bypasses", fn = function()
+    for _, effect in ipairs(M.BYPASS_ORDER) do
+      local id = M.BYPASS[effect].param_id
+      if params.lookup[id] then send_param_to_engine(id, params:get(id)) end
+    end
+  end})
+
   -- 3.8's delay into the reverb (design §7.1), after the bypass params: how
   -- much of the delay's return feeds the reverb, 0-1 (1, the default, is
   -- 3.7's). Its engine sender is the reverb's (setReverb's fourth value,

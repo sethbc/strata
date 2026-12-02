@@ -67,3 +67,7 @@ The binding by the slot's events, each driven through the script with the engine
 **The tempo of a synced take**: `lib/record.lua` keeps the clock's tempo at a `record_sync` take's start (`60 / beat_seconds_now()`, `synced_tempo`), and the take's end puts it in the take's record as its `tempo` before the bind (a replace take through `start_take` in `confirm_buffer_audio`, a playable one through `take_from_file` at "ended"); a tempo outside 20-300 is none.
 
 **A whole save**: `send_save` keeps `snapshot(slot)` with a whole save (`save_buffer`), never with a loop save; `buffer_save_result` gives it to `store_file` when the report says the file is in place. A load between the send and the report does not change what the saved file gets.
+
+## The engine gate's resend (#1391)
+
+The record `slot gains` (`S.register_engine_resend`) sends every slot's gain again (`send_gain`, which leaves a recording slot's to the engine) when the engine gate finds the global bucket's count differing (`docs/notes/lua/engine-gate.md`).

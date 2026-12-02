@@ -57,3 +57,7 @@ The one tuning (3.8, design §6): a name, its tones in cents above the first (as
 The editor that chooses a tuning is `docs/notes/lua/ui/scale-editor.md`; the engine's table, `docs/notes/engine/tuning.md`; MIDI out's tuned bend, `docs/notes/lua/io/midi_out.md`.
 
 Tests: `test/unit/tuning_test.lua` (the default's exact pitches, `step`, `equal_step`, keys in 19 equal and Partch, the mask, the sends, the text's round trip and refusals, `float32`, a set refused as float32 and one distinct in float32 though close in doubles still read, and a tone or period not finite refused (#884), the built-ins' cents, the Scala reader and a Windows copy, the folder, the PSET round trip, a PSET without the lines, a silent read and a choice after it (#842), a silent read sending the tuning and the chords a read with actions sends (#965), a silent read snapping a quantized freq off its PSET's tuning as a read with actions does, in the param, the stored value and the engine (#965), the start, the table `tuning` and its invariant), the sites in `variation_test.lua`, `sequencer_test.lua` and `io_midi_out_test.lua`, the constants in `docs_test.lua`, and Review Focus 1 in `system_37_test.lua`.
+
+## The engine gate's resend (#1391)
+
+The record `tuning` (`S.register_engine_resend`) sends the whole tuning again (`send`: `setTuning` and every `setTuningTone`) when the engine gate finds the global bucket's count differing: a set that lost one tone keeps the engine's old tuning, so only the whole set repairs it (`docs/notes/lua/engine-gate.md`).

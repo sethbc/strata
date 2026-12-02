@@ -322,6 +322,9 @@ return function(S)
 
   -- The tuning to the engine: setTuning, then each tone (direct, up to 129
   -- messages; the engine rebuilds its table at the last)
+  -- #1391: the engine gate's global repair (one lost tone keeps the old
+  -- tuning in the engine: the whole set again)
+  S.register_engine_resend({name = "tuning", fn = function() M.send() end})
   function M.send()
     engine.setTuning(#current.tones, current.period)
     for index, cents in ipairs(current.tones) do engine.setTuningTone(index - 1, cents) end

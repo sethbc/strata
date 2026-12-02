@@ -93,3 +93,7 @@ Each step (the hooks run in registration order: the envelopes' before the matrix
 - **Not owned** (off, depth 0, cleared, a Lua destination, another source) while the route has settings: `engine.stopFastEnv(k - 1)`.
 
 The engine sender delivers the value it is handed, which the round robin's send works out when it runs: a value that waited in the budget is never older than the routing. A param change of voice v marks every route v fires (at most sixteen); the same step's compare finds them too.
+
+## The engine gate's resend (#1391)
+
+The record `envelope routes` (`S.register_engine_resend`), when the engine gate finds the global bucket's count differing (`docs/notes/lua/engine-gate.md`): every route's want again through its own sender (`setFastEnv`), or `stopFastEnv` for a route that carries nothing (a no-op where no node runs), so a lost stop never leaves a node playing.

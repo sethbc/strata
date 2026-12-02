@@ -43,6 +43,8 @@ return function(S)
   for _, name in ipairs(GATE.voice_commands) do voice_commands[name] = true end
   for _, name in ipairs(GATE.buffer_commands) do buffer_commands[name] = true end
   for _, name in ipairs(GATE.uncounted_commands) do uncounted[name] = true end
+  local one_shots = {}
+  for _, name in ipairs(GATE.one_shot_commands) do one_shots[name] = true end
 
   -- nil for an uncounted command
   local function bucket_of(name, first)
@@ -76,6 +78,8 @@ return function(S)
   -- {name, slot, args}, and per slot its last buffer command (one of those)
   local buffer_span = {}
   local last_buffer_command = {}
+  -- the global one-shots sent since the last check that covered them (names)
+  local one_shot_span = {}
   local clocks = {flush = nil, check = nil}
   local error_lines = {}
 
@@ -108,6 +112,7 @@ return function(S)
       counts[item.bucket] = (counts[item.bucket] + 1) % GATE.count_modulus
       check.total = check.total + 1
       if item.bucket == BUFFER_BUCKET then note_buffer_command(item) end
+      if item.bucket == GLOBAL_BUCKET and one_shots[item.name] then one_shot_span[#one_shot_span + 1] = item.name end
       if GATE.checks and check.due == nil and check.outstanding == nil then
         check.due = util.time() + GATE.check_seconds
         ensure_check_clock()
@@ -240,7 +245,7 @@ return function(S)
     for slot = 1, NUM_BUFFERS do loads[slot] = S.buffers[slot].loads_sent % GATE.count_modulus end
     local retries = check.outstanding and check.outstanding.retries + 1 or 0
     check.outstanding = {number = check.number, sent_at = util.time(), total = check.total,
-      span_end = #buffer_span, retries = retries, loads = loads}
+      span_end = #buffer_span, one_shot_end = #one_shot_span, retries = retries, loads = loads}
     check.due = nil
     -- number, ack, ack mask, the counts by bucket (the voices', global,
     -- buffers'), each slot's loads: the engine's checkCommands reads them so
@@ -295,18 +300,24 @@ return function(S)
       .. (S.voices[voice].active and "running" or "stopped") .. ")")
   end
 
-  -- The global bucket's repair: the effects, drift, shimmer, the scale and
-  -- the tuning again
-  local GLOBAL_PARAMS = {"filter_freq", "delay_time", "reverb_mix", "drift_amount", "shimmer_interval"}
-  local function repair_global()
-    for _, id in ipairs(GLOBAL_PARAMS) do
-      if params.lookup[id] then send_param_to_engine(id, params:get(id)) end
+  -- The global bucket's repair: the whole global state from Lua's values,
+  -- through each owner's registered resend (S.register_engine_resend), in
+  -- registration order, each contained; a one-shot the span sent is named,
+  -- never sent again
+  local function repair_global(one_shot_end)
+    local names = {}
+    for _, record in ipairs(S.registry.engine_resend) do
+      local ok, problem = xpcall(record.fn, debug.traceback)
+      names[#names + 1] = record.name
+      if not ok then print("strata: engine check: the resend of " .. record.name .. " failed: " .. tostring(problem)) end
     end
-    S.lib.variation.send_scale()
-    S.lib.tuning.send()
-    S.lib.notes.resend_pool()
-    print("strata: engine check: global commands missed; the effects, scale, tuning and note pool sent again"
-      .. " (engine LFOs, envelopes and scatter follow their next change)")
+    local line = "strata: engine check: global commands missed; sent again: " .. table.concat(names, ", ")
+    if one_shot_end > 0 then
+      local lost = {}
+      for index = 1, one_shot_end do lost[#lost + 1] = one_shot_span[index] end
+      line = line .. "; not sent again: " .. table.concat(lost, ", ")
+    end
+    print(line)
   end
 
   -- The buffers' bucket: the commands the check covered named on the
@@ -374,7 +385,7 @@ return function(S)
       elseif done >= GATE.repairs_per_check then
         left = true
       else
-        if bucket == GLOBAL_BUCKET then repair_global() else repair_voice(bucket) end
+        if bucket == GLOBAL_BUCKET then repair_global(outstanding.one_shot_end) else repair_voice(bucket) end
         done, repairs = done + 1, repairs + 1
         check.streak[bucket] = (check.streak[bucket] or 0) + 1
         ack = ack + 2 ^ (bucket - 1)
@@ -382,6 +393,7 @@ return function(S)
     end
     if left then print("strata: engine check: more buckets differ; the rest at the next check") end
     for index = outstanding.span_end, 1, -1 do table.remove(buffer_span, index) end
+    for index = outstanding.one_shot_end, 1, -1 do table.remove(one_shot_span, index) end
     -- a slot whose loads the engine took from Lua: loaded again when its
     -- last buffer command is a load sent before the check (a load sent
     -- since is the slot's newest and on its way: nothing to do)
