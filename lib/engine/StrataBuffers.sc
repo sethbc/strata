@@ -301,16 +301,23 @@
     // pair as it decodes it, interleaved, to one more file, the stage
     // (loadSnapshotStagePath: stage, its SoundFile, stagePath), one write a
     // chunk, and a routine splits it into the two mono files after the
-    // command (splitLoadSnapshot), so no command splits a whole file
+    // command (splitLoadSnapshot), so no command splits a whole file.
+    // Each file is created by SoundFile.openWrite on a name that does not
+    // exist (the name is this engine's alone: pid, instance, slot, load; a
+    // name that exists is refused), never reserved by creating it first:
+    // reopening an existing file truncates it, and on ext4 a truncation to
+    // zero arms auto_da_alloc, so the file's close would start writeback of
+    // the whole snapshot and its delete after the reads wait for that
+    // writeback, holding sclang (#1388: 51-78 ms at a 60 s load on CI, 0.5 s
+    // at 40 MB/s; an SD card writes slower). Created fresh, a snapshot
+    // deleted within seconds is never written out at all
     openLoadSnapshot { arg index, load, channels, rate, interleaved = false;
         var live = areaState[\buffers][\snapshots], key, paths, files = List.new(2), created = false, opened = true, stage, stagePath;
         var open = { arg path, count;
-            var reserved, file;
+            var file;
             if (opened) {
-                reserved = File(path, "wx");
-                if (reserved.isOpen) {
+                if (File.exists(path).not) {
                     if (created.not) { created = true; live.add(key) };
-                    reserved.close;
                     file = SoundFile.openWrite(path, "WAV", "float", count, rate);
                 };
                 if (file.isNil) { opened = false };
