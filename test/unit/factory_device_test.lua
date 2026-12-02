@@ -4,8 +4,8 @@
 -- test/hardware/preset_reload.lua. No test reaches a device: device.sh runs
 -- on a PATH whose first folder holds a fake ssh, rsync and git (and, for
 -- `run`, python3), each logging its arguments; the fake ssh runs the remote
--- command in a folder standing for the device's home (never a sudo
--- command), the fake rsync passes its arguments to the real rsync with the
+-- command in a folder standing for the device's home (its sudo runs only a
+-- fake systemctl: the norns' services, modeled for restart), the fake rsync passes its arguments to the real rsync with the
 -- device's host replaced by that folder, and the fake git answers `archive`
 -- with a tar made here. repl.py is run against a WebSocket server of this
 -- file's own on 127.0.0.1. See docs/notes/tools/factory-device.md.
@@ -71,7 +71,6 @@ local function fake_device(opts)
     -- a connection that drops for the commands holding root/ssh-fails-on's text
     "[ -f " .. shell_quote(root .. "/ssh-fails-on") .. " ] && case $command in *\"$(cat " .. shell_quote(root .. "/ssh-fails-on")
       .. ")\"*) echo 'fake ssh: connection dropped' >&2; exit 255 ;; esac",
-    "case $command in *sudo*) exit 0 ;; esac",
     -- a test's hook, run in the home folder with the command before it
     "[ -f " .. shell_quote(root .. "/before-remote.sh") .. " ] && ( cd " .. shell_quote(home) .. " && /bin/sh "
       .. shell_quote(root .. "/before-remote.sh") .. " \"$command\" )",
@@ -111,20 +110,97 @@ local function fake_device(opts)
   -- repl.py's stand-in: prints root/repl-answer (sclang's port:
   -- root/repl-answer-sc) and exits with root/repl-status (by default
   -- matron's answer to the clear, no script, and sclang's, no engine)
-  write_executable(bin .. "/python3", { "#!/bin/sh", logged[1],
+  -- On the device (python3 -c <repl.py's text> 127.0.0.1 <port> ..., as
+  -- restart asks the REPLs from inside its session) it logs the code as
+  -- [<code>], keeps it in root/repl-code, and answers as the norns does
+  -- (the services' model, below): exit 0 once the REPL is up, else
+  -- root/down-matron or root/down-sclang (4 by default: refused)
+  write_executable(bin .. "/python3", { "#!/bin/sh",
+    "if [ \"$1\" = -c ]; then",
+    "  printf '%s' \"$2\" > " .. shell_quote(root .. "/repl-code"),
+    "  shift 2; set -- -c '<code>' \"$@\"",
+    "  " .. logged[1],
+    "  . " .. shell_quote(root .. "/norns.sh"),
+    "  case $4 in 5555) up norns-main matron && { echo 'strata-device: up=matron'; exit 0; }; down matron ;;",
+    "    5556) up norns-sclang sclang && { echo 'strata-device: up=sclang'; exit 0; }; down sclang ;; esac",
+    "  exit 9",
+    "fi",
+    logged[1],
     "case \" $* \" in *' 5556 '*) cat " .. shell_quote(root .. "/repl-answer-sc") .. ";; *) cat "
       .. shell_quote(root .. "/repl-answer") .. ";; esac",
     "exit \"$(cat " .. shell_quote(root .. "/repl-status") .. ")\"" })
   write_text(root .. "/repl-answer", "# script clear\nstrata-device: script=none\n")
   write_text(root .. "/repl-answer-sc", "strata-device: engine=true\n-> strata-device: engine=true\n")
   write_text(root .. "/repl-status", "0")
-  -- the workstation's date (root/today, when a test writes it) and a sleep
-  -- that only logs
+  -- The norns' services (#1381), on a clock of the fake's own (root/clock,
+  -- in seconds: `date +%s` reads it, each `sleep` moves it on). JACK starts
+  -- as an SSH logout leaves it: running, its shared memory gone, so no new
+  -- client connects (no root/jack-fresh). A `systemctl start` (or restart)
+  -- naming norns-jack makes it fresh; norns-sclang and norns-main started
+  -- after that (root/started-<unit>) come up root/delay-<name> seconds later
+  -- (matron 3, sclang's REPL 5, scsynth's ports 8, its connections to crone
+  -- 9; "never": not at all); started on the old JACK, never. The sudo fake
+  -- runs only the systemctl fake
+  write_text(root .. "/clock", "1000\n")
+  write_text(root .. "/norns.sh", table.concat({
+    "state=" .. shell_quote(root),
+    "now() { cat \"$state/clock\"; }",
+    -- up <unit> <name>: whether name is up now
+    "up() {",
+    "  [ -f \"$state/jack-fresh\" ] && [ -f \"$state/started-$1\" ] || return 1",
+    "  [ \"$(cat \"$state/started-$1\")\" -ge \"$(cat \"$state/jack-fresh\")\" ] || return 1",
+    "  delay=$(cat \"$state/delay-$2\")",
+    "  [ \"$delay\" != never ] && [ \"$(now)\" -ge $(( $(cat \"$state/started-$1\") + delay )) ]",
+    "}",
+    "down() { exit \"$(cat \"$state/down-$1\")\"; }",
+  }, "\n") .. "\n")
+  for name, value in pairs({ matron = "3", sclang = "5", scsynth = "8", connect = "9" }) do
+    write_text(root .. "/delay-" .. name, value .. "\n")
+  end
+  write_text(root .. "/down-matron", "4\n")
+  write_text(root .. "/down-sclang", "4\n")
+  write_executable(bin .. "/sudo", { "#!/bin/sh", logged[1],
+    "[ \"$1\" = systemctl ] || { echo 'fake sudo: only systemctl' >&2; exit 1; }",
+    "shift; exec " .. shell_quote(bin .. "/systemctl") .. " \"$@\"" })
+  write_executable(bin .. "/systemctl", { "#!/bin/sh", logged[1],
+    ". " .. shell_quote(root .. "/norns.sh"),
+    "action=$1; shift",
+    "case $action in",
+    "  is-active) for unit in \"$@\"; do if [ -f \"$state/started-$unit\" ]; then echo active; else echo inactive; fi; done ;;",
+    "  reset-failed) ;;",
+    "  stop | start | restart)",
+    "    case $action in stop | restart) for unit in \"$@\"; do rm -f \"$state/started-$unit\"; done",
+    "      case \" $* \" in *' norns-jack '*) rm -f \"$state/jack-fresh\" ;; esac ;; esac",
+    "    case $action in start | restart)",
+    "      case \" $* \" in *' norns-jack '*) now > \"$state/jack-fresh\" ;; esac",
+    "      for unit in \"$@\"; do now > \"$state/started-$unit\"; done ;; esac ;;",
+    "  *) exit 1 ;;",
+    "esac" })
+  -- jack_lsp [-c]: no server to reach on the old JACK; on a fresh one,
+  -- crone's ports, scsynth's once up, and with -c their connections
+  write_executable(bin .. "/jack_lsp", { "#!/bin/sh", logged[1],
+    ". " .. shell_quote(root .. "/norns.sh"),
+    "[ -f \"$state/jack-fresh\" ] || { echo 'JACK server not running' >&2; exit 1; }",
+    "c=''; [ \"$1\" = -c ] && c=yes",
+    "up norns-sclang scsynth && up norns-sclang connect && linked=yes || linked=''",
+    "port() { echo \"$1\"; if [ -n \"$c\" ] && [ -n \"$linked\" ] && [ -n \"$2\" ]; then echo \"   $2\"; fi; }",
+    "port crone:output_5 SuperCollider:in_1; port crone:output_6 SuperCollider:in_2",
+    "port crone:input_5 SuperCollider:out_1; port crone:input_6 SuperCollider:out_2",
+    "if up norns-sclang scsynth; then",
+    "  port SuperCollider:in_1 crone:output_5; port SuperCollider:in_2 crone:output_6",
+    "  port SuperCollider:out_1 crone:input_5; port SuperCollider:out_2 crone:input_6",
+    "fi" })
+  -- the workstation's date (root/today, when a test writes it), the
+  -- clock's seconds, and a sleep that only logs and moves the clock on
   write_executable(bin .. "/date", { "#!/bin/sh",
     "if [ \"$*\" = '+%Y-%m-%d' ] && [ -f " .. shell_quote(root .. "/today") .. " ]; then cat "
       .. shell_quote(root .. "/today") .. "; exit 0; fi",
+    "if [ \"$*\" = '+%s' ]; then cat " .. shell_quote(root .. "/clock") .. "; exit 0; fi",
     "exec " .. shell_quote(real_tool("date")) .. " \"$@\"" })
-  write_executable(bin .. "/sleep", { "#!/bin/sh", logged[1], "exit 0" })
+  write_executable(bin .. "/sleep", { "#!/bin/sh", logged[1],
+    "seconds=${1%%.*}; case $1 in *.*) seconds=$(( ${seconds:-0} + 1 )) ;; esac",
+    "echo $(( $(cat " .. shell_quote(root .. "/clock") .. ") + seconds )) > " .. shell_quote(root .. "/clock"),
+    "exit 0" })
   mkdir(root .. "/workstation-home")
   local device = { root = root, home = home, log = log, workstation_home = root .. "/workstation-home" }
   -- both REPLs' answer (sclang's alone: repl_sc, after this)
@@ -134,6 +210,10 @@ local function fake_device(opts)
     write_text(root .. "/repl-status", tostring(status or 0))
   end
   function device.repl_sc(answer) write_text(root .. "/repl-answer-sc", answer) end
+  -- the norns' model: a delay (seconds or "never") or a down status
+  -- ("delay-matron", "down-sclang", ...), and the fake clock's seconds
+  function device.norns(name, value) write_text(root .. "/" .. name, tostring(value) .. "\n") end
+  function device.clock() return tonumber((file_text(root .. "/clock"):gsub("%s+$", ""))) end
   -- the workstation's date from now on, YYYY-MM-DD
   function device.today(date) write_text(root .. "/today", date .. "\n") end
   function device.rsync_fails_on(text) write_text(root .. "/rsync-fails-on", text) end
@@ -299,14 +379,107 @@ test("a host or commit that is no plain name is refused before ssh runs", functi
   assert_true(device.first_call("git ") == nil, "no export was made")
 end)
 
-test("restart restarts the norns services and nothing else", function()
+-- The calls of a run to a tool: its name and its first argument (a
+-- logged remote command's own lines start otherwise)
+local function calls_of(device, tool)
+  local found = {}
+  for _, line in ipairs(device.calls()) do
+    if line:sub(1, #tool + 2) == tool .. " [" then found[#found + 1] = line end
+  end
+  return found
+end
+
+-- An SSH logout on a norns removes JACK's shared memory (#1381): restart
+-- must restart JACK with sclang and matron, in norns' order, through sudo
+test("restart restarts JACK with sclang and matron, JACK first, and no other service (#1381)", function()
   local device = fake_device()
-  local _, status = device.run({ HOST, "restart" })
-  assert_equal(status, 0)
-  local calls = device.calls()
-  assert_equal(#calls, 1, "one call: " .. table.concat(calls, "\n"))
-  assert_true(calls[1]:match("^ssh ") and calls[1]:find("[sudo systemctl restart norns-sclang norns-main]", 1, true),
-    calls[1])
+  local output, status = device.run({ HOST, "restart" })
+  assert_equal(status, 0, output)
+  local systemctl = calls_of(device, "systemctl")
+  local stop, start
+  for index, line in ipairs(systemctl) do
+    if line:find("systemctl [stop]", 1, true) then stop = stop or index end
+    if line:find("systemctl [start]", 1, true) then start = start or index end
+  end
+  assert_true(stop and systemctl[stop] == "systemctl [stop] [norns-main] [norns-sclang] [norns-jack]",
+    "the three stopped: " .. table.concat(systemctl, "\n"))
+  assert_true(start and start > stop and systemctl[start] == "systemctl [start] [norns-jack] [norns-sclang] [norns-main]",
+    "then started, JACK first: " .. table.concat(systemctl, "\n"))
+  for _, line in ipairs(calls_of(device, "sudo")) do
+    assert_true(line:match("^sudo %[systemctl%] %[[a-z-]+%] %[norns%-[a-z]+%] %[norns%-[a-z]+%] %[norns%-[a-z]+%]$"),
+      "sudo runs only systemctl on the three: " .. line)
+  end
+  for _, line in ipairs(systemctl) do
+    assert_true(line:find("maiden", 1, true) == nil and line:find("watcher", 1, true) == nil
+      and line:find("norns.target", 1, true) == nil, "no other service: " .. line)
+  end
+end)
+
+test("restart returns only once matron, sclang and scsynth are up, all in one ssh session (#1381)", function()
+  local device = fake_device()
+  local output, status = device.run({ HOST, "restart" })
+  assert_equal(status, 0, output)
+  assert_equal(#calls_of(device, "ssh"), 1, "one ssh session: " .. table.concat(device.calls(), "\n"))
+  -- the fake's clients come up 3, 5, 8 and 9 s after the start (scsynth's
+  -- connections to crone last): it waited for every one, polling
+  assert_true(device.clock() >= 1009, "returned at " .. device.clock() .. ", before every client was up")
+  assert_true(device.clock() <= 1011, "it polls, never a long fixed sleep: returned at " .. device.clock())
+  for _, line in ipairs(calls_of(device, "sleep")) do assert_equal(line, "sleep [1]", "a poll's pause") end
+  -- every question from inside the session: repl.py's own text, to 127.0.0.1
+  local asked = { ["5555"] = false, ["5556"] = false }
+  for _, line in ipairs(calls_of(device, "python3")) do
+    local port = line:match("^python3 %[%-c%] %[<code>%] %[127%.0%.0%.1%] %[(%d+)%]")
+    assert_true(port ~= nil, "asked from the device: " .. line)
+    asked[port] = true
+  end
+  assert_true(asked["5555"] and asked["5556"], "both REPLs asked")
+  assert_equal(file_text(device.root .. "/repl-code"), (file_text(REPL):gsub("\n+$", "")), "repl.py's text")
+  assert_true(#calls_of(device, "jack_lsp") > 0, "jack_lsp asked")
+  assert_true(output:find("matron, sclang and scsynth are up", 1, true) ~= nil, output)
+end)
+
+test("restart exits non-zero within its bound and names what is not up (#1381)", function()
+  local device = fake_device()
+  device.norns("delay-matron", "never")
+  device.norns("delay-sclang", "never")
+  device.norns("down-sclang", 3)
+  device.norns("delay-scsynth", "never")
+  local output, status = device.run({ HOST, "restart" })
+  assert_true(status ~= 0, "a restart whose clients never come up fails: " .. output)
+  assert_true(device.clock() >= 1090 and device.clock() <= 1091, "it waited its 90 s, by the fake's clock: " .. device.clock())
+  assert_equal(#calls_of(device, "ssh"), 1, "in one session")
+  assert_true(output:find("matron's REPL (port 5555) refused the connection", 1, true) ~= nil, "matron refused: " .. output)
+  assert_true(output:find("sclang's REPL (port 5556) took the connection but did not answer", 1, true) ~= nil,
+    "sclang not yet: " .. output)
+  assert_true(output:find("scsynth is no JACK client", 1, true) ~= nil, "scsynth: " .. output)
+  assert_true(output:find("within 90 s", 1, true) ~= nil, output)
+  -- only what is missing is named
+  local late = fake_device()
+  late.norns("delay-connect", "never")
+  output, status = late.run({ HOST, "restart" })
+  assert_true(status ~= 0, output)
+  assert_true(output:find("scsynth's ports are not connected to crone's", 1, true) ~= nil, output)
+  assert_true(output:find("port 5555", 1, true) == nil and output:find("port 5556", 1, true) == nil
+    and output:find("no JACK client", 1, true) == nil, "only scsynth's connections named: " .. output)
+end)
+
+test("a restart that does not restart JACK never comes up on the fake (#1381)", function()
+  -- the fake's model itself: sclang and matron restarted on the old JACK
+  -- never come up, as on the norns after a logout
+  local device = fake_device()
+  local script = device.root .. "/old-restart.sh"
+  write_text(script, "ssh -n -o BatchMode=yes we@" .. HOST .. " 'sudo systemctl restart norns-sclang norns-main;"
+    .. " for n in 1 2 3 4 5 6 7 8 9 10; do sleep 1; done; jack_lsp'\n")
+  local output, status = device.run({}, nil, script)
+  assert_true(status ~= 0 and output:find("JACK server not running", 1, true) ~= nil, output)
+end)
+
+test("restart says the connection failed when its ssh fails (#1381)", function()
+  local device = fake_device()
+  device.ssh_fails()
+  local output, status = device.run({ HOST, "restart" })
+  assert_true(status ~= 0, output)
+  assert_true(output:find("the connection to the device failed", 1, true) ~= nil, output)
 end)
 
 ---------------------------------------------------------------------------
@@ -1351,6 +1524,21 @@ test("repl.py --until stops at the line it names, and exits 3 when it never come
   output, status, _, log = run_repl("until-missed", { "lua", "--wait", "2", "--until", "strata-device: script=",
     "--text=x" })
   assert_equal(status, 3, "no such line: " .. output .. log)
+end)
+
+-- restart's wait tells a refused connection (nothing listens yet) from one
+-- taken with no answer (#1381)
+test("repl.py exits 4, saying so, when the connection is refused", function()
+  local python = real_tool("python3")
+  local port = command_output(shell_quote(python) .. " -I -c 'import socket; s = socket.socket(); "
+    .. "s.bind((\"127.0.0.1\", 0)); print(s.getsockname()[1]); s.close()'"):gsub("%s+$", "")
+  -- as a file, and as restart runs it on the device: its text through -c
+  for _, form in ipairs({ shell_quote(REPL), "-c \"$(cat " .. shell_quote(REPL) .. ")\"" }) do
+    local output = command_output(shell_quote(python) .. " -I " .. form .. " 127.0.0.1 " .. port
+      .. " lua --wait 1 --until x --text=x 2>&1; echo \"exit=$?\"")
+    assert_equal(tonumber(output:match("exit=(%d+)")), 4, output)
+    assert_true(output:find("refused", 1, true) ~= nil and output:find("Traceback", 1, true) == nil, output)
+  end
 end)
 
 -- matron's answer can come in two frames, split inside its line: --until

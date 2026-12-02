@@ -19,7 +19,7 @@ usage() {
   cat >&2 <<'EOF'
 usage: tools/factory/device.sh [<host>] <command> ...  (the host, else $STRATA_NORNS_HOST)
   push <commit> [--drafts <dir>]    the commit's export to dust/code/strata, the drafts as its factory/
-  restart                           restart norns-sclang and norns-main
+  restart                           restart norns-jack, norns-sclang and norns-main, and wait until all are up
   pull <pset number> <out dir>      a PSET's files to <out dir>/data/, its audio to <out dir>/audio/
   run lua|sc [--wait <s>] <text>    a line to matron (5555) or sclang (5556), the reply printed
   run lua|sc [--wait <s>] --file <path>
@@ -88,6 +88,19 @@ ENGINE_FALLBACK_SECONDS=5
 ANSWER_SHOWN=160
 # test/hardware/save_latency.lua's saves (#1276), which take-saves empties
 SAVES_FOLDER=dust/audio/strata/save-latency
+# restart (#1381): the services it restarts, in the order norns starts them
+# (norns-sclang and norns-main both come After= and Require= norns-jack:
+# image/config/etc/systemd/system/ in norns' source), and the seconds it
+# waits, inside its one ssh session, for matron's and sclang's REPLs to
+# answer and scsynth to be a JACK client connected to crone: jackd's own
+# start waits up to 10 s (jack_wait -t 10), scsynth's boot a few seconds,
+# and norns-main's restarts are 500 ms apart; 90 s is several times the
+# whole, and only a norns that fails waits it out
+RESTART_SERVICES="norns-jack norns-sclang norns-main"
+RESTART_SECONDS=90
+# How long each REPL's answer is waited for in one poll, and its mark
+REPL_POLL_SECONDS=2
+UP_MARK="strata-device: up="
 
 is_command() {
   case $1 in push | restart | pull | run | take-saves | set-aside | restore) return 0 ;; esac
@@ -384,11 +397,89 @@ EOF
   fi
 }
 
-# restart
+# What restart runs on the device, after its settings (restart() puts
+# them first): the three services stopped (matron, sclang, JACK) and
+# started (JACK, sclang, matron), then, polling once a second until the
+# bound, matron's and sclang's REPLs asked through repl.py's own text run
+# by the device's python3 against 127.0.0.1 (0: answered, 4: refused, 3:
+# took the connection but no answer) and jack_lsp -c read for scsynth's
+# ports and the four connections Crone.finishBoot makes with crone's. All
+# three in one poll: exit 0; at the bound: exit 4, a line for each that is
+# not up and the services' states. Exit 5: nothing restarted (a tool
+# missing); 1: systemctl failed
+RESTART_SCRIPT='
+for tool in python3 jack_lsp; do
+  command -v "$tool" > /dev/null 2>&1 || { echo "the device has no $tool to check the restart with; nothing was restarted"; exit 5; }
+done
+stop_order=""
+for unit in $services; do stop_order="$unit${stop_order:+ }$stop_order"; done
+deadline=$(( $(date +%s) + seconds ))
+sudo systemctl stop $stop_order || { echo "systemctl could not stop $stop_order"; exit 1; }
+sudo systemctl reset-failed $stop_order > /dev/null 2>&1 || true
+sudo systemctl start $services || { echo "systemctl could not start $services"; exit 1; }
+ask() {
+  python3 -c "$repl" 127.0.0.1 "$1" "$2" --wait "$poll" --until "$mark" "--text=$3" > /dev/null 2>&1
+  case $? in
+    0) ;;
+    4) missing="$missing$4 refused the connection: nothing listens on it$newline" ;;
+    3) missing="$missing$4 took the connection but did not answer within $poll s$newline" ;;
+    *) missing="$missing$4 took the connection but the exchange failed$newline" ;;
+  esac
+}
+newline="
+"
+while :; do
+  missing=""
+  ask 5555 lua "print(\"strata-device: \" .. \"up=\" .. \"matron\")" "matron'"'"'s REPL (port 5555)"
+  ask 5556 sc "postln(\"strata-device: \" ++ \"up=\" ++ \"sclang\")" "sclang'"'"'s REPL (port 5556)"
+  ports=$(jack_lsp -c 2> /dev/null | awk "/^[^ \t]/ { port = \$0; print port; next } { sub(/^[ \t]+/, \"\"); print port \" \" \$0 }")
+  if ! printf "%s\n" "$ports" | grep -q "^SuperCollider:"; then
+    missing="${missing}scsynth is no JACK client: jack_lsp lists no SuperCollider port$newline"
+  else
+    for pair in "crone:output_5 SuperCollider:in_1" "crone:output_6 SuperCollider:in_2" \
+      "SuperCollider:out_1 crone:input_5" "SuperCollider:out_2 crone:input_6"; do
+      if ! printf "%s\n" "$ports" | grep -qx "$pair"; then
+        missing="${missing}scsynth'"'"'s ports are not connected to crone'"'"'s (jack_lsp -c lists no ${pair% *} to ${pair#* })$newline"
+        break
+      fi
+    done
+  fi
+  if [ -z "$missing" ]; then
+    echo "matron, sclang and scsynth are up"
+    exit 0
+  fi
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    echo "not up within $seconds s of the restart:"
+    printf "%s" "$missing" | sed "s/^/  /"
+    for unit in $services; do printf "  %s: %s\n" "$unit" "$(systemctl is-active "$unit" 2> /dev/null)"; done
+    exit 4
+  fi
+  sleep 1
+done
+'
+
+# restart (#1381): JACK restarted with sclang and matron, and the wait for
+# all three, in one ssh session, so that the session's end (an SSH logout
+# removes the user's IPC on a norns: docs/notes/tools/factory-device.md)
+# cannot take the new jackd's shared memory before its clients connect
 restart() {
   [ $# -eq 0 ] || usage
-  remote "sudo systemctl restart norns-sclang norns-main"
-  echo "restarted norns-sclang and norns-main; the script loads again from SELECT or maiden"
+  settings="services=$(q "$RESTART_SERVICES"); seconds=$RESTART_SECONDS; poll=$REPL_POLL_SECONDS; mark=$(q "$UP_MARK")"
+  settings="$settings; repl=$(q "$(cat "$here/repl.py")")"
+  status=0
+  answer=$(remote "$settings$newline$RESTART_SCRIPT") || status=$?
+  case $status in
+    0)
+      printf '%s\n' "$answer"
+      echo "restarted $RESTART_SERVICES; the script loads again from SELECT or maiden"
+      ;;
+    255) die "the connection to the device failed during the restart, so its services' state is not known: run restart again" ;;
+    5) die "$answer" ;;
+    *)
+      printf '%s\n' "$answer" >&2
+      die "restart did not leave a working norns (exit $status): see above; a reboot of the norns clears it (SYSTEM > RESTART restarts no jackd)"
+      ;;
+  esac
 }
 
 # pull <pset number> <out dir>
