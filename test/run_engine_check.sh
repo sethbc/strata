@@ -70,7 +70,7 @@ case ${STRATA_ENGINE_CHECK_ONE_SCLANG:-} in
   *) echo "STRATA_ENGINE_CHECK_ONE_SCLANG must be 1 or empty, got \"$STRATA_ENGINE_CHECK_ONE_SCLANG\"" >&2; exit 2 ;;
 esac
 # checked here, before any shard of a full run starts (each would refuse it)
-sclang_timeout=${ENGINE_CHECK_TIMEOUT:-3300}
+sclang_timeout=${ENGINE_CHECK_TIMEOUT:-3600}
 case $sclang_timeout in
   ''|*[!0-9]*) echo "ENGINE_CHECK_TIMEOUT must be a number of seconds, got \"$sclang_timeout\"" >&2; exit 2 ;;
 esac
@@ -210,14 +210,14 @@ YAML
 # sclang never exits by itself when engine_check.scd or the class library
 # fails to compile: it waits at its prompt, holding the caller's lock (and
 # CI's job) for good. So the run is wrapped in timeout (sclang_timeout
-# seconds: a full run of every area takes about 34 minutes (3.14.1 and 3.13, 2047 s of areas, the figures in the workflow's comment), the check's own deadline
-# is 30 s less (3270 s by default, passed as STRATA_ENGINE_CHECK_DEADLINE, so a
+# seconds: a full run of every area takes about 35 minutes (3.14.1 and 3.13, 2075 s of areas, the figures in the workflow's comment), the check's own deadline
+# is 30 s less (3570 s by default, passed as STRATA_ENGINE_CHECK_DEADLINE, so a
 # long soak given a longer ENGINE_CHECK_TIMEOUT gets a longer deadline too;
-# the default, 3300 s, is 1.61 times those 2047 s (CI's run 46737592376 and #1352's lifecycle checks;
-# 3000 s until 4.0's final fixes, 2700 s until 3.9's reverb area, #819), so a full run in one sclang has 1223 s of room
+# the default, 3600 s, is 1.73 times those 2075 s (CI's run 46815168975, #1372;
+# 3300 s until #1372, 3000 s until 4.0's final fixes, 2700 s until 3.9's reverb area, #819), so a full run in one sclang has 1495 s of room
 # under the deadline at CI's
 # speed, #816, and a docs test holds the default at 1.5 times the
-# workflow's sum plus 150 s, #1296),
+# workflow's sum plus 150 s, #1296: the areas may grow 225 s before it fails),
 # CI passes ENGINE_CHECK_TIMEOUT=570 so each shard stays inside its 600 s) and killed as soon as sclang reports a compile error.
 # timeout signals the whole process group, the scsynth sclang booted
 # included; the script's own stop (and its limit, when there is no timeout
