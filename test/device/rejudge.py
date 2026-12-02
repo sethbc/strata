@@ -29,21 +29,12 @@ def background(rig):
     sweep = rig.read_json(os.path.join("xruns", "xr-sweep.json"), None)
     if sweep:
         out["sweep"] = sweep.get("sweep")
-        out["full_speed_silent"] = sweep.get("full_speed_7_3_silent")
-    events = rig.read_json(os.path.join("17", "drops-by-event.json"), None) or []
-    switches = [e for e in events if e.get("event") == "fast source switches"]
-    if switches:
-        out["switches"] = {"lua_sent": switches[-1]["lua_sent"], "sclang_received": switches[-1]["sclang_received"]}
     return out
 
 
 def cm3(item, name):
     def run(rig, out):
-        context = background(rig)
-        if item != "7.3":
-            context.pop("full_speed_silent", None)
-            context.pop("switches", None)
-        return judge.cm3_load(dict(out, **context), item)
+        return judge.cm3_load(dict(out, **background(rig)), item)
     return item, "7/%s.json" % name, run
 
 

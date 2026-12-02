@@ -529,7 +529,9 @@ def tour_stop(rig, touring=None):
     rig.report('rig.goto_page("SETUP"); rig.setup_goto("factory sets"); rig.press(3); rig.status()', "status")
     out["list"] = rig.capture("factory-list", SECTION)
     rig.device.lua("rig.watch_flash(40)", wait=0.3)
-    rig.report("rig.turn(2, 1); rig.press(3); rig.status()", "status")
+    turns = list_turns(rig.device.lua(SETS_LISTED, wait=3, until="rig-sets-end"), "cuts")
+    out["list_turns"] = turns
+    rig.report("rig.turn(2, -20); rig.turn(2, %d); rig.press(3); rig.status()" % turns, "status")
     time.sleep(0.5)
     out["after_first_k3"] = rig.capture("factory-list-k3", SECTION)
     out["flash_after_k3"] = rig.flash()
@@ -553,7 +555,10 @@ def tour_stop(rig, touring=None):
     paths, faults = rig.quiet()
     out["faults_load"] = faults
     with open(paths[0], encoding="utf-8", errors="replace") as handle:
-        out["flashes"] = [line.split("rig: flashes", 1)[1].strip() for line in handle if "rig: flashes" in line]
+        lines = handle.read().splitlines()
+    out["flashes"] = [line.split("rig: flashes", 1)[1].strip() for line in lines if "rig: flashes" in line]
+    out["loaded_sets"] = judge.loaded_sets(lines)  # #1409: the set shown loaded, and its own first scene
+    out["first_scene_name"] = first_scene_name(rig, "cuts")
     # a reload: no set loads by itself
     rig.listen(SECTION)
     rig.load_script()
@@ -680,6 +685,29 @@ def console_lines(path, since):
             if text and not text.startswith(QUIET_LINES) and not re.match(r"^\d+$", text):
                 out.append(text)
     return out
+
+
+SETS_LISTED = ('for i, s in ipairs(rig.state().lib.factory.sets()) do print("rig-set " .. i .. " " .. s.key) end; '
+               'print("rig-sets-end")')
+
+
+def list_turns(reply, key):
+    """E2's turns from the top of SETUP's factory sets list to `key`
+    (SETS_LISTED's reply: the list's order is the index's, never assumed)."""
+    for index, found in re.findall(r"rig-set (\d+) (\w+)", reply):
+        if found == key:
+            return int(index) - 1
+    raise rig_module.norns.RigError("set %s is not in SETUP's list: %r" % (key, reply[-200:]))
+
+
+def first_scene_name(rig, key):
+    """The name of a set's own first scene, from its installed scenes file
+    (read through Strata's data_files, as a load reads it); None if unread."""
+    reply = rig.device.lua('local t = rig.state().lib.data_files.read(_path.code .. "strata/factory/%s/set.scenes.data"); '
+                           'print("rig-first-scene " .. tostring(t and t.scenes and t.scenes[1] and t.scenes[1].name))'
+                           % key, wait=3, until="rig-first-scene")
+    found = re.findall(r"rig-first-scene (.*)", reply)
+    return found[-1].strip() if found and found[-1].strip() != "nil" else None
 
 
 def load_set(rig, key, limit=180):
@@ -859,6 +887,7 @@ def each_set(rig, keys=",".join(SETS), tier="pi4"):
         paths, faults = rig.quiet()
         entry["console"] = console_lines(paths[0], since)
         entry["faults"] = faults
+        entry["first_scene_name"] = first_scene_name(rig, key)  # #1409, with the console's scenes line
         if tier == "cm3-proxy":
             # the proxy held through the set; nothing refused; a spectral
             # freeze mode the set asks for holds as hold on standard

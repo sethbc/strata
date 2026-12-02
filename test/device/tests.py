@@ -1357,6 +1357,7 @@ class Judges(unittest.TestCase):
     def test_3_4_names_every_fault_its_scan_holds(self):
         out = {"before": {"6": "loaded", "7": "loaded", "1": "empty"},
                "after": {"6": "loaded", "7": "loaded", "1": "empty"},
+               "seconds_before": {"6": "60.0", "7": "20.0", "1": "0"},
                "seconds_after": {"6": "60.0", "7": "20.0", "1": "0"},
                "setup_texts": ["buffers: 2 restored"],
                "faults": [["sclang-1.txt", "server failure",
@@ -1369,8 +1370,27 @@ class Judges(unittest.TestCase):
         self.assertEqual(judge.restored(unconfirmed)[0], "FAILED")
         self.assertEqual(judge.restored(dict(out, setup_texts=["buffers: 1 restored"]))[0], "FAILED")
         # in the step the slots are numbers (JSON makes them strings on disk)
-        as_numbers = {k: {int(s): v for s, v in out[k].items()} for k in ("before", "after", "seconds_after")}
+        as_numbers = {k: {int(s): v for s, v in out[k].items()} for k in ("before", "after", "seconds_before", "seconds_after")}
         self.assertEqual(judge.restored(dict(out, **as_numbers))[0], "PASSED")
+
+    def test_3_4_is_not_done_unless_slots_6_and_7_held_audio_before_and_each_comes_back_its_length(self):
+        out = {"before": {"6": "loaded", "7": "loaded", "1": "empty"},
+               "after": {"6": "loaded", "7": "loaded", "1": "empty"},
+               "seconds_before": {"6": "60.0", "7": "20.0", "1": "0"},
+               "seconds_after": {"6": "60.0", "7": "20.0", "1": "0"},
+               "setup_texts": ["buffers: 2 restored"], "faults": []}
+        self.assertEqual(judge.restored(out)[0], judge.PASSED)
+        empty = {"before": {"6": "empty", "7": "empty"}, "after": {"6": "empty", "7": "empty"},
+                 "seconds_before": {"6": "0", "7": "0"}, "seconds_after": {"6": "0", "7": "0"},
+                 "setup_texts": ["buffers: 0 restored"], "faults": []}
+        self.assertEqual(judge.restored(empty)[0], judge.NOT_DONE)  # nothing to restore: no check made (#1407)
+        one = dict(out, before={"6": "loaded", "7": "empty", "1": "empty"}, after={"6": "loaded", "7": "empty", "1": "empty"},
+                   setup_texts=["buffers: 1 restored"])
+        self.assertEqual(judge.restored(one)[0], judge.NOT_DONE)  # the step's two slots not both set up
+        shorter = dict(out, seconds_after={"6": "16.0", "7": "20.0", "1": "0"})
+        verdict, what = judge.restored(shorter)
+        self.assertEqual(verdict, judge.FAILED)
+        self.assertIn("6", what)
 
     def first_run_report(self):
         changes = [{"t": 2, "scene": 1, "name": "low tide", "fading": False}]
@@ -1401,13 +1421,43 @@ class Judges(unittest.TestCase):
 
     def test_17_2_needs_the_scene_held_unfading_from_before_the_turn(self):
         out = {"before": {"scene": "4", "fading": "false"}, "stopped": {"scene": "4", "fading": "false"},
-               "held_40s": ["4"] * 40, "seq_param": "0", "after_load_scene": {"scene": "1", "fading": "false"},
+               "held_40s": ["4"] * 40, "seq_param": "0",
+               "after_load_scene": {"scene": "1", "fading": "false", "name": "loop"},
+               "loaded_sets": ["cuts"], "first_scene_name": "loop",
                "reload_status": {"first_run": "none"}, "reload_factory_lines": []}
         self.assertEqual(judge.tour_stop(out)[0], "PASSED")
         moving = dict(out, stopped={"scene": "5", "fading": "true"}, held_40s=["5"] * 40)
         self.assertEqual(judge.tour_stop(moving)[0], "FAILED")
         fading_before = dict(out, before={"scene": "4", "fading": "true"})
         self.assertEqual(judge.tour_stop(fading_before)[0], "FAILED")
+
+    def test_17_2_fails_unless_cuts_was_loaded_and_ends_on_its_own_first_scene(self):
+        out = {"before": {"scene": "1", "fading": "false"}, "stopped": {"scene": "1", "fading": "false"},
+               "held_40s": ["1"] * 40, "seq_param": "0",
+               "after_load_scene": {"scene": "1", "fading": "false", "name": "loop"},
+               "loaded_sets": ["cuts"], "first_scene_name": "loop",
+               "reload_status": {"first_run": "none"}, "reload_factory_lines": []}
+        self.assertEqual(judge.tour_stop(out)[0], judge.PASSED)
+        # the tour stopped on scene 1 and no set loaded (#1409)
+        self.assertEqual(judge.tour_stop(dict(out, loaded_sets=[]))[0], judge.FAILED)
+        self.assertEqual(judge.tour_stop(dict(out, loaded_sets=["tide"]))[0], judge.FAILED)  # another set
+        wrong_scene = dict(out, after_load_scene={"scene": "1", "fading": "false", "name": "drift"})
+        self.assertEqual(judge.tour_stop(wrong_scene)[0], judge.FAILED)  # scene 1 of another set
+        self.assertEqual(judge.tour_stop(dict(out, first_scene_name=None))[0], judge.FAILED)
+
+    def test_17_2_finds_cuts_in_setup_s_list_by_its_key(self):
+        reply = "rig-set 1 chime\nrig-set 2 mirror\nrig-set 3 tide\nrig-set 4 cuts\n"
+        self.assertEqual(section17.list_turns(reply, "cuts"), 3)  # from the list's top
+        self.assertEqual(section17.list_turns(reply, "chime"), 0)
+        with self.assertRaises(Exception):
+            section17.list_turns(reply, "nothing")
+
+    def test_a_set_s_load_is_read_from_the_scenes_line(self):
+        lines = ["1796246558.499 scenes loaded from /home/we/dust/code/strata/factory/tide/set.scenes.data",
+                 "something else", "scenes loaded from /home/we/dust/data/strata/scenes.data",
+                 "1796246600.1 scenes loaded from /home/we/dust/code/strata/factory/cuts/set.scenes.data"]
+        self.assertEqual(judge.loaded_sets(lines), ["tide", "cuts"])
+        self.assertEqual(judge.loaded_sets([]), [])
 
     def test_17_3_compares_the_data_folder_s_checksums_before_and_after(self):
         sums = {"scenes.data": "aa", "buffers.data": "bb"}
@@ -1420,11 +1470,22 @@ class Judges(unittest.TestCase):
     def each_set_out(self):
         scene = {"silent": False, "rms_db": [-20.0, -21.0], "peak_db": [-9.5, -10.0], "flat_tops": [0, 0],
                  "clicks": [0, 0], "dropouts": [0, 0], "zero_runs": [0, 0]}
-        entry = {"console": ["loaded tide"], "faults": [], "ends_on": {"scene": "1"}, "scenes": [1, 2],
+        entry = {"faults": [], "scenes": [1, 2],
                  "patterns_on": "true", "still": {1: scene, 2: scene}, "steps": {1: scene, 2: scene}}
-        out = {key: dict(entry) for key in ("tide", "cuts", "mirror", "chime")}
-        out["cuts"] = dict(entry, install={"second_copied_nothing": True})
+        out = {key: dict(entry, console=["scenes loaded from /home/we/dust/code/strata/factory/%s/set.scenes.data" % key],
+                         first_scene_name=key + " one", ends_on={"scene": "1", "name": key + " one"})
+               for key in ("tide", "cuts", "mirror", "chime")}
+        out["cuts"] = dict(out["cuts"], install={"second_copied_nothing": True})
         return out
+
+    def test_17_4_fails_unless_each_set_was_loaded_and_ends_on_its_own_first_scene(self):
+        self.assertNotEqual(judge.each_set({"Pi 4": self.each_set_out()})["17.4"][0], judge.FAILED)
+        for change in ({"console": []}, {"ends_on": {"scene": "1", "name": "cuts one"}}, {"first_scene_name": None}):
+            out = self.each_set_out()
+            out["mirror"] = dict(out["mirror"], **change)
+            verdict, what = judge.each_set({"Pi 4": out})["17.4"]
+            self.assertEqual(verdict, judge.FAILED, change)
+            self.assertIn("mirror", what)
 
     def test_judge_each_set_judges_again_from_every_tier_s_saved_file(self):
         import tempfile
@@ -1655,13 +1716,14 @@ class Technique6(unittest.TestCase):
         self.assertEqual(judge.cm3_load(dict(out, xruns=4), "7.2")[0], "PROXY")
         self.assertEqual(judge.cm3_load(dict(out, xruns=6), "7.2")[0], "FAILED")
 
-    def test_7_3_s_silent_voices_are_1391_s_when_they_fall_silent_at_full_speed_too(self):
+    def test_7_3_fails_on_a_silent_voice_whatever_a_full_speed_figure_says(self):
+        # no file of another run excuses a silent voice (#1406: the sweep's figure, which no step writes)
         out = dict(self.proxy_out(), voices_silent=[5, 7], full_speed_silent=[3, 6],
                    switches={"lua_sent": 7616, "sclang_received": 7330})
         verdict, what = judge.cm3_load(out, "7.3")
-        self.assertEqual(verdict, "PROXY", what)
-        self.assertIn("#1391's, not the proxy's", what)
-        self.assertIn("286 of 7616", what)
+        self.assertEqual(verdict, "FAILED", what)
+        self.assertIn("voices silent alone: [5, 7]", what)
+        self.assertNotIn("not the proxy's", what)
 
     def test_7_3_fails_on_a_silent_voice_or_an_alloc_failure(self):
         self.assertEqual(judge.cm3_load(self.proxy_out(), "7.3")[0], "PROXY")
@@ -1719,6 +1781,18 @@ class Technique6(unittest.TestCase):
         self.assertIn("| read | 2, 2, 3 (+2, +2, +2) | 40, 300, 12 (+4, -20, +3) |", table["text"])
         self.assertIn("| trial medians | 0, 0, 1 | 36, 320, 9 |", table["text"])
 
+    def test_the_load_steps_probe_is_proven_failing_on_a_missing_snapshot_and_a_missing_file(self):
+        proof = {"no_decode": {"read": "failed"}, "missing_file": {"decode": "done", "read": "failed"},
+                 "whole": {"decode": "done", "read": "done"}}
+        proved, text = judge.load_steps_proof(proof)
+        self.assertTrue(proved, text)
+        for case, step, state in (("no_decode", "read", "done"), ("missing_file", "read", "done"),
+                                  ("whole", "read", "failed"), ("missing_file", "decode", "failed")):
+            broken = json.loads(json.dumps(proof))
+            broken[case][step] = state
+            self.assertFalse(judge.load_steps_proof(broken)[0], (case, step, state))
+        self.assertFalse(judge.load_steps_proof(None)[0])
+
     def test_a_failed_load_step_is_marked_in_the_table_and_never_read_as_cheap(self):
         # #1408: a read of a missing file answered /fail and read \done: its
         # row must say it failed, and its xruns stand for nothing
@@ -1730,10 +1804,13 @@ class Technique6(unittest.TestCase):
         self.assertEqual(table["cells"]["read"]["16 s, full speed"]["not_done"], ["failed", "skipped"])
         self.assertIn("1 failed", table["text"])
 
-    def load_gaps(self, seconds, xruns=(0, 0, 0), gaps=(0.012, 0.015, 0.010), proof=0.501, commit="085a86bb"):
+    def load_gaps(self, seconds, xruns=(0, 0, 0), gaps=(0.090, 0.095, 0.085), proof=0.501, commit="085a86bb",
+                  decodes=(0.077, 0.078, 0.076), shams=(0, 0, 0)):
         return {"slot_seconds": seconds, "tier": "high", "commit": commit, "cpu_limited": False,
                 "proof": {"stall_s": 0.5, "gap_s": proof}, "quiet": {"seconds": 20, "xruns": 0, "gap_s": 0.008},
-                "trials": [{"load_s": 2.0, "xruns": x, "gap_s": g} for x, g in zip(xruns, gaps)]}
+                "decodes_s": list(decodes),
+                "trials": [{"load_s": 2.0, "xruns": x, "gap_s": g} for x, g in zip(xruns, gaps)],
+                "shams": [{"xruns": x} for x in shams]}
 
     def test_1388_passes_with_no_xrun_at_a_16_s_and_a_60_s_load(self):
         verdict, what = judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60)])
@@ -1741,6 +1818,16 @@ class Technique6(unittest.TestCase):
         self.assertEqual(judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60, xruns=(0, 1, 0))])[0],
                          judge.FAILED)
         self.assertEqual(judge.load_xruns_1388([self.load_gaps(16)])[0], judge.NOT_YET)  # no 60 s run
+        # the shams (every call of a load trial but the load) are the background: an xrun they match is not the load's
+        background = [self.load_gaps(16), self.load_gaps(60, xruns=(0, 1, 0), shams=(1, 0, 0))]
+        verdict, what = judge.load_xruns_1388(background)
+        self.assertEqual(verdict, judge.PASSED, what)
+        self.assertIn("shams", what)
+        self.assertEqual(judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60, xruns=(1, 1, 0), shams=(1, 0, 0))])[0],
+                         judge.FAILED)
+        unshammed = self.load_gaps(60)
+        del unshammed["shams"]
+        self.assertEqual(judge.load_xruns_1388([self.load_gaps(16), unshammed])[0], judge.NOT_YET)  # no background
         # a run of the commit before the fix is the contrast, never the verdict
         before = self.load_gaps(60, xruns=(2, 2, 3), commit="70464358")
         self.assertEqual(judge.load_xruns_1388([self.load_gaps(16), before])[0], judge.NOT_YET)
@@ -1749,9 +1836,17 @@ class Technique6(unittest.TestCase):
         runs = [self.load_gaps(16), self.load_gaps(60), self.load_gaps(300)]
         verdict, what = judge.load_gap_1404(runs)
         self.assertEqual(verdict, judge.PASSED, what)
-        late = [self.load_gaps(16), self.load_gaps(60, gaps=(0.01, judge.LOAD_GAP_BOUND_S + 0.01, 0.01)),
-                self.load_gaps(300)]
+        # the engine check's own rule: under LOAD_GAP_DECODES times the decode alone, timed on the device, and the slack
+        bound = judge.LOAD_GAP_DECODES * 0.077 + judge.LOAD_GAP_SLACK_S
+        late = [self.load_gaps(16), self.load_gaps(60, gaps=(0.01, bound + 0.002, 0.01)), self.load_gaps(300)]
         self.assertEqual(judge.load_gap_1404(late)[0], judge.FAILED)
+        near = [self.load_gaps(16), self.load_gaps(60, gaps=(0.01, bound - 0.002, 0.01)), self.load_gaps(300)]
+        self.assertEqual(judge.load_gap_1404(near)[0], judge.PASSED)
+        # a writeback's stall (#1404 before its fix, 0.3 s and more) fails whatever the decode
+        self.assertEqual(judge.load_gap_1404([self.load_gaps(16, gaps=(0.3, 0.09, 0.09)), self.load_gaps(60),
+                                              self.load_gaps(300)])[0], judge.FAILED)
+        undecoded = [self.load_gaps(16, decodes=()), self.load_gaps(60), self.load_gaps(300)]
+        self.assertEqual(judge.load_gap_1404(undecoded)[0], judge.NOT_YET)  # no decode timed: no bound
         blind = [self.load_gaps(16, proof=0.05), self.load_gaps(60), self.load_gaps(300)]
         self.assertEqual(judge.load_gap_1404(blind)[0], judge.NOT_YET)  # the ticker missed a 0.5 s stall
         self.assertEqual(judge.load_gap_1404(runs[:2])[0], judge.NOT_YET)  # no 300 s load
@@ -1760,6 +1855,10 @@ class Technique6(unittest.TestCase):
         with open(os.path.join(HERE, "load-steps.scd"), encoding="utf-8") as handle:
             text = handle.read()
         self.assertNotIn("snapshot.path", text)  # the snapshot's name, no file (#1408)
+        # as loadSlot: the lesser of the file and the slot, or a slot longer than the file reads a shortfall
+        frames_line = next(line for line in text.splitlines() if line.startswith("~loadSteps[\\frames] ="))
+        self.assertIn("numFrames", frames_line)
+        self.assertIn(".min(", frames_line)
         steps = text[text.index("~loadSteps[\\steps] = ("):text.index("~loadSteps[\\run]")]
         bodies = re.split(r"\n    (\w+): \{", steps)
         named = dict(zip(bodies[1::2], bodies[2::2]))
@@ -2039,6 +2138,20 @@ class Landing10(unittest.TestCase):
         verdict, what = judge.reload_errors([("lua error", "lib/x.lua:3: invalid paramset index: v1_grain_pitch")], 3)
         self.assertEqual(verdict, "FAILED")
         self.assertIn("invalid paramset index", what)
+
+    def test_1384_counts_norns_own_resume_line_apart_and_fails_on_any_other(self):
+        resume = [("clock resume", "lua: /home/we/norns/lua/core/clock.lua:62: bad argument #1 to 'resume' (thread expected)"),
+                  ("lua error", "stack traceback:"),
+                  ("lua error", "\t/home/we/norns/lua/core/clock.lua:62: in function 'core/clock.resume'")]
+        verdict, what = judge.reload_errors(resume, 50)
+        self.assertEqual(verdict, judge.PASSED, what)  # documented as norns' own (#1410)
+        self.assertIn("1 of norns' own", what)
+        # over judge.RESUME_LINES_PER_RELOAD a reload, even the documented line fails
+        self.assertEqual(judge.reload_errors(resume * 4, 3)[0], judge.FAILED)
+        paramset = ("lua error", "lib/x.lua:3: invalid paramset index: v1_grain_pitch")
+        self.assertEqual(judge.reload_errors(resume + [paramset], 50)[0], judge.FAILED)
+        # a traceback belongs to the resume only when it follows one
+        self.assertEqual(judge.reload_errors([("lua error", "stack traceback:")], 50)[0], judge.FAILED)
 
     def backups(self, gone, unreadable=None, flashes=1, loaded=True):
         before = {"scenes.data.bak%s" % ("" if n == 1 else "." + str(n)): "sum%d" % n for n in range(1, 10)}
@@ -2594,8 +2707,9 @@ class Honesty(unittest.TestCase):
             r.device = None  # nothing may reach a device
             sound = {"silent": False, "rms_db": [-20.0, -20.0], "peak_db": [-9.0, -9.0], "flat_tops": [0, 0],
                      "zero_runs": [0, 0], "dropouts": [0, 0], "clicks": [0, 0]}
-            entry = {"ends_on": {"scene": "1"}, "patterns_on": "true", "faults": [], "scenes": [1],
-                     "still": {"1": sound}, "steps": {"1": sound}}
+            entry = {"ends_on": {"scene": "1", "name": "tide one"}, "patterns_on": "true", "faults": [], "scenes": [1],
+                     "still": {"1": sound}, "steps": {"1": sound}, "first_scene_name": "tide one",
+                     "console": ["scenes loaded from /home/we/dust/code/strata/factory/tide/set.scenes.data"]}
             r.save_json("17", "each-set-pi4", {"tide": entry})
             r.save_json("3", "pitch-44k", {"tone48": {"dominant_hz": 441.0}, "tone44": {"dominant_hz": 440.5}, "faults": []})
             done = rejudge.rejudge(r)
