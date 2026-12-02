@@ -632,8 +632,11 @@
                 if (current.value and: { head.notNil }) { this.beforeCopyHook.value(voice, attempt) };
                 if (current.value and: { head.notNil }) {
                     refused = this.copyInputSpan(voice, head, history).not;
-                    if (refused.not) {
-                        server.sync;  // answered once both channels' copies are done
+                    // answered once both channels' copies are done; a
+                    // give-up counts the attempt as one with no answer
+                    // (missing, #1352), and the copy is made again
+                    if (refused.not and: { this.areaCall(\strataSync, "voice %'s hold".format(voice + 1),
+                        "made again") }) {
                         seconds = Main.elapsedTime - readAt;
                         if (current.value) { after = this.areaCall(\ringHeadFrame, ring[2]) };
                     };

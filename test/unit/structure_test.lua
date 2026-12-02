@@ -1743,6 +1743,32 @@ test("no engine SynthDef uses LocalBuf (it crashes sclang 3.13)", function()
   end
 end)
 
+-- Server.sync (NetAddr.sync in SuperCollider 3.13.0 and 3.14.1), Buffer's
+-- getn and Bus's get wait for their reply with no bound: one reply the
+-- kernel drops at sclang's full socket stops the routine or the callback
+-- for good (#1352). The engine waits only through serverReply (StrataUtil,
+-- docs/notes/engine/structure.md): the unbounded calls an SC text holds
+local function unbounded_reply_waits(text)
+  local found, code = {}, stubs.strip_sc_comments(text)
+  for call in code:gmatch("%.sync%f[^%w_]") do found[#found + 1] = call end
+  for call in code:gmatch("%.getn%s*%(") do found[#found + 1] = call end
+  for call in code:gmatch("%.get%s*%(%s*{") do found[#found + 1] = call end
+  for call in code:gmatch("%.get%s*{") do found[#found + 1] = call end
+  return found
+end
+
+test("the engine never waits for a server reply without a bound: no sync, getn or get callback (#1352)", function()
+  assert_equal(#unbounded_reply_waits("context.server.sync;\nserver.sync(nil, bundles);"), 2, "caught: Server and NetAddr syncs")
+  assert_equal(#unbounded_reply_waits("buffer.getn(0, 64, { arg values; });\nbus.get({ arg value; });\nbus.get { };"), 3,
+    "caught: Buffer's getn and Bus's get")
+  assert_equal(#unbounded_reply_waits("this.syncScan(0, 1); this.syncFastLfo(0, 0); // server.sync\nx.get(\\key);"), 0,
+    "other names, comments and a get without a callback are not waits")
+  for _, file in ipairs(engine_files()) do
+    local found = unbounded_reply_waits(file.text)
+    assert_equal(#found, 0, file.path .. " waits without a bound: " .. table.concat(found, ", "))
+  end
+end)
+
 -- Reusing a FloatArray across SoundFile readData calls makes sclang 3.13
 -- (norns) abort in its garbage collector (#131): every readData in the
 -- engine reads into an array freshReadArray made for it, in the same
@@ -1817,14 +1843,16 @@ local AREA_HOOKS = { "allocState", "addDefs", "addCommands", "start", "stop", "f
 -- (analyzeBuffer's analyzeSlot, its fork's runOnsetPass and writeOnsetsFile);
 -- the sixth line's two are the mix stage's replacement (the bad-values reply's
 -- replaceBadVoiceMix, and restartVoiceMix from its confirm timeout, #886);
--- the last is recordBuffer's take, also started from a take's end (#966)
+-- the seventh is recordBuffer's take, also started from a take's end (#966);
+-- the last is the bounded sync every engine routine waits on (#1352)
 local AREA_CALL_METHODS = { "ringGrainReader", "slotGrainReader", "recordSynthFreed", "ringHeadFrame", "gateVoice",
   "replaceVoiceType", "switchVoiceType",
   "voiceSynthFreed", "prepareTake", "startFastLfo", "watchFastLfo", "watchFastEnv",
   "loadSlot", "clearSlot", "saveSlot", "recordSlot", "stopRecordSlot", "setEffectBypass",
   "analyzeSlot", "runOnsetPass", "writeOnsetsFile",
   "replaceBadVoiceMix", "restartVoiceMix",
-  "beginRecording" }
+  "beginRecording",
+  "strataSync" }
 -- the calls that hand a function to something that runs it later (the
 -- class library's and the engine's own): a method that makes one keeps its
 -- frame past its return

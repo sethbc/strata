@@ -255,4 +255,108 @@
     // the voices read it where a synth's end would start it again. No
     // closure: hits read it hundreds of times a second
     pastStop { ^areaState.notNil and: { areaState[\pastStop] == true } }
+
+    // ---- Bounded waits for a server reply (#1352) ----
+    // Server.sync (NetAddr.sync, the same code in SuperCollider 3.13.0 and
+    // 3.14.1), Buffer.getn and Bus.get send their request and wait for its
+    // reply with no bound. sclang reads its socket only between language
+    // calls, so a burst of replies can fill its receive buffer, and one
+    // reply the kernel drops would stop that routine or callback for good
+    // (#1348). The engine waits only through serverReply: the request sent
+    // once, sent again every syncRetrySeconds while no reply came (a
+    // /sync, a /b_getn or a /c_get, each answered again; a resent /sync is
+    // still a barrier, since the server runs its commands in order), and
+    // given up at its bound with one console line. With no reply lost it
+    // sends the one message and runs its action from the reply's responder,
+    // as the class library does, so no timing moves.
+
+    // Seconds between a request's sends while no reply came
+    syncRetrySeconds { ^1 }
+
+    // Seconds a request waits for its reply before it gives up: 5; the
+    // engine check sets a shorter one (areaState[\syncGiveUpSeconds]; nil: 5)
+    syncGiveUpSeconds { ^(areaState !? { areaState[\syncGiveUpSeconds] }) ? 5 }
+    syncGiveUpSeconds_ { arg seconds; areaState[\syncGiveUpSeconds] = seconds }
+
+    // The bound of a sync whose answer waits for the server's file work on
+    // frames of audio at rate (a load's reads, a save's or an analysis's
+    // writes): syncGiveUpSeconds and a second per second of audio, so a
+    // long file on a slow card is never given up while the server works
+    fileSyncSeconds { arg frames, rate;
+        ^this.syncGiveUpSeconds + (frames / (rate ? context.server.sampleRate).max(1))
+    }
+
+    // Send message (an Array) to the server and call action once: with the
+    // reply at path whose first arguments are template, or with nil once
+    // seconds (syncGiveUpSeconds unless given) passed with none, after the
+    // give-up's line (lostReply: what the request was for, then outcome:
+    // what the give-up does there). Timed in wall time, so a late
+    // routine's logical time never shortens a bound. The responder, the
+    // resends and the timer end with the reply or the give-up, whichever
+    // comes first, and nothing else: an engine freed meanwhile still waits
+    // its bound, as its routines waited for the server's reply after a
+    // free before (the files area's routine drains a save's float files
+    // and its preparation after the free, files.md)
+    serverReply { arg what, outcome, path, template, message, action, seconds;
+        var server = context.server, start = Main.elapsedTime, done = false, watcher, resend, timer;
+        var finish = { arg reply;
+            done = true;
+            watcher.free;
+            resend.stop;
+            timer !? { timer.stop };
+            if (reply.isNil) { this.lostReply(what, outcome, path, seconds) };
+            action.value(reply);
+        };
+        seconds = seconds ? this.syncGiveUpSeconds;
+        watcher = OSCFunc({ arg msg; if (done.not) { finish.value(msg) } }, path, server.addr, argTemplate: template);
+        resend = Routine({ loop { server.sendMsg(*message); this.syncRetrySeconds.wait } });
+        timer = Routine({
+            // (out of reach of finish first: a Routine never stops itself)
+            timer = nil;
+            if (done.not) { finish.value(nil) };
+        });
+        server.sendMsg(*message);
+        SystemClock.schedAbs(start + this.syncRetrySeconds, resend);
+        SystemClock.schedAbs(start + seconds, timer);
+    }
+
+    // A request given up (serverReply): one console line, and the count and
+    // the last line in areaState[\lostReplies] (the engine check reads them)
+    lostReply { arg what, outcome, path, seconds;
+        var line = "strata: %: no % from the server within % s; %".format(what, path, seconds.round(0.01), outcome);
+        var lost;
+        if (areaState[\lostReplies].isNil) { areaState[\lostReplies] = (count: 0, line: "") };
+        lost = areaState[\lostReplies];
+        lost[\count] = lost[\count] + 1;
+        lost[\line] = line;
+        line.postln;
+    }
+
+    // Inside a routine, in place of Server.sync: a /sync of its own through
+    // serverReply. True once its /synced came, false at the give-up (after
+    // its line); the caller decides what a give-up does (outcome says it)
+    strataSync { arg what, outcome, seconds;
+        var condition = Condition(false), id = UniqueID.next, answered = false;
+        this.serverReply(what, outcome, '/synced', [id], ['/sync', id], { arg reply;
+            answered = reply.notNil;
+            condition.test = true;
+            condition.signal;
+        }, seconds);
+        condition.wait;
+        ^answered
+    }
+
+    // In place of Buffer.getn: the first count values of buffer through
+    // serverReply; action gets them (an Array), or nil at the give-up
+    bufferValues { arg what, outcome, buffer, count, action;
+        this.serverReply(what, outcome, '/b_setn', [buffer.bufnum, 0], ['/b_getn', buffer.bufnum, 0, count],
+            { arg reply; action.value(reply !? { reply.copyToEnd(4) }) });
+    }
+
+    // In place of Bus.get: a one-channel control bus's value through
+    // serverReply; action gets it, or nil at the give-up
+    busValue { arg what, outcome, bus, action;
+        this.serverReply(what, outcome, '/c_set', [bus.index], ['/c_get', bus.index],
+            { arg reply; action.value(reply !? { reply[2] }) });
+    }
 }

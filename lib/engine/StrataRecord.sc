@@ -504,7 +504,11 @@
                 buffersR[index].zero;
                 // sclang's copy too: the file written at arming is made from it
                 this.clearSlotPeaks(index);
-                fork({ context.server.sync; this.areaCall(\startTake, index, take) }, SystemClock);
+                // (a give-up starts the take, #1352: the server zeroes in order)
+                fork({
+                    this.areaCall(\strataSync, "buffer %'s recording".format(index + 1), "starting it");
+                    this.areaCall(\startTake, index, take);
+                }, SystemClock);
             });
         } { this.startTake(index, take) };
     }
@@ -705,7 +709,11 @@
             ^this
         };
         if (take[\stopping] and: { take[\kind] == \replace }) {
-            recordFrameBuses[index].get({ arg recorded;
+            // (bounded, #1352: a give-up keeps the take's whole length,
+            // silence after the stop, so the take still ends)
+            this.busValue("the stop of buffer %'s recording".format(index + 1), "keeping the take's whole length",
+                recordFrameBuses[index], { arg recorded;
+                recorded = recorded ?? { take[\frames] };
                 if (stopReplies[index] == change) { stopReplies[index] = nil };
                 if (slotChanges[index] == change) { this.areaCall(\endTake, index, take, (recorded.round.asInteger + context.server.options.blockSize).clip(0, take[\frames])) };
             });
@@ -802,7 +810,8 @@
         this.sendToSynth(take[\synth].setMsg(\gate, 0));
         if (take[\started].not) {
             fork({
-                context.server.sync;
+                // (a give-up judges the take now, #1352)
+                this.areaCall(\strataSync, "the stop of buffer %'s recording".format(index + 1), "judging it now");
                 if (take[\started].not and: { state[\takes][index] === take }) {
                     this.stopRecording(index);
                     this.bufferChanged(index);  // after "canceled": what the slot holds

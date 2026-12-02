@@ -1384,4 +1384,255 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
     command.(\setNotePool, 0);
     h.awaitSync;
 }.value;
+
+// ---- The engine's waits for a server reply are bounded (#1352) ----
+// sclang reads its socket only between language calls, so a burst of
+// replies can fill its receive buffer and the kernel drops what comes
+// next (#1348). Each of the engine's waits for a reply (a sync, a peak
+// buffer's /b_getn, a frame bus's /c_get) resends its request while no
+// reply came and gives up at its bound with one console line. Here the
+// filter that stands in for the OSC dispatcher withholds the first reply
+// of its kind the operation waits for (\once: the resend's reply goes
+// through, the operation completes) or every reply to it (\all: the same
+// sync ID, buffer or bus; the operation ends at its bound, going on or
+// failing through its own report). A /synced is taken only for an ID
+// above UniqueID's when the filter goes in (the engine's own, never a
+// sync from before), and nothing in the window syncs but the engine. The
+// held reply goes on when the filter comes out, so an engine whose wait
+// has no bound still returns and the area goes on. The bound is the
+// engine's 5 s, shortened to 2 s on h.engine through syncGiveUpSeconds_
+// (put back after); the alloc check runs at 5 s.
+{
+    var path = h.tempDir +/+ "sync-bound.wav", savePath = h.tempDir +/+ "sync-bound-save.wav";
+    var rate = server.sampleRate, slot = 2, voice = 3, bound = 2;
+    var lost = { engine.areaState[\lostReplies] ? (count: 0, line: "") };
+    var responders = { arg kind;
+        AbstractResponderFunc.allFuncProxies.values.flat.count({ arg each; each.isKindOf(OSCFunc) and: { each.path == kind } })
+    };
+    var respondersBefore = ['/synced', '/b_setn', '/c_set'].collect(responders);
+    // Run body with the replies at kind that matches takes withheld (above)
+    var withholding = { arg kind, matches, mode, body;
+        var dispatcher = OSCFunc.defaultDispatcher, first, dropped = 0, filter, keeper;
+        // a responder of its own keeps the dispatcher registered meanwhile
+        keeper = OSCFunc({}, '/strataCheckSyncBound', server.addr);
+        filter = { arg msg, time, addr, port;
+            if ((addr == server.addr) and: { msg[0] == kind } and: {
+                if (first.isNil) { matches.value(msg) } { (mode == \all) and: { msg[1] == first[0][1] } } }) {
+                dropped = dropped + 1;
+                if (first.isNil) { first = [msg, time, addr, port] };
+            } { dispatcher.value(msg, time, addr, port) }
+        };
+        thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+        protect { body.value } {
+            thisProcess.replaceOSCRecvFunc(filter, dispatcher);
+            first !? { dispatcher.value(*first) };
+            keeper.free;
+        };
+        dropped
+    };
+    var aboveNow = { var base = UniqueID.id; { arg msg; msg[1] > base } };
+    var peakBuffer = { arg msg; msg[1] == engine.slotPeakBuffer(slot).bufnum };
+    var frameBus = { arg msg; msg[1] == engine.recordFrameBuses[slot].index };
+    var loaded = { (engine.bufferFrames[slot] > 0) and: { engine.loadsSuperseded(slot) >= engine.bufferLoads[slot] } };
+    var load = { command.(\loadBuffer, slot, path, 0) };
+    var takeOver = { engine.recordSynths[slot].isNil and: { engine.areaState[\record][\takes][slot].isNil } };
+    var pollHas = { arg name, value; h.pollValues(name).any({ arg each; (each - value).abs < 0.5 }) };
+    var lostBefore, dropped, ok, elapsed, start, count, frames;
+
+    h.writeTestFile(path, rate, (rate * 0.25).asInteger, [0.5, -0.25]);
+    engine.tryPerform(\syncGiveUpSeconds_, bound);
+
+    // A load: its sync after both reads
+    [\once, \all].do({ arg mode;
+        command.(\clearBuffer, slot); h.waitFor({ engine.bufferFrames[slot] == 0 }, 2);
+        lostBefore = lost.value[\count];
+        start = Main.elapsedTime;
+        dropped = withholding.('/synced', aboveNow.value, mode, { load.value; ok = h.waitFor(loaded, bound + 2) });
+        elapsed = Main.elapsedTime - start;
+        check.(ok and: { dropped >= 1 } and: { if (mode == \all) { lost.value[\count] == (lostBefore + 1) } { lost.value[\count] == lostBefore } },
+            "lifecycle: a load whose /synced is withheld (%) takes effect within its bound (#1352; in place %, % replies dropped, % s, lost replies % -> %: %)"
+                .format(mode, ok, dropped, elapsed.round(0.01), lostBefore, lost.value[\count], lost.value[\line]));
+        h.waitFor(loaded, 5);
+    });
+
+    // A save: its sync after the server's temporary writes. \all fails the
+    // save through its report (bufferSaveResult), never a half-read file
+    [\once, \all].do({ arg mode;
+        var save, value;
+        File.delete(savePath);
+        lostBefore = lost.value[\count];
+        dropped = withholding.('/synced', aboveNow.value, mode, {
+            command.(\saveBuffer, slot, savePath, 0, 1);
+            save = engine.bufferSaves[slot];
+            value = engine.bufferSaveResultValue(slot, save, mode == \all);
+            ok = h.waitFor({ pollHas.(\bufferSaveResult, value) }, bound + 3);
+        });
+        check.(ok and: { dropped >= 1 } and: { File.exists(savePath) == (mode == \once) },
+            "lifecycle: a save whose /synced is withheld (%) % within its bound (#1352; reported %, % replies dropped, file %, %)"
+                .format(mode, if (mode == \once) { "is written" } { "fails through bufferSaveResult" },
+                    ok, dropped, File.exists(savePath), lost.value[\line]));
+    });
+
+    // An analysis: its sync after the temporary writes. \all reports it
+    // failed. Its poll runs only meanwhile, as in the onsets area
+    engine.bufferOnsetsPoll.start;
+    [\once, \all].do({ arg mode;
+        lostBefore = lost.value[\count];
+        dropped = withholding.('/synced', aboveNow.value, mode, {
+            command.(\analyzeBuffer, slot);
+            count = engine.areaState[\onsets][\analyses][slot];
+            ok = h.waitFor({ pollHas.(\bufferOnsets, engine.bufferOnsetsValue(slot, count, mode == \all)) }, bound + 3);
+        });
+        check.(ok and: { dropped >= 1 },
+            "lifecycle: an analysis whose /synced is withheld (%) % within its bound (#1352; reported %, % replies dropped, %)"
+                .format(mode, if (mode == \once) { "reports its onsets" } { "reports failed" }, ok, dropped, lost.value[\line]));
+    });
+    engine.bufferOnsetsPoll.stop;
+
+    // A replace recording: its sync after the slot's zeroing (prepareTake),
+    // then its end's /b_getn of the peak buffer (endTake). Each goes on
+    [['/synced', { aboveNow.value }], ['/b_setn', { peakBuffer }]].do({ arg wait;
+        [\once, \all].do({ arg mode;
+            lostBefore = lost.value[\count];
+            dropped = withholding.(wait[0], wait[1].value, mode, {
+                command.(\recordBuffer, slot, 0.2, 1.0, 0, 0, 0, 0, 0);
+                ok = h.waitFor({ takeOver.value and: { engine.bufferFrames[slot] > 0 } }, 0.2 + bound + 3);
+            });
+            check.(ok and: { dropped >= 1 },
+                "lifecycle: a recording whose % is withheld (%) ends within its bound (#1352; ended %, % replies dropped, % frames, %)"
+                    .format(wait[0], mode, ok, dropped, engine.bufferFrames[slot], lost.value[\line]));
+            h.waitFor(takeOver, 5);
+        });
+    });
+
+    // A playable recording longer than the slot's audio: its /b_getn that
+    // puts the overview on the longer length (shrinkSlotPeaks) before it
+    // is sent. It goes on and records
+    [\once, \all].do({ arg mode;
+        load.value; h.waitFor(loaded, 5);
+        frames = engine.bufferFrames[slot];
+        dropped = withholding.('/b_setn', peakBuffer, mode, {
+            command.(\recordBuffer, slot, 0.5, 1.0, 0.5, 0, 0, 0, 0);
+            ok = h.waitFor({ takeOver.value and: { engine.bufferFrames[slot] > frames } }, 0.5 + (2 * bound) + 3);
+        });
+        check.(ok and: { dropped >= 1 },
+            "lifecycle: a playable recording whose overview read is withheld (%) is sent and ends within its bound (#1352; ended %, % replies dropped, % frames from %, %)"
+                .format(mode, ok, dropped, engine.bufferFrames[slot], frames, lost.value[\line]));
+        h.waitFor(takeOver, 5);
+    });
+
+    // A replace recording stopped: its frame count's /c_get (recordSynthFreed)
+    [\once, \all].do({ arg mode;
+        command.(\recordBuffer, slot, 3.0, 1.0, 0, 0, 0, 0, 0);
+        h.waitFor({ engine.areaState[\record][\takes][slot] !? { arg take; take[\started] } ? false }, 2);
+        dropped = withholding.('/c_set', frameBus, mode, {
+            command.(\stopRecord, slot);
+            ok = h.waitFor({ takeOver.value and: { engine.bufferFrames[slot] > 0 } }, bound + 3);
+        });
+        check.(ok and: { dropped >= 1 } and: { engine.bufferFrames[slot] < (3.0 * rate) or: { mode == \all } },
+            "lifecycle: a stopped recording whose frame count is withheld (%) ends within its bound (#1352; ended %, % replies dropped, % frames, %)"
+                .format(mode, ok, dropped, engine.bufferFrames[slot], lost.value[\line]));
+        h.waitFor(takeOver, 5);
+    });
+
+    // A take armed by level, stopped before it armed: its sync after the
+    // gate (stopRecordSlot), then the cancel. The synth's end cancels it
+    // too (recordSynthFreed's safety net), so what a lost sync costs here
+    // is its responder and its routine, left waiting for good: counted
+    // before the held reply goes on
+    [\once, \all].do({ arg mode;
+        var leftOver;
+        command.(\recordBuffer, slot, 0.3, 1.0, 0, 0, 0.9, 0, 0);
+        h.waitFor({ engine.areaState[\record][\takes][slot] !? { arg take; take[\sent] == true } ? false }, 2);
+        dropped = withholding.('/synced', aboveNow.value, mode, {
+            command.(\stopRecord, slot);
+            ok = h.waitFor(takeOver, bound + 2);
+            h.waitFor({ responders.('/synced') == respondersBefore[0] }, bound + 1);
+            leftOver = responders.('/synced') - respondersBefore[0];
+        });
+        check.(ok and: { dropped >= 1 } and: { leftOver == 0 },
+            "lifecycle: a take armed by level, stopped before it armed, its /synced withheld (%), is canceled and its wait ends within its bound (#1352; canceled %, % replies dropped, % /synced responders left, %)"
+                .format(mode, ok, dropped, leftOver, lost.value[\line]));
+        h.waitFor(takeOver, 5);
+    });
+
+    // An input voice's hold: the copy's sync. \all counts the attempt as
+    // one with no answer and the next attempt lands
+    [\once, \all].do({ arg mode;
+        var state = engine.areaState[\freeze];
+        command.(\setGrainSource, voice, engine.inputSource);
+        command.(\voiceOn, voice, 100.0, 0.0, 0.0, 0.1, 10.0, 1.0);
+        0.2.wait;
+        dropped = withholding.('/synced', aboveNow.value, mode, {
+            command.(\setGrainParam, voice, \freeze, 1.0);
+            ok = h.waitFor({ state[\copied][voice] == true }, bound + 3);
+        });
+        check.(ok and: { dropped >= 1 },
+            "lifecycle: an input hold whose copy's /synced is withheld (%) lands within its bound (#1352; copied %, % replies dropped, %)"
+                .format(mode, ok, dropped, lost.value[\line]));
+        command.(\setGrainParam, voice, \freeze, 0.0);
+        command.(\voiceOff, voice);
+        command.(\setGrainSource, voice, 0);
+        h.waitFor({ h.voiceSynths(voice).every(_.isNil) }, 3);
+    });
+    h.stopAllVoices;
+
+    engine.tryPerform(\syncGiveUpSeconds_, nil);
+    // the engine is usable after: a load with nothing withheld
+    command.(\clearBuffer, slot); h.waitFor({ engine.bufferFrames[slot] == 0 }, 2);
+    load.value;
+    check.(h.waitFor(loaded, 5), "lifecycle: after every withheld reply a load takes effect (#1352)");
+    check.(['/synced', '/b_setn', '/c_set'].collect(responders) == respondersBefore,
+        "lifecycle: the engine's reply waits leave no responder behind (#1352; % before, % after)"
+            .format(respondersBefore, ['/synced', '/b_setn', '/c_set'].collect(responders)));
+    command.(\clearBuffer, slot);
+
+    // An engine's alloc: its sync after the defs. Built here, not with
+    // h.startEngine, whose own sync would be the first above the base.
+    // Then a load on it whose sync never comes, and its free meanwhile:
+    // the free returns at once, and the wait still ends at its bound (as a
+    // routine after a free waited for the server before), its responder
+    // with it
+    [\once, \all].do({ arg mode;
+        var target = CroneAudioContext.new(server), built, saved = [Engine_Strata.settingsDir, Engine_Strata.modelPath];
+        var loadOn, pending, freeSeconds, ended, lostThen;
+        target.out_b = Bus.audio(server, 2);
+        Engine_Strata.settingsDir = h.tempDir +/+ "sync-bound-settings-%/".format(mode);
+        Engine_Strata.modelPath = h.tempDir +/+ "no-board-model";
+        start = Main.elapsedTime;
+        dropped = withholding.('/synced', aboveNow.value, mode, {
+            Engine_Strata.new(target, { arg made; built = made });
+            ok = h.waitFor({ built.notNil }, 5 + 3);
+        });
+        elapsed = Main.elapsedTime - start;
+        h.waitFor({ built.notNil }, 5);
+        Engine_Strata.settingsDir = saved[0]; Engine_Strata.modelPath = saved[1];
+        check.(ok and: { dropped >= 1 } and: { built.notNil and: { built.commands.size == engine.commands.size } },
+            "lifecycle: an engine's alloc whose /synced is withheld (%) returns within its bound, every command added (#1352; built %, % replies dropped, % s, % commands)"
+                .format(mode, ok, dropped, elapsed.round(0.01), built !? { built.commands.size }));
+        if (built.notNil and: { mode == \all }) {
+            loadOn = built.commands.detect({ arg each; each.name == \loadBuffer }).oscdef.func;
+            withholding.('/synced', aboveNow.value, \all, {
+                loadOn.value(['/command/loadBuffer', 0, path, 0]);
+                pending = h.waitFor({ responders.('/synced') > respondersBefore[0] }, 3);
+                lostThen = built.areaState[\lostReplies] !? { arg lostOf; lostOf[\count] } ? 0;
+                start = Main.elapsedTime;
+                h.freeEngine(built);
+                freeSeconds = Main.elapsedTime - start;
+                ended = h.waitFor({ responders.('/synced') == respondersBefore[0] }, 5 + 1);
+                check.(pending and: { freeSeconds < 1 } and: { ended }
+                    and: { (built.areaState[\lostReplies] !? { arg lostOf; lostOf[\count] } ? 0) == (lostThen + 1) },
+                    "lifecycle: an engine freed while a sync waits frees at once, and the wait ends at its bound, its responder with it (#1352; waiting %, free % s, ended %, % /synced responders, % before)"
+                        .format(pending, freeSeconds.round(0.01), ended, responders.('/synced'), respondersBefore[0]));
+            });
+        } {
+            built !? { h.freeEngine(built) };
+        };
+        h.waitFor({ false }, 0.2);
+        [target.ig, target.xg, target.og].do(_.free);
+        (target.in_b ++ target.amp_in_b ++ target.amp_out_b ++ target.pitch_in_b ++ [target.out_b]).do(_.free);
+    });
+    File.delete(path);
+    File.delete(savePath);
+}.value;
 }
