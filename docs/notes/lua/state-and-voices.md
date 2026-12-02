@@ -133,6 +133,7 @@ The sequence (`CLEANUP_ORDER` in `lib/constants.lua`):
 
 | Order | Step | Module |
 |-------|------|--------|
+| 5 | stop every metro the clock helper owns and clear its event, and cancel every clock (`CLEANUP_ORDER.clocks_early`, first of all: a tick or resume matron posts during the later steps reaches the script after the clear, #1384; `docs/notes/lua/clocks.md`) | `lib/clocks.lua` |
 | 10 | give the clock back the tempo handler found at init, if the script's is still installed (`restore_tempo_change_handler`) | `lib/params_setup.lua` |
 | 20 | give the norns menu its own `_menu.set_mode` back (`unwatch_menu_opening`), before anything that can fail | `lib/ui/menu_watch.lua` |
 | 30 | save the scenes (skipped, with a message, if `load_scenes_from_disk` never ran in this session, `S.scenes_loaded`, or if scenes.data failed to load and could not be moved aside) | `lib/scenes.lua` |
@@ -145,7 +146,7 @@ The sequence (`CLEANUP_ORDER` in `lib/constants.lua`):
 | 40 | save the buffer paths (skipped the same way for buffers.data, with `S.buffers_loaded`) | `lib/buffers.lua` |
 | 50 | cancel init's start-up clock (`cancel_startup_clock`, while it waits to start voice 2) | `strata.lua` |
 | 60 | stop the frame clock | `lib/ui/frame.lua` |
-| 70 | stop the drift metro | `lib/mutation.lua` |
+| 70 | stop the drift metro (disarmed already at step 5) | `lib/mutation.lua` |
 | 80 | stop the mutation metro and set `mutation_enabled` to 0, so param and state agree | `lib/mutation.lua` |
 | 85 | cancel the randomize undo's expiry clock | `lib/mutation.lua` |
 | 86 | cancel every voice's type-row settle clock and forget its pending choice, applying nothing (3.8) | `lib/types.lua` |

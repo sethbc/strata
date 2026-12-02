@@ -71,6 +71,7 @@ return function(S)
   for k = 1, NUM_GESTURES do
     local recorder = {pattern = pattern_time.new(), state = "empty", quantize = "free", overdubbing = false}
     S.gestures[k] = recorder
+    S.lib.clocks.own_metro(recorder.pattern.metro)  -- disarmed at cleanup's first step (#1384)
   end
 
   -- The play param follows the state (silently)

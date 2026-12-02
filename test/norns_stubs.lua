@@ -2241,6 +2241,14 @@ local function make_metro()
     table.insert(metro.all, timer)
     return timer
   end
+  -- Test helper: deliver one tick as core/metro.lua's _norns.metro does: the
+  -- timer's event, if it has one, with the stage. A tick matron posted is
+  -- delivered whatever happened since, so this is also a late tick, one
+  -- delivered after the timer was stopped or the script cleaned up (#1384;
+  -- Metro.free keeps the event, norns' script clear frees every metro)
+  function metro.tick(timer, stage)
+    if timer.event then timer.event(stage or 1) end
+  end
   return metro
 end
 
