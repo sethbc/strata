@@ -889,6 +889,30 @@ test("a stopped take whose late start comes after its fallback finishes, then se
   assert_equal(buffers[4].seconds, 0.5); assert_equal(state.clock, nil); assert_equal(state.phase, nil)
 end)
 
+test("a stopped loop dub whose late start comes after its fallback waits for its end (#1382)", function()
+  local context = load_strata(); finish_startup(context); h.show_page("BUFFER")
+  local S = local_value("S")
+  local buffers = S.buffers
+  local fallback = S.lib.buffers.BUFFER_SETTLE.fallback_seconds
+  params:set("record_feedback", 50); params:set("record_loop", 2)
+  record_buffer(2)                                  -- the engine zeroes the empty slot; its sync waits
+  local number = buffers[2].records_sent
+  context.clock.run_for(1); record_buffer(2)        -- K3; no report comes
+  context.clock.run_for(fallback + 0.1)
+  assert_true(not buffers[2].recording, "the fallback ended the loop")
+  context.polls.fire("recordState", record_state_value(number, 1, 2))
+  local state = late_take_state(context, 2)
+  assert_equal(state.status, "loop", "Lua follows the engine: the slot records")
+  assert_equal(state.clock, "fallback", "it was stopped: its fallback waits, not a new timer")
+  assert_true(h.screen_shows(context, "LOOP"), "BUFFER shows LOOP")
+  context.polls.fire("bufferState", context.polls.buffer_state_value(2, buffers[2].loads_sent, 1))
+  context.polls.fire("recordState", record_state_value(number, 2, 2))
+  state = late_take_state(context, 2)
+  assert_equal(state.status, "loaded"); assert_equal(buffers[2].name, "take 2")
+  assert_equal(buffers[2].path, scratch_take_path(2))
+  assert_equal(state.clock, nil); assert_equal(state.phase, nil)
+end)
+
 test("a synced take that starts long after its send runs no fallback (#1382)", function()
   local context = load_strata(); finish_startup(context); h.show_page("BUFFER")
   local S = local_value("S")
