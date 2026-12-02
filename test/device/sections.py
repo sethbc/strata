@@ -420,6 +420,10 @@ STEPS.update({"count_proof": section1391.count_proof, "gated": section1391.gated
               "recall_lateness": section1391.recall_lateness, "hook_cost": section1391.hook_cost,
               "silent_voices": section1391.silent_voices})
 
+import trace1391  # noqa: E402
+
+STEPS.update({"socket_trace": trace1391.socket_trace})
+
 
 # The steps that load a set or switch sources (#1391): run with the in-band
 # counts on, so a FAILED verdict says whether commands were lost in it
@@ -440,7 +444,7 @@ LEAVE_PLAYING = frozenset(("proof", "rejudge_soak", "take_save", "long_save", "r
                            "drops_by_event", "load_xruns", "lost_replies", "recorder_cost", "proof3", "proof6",
                            "restore", "save_take", "tier", "load_steps", "judge_load_steps", "socket_buffers",
                            "reloads", "judge_reloads", "soak_after_reload", "backups_and_restore", "judge_backups",
-                           "pixels", "count_proof", "gated", "raw_loss", "unpaced", "recall_lateness", "hook_cost", "silent_voices", "load_steps_proof", "load_gaps", "judge_load_gaps"))
+                           "pixels", "count_proof", "gated", "raw_loss", "unpaced", "recall_lateness", "hook_cost", "silent_voices", "socket_trace", "load_steps_proof", "load_gaps", "judge_load_gaps"))
 
 
 # The steps that only read saved evidence and judge it again: run with no
