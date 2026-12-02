@@ -391,6 +391,33 @@ test("a change of a slot's length tells the voices reading it (#1336)", function
   assert_equal(heard(), "3@0", "a replace take empties its slot")
 end)
 
+-- #1368: the engine's live readers keep a slot's last valid length while
+-- it reads 0 s (validFrames), so span_rate does: a load's gap, a clear and
+-- a replace take each leave voice 1's rate at 8 s's (scan 1, the whole
+-- slot: 0.125 spans a second) until a new length; a slot that never held
+-- audio gives the scan nothing
+test("a slot that reads 0 s keeps its last length in the scan's rate (#1368)", function()
+  local context, S = loaded(8)
+  params:set("v1_buf_scan", 1)
+  local function rate() return S.lib.scan.span_rate(1, 1) end
+  assert_near(rate(), 0.125, 1e-9, "8 s")
+  load_buffer(1, context.audio_dir .. "loop.wav")
+  context.polls.fire("bufferState", context.polls.buffer_state_value(1, S.buffers[1].loads_sent, 0))
+  assert_equal(S.buffers[1].seconds, 0, "the load's gap")
+  assert_near(rate(), 0.125, 1e-9, "a load's gap: still 8 s's")
+  context.polls.fire("bufferState", context.polls.buffer_state_value(1, S.buffers[1].loads_sent, 4))
+  assert_near(rate(), 0.25, 1e-9, "the new length, 4 s")
+  clear_buffer(1)
+  assert_near(rate(), 0.25, 1e-9, "a clear: still 4 s's")
+  S.buffers[1].seconds = 2
+  S.lib.scan.slot_length_changed(1)
+  record_buffer(1)
+  assert_equal(S.buffers[1].seconds, 0, "the replace take's slot reads 0 s")
+  assert_near(rate(), 0.5, 1e-9, "a replace take: still 2 s's")
+  params:set("v2_source", S.constants.SOURCE_SYNTH + 3)
+  assert_equal(S.lib.scan.span_rate(2, 1), 0, "slot 3 never held audio: no scan")
+end)
+
 test("a scan mode change restarts the engine's scan and the playhead", function()
   local context, S = loaded(8)
   params:set("v1_buf_pos", 0)
