@@ -121,8 +121,8 @@ var checkKarplusMutants = {
 // on private buses plucking themselves (excite) at 50 and 600 Hz with light
 // and heavy damping (0.1, 0.9), then the engine's Karplus voice (5) on its
 // voice bus, plucked by retrigger every 0.5 s (velocity 1 and 0.6) with heavy
-// damping, at 50 and at 600 Hz. Without a blocker the mean was 11-53 % of
-// the RMS in every such case; with subsonicBlock on the strings under 0.1 %.
+// damping, at 50 and at 600 Hz. Without a blocker the mean was 16-71 % of
+// the RMS in these cases; with subsonicBlock on the strings 0.4 % at most.
 var checkKarplusDC = {
     var karplusDCCeiling = 0.02, karplusDCSeconds = 6, karplusDCFloor = 1e-4;
     var silent = engine.silentBus.index, karplus = 5, saved = engine.voiceControls[karplus].copy;
