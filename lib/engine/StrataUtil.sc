@@ -247,7 +247,33 @@
     // (drainAfter: a /done per buffer), so free returns with none left for
     // sclang to read, and norns' deinit's own sync, whose wait has no
     // bound, meets an empty socket.
+    // Free's own passes (list is areas; alloc's rollback passes its own
+    // lists) run once: free waits for the server between areas (#1387), so
+    // a second free can come while the first waits (a second /engine/load
+    // during norns' deinit), and it found areas still set and freed the
+    // half-freed engine again. The first free's thread owns both passes;
+    // any other call waits in the stop pass until the first has finished
+    // (at once outside a routine, where nothing can wait) and returns, and
+    // its free pass returns too.
     runAreaPhases { arg list, phase;
+        var freeing = areaState !? { areaState[\freeing] };
+        if ((list === areas) and: { areaState.notNil }) {
+            if (freeing.notNil and: { freeing[\thread] !== thisThread }) {
+                // (a routine is every thread but the main one)
+                if ((phase == \stop) and: { thisThread !== thisProcess.mainThread }) { freeing[\done].wait };
+                ^this
+            };
+            if (phase == \stop) { areaState[\freeing] = freeing = (thread: thisThread, done: Condition(false)) };
+        };
+        this.runEachArea(list, phase);  // (each area's raise caught there)
+        if ((phase == \free) and: { freeing.notNil } and: { list === areas }) {
+            freeing[\done].test = true;
+            freeing[\done].signal;
+        };
+    }
+
+    // One phase of runAreaPhases: every area's, in descending order
+    runEachArea { arg list, phase;
         if (areaState.notNil) { areaState[\drainLost] = nil };
         if ((phase == \stop) and: { areaState.notNil }) { areaState[\pastStop] = true };
         list.reverseDo({ arg area;
@@ -270,11 +296,12 @@
     // (about 190), and a reply the kernel drops is lost for good. Paced by
     // area (drainAfter: alloc's allocState through strataAreas, free's
     // free here; free's stop once at its end), no stretch passes one
-    // area's replies (the window
-    // bank's 120 the most). Only in a routine (nothing can wait outside
-    // one; alloc and norns' deinit run in one), and not once a drain of
-    // the same phase was given up (the server not answering: each would
-    // wait its bound), which posts its line and goes on.
+    // area's replies (the window bank's 120 going in chunks of 40,
+    // allocWindowBank; free's stop pass's 83 the most). Only in a routine
+    // (nothing can wait outside one; alloc and norns' deinit run in one),
+    // and not once a drain of the same phase was given up (the server not
+    // answering: each would wait its bound), which posts its line and goes
+    // on.
     drainReplies { arg what;
         if (areaState.isNil or: { areaState[\drainLost] == true } or: { thisThread.isKindOf(Routine).not }) { ^this };
         if (this.areaCall(\strataSync, what, "going on").not) { areaState[\drainLost] = true };

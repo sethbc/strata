@@ -75,18 +75,35 @@
     // asynchronous allocation completes), and its first bufnum kept in
     // every voice's grainControls, so each grain synth the engine starts
     // reads this engine's bank (windowBank, engine-owned). The 3.7
-    // envelope buffers are gone: Engine_Strata.sc's envBuffers stays nil
+    // envelope buffers are gone: Engine_Strata.sc's envBuffers stays nil.
+    // The bufnums are taken at once and the allocations sent in chunks of
+    // windowBankChunk, the server's replies read between them
+    // (drainReplies, #1387): the bank's 120 replies behind one stretch were
+    // the most any area left for sclang to read at once
     allocWindowBank {
         var count = this.windowShapes * this.windowSkews, frames = this.windowBankFrames div: count;
-        var tables = this.windowTables(frames), keys = (0 .. frames - 1), first;
-        areaState[\grains][\windowBank] = Buffer.allocConsecutive(count, context.server, frames, 1,
-            { arg buffer, index; buffer.setnMsg(0, tables[index].at(keys)) });
+        var tables = this.windowTables(frames), keys = (0 .. frames - 1), base = context.server.nextBufferNumber(count);
+        var bank = List.new(count), first;
+        (0, this.windowBankChunk .. count - 1).do({ arg offset;
+            if (offset > 0) { this.areaCall(\drainReplies, "the engine's start") };
+            bank.addAll(Buffer.allocConsecutive(this.windowBankChunk.min(count - offset), context.server, frames, 1,
+                { arg buffer, index; buffer.setnMsg(0, tables[offset + index].at(keys)) }, base + offset));
+        });
+        areaState[\grains][\windowBank] = bank.asArray;
         first = this.windowBank.first.bufnum;
         numVoices.do({ arg voice; grainControls[voice][\windowBank] = first });
     }
 
+    // The window bank's allocations and frees a stretch: a third of the bank
+    windowBankChunk { ^40 }
+
+    // The bank freed in chunks of windowBankChunk, the replies read
+    // between them, as at its allocation
     freeWindowBank {
-        (this.windowBank ? []).do({ arg buffer; buffer.free });
+        (this.windowBank ? []).clump(this.windowBankChunk).do({ arg chunk, index;
+            if (index > 0) { this.areaCall(\drainReplies, "the engine's free") };
+            chunk.do({ arg buffer; buffer.free });
+        });
     }
 
     // The bank's tables (Signals of `frames`), table shape x windowSkews +
