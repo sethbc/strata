@@ -1751,9 +1751,13 @@ end)
 local function unbounded_reply_waits(text)
   local found, code = {}, stubs.strip_sc_comments(text)
   for call in code:gmatch("%.sync%f[^%w_]") do found[#found + 1] = call end
-  for call in code:gmatch("%.getn%s*%(") do found[#found + 1] = call end
-  for call in code:gmatch("%.get%s*%(%s*{") do found[#found + 1] = call end
+  for call in code:gmatch("%.getn%f[^%w_]") do found[#found + 1] = call end
+  -- a get with any argument but a symbol (a Dictionary's key), or none
+  for call in code:gmatch("%.get%s*%(%s*[^\\%s]") do found[#found + 1] = call end
   for call in code:gmatch("%.get%s*{") do found[#found + 1] = call end
+  for _, name in ipairs({ "loadToFloatArray", "getToFloatArray", "query" }) do
+    for call in code:gmatch("%." .. name .. "%f[^%w_]") do found[#found + 1] = call end
+  end
   return found
 end
 
@@ -1761,6 +1765,14 @@ test("the engine never waits for a server reply without a bound: no sync, getn o
   assert_equal(#unbounded_reply_waits("context.server.sync;\nserver.sync(nil, bundles);"), 2, "caught: Server and NetAddr syncs")
   assert_equal(#unbounded_reply_waits("buffer.getn(0, 64, { arg values; });\nbus.get({ arg value; });\nbus.get { };"), 3,
     "caught: Buffer's getn and Bus's get")
+  local spellings = { "buffer.get(index, { arg value; });", "bus.get(action);", "bus.get();",
+    "buffer.loadToFloatArray(action: { });", "buffer.getToFloatArray(0, -1, action: { });", "buffer.query({ });",
+    "buffer.query;", "buffer.getn(0, count, action);" }
+  local missed = {}
+  for _, spelling in ipairs(spellings) do
+    if #unbounded_reply_waits(spelling) ~= 1 then missed[#missed + 1] = spelling end
+  end
+  assert_equal(#missed, 0, "caught, each once: " .. table.concat(missed, " | "))
   assert_equal(#unbounded_reply_waits("this.syncScan(0, 1); this.syncFastLfo(0, 0); // server.sync\nx.get(\\key);"), 0,
     "other names, comments and a get without a callback are not waits")
   for _, file in ipairs(engine_files()) do
