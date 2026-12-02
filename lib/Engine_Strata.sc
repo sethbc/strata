@@ -145,7 +145,7 @@ Engine_Strata : CroneEngine {
                 controlNameSets[defName] = SynthDescLib.global.at(defName).controlNames.collect(_.asSymbol).as(IdentitySet);
             });
 
-            context.server.sync;
+            this.areaCall(\strataSync, "the engine's start", "going on");  // bounded (#1352)
 
             areas.do({ arg area; area[\addCommands].value });
             areas.do({ arg area; started.add(area); area[\start].value });

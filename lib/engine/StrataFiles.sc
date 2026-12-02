@@ -628,10 +628,13 @@
             // which reports; never deleted or reported here after that.
             // newest: it passed the newest-write check, so it reports even
             // after its writeGenerations entry has gone
-            var written, folder, handedOff = false, record, newest = false, waitStart;
+            var written, folder, handedOff = false, record, newest = false, waitStart, synced;
             try {
-                context.server.sync;
-                written = sent and: { current.value } and: {
+                // the server's temporary writes done; a give-up fails the
+                // write (#1352): its temporaries may still be half written
+                synced = this.areaCall(\strataSync, "the save of buffer % to %".format(index + 1, path), "the save fails",
+                    this.fileSyncSeconds(frames, sampleRate));
+                written = sent and: { synced } and: { current.value } and: {
                     this.interleaveFiles(tempPaths, partPath, sampleRate, current, frames, openFiles)
                 };
                 tempPaths.do({ arg tempPath; File.delete(tempPath) });

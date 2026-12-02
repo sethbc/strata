@@ -417,11 +417,14 @@
     // under waveformPoints) also goes back into the peak buffer, so sclang
     // and the buffer keep one overview. A reply that arrives after something
     // changed the slot stores nothing (it belongs to audio the slot no
-    // longer holds), and action runs either way.
+    // longer holds), and action runs either way. The read is bounded
+    // (bufferValues, #1352): a give-up stores nothing, and action runs with
+    // the overview sclang holds.
     readSlotPeaks { arg index, usedBins, action;
         var points = this.waveformPoints, change = slotChanges[index], used = usedBins.clip(1, points);
-        this.slotPeakBuffer(index).getn(0, points, { arg values;
-            if (slotChanges[index] == change) {
+        this.bufferValues("buffer %'s overview".format(index + 1), "keeping the one it has",
+            this.slotPeakBuffer(index), points, { arg values;
+            if (values.notNil and: { slotChanges[index] == change }) {
                 if (used < points) {
                     this.storeSlotPeaks(index, this.spreadPeaks(values, used));
                 } {
@@ -453,12 +456,17 @@
     // zeros past the old audio, stored in sclang and the peak buffer; then
     // action, with the overview as it was (a FloatArray, which
     // storeSlotPeaks puts back). A reply that arrives after something
-    // changed the slot stores nothing.
+    // changed the slot stores nothing. The read is bounded (bufferValues,
+    // #1352): a give-up stores nothing, and action gets the overview sclang
+    // holds.
     shrinkSlotPeaks { arg index, oldFrames, newFrames, action;
         var points = this.waveformPoints, change = slotChanges[index];
-        this.slotPeakBuffer(index).getn(0, points, { arg values;
-            var before = FloatArray.newFrom(values);
-            if (slotChanges[index] == change) { this.storeSlotPeaks(index, this.shrunkPeaks(values, oldFrames, newFrames)) };
+        this.bufferValues("buffer %'s overview".format(index + 1), "keeping the one it has",
+            this.slotPeakBuffer(index), points, { arg values;
+            var before = FloatArray.newFrom(values ?? { areaState[\waveform][\peaks][index] });
+            if (values.notNil and: { slotChanges[index] == change }) {
+                this.storeSlotPeaks(index, this.shrunkPeaks(values, oldFrames, newFrames))
+            };
             action.value(before);
         });
     }

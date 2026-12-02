@@ -570,7 +570,11 @@
                 buffersR[index].readChannel(snapshot, 0, frames, 0, false, [rightChannel]);
             };
             fork({
-                context.server.sync;  // answered once both reads are done (after any /fail)
+                // answered once both reads are done (after any /fail). A
+                // give-up goes on (#1352): the server runs the reads in
+                // order, so they are done or soon will be
+                this.areaCall(\strataSync, "buffer %'s load".format(index + 1), "going on",
+                    this.fileSyncSeconds(frames, sampleRate));
                 failWatcher.free;
                 this.areaCall(\removeLoadSnapshot, snapshot);
                 if (readFailed) {

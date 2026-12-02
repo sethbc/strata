@@ -110,12 +110,15 @@
     // Once the file's rename is under way (writeOnsetsFile), the rename
     // reports.
     runOnsetPass { arg index, count, change, frames, tempPaths;
-        var rate = bufferSampleRates[index], strengths, picks, handedOff = false;
+        var rate = bufferSampleRates[index], strengths, picks, handedOff = false, synced;
         var current = { this.onsetPassCurrent(index, count, change) };
         var deleteTemporary = { tempPaths.do({ arg path; try { if (File.exists(path)) { File.delete(path) } } }) };
         try {
-            context.server.sync;
-            if (current.value) { strengths = this.onsetStrengths(tempPaths, frames, current) };
+            // the server's temporary writes done; a give-up fails the
+            // analysis (#1352): its temporaries may still be half written
+            synced = this.areaCall(\strataSync, "buffer %'s analysis".format(index + 1), "the analysis fails",
+                this.fileSyncSeconds(frames, rate));
+            if (synced and: { current.value }) { strengths = this.onsetStrengths(tempPaths, frames, current) };
             deleteTemporary.value;
             if (strengths.notNil and: { current.value }) {
                 picks = this.pickOnsets(strengths, ((this.onsetGapSeconds * rate) / this.onsetHopFrames).ceil.asInteger);
