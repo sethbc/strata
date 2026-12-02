@@ -224,6 +224,7 @@ local KEYLESS_RULES = {
   "first_run_audio",      -- the index's first-run set has audio
   "first_run_sequencer",  -- the index's first-run set leaves the scene sequencer off
   "tour_cut",             -- a toured set's voice that changes type while it runs
+  "index",                -- an index.data the loader refuses or reads only in part
 }
 
 -- One case a rule: its name, the rules it breaks (rules: verify.RULES keys
@@ -325,6 +326,11 @@ local BROKEN = {
   {name = "unreadable-sample", rules = {"sample"}, change = function(dir)
     write_text(dir .. KEY .. "/audio/tone.wav", "this is no WAV file\n")
   end, names = function() return {"audio/tone.wav: not a RIFF WAVE file"} end},
+  {name = "index-listed-twice", rules = {"index"}, change = function(dir)
+    local entry = {key = KEY, name = KEY, version = 1}
+    write_text(dir .. "index.data", h.tabutil_text({version = 1, sets = {entry, entry}}))
+    return {version = 1, sets = {entry}}
+  end, names = function() return {"index.data", "set " .. KEY .. " is listed twice"} end},
   {name = "first-run", rules = {"first_run_audio", "first_run_sequencer"}, change = function(dir)
     local index = tool("verify").index(dir)
     index.first_run = KEY

@@ -1,2 +1,3 @@
 ### Fixed
 - The factory build tool writes a set's params as its first scene's (#1354): `build` and `amend` recall the set's first scene with no fade just before they save, and hold the scene sequencer through every settle, so a toured set's later scenes and its params never hold values partway through a fade; `build`, `pack` and `amend` refuse a set whose params a load's recall of its first scene would move, naming the first such line.
+- The factory build tool checks a factory folder's `index.data` by asking the loader itself (#1357), so an index the loader would refuse whole (a wrong top-level version, a key listed twice, an entry it cannot use) fails `verify`, `build`, `pack`, `amend` and the shipped-sets test.
