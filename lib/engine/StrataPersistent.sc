@@ -1,0 +1,121 @@
+// StrataPersistent.sc
+// The persistent area: each area's start sends its persistent nodes as one
+// bundle with the groups they go into (startPersistent), and the start's
+// check, after every other area's start, finds each of them on the server
+// or starts it again in its place (#1386). See docs/notes/engine/lifecycle.md
+// (The start's persistent nodes).
+
++ Engine_Strata {
+    // The persistent area (order 200: its start runs after every other's)
+    strataAreaPersistent {
+        ^(
+            order: 200,
+            start: { this.areaCall(\confirmPersistentNodes) }
+        )
+    }
+
+    // Send the node creations func makes (Group and Synth calls, as in any
+    // start) as one bundle, so a group and the nodes placed in it reach the
+    // server together or not at all: scsynth runs a bundle's messages in
+    // order, where a synth in a datagram of its own can arrive before its
+    // group's ("Group N not found", and the node never runs: #1386, a
+    // voice's stage, silent all session). A bundle that places a node into
+    // a group an earlier bundle made waits for the server's replies first
+    // (drainReplies: one bounded sync), so that group is there. Each
+    // creation is kept for the start's check (confirmPersistentNodes).
+    startPersistent { arg func;
+        var state = areaState[\persistent], server = context.server, messages;
+        if (state[\made].isNil) { state[\made] = List.new; state[\unsynced] = IdentitySet.new };
+        messages = server.makeBundle(false, func);
+        if (messages.any({ arg msg; this.persistentPlace(msg) !? { arg place; state[\unsynced].includes(place[1]) } ? false })) {
+            this.areaCall(\drainReplies, "the engine's start");
+            state[\unsynced].clear;
+        };
+        if (messages.notEmpty) { server.sendBundle(nil, *messages) };
+        messages.do({ arg msg;
+            if (this.persistentPlace(msg).notNil) { state[\made].add(msg) };
+            if (this.persistentCommand(msg) == \g_new) { state[\unsynced].add(msg[1]) };
+        });
+    }
+
+    // A message's command if it makes a node (\s_new, \g_new), else nil
+    persistentCommand { arg msg;
+        var name = msg[0];
+        ^case
+            { (name == 9) or: { name.asString == "/s_new" } } { \s_new }
+            { (name == 21) or: { name.asString == "/g_new" } } { \g_new }
+            { nil }
+    }
+
+    // A node creation's node id, and its place: [add action, target id]
+    // (0 head, 1 tail, 2 before, 3 after); nil for any other message
+    persistentNodeID { arg msg;
+        ^switch (this.persistentCommand(msg), \s_new, { msg[2] }, \g_new, { msg[1] }, { nil })
+    }
+    persistentPlace { arg msg;
+        ^switch (this.persistentCommand(msg), \s_new, { [msg[3], msg[4]] }, \g_new, { [msg[2], msg[3]] }, { nil })
+    }
+
+    // The start's check (#1386): one query of the engine's tree through
+    // serverReply, bounded (a give-up posts its line and goes on, the
+    // nodes unchecked), then every persistent node the starts made and the
+    // server lacks started again (restartMissingNodes). Inside a routine
+    // (alloc's, norns' setEngine's) alloc waits for it, so the engine
+    // reports itself ready with its nodes in place.
+    confirmPersistentNodes {
+        var state = areaState[\persistent], made = state[\made], condition = Condition(false), xg = context.xg.nodeID;
+        state[\made] = nil;
+        state[\unsynced] = nil;
+        if (made.isNil) { ^this };
+        this.serverReply("the start's check of its nodes", "going on unchecked", '/g_queryTree.reply', [0, xg],
+            ['/g_queryTree', xg, 0], { arg reply;
+                if (reply.notNil and: { this.pastStop.not }) { this.areaCall(\restartMissingNodes, made, reply) };
+                condition.test = true;
+                condition.signal;
+            });
+        if (thisThread.isKindOf(Routine)) { condition.wait };
+    }
+
+    // Start again, in creation order, every node of made whose id the
+    // /g_queryTree reply lacks, with its own message and node id (its
+    // object, kept in synths or areaState, stays the engine's), in its
+    // place among the nodes made with it: one added at a target's head or
+    // tail goes after (head) or before (tail) the nearest node made later
+    // at the same place that the server has, as it was. One console line
+    // each, and the count and the last line in areaState[\persistent]
+    // [\restarted] (the engine check reads them).
+    restartMissingNodes { arg made, reply;
+        var present = IdentitySet.new, state = areaState[\persistent], i = 4;
+        // the root's id and child count precede the depth-first records:
+        // each record is an id and a child count, a synth's (-1) its def
+        while { i < reply.size } {
+            present.add(reply[i]);
+            i = i + if (reply[i + 1] == -1) { 3 } { 2 };
+        };
+        made.do({ arg msg, index;
+            var id = this.persistentNodeID(msg), place = this.persistentPlace(msg), again = msg.copy, later, line;
+            if (present.includes(id).not) {
+                if (place[0] <= 1) {
+                    later = made.copyToEnd(index + 1).detect({ arg each;
+                        (this.persistentPlace(each) == place) and: { present.includes(this.persistentNodeID(each)) }
+                    });
+                };
+                later !? {
+                    if (this.persistentCommand(msg) == \s_new) {
+                        again[3] = if (place[0] == 1) { 2 } { 3 }; again[4] = this.persistentNodeID(later)
+                    } {
+                        again[2] = if (place[0] == 1) { 2 } { 3 }; again[3] = this.persistentNodeID(later)
+                    };
+                };
+                context.server.sendMsg(*again);
+                present.add(id);
+                line = "strata: node % (%) was missing after the engine's start; started again".format(id,
+                    if (this.persistentCommand(msg) == \s_new) { msg[1] } { "a group" });
+                line.postln;
+                if (state[\restarted].isNil) { state[\restarted] = (count: 0, line: "") };
+                state[\restarted][\count] = state[\restarted][\count] + 1;
+                state[\restarted][\line] = line;
+            };
+        });
+    }
+}

@@ -133,8 +133,11 @@
     startFastModulation {
         var state = areaState[\modulation];
         state[\stopped] = false;
-        state[\fastModGroup] = Group.before(voiceGroup);
-        synths[this.fastOffsetsKey] = Synth(\strataFastOffsets, [\out, this.fastModBlock(0, 0)], state[\fastModGroup], \addToHead);
+        // the group and its offset node in one bundle (#1386: startPersistent)
+        this.areaCall(\startPersistent, {
+            state[\fastModGroup] = Group.before(voiceGroup);
+            synths[this.fastOffsetsKey] = Synth(\strataFastOffsets, [\out, this.fastModBlock(0, 0)], state[\fastModGroup], \addToHead);
+        });
     }
 
     // Every node goes with the group. The places are forgotten first, and

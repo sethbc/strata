@@ -168,14 +168,17 @@
     // break (#1000); a hold's pause or run of a writer still waiting then
     // replaces it (runRingWriter). The input's writer is never paused
     startRingWriters {
-        this.ringWriterKeys.do({ arg key, index;
-            var isInput = index == numVoices;
-            var buffers = this.ringBuffersFor(index, if (isInput) { this.inputSource } { 0 });
-            synths[key] = Synth(\strataRingWrite, [
-                \in, if (isInput) { inputBus } { granBuses[index] },
-                \bufL, buffers[0], \bufR, buffers[1], \phaseOut, buffers[2]
-            ], voiceGroup, \addToTail);
-            if (isInput.not) { this.areaCall(\watchWriterStart, index, synths[key], true) };
+        // (one bundle, #1386: startPersistent)
+        this.areaCall(\startPersistent, {
+            this.ringWriterKeys.do({ arg key, index;
+                var isInput = index == numVoices;
+                var buffers = this.ringBuffersFor(index, if (isInput) { this.inputSource } { 0 });
+                synths[key] = Synth(\strataRingWrite, [
+                    \in, if (isInput) { inputBus } { granBuses[index] },
+                    \bufL, buffers[0], \bufR, buffers[1], \phaseOut, buffers[2]
+                ], voiceGroup, \addToTail);
+                if (isInput.not) { this.areaCall(\watchWriterStart, index, synths[key], true) };
+            });
         });
     }
 
