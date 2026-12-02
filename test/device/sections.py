@@ -394,7 +394,8 @@ STEPS["proof3"] = technique3.proof
 import section1388  # noqa: E402
 
 STEPS.update({"load_steps": section1388.load_steps, "judge_load_steps": section1388.judge_load_steps,
-              "socket_buffers": section1388.socket_buffers})
+              "socket_buffers": section1388.socket_buffers, "load_gaps": section1388.load_gaps,
+              "judge_load_gaps": section1388.judge_load_gaps})
 
 import landing10  # noqa: E402
 
@@ -410,6 +411,13 @@ import section4  # noqa: E402
 
 STEPS.update({"freeze_hold": section4.freeze_hold, "loop_region": section4.loop_region,
               "variation": section4.variation, "filter_sends": section4.filter_sends})
+
+import section1391  # noqa: E402
+
+STEPS.update({"count_proof": section1391.count_proof, "gated": section1391.gated,
+              "raw_loss": section1391.raw_loss, "unpaced": section1391.unpaced,
+              "recall_lateness": section1391.recall_lateness, "hook_cost": section1391.hook_cost,
+              "silent_voices": section1391.silent_voices})
 
 
 # The steps that load a set or switch sources (#1391): run with the in-band
@@ -431,12 +439,13 @@ LEAVE_PLAYING = frozenset(("proof", "rejudge_soak", "take_save", "long_save", "r
                            "drops_by_event", "load_xruns", "lost_replies", "recorder_cost", "proof3", "proof6",
                            "restore", "save_take", "tier", "load_steps", "judge_load_steps", "socket_buffers",
                            "reloads", "judge_reloads", "soak_after_reload", "backups_and_restore", "judge_backups",
-                           "pixels"))
+                           "pixels", "count_proof", "gated", "raw_loss", "unpaced", "recall_lateness", "hook_cost", "silent_voices", "load_gaps", "judge_load_gaps"))
 
 
 # The steps that only read saved evidence and judge it again: run with no
 # device, no preflight and no lock (rig.sh needs no host for them)
-OFFLINE = frozenset(("judge_each_set", "judge_reloads", "judge_backups", "judge_load_steps", "rejudge_soak"))
+OFFLINE = frozenset(("judge_each_set", "judge_reloads", "judge_backups", "judge_load_steps", "rejudge_soak",
+                     "judge_load_gaps"))
 
 
 def run_step(rig, name, *arguments):

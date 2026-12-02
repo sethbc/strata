@@ -1,0 +1,542 @@
+"""#1391 on the device: the engine gate (lib/engine_gate.lua) paces every
+engine command, counts it and repairs a loss. These steps check it on a
+norns: the rig's own in-band counts proven under the gate first
+(count_proof), then the set loads and source switches with the gate on
+(gated), the raw loss with its checks off at several windows (raw_loss),
+the repairs with the window opened (unpaced) and a step's hit behind a
+seven-voice recall (recall_lateness). Each step is a function of a Rig
+(rig.py), registered in sections.STEPS. See
+docs/notes/test-harness/device-rig.md (#1391's gate).
+"""
+import os
+import re
+import time
+
+import judge
+import norns
+
+SECTION = "1391"
+VOICES = 7
+
+
+def parse_voices(reply, tag):
+    """One side's voices (`<tag> source,type,running[,voice_synth] ...`),
+    each a dict, or None when the line is not there."""
+    found = re.findall(r"^%s (.*)$" % re.escape(tag), reply, re.M)
+    if not found:
+        return None
+    keys = ("source", "type", "running", "voice_synth")
+    return [dict(zip(keys, (int(x) for x in voice.split(",")))) for voice in found[-1].split()]
+
+
+BASELINE_S, AFTER_S, EARLY_S = 4.0, 1.0, 0.01
+
+
+def bucket_gaps(before, after):
+    """Each bucket's commands the gate counted less those the engine
+    took, between two reads of (the gate's counts, the engine's
+    commandsTaken)."""
+    return [round((after[0][i] - before[0][i]) - (after[1][i] - before[1][i])) for i in range(len(after[0]))]
+
+
+def unseen_voices(gaps, mismatches):
+    """The voices (1-7) the engine holds otherwise than Lua although none
+    of their own commands was lost: the check, which compares counts,
+    cannot see them."""
+    return sorted({m["voice"] for m in mismatches if not gaps[m["voice"] - 1]})
+
+
+def hit_lateness(times, mark, period, baseline_s=BASELINE_S, after_s=AFTER_S, early_s=EARLY_S):
+    """Hits' arrival times in sclang against the step grid the hits of the
+    `baseline_s` before `mark` keep (their median phase): the spread of
+    those hits about it, and how late each hit of the `after_s` after the
+    mark lands (0 to a period; within `early_s` of a period reads as a
+    hit slightly early). None without four hits before the mark."""
+    before = sorted(t for t in times if mark - baseline_s <= t < mark)
+    if len(before) < 4:
+        return None
+
+    def offset(t, reference):
+        value = (t - reference) % period
+        return value - period if value > period / 2 else value
+    offsets = sorted(offset(t, before[0]) for t in before)
+    reference = before[0] + offsets[len(offsets) // 2]
+    spread = max(abs(offset(t, reference)) for t in before)
+    late = []
+    for t in sorted(t for t in times if mark <= t < mark + after_s):
+        value = (t - reference) % period
+        late.append(value - period if value > period - early_s else value)
+    return {"baseline_hits": len(before), "baseline_spread_s": round(spread, 4), "hits_after": len(late),
+            "late_s": [round(x, 4) for x in late], "max_late_s": round(max(late), 4) if late else None}
+
+
+def voice_mismatches(reads):
+    """The voices whose engine state differs from Lua's in every read
+    (`reads`: [(lua, engine), ...], each parse_voices' list): the source,
+    the type, whether it runs, and whether a running synth-source voice
+    has its voice synth. A read taken while a command was in flight
+    differs once and is not a mismatch."""
+    if not reads:
+        return [{"voice": None, "field": "no read", "lua": None, "engine": None}]
+    seen = None
+    for lua, engine in reads:
+        found = {}
+        for index, (mine, theirs) in enumerate(zip(lua, engine)):
+            expected = dict(mine, voice_synth=int(bool(mine["running"]) and mine["source"] == 0))
+            for field in ("source", "type", "running", "voice_synth"):
+                if field in theirs and expected[field] != theirs[field]:
+                    found[(index + 1, field)] = (expected[field], theirs[field])
+        seen = found if seen is None else {key: found[key] for key in seen if key in found}
+    return [{"voice": voice, "field": field, "lua": seen[(voice, field)][0], "engine": seen[(voice, field)][1]}
+            for voice, field in sorted(seen)]
+
+
+def parse_hits(reply):
+    """sclang's hits (SC_HITS_READ's lines): [(name, time), ...]."""
+    out = []
+    for line in reply.splitlines():
+        if line.startswith("rig-hits "):
+            for item in line[len("rig-hits "):].split():
+                name, at = item.rsplit(":", 1)
+                out.append((name, float(at)))
+    return out
+
+
+# ------------------------------------------------------------ on the device
+GATE = "rig.state().lib.engine_gate"
+# each side's voices: Lua's source and type (0-based, as sent) and whether
+# it runs; the engine's grainSource, type, grain synth and voice synth
+LUA_VOICES = ('local S = rig.state(); local t = {}; for v = 1, %d do local voice = S.voices[v]; '
+              't[#t + 1] = (voice.source - 1) .. "," .. (S.lib.types.of(v).index - 1) .. "," .. '
+              '(voice.active and 1 or 0) end; print("rig-voices-lua " .. table.concat(t, " "))' % VOICES)
+SC_VOICES = ('var e = Crone.engine; postln("rig-voices-sc " ++ (0..%d).collect({ arg v; [e.grainSource[v], '
+             'e.areaState[\\voices][\\types][v], e.synths[e.grainKey(v)].notNil.binaryValue, '
+             'e.synths[e.voiceKey(v)].notNil.binaryValue].join(",") }).join(" "))' % (VOICES - 1))
+SETTLE_S = 8.0  # as section17's: the check (1 s after) answered and any repair sent
+REPAIR_S = 3.0  # "the engine's voices equal to Lua's 3 s after" (the issue's last comment)
+UNPACED_WINDOW = 100000  # commands a window: no pacing in practice
+SOURCES_AT_ONCE = (2, 12, 1)  # all seven voices' source in one chunk, each in turn (buffer 1, voice 2's ring, synth)
+WINDOWS = "100,50,25"
+
+
+def gate_settings(rig, window=None, checks=None):
+    """The gate's run-time settings (docs/notes/lua/engine-gate.md, On a
+    device) set, when given, and read back: {window, checks}."""
+    text = ""
+    if window is not None:
+        text += "%s.settings.commands_per_window = %d; " % (GATE, int(window))
+    if checks is not None:
+        text += "%s.settings.checks = %s; " % (GATE, "true" if checks else "false")
+    reply = rig.device.lua(text + 'print("rig-gate " .. %s.settings.commands_per_window .. " " .. tostring(%s.settings.'
+                           'checks))' % (GATE, GATE), wait=3, until="rig-gate")
+    found = re.findall(r"rig-gate (\d+) (\w+)", reply)
+    if not found:
+        raise norns.RigError("no rig-gate line: %r" % reply[-200:])
+    return {"window": int(found[-1][0]), "checks": found[-1][1] == "true"}
+
+
+def repairs(rig):
+    return int(float(rig.device.lua_value(GATE + ".repairs()")))
+
+
+def wait_drained(rig, limit=30.0):
+    """Until nothing waits in the gate; the seconds it took."""
+    began = time.time()
+    while time.time() - began < limit:
+        if int(float(rig.device.lua_value(GATE + ".waiting()"))) == 0:
+            break
+        time.sleep(0.1)
+    return round(time.time() - began, 2)
+
+
+def read_voices(rig, reads=3, gap=1.0):
+    """[(lua, engine), ...]: both sides' voices, `reads` times `gap` apart."""
+    out = []
+    for index in range(reads):
+        if index:
+            time.sleep(gap)
+        lua = parse_voices(rig.device.lua(LUA_VOICES, wait=3, until="rig-voices-lua"), "rig-voices-lua")
+        engine = parse_voices(rig.device.sc(SC_VOICES, wait=3, until="rig-voices-sc"), "rig-voices-sc")
+        if lua and engine:
+            out.append((lua, engine))
+    return out
+
+
+def counted_event(rig, label, action, repair_read=False):
+    """One event with the in-band counts (section17's) zeroed before it:
+    its commands by name, the gate's repairs during it, sclang's DF20
+    rise, how long it took and how long the gate's queue took to drain,
+    then both sides' voices compared (voice_mismatches), three reads a
+    second apart after SETTLE_S; with `repair_read`, also two reads
+    REPAIR_S after the queue drained (mismatches_3s)."""
+    import section17
+    rig.device.lua(section17.LUA_ZERO, wait=2, until="rig-zeroed")
+    repairs_before = repairs(rig)
+    df20_before = section17.drops(rig).get("DF20")
+    began = time.time()
+    result = action()
+    took = round(time.time() - began, 2)
+    drained = wait_drained(rig)
+    event = {"event": label, "seconds": took, "drained_s": drained, "result": result}
+    settled = time.time()
+    if repair_read:
+        time.sleep(REPAIR_S)
+        reads = read_voices(rig, reads=2, gap=0.5)
+        event["mismatches_3s"] = voice_mismatches(reads)
+        event["reads_3s"] = [list(pair) for pair in reads]
+    time.sleep(max(0.0, SETTLE_S - (time.time() - settled)))
+    counts = section17.read_counts(rig) or {"lua_sent": None, "sclang_received": None}
+    event.update(counts)
+    event["names_lost"] = section17.names_lost(counts)
+    event["repairs"] = repairs(rig) - repairs_before
+    event["df20_rise"] = section17.drops(rig).get("DF20") - df20_before
+    reads = read_voices(rig)
+    event["mismatches"] = voice_mismatches(reads)
+    event["reads"] = [list(pair) for pair in reads]
+    rig.log("#1391 %s: %s" % (label, judge.gate_event_text(event)))
+    return event
+
+
+def all_at_once(rig):
+    """All seven voices running on their synths, then each of
+    SOURCES_AT_ONCE given to all seven in one chunk, 1.5 s apart."""
+    rig.report('rig.mute_all(false); for v = 1, %d do params:set("v" .. v .. "_source", 1) end; rig.start_all(); '
+               'rig.status()' % VOICES, "status")
+    time.sleep(2)
+    for source in SOURCES_AT_ONCE:
+        rig.device.lua('for v = 1, %d do params:set("v" .. v .. "_source", %d) end; print("rig-at-once")'
+                       % (VOICES, source), wait=5, until="rig-at-once")
+        time.sleep(1.5)
+
+
+def events_run(rig, labels, repair_read=False):
+    """Each of `labels` (judge.GATE_EVENTS' names) as a counted event."""
+    import late
+    import section17
+    out = []
+    for label in labels:
+        if label.startswith("set load ("):
+            key = label[len("set load ("):-1]
+            out.append(counted_event(rig, label, lambda: section17.load_set(rig, key), repair_read))
+        elif label == "fast source switches":
+            late.quiet_strata(rig)
+            out.append(counted_event(rig, label, lambda: section17.switches(rig), repair_read))
+        elif label == "all seven at once":
+            late.quiet_strata(rig)
+            out.append(counted_event(rig, label, lambda: all_at_once(rig), repair_read))
+        else:
+            raise norns.RigError("no event %s (events: %s)" % (label, ", ".join(judge.GATE_EVENTS)))
+        rig.report("rig.stop_all(); rig.status()", "status")
+    return out
+
+
+def with_counting(rig, body):
+    """body(the gate's settings found) with the in-band counts on, the
+    gate's settings put back as found after, whatever happens."""
+    import section17
+    found = gate_settings(rig)
+    rig.device.lua(section17.LUA_COUNT_ON, wait=2, until="rig-count on")
+    rig.device.sc(section17.SC_COUNT_ON, wait=3, until="rig-count on")
+    try:
+        return body(found)
+    finally:
+        try:
+            gate_settings(rig, window=found["window"], checks=found["checks"])
+            # a loss with the checks off is repaired at the next check (one
+            # counted command starts one): here, not in the next step's events
+            before = repairs(rig)
+            burst(rig, 1)
+            time.sleep(REPAIR_S)
+            rig.log("#1391: %d repairs at the put-back" % (repairs(rig) - before))
+        finally:
+            section17.counting_off(rig)
+
+
+def burst(rig, n):
+    """`n` setMasterDrift at the drift's own value, in one chunk."""
+    rig.device.lua('local v = params:get("drift_amount"); for i = 1, %d do engine.setMasterDrift(v) end; '
+                   'print("rig-burst")' % int(n), wait=10, until="rig-burst")
+
+
+def gate_sum(rig):
+    return float(rig.device.lua_value('(function() local s = 0 for _, c in ipairs(%s.counts()) do s = s + c end '
+                                      'return s end)()' % GATE))
+
+
+def count_proof(rig, paced="600", lossy="6000"):
+    """The rig's in-band counts proven under the gate: a paced burst of
+    `paced` setMasterDrift (the drift at its own value) counted by name on
+    both sides; then `lossy` of them with the window opened and the checks
+    off, the in-band loss against the gate's counts less the engine's own
+    (commandsTaken) and sclang's DF20 rise (judge.count_proof)."""
+    import section17
+    rig.report("rig.stop_all(); rig.status()", "status")
+    time.sleep(3)
+
+    def body(found):
+        out = {}
+        rig.device.lua(section17.LUA_ZERO, wait=2, until="rig-zeroed")
+        burst(rig, paced)
+        wait_drained(rig)
+        time.sleep(4)
+        out["paced"] = {"command": "setMasterDrift", "n": int(paced), "settings": found,
+                        "counts": section17.read_counts(rig)}
+        settings = gate_settings(rig, window=UNPACED_WINDOW, checks=False)
+        time.sleep(2)
+        rig.device.lua(section17.LUA_ZERO, wait=2, until="rig-zeroed")
+        lua_before, engine_before = gate_sum(rig), float(rig.device.sc_value("Crone.engine.commandsTaken.sum"))
+        df20_before = section17.drops(rig).get("DF20")
+        burst(rig, lossy)
+        time.sleep(5)
+        counts = section17.read_counts(rig)
+        lua_after, engine_after = gate_sum(rig), float(rig.device.sc_value("Crone.engine.commandsTaken.sum"))
+        out["unpaced"] = {"command": "setMasterDrift", "n": int(lossy), "settings": settings, "counts": counts,
+                          "gate_lost": int((lua_after - lua_before) - (engine_after - engine_before)),
+                          "df20_rise": section17.drops(rig).get("DF20") - df20_before}
+        return out
+    before = repairs(rig)
+    out = with_counting(rig, body)  # its put-back repairs the lossy burst's global difference
+    out["repairs_after_put_back"] = repairs(rig) - before
+    rig.save_json(SECTION, "count-proof", out)
+    rig.log("#1391 count proof: %s" % judge.count_proof(out)[1])
+    return judgment(rig)
+
+
+def gated(rig, events=",".join(judge.GATE_EVENTS)):
+    """judge.GATE_EVENTS with the gate and its checks at the load's
+    settings (each load starts from ENGINE_GATE): the cuts and tide loads,
+    7.3's 70 fast source switches and all seven voices at once; each
+    counted, its repairs and the engine's voices against Lua's."""
+    labels = [label for label in events.split(",") if label]
+    rig.listen(SECTION)
+    try:
+        out = with_counting(rig, lambda found: {"settings": found, "events": events_run(rig, labels)})
+    finally:
+        rig.quiet()
+    rig.save_json(SECTION, "gated", out)
+    return judgment(rig)
+
+
+def raw_loss(rig, windows=WINDOWS):
+    """The raw loss with the gate's checks off at each window size: the
+    cuts load and the 70 switches, each counted and timed."""
+    out = {"windows": []}
+
+    def body(found):
+        for window in [int(w) for w in windows.split(",") if w]:
+            settings = gate_settings(rig, window=window, checks=False)
+            out["windows"].append({"window": window, "settings": settings,
+                                   "events": events_run(rig, ["set load (cuts)", "fast source switches"])})
+        return out
+    with_counting(rig, body)
+    rig.save_json(SECTION, "raw-loss", out)
+    return judgment(rig)
+
+
+def unpaced(rig):
+    """The repairs: the window opened (UNPACED_WINDOW) with the checks on;
+    the cuts load, the 70 switches and all seven at once, each read
+    REPAIR_S after the queue drained and again after SETTLE_S."""
+    def body(found):
+        settings = gate_settings(rig, window=UNPACED_WINDOW, checks=True)
+        return {"settings": settings, "found": found,
+                "events": events_run(rig, ["set load (cuts)", "fast source switches", "all seven at once"],
+                                     repair_read=True)}
+    rig.listen(SECTION)
+    try:
+        out = with_counting(rig, body)
+    finally:
+        rig.quiet()
+    rig.save_json(SECTION, "unpaced", out)
+    return judgment(rig)
+
+
+# a step's hits as sclang receives them: each retrigger and voiceOn, and the
+# rig's mark, with sclang's time, at most HITS_HELD
+HITS_HELD = 4000
+SC_HITS_ON = ('~rigHits = List.new(%d); ~rigHitFunc = ~rigHitFunc ?? { { arg msg; var path = msg[0]; '
+              'if ([\'/command/retrigger\', \'/command/voiceOn\', \'/rig/mark\'].includes(path) '
+              'and: { ~rigHits.size < %d }) { ~rigHits.add([path, Main.elapsedTime]) } } }; '
+              'thisProcess.removeOSCRecvFunc(~rigHitFunc); thisProcess.addOSCRecvFunc(~rigHitFunc); '
+              'postln("rig-hits on")' % (HITS_HELD, HITS_HELD))
+SC_HITS_OFF = 'thisProcess.removeOSCRecvFunc(~rigHitFunc); ~rigHitFunc = nil; ~rigHits = nil; postln("rig-hits off")'
+SC_HITS_READ = ('~rigHits.clump(100).do({ arg part; postln("rig-hits " ++ part.collect({ arg hit; '
+                'hit[0].asString.split($/).last ++ ":" ++ hit[1].round(0.0001) }).join(" ")) }); '
+                'postln("rig-hits-end " ++ ~rigHits.size)')
+BPM, DIVISION, DIVISION_BEATS = 120, 5, 0.5  # 1/8 (the sequencer's division 5): a period long enough to read a late hit
+LATENESS_SETUP = ('params:set("clock_tempo", %d); params:set("scene_sequencer_enabled", 0); '
+                  'for v = 1, %d do params:set("v" .. v .. "_source", 1); params:set("v" .. v .. "_seq_length", 16); '
+                  'params:set("v" .. v .. "_seq_division", %d); params:set("v" .. v .. "_seq_swing", 50); '
+                  'for s = 1, 16 do rig.state().lib.sequencer.set_level(v, s, 10) end end; '
+                  'if not rig.state().pattern_playing then pattern_toggle() end; rig.status()')
+
+
+# a burst sent at a phase of the step period (a sync to the division,
+# then a sleep): the sequencer's steps keep their own anchor, so no sync
+# lands a burst just before a step, and the bursts' phases cover the period
+# instead (burst_phases); the mark just before each burst
+BURST_AT_PHASE = ('clock.run(function() clock.sync(%s); clock.sleep(%s); osc.send_crone("/rig/mark"); '
+                  'for v = 1, %d do params:set("v" .. v .. "_source", %d) end; print("rig-at-once") end)')
+
+
+def burst_phases(period, bursts):
+    """The sleeps after the sync of `bursts` bursts, spread evenly over
+    one step period."""
+    return [round(period * index / bursts, 4) for index in range(bursts)]
+
+
+def recall_lateness(rig, bursts="8"):
+    """A step's hit behind a seven-voice recall at BPM: all seven voices
+    playing every step at 1/8 on their synths, then (`bursts` times) all
+    seven voices' sources switched in one chunk, the discrete switches of
+    a recall that switches them, at phases spread over a step
+    (burst_phases), with a mark sent through the crone address just
+    before; each hit's arrival in sclang against the grid of
+    the hits before the mark (hit_lateness). The switch stands in for a
+    scene recall: what a recall sends beside it (its continuous values)
+    is not in the burst."""
+    period = DIVISION_BEATS * 60.0 / BPM
+    out = {"bpm": BPM, "period_s": period, "bursts": []}
+
+    def body(found):
+        rig.device.sc(SC_HITS_ON, wait=3, until="rig-hits on")
+        try:
+            rig.report(LATENESS_SETUP % (BPM, VOICES, DIVISION), "status")
+            time.sleep(6)
+            for index, sleep in enumerate(burst_phases(period, int(bursts))):
+                rig.device.lua(BURST_AT_PHASE % (DIVISION_BEATS, sleep, VOICES, SOURCES_AT_ONCE[index % 2]),
+                               wait=5, until="rig-at-once")
+                time.sleep(5)
+            hits = parse_hits(rig.device.sc(SC_HITS_READ, wait=10, until="rig-hits-end"))
+        finally:
+            rig.device.sc(SC_HITS_OFF, wait=3, until="rig-hits off")
+            rig.report('if rig.state().pattern_playing then pattern_toggle() end; rig.stop_all(); rig.status()',
+                       "status")
+        marks = [t for name, t in hits if name == "mark"]
+        times = [t for name, t in hits if name != "mark"]
+        out["bursts"] = [dict(hit_lateness(times, mark, period) or {"grid": None}, mark=mark,
+                              around=[round(t - mark, 4) for t in times if abs(t - mark) < period * 2.5])
+                         for mark in marks]
+        out["hits"] = len(times)
+        return out
+    with_counting(rig, body)
+    lates = [b["max_late_s"] for b in out["bursts"] if b.get("max_late_s") is not None]
+    out["text"] = ("at %d BPM, 1/8 steps: the latest hit within %.0f s after each burst %s ms, the grid's own spread "
+                   "before it %s ms" % (BPM, AFTER_S, [round(x * 1000, 1) for x in lates],
+                                        [round(b.get("baseline_spread_s", 0) * 1000, 1) for b in out["bursts"]]))
+    rig.save_json(SECTION, "lateness", out)
+    rig.log("#1391 lateness: %s" % out["text"])
+    return judgment(rig)
+
+
+def switches_loss(rig, hooks):
+    """One run of 7.3's 70 switches (all seven voices on their synths,
+    the tour and patterns off), its loss by the gate's counts less the
+    engine's own (no hook needed), sclang's DF20 rise and the gate's
+    repairs; with `hooks`, the rig's in-band counts on through it."""
+    import section17
+    import section7
+    if hooks:
+        rig.device.lua(section17.LUA_COUNT_ON, wait=2, until="rig-count on")
+        rig.device.sc(section17.SC_COUNT_ON, wait=3, until="rig-count on")
+    try:
+        rig.report('params:set("scene_sequencer_enabled", 0); if rig.state().pattern_playing then pattern_toggle() end; '
+                   'rig.stop_all(); rig.mute_all(false); for v = 1, %d do params:set("v" .. v .. "_source", 1) end; '
+                   'rig.start_all(); rig.status()' % VOICES, "status")
+        time.sleep(3)
+        if hooks:
+            rig.device.lua(section17.LUA_ZERO, wait=2, until="rig-zeroed")
+        lua, engine = gate_sum(rig), float(rig.device.sc_value("Crone.engine.commandsTaken.sum"))
+        df20, before = section17.drops(rig)["DF20"], repairs(rig)
+        rig.device.lua(section7.SWITCHES, wait=20, until="rig: switches done")
+        wait_drained(rig)
+        time.sleep(1)
+        lua2, engine2 = gate_sum(rig), float(rig.device.sc_value("Crone.engine.commandsTaken.sum"))
+        df20_2 = section17.drops(rig)["DF20"]
+        time.sleep(REPAIR_S + 3)
+        run = {"hooks": hooks, "sent": int(lua2 - lua), "engine_lost": int((lua2 - lua) - (engine2 - engine)),
+               "df20_rise": df20_2 - df20, "repairs": repairs(rig) - before}
+        if hooks:
+            run["counts"] = section17.read_counts(rig)
+        return run
+    finally:
+        if hooks:
+            section17.counting_off(rig)
+        rig.report("rig.stop_all(); rig.status()", "status")
+
+
+def hook_cost(rig, trials="6"):
+    """What the rig's own counting hooks cost: 7.3's switches `trials`
+    times without the hooks and as often with them, alternating, each
+    run's loss read by the gate's counts less the engine's (which need no
+    hook). The engine's count is read a moment after Lua's, so a few
+    commands sent between the reads read as a small negative or positive
+    loss. Told in #1391's row, not judged."""
+    runs = []
+    for _ in range(int(trials)):
+        for hooks in (False, True):
+            runs.append(switches_loss(rig, hooks))
+            rig.log("#1391 hook cost: %s" % runs[-1])
+    out = {"runs": runs}
+    for hooks in (False, True):
+        losses = [r["df20_rise"] for r in runs if r["hooks"] == hooks]
+        out["with" if hooks else "without"] = {"df20_rises": losses, "lossy_runs": sum(1 for x in losses if x),
+                                               "mean_df20_rise": round(sum(losses) / float(len(losses)), 1)}
+    rig.save_json(SECTION, "hook-cost", out)
+    rig.log("#1391 hook cost: without the hooks %s, with them %s" % (out["without"], out["with"]))
+    return 0
+
+
+def bucket_counts(rig):
+    """(the gate's counts, the engine's commandsTaken), bucket by bucket."""
+    lua = rig.device.lua('print("rig-buckets " .. table.concat(%s.counts(), ","))' % GATE, wait=3,
+                         until="rig-buckets")
+    sc = rig.device.sc('postln("rig-buckets " ++ Crone.engine.commandsTaken.join(","))', wait=3, until="rig-buckets")
+    found = [re.findall(r"rig-buckets ([\d.,e+-]+)", reply) for reply in (lua, sc)]
+    if not found[0] or not found[1]:
+        raise norns.RigError("no rig-buckets line")
+    return tuple([float(x) for x in f[-1].split(",")] for f in found)
+
+
+def silent_voices(rig, trials="5", window=str(UNPACED_WINDOW)):
+    """#1391: what the check cannot see. `trials` times, with the checks
+    on and the gate's window at `window` (the window opened by default):
+    every voice stopped, then all_at_once, the queue drained, SETTLE_S;
+    then each bucket's commands the gate counted less those the engine
+    took (repairs included) and the engine's voices against Lua's; a voice
+    differing whose bucket lost nothing is unseen (unseen_voices)."""
+    out = {"window": int(window), "trials": []}
+
+    def body(found):
+        gate_settings(rig, window=int(window), checks=True)
+        for _ in range(int(trials)):
+            rig.report("rig.stop_all(); rig.status()", "status")
+            time.sleep(1)
+            before, repairs_before = bucket_counts(rig), repairs(rig)
+            all_at_once(rig)
+            wait_drained(rig)
+            time.sleep(SETTLE_S)
+            gaps = bucket_gaps(before, bucket_counts(rig))
+            reads = read_voices(rig)
+            wrong = voice_mismatches(reads)
+            trial = {"gaps": gaps, "repairs": repairs(rig) - repairs_before, "mismatches": wrong,
+                     "unseen": unseen_voices(gaps, wrong), "reads": reads}
+            out["trials"].append(trial)
+            rig.log("#1391 silent voices: gaps %s, %d repairs, unseen %s" % (gaps, trial["repairs"], trial["unseen"]))
+        rig.report("rig.stop_all(); rig.status()", "status")
+        return out
+    with_counting(rig, body)
+    rig.save_json(SECTION, "silent-voices", out)
+    return judgment(rig)
+
+
+def judgment(rig):
+    """#1391's row from this section's files (judge.gate_1391)."""
+    def read(name):
+        return rig.read_json(os.path.join(SECTION, name + ".json"), None)
+    files = ["%s/%s.json" % (SECTION, name) for name in ("count-proof", "gated", "unpaced", "raw-loss", "lateness",
+                                                         "silent-voices") if read(name) is not None]
+    verdict, what = judge.gate_1391(read("count-proof"), read("gated"), read("unpaced"), raw=read("raw-loss"),
+                                    lateness=read("lateness"), silent=read("silent-voices"))
+    rig.verdict("#1391", verdict, what, evidence=", ".join(files))
+    return 0

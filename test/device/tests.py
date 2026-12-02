@@ -33,6 +33,7 @@ import norns  # noqa: E402
 import results  # noqa: E402
 import screens  # noqa: E402
 import section1388  # noqa: E402
+import section1391  # noqa: E402
 import section17  # noqa: E402
 import section7  # noqa: E402
 import sections  # noqa: E402
@@ -1265,7 +1266,7 @@ class Bookkeeping(unittest.TestCase):
     def test_the_judge_steps_read_only_saved_evidence_and_never_reach_the_device(self):
         import rig as rigmod
         self.assertEqual(sections.OFFLINE, {"judge_each_set", "judge_reloads", "judge_backups", "judge_load_steps",
-                                            "rejudge_soak"})
+                                            "rejudge_soak", "judge_load_gaps"})
         self.assertTrue(sections.OFFLINE <= set(sections.STEPS))
         with open(os.path.join(HERE, "rig.sh"), encoding="utf-8") as handle:
             listed = set(re.search(r'offline_steps=" ([^"]*) "', handle.read()).group(1).split())
@@ -1717,6 +1718,57 @@ class Technique6(unittest.TestCase):
         self.assertEqual(table["costly"], {"read": ["16 s, full speed"]})
         self.assertIn("| read | 2, 2, 3 (+2, +2, +2) | 40, 300, 12 (+4, -20, +3) |", table["text"])
         self.assertIn("| trial medians | 0, 0, 1 | 36, 320, 9 |", table["text"])
+
+    def test_a_failed_load_step_is_marked_in_the_table_and_never_read_as_cheap(self):
+        # #1408: a read of a missing file answered /fail and read \done: its
+        # row must say it failed, and its xruns stand for nothing
+        out = self.load_steps_out(0, [{"read": 0, "zero": 0, "busy": 0}] * 3)
+        out["trials"][0][0]["state"] = "failed"
+        out["trials"][1][0]["state"] = "skipped"
+        table = judge.load_steps({"16 s, full speed": out})
+        self.assertEqual(table["cells"]["read"]["16 s, full speed"]["xruns"], [0])
+        self.assertEqual(table["cells"]["read"]["16 s, full speed"]["not_done"], ["failed", "skipped"])
+        self.assertIn("1 failed", table["text"])
+
+    def load_gaps(self, seconds, xruns=(0, 0, 0), gaps=(0.012, 0.015, 0.010), proof=0.501, commit="085a86bb"):
+        return {"slot_seconds": seconds, "tier": "high", "commit": commit, "cpu_limited": False,
+                "proof": {"stall_s": 0.5, "gap_s": proof}, "quiet": {"seconds": 20, "xruns": 0, "gap_s": 0.008},
+                "trials": [{"load_s": 2.0, "xruns": x, "gap_s": g} for x, g in zip(xruns, gaps)]}
+
+    def test_1388_passes_with_no_xrun_at_a_16_s_and_a_60_s_load(self):
+        verdict, what = judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60)])
+        self.assertEqual(verdict, judge.PASSED, what)
+        self.assertEqual(judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60, xruns=(0, 1, 0))])[0],
+                         judge.FAILED)
+        self.assertEqual(judge.load_xruns_1388([self.load_gaps(16)])[0], judge.NOT_YET)  # no 60 s run
+        # a run of the commit before the fix is the contrast, never the verdict
+        before = self.load_gaps(60, xruns=(2, 2, 3), commit="70464358")
+        self.assertEqual(judge.load_xruns_1388([self.load_gaps(16), before])[0], judge.NOT_YET)
+
+    def test_1404_bounds_sclang_s_largest_gap_at_each_load_once_its_measure_saw_a_stall(self):
+        runs = [self.load_gaps(16), self.load_gaps(60), self.load_gaps(300)]
+        verdict, what = judge.load_gap_1404(runs)
+        self.assertEqual(verdict, judge.PASSED, what)
+        late = [self.load_gaps(16), self.load_gaps(60, gaps=(0.01, judge.LOAD_GAP_BOUND_S + 0.01, 0.01)),
+                self.load_gaps(300)]
+        self.assertEqual(judge.load_gap_1404(late)[0], judge.FAILED)
+        blind = [self.load_gaps(16, proof=0.05), self.load_gaps(60), self.load_gaps(300)]
+        self.assertEqual(judge.load_gap_1404(blind)[0], judge.NOT_YET)  # the ticker missed a 0.5 s stall
+        self.assertEqual(judge.load_gap_1404(runs[:2])[0], judge.NOT_YET)  # no 300 s load
+
+    def test_the_load_steps_probe_reads_only_files_it_found_and_fails_on_a_server_failure(self):
+        with open(os.path.join(HERE, "load-steps.scd"), encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertNotIn("snapshot.path", text)  # the snapshot's name, no file (#1408)
+        steps = text[text.index("~loadSteps[\\steps] = ("):text.index("~loadSteps[\\run]")]
+        bodies = re.split(r"\n    (\w+): \{", steps)
+        named = dict(zip(bodies[1::2], bodies[2::2]))
+        for step in ("read", "readL", "readChannel"):
+            self.assertIn("~loadSteps[\\needFiles]", named[step], step)
+            self.assertIn("~loadSteps[\\serverReads]", named[step], step)
+        self.assertIn("splitLoadSnapshot", named["split"])
+        self.assertEqual(section1388.ORDER.count("split"), 1)
+        self.assertNotIn("RIG_SCRATCH", text)  # scratchDir is the engine's public getter
 
     def test_sclang_s_socket_buffer_is_read_from_ss(self):
         text = ("UNCONN 0 0 0.0.0.0:57120 0.0.0.0:* users:((\"sclang\",pid=2783,fd=9))\n"
@@ -2578,6 +2630,197 @@ class Counting(unittest.TestCase):
             section17.counting_off(Rig)
         self.assertEqual(Rig.device.lua_sent, [section17.LUA_COUNT_OFF])
         self.assertIsNone(Rig.counting)
+
+    def test_the_counts_by_name_are_read_from_each_side_s_line(self):
+        # each side names the commands it counted in the span: matron's
+        # print and sclang's post, `name=count` joined by spaces
+        self.assertEqual(section17.parse_names("x\nrig-names-lua voiceOn=7 setGrainParam=120\nrig-read\n",
+                                               "rig-names-lua"), {"voiceOn": 7, "setGrainParam": 120})
+        self.assertEqual(section17.parse_names("rig-names-sc \n", "rig-names-sc"), {})
+        self.assertIsNone(section17.parse_names("rig-names-sc nil", "rig-names-lua"))
+
+    def test_the_lost_commands_are_named_from_both_sides_counts(self):
+        counts = {"lua_sent": 130, "sclang_received": 121,
+                  "lua_names": {"voiceOn": 7, "setGrainParam": 120, "loadBuffer": 3},
+                  "sclang_names": {"voiceOn": 7, "setGrainParam": 111, "loadBuffer": 3}}
+        self.assertEqual(section17.names_lost(counts), {"setGrainParam": 9})
+        # a name only sclang heard (sent around matron's count) is told as a negative
+        counts["sclang_names"]["checkCommands"] = 2
+        self.assertEqual(section17.names_lost(counts), {"setGrainParam": 9, "checkCommands": -2})
+        self.assertEqual(section17.names_lost({"lua_sent": 1, "sclang_received": 1}), None)
+
+    def test_the_counting_hooks_count_by_name_and_zero_and_read_the_names_in_band(self):
+        self.assertIn("_norns.rig_names", section17.LUA_COUNT_ON)
+        self.assertIn("_norns.rig_names = {}", section17.LUA_ZERO)
+        self.assertLess(section17.LUA_ZERO.index("/rig/zero"), section17.LUA_ZERO.index("_norns.rig_names = {}"))
+        self.assertIn("rig-names-lua", section17.LUA_READ)
+        self.assertLess(section17.LUA_READ.index("/rig/read/"), section17.LUA_READ.index("rig-names-lua"))
+        self.assertIn("~rigNamesAt = ~rigPaths.copy", section17.SC_COUNT_ON)
+        self.assertIn("~rigPaths = nil", section17.SC_COUNT_OFF)
+
+    def test_sclang_s_hook_counts_a_path_it_has_seen_with_one_lookup(self):
+        # the hook runs for every message sclang receives, the server's
+        # replies too: a string made per message slowed sclang enough to lose
+        # more commands with the hooks on (1391/hook-cost.json)
+        fast = section17.SC_COUNT_ON[section17.SC_COUNT_ON.index("~rigCount = ~rigCount ??"):]
+        fast = fast[:fast.index("{ s = ")]
+        self.assertIn("if (c.notNil) { ~rigPaths[p] = c + 1 }", fast)
+        self.assertNotIn("asString", fast)
+        self.assertNotIn("beginsWith", fast)
+
+
+class Gate1391(unittest.TestCase):
+    """#1391's device check: the gate's counts, repairs and the engine's
+    voices against Lua's."""
+
+    def test_each_side_s_voices_are_read_from_its_line(self):
+        lua = section1391.parse_voices("x\nrig-voices-lua 0,0,1 1,2,0\n", "rig-voices-lua")
+        self.assertEqual(lua, [{"source": 0, "type": 0, "running": 1}, {"source": 1, "type": 2, "running": 0}])
+        sc = section1391.parse_voices("rig-voices-sc 0,0,1,1 1,2,0,0", "rig-voices-sc")
+        self.assertEqual(sc[0], {"source": 0, "type": 0, "running": 1, "voice_synth": 1})
+        self.assertIsNone(section1391.parse_voices("nothing", "rig-voices-sc"))
+
+    def lua_and_engine(self, engine_source=0, engine_running=1, voice_synth=1):
+        lua = [{"source": 0, "type": 0, "running": 1}]
+        engine = [{"source": engine_source, "type": 0, "running": engine_running, "voice_synth": voice_synth}]
+        return lua, engine
+
+    def test_a_voice_differs_only_when_it_differs_in_every_read(self):
+        same = self.lua_and_engine()
+        wrong = self.lua_and_engine(engine_source=1, voice_synth=0)
+        self.assertEqual(section1391.voice_mismatches([same, same]), [])
+        # a read taken while a command was in flight differs once: not a mismatch
+        self.assertEqual(section1391.voice_mismatches([wrong, same]), [])
+        # on a buffer in the engine while Lua shows its synth: the source and the missing voice synth
+        self.assertEqual(section1391.voice_mismatches([wrong, wrong]),
+                         [{"voice": 1, "field": "source", "lua": 0, "engine": 1},
+                          {"voice": 1, "field": "voice_synth", "lua": 1, "engine": 0}])
+        # a running synth-source voice with no voice synth (#1391's silent voice)
+        silent = self.lua_and_engine(voice_synth=0)
+        self.assertEqual(section1391.voice_mismatches([silent, silent]),
+                         [{"voice": 1, "field": "voice_synth", "lua": 1, "engine": 0}])
+        self.assertEqual(section1391.voice_mismatches([]), [{"voice": None, "field": "no read", "lua": None,
+                                                              "engine": None}])
+
+    def proof(self, paced_sc=600, unpaced_sc=3301, gate_lost=2699, df20=2699):
+        return {"paced": {"command": "setMasterDrift", "n": 600,
+                          "counts": {"lua_sent": 601, "sclang_received": 600 + (paced_sc == 600),
+                                     "lua_names": {"setMasterDrift": 600, "checkCommands": 1},
+                                     "sclang_names": {"setMasterDrift": paced_sc, "checkCommands": 1}}},
+                "unpaced": {"command": "setMasterDrift", "n": 6000,
+                            "counts": {"lua_sent": 6000, "sclang_received": unpaced_sc,
+                                       "lua_names": {"setMasterDrift": 6000},
+                                       "sclang_names": {"setMasterDrift": unpaced_sc}},
+                            "gate_lost": gate_lost, "df20_rise": df20}}
+
+    def test_the_counts_are_proven_on_a_known_burst_and_a_lossy_one(self):
+        ok, text = judge.count_proof(self.proof())
+        self.assertTrue(ok, text)
+        self.assertIn("2699", text)
+        self.assertFalse(judge.count_proof(self.proof(paced_sc=599))[0])  # a paced burst miscounted
+        self.assertFalse(judge.count_proof(self.proof(unpaced_sc=6000, gate_lost=0, df20=0))[0])  # nothing lost: no proof
+        self.assertFalse(judge.count_proof(self.proof(gate_lost=2650))[0])  # the engine's own count disagrees
+        self.assertFalse(judge.count_proof(self.proof(df20=10))[0])  # the socket dropped fewer than were lost
+        self.assertFalse(judge.count_proof(None)[0])
+
+    def event(self, name, lost=0, repairs=0, mismatches=()):
+        return {"event": name, "lua_sent": 500, "sclang_received": 500 - lost, "repairs": repairs,
+                "mismatches": list(mismatches), "seconds": 1.0,
+                "lua_names": {"setGrainParam": 500}, "sclang_names": {"setGrainParam": 500 - lost}}
+
+    def gated(self, **changes):
+        events = [self.event(name) for name in judge.GATE_EVENTS]
+        for name, change in changes.items():
+            events = [self.event(e["event"], **change) if e["event"] == name else e for e in events]
+        return {"events": events}
+
+    def unpaced(self, lost=300, repairs=4, mismatches_3s=()):
+        return {"events": [dict(self.event("set load (cuts)", lost=lost, repairs=repairs),
+                                mismatches_3s=list(mismatches_3s))]}
+
+    def test_1391_passes_with_nothing_lost_no_repair_and_the_engine_s_voices_lua_s(self):
+        verdict, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced())
+        self.assertEqual(verdict, judge.PASSED, what)
+
+    def test_1391_fails_on_a_loss_a_repair_or_a_differing_voice_with_the_gate_on(self):
+        wrong = {"voice": 3, "field": "source", "lua": 0, "engine": 1}
+        for change in ({"lost": 2}, {"repairs": 1}, {"mismatches": [wrong]}):
+            verdict, what = judge.gate_1391(self.proof(), self.gated(**{"set load (cuts)": change}), self.unpaced())
+            self.assertEqual(verdict, judge.FAILED, (change, what))
+
+    def silent(self, unseen=(), differing=()):
+        wrong = [{"voice": v, "field": "running", "lua": 1, "engine": 0} for v in sorted(set(unseen) | set(differing))]
+        return {"window": 100000, "trials": [{"gaps": [0, 0, 0, 20, 30, 40, 50, 0, 0], "repairs": 2,
+                                              "mismatches": wrong, "unseen": list(unseen)}]}
+
+    def test_1391_fails_on_a_voice_the_check_cannot_see_and_tells_every_part_when_it_fails(self):
+        raw = {"windows": [{"window": 50, "events": [self.event("set load (cuts)", lost=3)]}]}
+        lateness = {"text": "the latest hit 108 ms"}
+        self.assertEqual(judge.gate_1391(self.proof(), self.gated(), self.unpaced(), silent=self.silent())[0],
+                         judge.PASSED)
+        verdict, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced(), raw=raw, lateness=lateness,
+                                        silent=self.silent(unseen=[2]))
+        self.assertEqual(verdict, judge.FAILED, what)
+        self.assertIn("voice 2", what)
+        # a voice that lost commands and was repaired, still differing after the settle, fails too
+        verdict, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced(), silent=self.silent(differing=[5]))
+        self.assertEqual(verdict, judge.FAILED, what)
+        self.assertIn("voice 5", what)
+        verdict, what = judge.gate_1391(self.proof(), self.gated(**{"set load (cuts)": {"lost": 2}}), self.unpaced(),
+                                        raw=raw, lateness=lateness)
+        self.assertEqual(verdict, judge.FAILED)
+        for told in ("108 ms", "at 50 a window", "unpaced:"):
+            self.assertIn(told, what)
+
+    def test_1391_is_not_yet_without_its_proof_its_events_or_its_unpaced_run(self):
+        self.assertEqual(judge.gate_1391(self.proof(paced_sc=599), self.gated(), self.unpaced())[0], judge.NOT_YET)
+        short = {"events": self.gated()["events"][:2]}
+        self.assertEqual(judge.gate_1391(self.proof(), short, self.unpaced())[0], judge.NOT_YET)
+        self.assertEqual(judge.gate_1391(self.proof(), self.gated(), None)[0], judge.NOT_YET)
+        # an unpaced run that lost nothing shows no repair
+        self.assertEqual(judge.gate_1391(self.proof(), self.gated(), self.unpaced(lost=0, repairs=0))[0], judge.NOT_YET)
+
+    def test_a_hit_s_lateness_is_read_against_the_grid_of_the_hits_before_the_mark(self):
+        period, phase = 0.125, 0.03
+        before = [phase + k * period + jitter for k, jitter in zip(range(40), [0.001, -0.001, 0.002, 0.0] * 10)]
+        mark = before[-1] + 0.05
+        # the burst holds the next two steps' hits back 40 and 20 ms, then the grid again
+        after = [mark + 0.075 + 0.04, mark + 0.075 + period + 0.02, mark + 0.075 + 2 * period]
+        out = section1391.hit_lateness(before + after, mark, period)
+        self.assertAlmostEqual(out["max_late_s"], 0.04, delta=0.002)  # within the grid's own jitter
+        self.assertLessEqual(out["baseline_spread_s"], 0.0031)
+        self.assertEqual(out["hits_after"], 3)
+        self.assertIsNone(section1391.hit_lateness(after, mark, period))  # no grid before the mark
+
+    def test_a_silent_voice_is_unseen_when_its_own_bucket_lost_nothing(self):
+        before = ([10, 10, 10, 10, 10, 10, 10, 5, 0], [10, 10, 10, 10, 10, 10, 10, 5, 0])
+        after = ([30, 30, 30, 30, 30, 30, 30, 6, 0], [30, 30, 29, 10, 30, 30, 30, 6, 0])
+        gaps = section1391.bucket_gaps(before, after)
+        self.assertEqual(gaps, [0, 0, 1, 20, 0, 0, 0, 0, 0])
+        wrong = [{"voice": 2, "field": "running", "lua": 1, "engine": 0},
+                 {"voice": 2, "field": "voice_synth", "lua": 1, "engine": 0},
+                 {"voice": 3, "field": "running", "lua": 1, "engine": 0},
+                 {"voice": 4, "field": "source", "lua": 0, "engine": 1}]
+        # voice 2 lost none of its commands: the check cannot see it; 3 and 4 lost some
+        self.assertEqual(section1391.unseen_voices(gaps, wrong), [2])
+        self.assertEqual(section1391.unseen_voices(gaps, []), [])
+
+    def test_the_lateness_bursts_fall_at_phases_spread_over_a_step(self):
+        # the sequencer's steps keep their own anchor, so no sync lands a
+        # burst just before one: the bursts' phases cover the step instead
+        period = 0.25
+        sleeps = section1391.burst_phases(period, 8)
+        self.assertEqual(len(sleeps), 8)
+        self.assertTrue(all(0 <= s < period for s in sleeps))
+        gaps = sorted(sleeps) + [sorted(sleeps)[0] + period]
+        self.assertLessEqual(max(b - a for a, b in zip(gaps, gaps[1:])), period / 8 + 1e-4)  # sleeps rounded to 0.1 ms
+        self.assertEqual(len(section1391.burst_phases(period, 1)), 1)
+
+    def test_1391_fails_when_the_unpaced_run_s_loss_is_not_repaired_in_time(self):
+        wrong = {"voice": 2, "field": "running", "lua": 1, "engine": 0}
+        self.assertEqual(judge.gate_1391(self.proof(), self.gated(), self.unpaced(repairs=0))[0], judge.FAILED)
+        self.assertEqual(judge.gate_1391(self.proof(), self.gated(), self.unpaced(mismatches_3s=[wrong]))[0],
+                         judge.FAILED)
 
 
 class DeviceFiles(unittest.TestCase):

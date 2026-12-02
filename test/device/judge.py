@@ -558,18 +558,24 @@ def load_steps(outs):
     nothing: the median is the trial's background, which at 600 MHz swings
     from trial to trial far more than one quiet reading before the trials
     shows). A step costs in a condition when its median excess reaches
-    COSTLY_EXCESS and half the median of the trials' medians. Returns
-    {cells, costly, medians, text}."""
+    COSTLY_EXCESS and half the median of the trials' medians. A step that
+    did not run (state failed, skipped or timeout: #1408's reads of a
+    missing file) adds no xruns to its cell and is named in its row.
+    Returns {cells, costly, medians, text}."""
     cells, costly, steps, medians = {}, {}, [], {}
     for condition, out in outs.items():
         for rows in out.get("trials") or []:
-            counts = sorted(row["xruns"] for row in rows)
+            ran = [row for row in rows if row.get("state", "done") == "done"]
+            counts = sorted(row["xruns"] for row in ran)
             median = counts[len(counts) // 2] if counts else 0
             medians.setdefault(condition, []).append(median)
             for row in rows:
                 if row["step"] not in steps:
                     steps.append(row["step"])
                 cell = cells.setdefault(row["step"], {}).setdefault(condition, {"xruns": [], "excess": []})
+                if row.get("state", "done") != "done":
+                    cell.setdefault("not_done", []).append(row["state"])
+                    continue
                 cell["xruns"].append(row["xruns"])
                 cell["excess"].append(row["xruns"] - median)
     for step in steps:
@@ -584,10 +590,80 @@ def load_steps(outs):
         row = []
         for condition in outs:
             cell = cells[step].get(condition)
-            row.append("%s (%s)" % (", ".join(str(x) for x in cell["xruns"]),
-                                    ", ".join("%+d" % x for x in cell["excess"])) if cell else "")
+            text = "%s (%s)" % (", ".join(str(x) for x in cell["xruns"]),
+                                ", ".join("%+d" % x for x in cell["excess"])) if cell else ""
+            if cell and cell.get("not_done"):
+                text += "; " + ", ".join("%d %s" % (cell["not_done"].count(s), s) for s in sorted(set(cell["not_done"])))
+            row.append(text)
         lines.append("| %s | %s |" % (step, " | ".join(row)))
     return {"cells": cells, "costly": costly, "medians": medians, "text": "\n".join(lines)}
+
+
+# #1388 and #1404 after the fix (section1388.load_gaps): each load's xruns
+# and sclang's largest gap (a 1 ms ticker in sclang) while voices play
+FIX_1388_COMMIT = "085a86bb"  # landing 11 (#1403): the commit a run must hold to judge the fix
+LOAD_GAP_BOUND_S = 0.1  # GAP_BOUND_MS's felt wait: sclang serving no command longer than this at a load is felt
+STALL_SEEN = 0.8  # the ticker's proof: an injected stall of sclang reads at least this share of its length
+
+
+def fixed_runs(runs):
+    """The load_gaps runs of the fixed commit (or a later one, not the
+    commit before the fix), by slot length."""
+    out = {}
+    for run in runs:
+        if run.get("commit") and run["commit"].startswith("70464358"):
+            continue
+        out[int(run["slot_seconds"])] = run
+    return out
+
+
+def load_xruns_1388(runs):
+    """#1388: 0 xruns at every load of a 16 s and a 60 s slot with voices
+    playing, on the fixed commit (a run of the commit before the fix is
+    the contrast, told)."""
+    by_length = fixed_runs(runs)
+    parts = ["%d s slots: %s xruns at the loads (%s in a quiet %d s)" % (
+        length, [t["xruns"] for t in run["trials"]], run["quiet"]["xruns"], run["quiet"]["seconds"])
+        for length, run in sorted(by_length.items())]
+    before = ["before the fix (70464358), %s s slots: %s" % (run["slot_seconds"], [t["xruns"] for t in run["trials"]])
+              for run in runs if (run.get("commit") or "").startswith("70464358")]
+    what = "; ".join(parts + before)
+    if any(t["xruns"] for length in (16, 60) if length in by_length for t in by_length[length]["trials"]):
+        return FAILED, what
+    if 16 not in by_length or 60 not in by_length:
+        return NOT_YET, "not measured at %s s slots; %s" % (
+            " and ".join(str(n) for n in (16, 60) if n not in by_length), what)
+    return PASSED, what
+
+
+def load_gap_1404(runs):
+    """#1404: the largest stretch sclang serves no command during a 16 s,
+    60 s and 300 s load is under LOAD_GAP_BOUND_S, on the fixed commit,
+    once the ticker read an injected stall (STALL_SEEN) in each run; the
+    quiet gap and the commit before the fix's figures told."""
+    by_length = fixed_runs(runs)
+    parts, problems, blind = [], [], []
+    for length, run in sorted(by_length.items()):
+        gaps = [t["gap_s"] for t in run["trials"]]
+        parts.append("%d s: largest gaps %s ms (quiet %s ms; a %s s stall read %s s)" % (
+            length, [round(g * 1000, 1) for g in gaps], round(run["quiet"]["gap_s"] * 1000, 1),
+            run["proof"]["stall_s"], run["proof"]["gap_s"]))
+        if run["proof"]["gap_s"] < STALL_SEEN * run["proof"]["stall_s"]:
+            blind.append("%d s" % length)
+        elif max(gaps) >= LOAD_GAP_BOUND_S:
+            problems.append("%d s: sclang served no command for %.0f ms (bound %.0f ms)" % (
+                length, max(gaps) * 1000, LOAD_GAP_BOUND_S * 1000))
+    parts += ["before the fix (70464358), %s s: %s ms" % (run["slot_seconds"], [round(t["gap_s"] * 1000, 1)
+                                                                              for t in run["trials"]])
+              for run in runs if (run.get("commit") or "").startswith("70464358")]
+    what = "; ".join(parts)
+    if problems:
+        return FAILED, "; ".join(problems) + ". " + what
+    missing = [str(n) for n in (16, 60, 300) if n not in by_length]
+    if blind or missing:
+        return NOT_YET, "%s%s%s" % ("the ticker missed its stall at %s; " % ", ".join(blind) if blind else "",
+                                    "not measured at %s s; " % ", ".join(missing) if missing else "", what)
+    return PASSED, what
 
 
 INPUT_TONE_HZ = 440.0
@@ -1299,3 +1375,117 @@ def filter_sends(out):
         return NOT_YET, "judged: %s; not yet: %s; told: %s" % ("; ".join(judged), "; ".join(pending),
                                                                 "; ".join(parts[len(judged):]))
     return PASSED, what
+
+
+# #1391: the engine gate on the device. The events its gate-on run must
+# hold (section1391.gated), each by its label
+GATE_EVENTS = ("set load (cuts)", "set load (tide)", "fast source switches", "all seven at once")
+
+
+def counts_lost(counts):
+    """Lua's sent less sclang's received, or None when either is unread."""
+    if not counts or counts.get("lua_sent") is None or counts.get("sclang_received") is None:
+        return None
+    return counts["lua_sent"] - counts["sclang_received"]
+
+
+def count_proof(proof):
+    """The in-band counts proven under the gate (section1391.count_proof):
+    a paced burst of one command counted exactly by name on both sides,
+    and an unpaced burst with the checks off that loses commands, the
+    rig's loss equal to the gate's counts less the engine's own and no
+    more than the datagrams the socket dropped. Returns (proved, text)."""
+    if not proof or not proof.get("paced") or not proof.get("unpaced"):
+        return False, "no count proof"
+    problems = []
+    paced, unpaced = proof["paced"], proof["unpaced"]
+    counts, name = paced["counts"] or {}, paced["command"]
+    sent = (counts.get("lua_names") or {}).get(name)
+    heard = (counts.get("sclang_names") or {}).get(name)
+    if not (sent == heard == paced["n"]) or counts_lost(counts) != 0:
+        problems.append("a paced burst of %d %s counted %s sent, %s received (%s and %s in all)" % (
+            paced["n"], name, sent, heard, counts.get("lua_sent"), counts.get("sclang_received")))
+    lost = counts_lost(unpaced["counts"])
+    if not lost:
+        problems.append("the unpaced burst lost %s: the counts were not shown seeing a loss" % lost)
+    elif lost != unpaced["gate_lost"] or unpaced["df20_rise"] < lost:
+        problems.append("the unpaced burst's loss %d against the gate's counts less the engine's %s and the "
+                        "socket's drops %s" % (lost, unpaced["gate_lost"], unpaced["df20_rise"]))
+    text = ("a paced burst of %d %s counted %s on both sides; an unpaced burst of %d with the checks off lost %s by "
+            "the in-band counts, %s by the gate's counts less the engine's, %s datagrams dropped at sclang's socket"
+            % (paced["n"], name, heard, unpaced["n"], lost, unpaced["gate_lost"], unpaced["df20_rise"]))
+    return not problems, ("; ".join(problems) + ". " + text) if problems else text
+
+
+def gate_event_text(event):
+    return "%s: %s of %s lost, %s repairs, %d voices differing" % (
+        event["event"], counts_lost(event), event.get("lua_sent"), event.get("repairs"),
+        len(event.get("mismatches") or []))
+
+
+def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None):
+    """#1391 on the device: with the counts proven (count_proof), each of
+    GATE_EVENTS with the gate and its checks on loses nothing by the
+    in-band counts, needs no repair and leaves the engine's voices as
+    Lua's; the unpaced run (the gate's window opened) loses commands, the
+    checks repair them (repairs above 0) and the engine's voices are Lua's
+    3 s after; and no trial of `silent` (section1391.silent_voices) leaves
+    a voice differing after its settle (those that lost none of their own
+    commands, which the check cannot see, named apart). The raw loss with the checks off (`raw`) and a hit's
+    lateness behind a recall (`lateness`) are told, not judged; every part
+    is told whatever the verdict."""
+    proved, proof_text = count_proof(proof)
+    told = []
+    for row in (raw or {}).get("windows", []):
+        told.append("checks off at %s a window: %s" % (row["window"], ", ".join(
+            "%s %s of %s lost in %.2f s" % (e["event"], counts_lost(e), e.get("lua_sent"), e.get("seconds") or 0)
+            for e in row["events"])))
+    if lateness:
+        told.append("a step's hit behind a seven-voice recall: %s" % lateness.get("text"))
+    if not proved:
+        return NOT_YET, "the counts are not proven: " + proof_text
+    events = {e["event"]: e for e in (gated or {}).get("events", [])}
+    missing = [name for name in GATE_EVENTS if name not in events]
+    if missing:
+        return NOT_YET, "not run with the gate on: %s; %s" % (", ".join(missing), "; ".join(
+            gate_event_text(events[name]) for name in GATE_EVENTS if name in events))
+    problems = []
+    for name in GATE_EVENTS:
+        event = events[name]
+        if counts_lost(event) is None:
+            problems.append("%s: counts unread" % name)
+        elif counts_lost(event):
+            problems.append("%s: %d commands lost" % (name, counts_lost(event)))
+        if event.get("repairs"):
+            problems.append("%s: %d repairs" % (name, event["repairs"]))
+        if event.get("mismatches"):
+            problems.append("%s: the engine's voices differ from Lua's: %s" % (name, event["mismatches"]))
+    texts = ["with the gate on: " + "; ".join(gate_event_text(events[name]) for name in GATE_EVENTS)]
+    unpaced_lost = unpaced_repairs = 0
+    if unpaced and unpaced.get("events"):
+        unpaced_lost = sum(counts_lost(e) or 0 for e in unpaced["events"])
+        unpaced_repairs = sum(e.get("repairs") or 0 for e in unpaced["events"])
+        unpaced_wrong = [m for e in unpaced["events"] for m in e.get("mismatches_3s") or []]
+        texts.append("unpaced: %d commands lost, %d repairs, %d voices differing 3 s after%s" % (
+            unpaced_lost, unpaced_repairs, len(unpaced_wrong), " %s" % unpaced_wrong if unpaced_wrong else ""))
+        if unpaced_lost and (not unpaced_repairs or unpaced_wrong):
+            problems.append("the checks did not repair the unpaced run's loss in 3 s")
+    if silent and silent.get("trials"):
+        differing = [sorted({m["voice"] for m in t["mismatches"]}) for t in silent["trials"]]
+        texts.append("window %s, all seven at once %d times: voices differing after the settle %s, of them with "
+                     "none of their own commands lost %s (the buckets' losses %s, repairs %s)" % (
+                         silent["window"], len(differing), differing, [t["unseen"] for t in silent["trials"]],
+                         [t["gaps"][:7] for t in silent["trials"]], [t["repairs"] for t in silent["trials"]]))
+        for index, (voices, trial) in enumerate(zip(differing, silent["trials"])):
+            if voices:
+                problems.append("trial %d of all seven at once: %s held otherwise by the engine after the settle%s" % (
+                    index + 1, ", ".join("voice %d" % v for v in voices),
+                    " (%s lost none of its own commands, which the check cannot see)" % ", ".join(
+                        "voice %d" % v for v in trial["unseen"]) if trial["unseen"] else ""))
+    if problems:
+        return FAILED, "; ".join(problems) + ". " + "; ".join(texts + [proof_text] + told)
+    if not unpaced or not unpaced.get("events"):
+        return NOT_YET, "the unpaced run (the repairs) not made; " + "; ".join(texts)
+    if not unpaced_lost:
+        return NOT_YET, "the unpaced run lost nothing, so no repair was shown; " + "; ".join(texts)
+    return PASSED, "; ".join(texts + [proof_text] + told)

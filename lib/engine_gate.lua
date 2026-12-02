@@ -100,8 +100,8 @@ return function(S)
     return math.floor(now / GATE.window_seconds + GATE.window_tolerance)
   end
 
-  -- For the device rig (the notes' "On a device"): the burst, the refill
-  -- and whether checks run, set at run time; from ENGINE_GATE at each load
+  -- Run-time gate settings for the device rig (test/device/section1391.py).
+  -- Each script load takes its initial values from ENGINE_GATE.
   M.settings = {commands_per_window = GATE.commands_per_window, refill_per_window = GATE.refill_per_window,
     checks = GATE.checks}
 
