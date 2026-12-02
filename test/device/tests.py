@@ -1504,7 +1504,15 @@ class Judges(unittest.TestCase):
         self.assertEqual(judge.tour_stop(dict(out, loaded_sets=["tide"]))[0], judge.FAILED)  # another set
         wrong_scene = dict(out, after_load_scene={"scene": "1", "fading": "false", "name": "drift"})
         self.assertEqual(judge.tour_stop(wrong_scene)[0], judge.FAILED)  # scene 1 of another set
-        self.assertEqual(judge.tour_stop(dict(out, first_scene_name=None))[0], judge.FAILED)
+        # a check not made (the name unread, the console's lines not saved) is NOT YET, never FAILED
+        for change in ({"first_scene_name": None}, {"loaded_sets": None}):
+            unread = dict(out, **change)
+            if "loaded_sets" in change:
+                del unread["loaded_sets"]
+            verdict, what = judge.tour_stop(unread)
+            self.assertEqual(verdict, judge.NOT_YET, (change, what))
+            self.assertIn("rerun `step tour_stop`", what)
+        self.assertEqual(judge.tour_stop(dict(out, first_scene_name=None, loaded_sets=["tide"]))[0], judge.FAILED)
 
     def test_17_2_finds_cuts_in_setup_s_list_by_its_key(self):
         reply = "rig-set 1 chime\nrig-set 2 mirror\nrig-set 3 tide\nrig-set 4 cuts\n"
@@ -1526,7 +1534,11 @@ class Judges(unittest.TestCase):
         self.assertEqual(judge.restore(out)[0], "PASSED")
         self.assertEqual(judge.restore(dict(out, sums_restored={"scenes.data": "zz", "buffers.data": "bb"}))[0],
                          "FAILED")
-        self.assertEqual(judge.restore(dict(out, sums_set_aside=None))[0], "FAILED")
+        # the checksums before set-aside not recorded: nothing compared, so NOT YET with what to rerun
+        verdict, what = judge.restore(dict(out, sums_set_aside=None))
+        self.assertEqual(verdict, judge.NOT_YET, what)
+        self.assertIn("rerun `step first_run`", what)
+        self.assertEqual(judge.restore(dict(out, sums_set_aside=None, kept_left=["x"]))[0], judge.FAILED)
 
     def each_set_out(self):
         scene = {"silent": False, "rms_db": [-20.0, -21.0], "peak_db": [-9.5, -10.0], "flat_tops": [0, 0],
@@ -1541,12 +1553,48 @@ class Judges(unittest.TestCase):
 
     def test_17_4_fails_unless_each_set_was_loaded_and_ends_on_its_own_first_scene(self):
         self.assertNotEqual(judge.each_set({"Pi 4": self.each_set_out()})["17.4"][0], judge.FAILED)
-        for change in ({"console": []}, {"ends_on": {"scene": "1", "name": "cuts one"}}, {"first_scene_name": None}):
+        for change in ({"console": []}, {"ends_on": {"scene": "1", "name": "cuts one"}}):
             out = self.each_set_out()
             out["mirror"] = dict(out["mirror"], **change)
             verdict, what = judge.each_set({"Pi 4": out})["17.4"]
             self.assertEqual(verdict, judge.FAILED, change)
             self.assertIn("mirror", what)
+
+    def test_17_4_from_evidence_older_than_a_field_it_reads_is_not_yet(self):
+        # a check not made (a field the evidence predates, or a name not read) is NOT YET with what to rerun,
+        # as 3.4's lengths before the reload are; a fault the same evidence does show still fails
+        for key, value in (("first_scene_name", None), ("first_scene_name", "drop"), ("console", "drop"),
+                           ("patterns_on", "drop")):
+            out = self.each_set_out()
+            entry = dict(out["mirror"])
+            if value == "drop":
+                del entry[key]
+            else:
+                entry[key] = value
+            out["mirror"] = entry
+            verdict, what = judge.each_set({"Pi 4": out, "CM3 proxy": self.cm3_out()})["17.4"]
+            self.assertEqual(verdict, judge.NOT_YET, (key, value, what))
+            self.assertIn("rerun `step each_set`", what)
+            self.assertIn("mirror", what)
+            out["tide"] = dict(out["tide"], ends_on={"scene": "2", "name": "x"})
+            self.assertEqual(judge.each_set({"Pi 4": out, "CM3 proxy": self.cm3_out()})["17.4"][0], judge.FAILED)
+        out = self.each_set_out()
+        out["cuts"] = {k: v for k, v in out["cuts"].items() if k != "install"}
+        self.assertEqual(judge.each_set({"Pi 4": out, "CM3 proxy": self.cm3_out()})["17.4"][0], judge.NOT_YET)
+        for key in ("freeze_modes_hold", "tier"):
+            cm3 = self.cm3_out()
+            cm3["mirror"] = {k: v for k, v in cm3["mirror"].items() if k != key}
+            verdict, what = judge.each_set({"Pi 4": self.each_set_out(), "CM3 proxy": cm3})["17.4"]
+            self.assertEqual(verdict, judge.NOT_YET, (key, what))
+        self.assertEqual(judge.each_set({"Pi 4": self.each_set_out(), "CM3 proxy": self.cm3_out()})["17.4"][0],
+                         judge.PROXY)
+
+    def cm3_out(self):
+        out = self.each_set_out()
+        for key in out:
+            out[key] = dict(out[key], tier="standard", cpu_limited=True, refused=[])
+        out["mirror"]["freeze_modes_hold"] = True
+        return out
 
     def test_judge_each_set_judges_again_from_every_tier_s_saved_file(self):
         import tempfile
