@@ -11,8 +11,8 @@ and whose output comes back as text messages. This client makes the
 handshake, sends one text frame and prints every text frame that comes
 back within --wait seconds (2 by default), or until a whole line (its
 newline come) starting with --until's text has come (exit 3 when it never
-does). Python's standard
-library only.
+does). A refused connection (nothing listens on the port: the service is
+down or not yet up) exits 4 with one line. Python's standard library only.
 
 matron reads a line at a time (4096 bytes at most) and runs each line that
 parses alone, as maiden's REPL does: Lua text is sent with a newline after
@@ -40,6 +40,7 @@ FILE_CHUNK_BYTES = 900
 LUA_END, SC_END = "\n", "\x1b"
 OPCODE_TEXT, OPCODE_CLOSE, OPCODE_PING, OPCODE_PONG = 0x1, 0x8, 0x9, 0xA
 UNTIL_MISSED = 3  # the exit status when --until's line never came
+REFUSED = 4  # the exit status when the connection was refused
 
 
 def lua_string(data):
@@ -183,7 +184,11 @@ def main():
         text = args.text
     text += LUA_END if args.language == "lua" else SC_END
 
-    sock = socket.create_connection((args.host, args.port), timeout=CONNECT_SECONDS)
+    try:
+        sock = socket.create_connection((args.host, args.port), timeout=CONNECT_SECONDS)
+    except ConnectionRefusedError:
+        sys.stderr.write("repl.py: %s:%d refused the connection\n" % (args.host, args.port))
+        return REFUSED
     try:
         reader = Buffered(sock, handshake(sock, args.host, args.port))
         send_frame(sock, OPCODE_TEXT, text.encode("utf-8"))
