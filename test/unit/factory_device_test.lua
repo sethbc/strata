@@ -79,6 +79,8 @@ local function fake_device(opts)
     "if [ -f " .. shell_quote(root .. "/ssh-reply-lost-on") .. " ]; then case $command in *\"$(cat "
       .. shell_quote(root .. "/ssh-reply-lost-on") .. ")\"*) ( cd " .. shell_quote(home)
       .. " && /bin/sh -c \"$command\" ) > /dev/null 2>&1; echo 'fake ssh: connection dropped' >&2; exit 255 ;; esac; fi",
+    -- the device's own PATH, when a test gives it one (root/device-path)
+    "[ -f " .. shell_quote(root .. "/device-path") .. " ] && PATH=$(cat " .. shell_quote(root .. "/device-path") .. ")",
     "cd " .. shell_quote(home) .. " && exec /bin/sh -c \"$command\"" }
   write_executable(bin .. "/ssh", ssh)
   local rsync = { "#!/bin/sh", logged[1],
@@ -140,7 +142,9 @@ local function fake_device(opts)
   -- after that (root/started-<unit>) come up root/delay-<name> seconds later
   -- (matron 3, sclang's REPL 5, scsynth's ports 8, its connections to crone
   -- 9; "never": not at all); started on the old JACK, never. The sudo fake
-  -- runs only the systemctl fake
+  -- runs only the systemctl fake, which fails an action root/systemctl-fails
+  -- names, changing nothing; root/sleep-steps, a step a line, replaces each
+  -- sleep's seconds (the last line repeats)
   write_text(root .. "/clock", "1000\n")
   write_text(root .. "/norns.sh", table.concat({
     "state=" .. shell_quote(root),
@@ -165,6 +169,8 @@ local function fake_device(opts)
   write_executable(bin .. "/systemctl", { "#!/bin/sh", logged[1],
     ". " .. shell_quote(root .. "/norns.sh"),
     "action=$1; shift",
+    "[ -f \"$state/systemctl-fails\" ] && [ \"$(cat \"$state/systemctl-fails\")\" = \"$action\" ] && "
+      .. "{ echo \"Failed to $action units: the fake failed\" >&2; exit 1; }",
     "case $action in",
     "  is-active) for unit in \"$@\"; do if [ -f \"$state/started-$unit\" ]; then echo active; else echo inactive; fi; done ;;",
     "  reset-failed) ;;",
@@ -199,6 +205,8 @@ local function fake_device(opts)
     "exec " .. shell_quote(real_tool("date")) .. " \"$@\"" })
   write_executable(bin .. "/sleep", { "#!/bin/sh", logged[1],
     "seconds=${1%%.*}; case $1 in *.*) seconds=$(( ${seconds:-0} + 1 )) ;; esac",
+    "steps=" .. shell_quote(root .. "/sleep-steps"),
+    "if [ -f \"$steps\" ]; then seconds=$(head -n 1 \"$steps\"); [ \"$(wc -l < \"$steps\")\" -gt 1 ] && sed -i 1d \"$steps\"; fi",
     "echo $(( $(cat " .. shell_quote(root .. "/clock") .. ") + seconds )) > " .. shell_quote(root .. "/clock"),
     "exit 0" })
   mkdir(root .. "/workstation-home")
@@ -213,6 +221,17 @@ local function fake_device(opts)
   -- the norns' model: a delay (seconds or "never") or a down status
   -- ("delay-matron", "down-sclang", ...), and the fake clock's seconds
   function device.norns(name, value) write_text(root .. "/" .. name, tostring(value) .. "\n") end
+  -- the device's PATH from now on: a folder of its own holding these tools
+  -- (the fakes', else the workstation's), so a test can leave one out
+  function device.device_tools(tools)
+    local folder = root .. "/device-bin"
+    mkdir(folder)
+    for _, tool in ipairs(tools) do
+      local path = exists(bin .. "/" .. tool) and bin .. "/" .. tool or real_tool(tool)
+      os.execute("ln -sf " .. shell_quote(path) .. " " .. shell_quote(folder .. "/" .. tool))
+    end
+    write_text(root .. "/device-path", folder .. "\n")
+  end
   function device.clock() return tonumber((file_text(root .. "/clock"):gsub("%s+$", ""))) end
   -- the workstation's date from now on, YYYY-MM-DD
   function device.today(date) write_text(root .. "/today", date .. "\n") end
@@ -444,9 +463,13 @@ test("restart exits non-zero within its bound and names what is not up (#1381)",
   device.norns("delay-sclang", "never")
   device.norns("down-sclang", 3)
   device.norns("delay-scsynth", "never")
+  -- three polls, at 1000, 1089 and 1090: the bound's value, 90 s, is what
+  -- ends the wait (89 would end it a poll earlier, 91 a poll later)
+  device.norns("sleep-steps", "89\n1")
   local output, status = device.run({ HOST, "restart" })
   assert_true(status ~= 0, "a restart whose clients never come up fails: " .. output)
-  assert_true(device.clock() >= 1090 and device.clock() <= 1091, "it waited its 90 s, by the fake's clock: " .. device.clock())
+  assert_equal(device.clock(), 1090, "it waited its 90 s, by the fake's clock")
+  assert_equal(#calls_of(device, "jack_lsp"), 3, "three polls")
   assert_equal(#calls_of(device, "ssh"), 1, "in one session")
   assert_true(output:find("matron's REPL (port 5555) refused the connection", 1, true) ~= nil, "matron refused: " .. output)
   assert_true(output:find("sclang's REPL (port 5556) took the connection but did not answer", 1, true) ~= nil,
@@ -456,11 +479,65 @@ test("restart exits non-zero within its bound and names what is not up (#1381)",
   -- only what is missing is named
   local late = fake_device()
   late.norns("delay-connect", "never")
+  late.norns("sleep-steps", "45")
   output, status = late.run({ HOST, "restart" })
   assert_true(status ~= 0, output)
   assert_true(output:find("scsynth's ports are not connected to crone's", 1, true) ~= nil, output)
   assert_true(output:find("port 5555", 1, true) == nil and output:find("port 5556", 1, true) == nil
     and output:find("no JACK client", 1, true) == nil, "only scsynth's connections named: " .. output)
+end)
+
+-- each unit's state after a failed systemctl: "norns-jack: active", ...
+local function names_states(output)
+  for _, unit in ipairs({ "norns-jack", "norns-sclang", "norns-main" }) do
+    if not output:find("  " .. unit:gsub("%-", "%%-") .. ": %a+") then return false end
+  end
+  return true
+end
+
+test("restart says which unit is down when systemctl cannot start them, and asks no REPL (#1381)", function()
+  local device = fake_device()
+  device.norns("systemctl-fails", "start")
+  local output, status = device.run({ HOST, "restart" })
+  assert_true(status ~= 0, output)
+  assert_true(output:find("systemctl could not start norns-jack norns-sclang norns-main", 1, true) ~= nil, output)
+  assert_true(names_states(output) and output:find("norns-jack: inactive", 1, true) ~= nil, "each unit's state: " .. output)
+  assert_equal(#calls_of(device, "python3"), 0, "no REPL asked")
+end)
+
+test("restart still starts the units after a failed stop, says which is down, and fails (#1381)", function()
+  local device = fake_device()
+  device.norns("systemctl-fails", "stop")
+  local output, status = device.run({ HOST, "restart" })
+  assert_true(status ~= 0, "a restart whose stop failed may have restarted nothing: " .. output)
+  assert_true(output:find("systemctl could not stop norns-main norns-sclang norns-jack", 1, true) ~= nil, output)
+  assert_true(names_states(output), "each unit's state: " .. output)
+  assert_true(device.first_call("systemctl [start] [norns-jack] [norns-sclang] [norns-main]") ~= nil,
+    "the start still tried: " .. table.concat(device.calls(), "\n"))
+  -- and the session stays open until the started clients are up
+  assert_true(device.clock() >= 1009, "waited for the clients: " .. device.clock())
+  assert_equal(#calls_of(device, "ssh"), 1, "in one session")
+end)
+
+test("restart refuses, restarting nothing, when the device has no python3 or jack_lsp (#1381)", function()
+  local common = { "sudo", "systemctl", "date", "sleep", "basename", "cat" }
+  for _, missing in ipairs({ "jack_lsp", "python3" }) do
+    local device = fake_device()
+    local tools = { missing == "python3" and "jack_lsp" or "python3" }
+    for _, tool in ipairs(common) do tools[#tools + 1] = tool end
+    device.device_tools(tools)
+    local output, status = device.run({ HOST, "restart" })
+    assert_true(status ~= 0, missing .. " missing: " .. output)
+    assert_true(output:find("the device has no " .. missing .. " to check the restart with; nothing was restarted", 1, true)
+      ~= nil, output)
+    assert_equal(#calls_of(device, "systemctl"), 0, "nothing restarted: " .. table.concat(device.calls(), "\n"))
+  end
+  -- the same tools with both present restart (the refusal is the tool's)
+  local device = fake_device()
+  device.device_tools({ "python3", "jack_lsp", "sudo", "systemctl", "date", "sleep", "basename", "cat",
+    "awk", "grep", "sed", "head", "wc" })
+  local output, status = device.run({ HOST, "restart" })
+  assert_equal(status, 0, output)
 end)
 
 test("a restart that does not restart JACK never comes up on the fake (#1381)", function()
