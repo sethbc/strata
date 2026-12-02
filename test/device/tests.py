@@ -2040,8 +2040,13 @@ class Technique6(unittest.TestCase):
 
     FIXED = "085a86bbb132eb571a1d8d0a02e8b9930fdb6006"
 
-    def load_gaps(self, seconds, xruns=(0, 0, 0), gaps=(0.090, 0.095, 0.085), proof=0.501, commit=FIXED,
-                  decodes=(0.077, 0.078, 0.076), shams=(0, 0, 0), limited=False, file=None):
+    def load_gaps(self, seconds, xruns=None, gaps=None, proof=0.501, commit=FIXED,
+                  decodes=(0.077, 0.078, 0.076), shams=None, limited=False, file=None):
+        # by default as many loads and shams as a pass needs (judge.MIN_LOADS_1388)
+        enough = judge.MIN_LOADS_1388
+        xruns = (0,) * enough if xruns is None else xruns
+        gaps = ((0.090, 0.095, 0.085) * enough)[:len(xruns)] if gaps is None else gaps
+        shams = (0,) * enough if shams is None else shams
         out = {"slot_seconds": seconds, "tier": "standard" if limited else "high", "commit": commit,
                "cpu_limited": limited, "proof": {"stall_s": 0.5, "gap_s": proof},
                "quiet": {"seconds": 20, "xruns": 0, "gap_s": 0.008}, "decodes_s": list(decodes),
@@ -2063,7 +2068,8 @@ class Technique6(unittest.TestCase):
                                                 self.proxy()])[0], judge.FAILED)
         self.assertEqual(judge.load_xruns_1388([self.load_gaps(16), self.proxy()])[0], judge.NOT_YET)  # no 60 s run
         # the shams (every call of a load trial but the load) are the background: an xrun they match is not the load's
-        background = [self.load_gaps(16), self.load_gaps(60, xruns=(0, 1, 0), shams=(1, 0, 0)), self.proxy()]
+        rest = (0,) * (judge.MIN_LOADS_1388 - 2)
+        background = [self.load_gaps(16), self.load_gaps(60, xruns=(0, 1) + rest, shams=(1, 0) + rest), self.proxy()]
         verdict, what = judge.load_xruns_1388(background)
         self.assertEqual(verdict, judge.PASSED, what)
         self.assertIn("shams", what)
@@ -2078,6 +2084,39 @@ class Technique6(unittest.TestCase):
         verdict, what = judge.load_xruns_1388([self.load_gaps(16), before, self.proxy()])
         self.assertEqual(verdict, judge.NOT_YET)
         self.assertIn("before the fix (70464358)", what)
+
+    def test_1388_s_minimum_loads_rule_out_an_xrun_at_one_load_in_ten_at_95_percent(self):
+        import math
+        rate, confidence = judge.LOAD_RATE_RULED_OUT, judge.RULE_OUT_CONFIDENCE
+        self.assertEqual((rate, confidence), (0.1, 0.95))
+        # with none of n loads xrunning, a rate p is ruled out when (1 - p) ** n <= 1 - confidence
+        self.assertEqual(judge.MIN_LOADS_1388, math.ceil(math.log(1 - confidence) / math.log(1 - rate)))
+        self.assertEqual(judge.MIN_LOADS_1388, 29)
+        for name in ("LOAD_RATE_RULED_OUT", "RULE_OUT_CONFIDENCE", "MIN_LOADS_1388"):
+            self.assertIn(name, pinned_thresholds())
+        self.assertAlmostEqual(judge.ruled_out_rate(29), 0.098, places=3)
+
+    def test_1388_and_1404_below_the_minimum_loads_are_not_yet_and_say_how_many_are_held_and_needed(self):
+        short = judge.MIN_LOADS_1388 - 1
+        few = [self.load_gaps(16, xruns=(0,) * short, shams=(0,) * short), self.load_gaps(60), self.load_gaps(300),
+               self.proxy()]
+        for rule in (judge.load_xruns_1388, judge.load_gap_1404):
+            verdict, what = rule(few)
+            self.assertEqual(verdict, judge.NOT_YET, (rule.__name__, what))
+            self.assertIn("%d loads held, %d needed" % (short, judge.MIN_LOADS_1388), what)
+        # three runs of three loads (out2's 10 and 11 included) are short of a pass
+        three = [self.load_gaps(n, xruns=(0, 0, 0), shams=(0, 0, 0)) for n in (16, 60, 300)] + [self.proxy()]
+        self.assertEqual(judge.load_xruns_1388(three)[0], judge.NOT_YET)
+        self.assertEqual(judge.load_gap_1404(three)[0], judge.NOT_YET)
+        # a failure needs only what shows it
+        self.assertEqual(judge.load_xruns_1388([self.load_gaps(16, xruns=(0, 1, 0), shams=(0, 0, 0)),
+                                                self.load_gaps(60), self.proxy()])[0], judge.FAILED)
+        self.assertEqual(judge.load_gap_1404([self.load_gaps(16, xruns=(0,), gaps=(0.5,)), self.load_gaps(60),
+                                              self.load_gaps(300)])[0], judge.FAILED)
+        # at the minimum, a pass, telling what it rules out
+        verdict, what = judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60), self.proxy()])
+        self.assertEqual(verdict, judge.PASSED, what)
+        self.assertIn("rule out an xrun at more than 9.8 % of loads at 95 %", what)
 
     def test_1388_without_the_cm3_proxy_s_figure_is_not_yet_and_says_so(self):
         verdict, what = judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60)])
@@ -2154,7 +2193,8 @@ class Technique6(unittest.TestCase):
         bound = judge.LOAD_GAP_DECODES * 0.077 + judge.LOAD_GAP_SLACK_S
         late = [self.load_gaps(16), self.load_gaps(60, gaps=(0.01, bound + 0.002, 0.01)), self.load_gaps(300)]
         self.assertEqual(judge.load_gap_1404(late)[0], judge.FAILED)
-        near = [self.load_gaps(16), self.load_gaps(60, gaps=(0.01, bound - 0.002, 0.01)), self.load_gaps(300)]
+        near = [self.load_gaps(16), self.load_gaps(60, gaps=(0.01, bound - 0.002) + (0.01,) * (judge.MIN_LOADS_1388 - 2)),
+                self.load_gaps(300)]
         self.assertEqual(judge.load_gap_1404(near)[0], judge.PASSED)
         # a writeback's stall (#1404 before its fix, 0.3 s and more) fails whatever the decode
         self.assertEqual(judge.load_gap_1404([self.load_gaps(16, gaps=(0.3, 0.09, 0.09)), self.load_gaps(60),
@@ -3312,6 +3352,18 @@ class Gate1391(unittest.TestCase):
         _, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced(), raw=raw)
         self.assertIn("one trial each window", what)
         self.assertIn("run-to-run spread not measured", what)
+
+    def test_1391_and_its_count_proof_say_what_their_one_trial_each_rules_out(self):
+        ok, text = judge.count_proof(self.proof())
+        self.assertTrue(ok, text)
+        self.assertIn("its 600 commands counted exactly rule out a miscount at more than 0.5 % of commands at 95 %",
+                      text)
+        verdict, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced())
+        self.assertEqual(verdict, judge.PASSED, what)
+        sent = 500 * len(judge.GATE_EVENTS)
+        self.assertIn("one trial of each event: %d commands with none lost rule out a loss at more than %.2f %% of "
+                      "commands at 95 %%" % (sent, judge.ruled_out_rate(sent) * 100), what)
+        self.assertIn("a loss bunched in one moment is not ruled out", what)
 
     def test_1391_is_not_yet_without_its_proof_its_events_or_its_unpaced_run(self):
         self.assertEqual(judge.gate_1391(self.proof(paced_sc=599), self.gated(), self.unpaced())[0], judge.NOT_YET)

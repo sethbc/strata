@@ -725,6 +725,31 @@ FIX_1388_COMMITS = ("085a86bbb132eb571a1d8d0a02e8b9930fdb6006",  # landing 11 (#
 LOAD_GAP_DECODES = 3
 LOAD_GAP_SLACK_S = 0.005  # and this
 STALL_SEEN = 0.8  # the ticker's proof: an injected stall of sclang reads at least this share of its length
+# How many loads a pass needs at each slot length: with none of n loads failing, a failure rate p is ruled out
+# at confidence c when (1 - p) ** n <= 1 - c, so n = ceil(log(1 - c) / log(1 - p)): 29 rule out one load in
+# ten at 95 % (rule-changes.md); fewer is NOT YET, a failure needs only the loads that show it
+LOAD_RATE_RULED_OUT = 0.1
+RULE_OUT_CONFIDENCE = 0.95
+MIN_LOADS_1388 = 29
+
+
+def ruled_out_rate(n):
+    """The failure rate n trials with none failing rule out at
+    RULE_OUT_CONFIDENCE (1 when there is none)."""
+    return 1 - (1 - RULE_OUT_CONFIDENCE) ** (1.0 / n) if n else 1.0
+
+
+def ruled_out_text(n, what):
+    return "%d %s rule out %s at more than %.1f %% of them at %.0f %%" % (
+        n, "trials" if n != 1 else "trial", what, ruled_out_rate(n) * 100, RULE_OUT_CONFIDENCE * 100)
+
+
+def loads_short(label, held):
+    """Why `held` loads at a length are short of a pass, or None."""
+    if held >= MIN_LOADS_1388:
+        return None
+    return "%s: %d loads held, %d needed (to rule out a failure at one load in %d at %.0f %%)" % (
+        label, held, MIN_LOADS_1388, round(1 / LOAD_RATE_RULED_OUT), RULE_OUT_CONFIDENCE * 100)
 
 
 def same_commit(recorded, known):
@@ -803,6 +828,12 @@ def load_xruns_1388(runs):
             owed.append("no load measured at %d s slots on the fixed commit" % length)
             continue
         parts.append(pooled_text("%d s slots" % length, pool))
+        short = loads_short("%d s slots" % length, len(pool["loads"]))
+        if short:
+            owed.append(short)
+        else:
+            parts.append("its %d loads rule out an xrun at more than %.1f %% of loads at %.0f %%" % (
+                len(pool["loads"]), ruled_out_rate(len(pool["loads"])) * 100, RULE_OUT_CONFIDENCE * 100))
         if pool["shams"] is None or not pool["shams"]:
             owed.append("no shams at %d s slots" % length)
         elif sum(pool["loads"]) > sum(pool["shams"]) * len(pool["loads"]) / float(len(pool["shams"])):
@@ -847,7 +878,7 @@ def load_gap_1404(runs):
     fixed, before, unplaced = fix_runs(runs)
     parts, problems, owed = [], [], []
     for length in (16, 60, 300):
-        judged, why = 0, []
+        judged, why, loads = 0, [], 0
         for run in fixed.get((length, False), []):
             gaps = [t["gap_s"] for t in run.get("trials") or []]
             decodes = sorted(run.get("decodes_s") or [])
@@ -867,11 +898,17 @@ def load_gap_1404(runs):
                 why.append("a run with no decode timed")
             else:
                 judged += 1
+                loads += len(gaps)
                 if max(gaps) >= bound:
                     problems.append("%d s: sclang served no command for %.0f ms (bound %.0f ms)" % (
                         length, max(gaps) * 1000, bound * 1000))
         if not judged:
             owed.append("%d s: no load judged on the fixed commit%s" % (length, " (%s)" % ", ".join(why) if why else ""))
+        elif loads_short("%d s" % length, loads):
+            owed.append(loads_short("%d s" % length, loads))
+        else:
+            parts.append("%d s: %d loads judged rule out a gap over the bound at more than %.1f %% of loads at %.0f %%"
+                         % (length, loads, ruled_out_rate(loads) * 100, RULE_OUT_CONFIDENCE * 100))
     parts += ["before the fix (%s), %s s: %s ms" % (BEFORE_1388_COMMIT, run["slot_seconds"],
                                                      [round(t["gap_s"] * 1000, 1) for t in run.get("trials") or []])
               for run in before]
@@ -1718,6 +1755,9 @@ def count_proof(proof):
     text = ("a paced burst of %d %s counted %s on both sides; an unpaced burst of %d with the checks off lost %s by "
             "the in-band counts, %s by the gate's counts less the engine's, %s datagrams dropped at sclang's socket"
             % (paced["n"], name, heard, unpaced["n"], lost, unpaced["gate_lost"], unpaced["df20_rise"]))
+    if not problems:
+        text += ("; its %d commands counted exactly rule out a miscount at more than %.1f %% of commands at %.0f %% "
+                 "(one burst)" % (paced["n"], ruled_out_rate(paced["n"]) * 100, RULE_OUT_CONFIDENCE * 100))
     return not problems, ("; ".join(problems) + ". " + text) if problems else text
 
 
@@ -1814,6 +1854,11 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
         if event.get("mismatches"):
             problems.append("%s: the engine's voices differ from Lua's: %s" % (name, event["mismatches"]))
     texts = ["with the gate on: " + "; ".join(gate_event_text(events[name]) for name in GATE_EVENTS)]
+    sent = sum(events[name].get("lua_sent") or 0 for name in GATE_EVENTS)
+    if not problems:
+        texts.append("one trial of each event: %d commands with none lost rule out a loss at more than %.2f %% of "
+                     "commands at %.0f %% (commands lost one by one; a loss bunched in one moment is not ruled out "
+                     "by one trial)" % (sent, ruled_out_rate(sent) * 100, RULE_OUT_CONFIDENCE * 100))
     unpaced_lost = unpaced_repairs = 0
     if unpaced and unpaced.get("events"):
         unpaced_lost = sum(counts_lost(e) or 0 for e in unpaced["events"])
