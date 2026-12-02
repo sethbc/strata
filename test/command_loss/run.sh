@@ -3,14 +3,20 @@
 # builds the SO_RCVBUF shim, the factory sets tide and cuts (with noise in
 # place of their audio), captures Lua's command stream for three bursts
 # (capture.lua), then replays each on a fresh engine whose sclang socket
-# is capped as norns' kernel caps it, and prints what arrived.
+# is capped as norns' kernel caps it, and prints what arrived and whether
+# the engine's voices are as Lua holds them. Then the live runs (live.lua):
+# the script in real time against a fresh engine, cuts' load and the
+# switches, with the gate's window off (LIVE_GATE_WINDOW, 0), so the socket
+# loses and the checks, answered by the engine, find and repair the loss.
 #
-# usage: [GATE_WINDOW=100] [STRATA_RCVBUF=180224] [STRATA_SC_PORT=57800]
+# usage: [GATE_WINDOW=100] [LIVE_GATE_WINDOW=0] [STRATA_RCVBUF=180224]
+#        [STRATA_SC_PORT=57800] [STRATA_LOSS_REPLY_PORT=57813]
 #        test/command_loss/run.sh <empty or earlier run folder> [path/to/norns]
 #   GATE_WINDOW: the engine gate's commands_per_window for the capture (0:
 #   Lua's stream before #1391, each burst at once); STRATA_RCVBUF: the cap
 #   on sclang's SO_RCVBUF (norns: 180224; the kernel doubles it). Linux
-#   only (LD_PRELOAD, /proc/net/udp); needs cc, lua, python3 and sclang.
+#   only (LD_PRELOAD, /proc/net/udp); needs cc, lua (5.3, with luasocket
+#   for the live runs), python3 and sclang.
 set -u
 dir=${1:?usage: test/command_loss/run.sh <folder> [path/to/norns]}
 norns=${2:-$HOME/src/norns}
@@ -39,17 +45,31 @@ stop_engine() {
   while [ $i -lt 40 ] && pgrep -f "scsynth.*-u ${STRATA_SC_PORT:-57800}" > /dev/null; do sleep 0.5; i=$((i + 1)); done
 }
 
-for burst in tide cuts switches; do
+# a fresh engine under the shim; $1 names its log, $2 (optional) the port
+# its commandCheck poll answers on (the live runs)
+start_engine() {
   stop_engine
   rm -f -- "$dir/ready.txt"
   for read in "$dir"/read-*.txt; do [ -f "$read" ] && rm -f -- "$read"; done
   QT_QPA_PLATFORM=offscreen STRATA_LOSS_DIR=$dir STRATA_SC_PORT=${STRATA_SC_PORT:-57800} SCLANG=$dir/sclang \
-    STRATA_ENGINE_CHECK_AREAS=voices STRATA_ENGINE_CHECK_SCRIPT=$tree/test/command_loss/engine.scd ENGINE_CHECK_TIMEOUT=900 \
-    test/run_engine_check.sh "$norns" > "$dir/engine-$burst.log" 2>&1 &
+    STRATA_LOSS_REPLY_PORT=${2:-} STRATA_ENGINE_CHECK_AREAS=voices \
+    STRATA_ENGINE_CHECK_SCRIPT=$tree/test/command_loss/engine.scd ENGINE_CHECK_TIMEOUT=900 \
+    test/run_engine_check.sh "$norns" > "$dir/engine-$1.log" 2>&1 &
   i=0
   while [ $i -lt 90 ] && [ ! -f "$dir/ready.txt" ]; do sleep 1; i=$((i + 1)); done
-  [ -f "$dir/ready.txt" ] || { echo "the engine did not start: $dir/engine-$burst.log" >&2; stop_engine; exit 1; }
+  [ -f "$dir/ready.txt" ] || { echo "the engine did not start: $dir/engine-$1.log" >&2; stop_engine; exit 1; }
+}
+
+for burst in tide cuts switches; do
+  start_engine "$burst"
   python3 -I test/command_loss/send.py "$dir" "$dir/$burst-pre.tsv" "$dir/$burst.tsv" --label "$burst" > "$dir/result-$burst.txt"
-  grep -E "^== |^voice " "$dir/result-$burst.txt"
+  grep -E "^== |^voice |^voices: " "$dir/result-$burst.txt"
+done
+reply_port=${STRATA_LOSS_REPLY_PORT:-57813}
+for burst in cuts switches; do
+  start_engine "live-$burst" "$reply_port"
+  ( ulimit -v 4000000; GATE_WINDOW=${LIVE_GATE_WINDOW:-0} STRATA_LOSS_REPLY_PORT=$reply_port \
+    lua test/command_loss/live.lua "$dir" "$burst" ) > "$dir/result-live-$burst.txt" 2>&1
+  grep -E "^== |^voice |^voices: " "$dir/result-live-$burst.txt"
 done
 stop_engine
