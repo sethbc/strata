@@ -1124,6 +1124,21 @@ test("every docs/notes/lua and test-harness file opens with a Must not break sec
   assert_true(nested >= 12, "the check reads the notes in subfolders (" .. nested .. " found)")
 end)
 
+-- The table of the polls' encodings, where AGENTS.md sends a reader for
+-- every poll: a row for each of the engine's addPoll calls, and the count
+-- its opening sentence gives is theirs (#1416: commandCheck was left out)
+test("the polls' encodings table in buffers.md has a row for every engine poll and counts them (#1416)", function()
+  local polls = stubs.engine_polls_from_source(engine_sources())
+  assert_true(#polls >= 8, "the engine's polls are read (" .. #polls .. " found)")
+  local section = assert(read_repo_file("docs/notes/engine/buffers.md"):match("\n## The polls' encodings\n(.-)\n## "),
+    "buffers.md has The polls' encodings")
+  for _, name in ipairs(polls) do
+    assert_true(section:find("\n| `" .. name .. "`", 1, true), "the encodings table has a row for " .. name)
+  end
+  local count_words = { "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve" }
+  assert_equal(section:match("Each of the (%a+) polls"), count_words[#polls], "the count the table gives")
+end)
+
 test("every user page and grid layout doc is linked from its index", function()
   local indexes = { pages = "docs/user/controls.md", grid = "docs/user/grid.md" }
   local expected = { pages = 8, grid = 4 }
