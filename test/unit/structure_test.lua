@@ -163,6 +163,33 @@ test("no line or outline is stroked outside the drawing helpers (#1380)", functi
   assert_equal(#found, 0, table.concat(found, "; "))
 end)
 
+-- #1380 review: the stub's model of cairo's stroke is exact only where it
+-- is pinned (test/norns_stubs.lua): on the device's lines and outlines,
+-- on the fixture's cairo polylines and on every LFO wave (pages_lfo_test).
+-- So the polyline helper is the script's one stroke and the LFO page its
+-- one caller; a new caller pins its strokes to cairo's pixels as the LFO
+-- page's are pinned, then joins this list
+local POLYLINE_CALLERS = { ["lib/pages/lfo.lua"] = 1 }
+test("the polyline helper is the one stroke, and the LFO page its one caller (#1380)", function()
+  local strokes, calls = 0, {}
+  for _, source in ipairs(read_lua_sources()) do
+    local sanitized = sync_check.sanitize_lua(source.text)
+    if source.path == DRAWING_HELPERS_FILE then
+      for _ in sanitized:gmatch("%f[%w_]screen%s*%.%s*stroke%f[^%w_]") do strokes = strokes + 1 end
+      local body = sanitized:match("function M%.polyline%b()(.-)\n  end\n")
+      assert_true(body and body:find("screen%s*%.%s*stroke") ~= nil, "polyline strokes")
+    end
+    for _ in sanitized:gmatch("%f[%w_]ui_text%s*%.%s*polyline%s*%(") do
+      calls[source.path] = (calls[source.path] or 0) + 1
+    end
+  end
+  assert_equal(strokes, 1, "one screen.stroke in " .. DRAWING_HELPERS_FILE .. ": polyline's")
+  for path, count in pairs(calls) do
+    assert_equal(count, POLYLINE_CALLERS[path], path .. " calls polyline (a new caller pins its strokes to cairo)")
+  end
+  for path, count in pairs(POLYLINE_CALLERS) do assert_equal(calls[path], count, path .. " still calls polyline") end
+end)
+
 -- 3.9 (design section 3, #870): a clock is stopped through the clock
 -- helper (lib/clocks.lua, S.lib.clocks.stop or cancel), which never cancels
 -- one whose resume may be posted (#626). These files still call

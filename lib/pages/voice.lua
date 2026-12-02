@@ -154,7 +154,9 @@ return function(S)
     local lock_tag = S.locked[S.selected_voice] and " [L]" or ""
     local prefix = S.selected_voice .. (voice.active and "+" or "-") .. " "
     local room = LAYOUT.value_right - screen.text_extents(section_text) - LAYOUT.line_gap
-    local name_room = room - screen.text_extents(prefix .. lock_tag)
+    -- the prefix and tag by their advance: the prefix's trailing space
+    -- counts, and text_extents would drop it without a tag (#1377)
+    local name_room = room - S.lib.ui_text.advance(prefix .. lock_tag)
     local voice_text = (prefix .. fit_text(S.lib.types.of(S.selected_voice).list_name, name_room)):gsub("%s+$", "") .. lock_tag
     screen.level(10)
     screen.move(0, LAYOUT.section_y)

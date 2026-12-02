@@ -447,6 +447,43 @@ test("the LFO page redraws on every frame only while an LFO runs, with no clock 
   assert_equal(counter.screen, 0, "other pages draw only when asked, LFOs running or not")
 end)
 
+-- #1380 review: the stub's model of cairo's stroke is exact only where it
+-- is pinned (test/norns_stubs.lua), and the LFO page's waves are the only
+-- strokes Strata draws. Each shape's wave, on LFO 1's row: the points the
+-- page strokes, and the pixels the model lights for them, are what the
+-- fixture's lfo_waves hold, the pixels cairo itself lit for those points
+test("every LFO wave lights the pixels cairo lights for it (#1380)", function()
+  local context = load_strata(); finish_startup(context)
+  local waves = dofile(h.repo_root .. "/test/fixtures/device-screen.lua").lfo_waves
+  local shapes = lfos().LFO.shapes
+  assert_equal(#waves, #shapes, "the fixture holds a wave for every shape")
+  show_page("LFO")
+  for index, shape in ipairs(shapes) do
+    local wave = waves[index]
+    assert_equal(wave.shape, shape, "the fixture's waves in the shapes' order")
+    params:set(lfo_id(1, "shape"), index); redraw()
+    local lines = lfo_row_drawing(context, 1).lines
+    assert_equal(#lines, #wave.points - 1, shape .. ": a segment between each two points")
+    for n, line in ipairs(lines) do
+      local from, to = wave.points[n], wave.points[n + 1]
+      assert_true(line.x1 == from[1] and line.y1 == from[2] and line.x2 == to[1] and line.y2 == to[2],
+        shape .. ": segment " .. n .. " as the fixture strokes it")
+    end
+    local stroke
+    for _, candidate in ipairs(context.screen.strokes) do
+      local first = candidate.pixels[1]
+      if first and first[2] >= pages_lfo().row_top(1) - 1 and first[2] <= pages_lfo().row_top(1) + 11 then stroke = candidate end
+    end
+    local lit, wanted = {}, {}
+    for _, pixel in ipairs(stroke.pixels) do lit[pixel[1] .. "," .. pixel[2]] = true end
+    for _, pixel in ipairs(wave.lit) do
+      wanted[pixel[1] .. "," .. pixel[2]] = true
+      assert_true(lit[pixel[1] .. "," .. pixel[2]], shape .. ": " .. pixel[1] .. "," .. pixel[2] .. " lit as cairo lit it")
+    end
+    for key in pairs(lit) do assert_true(wanted[key], shape .. ": " .. key .. " dark as cairo left it") end
+  end
+end)
+
 test("LFO page rows: wave, dot at the LFO's phase and value, labels, a hollow dot for a free engine LFO", function()
   local context = load_strata(); finish_startup(context)
   local layout = pages_lfo().layout

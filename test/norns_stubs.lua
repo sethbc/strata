@@ -2648,11 +2648,18 @@ end
 -- not all horizontal and vertical lines, a span carries on over a gap of
 -- one column. So a line from (x, y1) to (x, y2) lights column x - 1,
 -- rows y1 to y2 - 1, and an outlined rect (x, y, w, h) the edges of
--- x - 1..x + w - 1 by y - 1..y + h - 1. test/fixtures/device-screen.lua
--- holds what a device and cairo lit; on 400 random polylines drawn by
--- cairo 1.18 the model lit the same pixels on all but 18, those a pixel
--- apart at sharp spikes. subpaths: {{points = {{x, y}, ...}, closed =
--- bool}, ...}; returns the lit pixels on the 128x64 screen as {x, y}.
+-- x - 1..x + w - 1 by y - 1..y + h - 1. The model is exact where it is
+-- pinned, and only there: test/fixtures/device-screen.lua's lines and
+-- outlines as a device lit them, its polylines as cairo 1.18 lit them,
+-- and every wave the LFO page draws (lfo_waves, the polyline helper's one
+-- caller: structure_test keeps it so). Elsewhere it is a pixel off here
+-- and there: on 600 random polylines in the polyline helper's form
+-- (pixel centers, square caps) it lit 260 pixels other than cairo on 174
+-- of them, along steep segments and at turns, and on 3.9's LFO wave
+-- (whole columns, fractional rows, butt caps) two pixels a device left
+-- dark, at a gentle sine's ends. subpaths: {{points = {{x, y}, ...},
+-- closed = bool}, ...}; returns the lit pixels on the 128x64 screen as
+-- {x, y}.
 local SCREEN_WIDTH, SCREEN_HEIGHT = 128, 64
 local HALF_WIDTH = 0.5
 local MITER_LIMIT = 10

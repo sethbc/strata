@@ -138,6 +138,8 @@ end)
 -- space's blank (a space's advance and the glyph's blank column), so the
 -- two never read as one word (the device showed RESONATOsynth, 2 px apart):
 -- every type, on every kind of source, with and without the modulation mark
+-- (scatter on moves voice 1, #1377 review), the mark's ink 5 px before the
+-- source's as the name's is
 test("MAIN's name ends a word space before the source, as a norns draws them (#1377)", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
@@ -145,7 +147,9 @@ test("MAIN's name ends a word space before the source, as a norns draws them (#1
   show_page("MAIN")
   local sources = {S.constants.SOURCE_SYNTH, S.constants.SOURCE_SYNTH + 1,
     S.constants.SOURCE_SYNTH + S.constants.NUM_BUFFERS + 1, S.constants.SOURCE_SYNTH + S.constants.NUM_BUFFERS + 2}
-  local checked = 0
+  local checked, marked = 0, 0
+  for _, scatter in ipairs({0, 1}) do
+  params:set("scatter", scatter)
   for _, record in ipairs(S.lib.types.list()) do
     params:set("v1_type", record.index)
     for _, source_value in ipairs(sources) do
@@ -157,19 +161,24 @@ test("MAIN's name ends a word space before the source, as a norns draws them (#1
         if entry.text == LAYOUT.modulated_mark then mark = entry end
         if entry.x == LAYOUT.right and entry.align == "right" then source = entry end
       end
-      local where = record.key .. " on " .. source.text
+      local where = record.key .. " on " .. source.text .. (scatter == 1 and ", scatter on" or "")
+      assert_equal(mark ~= nil, scatter == 1, where .. ": the mark while scatter moves the voice")
       local last = mark or name
       local ink_right = h.stubs.text_left(last) + h.stubs.ink_width(last.text) - 1
       local source_ink_left = h.stubs.text_left(source)
       assert_true(source_ink_left - ink_right - 1 >= math.max(LAYOUT.name_gap + 1, h.stubs.text_width(" ") + 1),
-        where .. ": '" .. name.text .. "' ends " .. (source_ink_left - ink_right - 1) .. " px before '" .. source.text .. "'")
+        where .. ": '" .. last.text .. "' ends " .. (source_ink_left - ink_right - 1) .. " px before '" .. source.text .. "'")
       if mark then
         assert_equal(mark.x, LAYOUT.left + h.stubs.ink_width(name.text) + LAYOUT.mark_gap, where .. ": the mark mark_gap px after the name")
+        marked = marked + 1
       end
       checked = checked + 1
     end
   end
-  assert_true(checked >= 4 * 12, "every type on four sources: " .. checked)
+  end
+  params:set("scatter", 0)
+  assert_true(checked >= 2 * 4 * 12, "every type on four sources, with and without the mark: " .. checked)
+  assert_equal(marked, checked / 2, "the mark on every one with scatter on")
 end)
 
 -- #1380: a norns strokes a line on half pixels, a column left of where it
@@ -872,11 +881,12 @@ test("MAIN marks a voice an engine LFO, scatter or a routing moves", function()
       for _, entry in ipairs(texts_on_row(context, 18)) do
         if entry.x == 127 and entry.align == "right" then source = entry end
       end
-      -- a box ends a blank column after its ink (#1377): two blank pixels
-      -- from the mark's ink to the source's
+      -- a box ends a blank column after its ink (#1377): from the mark's
+      -- ink to the source's, a word space's 5 blank pixels, as from the
+      -- name's (#1377 review: name_gap 4 and the box's blank column)
       local _, mark_right = text_span(mark)
       local source_left = text_span(source)
-      assert_true(source_left - (mark_right - 1) >= 2, where .. ": 2 px from the mark to the source (" .. mark_right
+      assert_true(source_left - (mark_right - 1) >= 5, where .. ": 5 px from the mark to the source (" .. mark_right
         .. " and " .. source_left .. ")")
       assert_screen_layout(context, where)
     end
