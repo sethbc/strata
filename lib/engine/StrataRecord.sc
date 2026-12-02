@@ -692,12 +692,15 @@
     // canceled ends. Unless it was canceled, the take's synth is still in
     // recordSynths. A stopped replace take's frame count (framesOut, the
     // bus keeps its last value and /c_get answers after the /n_end) is read
-    // here, so it includes the fade.
+    // here, so it includes the fade. A synth that ends after the engine's
+    // free (stopped there, its /n_end after the record area's buses went)
+    // leaves the head alone: stopRecording set it to idle before the free
+    // released the bus, whose setn would raise (#1365)
     recordSynthFreed { arg index, take;
         var change = take[\change];
         this.forgetTakeStart(take);
         if (recordSynths[index] !== take[\synth]) {
-            if (recordSynths[index].isNil) { this.slotHeadBus(index).setn([-1, 0]) };
+            if (recordSynths[index].isNil and: { this.pastStop.not }) { this.slotHeadBus(index).setn([-1, 0]) };
             ^this
         };
         recordSynths[index] = nil;
