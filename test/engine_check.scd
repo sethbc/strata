@@ -1088,10 +1088,6 @@ var sweepLines = { arg target, area;
 var sweepBookkeeping = { arg area;
     sweepLines.(engine, area).do({ arg line; failures = failures + 1; line.postln });
 };
-// The sweep's own check, once before the areas, on h.engine as built: it
-// holds there; each condition broken on purpose (the records set by hand,
-// then put back, with no yield between, so no reply or timer meets them)
-// shows its line and no other; a legal neighbor of each shows none
 // The paced groups' retry (#1373), checked once before the areas: a
 // /synced acknowledges only the commands that reached scsynth before its
 // /sync, so a group whose bundle is lost on its way out must not pass on
@@ -1151,6 +1147,10 @@ var checkPacedGroups = {
     bus.free;
 };
 
+// The sweep's own check, once before the areas, on h.engine as built: it
+// holds there; each condition broken on purpose (the records set by hand,
+// then put back, with no yield between, so no reply or timer meets them)
+// shows its line and no other; a legal neighbor of each shows none
 var checkSweep = {
     var state = { arg name; engine.areaState[name] }, takes = state.(\record)[\takes], effects = state.(\effects);
     var stand = Object.new, mover = state.(\waveform)[\mover], announced = state.(\buffers)[\announced];
