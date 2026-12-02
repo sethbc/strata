@@ -4049,6 +4049,60 @@ test("engine area teardown barriers use the bounded sync (#1119)", function()
   assert_equal(#unbounded, 0, "unbounded teardown sync in " .. table.concat(unbounded, ", "))
 end)
 
+-- #1348: Server's own sync waits for ever, and a /synced the kernel drops
+-- (a full receive buffer) then holds the shard to its deadline. The areas
+-- that hung sync only through h.awaitSync: no `.sync` on any receiver,
+-- outside both kinds of comment (awaitSync's capital S keeps it clear)
+-- SuperCollider code without its comments, outside strings and symbols (a
+-- shell line's "/task/*/children" opens none); a block comment keeps its
+-- line breaks, so the line numbers hold
+local function code_without_comments(text)
+  local out, i, n, quote = {}, 1, #text, nil
+  while i <= n do
+    local c, pair = text:sub(i, i), text:sub(i, i + 1)
+    if quote then
+      out[#out + 1] = c
+      if c == "\\" then out[#out + 1] = text:sub(i + 1, i + 1); i = i + 1
+      elseif c == quote then quote = nil end
+    elseif c == '"' or c == "'" then
+      quote = c; out[#out + 1] = c
+    elseif pair == "//" then
+      local stop = text:find("\n", i, true) or (n + 1)
+      i = stop - 1
+    elseif pair == "/*" then
+      local stop = select(2, text:find("*/", i + 2, true)) or n
+      out[#out + 1] = (text:sub(i, stop):gsub("[^\n]", ""))
+      i = stop
+    else
+      out[#out + 1] = c
+    end
+    i = i + 1
+  end
+  return table.concat(out)
+end
+
+local function bare_syncs(path)
+  local lines = {}
+  local number = 0
+  for line in (code_without_comments(read_repo_text(path)) .. "\n"):gmatch("([^\n]*)\n") do
+    number = number + 1
+    if line:find("%.sync%f[^%w_]") then table.insert(lines, path .. ":" .. number) end
+  end
+  return lines
+end
+
+test("the engine check areas that hung sync only through h.awaitSync (#1348)", function()
+  local found = {}
+  for _, name in ipairs({ "buffers", "performance", "memory" }) do
+    for _, where in ipairs(bare_syncs("test/engine_check/" .. name .. ".scd")) do table.insert(found, where) end
+  end
+  assert_equal(#found, 0, "a bare sync (Server's own, unbounded) at " .. table.concat(found, ", "))
+  local stripped = code_without_comments("a /* x.sync\n */ b // y.sync\nc \"/t/*/x\"; s.sync;")
+  assert_equal(stripped, "a \n b \nc \"/t/*/x\"; s.sync;", "both comment forms are stripped, never inside a string")
+  assert_true(("h.awaitSync;"):find("%.sync%f[^%w_]") == nil and ("s.sync;"):find("%.sync%f[^%w_]") ~= nil,
+    "the scan passes h.awaitSync and finds s.sync")
+end)
+
 test("the workflow reads only, keeps no credentials and pins by full commit (#490, #533)", function()
   local workflow = read_repo_text(".github/workflows/test.yml")
   assert_true(workflow:find("\npermissions:\n  contents: read\n") ~= nil, "a top-level permissions: contents: read")
