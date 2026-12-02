@@ -1,0 +1,848 @@
+"""Section 17 of the hardware check (#6), the factory sets, and the two
+measurements that run in its set-aside window (#1272's preset reload).
+Each step is a function of a Rig (rig.py), registered in sections.STEPS.
+See docs/notes/test-harness/device-rig.md.
+"""
+import json
+import os
+import re
+import time
+
+import judge
+import rig as rig_module
+import startup
+import wavmeasure
+
+SECTION = "17"
+BOTH = rig_module.ENGINE_OUT + rig_module.CRONE_OUT  # channels 1-2 Strata's, 3-4 the jacks'
+CLICK = ("{ var e = Line.kr(1, 1, 0.05, doneAction: 2); (Impulse.ar(0) * 0.5 * e) ! 2 }"
+         ".play(RootNode(Crone.server), 0, nil, \\addToTail); postln(\"rig: time mark\")")
+
+
+# each voiceOn the engine receives, timed in sclang: a second OSCdef on
+# the command's path (the engine's own stays), freed after the run
+VOICE_WATCH_ON = ("OSCdef(\\rigVoiceOn, { |msg| postln(\"rig-voiceon \" ++ msg[1] ++ \" \" ++ Main.elapsedTime) }, "
+                  "'/command/voiceOn'); postln(\"rig: voice watch on\")")
+VOICE_WATCH_OFF = "OSCdef(\\rigVoiceOn).free; postln(\"rig: voice watch off\")"
+START_WINDOW_S = 5.0
+FACTORY_LINE = re.compile(r"^(factory: |error loading factory file|error: factory file)")
+
+
+def factory_lines(lines):
+    """The factory module's own lines in a console capture (a set loading,
+    refusing or failing), without their time stamps."""
+    out = []
+    for line in lines:
+        text = line.split(" ", 1)[1] if re.match(r"^\d+\.\d+ ", line) else line
+        if FACTORY_LINE.match(text.strip()):
+            out.append(text.strip())
+    return out
+
+
+def drop_rises(readings):
+    """[(label, rise)]: each labeled DF20 reading against the one before
+    it (the first is the starting count)."""
+    return [(label, count - before) for (_, before), (label, count) in zip(readings, readings[1:])]
+
+
+REFUSED = re.compile(r"refused|not loaded|skipped")
+
+
+def refused_lines(lines):
+    """A set's factory lines that refuse, skip or fail something (17.4:
+    on the CM3 nothing is refused)."""
+    return [line for line in lines if REFUSED.search(line)]
+
+
+def voice_starts(lines, window_s=START_WINDOW_S):
+    """Each voice's first voiceOn (Lua's voice numbers) within window_s of
+    the first one, against the first, from sclang's `rig-voiceon` lines:
+    {order: [[voice, s]], spread_s, counts: {voice: voiceOns}}, or None."""
+    seen = []
+    for line in lines:
+        match = re.search(r"rig-voiceon (\d+) ([\d.]+)", line)
+        if match:
+            seen.append((float(match.group(2)), int(match.group(1)) + 1))
+    if not seen:
+        return None
+    first = min(t for t, _ in seen)
+    early = sorted((t, v) for t, v in seen if t - first <= window_s)
+    order, counts = {}, {}
+    for t, voice in early:
+        order.setdefault(voice, round(t - first, 3))
+        counts[str(voice)] = counts.get(str(voice), 0) + 1
+    ranked = sorted(([v, t] for v, t in order.items()), key=lambda pair: (pair[1], pair[0]))
+    return {"order": ranked, "spread_s": round(max(order.values()) - min(order.values()), 3), "counts": counts}
+
+
+def into_dwell(polls):
+    """Seconds since the last landing (a poll with fading false after one
+    fading or on another scene), at the last poll; None while fading or
+    with no landing seen."""
+    if not polls or polls[-1].get("fading") != "false":
+        return None
+    landed = None
+    for previous, poll in zip(polls, polls[1:]):
+        if poll.get("fading") == "false" and (previous.get("fading") == "true" or
+                                              previous.get("scene") != poll.get("scene")):
+            landed = poll["t"]
+    return None if landed is None else round(polls[-1]["t"] - landed, 2)
+
+
+def wait_mid_dwell(rig, low=5.0, high=11.0, limit=120.0):
+    """Polls the scene playing until `low` to `high` seconds into a dwell:
+    (the polls, the seconds into it)."""
+    polls, began = [], time.time()
+    while time.time() - began < limit:
+        polls.append(dict(rig.scene(), t=round(time.time() - began, 2)))
+        into = into_dwell(polls)
+        if into is not None and low <= into <= high:
+            return polls, into
+        time.sleep(0.5)
+    raise rig_module.norns.RigError("no dwell found in %.0f s: %s" % (limit, polls[-6:]))
+
+
+def data_sums(rig, folder="dust/data/strata"):
+    """Every file's sha256 in a data folder, by path inside it."""
+    text = rig.device.ssh("cd %s && find . -type f -exec sha256sum {} +" % folder, timeout=120)
+    return startup.read_sums(text, "./")
+
+
+NO_SYNCED = re.compile(r"no \S+ from the server within")
+
+
+def synced_lines(out):
+    """Every `no ... from the server within` line in the console captures
+    under the evidence folder `out` (17.8's lines to copy), each with its file."""
+    found = []
+    for folder, _, files in sorted(os.walk(out)):
+        for name in sorted(files):
+            if not (name.startswith(("sclang-", "matron-")) and name.endswith(".txt")):
+                continue
+            path = os.path.join(folder, name)
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    text = line.rstrip("\n").split(" ", 1)[-1]
+                    if NO_SYNCED.search(text):
+                        found.append("%s: %s" % (os.path.relpath(path, out), text))
+    return found
+
+
+def lost_replies(rig):
+    """17.8 on this norns: the dropped datagrams at sclang's (DF20) and
+    scsynth's (DF16) sockets now, after the session's loads, saves,
+    recordings, freezes and scene changes, and every no-/synced line the
+    consoles caught; the factory norns' half is owed."""
+    counts = {"Pi 4": drops(rig)}
+    lines = synced_lines(rig.out)
+    events = rig.read_json(os.path.join(SECTION, "drops-by-event.json"), [])
+    rig.save_json(SECTION, "lost-replies", {"counts": counts, "synced_lines": lines, "events": events})
+    rig.verdict("17.8", *judge.lost_replies(counts, lines, events=events),
+                evidence="17/lost-replies.json, 17/drops-by-event.json")
+    return 0
+
+
+# Engine commands counted on both sides of sclang's socket: each
+# _norns.send_command matron makes (core/engine.lua calls it by name at each
+# command), and each /command/ message sclang receives (an OSC receive
+# function beside Crone's OSCdefs); both taken out by COUNT_OFF
+LUA_COUNT_ON = ('if not _norns.rig_send then _norns.rig_send = _norns.send_command; '
+                '_norns.send_command = function(...) _norns.rig_sent = (_norns.rig_sent or 0) + 1 '
+                'return _norns.rig_send(...) end end; _norns.rig_sent = 0; print("rig-count on")')
+LUA_COUNT_OFF = ('if _norns.rig_send then _norns.send_command = _norns.rig_send; _norns.rig_send = nil end; '
+                 'print("rig-count off")')
+# Zeroed and read in band: matron sends a marker to sclang through the
+# crone address its engine commands use, in the same chunk as its own zero
+# or read, and sclang's receive function handles it in arrival order with
+# the commands, so both counts cover one span (two separate zeroings, a
+# REPL round trip apart, read 10 commands apart with nothing lost)
+SC_COUNT_ON = ('~rigCommands = 0; ~rigResult = nil; ~rigCount = ~rigCount ?? { { arg msg; var path = msg[0].asString; '
+               'if (path.beginsWith("/command/")) { ~rigCommands = ~rigCommands + 1 }; '
+               'if (msg[0] == \'/rig/zero\') { ~rigCommands = 0; ~rigResult = nil }; '
+               'if (path.beginsWith("/rig/read/")) { ~rigResult = ~rigCommands.asString ++ " " ++ path.split($/).last } '
+               '} }; '
+               'thisProcess.removeOSCRecvFunc(~rigCount); thisProcess.addOSCRecvFunc(~rigCount); postln("rig-count on")')
+SC_COUNT_OFF = 'thisProcess.removeOSCRecvFunc(~rigCount); ~rigCount = nil; postln("rig-count off")'
+LUA_ZERO = 'osc.send_crone("/rig/zero"); _norns.rig_sent = 0; print("rig-zeroed")'
+# the count rides in the path: osc.send_crone's arguments never reach the
+# message (core/osc.lua passes them second, matron's _osc_send_crone reads a third)
+LUA_READ = 'osc.send_crone("/rig/read/" .. math.floor(_norns.rig_sent or 0)); print("rig-read")'
+SETTLE_S = 8.0
+
+
+def parse_counts(reply):
+    """sclang's in-band result (`rig-result <received> <sent>`), or None."""
+    found = re.findall(r"rig-result (\d+) (-?\d+)", reply)
+    return {"sclang_received": int(found[-1][0]), "lua_sent": int(found[-1][1])} if found else None
+
+
+def read_counts(rig):
+    """The in-band counts since the last zero: Lua's sent, sclang's
+    received (parse_counts), or None when sclang's result never came."""
+    rig.device.lua(LUA_READ, wait=2, until="rig-read")
+    for _ in range(10):
+        counts = parse_counts(rig.device.sc('postln("rig-result " ++ ~rigResult)', wait=2, until="rig-result"))
+        if counts:
+            return counts
+        time.sleep(0.2)
+    return None
+
+
+def counting_on(rig):
+    """A counted step (sections.COUNTED, #1391): both counters on and
+    zeroed, and rig.counting set so a FAILED verdict reads them."""
+    rig.device.lua(LUA_COUNT_ON, wait=2, until="rig-count on")
+    rig.device.sc(SC_COUNT_ON, wait=3, until="rig-count on")
+    rig.device.lua(LUA_ZERO, wait=2, until="rig-zeroed")
+    rig.counting = lambda: read_counts(rig)
+
+
+def counting_off(rig):
+    """Both counters taken out, each in its own try: a failed removal on
+    one side never leaves the other's hook in place (the first failure is
+    raised after both were tried)."""
+    rig.counting = None
+    failed = None
+    for send, code, wait in ((rig.device.sc, SC_COUNT_OFF, 3), (rig.device.lua, LUA_COUNT_OFF, 2)):
+        try:
+            send(code, wait=wait, until="rig-count off")
+        except Exception as error:  # noqa: BLE001 - the other side is still taken out
+            failed = failed or error
+    if failed is not None:
+        raise failed
+
+
+def counted(rig, label, action):
+    """One event's DF20 rise and its engine commands: Lua's sent against
+    sclang's received, from just before the event to SETTLE_S after."""
+    rig.device.lua(LUA_ZERO, wait=2, until="rig-zeroed")
+    before = drops(rig).get("DF20")
+    action()
+    time.sleep(SETTLE_S)
+    counts = read_counts(rig)
+    after = drops(rig).get("DF20")
+    event = dict({"event": label, "df20_rise": after - before, "at": time.strftime("%H:%M:%S")},
+                 **(counts or {"lua_sent": None, "sclang_received": None}))
+    rig.log("drops: %s" % judge.event_text(event))
+    return event
+
+
+EVENTS = ("reload", "first_run", "save", "switches")
+
+
+def event_labels(events):
+    """`events` split, each one of EVENTS or set:<key>; ValueError otherwise."""
+    labels = [label for label in events.split(",") if label]
+    unknown = [label for label in labels if label not in EVENTS and not label.startswith("set:")]
+    if unknown:
+        raise ValueError("no event %s (events: %s, set:<key>)" % (", ".join(unknown), ", ".join(EVENTS)))
+    return labels
+
+
+def switches(rig):
+    """section7's fast source switches with all seven voices playing on
+    their synths (7.3's sequence), the voices stopped after."""
+    import section7
+    rig.report('rig.mute_all(false); for v = 1, 7 do params:set("v" .. v .. "_source", 1) end; rig.start_all(); '
+               'rig.status()', "status")
+    time.sleep(3)
+    rig.device.lua(section7.SWITCHES, wait=20, until="rig: switches done")
+
+
+def drops_by_event(rig, events="reload,reload,reload,save,save"):
+    """17.8 attributed (#1387): each event in `events` (reload: Strata
+    loaded again; save: buffer 8 saved; first_run: Strata loaded on a
+    set-aside data folder; set:<key>: a factory set loaded) with its DF20
+    rise and the engine commands lost on the way, appended to
+    17/drops-by-event.json; switches: 7.3's fast source switches. Run as
+    `rig.sh counts <events>` (#1391's fix checks with it)."""
+    import section3
+    labels = event_labels(events)
+    out = rig.read_json(os.path.join(SECTION, "drops-by-event.json"), [])
+    before = section3.saved_paths_before(rig)
+    rig.device.lua(LUA_COUNT_ON, wait=2, until="rig-count on")
+    rig.device.sc(SC_COUNT_ON, wait=3, until="rig-count on")
+    try:
+        for label in labels:
+            if label == "switches":
+                out.append(counted(rig, "fast source switches", lambda: switches(rig)))
+                rig.report("rig.stop_all(); rig.status()", "status")
+            elif label in ("reload", "first_run"):
+                out.append(counted(rig, "script load" if label == "reload" else "first run", rig.load_script))
+            elif label == "save":
+                if rig.device.lua_value("rig.state().lib.buffers.status(8)") != "loaded":
+                    rig.report('load_buffer(8, "%s"); rig.status()' % section3.make_signals(rig)["tone48"], "status")
+                    section3.wait_loaded(rig, 8)
+                out.append(counted(rig, "buffer save", lambda: rig.report("save_buffer(8); rig.status()", "status")))
+            elif label.startswith("set:"):
+                key = label.split(":", 1)[1]
+                out.append(counted(rig, "set load (%s)" % key, lambda: load_set(rig, key)))
+            rig.save_json(SECTION, "drops-by-event", out)
+    finally:
+        rig.device.sc(SC_COUNT_OFF, wait=3, until="rig-count off")
+        rig.device.lua(LUA_COUNT_OFF, wait=2, until="rig-count off")
+        section3.remove_new_saves(rig, before)
+    return 0
+
+
+def drops(rig):
+    text = rig.device.ssh("awk '$2 ~ /:(DF16|DF20)$/ {print $2, $NF}' /proc/net/udp")
+    out = {}
+    for line in text.splitlines():
+        address, count = line.split()
+        out["DF16" if address.endswith("DF16") else "DF20"] = int(count)
+    return out
+
+
+def calls_text(result):
+    with open(os.path.join(result["folder"], "calls.json"), encoding="utf-8") as handle:
+        return [t["text"] for t in json.load(handle)["texts"]]
+
+
+def mark_offset(rig, handle):
+    """A click at a known time near a recording's start (in silence, before
+    the script loads): the wall time of the file's sample 0 is the click's
+    wall time less its place in the file, found after the recording."""
+    time.sleep(2.0)
+    at = time.time()
+    rig.device.sc(CLICK, wait=1)
+    return at
+
+
+def file_offset(rate, channels, marked_at):
+    """The wall time of sample 0, from the time mark's click in channel 1."""
+    first = wavmeasure.clicks(channels[0][:rate * 6], rate)
+    if not first:
+        return None
+    return marked_at - first[0][0]
+
+
+def segment_levels(rate, channels, start_s, end_s):
+    a, b = max(0, int(start_s * rate)), min(len(channels[0]), int(end_s * rate))
+    if b - a < rate // 10:
+        return None
+    return [round(wavmeasure.stats(c[a:b])["rms_db"], 1) for c in channels]
+
+
+def first_run(rig, seconds="170"):
+    """17.9 (the helper's first set-aside line), then 17.1: the first run,
+    the data set aside, recorded on both Strata's output and the jacks and
+    polled a second apart for the scene playing, from the load through the
+    tour's six scenes and back to the first."""
+    seconds = float(seconds)
+    before = drops(rig)
+    sums_before = data_sums(rig)
+    status, text = rig.device_sh("set-aside", timeout=180)
+    rig.write_evidence(SECTION, "set-aside.txt", text + "\n")
+    rig.log("set-aside (%d):\n%s" % (status, text))
+    if status != 0:
+        rig.verdict("17.9", "FAILED", "device.sh set-aside refused: " + text[-300:], "17/set-aside.txt")
+        return 1
+    unreadable = [line for line in text.splitlines() if "could not be read" in line]
+    verdicts_path = os.path.join(rig.out, "verdicts.json")
+    first = not (os.path.exists(verdicts_path) and "17.9" in json.load(open(verdicts_path, encoding="utf-8")))
+    first and rig.verdict("17.9", "PASSED" if not unreadable else "FAILED",
+                ("the first set-aside read sclang's answer (`the engine is freed, and no write of its is left`): "
+                 "no fallback line to copy" if not unreadable else "the fallback line: " + unreadable[0]),
+                "17/set-aside.txt")
+    kept = re.search(r"strata-kept-\d{4}-\d{2}-\d{2}", text).group(0)
+    rig.write_evidence(SECTION, "kept.txt", kept + "\n")
+    rig.set_aside_window(kept)
+    # what set-aside kept, to compare with what restore puts back (17.3);
+    # the live folder's before it, for what the set-aside's unload wrote
+    rig.save_json(SECTION, "data-sums-set-aside", {"before": sums_before, "kept": data_sums(rig, "dust/data/" + kept)})
+    rig.listen(SECTION)
+    rig.device.sc(VOICE_WATCH_ON, wait=1)
+    handle = rig.record_start(seconds, "first-run", ports=BOTH)
+    marked = mark_offset(rig, handle)
+    time.sleep(1.0)
+    loaded_at = time.time()
+    rig.load_script(watch_flash=60)
+    init_s = round(rig.init_at - loaded_at, 2)
+    polls, shots = [], {}
+    while time.time() - loaded_at < seconds - 8:
+        moment = time.time()
+        try:
+            polls.append(dict(rig.scene(), t=round(moment - loaded_at, 2)))
+        except Exception as problem:  # noqa: BLE001 - a missed poll is noted, not fatal
+            polls.append({"t": round(moment - loaded_at, 2), "error": str(problem)[:120]})
+        if "header" not in shots and moment - loaded_at > 1.0:
+            shots["header"] = rig.capture("first-run-header", SECTION)
+            shots["header_flash"] = rig.flash()
+            shots["status"] = rig.status()
+        if "scenes" not in shots and moment - loaded_at > 30:
+            rig.report('rig.goto_page("SCENES"); rig.status()', "status")
+            shots["scenes"] = rig.capture("first-run-scenes", SECTION)
+            rig.report('rig.goto_page("MAIN"); rig.status()', "status")
+        time.sleep(max(0.0, 1.0 - (time.time() - moment)))
+    local, _ = rig.record_finish(handle, SECTION, keep=True, analyze=False)
+    rig.device.sc(VOICE_WATCH_OFF, wait=1)
+    paths, faults = rig.quiet()
+    with open(paths[1], encoding="utf-8", errors="replace") as console:
+        starts = voice_starts(console.read().splitlines())
+    rate, channels = wavmeasure.read_wav(local)
+    zero = file_offset(rate, channels, marked)
+    # the tour: each change of the scene playing, and its fade
+    changes, last = [], None
+    for poll in polls:
+        if "scene" not in poll:
+            continue
+        key = (poll["scene"], poll["fading"])
+        if key != last:
+            changes.append({"t": poll["t"], "scene": int(poll["scene"]), "name": poll["name"],
+                            "fading": poll["fading"] == "true", "running": poll["running"], "tour": poll["tour"]})
+            last = key
+    landings = [c for c in changes if not c["fading"] and c["scene"] > 0]
+    scenes_visited = [c["scene"] for c in landings]
+    dwell = [round(b["t"] - a["t"], 1) for a, b in zip(landings, landings[1:])]
+    fades = []
+    for index, change in enumerate(changes):
+        if change["fading"] and index + 1 < len(changes):
+            fades.append(round(changes[index + 1]["t"] - change["t"], 1))
+    # the sound at each change: clicks and dropouts within a second of it,
+    # on Strata's output, and each scene's level
+    near, levels = [], []
+    if zero is not None:
+        offset = loaded_at - zero  # the load's place in the file
+        engine = channels[:2]
+        for change in changes:
+            at = offset + change["t"]
+            window = [c[max(0, int((at - 1) * rate)):int((at + 7) * rate)] for c in engine]
+            clicks = [wavmeasure.clicks(c, rate) for c in window]
+            gaps = [wavmeasure.dropouts(c, rate, relative=True) for c in window]
+            zeros = [wavmeasure.zero_runs(c, rate) for c in window]
+            near.append({"t": change["t"], "scene": change["scene"], "fading": change["fading"],
+                         "clicks": [[(round(t - 1, 3), round(v, 3)) for t, v in c] for c in clicks],
+                         "dropouts": [[(round(t - 1, 3), round(d, 3)) for t, d in g] for g in gaps],
+                         "zero_runs": [[(round(t - 1, 3), round(d, 4)) for t, d in z] for z in zeros]})
+        for a, b in zip(landings, landings[1:] + [{"t": seconds - 10}]):
+            levels.append({"scene": a["scene"], "name": a["name"],
+                           "rms_db": segment_levels(rate, channels, offset + a["t"] + 1, offset + b["t"])})
+        whole = wavmeasure.analyze([c[int((offset + 0.5) * rate):] for c in channels], rate)
+        start = int(max(0.0, offset) * rate)
+        heard = [wavmeasure.onset(c[start:], rate) for c in engine]
+        heard = [round(h, 2) for h in heard if h is not None]
+        sound_s = min(heard) if heard else None
+    else:
+        whole = wavmeasure.analyze(channels, rate)
+        sound_s = None
+    flashes = []
+    for line in open(paths[0], encoding="utf-8", errors="replace"):
+        if "rig: flashes" in line:
+            flashes.append(line.split("rig: flashes", 1)[1].strip())
+    after = drops(rig)
+    report = {"kept": kept, "init_s": init_s, "sound_s": sound_s, "flashes": flashes,
+              "load_to_first_poll_s": polls[0]["t"] if polls else None, "polls": polls,
+              "changes": changes, "landings": scenes_visited, "dwell_s": dwell, "fades_s": fades,
+              "near_changes": near, "levels": levels, "whole": whole, "file_zero_found": zero is not None,
+              "starts": starts,
+              "console_faults": faults, "consoles": paths, "drops_before": before, "drops_after": after,
+              "header_texts": calls_text(shots["header"]) if "header" in shots else None,
+              "header_flash": shots.get("header_flash"), "status": shots.get("status"),
+              "scenes_texts": calls_text(shots["scenes"]) if "scenes" in shots else None,
+              "screens_flagged": {k: v["flagged"] for k, v in shots.items() if isinstance(v, dict) and "flagged" in v}}
+    rig.save_json(SECTION, "first-run", report)
+    if not judge.change_faults(near):
+        os.remove(local)  # kept when a change shows a fault: a finding (or a misreading) rests on it
+    rig.log("first run: landings %s, dwell %s, fades %s, starts %s, faults %s" % (scenes_visited, dwell, fades,
+                                                                                 starts, faults))
+    rig.verdict("17.1", *judge.first_run(report), evidence="17/first-run.json, 17/sclang-*.txt, 17/rig-first-run-*")
+    return 0
+
+
+def tour_stop(rig, touring=None):
+    """17.2: the tour stopped on SCENES' seq field (E3 left) holds its
+    scene; cuts loaded from SETUP's factory sets list ends on its first
+    scene; a reload of Strata loads no set by itself. With `touring` (a
+    set's key), that set is loaded first and its tour waited for."""
+    out = {"drops": [("start", drops(rig))]}
+    rig.listen(SECTION)
+    if touring:
+        out["touring_load_s"] = load_set(rig, touring)
+        for _ in range(60):
+            if rig.scene().get("tour") == "true":
+                break
+            time.sleep(1)
+    # the field shown first, then the turn made mid-dwell: 5 to 11 s after
+    # a landing, no fade running before or after it
+    rig.report('rig.goto_page("SCENES"); rig.scenes_goto_field("scene_sequencer_enabled"); rig.status()', "status")
+    out["seq_field"] = rig.capture("tour-seq-field", SECTION)
+    polls, out["into_dwell_s"] = wait_mid_dwell(rig)
+    out["before"] = polls[-1]
+    rig.report("rig.turn(3, -1); rig.status()", "status")
+    stopped = rig.scene()
+    out["stopped"] = stopped
+    out["seq_param"] = rig.device.lua_value('params:get("scene_sequencer_enabled")')
+    held = []
+    for _ in range(40):
+        held.append(rig.scene()["scene"])
+        time.sleep(1)
+    out["held_40s"] = held
+    out["drops"].append(("after 40 s held", drops(rig)))
+    out["seq_field_after"] = rig.capture("tour-seq-off", SECTION)
+    rig.report('rig.goto_page("SETUP"); rig.setup_goto("factory sets"); rig.press(3); rig.status()', "status")
+    out["list"] = rig.capture("factory-list", SECTION)
+    rig.device.lua("rig.watch_flash(40)", wait=0.3)
+    rig.report("rig.turn(2, 1); rig.press(3); rig.status()", "status")
+    time.sleep(0.5)
+    out["after_first_k3"] = rig.capture("factory-list-k3", SECTION)
+    out["flash_after_k3"] = rig.flash()
+    loading = rig.device.lua_value("rig.state().lib.factory.loading()")
+    confirm = rig.device.lua_value("rig.state().lib.pages_setup.SETUP_PAGE.load_texts.confirm")
+    out["confirm_text"] = confirm
+    if loading != "true" and confirm in calls_text(out["after_first_k3"]):
+        # not loading after the first K3: the list asks for a second (a scene of this session not on disk)
+        rig.report("rig.press(3); rig.status()", "status")
+        out["second_k3"] = True
+    for _ in range(120):
+        if rig.device.lua_value("rig.state().lib.factory.loading()") == "false":
+            break
+        time.sleep(1)
+    time.sleep(1)
+    out["drops"].append(("after cuts loaded", drops(rig)))
+    out["after_load_scene"] = rig.scene()
+    out["after_load_flash"] = rig.flash()
+    out["after_load_shot"] = rig.capture("cuts-loaded", SECTION)
+    rig.device.lua("print('rig-wait')", wait=40, until="rig: flashes")
+    paths, faults = rig.quiet()
+    out["faults_load"] = faults
+    with open(paths[0], encoding="utf-8", errors="replace") as handle:
+        out["flashes"] = [line.split("rig: flashes", 1)[1].strip() for line in handle if "rig: flashes" in line]
+    # a reload: no set loads by itself
+    rig.listen(SECTION)
+    rig.load_script()
+    time.sleep(15)
+    out["drops"].append(("15 s after a reload", drops(rig)))
+    out["reload_status"] = rig.status()
+    out["reload_scene"] = rig.scene()
+    paths, faults = rig.quiet()
+    out["faults_reload"] = faults
+    found = []
+    for path in paths:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            found += factory_lines(handle.read().splitlines())
+    out["reload_factory_lines"] = found
+    for key in ("seq_field", "seq_field_after", "list", "after_first_k3", "after_load_shot"):
+        out[key] = {"texts": calls_text(out[key]), "flagged": out[key]["flagged"]}
+    rig.save_json(SECTION, "tour-stop", out)
+    rig.log("tour stop: %s" % json.dumps({k: out[k] for k in ("into_dwell_s", "before", "stopped", "seq_param",
+                                                                "after_load_scene", "reload_status")}))
+    rig.verdict("17.2", *judge.tour_stop(out), evidence="17/tour-stop.json, 17/rig-tour-*, 17/rig-factory-*")
+    return 0
+
+
+def preset_reload(rig, counts="0,8,16"):
+    """#1272's measurement inside the set-aside window: for each bank, a
+    fresh matron (a restart), Strata loaded, test/hardware/preset_reload.lua
+    run with the kept folder's name."""
+    with open(os.path.join(rig.folder(SECTION), "kept.txt")) as handle:
+        kept = handle.read().strip()
+    lines = {}
+    for count in [int(c) for c in counts.split(",")]:
+        rig.restart()
+        rig.load_script()
+        time.sleep(5)
+        reply = rig.device.lua(
+            'local ok, err = pcall(function() return dofile(_path.code .. "strata/test/hardware/preset_reload.lua")'
+            '(%d, "%s") end); if not ok then print("preset reload FAILED: " .. tostring(err)) end' % (count, kept),
+            wait=200, until="preset reload")
+        found = [line for line in reply.splitlines() if line.startswith("preset reload")]
+        lines[count] = found[-1] if found else "no line: " + reply[-300:]
+        rig.log("#1272 bank %d: %s" % (count, lines[count]))
+    rig.save_json(SECTION, "preset-reload-1272", lines)
+    return 0
+
+
+SCENE_NAMES = ('local names = {} for slot = 1, 16 do names[#names + 1] = rig.state().lib.scenes.name(slot) or "-" end '
+               'print("rig-names " .. table.concat(names, "|"))')
+
+
+def scene_names(rig):
+    reply = rig.device.lua(SCENE_NAMES, wait=3, until="rig-names")
+    lines = [line for line in reply.splitlines() if line.startswith("rig-names ")]
+    return lines[-1][len("rig-names "):].split("|") if lines else None
+
+
+def restore_text(kept, status_line, names, tour_names):
+    named = [n for n in (names or []) if n not in ("", "-")]
+    return ("restore accepted the folder and removed it (%s left); Strata then started on the unit's own data: no "
+            "first run (%s), its own slot length (%s s), voices %s started as with no set, scene names %s where the "
+            "tour's were %s" % ("none" if not kept else kept, status_line.get("first_run"),
+                                status_line.get("slot_seconds"), status_line.get("running"),
+                                ", ".join(named) if named else "all unnamed",
+                                ", ".join(n for n in (tour_names or []) if n not in ("", "-")) or "unknown"))
+
+
+def restore(rig):
+    """17.3: device.sh restore accepts the first run's folder, removes it
+    and puts the data back; Strata then starts with the unit's own scenes
+    (no first run, no kept folder, the scene names not the tour's)."""
+    tour_names = None
+    try:
+        tour_names = scene_names(rig)
+    except Exception:  # noqa: BLE001 - Strata not loaded: no names to compare
+        pass
+    status, text = rig.device_sh("restore", timeout=300)
+    rig.write_evidence(SECTION, "restore.txt", text + "\n")
+    rig.log("restore (%d):\n%s" % (status, text))
+    if status != 0:
+        rig.verdict("17.3", "FAILED", "device.sh restore refused: " + text[-300:], "17/restore.txt")
+        return status
+    kept = rig.device.ssh("ls -d dust/data/strata-kept-* 2>/dev/null || true").split()
+    if not kept:
+        rig.set_aside_window(None)
+    sums_restored = data_sums(rig)  # before Strata loads and writes its files
+    try:
+        with open(os.path.join(rig.folder(SECTION), "data-sums-set-aside.json"), encoding="utf-8") as handle:
+            set_aside = json.load(handle)
+    except FileNotFoundError:
+        set_aside = {}
+    rig.load_script()
+    time.sleep(8)
+    status_line = rig.status()
+    names = scene_names(rig)
+    before = set_aside.get("before") or {}
+    out = {"restore": text, "kept_left": kept, "status": status_line, "names": names, "tour_names": tour_names,
+           "sums_set_aside": set_aside.get("kept"), "sums_restored": sums_restored,
+           "changed_by_the_set_aside_unload": sorted(k for k in set(before) | set(set_aside.get("kept") or {})
+                                                      if before.get(k) != (set_aside.get("kept") or {}).get(k))}
+    rig.save_json(SECTION, "restore", out)
+    rig.verdict("17.3", *judge.restore(out), evidence="17/restore.json, 17/data-sums-set-aside.json, 17/restore.txt")
+    return 0
+
+
+
+SETS = ("tide", "cuts", "mirror", "chime")
+POPULATED = ('local s = {} for slot = 1, 16 do if rig.state().scenes[slot] and rig.state().scenes[slot].populated then '
+             's[#s + 1] = slot end end print("rig-populated " .. table.concat(s, ","))')
+QUIET_LINES = ("<ok>", "rig:", "rig-", "rig-console")
+
+
+def console_lines(path, since):
+    """matron's lines after `since` (epoch s) that are not the rig's own
+    or the REPL's <ok>: what a load printed."""
+    out = []
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            stamp, _, text = line.rstrip("\n").partition(" ")
+            text = text.strip()
+            try:
+                if float(stamp) < since:
+                    continue
+            except ValueError:
+                continue
+            if text and not text.startswith(QUIET_LINES) and not re.match(r"^\d+$", text):
+                out.append(text)
+    return out
+
+
+def load_set(rig, key, limit=180):
+    began = time.time()
+    rig.report('rig.state().lib.factory.load("%s"); rig.status()' % key, "status")
+    for _ in range(limit * 2):
+        if rig.device.lua_value("rig.state().lib.factory.loading()") == "false":
+            break
+        time.sleep(0.5)
+    return round(time.time() - began, 2)
+
+
+def installed(rig, key):
+    """The installed copies of a set's samples: name, size and mtime."""
+    text = rig.device.ssh("cd dust/audio/strata/factory 2>/dev/null && for f in %s-*/*; do [ -f \"$f\" ] && "
+                          "stat -c '%%n %%s %%Y' -- \"$f\"; done; true" % key)
+    return sorted(text.split("\n")) if text.strip() else []
+
+
+def scene_sound(rig, name, seconds=5.0):
+    """A scene's 5 s on Strata's output, measured; the WAV kept (for its
+    clicks to be explained) only when a click was found."""
+    local, summary = rig.record(seconds, name, SECTION, keep=True)
+    channels = summary["channels"]
+    clicks = [len(c["clicks"]) for c in channels]
+    if not any(clicks):
+        os.remove(local)
+    return {"rms_db": [c["rms_db"] for c in channels], "peak_db": [c["peak_db"] for c in channels],
+            "silent": any(c["silent"] for c in channels), "flat_tops": [c["flat_tops"]["runs"] for c in channels],
+            "clicks": clicks, "dropouts": [len(c["dropouts"]) for c in channels],
+            "zero_runs": [len(c.get("zero_runs") or []) for c in channels]}
+
+
+KARPLUS_KINDS = ("karplus", "wave", "fm")
+PLUCK_WINDOW_MS = 300
+# the voice from 3 s (after jack_rec has joined) for 7.5 s: excite's free
+# plucks every 3.3 s give two or three plucks whatever its phase
+RECORD_S, VOICE_FROM_S, VOICE_FOR_S = 11, 3, 7.5
+
+
+ATTACK_S = 0.01  # karplus's own attack (a type switch keeps the voice's: #1393)
+
+
+def pluck_mean(windows):
+    """A mean of the plucks' windows: {start_s, rms_db, peak_db} (dB means)."""
+    return {"start_s": windows[0]["start_s"], "rms_db": round(sum(w["rms_db"] for w in windows) / len(windows), 2),
+            "peak_db": round(sum(w["peak_db"] for w in windows) / len(windows), 2)}
+
+
+def karplus_level(rig, pitches="110,330,990", plucks="20"):
+    """#1350: voice 1 alone (the others stopped), its sends at 0, its
+    quantize at its first option and its attack at 0.01 s (karplus's own),
+    as karplus, wave and fm at its own amp, at each pitch, the voice started
+    3 s into a recording (after jack_rec has joined): karplus for `plucks`
+    of excite's free plucks, each pluck's loudest 300 ms measured and their
+    mean taken (one pluck varies by several dB); wave and fm for 7.5 s, its
+    loudest 300 ms. Voice 1's type, pitch, sends, quantize and attack are
+    put back after."""
+    keep = ('(function() return params:get("v1_type") .. " " .. params:get("v1_freq") .. " " .. '
+            'params:get("v1_delay_send") .. " " .. params:get("v1_reverb_send") .. " " .. params:get("v1_quantize") '
+            '.. " " .. params:get("v1_attack") end)()')
+    saved = rig.device.lua_value(keep).split()
+    plucks = int(plucks)
+    out = {"pitches_hz": [int(p) for p in pitches.split(",")], "readings": {}, "saved": saved, "attack_s": ATTACK_S,
+           "amp": rig.device.lua_value('params:get("v1_amp")'), "plucks": plucks}
+    rig.listen(SECTION)
+    rig.report('rig.stop_all(); rig.mute_all(false); params:set("v1_source", 1); params:set("v1_delay_send", 0); '
+               'params:set("v1_reverb_send", 0); params:set("v1_quantize", 1); params:set("v1_attack", %s); '
+               'rig.goto_page("MAIN"); rig.status()' % ATTACK_S, "status")
+    out["quantize"] = rig.device.lua_value('params:string("v1_quantize")')
+    time.sleep(3)
+    try:
+        for kind in KARPLUS_KINDS:
+            index = rig.device.lua_value('rig.state().lib.types.record("%s").index' % kind)
+            out["readings"][kind] = {}
+            for pitch in out["pitches_hz"]:
+                rig.report('params:set("v1_type", %s); params:set("v1_freq", %d); rig.status()' % (index, pitch),
+                           "status")
+                excite = None
+                if kind == "karplus":
+                    try:
+                        excite = float(rig.device.lua_value('params:get("v1_excite")'))
+                    except (TypeError, ValueError):
+                        excite = 0.3  # karplus's default
+                    out["excite_hz"] = excite
+                voice_for = plucks / excite + 1.5 if excite else VOICE_FOR_S
+                time.sleep(1)
+                handle = rig.record_start(VOICE_FROM_S + voice_for + 1, "karplus-level-%s-%d" % (kind, pitch))
+                time.sleep(VOICE_FROM_S)
+                started = time.time()
+                rig.report("toggle_voice(1); rig.status()", "status")
+                time.sleep(voice_for)
+                rig.report("rig.stop_all(); rig.status()", "status")
+                local, summary = rig.record_finish(handle, SECTION, keep=True)
+                rate, channels = wavmeasure.read_wav(local)
+                # the louder channel (the voice's pan may favor one), from the voice's start on
+                heard = max((c[int(rate * VOICE_FROM_S):] for c in channels[:2]), key=wavmeasure.passage_db)
+                reading = {"freq": rig.device.lua_value('params:get("v1_freq")'),
+                           "started_s": round(started - handle["started"], 2),
+                           "peak_db": max(c["peak_db"] for c in summary["channels"])}
+                if excite:
+                    windows = wavmeasure.loudest_windows(heard, rate, PLUCK_WINDOW_MS, plucks, 0.8 / excite)
+                    reading.update(loudest=pluck_mean(windows) if windows else None, plucks=len(windows),
+                                   spread_db=[min(w["rms_db"] for w in windows), max(w["rms_db"] for w in windows)]
+                                   if windows else None)
+                    reading["peak_db"] = reading["loudest"]["peak_db"] if windows else reading["peak_db"]
+                else:
+                    reading["loudest"] = wavmeasure.loudest_window(heard, rate, PLUCK_WINDOW_MS)
+                out["readings"][kind][str(pitch)] = reading
+                os.remove(local)
+                time.sleep(2.5)  # the release ends
+    finally:
+        rig.report('rig.stop_all(); params:set("v1_type", %s); params:set("v1_freq", %s); params:set("v1_delay_send", %s); '
+                   'params:set("v1_reverb_send", %s); params:set("v1_quantize", %s); params:set("v1_attack", %s); '
+                   'rig.status()' % tuple(saved), "status")
+    out["consoles"], out["faults"] = rig.quiet()
+    rig.save_json(SECTION, "karplus-level", out)
+    rig.verdict("#1350", *judge.karplus_level(out), evidence="17/karplus-level.json")
+    return 0
+
+
+TIERS = {"pi4": "Pi 4", "cm3-proxy": "CM3 proxy"}
+
+
+def judge_each_set(rig):
+    """17.4, 17.6 and 17.7 from every tier's each-set file there is."""
+    outs = {}
+    for slug, tier in TIERS.items():
+        path = os.path.join(rig.folder(SECTION), "each-set-%s.json" % slug)
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as handle:
+                outs[tier] = json.load(handle)
+    import rejudge
+    files = ["17/each-set-%s.json" % s for s, t in TIERS.items() if t in outs]
+    for item, (verdict, what) in judge.each_set(outs).items():
+        # judged again with no step running (rejudge): the counts its run read are carried over
+        kept = None if rig.counting else rejudge.carried(rig.read_json("verdicts.json", {}).get(item))
+        rig.verdict(item, verdict, what, evidence=", ".join(files), judged_from=files, kept=kept)
+
+
+def each_set(rig, keys=",".join(SETS), tier="pi4"):
+    """17.4, 17.6 and 17.7 on this Pi 4 (the high tier): each set loaded in
+    turn (its console lines kept; the scene it ends on); the tour off and
+    the patterns stopped, each populated scene recalled at once and 5 s of
+    Strata's output measured 3 s on (silent? the level, the peak, flat tops
+    at a ceiling); then the patterns playing (K2 on SEQ) and each scene
+    again; `cuts` loaded a second time, its installed samples compared."""
+    out = {}
+    if tier == "cm3-proxy":
+        startup.set_cpu_limit(rig.device, startup.CM3_PROXY_KHZ)  # put back by the run's end (rig.end_run)
+    for key in keys.split(","):
+        entry = {}
+        before_install = installed(rig, key) if key == "cuts" else None
+        rig.listen(SECTION)
+        since = time.time()
+        entry["load_s"] = load_set(rig, key)
+        time.sleep(1)
+        entry["ends_on"] = rig.scene()
+        rig.report('params:set("scene_sequencer_enabled", 0); if rig.state().pattern_playing then pattern_toggle() end; '
+                   'rig.goto_page("MAIN"); rig.status()', "status")
+        reply = rig.device.lua(POPULATED, wait=3, until="rig-populated")
+        slots = [int(s) for s in re.findall(r"rig-populated ([\d,]*)", reply)[-1].split(",") if s]
+        entry["scenes"] = slots
+        for playing in (False, True):
+            if playing:
+                rig.report('rig.goto_page("SEQ"); rig.press(2); rig.goto_page("MAIN"); rig.status()', "status")
+                entry["patterns_on"] = rig.device.lua_value("rig.state().pattern_playing")
+            for slot in slots:
+                scene = rig.report("recall_scene(%d, 0); rig.scene()" % slot, "scene")
+                time.sleep(3)
+                sound = scene_sound(rig, "%s-s%d-%s" % (key, slot, "steps" if playing else "still"))
+                sound["name"], sound["running"] = scene.get("name"), scene.get("running")
+                entry.setdefault("steps" if playing else "still", {})[slot] = sound
+            if playing:
+                rig.report('if rig.state().pattern_playing then rig.goto_page("SEQ"); rig.press(2) end; '
+                           'rig.goto_page("MAIN"); rig.status()', "status")
+        paths, faults = rig.quiet()
+        entry["console"] = console_lines(paths[0], since)
+        entry["faults"] = faults
+        if tier == "cm3-proxy":
+            # the proxy held through the set; nothing refused; a spectral
+            # freeze mode the set asks for holds as hold on standard
+            entry["tier"] = rig.status().get("tier")
+            entry["cpu_limited"] = startup.cpu_limited(startup.parse_cpus(rig.device.ssh(startup.CPU_LISTING)),
+                                                       startup.CM3_PROXY_KHZ)
+            entry["refused"] = refused_lines(factory_lines(entry["console"]))
+            if key == "mirror":
+                modes = rig.device.lua_value('(function() local t = {} for v = 1, 7 do t[#t + 1] = '
+                                             'params:string("v" .. v .. "_freeze_mode") end return table.concat(t, ",") end)()')
+                entry["freeze_modes"] = modes
+                entry["freeze_modes_hold"] = bool(modes) and all(m == "hold" for m in modes.split(","))
+        if key == "cuts":
+            after_first = installed(rig, key)
+            rig.listen(SECTION)
+            since = time.time()
+            entry["second_load_s"] = load_set(rig, key)
+            time.sleep(1)
+            after_second = installed(rig, key)
+            paths, faults = rig.quiet()
+            entry["second_console"] = console_lines(paths[0], since)
+            entry["second_faults"] = faults
+            entry["install"] = {"before": before_install, "after_first": after_first, "after_second": after_second,
+                                "second_copied_nothing": after_first == after_second and bool(after_first)}
+        out[key] = entry
+        rig.save_json(SECTION, "each-set-" + tier, out)
+        rig.log("set %s: ends on %s, scenes %s, quietest still %s dB, loudest peak %s dB, faults %s" % (
+            key, entry["ends_on"].get("scene"), slots,
+            min((min(s["rms_db"]) for s in entry["still"].values()), default=None),
+            max((max(s["peak_db"]) for s in list(entry["still"].values()) + list(entry["steps"].values())),
+                default=None), faults))
+    judge_each_set(rig)
+    return 0

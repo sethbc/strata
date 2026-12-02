@@ -19,3 +19,6 @@ TASK-*-REPORT.md
 
 # A generated copy of a test class: norns compiles every .sc under ~/dust (#332)
 test/**/*.sc
+
+# Python's bytecode (the device rig's tests)
+__pycache__/

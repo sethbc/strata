@@ -1,0 +1,361 @@
+"""The device checks owed by the fixes for #1377, #1380 and #1384 to #1389 (main 70464358), each a rig
+step with a computed verdict: `reloads` (#1386/#1387: 50 script reloads;
+#1384: matron's stream over them), `soak_after_reload` (#1386/#1387: 30
+minutes after a reload), `backups_and_restore` (#1385: a factory set load
+with all nine backup names taken, twice; #1389: device.sh restore after a
+set-aside session that loaded four sets) and `pixels` (#1377/#1380: page
+states' screenshots against the render of the same frame's draw calls)."""
+import glob
+import os
+import re
+import time
+
+import consoles
+import judge
+import section17
+
+SECTION = "L10"
+DATA = "dust/data/strata"
+MISSING = re.compile(r"was missing after the engine's start")
+UNFINISHED = re.compile(r"the free begun before it has not finished")
+# rig.log's line at each reloads run's start, with the date and time: the
+# first one divides "before the fix" from after it (times_before)
+RELOADS_MARK = "reloads on the device at"
+# the same line as runs before this one wrote it (no date): kept because
+# existing rig.log files hold it, so their loads before it still count
+OLD_MARK = "landing 10 on the device"
+
+
+def df20(rig):
+    """sclang's socket's dropped datagrams (port 57120, DF20 in /proc/net/udp)."""
+    text = rig.device.ssh("awk '$2 ~ /:DF20$/ {print $NF}' /proc/net/udp").split()
+    return int(text[0]) if text else None
+
+
+def stamped(path):
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        return handle.read().splitlines()
+
+
+def times_before(rig):
+    """The engine's free and alloc times and the script's load times from
+    the evidence taken before the first reloads run (every sclang console
+    outside L10/, and rig.log's load lines before its first reloads mark),
+    the commit that evidence came from (runs.json; None when not recorded)
+    and the cutoff: the first reloads run's date and time, which divides
+    #1386's recurrences before the fix from those after it (None for a mark
+    written without a date)."""
+    times, consoles_read = [], []
+    for path in sorted(glob.glob(os.path.join(rig.out, "*", "sclang-*.txt"))):
+        if os.sep + SECTION + os.sep not in path:
+            times += judge.engine_times(stamped(path))
+            consoles_read.append(os.path.relpath(path, rig.out))
+    loads, cutoff = [], None
+    log = os.path.join(rig.out, "rig.log")
+    if os.path.exists(log):
+        with open(log, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if RELOADS_MARK in line:
+                    found = re.search(re.escape(RELOADS_MARK) + r" (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", line)
+                    cutoff = found.group(1) if found else None
+                    break
+                if OLD_MARK in line:
+                    break
+                found = re.search(r"Strata loaded in ([\d.]+) s", line)
+                if found:
+                    loads.append(float(found.group(1)))
+    commit = rig.run_of(", ".join(consoles_read)).get("commit") if consoles_read else None
+    return {"free_s": judge.spread(t["free_s"] for t in times), "alloc_s": judge.spread(t["alloc_s"] for t in times),
+            "load_s": judge.spread(loads), "loads": len(loads), "cutoff": cutoff, "commit": commit}
+
+
+def before_text(before):
+    """The times before the fix, with the commit they come from when recorded."""
+    commit = before.get("commit")
+    head = ("at %s" % commit[:8]) if commit else "before the fix (commit not recorded)"
+    return "%s: engine free %s, alloc %s, script load %s" % (head, before["free_s"], before["alloc_s"],
+                                                            before["load_s"])
+
+
+def before_1386(out, recurrences):
+    """(seen, loads, after): #1386's recurrences timed before the first
+    reloads run (out["before"]["cutoff"]), the loads before it, and the
+    recurrences at or after it (a mix stage missing once the fix was on the
+    device: a failure of the fix). With no cutoff (a file written before it
+    was kept, or a mark with no date) the loads come from the load times'
+    spread (`..., <n>)`), and how often #1386 showed before is unknown (None)
+    when recurrences.json holds it, none when it does not."""
+    before = out.get("before") or {}
+    found = re.search(r", (\d+)\)$", before.get("load_s") or "")
+    loads = before["loads"] if "loads" in before else (int(found.group(1)) if found else 0)
+    seen_all = recurrences.get("#1386") or []
+    cutoff = before.get("cutoff")
+    if cutoff:
+        return (len([r for r in seen_all if (r.get("at") or "") < cutoff]), loads,
+                [r for r in seen_all if (r.get("at") or "") >= cutoff])
+    return (None if seen_all else 0), loads, []
+
+
+def reloads(rig, count="50"):
+    """50 script reloads, each: sclang's DF20 before and after, the engine
+    probe after (the seven stages, the persistent nodes); both consoles
+    throughout (`free engine` to `done loading engine`, the start's
+    `was missing` lines, a second free's give-up, matron's error lines)."""
+    count = int(count)
+    rig.log("%s %s: %d reloads" % (RELOADS_MARK, time.strftime("%Y-%m-%d %H:%M:%S"), count))
+    first_had_engine = rig.strata_loaded()  # else the first load frees no engine
+    paths = rig.listen(SECTION)
+    rows = []
+    try:
+        for _ in range(count):
+            before = df20(rig)
+            rig.load_script()
+            probe = rig.last_probe
+            rows.append({"df20_before": before, "df20_after": df20(rig), "missing": probe["missing"],
+                         "voices": probe["voices"], "nodes": probe.get("nodes") or [], "load_s": rig.last_load_s})
+    finally:
+        _, faults = rig.quiet()
+    sclang = stamped(paths[1])
+    matron_faults = [(kind, line) for kind, line in consoles.scan(stamped(paths[0]))]
+    out = {"count": count, "first_had_engine": first_had_engine, "reloads": rows, "times": judge.engine_times(sclang),
+           "missing_lines": [line for line in sclang if MISSING.search(line)],
+           "unfinished_lines": [line for line in sclang if UNFINISHED.search(line)],
+           "matron_faults": matron_faults, "faults": faults, "consoles": paths, "before": times_before(rig)}
+    rig.save_json(SECTION, "reloads", out)
+    return judge_reloads(rig)
+
+
+def judge_reloads(rig):
+    """The reloads' verdicts from L10/reloads.json: #1386 and #1387 (one
+    reading for both; the soak after a reload adds to #1387's), #1384."""
+    out = rig.read_json(os.path.join(SECTION, "reloads.json"), None)
+    verdict, what = judge.reloads(out)
+    what += "; " + before_text(out["before"])
+    seen, loads, after = before_1386(out, rig.read_json("recurrences.json", {}))
+    rig.verdict("#1386", *judge.reproduced_1386(out, seen, loads, after=after),
+                evidence="L10/reloads.json, L10/sclang-*.txt")
+    verdict_1387(rig, verdict, what)
+    rig.verdict("#1384", *judge.reload_errors([tuple(f) for f in out["matron_faults"]], out["count"]),
+                evidence="L10/reloads.json, L10/matron-*.txt")
+    return 0
+
+
+def soak_after_reload(rig, minutes="30"):
+    """30 minutes after a reload (the soak's set, tour and patterns, no
+    loads): no collector error or crash (one pid each, no fault line),
+    added to #1387's reloads verdict (FAILED if either fails)."""
+    import sections
+    rig.load_script()
+    sections.soak(rig, float(minutes), loads=0, section=SECTION)
+    out = rig.read_json(os.path.join(SECTION, "reloads.json"), None)
+    if out is None:
+        verdict_1387(rig, "NOT YET", "no reloads")
+    else:
+        judge_reloads(rig)
+    return 0
+
+
+def verdict_1387(rig, verdict, what):
+    """#1387: the reloads' reading, and the soak after a reload's when it
+    ran (FAILED if either fails)."""
+    summary = rig.read_json(os.path.join(SECTION, "soak.json"), None)
+    if summary is None:
+        rig.verdict("#1387", verdict, what + ". Soak: not yet", evidence="L10/reloads.json, L10/sclang-*.txt")
+        return
+    soak_verdict, soak_what = judge.soak_crash(summary)
+    rig.verdict("#1387", "FAILED" if "FAILED" in (soak_verdict, verdict) else verdict, "%s. Soak: %s" % (what, soak_what),
+                evidence="L10/reloads.json, L10/soak.json, L10/sclang-*.txt")
+    return 0
+
+
+FLASH_WATCH_S = 25
+BACKUP_NAMES =["scenes.data.bak"] + ["scenes.data.bak.%d" % n for n in range(2, 10)]
+
+
+def write_backups(rig, contents, unreadable=None):
+    """The nine backup names filled, each with its text, by name."""
+    commands = ["cd %s" % DATA]
+    for name, text in zip(BACKUP_NAMES, contents):
+        commands.append("chmod u+rw -- %s 2>/dev/null; printf '%%s\\n' '%s' > %s" % (name, text, name))
+    if unreadable:
+        commands.append("chmod 000 -- %s" % unreadable)
+    rig.device.ssh(" && ".join(commands))
+
+
+def backup_sums(rig):
+    """{name: cksum} of every scenes backup name there is (an unreadable
+    one made readable after the load, to be read)."""
+    text = rig.device.ssh("cd %s && for f in scenes.data.bak scenes.data.bak.[2-9]; do [ -e \"$f\" ] && "
+                          "chmod u+r -- \"$f\" && echo \"$f $(cksum < \"$f\" | cut -d' ' -f1,2)\"; done; true" % DATA)
+    out = {}
+    for line in text.splitlines():
+        name, _, value = line.partition(" ")
+        out[name] = value
+    return out
+
+
+# The driver's say() writes a value's spaces as underscores
+GAVE_WAY_FLASH = "hints:old_scenes_backup_removed"
+
+
+def backup_flashes(line):
+    """The hint row's `old scenes backup removed` appearances in one
+    watch_flash line (`rig: flashes seen=t:slot:text|...`)."""
+    body = line.split("seen=", 1)[-1] if "rig: flashes" in line else ""
+    return [part for part in body.split("|") if part.endswith(GAVE_WAY_FLASH)]
+
+
+def flash_lines(path):
+    return [line for line in stamped(path) if "rig: flashes" in line]
+
+
+def flashes_seen(path, since):
+    """The backup flashes in the last watch_flash line written after `since`."""
+    seen = []
+    for line in flash_lines(path):
+        try:
+            if float(line.partition(" ")[0]) < since:
+                continue
+        except ValueError:
+            continue
+        seen = backup_flashes(line)
+    return seen
+
+
+def judge_backups(rig):
+    """#1385 again from L10/backups.json, each trial's flashes read again
+    from matron's console (its n-th watch line is the n-th trial's)."""
+    saved = rig.read_json(os.path.join(SECTION, "backups.json"), None)
+    # the console's path as the run wrote it (an absolute path on its workstation), else beside the evidence
+    console = saved.get("matron")
+    if console and not os.path.exists(console):
+        console = os.path.join(rig.out, SECTION, os.path.basename(console))
+    lines = flash_lines(console) if console and os.path.exists(console) else []
+    for index, trial in enumerate(saved["trials"]):
+        if index < len(lines):
+            trial["flashes"] = backup_flashes(lines[index])
+    run = rig.run_of("L10/backups.json", "L10/backups.json")  # the run the trials come from, not this one
+    rig.save_json(SECTION, "backups", saved, run=run)
+    rig.verdict("#1385", *judge.backups_gave_way(saved["trials"]), evidence="L10/backups.json, L10/matron-*.txt")
+    return 0
+
+
+def loaded(rig, key):
+    marker = rig.device.lua_value('(function() local m = rig.state().lib.data_files.read(norns.state.data .. '
+                                  '"factory.data") return tostring(m and m.loaded and m.loaded["%s"]) end)()' % key)
+    return marker not in ("nil", "false", None) and rig.scene().get("scene") not in ("0", None)
+
+
+def gave_way_trial(rig, key, contents, gone, unreadable, matron):
+    write_backups(rig, contents, unreadable)
+    before = {name: "%s" % text for name, text in zip(BACKUP_NAMES, contents)}
+    since = time.time()
+    rig.device.lua("rig.watch_flash(%d)" % FLASH_WATCH_S, wait=0.3)
+    section17.load_set(rig, key)
+    time.sleep(1)
+    is_loaded = loaded(rig, key)
+    while time.time() - since < FLASH_WATCH_S + 3:  # the watch's line
+        time.sleep(0.5)
+    sums = backup_sums(rig)
+    by_text = {}
+    for name, text in before.items():
+        by_text[name] = rig.device.ssh("printf '%%s\\n' '%s' | cksum | cut -d' ' -f1,2" % text).strip()
+    lines = [l.partition(" ")[2] for l in stamped(matron) if "scenes in no PSET kept as" in l]
+    return {"key": key, "before": by_text, "after": sums, "gone": gone, "unreadable": unreadable, "loaded": is_loaded,
+            "flashes": flashes_seen(matron, since), "lines": lines[-1:]}
+
+
+def backups_and_restore(rig):
+    """#1385 and #1389 in one set-aside window: the data set aside (the
+    first run loads its set), the nine backup names filled and a set loaded
+    (all distinct with the first unreadable: the oldest readable gives way;
+    then all readable with .bak.4 a copy of .bak.7: .bak.4 gives way), a
+    fourth set loaded, then device.sh restore and the folder compared with
+    what set-aside kept."""
+    status, text = rig.device_sh("set-aside", timeout=180)
+    rig.log("set-aside (%d):\n%s" % (status, text))
+    if status != 0:
+        rig.verdict("#1389", "FAILED", "device.sh set-aside refused: " + text[-300:], "L10/rig.log")
+        return 1
+    kept = re.search(r"strata-kept-\d{4}-\d{2}-\d{2}", text).group(0)
+    rig.set_aside_window(kept)
+    trials, sets, sums_kept, paths = [], [], {}, []
+    try:
+        sums_kept = section17.data_sums(rig, "dust/data/" + kept)
+        paths = rig.listen(SECTION)
+        rig.load_script()
+        for _ in range(180):  # the first run's set
+            if rig.status().get("first_run") in ("recalled", "failed"):
+                break
+            time.sleep(1)
+        sets.append("first run")
+        distinct = ["rig backup %d" % n for n in range(1, 10)]
+        trials.append(gave_way_trial(rig, "cuts", distinct, "scenes.data.bak.2", "scenes.data.bak", paths[0]))
+        sets.append("cuts")
+        copy = list(distinct)
+        copy[3] = copy[6]  # .bak.4 holds .bak.7's bytes
+        trials.append(gave_way_trial(rig, "mirror", copy, "scenes.data.bak.4", None, paths[0]))
+        sets.append("mirror")
+        section17.load_set(rig, "chime")
+        sets.append("chime")
+        rig.quiet()
+    finally:
+        listing = rig.device.ssh("ls -A %s" % DATA)
+        status, text = rig.device_sh("restore", timeout=300)
+        rig.log("restore (%d):\n%s" % (status, text))
+        left = rig.device.ssh("ls -d dust/data/strata-kept-* 2>/dev/null || true").split()
+        if not left:
+            rig.set_aside_window(None)
+        sums_restored = section17.data_sums(rig)
+    rig.save_json(SECTION, "backups", {"trials": trials, "listing_before_restore": listing.split(),
+                                       "matron": paths[0] if paths else None})
+    rig.verdict("#1385", *judge.backups_gave_way(trials), evidence="L10/backups.json, L10/matron-*.txt")
+    removed = sorted(set(re.findall(r"(scenes\.data\.(?:bak|kept)\S*|\S+\.data\.bak\S*)", text)))
+    out = {"status": status, "text": text, "kept_left": left, "sums_before": sums_kept, "sums_restored": sums_restored,
+           "removed": removed, "sets": sets}
+    rig.save_json(SECTION, "restore", out)
+    rig.verdict("#1389", *judge.restore_after_sets(out), evidence="L10/restore.json")
+    rig.load_script()
+    return 0
+
+
+# The page states #1377's and #1380's fixes changed (BUFFER, FX, LFO, MAIN synth, SCENES, SEQ, SETUP), each set
+# up through the script's own handlers and the driver
+PIXEL_STATES = [
+    ("MAIN synth", 'rig.goto_page("MAIN")'),
+    ("SCENES bank 1", 'rig.goto_page("SCENES"); rig.scenes_goto(1)'),
+    ("SEQ cleared", 'rig.goto_page("SEQ"); local S = rig.state(); rig.kept_patterns = {}; '
+                    'for v = 1, S.constants.NUM_VOICES do rig.kept_patterns[v] = {} '
+                    'for s = 1, S.constants.PATTERN_LENGTH do rig.kept_patterns[v][s] = S.patterns[v][s]; '
+                    'S.patterns[v][s] = 0 end end; request_redraw()'),
+    ("BUFFER", 'rig.goto_page("BUFFER")'),
+    ("LFO", 'rig.goto_page("LFO")'),
+    ("FX", 'rig.goto_page("FX")'),
+    ("SETUP", 'rig.goto_page("SETUP")'),
+]
+
+
+def pixels(rig):
+    """#1377/#1380: each state's screenshot against the render of the same
+    frame's draw calls, pixel for pixel (judge.pixel_exact)."""
+    rig.report('rig.stop_all(); params:set("v1_source", 1); rig.status()', "status")
+    # the proof first: MAIN with a box painted over it that the calls lack
+    rig.lua('rig.goto_page("MAIN")', wait=1.0)
+    time.sleep(0.5)
+    marked = rig.capture("l10-marked", SECTION, "marked", mark=True)
+    proof = {k: marked[k] for k in ("explained_pixels", "unexplained", "flagged", "folder")}
+    results = {}
+    for state, setup in PIXEL_STATES:
+        rig.lua(setup, wait=1.0)
+        time.sleep(0.5)
+        result = rig.capture("l10-" + state.lower().replace(" ", "-"), SECTION)
+        results[state] = {k: result[k] for k in ("explained_pixels", "unexplained", "flagged", "folder")}
+    # the patterns put back as they were
+    rig.report('local S = rig.state(); if rig.kept_patterns then for v, steps in ipairs(rig.kept_patterns) do '
+               'for s, level in ipairs(steps) do S.patterns[v][s] = level end end rig.kept_patterns = nil end; '
+               'rig.goto_page("MAIN"); rig.status()', "status")
+    rig.save_json(SECTION, "pixels", {"states": results, "proof": proof})
+    for issue in ("#1377", "#1380"):
+        rig.verdict(issue, *judge.pixel_exact(results, proof=proof, issue=issue),
+                    evidence="L10/pixels.json, L10/rig-l10-*/compare.png")
+    return 0

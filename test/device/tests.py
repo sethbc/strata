@@ -1,0 +1,2979 @@
+#!/usr/bin/env python3
+"""The device rig's own logic, tested with no device (Python's standard
+library only): the WAV measures, the screenshot comparison, the result
+file's form, the console scan and the start-up checks' parsing.
+
+    python3 test/device/tests.py [-v]
+
+test/unit/device_rig_test.lua runs it in the Lua suite. The fixtures are
+built here (signals, images) or read from test/fixtures/device_rig/ (a real
+device screenshot of MAIN and the repository's render of the same page,
+issue #6's text). See docs/notes/test-harness/device-rig.md.
+"""
+import json
+import math
+import os
+import random
+import shutil
+import re
+import sys
+import tempfile
+import time
+import unittest
+
+sys.dont_write_bytecode = True  # no __pycache__ beside the rig
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+FIXTURES = os.path.join(HERE, "..", "fixtures", "device_rig")
+
+import consoles  # noqa: E402
+import judge  # noqa: E402
+import late  # noqa: E402
+import norns  # noqa: E402
+import results  # noqa: E402
+import screens  # noqa: E402
+import section1388  # noqa: E402
+import section17  # noqa: E402
+import section7  # noqa: E402
+import sections  # noqa: E402
+import startup  # noqa: E402
+import wavmeasure as wm  # noqa: E402
+
+RATE = 48000
+
+
+def sine(freq, seconds, amp=0.5, rate=RATE, phase=0.0):
+    return [amp * math.sin(2 * math.pi * freq * n / rate + phase) for n in range(int(seconds * rate))]
+
+
+def noise(seconds, amp=0.1, seed=1, rate=RATE):
+    rng = random.Random(seed)
+    return [amp * rng.gauss(0, 1) for _ in range(int(seconds * rate))]
+
+
+class WavFiles(unittest.TestCase):
+    def test_a_written_wav_reads_back_at_each_depth(self):
+        signal = sine(440, 0.1)
+        for bits in (16, 24, 32):
+            with tempfile.TemporaryDirectory() as folder:
+                path = os.path.join(folder, "a.wav")
+                wm.write_wav(path, RATE, [signal, [-x for x in signal]], bits=bits)
+                rate, channels = wm.read_wav(path)
+                self.assertEqual(rate, RATE)
+                self.assertEqual(len(channels), 2)
+                self.assertEqual(len(channels[0]), len(signal))
+                worst = max(abs(a - b) for a, b in zip(channels[0], signal))
+                self.assertLess(worst, 2.0 / (1 << (bits - 1)) + 1e-9, bits)
+                self.assertAlmostEqual(channels[1][100], -channels[0][100], places=4)
+
+
+class Levels(unittest.TestCase):
+    def test_a_sine_measures_its_peak_rms_and_no_dc(self):
+        stats = wm.stats(sine(1000, 1.0, amp=0.5))
+        self.assertAlmostEqual(stats["peak"], 0.5, places=3)
+        self.assertAlmostEqual(stats["rms_db"], wm.db(0.5 / math.sqrt(2)), places=1)
+        self.assertAlmostEqual(stats["dc"], 0.0, places=4)
+
+    def test_dc_is_found(self):
+        stats = wm.stats([x + 0.1 for x in sine(1000, 0.5, amp=0.2)])
+        self.assertAlmostEqual(stats["dc"], 0.1, places=3)
+
+    def test_the_onset_is_where_sound_first_rises_over_the_level(self):
+        samples = [0.0] * int(RATE * 1.3) + sine(440, 0.5, amp=0.1)
+        self.assertAlmostEqual(wm.onset(samples, RATE), 1.3, delta=0.06)
+        self.assertIsNone(wm.onset([0.0] * RATE, RATE))
+        self.assertIsNone(wm.onset(sine(440, 0.5, amp=0.001), RATE))  # -63 dB stays under
+
+    def test_silence_measures_minus_infinity_as_a_floor(self):
+        self.assertEqual(wm.stats([0.0] * 1000)["rms_db"], wm.FLOOR_DB)
+
+    def test_band_levels_put_a_tone_in_its_band(self):
+        bands = wm.band_levels(sine(1000, 0.5), RATE, [(20, 200), (200, 2000), (2000, 8000)])
+        self.assertGreater(bands[1], bands[0] + 40)
+        self.assertGreater(bands[1], bands[2] + 40)
+
+
+class Pitch(unittest.TestCase):
+    def test_the_dominant_frequency_of_a_tone_is_found_within_a_hertz(self):
+        self.assertAlmostEqual(wm.dominant_frequency(sine(440, 1.0), RATE), 440, delta=1.0)
+        self.assertAlmostEqual(wm.dominant_frequency(sine(479.0, 1.0), RATE), 479, delta=1.0)
+
+    def chirps(self, low, high, seconds, count, rate=16000, reverse=False):
+        out = []
+        for _ in range(count):
+            size = int(seconds * rate)
+            phase, piece = 0.0, []
+            for n in range(size):
+                phase += 2 * math.pi * (low + (high - low) * n / size) / rate
+                piece.append(0.5 * math.sin(phase))
+            out += (piece[::-1] if reverse else piece) + [0.0] * (rate // 20)
+        return out
+
+    def test_frame_peaks_follow_a_chirp_and_say_which_way_it_runs(self):
+        rate = 16000
+        rising = wm.frame_peaks(self.chirps(500, 4000, 0.1, 4, rate), rate)
+        self.assertGreater(len(rising), 20)
+        self.assertGreater(wm.rising_fraction(rising), 0.9)
+        falling = wm.frame_peaks(self.chirps(500, 4000, 0.1, 4, rate, reverse=True), rate)
+        self.assertLess(wm.rising_fraction(falling), 0.1)
+        # frames in the gaps are not voiced
+        self.assertTrue(all(level > -60 for _, _, level in rising))
+
+    def test_pitch_spread_and_scale_membership_from_frame_peaks(self):
+        rate = 16000
+        steady = wm.frame_peaks(sine(440, 0.5, rate=rate), rate)
+        self.assertLess(wm.pitch_spread(steady), 0.1)
+        # C major's A, C and E against an F sharp
+        in_key = wm.frame_peaks(sine(440, 0.3, rate=rate) + sine(523.25, 0.3, rate=rate) + sine(659.26, 0.3, rate=rate), rate)
+        self.assertGreater(wm.pitch_spread(in_key), 2)
+        major = [0, 2, 4, 5, 7, 9, 11]
+        self.assertGreater(wm.in_scale_fraction(in_key, 0, major), 0.95)
+        off = wm.frame_peaks(sine(369.99, 0.5, rate=rate), rate)
+        self.assertLess(wm.in_scale_fraction(off, 0, major), 0.05)
+
+    def test_a_ringing_peak_stands_over_a_noise_tail_and_plain_noise_has_none(self):
+        smooth = wm.tail_ringing(noise(1.0, seed=3), RATE)
+        self.assertLess(smooth, 15)
+        ringing = wm.tail_ringing([a + b for a, b in zip(noise(1.0, seed=3), sine(1000, 1.0, amp=0.05))], RATE)
+        self.assertGreater(ringing, 15)
+
+    def test_series_levels_tell_which_of_two_pitches_a_rich_tone_holds(self):
+        rich = [a + b + c for a, b, c in zip(sine(220, 1.0, 0.2), sine(440, 1.0, 0.4), sine(660, 1.0, 0.2))]
+        levels = wm.series_levels(rich, RATE, 220.0, 330.0)
+        self.assertGreater(levels["f1_db"] - levels["f2_db"], 30)
+        other = [a + b for a, b in zip(sine(330, 1.0, 0.2), sine(660, 1.0, 0.4))]
+        levels = wm.series_levels(other, RATE, 220.0, 330.0)
+        self.assertLess(levels["f1_db"] - levels["f2_db"], -30)
+
+    def test_grain_onsets_are_the_first_voiced_frames_after_a_gap(self):
+        rate = 16000
+        gap = [0.0] * (rate // 10)
+        signal = gap + sine(600, 0.05, rate=rate) + gap + sine(1200, 0.05, rate=rate) + gap
+        onsets = wm.grain_onsets(wm.frame_peaks(signal, rate, size=256, hop_ms=5), hop_ms=5)
+        self.assertEqual(len(onsets), 2)
+        self.assertAlmostEqual(onsets[0][1], 600, delta=40)
+        self.assertAlmostEqual(onsets[1][1], 1200, delta=60)
+
+    def test_an_amplitude_modulation_line_is_found_at_its_rate_and_depth(self):
+        rate = 8000
+        steady = sine(440, 2.0, rate=rate)
+        self.assertLess(wm.am_line(steady, rate)[0], -30)
+        buzzing = [x * (1 + 0.2 * math.sin(2 * math.pi * 20 * n / rate)) for n, x in enumerate(steady)]
+        depth, hz = wm.am_line(buzzing, rate)
+        self.assertAlmostEqual(hz, 20, delta=1.0)
+        self.assertAlmostEqual(depth, 20 * math.log10(0.2), delta=2.0)
+
+    def test_a_tone_played_at_the_wrong_rate_reads_wrong(self):
+        # a 44.1 kHz file's 440 Hz read as 48 kHz plays at 479 Hz
+        self.assertGreater(abs(wm.dominant_frequency(sine(440 * 48000 / 44100, 1.0), RATE) - 440), 30)
+
+
+class Dropouts(unittest.TestCase):
+    def test_a_clean_tone_has_no_dropout(self):
+        self.assertEqual(wm.dropouts(sine(220, 1.0), RATE), [])
+
+    def test_a_muted_gap_inside_sound_is_a_dropout(self):
+        signal = sine(220, 1.0)
+        for n in range(24000, 24000 + 960):  # 20 ms of zeros
+            signal[n] = 0.0
+        found = wm.dropouts(signal, RATE)
+        self.assertEqual(len(found), 1)
+        self.assertAlmostEqual(found[0][0], 0.5, delta=0.01)
+        self.assertAlmostEqual(found[0][1], 0.02, delta=0.01)
+
+    def test_a_fade_to_silence_at_the_end_is_no_dropout(self):
+        signal = sine(220, 0.5) + [0.0] * 24000
+        self.assertEqual(wm.dropouts(signal, RATE), [])
+
+    def test_a_muted_voice_reads_silent(self):
+        self.assertTrue(wm.is_silent([0.00003 * ((-1) ** n) for n in range(48000)]))
+        self.assertFalse(wm.is_silent(sine(220, 1.0, amp=0.01)))
+
+    def test_one_jack_period_of_exact_zeros_inside_sound_is_found(self):
+        signal = sine(220, 1.0, amp=0.3)
+        for n in range(30000, 30128):  # 128 frames: 2.7 ms, under one 5 ms window
+            signal[n] = 0.0
+        self.assertEqual(wm.dropouts(signal, RATE), [])  # the window detector misses it
+        found = wm.zero_runs(signal, RATE)
+        self.assertEqual(len(found), 1)
+        self.assertAlmostEqual(found[0][0], 30000 / RATE, delta=0.0005)
+        self.assertAlmostEqual(found[0][1], 128 / RATE, delta=0.0001)
+
+    def test_a_sine_s_zero_crossings_and_leading_silence_are_no_zero_run(self):
+        self.assertEqual(wm.zero_runs([0.0] * 4800 + sine(220, 1.0) + [0.0] * 4800, RATE), [])
+
+    def test_a_gap_in_quiet_material_is_found_relative_to_the_passage(self):
+        signal = noise(1.0, amp=0.03, seed=3)  # about -30 dB, under the absolute context
+        for n in range(24000, 24000 + 960):
+            signal[n] = 0.0
+        found = wm.dropouts(signal, RATE, relative=True)
+        self.assertEqual(len(found), 1)
+        self.assertAlmostEqual(found[0][0], 0.5, delta=0.01)
+
+    def test_a_passage_too_quiet_to_judge_says_so(self):
+        summary = wm.analyze([sine(220, 1.0, amp=0.0005)] * 2, RATE)
+        self.assertFalse(summary["channels"][0]["dropouts_measurable"])
+
+
+class Clicks(unittest.TestCase):
+    def test_a_clean_tone_and_noise_have_no_click(self):
+        self.assertEqual(wm.clicks(sine(440, 1.0), RATE), [])
+        self.assertEqual(wm.clicks(sine(3000, 1.0, amp=0.9), RATE), [])
+        self.assertEqual(wm.clicks(noise(1.0, amp=0.1), RATE), [])
+
+    def test_an_injected_click_is_found_where_it_is(self):
+        signal = sine(220, 1.0, amp=0.2)
+        signal[30000] += 0.3
+        found = wm.clicks(signal, RATE)
+        self.assertEqual(len(found), 1)
+        self.assertAlmostEqual(found[0][0], 30000 / RATE, delta=0.002)
+
+    def test_a_step_in_a_quiet_tone_is_a_click(self):
+        signal = sine(110, 1.0, amp=0.05)
+        for n in range(20000, 48000):
+            signal[n] += 0.1
+        self.assertEqual(len(wm.clicks(signal, RATE)), 1)
+
+    def test_a_small_step_in_quiet_ambient_material_is_a_click(self):
+        signal = sine(110, 1.0, amp=0.03)  # -33 dB RMS, a still scene's level
+        for n in range(20000, 48000):
+            signal[n] += 0.008  # -42 dBFS: under the absolute 0.01
+        self.assertEqual(len(wm.clicks(signal, RATE)), 1)
+
+    def test_quiet_noise_has_no_click_at_the_relative_threshold(self):
+        self.assertEqual(wm.clicks(noise(1.0, amp=0.02, seed=5), RATE), [])
+
+
+class Clipping(unittest.TestCase):
+    def test_flat_tops_are_counted(self):
+        signal = [max(-0.8, min(0.8, x)) for x in sine(100, 0.5, amp=1.2)]
+        self.assertGreater(wm.flat_tops(signal, level=0.79)["runs"], 10)
+
+    def test_a_sine_under_the_ceiling_has_none(self):
+        self.assertEqual(wm.flat_tops(sine(100, 0.5, amp=0.7), level=0.79)["runs"], 0)
+
+    def test_the_master_limiter_holding_its_ceiling_is_seen_by_default(self):
+        held = [max(-0.95, min(0.95, x)) for x in sine(100, 0.5, amp=1.3)]  # Limiter.ar(sig, 0.95)
+        self.assertGreater(wm.flat_tops(held)["runs"], 10)
+        self.assertGreater(wm.analyze([held, held], RATE)["channels"][0]["flat_tops"]["runs"], 10)
+        self.assertEqual(wm.flat_tops(sine(100, 0.5, amp=0.9))["runs"], 0)
+
+
+class Holds(unittest.TestCase):
+    def test_a_steady_sound_holds(self):
+        signal = [a + b for a, b in zip(sine(300, 6.0, amp=0.2), sine(1700, 6.0, amp=0.05))]
+        drift = wm.spectral_drift(signal, RATE, window_s=1.0)
+        self.assertLess(drift["max_band_db"], 1.0)
+        self.assertLess(abs(drift["level_change_db"]), 0.5)
+
+    def test_a_fading_sound_does_not_hold(self):
+        signal = [x * (1 - n / (6 * RATE)) for n, x in enumerate(sine(300, 6.0, amp=0.3))]
+        drift = wm.spectral_drift(signal, RATE, window_s=1.0)
+        self.assertLess(drift["level_change_db"], -6)
+
+    def test_a_brightening_sound_does_not_hold(self):
+        low, high = sine(300, 6.0, amp=0.2), sine(4000, 6.0, amp=0.2)
+        signal = [a + b * (n / (6 * RATE)) for n, (a, b) in enumerate(zip(low, high))]
+        self.assertGreater(wm.spectral_drift(signal, RATE, window_s=1.0)["max_band_db"], 6)
+
+
+class Tails(unittest.TestCase):
+    def test_a_ringing_tail_decays_and_a_cut_tail_is_cut(self):
+        tone = sine(400, 1.0, amp=0.5)
+        rung = [x * math.exp(-n / (0.3 * RATE)) for n, x in enumerate(sine(400, 2.0, amp=0.5))]
+        ringing = wm.tail(tone + rung, RATE, 1.0)
+        self.assertFalse(ringing["cut"])
+        self.assertGreater(ringing["seconds_to_minus_40_db"], 0.5)
+        cut = wm.tail(tone + [0.0] * RATE, RATE, 1.0)
+        self.assertTrue(cut["cut"])
+
+
+class Analyze(unittest.TestCase):
+    def test_the_summary_names_each_finding(self):
+        signal = sine(220, 2.0, amp=0.3)
+        signal[50000] += 0.5
+        for n in range(70000, 71000):
+            signal[n] = 0.0
+        summary = wm.analyze([signal, signal], RATE)
+        self.assertEqual(len(summary["channels"]), 2)
+        # the injected click, and the gap's two edges (a dropout clicks)
+        times = [t for t, _ in summary["channels"][0]["clicks"]]
+        self.assertEqual(len(times), 3, times)
+        self.assertAlmostEqual(times[0], 50000 / RATE, delta=0.002)
+        self.assertAlmostEqual(times[1], 70000 / RATE, delta=0.002)
+        self.assertAlmostEqual(times[2], 71000 / RATE, delta=0.002)
+        self.assertEqual(len(summary["channels"][0]["dropouts"]), 1)
+        self.assertFalse(summary["clean"])
+        self.assertTrue(wm.analyze([sine(220, 2.0, amp=0.3)] * 2, RATE)["clean"])
+
+    def test_a_dead_channel_beside_a_sounding_one_is_not_clean(self):
+        summary = wm.analyze([sine(220, 1.0, amp=0.3), [0.0] * RATE], RATE)
+        self.assertFalse(summary["clean"])
+        self.assertIn("dead channel", summary["problems"])
+
+    def test_jack_rec_s_late_port_is_no_click(self):
+        # jack_rec can join its second port a period late: that channel opens
+        # with 128 exact zeros, then sound (17/tide-s3-still.wav, channel 2)
+        late = [0.0] * 128 + sine(220, 1.0, amp=0.3)[128:]
+        late[24000] += 0.3  # a real click later on
+        summary = wm.analyze([sine(220, 1.0, amp=0.3), late], RATE)
+        self.assertEqual(summary["channels"][1]["lead_zeros"], 128)
+        self.assertEqual([round(t, 2) for t, _ in summary["channels"][1]["clicks"]], [0.5])
+        self.assertEqual(summary["channels"][0]["lead_zeros"], 0)
+
+    def test_a_fade_in_quantized_to_16_bits_is_no_zero_run(self):
+        # jack_rec writes 16 bits: a fade from silence under one step (3e-5)
+        # reads as runs of exact zeros among single steps (17.1's first rerun)
+        step = 1.0 / 32768
+        tone = sine(220, 0.5, amp=1.0)
+        fade = [round(tone[n] * (n / 24000.0) ** 6 * 0.3 / step) * step for n in range(24000)]
+        self.assertGreater(sum(1 for x in fade[:12000] if x != 0.0), 0)  # single steps among the zeros
+        self.assertEqual(wm.zero_runs(fade + sine(220, 0.5, amp=0.3), RATE), [])
+        # a dropped period inside sound is still one, even in a quiet passage
+        quiet = sine(220, 1.0, amp=0.01)
+        for n in range(20000, 20128):
+            quiet[n] = 0.0
+        self.assertEqual(len(wm.zero_runs(quiet, RATE)), 1)
+
+    def test_a_zero_run_makes_a_recording_unclean(self):
+        signal = sine(220, 1.0, amp=0.3)
+        for n in range(30000, 30064):
+            signal[n] = 0.0
+        summary = wm.analyze([signal, sine(220, 1.0, amp=0.3)], RATE)
+        self.assertEqual(len(summary["channels"][0]["zero_runs"]), 1)
+        self.assertFalse(summary["clean"])
+
+
+def blank():
+    return [[0] * screens.WIDTH for _ in range(screens.HEIGHT)]
+
+
+def device_and_render():
+    device = screens.from_device(screens.read_png(os.path.join(FIXTURES, "device-main.png")))
+    render = screens.from_render(screens.read_png(os.path.join(FIXTURES, "render-main.png")))
+    with open(os.path.join(FIXTURES, "render-main.json")) as handle:
+        calls = json.load(handle)
+    return device, render, calls
+
+
+class Screens(unittest.TestCase):
+    def test_a_png_round_trips(self):
+        image = [[(x * y) % 16 for x in range(128)] for y in range(64)]
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "a.png")
+            screens.write_png(path, screens.scale(image, 4))
+            self.assertEqual(screens.from_render(screens.read_png(path)), image)
+
+    def test_the_fixtures_read_as_levels(self):
+        device, render, _ = device_and_render()
+        self.assertEqual((len(device), len(device[0])), (64, 128))
+        self.assertEqual((len(render), len(render[0])), (64, 128))
+        self.assertEqual(max(max(row) for row in device), 15)
+
+    def test_an_image_matches_itself(self):
+        _, render, calls = device_and_render()
+        self.assertEqual(screens.compare(render, render, calls)["unexplained"], [])
+
+    def test_the_known_offsets_are_allowed_and_the_width_fault_is_named(self):
+        device, render, calls = device_and_render()
+        result = screens.compare(device, render, calls)
+        # MAIN's divider (#1380) and the right-aligned values (#1377's 1 px)
+        # are explained; the extra glyph after RESONAT is #1377's cut
+        self.assertGreater(result["explained_pixels"], 0)
+        self.assertEqual(len(result["unexplained"]), 1, result["unexplained"])
+        region = result["unexplained"][0]
+        self.assertEqual(region["known"], "#1377")
+        self.assertTrue(95 <= region["box"][0] <= 100, region)  # the O of RESONATO
+        self.assertTrue(12 <= region["box"][1] <= 17, region)
+
+    def test_a_wrong_block_is_flagged(self):
+        device, render, calls = device_and_render()
+        for y in range(52, 56):
+            for x in range(100, 106):
+                device[y][x] = 15
+        regions = screens.compare(device, render, calls)["unexplained"]
+        self.assertEqual(len(regions), 2, regions)
+        flagged = [r for r in regions if r["known"] is None]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0]["box"], [100, 52, 105, 55])
+
+    def test_a_missing_line_is_flagged(self):
+        device, render, calls = device_and_render()
+        self.assertEqual([device[y][61] for y in (10, 30, 51)], [1, 1, 1])  # MAIN's divider, 1 px left (#1380)
+        for y in range(10, 52):
+            device[y][61] = 0
+        flagged = [r for r in screens.compare(device, render, calls)["unexplained"] if r["known"] is None]
+        self.assertEqual(len(flagged), 1, flagged)
+        self.assertEqual(flagged[0]["box"][0], 62)
+
+    def test_an_outlined_rect_at_the_left_edge_losing_its_side_is_the_known_offset(self):
+        # SCENES' cursor box at x 0: the device strokes it a pixel up and
+        # left (#1380), so its left side falls off the screen
+        render = blank()
+        device = blank()
+        for x in range(0, 18):
+            render[9][x], render[17][x] = 15, 15
+            device[8][x], device[16][x] = 15, 15
+        for y in range(9, 18):
+            render[y][0], render[y][17] = 15, 15
+            device[y - 1][16] = 15
+        calls = {"texts": [], "lines": [], "rects": [{"x": 0, "y": 9, "w": 18, "h": 9, "filled": False, "level": 15}]}
+        result = screens.compare(device, render, calls)
+        self.assertEqual(result["flagged"], [])
+        self.assertEqual([r["known"] for r in result["unexplained"]], ["#1380"])
+        # the same side lost from a rect away from the edge is flagged
+        calls["rects"][0]["x"] = 1
+        self.assertEqual(len(screens.compare(device, render, calls)["flagged"]), 1)
+
+    def stroked_box(self, image, x0, y0, x1, y1):
+        for x in range(x0, x1 + 1):
+            image[y0][x], image[y1][x] = 15, 15
+        for y in range(y0, y1 + 1):
+            image[y][x0], image[y][x1] = 15, 15
+
+    def test_a_stroke_moved_up_and_left_is_explained_but_down_or_right_is_flagged(self):
+        calls = {"texts": [], "lines": [], "rects": [{"x": 40, "y": 20, "w": 10, "h": 8, "filled": False, "level": 15}]}
+        render = blank()
+        self.stroked_box(render, 40, 20, 49, 27)
+        for dx, dy, flagged in ((-1, -1, 0), (-1, 0, 0), (0, -1, 0), (1, 0, 1), (0, 1, 1), (1, 1, 1)):
+            device = blank()
+            self.stroked_box(device, 40 + dx, 20 + dy, 49 + dx, 27 + dy)
+            result = screens.compare(device, render, calls)
+            self.assertEqual(len(result["flagged"]) > 0, bool(flagged), (dx, dy, result["flagged"]))
+
+    def test_text_moved_a_pixel_down_is_flagged(self):
+        device, render, calls = device_and_render()
+        # 'MAIN' at (0, 8): moved a pixel down on the device
+        moved = [row[:] for row in device]
+        for y in range(7, 0, -1):
+            for x in range(0, 24):
+                moved[y + 1][x] = device[y][x]
+        for x in range(0, 24):
+            moved[1][x] = 0
+        flagged = screens.compare(moved, render, calls)["flagged"]
+        self.assertTrue(any(r["box"][0] < 24 and r["box"][1] <= 8 for r in flagged), flagged)
+
+    def test_a_region_wider_than_a_glyph_after_left_text_is_no_width_fault(self):
+        device, render, calls = device_and_render()
+        base = screens.compare(device, render, calls)["unexplained"][0]["box"]  # the O of RESONATO
+        wide = [row[:] for row in device]
+        for x in range(base[0], base[0] + 14):
+            for y in range(base[1], base[3] + 1):
+                wide[y][x] = 15
+        regions = screens.compare(wide, render, calls)["unexplained"]
+        self.assertTrue(any(r["known"] is None and r["box"][2] - r["box"][0] >= 6 for r in regions), regions)
+
+
+class Results(unittest.TestCase):
+    def items(self):
+        with open(os.path.join(FIXTURES, "issue6.md"), encoding="utf-8") as handle:
+            return results.open_items(handle.read())
+
+    def test_every_open_item_of_the_issue_is_listed_with_its_section(self):
+        items = self.items()
+        self.assertEqual(len(items), 146)
+        self.assertEqual(items[0]["id"], "3.1")
+        self.assertEqual(items[-1]["id"], "17.10")
+        self.assertTrue(all(item["section"] not in (1, 2) for item in items))
+        self.assertIn("saving buf", items[0]["text"])
+
+    def test_the_table_has_a_row_for_every_item_and_marks_the_unrun(self):
+        items = self.items()
+        verdicts = {"3.1": {"verdict": "PASSED", "what": "saw `saved buf 1`", "evidence": "s3/shot.png"}}
+        text = results.render(items, verdicts)
+        rows = [line for line in text.splitlines() if re.match(r"^\| \d+\.\d+ \|", line)]
+        self.assertEqual(len(rows), 146)
+        self.assertIn("| 3.1 |", text)
+        self.assertIn("PASSED", text)
+        self.assertEqual(sum(1 for row in rows if "| NOT YET |" in row), 145)
+
+    def test_a_verdict_outside_the_four_is_refused(self):
+        with self.assertRaises(ValueError):
+            results.render(self.items(), {"3.1": {"verdict": "OK", "what": "", "evidence": ""}})
+
+    def test_a_verdict_for_no_item_is_refused(self):
+        with self.assertRaises(ValueError):
+            results.render(self.items(), {"99.1": {"verdict": "PASSED", "what": "", "evidence": ""}})
+
+    def test_the_counts_go_by_section(self):
+        counts = results.counts(self.items(), {"3.1": {"verdict": "PASSED"}, "3.2": {"verdict": "FAILED"},
+                                               "6.1": {"verdict": "PROXY"}})
+        self.assertEqual(counts[3]["PASSED"], 1)
+        self.assertEqual(counts[3]["FAILED"], 1)
+        self.assertEqual(counts[6]["PROXY"], 1)
+        self.assertEqual(counts[17]["NOT YET"], 10)
+
+    def test_a_hand_verdict_shows_as_an_override_with_its_reason(self):
+        verdicts = {"6.1": {"verdict": "PASSED", "what": "sclang kept its PID", "evidence": "6/soak.json",
+                            "override": "the soak failed only on F4's /n_set lines"}}
+        text = results.render(self.items(), verdicts)
+        self.assertIn("| 6.1 |", text)
+        self.assertIn("PASSED (override: the soak failed only on F4's /n_set lines)", text)
+
+    def test_a_computed_verdict_shows_plain(self):
+        text = results.render(self.items(), {"3.1": {"verdict": "PASSED", "what": "w", "evidence": "e"}})
+        self.assertNotIn("override", text)
+
+    def test_a_half_done_item_stays_not_yet_with_its_figures(self):
+        verdicts = {"3.3": {"verdict": "NOT YET", "what": "encoders: 9 of 9 turns moved; MIDI: phase 3",
+                            "evidence": "3/long-save.json"}}
+        text = results.render(self.items(), verdicts)
+        self.assertIn("| NOT YET | encoders: 9 of 9 turns moved; MIDI: phase 3 |", text)
+        self.assertEqual(results.counts(self.items(), verdicts)[3]["NOT YET"], 4)
+
+    def test_a_check_outside_the_issue_has_a_row_of_its_own_and_no_count(self):
+        verdicts = {"#1381": {"verdict": "PASSED", "what": "three restarts up", "evidence": "1381/"}}
+        text = results.render(self.items(), verdicts)
+        self.assertIn("| #1381 | PASSED | three restarts up | 1381/ |", text)
+        self.assertEqual(results.counts(self.items(), verdicts)[17]["NOT YET"], 10)
+
+    def test_recurrences_of_filed_findings_are_counted_with_their_evidence(self):
+        recurrences = {"#1386": [{"at": "02:03", "what": "voice 6's stage missing", "evidence": "6/a.txt"},
+                                 {"at": "04:10", "what": "voice 2's stage missing", "evidence": "8/b.txt"}],
+                       "#1387": [{"at": "03:00", "what": "no engine", "evidence": "4/c.txt"}]}
+        text = results.render(self.items(), {}, recurrences)
+        self.assertIn("| #1386 | 2 |", text)
+        self.assertIn("| #1387 | 1 |", text)
+        self.assertIn("| #1386 | 04:10 | voice 2's stage missing | 8/b.txt |", text)
+
+    def test_a_failure_only_under_the_proxy_has_its_own_count_never_a_failure_of_the_device(self):
+        items = self.items()
+        verdicts = {"3.1": {"verdict": "FAILED", "what": "fails under the proxy: 9 xruns", "proxy_only": True},
+                    "3.2": {"verdict": "FAILED", "what": "a real fault"}}
+        row = results.counts(items, verdicts)[3]
+        self.assertEqual(row["FAILED"], 1)
+        self.assertEqual(row[results.UNDER_PROXY], 1)
+        text = results.render(items, verdicts)
+        self.assertIn("| Section | PASSED | FAILED | %s | PROXY | NOT DONE | NOT YET |" % results.UNDER_PROXY, text)
+        self.assertIn("| 3.1 |", text)
+        self.assertIn("| %s |" % results.UNDER_PROXY, text.split("| 3.1 |")[1].split("\n")[0])
+
+    def test_a_rig_verdict_that_fails_under_the_proxy_is_marked(self):
+        import rig as rigmod
+        with tempfile.TemporaryDirectory() as folder:
+            r = rigmod.Rig("device.invalid", folder, results_path=os.path.join(folder, "R.md"))
+            r.counting = lambda: {"sclang_received": 90, "lua_sent": 100}  # a prefix must not hide the mark
+            r.verdict("7.2", "FAILED", judge.UNDER_PROXY + ": 753 xruns", "7/a.json")
+            r.verdict("7.3", "FAILED", "voices silent", "7/b.json")
+            verdicts = r.read_json("verdicts.json", {})
+            self.assertTrue(verdicts["7.2"].get("proxy_only"))
+            self.assertFalse(verdicts["7.3"].get("proxy_only"))
+
+    def test_a_recurrence_of_no_filed_finding_is_refused(self):
+        with self.assertRaises(ValueError):
+            results.render(self.items(), {}, {"1386": [{"at": "", "what": "", "evidence": ""}]})
+
+
+class Consoles(unittest.TestCase):
+    def test_the_faults_a_console_can_print_are_found(self):
+        lines = [
+            "strata: buffer 1 loaded",
+            "alloc failed, increase server's memory allocation (e.g. via ServerOptions)",
+            "grey count error",
+            "lua: /home/we/norns/lua/core/clock.lua:61: bad argument #1 to 'resume' (coroutine expected)",
+            "strata: setScale: no /synced from the server within 2 s; asking again",
+            "FAILURE IN SERVER /s_new Node 1234 not found",
+            "ERROR: Message 'foo' not understood.",
+            "<ok>",
+        ]
+        kinds = [kind for kind, _ in consoles.scan(lines)]
+        self.assertEqual(kinds, ["alloc failed", "grey count", "clock resume", "no synced", "server failure",
+                                 "sclang error"])
+
+    def test_a_refused_load_is_a_recurrence_of_its_filed_finding(self):
+        lines = ["1764654000.1 factory: tide not loaded: the scenes in no PSET could not be kept (no name left)",
+                 "scenes from /x/strata-01.pset not loaded: the scenes in no PSET could not be kept (no name left)",
+                 "loaded tide"]
+        found = consoles.recurrences(lines)
+        self.assertEqual([issue for issue, _ in found], ["#1385", "#1385"])
+        self.assertTrue(found[0][1].startswith("factory: tide"))
+
+    def test_information_lines_pass(self):
+        self.assertEqual(consoles.scan(["strata: buffer 1 loaded", "# script init", "<ok>", "loaded tide"]), [])
+
+    def test_a_lua_error_with_a_traceback_is_found(self):
+        self.assertEqual(consoles.scan(["/home/we/dust/code/strata/lib/x.lua:3: attempt to index a nil value"])[0][0],
+                         "lua error")
+
+    def test_soak_samples_are_summarized(self):
+        samples = [{"t": 0, "jack_cpu": 10.0, "xruns": 0, "temp": 50.0, "matron_rss_kb": 100, "scsynth_rss_kb": 200,
+                    "sclang_rss_kb": 50, "df20": 0, "df16": 0},
+                   {"t": 60, "jack_cpu": 30.0, "xruns": 2, "temp": 55.0, "matron_rss_kb": 110, "scsynth_rss_kb": 200,
+                    "sclang_rss_kb": 70, "df20": 3, "df16": 0}]
+        summary = consoles.summarize(samples)
+        self.assertEqual(summary["jack_cpu_max"], 30.0)
+        self.assertEqual(summary["xruns_total"], 2)
+        self.assertEqual(summary["df20_rise"], 3)
+        self.assertEqual(summary["matron_rss_growth_kb"], 10)
+        self.assertEqual(summary["temp_max"], 55.0)
+
+    def test_an_xrun_is_the_rig_s_only_when_its_read_interval_meets_a_recorder_s_start_or_stop(self):
+        # each read's xruns happened since the read before it; jack_rec joining
+        # or leaving JACK's graph makes xruns (evidence/xruns/xrun-probe.json),
+        # but a recording's steady middle is Strata's
+        samples = [{"t": 0.0, "xruns": 0}, {"t": 10.0, "xruns": 2}, {"t": 12.0, "xruns": 3}, {"t": 15.0, "xruns": 0},
+                   {"t": 20.0, "xruns": 4}, {"t": 30.0, "xruns": 1}, {"t": 40.0, "xruns": 5}, {"t": 50.0, "xruns": 0}]
+        windows = [(10.5, 35.0)]  # a recording: its start's 4 s meet the read at 12, its stop's the read at 40
+        out = consoles.attribute_xruns(samples, windows, edge_s=4.0)
+        self.assertEqual(out["rig"], 8)
+        self.assertEqual(out["strata"], 7)
+        self.assertEqual(out["strata_reads"], [[10.0, 2], [20.0, 4], [30.0, 1]])
+        self.assertEqual(consoles.attribute_xruns([{"t": 0.0, "xruns": 5}], windows),
+                         {"rig": 0, "strata": 0, "strata_reads": [], "uncounted_first": 5})
+
+    def test_the_recorder_s_window_is_the_measured_one_none_by_default(self):
+        # xruns/recorder-cost.json and recorder-cost-playing.json: 0 xruns at a
+        # 300 s recording's start, middle and stop, Strata silent or playing
+        self.assertEqual(consoles.RECORDER_EDGE_S, 0.0)
+        samples = [{"t": 0.0, "xruns": 0}, {"t": 12.0, "xruns": 3}, {"t": 40.0, "xruns": 5}]
+        self.assertEqual(consoles.attribute_xruns(samples, [(10.5, 35.0)])["strata"], 8)
+
+    def test_a_traceback_takes_only_traceback_lines_never_an_indented_fault(self):
+        faults = [("m", "lua error", "core/clock.lua:62: bad argument #1 to 'resume' (coroutine expected)"),
+                  ("m", "lua error", "stack traceback:"), ("m", "lua error", "\t[C]: in function 'resume'"),
+                  ("m", "lua error", "\tcore/clock.lua:62: in function <core/clock.lua:55>"),
+                  ("m", "alloc failed", "   alloc failed, increase server's memory allocation")]
+        filed, unfiled = judge.filed_faults(faults)
+        self.assertEqual(len(filed["#1384"]), 1)
+        self.assertEqual(unfiled, ["alloc failed, increase server's memory allocation"])
+
+    def test_a_group_not_found_line_is_1386_only_when_the_probe_saw_a_missing_stage(self):
+        line = "FAILURE IN SERVER /s_new Group 1012 not found"
+        self.assertEqual(judge.filed_faults([("s", "server failure", line)])[1], [line])
+        marked = line + " " + judge.PROBE_SAW_1386
+        self.assertIn("#1386", judge.filed_faults([("s", "server failure", marked)])[0])
+
+
+ENGINE_EXTENSION = """// StrataX.sc
++ Engine_Strata {
+    // a constant
+    chromaticMask { ^4095 }
+
+    *classSide { ^1 }
+    strataAreaScale {
+        ^(
+            order: 80,
+            nested: { |x| x }
+        )
+    }
+    setScale { |root, mask|
+        if (true) {
+            nil
+        }
+    }
+}
+"""
+
+
+class Startup(unittest.TestCase):
+    def test_an_extension_file_lists_its_methods(self):
+        self.assertEqual(startup.engine_methods(ENGINE_EXTENSION),
+                         ["chromaticMask", "strataAreaScale", "setScale"])
+
+    def test_the_checksums_must_equal_the_commits(self):
+        local = {"lib/Engine_Strata.sc": "aa", "lib/engine/StrataX.sc": "bb"}
+        self.assertEqual(startup.checksum_problems(local, dict(local)), [])
+        problems = startup.checksum_problems(local, {"lib/Engine_Strata.sc": "aa", "lib/engine/StrataX.sc": "cc",
+                                                     "lib/engine/StrataOld.sc": "dd"})
+        self.assertEqual(sorted(problems), ["differs: lib/engine/StrataX.sc", "extra on the device: lib/engine/StrataOld.sc"])
+        self.assertEqual(startup.checksum_problems(local, {"lib/Engine_Strata.sc": "aa"}),
+                         ["missing on the device: lib/engine/StrataX.sc"])
+
+    def test_the_sha256sum_listing_is_read(self):
+        text = "aa  dust/code/strata/lib/Engine_Strata.sc\nbb  dust/code/strata/lib/engine/StrataX.sc\n"
+        self.assertEqual(startup.read_sums(text, "dust/code/strata/"),
+                         {"lib/Engine_Strata.sc": "aa", "lib/engine/StrataX.sc": "bb"})
+
+    def test_the_jack_connections_are_read_and_compared(self):
+        listing = "system:capture_1\n   crone:input_1\ncrone:input_1\n   system:capture_1\nSuperCollider:out_1\n"
+        pairs = startup.jack_connections(listing)
+        self.assertEqual(pairs, {("crone:input_1", "system:capture_1"), ("system:capture_1", "crone:input_1")})
+        self.assertEqual(startup.connection_changes(pairs, pairs), ([], []))
+        added, removed = startup.connection_changes(pairs, {("system:capture_1", "crone:input_1")})
+        self.assertEqual(added, [])
+        self.assertEqual(removed, [("crone:input_1", "system:capture_1")])
+
+    def test_the_sclang_start_must_follow_the_newest_engine_file(self):
+        self.assertTrue(startup.engine_fresh(sclang_start=1000.0, newest_sc=999.0))
+        self.assertFalse(startup.engine_fresh(sclang_start=1000.0, newest_sc=1000.5))
+
+    def test_an_engine_file_changed_after_sclang_started_is_stale_whatever_its_mtime(self):
+        # device.sh push sets each file's mtime to the commit's time (git
+        # archive, rsync -t); its change time is the push's, which rsync cannot set
+        listing = "1000.0 500.0 dust/code/strata/lib/Engine_Strata.sc\n" \
+                  "2000.0 500.0 dust/code/strata/lib/engine/StrataMix.sc\n"
+        self.assertEqual(startup.stale_engine_files(listing, sclang_start=1500.0),
+                         ["dust/code/strata/lib/engine/StrataMix.sc"])
+        self.assertEqual(startup.stale_engine_files(listing, sclang_start=2500.0), [])
+        self.assertIn("%C@", startup.SC_TIMES)
+
+    def test_a_deleted_engine_file_shows_as_its_folder_changed_after_sclang_started(self):
+        listing = "1000.0 500.0 dust/code/strata/lib/Engine_Strata.sc\n2000.0 2000.0 dust/code/strata/lib/engine\n"
+        self.assertEqual(startup.stale_engine_files(listing, sclang_start=1500.0), ["dust/code/strata/lib/engine"])
+        self.assertIn("-maxdepth 0", startup.SC_TIMES)
+
+    def boot(self):
+        return {"cpuinfo_max": [1500000] * 4, "boot_modules": ""}
+
+    def snapshot(self):
+        return {"virmidi": False, "cpus": [["performance", 1500000]] * 4,
+                "connections": [["crone:output_1", "system:playback_1"], ["crone:input_5", "SuperCollider:out_1"],
+                                ["crone:input_3", "softcut:output_1"]]}
+
+    def test_a_first_snapshot_must_look_like_the_boot_state(self):
+        self.assertEqual(startup.boot_problems(self.snapshot(), self.boot()), [])
+        limited = dict(self.snapshot(), cpus=[["performance", 600000]] + [["performance", 1500000]] * 3)
+        self.assertIn("cpu0", " ".join(startup.boot_problems(limited, self.boot())))
+        self.assertTrue(startup.boot_problems(dict(self.snapshot(), virmidi=True), self.boot()))
+        self.assertEqual(startup.boot_problems(dict(self.snapshot(), virmidi=True),
+                                               dict(self.boot(), boot_modules="snd-virmidi")), [])
+        mixed = dict(self.snapshot(), cpus=[["performance", 1500000]] * 3 + [["ondemand", 1500000]])
+        self.assertTrue(startup.boot_problems(mixed, self.boot()))
+        for pair in (["softcut:output_1", "SuperCollider:in_1"], ["jack_rec:in_1", "crone:output_1"]):
+            joined = dict(self.snapshot(), connections=self.snapshot()["connections"] + [pair])
+            self.assertTrue(startup.boot_problems(joined, self.boot()), pair)
+
+    def test_a_probe_with_no_engine_a_missing_stage_or_node_or_too_few_voices_is_an_engine_broken(self):
+        self.assertIsNone(startup.engine_broken({"engine": True, "voices": 7, "missing": [], "nodes": []}))
+        self.assertIn("#1387", startup.engine_broken({"engine": False, "voices": 0, "missing": [], "nodes": []}))
+        self.assertIn("#1386", startup.engine_broken({"engine": True, "voices": 7, "missing": [3], "nodes": []}))
+        self.assertIn("6 voices", startup.engine_broken({"engine": True, "voices": 6, "missing": [], "nodes": []}))
+        self.assertIn("delay", startup.engine_broken({"engine": True, "voices": 7, "missing": [], "nodes": ["delay"]}))
+        line = "rig-probe t1 engine=1 voices=7 missing= nodes=delay,master"
+        self.assertEqual(startup.parse_probe(line, "t1")["nodes"], ["delay", "master"])
+
+    def test_the_outside_state_is_put_back_to_what_was_found_not_to_fixed_values(self):
+        original = {"virmidi": False, "cpus": [["ondemand", 1200000], ["ondemand", 1200000]],
+                    "connections": [["a:out", "b:in"], ["b:in", "a:out"]]}
+        now = {"virmidi": True, "cpus": [["performance", 600000], ["ondemand", 1200000]],
+               "connections": [["a:out", "b:in"], ["b:in", "a:out"], ["c:out", "d:in"], ["d:in", "c:out"]]}
+        differences = startup.outside_differences(original, now)
+        self.assertEqual(len(differences), 3, differences)
+        commands = startup.put_back_commands(original, now)
+        joined = "\n".join(commands)
+        self.assertIn("modprobe -r snd-virmidi", joined)
+        self.assertIn("echo ondemand | sudo tee /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", joined)
+        self.assertIn("echo 1200000 | sudo tee /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq", joined)
+        self.assertNotIn("cpu1/", joined)
+        self.assertNotIn("1500000", joined)
+        self.assertIn("jack_disconnect c:out d:in", joined)
+        self.assertEqual(startup.put_back_commands(original, original), [])
+        self.assertEqual(startup.outside_differences(original, original), [])
+
+    def test_no_fixed_put_back_values_are_left(self):
+        # the put-back reads what the rig found (outside-original.json), never a fresh norns' assumed values
+        for name in ("CPU_GOVERNOR", "CPU_MAX_KHZ", "NORNS_CONNECTIONS", "restore_connections"):
+            self.assertFalse(hasattr(startup, name), name)
+        command = startup.cpu_limit_command(600000)
+        self.assertIn("echo 600000 | sudo tee $c/scaling_max_freq", command)
+        self.assertNotIn("scaling_governor", command)
+        with self.assertRaises(ValueError):
+            startup.outside_state(None, original=None)
+
+    def test_a_kept_folder_passes_only_while_the_rig_s_own_set_aside_window_is_open(self):
+        lines = ["dust/data/strata", "dust/data/strata-kept-2026-12-02"]
+        self.assertFalse(startup.kept_check(lines, None)[0])
+        ok, detail, _ = startup.kept_check(lines, "strata-kept-2026-12-02")
+        self.assertTrue(ok)
+        self.assertIn("set aside by the rig", detail)
+        self.assertFalse(startup.kept_check(lines + ["dust/data/strata-kept-2026-11-30"], "strata-kept-2026-12-02")[0])
+        self.assertFalse(startup.kept_check(["dust/data/strata"], "strata-kept-2026-12-02")[0])  # the window lost
+        self.assertTrue(startup.kept_check(["dust/data/strata"], None)[0])
+
+    def test_the_cpu_listing_is_read_per_core(self):
+        self.assertEqual(startup.parse_cpus("performance 1500000\nperformance 600000\n"),
+                         [["performance", 1500000], ["performance", 600000]])
+
+    def test_the_replies_tell_refused_from_not_yet(self):
+        self.assertEqual(startup.repl_state("ConnectionRefusedError: [Errno 111] Connection refused"), "refused")
+        self.assertEqual(startup.repl_state("ready: lua\n<ok>\n"), "ready")
+        self.assertEqual(startup.repl_state(""), "not yet")
+
+    def test_matron_has_started_only_once_its_startup_status_is_printed(self):
+        # the REPL answers before matron's startup resumes the last script
+        # (or clears it: NO SCRIPT), so a load sent then is undone
+        early = "Dec 02 07:34:09 norns ws-wrapper[9518]: # script load: /home/we/dust/code/strata/strata.lua\n"
+        self.assertIsNone(startup.matron_started(early))
+        self.assertEqual(startup.matron_started(early + "Dec 02 07:34:11 norns ws-wrapper[9518]: "
+                                                         "norns.startup_status.ok\n"), "ok")
+        self.assertEqual(startup.matron_started("x ws-wrapper[1]: norns.startup_status.timeout\n"), "timeout")
+
+
+class Bookkeeping(unittest.TestCase):
+    def rig(self, folder):
+        import rig as rigmod
+        return rigmod, rigmod.Rig("device.invalid", folder, results_path=os.path.join(folder, "R.md"))
+
+    def test_a_recurrence_is_kept_and_counted_in_the_results(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, r = self.rig(folder)
+            r.recurrence("#1386", "voice 6's mix stage is not on the server", "4/probe.txt")
+            r.recurrence("#1386", "voice 2's mix stage is not on the server", "8/probe.txt")
+            with open(os.path.join(folder, "R.md"), encoding="utf-8") as handle:
+                self.assertIn("| #1386 | 2 |", handle.read())
+
+    def test_a_verdict_keeps_the_recurrences(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, r = self.rig(folder)
+            r.recurrence("#1387", "no running engine", "4/probe.txt")
+            r.verdict("3.1", "PASSED", "saw it", "3/a.json")
+            with open(os.path.join(folder, "R.md"), encoding="utf-8") as handle:
+                text = handle.read()
+            self.assertIn("| #1387 | 1 |", text)
+            self.assertIn("| 3.1 |", text)
+
+    def fake_device(self, state):
+        class Fake:
+            def __init__(self):
+                self.commands = []
+
+            def ssh(self, command, timeout=60, check=True):
+                self.commands.append(command)
+                if command.startswith("lsmod"):
+                    out = "1" if state["virmidi"] else "0"
+                elif command.startswith("for c in"):
+                    out = "\n".join("%s %d" % tuple(c) for c in state["cpus"])
+                elif command.startswith("jack_lsp -c"):
+                    out = "".join("%s\n   %s\n" % tuple(p) for p in state["connections"])
+                else:
+                    if "scaling_max_freq" in command:
+                        core = int(re.search(r"cpu(\d+)/", command).group(1))
+                        state["cpus"][core] = [re.search(r"echo (\w+) \|", command).group(1),
+                                               int(re.search(r"echo (\d+) \| sudo tee \S+scaling_max", command).group(1))]
+                    if "modprobe -r" in command and not state.get("stuck"):
+                        state["virmidi"] = False
+                    out = ""
+                return (0, out) if not check else out
+        return Fake()
+
+    def fake_with_storage(self, state):
+        """The fake device, also answering the boot listing and holding the
+        rig's saved original in its audio folder (state["files"])."""
+        fake = self.fake_device(state)
+        plain = fake.ssh
+        state.setdefault("files", {})
+        state.setdefault("boot", "1200000\n--modules--\n")
+
+        def ssh(command, timeout=60, check=True):
+            import base64
+            if command.startswith(startup.BOOT_LISTING[:20]):
+                fake.commands.append(command)
+                out = state["boot"]
+            elif "rig.lock" in command:
+                fake.commands.append(command)
+                path = re.search(r"(\S*rig\.lock)", command).group(1)
+                if command.startswith("rm -f"):
+                    state["files"].pop(path, None)
+                    out = ""
+                elif path in state["files"]:
+                    out = state["files"][path]
+                else:
+                    state["files"][path] = re.search(r"echo '([^']*)' >", command).group(1)
+                    out = "locked\n"
+            elif "outside-original.json" in command:
+                fake.commands.append(command)
+                path = re.search(r"(\S*outside-original\.json)", command).group(1)
+                if "base64 -d" in command:
+                    state["files"][path] = base64.b64decode(re.search(r"echo (\S+) \|", command).group(1)).decode()
+                    out = ""
+                elif command.startswith("rm -f"):
+                    state["files"].pop(path, None)
+                    out = ""
+                else:
+                    out = state["files"].get(path, "")
+            else:
+                return plain(command, timeout=timeout, check=check)
+            return (0, out) if not check else out
+        fake.ssh = ssh
+        return fake
+
+    def test_a_second_rig_refuses_while_one_holds_the_lock(self):
+        state = {"virmidi": False, "cpus": [["ondemand", 1500000]], "connections": [["crone:o", "system:i"]]}
+        with tempfile.TemporaryDirectory() as folder:
+            _, first = self.rig(folder)
+            _, second = self.rig(folder)
+            first.device = second.device = self.fake_with_storage(state)
+            first.begin_run()
+            with self.assertRaises(norns.RigError) as refused:
+                second.begin_run()
+            self.assertIn("rig.lock", str(refused.exception))
+            self.assertNotIn("\n", str(refused.exception))
+            first.end_run()
+            second.begin_run()
+            second.end_run()
+            self.assertFalse([p for p in state["files"] if p.endswith("rig.lock")])
+
+    def test_outside_ok_takes_an_unusual_state_as_the_original_and_says_so(self):
+        state = {"virmidi": False, "cpus": [["ondemand", 600000]], "connections": [["crone:o", "system:i"]]}
+        with tempfile.TemporaryDirectory() as folder:
+            rigmod, r = self.rig(folder)
+            r.outside_ok = True
+            r.device = self.fake_with_storage(state)
+            r.begin_run()
+            self.assertTrue([p for p in state["files"] if p.endswith("outside-original.json")])
+            r.write_results()
+            with open(os.path.join(folder, "RESULTS.md"), encoding="utf-8") as handle:
+                head = handle.read().split("| Section |")[0]
+            self.assertIn("--outside-ok", head)
+            self.assertIn("600000", head)
+            r.end_run()
+
+    def test_check_s_first_snapshot_keeps_the_original_and_leaves_no_lock(self):
+        state = {"virmidi": False, "cpus": [["ondemand", 1500000]], "connections": [["crone:o", "system:i"]]}
+        with tempfile.TemporaryDirectory() as folder:
+            _, r = self.rig(folder)
+            r.device = self.fake_with_storage(state)
+            r.keep_first_original()
+            self.assertTrue([p for p in state["files"] if p.endswith("outside-original.json")])
+            self.assertFalse([p for p in state["files"] if p.endswith("rig.lock")])
+            r.begin_run()  # the next run is not refused
+            r.end_run()
+
+    def test_a_refused_first_snapshot_releases_the_lock(self):
+        state = {"virmidi": True, "cpus": [["ondemand", 1500000]], "connections": [["crone:o", "system:i"]],
+                 "boot": "1500000\n--modules--\n"}
+        with tempfile.TemporaryDirectory() as folder:
+            _, r = self.rig(folder)
+            r.device = self.fake_with_storage(state)
+            with self.assertRaises(norns.RigError):
+                r.begin_run()
+            self.assertFalse([p for p in state["files"] if p.endswith("rig.lock")])
+
+    def test_a_run_puts_the_outside_state_back_to_what_it_first_found(self):
+        state = {"virmidi": False, "cpus": [["ondemand", 1200000]], "connections": [["crone:o", "system:i"]]}
+        with tempfile.TemporaryDirectory() as folder:
+            _, r = self.rig(folder)
+            r.device = self.fake_with_storage(state)
+            r.begin_run()
+            state["cpus"][0] = ["performance", 600000]  # a step's CM3 proxy
+            state["virmidi"] = True
+            self.assertEqual(r.end_run(), [])
+            self.assertEqual(state["cpus"][0], ["ondemand", 1200000])
+            self.assertFalse(state["virmidi"])
+
+    def test_the_original_is_kept_on_the_device_so_a_new_out_folder_after_a_killed_run_puts_it_back(self):
+        state = {"virmidi": False, "cpus": [["ondemand", 1200000]], "connections": [["crone:o", "system:i"]]}
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            _, r = self.rig(first)
+            r.device = self.fake_with_storage(state)
+            r.begin_run()
+            state["cpus"][0] = ["ondemand", 600000]  # the run is killed here: no end_run
+            _, later = self.rig(second)
+            later.device = r.device
+            with self.assertRaises(norns.RigError):  # its lock is left: refused until removed by name
+                later.begin_run()
+            stale = [p for p in state["files"] if p.endswith("rig.lock")]
+            self.assertEqual(len(stale), 1)
+            state["files"].pop(stale[0])
+            later.begin_run()
+            self.assertEqual(state["cpus"][0], ["ondemand", 1200000])
+            self.assertTrue(state["files"])  # kept until a clean end
+            self.assertEqual(later.end_run(), [])
+            self.assertEqual(state["files"], {})  # a clean end removes it
+
+    def test_a_first_snapshot_not_like_the_boot_state_is_refused(self):
+        state = {"virmidi": False, "cpus": [["ondemand", 600000]], "connections": [["crone:o", "system:i"]]}
+        with tempfile.TemporaryDirectory() as folder:
+            rigmod, r = self.rig(folder)
+            r.device = self.fake_with_storage(state)
+            with self.assertRaises(rigmod.norns.RigError):
+                r.begin_run()
+            self.assertEqual(state["files"], {})
+
+    def test_a_put_back_that_fails_makes_the_run_exit_non_zero(self):
+        state = {"virmidi": False, "cpus": [["ondemand", 1200000]], "connections": [["crone:o", "system:i"]],
+                 "stuck": True}
+        with tempfile.TemporaryDirectory() as folder:
+            rigmod, r = self.rig(folder)
+            r.device = self.fake_with_storage(state)
+            r.publish = lambda section=None: None
+
+            def body():
+                state["virmidi"] = True  # a step loads virmidi, and its removal does not take
+                return 0
+            self.assertNotEqual(rigmod.run_with_put_back(r, body), 0)
+            state["stuck"] = False
+            self.assertEqual(rigmod.run_with_put_back(r, lambda: 0), 0)
+
+    def test_sigterm_and_sighup_run_the_put_back_and_a_second_signal_does_not_cut_it(self):
+        import signal
+        saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+        try:
+            for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):  # Ctrl-C too: a second one is ignored
+                with tempfile.TemporaryDirectory() as folder:
+                    rigmod, r = self.rig(folder)
+                    rigmod.install_signal_handlers()
+                    put_back = []
+                    r.begin_run = lambda: None
+                    r.publish = lambda section=None: None
+
+                    def end_run():
+                        os.kill(os.getpid(), number)  # a second signal, in the put-back
+                        for _ in range(20):
+                            __import__("time").sleep(0.01)
+                        put_back.append("done")
+                        return []
+                    r.end_run = end_run
+
+                    def body():
+                        os.kill(os.getpid(), number)
+                        for _ in range(100):
+                            __import__("time").sleep(0.01)
+                        return 0
+                    signal.signal(signal.SIGINT, signal.default_int_handler)
+                    with self.assertRaises((SystemExit, KeyboardInterrupt)) as stop:
+                        rigmod.run_with_put_back(r, body)
+                    if isinstance(stop.exception, SystemExit):
+                        self.assertNotEqual(stop.exception.code, 0)
+                    self.assertEqual(put_back, ["done"])
+        finally:
+            for number, handler in saved.items():
+                signal.signal(number, handler)
+
+    def test_check_refuses_while_a_run_holds_the_lock_and_puts_nothing_back(self):
+        state = {"virmidi": False, "cpus": [["ondemand", 600000]], "connections": [["crone:o", "system:i"]]}
+        with tempfile.TemporaryDirectory() as folder:
+            rigmod, r = self.rig(folder)
+            r.device = self.fake_with_storage(state)
+            state["files"][rigmod.LOCK_ON_DEVICE] = "elsewhere pid 1 since 2026-12-02 10:00:00"
+            state["files"][rigmod.ORIGINAL_ON_DEVICE] = json.dumps(
+                {"virmidi": False, "cpus": [["ondemand", 1200000]], "connections": [["crone:o", "system:i"]]})
+            ran = []
+            saved = rigmod.startup.run
+            rigmod.startup.run = lambda *a, **k: ran.append(k) or []
+            try:
+                with self.assertRaises(norns.RigError) as refused:
+                    rigmod.with_lock(r, lambda: r.check("abc"))
+            finally:
+                rigmod.startup.run = saved
+            self.assertIn("elsewhere pid 1", str(refused.exception))
+            self.assertEqual(ran, [])
+            self.assertEqual(state["cpus"][0], ["ondemand", 600000])  # the running step's CPU limit kept
+            self.assertFalse([c for c in r.device.commands if "scaling_max_freq" in c and "tee" in c])
+
+    def test_check_holds_the_lock_while_it_puts_the_outside_state_back(self):
+        state = {"virmidi": False, "cpus": [["ondemand", 600000]], "connections": [["crone:o", "system:i"]]}
+        with tempfile.TemporaryDirectory() as folder:
+            rigmod, r = self.rig(folder)
+            r.device = self.fake_with_storage(state)
+            state["files"][rigmod.ORIGINAL_ON_DEVICE] = json.dumps(
+                {"virmidi": False, "cpus": [["ondemand", 1200000]], "connections": [["crone:o", "system:i"]]})
+            held = []
+            saved = rigmod.startup.run
+            rigmod.startup.run = lambda *a, **k: held.append(rigmod.LOCK_ON_DEVICE in state["files"]) or []
+            try:
+                rigmod.with_lock(r, lambda: r.check("abc"))
+            finally:
+                rigmod.startup.run = saved
+            self.assertEqual(held, [True])
+            self.assertEqual(state["cpus"][0], ["ondemand", 1200000])  # put back, under the lock
+            self.assertNotIn(rigmod.LOCK_ON_DEVICE, state["files"])
+            # outside the lock, check refuses to put anything back
+            with self.assertRaises(norns.RigError):
+                r.check("abc")
+
+    def test_restart_load_record_and_shot_refuse_while_a_run_holds_the_lock(self):
+        import rig as rigmod
+        state = {"virmidi": False, "cpus": [["ondemand", 1200000]], "connections": [["crone:o", "system:i"]],
+                 "files": {rigmod.LOCK_ON_DEVICE: "elsewhere pid 1"}}
+        fake = self.fake_with_storage(state)
+        self.assertEqual(set(rigmod.LOCKED), {"check", "restart", "load", "record", "shot"})
+        touched = []
+
+        class Held(rigmod.Rig):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                self.device = fake
+
+            def restart(self, *a, **k):
+                touched.append("restart")
+
+            def load_script(self, *a, **k):
+                touched.append("load")
+
+            def record(self, *a, **k):
+                touched.append("record")
+
+            def shot(self, *a, **k):
+                touched.append("shot")
+
+        saved = (rigmod.Rig, sys.argv)
+        with tempfile.TemporaryDirectory() as folder:
+            try:
+                rigmod.Rig = Held
+                for command in (["restart"], ["load"], ["record", "3", "x"], ["shot", "x"]):
+                    sys.argv = ["rig.py", "--host", "device.invalid", "--out", folder] + command
+                    with self.assertRaises(norns.RigError):
+                        rigmod.main()
+            finally:
+                rigmod.Rig, sys.argv = saved
+        self.assertEqual(touched, [])
+
+    def test_a_sigterm_or_sighup_to_a_locked_command_releases_the_lock(self):
+        import signal
+        import rig as rigmod
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            state = {"virmidi": False, "cpus": [["ondemand", 1200000]], "connections": [["crone:o", "system:i"]],
+                     "files": {}}
+            fake = self.fake_with_storage(state)
+            held = []
+
+            class Killed(rigmod.Rig):
+                def __init__(self, *a, **k):
+                    super().__init__(*a, **k)
+                    self.device = fake
+
+                def record(self, *a, **k):
+                    held.append(rigmod.LOCK_ON_DEVICE in state["files"])
+                    os.kill(os.getpid(), number)  # a tool's timeout or a closed terminal, mid-command
+                    time.sleep(1)
+
+            saved = (rigmod.Rig, sys.argv, {n: signal.getsignal(n) for n in (signal.SIGTERM, signal.SIGHUP)})
+            with tempfile.TemporaryDirectory() as folder:
+                try:
+                    rigmod.Rig = Killed
+                    signal.signal(number, signal.SIG_IGN)  # (never the default, which would end this test run)
+                    sys.argv = ["rig.py", "--host", "device.invalid", "--out", folder, "record", "3", "x"]
+                    with self.assertRaises(SystemExit) as stop:
+                        rigmod.main()
+                    self.assertEqual(stop.exception.code, 128 + number)
+                finally:
+                    rigmod.Rig, sys.argv = saved[0], saved[1]
+                    for n, handler in saved[2].items():
+                        signal.signal(n, handler)
+            self.assertEqual(held, [True])
+            self.assertNotIn(rigmod.LOCK_ON_DEVICE, state["files"], "the lock released on the signal")
+
+    def test_a_verdict_after_a_broken_engine_probe_fails_naming_the_recurrence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, r = self.rig(folder)
+            r.note_probe({"engine": True, "voices": 7, "missing": [3], "nodes": []}, "3/probe.txt")
+            r.verdict("3.1", "PASSED", "saw it", "3/a.json")
+            entry = r.read_json("verdicts.json", {})["3.1"]
+            self.assertEqual(entry["verdict"], "FAILED")
+            self.assertIn("engine broken: #1386 recurrence", entry["what"])
+            r.verdict("3.2", "PROXY", "stood in", "3/b.json")
+            self.assertEqual(r.read_json("verdicts.json", {})["3.2"]["verdict"], "FAILED")
+            for verdict in ("NOT YET", "NOT DONE"):
+                r.verdict("3.3", verdict, "not measured", "3/c.json")
+                self.assertEqual(r.read_json("verdicts.json", {})["3.3"]["verdict"], verdict)
+
+    def test_a_whole_probe_after_a_reload_clears_a_broken_engine(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, r = self.rig(folder)
+            r.note_probe({"engine": True, "voices": 7, "missing": [3], "nodes": []}, "3/probe.txt")
+            r.note_probe({"engine": True, "voices": 7, "missing": [], "nodes": []}, "3/probe2.txt")
+            self.assertIsNone(r.engine_broken)
+            r.verdict("3.1", "PASSED", "saw it", "3/a.json")
+            self.assertEqual(r.read_json("verdicts.json", {})["3.1"]["verdict"], "PASSED")
+
+    def test_a_failure_in_a_counted_step_says_whether_commands_were_lost(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, r = self.rig(folder)
+            r.counting = lambda: {"sclang_received": 90, "lua_sent": 100}
+            r.verdict("7.3", "FAILED", "voices silent", "7/a.json")
+            r.verdict("7.2", "PASSED", "clean", "7/b.json")
+            verdicts = r.read_json("verdicts.json", {})
+            self.assertTrue(verdicts["7.3"]["what"].startswith("#1391: 10 of 100 engine commands lost in this step "
+                                                               "(whether this verdict comes from them is not shown)"))
+            # a loss in a passing step is recorded too (review finding 13)
+            self.assertIn("#1391: 10 of 100 engine commands lost", verdicts["7.2"]["what"])
+            self.assertEqual(len(r.read_json("recurrences.json", {})["#1391"]), 2)
+            r.counting = lambda: {"sclang_received": 100, "lua_sent": 100}
+            r.verdict("7.4", "FAILED", "xruns", "7/c.json")
+            self.assertIn("none lost (not #1391)", r.read_json("verdicts.json", {})["7.4"]["what"])
+
+    def test_every_step_is_quiet_or_named_as_playing_its_own_way(self):
+        # a step that measures sound runs with the tour and the patterns stopped (sections.run_step); one that
+        # plays a set, reloads or measures no sound is named in LEAVE_PLAYING: a new step must choose
+        self.assertEqual(set(sections.STEPS), sections.QUIET | sections.LEAVE_PLAYING)
+        self.assertFalse(sections.QUIET & sections.LEAVE_PLAYING)
+        for name in ("pitch_44k", "karplus_level", "late_load_start", "freeze_hold", "filter_sends"):
+            self.assertIn(name, sections.QUIET)
+        calls = []
+
+        class Rig:
+            counting = None
+
+        original = (sections.late.quiet_strata, sections.late.unquiet_strata)
+        sections.late.quiet_strata = lambda rig: calls.append("quiet") or {"tour": True, "patterns": False}
+        sections.late.unquiet_strata = lambda rig, kept: calls.append(("unquiet", kept["tour"]))
+        sections.STEPS["rig_test_step"] = lambda rig: calls.append("step") or 0
+        try:
+            sections.QUIET = sections.QUIET | {"rig_test_step"}
+            self.assertEqual(sections.run_step(Rig(), "rig_test_step"), 0)
+        finally:
+            sections.late.quiet_strata, sections.late.unquiet_strata = original
+            del sections.STEPS["rig_test_step"]
+            sections.QUIET = sections.QUIET - {"rig_test_step"}
+        self.assertEqual(calls, ["quiet", "step", ("unquiet", True)])
+
+    def test_the_steps_that_load_a_set_or_switch_sources_are_counted(self):
+        for name in ("each_set", "cm3", "first_run", "tour_stop", "late_load_start", "late_take", "freeze_hold",
+                     "loop_region", "variation", "filter_sends"):
+            self.assertIn(name, sections.COUNTED)
+            self.assertIn(name, sections.STEPS)
+        self.assertNotIn("karplus_level", sections.COUNTED)
+
+    def test_rig_sh_counts_names_an_event_and_refuses_an_unknown_one(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "rig.sh"), encoding="utf-8") as handle:
+            self.assertIn(" counts ", handle.read())
+        self.assertEqual(section17.event_labels("first_run,set:tide,switches,save,reload"),
+                         ["first_run", "set:tide", "switches", "save", "reload"])
+        with self.assertRaises(ValueError):
+            section17.event_labels("first_run,sweitches")
+
+    def test_the_recorder_s_edges_are_the_last_reads_with_xruns_near_its_start_and_stop(self):
+        # (seconds from the start or the stop, xruns since the last read, phase)
+        reads = ([(t, 0, "idle") for t in range(10, 61, 10)]
+                 + [(1, 0, "start"), (2, 2, "start"), (3, 1, "start"), (4, 0, "start")]
+                 + [(t, 0, "start") for t in range(5, 31)]
+                 + [(t, 1 if t == 150 else 0, "middle") for t in range(40, 301, 10)]
+                 + [(1, 3, "stop"), (2, 0, "stop")] + [(t, 0, "stop") for t in range(3, 31)])
+        out = judge.recorder_window(reads)
+        self.assertEqual(out["start_edge_s"], 3)
+        self.assertEqual(out["stop_edge_s"], 1)
+        self.assertEqual(out["middle_xruns"], 1)
+        self.assertEqual(out["idle_xruns"], 0)
+        self.assertEqual(out["edge_s"], 3)
+
+    def test_counts_unread_say_so(self):
+        what, lost = judge.with_counts("xruns", None)
+        self.assertFalse(lost)
+        self.assertIn("in-band counts unread", what)
+
+    def test_preflight_probes_the_engine_when_strata_is_loaded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, r = self.rig(folder)
+            r.write_json_atomic("expected.json", {"commit": "abc"})
+            probed = []
+            r.check = lambda *a, **k: (True, [])
+            r.strata_loaded = lambda: True
+            r.probe_engine = lambda section="probe", wait=20.0: probed.append(section) or {
+                "engine": True, "voices": 7, "missing": [], "nodes": []}
+            r.preflight()
+            self.assertEqual(probed, ["startup"])
+
+    def test_rig_sh_knows_every_command_of_rig_py(self):
+        with open(os.path.join(HERE, "rig.py"), encoding="utf-8") as handle:
+            commands = set(re.findall(r'if command == "([a-z_-]+)"', handle.read()))
+        with open(os.path.join(HERE, "rig.sh"), encoding="utf-8") as handle:
+            listed = set(re.search(r'commands=" ([^"]*) "', handle.read()).group(1).split())
+        self.assertEqual(commands - listed, set())
+
+    def test_the_judge_steps_read_only_saved_evidence_and_never_reach_the_device(self):
+        import rig as rigmod
+        self.assertEqual(sections.OFFLINE, {"judge_each_set", "judge_reloads", "judge_backups", "judge_load_steps",
+                                            "rejudge_soak"})
+        self.assertTrue(sections.OFFLINE <= set(sections.STEPS))
+        with open(os.path.join(HERE, "rig.sh"), encoding="utf-8") as handle:
+            listed = set(re.search(r'offline_steps=" ([^"]*) "', handle.read()).group(1).split())
+        self.assertEqual(listed, set(sections.OFFLINE))
+
+        def refuse(*_args, **_kwargs):
+            raise AssertionError("a judge step reached the device")
+        saved = (norns.Device.ssh, norns.Device.repl, sys.argv)
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "17"))
+            sound = {"silent": False, "rms_db": [-20.0, -20.0], "peak_db": [-9.0, -9.0]}
+            with open(os.path.join(folder, "17", "each-set-pi4.json"), "w", encoding="utf-8") as handle:
+                json.dump({"tide": {"ends_on": {"scene": "1"}, "patterns_on": "true", "faults": [],
+                                    "still": {"1": sound}, "steps": {"1": sound}}}, handle)
+            try:
+                norns.Device.ssh = norns.Device.repl = refuse
+                sys.argv = ["rig.py", "--host", "device.invalid", "--out", folder, "step", "judge_each_set"]
+                self.assertEqual(rigmod.main(), 0)
+            finally:
+                norns.Device.ssh, norns.Device.repl, sys.argv = saved
+            with open(os.path.join(folder, "verdicts.json"), encoding="utf-8") as handle:
+                self.assertIn("17.4", json.load(handle))
+
+    def test_a_verdict_typed_by_hand_needs_its_override_reason(self):
+        with tempfile.TemporaryDirectory() as folder:
+            import rig as rigmod
+            argv = ["rig.py", "--host", "device.invalid", "--out", folder, "--results", os.path.join(folder, "R.md"),
+                    "verdict", "3.1", "PASSED", "saw it"]
+            saved = sys.argv
+            try:
+                sys.argv = argv
+                with self.assertRaises(SystemExit):
+                    rigmod.main()
+                sys.argv = argv + ["--override", "judged from 3/take-save.json by hand"]
+                self.assertEqual(rigmod.main(), 0)
+            finally:
+                sys.argv = saved
+            with open(os.path.join(folder, "verdicts.json"), encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle)["3.1"]["override"], "judged from 3/take-save.json by hand")
+
+    def test_publish_copies_text_and_small_pngs_never_a_wav(self):
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as copy:
+            rigmod, r = self.rig(folder)
+            r.verdict("3.1", "PASSED", "saw it", "3/a.json")
+            os.makedirs(os.path.join(folder, "3"))
+            for name, size in (("a.json", 10), ("take.wav", 10), ("shot.png", 100), ("big.png", 300 * 1024)):
+                with open(os.path.join(folder, "3", name), "wb") as handle:
+                    handle.write(b"x" * size)
+            os.environ["STRATA_RIG_COPY"] = copy
+            try:
+                r.publish(3)
+            finally:
+                del os.environ["STRATA_RIG_COPY"]
+            self.assertTrue(os.path.exists(os.path.join(copy, "RESULTS.md")))
+            self.assertEqual(sorted(os.listdir(os.path.join(copy, "evidence", "3"))), ["a.json", "shot.png"])
+            # the bookkeeping beside the sections goes too: what RESULTS.md is made from
+            self.assertTrue(os.path.exists(os.path.join(copy, "evidence", "verdicts.json")))
+            self.assertTrue(os.path.exists(os.path.join(copy, "evidence", "rig.log")))
+
+
+class Judges(unittest.TestCase):
+    """Each step's verdict, computed from its evidence (judge.py)."""
+
+    def test_3_1_needs_saving_then_saved_on_the_screen(self):
+        good = {"take_status": "loaded", "saves": ["x-buf8.wav"],
+                "flashes": ["seen=0.00:hints:none|0.52:hints:saving_buf_8|0.61:hints:saved_buf_8"]}
+        self.assertEqual(judge.take_save(good)[0], "PASSED")
+        self.assertEqual(judge.take_save(dict(good, flashes=["seen=0.61:hints:saved_buf_8"]))[0], "FAILED")
+        self.assertEqual(judge.take_save(dict(good, flashes=[]))[0], "FAILED")
+
+    def test_3_2_holds_the_pitch_to_what_the_drift_lets_it_resolve(self):
+        out = {"tone44": {"dominant_hz": 440.07}, "tone48": {"dominant_hz": 441.6}}
+        verdict, what = judge.pitch(out)
+        self.assertEqual(verdict, "PASSED")
+        self.assertIn("1.5 %", what)
+        self.assertEqual(judge.pitch(dict(out, tone44={"dominant_hz": 479.0}))[0], "FAILED")
+
+    def test_3_3_is_not_yet_while_the_midi_half_is_undone(self):
+        out = {"save_polled_done_s": 0.94, "gaps": ["at_s=1.2 max_ms=18.5 wakes=390"],
+               "flashes": ["seen=0.00:hints:none|0.33:hints:saving_buf_6|1.27:hints:saved_buf_6"],
+               "e2_turns_during_save": ["1:6>7", "1:7>6", "0:6>7"]}
+        verdict, what = judge.long_save(out)
+        self.assertEqual(verdict, "NOT YET")
+        self.assertIn("MIDI", what)
+        self.assertEqual(judge.long_save(dict(out, save_polled_done_s=30.0))[0], "FAILED")
+        self.assertEqual(judge.long_save(dict(out, e2_turns_during_save=["1:6>6"]))[0], "FAILED")
+
+    def test_3_4_names_every_fault_its_scan_holds(self):
+        out = {"before": {"6": "loaded", "7": "loaded", "1": "empty"},
+               "after": {"6": "loaded", "7": "loaded", "1": "empty"},
+               "seconds_after": {"6": "60.0", "7": "20.0", "1": "0"},
+               "setup_texts": ["buffers: 2 restored"],
+               "faults": [["sclang-1.txt", "server failure",
+                           "FAILURE IN SERVER /s_new Group 1115 not found " + judge.PROBE_SAW_1386]]}
+        verdict, what = judge.restored(out)
+        self.assertEqual(verdict, "PASSED")
+        self.assertIn("/s_new Group 1115 not found", what)
+        self.assertIn("#1386", what)
+        unconfirmed = dict(out, faults=[["sclang-1.txt", "server failure", "FAILURE IN SERVER /s_new Group 1115 not found"]])
+        self.assertEqual(judge.restored(unconfirmed)[0], "FAILED")
+        self.assertEqual(judge.restored(dict(out, setup_texts=["buffers: 1 restored"]))[0], "FAILED")
+        # in the step the slots are numbers (JSON makes them strings on disk)
+        as_numbers = {k: {int(s): v for s, v in out[k].items()} for k in ("before", "after", "seconds_after")}
+        self.assertEqual(judge.restored(dict(out, **as_numbers))[0], "PASSED")
+
+    def first_run_report(self):
+        changes = [{"t": 2, "scene": 1, "name": "low tide", "fading": False}]
+        t = 2
+        for scene in (2, 3, 4, 5, 6, 1):
+            changes.append({"t": t + 20, "scene": scene - 1 or 6, "name": "x", "fading": True})
+            changes.append({"t": t + 26, "scene": scene, "name": "low tide" if scene == 1 else "x", "fading": False})
+            t += 26
+        return {"init_s": 2.3, "sound_s": 3.05, "header_texts": ["tide", "MAIN"],
+                "scenes_texts": ["seq", "on"], "changes": changes, "landings": [1, 2, 3, 4, 5, 6, 1],
+                "dwell_s": [26] * 6, "fades_s": [6] * 6, "console_faults": [],
+                "near_changes": [{"clicks": [[], []], "dropouts": [[], []], "zero_runs": [[], []]}] * 13,
+                "starts": {"order": [[1, 0.0], [2, 0.0], [3, 0.0]], "spread_s": 0.0}}
+
+    def test_17_1_is_a_proxy_while_the_drift_at_a_change_is_unmeasured(self):
+        verdict, what = judge.first_run(self.first_run_report())
+        self.assertEqual(verdict, "PROXY")
+        self.assertIn("drift", what)
+
+    def test_17_1_fails_on_a_measured_part(self):
+        report = self.first_run_report()
+        report["near_changes"] = report["near_changes"][:1] + [
+            {"clicks": [[[0.2, 0.3]], []], "dropouts": [[], []], "zero_runs": [[], []]}]
+        self.assertEqual(judge.first_run(report)[0], "FAILED")
+        self.assertEqual(judge.first_run(dict(self.first_run_report(), landings=[1, 2, 3]))[0], "FAILED")
+        late = dict(self.first_run_report(), starts={"order": [[1, 0.0], [2, 0.0], [3, 1.5]], "spread_s": 1.5})
+        self.assertEqual(judge.first_run(late)[0], "FAILED")
+
+    def test_17_2_needs_the_scene_held_unfading_from_before_the_turn(self):
+        out = {"before": {"scene": "4", "fading": "false"}, "stopped": {"scene": "4", "fading": "false"},
+               "held_40s": ["4"] * 40, "seq_param": "0", "after_load_scene": {"scene": "1", "fading": "false"},
+               "reload_status": {"first_run": "none"}, "reload_factory_lines": []}
+        self.assertEqual(judge.tour_stop(out)[0], "PASSED")
+        moving = dict(out, stopped={"scene": "5", "fading": "true"}, held_40s=["5"] * 40)
+        self.assertEqual(judge.tour_stop(moving)[0], "FAILED")
+        fading_before = dict(out, before={"scene": "4", "fading": "true"})
+        self.assertEqual(judge.tour_stop(fading_before)[0], "FAILED")
+
+    def test_17_3_compares_the_data_folder_s_checksums_before_and_after(self):
+        sums = {"scenes.data": "aa", "buffers.data": "bb"}
+        out = {"kept_left": [], "status": {"first_run": "none"}, "sums_set_aside": sums, "sums_restored": dict(sums)}
+        self.assertEqual(judge.restore(out)[0], "PASSED")
+        self.assertEqual(judge.restore(dict(out, sums_restored={"scenes.data": "zz", "buffers.data": "bb"}))[0],
+                         "FAILED")
+        self.assertEqual(judge.restore(dict(out, sums_set_aside=None))[0], "FAILED")
+
+    def each_set_out(self):
+        scene = {"silent": False, "rms_db": [-20.0, -21.0], "peak_db": [-9.5, -10.0], "flat_tops": [0, 0],
+                 "clicks": [0, 0], "dropouts": [0, 0], "zero_runs": [0, 0]}
+        entry = {"console": ["loaded tide"], "faults": [], "ends_on": {"scene": "1"}, "scenes": [1, 2],
+                 "patterns_on": "true", "still": {1: scene, 2: scene}, "steps": {1: scene, 2: scene}}
+        out = {key: dict(entry) for key in ("tide", "cuts", "mirror", "chime")}
+        out["cuts"] = dict(entry, install={"second_copied_nothing": True})
+        return out
+
+    def test_judge_each_set_judges_again_from_every_tier_s_saved_file(self):
+        import tempfile
+
+        class Stand:
+            def __init__(self, folder):
+                self.base, self.given = folder, []
+
+            def folder(self, section):
+                path = os.path.join(self.base, section)
+                os.makedirs(path, exist_ok=True)
+                return path
+
+            counting = None
+
+            def read_json(self, name, default):
+                return default
+
+            def verdict(self, item, verdict, what, evidence=None, judged_from=None, kept=None):
+                self.given.append((item, verdict, evidence))
+
+        with tempfile.TemporaryDirectory() as folder:
+            stand = Stand(folder)
+            for slug in ("pi4", "cm3-proxy"):
+                with open(os.path.join(stand.folder("17"), "each-set-%s.json" % slug), "w") as handle:
+                    json.dump(self.each_set_out(), handle)
+            section17.judge_each_set(stand)
+        items = {item: (verdict, evidence) for item, verdict, evidence in stand.given}
+        self.assertEqual(set(items), {"17.4", "17.6", "17.7"})
+        self.assertIn("17/each-set-cm3-proxy.json", items["17.4"][1])
+
+    def test_17_4_with_one_tier_done_is_not_yet_and_a_fault_fails_it(self):
+        verdicts = judge.each_set({"Pi 4": self.each_set_out()})
+        self.assertEqual(verdicts["17.4"][0], "NOT YET")
+        self.assertIn("Pi 4", verdicts["17.4"][1])
+        broken = self.each_set_out()
+        broken["mirror"] = dict(broken["mirror"], ends_on={"scene": "3"})
+        self.assertEqual(judge.each_set({"Pi 4": broken})["17.4"][0], "FAILED")
+        cm3 = self.cm3_out()
+        both = judge.each_set({"Pi 4": self.each_set_out(), "CM3 proxy": cm3})
+        self.assertEqual(both["17.4"][0], "PROXY")
+
+    def cm3_out(self):
+        cm3 = {key: dict(entry, tier="standard", cpu_limited=True) for key, entry in self.each_set_out().items()}
+        cm3["mirror"] = dict(cm3["mirror"], freeze_modes_hold=True)
+        return cm3
+
+    def test_17_4_s_cm3_half_fails_when_the_proxy_did_not_hold(self):
+        for change in ({"tier": "high"}, {"cpu_limited": False}, {"refused": ["factory: tide: the line for x is refused"]}):
+            cm3 = self.cm3_out()
+            cm3["tide"] = dict(cm3["tide"], **change)
+            self.assertEqual(judge.each_set({"Pi 4": self.each_set_out(), "CM3 proxy": cm3})["17.4"][0], "FAILED", change)
+
+    def test_a_set_s_refused_and_skipped_lines_are_picked_from_its_console(self):
+        lines = ["factory: loaded tide", "factory: tide: the line for v1_x is refused (no param)",
+                 "factory: cuts: a.wav is missing from the set; its slot line is skipped", "factory: tide not loaded: why"]
+        self.assertEqual(section17.refused_lines(lines), lines[1:])
+
+    def test_a_peak_above_the_limiter_s_ceiling_is_a_scene_problem(self):
+        # nothing after \strataMaster's 0.95 limiter can raise a sample (the tanh
+        # only lowers it): a full-scale sample at Strata's output is not the music
+        scene = self.each_set_out()["tide"]["still"][1]
+        self.assertEqual(judge.scene_problems(scene), [])
+        self.assertTrue(judge.scene_problems(dict(scene, peak_db=[0.0, -10.0])))
+
+    def test_17_6_fails_on_the_limiter_at_its_ceiling_or_a_silent_scene(self):
+        out = self.each_set_out()
+        self.assertEqual(judge.each_set({"Pi 4": out})["17.6"][0], "NOT YET")
+        loud = dict(out["chime"]["still"][1], flat_tops=[12, 0])
+        out["chime"] = dict(out["chime"], still={1: loud, 2: loud})
+        self.assertEqual(judge.each_set({"Pi 4": out})["17.6"][0], "FAILED")
+
+    def test_17_6_and_17_7_fail_under_the_proxy_when_only_the_cm3_stand_in_has_the_fault(self):
+        cm3 = self.cm3_out()
+        peak = dict(cm3["tide"]["still"][1], peak_db=[0.0, -0.0])
+        cm3["tide"] = dict(cm3["tide"], still={1: peak, 2: peak}, steps={1: peak, 2: peak})
+        verdicts = judge.each_set({"Pi 4": self.each_set_out(), "CM3 proxy": cm3})
+        for item in ("17.6", "17.7"):
+            self.assertEqual(verdicts[item][0], "FAILED")
+            self.assertTrue(verdicts[item][1].startswith(judge.UNDER_PROXY + ": "), verdicts[item][1])
+            self.assertIn("CM3 proxy tide scene 1", verdicts[item][1])
+        # the same fault on the Pi 4 itself is a finding of the real device
+        pi4 = self.each_set_out()
+        pi4["tide"] = dict(pi4["tide"], still={1: peak, 2: peak})
+        verdict = judge.each_set({"Pi 4": pi4, "CM3 proxy": self.cm3_out()})["17.6"]
+        self.assertEqual(verdict[0], "FAILED")
+        self.assertFalse(verdict[1].startswith(judge.UNDER_PROXY), verdict[1])
+
+    def test_17_6_and_17_7_stay_not_yet_while_their_unmeasured_parts_are_owed(self):
+        verdicts = judge.each_set({"Pi 4": self.each_set_out(), "CM3 proxy": self.cm3_out()})
+        self.assertEqual(verdicts["17.6"][0], "NOT YET")
+        self.assertIn("#1350", verdicts["17.6"][1])
+        self.assertEqual(verdicts["17.7"][0], "NOT YET")
+        self.assertIn("chord change", verdicts["17.7"][1])
+        self.assertIn("restart", verdicts["17.7"][1])
+
+    def test_6_1_says_its_own_requirement_held_and_that_the_failure_is_1388_s_xruns(self):
+        verdict, what = judge.soak(dict(self.soak_summary(), xruns={"strata": 42, "rig": 0}))
+        self.assertEqual(verdict, "FAILED")
+        self.assertTrue(what.startswith("#6's own requirement for this row, that sclang never crashes, held (one pid "
+                                        "each, no console fault, every listen sounding); the FAILED is #1388's xruns "
+                                        "alone: 42 xruns of Strata's own"), what)
+
+    def test_17_8_fails_when_sclang_lost_replies(self):
+        verdict, what = judge.lost_replies({"Pi 4": {"DF16": 0, "DF20": 22}}, synced_lines=[])
+        self.assertEqual(verdict, "FAILED")
+        self.assertIn("DF20 22", what)
+        verdict, _ = judge.lost_replies({"Pi 4": {"DF16": 0, "DF20": 0}}, synced_lines=[])
+        self.assertEqual(verdict, "NOT YET")  # the factory norns' half is still owed
+
+    def test_17_8_names_1387_and_each_event_s_drops_and_lost_commands(self):
+        events = [{"event": "script reload", "df20_rise": 302, "lua_sent": 900, "sclang_received": 640},
+                  {"event": "save", "df20_rise": 0, "lua_sent": 2, "sclang_received": 2}]
+        verdict, what = judge.lost_replies({"Pi 4": {"DF16": 0, "DF20": 302}}, [], events=events)
+        self.assertEqual(verdict, "FAILED")
+        self.assertIn("#1387", what)
+        self.assertIn("script reload: DF20 +302, engine commands 640 of 900 received (260 lost)", what)
+        self.assertIn("save: DF20 +0, engine commands 2 of 2 received", what)
+
+    def test_an_older_soak_s_windows_ended_3_s_after_the_recording(self):
+        self.assertEqual(sections.recording_edges({"recordings": [[10.0, 28.0]]}), [(10.0, 25.0)])
+        self.assertEqual(sections.recording_edges({"recordings": [[10.0, 25.0]], "recordings_kind": "start-stop"}),
+                         [(10.0, 25.0)])
+
+    def test_the_command_counts_are_zeroed_and_read_in_band_with_the_commands(self):
+        # matron's marker goes out before its own count is zeroed, in one chunk,
+        # so both sides count the same span (two separate zeroings read 10 apart)
+        self.assertLess(section17.LUA_ZERO.index("/rig/zero"), section17.LUA_ZERO.index("_norns.rig_sent = 0"))
+        self.assertIn("/rig/read", section17.LUA_READ)
+        self.assertIn("'/rig/zero'", section17.SC_COUNT_ON)
+        self.assertEqual(section17.parse_counts("x\nrig-result 330 340\n"), {"sclang_received": 330, "lua_sent": 340})
+        self.assertIsNone(section17.parse_counts("rig-result nil"))
+
+    def test_the_drops_are_differenced_between_labeled_readings(self):
+        readings = [("start", 1078), ("script reload", 1380), ("save", 1380), ("set load", 1401)]
+        self.assertEqual(section17.drop_rises(readings), [("script reload", 302), ("save", 0), ("set load", 21)])
+
+    def test_6_1_names_1388_and_says_sclang_never_crashed_when_only_xruns_fail_it(self):
+        verdict, what = judge.soak(dict(self.soak_summary(), xruns={"strata": 12, "rig": 30},
+                                        rss_growth_kb={"matron_lua": -4060.5999999999985}))
+        self.assertEqual(verdict, "FAILED")
+        self.assertIn("#1388", what)
+        self.assertIn("sclang never crashes, held", what)
+        self.assertIn("-4061 KB", what)
+        self.assertNotIn("4060.59", what)
+        self.assertNotIn("first 4 s", what)  # the window is the measured one (consoles.RECORDER_EDGE_S)
+        self.assertIn("charged to the recorder", what)
+
+    def soak_summary(self):
+        return {"pids": {"sclang": ["1"], "scsynth": ["2"], "matron": ["3"]}, "faults": [],
+                "listens": [{"silent": [False, False], "clicks": [0, 0], "dropouts": [0, 0], "zero_runs": [0, 0]}],
+                "xruns": {"strata": 0, "rig": 4}, "events": [{"t": 1, "load_s": 1.2, "save_s": 1.3}],
+                "minutes": 32.0, "rss_growth_kb": {"matron_lua": 10}}
+
+    def test_6_1_passes_only_with_no_crash_no_silence_and_no_xrun_of_strata_s_own(self):
+        self.assertEqual(judge.soak(self.soak_summary())[0], "PASSED")
+        crashed = dict(self.soak_summary(), pids={"sclang": ["1", "9"], "scsynth": ["2"], "matron": ["3"]})
+        self.assertEqual(judge.soak(crashed)[0], "FAILED")
+        xruns = dict(self.soak_summary(), xruns={"strata": 3, "rig": 4})
+        self.assertEqual(judge.soak(xruns)[0], "FAILED")
+        silent = dict(self.soak_summary(), listens=[{"silent": [True, False], "clicks": [0, 0], "dropouts": [0, 0],
+                                                     "zero_runs": [0, 0]}])
+        self.assertEqual(judge.soak(silent)[0], "FAILED")
+
+
+class ProofPlaces(unittest.TestCase):
+    """The proof checks where it found what it injected: a pair of clicks
+    1.000 s apart (sample-timed in the server), and a gap 1.000 s after a
+    marking click, so a click or gap of the music's own does not count."""
+
+    def test_the_injected_pair_is_two_clicks_a_second_apart(self):
+        self.assertEqual(sections.pair_found([(1.402, 0.5), (2.402, 0.5)]), (1.402, 2.402))
+        self.assertIsNone(sections.pair_found([(1.402, 0.5), (2.6, 0.5)]))
+        self.assertIsNone(sections.pair_found([(1.402, 0.5)]))
+        self.assertIsNone(sections.pair_found([(1.402, 0.5), (2.402, 0.5), (3.1, 0.2)]))  # a third: the music's
+
+    def test_the_injected_gap_starts_a_second_after_its_mark(self):
+        clicks = [(0.8, 0.1), (1.30, 0.5)]
+        self.assertEqual(sections.gap_after_mark(clicks, [(2.301, 0.03)]), (1.30, 2.301))
+        self.assertIsNone(sections.gap_after_mark(clicks, [(2.9, 0.03)]))
+        self.assertIsNone(sections.gap_after_mark([], [(2.301, 0.03)]))
+
+
+class Technique6(unittest.TestCase):
+    """The standard tier forced and the CM3 proxy (section7.py)."""
+
+    def test_the_cpu_limit_holds_only_when_every_core_is_at_or_under_it(self):
+        self.assertTrue(startup.cpu_limited([["performance", 600000]] * 4, 600000))
+        self.assertFalse(startup.cpu_limited([["performance", 600000]] * 3 + [["performance", 1500000]], 600000))
+
+    def test_the_tier_running_must_be_the_one_forced(self):
+        self.assertTrue(section7.tier_running({"tier": "standard", "slot_seconds": "16"}, "standard", 16))
+        self.assertFalse(section7.tier_running({"tier": "high", "slot_seconds": "16"}, "standard", 16))
+        self.assertFalse(section7.tier_running({"tier": "high", "slot_seconds": "16"}, "high", 60))
+
+    def test_only_a_compute_module_3_board_can_show_auto_s_choice(self):
+        self.assertTrue(section7.is_cm3("Raspberry Pi Compute Module 3 Plus Rev 1.0"))
+        self.assertFalse(section7.is_cm3("Raspberry Pi 4 Model B Rev 1.5"))
+
+    def test_7_1_is_not_done_on_another_board(self):
+        verdict, what = judge.tier_auto({"model": "Raspberry Pi 4 Model B Rev 1.5", "auto_tier": "high"})
+        self.assertEqual(verdict, "NOT DONE")
+        self.assertIn("CM3", what)
+        self.assertEqual(judge.tier_auto({"model": "Raspberry Pi Compute Module 3 Rev 1.0", "auto_tier": "standard",
+                                          "slot_seconds": "16"})[0], "PASSED")
+
+    def proxy_out(self):
+        return {"tier": "standard", "cpu_limited": True, "jack_cpu_max": 70.0, "xruns": 0, "faults": [],
+                "listen": {"silent": [False, False], "dropouts": [0, 0], "zero_runs": [0, 0]},
+                "voices_silent": [], "probe": {"engine": True, "missing": []}}
+
+    def test_7_2_is_a_proxy_when_clean_under_the_limit_and_fails_over_85_percent(self):
+        self.assertEqual(judge.cm3_load(self.proxy_out(), "7.2")[0], "PROXY")
+        self.assertEqual(judge.cm3_load(dict(self.proxy_out(), jack_cpu_max=91.0), "7.2")[0], "FAILED")
+        self.assertEqual(judge.cm3_load(dict(self.proxy_out(), xruns=3), "7.2")[0], "FAILED")
+        self.assertEqual(judge.cm3_load(dict(self.proxy_out(), cpu_limited=False), "7.2")[0], "FAILED")
+        self.assertEqual(judge.cm3_load(dict(self.proxy_out(), tier="high"), "7.2")[0], "FAILED")
+
+    def test_section_7_fails_under_the_proxy_against_its_idle_background_with_the_sweep(self):
+        background = {"xruns": 2, "window_s": 30, "mhz": 600}
+        sweep = {"600": 208, "700": 303, "800": 1, "900": 1, "1000": 1, "1200": 0, "1500": 0}
+        out = dict(self.proxy_out(), xruns=753, window_s=20, background=background, sweep=sweep)
+        verdict, what = judge.cm3_load(out, "7.2")
+        self.assertEqual(verdict, "FAILED")
+        self.assertIn("fails under the proxy: 753 xruns in 20 s against the idle background's 1.3", what)
+        self.assertIn("600 MHz 208, 700 MHz 303, 800 MHz 1", what)
+        # within the background's own spread (3 sigma of a Poisson count, and one): not a failure
+        self.assertEqual(judge.cm3_load(dict(out, xruns=4), "7.2")[0], "PROXY")
+        self.assertEqual(judge.cm3_load(dict(out, xruns=6), "7.2")[0], "FAILED")
+
+    def test_7_3_s_silent_voices_are_1391_s_when_they_fall_silent_at_full_speed_too(self):
+        out = dict(self.proxy_out(), voices_silent=[5, 7], full_speed_silent=[3, 6],
+                   switches={"lua_sent": 7616, "sclang_received": 7330})
+        verdict, what = judge.cm3_load(out, "7.3")
+        self.assertEqual(verdict, "PROXY", what)
+        self.assertIn("#1391's, not the proxy's", what)
+        self.assertIn("286 of 7616", what)
+
+    def test_7_3_fails_on_a_silent_voice_or_an_alloc_failure(self):
+        self.assertEqual(judge.cm3_load(self.proxy_out(), "7.3")[0], "PROXY")
+        self.assertEqual(judge.cm3_load(dict(self.proxy_out(), voices_silent=[4]), "7.3")[0], "FAILED")
+        faults = [["sclang-1.txt", "alloc failed", "alloc failed, increase server's memory allocation"]]
+        self.assertEqual(judge.cm3_load(dict(self.proxy_out(), faults=faults), "7.3")[0], "FAILED")
+
+    def test_7_5_is_not_yet_without_the_midi_half_and_fails_when_the_proxy_did_not_hold(self):
+        out = {"tier": "standard", "cpu_limited": True, "take_seconds": "16.0", "patterns_on": "true",
+               "flashes": ["seen=0.00:hints:none|0.40:hints:saving_buf_8|0.90:hints:saved_buf_8"],
+               "save_polled_done_s": 0.9, "gaps": ["at_s=0.3 max_ms=20.1 wakes=300"],
+               "e2_turns_during_save": ["1:8>7", "1:7>6"], "faults": []}
+        verdict, what = judge.cm3_save(out)
+        self.assertEqual(verdict, "NOT YET")
+        self.assertIn("PROXY", what)
+        self.assertEqual(judge.cm3_save(dict(out, cpu_limited=False))[0], "FAILED")
+        self.assertEqual(judge.cm3_save(dict(out, take_seconds="4.0"))[0], "FAILED")
+        self.assertEqual(judge.cm3_save(dict(out, patterns_on="false"))[0], "FAILED")
+
+    def karplus_out(self):
+        reading = {"loudest": {"start_s": 3.1, "rms_db": -20.0, "peak_db": -12.0}, "rms_1s_db": -22.0, "peak_db": -12.0}
+        quiet = dict(reading, loudest={"start_s": 6.4, "rms_db": -31.5, "peak_db": -20.0}, peak_db=-20.0)
+        return {"pitches_hz": [110, 330, 990], "readings": {
+            kind: {str(p): (quiet if kind == "karplus" else reading) for p in (110, 330, 990)}
+            for kind in ("karplus", "wave", "fm")}}
+
+    def test_1350_gives_the_karplus_voice_s_level_against_wave_and_fm_at_each_pitch(self):
+        verdict, what = judge.karplus_level(self.karplus_out())
+        self.assertEqual(verdict, "PROXY")
+        self.assertIn("110 Hz: karplus -31.5 dB in its loudest 300 ms, 11.5 dB under wave, 11.5 dB under fm", what)
+        self.assertIn("by peak 8.0 dB under wave", what)
+
+    def test_1350_fails_on_a_silent_reading(self):
+        out = self.karplus_out()
+        out["readings"]["fm"]["330"] = {"loudest": None, "rms_1s_db": None, "peak_db": -150.0}
+        self.assertEqual(judge.karplus_level(out)[0], "FAILED")
+
+    def load_steps_out(self, quiet, trials):
+        # trials: [{step: xruns}], each step about as long as the others
+        return {"quiet_30s": quiet, "trials": [[{"step": step, "seconds": 0.5, "state": "done", "xruns": xruns}
+                                                for step, xruns in trial.items()] for trial in trials]}
+
+    def test_1388_s_table_charges_a_step_its_xruns_over_its_own_trial_s_median(self):
+        full = self.load_steps_out(0, [{"read": 2, "zero": 0, "busy": 0}, {"read": 2, "zero": 0, "busy": 0},
+                                       {"read": 3, "zero": 0, "busy": 1}])
+        # 600 MHz: the background swings from trial to trial (the one quiet
+        # reading before the trials says nothing of each trial's rate)
+        slow = self.load_steps_out(60, [{"read": 40, "zero": 36, "busy": 35}, {"read": 300, "zero": 330, "busy": 320},
+                                        {"read": 12, "zero": 8, "busy": 9}])
+        table = judge.load_steps({"16 s, full speed": full, "16 s, 600 MHz": slow})
+        self.assertEqual(table["cells"]["read"]["16 s, full speed"], {"xruns": [2, 2, 3], "excess": [2, 2, 2]})
+        self.assertEqual(table["cells"]["read"]["16 s, 600 MHz"], {"xruns": [40, 300, 12], "excess": [4, -20, 3]})
+        # a step costs where its median excess reaches 2 and half its trials' median
+        self.assertEqual(table["costly"], {"read": ["16 s, full speed"]})
+        self.assertIn("| read | 2, 2, 3 (+2, +2, +2) | 40, 300, 12 (+4, -20, +3) |", table["text"])
+        self.assertIn("| trial medians | 0, 0, 1 | 36, 320, 9 |", table["text"])
+
+    def test_sclang_s_socket_buffer_is_read_from_ss(self):
+        text = ("UNCONN 0 0 0.0.0.0:57120 0.0.0.0:* users:((\"sclang\",pid=2783,fd=9))\n"
+                "\t skmem:(r0,rb212992,t0,tb212992,f4096,w0,o0,bl0,d3102)\n")
+        self.assertEqual(section1388.socket_buffer(text), {"rb": 212992, "drops": 3102})
+        self.assertIsNone(section1388.socket_buffer("nothing"))
+
+    def test_technique_3_s_softcut_setup_loops_voices_5_and_6_panned_apart(self):
+        import technique3
+        text = technique3.softcut_setup(20)
+        for part in ("softcut.pan(5, -1)", "softcut.pan(6, 1)", "softcut.buffer(6, 2)", "softcut.loop_end(5, 20)",
+                     "softcut.rec(6, 0)", "softcut.play(6, 1)"):
+            self.assertIn(part, text)
+
+    def test_technique_3_is_proved_when_the_tone_comes_only_with_the_cable(self):
+        silent = {"silent": True, "freq_hz": None, "rms_db": -150.0}
+        tone = {"silent": False, "freq_hz": 440.6, "rms_db": -24.0}
+        proved, what = judge.technique3({"before": silent, "cabled": tone, "after": silent})
+        self.assertTrue(proved)
+        self.assertIn("440.6 Hz", what)
+        self.assertFalse(judge.technique3({"before": tone, "cabled": tone, "after": silent})[0])
+        self.assertFalse(judge.technique3({"before": silent, "cabled": dict(tone, freq_hz=480.0),
+                                           "after": silent})[0])
+        self.assertFalse(judge.technique3({"before": silent, "cabled": silent, "after": silent})[0])
+
+    def test_each_pluck_s_window_is_found_one_per_pluck(self):
+        burst = [math.exp(-i / 2400.0) for i in range(24000)]
+        signal = [0.0] * 24000
+        for start, amp in ((0.5, 0.1), (2.0, 0.4), (3.5, 0.2)):
+            at = int(start * RATE)
+            signal += [0.0] * max(0, at + len(burst) - len(signal))
+            for i, x in enumerate(burst):
+                signal[at + i] += amp * x
+        windows = wm.loudest_windows(signal, RATE, 300, count=3, apart_s=1.0)
+        self.assertEqual([round(w["start_s"], 1) for w in windows], [0.5, 2.0, 3.5])
+        self.assertEqual(len(wm.loudest_windows(signal, RATE, 300, count=5, apart_s=1.0)), 3)
+
+    def test_1350_says_how_many_plucks_its_mean_is_of(self):
+        out = self.karplus_out()
+        out["readings"]["karplus"]["110"] = dict(out["readings"]["karplus"]["110"], plucks=20, spread_db=[-36.0, -28.0])
+        self.assertIn("mean of 20 plucks, -36.0 to -28.0 dB", judge.karplus_level(out)[1])
+
+    def test_1392_s_table_lists_each_type_alone_and_seven_of_the_cheapest(self):
+        out = {"tier": "standard", "cpu_limited": True, "seconds": 15,
+               "single": {"wave": 0, "fm": 12, "karplus": 3}, "seven": {"key": "wave", "xruns": 40}}
+        verdict, what = judge.type_costs(out)
+        self.assertEqual(verdict, "PROXY")
+        self.assertIn("one voice: wave 0, karplus 3, fm 12", what)
+        self.assertIn("seven voices of wave: 40", what)
+        self.assertEqual(judge.type_costs(dict(out, cpu_limited=False))[0], "FAILED")
+
+    def test_a_pluck_s_level_is_its_loudest_window_whatever_its_level(self):
+        # a quiet pluck (-60 dB peak) after a quieter one: the louder, later window
+        quiet = [1e-4 * math.exp(-i / 4800.0) for i in range(48000)]
+        loud = [1e-3 * math.exp(-i / 4800.0) for i in range(48000)]
+        level = wm.loudest_window([0.0] * 4800 + quiet + loud, RATE, 300)
+        self.assertAlmostEqual(level["start_s"], 1.1, delta=0.02)
+        self.assertAlmostEqual(level["peak_db"], -60.0, delta=0.1)
+        self.assertLess(level["rms_db"], -60.0)
+        self.assertIsNone(wm.loudest_window([0.0] * 48000, RATE, 300))
+
+    def test_a_pluck_s_level_is_measured_over_its_first_300_ms_from_its_onset(self):
+        signal = [0.0] * 24000 + sine(440, 1.0, amp=0.5)
+        level = wm.onset_window(signal, RATE, 300)
+        self.assertAlmostEqual(level["onset_s"], 0.5, places=2)
+        self.assertAlmostEqual(level["rms_db"], 20 * math.log10(0.5 / math.sqrt(2)), places=0)
+        self.assertAlmostEqual(level["peak_db"], 20 * math.log10(0.5), places=0)
+
+
+class Section17(unittest.TestCase):
+    def test_only_the_factory_module_s_own_lines_count_as_a_set_loading(self):
+        lines = ["1796196151.402 including /home/we/dust/code/strata/lib/factory.lua",
+                 "1796196152.000 factory: cuts: the line for v3_type is refused (standard tier)",
+                 "1796196152.100 error loading factory file /x/factory.data: bad",
+                 "1796196152.200 rig: status factory=none"]
+        self.assertEqual(section17.factory_lines(lines),
+                         ["factory: cuts: the line for v3_type is refused (standard tier)",
+                          "error loading factory file /x/factory.data: bad"])
+
+    def test_each_voice_s_first_start_is_read_from_sclang_s_lines(self):
+        # only the starts within a few seconds of the first are the load's:
+        # a later scene starts voices of its own
+        lines = ["1.0 rig-voiceon 2 100.50", "1.0 rig-voiceon 0 100.40", "1.0 rig-voiceon 1 100.45",
+                 "1.0 rig-voiceon 0 101.00", "1.0 rig-voiceon 4 126.00", "1.0 something else"]
+        starts = section17.voice_starts(lines)
+        self.assertEqual(starts["order"], [[1, 0.0], [2, 0.05], [3, 0.1]])
+        self.assertAlmostEqual(starts["spread_s"], 0.1)
+        self.assertEqual(starts["counts"], {"1": 2, "2": 1, "3": 1})
+        self.assertIsNone(section17.voice_starts(["nothing"]))
+
+    def test_the_no_synced_lines_are_gathered_from_every_console_capture(self):
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "3"))
+            with open(os.path.join(folder, "3", "sclang-010101.txt"), "w") as handle:
+                handle.write("1.0 strata: load slot 3: no /synced from the server within 2 s; asking again\n"
+                             "1.1 something else\n")
+            with open(os.path.join(folder, "3", "matron-010101.txt"), "w") as handle:
+                handle.write("1.0 nothing\n")
+            self.assertEqual(section17.synced_lines(folder),
+                             ["3/sclang-010101.txt: strata: load slot 3: no /synced from the server within 2 s; "
+                              "asking again"])
+
+    def test_the_time_into_a_dwell_counts_from_the_last_landing(self):
+        polls = [{"t": 0.0, "scene": "3", "fading": "false"}, {"t": 1.0, "scene": "3", "fading": "true"},
+                 {"t": 7.0, "scene": "4", "fading": "false"}, {"t": 12.5, "scene": "4", "fading": "false"}]
+        self.assertEqual(section17.into_dwell(polls), 5.5)
+        self.assertIsNone(section17.into_dwell(polls[:2]))  # fading now
+        self.assertIsNone(section17.into_dwell(polls[:1]))  # no landing seen
+
+
+class EngineProbe(unittest.TestCase):
+    def test_a_whole_engine_has_no_fault(self):
+        probe = startup.parse_probe("rig-probe t42 engine=1 voices=7 missing=", "t42")
+        self.assertEqual(probe, {"engine": True, "voices": 7, "missing": [], "nodes": []})
+        self.assertEqual(startup.probe_faults(probe), [])
+
+    def test_a_missing_stage_is_its_filed_finding_naming_the_voice(self):
+        probe = startup.parse_probe("rig-probe t1 engine=1 voices=7 missing=5", "t1")
+        self.assertEqual(startup.probe_faults(probe), [("#1386", "voice 6's mix stage is not on the server")])
+
+    def test_no_engine_after_a_load_is_its_filed_finding(self):
+        probe = startup.parse_probe("rig-probe t1 engine=0 voices=7 missing=", "t1")
+        self.assertEqual(startup.probe_faults(probe)[0][0], "#1387")
+
+    def test_another_probe_s_line_is_not_read(self):
+        self.assertIsNone(startup.parse_probe("rig-probe t1 engine=1 voices=7 missing=", "t2"))
+
+
+class Connection(unittest.TestCase):
+    def test_a_lua_file_ends_on_its_own_last_line_never_on_the_wait(self):
+        import norns
+        sent = []
+        device = norns.Device("example.invalid")
+        device.repl = lambda port, language, text, wait, until: sent.append((text, wait, until)) or ""
+        with tempfile.NamedTemporaryFile("w", suffix=".lua", delete=False) as handle:
+            handle.write("return {}\n")
+        try:
+            device.lua_file(handle.name)
+        finally:
+            os.remove(handle.name)
+        text, wait, until = sent[0]
+        self.assertTrue(until, "a file run waits for its own end line, not the whole wait")
+        self.assertTrue(text.rstrip().endswith('print("%s")' % until), text[-80:])
+
+
+class Landing10(unittest.TestCase):
+    """The device checks the fixes for #1377, #1380 and #1384 to #1389 owe (landing10.py)."""
+
+    CONSOLE = ["100.000 free engine: an Engine_Strata", "100.000 CroneEngine.free", "100.400 a CroneAudioContext",
+               "102.400 -- crone: done loading engine, starting reports",
+               "200.000 free engine: an Engine_Strata", "200.300 a CroneAudioContext",
+               "201.900 -- crone: done loading engine, starting reports"]
+
+    def reload_out(self, **change):
+        out = {"count": 2, "reloads": [{"df20_before": 5, "df20_after": 5, "missing": [], "voices": 7, "nodes": [],
+                                        "load_s": 8.0}, {"df20_before": 5, "df20_after": 5, "missing": [],
+                                                         "voices": 7, "nodes": [], "load_s": 7.0}],
+               "times": judge.engine_times(self.CONSOLE), "missing_lines": [], "unfinished_lines": []}
+        out.update(change)
+        return out
+
+    def test_an_engine_s_free_and_alloc_are_timed_from_crone_s_lines(self):
+        self.assertEqual(judge.engine_times(self.CONSOLE), [{"free_s": 0.4, "alloc_s": 2.0, "done": True},
+                                                             {"free_s": 0.3, "alloc_s": 1.6, "done": True}])
+        cut = self.CONSOLE[:5]
+        self.assertEqual(judge.engine_times(cut)[-1], {"free_s": None, "alloc_s": None, "done": False})
+
+    def test_fifty_reloads_pass_whole_and_fail_on_a_drop_a_stage_or_a_give_up(self):
+        self.assertEqual(judge.reloads(self.reload_out())[0], "PASSED")
+        dropped = self.reload_out()
+        dropped["reloads"][1] = dict(dropped["reloads"][1], df20_after=9)
+        verdict, what = judge.reloads(dropped)
+        self.assertEqual(verdict, "FAILED")
+        self.assertIn("DF20", what)
+        staged = self.reload_out()
+        staged["reloads"][0] = dict(staged["reloads"][0], missing=[3])
+        self.assertIn("reload 1: voice 4's mix stage", judge.reloads(staged)[1])
+        self.assertEqual(judge.reloads(self.reload_out(unfinished_lines=["strata: ... has not finished"]))[0],
+                         "FAILED")
+        self.assertEqual(judge.reloads(self.reload_out(times=judge.engine_times(self.CONSOLE[:5])))[0], "FAILED")
+        # a first load with no engine running before it frees nothing
+        first = self.reload_out(times=judge.engine_times(self.CONSOLE[4:]), first_had_engine=False)
+        self.assertEqual(judge.reloads(first)[0], "PASSED")
+        self.assertEqual(judge.reloads(dict(first, first_had_engine=True))[0], "FAILED")
+        missing = judge.reloads(self.reload_out(missing_lines=["strata: node 1005 (voiceMix2) was missing"]))
+        self.assertEqual(missing[0], "PASSED")
+        self.assertIn("1 `was missing after the engine's start` line", missing[1])
+
+    def test_1386_is_not_done_when_never_reproduced_before_the_fix(self):
+        verdict, what = judge.reproduced_1386(self.reload_out(), before_seen=0, before_count=76)
+        self.assertEqual(verdict, "NOT DONE")
+        self.assertIn("not reproduced, as before the fix (0 of 76 reloads at the commit before it)", what)
+        self.assertIn("rests on the engine check", what)
+        staged = self.reload_out()
+        staged["reloads"][0] = dict(staged["reloads"][0], missing=[3])
+        self.assertEqual(judge.reproduced_1386(staged, before_seen=0, before_count=76)[0], "FAILED")
+        # with a contrast (seen before the fix), none after is a pass
+        self.assertEqual(judge.reproduced_1386(self.reload_out(), before_seen=5, before_count=50)[0], "PASSED")
+
+    def test_1386_s_record_before_the_fix_is_read_from_the_evidence_not_the_code(self):
+        import landing10
+        cutoff = "2026-12-02 09:16:09"
+        recurrences = {"#1386": [{"at": "2026-12-01 23:00:00", "what": "voice 3"},
+                                 {"at": "2026-12-02 08:00:00", "what": "voice 5"}]}
+        # the reloads' own record: the loads before the first reloads run, and only the recurrences timed before it
+        out = {"before": {"loads": 50, "cutoff": cutoff}}
+        self.assertEqual(landing10.before_1386(out, recurrences), (2, 50, []))
+        # an older file with no cutoff: the loads from its load times' spread; how often #1386 showed before the fix
+        # is unknown when recurrences.json holds it (None), and none when it does not
+        old = {"before": {"load_s": "median 2.90 s (2.40 to 42.90, 76)"}}
+        self.assertEqual(landing10.before_1386(old, {}), (0, 76, []))
+        self.assertEqual(landing10.before_1386(old, recurrences), (None, 76, []))
+
+    def test_1386_after_the_first_reloads_run_is_a_failure_of_the_fix_never_a_contrast(self):
+        import landing10
+        cutoff = "2026-12-02 09:16:09"
+        later = {"at": "2026-12-02 11:30:00", "what": "voice 2's mix stage missing", "evidence": "4/probe-113000.txt"}
+        recurrences = {"#1386": [{"at": "2026-12-01 23:00:00", "what": "voice 3"}, later]}
+        seen, loads, after = landing10.before_1386({"before": {"loads": 50, "cutoff": cutoff}}, recurrences)
+        self.assertEqual((seen, loads, after), (1, 50, [later]))
+        verdict, what = judge.reproduced_1386(self.reload_out(), seen, loads, after=after)
+        self.assertEqual(verdict, "FAILED")
+        self.assertIn("2026-12-02 11:30:00", what)
+        self.assertIn("4/probe-113000.txt", what)
+        # a stage missing only after the fix, never before: still FAILED, never PASSED
+        only_after = landing10.before_1386({"before": {"loads": 50, "cutoff": cutoff}}, {"#1386": [later]})
+        self.assertEqual(judge.reproduced_1386(self.reload_out(), *only_after[:2], after=only_after[2])[0], "FAILED")
+        # unknown before the fix: NOT DONE, saying so
+        verdict, what = judge.reproduced_1386(self.reload_out(), None, 76)
+        self.assertEqual(verdict, "NOT DONE")
+        self.assertIn("not known", what)
+
+    def test_times_before_counts_only_what_precedes_the_first_reloads_run(self):
+        import landing10
+        with tempfile.TemporaryDirectory() as folder:
+            class Rig:
+                out = folder
+
+                def read_json(self, name, default=None):
+                    return {"#1386": [{"at": "2026-12-02 09:00:00"}, {"at": "2026-12-02 10:00:00"}]}
+
+                def run_of(self, evidence, judged_from=None):
+                    return {"commit": None}
+            with open(os.path.join(folder, "rig.log"), "w") as handle:
+                handle.write("08:00:00 rig: Strata loaded in 3.0 s\n"
+                             "09:16:09 %s 2026-12-02 09:16:09: 50 reloads\n"
+                             "09:20:00 rig: Strata loaded in 9.0 s\n" % landing10.RELOADS_MARK)
+            before = landing10.times_before(Rig())
+            self.assertEqual((before["loads"], before["cutoff"]), (1, "2026-12-02 09:16:09"))
+            self.assertEqual(landing10.before_1386({"before": before}, Rig().read_json("x"))[:2], (1, 1))
+            # the marker earlier runs wrote (no date): the loads before it, the cutoff unknown
+            with open(os.path.join(folder, "rig.log"), "w") as handle:
+                handle.write("08:00:00 rig: Strata loaded in 3.0 s\n09:16:09 %s: 50 reloads\n" % landing10.OLD_MARK)
+            before = landing10.times_before(Rig())
+            self.assertEqual((before["loads"], before["cutoff"]), (1, None))
+
+    def test_the_reloads_texts_take_the_commit_before_from_the_evidence(self):
+        import landing10
+        self.assertEqual(landing10.before_text({"commit": "2bb38fc4aaaa", "free_s": "a", "alloc_s": "b",
+                                                "load_s": "c"}),
+                         "at 2bb38fc4: engine free a, alloc b, script load c")
+        self.assertTrue(landing10.before_text({"free_s": "a", "alloc_s": "b", "load_s": "c"}).startswith(
+            "before the fix (commit not recorded): "))
+        self.assertFalse(hasattr(landing10, "BEFORE_COMMIT"))
+
+    def test_1384_fails_on_an_error_line_in_matron_s_stream(self):
+        self.assertEqual(judge.reload_errors([], 3)[0], "PASSED")
+        verdict, what = judge.reload_errors([("lua error", "lib/x.lua:3: invalid paramset index: v1_grain_pitch")], 3)
+        self.assertEqual(verdict, "FAILED")
+        self.assertIn("invalid paramset index", what)
+
+    def backups(self, gone, unreadable=None, flashes=1, loaded=True):
+        before = {"scenes.data.bak%s" % ("" if n == 1 else "." + str(n)): "sum%d" % n for n in range(1, 10)}
+        kept = [before[name] for name in sorted(before, key=landing_number) if name != gone]
+        after = {name: value for name, value in zip(sorted(before, key=landing_number), kept)}
+        if unreadable:
+            after = dict(after)
+            ordered = [n for n in sorted(before, key=landing_number) if n not in (gone, unreadable)]
+            after = {unreadable: before[unreadable]}
+            names = [n for n in sorted(before, key=landing_number) if n != unreadable]
+            for name, source in zip(names, ordered):
+                after[name] = before[source]
+        after["scenes.data.bak.9"] = "new"
+        return {"before": before, "after": after, "gone": gone, "unreadable": unreadable, "loaded": loaded,
+                "flashes": ["old scenes backup removed"] * flashes, "lines": ["scenes in no PSET kept as ..."]}
+
+    def test_1385_passes_when_the_named_backup_gave_way_and_the_rest_moved_down(self):
+        verdict, what = judge.backups_gave_way([self.backups("scenes.data.bak.2", unreadable="scenes.data.bak"),
+                                                self.backups("scenes.data.bak.4")])
+        self.assertEqual(verdict, "PASSED", what)
+        # the name is the measured one, read from the contents (review finding 9)
+        self.assertIn("trial 2: by content scenes.data.bak.4 gave way and bak.5 to bak.9 moved down a name", what)
+        # a duplicate's content: the measured name is the first whose content changed, not the line's
+        dup = self.backups("scenes.data.bak.4")
+        dup["before"]["scenes.data.bak.4"] = dup["before"]["scenes.data.bak.7"]
+        dup["gone"] = "scenes.data.bak.7"
+        verdict, what = judge.backups_gave_way([dup])
+        self.assertEqual(verdict, "FAILED")
+        self.assertIn("the line named scenes.data.bak.7, the contents show scenes.data.bak.4", what)
+        # a later backup that did not move down a name
+        stuck = self.backups("scenes.data.bak.4")
+        stuck["after"]["scenes.data.bak.6"] = "other"
+        self.assertIn("did not move down a name", judge.backups_gave_way([stuck])[1])
+        verdict, what = judge.backups_gave_way([self.backups("scenes.data.bak.4", flashes=2)])
+        self.assertEqual(verdict, "FAILED")
+        self.assertIn("2 flashes", what)
+        lost = self.backups("scenes.data.bak.2", unreadable="scenes.data.bak")
+        del lost["after"]["scenes.data.bak"]
+        self.assertIn("scenes.data.bak (unreadable) not kept", judge.backups_gave_way([lost])[1])
+        self.assertEqual(judge.backups_gave_way([self.backups("scenes.data.bak.4", loaded=False)])[0], "FAILED")
+
+    def test_1389_passes_when_restore_takes_the_folder_back_whole(self):
+        out = {"status": 0, "kept_left": [], "sums_before": {"a": "1"}, "sums_restored": {"a": "1"},
+               "removed": ["scenes.data.bak", "scenes.data.bak.dropped"], "sets": ["tide", "cuts", "mirror", "chime"]}
+        self.assertEqual(judge.restore_after_sets(out)[0], "PASSED")
+        self.assertEqual(judge.restore_after_sets(dict(out, status=1, text="refused: scenes.data.bak"))[0], "FAILED")
+        self.assertIn("a: 1 then 2", judge.restore_after_sets(dict(out, sums_restored={"a": "2"}))[1])
+
+    def test_the_soak_after_a_reload_fails_only_on_a_crash_or_a_fault_line(self):
+        summary = {"minutes": 30, "pids": {"sclang": ["1", "1"], "scsynth": ["2", "2"]}, "faults": [],
+                   "xruns": {"strata": 4}}
+        verdict, what = judge.soak_crash(summary)
+        self.assertEqual(verdict, "PASSED")
+        self.assertIn("4 xruns of Strata's own (#1388, not judged here)", what)
+        crashed = dict(summary, pids={"sclang": ["1", "3"], "scsynth": ["2", "2"]})
+        self.assertIn("sclang restarted", judge.soak_crash(crashed)[1])
+        collector = dict(summary, faults=[["sclang-1.txt", "grey count", "grey count error"]])
+        self.assertEqual(judge.soak_crash(collector)[0], "FAILED")
+
+    def test_the_flash_watch_s_line_gives_each_backup_flash(self):
+        import landing10
+        line = ("1796224890.102 rig: flashes seen=0.00:header:tide|0.00:hints:none|1.02:header:cuts|"
+                "1.02:hints:old_scenes_backup_removed|2.53:header:none|4.41:hints:none")
+        self.assertEqual(landing10.backup_flashes(line), ["1.02:hints:old_scenes_backup_removed"])
+        self.assertEqual(landing10.backup_flashes("1.0 rig: flashes seen=0.00:hints:none"), [])
+
+    def test_every_verdict_the_steps_give_names_an_issue_results_accepts(self):
+        with open(os.path.join(HERE, "landing10.py"), encoding="utf-8") as handle:
+            source = handle.read()
+        keys = re.findall(r'rig\.verdict\("([^"]+)"', source) + re.findall(r'for issue in \(([^)]*)\)', source)
+        names = [k.strip(' "') for key in keys for k in key.split(",") if k.strip(' "')]
+        self.assertTrue(names)
+        for name in names:
+            self.assertRegex(name, results.ISSUE)
+
+    def test_a_call_log_is_written_as_a_lua_table_of_calls(self):
+        text = screens.calls_lua([["level", 15], ["move", 1, 9], ["text", 'a "b"\\'], ["rect", 17, 10, -16, 7],
+                                  ["fill"]])
+        self.assertEqual(text, 'return {\n{"level", 15},\n{"move", 1, 9},\n{"text", "a \\"b\\"\\\\"},\n'
+                               '{"rect", 17, 10, -16, 7},\n{"fill"},\n}\n')
+        self.assertIn('"\\195\\169"', screens.calls_lua([["text", "é"]]))
+
+    @unittest.skipUnless(shutil.which("lua"), "the replay needs lua")
+    def test_the_replay_paints_a_call_log_with_the_tree_s_screen_stub(self):
+        # SCENES' cursor box: a rect, a box the other way round inside it, one fill; then a stroked line
+        calls = [["clear"], ["level", 15], ["rect", 0, 9, 18, 9], ["rect", 17, 10, -16, 7], ["fill"],
+                 ["level", 4], ["move", 20, 30.5], ["line", 40, 30.5], ["stroke"], ["move", 50, 40],
+                 ["text_right", "AB"]]
+        drawing = screens.replay(calls, page="SCENES", state="box")
+        filled = [r for r in drawing["rects"] if r["filled"]]
+        self.assertEqual(len(filled), 2)
+        self.assertEqual({r["painted"] for r in filled}, {1})
+        self.assertEqual(len(drawing["strokes"]), 1)
+        self.assertEqual(drawing["strokes"][0]["painted"], 2)
+        self.assertTrue(drawing["strokes"][0]["pixels"])
+        self.assertEqual(drawing["texts"][0]["align"], "right")
+        self.assertLess(drawing["texts"][0]["left"], 50)
+
+    def test_1377_and_1380_need_every_pixel_equal(self):
+        exact = {"explained_pixels": 0, "unexplained": [], "flagged": []}
+        self.assertEqual(judge.pixel_exact({"SEQ cleared": exact})[0], "PASSED")
+        # by issue: what the comparison covers and what it does not (review finding 5)
+        verdict, what = judge.pixel_exact({"SEQ cleared": exact}, issue="#1377")
+        self.assertEqual(verdict, "NOT YET")
+        self.assertIn("covers: the stubs' drawing of the device's own calls", what)
+        self.assertIn("not covered: MAIN's type name", what)
+        verdict, what = judge.pixel_exact({"SEQ cleared": exact}, issue="#1380")
+        self.assertEqual(verdict, "NOT YET")
+        self.assertIn("bullets 2-3", what)
+        self.assertIn("SCENES' cursor box", what)
+        boxed = judge.pixel_exact({"SEQ cleared": exact}, issue="#1380", checks={"scenes_box_closed": True,
+                                                                              "stub_calls_equal": True})
+        self.assertEqual(boxed[0], "PASSED", boxed[1])
+        self.assertEqual(judge.pixel_exact({"SEQ cleared": exact}, issue="#1380",
+                                           checks={"scenes_box_closed": False, "stub_calls_equal": True})[0], "FAILED")
+        shifted = {"explained_pixels": 12, "unexplained": [{"known": "#1380"}], "flagged": []}
+        verdict, what = judge.pixel_exact({"SEQ cleared": exact, "SCENES bank 1": shifted})
+        self.assertEqual(verdict, "FAILED")
+        self.assertIn("SCENES bank 1: 12 pixels a known shift explains, 1 region (#1380)", what)
+        # the proof: a frame marked on purpose must differ, or the comparison is blind
+        marked = {"explained_pixels": 0, "unexplained": [{"known": None}], "flagged": [{"known": None}]}
+        verdict, what = judge.pixel_exact({"SEQ cleared": exact}, proof=marked)
+        self.assertEqual(verdict, "PASSED")
+        self.assertIn("a frame marked on purpose differed (1 region)", what)
+        verdict, what = judge.pixel_exact({"SEQ cleared": exact}, proof=exact)
+        self.assertEqual(verdict, "FAILED")
+        self.assertIn("blind", what)
+
+
+class LateStarts(unittest.TestCase):
+    """#1379 and #1382 (late.py): a voice started on a loading slot, and a take the engine starts late."""
+
+    def trial(self, **change):
+        trial = {"mode": "wrap", "status_at_start": "loading", "length_s": 16.0, "after_db": -31.0, "silent": False}
+        trial.update(change)
+        return trial
+
+    def test_1379_passes_when_each_voice_started_on_a_loading_slot_sounds_once_the_length_arrives(self):
+        proof = {"after_db": -140.0}
+        verdict, what = judge.late_load_start({"trials": [self.trial(), self.trial(mode="one shot")], "proof": proof})
+        # what was measured is a late start sounding, not #1379's acceptance (review finding 8): NOT YET
+        self.assertEqual(verdict, "NOT YET")
+        self.assertIn("measured: a late start sounds", what)
+        self.assertIn("not measured: the issue's window", what)
+        self.assertIn("one shot: started while the slot read loading, -31.0 dB after the length arrived", what)
+        self.assertIn("a voice on a slot left empty measured -140.0 dB", what)
+        # each mode's control: the same voice started once its slot had loaded; a late start far quieter fails
+        controls = [self.trial(status_at_start="loaded", control=True, after_db=-26.0),
+                    self.trial(mode="one shot", status_at_start="loaded", control=True, after_db=-27.0)]
+        verdict, what = judge.late_load_start({"trials": [self.trial(), self.trial(mode="one shot")] + controls,
+                                               "proof": proof})
+        self.assertEqual(verdict, "NOT YET")
+        self.assertIn("one shot started once loaded: -27.0 dB", what)
+        verdict, what = judge.late_load_start({"trials": [self.trial(), self.trial(mode="one shot", after_db=-54.0)]
+                                               + controls, "proof": proof})
+        self.assertEqual(verdict, "FAILED")
+        self.assertIn("one shot: 27.0 dB under the same voice started once its slot had loaded", what)
+        forced = [self.trial(status_at_start="zeroed", window="zero report"),
+                  self.trial(mode="one shot", status_at_start="zeroed", window="zero report", ran_out=True)]
+        verdict, what = judge.late_load_start({"trials": forced, "proof": proof, "scan_matches": True})
+        self.assertEqual(verdict, "PASSED", what)
+        self.assertEqual(judge.late_load_start({"trials": forced, "proof": proof, "scan_matches": False})[0], "FAILED")
+        # anything sounding before the voice starts spoils the trial
+        verdict, what = judge.late_load_start({"trials": [self.trial(before_db=-30.0)], "proof": proof})
+        self.assertEqual(verdict, "FAILED")
+        self.assertIn("wrap: something sounded before the voice started (-30.0 dB)", what)
+        # the measure is blind when a voice on a slot that never loads measures as sound
+        verdict, what = judge.late_load_start({"trials": [self.trial()], "proof": {"after_db": -20.0}})
+        self.assertEqual(verdict, "FAILED")
+        self.assertIn("blind", what)
+        self.assertEqual(judge.late_load_start({"trials": [self.trial(silent=True, after_db=-140.0)], "proof": proof})[0], "FAILED")
+        # a slot that had its length already: the timing was not forced
+        verdict, what = judge.late_load_start({"trials": [self.trial(status_at_start="loaded")], "proof": proof})
+        self.assertEqual(verdict, "NOT DONE")
+        self.assertIn("not forced", what)
+
+    def test_the_trials_run_with_the_tour_and_the_patterns_stopped_then_put_back(self):
+        sent = []
+
+        fading = ["true", "true", "false"]  # a scene fade the tour started, still running: its end sets discrete keys
+
+        class Device:
+            def lua_value(self, expression):
+                if expression == "rig.state().scene_transition_active == true":
+                    return fading.pop(0)
+                return {"rig.state().scene_sequencer_enabled == true": "true",
+                        "rig.state().pattern_playing == true": "true"}[expression]
+
+        class Rig:
+            device = Device()
+
+            def report(self, text, kind):
+                sent.append(text)
+
+        kept = late.quiet_strata(Rig(), poll_s=0)
+        self.assertEqual(kept, {"tour": True, "patterns": True})
+        self.assertEqual(fading, [])
+        self.assertIn('params:set("scene_sequencer_enabled", 0)', sent[0])
+        self.assertIn("if rig.state().pattern_playing then pattern_toggle() end", sent[0])
+        self.assertIn("rig.stop_all()", sent[-1])  # again once the fade has ended
+        late.unquiet_strata(Rig(), kept)
+        self.assertIn('params:set("scene_sequencer_enabled", 1)', sent[-1])
+        self.assertIn("if not rig.state().pattern_playing then pattern_toggle() end", sent[-1])
+        sent.clear()
+        late.unquiet_strata(Rig(), {"tour": False, "patterns": False})
+        self.assertNotIn("scene_sequencer_enabled", " ".join(sent))
+        self.assertNotIn("pattern_toggle", " ".join(sent))
+
+    def timeline(self, *states):
+        # (t, recording, status, seconds) from the send on
+        return [{"t": t, "recording": rec, "status": status, "seconds": seconds} for t, rec, status, seconds in states]
+
+    def test_1382_passes_when_a_settled_take_is_shown_recording_then_keeps_its_audio(self):
+        late = {"blocked_s": 9.0, "duration_s": 1.0, "timeline": self.timeline(
+            (0.2, True, "recording", 0.0), (6.5, False, "empty", 0.0), (9.4, True, "recording", 0.0),
+            (11.0, False, "loaded", 1.0), (15.0, False, "loaded", 1.0))}
+        control = {"blocked_s": 0.0, "duration_s": 1.0, "timeline": self.timeline(
+            (0.2, True, "recording", 0.0), (2.0, False, "loaded", 1.0))}
+        late["control"] = control
+        verdict, what = judge.late_take(late)
+        self.assertEqual(verdict, "PASSED")
+        self.assertIn("settled at 6.5 s, shown recording at 9.4 s, loaded 1.0 s at 11.0 s", what)
+        self.assertIn("without the hold the same take was never settled before its report", what)
+        # a control that settles too: the hold is not what made the take late
+        self.assertEqual(judge.late_take(dict(late, control=dict(late, control=None)))[0], "FAILED")
+        never = dict(late, timeline=late["timeline"][:2] + [late["timeline"][1]])
+        self.assertEqual(judge.late_take(never)[0], "FAILED")
+        lost = dict(late, timeline=late["timeline"][:3] + [{"t": 11.0, "recording": False, "status": "empty",
+                                                            "seconds": 0.0}])
+        self.assertIn("did not keep its audio", judge.late_take(lost)[1])
+        # the engine started in time (no settle before the report): the timing was not forced
+        early = dict(late, timeline=self.timeline((0.2, True, "recording", 0.0), (2.0, False, "loaded", 1.0)))
+        self.assertEqual(judge.late_take(early)[0], "NOT DONE")
+
+
+class Section4(unittest.TestCase):
+    """Section 4's verdicts (section4.py), from measures a run saves."""
+
+    def freeze(self, **change):
+        out = {"f1": 220.0, "f2": 330.0,
+               "synth": {"frozen": {"f1_db": -30.0, "f2_db": -70.0}, "control": {"f1_db": -72.0, "f2_db": -31.0},
+                         "clicks": 0},
+               "buffer": {"frozen_ratio": 1.01, "control_ratio": 1.9, "clicks": 0},
+               "spectral": {"level_change_db": -0.8, "control_change_db": -15.2, "max_band_db": 0.2, "buzz": [-30.0, 20.0], "clicks": 0},
+               "faults": []}
+        for key, value in change.items():
+            out[key] = dict(out[key], **value) if isinstance(value, dict) else value
+        return out
+
+    def test_4_1_freeze_holds_on_a_synth_and_a_buffer_voice_and_spectral_holds_smoothly(self):
+        # the spectral half as phase 2 measured it (no mode read back, no test only spectral passes): NOT YET,
+        # the synth and buffer halves judged in the text (review finding 2)
+        verdict, what = judge.freeze_hold(self.freeze())
+        self.assertEqual(verdict, "NOT YET", what)
+        self.assertIn("judged: synth voice frozen at 220 Hz then retuned to 330 Hz: 220 Hz's own partials 40.0 dB "
+                      "over 330 Hz's (unfrozen: -41.0 dB)", what)
+        self.assertIn("not yet: the spectral half", what)
+        self.assertIn("cannot tell spectral from hold", what)
+        self.assertEqual(judge.freeze_hold(self.freeze(synth={"frozen": {"f1_db": -60.0, "f2_db": -30.0}}))[0],
+                         "FAILED")
+        # an unfrozen control still on 220 Hz: blind
+        self.assertIn("blind", judge.freeze_hold(self.freeze(synth={"control": {"f1_db": -30.0, "f2_db": -60.0}}))[1])
+        self.assertEqual(judge.freeze_hold(self.freeze(buffer={"frozen_ratio": 1.5}))[0], "FAILED")
+        verdict, what = judge.freeze_hold(self.freeze(buffer={"control_ratio": 1.01}))
+        self.assertEqual(verdict, "FAILED")
+        self.assertIn("blind", what)
+        self.assertEqual(judge.freeze_hold(self.freeze(synth={"clicks": 2}))[0], "FAILED")
+        # standard tier: no spectral freeze to judge, the item's two holds decide it
+        verdict, what = judge.freeze_hold(self.freeze(spectral=None, tier="standard"))
+        self.assertEqual(verdict, "PASSED")
+        self.assertIn("no spectral freeze on standard", what)
+        # the spectral half judged only with its mode read back and a test only spectral passes
+        spectral = {"mode": "spectral", "only_spectral": {"spectral_ratio": 1.01, "hold_ratio": 1.6}}
+        verdict, what = judge.freeze_hold(self.freeze(spectral=spectral))
+        self.assertEqual(verdict, "PASSED", what)
+        self.assertEqual(judge.freeze_hold(self.freeze(spectral=dict(spectral, mode="hold")))[0], "FAILED")
+        failed = dict(spectral, only_spectral={"spectral_ratio": 1.5, "hold_ratio": 1.6})
+        self.assertEqual(judge.freeze_hold(self.freeze(spectral=failed))[0], "FAILED")
+        blind = dict(spectral, only_spectral={"spectral_ratio": 1.01, "hold_ratio": 1.01})
+        self.assertIn("blind", judge.freeze_hold(self.freeze(spectral=blind))[1])
+
+    def test_4_2_grains_start_in_the_loop_region_forward_and_reversed(self):
+        inside = {"onsets": 60, "inside": 0.98, "tones": {"600": 59, "1200": 1}}
+        out = {"forward": inside, "reverse": inside, "proof": {"onsets": 60, "inside": 0.8},
+               "spill": {"forward": {"600": 43.2, "1200": 32.7}, "reverse": {"600": 41.4, "300": 33.7}}}
+        # uncalibrated (no short region, no few-percent escape proof: review finding 4): NOT YET with its figures
+        verdict, what = judge.loop_region(out)
+        self.assertEqual(verdict, "NOT YET", what)
+        self.assertIn("not calibrated", what)
+        self.assertIn("reverse: 98 % of 60 grains began on the region's tone", what)
+        out = dict(out, short={"onsets": 60, "outside": 0}, escape={"onsets": 60, "outside": 4})
+        self.assertEqual(judge.loop_region(out)[0], "PASSED")
+        self.assertEqual(judge.loop_region(dict(out, short={"onsets": 60, "outside": 2}))[0], "FAILED")
+        self.assertIn("blind", judge.loop_region(dict(out, escape={"onsets": 60, "outside": 0}))[1])
+        self.assertIn("as designed", what)
+        self.assertEqual(judge.loop_region(dict(out, reverse={"onsets": 60, "inside": 0.7}))[0], "FAILED")
+        self.assertEqual(judge.loop_region(dict(out, forward={"onsets": 5, "inside": 1.0}))[0], "FAILED")
+        self.assertIn("blind", judge.loop_region(dict(out, proof={"onsets": 60, "inside": 0.99}))[1])
+
+    def test_4_3_reverse_and_jitter_are_audible_and_quantize_keeps_the_key(self):
+        out = {"rising": {"0": 0.95, "100": 0.04}, "spread": {"0": 0.1, "12": 3.5},
+               "in_scale": {"off": 0.45, "on": 0.97}}
+        # the lines were moved onto a failing run's figures (review finding 3): NOT YET until calibrated on
+        # known signals, its figures kept; a contrast that fails still fails
+        verdict, what = judge.variation(out)
+        self.assertEqual(verdict, "NOT YET", what)
+        self.assertIn("not calibrated", what)
+        self.assertEqual(judge.variation(dict(out, rising={"0": 0.55, "100": 0.45}))[0], "FAILED")
+        for broken in ({"rising": {"0": 0.95, "100": 0.9}}, {"spread": {"0": 0.1, "12": 0.2}},
+                       {"in_scale": {"off": 0.45, "on": 0.6}}):
+            self.assertEqual(judge.variation(dict(out, **broken))[0], "FAILED", broken)
+        # quantize off already in key: the measure cannot tell
+        self.assertIn("blind", judge.variation(dict(out, in_scale={"off": 0.95, "on": 0.97}))[1])
+
+    def test_4_4_filters_sends_bypass_and_the_fdn(self):
+        out = {"filters": {"lowpass": {"low": -40.0, "mid": -50.0, "high": -80.0},
+                           "highpass": {"low": -85.0, "mid": -50.0, "high": -42.0},
+                           "bandpass": {"low": -70.0, "mid": -45.0, "high": -72.0},
+                           "off": {"low": -50.0, "mid": -51.0, "high": -49.0}},
+               "sends": {"1": {"delay": -30.0, "delay_off": -140.0, "reverb": -33.0, "reverb_off": -140.0},
+                         "7": {"delay": -31.0, "delay_off": -140.0, "reverb": -34.0, "reverb_off": -140.0}},
+               "bypass": {"clicks": 0, "control_clicks": 0, "toggles": 4},
+               "fdn": {"tier": "high", "ringing_db": 8.0, "proof_ringing_db": 25.0}}
+        # the FDN's proof never rang and the bypass toggles were never shown to act (review findings 1, 10):
+        # NOT YET, the filter and sends judged in the text
+        verdict, what = judge.filter_sends(out)
+        self.assertEqual(verdict, "NOT YET", what)
+        self.assertIn("judged: lowpass", what)
+        self.assertIn("not yet: the FDN's tail", what)
+        self.assertIn("the bypass toggles", what)
+        self.assertIn("voice 7: delay -31.0 dB, reverb -34.0 dB", what)
+        proven = dict(out, fdn=dict(out["fdn"], proof_kind="rings"), bypass=dict(out["bypass"], acted=True))
+        self.assertEqual(judge.filter_sends(proven)[0], "PASSED", judge.filter_sends(proven)[1])
+        self.assertEqual(judge.filter_sends(dict(proven, bypass=dict(proven["bypass"], acted=False)))[0], "FAILED")
+        for key, value in (("filters", dict(out["filters"], lowpass={"low": -50.0, "mid": -50.0, "high": -50.0})),
+                           ("sends", dict(out["sends"], **{"7": dict(out["sends"]["7"], reverb=-140.0)})),
+                           ("bypass", {"clicks": 2, "control_clicks": 0, "toggles": 4, "acted": True}),
+                           ("fdn", {"tier": "high", "ringing_db": 22.0, "proof_ringing_db": 25.0,
+                                    "proof_kind": "rings"})):
+            self.assertEqual(judge.filter_sends(dict(proven, **{key: value}))[0], "FAILED", key)
+        self.assertIn("blind", judge.filter_sends(dict(proven, fdn={"tier": "high", "ringing_db": 8.0,
+                                                                     "proof_ringing_db": 9.0,
+                                                                     "proof_kind": "rings"}))[1])
+        self.assertIn("blind", judge.filter_sends(dict(out, filters=dict(
+            out["filters"], off={"low": -40.0, "mid": -50.0, "high": -80.0})))[1])
+
+
+class Honesty(unittest.TestCase):
+    """Evidence kept run by run, and every threshold change logged (review finding 11)."""
+
+    def test_saving_evidence_again_keeps_the_earlier_run_under_a_stamped_name(self):
+        import rig as rigmod
+        with tempfile.TemporaryDirectory() as folder:
+            r = rigmod.Rig("device.invalid", folder, results_path=os.path.join(folder, "R.md"))
+            first = r.save_json("4", "freeze-hold", {"run": 1})
+            os.utime(first, (1764670000, 1764670000))
+            r.save_json("4", "freeze-hold", {"run": 2})
+            names = sorted(os.listdir(os.path.join(folder, "4")))
+            self.assertEqual(len(names), 2, names)
+            self.assertIn("freeze-hold.json", names)
+            kept = [n for n in names if n != "freeze-hold.json"][0]
+            self.assertRegex(kept, r"^freeze-hold-\d{8}-\d{6}\.json$")
+            with open(os.path.join(folder, "4", kept), encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle), {"run": 1})
+            self.assertEqual(r.read_json(os.path.join("4", "freeze-hold.json"), None), {"run": 2})
+
+    def test_every_evidence_write_goes_through_new_evidence(self):
+        # every file the rig writes on the workstation takes its path from rig.new_evidence (or Rig.evidence_path),
+        # which moves an earlier run's file of that name aside first, and write_json_atomic takes only the
+        # bookkeeping names (EVIDENCE_BOOKKEEPING); what this cannot see: device.sh's and subprocesses' own writes
+        # (render_pages.py's PNG, replay.lua), a redirection in a command run on the device, and a path made new
+        # once and written twice
+        self.assertEqual(evidence_write_problems(), [])
+
+    def test_the_evidence_write_check_finds_a_write_by_name(self):
+        source = ("def step(rig):\n"
+                  "    with open(os.path.join(rig.folder('6'), 'soak-samples.json'), 'w') as handle:\n"
+                  "        handle.write('x')\n"
+                  "    rig.device.fetch('a', os.path.join(rig.out, 'b.wav'))\n"
+                  "    path = rig.evidence_path('6', 'c.json')\n"
+                  "    with open(path, 'w') as handle:\n"
+                  "        handle.write('x')\n"
+                  "    with open(os.path.join(path, 'inside'), 'w') as handle:\n"
+                  "        handle.write('x')\n")
+        problems = evidence_write_problems({"fake.py": source})
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(problems[0].startswith("fake.py:2"), problems)
+        self.assertTrue(problems[1].startswith("fake.py:4"), problems)
+        # the other ways a file is written: an evidence name through write_json_atomic (only the bookkeeping
+        # files may go there), Path.write_text and write_bytes, and a move into place
+        source = ("ORIGINAL = 'tier-original.json'\n"
+                  "def step(rig):\n"
+                  "    rig.write_json_atomic('17/each-set-pi4.json', {})\n"
+                  "    rig.write_json_atomic('verdicts.json', {})\n"
+                  "    rig.write_json_atomic(ORIGINAL, {})\n"
+                  "    pathlib.Path(rig.out, 'x.txt').write_text('x')\n"
+                  "    pathlib.Path(rig.out, 'y.bin').write_bytes(b'x')\n"
+                  "    os.replace('/tmp/a', os.path.join(rig.out, 'z.json'))\n"
+                  "    shutil.move('/tmp/a', os.path.join(rig.out, 'w.json'))\n"
+                  "    os.rename('/tmp/a', rig.evidence_path('6', 'v.json'))\n")
+        problems = evidence_write_problems({"fake.py": source})
+        self.assertEqual([p.split()[0] for p in problems], ["fake.py:3", "fake.py:6", "fake.py:7", "fake.py:8",
+                                                             "fake.py:9"], problems)
+
+    def test_new_evidence_keeps_an_earlier_file_and_returns_the_path(self):
+        import rig as rigmod
+        with tempfile.TemporaryDirectory() as folder:
+            r = rigmod.Rig("device.invalid", folder, results_path=os.path.join(folder, "R.md"))
+            first = r.write_evidence("17", "kept.txt", "one\n")
+            os.utime(first, (1764670000, 1764670000))
+            self.assertEqual(r.write_evidence("17", "kept.txt", "two\n"), first)
+            names = sorted(os.listdir(os.path.join(folder, "17")))
+            self.assertEqual(len(names), 2, names)
+            with open(first, encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), "two\n")
+
+    def test_every_threshold_is_its_pinned_value_or_its_last_logged_change(self):
+        problems = rule_log_problems(all_thresholds(), pinned_thresholds(), read_rule_log())
+        self.assertEqual(problems, [])
+
+    def test_a_measure_s_constant_changed_without_a_log_entry_fails(self):
+        # wavmeasure's and consoles' constants and numeric defaults are rules too (the click and dropout floors,
+        # the 12x ratio, the recorder's window); what this cannot see: a number written inside a function's body
+        for name in ("wavmeasure.clicks.ratio", "wavmeasure.CLICK_MIN_FLOOR", "wavmeasure.RELATIVE_FLOOR_DB",
+                     "wavmeasure.dropouts.floor_db", "consoles.RECORDER_EDGE_S"):
+            self.assertIn(name, all_thresholds())
+            current = dict(all_thresholds(), **{name: 123.0})
+            problems = rule_log_problems(current, pinned_thresholds(), read_rule_log())
+            self.assertTrue(any(name in p for p in problems), (name, problems))
+
+    def test_a_threshold_changed_without_a_log_entry_fails(self):
+        current = dict(all_thresholds(), BUZZ_DB=-25.0)
+        problems = rule_log_problems(current, pinned_thresholds(), read_rule_log())
+        self.assertTrue(any("BUZZ_DB" in p for p in problems), problems)
+        # logged, with the old value it replaced, it passes
+        log = read_rule_log() + [{"rule": "BUZZ_DB", "old": judge_thresholds()["BUZZ_DB"], "new": -25.0,
+                                  "reason": "x", "proof": "y"}]
+        self.assertEqual(rule_log_problems(current, pinned_thresholds(), log), [])
+        # an entry whose old value is not the one before it breaks the chain
+        bad = read_rule_log() + [{"rule": "BUZZ_DB", "old": -1.0, "new": -25.0, "reason": "x", "proof": "y"}]
+        self.assertTrue(rule_log_problems(current, pinned_thresholds(), bad))
+        # an entry without its reason or its proof rerun is refused
+        bare = read_rule_log() + [{"rule": "BUZZ_DB", "old": judge_thresholds()["BUZZ_DB"], "new": -25.0,
+                                   "reason": "", "proof": ""}]
+        self.assertTrue(rule_log_problems(current, pinned_thresholds(), bare))
+
+    def test_rejudge_writes_the_verdicts_again_from_the_saved_evidence_with_no_device(self):
+        import rig as rigmod
+        import rejudge
+        with tempfile.TemporaryDirectory() as folder:
+            r = rigmod.Rig("device.invalid", folder, results_path=os.path.join(folder, "R.md"))
+            r.save_json("4", "variation", {"rising": {"0": 0.69, "100": 0.34}, "spread": {"0": 0.2, "12": 6.71},
+                                           "in_scale": {"on": 0.91, "off": 0.49}})
+            done = rejudge.rejudge(r)
+            self.assertIn("4.3", done)
+            self.assertEqual(r.read_json("verdicts.json", {})["4.3"]["verdict"], "NOT YET")
+
+    def test_a_verdict_records_the_commit_and_the_date_of_the_run_its_evidence_comes_from(self):
+        import rig as rigmod
+        with tempfile.TemporaryDirectory() as folder:
+            r = rigmod.Rig("device.invalid", folder, results_path=os.path.join(folder, "R.md"))
+            r.write_json_atomic("expected.json", {"commit": "abcdef1234567890"})
+            r.save_json("3", "take-save", {"take_status": "loaded"})
+            r.verdict("3.1", "PASSED", "saw it", "3/take-save.json, 3/rig-take-*")
+            entry = r.read_json("verdicts.json", {})["3.1"]
+            self.assertEqual(entry["commit"], "abcdef1234567890")
+            self.assertRegex(entry["date"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+            # a later check against another commit does not change where the saved evidence came from
+            r.write_json_atomic("expected.json", {"commit": "9999999999999999"})
+            r.verdict("3.1", "PASSED", "saw it again", "3/take-save.json", judged_from="3/take-save.json")
+            self.assertEqual(r.read_json("verdicts.json", {})["3.1"]["commit"], "abcdef1234567890")
+            with open(os.path.join(folder, "R.md"), encoding="utf-8") as handle:
+                text = handle.read()
+            self.assertIn("| abcdef12, %s |" % entry["date"][:10], text)
+            self.assertIn("abcdef12 (1 row)", text.split("| Section |")[0])
+
+    def test_a_verdict_from_evidence_saved_before_commits_were_recorded_says_so(self):
+        import rig as rigmod
+        with tempfile.TemporaryDirectory() as folder:
+            r = rigmod.Rig("device.invalid", folder, results_path=os.path.join(folder, "R.md"))
+            r.write_json_atomic("expected.json", {"commit": "abcdef1234567890"})
+            os.makedirs(os.path.join(folder, "3"))
+            with open(os.path.join(folder, "3", "pitch-44k.json"), "w", encoding="utf-8") as handle:
+                handle.write("{}")
+            os.utime(os.path.join(folder, "3", "pitch-44k.json"), (1764670000, 1764670000))
+            r.verdict("3.2", "PASSED", "in tune", "3/pitch-44k.json", judged_from="3/pitch-44k.json")
+            entry = r.read_json("verdicts.json", {})["3.2"]
+            self.assertIsNone(entry["commit"])
+            self.assertTrue(entry["date"].startswith("2025-12-02"), entry)
+            with open(os.path.join(folder, "R.md"), encoding="utf-8") as handle:
+                text = handle.read()
+            self.assertIn("| commit not recorded, evidence saved 2025-12-02 |", text)
+            self.assertIn("commit not recorded (1 row)", text.split("| Section |")[0])
+
+    def test_rejudge_keeps_a_counted_step_s_counts_and_a_broken_engine(self):
+        import rig as rigmod
+        import rejudge
+        with tempfile.TemporaryDirectory() as folder:
+            r = rigmod.Rig("device.invalid", folder, results_path=os.path.join(folder, "R.md"))
+            r.save_json("4", "variation", {"rising": {"0": 0.69, "100": 0.34}, "spread": {"0": 0.2, "12": 6.71},
+                                           "in_scale": {"on": 0.91, "off": 0.49}})
+            r.counting = lambda: {"sclang_received": 90, "lua_sent": 100}
+            r.verdict("4.3", "NOT YET", "the step's text", "4/variation.json")
+            r.counting = None
+            r.save_json("3", "pitch-44k", {"tone48": {"dominant_hz": 441.0}, "tone44": {"dominant_hz": 440.5}})
+            r.note_probe({"engine": True, "voices": 7, "missing": [3], "nodes": []}, "3/probe.txt")
+            r.verdict("3.2", "PASSED", "in tune", "3/pitch-44k.json")
+            r.engine_broken = None
+            # verdicts written before the counts were stored: read from their own text
+            old = r.read_json("verdicts.json", {})
+            old["3.3"] = {"verdict": "NOT YET", "what": "the save. In-band counts: 335 of 335 engine commands received "
+                          "in this step: none lost (not #1391)", "evidence": "3/long-save.json"}
+            r.write_json_atomic("verdicts.json", old)
+            r.save_json("3", "long-save", {"flashes": [], "gaps": []})
+            recurrences = len(r.read_json("recurrences.json", {}).get("#1391", []))
+            rejudge.rejudge(r, only=["4.3", "3.2", "3.3"])
+            verdicts = r.read_json("verdicts.json", {})
+            self.assertIn("#1391: 10 of 100 engine commands lost", verdicts["4.3"]["what"])
+            self.assertEqual(verdicts["3.2"]["verdict"], "FAILED")
+            self.assertIn("engine broken: #1386 recurrence", verdicts["3.2"]["what"])
+            self.assertIn("335 of 335 engine commands received", verdicts["3.3"]["what"])
+            self.assertEqual(len(r.read_json("recurrences.json", {}).get("#1391", [])), recurrences)  # not again
+
+    def test_rejudge_covers_every_verdict_a_step_computes_or_says_why_not(self):
+        import rejudge
+        items, by_name = set(), {}
+        for name in sorted(os.listdir(HERE)):
+            if name.endswith(".py") and name not in ("tests.py", "rig.py", "rejudge.py"):
+                with open(os.path.join(HERE, name), encoding="utf-8") as handle:
+                    text = handle.read()
+                items |= set(re.findall(r'rig\.verdict\("([^"]+)"', text))
+                for variable in re.findall(r"rig\.verdict\((?!\")([A-Za-z_][\w.\[\]]*)", text):
+                    by_name.setdefault(name, []).append(variable)
+        # a verdict whose item is a variable: each such call named here with the items it can take, so a new one
+        # fails until it is (rig.py's hand verdict and rejudge's own writes left out)
+        self.assertEqual(by_name, {name: [v for v, _ in calls] for name, calls in VERDICTS_BY_VARIABLE.items()})
+        for calls in VERDICTS_BY_VARIABLE.values():
+            for _, named in calls:
+                items |= set(named)
+        covered = rejudge.covered()
+        self.assertEqual(items - covered - set(rejudge.NOT_REJUDGED), set())
+        self.assertFalse(covered & set(rejudge.NOT_REJUDGED))
+        for item, why in rejudge.NOT_REJUDGED.items():
+            self.assertTrue(len(why) > 20, item)
+        for item in ("17.4", "17.6", "17.7", "#1386", "#1387", "#1384", "6.1", "3.1", "17.1", "17.8", "#1382"):
+            self.assertIn(item, covered)
+
+    def test_rejudge_judges_a_group_and_a_plain_row_with_no_device(self):
+        import rig as rigmod
+        import rejudge
+        with tempfile.TemporaryDirectory() as folder:
+            r = rigmod.Rig("device.invalid", folder, results_path=os.path.join(folder, "R.md"))
+            r.device = None  # nothing may reach a device
+            sound = {"silent": False, "rms_db": [-20.0, -20.0], "peak_db": [-9.0, -9.0], "flat_tops": [0, 0],
+                     "zero_runs": [0, 0], "dropouts": [0, 0], "clicks": [0, 0]}
+            entry = {"ends_on": {"scene": "1"}, "patterns_on": "true", "faults": [], "scenes": [1],
+                     "still": {"1": sound}, "steps": {"1": sound}}
+            r.save_json("17", "each-set-pi4", {"tide": entry})
+            r.save_json("3", "pitch-44k", {"tone48": {"dominant_hz": 441.0}, "tone44": {"dominant_hz": 440.5}, "faults": []})
+            done = rejudge.rejudge(r)
+            verdicts = r.read_json("verdicts.json", {})
+            for item in ("17.4", "17.6", "17.7", "3.2"):
+                self.assertIn(item, done)
+                self.assertIn(item, verdicts)
+            self.assertEqual(verdicts["17.4"]["verdict"], "NOT YET")
+
+
+class Counting(unittest.TestCase):
+    def test_counting_off_takes_out_the_lua_wrapper_even_when_sclang_s_removal_fails(self):
+        class Device:
+            def __init__(self):
+                self.lua_sent = []
+
+            def sc(self, code, wait=0, until=None):
+                raise norns.RigError("sclang's REPL is down")
+
+            def lua(self, code, wait=0, until=None):
+                self.lua_sent.append(code)
+                return "rig-count off"
+
+        class Rig:
+            device = Device()
+            counting = object()
+            logged = []
+
+            def log(self, text):
+                self.logged.append(text)
+        with self.assertRaises(norns.RigError):
+            section17.counting_off(Rig)
+        self.assertEqual(Rig.device.lua_sent, [section17.LUA_COUNT_OFF])
+        self.assertIsNone(Rig.counting)
+
+
+class DeviceFiles(unittest.TestCase):
+    """The data files a step sets aside and puts back, the saves it removes, in one place each."""
+
+    def shell_device(self, home):
+        """A device whose ssh runs each command in `home` with the real shell."""
+        import subprocess
+
+        class Shell:
+            commands = []
+
+            def ssh(self, command, timeout=60, check=True):
+                self.commands.append(command)
+                done = subprocess.run(["sh", "-c", command], cwd=home, stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT)
+                out = done.stdout.decode()
+                if check and done.returncode:
+                    raise norns.RigError(out)
+                return out if check else (done.returncode, out)
+        return Shell()
+
+    def test_a_killed_run_s_kept_original_is_put_back_before_a_new_copy_is_kept(self):
+        with tempfile.TemporaryDirectory() as home:
+            data, audio = os.path.join(home, "dust/data/strata"), os.path.join(home, norns.RIG_AUDIO)
+            os.makedirs(data)
+            os.makedirs(audio)
+            with open(os.path.join(data, "buffers.data"), "w") as handle:
+                handle.write("changed by the killed run")
+            with open(os.path.join(audio, "kept-buffers.data"), "w") as handle:
+                handle.write("the original")
+
+            class Rig:
+                device = self.shell_device(home)
+            entries = [("dust/data/strata", "buffers.data"), ("dust/data/strata", "buf8.peaks")]
+            kept = norns.keep_files(Rig, entries)
+            with open(os.path.join(data, "buffers.data")) as handle:
+                self.assertEqual(handle.read(), "the original")
+            with open(os.path.join(data, "buffers.data"), "w") as handle:
+                handle.write("changed by this run")
+            with open(os.path.join(data, "buf8.peaks"), "w") as handle:
+                handle.write("made by this run")
+            norns.put_back_files(Rig, kept)
+            with open(os.path.join(data, "buffers.data")) as handle:
+                self.assertEqual(handle.read(), "the original")
+            self.assertFalse(os.path.exists(os.path.join(data, "buf8.peaks")))  # absent before: removed by name
+            self.assertEqual(os.listdir(audio), [])
+
+    def test_the_steps_keep_and_put_back_through_the_one_helper_and_one_rig_audio(self):
+        for name in sorted(os.listdir(HERE)):
+            if not name.endswith(".py") or name in ("tests.py", "norns.py"):
+                continue
+            with open(os.path.join(HERE, name), encoding="utf-8") as handle:
+                text = handle.read()
+            self.assertIsNone(re.search(r'RIG_AUDIO = "', text), name)
+            self.assertIsNone(re.search(r"^def (keep|keep_files|put_back|put_back_files)\(", text, re.M), name)
+
+    def test_new_saves_are_removed_by_quoted_name(self):
+        import section3
+
+        class Fake:
+            commands = []
+
+            def ssh(self, command, timeout=60, check=True):
+                self.commands.append(command)
+                if command.startswith("ls"):
+                    return "dust/audio/strata/x-buf1.wav\ndust/audio/strata/it's a-buf8.wav\n"
+                return ""
+
+        class Rig:
+            device = Fake()
+        made = section3.remove_new_saves(Rig, {"dust/audio/strata/x-buf1.wav"})
+        self.assertEqual(made, ["dust/audio/strata/it's a-buf8.wav"])
+        self.assertEqual(Rig.device.commands[-1], "rm -f -- 'dust/audio/strata/it'\"'\"'s a-buf8.wav'")
+
+
+class Portable(unittest.TestCase):
+    """The rig runs from a checkout alone: the host, the user and the output folder are settings."""
+
+    def test_the_user_is_a_setting_with_norns_own_user_as_its_default(self):
+        old = os.environ.pop("STRATA_NORNS_USER", None)
+        try:
+            self.assertEqual(norns.Device("device.invalid").target, "we@device.invalid")
+            self.assertEqual(norns.home(), "/home/we")
+            os.environ["STRATA_NORNS_USER"] = "pi"
+            self.assertEqual(norns.Device("device.invalid").target, "pi@device.invalid")
+            self.assertEqual(norns.home(), "/home/pi")
+            for host in ("device.invalid\n", "-x", "a b"):
+                with self.assertRaises(norns.RigError, msg=repr(host)):
+                    norns.Device(host)
+            for bad in ("-oProxy", "we\n", "we\nx"):
+                os.environ["STRATA_NORNS_USER"] = bad
+                with self.assertRaises(norns.RigError, msg=repr(bad)):
+                    norns.Device("device.invalid")
+        finally:
+            os.environ.pop("STRATA_NORNS_USER", None)
+            if old is not None:
+                os.environ["STRATA_NORNS_USER"] = old
+
+    def test_the_lingering_check_and_its_advice_name_the_user_set(self):
+        old = os.environ.pop("STRATA_NORNS_USER", None)
+
+        class Fake:
+            def __init__(self):
+                self.commands = []
+
+            def ssh(self, command, timeout=60, check=True):
+                self.commands.append(command)
+                return (0, "Linger=no") if not check else "Linger=no"
+        try:
+            os.environ["STRATA_NORNS_USER"] = "pi"
+            fake = Fake()
+            found = startup.linger_check(fake)
+            self.assertIn("show-user pi ", fake.commands[0])
+            self.assertFalse(found["ok"])
+            self.assertIn("enable-linger pi", found["advice"])
+            self.assertIn("for pi", found["name"])
+        finally:
+            os.environ.pop("STRATA_NORNS_USER", None)
+            if old is not None:
+                os.environ["STRATA_NORNS_USER"] = old
+
+    def test_the_notes_step_table_names_every_step_and_no_other(self):
+        with open(os.path.join(NOTES), encoding="utf-8") as handle:
+            text = handle.read()
+        table = text.split("### Steps", 1)[1].split("\n\n", 3)[2]
+        named = re.findall(r"^\| `([a-z0-9_]+)` \|", table, re.M)
+        self.assertEqual(sorted(named), sorted(sections.STEPS))
+        self.assertEqual(len(named), len(set(named)))
+        for step in sections.OFFLINE:
+            self.assertRegex(table, r"\| `%s` \|[^\n]*\| Offline" % step)
+
+    def test_no_rig_file_names_a_host_a_home_or_a_workstation_path(self):
+        for name in sorted(os.listdir(HERE)):
+            if not name.endswith((".py", ".sh", ".lua", ".scd")) or name == "tests.py":
+                continue
+            with open(os.path.join(HERE, name), encoding="utf-8") as handle:
+                text = handle.read()
+            for pattern in (r"/home/we\b", r"norns\.local", r"\.superpowers", r"/tmp/claude", r"\bsethbc\b"):
+                self.assertIsNone(re.search(pattern, text), "%s names %s" % (name, pattern))
+
+    def test_the_pixel_comparison_refuses_without_norns_font_and_reads_the_setting(self):
+        import rig as rigmod
+        old = os.environ.pop("STRATA_NORNS_FONT", None)
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                r = rigmod.Rig("device.invalid", folder)
+                asked = []
+                r.report = lambda *a, **k: asked.append(a)
+                missing = os.path.join(folder, "no-such.ttf")
+                os.environ["STRATA_NORNS_FONT"] = missing
+                self.assertEqual(rigmod.norns_font(), missing)
+                with self.assertRaises(norns.RigError) as caught:
+                    r.capture("main", "L10")
+                self.assertIn(missing, str(caught.exception))
+                self.assertIn("STRATA_NORNS_FONT", str(caught.exception))
+                self.assertEqual(asked, [])  # refused before the device is asked for a frame
+                del os.environ["STRATA_NORNS_FONT"]
+                self.assertTrue(rigmod.norns_font().endswith(os.path.join("src", "norns", "resources", "norns.ttf")))
+        finally:
+            os.environ.pop("STRATA_NORNS_FONT", None)
+            if old is not None:
+                os.environ["STRATA_NORNS_FONT"] = old
+
+    def test_an_output_folder_inside_the_checkout_is_refused(self):
+        import rig as rigmod
+        inside = os.path.join(rigmod.REPO, "rig-out-test")
+        self.assertFalse(os.path.exists(inside), "a leftover in the checkout: remove it by hand")
+        saved = sys.argv
+        try:
+            sys.argv = ["rig.py", "--host", "device.invalid", "--out", inside, "results"]
+            with self.assertRaises(SystemExit):
+                rigmod.main()
+        finally:
+            sys.argv = saved
+        self.assertFalse(os.path.exists(inside))
+
+    def test_a_results_path_inside_the_checkout_is_refused(self):
+        import rig as rigmod
+        inside = os.path.join(rigmod.REPO, "rig-results-test.md")
+        self.assertFalse(os.path.exists(inside), "a leftover in the checkout: remove it by hand")
+        saved = sys.argv
+        with tempfile.TemporaryDirectory() as folder:
+            try:
+                sys.argv = ["rig.py", "--host", "device.invalid", "--out", folder, "--results", inside, "results"]
+                with self.assertRaises(SystemExit):
+                    rigmod.main()
+            finally:
+                sys.argv = saved
+        self.assertFalse(os.path.exists(inside))
+
+    def test_results_go_beside_the_evidence_unless_a_path_is_given(self):
+        import rig as rigmod
+        with tempfile.TemporaryDirectory() as folder:
+            r = rigmod.Rig("device.invalid", folder)
+            self.assertEqual(r.results_path, os.path.join(os.path.abspath(folder), "RESULTS.md"))
+            r.write_results()
+            self.assertTrue(os.path.exists(os.path.join(folder, "RESULTS.md")))
+
+
+def judge_thresholds():
+    """judge.py's thresholds: its upper-case module constants that are numbers or tuples of numbers."""
+    out = {}
+    for name, value in vars(judge).items():
+        if not re.match(r"^[A-Z][A-Z0-9_]*$", name) or isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)) or (isinstance(value, tuple) and value
+                                                and all(isinstance(v, (int, float)) for v in value)):
+            out[name] = list(value) if isinstance(value, tuple) else value
+    return out
+
+
+NOTES = os.path.join(HERE, "..", "..", "docs", "notes", "test-harness", "device-rig.md")
+
+
+def measure_thresholds():
+    """wavmeasure's and consoles' rules: their upper-case numeric module
+    constants and each public function's numeric defaults, by
+    `module.NAME` and `module.function.argument`."""
+    import inspect
+    out = {}
+    for module in (wm, consoles):
+        for name, value in vars(module).items():
+            if re.match(r"^[A-Z][A-Z0-9_]*$", name) and isinstance(value, (int, float)) and not isinstance(value, bool):
+                out["%s.%s" % (module.__name__, name)] = value
+            elif inspect.isfunction(value) and value.__module__ == module.__name__ and not name.startswith("_"):
+                for argument in inspect.signature(value).parameters.values():
+                    default = argument.default
+                    if isinstance(default, (int, float)) and not isinstance(default, bool):
+                        out["%s.%s.%s" % (module.__name__, name, argument.name)] = default
+    return out
+
+
+def all_thresholds():
+    return dict(judge_thresholds(), **measure_thresholds())
+
+
+def pinned_thresholds():
+    with open(os.path.join(FIXTURES, "thresholds.json"), encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+RULE_LOG = os.path.join(HERE, "rule-changes.md")
+
+
+def read_rule_log():
+    """test/device/rule-changes.md's rows: | date | rule | old | new | reason | proof rerun |."""
+    import ast
+    rows = []
+    with open(RULE_LOG, encoding="utf-8") as handle:
+        for line in handle:
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cells) != 6 or not re.match(r"^\d{4}-\d{2}-\d{2}$", cells[0]):
+                continue
+
+            def value(text):
+                text = text.strip("`")
+                if text in ("none", "-"):
+                    return None
+                try:
+                    found = ast.literal_eval(text)
+                except (ValueError, SyntaxError):
+                    return text
+                return list(found) if isinstance(found, tuple) else found
+            rows.append({"rule": cells[1].strip("`"), "old": value(cells[2]), "new": value(cells[3]),
+                         "reason": cells[4], "proof": cells[5]})
+    return rows
+
+
+def rule_log_problems(current, pinned, log):
+    """Each threshold must equal its pinned value, or the new value of the
+    last log entry naming it; each entry's old value must be the value
+    before it, and each entry needs a reason and a proof rerun."""
+    problems, value = [], dict(pinned)
+    for row in log:
+        if not row["reason"] or not row["proof"]:
+            problems.append("%s: an entry with no reason or no proof rerun" % row["rule"])
+        if row["rule"] in current or row["rule"] in pinned:
+            if row["old"] != value.get(row["rule"]):
+                problems.append("%s: logged from %r, but it was %r" % (row["rule"], row["old"], value.get(row["rule"])))
+            value[row["rule"]] = row["new"]
+    for name in sorted(set(current) | set(value)):
+        if current.get(name) != value.get(name):
+            problems.append("%s is %r, its pinned or last logged value %r: log the change in "
+                            "test/device/rule-changes.md" % (name, current.get(name), value.get(name)))
+    return problems
+
+
+# The rig's functions that may write by a name of their own: the bookkeeping
+# rewritten on purpose (verdicts.json, recurrences.json, RESULTS.md, rig.log,
+# the publish copy, expected.json), the helper itself, and library functions
+# whose callers give the path (their calls are checked as writes instead)
+# The rig.verdict calls whose item is a variable, by file: (the variable, the items it takes)
+VERDICTS_BY_VARIABLE = {
+    "landing10.py": [("issue", ("#1377", "#1380"))],                     # pixels: for issue in (...)
+    "section17.py": [("item", ("17.4", "17.6", "17.7"))],                # judge_each_set: judge.each_set's items
+    "section7.py": [("item", ("7.2", "7.3", "7.4", "17.10"))],           # finish: cm3's and halo's items
+}
+EVIDENCE_WRITERS_ALLOWED = {
+    "rig.py": {"Rig.log", "Rig.write_json_atomic", "Rig.write_results", "Rig.publish", "new_evidence",
+               "keep_earlier", "Rig.write_evidence"},
+    "screens.py": {"write_png", "side_by_side", "replay", "main"},
+    "wavmeasure.py": {"write_wav", "main"},
+    "consoles.py": {"Listener.run"},
+    "results.py": {"main"},
+}
+# A call that writes a file, and which of its arguments names it
+EVIDENCE_SINKS = {"fetch": 1, "write_png": 0, "side_by_side": 0, "write_wav": 0, "copy": 1, "copy2": 1,
+                  "Listener": 2}
+EVIDENCE_MOVES = {"replace": "os", "rename": "os", "move": "shutil"}
+# The output folder's bookkeeping, rewritten in place by write_json_atomic (no run's evidence)
+EVIDENCE_BOOKKEEPING = {"verdicts.json", "recurrences.json", "runs.json", "expected.json", "outside-original.json",
+                        "header-notes.json", "tier-original.json"}
+
+
+def evidence_write_problems(sources=None):
+    """Every write of a file in the rig's modules whose path does not come
+    from new_evidence or evidence_path (directly, through a name assigned
+    from one in the same function, or joined under one): file:line each."""
+    import ast
+    if sources is None:
+        sources = {}
+        for name in sorted(os.listdir(HERE)):
+            if name.endswith(".py") and name != "tests.py":
+                with open(os.path.join(HERE, name), encoding="utf-8") as handle:
+                    sources[name] = handle.read()
+
+    def called(node):
+        func = node.func
+        return func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
+
+    def fresh(node, names):
+        if isinstance(node, ast.Call) and called(node) in ("new_evidence", "evidence_path"):
+            return True
+        if isinstance(node, ast.Name) and node.id in names:
+            return True
+        if isinstance(node, ast.Call) and called(node) == "join" and node.args:
+            return fresh(node.args[0], names)
+        return False
+
+    problems = []
+    constants = {}
+
+    def visit(function, file, qualified):
+        names = set()
+        for node in ast.walk(function):
+            if isinstance(node, ast.Assign) and fresh(node.value, names):
+                names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        if qualified in EVIDENCE_WRITERS_ALLOWED.get(file, ()):
+            return
+        for node in ast.walk(function):
+            if not isinstance(node, ast.Call):
+                continue
+            name, path = called(node), None
+            if name == "open" and isinstance(node.func, ast.Name) and node.args:
+                mode = node.args[1] if len(node.args) > 1 else next(
+                    (k.value for k in node.keywords if k.arg == "mode"), None)
+                if isinstance(mode, ast.Constant) and set(str(mode.value)) & set("wax"):
+                    path = node.args[0]
+            elif name in EVIDENCE_MOVES:
+                owner = node.func.value if isinstance(node.func, ast.Attribute) else None
+                if isinstance(owner, ast.Name) and owner.id == EVIDENCE_MOVES[name] and len(node.args) > 1:
+                    path = node.args[1]  # os.replace, os.rename, shutil.move: the destination (never str.replace)
+            elif name in EVIDENCE_SINKS and len(node.args) > EVIDENCE_SINKS[name]:
+                path = node.args[EVIDENCE_SINKS[name]]
+            elif name in ("write_text", "write_bytes") and isinstance(node.func, ast.Attribute):
+                path = node.func.value
+            elif name == "write_json_atomic" and node.args:
+                target = node.args[0]
+                value = target.value if isinstance(target, ast.Constant) else constants.get(file, {}).get(
+                    getattr(target, "id", None))
+                if value not in EVIDENCE_BOOKKEEPING:
+                    problems.append("%s:%d writes %s, no bookkeeping file, through write_json_atomic" % (
+                        file, node.lineno, ast.unparse(target)))
+                continue
+            if path is not None and not fresh(path, names):
+                problems.append("%s:%d writes %s by a name of its own" % (file, node.lineno, ast.unparse(path)))
+
+    for file, text in sorted(sources.items()):
+        tree = ast.parse(text)
+        constants[file] = {t.id: node.value.value for node in tree.body if isinstance(node, ast.Assign)
+                           and isinstance(node.value, ast.Constant) for t in node.targets if isinstance(t, ast.Name)}
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                visit(node, file, node.name)
+            elif isinstance(node, ast.ClassDef):
+                for item in node.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        visit(item, file, node.name + "." + item.name)
+    return sorted(set(problems), key=lambda p: (p.split(":")[0], int(p.split(":")[1].split()[0])))
+
+
+def landing_number(name):
+    found = re.search(r"\.bak(?:\.(\d))?$", name)
+    return int(found.group(1) or 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
