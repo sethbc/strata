@@ -351,16 +351,23 @@ local function extra_notes(S, scene)
   return total
 end
 
--- Whether a scene's voice sounds with nothing plugged in (#1360): active,
--- unmuted, its amp above 0, and its source its synth, a buffer slot the
--- set fills (filled[slot]) or a voice that sounds so (seen: the voices
+-- Whether a scene's voice sounds with nothing plugged in and the patterns
+-- stopped (#1360): active, unmuted, its amp above 0, not gated shut (its
+-- step mode `gate`, the one whose seqGate is 1 while the patterns are
+-- stopped, with its floor at 0: the stage passes the floor while no hit
+-- opens the gate, docs/notes/engine/modulation.md) nor in triggered grain
+-- mode (a grain only on a hit), and its source its synth, a buffer slot
+-- the set fills (filled[slot]) or a voice that sounds so (seen: the voices
 -- already followed, so voices reading one another count as none)
-local function sounds(constants, voices, voice, filled, seen)
+local function sounds(S, voices, voice, filled, seen)
+  local constants = S.constants
   local data = voices[voice]
   if type(data) ~= "table" or not data.active then return false end
   local values = type(data.values) == "table" and data.values or {}
   local amp = tonumber(values.amp)
   if tonumber(values.mute) == 1 or not amp or amp <= 0 then return false end
+  local gated = S.lib.sequencer.SEQ.modes[values.seq_gate] == "gate" and (tonumber(values.seq_gate_floor) or 0) <= 0
+  if gated or constants.GRAIN_MODE_OPTIONS[values.grain_mode] == "triggered" then return false end
   local source = data.source
   if source == constants.SOURCE_SYNTH then return true end
   if type(source) ~= "number" then return false end
@@ -370,7 +377,7 @@ local function sounds(constants, voices, voice, filled, seen)
   local read = source - constants.SOURCE_VOICE_FIRST + 1
   if read < 1 or read > constants.NUM_VOICES or seen[read] then return false end  -- the input, or a loop
   seen[read] = true
-  return sounds(constants, voices, read, filled, seen)
+  return sounds(S, voices, read, filled, seen)
 end
 
 -- The buffer slots set.params fills: {[slot] = true} for each buf<n>_file
@@ -394,7 +401,7 @@ local function check_sounding(S, scenes, lines, problem)
       local voices = type(scene.data) == "table" and type(scene.data.voices) == "table" and scene.data.voices or {}
       local any = false
       for voice = 1, S.constants.NUM_VOICES do
-        any = any or sounds(S.constants, voices, voice, filled, {[voice] = true})
+        any = any or sounds(S, voices, voice, filled, {[voice] = true})
       end
       if not any then
         problem("scene " .. slot .. " \"" .. tostring(scene.name) .. "\" can sound only with something plugged in: no"
