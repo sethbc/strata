@@ -1,0 +1,2 @@
+### Fixed
+- The factory build tool writes a set's params as its first scene's (#1354): `build` and `amend` recall the set's first scene with no fade just before they save, and hold the scene sequencer through every settle, so a toured set's later scenes and its params never hold values partway through a fade; `build`, `pack` and `amend` refuse a set whose params a load's recall of its first scene would move, naming the first such line.

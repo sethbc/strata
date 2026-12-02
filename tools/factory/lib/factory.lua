@@ -124,9 +124,20 @@ end
 -- The open session's own PSET written and packed into staging by
 -- pack.write, as a norns' would be: its data folder is the device's data
 -- folder, its audio folder the audio root and the prefix its buffer lines
--- hold. Raises the packer's problems
+-- hold. The PSET holds the set's first scene's state (#1354): any fade is
+-- canceled and the lowest-numbered populated scene recalled at once, as
+-- the load recalls it, then params:write, with no clock step between.
+-- Raises the packer's problems
 local function pack_session(s, set, rendered, staging)
+  local S = s.S
   local pset_path = norns.state.data .. PACK.pset
+  cancel_scene_transition()
+  for slot = 1, S.constants.NUM_SCENES do
+    if S.scenes[slot].populated then
+      recall_scene(slot, 0)
+      break
+    end
+  end
   params:write(pset_path, set.name)
   s:settle()
   local source = {pset = pset_path, data_dir = norns.state.data, audio_root = _path.audio, audio_prefix = _path.audio,
@@ -138,7 +149,7 @@ end
 -- The recipe run in a high-tier session and packed into staging: the
 -- index written there. The session is closed on every path
 local function make(rec, sources, opts, staging)
-  local s = session.open({tier = "high", audio = sources})
+  local s = session.open({tier = "high", audio = sources, hold = true})
   local ok, result = pcall(function()
     rec.build(recipe.helpers(s))
     s:settle()
@@ -396,7 +407,7 @@ function factory.amend(dir, key, script_path)
     if not run("mkdir -p " .. shell_quote(copy) .. " && cp -R " .. shell_quote(set_source .. ".") .. " " .. shell_quote(copy)) then
       error("amend: cannot copy " .. set_source .. " into the session", 0)
     end
-    local s = session.open({tier = "high", script_dir = script_dir})
+    local s = session.open({tier = "high", script_dir = script_dir, hold = true})
     local ok, result = pcall(function()
       local S = s.S
       local FACTORY = S.lib.factory.FACTORY

@@ -88,8 +88,22 @@ function Session:check_open(what)
   if self.closed then error("session: " .. what .. " after close", 3) end
 end
 
+-- A holding session's hold, before every clock step (#1354): the scene
+-- sequencer stopped through the script's own stop (scene_sequencer_stop),
+-- which leaves its param, and so the PSET, as the recipe set it. Its first
+-- pass waits a tick after its start, so a stop before each step means it
+-- never recalls a scene: no fade moves a value a later r.scene captures.
+-- Nothing else that moves a param runs on a clock during a build:
+-- mutation, drift and a gesture's free playback run on metros, which never
+-- fire on the stubs; a gesture's quantized playback needs recorded events,
+-- which no helper records, and its play param is never saved
+function Session:hold()
+  if self.holds and self.S.scene_sequencer_clock ~= nil then scene_sequencer_stop() end
+end
+
 function Session:run_for(seconds)
   self:check_open("run_for")
+  self:hold()
   self.context.clock.run_for(seconds)
   self:take_errors()
 end
@@ -163,16 +177,25 @@ end
 
 -- Answer every load the session has sent and step the clocks until none
 -- is pending (a factory load's clock included); then run the writes that
--- wait on a clock, and go on while they sent another load
-function Session:settle()
+-- wait on a clock, and go on while they sent another load. before_writes
+-- (optional) is called once, with the session, the first time nothing is
+-- loading, before the writes' wait: a load's end, before anything that
+-- runs in that wait can move a value (verify.set's read-back)
+function Session:settle(before_writes)
   self:check_open("settle")
   local S, clock_api = self.S, self.context.clock
   for _ = 1, SETTLE.max_ticks do
     local loads = self:unanswered_loads()
     for _, load in ipairs(loads) do self:answer_load(load.slot, load.path, load.start) end
     if S.lib.factory.loading() then
+      self:hold()
       clock_api.advance()
     elseif #loads == 0 then
+      if before_writes then
+        before_writes(self)
+        before_writes = nil
+      end
+      self:hold()
       clock_api.run_for(SETTLE.writes_seconds)
       if not self:has_unanswered() then
         self:take_errors()
@@ -201,7 +224,9 @@ end
 -- Open a session: opts.tier ("high" or "standard", required), opts.script_dir
 -- (the script's folder, norns.state.path; else an empty one of its own),
 -- opts.audio ({[name] = path}: each copied into the session's audio folder,
--- where r.file loads it). The start-up has run (its voices 1 and 2 started)
+-- where r.file loads it), opts.hold (true: the session holds the scene
+-- sequencer before every clock step, Session:hold; build's and amend's).
+-- The start-up has run (its voices 1 and 2 started)
 function session.open(opts)
   opts = opts or {}
   local tier = session.TIERS[opts.tier]
@@ -217,7 +242,7 @@ function session.open(opts)
     end
   end
   local self = setmetatable({root = root, errors = {}, lines = {}, answered = 0, audio = {}, closed = false,
-    print_before = print}, Session)
+    print_before = print, holds = opts.hold == true}, Session)
   open_session = self
   local ok, problem = pcall(function()
     h.write_performance_active(tier)
