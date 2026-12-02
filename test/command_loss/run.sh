@@ -42,7 +42,9 @@ fi
 # Stop the engine this run started, and only it (#1412: never a pattern
 # that matches another tree's or another port's run): its
 # run_engine_check.sh, whose TERM trap stops its sclang and the scsynth
-# that sclang booted; then wait for this port's scsynth to go
+# that sclang booted; then wait up to 20 s for this port's scsynth to go.
+# Fails (status 1, one line) when it is still there, so no engine starts
+# on a port still held
 engine_pid=
 stop_engine() {
   if [ -n "$engine_pid" ]; then
@@ -52,12 +54,22 @@ stop_engine() {
   fi
   i=0
   while [ $i -lt 40 ] && pgrep -f "scsynth.*-u ${STRATA_SC_PORT:-57800}( |$)" > /dev/null; do sleep 0.5; i=$((i + 1)); done
+  if pgrep -f "scsynth.*-u ${STRATA_SC_PORT:-57800}( |$)" > /dev/null; then
+    echo "a scsynth still holds port ${STRATA_SC_PORT:-57800} after 20 s (another run's, or one left running): stop it or set STRATA_SC_PORT" >&2
+    return 1
+  fi
+  return 0
 }
+
+# A background job of a non-interactive shell ignores INT, so a Ctrl-C
+# (or a TERM or HUP) would leave the engine running until its timeout:
+# the run stops its own engine first
+trap 'stop_engine; exit 130' INT TERM HUP
 
 # a fresh engine under the shim; $1 names its log, $2 (optional) the port
 # its commandCheck poll answers on (the live runs)
 start_engine() {
-  stop_engine
+  stop_engine || exit 1
   rm -f -- "$dir/ready.txt"
   for read in "$dir"/read-*.txt; do [ -f "$read" ] && rm -f -- "$read"; done
   QT_QPA_PLATFORM=offscreen STRATA_LOSS_DIR=$dir STRATA_SC_PORT=${STRATA_SC_PORT:-57800} SCLANG=$dir/sclang \
