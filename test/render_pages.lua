@@ -9,8 +9,9 @@
 -- tests do), draws every page in each of its states and writes one
 -- <page>-<state>.json per state into the folder: the page and state names
 -- and every text (x, y, text, align, level, and left: the column a norns
--- starts its ink in, #1377), rect (x, y, w, h, level, filled) and line
--- (x1, y1, x2, y2, level, filled) the draw made. The
+-- starts its ink in, #1377), rect (x, y, w, h, level, filled), line
+-- (x1, y1, x2, y2, level, filled) and stroke (level and the pixels a
+-- norns lights for it, stubs.stroke_pixels, #1380) the draw made. The
 -- second turns each JSON file into a 128x64 PNG, scaled 4x (see its own
 -- comment). The states are STATES below, then each page record's
 -- layout_states. As a module (test/unit/ui_layout_test.lua) it returns
@@ -110,7 +111,7 @@ M.encode_json = encode_json
 -- What the screen stub recorded for the last draw
 local function drawing(context, page, state)
   local screen = context.screen
-  local texts, rects, lines = {}, {}, {}
+  local texts, rects, lines, strokes = {}, {}, {}, {}
   for _, entry in ipairs(screen.texts) do
     table.insert(texts, { x = entry.x, y = entry.y, text = entry.text, align = entry.align, level = entry.level,
       left = h.stubs.text_left(entry) })
@@ -122,7 +123,12 @@ local function drawing(context, page, state)
     table.insert(lines, { x1 = line.x1, y1 = line.y1, x2 = line.x2, y2 = line.y2, level = line.level,
       filled = line.filled })
   end
-  return { page = page, state = state, width = 128, height = 64, texts = texts, rects = rects, lines = lines }
+  for _, stroke in ipairs(screen.strokes) do
+    table.insert(strokes, { level = stroke.level, pixels = stroke.pixels, painted = stroke.painted })
+  end
+  for index, rect in ipairs(screen.rects) do rects[index].painted = rect.painted end
+  return { page = page, state = state, width = 128, height = 64, texts = texts, rects = rects, lines = lines,
+    strokes = strokes }
 end
 
 -- A fresh script, started, on `page` (a UI_PAGES name)

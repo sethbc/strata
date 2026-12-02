@@ -9,7 +9,8 @@ dumps:
 Each <page>-<state>.json in <dir> becomes <page>-<state>.png beside it: the
 128x64 screen, black, with each text at its level and each rect and line
 at the level it was stroked or filled with (0-15 as grays; a path never
-stroked or filled is not drawn, as on norns), scaled 4x without smoothing. Texts are drawn at their baseline in
+stroked or filled is not drawn, as on norns; a stroke as the pixels the
+dump gives it, where a norns' cairo lights them), scaled 4x without smoothing. Texts are drawn at their baseline in
 the font given with --font at 8 px, from the column a norns starts each one's
 ink in (`left`: a right-aligned text ends its ink a pixel before x, #1377) (norns' screen font, 04B_03, is
 ~/src/norns/resources/norns.ttf in a norns checkout); without --font, that
@@ -46,22 +47,35 @@ def draw_state(state, font):
     image = Image.new("L", (state.get("width", WIDTH), state.get("height", HEIGHT)), 0)
     draw = ImageDraw.Draw(image)
     draw.fontmode = "1"  # no antialiasing, like the OLED's pixels
-    # norns' cairo: a filled rect covers x .. x + w - 1; an outline is the
-    # same box's edge. A path is painted only by screen.stroke() or
-    # screen.fill(), at the level in force then (the stub records that level,
-    # #474), so a path never stroked or filled ("filled" null) is not drawn
-    for rect in state.get("rects", []):
-        if rect.get("filled") is None:
-            continue
-        box = [rect["x"], rect["y"], rect["x"] + rect["w"] - 1, rect["y"] + rect["h"] - 1]
-        if rect["filled"]:
-            draw.rectangle(box, fill=gray(rect["level"]))
-        else:
-            draw.rectangle(box, outline=gray(rect["level"]))
-    for line in state.get("lines", []):
-        if line.get("filled") is None:
-            continue
-        draw.line([line["x1"], line["y1"], line["x2"], line["y2"]], fill=gray(line["level"]))
+    # norns' cairo: a filled rect covers x .. x + w - 1. A path is painted
+    # only by screen.stroke() or screen.fill(), at the level in force then
+    # (the stub records that level, #474), so a path never stroked or
+    # filled ("filled" null) is not drawn. A stroke lights the pixels the
+    # stub's model of cairo gives it ("strokes", #1380: a pixel up and left
+    # of a whole-pixel line), painted in the draw's order with the fills
+    if "strokes" in state:
+        shapes = [r for r in state.get("rects", []) if r.get("filled")] + state["strokes"]
+        shapes.sort(key=lambda shape: shape.get("painted") or 0)
+        for shape in shapes:
+            if "pixels" in shape:
+                for x, y in shape["pixels"]:
+                    draw.point((x, y), fill=gray(shape["level"]))
+            else:
+                draw.rectangle([shape["x"], shape["y"], shape["x"] + shape["w"] - 1, shape["y"] + shape["h"] - 1],
+                               fill=gray(shape["level"]))
+    else:
+        for rect in state.get("rects", []):
+            if rect.get("filled") is None:
+                continue
+            box = [rect["x"], rect["y"], rect["x"] + rect["w"] - 1, rect["y"] + rect["h"] - 1]
+            if rect["filled"]:
+                draw.rectangle(box, fill=gray(rect["level"]))
+            else:
+                draw.rectangle(box, outline=gray(rect["level"]))
+        for line in state.get("lines", []):
+            if line.get("filled") is None:
+                continue
+            draw.line([line["x1"], line["y1"], line["x2"], line["y2"]], fill=gray(line["level"]))
     anchors = {"left": "ls", "right": "rs", "center": "ms"}
     truetype = isinstance(font, ImageFont.FreeTypeFont)
     for text in state.get("texts", []):

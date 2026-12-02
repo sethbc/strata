@@ -2632,14 +2632,233 @@ function stubs.text_left(entry)
   return entry.x
 end
 
+-- A model of cairo's stroke as norns paints it (#1380): line width 1,
+-- miter joins (limit 10, cairo's default), butt or square caps, and
+-- antialiasing off (lua/core/script.lua sets screen.aa(0) and
+-- screen.line_width(1) for every script). The stroke's outline is built
+-- as cairo's polygon stroker builds it: each side of the path offset by
+-- half the width, the outer side of a corner through its miter point (or
+-- beveled past the limit), the inner side through the corner itself; an
+-- open path's two sides joined by its caps into one contour, a closed
+-- path's kept as two. The outline is filled by the nonzero rule as
+-- cairo's scan converter fills it with antialiasing off: an edge counts
+-- on a row whose center is in its [top, bottom), its x taken 1/256 above
+-- that center and floored to cairo's 24.8 fixed point, and a span lights
+-- the columns whose centers are in its [left, right); on a path that is
+-- not all horizontal and vertical lines, a span carries on over a gap of
+-- one column. So a line from (x, y1) to (x, y2) lights column x - 1,
+-- rows y1 to y2 - 1, and an outlined rect (x, y, w, h) the edges of
+-- x - 1..x + w - 1 by y - 1..y + h - 1. test/fixtures/device-screen.lua
+-- holds what a device and cairo lit; on 400 random polylines drawn by
+-- cairo 1.18 the model lit the same pixels on all but 18, those a pixel
+-- apart at sharp spikes. subpaths: {{points = {{x, y}, ...}, closed =
+-- bool}, ...}; returns the lit pixels on the 128x64 screen as {x, y}.
+local SCREEN_WIDTH, SCREEN_HEIGHT = 128, 64
+local HALF_WIDTH = 0.5
+local MITER_LIMIT = 10
+local FIXED_ONE = 256  -- cairo's 24.8 fixed point
+local function to_fixed(value) return math.floor(value * FIXED_ONE + 0.5) / FIXED_ONE end
+-- cairo's scan converter takes an edge's x a fixed-point step above the
+-- row's center (row + 127/256) and floors it to fixed point
+local SAMPLE_ABOVE_CENTER = 1 / FIXED_ONE
+
+-- The contours (closed point lists) of one subpath's stroke outline
+local function stroke_contours(subpath, cap)
+  local points = {}
+  for _, point in ipairs(subpath.points) do
+    local last = points[#points]
+    if not last or last[1] ~= point[1] or last[2] ~= point[2] then points[#points + 1] = point end
+  end
+  local closed = subpath.closed
+  if closed and #points > 1 and points[1][1] == points[#points][1] and points[1][2] == points[#points][2] then
+    points[#points] = nil
+  end
+  if #points < 2 then
+    -- a lone point: nothing with butt caps, a square with square caps
+    if cap ~= "square" or not points[1] then return {} end
+    local x, y = points[1][1], points[1][2]
+    return {{{x - HALF_WIDTH, y - HALF_WIDTH}, {x + HALF_WIDTH, y - HALF_WIDTH},
+      {x + HALF_WIDTH, y + HALF_WIDTH}, {x - HALF_WIDTH, y + HALF_WIDTH}}}
+  end
+  closed = closed and #points > 2
+  local segments = {}
+  for index = 1, closed and #points or #points - 1 do
+    local from, to = points[index], points[index % #points + 1]
+    local dx, dy = to[1] - from[1], to[2] - from[2]
+    local length = math.sqrt(dx * dx + dy * dy)
+    dx, dy = dx / length, dy / length
+    -- the offset to side A (side B is its negative)
+    segments[index] = {from = from, to = to, dx = dx, dy = dy, ox = -dy * HALF_WIDTH, oy = dx * HALF_WIDTH}
+  end
+  local side_a, side_b = {}, {}
+  local function add(side, x, y, sign, segment)
+    side[#side + 1] = {x + sign * segment.ox, y + sign * segment.oy}
+  end
+  -- the corner at the start of `outgoing`: each side gets the incoming
+  -- segment's end, then the outer side its miter point (or nothing past
+  -- the limit, a bevel) and the inner side the corner itself, then both
+  -- the outgoing segment's start
+  local function corner(incoming, outgoing)
+    local vx, vy = outgoing.from[1], outgoing.from[2]
+    local cross = incoming.dx * outgoing.dy - incoming.dy * outgoing.dx
+    local dot = incoming.dx * outgoing.dx + incoming.dy * outgoing.dy
+    add(side_a, vx, vy, 1, incoming)
+    add(side_b, vx, vy, -1, incoming)
+    if cross ~= 0 or dot < 0 then
+      -- side A is outer when the path turns toward side B
+      local a_outer = cross < 0
+      local outer, inner = a_outer and side_a or side_b, a_outer and side_b or side_a
+      local sign = a_outer and 1 or -1
+      if (1 + dot) / 2 >= 1 / (MITER_LIMIT * MITER_LIMIT) then
+        local scale = sign / (1 + dot)
+        outer[#outer + 1] = {vx + (incoming.ox + outgoing.ox) * scale, vy + (incoming.oy + outgoing.oy) * scale}
+      end
+      inner[#inner + 1] = {vx, vy}
+    end
+    add(side_a, vx, vy, 1, outgoing)
+    add(side_b, vx, vy, -1, outgoing)
+  end
+  local first, last = segments[1], segments[#segments]
+  if closed then
+    for index = 1, #segments do corner(segments[index == 1 and #segments or index - 1], segments[index]) end
+    local reversed = {}
+    for index = #side_b, 1, -1 do reversed[#reversed + 1] = side_b[index] end
+    return {side_a, reversed}
+  end
+  local extend = cap == "square" and HALF_WIDTH or 0
+  local sx, sy = first.from[1] - first.dx * extend, first.from[2] - first.dy * extend
+  add(side_a, sx, sy, 1, first)
+  add(side_b, sx, sy, -1, first)
+  for index = 2, #segments do corner(segments[index - 1], segments[index]) end
+  local ex, ey = last.to[1] + last.dx * extend, last.to[2] + last.dy * extend
+  add(side_a, ex, ey, 1, last)
+  add(side_b, ex, ey, -1, last)
+  local contour = side_a
+  for index = #side_b, 1, -1 do contour[#contour + 1] = side_b[index] end
+  return {contour}
+end
+
+function stubs.stroke_pixels(subpaths, cap)
+  local edges = {}
+  -- a path of horizontal and vertical lines only: cairo paints its stroke
+  -- as boxes, without the scan converter's gap rule below
+  local rectilinear = true
+  for _, subpath in ipairs(subpaths) do
+    local points = subpath.points
+    for index = 2, #points + (subpath.closed and 1 or 0) do
+      local a, b = points[index - 1], points[(index - 1) % #points + 1]
+      if a[1] ~= b[1] and a[2] ~= b[2] then rectilinear = false end
+    end
+  end
+  for _, subpath in ipairs(subpaths) do
+    for _, contour in ipairs(stroke_contours(subpath, cap)) do
+      for index, a in ipairs(contour) do
+        local b = contour[index % #contour + 1]
+        local ax, ay, bx, by = to_fixed(a[1]), to_fixed(a[2]), to_fixed(b[1]), to_fixed(b[2])
+        if ay ~= by then
+          local direction = by > ay and 1 or -1
+          if direction < 0 then ax, ay, bx, by = bx, by, ax, ay end
+          edges[#edges + 1] = {top = ay, bottom = by, x = ax, slope = (bx - ax) / (by - ay), direction = direction}
+        end
+      end
+    end
+  end
+  local pixels = {}
+  for row = 0, SCREEN_HEIGHT - 1 do
+    local center_y = row + 0.5
+    local crossings = {}
+    for _, edge in ipairs(edges) do
+      if center_y >= edge.top and center_y < edge.bottom then
+        local x = edge.x + (center_y - SAMPLE_ABOVE_CENTER - edge.top) * edge.slope
+        crossings[#crossings + 1] = {x = math.floor(x * FIXED_ONE) / FIXED_ONE, direction = edge.direction}
+      end
+    end
+    table.sort(crossings, function(a, b) return a.x < b.x end)
+    -- spans of columns [first, after): the columns whose centers are in
+    -- [left, right) where the winding is not 0
+    local spans, winding, left = {}, 0, nil
+    for _, crossing in ipairs(crossings) do
+      local before = winding
+      winding = winding + crossing.direction
+      if before == 0 and winding ~= 0 then
+        left = crossing.x
+      elseif before ~= 0 and winding == 0 then
+        local first, after = math.ceil(left - 0.5), math.ceil(crossing.x - 0.5)
+        local last_span = spans[#spans]
+        -- cairo's scan converter (a path that is not all horizontal and
+        -- vertical lines) carries a span on over a gap of one column, an
+        -- empty span (no column's center inside) included
+        if last_span and not rectilinear and first <= last_span[2] + 1 then
+          last_span[2] = math.max(last_span[2], after)
+        elseif after > first or not rectilinear then
+          spans[#spans + 1] = {first, after}
+        end
+      end
+    end
+    for _, span in ipairs(spans) do
+      for column = math.max(0, span[1]), math.min(SCREEN_WIDTH - 1, span[2] - 1) do
+        pixels[#pixels + 1] = {column, row}
+      end
+    end
+  end
+  return pixels
+end
+
+-- The pixels a norns lights for what the screen stub recorded, but the
+-- texts: each filled rect's (the pixels whose centers it covers: x to
+-- x + w - 1 by y to y + h - 1 on whole pixels) and each stroke's
+-- (stubs.stroke_pixels), clipped to 128x64, as {["x,y"] = level}, painted
+-- in the order the draw painted them (`painted`, set at each fill or
+-- stroke), so a later one wins a pixel both light
+-- "x,y" with whole numbers: LuaJIT's math.ceil(-0.5) is -0, which a
+-- plain concatenation writes "-0"
+local PIXEL_KEY = "%d,%d"
+function stubs.lit_pixels(screen)
+  local painted = {}
+  for _, rect in ipairs(screen.rects) do
+    if rect.filled then painted[#painted + 1] = rect end
+  end
+  for _, stroke in ipairs(screen.strokes) do painted[#painted + 1] = stroke end
+  table.sort(painted, function(a, b) return (a.painted or 0) < (b.painted or 0) end)
+  local pixels = {}
+  for _, shape in ipairs(painted) do
+    if shape.pixels then
+      for _, pixel in ipairs(shape.pixels) do
+        if pixel[1] >= 0 and pixel[1] < SCREEN_WIDTH and pixel[2] >= 0 and pixel[2] < SCREEN_HEIGHT then
+          pixels[PIXEL_KEY:format(pixel[1], pixel[2])] = shape.level
+        end
+      end
+    else
+      for x = math.max(0, math.ceil(shape.x - 0.5)), math.min(SCREEN_WIDTH, math.ceil(shape.x + shape.w - 0.5)) - 1 do
+        for y = math.max(0, math.ceil(shape.y - 0.5)), math.min(SCREEN_HEIGHT, math.ceil(shape.y + shape.h - 0.5)) - 1 do
+          pixels[PIXEL_KEY:format(x, y)] = shape.level
+        end
+      end
+    end
+  end
+  return pixels
+end
+
 local function make_screen()
-  local screen = { texts = {}, lines = {}, rects = {}, cursor_x = 0, cursor_y = 0, current_level = 15 }
+  local screen = { texts = {}, lines = {}, rects = {}, strokes = {}, cursor_x = 0, cursor_y = 0, current_level = 15,
+    cap = "butt" }
   -- the current path: the first line and rect drawn since the last fill or
   -- stroke (lua/core/screen.lua: both draw the current path, then clear it)
   local path_first_line, path_first_rect = 1, 1
+  -- the same path as cairo holds it, for the stroke's pixels: its
+  -- subpaths, each {points, closed}, and the one a line extends
+  local subpaths, open_subpath = {}, nil
   function screen.clear()
-    screen.texts = {}; screen.lines = {}; screen.rects = {}
+    screen.texts = {}; screen.lines = {}; screen.rects = {}; screen.strokes = {}
     path_first_line, path_first_rect = 1, 1
+    subpaths, open_subpath = {}, nil
+  end
+  -- matron's screen_line_cap: "round" and "square", anything else butt
+  -- (the stub models butt and square; Strata's polyline helper uses them)
+  function screen.line_cap(style)
+    style = check_string(style, 1, "screen_line_cap")
+    if style == "round" then error("screen.line_cap: round caps are not modeled", 2) end
+    screen.cap = style == "square" and "square" or "butt"
   end
   -- matron's checks (weaver.cc): _screen_level takes luaL_checkinteger,
   -- the text calls luaL_checkstring, move, line and rect luaL_checknumber,
@@ -2647,6 +2866,7 @@ local function make_screen()
   function screen.level(level) screen.current_level = check_integer(level, 1, "screen_level") end
   function screen.move(x, y)
     screen.cursor_x, screen.cursor_y = check_number(x, 1, "screen_move"), check_number(y, 2, "screen_move")
+    open_subpath = nil  -- cairo_move_to begins a subpath at the line that follows
   end
   -- each drawn string is recorded with its position, alignment and level
   local function record_text(str, align, function_name)
@@ -2668,26 +2888,47 @@ local function make_screen()
     x, y = check_number(x, 1, "screen_line"), check_number(y, 2, "screen_line")
     table.insert(screen.lines, { x1 = screen.cursor_x, y1 = screen.cursor_y, x2 = x, y2 = y,
       level = screen.current_level })
+    if not open_subpath then
+      open_subpath = {points = {{screen.cursor_x, screen.cursor_y}}, closed = false}
+      subpaths[#subpaths + 1] = open_subpath
+    end
+    table.insert(open_subpath.points, {x, y})
     screen.cursor_x = x; screen.cursor_y = y
   end
   function screen.rect(x, y, w, h)
     x, y = check_number(x, 1, "screen_rect"), check_number(y, 2, "screen_rect")
     w, h = check_number(w, 3, "screen_rect"), check_number(h, 4, "screen_rect")
     table.insert(screen.rects, { x = x, y = y, w = w, h = h, level = screen.current_level })
+    -- cairo_rectangle: a closed subpath, then the current point at x, y
+    subpaths[#subpaths + 1] = {points = {{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}}, closed = true}
+    open_subpath = nil
+    screen.cursor_x, screen.cursor_y = x, y
   end
   -- the path is painted now, at the level in force now: the one set
   -- between building it and painting it wins (cairo's source color at
   -- cairo_stroke or cairo_fill, #474)
+  local paints = 0  -- fills and strokes so far, for lit_pixels' order
   local function end_path(filled)
+    paints = paints + 1
     for index = path_first_line, #screen.lines do
       screen.lines[index].filled, screen.lines[index].level = filled, screen.current_level
     end
     for index = path_first_rect, #screen.rects do
       screen.rects[index].filled, screen.rects[index].level = filled, screen.current_level
+      screen.rects[index].painted = paints
     end
     path_first_line, path_first_rect = #screen.lines + 1, #screen.rects + 1
+    subpaths, open_subpath = {}, nil
   end
-  function screen.stroke() end_path(false) end
+  -- a stroke also records the pixels a norns lights for it (#1380):
+  -- {level, pixels = {{x, y}, ...}} in screen.strokes
+  function screen.stroke()
+    if #subpaths > 0 then
+      table.insert(screen.strokes, {level = screen.current_level, pixels = stubs.stroke_pixels(subpaths, screen.cap),
+        painted = paints + 1})
+    end
+    end_path(false)
+  end
   function screen.fill() end_path(true) end
   function screen.update() end
   function screen.font_size() end

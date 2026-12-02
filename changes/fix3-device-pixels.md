@@ -1,2 +1,3 @@
 ### Fixed
 - Texts are measured as a norns measures them (#1377): a cut name ends a pixel before its neighbor, MAIN's `~` no longer touches the voice's name, MOD's `min>max%` reads as one string, and a long MIDI device name, a long hint beside `K3:edit` or a failed step output's name on SEQ no longer runs off the screen.
+- Lines and outlines land on the pixels the layout means on a norns (#1380): SCENES' cursor box is closed on all four sides, SEQ's cells keep a clear row between voices, the dividers, BUFFER's waveform and heads, the scroll markers and the slice editor's lines no longer sit a pixel up or left, and BUFFER's left column ends 3 px before its divider. A silent stretch of BUFFER's waveform shows its center line.

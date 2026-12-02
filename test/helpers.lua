@@ -1471,6 +1471,48 @@ local function text_span(entry)
   return left, left + text_width((entry.text:gsub(" +$", "")))
 end
 
+-- #1380: the pages draw lines as filled one-pixel rects (S.lib.ui_text's
+-- vline and hline, and a box's edges): each such rect the last draw filled
+-- as a line {x1, y1, x2, y2, level}, both ends included
+local function drawn_lines(context)
+  local screen = context.screen or context  -- a context or its screen
+  local lines = {}
+  for _, rect in ipairs(screen.rects) do
+    if rect.filled and (rect.w == 1 or rect.h == 1) then
+      table.insert(lines, { x1 = rect.x, y1 = rect.y, x2 = rect.x + rect.w - 1, y2 = rect.y + rect.h - 1,
+        level = rect.level })
+    end
+  end
+  return lines
+end
+
+-- The w by h box at x, y as a norns lights it (stubs.lit_pixels): nil
+-- unless every on-screen pixel of its edges is lit at one level, else
+-- {level, filled}, filled when its inside is lit at that level too
+local function lit_box(context, x, y, w, h)
+  local pixels = stubs.lit_pixels(context.screen)
+  local level
+  local function on_screen(px, py) return px >= 0 and px < 128 and py >= 0 and py < 64 end
+  for px = x, x + w - 1 do
+    for py = y, y + h - 1 do
+      local edge = px == x or px == x + w - 1 or py == y or py == y + h - 1
+      if edge and on_screen(px, py) then
+        local lit = pixels[px .. "," .. py]
+        if lit == nil or (level and lit ~= level) then return nil end
+        level = lit
+      end
+    end
+  end
+  if not level then return nil end
+  local filled = true
+  for px = x + 1, x + w - 2 do
+    for py = y + 1, y + h - 2 do
+      if pixels[px .. "," .. py] ~= level then filled = false end
+    end
+  end
+  return { level = level, filled = filled and w > 2 and h > 2 }
+end
+
 -- The screen pages in E1 order (S.constants.UI_PAGES)
 local PAGE_TITLES = { "MAIN", "VOICE", "SEQ", "FX", "LFO", "MOD", "BUFFER", "SCENES", "SETUP", "IO" }
 
@@ -1949,6 +1991,8 @@ return {
   engine_state_for_voice = engine_state_for_voice,
   text_width = text_width,
   text_span = text_span,
+  drawn_lines = drawn_lines,
+  lit_box = lit_box,
   PAGE_TITLES = PAGE_TITLES,
   HINT_ROW_Y = HINT_ROW_Y,
   TEXT_HEIGHT = TEXT_HEIGHT,

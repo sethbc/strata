@@ -131,12 +131,12 @@ end)
 test("FX draws a scroll marker at x 127", function()
   local context = load_strata(); show_page("FX")
   context.screen.clear(); redraw()
-  assert_equal(#context.screen.lines, 1, "one marker line")
-  assert_equal(context.screen.lines[1].x1, 127)
+  assert_equal(#h.drawn_lines(context), 1, "one marker line")
+  assert_equal(h.drawn_lines(context)[1].x1, 127)
   local S = local_value("S")
-  local top = context.screen.lines[1].y1
+  local top = h.drawn_lines(context)[1].y1
   S.fx_row = row_index("reverb_damp"); context.screen.clear(); redraw()
-  assert_true(context.screen.lines[1].y1 > top, "the marker moves down with the view")
+  assert_true(h.drawn_lines(context)[1].y1 > top, "the marker moves down with the view")
 end)
 
 test("K3 on the FX delay and reverb rows toggles the bypass; the filter row keeps its mix toggle", function()

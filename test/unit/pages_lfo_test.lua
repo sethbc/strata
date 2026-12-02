@@ -99,8 +99,9 @@ end
 local function lfo_row_drawing(context, n)
   local top = pages_lfo().row_top(n)
   local row = { lines = {}, rects = {}, texts = {} }
+  -- the wave is a polyline through pixel centers (#1380: y + 0.5)
   for _, line in ipairs(context.screen.lines) do
-    if line.y1 >= top and line.y1 <= top + 10 then table.insert(row.lines, line) end
+    if line.y1 >= top and line.y1 < top + 11 then table.insert(row.lines, line) end
   end
   for _, rect in ipairs(context.screen.rects) do
     if rect.y >= top - 1 and rect.y <= top + 10 then table.insert(row.rects, rect) end
@@ -459,9 +460,12 @@ test("LFO page rows: wave, dot at the LFO's phase and value, labels, a hollow do
     assert_true(table.concat(row.texts, " "):find("L" .. n, 1, true), "row " .. n .. " labeled L" .. n)
     assert_true(#row.lines >= layout.wave_width - 1, "row " .. n .. " draws its wave")
   end
-  for _, line in ipairs(context.screen.lines) do
-    assert_true(line.y1 >= BODY_TOP and line.y2 <= BODY_BOTTOM, "lines inside the body")
-    assert_true(line.x1 >= layout.wave_x and line.x2 <= layout.wave_x + layout.wave_width - 1, "the wave's x")
+  -- the pixels the waves light (#1380), inside the body and the wave's columns
+  for _, stroke in ipairs(context.screen.strokes) do
+    for _, pixel in ipairs(stroke.pixels) do
+      assert_true(pixel[2] >= BODY_TOP and pixel[2] <= BODY_BOTTOM, "lit inside the body")
+      assert_true(pixel[1] >= layout.wave_x and pixel[1] <= layout.wave_x + layout.wave_width - 1, "the wave's x")
+    end
   end
   local row = lfo_row_drawing(context, 1)
   assert_equal(#row.rects, 1, "one dot for a running LFO")
@@ -477,9 +481,11 @@ test("LFO page rows: wave, dot at the LFO's phase and value, labels, a hollow do
   assert_true(table.concat(lfo_row_drawing(context, 2).texts, " "):find("off 25%", 1, true), "stopped LFO shows off")
   -- a free engine-run LFO's dot is an estimate: hollow; a clocked one's is exact
   aim(1, "v2 size"); lfo_step(context); redraw()
-  local hollow = lfo_row_drawing(context, 1).rects[1]
-  assert_true(hollow and hollow.filled == false, "a free engine-run LFO: a hollow dot")
-  assert_equal(hollow.w, 3); assert_equal(hollow.h, 3)
+  -- (a 3x3 outline of filled edges, #1380)
+  local left, top_y = math.huge, math.huge
+  for _, rect in ipairs(lfo_row_drawing(context, 1).rects) do left = math.min(left, rect.x); top_y = math.min(top_y, rect.y) end
+  local hollow = h.lit_box(context, left, top_y, 3, 3)
+  assert_true(hollow and not hollow.filled and hollow.level == 15, "a free engine-run LFO: a hollow 3x3 dot")
   params:set(lfo_id(1, "mode"), 2); lfo_step(context); redraw()
   assert_true(lfo_row_drawing(context, 1).rects[1].filled, "a clocked engine-run LFO: filled")
   -- every shape and every destination label, under each selected LFO, keeps
@@ -492,8 +498,10 @@ test("LFO page rows: wave, dot at the LFO's phase and value, labels, a hollow do
       for _, dest in ipairs({ 1, 3, 12, 17, 68, 103 }) do
         aim_index(selected, dest); params:set(lfo_id(selected, "depth"), 100); redraw()
         assert_screen_layout(context, "LFO " .. selected .. " selected, shape " .. shape .. ", dest " .. dest)
-        for _, line in ipairs(context.screen.lines) do
-          assert_true(line.y1 >= BODY_TOP and line.y2 <= BODY_BOTTOM, "shape " .. shape .. " inside the body")
+        for _, stroke in ipairs(context.screen.strokes) do
+          for _, pixel in ipairs(stroke.pixels) do
+            assert_true(pixel[2] >= BODY_TOP and pixel[2] <= BODY_BOTTOM, "shape " .. shape .. " lit inside the body")
+          end
         end
         for _, entry in ipairs(context.screen.texts) do
           if entry.y > 8 and entry.y < HINT_ROW_Y then

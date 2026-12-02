@@ -69,6 +69,38 @@ test("SCENES shows eight slots in two columns", function()
   assert_screen_layout(context, "SCENES")
 end)
 
+-- #1380: a norns strokes on half pixels, a pixel up and left of a rect's
+-- edges (the left column's cursor box lost its left side off the screen);
+-- the boxes are filled edges, where the layout means them: the cursor box
+-- closed on four sides around number and box with a clear pixel inside,
+-- clear of the header above it and of the next slot below
+test("SCENES' cursor and slot boxes light the pixels the layout means (#1380)", function()
+  local context, S = started_on_scenes()
+  local PAGE = S.lib.pages_scenes.layout
+  for _, slot in ipairs({ 1, 4, 5, 8 }) do
+    S.lib.pages_scenes.move_cursor(slot)
+    redraw()
+    local column = slot <= PAGE.rows_per_column and 1 or 2
+    local x = PAGE.column_x[column]
+    local y = PAGE.first_row_y + ((slot - 1) % PAGE.rows_per_column) * PAGE.row_spacing
+    local top, height = y - PAGE.box_size - 2, PAGE.box_size + 4
+    local cursor = h.lit_box(context, x, top, PAGE.cursor_width, height)
+    assert_true(cursor and cursor.level == 15, "slot " .. slot .. ": the cursor box closed on four sides at 15")
+    local pixels = h.stubs.lit_pixels(context.screen)
+    for px = x, x + PAGE.cursor_width - 1 do
+      assert_true(pixels[px .. "," .. (top - 1)] == nil, "slot " .. slot .. ": nothing lit just above the cursor box")
+      assert_true(pixels[px .. "," .. (top + height)] == nil, "slot " .. slot .. ": nothing lit just below it")
+    end
+    local box = h.lit_box(context, x + PAGE.box_offset, y - PAGE.box_size, PAGE.box_size, PAGE.box_size)
+    assert_true(box and not box.filled, "slot " .. slot .. ": its empty box an outline where the layout puts it")
+    assert_true(pixels[(x + PAGE.box_offset - 1) .. "," .. (y - 1)] == nil, "slot " .. slot .. ": a clear column before its box")
+  end
+  S.lib.pages_scenes.move_cursor(1); redraw()
+  for y = PAGE.first_row_y - PAGE.box_size - 2, PAGE.first_row_y + 1 do
+    assert_equal(h.stubs.lit_pixels(context.screen)["0," .. y], 15, "the left column's box shows its left side at x 0, y " .. y)
+  end
+end)
+
 -- #254: a 2 s fade has 20 steps of 0.1 s; the first runs inside the recall
 test("SCENES blinks the slot a fade goes to, one change per step", function()
   local context = started_on_scenes()
@@ -134,7 +166,7 @@ local function field_rows(context)
 end
 
 local function scroll_marker(context)
-  for _, line in ipairs(context.screen.lines) do
+  for _, line in ipairs(h.drawn_lines(context)) do
     if line.x1 == 127 and line.x2 == 127 then return line end
   end
 end

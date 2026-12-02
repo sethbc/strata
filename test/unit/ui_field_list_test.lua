@@ -63,8 +63,8 @@ end)
 local function marker_line(screen, FL, first, visible, count, top, bottom)
   screen.clear()
   FL.draw_marker(first, visible, count, top, bottom)
-  assert_equal(#screen.lines, 1, "one marker line")
-  return screen.lines[1]
+  assert_equal(#h.drawn_lines(screen), 1, "one marker line")
+  return h.drawn_lines(screen)[1]
 end
 
 test("the scroll marker stays in its range and moves with a short list", function()
@@ -103,7 +103,7 @@ test("the scroll marker sits at x 127 and reaches each end", function()
   local function marker(first, visible, count)
     screen.clear()
     FL.draw_marker(first, visible, count, 14, 56)
-    return screen.lines
+    return h.drawn_lines(screen)
   end
   local lines = marker(1, 5, 12)
   assert_equal(#lines, 1); assert_equal(lines[1].x1, 127); assert_equal(lines[1].x2, 127)
@@ -129,17 +129,17 @@ test("draw calls draw_row for the visible rows and marks the cursor row", functi
   assert_equal(seen[1][1], "r5"); assert_equal(seen[1][2], 16); assert_equal(seen[2][3], true)
   assert_equal(seen[2][1], "r6"); assert_equal(seen[3][3], false)
   assert_equal(seen[5][2], 56); assert_equal(seen[1][4], 124)
-  assert_equal(#context.screen.lines, 1, "one scroll marker")
+  assert_equal(#h.drawn_lines(context), 1, "one scroll marker")
 end)
 test("the scroll marker can sit at another x, with the same geometry", function()
   local FL = field_list()
   local screen = load_strata().screen
   for first = 1, 8 do
     screen.clear(); FL.draw_marker(first, 4, 11, 10, 41)
-    local default = screen.lines[1]
+    local default = h.drawn_lines(screen)[1]
     screen.clear(); FL.draw_marker(first, 4, 11, 10, 41, 56)
-    local moved = screen.lines[1]
-    assert_equal(#screen.lines, 1, "one marker line")
+    local moved = h.drawn_lines(screen)[1]
+    assert_equal(#h.drawn_lines(screen), 1, "one marker line")
     assert_equal(moved.x1, 56); assert_equal(moved.x2, 56)
     assert_equal(moved.y1, default.y1, "first " .. first .. ": the same top")
     assert_equal(moved.y2, default.y2, "first " .. first .. ": the same bottom")

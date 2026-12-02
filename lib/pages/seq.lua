@@ -203,8 +203,7 @@ return function(S)
       screen.fill()
     else
       screen.level(playing and SEQ_PAGE.playing_outline_level or SEQ_PAGE.empty_level)
-      screen.rect(x, y, size, size)
-      screen.stroke()
+      S.lib.ui_text.box(x, y, size, size)
     end
   end
 
@@ -315,9 +314,8 @@ return function(S)
     -- the cursor: a 6x6 outline around the selected voice's step
     local cursor_y = SEQ_PAGE.rows_y + (S.selected_voice - 1) * SEQ_PAGE.row_spacing
     screen.level(SEQ_PAGE.cursor_level)
-    screen.rect(SEQ_PAGE.cells_x + (cursor_step() - 1) * SEQ_PAGE.cell_spacing - 1, cursor_y - 1,
+    S.lib.ui_text.box(SEQ_PAGE.cells_x + (cursor_step() - 1) * SEQ_PAGE.cell_spacing - 1, cursor_y - 1,
       SEQ_PAGE.cell_size + 2, SEQ_PAGE.cell_size + 2)
-    screen.stroke()
 
     local status = M.status_text()
     if status then
@@ -681,9 +679,8 @@ return function(S)
       end
     end
     screen.level(SEQ_PAGE.cursor_level)
-    screen.rect(SEQ_EDIT.strip_x + (step - 1) * SEQ_EDIT.strip_spacing - 1, SEQ_EDIT.strip_y - 1,
+    S.lib.ui_text.box(SEQ_EDIT.strip_x + (step - 1) * SEQ_EDIT.strip_spacing - 1, SEQ_EDIT.strip_y - 1,
       SEQ_EDIT.strip_cell + 2, SEQ_EDIT.strip_cell + 2)
-    screen.stroke()
   end
 
   local function draw_edit_view(view)

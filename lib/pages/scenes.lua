@@ -39,6 +39,7 @@ return function(S)
     fields_y = {48, 55},         -- the field rows' text baselines (two rows in view)
     fields_per_row = 2,          -- a field row's fields, one per column
   }
+  M.layout = SCENES_PAGE
 
   -- The field rows: SCENES_FIELDS' stops, fields_per_row a row
   local field_rows = {}
@@ -152,12 +153,13 @@ return function(S)
     screen.level(level)
     screen.move(x + SCENES_PAGE.number_right, y)
     screen.text_right(tostring(slot))
-    screen.rect(x + SCENES_PAGE.box_offset, y - SCENES_PAGE.box_size, SCENES_PAGE.box_size, SCENES_PAGE.box_size)
+    local box_x, box_y, box_size = x + SCENES_PAGE.box_offset, y - SCENES_PAGE.box_size, SCENES_PAGE.box_size
     if S.scenes[slot].populated then
+      screen.rect(box_x, box_y, box_size, box_size)
       screen.fill()
     else
       screen.level(2)
-      screen.stroke()
+      S.lib.ui_text.box(box_x, box_y, box_size, box_size)
     end
     local name_x, name_width = x + SCENES_PAGE.name_offset, SCENES_PAGE.name_width
     if S.scene_sequencer_enabled and slot == S.scene_sequencer_position then
@@ -175,8 +177,7 @@ return function(S)
     if slot == cursor then
       screen.level(15)
       -- one clear pixel around the number and box, inside and out
-      screen.rect(x, y - SCENES_PAGE.box_size - 2, SCENES_PAGE.cursor_width, SCENES_PAGE.box_size + 4)
-      screen.stroke()
+      S.lib.ui_text.box(x, y - SCENES_PAGE.box_size - 2, SCENES_PAGE.cursor_width, SCENES_PAGE.box_size + 4)
     end
   end
 

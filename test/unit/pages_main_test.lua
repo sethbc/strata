@@ -172,6 +172,22 @@ test("MAIN's name ends a word space before the source, as a norns draws them (#1
   assert_true(checked >= 4 * 12, "every type on four sources: " .. checked)
 end)
 
+-- #1380: a norns strokes a line on half pixels, a column left of where it
+-- is drawn and a pixel short; the divider is a filled column where the
+-- layout means it, x 62 from y 10 to y 52
+test("MAIN's divider lights column 62 from y 10 to y 52 (#1380)", function()
+  local context = load_strata(); finish_startup(context)
+  show_page("MAIN")
+  local LAYOUT = local_value("S").lib.pages_main.LAYOUT
+  local pixels = h.stubs.lit_pixels(context.screen)
+  for y = 10, 52 do
+    assert_equal(pixels[LAYOUT.divider_x .. "," .. y], 1, "the divider at x 62, y " .. y)
+    assert_equal(pixels[(LAYOUT.divider_x - 1) .. "," .. y], nil, "nothing at x 61, y " .. y)
+  end
+  assert_equal(pixels[LAYOUT.divider_x .. ",9"], nil, "it starts at y 10")
+  assert_equal(pixels[LAYOUT.divider_x .. ",53"], nil, "and ends at y 52")
+end)
+
 test("MAIN details show name, source, state and three fields", function()
   local context = load_strata(); finish_startup(context)
   params:set("v1_mod_source_1", 3)  -- MAIN no longer shows crossmod sources
