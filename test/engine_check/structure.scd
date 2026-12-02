@@ -145,8 +145,11 @@ var checkFreeContained = {
 // too (replyTotalCeilings), so a change that adds a flood of nodes or
 // buffers is seen. The engine is a second one, its seven voices started
 // with two extra notes each and the six engine LFOs running, as a played
-// session leaves it.
-var replyStretchCeiling = 140, replyTotalCeilings = (alloc: 400, free: 340);
+// session leaves it. The largest stretches left are free's stop pass (83:
+// an /n_end per node) and the defs (74); the window bank's 120 buffers go
+// in chunks of windowBankChunk (40) with a drain between, each way
+// (#1387's review), so the ceiling is 95.
+var replyStretchCeiling = 95, replyTotalCeilings = (alloc: 400, free: 340);
 var checkReplyFlood = {
     var counts = Dictionary.new, stretches = List.new, stretch = 0, total = 0, counting = false, freed = false, left = 0;
     var counter, target, alloc, free, nodes;
@@ -194,6 +197,32 @@ var checkReplyFlood = {
                 name, replyTotalCeilings[name], taken[\total], if (name == \free) { nodes } { 0 }));
     });
     check.(left == 0, "structure: free returns with every reply read: none before the /synced of a sync sent then (#1387; % came)".format(left));
+};
+
+// A second free while the first waits (#1387's review): norns' deinit runs
+// in a routine and free now waits for the server between areas, so a
+// second /engine/load meanwhile calls free on the same engine again, which
+// re-entered its areas half freed (areas is cleared only by a failed
+// alloc). The second call waits for the first and frees nothing itself. The
+// highest area's stop starts the second free (it runs while the first
+// waits in the stop pass's drain), and the waveform area's free counts its
+// runs.
+var checkFreeReentry = {
+    var target = h.startEngine, areas = target.instVarAt(\areas), order = List.new, runs = 0, forked = false;
+    var last = areas.last, waveform = areas.detect({ arg area; area[\name] == \waveform });
+    var stopBefore = last[\stop], freeBefore = waveform[\free];
+    last[\stop] = {
+        stopBefore.value;
+        if (forked.not) { forked = true; Routine({ target.free; order.add(\second) }).play(SystemClock) };
+    };
+    waveform[\free] = { runs = runs + 1; freeBefore.value };
+    h.freeEngine(target);
+    order.add(\first);
+    h.waitFor({ order.size == 2 }, 5);
+    check.(forked and: { runs == 1 } and: { order.asArray == [\first, \second] },
+        "structure: a second free while the first waits for the server waits for it and frees nothing again (#1387; second begun %, the waveform area's free ran % times, returns %)".format(
+            forked, runs, order.asArray));
+    h.teardownSync("free engine twice");
 };
 
 // An engine built with the server's address replaced by a forwarding
@@ -888,6 +917,7 @@ h.stopAllVoices;
 checkVoiceHit.value;
 checkFreeContained.value;
 checkReplyFlood.value;
+checkFreeReentry.value;
 checkStartRecovers.value;
 checkStartBundles.value;
 checkAllocRolledBack.value;
