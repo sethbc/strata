@@ -690,6 +690,52 @@ test("a give-way whose move of the file fails leaves all nine and the file as th
   assert_equal(file_text(path), "live", "the file in place")
 end)
 
+-- #1385 fix round 2: a rollback stops at its first rename that fails, and
+-- no rename of the shift or its rollback goes onto a taken name (a POSIX
+-- rename replaces its target), so whatever fails, no backup is lost: the
+-- review's sequence (.bak.6 to .bak.5 fails, then the rollback's .bak.4 to
+-- .bak.5), and a name taken behind the shift's back
+test("a give-way whose rollback fails loses no backup, and never renames onto a taken name (#1385)", function()
+  local context = load_strata()
+  local data_files = local_value("S").lib.data_files
+  local cases = {
+    { name = "the shift and the rollback fail", refuse = function(path, from, to)
+        return to == backup_of(path, 5) and (from == backup_of(path, 6) or from == backup_of(path, 4))
+      end },
+    { name = "a name taken behind the shift's back", after = function(path, from, to)
+        if from == backup_of(path, 5) and to == backup_of(path, 4) then write_text(backup_of(path, 5), "newcomer") end
+      end },
+  }
+  for index, case in ipairs(cases) do
+    local path = context.data_dir .. "rollback-" .. index .. ".data"
+    fill_nine(path, {})
+    write_text(path, "live")
+    local real_rename = os.rename
+    os.rename = function(from, to)
+      if from ~= to and case.refuse and case.refuse(path, from, to) then return nil, "refused" end
+      local done, problem, code = real_rename(from, to)
+      if done and from ~= to and case.after then case.after(path, from, to) end
+      return done, problem, code
+    end
+    local ok, moved = pcall(data_files.set_aside, path, ".bak", true)
+    os.rename = real_rename
+    assert_true(ok, tostring(moved))
+    assert_equal(moved, nil, case.name .. ": refused")
+    assert_equal(file_text(path), "live", case.name .. ": the file in place")
+    local held = {}
+    for number = 1, 9 do
+      local text = file_text(backup_of(path, number))
+      if text then held[text] = true end
+    end
+    local dropped = file_text(backup_of(path, 1) .. ".dropped")
+    if dropped then held[dropped] = true end
+    for number = 1, 9 do
+      assert_true(held["backup " .. number], case.name .. ": backup " .. number .. " kept: " .. nine_texts(path))
+    end
+    if case.after then assert_true(held.newcomer, case.name .. ": the file that took a name kept") end
+  end
+end)
+
 test("setting a file aside skips unreadable backups, directories and dangling links (#1072)", function()
   local context = load_strata()
   local data_files = local_value("S").lib.data_files

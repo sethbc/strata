@@ -607,28 +607,44 @@ return function(S)
   -- stop leaves it there, the ruled loss, replaced or removed by the next
   -- give-way), then each later name moves down one into the name just
   -- freed, then path is renamed to the last name, then the victim's copy
-  -- is removed. A move that fails puts every moved name back and the
-  -- victim in its place. The name path landed under, or nil and why
+  -- is removed. A move that fails puts the moved names back and the
+  -- victim in its place, as far as it can: the rollback stops at its first
+  -- move that fails, which leaves a gap or the victim in .dropped, and
+  -- nothing lost. Every move of the shift, its rollback and path's goes
+  -- only into a name found free just before it (move_into_free: a POSIX
+  -- rename replaces its target, so a name taken whatever failed before is
+  -- never renamed onto; fix round 2). The name path landed under, or nil
+  -- and why
+  local function move_into_free(from, to)
+    local free, problem = name_is_free(to)
+    if not free then return nil, problem or (to .. " is taken") end
+    local moved, move_problem = os.rename(from, to)
+    if not moved then return nil, tostring(move_problem) end
+    return true
+  end
   local function give_way(path, names, victim)
     local dropped = names[1] .. ".dropped"
     local moved, problem = os.rename(names[victim], dropped)
     if not moved then return nil, tostring(problem) end
-    -- names[victim + 1 .. last + 1] had moved down one: back up, then the victim back
+    -- names[victim + 1 .. last + 1] had moved down one: back up, then the
+    -- victim back, stopping at the first move that fails
     local function undo(last)
-      for number = last, victim, -1 do os.rename(names[number], names[number + 1]) end
-      os.rename(dropped, names[victim])
+      for number = last, victim, -1 do
+        if not move_into_free(names[number], names[number + 1]) then return end
+      end
+      move_into_free(dropped, names[victim])
     end
     for number = victim, #names - 1 do
-      local shifted, shift_problem = os.rename(names[number + 1], names[number])
+      local shifted, shift_problem = move_into_free(names[number + 1], names[number])
       if not shifted then
         undo(number - 1)
-        return nil, tostring(shift_problem)
+        return nil, shift_problem
       end
     end
-    local landed, land_problem = os.rename(path, names[#names])
+    local landed, land_problem = move_into_free(path, names[#names])
     if not landed then
       undo(#names - 1)
-      return nil, tostring(land_problem)
+      return nil, land_problem
     end
     os.remove(dropped)
     return names[#names]
