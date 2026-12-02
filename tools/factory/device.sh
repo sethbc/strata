@@ -54,18 +54,25 @@ FIRST_RUN_FILES="scenes.data factory.data samples.data buffers.data gestures.dat
   sequences.data notes.data performance.data performance_active.data pset-last.txt strata.pmap
   buf1.peaks buf2.peaks buf3.peaks buf4.peaks buf5.peaks buf6.peaks buf7.peaks buf8.peaks"
 FIRST_RUN_FOLDERS="tunings"
-# What the script's own loads write beside scenes.data in a session (#1389,
-# #1385): a load's backups .bak and .bak.2 to .bak.9 (DATA_FILES.backups),
-# the unloadable file's .kept and .kept.2 to .kept.9 (SCENE_LOAD.kept_suffix)
-# and the give-way's .dropped; restore of today's kept folder lists and
-# removes each by name (an earlier day's refuses them: they may be the
-# player's), and a test compares the names with the script's constants
-SESSION_FILES="scenes.data.dropped"
-for session_suffix in .bak .kept; do
-  SESSION_FILES="$SESSION_FILES scenes.data$session_suffix"
+# What the script's own code can write into the data folder in a session
+# (#1389, #1385): the backups .bak and .bak.2 to .bak.9 (DATA_FILES.backups)
+# of each data file it sets aside, scenes.data's .kept and .kept.2 to .kept.9
+# (SCENE_LOAD.kept_suffix) and a load's give-way's scenes.data.bak.dropped;
+# restore of today's kept folder lists and removes each by name (an earlier
+# day's refuses them: they may be the player's), and a test compares the
+# names with the script's constants and scans lib/ for a data file or
+# backup suffix this list lacks
+SESSION_FILES="scenes.data.bak.dropped"
+for session_base in scenes.data buffers.data samples.data notes.data factory.data voices.data gestures.data \
+  sequences.data matrix.data macros.data grids.data io.data; do
+  SESSION_FILES="$SESSION_FILES $session_base.bak"
   for session_number in 2 3 4 5 6 7 8 9; do
-    SESSION_FILES="$SESSION_FILES scenes.data$session_suffix.$session_number"
+    SESSION_FILES="$SESSION_FILES $session_base.bak.$session_number"
   done
+done
+SESSION_FILES="$SESSION_FILES scenes.data.kept"
+for session_number in 2 3 4 5 6 7 8 9; do
+  SESSION_FILES="$SESSION_FILES scenes.data.kept.$session_number"
 done
 # matron's answer to the clear, and the seconds the clear may take (the
 # script's cleanup writes its files)

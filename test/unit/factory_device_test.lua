@@ -1077,21 +1077,50 @@ local function says_kept(output, kept)
   return output:find(kept, 1, true) ~= nil and output:find("run restore again", 1, true) ~= nil
 end
 
--- Every name the script itself writes beside scenes.data in a session (#1389):
--- a load's backups (.bak, .bak.2 ...), the unloadable file's .kept names and
--- the give-way's .dropped, taken from the script's own constants
+-- Every name the script itself can write into the data folder in a session
+-- by its own code (#1389): the backups .bak to .bak.9 of each data file it
+-- sets aside (DATA_FILES.backups names), the scenes file's .kept names
+-- (SCENE_LOAD.kept_suffix) and a load's give-way's .bak.dropped, which
+-- data_files names after the first backup name
+local SET_ASIDE_FILES = { "scenes.data", "buffers.data", "samples.data", "notes.data", "factory.data",
+  "voices.data", "gestures.data", "sequences.data", "matrix.data", "macros.data", "grids.data", "io.data" }
+-- data files the script never sets aside: the factory index is read only
+-- and the performance files are the engine's
+local NEVER_SET_ASIDE = { ["index.data"] = true, ["performance.data"] = true, ["performance_active.data"] = true }
+
 local function session_file_names()
-  local context = load_strata(); finish_startup(context)
   local count = local_value("S").lib.data_files.DATA_FILES.backups
   local kept = local_value("S").lib.scenes.SCENE_LOAD.kept_suffix
-  local names = { "scenes.data.dropped" }
-  for _, suffix in ipairs({ ".bak", kept }) do
+  local names = { "scenes.data.bak.dropped" }
+  for _, base in ipairs(SET_ASIDE_FILES) do
     for number = 1, count do
-      names[#names + 1] = "scenes.data" .. suffix .. (number > 1 and ("." .. number) or "")
+      names[#names + 1] = base .. ".bak" .. (number > 1 and ("." .. number) or "")
     end
+  end
+  for number = 1, count do
+    names[#names + 1] = "scenes.data" .. kept .. (number > 1 and ("." .. number) or "")
   end
   return names
 end
+
+test("every data file and backup suffix the script's modules name is one restore knows (#1389)", function()
+  local known = {}
+  for _, base in ipairs(SET_ASIDE_FILES) do known[base] = true end
+  local listing = command_output("cd " .. shell_quote(repo) .. " && grep -rhoE '\"[A-Za-z_0-9]+[.]data\"' lib")
+  local found = 0
+  for name in listing:gmatch('"([%w_]+%.data)"') do
+    found = found + 1
+    assert_true(known[name] or NEVER_SET_ASIDE[name], name .. " is a data file the helper's session files do not account for")
+  end
+  assert_true(found > 10, "the scan found the files")
+  local suffixes = command_output("cd " .. shell_quote(repo) .. " && grep -rhoE 'backup_suffix = \"[^\"]*\"' lib")
+  local suffix_count = 0
+  for suffix in suffixes:gmatch('backup_suffix = "([^"]*)"') do
+    suffix_count = suffix_count + 1
+    assert_equal(suffix, ".bak", "a backup suffix the helper does not list")
+  end
+  assert_true(suffix_count > 5, "the scan found the suffixes")
+end)
 
 test("restore removes the backups a session's loads made, listing each (#1389)", function()
   local device = fake_device()
