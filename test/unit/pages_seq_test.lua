@@ -16,11 +16,16 @@ local CELLS_X, CELL_SPACING, CELL_SIZE, ROWS_Y, ROW_SPACING = 10, 6, 4, 13, 5
 local function cell_x(step) return CELLS_X + (step - 1) * CELL_SPACING end
 local function row_y(voice_idx) return ROWS_Y + (voice_idx - 1) * ROW_SPACING end
 
--- The rect drawn at x, y with size w x h (nil if none)
+-- The rect drawn at x, y with size w x h (nil if none): a filled one, or
+-- an outline lit on its edges at one level (#1380: an outline is its
+-- edges as filled one-pixel rects), as {level, filled = false}
 local function rect_at(context, x, y, w, h)
+  local harness = require("helpers")
   for _, rect in ipairs(context.screen.rects) do
     if rect.x == x and rect.y == y and rect.w == w and rect.h == h then return rect end
   end
+  local box = harness.lit_box(context, x, y, w, h)
+  if box then return { x = x, y = y, w = w, h = h, level = box.level, filled = false } end
 end
 
 local function cell(context, voice_idx, step)
@@ -77,6 +82,30 @@ test("SEQ draws seven rows of sixteen cells at their levels", function()
   assert_true(cursor, "the cursor: a 6x6 rect around voice 1, step 1")
   assert_equal(cursor.filled, false, "an outline"); assert_equal(cursor.level, 15, "at level 15")
   assert_screen_layout(context, "SEQ")
+end)
+
+-- #1380: an empty cell and the cursor are outlines where the layout puts
+-- them (a norns strokes a rect's outline a pixel up and left and a pixel
+-- larger, so the rows' cells touched): a 4x4 cell keeps a clear row below
+-- it before the next voice's and two clear columns before the next step's
+test("SEQ's empty cells and cursor outline the pixels the layout means (#1380)", function()
+  local context, S = started_on_seq()
+  S.patterns[3][5] = 0; S.patterns[4][5] = 0; S.patterns[3][6] = 0
+  S.cursors.seq_step = 1; S.selected_voice = 1
+  redraw()
+  local empty = h.lit_box(context, cell_x(5), row_y(3), CELL_SIZE, CELL_SIZE)
+  assert_true(empty and not empty.filled and empty.level == 1, "voice 3's empty step 5: a 4x4 outline at 1")
+  local pixels = h.stubs.lit_pixels(context.screen)
+  for x = cell_x(5), cell_x(5) + CELL_SIZE - 1 do
+    assert_equal(pixels[x .. "," .. (row_y(3) + CELL_SIZE)], nil, "a clear row below it, x " .. x)
+  end
+  for y = row_y(3), row_y(3) + CELL_SIZE - 1 do
+    for x = cell_x(5) + CELL_SIZE, cell_x(6) - 1 do
+      assert_equal(pixels[x .. "," .. y], nil, "clear columns before step 6, " .. x .. "," .. y)
+    end
+  end
+  local cursor = h.lit_box(context, cell_x(1) - 1, row_y(1) - 1, CELL_SIZE + 2, CELL_SIZE + 2)
+  assert_true(cursor and cursor.level == 15, "the cursor: a 6x6 outline at 15 around voice 1's step 1")
 end)
 
 test("E2 moves the step, ALT+E2 the voice row, and the selected voice follows", function()

@@ -125,6 +125,44 @@ test("no data file is written in place: strata.lua and lib/ never use tab.save (
   assert_equal(#found, 0, table.concat(found, "; "))
 end)
 
+-- #1380: norns strokes on half pixels, a pixel up and left of the layout,
+-- so lines and outlines are drawn through lib/ui/text.lua's helpers
+-- (filled one-pixel rects; the polyline helper the one stroke). Every
+-- mention of screen.stroke, screen.line or screen.line_rel in the script's
+-- Lua files outside that file, comments and strings left out
+local DRAWING_HELPERS_FILE = "lib/ui/text.lua"
+local function bare_stroke_uses(sources)
+  local found = {}
+  for _, source in ipairs(sources) do
+    if source.path ~= DRAWING_HELPERS_FILE then
+      local sanitized = sync_check.sanitize_lua(source.text)
+      for start, name in sanitized:gmatch("()%f[%w_]screen%s*%.%s*(%a[%w_]*)%f[^%w_]") do
+        if name == "stroke" or name == "line" or name == "line_rel" then
+          local line = select(2, sanitized:sub(1, start - 1):gsub("\n", "")) + 1
+          table.insert(found, source.path .. ":" .. line .. " screen." .. name)
+        end
+      end
+    end
+  end
+  return found
+end
+
+test("no line or outline is stroked outside the drawing helpers (#1380)", function()
+  -- the scanner itself
+  local found = bare_stroke_uses({ { path = "lib/pages/x.lua", text = table.concat({
+    "screen.move(1, 2); screen.line(3, 4)",
+    "screen.rect(1, 2, 3, 4) screen . stroke()",
+    "screen.line_rel(1, 0); screen.line_width(1)",
+    '-- screen.stroke() in a comment; "screen.line(1, 2)" in a string',
+    "screen.fill(); screen.rect(1, 1, 2, 2); S.lib.ui_text.vline(1, 2, 3); myscreen.line(1)",
+  }, "\n") }, { path = DRAWING_HELPERS_FILE, text = "screen.line(1, 2); screen.stroke()" } })
+  assert_equal(table.concat(found, "; "), "lib/pages/x.lua:1 screen.line; lib/pages/x.lua:2 screen.stroke; "
+    .. "lib/pages/x.lua:3 screen.line_rel",
+    "each use is found; fills, other calls, comments, strings and the helpers' own file are not")
+  found = bare_stroke_uses(read_lua_sources())
+  assert_equal(#found, 0, table.concat(found, "; "))
+end)
+
 -- 3.9 (design section 3, #870): a clock is stopped through the clock
 -- helper (lib/clocks.lua, S.lib.clocks.stop or cancel), which never cancels
 -- one whose resume may be posted (#626). These files still call

@@ -50,8 +50,8 @@ return function(S)
     field_visible = 4,
     cursor_x = 0,
     label_x = 5,
-    label_gap = 0,          -- the layout estimate is wider than the font, so the font leaves a gap
-    field_value_right = 54,
+    label_gap = 0,          -- fit_text leaves a pixel between label and value (#1377)
+    field_value_right = 53, -- a value's ink ends at 52, 3 px before the divider (#1377, #1380)
     meter_y = 49,
     meter_x = 17,
     segment_width = 3,
@@ -520,16 +520,16 @@ return function(S)
   -- Column k is a vertical line of half-height round(peak x
   -- wave_half_height): inside the selected voice's loop at wave_inside,
   -- outside it at wave_outside (when that voice reads the slot), else at
-  -- wave_unread; a stroke per run of one level. An empty slot, or one with
-  -- no valid peaks, is a flat line at wave_empty
+  -- wave_unread; a column is a filled one-pixel rect, center - half to
+  -- center + half (a silent column its center pixel, #1380), one fill per
+  -- run of one level. An empty slot, or one with no valid peaks, is a flat
+  -- line at wave_empty
   local function draw_waveform(slot)
     local peaks = S.lib.waveforms.bins(slot, PAGE.wave_columns)
     local center = PAGE.wave_center_y
     if not peaks then
       screen.level(LEVELS.wave_empty)
-      screen.move(PAGE.wave_x, center)
-      screen.line(PAGE.wave_x + PAGE.wave_columns - 1, center)
-      screen.stroke()
+      S.lib.ui_text.hline(PAGE.wave_x, PAGE.wave_x + PAGE.wave_columns - 1, center)
       return
     end
     local reads = voice_buffer_slot(S.selected_voice) == slot
@@ -546,16 +546,14 @@ return function(S)
         level = (middle >= loop_start and middle < loop_end) and LEVELS.wave_inside or LEVELS.wave_outside
       end
       if level ~= drawing then
-        if drawing then screen.stroke() end
+        if drawing then screen.fill() end
         screen.level(level)
         drawing = level
       end
       local half = math.floor(util.clamp(peaks[column], 0, 1) * PAGE.wave_half_height + 0.5)
-      local x = PAGE.wave_x + column - 1
-      screen.move(x, center - half)
-      screen.line(x, center + half)
+      screen.rect(PAGE.wave_x + column - 1, center - half, 1, 2 * half + 1)
     end
-    screen.stroke()
+    screen.fill()
   end
 
   -- 3.7: a pixel on slice_mark_y over each column that holds a slice start
@@ -581,15 +579,10 @@ return function(S)
     local spread = S.lib.playheads.spread(voice_idx) or 0
     if spread > 0 then
       screen.level(LEVELS.spread)
-      screen.move(wave_x_of(position - spread / 2), PAGE.spread_y)
-      screen.line(wave_x_of(position + spread / 2), PAGE.spread_y)
-      screen.stroke()
+      S.lib.ui_text.hline(wave_x_of(position - spread / 2), wave_x_of(position + spread / 2), PAGE.spread_y)
     end
-    local x = wave_x_of(position)
     screen.level(level)
-    screen.move(x, PAGE.wave_top)
-    screen.line(x, PAGE.wave_bottom)
-    screen.stroke()
+    S.lib.ui_text.vline(wave_x_of(position), PAGE.wave_top, PAGE.wave_bottom)
   end
 
   -- The heads of the voices reading the slot (the selected voice's last,
@@ -717,9 +710,7 @@ return function(S)
     local slot = cursor_slot()
     -- the divider first: the fields' scroll marker is drawn over it
     screen.level(LEVELS.divider)
-    screen.move(PAGE.divider_x, PAGE.divider_top)
-    screen.line(PAGE.divider_x, PAGE.divider_bottom)
-    screen.stroke()
+    S.lib.ui_text.vline(PAGE.divider_x, PAGE.divider_top, PAGE.divider_bottom)
     draw_fields()
     draw_input_meter()
     draw_waveform(slot)

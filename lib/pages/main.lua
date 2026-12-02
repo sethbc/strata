@@ -222,9 +222,7 @@ return function(S)
 
     -- Right column divider
     screen.level(1)
-    screen.move(LAYOUT.divider_x, 10)
-    screen.line(LAYOUT.divider_x, 52)
-    screen.stroke()
+    S.lib.ui_text.vline(LAYOUT.divider_x, 10, 52)
 
     draw_details()
   end

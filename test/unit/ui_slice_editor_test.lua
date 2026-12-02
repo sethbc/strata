@@ -476,7 +476,7 @@ test("the editor draws the waveform at 2 px, its markers above it and the playin
     if rect.w == 2 and rect.y >= LAYOUT.wave_top then columns[rect.x] = rect.level end
     if rect.y == LAYOUT.tick_y and rect.w == 1 then ticks[rect.x] = rect.level end
   end
-  for _, line in ipairs(context.screen.lines) do
+  for _, line in ipairs(h.drawn_lines(context)) do
     if line.y1 == LAYOUT.span_y and line.y2 == LAYOUT.span_y then table.insert(span, line) end
   end
   local count = 0
@@ -492,7 +492,7 @@ test("the editor draws the waveform at 2 px, its markers above it and the playin
   params:set("v1_buf_scan", 0); params:set("v1_buf_pos", 0.75); run_voice(1, true)
   redraw()
   local head
-  for _, line in ipairs(context.screen.lines) do
+  for _, line in ipairs(h.drawn_lines(context)) do
     if line.x1 == 96 and line.x2 == 96 and line.level == 15 then head = line end
   end
   assert_true(head ~= nil, "the playhead at x 96")

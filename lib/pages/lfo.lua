@@ -248,15 +248,13 @@ return function(S)
 
     local shape = params:string(lfo_param(n, "shape"))
     screen.level(running and 6 or 2)
+    -- the one polyline left (#1380): through the pixels its values round to
+    local points = {}
     for px = 0, LFO_PAGE.wave_width - 1 do
       local y = bottom - lfo_wave_value(shape, px / (LFO_PAGE.wave_width - 1)) * LFO_PAGE.wave_height
-      if px == 0 then
-        screen.move(LFO_PAGE.wave_x, y)
-      else
-        screen.line(LFO_PAGE.wave_x + px, y)
-      end
+      points[#points + 1] = {LFO_PAGE.wave_x + px, y}
     end
-    screen.stroke()
+    S.lib.ui_text.polyline(points)
 
     if running and lfos().has_stepped(n) then
       local x = util.round(LFO_PAGE.wave_x + lfos().phase(n) * (LFO_PAGE.wave_width - 1))
@@ -265,9 +263,13 @@ return function(S)
       local swing = lfos().value(n) / 2 * lfos().effective_depth(n) / 100
       local y = util.round(bottom - (0.5 + swing) * LFO_PAGE.wave_height)
       screen.level(15)
-      screen.rect(x - 1, y - 1, 3, 3)
       -- a free engine-run LFO's phase is Lua's estimate: drawn hollow
-      if lfos().is_engine_run(n) and not lfos().is_clocked(n) then screen.stroke() else screen.fill() end
+      if lfos().is_engine_run(n) and not lfos().is_clocked(n) then
+        S.lib.ui_text.box(x - 1, y - 1, 3, 3)
+      else
+        screen.rect(x - 1, y - 1, 3, 3)
+        screen.fill()
+      end
     end
 
     if n == lfos().window(S.selected_lfo) then

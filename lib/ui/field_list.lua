@@ -117,9 +117,7 @@ return function(S)
     local y = top + math.floor(travel * fraction + 0.5)
     x = x or MARKER_X
     screen.level(4)
-    screen.move(x, y)
-    screen.line(x, y + length)
-    screen.stroke()
+    S.lib.ui_text.vline(x, y, y + length)
   end
 
   -- Call draw_row(row, y, selected) for each visible row, then draw the

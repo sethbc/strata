@@ -319,7 +319,7 @@ test("slots sit 7 px apart, three at a time, with a scroll marker", function()
   assert_equal(rows[1], 37, "the first row at y 37"); assert_equal(rows[2], 44); assert_equal(rows[3], 51)
   assert_true(rows[3] < HINT_ROW_Y - TEXT_HEIGHT + 1, "the last row above the hint row")
   local function marker()
-    for _, line in ipairs(context.screen.lines) do
+    for _, line in ipairs(h.drawn_lines(context)) do
       if line.x1 == 127 and line.x2 == 127 then return line end
     end
   end
@@ -864,6 +864,34 @@ test("the superseded-selector release acts only as the menu closes, and never br
   for _, line in ipairs(claimed) do assert_true(line:find("release failed", 1, true), "each with the error: " .. line) end
 end)
 
+-- #1380: the divider and an empty slot's wave line light the pixels the
+-- layout names (a norns strokes them a pixel up or left and a pixel
+-- short), and the left column's values end their ink 3 px before the
+-- divider (#1377: a right-aligned text's ink ends a pixel before its x)
+test("BUFFER's divider, wave line and left column sit where the layout means them (#1380)", function()
+  local context = load_strata(); finish_startup(context); show_page("BUFFER")
+  local page = local_value("BUFFER_PAGE")
+  redraw()
+  local pixels = h.stubs.lit_pixels(context.screen)
+  for y = page.divider_top, page.divider_bottom do
+    assert_true(pixels[page.divider_x .. "," .. y] ~= nil, "the divider at x 56, y " .. y)
+    assert_equal(pixels[(page.divider_x - 1) .. "," .. y], nil, "nothing at x 55, y " .. y)
+  end
+  for x = page.wave_x, page.wave_x + page.wave_columns - 1 do
+    assert_equal(pixels[x .. "," .. page.wave_center_y], page.levels.wave_empty, "the empty wave line at y 19, x " .. x)
+    assert_equal(pixels[x .. "," .. (page.wave_center_y - 1)], nil, "nothing at y 18, x " .. x)
+  end
+  local values = 0
+  for _, entry in ipairs(context.screen.texts) do
+    if entry.align == "right" and entry.y > 8 and entry.y < HINT_ROW_Y and entry.x < page.divider_x then
+      local ink_right = h.stubs.text_left(entry) + h.stubs.ink_width(entry.text) - 1
+      assert_true(ink_right <= page.divider_x - 4, "'" .. entry.text .. "' ends 3 px before the divider: " .. ink_right)
+      values = values + 1
+    end
+  end
+  assert_true(values >= page.field_visible, "every field's value checked: " .. values)
+end)
+
 test("BUFFER page draws its fields, the meter and the slot rows", function()
   local context = load_strata(); finish_startup(context); show_page("BUFFER")
   local page = local_value("BUFFER_PAGE")
@@ -877,7 +905,7 @@ test("BUFFER page draws its fields, the meter and the slot rows", function()
   assert_equal(field_named(context, "v6").value, "buf 2"); assert_equal(field_named(context, "dur").value, "2.0s")
   assert_equal(field_named(context, "lvl").value, "1.00"); assert_equal(field_named(context, "rec").value, "in")
   local divider
-  for _, line in ipairs(context.screen.lines) do
+  for _, line in ipairs(h.drawn_lines(context)) do
     if line.x1 == page.divider_x and line.x2 == page.divider_x and line.level == 1 then divider = line end
   end
   assert_true(divider ~= nil, "a divider between the columns")
@@ -1217,7 +1245,7 @@ end
 -- head, which spans all of it), by x
 local function waveform_columns(context)
   local columns = {}
-  for _, line in ipairs(context.screen.lines) do
+  for _, line in ipairs(h.drawn_lines(context)) do
     local top, bottom = math.min(line.y1, line.y2), math.max(line.y1, line.y2)
     if line.x1 == line.x2 and line.x1 >= 60 and line.x1 <= 123 and top >= 11 and bottom <= 27
       and not (top == 11 and bottom == 27) then
@@ -1235,7 +1263,7 @@ end
 -- Vertical head lines spanning y 11-27, by x
 local function head_lines(context)
   local heads = {}
-  for _, line in ipairs(context.screen.lines) do
+  for _, line in ipairs(h.drawn_lines(context)) do
     if line.x1 == line.x2 and math.min(line.y1, line.y2) == 11 and math.max(line.y1, line.y2) == 27 then
       heads[line.x1] = line
     end
@@ -1264,7 +1292,7 @@ test("BUFFER's fields scroll four at a time and edit their params", function()
   assert_screen_layout(context, "BUFFER on fric")
   -- the scroll marker sits on the divider, brighter than it
   local page, marker = local_value("BUFFER_PAGE"), nil
-  for _, line in ipairs(context.screen.lines) do
+  for _, line in ipairs(h.drawn_lines(context)) do
     if line.x1 == page.divider_x and line.x2 == page.divider_x and line.level == 4 then marker = line end
   end
   assert_true(marker ~= nil, "the fields' scroll marker on the divider at level 4")
@@ -1750,7 +1778,7 @@ test("the waveform draws 64 columns with the loop brighter and a flat line when 
   for x = 60, 123 do assert_equal(columns[x].level, 6, "no selected voice on the slot: level 6") end
   enc(2, 1); redraw()   -- slot 2, empty
   local flat
-  for _, line in ipairs(context.screen.lines) do
+  for _, line in ipairs(h.drawn_lines(context)) do
     if line.y1 == 19 and line.y2 == 19 and line.x1 == 60 and line.x2 == 123 then flat = line end
   end
   assert_true(flat ~= nil and flat.level == 1, "an empty slot: a flat line at level 1")
@@ -1769,7 +1797,7 @@ test("each running voice on the slot draws its playhead, the selected one at 15"
   assert_true(heads[76] ~= nil and heads[76].level == 15, "the selected voice's head at 15")
   assert_true(heads[92] ~= nil and heads[92].level == 11, "another voice's at 11, over the loop's 8")
   local spread
-  for _, line in ipairs(context.screen.lines) do
+  for _, line in ipairs(h.drawn_lines(context)) do
     if line.y1 == 28 and line.y2 == 28 and line.x1 == 68 and line.x2 == 84 then spread = line end
   end
   assert_true(spread ~= nil and spread.level == 4, "voice 1's spread at y 28, level 4")
@@ -1799,7 +1827,7 @@ test("where two heads share a column the selected voice's is drawn last (#438)",
   set_running(1, true); set_running(3, true)
   redraw()
   local last
-  for _, line in ipairs(context.screen.lines) do
+  for _, line in ipairs(h.drawn_lines(context)) do
     if line.x1 == 76 and line.x2 == 76 and math.min(line.y1, line.y2) == 11 and math.max(line.y1, line.y2) == 27 then
       last = line
     end
@@ -1838,7 +1866,7 @@ test("an empty slot draws no head, spread or tick and does not animate; nor does
   end
   local function spreads_and_ticks()
     local count = 0
-    for _, line in ipairs(context.screen.lines) do if line.y1 == 28 and line.y2 == 28 then count = count + 1 end end
+    for _, line in ipairs(h.drawn_lines(context)) do if line.y1 == 28 and line.y2 == 28 then count = count + 1 end end
     for _, rect in ipairs(context.screen.rects) do if rect.y == 29 and rect.h == 2 then count = count + 1 end end
     return count
   end

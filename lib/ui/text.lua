@@ -1,6 +1,7 @@
 -- lib/ui/text.lua
--- Text helpers for the screen pages: fit_text, printable, glyph_gap and
--- advance are fields of this module's table (S.lib.ui_text).
+-- Text and drawing helpers for the screen pages: fit_text, printable,
+-- glyph_gap, advance and the line helpers (vline, hline, box, polyline)
+-- are fields of this module's table (S.lib.ui_text).
 
 return function(S)
   local M = {}
@@ -69,6 +70,57 @@ return function(S)
   function M.advance(text)
     if text == "" then return 0 end
     return screen.text_extents("|" .. text .. "|") - screen.text_extents("||")
+  end
+
+  -- Lines and outlines (#1380). norns strokes with cairo on half pixels: a
+  -- 1 px line along x lands in column x - 1 and one pixel short of its end,
+  -- an outlined rect one pixel up and left and a pixel larger. Filled rects
+  -- land exactly where they are drawn, so every horizontal or vertical line
+  -- and every outline is drawn as filled one-pixel rects, at the level in
+  -- force, covering the pixels its arguments name. Pages draw lines only
+  -- through these (a structure test refuses a bare screen.stroke() or
+  -- screen.line() in lib/ outside them)
+
+  -- Column x, rows y1 to y2 (either order), both ends included
+  function M.vline(x, y1, y2)
+    screen.rect(x, math.min(y1, y2), 1, math.abs(y2 - y1) + 1)
+    screen.fill()
+  end
+
+  -- Row y, columns x1 to x2 (either order), both ends included
+  function M.hline(x1, x2, y)
+    screen.rect(math.min(x1, x2), y, math.abs(x2 - x1) + 1, 1)
+    screen.fill()
+  end
+
+  -- The outline of the w by h box at x, y: the edges of the pixels a filled
+  -- screen.rect(x, y, w, h) covers, x to x + w - 1 by y to y + h - 1
+  function M.box(x, y, w, h)
+    if w <= 2 or h <= 2 then
+      screen.rect(x, y, w, h)
+    else
+      screen.rect(x, y, w, 1)
+      screen.rect(x, y + h - 1, w, 1)
+      screen.rect(x, y + 1, 1, h - 2)
+      screen.rect(x + w - 1, y + 1, 1, h - 2)
+    end
+    screen.fill()
+  end
+
+  -- A line through points ({x, y} pixel coordinates, rounded to whole
+  -- pixels): the one stroke left, for slopes no rect can draw (LFO's
+  -- waves). It strokes through the pixels' centers (half pixels) with
+  -- square caps, so it starts and ends on the pixels it names, then puts
+  -- norns' butt cap back
+  function M.polyline(points)
+    if #points == 0 then return end
+    screen.line_cap("square")
+    for index, point in ipairs(points) do
+      local x, y = math.floor(point[1] + 0.5) + 0.5, math.floor(point[2] + 0.5) + 0.5
+      if index == 1 then screen.move(x, y) else screen.line(x, y) end
+    end
+    screen.stroke()
+    screen.line_cap("butt")
   end
 
   return M

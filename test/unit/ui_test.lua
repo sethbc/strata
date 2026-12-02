@@ -497,6 +497,53 @@ test("advance is where the next glyph starts, spaces and the last blank column c
     "a text drawn advance px on reads as one string with it")
 end)
 
+-- #1380: lines and outlines are filled one-pixel rects, which a norns and
+-- the renders draw alike, covering the pixels the layout names; only the
+-- polyline helper strokes, on half pixels with square caps
+test("the drawing helpers fill lines and boxes where the layout means them (#1380)", function()
+  local context = load_strata()
+  local ui_text = local_value("S").lib.ui_text
+  local stubs = h.stubs
+  local function lit(where)
+    local pixels = stubs.lit_pixels(context.screen)
+    local count = 0
+    for _ in pairs(pixels) do count = count + 1 end
+    return pixels, count, where
+  end
+  screen.clear(); screen.level(5)
+  ui_text.vline(62, 10, 52)
+  local pixels, count = lit()
+  assert_equal(count, 43, "MAIN's divider: rows 10 to 52")
+  assert_equal(pixels["62,10"], 5, "in column 62 from row 10, at the level set")
+  assert_true(pixels["62,52"] and not pixels["61,30"], "to row 52, in column 62 only")
+  assert_equal(#context.screen.strokes, 0, "filled, never stroked")
+  screen.clear()
+  ui_text.hline(60, 123, 19)
+  pixels, count = lit()
+  assert_equal(count, 64, "BUFFER's wave line: columns 60 to 123")
+  assert_true(pixels["60,19"] and pixels["123,19"] and not pixels["60,18"], "on row 19")
+  screen.clear()
+  ui_text.box(0, 9, 18, 9)
+  pixels, count = lit()
+  assert_equal(count, 2 * 18 + 2 * 7, "SCENES' cursor box: closed on four sides")
+  for _, corner in ipairs({"0,9", "17,9", "0,17", "17,17"}) do assert_true(pixels[corner], "corner " .. corner) end
+  assert_true(pixels["0,13"] and pixels["17,13"] and not pixels["1,13"], "its sides at 0 and 17, its inside dark")
+  assert_true(not pixels["0,8"] and not pixels["0,18"], "nothing above row 9 or below row 17")
+  screen.clear()
+  ui_text.box(10, 13, 4, 4)
+  pixels, count = lit()
+  assert_equal(count, 12, "a SEQ cell: 4 by 4, its middle 2 by 2 dark")
+  assert_true(pixels["10,13"] and pixels["13,16"] and not pixels["11,14"] and not pixels["14,13"], "x 10-13, y 13-16")
+  -- a polyline strokes through the pixels it names
+  screen.clear()
+  ui_text.polyline({{20, 15}, {21, 14}, {22, 14}, {23, 18}})
+  assert_equal(#context.screen.strokes, 1, "one stroke")
+  assert_equal(context.screen.lines[1].x1, 20.5, "on half pixels")
+  pixels = lit()
+  for _, point in ipairs({"20,15", "21,14", "22,14", "23,18"}) do assert_true(pixels[point], "through " .. point) end
+  assert_equal(context.screen.cap, "butt", "the cap set back to norns' default")
+end)
+
 -- #551: norns' font draws printable ASCII only (norns.ttf has no glyph for
 -- most accented letters), so a file name is drawn through printable
 test("printable keeps printable ASCII, writes accented letters plainly and anything else as ? (#551)", function()

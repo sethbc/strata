@@ -145,13 +145,18 @@ test("the screen stub records a path at the level it is painted with (#474)", fu
   assert_equal(rects[1].level, 2, "the rect is stroked at 2")
   assert_equal(lines[1].level, 2, "and the line with it")
   assert_equal(rects[2].level, 9, "the next path is filled at 9")
-  -- SCENES draws an empty slot's box as rect, level(2), stroke
+  -- SCENES sets level(2) after its number's level, then draws an empty
+  -- slot's box (its edges, filled: S.lib.ui_text.box, #1380)
   h.show_page("SCENES")
-  local boxes = 0
-  for _, rect in ipairs(context.screen.rects) do
-    if rect.w == 5 and rect.h == 5 and rect.filled == false then
+  local layout, boxes = h.local_value("S").lib.pages_scenes.layout, 0
+  for index = 1, 8 do
+    local column = index <= layout.rows_per_column and 1 or 2
+    local x = layout.column_x[column] + layout.box_offset
+    local y = layout.first_row_y + ((index - 1) % layout.rows_per_column) * layout.row_spacing - layout.box_size
+    local box = h.lit_box(context, x, y, layout.box_size, layout.box_size)
+    if box and not box.filled then
       boxes = boxes + 1
-      assert_equal(rect.level, 2, "an empty slot's box at x " .. rect.x .. ", y " .. rect.y)
+      assert_equal(box.level, 2, "an empty slot's box at x " .. x .. ", y " .. y)
     end
   end
   assert_equal(boxes, 8, "eight empty slots")
@@ -244,6 +249,65 @@ test("the screen stub places aligned text where a norns does (#1377)", function(
   assert_equal(stubs.text_left(entry("synth", 127, "left")), 127, "left: at x")
   assert_equal(stubs.text_left(entry("MAIN", 64, "center")), 55, "center: half the ink, 9.5, rounded up")
   assert_equal(stubs.text_left(entry(" ab", 20, "right")), 20 - 9, "a leading space is not in the move")
+end)
+
+-- Cairo's stroke (line width 1, butt caps, antialiasing off: norns'
+-- defaults for a script) as the stub models it, against what a norns drew
+-- (test/fixtures/device-screen.lua) and what cairo itself draws for
+-- diagonal polylines (#1380)
+test("the screen stub strokes as a norns' cairo does (#1380)", function()
+  local context = load_strata()
+  local device = dofile(repo_root .. "/test/fixtures/device-screen.lua")
+  local function key_set(pixels)
+    local set, count = {}, 0
+    for _, pixel in ipairs(pixels) do
+      local key = pixel[1] .. "," .. pixel[2]
+      if not set[key] then set[key], count = true, count + 1 end
+    end
+    return set, count
+  end
+  local function expected_pixels(case)
+    local lit, pixels = case.lit, {}
+    for x = lit.x1, lit.x2 do
+      for y = lit.y1, lit.y2 do
+        local edge = case.path[1] == "line" or x == lit.x1 or x == lit.x2 or y == lit.y1 or y == lit.y2
+        if edge and x >= 0 and x < 128 and y >= 0 and y < 64 then pixels[#pixels + 1] = {x, y} end
+      end
+    end
+    return pixels
+  end
+  local function same(drawn, wanted, where)
+    local drawn_set, drawn_count = key_set(drawn)
+    local wanted_set, wanted_count = key_set(wanted)
+    for key in pairs(wanted_set) do assert_true(drawn_set[key], where .. ": " .. key .. " lit") end
+    for key in pairs(drawn_set) do assert_true(wanted_set[key], where .. ": " .. key .. " dark") end
+    assert_equal(drawn_count, wanted_count, where .. ": the pixels lit")
+  end
+  for _, case in ipairs(device.strokes) do
+    screen.clear()
+    screen.level(7)
+    local path = case.path
+    if path[1] == "line" then
+      screen.move(path[2], path[3])
+      screen.line(path[4], path[5])
+    else
+      screen.rect(path[2], path[3], path[4], path[5])
+    end
+    screen.stroke()
+    assert_equal(#context.screen.strokes, 1, case.name .. ": one stroke recorded")
+    assert_equal(context.screen.strokes[1].level, 7, case.name .. ": at the level of the stroke")
+    same(context.screen.strokes[1].pixels, expected_pixels(case), case.name)
+  end
+  for _, case in ipairs(device.cairo_polylines) do
+    screen.clear()
+    if case.cap then screen.line_cap(case.cap) end
+    for index, point in ipairs(case.points) do
+      if index == 1 then screen.move(point[1], point[2]) else screen.line(point[1], point[2]) end
+    end
+    screen.stroke()
+    screen.line_cap("butt")
+    same(context.screen.strokes[1].pixels, case.lit, case.name)
+  end
 end)
 
 test("stub params support option, group, trigger, binary, file and set_action", function()

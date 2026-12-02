@@ -429,9 +429,7 @@ return function(S)
     local peaks = S.lib.waveforms.bins(slot, S.constants.WAVEFORM_POINTS)
     if not peaks then
       screen.level(LEVELS.wave_empty)
-      screen.move(0, L.wave_center)
-      screen.line(L.screen_width - 1, L.wave_center)
-      screen.stroke()
+      S.lib.ui_text.hline(0, L.screen_width - 1, L.wave_center)
       return
     end
     screen.level(LEVELS.wave)
@@ -454,9 +452,8 @@ return function(S)
       if voice_buffer_slot(voice) == slot then
         for _, n in ipairs(S.lib.slices.playing(voice)) do
           if list[n] then
-            screen.move(x_of(list[n] / total), L.span_y)
-            screen.line(math.max(x_of((list[n + 1] or total) / total) - 1, x_of(list[n] / total)), L.span_y)
-            screen.stroke()
+            S.lib.ui_text.hline(x_of(list[n] / total),
+              math.max(x_of((list[n + 1] or total) / total) - 1, x_of(list[n] / total)), L.span_y)
           end
         end
       end
@@ -477,9 +474,7 @@ return function(S)
     if not position then return end
     local L = EDITOR.layout
     screen.level(EDITOR.levels.head)
-    screen.move(x_of(position), L.wave_top)
-    screen.line(x_of(position), L.wave_bottom)
-    screen.stroke()
+    S.lib.ui_text.vline(x_of(position), L.wave_top, L.wave_bottom)
   end
 
   -- The levels of a field's label and value: the picked field (rows view)
