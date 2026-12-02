@@ -241,7 +241,7 @@ if (File.exists("/dev/full")) {
         and: { result[3].isNil } and: { result[4] == true and: { result[5] == false } and: { result[6] == 39 } and: { result[7].isNil } },
         "performance: a .part that cannot be flushed runs standard, leaves no .part and finishes alloc (got %)".format(result));
 } {
-    "performance: no /dev/full here, the flush check is skipped".postln;
+    h.notMeasured("performance: a .part that cannot be flushed runs standard, leaves no .part and finishes alloc: no /dev/full here");
 };
 result = flushRun.("flush-null", "/dev/null");
 check.(result[0] == \standard and: { result[1] == 16 } and: { result[3].isNil } and: { result[4] == true and: { result[5] == false } and: { result[6] == 39 } and: { result[7].isNil } },
@@ -310,7 +310,7 @@ readOnlyRun = { arg name, stale, settingText, meminfo = "meminfo";
 text = "tier high\nbuffer_seconds 60\nmax_grains 128\nhistory_seconds 60\nreason high: setting\n";
 fields = readOnlyRun.("high", text, "performance standard\n");
 if (fields.isNil) {
-    check.(true, "performance: (skipped: a read-only settings folder is still writable here, as root)");
+    h.notMeasured("performance: an old high active file that cannot be removed runs high, 60 s, as Lua will read it: a read-only settings folder is still writable here, as root");
 } {
     check.(fields[0] == \high and: { fields[1] == 60 } and: { fields[3] == text } and: { fields[4].isEmpty },
         "performance: an old high active file that cannot be removed runs high, 60 s, as Lua will read it (got %)".format(fields));

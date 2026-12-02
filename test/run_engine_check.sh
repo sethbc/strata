@@ -18,7 +18,8 @@
 #   test/run_engine_check_313.sh -l (the one reader of that list), each
 #   shard run by this script in a sclang of its own, one after another on
 #   the same port. Every shard runs; then one line a shard ("shard <areas>:
-#   passed in <n> s", or "failed in <n> s (exit <status>)") and the run's
+#   passed in <n> s", or "failed in <n> s (exit <status>)", each with ",
+#   <k> checks not measured" when any did not, #1375) and the run's
 #   result, which passes only when every shard passed. A signal stops the
 #   running shard (its line: "interrupted after <n> s"), then the lines of
 #   what ran and where it came ("interrupted in shard <areas>", "before the
@@ -101,6 +102,12 @@ if [ -z "${STRATA_ENGINE_CHECK_AREAS:-}" ] && [ -z "${STRATA_ENGINE_CHECK_ONE_SC
   fi
   total=0
   for shard in $shards; do total=$((total + 1)); done
+  # Each shard writes here how many of its checks did not measure (their
+  # unmeasured lines, #1375), which its summary line and the run's add up;
+  # one file, removed at the run's end
+  tally=$(mktemp "${TMPDIR:-/tmp}/strata-engine-tally.XXXXXX") || exit 2
+  trap 'rm -f -- "$tally"' EXIT
+  unmeasured_total=0
   newline='
 '
   started=0
@@ -131,7 +138,8 @@ if [ -z "${STRATA_ENGINE_CHECK_AREAS:-}" ] && [ -z "${STRATA_ENGINE_CHECK_ONE_SC
     started=$((started + 1))
     echo "--- shard $started of $total: $shard ---"
     began=$(date +%s)
-    STRATA_ENGINE_CHECK_AREAS=$shard /bin/sh "$script_dir/run_engine_check.sh" "$norns_dir" &
+    : > "$tally"
+    STRATA_ENGINE_CHECK_TALLY=$tally STRATA_ENGINE_CHECK_AREAS=$shard /bin/sh "$script_dir/run_engine_check.sh" "$norns_dir" &
     shard_pid=$!
     while [ -z "$pending" ] && shard_running "$shard_pid"; do sleep 1; done
     seconds=$(( $(date +%s) - began ))
@@ -146,8 +154,14 @@ if [ -z "${STRATA_ENGINE_CHECK_AREAS:-}" ] && [ -z "${STRATA_ENGINE_CHECK_ONE_SC
     status=0
     wait "$shard_pid" || status=$?
     previous=$shard
+    unmeasured=$(cat "$tally" 2>/dev/null) || unmeasured=
+    case $unmeasured in
+      ''|*[!0-9]*|0) unmeasured= ;;
+      1) unmeasured_total=$((unmeasured_total + 1)); unmeasured=", 1 check not measured" ;;
+      *) unmeasured_total=$((unmeasured_total + unmeasured)); unmeasured=", $unmeasured checks not measured" ;;
+    esac
     case $status in
-      0) summary="$summary${newline}shard $shard: passed in $seconds s" ;;
+      0) summary="$summary${newline}shard $shard: passed in $seconds s$unmeasured" ;;
       3)
         # its scsynth outlived the stop and may hold the port: the next
         # shard would fail on it, so none starts
@@ -159,12 +173,13 @@ if [ -z "${STRATA_ENGINE_CHECK_AREAS:-}" ] && [ -z "${STRATA_ENGINE_CHECK_ONE_SC
       *)
         failed=$((failed + 1))
         failed_shards="$failed_shards${failed_shards:+; }$shard"
-        summary="$summary${newline}shard $shard: failed in $seconds s (exit $status)"
+        summary="$summary${newline}shard $shard: failed in $seconds s (exit $status)$unmeasured"
         ;;
     esac
   done
   [ -z "$pending" ] || interrupted "after shard $previous"
   print_summary
+  [ "$unmeasured_total" -eq 0 ] || echo "checks not measured: $unmeasured_total in all (#1375)"
   if [ "$failed" -eq 0 ]; then
     echo "ENGINE CHECK PASSED: $total of $total shards"
     exit 0
@@ -356,7 +371,15 @@ fi
 
 # keep the interesting lines: class-library errors, the check results and
 # each area's time
-grep -E "^(ok |FAIL|ERROR|WARNING|\*\*\* ERROR|ENGINE CHECK|compiled|area |batch |teardown |sync )|FAILURE|alloc failed|Too many grains|Strata invariant broken|gr[e]y count error|Parse error|syntax error|not understood" "$output" || true
+grep -E "^(ok |FAIL|ERROR|WARNING|\*\*\* ERROR|ENGINE CHECK|compiled|area |batch |teardown |sync |unmeasured )|FAILURE|alloc failed|Too many grains|Strata invariant broken|gr[e]y count error|Parse error|syntax error|not understood" "$output" || true
+# A check that could not measure here (sclang too late for it, or root)
+# posts an unmeasured line (#1375): no failure, since the machine is to
+# blame, but counted here and in a full run's summary, so a check that
+# stopped measuring for good shows in every run (what to do then:
+# docs/notes/test-harness/engine-check-runner.md)
+unmeasured=$(grep -c "^unmeasured " "$output" || true)
+[ "$unmeasured" -eq 0 ] || echo "checks not measured: $unmeasured (#1375: each an unmeasured line above)"
+[ -z "${STRATA_ENGINE_CHECK_TALLY:-}" ] || echo "$unmeasured" > "$STRATA_ENGINE_CHECK_TALLY"
 
 # scsynth prints "alloc failed" when a UGen cannot get real-time memory (it
 # then outputs zeros) and "Too many grains!" when a GrainIn or GrainBuf would

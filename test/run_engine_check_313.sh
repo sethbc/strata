@@ -84,8 +84,9 @@
 # incomplete says which logs are missing. The summary counts runs by
 # class (and the incomplete ones), then for sharded runs their shards by
 # class (and the missing ones: a run's other shards show only there) and
-# names the slowest shard; the exit status is 0 only when every run
-# passed.
+# names the slowest shard, then counts the checks that did not measure
+# (their unmeasured lines, #1375: never a failure); the exit status is 0
+# only when every run passed.
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
@@ -476,6 +477,17 @@ for kind in run shard; do
   done
 done
 count() { eval "$1_$2=\$((\$1_$2 + 1))"; }
+# The checks that could not measure (#1375): each log's unmeasured lines,
+# counted up to the runner's full output (a failed log repeats them after
+# its marker), summed and listed by log in the summary; never a failure
+unmeasured_total=0
+unmeasured_logs=
+tally_unmeasured() {
+  found=$(sed '/^--- full sclang output ---$/q' "$1" 2> /dev/null | grep -c "^unmeasured " || true)
+  case $found in ''|*[!0-9]*|0) return 0 ;; esac
+  unmeasured_total=$((unmeasured_total + found))
+  unmeasured_logs="$unmeasured_logs$newline  $found in $1"
+}
 slowest=
 slowest_seconds=-1
 newline='
@@ -501,6 +513,7 @@ while [ "$run" -le "$runs" ]; do
     echo "run $run: incomplete (no finished result for $log)"
   elif [ -z "$stems$missing" ]; then
     classify "$log" "$log_dir/run-$run.status"
+    tally_unmeasured "$log"
     count run "$class"
     if [ "$class" = passed ]; then echo "run $run: passed"; else echo "run $run: $label ($detail), $log"; fi
   else
@@ -519,6 +532,7 @@ while [ "$run" -le "$runs" ]; do
         slowest="$shard in run $run"
       fi
       classify "$log" "$log_dir/run-$stem.status"
+      tally_unmeasured "$log"
       count shard total
       count shard "$class"
       if [ "$rank" -lt "$worst_rank" ]; then
@@ -564,4 +578,6 @@ fi
 [ -z "$slowest" ] || echo "slowest shard: $slowest, $slowest_seconds s"
 echo "passed $run_passed of $runs; failed $run_failed; capped $run_capped (#544); killed $run_killed; collector failure $run_collector (#211); crashed $run_crashed (#131); incomplete $run_incomplete"
 [ "$shard_total" -eq 0 ] || echo "shards: passed $shard_passed of $shard_total; failed $shard_failed; capped $shard_capped (#544); killed $shard_killed; collector failure $shard_collector (#211); crashed $shard_crashed (#131); missing $shard_missing"
+echo "checks not measured: $unmeasured_total (#1375: each an unmeasured line in its log)"
+[ -z "$unmeasured_logs" ] || echo "${unmeasured_logs#"$newline"}"
 [ "$run_passed" -eq "$runs" ]

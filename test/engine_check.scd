@@ -297,6 +297,16 @@ var check = { arg condition, message;
         ("FAIL " ++ message).postln;
     };
 };
+// A check that could not measure here (#1375: sclang too late for it in
+// every attempt, or a permission root ignores) posts "unmeasured <its
+// line>", never an ok line: it fails nothing (the machine is to blame,
+// not the engine), but run_engine_check.sh keeps and counts the lines and
+// the 3.13 classifier sums them, so a check that stopped measuring for
+// good shows in every run's summary
+var notMeasured = { arg message;
+    lastCheck = message;
+    ("unmeasured " ++ message).postln;
+};
 
 // Each engine's commands, taken when it is built: engine -> name ->
 // [the function matron's OSC would call, its path]. A second engine on the
@@ -1362,6 +1372,8 @@ runChecks = {
             longPath: scratchRoot +/+ "long.wav", textPath: scratchRoot +/+ "not-audio.wav",
             // helpers: each takes the Event first (h.check(condition, message))
             check: { arg self, condition, message; check.(condition, message) },
+            // a check that could not measure here: its unmeasured line (#1375)
+            notMeasured: { arg self, message; notMeasured.(message) },
             command: { arg self, name ... args; command.(name, *args) },
             commandTo: { arg self, target, name ... args; commandTo.(target, name, *args) },
             formatOf: { arg self, name; formatOf.(name) },
