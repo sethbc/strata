@@ -441,6 +441,12 @@ return function(S)
     engine.setSlotGain(slot - 1, M.gain(slot))
   end
 
+  -- #1391: the engine gate's global repair: every slot's gain (a
+  -- recording slot's stays the engine's, as send_gain leaves it)
+  S.register_engine_resend({name = "slot gains", fn = function()
+    for slot = 1, NUM_BUFFERS do M.send_gain(slot) end
+  end})
+
   -- The peaks of what the slot holds were read: a normalized slot's gain
   -- goes to the engine (a reload of the same file reset it to 1)
   S.lib.waveforms.on_read(function(slot)

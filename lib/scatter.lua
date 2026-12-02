@@ -65,6 +65,9 @@ return function(S)
     engine.setScatter(depth, params:get("scatter_rate"), destination_mask(), voice_mask())
   end
 
+  -- #1391: the engine gate's global repair (depth 0 while off: a release)
+  S.register_engine_resend({name = "scatter", fn = function() send() end})
+
   -- Whether scatter moves voice_idx now: on, above depth 0, a destination
   -- enabled and the voice unlocked
   function M.affects(voice_idx)

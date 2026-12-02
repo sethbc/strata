@@ -35,3 +35,7 @@ One registered voice-param record (`S.register_voice_params`, `docs/notes/lua/pa
 `M.VARIATION` holds the constants (the sets, the ranges, the chromatic mask, the reference octave). The engine side (the draws, `scaleBuffer`, `setScale`, grain quantize) is in `docs/notes/engine/variation.md`.
 
 Tests: `test/unit/variation_test.lua` (defaults and sends, interval sets, chords, the quantized freq on E3, the arc and the PARAMS menu's own delta, a fade, a CC sweep and sets after a turn, the recall's stand-down, a MIDI note after a turn, a stored freq changed behind the filter's back, the clamp at the top of the range, quantize on every voice and never on the other main params, MIDI notes, the scale globals and `setScale`, `scaleNote`, an interval change on a stopped voice, the scene round trip, the VOICE rows and layout, randomize, mutation and the faders, the record's `randomize` draws), the mutation walk in `test/unit/mutation_test.lua` and the MIDI case in `test/unit/midi_in_test.lua`.
+
+## The engine gate's resend (#1391)
+
+The record `scale` (`S.register_engine_resend`) sends `setScale` again (`send_scale`) when the engine gate finds the global bucket's count differing (`docs/notes/lua/engine-gate.md`).

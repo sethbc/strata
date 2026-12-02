@@ -23,3 +23,7 @@ Elsewhere: the engine's scatter node and its release are the modulation area's (
 ## Tests
 
 `test/unit/scatter_test.lua`: the params, their order and defaults; the message after each param and each lock change (`setScatter(0.1, 0.1, 3, 127)` on, `123` with voice 3 locked, destinations `19` with amp, depth 0 while off, each toggle's bit, a recall's locks); `affects`; the scene fields (stored, recalled, faded, a depth past 100 % refused); the silent PSET read; the depth and rate ending a randomize's undo.
+
+## The engine gate's resend (#1391)
+
+The record `scatter` (`S.register_engine_resend`) sends the whole state again (`setScatter`, depth 0 while off) when the engine gate finds the global bucket's count differing (`docs/notes/lua/engine-gate.md`).

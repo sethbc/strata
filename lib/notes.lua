@@ -1058,6 +1058,7 @@ return function(S)
   function M.resend_pool()
     engine.setNotePool(M.pool())
   end
+  S.register_engine_resend({name = "note pool", fn = function() M.resend_pool() end})
 
   -- Set the pool, a whole number clamped to 0..NOTE_POOL.max: notes.data is
   -- written first, so a write that fails sets nothing (false), as

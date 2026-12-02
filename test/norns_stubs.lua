@@ -3738,6 +3738,9 @@ function stubs.install(options)
   context.engine_losses = 0
   context.lost_engine_calls = {}
   function context.lose_engine_calls(n) context.engine_losses = n end
+  -- the next command named name (never a check) is lost at the socket
+  context.engine_loss_names = {}
+  function context.lose_engine_call(name) context.engine_loss_names[name] = (context.engine_loss_names[name] or 0) + 1 end
   local function count_command(name, args)
     local kind, voice, bucket = command_spec.command_buckets[name], args[1], command_spec.num_voices
     if kind == "none" then return end
@@ -3812,8 +3815,13 @@ function stubs.install(options)
         local problem = argument_checks[command_name](args)
         if problem then error("engine." .. command_name .. ": " .. problem, 2) end
         -- #1391: a command lost at sclang's socket reaches nothing
-        if command_name ~= "checkCommands" and context.engine_losses > 0 then
-          context.engine_losses = context.engine_losses - 1
+        local named_loss = (context.engine_loss_names[command_name] or 0) > 0
+        if command_name ~= "checkCommands" and (context.engine_losses > 0 or named_loss) then
+          if named_loss then
+            context.engine_loss_names[command_name] = context.engine_loss_names[command_name] - 1
+          else
+            context.engine_losses = context.engine_losses - 1
+          end
           table.insert(context.lost_engine_calls, { name = command_name, args = args })
           return
         end

@@ -1175,6 +1175,20 @@ test("register_voice_hit checks its record and refuses a duplicate", function()
   assert_equal(#script.registry.voice_hit, count + 1, "a hook after init")
 end)
 
+-- #1391's engine_resend: a named record with an fn, run by the engine
+-- gate's global repair; read at each use, so it stays open
+test("register_engine_resend checks its record and refuses a duplicate (#1391)", function()
+  local S = fresh_state()
+  local fn = function() end
+  local before = #S.registry.engine_resend
+  S.register_engine_resend({ name = "probe resend", fn = fn })
+  assert_equal(#S.registry.engine_resend, before + 1, "a resend is kept")
+  assert_equal(S.registry.engine_resend[before + 1].fn, fn, "with its function")
+  assert_true(refused(S.register_engine_resend, { name = "probe resend", fn = fn }), "a second probe")
+  assert_true(refused(S.register_engine_resend, { name = "no function" }), "without fn")
+  assert_true(refused(S.register_engine_resend, { name = "extra", fn = fn, other = 1 }), "an unknown field")
+end)
+
 -- 3.7's scene_applied (1d's review): a named record with an fn, run once by
 -- every apply_entries after its flag clears, read at each use, so it stays
 -- open

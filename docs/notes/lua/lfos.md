@@ -221,3 +221,7 @@ No PSET hook of the module's own: a PSET's LFO lines are read as norns reads any
 ## Cleanup
 
 Step 120: `stop_clock()` cancels the clock, nothing waits in the round robin, and every direct destination is given back (`release_direct`); the matrix's cleanup step (118) forgets the Lua ones' offsets. norns frees the engine before `cleanup()` (#461), and an engine LFO's node with it, so no `stopFastLfo` is sent, and no test asserts an engine send from the step.
+
+## The engine gate's resend (#1391)
+
+The record `engine LFOs` (`S.register_engine_resend`), when the engine gate finds the global bucket's count differing (`docs/notes/lua/engine-gate.md`): each LFO that keeps a node gets its whole `setFastLfo` again (the engine replaces a node, never stacks one) and a `syncFastLfo` to Lua's phase; every other LFO a `stopFastLfo` (a no-op where none runs), so a lost stop never leaves a node modulating with no next change to come.

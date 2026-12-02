@@ -38,3 +38,7 @@ The bypass params (`S.register_fx_params`, record `bypass`, count 2), at the end
 The engine side (the voice filter and the plain sends in each voice's stage, the returns' levels, the bypass that frees and re-creates the node) is in `docs/notes/engine/mix.md` and `docs/notes/engine/effects.md`.
 
 Tests: `test/unit/voice_mix_test.lua` (defaults and sends, the sync order, the LFO destinations, the scene round trip with the type switching at the end, the bypass params in PSETs and not in scenes, mixes and bypasses independent, the VOICE section and layout states, randomize, mutation and the faders, the record's `randomize` draws, 3.8's dry level and `delay_to_reverb`, and, for mute and solo, the sends, a stopped voice's release muted and unmuted, a start's sync, scenes, steps, randomize, and the silence hooks); the FX page's K3 and `byp` in `test/unit/pages_fx_test.lua`.
+
+## The engine gate's resend (#1391)
+
+The record `bypasses` (`S.register_engine_resend`) sends each bypass again from its param when the engine gate finds the global bucket's count differing (`docs/notes/lua/engine-gate.md`). It is registered ahead of `S.lib.fx_hold`'s `freezes` (included later): a lifted bypass re-creates its effect before the freeze is sent, and a bypassed effect (its freeze released first, design §7.3) is bypassed before its freeze's 0.

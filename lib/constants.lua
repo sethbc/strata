@@ -381,7 +381,11 @@ return {
       "noteOff", "noteExpression", "noteRegion", "syncScan"},
     buffer_commands = {"loadBuffer", "recordBuffer", "clearBuffer", "stopRecord", "saveBuffer", "saveBufferRequest",
       "analyzeBuffer"},
-    uncounted_commands = {"checkCommands", "requestSaveResult", "bindSaveResults"}},
+    uncounted_commands = {"checkCommands", "requestSaveResult", "bindSaveResults"},
+    -- global commands a repair never sends again (a clear sent late empties
+    -- what came in since): named on the console when the global bucket
+    -- differs in a span that sent one
+    one_shot_commands = {"clearDelay"}},
   -- 3.9 (design section 3, #870): the clock helper (lib/clocks.lua) cancels
   -- a stopped clock only while its wait's end is farther off than these:
   -- sleep_margin seconds before a sleep's wake (the learns' former

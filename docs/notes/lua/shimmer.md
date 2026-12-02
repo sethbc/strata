@@ -23,3 +23,7 @@ FX shows the three as its shimmer section (its ALT+K2 draws them, `docs/notes/lu
 ## Tests (`test/unit/shimmer_test.lua`)
 
 The three params (types, specs, defaults, names, places, the record) and a default send `setShimmer(0, 0, 2)` against the defs' defaults; each param sending the other two as the engine has them (interval 1 gives `args[3] == 0.5`; an LFO offset on an amount); each action noting the edit (a randomize's undo ends) before its `setShimmer` (#838); scene globals (a fade crossfades the amounts, the interval switches at its end, a scene without them filled with their defaults, one outside their ranges invalid); the LFO destinations; a bypass and its lift sending no `setShimmer`; and a source test that every `Synth(\strataDelay`, `Synth(\strataReverb` and `Synth(\strataReverbFDN` in the engine and the engine check passes `\shiftL` and `\shiftR` (`docs/notes/engine/shimmer.md`).
+
+## The engine gate's resend (#1391)
+
+The record `shimmer` (`S.register_engine_resend`) sends `setShimmer` again from the params when the engine gate finds the global bucket's count differing (`docs/notes/lua/engine-gate.md`).
