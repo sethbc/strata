@@ -1455,26 +1455,52 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
     var load = { command.(\loadBuffer, slot, path, 0) };
     var takeOver = { engine.recordSynths[slot].isNil and: { engine.areaState[\record][\takes][slot].isNil } };
     var pollHas = { arg name, value; h.pollValues(name).any({ arg each; (each - value).abs < 0.5 }) };
+    // Whether the operation gave up itself (\all: a give-up since before,
+    // the last line its own: words, then the reply it waited for) or not at
+    // all (\once), so no check passes on another wait's give-up
+    var ownGiveUp = { arg mode, before, words, reply = '/synced';
+        if (mode == \all) {
+            (lost.value[\count] > before) and: { lost.value[\line].beginsWith("strata: " ++ words) }
+                and: { lost.value[\line].contains(": no " ++ reply ++ " from the server") }
+        } { lost.value[\count] == before }
+    };
     var lostBefore, dropped, ok, elapsed, start, count, frames;
 
     h.writeTestFile(path, rate, (rate * 0.25).asInteger, [0.5, -0.25]);
     engine.tryPerform(\syncGiveUpSeconds_, bound);
 
-    // A load: its sync after both reads
+    // A load: its sync after both reads. \all fails the load through its
+    // report (bufferLoadFailed, the slot emptied), never a slot announced
+    // with audio the server may not have read
     [\once, \all].do({ arg mode;
+        var number, failed;
         command.(\clearBuffer, slot); h.waitFor({ engine.bufferFrames[slot] == 0 }, 2);
         lostBefore = lost.value[\count];
         start = Main.elapsedTime;
-        dropped = withholding.('/synced', aboveNow.value, mode, { load.value; ok = h.waitFor(loaded, bound + 2) });
+        dropped = withholding.('/synced', aboveNow.value, mode, {
+            load.value;
+            number = engine.bufferLoads[slot];
+            failed = { pollHas.(\bufferLoadFailed, engine.bufferLoadFailedValue(slot, number, true)) };
+            ok = if (mode == \once) { h.waitFor(loaded, bound + 2) } {
+                h.waitFor(failed, engine.fileSyncSeconds((rate * 0.25).asInteger, rate) + 2)
+                    and: { engine.bufferFrames[slot] == 0 }
+            };
+        });
         elapsed = Main.elapsedTime - start;
-        check.(ok and: { dropped >= 1 } and: { if (mode == \all) { lost.value[\count] == (lostBefore + 1) } { lost.value[\count] == lostBefore } },
-            "lifecycle: a load whose /synced is withheld (%) takes effect within its bound (#1352; in place %, % replies dropped, % s, lost replies % -> %: %)"
-                .format(mode, ok, dropped, elapsed.round(0.01), lostBefore, lost.value[\count], lost.value[\line]));
-        h.waitFor(loaded, 5);
+        check.(ok and: { dropped >= 1 } and: { ownGiveUp.(mode, lostBefore, "buffer %'s load".format(slot + 1)) },
+            "lifecycle: a load whose /synced is withheld (%) % within its bound (#1352; % %, % replies dropped, % s, lost replies % -> %: %)"
+                .format(mode, if (mode == \once) { "takes effect" } { "fails through bufferLoadFailed" },
+                    if (mode == \once) { "in place" } { "failed, emptied" }, ok, dropped, elapsed.round(0.01),
+                    lostBefore, lost.value[\count], lost.value[\line]));
+        if (mode == \once) { h.waitFor(loaded, 5) };
     });
 
     // A save: its sync after the server's temporary writes. \all fails the
-    // save through its report (bufferSaveResult), never a half-read file
+    // save through its report (bufferSaveResult), never a half-read file.
+    // On the slot loaded again with nothing withheld (the failed load
+    // left it empty); the analyses below use it too
+    load.value;
+    check.(h.waitFor(loaded, 5), "lifecycle: the slot loads again for the save and analysis checks (#1352)");
     [\once, \all].do({ arg mode;
         var save, value;
         File.delete(savePath);
@@ -1538,6 +1564,24 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
                 .format(mode, ok, dropped, engine.bufferFrames[slot], frames, lost.value[\line]));
         h.waitFor(takeOver, 5);
     });
+
+    // A playable recording into an empty slot with every overview read
+    // withheld: its refresh (every 0.5 s) is skipped while the last read
+    // still waits, so at most one refresh read is open at once (the take's
+    // end adds its own), never one a refresh for the whole bound
+    {
+        var most = 0, open = { responders.('/b_setn') - respondersBefore[1] };
+        command.(\clearBuffer, slot); h.waitFor({ engine.bufferFrames[slot] == 0 }, 2);
+        dropped = withholding.('/b_setn', peakBuffer, \all, {
+            command.(\recordBuffer, slot, 3.0, 1.0, 0.5, 0, 0, 0, 0);
+            ok = h.waitFor({ most = max(most, open.value); takeOver.value and: { engine.bufferFrames[slot] > 0 } },
+                3.0 + (2 * bound) + 3);
+        });
+        check.(ok and: { dropped >= 1 } and: { most <= 2 },
+            "lifecycle: a playable take's refresh with every overview read withheld keeps at most one refresh read open (#1352; ended %, % replies dropped, at most % reads open)"
+                .format(ok, dropped, most));
+        h.waitFor(takeOver, 5);
+    }.value;
 
     // A replace recording stopped: its frame count's /c_get (recordSynthFreed)
     [\once, \all].do({ arg mode;

@@ -571,10 +571,11 @@
             };
             fork({
                 // answered once both reads are done (after any /fail). A
-                // give-up goes on (#1352): the server runs the reads in
-                // order, so they are done or soon will be
-                this.areaCall(\strataSync, "buffer %'s load".format(index + 1), "going on",
-                    this.fileSyncSeconds(frames, sampleRate));
+                // give-up fails the load through its report (#1352): the
+                // reads may still be queued, so the slot is emptied and Lua
+                // told, never announced with audio it may not hold
+                var bound = this.fileSyncSeconds(frames, sampleRate);
+                var synced = this.areaCall(\strataSync, "buffer %'s load".format(index + 1), "the load fails", bound);
                 failWatcher.free;
                 this.areaCall(\removeLoadSnapshot, snapshot);
                 // nothing more once the engine is past its stop (#1352): the
@@ -582,13 +583,15 @@
                 // engine may hold the server's buffers by then (a freed
                 // Buffer's nil bufnum goes out as buffer 0). The slot change
                 // free's stop makes (stopBuffers) fails the guard below too
-                if (readFailed and: { this.pastStop.not }) {
-                    this.areaCall(\reportFailedLoadRead, index, load, change, "the server could not read sound file " ++ path);
+                if ((readFailed or: { synced.not }) and: { this.pastStop.not }) {
+                    this.areaCall(\reportFailedLoadRead, index, load, change, if (readFailed) {
+                        "the server could not read sound file " ++ path
+                    } { "the server did not answer the reads of sound file % within % s".format(path, bound.round(0.01)) });
                 } {
                     // the file's rate goes to the peaks file and becomes the
                     // slot's with its frames, so the slot is never at the
                     // file's rate with 0 frames (#946)
-                    if ((slotChanges[index] == change) and: { this.pastStop.not }) {
+                    if (synced and: { slotChanges[index] == change } and: { this.pastStop.not }) {
                         this.storeSlotPeaks(index, peaks);
                         this.areaCall(\writeSlotPeaks, index, frames, {
                             bufferSampleRates[index] = sampleRate;
