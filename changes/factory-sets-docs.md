@@ -1,0 +1,2 @@
+### Added
+- A test checks every factory set the repository ships (`test/unit/factory_sets_test.lua`): each loads clean on the standard and the high tier and keeps the sets' rules, all their audio together stays under 8 MB, and the first-run set has no audio and turns the scene sequencer on. With no `factory/` folder yet it runs over zero sets and says so; it also breaks the tool's fixture set once a rule to prove the rule checker catches each.
