@@ -1738,7 +1738,25 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
                         .format(pending, freeSeconds.round(0.01), ended, responders.('/synced'), respondersBefore[0]));
             });
         } {
-            built !? { h.freeEngine(built) };
+            // #1365: the engine freed while a take runs. The record synth's
+            // /n_end reaches its onFree (recordSynthFreed) after the free
+            // has released the record area's buses: nothing may raise
+            // there (an error from that responder is an ERROR line in the
+            // run, which fails it), and the same method called again on
+            // the freed engine raises nothing either
+            built !? {
+                var recordOn = built.commands.detect({ arg each; each.name == \recordBuffer }).oscdef.func;
+                var take, armed, raised;
+                recordOn.value(['/command/recordBuffer', 0, 2.0, 1.0, 0.0, 0, 0.0, 0, 0.0, -1]);
+                armed = h.waitFor({ built.areaState[\record][\takes][0] !? { arg each; each[\started] } ? false }, 3);
+                take = built.areaState[\record][\takes][0];
+                h.freeEngine(built);
+                h.waitFor({ false }, 0.5);  // the record synth's /n_end
+                raised = take !? { try { built.recordSynthFreed(0, take); nil } { arg error; error.errorString } };
+                check.(armed and: { take.notNil } and: { raised.isNil },
+                    "lifecycle: an engine freed while a take runs raises nothing when the take's synth ends after the free (#1365; armed %, raised %)"
+                        .format(armed, raised));
+            };
         };
         h.waitFor({ false }, 0.2);
         freeContext.(target);
