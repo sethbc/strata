@@ -208,7 +208,7 @@ return {
     set_voice(2, "ratio", 1.5)     -- sum and difference tones on the harmonic series
     set_voice(2, "mod", 0.15)
     set_voice(2, "brightness", 0.35)
-    level(2, 0.55, 0.3, 3, 5)
+    level(2, 0.7, 0.3, 3, 5)
     grains(2, 0.15, 15, 0.3)
     filter(2, 5000, 0.5, 0)
     sequencer(2, GATE.accent, DIVISION.eighth)
@@ -315,7 +315,7 @@ return {
     set_voice(6, "type", TYPE.sub)
     tone(6, 73.4)                  -- D2
     set_voice(6, "drift", 0.01)
-    level(6, 0.28, nil, 6, 10)     -- a slow swell in; at 0.35 the meter saw the limiter work
+    level(6, 0.24, nil, 6, 10)     -- a slow swell in; at 0.35, and once in three runs at 0.28, the meter saw the limiter work
     grains(6, 0.2, 10, 0.2)
     filter(6, 5000, 0.5, 0)
     sequencer(6, GATE.pulse, DIVISION.sixteenth)  -- the defaults: no steps
@@ -326,7 +326,7 @@ return {
     set_voice(7, "noise", 0.4)
     set_voice(7, "mod1", 0.05)
     set_voice(7, "mod2", 0.08)
-    level(7, 0.27, 0, 4, 8)
+    level(7, 0.25, 0, 4, 8)
     grains(7, 0.1, 20, 0.4)
     filter(7, 1500, 0.2, 0.5)
     sequencer(7, GATE.pulse, DIVISION.sixteenth)  -- the defaults: no steps
