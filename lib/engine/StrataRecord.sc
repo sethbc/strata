@@ -67,7 +67,7 @@
         state[\preMasterBus] = Bus.audio(server, 2);
         // Per slot: the recording in progress or waiting to start (an Event, or nil)
         state[\takes] = Array.newClear(numBuffers);
-        state[\peakWrites] = (reports: 0, refreshes: 0, unchanged: 0, held: 0);
+        state[\peakWrites] = (reports: 0, refreshes: 0, unchanged: 0, held: 0, waiting: 0);
     }
 
     addRecordDefs {
@@ -657,17 +657,23 @@
         SystemClock.sched(this.peakRefreshSeconds, {
             var now = thisThread.seconds;
             if (state[\takes][index] === take) {
-                this.areaCall(\readSlotPeaks, index, this.waveformPoints, {
-                    if (state[\takes][index] === take) {
-                        case
-                        { this.peaksUnchanged(index, bufferFrames[index]) } { counters[\unchanged] = counters[\unchanged] + 1 }
-                        { (now - take[\peaksWrittenAt]) < (this.peakWriteSeconds - 1e-6) } { counters[\held] = counters[\held] + 1 }
-                        {
-                            take[\peaksWrittenAt] = now;
-                            this.areaCall(\writeRecordPeaks, index, bufferFrames[index], nil)
+                // skipped while the last read still waits (#1352: a read
+                // the server does not answer waits its bound, ten refreshes)
+                if (take[\peakRead] == true) { counters[\waiting] = counters[\waiting] + 1 } {
+                    take[\peakRead] = true;
+                    this.areaCall(\readSlotPeaks, index, this.waveformPoints, {
+                        take[\peakRead] = false;
+                        if (state[\takes][index] === take) {
+                            case
+                            { this.peaksUnchanged(index, bufferFrames[index]) } { counters[\unchanged] = counters[\unchanged] + 1 }
+                            { (now - take[\peaksWrittenAt]) < (this.peakWriteSeconds - 1e-6) } { counters[\held] = counters[\held] + 1 }
+                            {
+                                take[\peaksWrittenAt] = now;
+                                this.areaCall(\writeRecordPeaks, index, bufferFrames[index], nil)
+                            };
                         };
-                    };
-                });
+                    });
+                };
                 this.peakRefreshSeconds
             }
         });
