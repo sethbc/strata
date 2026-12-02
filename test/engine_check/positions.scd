@@ -529,7 +529,7 @@ checkGapReaders = {
         command.(\noteOn, noteVoice, 1, 60.0, 220.0, 1.0, 1.0);
         frames
     };
-    var measure = { arg name, framesAtStart, inGap;
+    var measure = { arg name, framesAtStart, inGap, into;
         var early, late;
         engine.buffersR[otherSlot].fill(0, engine.bufferFrames[otherSlot], 1);
         h.awaitSync;
@@ -537,13 +537,13 @@ checkGapReaders = {
         early = [level.value, noteLevel.value];
         0.45.wait;
         late = [level.value, noteLevel.value];
-        results.add([name, framesAtStart, inGap, early, late]);
+        (into ? results).add([name, framesAtStart, inGap, early, late]);
         command.(\noteOff, noteVoice, 1, 1);
         command.(\setGrainSource, voice, slot + 1);
         command.(\setGrainSource, noteVoice, slot + 1);
         h.awaitSync;
     };
-    var frames, inGap;
+    var frames, inGap, regate = List.new, old, fresh;
     h.writeTestFile(gapPath, server.sampleRate, gapFrames, [0, 1]);
     [voice, noteVoice].do({ arg which;
         setGrainOf.(which, \posSpread, 0, \panSpread, 0, \panJitter, 0, \bufPos, 0, \bufScan, 1, \loopStart, 0,
@@ -584,6 +584,29 @@ checkGapReaders = {
     h.awaitTake(otherSlot, nil, 5 + gapSeconds);
     measure.(\take, frames, nil);
 
+    // A voiceOn inside a gap while the own slot reader still releases: the
+    // releasing reader (live before the gap, so it holds the last length,
+    // 0.5 s) is not re-gated but fades, and a new reader starts and waits
+    // like any reader started in a gap (gateVoice). The voice reads
+    // otherSlot (0.5 s), stops, the slot is cleared, the voice starts again
+    // within its release; 0.6 s later (past a pass at the old length) a load
+    // gives the length. The own level only: noteVoice plays nothing here
+    command.(\setGrainSource, voice, otherSlot + 1);
+    h.awaitSync;
+    0.05.wait;
+    command.(\voiceOff, voice);
+    command.(\clearBuffer, otherSlot);
+    old = engine.releasingSynths[voice][grainKey];
+    frames = engine.bufferFrames[otherSlot];
+    command.(\voiceOn, voice, 200.0, 0.5, 0.0, 0.04, 200.0, 1.0);
+    fresh = old.notNil and: { engine.synths[grainKey].notNil } and: { engine.synths[grainKey] !== old }
+        and: { engine.fadingSynths[voice].includes(old) };
+    h.awaitSync;
+    0.6.wait;
+    command.(\loadBuffer, otherSlot, gapPath, 0);
+    h.awaitLoad(otherSlot);
+    measure.(\regate, frames, nil, regate);
+
     noteProbe.free; noteLevelBus.free;
     command.(\setSlotGain, slot, 1.0);
     command.(\voiceOff, noteVoice);
@@ -596,6 +619,10 @@ checkGapReaders = {
     }) and: { results.size == 3 },
         "positions: a one-shot reader started while its slot reads 0 s waits for the length, then plays one pass (#1379) ([gap, frames at the start, levels in the gap, [own, extra] 0.25 s and 0.7 s after the length]: %)"
             .format(results.asArray));
+    check.(fresh and: { regate.size == 1 } and: { regate[0][1] == 0 } and: { regate[0][3][0] > 0.01 }
+        and: { regate[0][4][0] < 1e-4 },
+        "positions: a voice started again inside its slot's gap fades its releasing slot reader and starts a new one, which waits for the length (#1379) (a new reader, the old one fading: %; [gap, frames at the start, levels in the gap, [own, extra] 0.25 s and 0.7 s after the length]: %)"
+            .format(fresh, regate.asArray));
 };
 
 // (the switch check above left the voice on the empty otherSlot: back to the

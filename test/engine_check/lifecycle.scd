@@ -880,7 +880,10 @@ check.((synthNames.(context.xg).size == (before - 3)) and: { engine.releasingSyn
 command.(\voiceOn, 5, 200.0, 0.25, 0.0, 0.1, 10.0, 1.0); h.awaitSync;
 check.(synthNames.(context.xg).size == before, "the voice starts again after a same-block note");
 
-// A buffer-sourced voice (a grain and a mod synth, no voice synth) re-gates too
+// A buffer-sourced voice (a grain and a mod synth, no voice synth) re-gates too,
+// its slot holding audio (#1379: a releasing reader of a slot that reads 0 s
+// fades and a new one starts, positions' check)
+command.(\loadBuffer, 3, stereoPath, 0); h.awaitLoad(3);
 oldTrio = voiceTrio.(6);
 command.(\voiceOff, 6); h.awaitSync;
 command.(\voiceOn, 6, 100.0, 0.25, 0.0, 0.3, 10.0, 1.0); h.awaitSync;

@@ -419,7 +419,8 @@ var checkVanishedFileLoad = { arg stereoPath, monoPath;
 // bufFrames 0 at once and waits for them as for a running voice, so the
 // tail never clicks, and they never take the new take's length (their tail
 // would replay it); voiceOn re-gates a releasing one with the slot as it is
-// then. Called from checkBufferFades inside its lengthened fade wait (voice 1
+// then, unless the slot reads 0 s (it fades and a new one starts, #1379).
+// Called from checkBufferFades inside its lengthened fade wait (voice 1
 // reads slot 2).
 var checkReleasingGrainFades = { arg stereoPath, monoPath;
     var grainKey = engine.grainKey(1), grain, steadyLevel, cutStep, stepBus, stepProbe, peakBus, peakProbe;
@@ -446,7 +447,12 @@ var checkReleasingGrainFades = { arg stereoPath, monoPath;
             cutStep.round(0.000001), steadyLevel.round(0.0001)));
     stepProbe.free; peakProbe.free; stepBus.free; peakBus.free;
     restart.value;
-    check.(engine.synths[grainKey] === grain, "voiceOn in the release re-gates that grain synth");
+    // the cleared slot reads 0 s: voiceOn fades the releasing reader (it holds
+    // the old length) and starts one that waits for a length (#1379)
+    check.((engine.synths[grainKey] !== grain) and: { engine.synths[grainKey].notNil }
+        and: { engine.fadingSynths[1].includes(grain) },
+        "voiceOn in the release, with the slot cleared, fades that grain synth and starts a new one (#1379)");
+    grain = engine.synths[grainKey];
     // a load inside the release: faded at once, read after the fade, never taken by the tail
     command.(\loadBuffer, 2, stereoPath, 0); h.awaitLoad(2);
     command.(\voiceOff, 1);

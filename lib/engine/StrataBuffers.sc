@@ -238,7 +238,8 @@
     // switch) only ever takes bufFrames 0: it fades out (hasAudio) before
     // the slot is zeroed or overwritten, never replays the new take in its
     // tail, and keeps its rate. voiceOn re-gates a releasing one with the
-    // slot as it is then (gateVoice). The seconds sent are the slot's
+    // slot as it is then (gateVoice), unless the slot reads 0 s: then it
+    // fades and a new reader starts (#1379). The seconds sent are the slot's
     // announced ones from now on, which the periodic poll repeats.
     bufferChanged { arg index;
         var live = this.slotLiveReaders(index), seconds;
