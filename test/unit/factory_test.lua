@@ -485,9 +485,27 @@ local function stored_entries(context)
   return entries
 end
 
+-- #1385 (the ruling): with every backup name taken by a file the load
+-- still completes: the oldest backup gives way (the names after it one
+-- down, the live scenes as .bak.9), with one flash
+test("with every backup name taken by a file a factory load drops the oldest backup and completes (#1385)", function()
+  local context, S = session()
+  scramble_state(5); S.lib.scenes.save(2)
+  local path = live_scenes(context)
+  local function backup(number) return path .. ".bak" .. (number > 1 and ("." .. number) or "") end
+  for number = 1, S.lib.data_files.DATA_FILES.backups do write_text(backup(number), "older scenes " .. number) end
+  local live_bytes = file_text(path)
+  assert_true(factory().load("dusk")); run_load(context)
+  assert_equal(file_text(backup(9)), live_bytes, "the scenes in no PSET kept as .bak.9")
+  for number = 1, 8 do assert_equal(file_text(backup(number)), "older scenes " .. (number + 1), "the rest one down") end
+  assert_equal(S.scenes[1].name, "dusk", "the set's scenes taken")
+  assert_equal(marked(context), 1, "the load marked whole")
+  assert_equal(S.lib.ui_flash.text("hints"), S.lib.scenes.PSET_SCENES.gave_way, "one flash says a backup gave way")
+end)
+
 -- The ruling: the settings are stored before the backup (the fact file's
 -- order), so a refused backup leaves the installed files' records, and
--- nothing else of the player's changes
+-- nothing else of the player's changes. Nine folders: no file can give way
 test("a backup that cannot be made stops the load", function()
   local context, S = session()
   scramble_state(5); S.lib.scenes.save(2)
@@ -498,7 +516,7 @@ test("a backup that cannot be made stops the load", function()
   local entries_before = stored_entries(context)
   local path = live_scenes(context)
   for number = 1, S.lib.data_files.DATA_FILES.backups do
-    write_text(path .. ".bak" .. (number > 1 and ("." .. number) or ""), "taken")
+    os.execute("mkdir -p " .. shell_quote(path .. ".bak" .. (number > 1 and ("." .. number) or "")))
   end
   local live_bytes, scenes_text = file_text(path), S.lib.data_files.encode(S.scenes)
   local values = {}

@@ -14,7 +14,9 @@
 --   read(path)           the value of the file at path; nil and "missing";
 --                        or nil, "unreadable" and why
 --   read_text(path)      a file's bytes, or nil
---   set_aside(path, s)   rename path to its first free backup name
+--   set_aside(path, s)   rename path to its first free backup name (a
+--                        load's backup of the live scenes: one backup gives
+--                        way when every name is taken, #1385)
 --   problems()           the files with a problem this session, as read,
 --                        set_aside and write found them (3.9, #895), for
 --                        SETUP's rows
@@ -491,16 +493,102 @@ return function(S)
 
   -- A POSIX rename to the same name checks the directory entry without
   -- opening it or following a symbolic link. Only ENOENT is a free name.
+  local function name_is_free(name)
+    local occupied, problem, errno = os.rename(name, name)
+    if occupied then return false end
+    if errno == ENOENT then return true end
+    return nil, problem
+  end
+  local ALL_TAKEN = "every backup name is taken"
   local function free_backup_name(path, suffix)
     for number = 1, DATA_FILES.backups do
       local candidate = backup_name(path, suffix, number)
-      local occupied, problem, errno = os.rename(candidate, candidate)
-      if not occupied then
-        if errno == ENOENT then return candidate end
-        return nil, problem
+      local free, problem = name_is_free(candidate)
+      if free then return candidate end
+      if free == nil then return nil, problem end
+    end
+    return nil, ALL_TAKEN
+  end
+
+  -- #1385: when every name is taken, a set-aside that may give way drops
+  -- one backup. Whether name is a file that can be read (a folder, a link
+  -- to nothing or a file that cannot be opened is no candidate: it keeps
+  -- its name)
+  local function readable_file(name)
+    local file = io.open(name, "rb")
+    if not file then return false end
+    local _, problem = file:read(1)  -- a folder opens, then reads with an error
+    file:close()
+    return problem == nil
+  end
+
+  -- Whether two readable files hold the same bytes: the sizes first, then
+  -- the bytes in chunks, so no whole file is held
+  local COMPARE_CHUNK_BYTES = 64 * 1024
+  local function same_bytes(first_name, second_name)
+    local first, second = io.open(first_name, "rb"), io.open(second_name, "rb")
+    local same = first ~= nil and second ~= nil and first:seek("end") == second:seek("end")
+      and first:seek("set", 0) == 0 and second:seek("set", 0) == 0
+    while same do
+      local a, b = first:read(COMPARE_CHUNK_BYTES), second:read(COMPARE_CHUNK_BYTES)
+      if a ~= b then same = false elseif a == nil then break end
+    end
+    if first then first:close() end
+    if second then second:close() end
+    return same
+  end
+
+  -- The backup that gives way, its number and why: the oldest (lowest
+  -- number, the names filling in order) that holds the same bytes as a
+  -- later backup or as path ("copy": nothing is lost), else the oldest
+  -- readable file ("oldest"); nil when no name holds a readable file
+  local function backup_to_give_way(path, names)
+    local readable = {}
+    for number, name in ipairs(names) do readable[number] = readable_file(name) end
+    for number = 1, #names do
+      if readable[number] then
+        if same_bytes(names[number], path) then return number, "copy" end
+        for later = number + 1, #names do
+          if readable[later] and same_bytes(names[number], names[later]) then return number, "copy" end
+        end
       end
     end
-    return nil, "every backup name is taken"
+    for number = 1, #names do
+      if readable[number] then return number, "oldest" end
+    end
+    return nil
+  end
+
+  -- Move path to the newest name, dropping names[victim]: path first to
+  -- the temporary <file><suffix>.part (a failure leaves all as it was),
+  -- then each later name down one (the first rename replaces the victim,
+  -- the only file lost), then the temporary to the newest name. A later
+  -- step that fails puts the temporary in the name just freed; the name it
+  -- landed under, or nil and why (path back in place where it can be)
+  local function give_way(path, names, victim)
+    local temporary = names[1] .. ".part"
+    local free, problem = name_is_free(temporary)
+    if not free then return nil, problem or (temporary .. " is in the way") end
+    local moved, move_problem = os.rename(path, temporary)
+    if not moved then return nil, tostring(move_problem) end
+    local landing = victim
+    for number = victim, #names - 1 do
+      local shifted, shift_problem = os.rename(names[number + 1], names[number])
+      if not shifted then
+        if number == victim then
+          os.rename(temporary, path)  -- nothing dropped: all as it was
+          return nil, tostring(shift_problem)
+        end
+        break  -- names[number] is free (it moved down a step ago)
+      end
+      landing = number + 1
+    end
+    local landed, land_problem = os.rename(temporary, names[landing])
+    if not landed then
+      os.rename(temporary, path)
+      return nil, tostring(land_problem)
+    end
+    return names[landing]
   end
 
   -- Move path out of the way, to its first free backup name: that name, or
@@ -518,8 +606,25 @@ return function(S)
     record.backup = backup
   end
 
-  function M.set_aside(path, suffix)
+  -- may_give_way (#1385, a load's backup of the live scenes): with every
+  -- name taken, one backup gives way (backup_to_give_way, give_way), and a
+  -- third value says which: {name = <its name>, reason = "copy" or "oldest"}
+  function M.set_aside(path, suffix, may_give_way)
     local backup, problem = free_backup_name(path, suffix)
+    if not backup and may_give_way and problem == ALL_TAKEN then
+      local names = {}
+      for number = 1, DATA_FILES.backups do names[number] = backup_name(path, suffix, number) end
+      local victim, reason = backup_to_give_way(path, names)
+      if victim then
+        local landed, give_way_problem = give_way(path, names, victim)
+        if not landed then
+          note_set_aside(path, nil)
+          return nil, give_way_problem
+        end
+        note_set_aside(path, landed)
+        return landed, nil, {name = names[victim], reason = reason}
+      end
+    end
     if not backup then
       note_set_aside(path, nil)
       return nil, problem

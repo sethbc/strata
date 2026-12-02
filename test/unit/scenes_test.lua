@@ -4795,6 +4795,55 @@ test("with no backup name free the live scenes stay", function()
   end
 end)
 
+-- #1385 (the ruling): with every name taken by a file the load still
+-- completes; the oldest backup gives way (data_files_test.lua holds the
+-- copy case), with one line and one flash. A move of the live file that
+-- fails leaves all nine and refuses the load as before
+test("with every backup name taken by a file a PSET load drops the oldest backup and says so (#1385)", function()
+  for _, case in ipairs({ "the oldest gives way", "the move fails" }) do
+    local context, S = pset_session()
+    local pset_1, base_1, side_1 = pset_files(context, 1)
+    local live = live_scenes_path(context)
+    scramble_state(17); S.lib.scenes.save(1)
+    params:write(pset_1)
+    scramble_state(18); S.lib.scenes.save(2)
+    local function backup(number) return live .. ".bak" .. (number > 1 and ("." .. number) or "") end
+    for number = 1, 9 do h.write_text(backup(number), "older scenes " .. number) end
+    local unsaved_text = h.file_text(live)
+    local real_rename = os.rename
+    if case == "the move fails" then
+      os.rename = function(from, to)
+        if to == live .. ".bak.part" then return nil, "refused" end
+        return real_rename(from, to)
+      end
+    end
+    local before = S.lib.data_files.encode(S.scenes)
+    local ok, failure = pcall(params.read, params, pset_1)
+    os.rename = real_rename
+    assert_true(ok, tostring(failure))
+    if case == "the oldest gives way" then
+      assert_equal(h.file_text(backup(9)), unsaved_text, case .. ": the scenes in no PSET kept as .bak.9")
+      for number = 1, 8 do
+        assert_equal(h.file_text(backup(number)), "older scenes " .. (number + 1), case .. ": the rest one down")
+      end
+      assert_equal(#lines_holding(context, "scenes in no PSET kept as " .. backup(9) .. "; the oldest backup, "
+        .. backup(1) .. ", gave way"), 1, case .. ": one line")
+      assert_equal(S.lib.ui_flash.text("hints"), S.lib.scenes.PSET_SCENES.gave_way, case .. ": one flash")
+      assert_equal(S.scene_file.pset, base_1, case .. ": then PSET 1's scenes")
+      assert_true(not S.scenes[2].populated, case .. ": taken")
+    else
+      for number = 1, 9 do
+        assert_equal(h.file_text(backup(number)), "older scenes " .. number, case .. ": all nine as they were")
+      end
+      assert_equal(S.lib.data_files.encode(S.scenes), before, case .. ": the live scenes stay")
+      assert_equal(h.file_text(live), unsaved_text, case .. ": and their file")
+      assert_equal(#lines_holding(context, "scenes from " .. side_1
+        .. " not loaded: the scenes in no PSET could not be kept (refused)"), 1, case .. ": one line")
+      assert_equal(S.lib.ui_flash.text("hints"), S.lib.scenes.PSET_SCENES.refused, case .. ": the refusal's flash")
+    end
+  end
+end)
+
 test("a silent PSET read takes the PSET's scenes and prints no scenes loaded line", function()
   local context, S = pset_session()
   local pset_1, _, side_1 = pset_files(context, 1)

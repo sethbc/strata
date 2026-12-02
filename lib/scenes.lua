@@ -1524,8 +1524,10 @@ return function(S)
   -- and 35): each PSET's sixteen scenes in <path_base>.scenes.data, through
   -- S.lib.side_files (the live file keeps its own writer above). The spec's
   -- floor is its version: exactly the build's format (10) loads. refused: the hint row's
-  -- flash when a PSET's scenes cannot be taken (the live ones stay)
-  local PSET_SCENES = {side_suffix = ".scenes.data", backup_suffix = ".bak", refused = "pset scenes not loaded"}
+  -- flash when a PSET's scenes cannot be taken (the live ones stay);
+  -- gave_way: the flash when a backup gave way to the live scenes' (#1385)
+  local PSET_SCENES = {side_suffix = ".scenes.data", backup_suffix = ".bak", refused = "pset scenes not loaded",
+    gave_way = "old scenes backup removed"}
   M.PSET_SCENES = PSET_SCENES
 
   -- The live file written again when this session may (its pset field
@@ -1554,8 +1556,10 @@ return function(S)
   -- Before a PSET load replaces them: live scenes no PSET holds (no mark,
   -- or a stale one, which is cleared) that hold anything (a populated or
   -- named slot) are written to the live file, which is then set aside as a
-  -- backup (scenes.data.bak, ...). True when nothing needed keeping or it
-  -- was kept; else false and why
+  -- backup (scenes.data.bak, ...). With every backup name taken one backup
+  -- gives way (#1385: a copy of another kept file, else the oldest; one
+  -- line and one flash), so a full set of names never refuses a load.
+  -- True when nothing needed keeping or it was kept; else false and why
   local function back_up_live(snapshot)
     if mark_holds_live(snapshot) then return true end
     S.scene_file.pset = nil
@@ -1566,9 +1570,15 @@ return function(S)
     if not holds then return true end
     local saved, detail = M.autosave()
     if not saved then return false, tostring(detail or "the live scenes file is not written in this session") end
-    local backup, why = S.lib.data_files.set_aside(scene_data_file, PSET_SCENES.backup_suffix)
+    local backup, why, gave_way = S.lib.data_files.set_aside(scene_data_file, PSET_SCENES.backup_suffix, true)
     if not backup then return false, tostring(why) end
-    print("scenes in no PSET kept as " .. backup)
+    if gave_way then
+      print("scenes in no PSET kept as " .. backup .. "; the " .. (gave_way.reason == "copy" and "copied" or "oldest")
+        .. " backup, " .. gave_way.name .. ", gave way")
+      S.lib.ui_flash.start("hints", PSET_SCENES.gave_way, SCENE_LOAD.start_flash_seconds)
+    else
+      print("scenes in no PSET kept as " .. backup)
+    end
     return true
   end
   -- 3.8 (4d): a factory set's load keeps the live scenes so first (step 3
