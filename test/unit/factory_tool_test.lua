@@ -1019,6 +1019,44 @@ test("rules: nine scenes, a 13-character name, five extra notes, a 17 s file, a 
   end
 end)
 
+test("rules: a scene that can sound only with something plugged in fails, naming the scene (#1360)", function()
+  -- the fixture's scene 1 plays voice 1's synth alone (voice 2 stopped)
+  local verify, constants = tool("verify"), nil
+  with_session({tier = "standard"}, function(s) constants = s.S.constants end)
+  local input, reads = constants.SOURCE_INPUT, function(voice) return constants.SOURCE_VOICE_FIRST + voice - 1 end
+  local cases = {
+    {name = "muted", change = function(v) v[1].values.mute = 1 end},
+    {name = "silent-amp", change = function(v) v[1].values.amp = 0 end},
+    {name = "empty-slot", change = function(v) v[1].source = constants.SOURCE_SYNTH + 2 end},  -- slot 2: the set fills none
+    {name = "input", change = function(v) v[1].source = input end},
+    {name = "reads-input", change = function(v)
+      v[1].source = input
+      v[2].active, v[2].source = true, reads(1)
+    end},
+    {name = "each-other", change = function(v)
+      v[1].source = reads(2)
+      v[2].active, v[2].source = true, reads(1)
+    end},
+    {name = "reads-synth", passes = true, change = function(v)
+      v[1].source = reads(2)
+      v[2].active, v[2].source = true, constants.SOURCE_SYNTH
+    end},
+    {name = "filled-slot", passes = true, change = function(v) v[1].source = constants.SOURCE_SYNTH + 1 end},
+  }
+  for _, case in ipairs(cases) do
+    local dir = built_copy("sounds-" .. case.name)
+    change_data(dir .. "probe/set.scenes.data", function(scenes) case.change(scenes[1].data.voices) end)
+    local ok, problems = verify.rules(dir, "probe", verify.index(dir))
+    if case.passes then
+      assert_true(ok, case.name .. ": the rules pass:\n" .. listed(problems))
+    else
+      assert_true(not ok and names(problems, 'scene 1 "first" can sound only with something plugged in'),
+        case.name .. ": the scene named:\n" .. listed(problems))
+      assert_equal(#problems, 1, case.name .. ": that problem alone:\n" .. listed(problems))
+    end
+  end
+end)
+
 test("rules: a first-run set with audio and the scene sequencer off breaks the first run's rule", function()
   local verify = tool("verify")
   local dir = built_copy("first-run")
