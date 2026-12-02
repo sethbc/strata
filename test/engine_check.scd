@@ -411,14 +411,20 @@ var teardownSync = { arg stage;
 // twice) the retry sends the whole bundle again, and either copy's reply
 // vouches for a whole copy of the commands; otherwise the retry sends the
 // /sync alone, and a reply that comes only after it fails as a lost one
-// does: whether the commands ran is unknown. Returns whether the reply came
-// and vouches for the commands.
+// does: whether the commands ran is unknown. A resent group is done only
+// once one more /sync, sent after the second copy, is answered: a reply
+// that left scsynth before that copy arrived (sclang slow to read it)
+// would leave the copy's commands running into the next step, an
+// asynchronous /b_alloc swapping a zeroed buffer in under a probe, and
+// scsynth answers a /sync only after every command that came before it.
+// Returns whether the reply came and vouches for the commands.
 var awaitSync = { arg stage, onLost, messages, twice = false;
     var id = UniqueID.next, after = "after \"" ++ lastCheck ++ "\"", message, alone = { server.sendMsg('/sync', id) };
-    var bundle = messages !? { { server.sendBundle(nil, *(messages ++ [['/sync', id]])) } }, retried = false, reply;
+    var bundle = messages !? { { server.sendBundle(nil, *(messages ++ [['/sync', id]])) } }, retried = false, resent = false, reply;
+    var given = stage;
     stage = if (stage.isNil) { after } { stage ++ ", " ++ after };
     reply = boundedReply.("sync", stage, '/synced', [id], bundle ? alone,
-        case { bundle.isNil } { alone } { twice } { bundle } { { retried = true; alone.value } },
+        case { bundle.isNil } { alone } { twice } { { resent = true; bundle.value } } { { retried = true; alone.value } },
         if (bundle.notNil and: { twice }) { " (sent again with the group's commands, %)".format(messages.size) });
     case
     { reply.isNil } {
@@ -429,10 +435,13 @@ var awaitSync = { arg stage, onLost, messages, twice = false;
         message = "%: %: /synced % came only after the /sync was sent again alone, and its commands (%) are not safe to send twice: whether they ran is unknown".format(
             running ? "engine", stage, id, messages.collect({ arg each; each[0] }).asSet.asArray.sort.join(", "));
     };
-    if (message.isNil) { true } {
+    case
+    { message.notNil } {
         if (onLost.notNil) { onLost.value(message) } { check.(false, message) };
         false
     }
+    { resent } { awaitSync.((given ? "a paced group") ++ ": its second copy done", onLost) }
+    { true }
 };
 // A sync of the run's setup, before any area (#1353): a server that never
 // answers it leaves the defs or the context in doubt, and every area after
@@ -1097,9 +1106,18 @@ var sweepBookkeeping = { arg area;
 // commands should have done: a group of the batches' own allocations and
 // zeroing, and one of their frees, each sent again whole; and a group
 // holding a command that is not safe to send twice, which fails, naming its
-// stage, and is never acknowledged
+// stage, and is never acknowledged. And a group whose first reply is only
+// late, not lost (each bundle queued behind a slow /b_gen on a large
+// buffer, the retry 0.2 s after the send): its second copy goes out all
+// the same, and when the first copy's /synced left scsynth before that
+// copy arrived (sclang slow to read it), the second copy's /b_alloc would
+// still be running at the next step, a zeroed buffer swapped in under a
+// probe. So the group is done only once one more /sync, sent after the
+// second copy, is answered: scsynth answers it only after every command
+// that arrived before it
 var checkPacedGroups = {
     var real = server.addr, dropped = 0, bus = Bus.control(server, 1), buffer, bufnum, messages, answered, lost, frames, before;
+    var sends = List.new, big, held, later;
     var losingFirst = { arg body;
         dropped = 0;
         server.addr = (addr: real.addr, port: real.port, hostname: real.hostname, socket: real.socket, isLocal: real.isLocal,
@@ -1107,6 +1125,19 @@ var checkPacedGroups = {
             sendMsg: { arg self ... msg; real.sendMsg(*msg) },
             sendBundle: { arg self, time ... msgs; if (dropped == 0) { dropped = 1 } { real.sendBundle(time, *msgs) } },
             sendClumpedBundles: { arg self, time ... msgs; if (dropped == 0) { dropped = 1 } { real.sendClumpedBundles(time, *msgs) } },
+            sendRaw: { arg self, raw; real.sendRaw(raw) });
+        body.protect({ server.addr = real });
+    };
+    // each bundle queued behind a slow /b_gen on `big`, so its /synced comes
+    // late; sends records what goes out: \bundle, or a lone message's path
+    var slowingEach = { arg body;
+        sends.clear;
+        server.addr = (addr: real.addr, port: real.port, hostname: real.hostname, socket: real.socket, isLocal: real.isLocal,
+            hasBundle: false,
+            sendMsg: { arg self ... msg; sends.add(msg[0].asSymbol); real.sendMsg(*msg) },
+            sendBundle: { arg self, time ... msgs;
+                sends.add(\bundle); real.sendMsg('/b_gen', big.bufnum, "sine1", 0, 1, 1, 1, 1, 1, 1); real.sendBundle(time, *msgs) },
+            sendClumpedBundles: { arg self, time ... msgs; real.sendClumpedBundles(time, *msgs) },
             sendRaw: { arg self, raw; real.sendRaw(raw) });
         body.protect({ server.addr = real });
     };
@@ -1144,6 +1175,21 @@ var checkPacedGroups = {
         and: { lost.contains("paced groups: a group that is not safe to send twice") } and: { lost.contains("/g_new") },
         "paced groups: a group whose commands are not safe to send twice, its bundle lost, fails with a line naming its stage and is never acknowledged (#1373; bundles lost %, acknowledged %, %)".format(
             dropped, answered, lost));
+    big = Buffer.alloc(server, 12500000, 1); buffer = Buffer.alloc(server, 64, 1); bufnum = buffer.bufnum;
+    awaitSync.("paced groups: a large buffer and a group's buffer allocated");
+    messages = [['/b_alloc', bufnum, 64, 1]];
+    lost = nil; held = retrySeconds; retrySeconds = 0.2;
+    protect {
+        slowingEach.({ answered = pacedGroup.("paced groups: a group whose first reply is late", messages, { arg line; lost = line }) });
+    } { retrySeconds = held };
+    // what went out after the second copy, before the group was done
+    later = sends.copyRange((sends.indexOf(\bundle) ? 0) + 1, sends.size - 1);
+    later = later.copyRange((later.indexOf(\bundle) ? (later.size - 1)) + 1, later.size - 1);
+    check.((sends.occurrencesOf(\bundle) == 2) and: { answered == true } and: { lost.isNil } and: { later.includes('/sync') },
+        "paced groups: a group whose first reply is late is sent again, and is done only once a /sync sent after its second copy is answered (#1373; sent %, acknowledged %, %)".format(
+            sends.asArray, answered, lost));
+    buffer.free; big.free;
+    awaitSync.("paced groups: the check's buffers freed");
     bus.free;
 };
 
