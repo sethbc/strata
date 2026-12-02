@@ -76,11 +76,32 @@ local function find_entry(index, key)
   return nil
 end
 
--- dir/index.data in an open session: the index, or nil and why
-local function read_index(S, dir)
-  local value, problem, detail = S.lib.data_files.read(dir .. "index.data")
-  if value == nil then return nil, "index.data: " .. tostring(problem) .. (detail and (" (" .. tostring(detail) .. ")") or "") end
-  if type(value) ~= "table" or type(value.sets) ~= "table" then return nil, "index.data lists no sets" end
+local function shell_ok(command) return succeeded(os.execute(command)) end
+
+-- dir/index.data as the loader reads it (#1357), in an open session: the
+-- file copied byte for byte into the session's script folder, where the
+-- loader looks for it, and the loader asked for its sets
+-- (S.lib.factory.sets); a line it prints that it did not read the index
+-- (its own rules, of which the tool keeps no copy) refuses it. The index
+-- (the file's table, which the loader took whole), or nil and why. The
+-- copy stays, so a load in the session reads the real index
+local function read_index(s, dir)
+  local S = s.S
+  local FACTORY = S.lib.factory.FACTORY
+  local path = dir .. FACTORY.index
+  local value, problem, detail = S.lib.data_files.read(path)
+  if value == nil then return nil, path .. ": " .. tostring(problem) .. (detail and (" (" .. tostring(detail) .. ")") or "") end
+  local target = s.context.script_dir .. FACTORY.folder
+  if not shell_ok("mkdir -p " .. shell_quote(target) .. " && cp " .. shell_quote(path) .. " " .. shell_quote(target .. FACTORY.index)) then
+    return nil, path .. " could not be copied into the session"
+  end
+  local from = #s:printed()
+  S.lib.factory.sets()
+  local lines = s:printed()
+  for position = from + 1, #lines do
+    local why = lines[position]:match("^factory: .- not read: (.*)$")
+    if why then return nil, path .. " not read: " .. why .. " (the loader refuses it whole: no set loads)" end
+  end
   return value
 end
 
@@ -89,7 +110,7 @@ local function folder(dir) return (dir:sub(-1) == "/") and dir or (dir .. "/") e
 function verify.index(dir)
   dir = folder(dir)
   local s = session.open({tier = "standard"})
-  local ok, index, why = pcall(read_index, s.S, dir)
+  local ok, index, why = pcall(read_index, s, dir)
   s:close()
   if not ok then return nil, tostring(index) end
   return index, why
@@ -138,9 +159,10 @@ function verify.recall_problem(slot, scene, current, running)
   return nil
 end
 
--- The set copied into the session's script folder, with an index listing
--- it alone (the loader reads the folder as a norns' script folder): nil,
--- or why it could not be
+-- The set copied into the session's script folder (the loader reads the
+-- folder as a norns' script folder), with an index listing it alone when
+-- entry is given (else the real index read_index copied there serves):
+-- nil, or why it could not be
 local function install_set(s, dir, key, entry)
   local FACTORY = s.S.lib.factory.FACTORY
   local source = dir .. key .. "/"
@@ -150,6 +172,7 @@ local function install_set(s, dir, key, entry)
       .. shell_quote(target))) then
     return "the set could not be copied into the session"
   end
+  if not entry then return nil end
   local index = {version = FACTORY.index_version, sets = {{key = key, name = entry.name, version = entry.version}}}
   if not s.S.lib.data_files.write(s.context.script_dir .. FACTORY.folder .. FACTORY.index, index) then
     return "the session's index could not be written"
@@ -233,9 +256,9 @@ local function load_on(tier, dir, key, problems)
   local function problem(text) problems[#problems + 1] = tier .. ": " .. text end
   local ok, failure = in_session(tier, function(s)
     local S = s.S
-    local index, why = read_index(S, dir)
+    local index, why = read_index(s, dir)
     local entry = index and find_entry(index, key)
-    why = (not entry) and (why or ("index.data lists no set " .. key)) or install_set(s, dir, key, entry)
+    why = (not entry) and (why or ("index.data lists no set " .. key)) or install_set(s, dir, key, nil)
     if why then
       problem(why)
       return true
@@ -514,6 +537,8 @@ function verify.rules(dir, key, index)
   local set_dir = dir .. key .. "/"
   local ok, failure = in_session("standard", function(s)
     local S = s.S
+    local _, index_why = read_index(s, dir)  -- the real file, as the loader reads it (#1357)
+    if index_why then problem(index_why) end
     check_scenes(S, set_dir, problem)
     local lines = check_params(S, set_dir, problem)
     local audio = check_audio(S, set_dir, problem)

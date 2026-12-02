@@ -905,6 +905,30 @@ test("verify fails a set whose load prints a line that is not a clean load's", f
   assert_true(names(problems, "no_such_param"), "the refused line is named:\n" .. listed(problems))
 end)
 
+test("verify asks the loader about the real index.data: one it refuses fails verify, its sets and its rules (#1357)", function()
+  local verify, factory = tool("verify"), tool("factory")
+  local probe = {key = "probe", name = "probe", version = 1}
+  local cases = {
+    {name = "index-version", index = {version = 2, sets = {probe}}, why = "not a version 1 index"},
+    {name = "index-twice", index = {version = 1, sets = {probe, probe}}, why = "set probe is listed twice"},
+    {name = "index-entry", index = {version = 1, sets = {probe, {key = "bad key", name = "bad", version = 1}}},
+      why = "set 2 is no {key, name, version}"},
+  }
+  for _, case in ipairs(cases) do
+    local dir = built_copy(case.name)
+    write_text(dir .. "index.data", h.tabutil_text(case.index))
+    local index, why = verify.index(dir)
+    assert_true(index == nil, case.name .. ": verify.index refuses it")
+    assert_true(tostring(why):find("not read: " .. case.why, 1, true) ~= nil, case.name .. ": the loader's line: " .. tostring(why))
+    local ok, problems = verify.set(dir, "probe")
+    assert_true(not ok and names(problems, case.why), case.name .. ": verify.set fails:\n" .. listed(problems))
+    ok, problems = verify.rules(dir, "probe", {version = 1, sets = {probe}})
+    assert_true(not ok and names(problems, case.why), case.name .. ": verify.rules fails:\n" .. listed(problems))
+    ok, problems = factory.verify(dir)
+    assert_true(not ok and names(problems, case.why), case.name .. ": the verify command fails:\n" .. listed(problems))
+  end
+end)
+
 test("verify fails a set whose set.params line the load's recall of its first scene moves (#1354)", function()
   -- set.params holds v1_amp 0.4; scene 1 now holds 0.25, so the load ends with 0.25
   local verify = tool("verify")
