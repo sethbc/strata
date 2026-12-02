@@ -737,9 +737,12 @@ var measureWindows = { arg area, seconds, count, group, prepare, launch, release
     // Buffer operations each return a /done datagram. Pace both directions:
     // one small bundle and its /synced before the next, so hundreds of
     // /done replies cannot crowd the barrier out of the UDP receive queue.
-    // A group whose commands are not known to have run ends the batch with
-    // an error naming the batch, the stage and the group (#1373): never a
-    // measurement of buffers or buses in an unknown state.
+    // A group whose commands are not known to have run never leads to a
+    // measurement of buffers or buses in an unknown state (#1373): one
+    // never answered meets the stage's watchdog (its 5 s began before the
+    // stage's first group), which ends the shard; one answered only by a
+    // lone retry ends the batch with an error naming it, its stage and the
+    // group.
     var syncCommands = { arg name, body;
         var groups = server.makeBundle(false, body).clump(32);
         groups.do({ arg messages, index;
