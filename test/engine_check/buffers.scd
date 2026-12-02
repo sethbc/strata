@@ -367,6 +367,8 @@ var checkLoadSnapshotCleanup = { arg freeAtEnd;
         if (denied) {
             check.(files.size == 1 and: { live.includes(files[0]) },
                 "buffers: a snapshot the directory will not unlink stays accounted for after successful server reads");
+        } {
+            h.notMeasured("buffers: a snapshot the directory will not unlink stays accounted for after successful server reads: a directory without write permission still unlinks here, as root");
         };
     } { ("chmod 755 " ++ dir.shellQuote).systemCmd };
     if (freeAtEnd) { h.freeEngine(other) } {
