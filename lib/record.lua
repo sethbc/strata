@@ -22,11 +22,11 @@ return function(S)
   local slot_clocks = {}
   -- per slot, while a take records: what S.lib.record.state reports
   local takes = {}
-  -- per slot: the take that last ended with no report of its start or end
-  -- from the engine (a replace take's end_take, a dub's fallback), kept
-  -- until a new recording or cleanup, so a late "recording" report of it
-  -- is followed while the slot still shows what that take left
-  -- (#1382, #1395, follow_late_start)
+  -- per slot: the slot's last replace take, whatever ended it (end_take:
+  -- a settle, a load, a clear), or a dub its fallback ended, kept until a
+  -- new recording or cleanup, so a late "recording" report of it is
+  -- followed while the slot still holds what that take left
+  -- (take_number; #1382, #1395, follow_late_start)
   local settled_takes = {}
   -- per slot: the clock's tempo at the start of its newest recording made
   -- with record_sync on (3.7: the take's tempo once it ends), else nil
@@ -64,8 +64,8 @@ return function(S)
     local take = takes[slot]
     takes[slot] = nil
     -- a replace take, whatever ended it: follow_late_start follows it
-    -- only while the slot is settled empty from it (a settle by the
-    -- fallback or a 0 s report, #1395), never after a load or a clear
+    -- only while the slot still holds what it left (take_number: a load
+    -- or a clear clears it), #1395
     settled_takes[slot] = (take and take.kind == "take") and take or nil
   end
 
@@ -306,8 +306,10 @@ return function(S)
   -- replace take by its fallback (its length and
   -- BUFFER_SETTLE.fallback_seconds from the send) or by a 0 s report once
   -- its length has run out, a dub by its fallback. It is followed while
-  -- the slot shows what that take left (take_number; a replace take's
-  -- slot settled empty from it): a load or a clear since leaves it.
+  -- the slot holds what that take left (take_number), whatever length it
+  -- settled from (a stale report's included): a load or a clear since
+  -- clears take_number, and the engine reports a take's own length only
+  -- at its end, after its "recording" report, so none follows that.
   -- The engine records real audio, so Lua follows it rather than refusing
   -- it: the take is the slot's again, recording (a replace take's slot
   -- empty, as the engine's is; a dub's with no path until its "ended"),
@@ -319,7 +321,6 @@ return function(S)
     local buffer = S.buffers[slot]
     if not take or take.number ~= number or number ~= buffer.records_sent or buffer.recording
       or buffer.take_number ~= number then return nil end
-    if take.kind == "take" and buffer.settled_empty ~= "take" then return nil end
     settled_takes[slot] = nil
     takes[slot] = take
     buffer.recording = true
