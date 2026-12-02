@@ -227,6 +227,61 @@ test("a built set.params holds no rig line and no line the loader would refuse",
   end)
 end)
 
+-- A toured recipe (#1354) that turns its scene sequencer on, with a fade,
+-- before a settle (r.file's) and before its later scenes: built once into a
+-- folder of its own. Its folder and key
+local held_dir
+local function held_set()
+  if held_dir then return held_dir, "held" end
+  local path = fresh_folder("held-recipe") .. "held.lua"
+  write_text(path, 'return {key = "held", name = "held", version = 1, audio = {"tone.wav"},\n'
+    .. '  build = function(r)\n'
+    .. '    r.set("scene_transition_time", 4)\n'
+    .. '    r.voice(1, true); r.set("v1_amp", 0.3); r.set("filter_freq", 2000)\n'
+    .. '    r.scene(1, "one")\n'
+    .. '    r.set("scene_sequencer_enabled", 1)\n'
+    .. '    r.set("v1_amp", 0.6); r.set("filter_freq", 8000)\n'
+    .. '    r.file(1, "tone.wav")\n'
+    .. '    r.scene(2, "two")\n'
+    .. '    r.set("v1_amp", 0.5); r.scene(3, "three")\n'
+    .. '    r.set("v1_amp", 0.45); r.scene(4, "four")\n'
+    .. '  end}\n')
+  local out = fresh_folder("held-out")
+  local ok, problems = tool("factory").build(path, {out = out, audio = FIXTURE .. "audio/"})
+  assert_true(ok, "the toured set builds:\n" .. listed(problems))
+  held_dir = out
+  return out, "held"
+end
+
+test("a settle inside a recipe lets nothing move a value a later scene captures (#1354)", function()
+  -- r.file's settle comes after the scene sequencer is turned on: its first
+  -- pass would fade toward scene 1 and scene 2 would capture values partway
+  local out, key = held_set()
+  with_session({tier = "high"}, function(s)
+    local value = assert(s.S.lib.data_files.read(out .. key .. "/set.scenes.data"))
+    assert_equal(value.scenes[2].data.voices[1].values.amp, 0.6, "scene 2 holds the amp the recipe set")
+  end)
+end)
+
+test("build writes set.params with the first scene's values, the scene sequencer on (#1354)", function()
+  local out, key = held_set()
+  with_session({tier = "high"}, function(s)
+    local value = assert(s.S.lib.data_files.read(out .. key .. "/set.scenes.data"))
+    local lines = s.S.lib.factory.parse_params(assert(file_text(out .. key .. "/set.params")))
+    assert_equal(lines.scene_sequencer_enabled, "1", "the sequencer is on in the set")
+    local compared = 0
+    for _, entry in ipairs(s.S.lib.scenes.scene_entries(value.scenes[1].data)) do
+      local line = lines[entry.id]
+      if line ~= nil and type(entry.value) == "number" then
+        compared = compared + 1
+        assert_near(tonumber(line), entry.value, 1e-9 * math.max(1, math.abs(entry.value)),
+          "the line " .. entry.id .. " is scene 1's value")
+      end
+    end
+    assert_true(compared > 50, "every scene field of scene 1 is compared (" .. compared .. ")")
+  end)
+end)
+
 -- An --out that already holds an index and a set of key (two files of
 -- its own), so a failed build can be seen to leave both alone
 local function seeded_out(name, key)
@@ -248,7 +303,9 @@ local function out_state(out)
 end
 
 -- A device folder, made at run time: a high-tier session runs the fixture
--- recipe (and change(s, r), when given), saves PSET 7 in its data folder
+-- recipe (and change(s, r), when given), recalls scene 1 with no fade, as
+-- the maintainer does before saving (unless opts.unrecalled: the PSET then
+-- holds the last scene's state), saves PSET 7 in its data folder
 -- and has its data folder (the device's dust/data/strata/) and audio folder
 -- (dust/audio/) copied out before it closes. extra_audio adds files to the
 -- session's audio ({[name] = path}). Returns pack's source: the PSET, the
@@ -263,7 +320,7 @@ local function run_ok(command, what)
   assert_true(status == true or status == 0 or code == 0, what .. ": " .. command)
 end
 
-local function device_folder(name, change, extra_audio)
+local function device_folder(name, change, extra_audio, opts)
   local dir = fresh_folder(name)
   local audio = {["tone.wav"] = TONE}
   for file, path in pairs(extra_audio or {}) do audio[file] = path end
@@ -275,6 +332,7 @@ local function device_folder(name, change, extra_audio)
     recipe.build(r)
     if change then change(s, r) end
     s:settle()
+    if not (opts and opts.unrecalled) then recall_scene(1, 0) end
     params:write(norns.state.data .. PSET_SEVEN, "probe")
     s:settle()
     assert_true(#s.errors == 0, "the session reported no errors:\n" .. listed(s.errors))
@@ -383,6 +441,20 @@ test("the pack command packs a device folder into --out under the name and versi
   ok, problems = tool("factory").pack(source.data_dir, number, "nameless", {out = out, audio_root = source.audio_root,
     audio_prefix = source.audio_prefix, rendered = source.rendered})
   assert_true(not ok and names(problems, "nameless"), "a key no index or recipe names is refused:\n" .. listed(problems))
+end)
+
+test("pack refuses a PSET saved in another scene's state, naming the first line the load moves (#1354)", function()
+  -- saved after scene 4 with no recall of scene 1: v2_source 2 (a buffer),
+  -- which the load's recall of scene 1 sets back to 1 (the synth)
+  local source = device_folder("unrecalled", nil, nil, {unrecalled = true})
+  local out = seeded_out("unrecalled-out", "probe")
+  local before = out_state(out)
+  local ok, problems = tool("factory").pack(source.data_dir, tonumber(PSET_SEVEN:match("(%d+)")), "probe",
+    {out = out, audio_root = source.audio_root, audio_prefix = source.audio_prefix, rendered = source.rendered})
+  assert_true(not ok, "the pack fails")
+  assert_true(names(problems, "the line v2_source = 2 reads back as 1 after the load"),
+    "the line named:\n" .. listed(problems))
+  assert_equal(out_state(out), before, "--out is byte for byte as it was")
 end)
 
 test("pack refuses a slot with a start other than 0, naming the slot", function()
@@ -831,6 +903,17 @@ test("verify fails a set whose load prints a line that is not a clean load's", f
   ok, problems = verify.set(refused, "probe")
   assert_true(not ok, "a refused line fails")
   assert_true(names(problems, "no_such_param"), "the refused line is named:\n" .. listed(problems))
+end)
+
+test("verify fails a set whose set.params line the load's recall of its first scene moves (#1354)", function()
+  -- set.params holds v1_amp 0.4; scene 1 now holds 0.25, so the load ends with 0.25
+  local verify = tool("verify")
+  local dir = built_copy("moved-line")
+  change_data(dir .. "probe/set.scenes.data", function(scenes) scenes[1].data.voices[1].values.amp = 0.25 end)
+  local ok, problems = verify.set(dir, "probe")
+  assert_true(not ok, "the set fails")
+  assert_true(names(problems, "high: the line v1_amp = 0.4 reads back as 0.25 after the load"),
+    "the first line that differs named, with both values:\n" .. listed(problems))
 end)
 
 test("verify's recall check fails a scene not recalled and voices that are not the scene's", function()

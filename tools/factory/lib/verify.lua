@@ -168,6 +168,66 @@ local function first_scene(S, dir, key)
   return nil
 end
 
+local function exempt(id)
+  for _, pattern in ipairs(RULES.standard_exempt) do
+    if id:match(pattern) then return true end
+  end
+  return false
+end
+
+-- Whether two values differ beyond the float error of a param's set and
+-- read (a fade's start and end, a line and its param after a load)
+local function differ(a, b)
+  if type(a) ~= "number" or type(b) ~= "number" then return a ~= b end
+  return math.abs(a - b) > RULES.tour_epsilon * math.max(1, math.abs(a), math.abs(b))
+end
+
+-- A number as the shortest text that reads back as it (tonumber): a
+-- value copied from a problem line into r.set is then the value itself
+-- (the meter's writer does the same; the two tools share no code)
+local function exact_text(value)
+  if type(value) ~= "number" then return tostring(value) end
+  for digits = 1, 17 do
+    local text = string.format("%." .. digits .. "g", value)
+    if tonumber(text) == value then return text end
+  end
+  return string.format("%.17g", value)
+end
+verify.exact_text = exact_text
+
+-- The read-back (#1354), at a load's end and before anything that runs
+-- in the writes' wait: the first set.params line (in the file's order, the
+-- first of an id) of a param the loader sets whose param does not hold the
+-- line's value, as a problem; or nil. A file line holds the bare name its
+-- installed path ends in; on the standard tier the lines the rules exempt
+-- from its ranges are not read back (it clamps them)
+local function readback_problem(S, text, tier, slot)
+  local seen = {}
+  for line in text:gmatch("[^\n]+") do
+    local id, raw = S.lib.params_setup.pset_line(line)
+    local param = id and not seen[id] and params.lookup[id] and params:lookup_param(id)
+    if id then seen[id] = true end
+    if param and S.lib.factory.sound_param(param) and not (tier == "standard" and exempt(id)) then
+      local now, same = params:get(id), false
+      if param.t == params.tFILE then
+        same = type(now) == "string" and now:match("[^/]*$") == raw
+      elseif param.t == params.tTEXT then
+        same = now == raw
+      else
+        local value = tonumber(raw) or (raw == "inf" and math.huge) or (raw == "-inf" and -math.huge) or nil
+        if value and param.t == params.tNUMBER then value = util.round(value) end
+        same = value ~= nil and type(now) == "number" and not differ(value, now)
+      end
+      if not same then
+        return "the line " .. id .. " = " .. raw .. " reads back as " .. exact_text(now) .. " after the load:"
+          .. " set.params is not the state of scene " .. tostring(slot) .. ", which the load recalls (recall it"
+          .. " with no fade, then save)"
+      end
+    end
+  end
+  return nil
+end
+
 -- The set loaded on one tier: its problems appended to problems
 local function load_on(tier, dir, key, problems)
   local function problem(text) problems[#problems + 1] = tier .. ": " .. text end
@@ -181,11 +241,15 @@ local function load_on(tier, dir, key, problems)
       return true
     end
     local from = #s:printed()
+    local slot, scene = first_scene(S, dir, key)
+    local readback
     local started, refused = S.lib.factory.load(key)
     if not started then
       problem("the load did not start (" .. tostring(refused) .. ")")
     else
-      s:settle()
+      s:settle(function()
+        readback = readback_problem(S, read_bytes(dir .. key .. "/" .. SET_FILES.params) or "", tier, slot)
+      end)
       if S.lib.factory.loading() then problem("the load never ended") end
     end
     local lines = s:printed()
@@ -193,11 +257,11 @@ local function load_on(tier, dir, key, problems)
       if not clean(lines[position]) then problem(kind_of(lines[position]) .. ": " .. lines[position]) end
     end
     for _, err in ipairs(s.errors) do problem(err) end
-    local slot, scene = first_scene(S, dir, key)
     local running = {}
     for voice = 1, S.constants.NUM_VOICES do running[voice] = S.voices[voice].active == true end
     local recall = verify.recall_problem(slot, scene, S.current_scene, running)
     if recall then problem(recall) end
+    if readback and not recall then problem(readback) end
     return true
   end)
   if not ok then
@@ -278,13 +342,6 @@ local function range_of(param)
   return nil
 end
 
-local function exempt(id)
-  for _, pattern in ipairs(RULES.standard_exempt) do
-    if id:match(pattern) then return true end
-  end
-  return false
-end
-
 local function check_params(S, set_dir, problem)
   local text = read_bytes(set_dir .. SET_FILES.params)
   if not text then
@@ -343,27 +400,7 @@ local function check_audio(S, set_dir, problem)
   return names
 end
 
--- Whether two values a fade steps between differ (beyond the float error
--- of a param's set and read)
-local function differ(a, b)
-  if type(a) ~= "number" or type(b) ~= "number" then return a ~= b end
-  return math.abs(a - b) > RULES.tour_epsilon * math.max(1, math.abs(a), math.abs(b))
-end
-
 local function scene_label(S, slot) return "S" .. slot .. " \"" .. tostring(S.scenes[slot].name) .. "\"" end
-
--- A number as the shortest text that reads back as it (tonumber): a
--- value copied from a problem line into r.set is then the value itself
--- (the meter's writer does the same; the two tools share no code)
-local function exact_text(value)
-  if type(value) ~= "number" then return tostring(value) end
-  for digits = 1, 17 do
-    local text = string.format("%." .. digits .. "g", value)
-    if tonumber(text) == value then return text end
-  end
-  return string.format("%.17g", value)
-end
-verify.exact_text = exact_text
 
 -- The chances a step can come from, in the order a step is named by
 -- (the first that allows it): each its param, and how a line says it
