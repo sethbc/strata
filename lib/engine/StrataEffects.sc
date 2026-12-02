@@ -548,16 +548,18 @@
 
         // The chain at the tail of the engine group, in signal order: the
         // three master filters (dry, delay send, reverb send), the delay, the
-        // reverb, the master
-        synths[\filter] = Synth(\strataFilter, [\in, mainBus, \out, filterBus], context.xg, \addToTail);
-        synths[\filterDelay] = Synth(\strataFilter, [\in, this.mixBus(\delaySend), \out, this.mixBus(\delaySendPost)],
-            context.xg, \addToTail);
-        synths[\filterReverb] = Synth(\strataFilter, [\in, this.mixBus(\reverbSend), \out, this.mixBus(\reverbSendPost)],
-            context.xg, \addToTail);
-        this.startDelay(context.xg, \addToTail);
-        this.startReverb(context.xg, \addToTail);
-        synths[\master] = Synth(\strataMaster, [\in, filterBus, \delayIn, delayBus, \reverbIn, reverbBus,
-            \out, context.out_b], context.xg, \addToTail);
+        // reverb, the master (one bundle, #1386: startPersistent)
+        this.areaCall(\startPersistent, {
+            synths[\filter] = Synth(\strataFilter, [\in, mainBus, \out, filterBus], context.xg, \addToTail);
+            synths[\filterDelay] = Synth(\strataFilter, [\in, this.mixBus(\delaySend), \out, this.mixBus(\delaySendPost)],
+                context.xg, \addToTail);
+            synths[\filterReverb] = Synth(\strataFilter, [\in, this.mixBus(\reverbSend), \out, this.mixBus(\reverbSendPost)],
+                context.xg, \addToTail);
+            this.startDelay(context.xg, \addToTail);
+            this.startReverb(context.xg, \addToTail);
+            synths[\master] = Synth(\strataMaster, [\in, filterBus, \delayIn, delayBus, \reverbIn, reverbBus,
+                \out, context.out_b], context.xg, \addToTail);
+        });
     }
 
     // The chain's synths (quietly, as the voices' are freed); a bypass

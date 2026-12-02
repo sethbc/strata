@@ -14,6 +14,7 @@
 - **Every grain start restarts the scan.** `gateVoice`'s re-gate of a releasing `\strataGrainBuf` carries `\t_scanReset, 1`, as a new grain synth starts its scan at 0; a `voiceOn` on a voice already running sends no reset (`docs/notes/engine/positions.md`).
 - **No wait for a server reply without a bound** (#1352): every sync, peak read and bus read goes through `serverReply` (`docs/notes/engine/structure.md`); each site's give-up goes on or fails through its own report, never waits, as Bounded waits for a server reply (below) lists. The check withholds each kind of reply (the block at the end of `test/engine_check/lifecycle.scd`).
 - **alloc and free read the server's replies as they go** (#1387): an area's allocState or free that allocated or freed a buffer is followed by a drain (`drainAfter`, `drainReplies`: one bounded `strataSync`), and free's stop pass by one, so no stretch of either leaves more than one area's replies for sclang to read (the window bank's 120 the most), and free returns with none left: norns' deinit then syncs with no bound, and a reply dropped at sclang's full socket left no engine running. The structure area pins it (`structure: no stretch of an engine's alloc passes 140 replies to sclang`, its free's, and `free returns with every reply read`): What the start and the free send sclang, below. A phase's step that stops what could act on a reply (the files area's `retireWavWrites`, the waveform area's `stopPeaksMover`) is in its area's `stop`, which runs without a yield, never in its `free`, which a drain may precede.
+- **Every persistent node goes out with its group, and the start checks them** (#1386): an area's start makes its persistent nodes inside `startPersistent`, one bundle with the groups they go into, never a bare `Synth(...)` or `Group(...)`; the persistent area's start (order 200) starts again, in its place and with one line, any the server lacks: The start's persistent nodes, below.
 
 The files area retires WAV preparations and handed-off publications at engine free. A later engine can recover a failed retirement from the destination's receipt (files.md, File writes).
 
@@ -109,11 +110,28 @@ Polls, `/tr` and `SendReply` send nothing to sclang here: the polls go from scla
 
 | Phase | Before | After |
 |-------|--------|-------|
-| alloc | 285 (every buffer and def) | 128 (the window bank's 120 and what came before it), the defs' 74, the starts' 42 |
+| alloc | 285 (every buffer and def) | 128 (the window bank's 120 and what came before it), the defs' 74, the starts' 42 (31 at most since #1386's two syncs, below) |
 | free | 286 (every node and buffer) | 120 (the window bank), the stop pass's 83 |
 | left when free returns | 286 | 0 |
 
 The check pins each: no stretch past 140 (`replyStretchCeiling`), the totals under 400 and 340 (`replyTotalCeilings`, so a change that adds a flood of nodes or buffers is seen), and none left after free. A drain costs a round trip and one of the server's blocks (its `/sync` waits for the asynchronous commands before it): a few milliseconds on norns, about 21 ms in the engine check, whose JACK runs 1024-frame periods, which is why an area that allocated or freed nothing is not drained. Free's drains run after every node is gone (pastStop), between areas' frees: what an engine routine does there (a reply's responder, a resend, a timer) meets the state partly freed, where before it met it wholly freed after free returned; every such site's guard is `pastStop` or the slot change (Bounded waits, below), true either way.
+
+## The start's persistent nodes (#1386)
+
+On a device a voice's stage was missing all session after an engine load: the server printed `FAILURE IN SERVER /s_new Group 1115 not found`, the stage's `/s_new` having been run without its mix group, which came in a datagram of its own. Since #1386 every area's start sends its persistent nodes through `startPersistent` (`StrataPersistent.sc`): the Group and Synth calls of a start, made inside `makeBundle(false, ...)` and sent as one bundle, so a group and what it holds reach the server together or not at all (scsynth runs a bundle's messages in order). The pairs, in start order (each line one bundle):
+
+| Area (order) | Bundle | Into |
+|--------------|--------|------|
+| voices (20) | `voiceGroup`, `processGroup` | `xg`'s head, then after `voiceGroup` |
+| buffers (40) | `inputSynth` (`\strataInput`) | `voiceGroup`'s head |
+| effects (60) | the three `\strataFilter`s, `\strataDelay`, the reverb, `\strataMaster` | `xg`'s tail |
+| rings (70) | the eight `\strataRingWrite`s | `voiceGroup`'s tail |
+| mix (120) | one bundle per voice: its mix group and its `\strataVoiceMix` | `processGroup`'s tail, then the group's tail |
+| record (130) | the tap group and `\strataTapPreMaster` | `xg`'s tail, then the group's head |
+| outRings (135) | the seven `\strataOutRingWrite`s | the tap group's tail |
+| modulation (160) | `fastModGroup` and `\strataFastOffsets` | before `voiceGroup`, then the group's head |
+
+A bundle that places a node into a group an earlier bundle made first waits for the server's replies (`drainReplies`, one bounded sync), so the group is there: the buffers' bundle after the voices' groups, the out rings' after the tap group, two syncs in all. Then the persistent area (order 200, after every other start) checks: one `/g_queryTree` of `xg` through `serverReply` (bounded; a give-up posts its line, `the start's check of its nodes`, and goes on, the nodes unchecked), and every persistent node the server lacks is started again (`restartMissingNodes`) with its own message and node id, so the object the engine holds (in `synths` or `areaState`) stays right, in creation order and in its place: a node added at a target's head or tail goes after (head) or before (tail) the nearest node made later at the same place that the server has. One console line each (`strata: node N (def) was missing after the engine's start; started again`), counted in `areaState[\persistent][\restarted]`. Inside a routine (alloc's, norns' `setEngine`'s) alloc waits for the check, so the engine reports itself ready with its nodes in place; outside one the check's reply acts when it comes. A ring writer started again keeps its node id, so its start watch (`watchWriterStart`) sees it as it would have. The structure area checks it: an engine built with the server's address replaced by a forwarding stand-in that withholds the sixth voice's stage `/s_new` and the third ring writer's sees both started again, the stage at its group's tail and the writer between the second and the fourth, with a line each; every node the start places into a group it made is in that group's bundle or after a sync; and a synth sent before its group as two datagrams is lost where the same pair in one bundle is not. No node, delay line or buffer is added: memory's figures are unchanged (the memory area's idle 7510 KB and its worst cases, before and after).
 
 ## Bounded waits for a server reply (#1352)
 

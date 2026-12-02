@@ -78,8 +78,11 @@
         // area's tap group (strataTapPreMaster, then the record synths), last.
         // Keeping everything inside xg leaves norns' output group (og) and
         // its output metering after the engine.
-        voiceGroup = Group.head(context.xg);
-        processGroup = Group.after(voiceGroup);
+        // (one bundle, #1386: startPersistent)
+        this.areaCall(\startPersistent, {
+            voiceGroup = Group.head(context.xg);
+            processGroup = Group.after(voiceGroup);
+        });
     }
 
     addVoiceCommands {

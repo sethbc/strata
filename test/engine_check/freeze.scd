@@ -1218,8 +1218,9 @@ check.((kept.size == (2 * other.numVoices)) and: { kept.every({ arg buffer; buff
 
 // ---- a freeze at the engine's start (#1018), a writer's failed start (#1019) ----
 // The rings area makes the first ring writers at the engine's start, and
-// the engine reports itself ready with no sync after them, so a freeze
-// Lua sends at once can reach a first writer before its first block, where
+// their /n_go can come after the engine reports itself ready (held back
+// here, below), so a freeze Lua sends at once can reach a first writer
+// before its first block, where
 // scsynth's Node_SetRun breaks (#1000: a pause, then a run, loses the run;
 // a second pause skips the constructors, and the run after crashes the
 // server). A second standard engine (built here, not by h.startEngine, so
@@ -1291,15 +1292,37 @@ check.((kept.size == (2 * other.numVoices)) and: { kept.every({ arg buffer; buff
         other.commands.detect({ arg each; each.name == name }).oscdef.func.value([("/command/" ++ name).asSymbol] ++ args)
     };
     other = nil;
-    Engine_Strata.new(readyContext, { arg built;
-        other = built;
-        [1.0, 0.0, 1.0].do({ arg value; otherCommand.(\setGrainParam, 0, \freeze, value) });
-        holdingBack.({ otherCommand.(\setGrainParam, 3, \freeze, 1.0) });
-        holdingBack.({ otherCommand.(\setGrainParam, 4, \freeze, 1.0); otherCommand.(\setGrainParam, 4, \freeze, 0.0) });
-        start = Main.elapsedTime;
-        done.test = true; done.signal;
-    });
-    h.awaitReply(done, 30);
+    // Since #1386 the engine reports itself ready only after its start's
+    // check has had the server's answer, by which time the first writers'
+    // /n_go have come; a device's can still be late (a reply sclang has
+    // not read yet). So the server's /n_go are held from the build until
+    // the callback has run, then handed on in order: at the ready instant
+    // every first writer is still waiting for its first block, as here
+    // before #1386
+    {
+        var dispatcher = OSCFunc.defaultDispatcher, late = List.new, filter, keeper;
+        keeper = OSCFunc({}, '/strataCheckLateNodes', server.addr);  // keeps the dispatcher registered meanwhile
+        filter = { arg msg, time, addr, port;
+            if ((addr == server.addr) and: { msg[0] == '/n_go' }) { late.add([msg, time, addr, port]) } {
+                dispatcher.value(msg, time, addr, port) }
+        };
+        thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+        protect {
+            Engine_Strata.new(readyContext, { arg built;
+                other = built;
+                [1.0, 0.0, 1.0].do({ arg value; otherCommand.(\setGrainParam, 0, \freeze, value) });
+                holdingBack.({ otherCommand.(\setGrainParam, 3, \freeze, 1.0) });
+                holdingBack.({ otherCommand.(\setGrainParam, 4, \freeze, 1.0); otherCommand.(\setGrainParam, 4, \freeze, 0.0) });
+                start = Main.elapsedTime;
+                done.test = true; done.signal;
+            });
+            h.awaitReply(done, 30);
+        } {
+            thisProcess.replaceOSCRecvFunc(filter, dispatcher);
+            late.do({ arg each; dispatcher.value(*each) });
+            keeper.free;
+        };
+    }.value;
     Engine_Strata.settingsDir = saved[0];
     Engine_Strata.modelPath = saved[1];
     if (other.isNil) {

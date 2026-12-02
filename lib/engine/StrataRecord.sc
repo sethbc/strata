@@ -181,9 +181,12 @@
     // has armed. Started after the effects area's master (order 130).
     startRecordTaps {
         var state = areaState[\record];
-        state[\tapGroup] = Group.tail(context.xg);
-        synths[\tapPreMaster] = Synth(\strataTapPreMaster, [\out, state[\preMasterBus], \in, filterBus, \delayIn, delayBus,
-            \reverbIn, reverbBus], state[\tapGroup], \addToHead);
+        // the group and its tap in one bundle (#1386: startPersistent)
+        this.areaCall(\startPersistent, {
+            state[\tapGroup] = Group.tail(context.xg);
+            synths[\tapPreMaster] = Synth(\strataTapPreMaster, [\out, state[\preMasterBus], \in, filterBus, \delayIn, delayBus,
+                \reverbIn, reverbBus], state[\tapGroup], \addToHead);
+        });
         state[\armReplies] = OSCFunc({ arg msg;
             var index = msg[2].asInteger, take = if (this.validBuffer(index)) { state[\takes][index] };
             // only this take's synth (another engine on the same server has its own)

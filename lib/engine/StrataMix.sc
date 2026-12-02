@@ -178,9 +178,12 @@
         var state = areaState[\mix];
         numVoices.do({ arg voice;
             state[\stageControls][voice][\tapOut] = areaState[\record][\voiceTaps][voice].index;
-            state[\mixGroups][voice] = Group.tail(processGroup);
-            synths[this.voiceMixKey(voice)] = Synth(\strataVoiceMix, this.voiceMixArgs(voice),
-                state[\mixGroups][voice], \addToTail);
+            // the group and its stage in one bundle (#1386: startPersistent)
+            this.areaCall(\startPersistent, {
+                state[\mixGroups][voice] = Group.tail(processGroup);
+                synths[this.voiceMixKey(voice)] = Synth(\strataVoiceMix, this.voiceMixArgs(voice),
+                    state[\mixGroups][voice], \addToTail);
+            });
         });
         state[\badResponder] = OSCFunc({ arg msg; this.areaCall(\replaceBadVoiceMix, msg[1], msg[3].asInteger) },
             '/strataVoiceMixBad', context.server.addr);

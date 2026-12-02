@@ -196,6 +196,119 @@ var checkReplyFlood = {
     check.(left == 0, "structure: free returns with every reply read: none before the /synced of a sync sent then (#1387; % came)".format(left));
 };
 
+// An engine built with the server's address replaced by a forwarding
+// stand-in (#1386): every call reaches the server but the messages drop
+// rejects, and each call's messages are kept as one unit (a message, or a
+// bundle as makeBundle sends it). Returns [engine, units]. (The stand-in
+// carries what the build and the server's status watcher ask of an
+// address; strataSync's and the check's responders match it by addr and
+// port.)
+var buildThrough = { arg drop;
+    var real = server.addr, units = List.new, standIn, target;
+    var pass = { arg msgs; var kept = msgs.reject({ arg msg; drop.(msg) }); units.add(msgs); kept };
+    standIn = (addr: real.addr, port: real.port, hostname: real.hostname, socket: real.socket, isLocal: real.isLocal,
+        hasBundle: false,
+        sendMsg: { arg self ... msg; if (pass.([msg]).notEmpty) { real.sendMsg(*msg) } },
+        sendBundle: { arg self, time ... msgs; var kept = pass.(msgs); if (kept.notEmpty) { real.sendBundle(time, *kept) } },
+        sendClumpedBundles: { arg self, time ... msgs; var kept = pass.(msgs); if (kept.notEmpty) { real.sendClumpedBundles(time, *kept) } },
+        sendRaw: { arg self, raw; units.add([raw]); real.sendRaw(raw) },
+        sendStatusMsg: { arg self; real.sendStatusMsg });
+    server.addr = standIn;
+    protect { target = h.startEngine } { server.addr = real };
+    [target, units.asArray]
+};
+// A message's command, whatever form sclang gave it (9, '/s_new', "s_new")
+var commandOf = { arg msg;
+    var name = msg[0];
+    case { name == 9 } { \s_new } { name == 21 } { \g_new }
+        { name.isKindOf(Symbol) or: { name.isKindOf(String) } } { name.asString.replace("/", "").asSymbol } { nil }
+};
+// A stage's /s_new (\strataVoiceMix) for the voice
+var isStageOf = { arg msg, voice;
+    var at = msg.detectIndex({ arg item; item.asString == "voice" });
+    (commandOf.(msg) == \s_new) and: { msg[1].asString == "strataVoiceMix" } and: { at.notNil } and: { msg[at + 1] == voice }
+};
+
+// A stage whose /s_new never reached the server at the engine's start
+// (#1386: on a device one stage's /s_new arrived before its group, and the
+// voice was silent all session) is started again by the start's check, in
+// its place (the tail of its mix group, under the node the engine holds),
+// with one line (counted in areaState[\persistent][\restarted])
+var checkStartRecovers = {
+    var dropped = 0, writers = 0, built = buildThrough.({ arg msg;
+        // (the first of each only: the check's own sends go through) the
+        // sixth voice's stage, and the third ring writer, which goes back
+        // before the fourth, at the tail of voiceGroup as it was
+        ((dropped == 0) and: { isStageOf.(msg, 5) } and: { dropped = 1; true })
+        or: { (commandOf.(msg) == \s_new) and: { msg[1].asString == "strataRingWrite" }
+            and: { writers = writers + 1; writers == 3 } }
+    }), target = built[0], units = built[1];
+    var withheld = units.any({ arg unit; unit.any({ arg msg; isStageOf.(msg, 5) }) });
+    var stage = target.synths[target.voiceMixKey(5)], group = target.voiceMixGroup(5), children, restarted, ringOrder;
+    h.awaitSync("start check: a stage withheld");
+    children = childrenOf.(group);
+    ringOrder = childrenOf.(target.voiceGroup).select({ arg node; node[1] == \strataRingWrite }).collect(_[0]);
+    restarted = target.areaState[\persistent] !? { arg state; state[\restarted] };
+    check.(withheld and: { stage.notNil } and: { children.size == 1 } and: { children[0] == [stage.nodeID, \strataVoiceMix] },
+        "structure: a stage whose /s_new was withheld at the engine's start is started again at its mix group's tail (#1386; withheld %, the group holds %, the engine's stage %)".format(
+            withheld, children, stage !? _.nodeID));
+    check.(ringOrder == target.ringWriterKeys.collect({ arg key; target.synths[key] !? _.nodeID }),
+        "structure: a ring writer withheld at the engine's start is started again in its place among the others (#1386; voiceGroup's writers %)".format(ringOrder));
+    check.((restarted !? { restarted[\count] == 2 and: { restarted[\line].find(stage.nodeID.asString).notNil } }) == true,
+        "structure: the start's check posts one line for each node it started again (#1386; %)".format(restarted));
+    h.freeEngine(target);
+    h.teardownSync("free engine after a withheld stage");
+};
+
+// Every persistent node the engine's start makes is placed into a group
+// made in the same bundle, or after a sync that followed the group's own
+// (#1386): a group and what it holds cannot reach the server in the wrong
+// order. scsynth runs a bundle's messages in order, so a node sent in its
+// group's bundle always finds it, where two datagrams (the synth's first)
+// fail with the line the device printed (shown here with the server's
+// error reports off: two datagrams, then the same pair in one bundle).
+var checkStartBundles = {
+    var built = buildThrough.({ false }), target = built[0], units = built[1], made = IdentityDictionary.new, bad = List.new;
+    var ids = 3.collect({ server.nextNodeID }), parent = Group.tail(server), sink = Bus.control(server, 1), split, bundled;
+    var engineGroups = ([target.voiceGroup, target.processGroup, target.areaState[\record][\tapGroup],
+        target.areaState[\modulation][\fastModGroup]] ++ target.areaState[\mix][\mixGroups]).collect(_.nodeID).as(IdentitySet);
+    units.do({ arg unit, index;
+        unit.do({ arg msg;
+            var command = commandOf.(msg), group = case { command == \s_new } { msg[4] } { command == \g_new } { msg[3] };
+            var placed = made[group];
+            if (placed.notNil and: { placed != index }
+                and: { Array.series(index - placed - 1, placed + 1).every({ arg between;
+                    units[between].every({ arg each; commandOf.(each) != \sync }) }) }) {
+                bad.add([command, if (command == \s_new) { msg[1] } { \group }, group]);
+            };
+            if ((command == \g_new) and: { engineGroups.includes(msg[1]) }) { made[msg[1]] = index };
+        });
+    });
+    check.((made.size == engineGroups.size) and: { bad.isEmpty },
+        "structure: every node the start places into a group it made is in that group's bundle or after a sync (#1386; % of % groups seen, placed early: %)".format(
+            made.size, engineGroups.size, bad));
+    h.freeEngine(target);
+    h.teardownSync("free engine after the start's bundles");
+    // the device's order: the synth's datagram, then its group's
+    SynthDef(\strataCheckIdle, { Out.kr(\out.kr(0), DC.kr(0)) }).add;
+    h.awaitSync("start check: its def");
+    server.sendMsg('/error', 0);
+    server.sendMsg('/s_new', \strataCheckIdle, ids[1], 1, ids[0], \out, sink.index);
+    server.sendMsg('/g_new', ids[0], 1, parent.nodeID);
+    server.sendMsg('/error', 1);
+    h.awaitSync("start check: two datagrams");
+    split = childrenOf.(parent).collect(_[0]) ++ childrenOf.(Group.basicNew(server, ids[0])).collect(_[0]);
+    server.sendBundle(nil, ['/g_new', ids[2], 1, parent.nodeID], ['/s_new', \strataCheckIdle, ids[1], 1, ids[2], \out, sink.index]);
+    h.awaitSync("start check: one bundle");
+    bundled = childrenOf.(Group.basicNew(server, ids[2])).collect(_[0]);
+    parent.free;
+    h.awaitSync("start check: its groups freed");
+    sink.free;
+    check.((split == [ids[0]]) and: { bundled == [ids[1]] },
+        "structure: a synth sent before its group in two datagrams is lost, and the pair in one bundle is not (#1386; two datagrams leave %, one bundle %)".format(
+            split, bundled));
+};
+
 // No frame the engine's SynthDef functions keep points at a freed frame
 // (#211): each function's home method frame was called through areaCall,
 // so its callers, walked from there, are live method frames up to an
@@ -702,6 +815,8 @@ h.stopAllVoices;
 checkVoiceHit.value;
 checkFreeContained.value;
 checkReplyFlood.value;
+checkStartRecovers.value;
+checkStartBundles.value;
 checkAllocRolledBack.value;
 checkFreeAfterPartialAlloc.value;
 checkRollbackPolls.value;

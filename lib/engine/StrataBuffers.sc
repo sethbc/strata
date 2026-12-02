@@ -72,7 +72,7 @@
     }
 
     startInputSynth {
-        inputSynth = Synth(\strataInput, [\out, inputBus], voiceGroup, \addToHead);
+        this.areaCall(\startPersistent, { inputSynth = Synth(\strataInput, [\out, inputBus], voiceGroup, \addToHead) });
     }
 
     addBufferCommands {

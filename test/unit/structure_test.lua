@@ -1708,7 +1708,7 @@ end)
 local ENGINE_AREAS = { performance = 10, voices = 20, typeWave = 21, typeAdditive = 22, typeNoise = 23,
   typeSaw = 24, typeFormant = 25, grains = 30, buffers = 40, files = 50, effects = 60, rings = 70,
   scale = 80, variation = 90, loop = 100, freeze = 110, mix = 120, record = 130, outRings = 135, waveform = 140, positions = 150,
-  modulation = 160, notes = 170, onsets = 180, envelopes = 190 }
+  modulation = 160, notes = 170, onsets = 180, envelopes = 190, persistent = 200 }
 
 test("every engine file is named Strata*.sc and defines each strataArea method once", function()
   local files, areas, orders = engine_files(), {}, {}
@@ -1737,6 +1737,28 @@ test("every engine file is named Strata*.sc and defines each strataArea method o
     end
   end
   for area in pairs(ENGINE_AREAS) do assert_true(areas[area], "the " .. area .. " area is registered") end
+  -- #1386: an area's start makes its persistent nodes only inside
+  -- startPersistent (one bundle with their groups, which the persistent
+  -- area's start checks), never with a bare Synth(...) or Group call
+  local starts = {}
+  for index = 2, #files do
+    for method in stubs.strip_sc_comments(files[index].text):gmatch("start:%s*{%s*this%.areaCall%(\\(%w+)%)%s*}") do
+      starts[#starts + 1] = method
+    end
+  end
+  assert_true(#starts >= 8, "the areas' starts are found (" .. #starts .. ")")
+  for _, method in ipairs(starts) do
+    local body
+    for index = 2, #files do
+      local stripped = stubs.strip_sc_comments(files[index].text)
+      local at = stripped:find("\n%s*" .. method .. "%s*{")
+      body = body or (at and stripped:match("%b{}", at))
+    end
+    assert_true(body ~= nil, method .. " is defined")
+    local bare = body:gsub("this%.areaCall%(\\startPersistent,%s*%b{}", "")
+    assert_true(not bare:match("Synth%s*%(") and not bare:match("Synth%.%a") and not bare:match("Group%.%a"),
+      method .. " makes its nodes inside this.areaCall(\\startPersistent, { ... }) (#1386)")
+  end
   -- Engine_Strata.sc registers no area of its own
   for _, block in ipairs(sc_blocks(files[1].text)) do
     for _, method in ipairs(block.methods) do assert_true(not method.name:match("^strataArea"), "no area in Engine_Strata.sc") end
@@ -1937,9 +1959,12 @@ local AREA_HOOKS = { "allocState", "addDefs", "addCommands", "start", "stop", "f
 -- replaceBadVoiceMix, and restartVoiceMix from its confirm timeout, #886);
 -- the seventh is recordBuffer's take, also started from a take's end (#966);
 -- the eighth is the bounded sync every engine routine waits on (#1352);
--- the last two are alloc's and free's paced reads of the server's replies
--- (#1387: drainAfter from the allocState wrappers and runAreaPhases' area
--- functions, drainReplies from those and from drainAfter)
+-- the ninth line's two are alloc's and free's paced reads of the server's
+-- replies (#1387: drainAfter from the allocState wrappers and
+-- runAreaPhases' area functions, drainReplies from those and from
+-- drainAfter); the last two are the start's persistent nodes (#1386:
+-- startPersistent from the starts' loops, restartMissingNodes from the
+-- start's check's reply)
 local AREA_CALL_METHODS = { "ringGrainReader", "slotGrainReader", "recordSynthFreed", "ringHeadFrame", "gateVoice",
   "replaceVoiceType", "switchVoiceType",
   "voiceSynthFreed", "prepareTake", "startFastLfo", "watchFastLfo", "watchFastEnv",
@@ -1948,7 +1973,8 @@ local AREA_CALL_METHODS = { "ringGrainReader", "slotGrainReader", "recordSynthFr
   "replaceBadVoiceMix", "restartVoiceMix",
   "beginRecording",
   "strataSync",
-  "drainAfter", "drainReplies" }
+  "drainAfter", "drainReplies",
+  "startPersistent", "restartMissingNodes" }
 -- the calls that hand a function to something that runs it later (the
 -- class library's and the engine's own): a method that makes one keeps its
 -- frame past its return

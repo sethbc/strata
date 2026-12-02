@@ -70,10 +70,13 @@
     // (after the master and strataTapPreMaster)
     startOutRingWriters {
         var record = areaState[\record];
-        this.outRingWriterKeys.do({ arg key, voice;
-            var ring = this.outRingFor(voice);
-            synths[key] = Synth(\strataOutRingWrite, [\in, record[\voiceTaps][voice], \bufL, ring[0], \bufR, ring[1],
-                \phaseOut, ring[2]], record[\tapGroup], \addToTail);
+        // (one bundle, #1386: startPersistent)
+        this.areaCall(\startPersistent, {
+            this.outRingWriterKeys.do({ arg key, voice;
+                var ring = this.outRingFor(voice);
+                synths[key] = Synth(\strataOutRingWrite, [\in, record[\voiceTaps][voice], \bufL, ring[0], \bufR, ring[1],
+                    \phaseOut, ring[2]], record[\tapGroup], \addToTail);
+            });
         });
     }
 
