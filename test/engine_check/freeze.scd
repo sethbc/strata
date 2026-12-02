@@ -1218,9 +1218,9 @@ check.((kept.size == (2 * other.numVoices)) and: { kept.every({ arg buffer; buff
 
 // ---- a freeze at the engine's start (#1018), a writer's failed start (#1019) ----
 // The rings area makes the first ring writers at the engine's start, and
-// their /n_go can come after the engine reports itself ready (held back
-// here, below), so a freeze Lua sends at once can reach a first writer
-// before its first block, where
+// one the server lost is started again just before the engine reports
+// itself ready (#1386; three lost here, below), so a freeze Lua sends at
+// once can reach a first writer before its first block, where
 // scsynth's Node_SetRun breaks (#1000: a pause, then a run, loses the run;
 // a second pause skips the constructors, and the run after crashes the
 // server). A second standard engine (built here, not by h.startEngine, so
@@ -1293,23 +1293,38 @@ check.((kept.size == (2 * other.numVoices)) and: { kept.every({ arg buffer; buff
     };
     other = nil;
     // Since #1386 the engine reports itself ready only after its start's
-    // check has had the server's answer, by which time the first writers'
-    // /n_go have come; a device's can still be late (a reply sclang has
-    // not read yet). So the server's /n_go are held from the build until
-    // the callback has run, then handed on in order: at the ready instant
-    // every first writer is still waiting for its first block, as here
-    // before #1386
+    // check has had the server's answer, so a first writer the server made
+    // has had its first block by then. One it lost has not: the check
+    // starts it again just before the ready callback, and the callback's
+    // commands reach the server with it, before its first block, as every
+    // first writer did here before #1386 (the server-side #1000 case). So
+    // the build's /s_new of engine voices 0, 3 and 4's writers (the first,
+    // fourth and fifth strataRingWrite it sends, in voice order) are
+    // dropped, and the start's check sends them again (their ids
+    // unchanged, the same watchWriterStart waiting for their /n_go)
     {
-        var dispatcher = OSCFunc.defaultDispatcher, late = List.new, filter, keeper;
-        keeper = OSCFunc({}, '/strataCheckLateNodes', server.addr);  // keeps the dispatcher registered meanwhile
-        filter = { arg msg, time, addr, port;
-            if ((addr == server.addr) and: { msg[0] == '/n_go' }) { late.add([msg, time, addr, port]) } {
-                dispatcher.value(msg, time, addr, port) }
+        var writersSent = 0, restarted;
+        var drop = { arg msg;
+            (["9", "/s_new", "s_new"].includesEqual(msg[0].asString) and: { msg[1].asSymbol == \strataRingWrite })
+            and: { writersSent = writersSent + 1; [1, 4, 5].includes(writersSent) }
         };
-        thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+        var pass = { arg msgs; msgs.reject({ arg msg; drop.(msg) }) };
+        server.addr = (
+            addr: realAddr.addr, port: realAddr.port, isLocal: realAddr.isLocal, hostname: realAddr.hostname,
+            socket: realAddr.socket, hasBundle: false,
+            sendMsg: { arg self ... msg; if (pass.([msg]).notEmpty) { realAddr.sendMsg(*msg) } },
+            sendBundle: { arg self, time ... msgs; var kept = pass.(msgs); if (kept.notEmpty) { realAddr.sendBundle(time, *kept) } },
+            sendClumpedBundles: { arg self, time ... msgs; var kept = pass.(msgs); if (kept.notEmpty) { realAddr.sendClumpedBundles(time, *kept) } },
+            sendRaw: { arg self, raw; realAddr.sendRaw(raw) },
+            sendStatusMsg: { arg self; realAddr.sendStatusMsg }
+        );
         protect {
             Engine_Strata.new(readyContext, { arg built;
+                server.addr = realAddr;
                 other = built;
+                // (the three writers lost at the build, started again
+                // and still waiting for their /n_go)
+                restarted = [0, 3, 4].collect({ arg voice; built.areaState[\freeze][\writerStarts][voice].notNil });
                 [1.0, 0.0, 1.0].do({ arg value; otherCommand.(\setGrainParam, 0, \freeze, value) });
                 holdingBack.({ otherCommand.(\setGrainParam, 3, \freeze, 1.0) });
                 holdingBack.({ otherCommand.(\setGrainParam, 4, \freeze, 1.0); otherCommand.(\setGrainParam, 4, \freeze, 0.0) });
@@ -1317,10 +1332,11 @@ check.((kept.size == (2 * other.numVoices)) and: { kept.every({ arg buffer; buff
                 done.test = true; done.signal;
             });
             h.awaitReply(done, 30);
-        } {
-            thisProcess.replaceOSCRecvFunc(filter, dispatcher);
-            late.do({ arg each; dispatcher.value(*each) });
-            keeper.free;
+        } { server.addr = realAddr };
+        other !? {
+            check.((restarted == [true, true, true]) and: { (other.areaState[\persistent][\restarted] ? ())[\count] == 3 },
+                "freeze: the three first writers lost at the build are started again just before the ready callback, still waiting for their first block (#1018, #1386; waiting at the callback %, started again %)".format(
+                    restarted, other.areaState[\persistent][\restarted]));
         };
     }.value;
     Engine_Strata.settingsDir = saved[0];
