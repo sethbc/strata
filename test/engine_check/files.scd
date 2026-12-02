@@ -322,19 +322,20 @@ if (thisProcess.platform.name == \linux) {
     // away. SIGTERM goes to the fixture, while it is still that shell's
     // child, and its handler quits its writers as their subreaper. Once
     // the fixture has ended, or after `grace` s, every process left in the
-    // session is killed, again until none runs (a fork in between). Then
-    // its end is awaited (5 s)
+    // session is killed, again until none runs (a fork in between, 5 s at
+    // most), whether or not the fixture's end was already reported: a
+    // process whose output is not the shell's (the writers log to files)
+    // keeps nothing from reporting it (#1374). The result's left is true
+    // when one still ran after those 5 s. Then its end is awaited (5 s)
     var stopFixture = { arg shell, pidFile, grace, result;
         var fixture = "p=$(cat " ++ pidFile.shellQuote ++ ") && case $p in ''|*[!0-9]*) false ;; esac";
         var session = "cat /proc/[0-9]*/stat 2>/dev/null | awk -v sid=\"$p\" '{ pid = $1; sub(/.*\\) /, \"\"); if ($4 == sid && $1 != \"Z\") print pid }'";
         var pid = if (File.exists(pidFile)) { File.readAllString(pidFile).stripWhiteSpace } { "" };
         (fixture ++ " && cat /proc/" ++ shell ++ "/task/*/children | tr ' ' '\\n' | grep -qx -- \"$p\" && kill -TERM \"$p\"").systemCmd;
         waitFor.({ result[\ended] or: { pid.isEmpty } or: { File.exists("/proc/" ++ pid).not } }, grace);
-        if (result[\ended].not) {
-            (fixture ++ " && tries=0 && while left=$(" ++ session ++ ") && [ -n \"$left\" ] && [ $tries -lt 50 ]; do "
-                ++ "kill -KILL $left 2>/dev/null; sleep 0.1; tries=$((tries + 1)); done").systemCmd;
-            waitFor.({ result[\ended] }, 5);
-        };
+        result[\left] = ("{ " ++ fixture ++ "; } || exit 0; tries=0; while left=$(" ++ session ++ ") && [ -n \"$left\" ]; do "
+            ++ "[ $tries -lt 50 ] || exit 1; kill -KILL $left 2>/dev/null; sleep 0.1; tries=$((tries + 1)); done").systemCmd != 0;
+        if (result[\ended].not) { waitFor.({ result[\ended] }, 5) };
     };
     // Run `command` (it ends with the folder it writes in, which must not
     // exist yet) as a session's leader, through a shell of its own that
@@ -359,6 +360,9 @@ if (thisProcess.platform.name == \linux) {
             if (result[\ended].not) {
                 check.(false, "files: the save-restart fixture (%) was still running % s after it was stopped".format(take, grace + 5));
             };
+            if (result[\left] == true) {
+                check.(false, "files: the save-restart fixture (%) left a process in its session 5 s after the first SIGKILL (the harness, not a lost frame)".format(take));
+            };
         };
         result[\exit]
     };
@@ -371,6 +375,7 @@ if (thisProcess.platform.name == \linux) {
     // check is there to catch, leaves no more than that of them (they
     // ignore or escape every SIGTERM the runner and the shell send)
     var stub = scratchRoot +/+ "stuck-fixture.py", stuck = scratchRoot +/+ "stuck", stubLife = 60, stubStarted, stubResult, pids, port;
+    var obeying = scratchRoot +/+ "obeying-fixture.py", obeyed = scratchRoot +/+ "obeyed";
     // whether process `pid` runs (a zombie has ended)
     var running = { arg pid; ("grep -q '^State:[[:space:]]*[^Z]' /proc/" ++ pid.asInteger ++ "/status 2>/dev/null").systemCmd == 0 };
     if (("command -v " ++ setsid ++ " > /dev/null").systemCmd != 0) {
@@ -404,6 +409,35 @@ if (thisProcess.platform.name == \linux) {
             and: { Main.elapsedTime - stubStarted < 10 },
             "files: and, ignoring it, is killed with all it started (a child and an orphaned grandchild) before the area goes on, its port free and its end reported (pids %, still running %, % s)"
                 .format(pids, pids.select(running), (Main.elapsedTime - stubStarted).round(0.1)));
+        // A fixture that obeys SIGTERM but leaves a child whose output goes
+        // to a file, as the real writers' logs do (#1374): its end is
+        // reported at once, and the child must still be killed before the
+        // area goes on. The child too ends by itself after `stubLife` s
+        File.use(obeying, "w", { arg file; file.write([
+            "import os, signal, subprocess, sys, time",
+            "life = %".format(stubLife),
+            "end = time.monotonic() + life",
+            "folder = sys.argv[1]",
+            "os.mkdir(folder)",
+            "log = open(os.path.join(folder, 'child.log'), 'w')",
+            "child = subprocess.Popen(['sleep', str(life)], stdout=log, stderr=log, stdin=subprocess.DEVNULL)",
+            "open(os.path.join(folder, 'child'), 'w').write(str(child.pid))",
+            "def term(signum, frame):",
+            "    open(os.path.join(folder, 'terminated'), 'w').close()",
+            "    os._exit(0)",
+            "signal.signal(signal.SIGTERM, term)",
+            "while time.monotonic() < end:",
+            "    time.sleep(1)",
+            ""].join("\n")) });
+        stubStarted = Main.elapsedTime;
+        stubResult = runFixture.("python3 " ++ obeying.shellQuote, obeyed, 2, 1);
+        pids = if (File.exists(obeyed +/+ "child")) { [File.readAllString(obeyed +/+ "child").stripWhiteSpace.asInteger] } { [] };
+        check.(stubResult[\exit].isNil and: { stubResult[\ended] } and: { File.exists(obeyed +/+ "terminated") }
+            and: { pids.size == 1 } and: { pids.every({ arg pid; running.(pid).not }) } and: { stubResult[\left] != true }
+            and: { Main.elapsedTime - stubStarted < 10 },
+            "files: a fixture that obeys SIGTERM is stopped with the child it leaves, whose output is not the shell's, before the area goes on, though its end was already reported (#1374; ended %, child %, still running %, left %, % s)"
+                .format(stubResult[\ended], pids, pids.select(running), stubResult[\left], (Main.elapsedTime - stubStarted).round(0.1)));
+        pids.select(running).do({ arg pid; ("kill -KILL " ++ pid).systemCmd });
         status = fixture.("first", "restart");
         case
         { status.isNil } {}
