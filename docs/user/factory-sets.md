@@ -6,13 +6,13 @@ A factory set is a ready-made starting point: the sound of all seven voices, the
 
 ## Loading a set
 
-On SETUP, K3 on **factory sets** opens the list of the sets: E2 moves between them, K3 loads the one under the cursor and K2 goes back ([SETUP's Factory sets](pages/setup.md#factory-sets)). If a scene of this session is not saved to disk yet, the first K3 only asks (`K3 again: drop unsaved`) and a second K3 within 2 seconds loads. While a set loads, the header says `loading`; when it is done it shows the set's name.
+On SETUP, K3 on **factory sets** opens the list of the sets: E2 moves between them, K3 loads the one under the cursor and K2 goes back ([SETUP's Factory sets](pages/setup.md#factory-sets)). If a scene of this session is not saved to disk yet, the first K3 only asks (`K3 again: drop unsaved`) and a second K3 within 2 seconds loads. While the list is open the header reads `SETS`. As a load starts, the hint row flashes `loading` (or `set not loaded` when the set's files cannot be read), and a K3 while a set is still loading only flashes `loading` again; when the load is done the header flashes the set's name.
 
 A load ends on the set's first scene: once its sound and scenes are in, its lowest-numbered scene is recalled at once, with no fade and without waiting for quantize actions. The voices that play are that scene's (voices you were playing that it does not run stop), and the tempo becomes the one that scene holds.
 
 **What a load changes**: every sound setting (the voices, grains, effects, LFOs, macros, matrix, sequences and gestures), the sixteen scenes, the buffers the set names, and the tempo its first scene holds. Settings the set does not name go back to their defaults, so a set always sounds the same whatever was playing before.
 
-**What a load keeps**: your rig (the MIDI and MPE settings, the zones, the outputs to MIDI, crow, ii and nb, the tape, the transport, the record settings and the scene overwrite confirmation time) and norns' own settings; your scenes, which are kept as a backup first (`scenes.data.bak` in Strata's data folder, as a PSET load keeps them; if they cannot be kept the set does not load); and the audio in every buffer slot the set does not use. A set's samples are copied once into `audio/strata/factory/<set>-<version>/` and loaded from there.
+**What a load keeps**: your rig (the MIDI and MPE settings, the zones, the outputs to MIDI, crow, ii and nb, the tape, the transport, the record settings and the scene overwrite confirmation time) and norns' own settings; your scenes: before the set replaces them, scenes that are in no PSET are kept as a backup (`scenes.data.bak` in Strata's data folder, as a PSET load keeps them; if that cannot be done the set does not load), and scenes a PSET holds stay in that PSET; and the audio in every buffer slot the set does not use. A set's samples are copied once into `audio/strata/factory/<set>-<version>/` and loaded from there.
 
 ## The first run
 
