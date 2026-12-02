@@ -40,7 +40,7 @@ A worker's report lists the skills it invoked, and a review fails a package miss
 
 ## Architecture
 
-The project is written in two languages that must stay in sync:
+Two languages that must stay in sync:
 1. **`strata.lua` and its `lib/*.lua` modules** (the norns script): UI, params, encoders/keys, grid, arc, MIDI and LFOs. They control the engine through `engine.*` commands.
 2. **`lib/Engine_Strata.sc` and its `lib/engine/Strata*.sc` class extensions** (the SuperCollider engine): all synthesis and audio processing. It exposes commands with `this.addCommand()`. `lib/Engine_Strata.sc` holds only the class, every variable, `*new` and a generic `alloc` and `free`; all other code is in `lib/engine/`, a file for each area or set of defs.
    - The engine is built from **areas** (`strataArea<Name>` methods returning hooks, `voiceHit` among them, and an `order`; state in `areaState[\<name>]`): `free` runs every `stop` before any `free`, so a node never goes in `free`, a bus or buffer never in `stop`. Details: `docs/notes/engine/structure.md` (Areas).
@@ -161,7 +161,7 @@ Details, and how to register each kind of record: `docs/notes/lua/state-and-voic
 
 **Guarded commands** ignore an out-of-range index or a non-finite continuous argument with one console line; a continuous argument out of the ranges above is clipped, or ignored alike by `setTuning` and `setTuningTone` (`docs/notes/engine/modulation.md`, `docs/notes/engine/envelopes.md`, `docs/notes/engine/notes.md`, `docs/notes/engine/positions.md`, `docs/notes/engine/effects.md`, `docs/notes/engine/tuning.md`, `docs/notes/engine/onsets.md`): `setFastLfo`, `stopFastLfo`, `syncFastLfo`, `setScatter`, `setFastOffset`, `setFastEnv`, `stopFastEnv`, `noteOn`, `noteOff`, `noteExpression`, `setNotePool`, `noteRegion`, `syncScan`, `setSlotGain`, `analyzeBuffer`, `setDelay`, `setDelayFreeze`, `setReverbFreeze`, `setTuning`, `setTuningTone`, `setShimmer`.
 
-**Polls** (engine → Lua) pack each report into one float, which Lua matches to the command it names or, for `freezeEnded`, the engine's count of the freezes it ended (`docs/notes/lua/freeze.md`): `docs/notes/engine/buffers.md` (The polls' encodings), `docs/notes/engine/record.md`, `docs/notes/lua/buffers.md`, `docs/notes/lua/record.md` and, for `commandCheck`, `docs/notes/lua/engine-gate.md`.
+**Polls** (engine → Lua) pack each report into one float, which Lua matches to the command it names or, for `freezeEnded`, the engine's count of the freezes it ended (`docs/notes/lua/freeze.md`): `docs/notes/engine/buffers.md` (Polls, The polls' encodings), `docs/notes/engine/record.md`, `docs/notes/lua/buffers.md`, `docs/notes/lua/record.md` and, for `commandCheck`, `docs/notes/lua/engine-gate.md`.
 
 **Index conversion**: voices are 0-indexed in SC and 1-indexed in Lua, so always pass `voice_idx - 1`. Mod sources go through `engine_mod_source()` (Lua 0 = none / 1-7 → SC -1 / 0-6).
 
@@ -221,7 +221,7 @@ The engine's (under docs/notes/engine/):
 The Lua side's, across modules:
 - **The engine gate** (#1391): every engine command goes through `S.lib.engine_gate`: paced, in order, never dropped while the script runs, counted in `commandBuckets`. `docs/notes/lua/engine-gate.md`
 - **Param → engine**: a control param's action calls `send_param_to_engine(id, value)` with an `S.engine_senders[id]` entry, never `engine.*`; a command carrying several params reads the others with `engine_param_value(id)`; LFOs never `params:set` their destination. `docs/notes/lua/engine-sync.md`, `docs/notes/lua/lfos.md`
-- **Scenes**: a new captured field needs `validate_scene` coverage and a `fill_scene` default; discrete keys switch at the end of a transition, never crossfade; a recall sends one full sync per running voice whose source or type changed; a scene's synth keys are its own type's. `docs/notes/lua/scenes.md`
+- **Scenes**: a new captured field needs `validate_scene` coverage and a `fill_scene` default; discrete keys switch at a transition's end, never crossfade; its steps set inside `deferrable`; a recall sends one full sync per running voice whose source or type changed; a scene's synth keys are its own type's. `docs/notes/lua/scenes.md`
 - **Data files** (`scenes.data`, `buffers.data`, `macros.data`, `matrix.data`, `gestures.data`, `sequences.data`, `samples.data`, `grids.data`, `notes.data`, `io.data`, `factory.data`, `voices.data`) are written only through `S.lib.data_files.write` and read only through `S.lib.data_files.read`, never `tab.save` or `tab.load`; no backup is replaced while names remain. `docs/notes/lua/data-files.md`, `docs/notes/lua/scenes.md`, `docs/notes/lua/buffers.md`
 - **Factory sets** set sound only: a line naming a `FACTORY.rig` param or norns' own is refused, and a set's files are read, never set aside. `docs/notes/lua/factory.md`
 - **Source tests**: `voice_uses_synth`, `voice_uses_buffer`, `voice_uses_input`, `voice_uses_voice`, never `not voice_uses_synth` (that includes input and voice sources). `docs/notes/lua/state-and-voices.md`
