@@ -2811,6 +2811,23 @@ test("no engine file reads a sound file with a channel list (#1388)", function()
   assert_equal(reads, 2, "applyLoad reads each buffer of the slot with one plain /b_read")
 end)
 
+-- #1388 (fix round 2): a load's snapshot file is created by
+-- SoundFile.openWrite on a name that does not exist yet, never reserved by
+-- creating it first (File(path, "wx")) and then reopened, which truncates
+-- it: on ext4 a truncation to zero arms auto_da_alloc, so the file's close
+-- starts writeback of the whole snapshot and the delete after the reads
+-- waits for it (CI: 51-78 ms of sclang at a 60 s load; 0.5 s at 40 MB/s)
+test("a load's snapshot files are created fresh, never reserved and truncated (#1388)", function()
+  local open
+  for _, file in ipairs(engine_files()) do
+    open = open or sc_method_body(file.text, "openLoadSnapshot")
+  end
+  assert_true(open ~= nil, "the engine defines openLoadSnapshot")
+  assert_true(not open:find('File%s*%([^)]*"w'), "openLoadSnapshot creates no file before SoundFile.openWrite opens it")
+  assert_true(open:find("File%.exists%(") ~= nil, "openLoadSnapshot refuses a name that exists (File.exists) instead of reserving it")
+  assert_true(open:find("SoundFile%.openWrite%(") ~= nil, "openLoadSnapshot opens its files with SoundFile.openWrite")
+end)
+
 -- 3.8's tuning table (design §6.2): every frame is worked out by Signal
 -- primitives, the one sclang loop a while over the tones' boundaries
 test("the tuning table is built with Signal primitives (#131)", function()
