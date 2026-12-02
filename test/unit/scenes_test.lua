@@ -4813,7 +4813,7 @@ test("with every backup name taken by a file a PSET load drops the oldest backup
     local real_rename = os.rename
     if case == "the move fails" then
       os.rename = function(from, to)
-        if to == live .. ".bak.part" then return nil, "refused" end
+        if to == live .. ".bak.dropped" then return nil, "refused" end  -- the give-way's first move
         return real_rename(from, to)
       end
     end
@@ -4840,6 +4840,57 @@ test("with every backup name taken by a file a PSET load drops the oldest backup
       assert_equal(#lines_holding(context, "scenes from " .. side_1
         .. " not loaded: the scenes in no PSET could not be kept (refused)"), 1, case .. ": one line")
       assert_equal(S.lib.ui_flash.text("hints"), S.lib.scenes.PSET_SCENES.refused, case .. ": the refusal's flash")
+    end
+  end
+end)
+
+-- #1385 fix round 1, finding 2: a power cut at any step of the load's
+-- backup, then a start (whose engine deletes *.part in the data folder):
+-- the scenes in no PSET are on the card, in scenes.data until the backup's
+-- last rename and in .bak.9 after it, and the next load leaves the names in
+-- time order. Every rename and remove after the first `count` raises
+test("a stop at any step of a PSET load's give-way, then a start, keeps the scenes in no PSET (#1385)", function()
+  for count = 0, 12 do
+    local subdir = "pset-stop-" .. count .. "-" .. fresh_name()
+    local context, S = pset_session(subdir)
+    local pset_1 = pset_files(context, 1)
+    local live = live_scenes_path(context)
+    scramble_state(17); S.lib.scenes.save(1)
+    params:write(pset_1)
+    scramble_state(18); S.lib.scenes.save(2)
+    local function backup(number) return live .. ".bak" .. (number > 1 and ("." .. number) or "") end
+    for number = 1, 9 do h.write_text(backup(number), "older scenes " .. number) end
+    local unsaved_text, unsaved = h.file_text(live), S.lib.data_files.encode(S.scenes)
+    local real_rename, real_remove, done, stopped = os.rename, os.remove, 0, false
+    local function step(real)
+      return function(from, to)
+        if to ~= nil and from == to then return real(from, to) end
+        if done >= count then stopped = true; error("power cut", 0) end
+        done = done + 1
+        return real(from, to)
+      end
+    end
+    os.rename, os.remove = step(real_rename), step(real_remove)
+    pcall(params.read, params, pset_1)
+    os.rename, os.remove = real_rename, real_remove
+    context.take_script_errors()  -- the stop's error, as the PSET hook printed it
+    local finished = not stopped
+    local what = finished and "no stop" or ("a stop after " .. count .. " steps")
+    local listing = io.popen("ls -1 " .. h.shell_quote(context.data_dir .. "strata/"))
+    for name in listing:lines() do
+      if name:match("%.part$") then os.remove(context.data_dir .. "strata/" .. name) end
+    end
+    listing:close()
+    if not finished and util.file_exists(live) then
+      assert_equal(h.file_text(live), unsaved_text, what .. ": scenes.data holds the scenes in no PSET")
+      context = load_strata({ data_subdir = subdir }); finish_startup(context)
+      S = local_value("S")
+      assert_equal(S.lib.data_files.encode(S.scenes), unsaved, what .. ": the start loads them")
+      params:read(pset_1)
+    end
+    assert_equal(h.file_text(backup(9)), unsaved_text, what .. ": then they are the newest backup")
+    for number = 1, 8 do
+      assert_equal(h.file_text(backup(number)), "older scenes " .. (number + 1), what .. ": the rest in time order")
     end
   end
 end)
