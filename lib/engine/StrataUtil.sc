@@ -150,7 +150,8 @@
     // per octave highpass at subsonicCutoff. For the voice types whose
     // synthesis makes a component at or near 0 Hz (FM and Ring, #309; since
     // 3.8 Noise, whose pink noise has energy there, and Formant, whose
-    // bursts carry DC), before their voice bus, so it reaches neither the
+    // bursts carry DC; since 4.0 Karplus, whose plucks carry DC, #1345),
+    // before their voice bus, so it reaches neither the
     // grains (which would turn it into a tone at the grain rate), the
     // crossmod follower, the sends nor the master's limiter and saturation.
     subsonicBlock { arg sig;
