@@ -1464,6 +1464,17 @@ class Judges(unittest.TestCase):
         verdict, what = judge.restored(shorter)
         self.assertEqual(verdict, judge.FAILED)
         self.assertIn("6", what)
+        # "loaded" at 0 s before the reload is no audio held: nothing shown restored
+        hollow = dict(out, seconds_before={"6": "0", "7": "0", "1": "0"}, seconds_after={"6": "0", "7": "0", "1": "0"})
+        verdict, what = judge.restored(hollow)
+        self.assertEqual(verdict, judge.NOT_DONE, what)
+        self.assertIn("held 0 s", what)
+        # audio before, back "loaded" at 0 s: a failure
+        verdict, what = judge.restored(dict(out, seconds_after={"6": "0", "7": "20.0", "1": "0"}))
+        self.assertEqual(verdict, judge.FAILED, what)
+        # the lengths after not recorded: a check not made, never a failure
+        unread = {k: v for k, v in out.items() if k != "seconds_after"}
+        self.assertEqual(judge.restored(unread)[0], judge.NOT_DONE)
 
     def first_run_report(self):
         changes = [{"t": 2, "scene": 1, "name": "low tide", "fading": False}]
@@ -1571,6 +1582,18 @@ class Judges(unittest.TestCase):
             verdict, what = judge.each_set({"Pi 4": out})["17.4"]
             self.assertEqual(verdict, judge.FAILED, change)
             self.assertIn("mirror", what)
+
+    def test_17_3_without_the_checksums_after_the_restore_or_strata_s_status_is_not_yet(self):
+        out = {"sums_set_aside": {"scenes.data": "a", "buffers.data": "b"},
+               "sums_restored": {"scenes.data": "a", "buffers.data": "b"}, "kept_left": [],
+               "status": {"first_run": "none"}}
+        self.assertEqual(judge.restore(out)[0], judge.PASSED)
+        for field in ("sums_restored", "status"):
+            verdict, what = judge.restore({k: v for k, v in out.items() if k != field})
+            self.assertEqual(verdict, judge.NOT_YET, (field, what))
+            self.assertIn("rerun `step restore`", what)
+        self.assertEqual(judge.restore(dict(out, sums_restored={"scenes.data": "c", "buffers.data": "b"}))[0],
+                         judge.FAILED)
 
     def test_17_4_from_evidence_older_than_a_field_it_reads_is_not_yet(self):
         # a check not made (a field the evidence predates, or a name not read) is NOT YET with what to rerun,
@@ -1839,6 +1862,38 @@ class EmptyEvidence(unittest.TestCase):
         verdict, what = self.not_passed(judge.cm3_load(out, "7.2"))
         self.assertEqual(verdict, judge.NOT_YET, what)
         self.assertEqual(judge.cm3_load(dict(out, xruns=0), "7.2")[0], judge.PROXY)
+
+    def test_4_4_with_nothing_measured_is_not_yet_never_a_crash(self):
+        verdict, what = judge.filter_sends({})
+        self.assertEqual(verdict, judge.NOT_YET, what)
+        self.assertIn("the filters", what)
+
+    def test_a_soak_with_no_listen_is_not_yet_and_a_fault_still_fails(self):
+        summary = {"minutes": 30, "pids": {name: [1] for name in judge.SOAK_PROCESSES}, "faults": [], "listens": [],
+                   "xruns": {"strata": 0, "rig": 0}}
+        verdict, what = judge.soak(summary)
+        self.assertEqual(verdict, judge.NOT_YET, what)
+        self.assertIn("no listen", what)
+        restarted = dict(summary, pids=dict(summary["pids"], sclang=[1, 2]))
+        self.assertEqual(judge.soak(restarted)[0], judge.FAILED)
+
+    def test_1389_with_nothing_read_is_not_yet(self):
+        verdict, what = judge.restore_after_sets({})
+        self.assertEqual(verdict, judge.NOT_YET, what)
+        self.assertEqual(judge.restore_after_sets({"status": 1, "text": "refused"})[0], judge.FAILED)
+
+    def test_1384_s_resume_line_is_norns_own_only(self):
+        own = "lua: /home/we/norns/lua/core/clock.lua:62: bad argument #1 to 'resume' (thread expected)"
+        script = "lua: /home/we/dust/code/strata/lib/core/clock.lua:62: bad argument #1 to 'resume' (thread expected)"
+        self.assertTrue(judge.RESUME_LINE.search(own))
+        self.assertTrue(judge.RESUME_LINE.search("core/clock.lua:62: bad argument #1 to 'resume' (x)"))
+        self.assertFalse(judge.RESUME_LINE.search(script))
+        verdict, what = judge.reload_errors([("lua error", script)], 50)
+        self.assertEqual(verdict, judge.FAILED, what)
+        filed, unfiled = judge.filed_faults([("m", "lua error", script)])
+        self.assertNotIn("#1384", filed)
+        self.assertFalse(judge.RESUME_TRACE.match("\t/home/we/dust/code/strata/lib/core/clock.lua:62: in function "
+                                                  "'core/clock.resume'"))
 
     def test_the_cm3_proxy_s_load_with_a_field_unread_is_not_yet_and_a_fault_it_reads_fails(self):
         out = {"tier": "standard", "cpu_limited": True, "jack_cpu_max": 50.0, "window_s": 20, "xruns": 0,
@@ -3348,7 +3403,9 @@ class Gate1391(unittest.TestCase):
                            for w, lost in ((100, 54), (50, 0), (25, 0))]}
         _, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced(), raw=raw, hooks=self.hooks())
         self.assertIn("one trial each window", what)
-        self.assertIn("lost 0 to 43", what)
+        # raw_loss runs with the counting hooks on: the spread that applies is hook_cost's with them
+        self.assertIn("counted with the rig's hooks on, so the spread that applies is with them: 0 to 34", what)
+        self.assertIn("0 to 43 without", what)
         _, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced(), raw=raw)
         self.assertIn("one trial each window", what)
         self.assertIn("run-to-run spread not measured", what)
