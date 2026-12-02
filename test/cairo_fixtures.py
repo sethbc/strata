@@ -12,7 +12,9 @@ From the repo root:
 Each prints Lua to paste over the old entries: `polylines` the entries of
 test/fixtures/device-screen.lua's cairo_polylines, `lfo-waves` those of its
 lfo_waves (the LFO page's waves as test/cairo_fixtures.lua dumps them), and
-`fill` the pixel rows of stubs_test's nonzero fill test. Cairo is set up as
+`fill` the pixel rows of stubs_test's fill tests (the nonzero fill, and the
+boxes in one fill against the same boxes filled one by one, #1398). Cairo
+is set up as
 matron's screen.cc and norns' script setup leave it: an ARGB32 128x64
 surface, antialiasing off, line width 1, miter joins (limit 10), the
 nonzero fill rule; the caps as each case says. The first line printed is a
@@ -116,6 +118,54 @@ def print_fill():
     lit = set(lit_pixels(surface))
     rows = ['"%s"' % "".join("#" if (x, y) in lit else "." for x in range(14)) for y in range(1, 7)]
     print("  local cairo_lit = { %s }" % ", ".join(rows))
+    print_box_fills()
+
+
+# S.lib.ui_text.box_path's rects: the box, and its inside the other way round
+def box_rects(x, y, w, h):
+    return [(x, y, w, h)] + ([(x + w - 1, y + 1, -(w - 2), h - 2)] if w > 2 and h > 2 else [])
+
+
+# Boxes (box_rects, or a plain rect as a one-rect list) drawn in one fill
+# and filled one by one (#1398). Apart by a clear pixel the two always agree
+# (none of 4000 random layouts differed); boxes that touch or overlap
+# mostly agree too, but not always: cairo 1.18.4's fill of the two lost
+# the second box's bottom edge in "touching, one bottom edge lost" and the
+# small box's in "overlapping, one bottom edge lost" (13 of 4000 random
+# touching layouts and 147 of 4000 overlapping ones differed; never with
+# outlines of four edge rects, all drawn the right way round)
+BOX_FILLS = [
+    ("apart by a clear pixel", [box_rects(0, 0, 4, 4), box_rects(5, 0, 4, 4), box_rects(0, 5, 9, 3)]),
+    ("a 4x4 box inside a 6x6", [box_rects(0, 0, 6, 6), box_rects(1, 1, 4, 4)]),
+    ("two boxes sharing an edge column", [box_rects(0, 0, 4, 4), box_rects(3, 0, 4, 4)]),
+    ("a box and a filled rect over it", [box_rects(0, 0, 4, 4), [(2, 2, 3, 3)]]),
+    ("touching, one bottom edge lost", [box_rects(5, 0, 3, 7), box_rects(8, 1, 6, 4)]),
+    ("overlapping, one bottom edge lost", [box_rects(14, 6, 3, 4), box_rects(7, 4, 8, 9)]),
+]
+BOX_FILL_WIDTH, BOX_FILL_HEIGHT = 20, 14
+
+
+def box_fill_rows(shapes, separate):
+    surface, context = surface_and_context()
+    for shape in shapes:
+        for rect in shape:
+            context.rectangle(*rect)
+        if separate:
+            context.fill()
+    context.fill()
+    lit = set(lit_pixels(surface))
+    return ", ".join('"%s"' % "".join("#" if (x, y) in lit else "." for x in range(BOX_FILL_WIDTH))
+                     for y in range(BOX_FILL_HEIGHT))
+
+
+def print_box_fills():
+    print("  local cairo_box_fills = {")
+    for name, shapes in BOX_FILLS:
+        lua_shapes = ", ".join("{%s}" % ", ".join("{%g, %g, %g, %g}" % rect for rect in shape) for shape in shapes)
+        print('    {name = "%s", shapes = {%s},' % (name, lua_shapes))
+        print("      one_fill = {%s}," % box_fill_rows(shapes, False))
+        print("      one_by_one = {%s}}," % box_fill_rows(shapes, True))
+    print("  }")
 
 
 def main():

@@ -163,35 +163,101 @@ test("the screen stub fills a path of rects by the nonzero rule, as cairo does (
   assert_equal(context.screen.call_count, 7, "clear, level, four rects and a fill")
 end)
 
--- #1380 review: boxes sharing one fill must not overlap. By the nonzero
--- rule one box's inside, drawn the other way round, cancels another's
--- edge where they meet (and two edges add up), so overlapping boxes light
--- other pixels than two boxes drawn apart, and the stub's picture would
--- agree with the wrong one. A fill holding a box (a rect drawn the other
--- way round) whose rects drawn the right way share a pixel raises
-test("the screen stub refuses a fill whose boxes overlap (#1380)", function()
+-- #1398: boxes (S.lib.ui_text.box_path: the box and its inside drawn the
+-- other way round) in one fill against the same boxes filled one by one,
+-- as cairo itself lit them (`python3 test/cairo_fixtures.py fill`, pycairo
+-- 1.29.0 on cairo 1.18.4). By the nonzero rule alone each box winds 1 on
+-- its ring and 0 inside, so one fill would light the union, as the stub's
+-- lit_pixels does; cairo's fill of rects mostly agrees, but where boxes
+-- touch or overlap it sometimes loses a box's bottom edge (the two "lost"
+-- cases: 13 of 4000 random touching layouts and 147 of 4000 overlapping
+-- ones differed; none of 4000 apart by a clear pixel did, nor outlines of
+-- four edge rects). So the stub draws boxes a clear pixel apart as cairo
+-- does, and refuses a fill whose boxes touch or overlap, the one layout
+-- its model cannot answer for
+test("boxes in one fill light what cairo lights, and the stub refuses them touching (#1398)", function()
   local context = load_strata()
-  local ui_text = local_value("S").lib.ui_text
-  local function fill_raises(draw)
-    screen.clear()
-    draw()
-    local ok, message = pcall(screen.fill)
-    return not ok, tostring(message)
+  local cairo_box_fills = {
+    {name = "apart by a clear pixel", shapes = {{{0, 0, 4, 4}, {3, 1, -2, 2}}, {{5, 0, 4, 4}, {8, 1, -2, 2}}, {{0, 5, 9, 3}, {8, 6, -7, 1}}},
+      one_fill = {"####.####...........", "#..#.#..#...........", "#..#.#..#...........", "####.####...........", "....................", "#########...........", "#.......#...........", "#########...........", "....................", "....................", "....................", "....................", "....................", "...................."},
+      one_by_one = {"####.####...........", "#..#.#..#...........", "#..#.#..#...........", "####.####...........", "....................", "#########...........", "#.......#...........", "#########...........", "....................", "....................", "....................", "....................", "....................", "...................."}},
+    {name = "a 4x4 box inside a 6x6", shapes = {{{0, 0, 6, 6}, {5, 1, -4, 4}}, {{1, 1, 4, 4}, {4, 2, -2, 2}}},
+      one_fill = {"######..............", "######..............", "##..##..............", "##..##..............", "######..............", "######..............", "....................", "....................", "....................", "....................", "....................", "....................", "....................", "...................."},
+      one_by_one = {"######..............", "######..............", "##..##..............", "##..##..............", "######..............", "######..............", "....................", "....................", "....................", "....................", "....................", "....................", "....................", "...................."}},
+    {name = "two boxes sharing an edge column", shapes = {{{0, 0, 4, 4}, {3, 1, -2, 2}}, {{3, 0, 4, 4}, {6, 1, -2, 2}}},
+      one_fill = {"#######.............", "#..#..#.............", "#..#..#.............", "#######.............", "....................", "....................", "....................", "....................", "....................", "....................", "....................", "....................", "....................", "...................."},
+      one_by_one = {"#######.............", "#..#..#.............", "#..#..#.............", "#######.............", "....................", "....................", "....................", "....................", "....................", "....................", "....................", "....................", "....................", "...................."}},
+    {name = "a box and a filled rect over it", shapes = {{{0, 0, 4, 4}, {3, 1, -2, 2}}, {{2, 2, 3, 3}}},
+      one_fill = {"####................", "#..#................", "#.###...............", "#####...............", "..###...............", "....................", "....................", "....................", "....................", "....................", "....................", "....................", "....................", "...................."},
+      one_by_one = {"####................", "#..#................", "#.###...............", "#####...............", "..###...............", "....................", "....................", "....................", "....................", "....................", "....................", "....................", "....................", "...................."}},
+    {name = "touching, one bottom edge lost", shapes = {{{5, 0, 3, 7}, {7, 1, -1, 5}}, {{8, 1, 6, 4}, {13, 2, -4, 2}}},
+      one_fill = {".....###............", ".....#.#######......", ".....#.##....#......", ".....#.##....#......", ".....#.##...........", ".....#.#............", ".....###............", "....................", "....................", "....................", "....................", "....................", "....................", "...................."},
+      one_by_one = {".....###............", ".....#.#######......", ".....#.##....#......", ".....#.##....#......", ".....#.#######......", ".....#.#............", ".....###............", "....................", "....................", "....................", "....................", "....................", "....................", "...................."}},
+    {name = "overlapping, one bottom edge lost", shapes = {{{14, 6, 3, 4}, {16, 7, -1, 2}}, {{7, 4, 8, 9}, {14, 5, -6, 7}}},
+      one_fill = {"....................", "....................", "....................", "....................", ".......########.....", ".......#......#.....", ".......#......###...", ".......#......#.#...", ".......#......#.#...", ".......#......#.....", ".......#......#.....", ".......#......#.....", ".......########.....", "...................."},
+      one_by_one = {"....................", "....................", "....................", "....................", ".......########.....", ".......#......#.....", ".......#......###...", ".......#......#.#...", ".......#......#.#...", ".......#......###...", ".......#......#.....", ".......#......#.....", ".......########.....", "...................."}},
+  }
+  local function rows_pixels(rows)
+    local pixels = {}
+    for y, line in ipairs(rows) do
+      for column = 1, #line do
+        if line:sub(column, column) == "#" then pixels[(column - 1) .. "," .. (y - 1)] = true end
+      end
+    end
+    return pixels
   end
-  local raised, message = fill_raises(function() ui_text.box_path(0, 0, 6, 6); ui_text.box_path(1, 1, 4, 4) end)
-  assert_true(raised, "a 4x4 box inside a 6x6 in one fill")
-  assert_true(message:find("overlap", 1, true) ~= nil and message:find("1,1", 1, true) ~= nil,
-    "the message names the overlap and a pixel the boxes share: " .. message)
-  assert_true(fill_raises(function() ui_text.box_path(0, 0, 4, 4); ui_text.box_path(3, 0, 4, 4) end),
-    "two boxes sharing an edge column")
-  assert_true(fill_raises(function() ui_text.box_path(0, 0, 4, 4); screen.rect(2, 2, 3, 3) end),
-    "a box and a filled rect over it")
-  assert_true(not fill_raises(function() ui_text.box_path(0, 0, 4, 4); ui_text.box_path(4, 0, 4, 4) end),
-    "two boxes side by side, touching")
+  local function draw(shapes, one_by_one)
+    screen.clear()
+    screen.level(9)
+    for _, shape in ipairs(shapes) do
+      for _, rect in ipairs(shape) do screen.rect(rect[1], rect[2], rect[3], rect[4]) end
+      if one_by_one then screen.fill() end
+    end
+    if one_by_one then return true end
+    return pcall(screen.fill)
+  end
+  local function same(rows, where)
+    local wanted, lit = rows_pixels(rows), h.stubs.lit_pixels(context.screen)
+    for y = 0, #rows - 1 do
+      for x = 0, #rows[1] - 1 do
+        local key = x .. "," .. y
+        assert_equal(lit[key] ~= nil, wanted[key] == true, where .. ": " .. key .. (wanted[key] and " lit" or " dark") .. " as cairo")
+      end
+    end
+  end
+  local refused = 0
+  for _, case in ipairs(cairo_box_fills) do
+    draw(case.shapes, true)
+    same(case.one_by_one, case.name .. ", filled one by one")
+    local ok, message = draw(case.shapes, false)
+    if case.name == "apart by a clear pixel" then
+      assert_true(ok, case.name .. ": one fill draws")
+      same(case.one_fill, case.name .. ", in one fill")
+    else
+      assert_true(not ok, case.name .. ": one fill refused")
+      assert_true(tostring(message):find("touch or overlap", 1, true) ~= nil, case.name .. ": " .. tostring(message))
+      refused = refused + 1
+    end
+    -- the evidence: cairo's one fill loses pixels only where boxes meet
+    local differs = table.concat(case.one_fill, "") ~= table.concat(case.one_by_one, "")
+    assert_equal(differs, case.name:find("lost", 1, true) ~= nil, case.name .. ": cairo's one fill against one by one")
+  end
+  assert_equal(refused, #cairo_box_fills - 1, "every case but the apart one refused")
+  -- what may share a fill: rects alone (no box), and boxes a clear pixel apart
+  local function fill_raises(draw_shapes)
+    screen.clear()
+    draw_shapes()
+    return not pcall(screen.fill)
+  end
+  local ui_text = local_value("S").lib.ui_text
   assert_true(not fill_raises(function() screen.rect(0, 0, 4, 4); screen.rect(2, 2, 4, 4) end),
-    "filled rects alone may overlap: the nonzero rule lights their union")
+    "filled rects alone may overlap: cairo lights their union")
   assert_true(not fill_raises(function() ui_text.box_path(0, 0, 1, 5); ui_text.box_path(2, 0, 2, 2) end),
-    "thin boxes apart")
+    "thin boxes a clear column apart")
+  assert_true(fill_raises(function() ui_text.box_path(0, 0, 4, 4); ui_text.box_path(4, 0, 4, 4) end),
+    "boxes side by side, touching")
+  assert_true(fill_raises(function() ui_text.box_path(0, 0, 4, 4); ui_text.box_path(4, 4, 4, 4) end),
+    "boxes touching at a corner")
   screen.clear()
 end)
 
