@@ -491,6 +491,27 @@ test("pack refuses a slot whose file on the device differs in bytes from the ren
   assert_true(names(problems, "slot 1"), "the slot named:\n" .. listed(problems))
 end)
 
+test("pack refuses a PSET line whose id the script does not know, naming each (#1358)", function()
+  -- a param renamed since the device's commit: its tuned value would be lost
+  local source = device_copy("unknown-id")
+  write_text(source.pset, file_text(source.pset) .. '"v1_old_amp": 0.25\n"filter_old_q": 2\n')
+  local problems = refused("unknown-id-out", source, "v1_old_amp")
+  assert_true(names(problems, "filter_old_q"), "every unknown id named:\n" .. listed(problems))
+  assert_true(names(problems, "the script does not know"), "and why:\n" .. listed(problems))
+end)
+
+test("pack drops a rig line and norns' own line quietly, known or not (#1358)", function()
+  local source = device_copy("rig-norns")
+  -- norns' own (a system param the session knows, never Strata's) and a
+  -- rig id this commit does not have
+  write_text(source.pset, file_text(source.pset) .. '"output_level": -3\n"midi_old_channel": 3\n')
+  local ok, problems, out = packed("rig-norns-out", source)
+  assert_true(ok, "the pack passes:\n" .. listed(problems))
+  local packed_text = file_text(out .. "probe/set.params")
+  assert_true(packed_text:find("midi_old_channel", 1, true) == nil and packed_text:find("output_level", 1, true) == nil,
+    "neither line is packed")
+end)
+
 test("pack refuses a data folder whose active tier is standard", function()
   local source = device_copy("standard")
   write_text(source.data_dir .. "performance_active.data",
