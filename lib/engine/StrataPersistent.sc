@@ -81,11 +81,13 @@
     // object, kept in synths or areaState, stays the engine's), in its
     // place among the nodes made with it: one added at a target's head or
     // tail goes after (head) or before (tail) the nearest node made later
-    // at the same place that the server has, as it was. One console line
-    // each, and the count and the last line in areaState[\persistent]
-    // [\restarted] (the engine check reads them).
+    // at the same place that the server has, as it was. All of them go as
+    // one bundle, in that order, so a group and the nodes started again in
+    // it arrive together, as at the start. One console line each, and the
+    // count and the last line in areaState[\persistent][\restarted] (the
+    // engine check reads them).
     restartMissingNodes { arg made, reply;
-        var present = IdentitySet.new, state = areaState[\persistent], i = 4;
+        var present = IdentitySet.new, state = areaState[\persistent], i = 4, again = List.new;
         // the root's id and child count precede the depth-first records:
         // each record is an id and a child count, a synth's (-1) its def
         while { i < reply.size } {
@@ -93,7 +95,7 @@
             i = i + if (reply[i + 1] == -1) { 3 } { 2 };
         };
         made.do({ arg msg, index;
-            var id = this.persistentNodeID(msg), place = this.persistentPlace(msg), again = msg.copy, later, line;
+            var id = this.persistentNodeID(msg), place = this.persistentPlace(msg), resend = msg.copy, later, line;
             if (present.includes(id).not) {
                 if (place[0] <= 1) {
                     later = made.copyToEnd(index + 1).detect({ arg each;
@@ -102,12 +104,12 @@
                 };
                 later !? {
                     if (this.persistentCommand(msg) == \s_new) {
-                        again[3] = if (place[0] == 1) { 2 } { 3 }; again[4] = this.persistentNodeID(later)
+                        resend[3] = if (place[0] == 1) { 2 } { 3 }; resend[4] = this.persistentNodeID(later)
                     } {
-                        again[2] = if (place[0] == 1) { 2 } { 3 }; again[3] = this.persistentNodeID(later)
+                        resend[2] = if (place[0] == 1) { 2 } { 3 }; resend[3] = this.persistentNodeID(later)
                     };
                 };
-                context.server.sendMsg(*again);
+                again.add(resend);
                 present.add(id);
                 line = "strata: node % (%) was missing after the engine's start; started again".format(id,
                     if (this.persistentCommand(msg) == \s_new) { msg[1] } { "a group" });
@@ -117,5 +119,6 @@
                 state[\restarted][\line] = line;
             };
         });
+        if (again.notEmpty) { context.server.sendBundle(nil, *again) };
     }
 }
