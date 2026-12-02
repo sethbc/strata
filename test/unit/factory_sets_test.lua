@@ -7,7 +7,11 @@
 -- sequencer on. There is no factory/ until a tuned set is packed into it,
 -- so these run over zero sets then and say so in one line; the last test
 -- proves the rule checker itself, on the tool's fixture set broken once a
--- rule. Lines are written with io.write, never print (#1321).
+-- rule, each case breaking its own rule only. It takes the rules with a
+-- value from verify.RULES and lists the rules without one by hand
+-- (KEYLESS_RULES), since verify exports no list of those: a case must
+-- break each, so a rule left untested fails it. Lines are written with
+-- io.write, never print (#1321).
 -- Run alone: lua test/run.lua factory_sets
 
 return function(h)
@@ -44,6 +48,14 @@ local function copy_folder(source, target, what)
 end
 
 local function listed(problems) return table.concat(problems or {}, "\n") end
+
+-- Whether a problem holds one of the texts (plain)
+local function holds_one(problem, texts)
+  for _, text in ipairs(texts) do
+    if problem:find(text, 1, true) then return true end
+  end
+  return false
+end
 
 -- Whether any of the problems holds text (plain)
 local function names(problems, text)
@@ -112,6 +124,15 @@ local function sample_names(set_dir)
   return found
 end
 
+-- A set's set.params lines ({[id] = raw}), read by the loader's own
+-- parser (S.lib.factory.parse_params, as verify.rules reads them: any
+-- line order, CRLF line ends)
+local function param_lines(set_dir)
+  local lines = {}
+  with_session(function(s) lines = s.S.lib.factory.parse_params(file_text(set_dir .. "set.params") or "") end)
+  return lines
+end
+
 ---------------------------------------------------------------------------
 -- The rule checker's fixture: the tool's fixture recipe built once into a
 -- factory folder, then copied for each rule broken
@@ -175,13 +196,41 @@ local function write_sample(dir, spec)
     .. little_endian(1, 2) .. little_endian(channels, 2) .. little_endian(rate, 4)
     .. little_endian(rate * channels * width, 4) .. little_endian(channels * width, 2) .. little_endian(bits, 2)
     .. "data" .. little_endian(#data, 4)
-  write_text(dir .. KEY .. "/audio/tone.wav", header .. data)
+  write_text(dir .. KEY .. "/audio/" .. (spec.name or "tone.wav"), header .. data)
+  return 44 + #data
 end
 
--- One case a rule: its name, the verify.RULES keys it breaks (rules), the
--- change (it may return the index to check against), the texts the
--- problems must name and those they must not (spares). passes: a case at
--- a rule's edge, which must pass
+-- The set's samples file naming more files (each with the fixture's
+-- tone's record), through a session's own data files
+local function name_samples(dir, extra)
+  local path = dir .. KEY .. "/set.samples.data"
+  with_session(function(s)
+    local value = assert(s.S.lib.data_files.read(path))
+    for _, name in ipairs(extra) do value.files[name] = h.deep_copy(value.files["tone.wav"]) end
+    assert_true(s.S.lib.data_files.write(path, value), "written: " .. path)
+  end)
+end
+
+-- The rules verify.rules checks that have no value in verify.RULES, by
+-- hand: verify exports no list of them, so a rule added there without a
+-- value needs its name added here (and a case) for the coverage check to
+-- see it
+local KEYLESS_RULES = {
+  "rig_line",             -- a set.params line naming a rig param
+  "params_file",          -- set.params missing or unreadable
+  "scenes_file",          -- set.scenes.data missing or unreadable
+  "samples_file",         -- set.samples.data unreadable
+  "sample",               -- a file set.samples.data names, missing or no 16-bit PCM WAV
+  "first_run_audio",      -- the index's first-run set has audio
+  "first_run_sequencer",  -- the index's first-run set leaves the scene sequencer off
+  "tour_cut",             -- a toured set's voice that changes type while it runs
+}
+
+-- One case a rule: its name, the rules it breaks (rules: verify.RULES keys
+-- and KEYLESS_RULES names), the change (it may return the index to check
+-- against), the texts the problems must name (every problem must hold one
+-- of them: a case breaks its own rules only) and those they must not
+-- (spares). passes: a case at a rule's edge, which must pass
 local BROKEN = {
   {name = "too-few-scenes", rules = {"min_scenes"}, change = function(dir, rules)
     change_scenes(dir, function(scenes, constants)
@@ -220,7 +269,7 @@ local BROKEN = {
     for note = 0, rules.extra_notes + 1 do notes[#notes + 1] = note end
     change_scenes(dir, function(scenes) scenes[4].data.steps[2][3] = {notes = notes} end)
   end, names = function(rules) return {"extra notes, at most " .. rules.extra_notes} end},
-  {name = "rig-line", rules = {}, change = function(dir)
+  {name = "rig-line", rules = {"rig_line"}, change = function(dir)
     local path = dir .. KEY .. "/set.params"
     write_text(path, file_text(path) .. '"tempo": 96\n')
   end, names = function() return {"a rig line: tempo"} end},
@@ -248,26 +297,54 @@ local BROKEN = {
     write_sample(dir, {frames = 4800, peak = rules.peak + 0.05})
   end, names = function(rules) return {string.format(", at most %.3f", rules.peak)} end},
   {name = "bytes", rules = {"max_bytes"}, change = function(dir, rules)
-    write_sample(dir, {frames = math.floor(rules.max_bytes / 2) + 1, peak = 0.5})
+    -- files each at the longest length and the most channels, so each keeps
+    -- every other rule, and one more than the total holds (three at 16 s
+    -- stereo: 3 x 3,072,044 bytes against 8,388,608)
+    local spec = {frames = rules.max_seconds * rules.rate, channels = rules.max_channels, peak = 0.5}
+    local each = write_sample(dir, spec)
+    local extra = {}
+    for copy = 2, math.floor(rules.max_bytes / each) + 1 do
+      spec.name = "tone" .. copy .. ".wav"
+      write_sample(dir, spec)
+      extra[#extra + 1] = spec.name
+    end
+    name_samples(dir, extra)
   end, names = function(rules) return {"bytes, at most " .. rules.max_bytes} end},
-  {name = "first-run", rules = {}, change = function(dir)
+  {name = "missing-params", rules = {"params_file"}, change = function(dir)
+    assert_true(os.remove(dir .. KEY .. "/set.params"), "set.params removed")
+  end, names = function() return {"set.params cannot be read"} end},
+  {name = "missing-scenes", rules = {"scenes_file"}, change = function(dir)
+    assert_true(os.remove(dir .. KEY .. "/set.scenes.data"), "set.scenes.data removed")
+  end, names = function() return {"set.scenes.data cannot be read"} end},
+  {name = "unreadable-samples-file", rules = {"samples_file"}, change = function(dir)
+    write_text(dir .. KEY .. "/set.samples.data", "this is no data file\n")
+  end, names = function() return {"set.samples.data cannot be read"} end},
+  {name = "missing-sample", rules = {"sample"}, change = function(dir)
+    assert_true(os.remove(dir .. KEY .. "/audio/tone.wav"), "the sample removed")
+  end, names = function() return {"audio/tone.wav: cannot open"} end},
+  {name = "unreadable-sample", rules = {"sample"}, change = function(dir)
+    write_text(dir .. KEY .. "/audio/tone.wav", "this is no WAV file\n")
+  end, names = function() return {"audio/tone.wav: not a RIFF WAVE file"} end},
+  {name = "first-run", rules = {"first_run_audio", "first_run_sequencer"}, change = function(dir)
     local index = tool("verify").index(dir)
     index.first_run = KEY
     return index
   end, names = function() return {"the first-run set has audio", "the first-run set leaves the scene sequencer off"} end},
-  {name = "tour", rules = {"tour_epsilon"}, change = function(dir)
+  {name = "tour", rules = {"tour_epsilon", "tour_cut"}, change = function(dir)
     set_line(dir, "scene_sequencer_enabled", 1)
     change_scenes(dir, function(scenes)
       -- voice 2 runs in scene 2 alone, and rests at another level in scene 3
       scenes[3].data.voices[2].values.amp = scenes[2].data.voices[2].values.amp * 2
-      -- voice 1 runs in every scene: in scene 2 as another type (voice 2's)
+      -- voice 1 runs in every scene: in scene 2 as another type (voice 2's),
+      -- so it is cut on the way into scene 2 and on the way out
       local retyped = h.deep_copy(scenes[2].data.voices[2])
       retyped.source = scenes[2].data.voices[1].source
       scenes[2].data.voices[1] = retyped
     end)
   end, names = function()
     return {'S2 "second" -> S3 "third" (forward, by next): voice 2 runs only in S2: v2_amp fades from',
-      'S1 "first" -> S2 "second" (forward, by next): voice 1 changes type while it runs'}
+      'S1 "first" -> S2 "second" (forward, by next): voice 1 changes type while it runs',
+      'S2 "second" -> S3 "third" (forward, by next): voice 1 changes type while it runs'}
   end},
 }
 
@@ -304,8 +381,7 @@ test("the index's first-run set has no audio and has the scene sequencer on", fu
   local set_dir = dir .. key .. "/"
   assert_equal(#audio_files(set_dir .. "audio/"), 0, key .. ": the first-run set's audio/ holds no file")
   assert_equal(#sample_names(set_dir), 0, key .. ": the first-run set's samples file names no file")
-  local text = file_text(set_dir .. "set.params") or ""
-  assert_true(text:find('\n"scene_sequencer_enabled": 1\n', 1, true) ~= nil,
+  assert_equal(param_lines(set_dir).scene_sequencer_enabled, "1",
     key .. ": the first-run set's set.params turns the scene sequencer on")
 end)
 
@@ -324,8 +400,12 @@ test("the rule checker fails a fixture that breaks each rule", function()
     else
       assert_true(not ok, case.name .. ": the rules fail")
     end
-    for _, text in ipairs(case.names(verify.RULES)) do
+    local own = case.names(verify.RULES)
+    for _, text in ipairs(own) do
       assert_true(names(problems, text), case.name .. ": a problem names " .. text .. ":\n" .. listed(problems))
+    end
+    for _, problem in ipairs(problems) do
+      assert_true(holds_one(problem, own), case.name .. ": a problem of another rule: " .. problem)
     end
     for _, text in ipairs(case.spares and case.spares(verify.RULES) or {}) do
       assert_true(not names(problems, text), case.name .. ": no problem names " .. text .. ":\n" .. listed(problems))
@@ -334,6 +414,9 @@ test("the rule checker fails a fixture that breaks each rule", function()
   end
   for rule in pairs(verify.RULES) do
     assert_true(covered[rule], "a case breaks verify.RULES." .. rule)
+  end
+  for _, rule in ipairs(KEYLESS_RULES) do
+    assert_true(covered[rule], "a case breaks the rule " .. rule)
   end
 end)
 
