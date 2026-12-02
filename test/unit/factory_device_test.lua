@@ -102,7 +102,9 @@ local function fake_device(opts)
     "exit 0" }
   write_executable(bin .. "/rsync", rsync)
   write_executable(bin .. "/git", { "#!/bin/sh", logged[1],
-    "case \" $* \" in *' archive '*) exec cat " .. shell_quote(root .. "/export.tar") .. " ;; esac", "exit 1" })
+    "case \" $* \" in *' archive '*) exec cat " .. shell_quote(root .. "/export.tar") .. " ;;",
+    -- the repository's working trees, from the real git (a read)
+    "  *' worktree list '*) exec " .. shell_quote(real_tool("git")) .. " \"$@\" ;; esac", "exit 1" })
   -- repl.py's stand-in: prints root/repl-answer (sclang's port:
   -- root/repl-answer-sc) and exits with root/repl-status (by default
   -- matron's answer to the clear, no script, and sclang's, no engine)
@@ -556,12 +558,27 @@ test("take-saves copies the measurement's WAVs and removes exactly those, by nam
   assert_true(status ~= 0 and output:find("already there", 1, true) ~= nil, "a copy is never overwritten: " .. output)
 end)
 
+-- a save that lands between the copy and the removal stays, and is named (#1363)
+test("take-saves says what is left on the device when a save arrives after its copy", function()
+  local device = fake_device()
+  device.file(SAVES .. "20261201-101500-buf1.wav", "one")
+  device.before_remote({ 'case $1 in *"rm -f"*) echo late > dust/audio/strata/save-latency/20261201-101600-buf1.wav ;; esac' })
+  local output, status = device.run({ HOST, "take-saves", device.root .. "/saves" })
+  assert_equal(status, 0, output)
+  assert_true(output:find("left on the device", 1, true) ~= nil and output:find("20261201-101600-buf1.wav", 1, true) ~= nil,
+    "names what is left: " .. output)
+  assert_equal(device.text(SAVES .. "20261201-101600-buf1.wav"), "late\n", "the late save stays")
+  assert_true(not device.has(SAVES .. "20261201-101500-buf1.wav"), "the copied one is removed")
+end)
+
 test("take-saves removes nothing while a save is written or when its copy fails", function()
   local device = fake_device()
   device.file(SAVES .. "20261201-101500-buf1.wav", "one")
   device.file(SAVES .. "20261201-101500-buf2.wav.3-1.part", "being written")
   local output, status = device.run({ HOST, "take-saves", device.root .. "/saves" })
   assert_true(status ~= 0 and output:find("20261201-101500-buf2.wav.3-1.part", 1, true) ~= nil, "refused: " .. output)
+  assert_true(output:find("ssh we@" .. HOST .. " \"rm -- 'dust/audio/strata/save-latency/20261201-101500-buf2.wav.3-1.part'\"",
+    1, true) ~= nil, "a crashed save's .part: how to remove it (#1363): " .. output)
   assert_equal(device.text(SAVES .. "20261201-101500-buf1.wav"), "one", "nothing removed")
   os.remove(device.home .. "/" .. SAVES .. "20261201-101500-buf2.wav.3-1.part")
   device.rsync_fails_on("save-latency")
@@ -620,6 +637,8 @@ test("set-aside ends the running script through the REPL before it renames the f
   local clear, rename = device.first_call(CLEAR), device.first_call("mv --")
   assert_true(clear ~= nil and rename ~= nil and clear < rename,
     "the clear is sent and answered before the rename: " .. table.concat(device.calls(), "\n"))
+  assert_true(output:find('strata_file(<scenes>, "strata-kept-' .. today() .. '")', 1, true) ~= nil,
+    "the preset reload measurement's call, with the folder's name (#1363): " .. output)
   assert_true(device.calls()[clear]:find("[5555]", 1, true) ~= nil, "to matron")
 end)
 
@@ -966,6 +985,18 @@ test("restore removes nothing when the copy to the workstation fails or differs 
   assert_equal(device.text("dust/data/strata-kept-2026-11-30/strata-01.pset"), "older")
 end)
 
+test("restore's failure after the copy repeats where the copy is (#1363)", function()
+  local device = earlier_day({ ["scenes.data"] = "a week of scenes" })
+  local value = confirm_value((device.run({ HOST, "restore", "--kept", "2026-11-30" })))
+  device.ssh_fails_on("; rmdir -- dust/data/strata")
+  local copy = device.root .. "/copy"
+  local output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value, "--copy-to", copy })
+  assert_true(status ~= 0, output)
+  local stopped = output:find("restore stopped", 1, true)
+  assert_true(stopped ~= nil and output:find("copy of dust/data/strata is at " .. copy, stopped, true) ~= nil,
+    "the failure names the copy: " .. output)
+end)
+
 test("restore removes nothing when the folder changes after its copy (#1359)", function()
   local device = earlier_day({ ["scenes.data"] = "a week of scenes" })
   local value = confirm_value((device.run({ HOST, "restore", "--kept", "2026-11-30" })))
@@ -994,6 +1025,24 @@ test("restore's copy holds every file it removed, at a new folder outside the re
     assert_true(not device.reached(), case[1] .. ": before ssh")
   end
   assert_true(not exists(repo .. "/strata-copy"), "nothing made in the repository")
+  -- nor in any other working tree of the repository (#1363): the first
+  -- `git worktree list` names is the main one
+  local trees = command_output("git -C " .. shell_quote(repo) .. " worktree list --porcelain")
+  for tree in trees:gmatch("worktree ([^\n]+)") do
+    if tree ~= repo then
+      write_text(device.log, "")
+      -- ssh fails for this run, so a run that passed the check could make
+      -- nothing in that tree (the check comes before ssh)
+      device.ssh_fails()
+      local output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value,
+        "--copy-to", tree .. "/strata-copy-test" })
+      os.remove(device.root .. "/ssh-fails")
+      assert_true(status ~= 0 and output:find("working tree", 1, true) ~= nil, tree .. " refused: " .. output)
+      assert_true(not exists(tree .. "/strata-copy-test"), "nothing made in " .. tree)
+      assert_true(device.first_call("ssh ") == nil, tree .. ": before ssh")
+      break
+    end
+  end
   -- the default: a new folder under the workstation's home, its path printed
   local output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value })
   assert_equal(status, 0, output)
@@ -1308,41 +1357,49 @@ test("preset_reload refuses unless the data folder is set aside, and runs when i
   local S = local_value("S")
   S.lib.scenes.save(3)
   local trial, lines = reload_trial(context)
-  local ok, why = pcall(trial, 0)
+  local kept = "strata-kept-" .. today()
+  local ok, why = pcall(trial, 0, kept)
   assert_true(not ok and tostring(why):find("device.sh set-aside", 1, true) ~= nil, "refused: " .. tostring(why))
   assert_true(S.scenes[3].populated, "the live scenes are left alone")
   assert_true(not exists(norns.state.data .. "strata-97.pset"), "nothing written")
-  mkdir(context.data_dir .. "strata-kept-" .. today())
-  trial(0)
+  mkdir(context.data_dir .. kept)
+  trial(0, kept)
   context.clock.run_for(30)
   assert_true((lines[#lines] or ""):match("^preset reload scenes=0 ") ~= nil, "the guard passes: " .. table.concat(lines, "\n"))
 end)
 
--- An earlier day's kept folder sits beside the player's own live data
--- (#1363): refused; yesterday's passes, since set-aside names the folder by
--- the workstation's date and the norns may keep another time zone's
-test("preset_reload refuses a kept folder from an earlier day", function()
+-- The kept folder is the session's own, named by set-aside, which made it
+-- (#1363): any other, an earlier day's beside the player's live data
+-- included, is refused, naming both; run by hand with no name, it says how
+test("preset_reload requires the kept folder it is given, and only that one", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
   S.lib.scenes.save(3)
   local trial, lines = reload_trial(context)
-  local week_ago = os.date("%Y-%m-%d", os.time() - 7 * 86400)
-  mkdir(context.data_dir .. "strata-kept-" .. week_ago)
+  local yesterday = "strata-kept-" .. os.date("%Y-%m-%d", os.time() - 86400)
+  local kept = "strata-kept-" .. today()
+  mkdir(context.data_dir .. yesterday)
   local ok, why = pcall(trial, 0)
-  assert_true(not ok and tostring(why):find("strata-kept-" .. week_ago, 1, true) ~= nil
-    and tostring(why):find("earlier day", 1, true) ~= nil, "refused: " .. tostring(why))
+  assert_true(not ok and tostring(why):find('(0, "strata-kept-<YYYY-MM-DD>")', 1, true) ~= nil
+    and tostring(why):find("set-aside", 1, true) ~= nil, "no name: says how to run it: " .. tostring(why))
+  ok, why = pcall(trial, 0, kept)
+  assert_true(not ok and tostring(why):find(yesterday, 1, true) ~= nil and tostring(why):find(kept, 1, true) ~= nil,
+    "another kept folder refused, naming both: " .. tostring(why))
+  ok, why = pcall(trial, 0, "strata-kept-x")
+  assert_true(not ok and tostring(why):find("strata-kept-x", 1, true) ~= nil, "a name that is no kept folder's: " .. tostring(why))
   assert_true(S.scenes[3].populated, "the live scenes are left alone")
-  os.execute("rmdir " .. shell_quote(context.data_dir .. "strata-kept-" .. week_ago))
-  mkdir(context.data_dir .. "strata-kept-" .. os.date("%Y-%m-%d", os.time() - 86400))
-  trial(0)
+  assert_true(not exists(norns.state.data .. "strata-97.pset"), "nothing written")
+  -- set-aside's own output gives the name, with dust/data/ before it
+  trial(0, "dust/data/" .. yesterday)
   context.clock.run_for(30)
-  assert_true((lines[#lines] or ""):match("^preset reload scenes=0 ") ~= nil, "yesterday's passes: " .. table.concat(lines, "\n"))
+  assert_true((lines[#lines] or ""):match("^preset reload scenes=0 ") ~= nil, "the named folder passes: " .. table.concat(lines, "\n"))
 end)
 
 test("preset_reload refuses when PSET 98 exists, and removes its own files after a run", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
-  mkdir(context.data_dir .. "strata-kept-" .. today())
+  local kept = "strata-kept-" .. today()
+  mkdir(context.data_dir .. kept)
   S.lib.scenes.save(3)  -- live scenes no PSET holds: never kept as a .bak, they are the first run's
   local pset_last = norns.state.data .. "pset-last.txt"
   write_text(pset_last, "3\n")
@@ -1355,12 +1412,12 @@ test("preset_reload refuses when PSET 98 exists, and removes its own files after
   local trial, lines = reload_trial(context)
   local pset = norns.state.data .. "strata-98.pset"
   write_text(pset, "-- the player's\n")
-  local ok, why = pcall(trial, 8)
+  local ok, why = pcall(trial, 8, kept)
   assert_true(not ok and tostring(why):find("PSET 98 exists", 1, true) ~= nil, tostring(why))
   assert_equal(file_text(pset), "-- the player's\n", "the player's PSET is left alone")
   assert_true(not exists(norns.state.data .. "strata-98.scenes.data"), "nothing written")
   os.remove(pset)
-  trial(8)
+  trial(8, kept)
   context.clock.run_for(30)
   params.write = write
   local line = lines[#lines] or ""

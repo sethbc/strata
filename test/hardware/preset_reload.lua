@@ -3,16 +3,15 @@
 -- ("Pending norns measurement"). It replaces the session's patterns,
 -- params and sixteen scenes, so it runs only inside the set-aside window
 -- (tools/factory/device.sh set-aside, which keeps the player's data folder
--- as data/strata-kept-<date>; restore after): with no strata-kept-* folder
--- of today (or the day before or after: set-aside names it by the
--- workstation's date, and the norns may keep another time zone's) beside
--- the data folder it refuses, since an earlier day's sits beside the
--- player's own live data. Run from matron's REPL with Strata
--- loaded, a fresh matron for each bank and revision:
---   reload = dofile(_path.code .. "strata/test/hardware/preset_reload.lua"); reload(16)
+-- as data/strata-kept-<date> and prints its name; restore after). It is
+-- given that name and requires exactly that folder beside the data folder,
+-- refusing any other kept folder (an earlier day's sits beside the
+-- player's own live data) and a run with no name. Run from matron's REPL
+-- with Strata loaded, a fresh matron for each bank and revision:
+--   reload = dofile(_path.code .. "strata/test/hardware/preset_reload.lua"); reload(16, "strata-kept-<YYYY-MM-DD>")
 -- or, on a revision without this file, from a workstation:
 --   tools/factory/device.sh run lua --file test/hardware/preset_reload.lua
---   tools/factory/device.sh run lua --wait 20 "strata_file(16)"
+--   tools/factory/device.sh run lua --wait 20 'strata_file(16, "strata-kept-<YYYY-MM-DD>")'
 -- It builds the bank (seven voices, four three-note steps a 16-step
 -- pattern, voice 1's grain size varied between the scenes), saves it as
 -- PSET 97, 98 or 99 (refusing when that PSET exists), loads it once to set
@@ -27,15 +26,21 @@ local RELOAD = {
   side_suffixes = {".scenes.data", ".macros.data", ".matrix.data", ".gestures.data", ".sequences.data"},
   status = "/proc/self/status",  -- matron's own: VmHWM, its peak resident memory
   hook = "scenes",
-  kept = "^strata%-kept%-(%d%d%d%d)%-(%d%d)%-(%d%d)/?$",  -- device.sh set-aside's folder, beside the data folder
-  kept_days = 1,  -- how many days from the norns' date its date may be (time zones)
-  day_seconds = 86400,
+  kept = "^strata%-kept%-%d%d%d%d%-%d%d%-%d%d$",  -- device.sh set-aside's folder, beside the data folder
   pset_last = "pset-last.txt",  -- norns' last used PSET, in the data folder
 }
 
-return function(scenes)
+return function(scenes, kept)
   local number = RELOAD.psets[scenes]
   assert(number, "choose 0, 8 or 16 scenes")
+  if kept == nil then
+    error("give the kept folder device.sh set-aside printed: (" .. scenes .. ', "strata-kept-<YYYY-MM-DD>")')
+  end
+  -- set-aside's own line names it under dust/data/: the folder's name alone
+  local wanted = tostring(kept):match("([^/]+)/?$") or ""
+  if not wanted:match(RELOAD.kept) then
+    error(tostring(kept) .. " names no kept folder: give the strata-kept-<YYYY-MM-DD> device.sh set-aside printed")
+  end
   local S
   local index = 1
   while true do
@@ -45,28 +50,23 @@ return function(scenes)
     index = index + 1
   end
   assert(S and S.lib and S.lib.scenes, "load Strata first")
-  local set_aside, earlier = false, nil
-  local today = os.date("*t")
-  local noon = os.time({year = today.year, month = today.month, day = today.day, hour = 12})
+  local set_aside, other = false, nil
   for _, entry in ipairs(util.scandir(_path.data)) do
-    local year, month, day = entry:match(RELOAD.kept)
-    if year then
-      local kept = os.time({year = tonumber(year), month = tonumber(month), day = tonumber(day), hour = 12})
-      -- whole days apart, rounded (a daylight saving change moves noon an hour)
-      if math.abs(math.floor((kept - noon) / RELOAD.day_seconds + 0.5)) <= RELOAD.kept_days then
-        set_aside = true
-      else
-        earlier = entry
-      end
+    local name = entry:gsub("/$", "")
+    if name == wanted then
+      set_aside = true
+    elseif name:match(RELOAD.kept) then
+      other = name
     end
   end
-  if not set_aside and earlier then
-    error("the kept folder " .. earlier .. " is from an earlier day, so the data folder may be the player's own:"
-      .. " restore it (tools/factory/device.sh restore --kept <date>), then set-aside again")
+  if other then
+    error("the kept folder beside the data folder is " .. other .. ", not " .. wanted .. ", the one given: the data"
+      .. " folder may be the player's own; restore " .. other .. " (tools/factory/device.sh restore --kept <date>),"
+      .. " then set-aside again")
   end
   if not set_aside then
-    error("the data folder is not set aside: run tools/factory/device.sh set-aside first (no strata-kept-* in "
-      .. _path.data .. ")")
+    error("the data folder is not set aside as " .. wanted .. ": run tools/factory/device.sh set-aside first (no "
+      .. wanted .. " in " .. _path.data .. ")")
   end
   local base = norns.state.data .. norns.state.shortname .. "-" .. string.format("%02d", number)
   local files = {base .. ".pset"}
