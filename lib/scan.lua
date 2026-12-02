@@ -94,11 +94,28 @@ return function(S)
     return util.clamp(M.ratio(voice_idx), FOLLOW.rate_min, FOLLOW.rate_max)
   end
 
+  -- #1368: the slot length the engine's live readers scan by. While a slot
+  -- reads 0 s (a load's gap before its length, a clear, a replace take) the
+  -- engine's slotGrainReader keeps the last valid length (validFrames, a
+  -- Gate on bufFrames > 0; bufferChanged sends them bufFrames 0 alone, so
+  -- their rate scale stays too) and scans on, silent, at the old speed: a
+  -- slot that held audio counts its last length here until a new one
+  local last_seconds = {}
+  function M.scan_seconds(slot)
+    local buffer = S.buffers[slot]
+    local seconds = buffer and buffer.seconds or 0
+    if seconds > 0 then
+      last_seconds[slot] = seconds
+      return seconds
+    end
+    return last_seconds[slot] or 0
+  end
+
   -- Signed passes per second, matching slotScanPhase: freeze and hold stop
   -- the automatic scan, while scrub moves in spans per second.
   function M.span_rate(voice_idx, fraction)
     local slot = voice_buffer_slot(voice_idx)
-    local seconds = fraction * (S.buffers[slot] and S.buffers[slot].seconds or 0)
+    local seconds = fraction * M.scan_seconds(slot)
     local rate = S.lib.positions.scrub_rate(voice_idx)
     if seconds > 0 and not S.lib.freeze.is_frozen(voice_idx) and not S.lib.positions.scan_held(voice_idx) then
       rate = rate + engine_param_value(param_id(voice_idx, "buf_scan")) / seconds
@@ -132,8 +149,10 @@ return function(S)
   -- #1336: a slot's length (S.buffers[slot].seconds: span_rate's span in
   -- seconds, as the engine's slotScanSpeed reads the slot's frames)
   -- changed: every buffer voice reading the slot is told, after the change
-  -- (lib/buffers.lua's and lib/record.lua's writes of it call this)
+  -- (lib/buffers.lua's and lib/record.lua's writes of it call this; a
+  -- write of 0 leaves the rate at the last length, scan_seconds)
   function M.slot_length_changed(slot)
+    M.scan_seconds(slot)
     for voice_idx = 1, NUM_VOICES do
       if voice_buffer_slot(voice_idx) == slot then M.rate_changed(voice_idx) end
     end
