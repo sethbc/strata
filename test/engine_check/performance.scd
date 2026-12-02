@@ -329,6 +329,47 @@ if (fields.isNil) {
         "performance: an old file Lua cannot read runs standard, as Lua will (got %)".format(fields));
 };
 
+// A lost /synced costs one failed check, never the shard's deadline
+// (#1348): the shard hung here once, at the sync after a high engine's free
+// (its burst of replies filled sclang's receive buffer, and the kernel
+// dropped the /synced that followed). h.awaitSync waits for its own reply,
+// sends the same /sync once more after a second without one, and gives up
+// after 5 s with a line naming what it waited for. The first reply dropped,
+// then every reply withheld.
+[true, false].do({ arg allowRetry;
+    var dispatcher = OSCFunc.defaultDispatcher, first, seen = 0, lost, answered, start, elapsed, filter;
+    filter = { arg msg, time, addr, port;
+        if ((addr == server.addr) and: { msg[0] == '/synced' } and: { first.isNil or: { msg == first } }) {
+            seen = seen + 1;
+            if (first.isNil) { first = msg } { if (allowRetry) { dispatcher.value(msg, time, addr, port) } };
+        } { dispatcher.value(msg, time, addr, port) }
+    };
+    thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+    protect {
+        start = Main.elapsedTime;
+        answered = h.awaitSync("a sync whose reply is lost", { arg message; lost = message });
+        elapsed = Main.elapsedTime - start;
+    } { thisProcess.replaceOSCRecvFunc(filter, dispatcher) };
+    if (allowRetry) {
+        check.((answered == true) and: { lost.isNil } and: { seen == 2 },
+            "performance: a sync whose first /synced is lost completes on the second (#1348; % replies in % s, %)".format(
+                seen, elapsed.round(0.01), lost));
+    } {
+        check.((answered == false) and: { seen == 2 } and: { elapsed < 6 } and: { lost.notNil }
+            and: { lost.contains("a sync whose reply is lost") } and: { lost.contains("/synced") } and: { lost.contains("5 s") },
+            "performance: a sync whose replies are all lost gives up within 5 s, with a line naming it (#1348; % replies in % s: %)".format(
+                seen, elapsed.round(0.01), lost));
+    };
+});
+// ... and the three areas a lost reply hung (buffers, performance, memory)
+// wait on the server only through it, never a bare sync
+result = [\buffers, \performance, \memory].select({ arg name;
+    var code = File.readAllString(h.testDir +/+ "engine_check" +/+ name ++ ".scd").split($\n).collect({ arg line;
+        line.find("//") !? { arg at; line.copyRange(0, at - 1) } ? line }).join("\n");
+    code.findRegexp("server\\.sync").notEmpty
+});
+check.(result.isEmpty, "performance: the buffers, performance and memory areas sync only through h.awaitSync (#1348; a bare sync in %)".format(result));
+
 // A crash's .part in the settings folder: deleted at alloc once stale, a fresh one kept
 dir = root +/+ "stale/";
 stale = dir +/+ "performance_active.data.1234-5.part";
@@ -361,5 +402,5 @@ check.(engine.bufferLengthValue == 8016 and: { engine.bufferLengthValue.isKindOf
     "performance: the periodic bufferState also sends the slot length, 8 * 1000 + 16 (got %)".format(
         h.pollValues(\bufferState).select({ arg value; value >= 8000 }).asSet));
 h.command(\clearBuffer, 2);
-server.sync;
+h.awaitSync;
 }

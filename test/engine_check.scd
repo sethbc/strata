@@ -286,7 +286,10 @@ var addDefs32 = { arg e;
     }).add;
 };
 
+// The last check's line, which a lost sync's failure names (awaitSync)
+var lastCheck = "the run's start";
 var check = { arg condition, message;
+    lastCheck = message;
     if (condition == true) {
         ("ok   " ++ message).postln;
     } {
@@ -334,39 +337,68 @@ var awaitReply = { arg condition, timeout = 5;
     timedOut.not
 };
 
-// A teardown barrier must hear its own reply. Time it in wall time, even
-// when the checking Routine's logical time lags, and remove its responder
-// on every exit. A timed-out query must not look like an empty group.
-var teardownReply = { arg stage, path, template, send;
-    var ready = Condition(false), reply, timedOut = false, start = Main.elapsedTime, retry;
+// A reply the check routine waits for must be its own, and its wait must
+// end. Time it in wall time, even when the checking Routine's logical time
+// lags, and remove its responder on every exit. sclang reads its socket
+// only between language calls, so a burst of replies (a high engine's
+// free, a flood of probes) can fill the socket's receive buffer, and the
+// kernel then drops what comes next: the run's /synced among them (#1119,
+// #1348; the drop counts in /proc/net/udp). Returns the reply, or nil
+// after replySeconds. kind begins the retry line ("teardown" or "sync").
+var replySeconds = 5, retrySeconds = 1;
+var boundedReply = { arg kind, stage, path, template, send;
+    var ready = Condition(false), reply, start = Main.elapsedTime, retry;
     var watcher = OSCFunc({ arg msg; reply = msg; ready.test = true; ready.signal },
         path, server.addr, argTemplate: template);
-    var timer = Routine({ if (reply.isNil) { timedOut = true; ready.test = true; ready.signal } });
+    var timer = Routine({ if (reply.isNil) { ready.test = true; ready.signal } });
     protect {
-        SystemClock.schedAbs(start + 5, timer);
+        SystemClock.schedAbs(start + replySeconds, timer);
         if (path == '/synced') {
             // Only the barrier is idempotent and uniquely tagged. Either
-            // matching reply acknowledges the original stop/free commands.
+            // matching reply acknowledges the commands sent before it.
             retry = Routine({
-                if (reply.isNil and: { Main.elapsedTime < (start + 5) }) {
-                    ("teardown %: %: retry /sync % after 1 s without /synced".format(
-                        running ? "engine", stage, template[0])).postln;
+                if (reply.isNil and: { Main.elapsedTime < (start + replySeconds) }) {
+                    ("% %: %: retry /sync % after % s without /synced".format(
+                        kind, running ? "engine", stage, template[0], retrySeconds)).postln;
                     send.value;
                 };
             });
-            SystemClock.schedAbs(start + 1, retry);
+            SystemClock.schedAbs(start + retrySeconds, retry);
         };
         send.value;
         ready.wait;
     } { watcher.free; timer.stop; retry !? { retry.stop } };
-    if (timedOut) {
-        Error("% teardown: %: no % % within 5 s".format(running ? "engine", stage, path, template)).throw;
+    reply
+};
+// A teardown barrier's missing reply raises. A timed-out query must not
+// look like an empty group.
+var teardownReply = { arg stage, path, template, send;
+    var reply = boundedReply.("teardown", stage, path, template, send);
+    if (reply.isNil) {
+        Error("% teardown: %: no % % within % s".format(running ? "engine", stage, path, template, replySeconds)).throw;
     };
     reply
 };
 var teardownSync = { arg stage;
     var id = UniqueID.next;
     teardownReply.(stage, '/synced', [id], { server.sendMsg('/sync', id) });
+};
+// A sync inside the checks (#1348; Server's own sync waits for ever): the
+// server's /synced for a /sync of its own, sent once more after a second
+// without it, so a reply the kernel dropped costs one failed check (a FAIL
+// line naming the area, the stage and the wait) and the area goes on.
+// stage (optional) says what the sync follows; the line also names the
+// last check's. onLost takes the failure line in place of the FAIL (the
+// helper's own check). Returns whether the reply came.
+var awaitSync = { arg stage, onLost;
+    var id = UniqueID.next, after = "after \"" ++ lastCheck ++ "\"", message;
+    stage = if (stage.isNil) { after } { stage ++ ", " ++ after };
+    if (boundedReply.("sync", stage, '/synced', [id], { server.sendMsg('/sync', id) }).notNil) { true } {
+        message = "%: %: no /synced % within % s (a reply lost; the area goes on)".format(
+            running ? "engine", stage, id, replySeconds);
+        if (onLost.notNil) { onLost.value(message) } { check.(false, message) };
+        false
+    }
 };
 
 // Depth-first list of synth def names under a node, from /g_queryTree.
@@ -447,7 +479,7 @@ var awaitLoad = { arg slot, target, timeout = 5, area = "check", load;
     target = target ? engine;
     load = load ? target.bufferLoads[slot];
     inPlace = waitFor.({ (target.loadsSuperseded(slot) >= load) and: { target.bufferFrames[slot] > 0 } }, timeout);
-    server.sync;
+    awaitSync.("slot %'s load % in place".format(slot, load));
     if (inPlace.not) {
         check.(false, "%: slot %'s load % is in place within % s (% frames; loads superseded %)".format(
             area, slot, load, timeout, target.bufferFrames[slot], target.loadsSuperseded(slot)));
@@ -470,7 +502,7 @@ var awaitTake = { arg slot, target, timeout = 5, area = "check";
     target = target ? engine;
     takes = target.areaState[\record][\takes];
     ended = waitFor.({ target.recordSynths[slot].isNil and: { takes[slot].isNil } }, timeout);
-    server.sync;
+    awaitSync.("slot %'s recording ended".format(slot));
     if (ended.not) {
         check.(false, "%: slot %'s recording ends within % s (% frames; record synth %, take %)".format(
             area, slot, timeout, target.bufferFrames[slot], target.recordSynths[slot].notNil, takes[slot].notNil));
@@ -682,14 +714,14 @@ var measure = { arg probe, bus, seconds = 0.3;
 // reads 0.
 var probeFree = { arg count;
     var probeBus = Bus.control(server, count), probes, values;
-    probeBus.setAll(0); server.sync;
+    probeBus.setAll(0); awaitSync.("probeFree: its bus zeroed");
     probes = count.collect({ arg index;
         Synth(\strataCheckMemProbe, [\out, probeBus.index + index], engine.processGroup, \addToTail)
     });
-    server.sync; 0.1.wait;
+    awaitSync.("probeFree: % probes started".format(count)); 0.1.wait;
     values = readBus.(probeBus);
     probes.do(_.free);
-    server.sync;
+    awaitSync.("probeFree: its probes freed");
     probeBus.free;
     (values.size == count) and: { values.every({ arg value; value > 0.5 }) }
 };
@@ -716,7 +748,7 @@ var buildEngine = { arg target, settings;
     });
     built = Engine_Strata.new(target, { done.test = true; done.signal });
     awaitReply.(done, 30);
-    server.sync;
+    awaitSync.("an engine built");
     saved.do({ arg pair; Engine_Strata.perform((pair[0].asString ++ "_").asSymbol, pair[1]) });
     takeCommands.(built);
     built
@@ -731,7 +763,7 @@ var extraContexts = List.new;
 var startEngine = { arg settings;
     var target = CroneAudioContext.new(server), built;
     target.out_b = Bus.audio(server, 2);  // keep it silent
-    server.sync;
+    awaitSync.("a context for a new engine");
     extraContexts.add(target);
     built = buildEngine.(target, settings);
     built.scratchDir = scratchRoot +/+ ("engine" ++ extraContexts.size) +/+ "scratch/";
@@ -852,11 +884,11 @@ var stopAllVoices = { arg target;
 // pitch 1
 var startAllVoices = {
     command.(\setGrainSource, 6, 4);
-    server.sync;
+    awaitSync.("startAllVoices: voice 7 on slot 4");
     engine.numVoices.do({ arg voice;
         command.(\voiceOn, voice, 100.0 + voice, 0.2, 0.0, 0.1, 10.0, 1.0);
     });
-    server.sync;
+    awaitSync.("startAllVoices: every voice on");
 };
 
 // Put polls back into norns' CronePollRegistry, the very objects, each under
@@ -1217,6 +1249,10 @@ runChecks = {
             commandTo: { arg self, target, name ... args; commandTo.(target, name, *args) },
             formatOf: { arg self, name; formatOf.(name) },
             awaitReply: { arg self, condition, timeout = 5; awaitReply.(condition, timeout) },
+            // a sync that waits at most 5 s, retrying once, or a FAIL line
+            // naming the area and the stage (#1348; stage: the last check's
+            // line unless given; onLost takes the line instead of a FAIL)
+            awaitSync: { arg self, stage, onLost; awaitSync.(stage, onLost) },
             measureWindows: { arg self, seconds, count, group, prepare, launch, release;
                 measureWindows.(running, seconds, count, group, prepare, launch, release) },
             // the bookkeeping sweep's lines for an engine now (#943, #1019)
@@ -1295,7 +1331,7 @@ runChecks = {
                 teardownSync.("free replaced engine");
                 engine = buildEngine.(context, settings);
                 addDefs32.(engine);
-                server.sync;
+                awaitSync.("replaceEngine: the new engine's defs");
                 engine.scratchDir = scratchRoot +/+ "nested/scratch/";
                 engine.bufferStatePoll.start;
                 engine.bufferLoadFailedPoll.start;

@@ -52,9 +52,9 @@ var checkBadLoadsDuringRecording = { arg textPath, stereoPath;
         [emptyPath, "empty (recording not started yet)", 0]].do({ arg bad;
         File.delete(engine.scratchDir +/+ "buf7.wav");
         command.(\recordBuffer, 6, 0.3, 1.0, 0, 0, 0, 0, 0);
-        bad[2].wait; server.sync;
+        bad[2].wait; h.awaitSync;
         info = engine.recordSynths[6].notNil;
-        command.(\loadBuffer, 6, bad[0], 0); 0.6.wait; server.sync;
+        command.(\loadBuffer, 6, bad[0], 0); 0.6.wait; h.awaitSync;
         check.(info and: { engine.recordSynths[6].isNil } and: { engine.bufferFrames[6] == 0 }
             and: { synthNames.(context.xg).includes(\strataRecord).not }
             and: { File.exists(engine.scratchDir +/+ "buf7.wav").not },
@@ -64,11 +64,11 @@ var checkBadLoadsDuringRecording = { arg textPath, stereoPath;
     // ... also one stopped early whose frame count has not arrived yet: the
     // late reply keeps nothing
     File.delete(engine.scratchDir +/+ "buf7.wav");
-    command.(\recordBuffer, 6, 1.0, 1.0, 0, 0, 0, 0, 0); 0.3.wait; server.sync;
+    command.(\recordBuffer, 6, 1.0, 1.0, 0, 0, 0, 0, 0); 0.3.wait; h.awaitSync;
     info = engine.recordSynths[6].notNil;
     command.(\stopRecord, 6);
     command.(\loadBuffer, 6, scratchRoot +/+ "missing.wav", 0);
-    1.0.wait; server.sync;
+    1.0.wait; h.awaitSync;
     check.(info and: { engine.bufferFrames[6] == 0 } and: { engine.stopReplies[6].isNil }
         and: { File.exists(engine.scratchDir +/+ "buf7.wav").not },
         "a missing file loaded right after stopRecord cancels the stopped take: no take, nothing written (% frames)".format(
@@ -77,7 +77,7 @@ var checkBadLoadsDuringRecording = { arg textPath, stereoPath;
     // drops the awaited frame count: the missing file then finds no take to
     // cancel and leaves the good load alone (#47)
     File.delete(engine.scratchDir +/+ "buf7.wav");
-    command.(\recordBuffer, 6, 1.0, 1.0, 0, 0, 0, 0, 0); 0.3.wait; server.sync;
+    command.(\recordBuffer, 6, 1.0, 1.0, 0, 0, 0, 0, 0); 0.3.wait; h.awaitSync;
     info = engine.recordSynths[6].notNil;
     command.(\stopRecord, 6);
     command.(\loadBuffer, 6, stereoPath, 0);
@@ -91,7 +91,7 @@ var checkBadLoadsDuringRecording = { arg textPath, stereoPath;
         and: { File.exists(engine.scratchDir +/+ "buf7.wav").not },
         "a missing file loaded after stopRecord and a good load leaves the good load (% frames), no take written".format(
             engine.bufferFrames[6]));
-    command.(\clearBuffer, 6); server.sync;
+    command.(\clearBuffer, 6); h.awaitSync;
 };
 
 // A FLAC whose data is overwritten from a third of the way in: its header
@@ -133,7 +133,7 @@ var checkLoadFailureReports = { arg textPath, stereoPath;
         command.(\loadBuffer, 4, bad[0], 0);
         check.(waitFor.({ loadFailures.value.size > before }),
             "the % file loaded over audio is reported by bufferLoadFailed".format(bad[1]));
-        0.2.wait; server.sync;
+        0.2.wait; h.awaitSync;
         check.(loadFailures.value.drop(before) == [(engine.bufferLoads[4] * 2) * engine.numBuffers + 4]
             and: { loadFailures.value.last.isKindOf(Float) },
             "the report names slot 4 and its load number % once, as a float (got %)".format(
@@ -159,7 +159,7 @@ var checkFilePitch = {
     SynthDef(\strataCheckPitch, { arg in, out;
         Out.kr(out, Pitch.kr(In.ar(in, 2)[0], minFreq: 200, maxFreq: 4000)[0]);
     }).add;
-    server.sync;
+    h.awaitSync;
     file = SoundFile.new.headerFormat_("WAV").sampleFormat_("float").numChannels_(2).sampleRate_(44100);
     file.openWrite(sinePath);
     // 2 s on both sides: a period of 441 frames holds 10 cycles
@@ -249,7 +249,7 @@ var checkReplacedFileLoad = {
         h.writeTestFile(path, old[0], old[1], old[2]);
         command.(\loadBuffer, slot, path, 0);
         h.writeTestFile(path, new[0], new[1], new[2]);
-        h.awaitLoad(slot); server.sync;
+        h.awaitLoad(slot); h.awaitSync;
         values = [100, 6000].collect({ arg frame;
             [bufferSample.(engine.buffersL[slot], frame), bufferSample.(engine.buffersR[slot], frame)]
         }).flat;
@@ -333,7 +333,7 @@ var checkDeferredLoadFailure = {
     waitFor.({ loadFailures.value.size == (n + 1) });
     check.(other.bufferFrames[slot] == 11025 and: { loadFailures.value.drop(n) == [4 * other.numBuffers + slot] },
         "buffers: a missing source before admission reports unchanged and keeps the stereo slot");
-    h.commandTo(other, \recordBuffer, slot, 2, 1, 0.5, 0, 0, 0, 0, 0); 0.12.wait; h.server.sync;
+    h.commandTo(other, \recordBuffer, slot, 2, 1, 0.5, 0, 0, 0, 0, 0); 0.12.wait; h.awaitSync;
     cancel = other.slotRecording(slot);
     File.copy(stereoPath, path); n = loadFailures.value.size;
     other.numBuffers.do({ arg i; h.commandTo(other, \loadBuffer, i % 7, stereoPath, 0) });
@@ -342,7 +342,7 @@ var checkDeferredLoadFailure = {
     h.commandTo(other, \loadBuffer, slot, path, 0);
     File.delete(path);
     waitFor.({ loadFailures.value.size > n });
-    h.server.sync;
+    h.awaitSync;
     failures = loadFailures.value.drop(n); state = other.bufferStateReport(slot, other.bufferStateSeconds(slot));
     check.(cancel and: { accepted }, "buffers: a valid short load ends its active take immediately even with eight outstanding reads");
     check.(failures == [(9 * other.numBuffers) + slot] and: { other.bufferFrames[slot] == 0 }
@@ -392,7 +392,7 @@ var checkVanishedFileLoad = { arg stereoPath, monoPath;
     File.delete(path);   // the server reads it bufferFadeWait from now
     check.(loadFailures.value.size == before, "a file that passes the checks is not reported before the server reads it");
     check.(waitFor.({ loadFailures.value.size > before }), "a file gone when the server reads it is reported by bufferLoadFailed");
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     check.(loadFailures.value.drop(before) == [expected],
         "as that load's failure with the slot emptied (expected %, got %)".format(expected, loadFailures.value.drop(before)));
     check.(engine.bufferFrames[2] == 0 and: { getControl.(engine.synths[\grain1], \bufFrames) == 0 }
@@ -405,7 +405,7 @@ var checkVanishedFileLoad = { arg stereoPath, monoPath;
     command.(\loadBuffer, 2, monoPath, 0);
     // the load itself, then a window in which no report of the vanished
     // file may arrive (an absence keeps a fixed wait)
-    h.awaitLoad(2); 0.5.wait; server.sync;
+    h.awaitLoad(2); 0.5.wait; h.awaitSync;
     check.(engine.bufferFrames[2] == 4410 and: { loadFailures.value.size == before },
         "a load inside the fade wait wins over a vanished file's load (% frames, % reports)".format(
             engine.bufferFrames[2], loadFailures.value.size - before));
@@ -421,7 +421,7 @@ var checkVanishedFileLoad = { arg stereoPath, monoPath;
 // reads slot 2).
 var checkReleasingGrainFades = { arg stereoPath, monoPath;
     var grainKey = engine.grainKey(1), grain, steadyLevel, cutStep, stepBus, stepProbe, peakBus, peakProbe;
-    var restart = { command.(\voiceOn, 1, 101.0, 1.0, 0.0, 0.2, 20.0, 1.0); server.sync };
+    var restart = { command.(\voiceOn, 1, 101.0, 1.0, 0.0, 0.2, 20.0, 1.0); h.awaitSync };
     var holds = { arg value; (bufferSample.(engine.buffersL[2], 100) - value).abs < 0.001 };
     // a clear inside the release: faded at once, zeroed after the fade, no step
     command.(\loadBuffer, 2, stereoPath, 0); h.awaitLoad(2);
@@ -429,15 +429,15 @@ var checkReleasingGrainFades = { arg stereoPath, monoPath;
     stepBus = Bus.control(server, 1); peakBus = Bus.control(server, 1);
     stepProbe = Synth(\strataCheckStep, [\in, engine.granBuses[1], \out, stepBus], engine.processGroup, \addToTail);
     peakProbe = Synth(\strataCheckPeak, [\in, engine.granBuses[1], \out, peakBus], engine.processGroup, \addToTail);
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     peakProbe.set(\t_reset, 1); 0.3.wait;
     steadyLevel = readBusValue.(peakBus);
     stepProbe.set(\t_reset, 1); 0.05.wait;
     command.(\voiceOff, 1);
-    command.(\clearBuffer, 2); 0.1.wait; server.sync;
+    command.(\clearBuffer, 2); 0.1.wait; h.awaitSync;
     check.(grain.isPlaying and: { getControl.(grain, \bufFrames) == 0 } and: { holds.(0.5) },
         "a clear in a voiceOff release fades the releasing grain synth at once and leaves the buffers until the fade is over");
-    0.6.wait; server.sync;
+    0.6.wait; h.awaitSync;
     cutStep = readBusValue.(stepBus);
     check.((bufferSample.(engine.buffersL[2], 100) == 0) and: { steadyLevel > 0.05 } and: { cutStep < (steadyLevel * 0.01) },
         "then zeroes the slot, and the release tail fades instead of cutting off (largest step %; level %)".format(
@@ -448,13 +448,13 @@ var checkReleasingGrainFades = { arg stereoPath, monoPath;
     // a load inside the release: faded at once, read after the fade, never taken by the tail
     command.(\loadBuffer, 2, stereoPath, 0); h.awaitLoad(2);
     command.(\voiceOff, 1);
-    command.(\loadBuffer, 2, monoPath, 0); 0.1.wait; server.sync;
+    command.(\loadBuffer, 2, monoPath, 0); 0.1.wait; h.awaitSync;
     check.((getControl.(grain, \bufFrames) == 0) and: { holds.(0.5) },
         "a load in a voiceOff release fades the releasing grain synth at once and reads the file only after the fade");
     // the load itself, then a window in which the releasing grain synth
     // must not take its length (an absence keeps a fixed wait; the 2 s
     // release outlasts both)
-    h.awaitLoad(2); 0.5.wait; server.sync;
+    h.awaitLoad(2); 0.5.wait; h.awaitSync;
     check.((engine.bufferFrames[2] == 4410) and: { holds.(0.4) } and: { grain.isPlaying } and: { getControl.(grain, \bufFrames) == 0 },
         "the releasing grain synth never takes the loaded take (its tail would replay it)");
     restart.value;
@@ -463,7 +463,7 @@ var checkReleasingGrainFades = { arg stereoPath, monoPath;
     // a recording inside the release: faded first, recorded after the fade
     File.delete(engine.scratchDir +/+ "buf3.wav");
     command.(\voiceOff, 1);
-    command.(\recordBuffer, 2, 0.2, 1.0, 0, 0, 0, 0, 0); 0.1.wait; server.sync;
+    command.(\recordBuffer, 2, 0.2, 1.0, 0, 0, 0, 0, 0); 0.1.wait; h.awaitSync;
     check.((getControl.(grain, \bufFrames) == 0) and: { synthNames.(context.xg).includes(\strataRecord).not } and: { holds.(0.4) },
         "a recording in a voiceOff release fades the releasing grain synth first and starts only after the fade");
     h.awaitTake(2);
@@ -472,13 +472,13 @@ var checkReleasingGrainFades = { arg stereoPath, monoPath;
     restart.value;
     // a grain synth a source switch left fading
     command.(\loadBuffer, 2, stereoPath, 0); h.awaitLoad(2);
-    command.(\setGrainSource, 1, 0); server.sync;
-    command.(\clearBuffer, 2); 0.1.wait; server.sync;
+    command.(\setGrainSource, 1, 0); h.awaitSync;
+    command.(\clearBuffer, 2); 0.1.wait; h.awaitSync;
     check.(engine.fadingSynths[1].includes(grain) and: { getControl.(grain, \bufFrames) == 0 } and: { holds.(0.5) },
         "a clear fades a grain synth a switch left fading at once and leaves the buffers until the fade is over");
-    0.6.wait; server.sync;
+    0.6.wait; h.awaitSync;
     check.(bufferSample.(engine.buffersL[2], 100) == 0, "then zeroes the slot");
-    command.(\setGrainSource, 1, 3); server.sync;
+    command.(\setGrainSource, 1, 3); h.awaitSync;
 };
 
 // A slot that empties keeps the rate of the grains still fading out (#47):
@@ -489,12 +489,12 @@ var checkReleasingGrainFades = { arg stereoPath, monoPath;
 var checkFadeRates = { arg stereoPath;
     var fileScale = 22050 / server.sampleRate, rateScale = { getControl.(engine.synths[engine.grainKey(1)], \bufRateScale) };
     command.(\loadBuffer, 2, stereoPath, 0); h.awaitLoad(2);
-    command.(\clearBuffer, 2); 0.1.wait; server.sync;
+    command.(\clearBuffer, 2); 0.1.wait; h.awaitSync;
     check.(rateScale.value.equalWithPrecision(fileScale),
         "a clear leaves the rate of the grains fading out (bufRateScale %, the file's %)".format(rateScale.value, fileScale));
     command.(\loadBuffer, 2, stereoPath, 0); h.awaitLoad(2);
     File.delete(engine.scratchDir +/+ "buf3.wav");
-    command.(\recordBuffer, 2, 0.2, 1.0, 0, 0, 0, 0, 0); 0.1.wait; server.sync;
+    command.(\recordBuffer, 2, 0.2, 1.0, 0, 0, 0, 0, 0); 0.1.wait; h.awaitSync;
     check.(rateScale.value.equalWithPrecision(fileScale),
         "a recording leaves the rate of the grains fading out until its take is in (bufRateScale %)".format(rateScale.value));
     h.awaitTake(2);
@@ -513,24 +513,24 @@ var checkFadeWaitInterleavings = { arg longPath;
     command.(\loadBuffer, 2, longPath, 0); h.awaitLoad(2);
     File.delete(takePath);
     command.(\recordBuffer, 2, 0.5, 1.0, 0, 0, 0, 0, 0); 0.1.wait;
-    command.(\stopRecord, 2); 0.6.wait; server.sync;
+    command.(\stopRecord, 2); 0.6.wait; h.awaitSync;
     running = recorders.value;
-    0.5.wait; server.sync;
+    0.5.wait; h.awaitSync;
     check.((running == 0) and: { engine.recordSynths[2].isNil } and: { engine.bufferFrames[2] == 0 } and: { File.exists(takePath).not },
         "a stopRecord inside the fade wait cancels the recording: it never starts, nothing is written");
     command.(\loadBuffer, 2, longPath, 0); h.awaitLoad(2);
     before = loadFailures.value.size;
     command.(\recordBuffer, 2, 0.5, 1.0, 0, 0, 0, 0, 0);
-    command.(\loadBuffer, 2, scratchRoot +/+ "missing.wav", 0); 0.6.wait; server.sync;
+    command.(\loadBuffer, 2, scratchRoot +/+ "missing.wav", 0); 0.6.wait; h.awaitSync;
     running = recorders.value;
-    0.5.wait; server.sync;
+    0.5.wait; h.awaitSync;
     check.((running == 0) and: { engine.recordSynths[2].isNil } and: { engine.bufferFrames[2] == 0 } and: { File.exists(takePath).not }
         and: { loadFailures.value.drop(before) == [(engine.bufferLoads[2] * 2) * engine.numBuffers + 2] },
         "a missing file loaded while a recording waits for its fade cancels it and is reported (reports %)".format(
             loadFailures.value.drop(before)));
     command.(\loadBuffer, 2, longPath, 0); h.awaitLoad(2);
     command.(\recordBuffer, 2, 0.5, 1.0, 0, 0, 0, 0, 0);
-    command.(\recordBuffer, 2, 0.4, 1.0, 0, 0, 0, 0, 0); 0.65.wait; server.sync;   // the later one runs from the fade's end (0.5 s) to 0.9 s
+    command.(\recordBuffer, 2, 0.4, 1.0, 0, 0, 0, 0, 0); 0.65.wait; h.awaitSync;   // the later one runs from the fade's end (0.5 s) to 0.9 s
     running = recorders.value;
     h.awaitTake(2);
     waitFor.({ File.exists(takePath) }, 5);   // its scratch take, written after it ends
@@ -589,14 +589,14 @@ var checkBufferFades = { arg stereoPath, monoPath, longPath;
     defaultFadeWait = engine.bufferFadeWait;
     engine.bufferFadeWait = 0.5;
     command.(\loadBuffer, 2, stereoPath, 0); h.awaitLoad(2);
-    command.(\clearBuffer, 2); 0.1.wait; server.sync;
+    command.(\clearBuffer, 2); 0.1.wait; h.awaitSync;
     check.(getControl.(engine.synths[\grain1], \bufFrames) == 0 and: { engine.bufferFrames[2] == 0 }
         and: { (bufferSample.(engine.buffersL[2], 100) - 0.5).abs < 0.001 },
         "clearBuffer fades the voice at once and leaves the buffers until the fade is over");
-    0.6.wait; server.sync;
+    0.6.wait; h.awaitSync;
     check.(bufferSample.(engine.buffersL[2], 100) == 0, "then clearBuffer zeroes the slot");
     command.(\loadBuffer, 2, stereoPath, 0); h.awaitLoad(2);
-    command.(\loadBuffer, 2, monoPath, 0); 0.1.wait; server.sync;
+    command.(\loadBuffer, 2, monoPath, 0); 0.1.wait; h.awaitSync;
     check.(getControl.(engine.synths[\grain1], \bufFrames) == 0 and: { engine.bufferFrames[2] == 0 }
         and: { (bufferSample.(engine.buffersL[2], 100) - 0.5).abs < 0.001 },
         "loadBuffer fades the voice at once and reads the file only after the fade");
@@ -604,7 +604,7 @@ var checkBufferFades = { arg stereoPath, monoPath, longPath;
     check.(engine.bufferFrames[2] == 4410 and: { getControl.(engine.synths[\grain1], \bufFrames) == 4410 }
         and: { (bufferSample.(engine.buffersL[2], 100) - 0.4).abs < 0.001 }, "then loadBuffer reads the file");
     File.delete(engine.scratchDir +/+ "buf3.wav");
-    command.(\recordBuffer, 2, 0.2, 1.0, 0, 0, 0, 0, 0); 0.1.wait; server.sync;
+    command.(\recordBuffer, 2, 0.2, 1.0, 0, 0, 0, 0, 0); 0.1.wait; h.awaitSync;
     check.(synthNames.(context.xg).includes(\strataRecord).not
         and: { (bufferSample.(engine.buffersL[2], 100) - 0.4).abs < 0.001 },
         "recordBuffer leaves the buffers and starts no recording until the fade is over");
@@ -627,7 +627,7 @@ var checkBufferFades = { arg stereoPath, monoPath, longPath;
         case[1].value;
         // (every earlier command's late step has come and been dropped by
         // then; a case ending on a load or a recording waits for it itself)
-        1.5.wait; server.sync;
+        1.5.wait; h.awaitSync;
         if (case[3].notNil and: { case[2] > 0 }) { h.awaitLoad(2) };
         if (case[3].isNil) { h.awaitTake(2); waitFor.({ File.exists(engine.scratchDir +/+ "buf3.wav") }, 5) };
         check.(engine.bufferFrames[2] == case[2] and: { getControl.(engine.synths[\grain1], \bufFrames) == case[2] }
@@ -644,7 +644,7 @@ var checkBufferFades = { arg stereoPath, monoPath, longPath;
     h.awaitLoad(5);
     check.((reads == 2) and: { engine.bufferFrames[5] == 11025 },
         "a slot no voice plays loads without the fade wait (% reads sent with the command)".format(reads));
-    command.(\clearBuffer, 5); server.sync;
+    command.(\clearBuffer, 5); h.awaitSync;
     check.(engine.bufferFrames[5] == 0 and: { bufferSample.(engine.buffersL[5], 100) == 0 },
         "and clears without it");
     checkReleasingGrainFades.(stereoPath, monoPath);
@@ -712,7 +712,7 @@ var checkLongSlotCommands = { arg other, path60;
         and: { (bufferSample.(other.buffersL[0], (59.5 * rate).asInteger) - 0.6).abs < 0.001 }
         and: { (bufferSample.(other.buffersR[0], (10.5 * rate).asInteger) + 0.11).abs < 0.001 }
         and: { waitFor.({ bufferStateSeen.(0, 60, other) }) };
-    cmd.(\recordBuffer, 1, 20, 1.0, 0, 0, 0, 0, 0); 0.3.wait; server.sync;
+    cmd.(\recordBuffer, 1, 20, 1.0, 0, 0, 0, 0, 0); 0.3.wait; h.awaitSync;
     duration = other.recordSynths[1] !? { arg synth; getControl.(synth, \frames) / rate };
     cmd.(\stopRecord, 1); h.awaitTake(1, other);
     recorded = duration.notNil and: { (duration - 20).abs < 0.001 } and: { other.bufferFrames[1] > 0 };
@@ -721,12 +721,12 @@ var checkLongSlotCommands = { arg other, path60;
     file = if (saved) { SoundFile.openRead(savePath) };
     saved = file.notNil and: { file.numFrames == (60 * rate) } and: { file.numChannels == 2 } and: { file.sampleFormat == "int16" };
     file !? { file.close };
-    cmd.(\clearBuffer, 0); server.sync;
+    cmd.(\clearBuffer, 0); h.awaitSync;
     cleared = other.bufferFrames[0] == 0 and: { bufferSample.(other.buffersL[0], (59.5 * rate).asInteger) == 0 };
     check.(loaded and: { recorded } and: { saved } and: { cleared },
         "buffers: a 60 s slot loads, records, clears and saves (loaded %, recorded % (duration %), saved %, cleared %)".format(
             loaded, recorded, duration, saved, cleared));
-    cmd.(\clearBuffer, 1); server.sync;
+    cmd.(\clearBuffer, 1); h.awaitSync;
 };
 
 // A load, record or clear sent while a long file is checked wins: the
@@ -735,7 +735,7 @@ var checkLongSlotCommands = { arg other, path60;
 // leaves the checked one to apply (Lua then puts that load's name back).
 var checkAsyncDecodeOrder = { arg other, path60, path20, damaged;
     var rate = server.sampleRate.asInteger, cmd = { arg name ... args; h.commandTo(other, name, *args) };
-    var before, immediate, settle = { 1.5.wait; server.sync };
+    var before, immediate, settle = { 1.5.wait; h.awaitSync };
     before = loadFailures.value.size;
     cmd.(\loadBuffer, 2, damaged, 0);
     immediate = loadFailures.value.size == before;
@@ -768,7 +768,7 @@ var checkAsyncDecodeOrder = { arg other, path60, path20, damaged;
     cmd.(\loadBuffer, 3, path20, 0); cmd.(\loadBuffer, 3, path60, 0); settle.value; h.awaitLoad(3, other, 10);
     check.(other.bufferFrames[3] == (60 * rate) and: { (bufferSample.(other.buffersL[3], (30.5 * rate).asInteger) - 0.31).abs < 0.001 },
         "buffers: of two long loads the later wins when its check ends last (% frames)".format(other.bufferFrames[3]));
-    [2, 3].do({ arg slot; cmd.(\clearBuffer, slot) }); server.sync;
+    [2, 3].do({ arg slot; cmd.(\clearBuffer, slot) }); h.awaitSync;
 };
 
 // bufferLoads counts every loadBuffer at the command, so a load rejected
@@ -786,7 +786,7 @@ var checkAsyncLoadNumbers = { arg other, path60;
         "buffers: bufferLoads counts at the command during an async decode (reports %)".format(loadFailures.value.drop(before)));
     check.(waitFor.({ other.bufferFrames[5] == (60 * rate) }, 10),
         "buffers: a load rejected during a long file's check leaves that load to apply (% frames)".format(other.bufferFrames[5]));
-    cmd.(\clearBuffer, 5); server.sync;
+    cmd.(\clearBuffer, 5); h.awaitSync;
 };
 
 // A long check yields between its chunks: a message sent 5 ms after it
@@ -822,7 +822,7 @@ var checkLoadYields = { arg other, path60;
     ping.free;
     check.(heard == true and: { other.slotChanges[7] != change },
         "buffers: a message sent during a long file's loadBuffer check is handled before the load takes effect (heard during it %)".format(heard));
-    h.commandTo(other, \clearBuffer, 7); server.sync;
+    h.commandTo(other, \clearBuffer, 7); h.awaitSync;
 };
 
 // The chunks an engine's fileDecodes has read since alloc (#375; 0 for an
@@ -848,7 +848,7 @@ var checkDecodeStops = { arg other, path60;
     chunks = decodeChunks.(other);
     h.commandTo(other, \loadBuffer, 4, path60, 0);
     h.commandTo(other, \clearBuffer, 4);
-    1.0.wait; server.sync;
+    1.0.wait; h.awaitSync;
     chunks = decodeChunks.(other) - chunks;
     check.(chunks.inclusivelyBetween(1, 2) and: { other.bufferFrames[4] == 0 },
         "buffers: a long file's check superseded by a clear stops at its next chunk (% chunks of 192 read, % frames)".format(chunks, other.bufferFrames[4]));
@@ -920,7 +920,7 @@ var checkCheckedLoadNumbers = { arg other, path60, damaged;
     };
     cmd.(\clearBuffer, slot);
     cmd.(\loadBuffer, slot, stereoPath, 0); h.awaitLoad(slot, other);
-    0.05.wait; server.sync;
+    0.05.wait; h.awaitSync;
     before = other.bufferLoads[slot];
     shown = other.bufferStateSeconds(slot);
     other.loadCheckFaultHook = { arg index; if (index == slot) { during = other.announcedBufferState(slot) } };
@@ -929,7 +929,7 @@ var checkCheckedLoadNumbers = { arg other, path60, damaged;
     atCommand = other.announcedBufferState(slot);
     h.awaitLoad(slot, other, 10);
     other.loadCheckFaultHook = nil;
-    0.05.wait; server.sync;
+    0.05.wait; h.awaitSync;
     events = slotEvents.(since);
     wanted = [[\state, (before + 1) % loads, 0], [\state, (before + 1) % loads, 60]];
     // (apart first, so a clash is named even when it hid a report)
@@ -941,12 +941,12 @@ var checkCheckedLoadNumbers = { arg other, path60, damaged;
     // a replace take, prepared at once (0 s), then a long file that cancels
     // it at its command and fails its check
     cmd.(\recordBuffer, slot, 5, 1.0, 0, 0, 0, 0, 0);
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     before = other.bufferLoads[slot];
     since = h.pollMessages.size;
     cmd.(\loadBuffer, slot, damaged, 0);
     waitFor.({ slotEvents.(since).any({ arg event; event[0] == \failed }) }, 10);
-    0.05.wait; server.sync;
+    0.05.wait; h.awaitSync;
     events = slotEvents.(since);
     wanted = [[\state, before % loads, 0], [\state, (before + 1) % loads, 0], [\failed, before + 1]];
     check.(apart.([before % loads, (before + 1) % loads], "cancel's") and: { events == wanted },
@@ -956,19 +956,19 @@ var checkCheckedLoadNumbers = { arg other, path60, damaged;
     // at once): the rejected check's length still names its own load, not
     // the later one, so Lua never takes it for a given-back check's end
     cmd.(\recordBuffer, slot, 5, 1.0, 0, 0, 0, 0, 0);
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     before = other.bufferLoads[slot];
     since = h.pollMessages.size;
     cmd.(\loadBuffer, slot, damaged, 0);
     cmd.(\loadBuffer, slot, scratchRoot +/+ "missing.wav", 0);
     waitFor.({ slotEvents.(since).select({ arg event; event[0] == \failed }).size >= 2 }, 10);
-    0.05.wait; server.sync;
+    0.05.wait; h.awaitSync;
     events = slotEvents.(since);
     wanted = [[\state, before % loads, 0], [\failed, before + 2], [\state, (before + 1) % loads, 0], [\failed, before + 1]];
     check.(apart.([before % loads, (before + 1) % loads, (before + 2) % loads], "later load's") and: { events == wanted },
         "buffers: a rejected check that canceled a recording reports its length under its own number when a later load was rejected first (#1016; reports %, wanted %)".format(
             events, wanted));
-    cmd.(\clearBuffer, slot); server.sync;
+    cmd.(\clearBuffer, slot); h.awaitSync;
 };
 
 // #946: a slot being loaded is at the server's rate, with 0 frames, until
@@ -990,7 +990,7 @@ var checkLoadRateWithLength = {
         and: { bufferStateSeen.(5, (frames / 44100).round(0.01)) },
         "buffers: a slot being loaded is at the server's rate until its length is reported (peaks write held %; rate and frames then %, after %)".format(
             held, during, after));
-    command.(\clearBuffer, 5); server.sync;
+    command.(\clearBuffer, 5); h.awaitSync;
     File.delete(path);
 };
 
@@ -1035,9 +1035,9 @@ h.startAllVoices;
 
 // Recording into a slot a voice is reading
 command.(\setGrainSource, 1, 3);            // voice 1 reads slot 3 (index 2)
-2.5.wait; server.sync;
+2.5.wait; h.awaitSync;
 before = synthNames.(context.xg).size;
-command.(\recordBuffer, 2, 0.3, 1.0, 0, 0, 0, 0, 0); 0.15.wait; server.sync;   // starts after the fade and the zeroing syncs
+command.(\recordBuffer, 2, 0.3, 1.0, 0, 0, 0, 0, 0); 0.15.wait; h.awaitSync;   // starts after the fade and the zeroing syncs
 check.(synthNames.(context.xg).includes(\strataRecord), "recordBuffer runs a record synth");
 h.awaitTake(2);
 check.(engine.bufferFrames[2] == (0.3 * server.sampleRate).round.asInteger, "recordBuffer sets the valid length");
@@ -1059,15 +1059,15 @@ check.(file.notNil and: { file.numChannels == 2 } and: { file.numFrames == engin
 file !? { file.close };
 
 // Recording replaces and clearBuffer cancels
-command.(\recordBuffer, 3, 1.0, 1.0, 0, 0, 0, 0, 0); 0.15.wait; server.sync;   // a voice reads slot 4: after the fade
+command.(\recordBuffer, 3, 1.0, 1.0, 0, 0, 0, 0, 0); 0.15.wait; h.awaitSync;   // a voice reads slot 4: after the fade
 check.(synthNames.(context.xg).includes(\strataRecord), "a 1 s recording is running");
-command.(\clearBuffer, 3); 0.5.wait; server.sync;
+command.(\clearBuffer, 3); 0.5.wait; h.awaitSync;
 check.(synthNames.(context.xg).includes(\strataRecord).not and: { engine.bufferFrames[3] == 0 },
     "clearBuffer stops a recording in progress");
 // canceled before the record synth could start (still waiting for its zeroed buffers)
 command.(\recordBuffer, 3, 0.2, 1.0, 0, 0, 0, 0, 0);
 command.(\clearBuffer, 3);
-0.5.wait; server.sync;
+0.5.wait; h.awaitSync;
 check.(synthNames.(context.xg).includes(\strataRecord).not and: { engine.bufferFrames[3] == 0 }
     and: { engine.recordSynths[3].isNil }, "a recording canceled before it starts never runs");
 check.(File.exists(engine.scratchDir +/+ "buf4.wav").not, "a canceled recording writes no scratch take");
@@ -1075,10 +1075,10 @@ check.(File.exists(engine.scratchDir +/+ "buf4.wav").not, "a canceled recording 
 // stopRecord ends a recording early, keeping what was captured
 File.delete(engine.scratchDir +/+ "buf4.wav");
 before = synthNames.(context.xg).size;
-command.(\stopRecord, 3); 0.1.wait; server.sync;
+command.(\stopRecord, 3); 0.1.wait; h.awaitSync;
 check.(synthNames.(context.xg).size == before and: { engine.bufferFrames[3] == 0 }
     and: { File.exists(engine.scratchDir +/+ "buf4.wav").not }, "stopRecord on an idle slot is a no-op");
-command.(\recordBuffer, 3, 1.0, 1.0, 0, 0, 0, 0, 0); 0.15.wait; server.sync;   // a voice reads slot 4: after the fade
+command.(\recordBuffer, 3, 1.0, 1.0, 0, 0, 0, 0, 0); 0.15.wait; h.awaitSync;   // a voice reads slot 4: after the fade
 check.(synthNames.(context.xg).includes(\strataRecord), "a 1 s recording is running before stopRecord");
 0.15.wait;
 command.(\stopRecord, 3); h.awaitTake(3);
@@ -1097,18 +1097,18 @@ file = SoundFile.openRead(scratchFile);
 check.(file.notNil and: { file.numChannels == 2 } and: { file.numFrames == frames },
     "the early-stopped scratch take holds the recorded frames");
 file !? { file.close };
-command.(\stopRecord, 3); 0.2.wait; server.sync;
+command.(\stopRecord, 3); 0.2.wait; h.awaitSync;
 check.(engine.bufferFrames[3] == frames, "a second stopRecord is a no-op");
-command.(\clearBuffer, 3); server.sync;
+command.(\clearBuffer, 3); h.awaitSync;
 // stopRecord then clearBuffer before the frame count arrives: the
 // clear wins (slotChanges), nothing is restored and nothing written
 File.delete(scratchFile);
-command.(\recordBuffer, 3, 1.0, 1.0, 0, 0, 0, 0, 0); 0.15.wait; server.sync;   // a voice reads slot 4: after the fade
+command.(\recordBuffer, 3, 1.0, 1.0, 0, 0, 0, 0, 0); 0.15.wait; h.awaitSync;   // a voice reads slot 4: after the fade
 0.15.wait;
 check.(engine.recordSynths[3].notNil, "a recording runs before stopRecord + clearBuffer");
 command.(\stopRecord, 3);
 command.(\clearBuffer, 3);
-1.0.wait; server.sync;
+1.0.wait; h.awaitSync;
 check.(engine.bufferFrames[3] == 0, "a clear right after stopRecord leaves the slot empty (got % frames)".format(engine.bufferFrames[3]));
 check.(File.exists(scratchFile).not, "a clear right after stopRecord writes no scratch take");
 
@@ -1126,8 +1126,8 @@ check.((bufferSample.(engine.buffersL[4], 100) - 0.5).abs < 0.001
     and: { (bufferSample.(engine.buffersR[4], 100) + 0.25).abs < 0.001 }, "a stereo file fills left and right");
 check.(bufferSample.(engine.buffersL[4], 20000) == 0, "loadBuffer zeroes the slot first (no tail of the longer file)");
 check.(waitFor.({ bufferStateSeen.(4, 0.5) }), "the poll reports a loaded file's seconds at the file's rate");
-command.(\loadBuffer, 4, scratchRoot +/+ "missing.wav", 0); 0.2.wait; server.sync;
-command.(\loadBuffer, 4, textPath, 0); 0.2.wait; server.sync;
+command.(\loadBuffer, 4, scratchRoot +/+ "missing.wav", 0); 0.2.wait; h.awaitSync;
+command.(\loadBuffer, 4, textPath, 0); 0.2.wait; h.awaitSync;
 check.(engine.bufferFrames[4] == 11025 and: { (bufferSample.(engine.buffersL[4], 100) - 0.5).abs < 0.001 },
     "a missing or unreadable file leaves the slot unchanged");
 checkLoadFailureReports.(textPath, stereoPath);
@@ -1140,7 +1140,7 @@ check.((bufferSample.(engine.buffersL[5], 10) - 0.4).abs < 0.001
 // a clear right after a load wins: the load's completion changes nothing
 command.(\loadBuffer, 5, stereoPath, 0);
 command.(\clearBuffer, 5);
-0.5.wait; server.sync;
+0.5.wait; h.awaitSync;
 check.(engine.bufferFrames[5] == 0, "a clear right after loadBuffer leaves the slot empty (got % frames)".format(engine.bufferFrames[5]));
 check.(synthNames.(context.xg).size == before, "loading adds no nodes");
 
@@ -1154,19 +1154,19 @@ checkFilePitch.value;
 command.(\recordBuffer, 3, 0.1, 1.0, 0, 0, 0, 0, 0); h.awaitTake(3);
 check.(getControl.(engine.synths[\grain6], \bufRateScale) == 1, "recording resets the slot to the server's rate");
 
-command.(\clearBuffer, 2); 0.2.wait; server.sync;   // after the fade (a voice reads the slot)
+command.(\clearBuffer, 2); 0.2.wait; h.awaitSync;   // after the fade (a voice reads the slot)
 check.(engine.bufferFrames[2] == 0, "clearBuffer resets it");
 check.(getControl.(engine.synths[\grain1], \bufFrames) == 0, "clearBuffer reaches a voice reading the slot");
 check.(bufferSample.(engine.buffersL[2], 10) == 0, "clearBuffer zeroes the slot");
 command.(\setGrainSource, 1, 0);
-2.5.wait; server.sync;
+2.5.wait; h.awaitSync;
 
 // A voice reading a slot that is being recorded stays silent until
 // the take completes, instead of looping the take's first grain.
 // A test tone in the input bus is recorded; a peak meter on voice 1's
 // bus hears the strataGrainBuf mirror.
 command.(\setGrainSource, 1, 3);           // slot 3 (index 2), empty
-2.5.wait; server.sync;                     // the voice synth's release is over
+2.5.wait; h.awaitSync;                     // the voice synth's release is over
 peakBus = Bus.control(server, 1);
 tone = Synth(\strataCheckTone, [\out, engine.inputBus], engine.voiceGroup, \addToHead);
 probe = Synth(\strataCheckPeak, [\in, engine.granBuses[1], \out, peakBus], engine.processGroup, \addToTail);
@@ -1178,7 +1178,7 @@ readPeak = {
     awaitReply.(condition);
     value
 };
-command.(\recordBuffer, 2, 1.0, 1.0, 0, 0, 0, 0, 0); 0.3.wait; server.sync;
+command.(\recordBuffer, 2, 1.0, 1.0, 0, 0, 0, 0, 0); 0.3.wait; h.awaitSync;
 duringPeak = readPeak.value;               // 0.3-0.6 s into the 1 s take
 check.(engine.recordSynths[2].notNil and: { getControl.(engine.synths[\grain1], \bufFrames) == 0 },
     "the slot is still recording (bufFrames 0)");
@@ -1191,7 +1191,7 @@ tone.free; probe.free; peakBus.free;
 checkBufferFades.(stereoPath, monoPath, longPath);
 command.(\clearBuffer, 2);
 command.(\setGrainSource, 1, 0);
-2.5.wait; server.sync;
+2.5.wait; h.awaitSync;
 h.stopAllVoices;
 checkLongSlots.value;
 
@@ -1209,14 +1209,14 @@ checkLongSlots.value;
     h.waitFor({ engine.bufferFrames[2] == frames });
     left = Buffer.readChannel(server, path, channels: [0]);
     right = Buffer.readChannel(server, path, channels: [1]);
-    server.sync;
+    h.awaitSync;
     group = Group.after(engine.processGroup);
     Synth(\strataCheckBufDiff, [\bufA, engine.buffersL[2].bufnum, \bufB, left.bufnum, \frames, frames, \out, diffL], group);
     Synth(\strataCheckBufDiff, [\bufA, engine.buffersR[2].bufnum, \bufB, right.bufnum, \frames, frames, \out, diffR], group);
-    1.1.wait; server.sync;
+    1.1.wait; h.awaitSync;
     valuesL = h.readBus(diffL); valuesR = h.readBus(diffR);
-    group.free; left.free; right.free; server.sync;
-    h.command(\clearBuffer, 2); server.sync;
+    group.free; left.free; right.free; h.awaitSync;
+    h.command(\clearBuffer, 2); h.awaitSync;
     [diffL, diffR].do(_.free);
     h.check((engine.bufferSampleRates[2] == rate) and: { valuesL[1] > 0.1 } and: { valuesR[1] > 0.1 }
         and: { valuesL[0] == 0 } and: { valuesR[0] == 0 },
@@ -1240,13 +1240,13 @@ checkLongSlots.value;
         writeRegions.(path, ["WAV", "FLAC"][i], rate, half, half, 0.1, 0.7);
         command.(\loadBuffer, slot, path, 0.5);
         h.waitFor({ engine.bufferFrames[slot] == half });
-        0.1.wait; server.sync;
+        0.1.wait; h.awaitSync;
         check.((engine.bufferFrames[slot] == half)
             and: { (bufferSample.(engine.buffersL[slot], 0) - 0.7).abs < 0.001 }
             and: { (bufferSample.(engine.buffersR[slot], half - 1) + 0.7).abs < 0.001 },
             "buffers: loadBuffer from a start reads from that frame (WAV and FLAC) (% frames, first sample %)".format(
                 engine.bufferFrames[slot], bufferSample.(engine.buffersL[slot], 0)));
-        command.(\clearBuffer, slot); server.sync;
+        command.(\clearBuffer, slot); h.awaitSync;
         File.delete(path);
     });
     // past the end: the slot's length of its last frames (a 17 s file at 22050 Hz, on a 16 s slot)
@@ -1257,11 +1257,11 @@ checkLongSlots.value;
         [100, 100000].do({ arg start;
             command.(\loadBuffer, slot, path, start);
             h.waitFor({ engine.bufferFrames[slot] == frames });
-            0.1.wait; server.sync;
+            0.1.wait; h.awaitSync;
             check.((engine.bufferFrames[slot] == frames) and: { (bufferSample.(engine.buffersL[slot], 0) - 0.7).abs < 0.001 },
                 "buffers: a start past the file's end loads its last frames (start %: % frames, first sample %)".format(
                     start, engine.bufferFrames[slot], bufferSample.(engine.buffersL[slot], 0)));
-            command.(\clearBuffer, slot); server.sync;
+            command.(\clearBuffer, slot); h.awaitSync;
         });
         File.delete(path);
     }.value;
@@ -1271,7 +1271,7 @@ checkLongSlots.value;
     other = startHighEngine.("start-long");
     h.commandTo(other, \loadBuffer, 2, longPath, 2);
     h.waitFor({ other.bufferFrames[2] == (rate * 20) }, 10);
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     peaks = other.areaState[\waveform][\peaks][2];
     check.((other.bufferFrames[2] == (rate * 20)) and: { (peaks.maxItem - 0.2).abs < 0.001 },
         "buffers: a long file's check starts at the start (% frames, largest peak %)".format(other.bufferFrames[2], peaks.maxItem));
@@ -1285,18 +1285,18 @@ checkLongSlots.value;
 {
     var slot = 5, path = scratchRoot +/+ "buffers-single-cycle.wav", value, emptyValue, emptyBase;
     h.writeTestFile(path, server.sampleRate.asInteger, 128, [0.5, -0.5]);
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     emptyValue = engine.bufferStateValue(slot);
     emptyBase = stateBase.(slot);
     command.(\loadBuffer, slot, path, 0);
     waitFor.({ engine.bufferFrames[slot] == 128 });
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     value = engine.bufferStateValue(slot);
     check.((engine.bufferFrames[slot] == 128) and: { (value - (stateBase.(slot) + 0.01)).abs < 0.001 }
         and: { h.pollValueNear(\bufferState, stateBase.(slot) + 0.01, 0.002) } and: { emptyValue == emptyBase },
         "buffers: a slot holding 128 frames reports 0.01 s, an empty one 0 (% frames: %, empty: %)".format(
             engine.bufferFrames[slot], value, emptyValue));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(path);
 }.value;
 
@@ -1334,11 +1334,11 @@ checkLongSlots.value;
     // the index the next messages take, once every message sent so far has
     // arrived (a periodic repeat of the slot's previous value must not open
     // the next window)
-    var from = { 0.05.wait; server.sync; h.pollMessages.size };
+    var from = { 0.05.wait; h.awaitSync; h.pollMessages.size };
     near = { arg got, wanted; (got.size == wanted.size) and: { got.every({ arg value, index; (value - wanted[index]).abs < 0.004 }) } };
     // one whole periodic cycle, stepped now (requestValue runs the poll's function)
     cycle = { (engine.numBuffers + 1).collect({ poll.requestValue; poll.value }) };
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     ((7 - (engine.bufferLoads[slot] % 7)) % 7).do({ command.(\loadBuffer, slot, missing, 0) });
     // two quick loads: 0 s for each as it takes effect, then the second's 0.1 s
     start = from.value;
@@ -1351,7 +1351,7 @@ checkLongSlots.value;
             values, values.collect(decode)));
     // a failed load: the slot's next periodic report names it (Lua counted it too)
     command.(\loadBuffer, slot, missing, 0);
-    server.sync;
+    h.awaitSync;
     periodic = cycle.value.detect({ arg value; ((value.abs / 1000).floor.asInteger % 9) == slot });
     check.(periodic.notNil and: { (periodic - 33000.1).abs < 0.004 },
         "buffers: after a failed third load the periodic report names load 3 with the slot's 0.1 s (#578; got %)".format(periodic));
@@ -1378,7 +1378,7 @@ checkLongSlots.value;
         and: { decodes.(values, [[6, 0], [6, 0.01], [6, 150.37], [6, 299.99], [6, 300]]) },
         "buffers: the largest bufferState value, 61300, keeps its load number and 0.01 s in a 32-bit float (#578; got %)".format(
             values.collect(decode)));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
 }.value;
 
 // 3.7's slot gain (design §4.4): setSlotGain keeps a gain per slot (1 at
@@ -1393,13 +1393,13 @@ checkLongSlots.value;
     command.(\loadBuffer, slot, stereoPath, 0); h.awaitLoad(slot);
     command.(\setGrainSource, voice, slot + 1);
     command.(\voiceOn, voice, 110.0, 0.2, 0.0, 0.1, 20.0, 1.0);
-    server.sync;
+    h.awaitSync;
     command.(\setSlotGain, slot, 2.5);
-    server.sync;
+    h.awaitSync;
     live = [gains[slot], getControl.(grain.value, \slotGain)];
     command.(\setGrainSource, voice, 0);
     command.(\setGrainSource, voice, slot + 1);
-    server.sync;
+    h.awaitSync;
     started = getControl.(grain.value, \slotGain);
     check.((atAlloc == (1 ! engine.numBuffers)) and: { live[0] == 2.5 } and: { live[1].equalWithPrecision(2.5, 1e-6) }
         and: { started.equalWithPrecision(2.5, 1e-6) },
@@ -1407,12 +1407,12 @@ checkLongSlots.value;
             atAlloc, live, started));
     command.(\loadBuffer, slot, stereoPath, 0);
     loaded = [gains[slot]];
-    server.sync;
+    h.awaitSync;
     loaded = loaded ++ [getControl.(grain.value, \slotGain)];
     h.awaitLoad(slot);
     command.(\setSlotGain, slot, 3.0);
     command.(\clearBuffer, slot);
-    server.sync;
+    h.awaitSync;
     cleared = [gains[slot], getControl.(grain.value, \slotGain)];
     check.((loaded[0] == 1) and: { loaded[1] == 1 } and: { cleared[0] == 1 } and: { cleared[1] == 1 },
         "buffers: a load and a clear set the slot's gain to 1 (load: kept and live %; clear %)".format(loaded, cleared));
@@ -1434,6 +1434,6 @@ checkLongSlots.value;
     command.(\voiceOff, voice);
     h.stopAllVoices;
     command.(\setGrainSource, voice, 0);
-    server.sync;
+    h.awaitSync;
 }.value;
 }
