@@ -345,8 +345,10 @@ var awaitReply = { arg condition, timeout = 5;
 // kernel then drops what comes next: the run's /synced among them (#1119,
 // #1348; the drop counts in /proc/net/udp). Returns the reply, or nil
 // after replySeconds. kind begins the retry line ("teardown" or "sync").
+// resend (send unless given) is what the retry sends: a /sync alone when
+// send also carried commands, which must not run twice.
 var replySeconds = 5, retrySeconds = 1;
-var boundedReply = { arg kind, stage, path, template, send;
+var boundedReply = { arg kind, stage, path, template, send, resend;
     var ready = Condition(false), reply, start = Main.elapsedTime, retry;
     var watcher = OSCFunc({ arg msg; reply = msg; ready.test = true; ready.signal },
         path, server.addr, argTemplate: template);
@@ -360,7 +362,7 @@ var boundedReply = { arg kind, stage, path, template, send;
                 if (reply.isNil and: { Main.elapsedTime < (start + replySeconds) }) {
                     ("% %: %: retry /sync % after % s without /synced".format(
                         kind, running ? "engine", stage, template[0], retrySeconds)).postln;
-                    send.value;
+                    (resend ? send).value;
                 };
             });
             SystemClock.schedAbs(start + retrySeconds, retry);
@@ -389,11 +391,14 @@ var teardownSync = { arg stage;
 // line naming the area, the stage and the wait) and the area goes on.
 // stage (optional) says what the sync follows; the line also names the
 // last check's. onLost takes the failure line in place of the FAIL (the
-// helper's own check). Returns whether the reply came.
-var awaitSync = { arg stage, onLost;
-    var id = UniqueID.next, after = "after \"" ++ lastCheck ++ "\"", message;
+// helper's own check). messages (the runner's paced groups) go in one
+// bundle with the first /sync, as Server's sync(nil, messages) sends them;
+// the retry sends the /sync alone. Returns whether the reply came.
+var awaitSync = { arg stage, onLost, messages;
+    var id = UniqueID.next, after = "after \"" ++ lastCheck ++ "\"", message, alone = { server.sendMsg('/sync', id) };
     stage = if (stage.isNil) { after } { stage ++ ", " ++ after };
-    if (boundedReply.("sync", stage, '/synced', [id], { server.sendMsg('/sync', id) }).notNil) { true } {
+    if (boundedReply.("sync", stage, '/synced', [id],
+        if (messages.isNil) { alone } { { server.sendBundle(nil, *(messages ++ [['/sync', id]])) } }, alone).notNil) { true } {
         message = "%: %: no /synced % within % s (a reply lost; the area goes on)".format(
             running ? "engine", stage, id, replySeconds);
         if (onLost.notNil) { onLost.value(message) } { check.(false, message) };
@@ -645,7 +650,7 @@ var readBus = { arg bus;
 };
 // Both effects run all their window probes in one server bundle. One lost
 // reply ends the shard: the watchdog runs on SystemClock while the check
-// Routine is suspended, even inside Server.sync. Quitting this private
+// Routine is suspended, even inside a sync. Quitting this private
 // server also releases the batch's nodes, buffers and outstanding replies.
 var measureWindows = { arg area, seconds, count, group, prepare, launch, release;
     var start = Main.elapsedTime, deadline = start + (2 * seconds) + 10;
@@ -668,7 +673,7 @@ var measureWindows = { arg area, seconds, count, group, prepare, launch, release
     // one small bundle and its /synced before the next, so hundreds of
     // /done replies cannot crowd the barrier out of the UDP receive queue.
     var syncCommands = { arg body;
-        server.makeBundle(false, body).clump(32).do({ arg messages; server.sync(nil, messages) });
+        server.makeBundle(false, body).clump(32).do({ arg messages; awaitSync.("a batch's paced commands", nil, messages) });
     };
     protect {
         stage.("setup sync");
@@ -694,7 +699,7 @@ var measureWindows = { arg area, seconds, count, group, prepare, launch, release
             values
         });
         stage.("group free sync");
-        group.free; server.sync;
+        group.free; awaitSync.("a batch's group freed");
         stage.("buffer free sync");
         syncCommands.(release);
         ("batch %: end (+% s)".format(label, (Main.elapsedTime - start).round(0.01))).postln;
@@ -1121,7 +1126,7 @@ server.options.numInputBusChannels = 2;
 // memSize, so scsynth gets the ServerOptions default of 8192 KB. Set it
 // explicitly so the worst-case memory check measures norns' budget.
 server.options.memSize = 8192;
-// Whatever hangs (a server.sync to a server that went away), the check ends:
+// Whatever hangs (a wait on a server that went away), the check ends:
 // a failed run after `deadline` s (3270 by default; CI's shards pass a timeout of 570, so 540, inside their 600 s)
 SystemClock.sched(deadline, {
     ("FAIL engine check did not finish within % s".format(deadline)).postln;
@@ -1193,10 +1198,10 @@ runChecks = {
             var x = BufRd.ar(1, bufA, phase, 0, 1), y = BufRd.ar(1, bufB, phase + offsetB, 0, 1);
             Out.kr(out, [A2K.kr(Peak.ar((x - y).abs, t_reset)), A2K.kr(Peak.ar(x.abs, t_reset))]);
         }).add;
-        server.sync;
+        awaitSync.("setup: the check's defs");
         context = CroneAudioContext.new(server);
         context.out_b = Bus.audio(server, 2);  // keep the check silent
-        server.sync;
+        awaitSync.("setup: the check's context");
 
         // Polls send to Crone.remoteAddr (matron on norns); capture them here
         Crone.remoteAddr = NetAddr.localAddr;
@@ -1211,7 +1216,7 @@ runChecks = {
         "compiled and allocated Engine_Strata".postln;
         readVoiceDefs.(engine);
         addDefs32.(engine);
-        server.sync;
+        awaitSync.("setup: 3.2's defs");
         defaultScratchDir = engine.scratchDir;
         // never write into ~/dust from the check; a nested dir also tests mkdir on demand
         engine.scratchDir = scratchRoot +/+ "nested/scratch/";

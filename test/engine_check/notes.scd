@@ -89,18 +89,18 @@ startBufferVoice = { arg voice, slot = 0;
     command.(\setGrainParam, voice, \scaleNote, 60.0);
     command.(\setGrainParam, voice, \bufRate, 1.0);
     command.(\voiceOn, voice, 110.0, 0.2, 0.0, 0.1, 20.0, 1.0);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
 };
 startInputVoice = { arg voice;
     command.(\setGrainSource, voice, engine.inputSource);
     command.(\voiceOn, voice, 110.0, 0.2, 0.0, 0.1, 20.0, 1.0);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
 };
 // voice running on its synth source
 startSynthVoice = { arg voice;
     command.(\setGrainSource, voice, 0);
     command.(\voiceOn, voice, 110.0, 0.2, 0.0, 0.1, 20.0, 1.0);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
 };
 // Live and releasing extra notes, and cutting note synths, across every voice
 heldCount = { state[\slots].sum({ arg slots; slots.copyToEnd(1).count({ arg record; [\live, \releasing].includes(record[\state]) }) }) };
@@ -186,17 +186,17 @@ checkNoteRegion = {
         command.(\setGrainParam, voice, \scanMode, mode);
         sent = server.makeBundle(false, { command.(\noteOn, voice, 4, 62.0, 220.0, 1.0, 1.0) });
         server.sendBundle(nil, *sent);
-        server.sync;
+        h.awaitSync;
         [sentValue.(sent, synth, \t_scanReset), sentValue.(sent, ownGrain.(voice), \t_scanReset)]
     };
     var restarts;
     command.(\noteRegion, voice, 4, 0.5, 0.25);
-    server.sync;
+    h.awaitSync;
     kept = (slotRecord.(voice, 4) !? { arg record; record[\region] }) == [0.5, 0.25] and: { h.synthNames(h.context.xg).size == before }
         and: { slotState.(voice, 4) == \empty };
     playNote.(voice, 4);
     playNote.(voice, 5);
-    server.sync;
+    h.awaitSync;
     synth = slotSynth.(voice, 4);
     other = slotSynth.(voice, 5);
     started = synth.notNil and: { near.(controlOf.(synth, \regionStart), 0.5) } and: { near.(controlOf.(synth, \regionLength), 0.25) }
@@ -206,7 +206,7 @@ checkNoteRegion = {
             kept, [controlOf.(synth, \regionStart), controlOf.(synth, \regionLength)], controlOf.(other, \regionLength)));
     bundle = server.makeBundle(false, { command.(\noteRegion, voice, 4, 0.2, 0.1) });
     server.sendBundle(nil, *bundle);
-    server.sync;
+    h.awaitSync;
     check.((sentValue.(bundle, synth, \t_scanReset) == 1) and: { near.(sentValue.(bundle, synth, \regionStart), 0.2) }
         and: { near.(sentValue.(bundle, synth, \regionLength), 0.1) } and: { sentSets.(bundle, other).isEmpty }
         and: { sentSets.(bundle, ownGrain.(voice)).isEmpty } and: { bundle.every({ arg msg; msg[0] != 9 }) },
@@ -231,22 +231,22 @@ checkNoteRegion = {
     // Minor 1): the region is kept for the slot's next start, never sent to
     // the releasing synth, which the next noteOn cuts anyway
     command.(\noteOff, voice, 4, 0);
-    server.sync;
+    h.awaitSync;
     bundle = server.makeBundle(false, { command.(\noteRegion, voice, 4, 0.3, 0.1) });
     server.sendBundle(nil, *bundle);
-    server.sync;
+    h.awaitSync;
     check.((slotState.(voice, 4) == \releasing) and: { sentSets.(bundle, synth).isEmpty }
         and: { slotRecord.(voice, 4)[\region] == [0.3, 0.1] },
         "notes: noteRegion on a releasing slot keeps the region and sends the releasing note nothing (state %; to the note %; kept %)".format(
             slotState.(voice, 4), sentSets.(bundle, synth), slotRecord.(voice, 4)[\region]));
     playNote.(voice, 4);
-    server.sync;
+    h.awaitSync;
     check.((slotSynth.(voice, 4) != synth) and: { near.(controlOf.(slotSynth.(voice, 4), \regionStart), 0.3) }
         and: { near.(controlOf.(slotSynth.(voice, 4), \regionLength), 0.1) },
         "notes: the noteOn after a releasing slot's noteRegion starts in the kept region (got %)".format(
             [controlOf.(slotSynth.(voice, 4), \regionStart), controlOf.(slotSynth.(voice, 4), \regionLength)]));
     [4, 5].do({ arg slot; command.(\noteOff, voice, slot, 1); command.(\noteRegion, voice, slot, 0.0, 0.0) });
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
 };
 
 // 3.7's rootNote (design §4.3): the note that plays rate 1, per voice (60
@@ -259,12 +259,12 @@ checkRootNote = {
     command.(\setNotePool, 8);
     if (engine.bufferFrames[0] == 0) { command.(\loadBuffer, 0, h.stereoPath, 0); h.awaitLoad(0) };
     startSynthVoice.(voice);
-    command.(\setGrainParam, voice, \freeze, 1.0); server.sync;
+    command.(\setGrainParam, voice, \freeze, 1.0); h.awaitSync;
     pitches.do({ arg pitch, index;
         playNote.(voice, slots[index], 2 ** ((pitch - reference) / 12), 1.0, pitch.midicps, pitch.asFloat) });
     command.(\setGrainParam, voice, \rootNote, 57.0);
     command.(\setGrainSource, voice, 1);
-    server.sync;
+    h.awaitSync;
     rates = slots.collect({ arg slot; controlOf.(slotSynth.(voice, slot), \bufRate) });
     check.((alloc == (60 ! engine.numVoices)) and: { state[\rootNotes][voice] == 57 } and: { engine.grainControls[voice][\rootNote].isNil }
         and: { rates.every({ arg rate, index; near.(rate, 2 ** ((pitches[index] - 57) / 12)) }) },
@@ -310,7 +310,7 @@ checkHeldNoteRoot = {
     playNote.(buffer, 4, 2 ** ((72 - 60) / 12), 1.0, 72.midicps, 72.0);
     playNote.(input, 1, 2 ** ((64 - 60) / 12), 1.0, 64.midicps, 64.0);
     playNote.(synthVoice, 1, 1.0, 1.0, 64.midicps, 64.0);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     command.(\noteOff, buffer, 3, 0);
     command.(\noteOff, buffer, 4, 1);
     releasing = slotSynth.(buffer, 3);
@@ -322,7 +322,7 @@ checkHeldNoteRoot = {
     bundle = server.makeBundle(nil, {
         [buffer, input, synthVoice].do({ arg voice; command.(\setGrainParam, voice, \rootNote, root.asFloat) });
     });
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     rates = [1, 2].collect({ arg slot; controlOf.(slotSynth.(buffer, slot), \bufRate) });
     shifts = [controlOf.(slotSynth.(input, 1), \pitchShift)];
     struck = kept.collect({ arg synth; setNames.(bundle, synth).select({ arg name; #[\t_accent, \t_trig].includes(name) }) }).flatten;
@@ -368,16 +368,16 @@ checkStreamNoteRoot = {
     command.(\setNotePool, 8);
     if (engine.bufferFrames[0] == 0) { command.(\loadBuffer, 0, h.stereoPath, 0); h.awaitLoad(0) };
     startSynthVoice.(voice);
-    command.(\setGrainParam, voice, \freeze, 1.0); server.sync;
+    command.(\setGrainParam, voice, \freeze, 1.0); h.awaitSync;
     pitches.do({ arg pitch, index;
         playNote.(voice, slots[index], 2 ** ((pitch - reference) / 12), 1.0, pitch.midicps, pitch.asFloat) });
-    server.sync;
+    h.awaitSync;
     command.(\setGrainSource, voice, 1);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     switched = slots.collect({ arg slot; controlOf.(slotSynth.(voice, slot), \bufRate) });
     kept = slots.collect({ arg slot; slotSynth.(voice, slot) });
     command.(\setGrainParam, voice, \rootNote, 51.0);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     after = slots.collect({ arg slot; controlOf.(slotSynth.(voice, slot), \bufRate) });
     check.(switched.every({ arg rate, index; near.(rate, 2 ** ((pitches[index] - 60) / 12)) })
         and: { after.every({ arg rate, index; near.(rate, 2 ** ((pitches[index] - 51) / 12)) }) }
@@ -420,19 +420,19 @@ checkNoteRange = {
     startBufferVoice.(buffer);
     playNote.(buffer, 1, 0.25, 1.0, 20.0, low.asFloat);
     command.(\setGrainParam, buffer, \rootNote, 10.0);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     agrees.("132 held on the input, switched to key 110", input, 3.563595);
     agrees.("-5 held on a buffer at root 10", buffer, 0.420448);
     // ring-stream notes leaving their frozen voices at the voice's root (leaveStream)
     [[stream[0], high, 110.0], [stream[1], low, 10.0]].do({ arg entry;
         command.(\setGrainParam, entry[0], \rootNote, entry[2]);
         startSynthVoice.(entry[0]);
-        command.(\setGrainParam, entry[0], \freeze, 1.0); server.sync;
+        command.(\setGrainParam, entry[0], \freeze, 1.0); h.awaitSync;
         playNote.(entry[0], 1, if (entry[1] > 0) { 4.0 } { 0.25 }, 1.0, if (entry[1] > 0) { 2000.0 } { 20.0 }, entry[1].asFloat);
-        server.sync;
+        h.awaitSync;
         command.(\setGrainSource, entry[0], 1);
     });
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     agrees.("a stream note of 132 leaving at root 110", stream[0], expected.(high, 110));
     agrees.("a stream note of -5 leaving at root 10", stream[1], expected.(low, 10));
     check.(problems.isEmpty and: { near.(expected.(high, 110), 3.563595) } and: { near.(expected.(low, 10), 0.420448) },
@@ -457,12 +457,12 @@ checkNoNodes = {
     ];
     var before, counts = List.new, lines = List.new;
     command.(\voiceOn, 0, 110.0, 0.2, 0.0, 0.1, 20.0, 1.0);
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     before = nodeCounts.value;
     withIgnoredLines.(lines, {
         calls.do({ arg call;
             command.(*call);
-            server.sync; 0.05.wait;
+            h.awaitSync; 0.05.wait;
             counts.add(nodeCounts.value);
         });
     });
@@ -537,7 +537,7 @@ checkIgnored = {
             lines.add(ignoredLines.copyToEnd(count));
             unchanged.add(sameReceived.(state[\received], kept) and: { state[\pool] == keptPool });
         });
-        server.sync;
+        h.awaitSync;
     });
     check.(unchanged.every(_ == true) and: { lines.every({ arg each; each.size == 1 }) } and: { nodeCounts.value == before }
         and: { bad.every({ arg call, index; lines[index].first !? { arg line;
@@ -586,7 +586,7 @@ checkBufferNotes = {
     own = ownGrain.(voice);
     group = engine.voiceMixGroup(voice);
     playNote.(voice, 1, 1.5, 0.8, 392.0, 67.0);
-    server.sync;
+    h.awaitSync;
     synth = slotSynth.(voice, 1);
     nodes = h.synthTree(group);
     check.((slotState.(voice, 1) == \live) and: { synth.notNil } and: { nodes.first.notNil }
@@ -602,7 +602,7 @@ checkBufferNotes = {
     before = h.synthNames(h.context.xg).size;
     bundle = server.makeBundle(false, { command.(\noteOn, voice, 1, 72.0, 523.0, 2.0, 0.5) });
     server.sendBundle(nil, *bundle);
-    server.sync;
+    h.awaitSync;
     check.((slotSynth.(voice, 1) === synth) and: { h.synthNames(h.context.xg).size == before }
         and: { sentValue.(bundle, synth, \t_accent) == 1 } and: { near.(sentValue.(bundle, synth, \velocity), 0.5) }
         and: { near.(controlOf.(synth, \bufRate), 2.0) } and: { near.(controlOf.(synth, \scaleNote), 72) }
@@ -611,14 +611,14 @@ checkBufferNotes = {
             slotSynth.(voice, 1) === synth, before, h.synthNames(h.context.xg).size, sentSets.(bundle, synth)));
 
     command.(\noteOff, voice, 1, 0);
-    server.sync; 0.5.wait;
+    h.awaitSync; 0.5.wait;
     released = (slotState.(voice, 1) == \releasing) and: { synth.isPlaying } and: { controlOf.(synth, \gate) == 0 };
     tail = h.waitFor({ slotState.(voice, 1) == \empty }, 3);
     playNote.(voice, 2, 1.0);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     synth = slotSynth.(voice, 2);
     command.(\noteOff, voice, 2, 1);
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     cutGone = synth.notNil and: { synth.isPlaying.not } and: { slotState.(voice, 2) == \empty } and: { slotCutting.(voice, 2).isNil }
         and: { h.synthNames(group).count({ arg name; name == \strataGrainBuf }) == 1 };
     check.(released and: { tail } and: { slotSynth.(voice, 1).isNil } and: { cutGone },
@@ -640,7 +640,7 @@ checkSlotChurn = {
             var nodes;
             send.value;
             tracked = max(tracked, [slotSynth.(voice, slot), slotCutting.(voice, slot)].count(_.notNil));
-            server.sync;
+            h.awaitSync;
             nodes = h.synthTree(group).select({ arg node; (node[\def] == \strataGrainBuf) and: { own.isNil or: { node[\id] != own.nodeID } } });
             all = max(all, nodes.size);
             live = max(live, nodes.count({ arg node; (node[\controls][\gate] > 0) and: { node[\controls][\kill] == 0 } }));
@@ -653,7 +653,7 @@ checkSlotChurn = {
         "notes: noteOn on a releasing slot cuts the tail and starts a new synth; the slot never holds two live synths (at most % tracked, on the server % live, % cutting, % in all)".format(
             tracked, live, cutting, all));
     command.(\noteOff, voice, slot, 1);
-    server.sync;
+    h.awaitSync;
 };
 
 // An input voice's extra note: a \strataGrainRing of its own at the head of
@@ -664,7 +664,7 @@ checkInputNote = {
     var grainRingName = "\\strataGrainRing";
     startInputVoice.(voice);
     playNote.(voice, 1, 1.5);
-    server.sync;
+    h.awaitSync;
     synth = slotSynth.(voice, 1);
     nodes = h.synthTree(engine.voiceMixGroup(voice));
     check.(synth.notNil and: { nodes.first.notNil } and: { nodes.first[\id] == synth.nodeID }
@@ -689,7 +689,7 @@ checkGrainFanOut = {
     var buffer = 1, input = 2, ownBuffer = ownGrain.(buffer), ownInput = ownGrain.(input), notes, inputNote, bundle, synths, ok, scanReset;
     playNote.(buffer, 1, 1.5);
     playNote.(buffer, 2, 2.0);
-    server.sync;
+    h.awaitSync;
     notes = [slotSynth.(buffer, 1), slotSynth.(buffer, 2)];
     inputNote = slotSynth.(input, 1);
     command.(\setGrainParam, buffer, \grainSize, 0.3);
@@ -701,10 +701,10 @@ checkGrainFanOut = {
     command.(\setGrainParam, input, \pitchShift, 0.75);
     command.(\setGrainParam, input, \grainSize, 0.2);
     command.(\setGrainParam, input, \history, 0.5);
-    server.sync;
+    h.awaitSync;
     scanReset = server.makeBundle(false, { command.(\setGrainParam, buffer, \t_scanReset, 1.0) });
     server.sendBundle(nil, *scanReset);
-    server.sync;
+    h.awaitSync;
     synths = [ownBuffer] ++ notes;
     ok = notes.every(_.notNil) and: { inputNote.notNil }
         and: { synths.every({ arg synth; near.(controlOf.(synth, \grainSize), 0.3) and: { near.(controlOf.(synth, \pitchShift), 1.25) }
@@ -718,7 +718,7 @@ checkGrainFanOut = {
         and: { synths.every({ arg synth; sentValue.(scanReset, synth, \t_scanReset) == 1 }) };
     bundle = server.makeBundle(false, { command.(\retrigger, buffer, 0.7) });
     server.sendBundle(nil, *bundle);
-    server.sync;
+    h.awaitSync;
     check.(ok and: { synths.every({ arg synth; sentValue.(bundle, synth, \t_trig) == 1 }) },
         "notes: a voice-wide grain param reaches every note of the voice, and bufRate only its own note (buffer notes' bufRate %, scaleNote %, grainSize %; input note's pitchShift %; retrigger's t_trig %)".format(
             notes.collect({ arg synth; controlOf.(synth, \bufRate) }), notes.collect({ arg synth; controlOf.(synth, \scaleNote) }),
@@ -731,7 +731,7 @@ checkGrainFanOut = {
     command.(\setGrainParam, buffer, \scaleNote, 60.0);
     command.(\setVoiceParam, buffer, \pan, 0.0);
     command.(\setGrainParam, input, \history, 0.0);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
 };
 
 // An empty slot keeps the expression it is sent (no node), and its next
@@ -741,25 +741,25 @@ checkGrainFanOut = {
 checkExpression = {
     var voice = 1, slot = 4, before = h.synthNames(h.context.xg).size, synth, kept, started, live;
     command.(\noteExpression, voice, slot, 2.0, 0.5, 0.25, -0.25, 0.5);
-    server.sync;
+    h.awaitSync;
     kept = (slotRecord.(voice, slot) !? { arg record; record[\expression] } ? ()) ;
     kept = (kept[\bend] == 2.0) and: { kept[\amp] == 0.5 } and: { kept[\position] == 0.25 } and: { kept[\size] == -0.25 }
         and: { kept[\main] == 0.5 } and: { h.synthNames(h.context.xg).size == before };
     command.(\noteOn, voice, slot, 60.0, 220.0, 1.0, 1.0);
-    server.sync;
+    h.awaitSync;
     synth = slotSynth.(voice, slot);
     started = synth.notNil and: { near.(controlOf.(synth, \noteBend), 2.0) } and: { near.(controlOf.(synth, \noteAmp), 0.5) }
         and: { near.(controlOf.(synth, \notePos), 0.25) } and: { near.(controlOf.(synth, \noteSize), -0.25) };
     check.(kept and: { started },
         "notes: noteExpression is kept for an empty slot and a later noteOn starts with it (kept %, started %)".format(kept, started));
     command.(\noteExpression, voice, slot, 0.5, 1.5, -0.5, 0.5, 0.0);
-    server.sync;
+    h.awaitSync;
     live = [\noteBend, \noteAmp, \notePos, \noteSize].collect({ arg name; controlOf.(synth, name) });
     check.(synth.notNil and: { [live, [0.5, 1.5, -0.5, 0.5]].flop.every({ arg pair; near.(pair[0], pair[1]) }) },
         "notes: noteExpression reaches a live note within one block (noteBend, noteAmp, notePos, noteSize: %)".format(live));
     command.(\noteOff, voice, slot, 1);
     command.(\noteExpression, voice, slot, *neutralExpression);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
 };
 
 // A note whose /s_new never reached the server (held back from the
@@ -776,31 +776,31 @@ checkFailedNoteStart = {
         bundle = server.makeBundle(false, { command.(\noteOn, voice, slot, 60.0, 220.0, 1.0, 1.0) });
         synth = slotSynth.(voice, slot);
         server.sendBundle(nil, *bundle.reject({ arg msg; synth.notNil and: { msg[0] == 9 } and: { msg[2] == synth.nodeID } }));
-        server.sync;
+        h.awaitSync;
         synth
     };
     var unstarted, restarted, onServer, forgotten;
     unstarted = withheld.(5);
     (engine.startConfirmWait + 0.1).wait;
     command.(\noteOn, voice, 5, 60.0, 220.0, 1.0, 1.0);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     restarted = slotSynth.(voice, 5);
     onServer = restarted.notNil and: { h.synthTree(engine.voiceMixGroup(voice)).any({ arg node; node[\id] == restarted.nodeID }) };
     unstarted = withheld.(6);
     (engine.startConfirmWait + 0.1).wait;
     command.(\noteOff, voice, 6, 0);
-    server.sync;
+    h.awaitSync;
     forgotten = (slotState.(voice, 6) == \empty) and: { slotSynth.(voice, 6).isNil } and: { engine.unconfirmedStarts[unstarted].isNil };
     command.(\noteOff, voice, 7, 0);
     command.(\noteOff, voice, 7, 1);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     check.(unstarted.notNil and: { restarted.notNil } and: { restarted !== unstarted } and: { onServer } and: { slotState.(voice, 5) == \live }
         and: { forgotten } and: { fails.isEmpty },
         "notes: noteOn on a slot whose start failed starts it, and noteOff on an empty slot is silent (started %, forgotten %, server failures %)".format(
             onServer, forgotten, fails));
     watcher.free;
     command.(\noteOff, voice, 5, 1);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
 };
 
 // A live slot with no synth (#941: a state the record can hold, the slot's
@@ -819,7 +819,7 @@ checkLiveWithoutSynth = {
     engine.postInvariantWarning = { arg line; lines.add(line) };
     try { engine.releaseNote(voice, slot) } { arg error; raised.add(\releaseNote) };
     try { command.(\noteOn, voice, slot, 62.0, 293.66, 1.0, 1.0) } { arg error; raised.add(\noteOn) };
-    server.sync;
+    h.awaitSync;
     engine.postInvariantWarning = previous;
     kept = (slotState.(voice, slot) == \live) and: { slotSynth.(voice, slot).isNil } and: { h.synthTree(engine.voiceGroup).size == nodes };
     check.(raised.isEmpty and: { kept } and: { lines.size == 2 } and: { lines.every({ arg line; line.find("no synth").notNil }) },
@@ -842,7 +842,7 @@ checkSynthNote = {
     command.(\noteExpression, voice, 1, *neutralExpression);
     bundle = server.makeBundle(false, { command.(\noteOn, voice, 1, 57.0, 220.0, 1.0, 0.6) });
     server.sendBundle(nil, *bundle);
-    server.sync;
+    h.awaitSync;
     synth = slotSynth.(voice, 1);
     start = bundle.detect({ arg msg; (msg[0] == 9) and: { synth.notNil } and: { msg[2] == synth.nodeID } });
     nodes = h.synthTree(engine.voiceGroup);
@@ -863,7 +863,7 @@ checkSynthNote = {
 checkSynthChord = {
     var voice = 3, nodes, voiceSynths, grains, writers, mods;
     (2 .. 7).do({ arg slot; playNote.(voice, slot, 1.0, 1.0, 110.0 * (1 + (slot / 4))) });
-    server.sync;
+    h.awaitSync;
     nodes = h.synthTree(h.context.xg);
     voiceSynths = nodes.count({ arg node; (node[\def] == engine.voiceDefFor(voice)) and: { node[\controls][\out] == engine.granBuses[voice].index } });
     grains = nodes.count({ arg node; h.grainDefs.includes(node[\def]) and: { node[\controls][\out] == engine.voicePathBus(voice, 0).index } });
@@ -883,7 +883,7 @@ checkVoiceFanOut = {
     command.(\setVoiceParam, voice, \releaseTime, 1.5);
     command.(\setVoiceParam, voice, \amp, 0.3);
     command.(\setVoiceParam, voice, \freq, 55.0);
-    server.sync;
+    h.awaitSync;
     all = [own] ++ notes;
     freqs = notes.collect({ arg synth; controlOf.(synth, \freq) });
     check.((notes.size == 7) and: { all.every({ arg synth; near.(controlOf.(synth, \drift), 0.05) and: { near.(controlOf.(synth, \releaseTime), 1.5) }
@@ -904,11 +904,11 @@ checkExpressionKinds = {
     var synthVoice = 3, bufferVoice = 1, voiceNote = slotSynth.(synthVoice, 1), grainNote, voiceValues, grainValues;
     startBufferVoice.(bufferVoice);
     playNote.(bufferVoice, 1, 1.0);
-    server.sync;
+    h.awaitSync;
     grainNote = slotSynth.(bufferVoice, 1);
     command.(\noteExpression, synthVoice, 1, 1.5, 0.8, 0.3, -0.3, 0.6);
     command.(\noteExpression, bufferVoice, 1, 0.75, 1.2, 0.4, -0.4, 0.9);
-    server.sync;
+    h.awaitSync;
     voiceValues = [\noteBend, \noteAmp, \noteMain].collect({ arg name; controlOf.(voiceNote, name) });
     grainValues = [\noteBend, \noteAmp, \notePos, \noteSize].collect({ arg name; controlOf.(grainNote, name) });
     check.(voiceNote.notNil and: { grainNote.notNil }
@@ -919,7 +919,7 @@ checkExpressionKinds = {
     (1 .. 7).do({ arg slot; command.(\noteOff, synthVoice, slot, 1); command.(\noteExpression, synthVoice, slot, *neutralExpression) });
     command.(\noteOff, bufferVoice, 1, 1);
     command.(\noteExpression, bufferVoice, 1, *neutralExpression);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
 };
 
 // The own note's park (slot 0), on a synth voice (4, Pulse: once its 2 s
@@ -935,22 +935,22 @@ checkPark = {
     startSynthVoice.(4);
     startBufferVoice.(1);
     startInputVoice.(2);
-    server.sync; 2.3.wait;
+    h.awaitSync; 2.3.wait;
     command.(\setVoiceParam, 4, \attackTime, 0.05);
     command.(\setVoiceParam, 4, \releaseTime, 0.3);
     results = [[4, engine.voiceKey(4), 0.6], [1, engine.grainKey(1), 2.4], [2, engine.grainKey(2), 2.4]].collect({ arg each;
         var voice = each[0], synth = engine.synths[each[1]], probe = levelProbe.(voice), before, parked, back, nodes, gate, kept;
-        server.sync;
+        h.awaitSync;
         before = h.measure(probe[0], probe[1], 0.3)[0];
         nodes = h.synthNames(h.context.xg).size;
         command.(\noteOff, voice, 0, 0);
-        server.sync;
+        h.awaitSync;
         gate = controlOf.(synth, \noteGate);
         each[2].wait;
         parked = h.measure(probe[0], probe[1], 0.2)[0];
         kept = (engine.synths[each[1]] === synth) and: { synth.isPlaying } and: { h.synthNames(h.context.xg).size == nodes };
         command.(\noteOn, voice, 0, 60.0, 220.0, 1.0, 1.0);
-        server.sync; 0.4.wait;
+        h.awaitSync; 0.4.wait;
         back = h.measure(probe[0], probe[1], 0.3)[0];
         probe[0].free; probe[1].free;
         [voice, gate, before, parked, back, kept, controlOf.(synth, \noteGate)]
@@ -979,16 +979,16 @@ checkVoiceCommands = {
     voices.do({ arg voice; (1 .. 3).do({ arg slot; playNote.(voice, slot, 1.0 + (slot / 4), 1.0, 220.0 * (1 + (slot / 4))) }) });
     command.(\noteOff, 1, 0, 0);
     command.(\noteExpression, 1, 0, 2.0, 0.5, 0.5, 0.5, 0.5);
-    server.sync;
+    h.awaitSync;
     notes = voices.collect({ arg voice; notesOf.(voice) });
     own = voices.collect({ arg voice; h.voiceSynths(voice) });
     voices.do({ arg voice; command.(\voiceOff, voice) });
-    server.sync;
+    h.awaitSync;
     released = voices.every({ arg voice, index; (1 .. 3).every({ arg slot; slotState.(voice, slot) == \releasing })
         and: { notes[index].every({ arg synth; controlOf.(synth, \gate) == 0 }) } });
     nodes = h.synthNames(h.context.xg).size;
     voices.do({ arg voice; command.(\voiceOn, voice, 110.0, 0.2, 0.0, 0.1, 20.0, 1.0) });
-    server.sync;
+    h.awaitSync;
     regated = (h.synthNames(h.context.xg).size == nodes)
         and: { voices.every({ arg voice, index; h.voiceSynths(voice).every({ arg synth, key; synth === own[index][key] }) }) }
         and: { voices.every({ arg voice, index; (1 .. 3).every({ arg slot; slotState.(voice, slot) == \releasing })
@@ -1014,21 +1014,21 @@ checkPoolFull = {
     startBufferVoice.(voice);
     command.(\setNotePool, 4);
     (1 .. 4).do({ arg slot; playNote.(voice, slot, 1.0) });
-    server.sync;
+    h.awaitSync;
     command.(\noteOff, voice, 2, 0);
     command.(\noteOff, voice, 3, 0);
     cut = slotSynth.(voice, 2);
     playNote.(voice, 5, 1.5);
-    server.sync;
+    h.awaitSync;
     check.((slotState.(voice, 2) == \empty) and: { slotCutting.(voice, 2) === cut } and: { slotState.(voice, 3) == \releasing }
         and: { slotState.(voice, 5) == \live } and: { heldCount.value == 4 },
         "notes: with the pool full of live and releasing notes a new note cuts the oldest releasing one (slots 1-5: %, % held)".format(
             (1 .. 5).collect({ arg slot; slotState.(voice, slot) }), heldCount.value));
     playNote.(voice, 3, 1.0);   // slot 3 was releasing: its tail is cut, a new note starts
-    server.sync; 0.1.wait; server.sync;   // past the kill fade
+    h.awaitSync; 0.1.wait; h.awaitSync;   // past the kill fade
     before = h.synthNames(h.context.xg).size;
     withIgnoredLines.(lines, { playNote.(voice, 6, 1.0) });
-    server.sync;
+    h.awaitSync;
     check.((lines.size == 1) and: { lines.first.beginsWith("strata: noteOn ignored: ") } and: { slotState.(voice, 6) == \empty }
         and: { h.synthNames(h.context.xg).size == before } and: { heldCount.value == 4 },
         "notes: with the pool full of live notes a new note is refused with one line (%; % held)".format(lines.asArray, heldCount.value));
@@ -1118,7 +1118,7 @@ checkPoolRandom = {
         command.(\voiceOn, voice, 110.0, 0.2, 0.0, 0.1, 10.0, 1.0);
     });
     command.(\setNotePool, pool);
-    server.sync;
+    h.awaitSync;
     withIgnoredLines.(List.new, {
         2000.do({ arg index;
             var draw = random.next, voice = (random.next * 7).floor.asInteger.min(6), slot = (random.next * 7).floor.asInteger.min(6) + 1;
@@ -1135,10 +1135,10 @@ checkPoolRandom = {
             held = max(held, heldCount.value);
             cutting = max(cutting, cuttingCount.value);
             if ((heldCount.value > pool) or: { cuttingCount.value > pool }) { over.add([index, heldCount.value, cuttingCount.value, pool]) };
-            if ((index % 25) == 24) { server.sync; 0.01.wait };
+            if ((index % 25) == 24) { h.awaitSync; 0.01.wait };
         });
     });
-    server.sync;
+    h.awaitSync;
     agree = h.noteNodesAgree;
     check.(over.isEmpty and: { held > 0 } and: { agree[0] },
         "notes: live and releasing extra notes never exceed the pool (2000 commands over seven voices: at most % held and % cutting; over the pool at %; at the end the server's note synths the slots' %, % on the server, % in the slots, held twice %)".format(
@@ -1151,7 +1151,7 @@ checkPoolRandom = {
         command.(\setGrainParam, voice, \freeze, 0.0);
         command.(\setVoiceType, voice, types[voice]);
     });
-    server.sync;
+    h.awaitSync;
 };
 
 // setNotePool below what is held cuts the notes past it: the oldest
@@ -1165,7 +1165,7 @@ checkPoolShrink = {
     (1 .. 6).do({ arg slot; playNote.(voice, slot, 1.0) });
     command.(\noteOff, voice, 6, 0);
     command.(\setNotePool, 4);
-    server.sync;
+    h.awaitSync;
     check.(([\empty, \live, \live, \live, \live, \empty] == (1 .. 6).collect({ arg slot; slotState.(voice, slot) }))
         and: { slotCutting.(voice, 1).notNil } and: { slotCutting.(voice, 6).notNil } and: { heldCount.value == 4 },
         "notes: setNotePool below what is held cuts the oldest notes past it (slots 1-6: %)".format(
@@ -1200,7 +1200,7 @@ checkCuttingBound = {
             worst = max(worst, cuttingCount.value);
         });
         playNote.(voice, 1, 1.0);
-        server.sync;
+        h.awaitSync;
         rounds.add(h.synthTree(engine.voiceMixGroup(voice)).select({ arg node; (node[\def] == \strataGrainBuf) and: { node[\id] != own.nodeID } })
             .inject([0, 0], { arg counts, node;
                 [counts[0] + ((node[\controls][\kill] > 0).binaryValue),
@@ -1235,7 +1235,7 @@ checkSourceSwitch = {
     if (engine.bufferFrames[0] == 0) { command.(\loadBuffer, 0, h.stereoPath, 0); h.waitFor({ engine.bufferFrames[0] > 0 }, 3) };
     (1 .. 4).do({ arg slot; playNote.(voice, slot, 1.0 + (slot / 8), 1.0, 220.0 + (slot * 55)) });
     command.(\noteOff, voice, 4, 0);
-    server.sync;
+    h.awaitSync;
     [1, engine.inputSource, 0].do({ arg source;
         var old = (1 .. 4).collect({ arg slot; slotSynth.(voice, slot) }), live = (1 .. 4).select({ arg slot; slotState.(voice, slot) == \live });
         // (the cutting entries read before any yield: a kill fade ends 50 ms on)
@@ -1250,7 +1250,7 @@ checkSourceSwitch = {
                 synth.notNil and: { unit.any({ arg msg; (msg[0] == 9) and: { msg[2] == synth.nodeID } }) } })
                 and: { old.reject(_.isNil).every({ arg synth; sentValue.(unit, synth, \kill) == 1 }) }
         }) ? [];
-        server.sync;
+        h.awaitSync;
         nodes = h.synthTree(h.context.xg);
         ok = ((1 .. 4).select({ arg slot; slotState.(voice, slot) == \live }) == live) and: { slotState.(voice, 4) == \empty }
             and: { live.every({ arg slot; var synth = new[slot - 1];
@@ -1280,7 +1280,7 @@ checkBufferLoad = {
     command.(\setNotePool, 8);
     (1 .. 3).do({ arg slot; playNote.(voice, slot, 1.0) });
     command.(\noteOff, voice, 3, 0);
-    server.sync;
+    h.awaitSync;
     own = ownGrain.(voice);
     notes = [slotSynth.(voice, 1), slotSynth.(voice, 2)];
     tail = slotSynth.(voice, 3);
@@ -1290,7 +1290,7 @@ checkBufferLoad = {
     server.sendBundle(nil, *bundle);
     faded = ([own, tail] ++ notes).collect({ arg synth; sentValue.(bundle, synth, \bufFrames) });
     h.waitFor({ engine.bufferFrames[0] == 4410 }, 3);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     loaded = ([own] ++ notes).collect({ arg synth; [controlOf.(synth, \bufFrames), controlOf.(synth, \bufRateScale)] });
     check.(faded.every(_ == 0) and: { loaded.every({ arg pair; (pair[0] == 4410) and: { near.(pair[1], engine.bufferRateScale(0)) } }) }
         and: { controlOf.(tail, \bufFrames) == 0 },
@@ -1298,7 +1298,7 @@ checkBufferLoad = {
             faded, loaded, controlOf.(tail, \bufFrames)));
     h.stopAllVoices;
     command.(\clearBuffer, 0);
-    server.sync;
+    h.awaitSync;
 };
 
 // An input freeze (hold) under notes (voice 2, two live notes): once the copy
@@ -1312,18 +1312,18 @@ checkInputFreeze = {
     startInputVoice.(voice);
     command.(\setNotePool, 8);
     [1, 2].do({ arg slot; playNote.(voice, slot, 1.0 + (slot / 4)) });
-    server.sync;
+    h.awaitSync;
     command.(\setGrainParam, voice, \freeze, 1.0);
     h.waitFor({ engine.areaState[\freeze][\copied][voice] }, 3);
-    server.sync;
+    h.awaitSync;
     playNote.(voice, 3, 0.75);
-    server.sync;
+    h.awaitSync;
     synths = [ownGrain.(voice)] ++ (1 .. 3).collect({ arg slot; slotSynth.(voice, slot) });
     reading = { arg synth, ring; (controlOf.(synth, \bufL) == ring[0].bufnum) and: { controlOf.(synth, \phaseBus) == ring[2].index } };
     frozen = synths.collect({ arg synth; synth.notNil and: { reading.(synth, copy) } and: { controlOf.(synth, \history) == 0 }
         and: { controlOf.(synth, \freeze) == 1 } and: { readers[synth].notNil } });
     command.(\setGrainParam, voice, \freeze, 0.0);
-    server.sync;
+    h.awaitSync;
     back = synths.collect({ arg synth; synth.notNil and: { reading.(synth, input) } and: { controlOf.(synth, \freeze) == 0 } });
     check.(frozen.every(_ == true) and: { back.every(_ == true) },
         "notes: an input freeze points every note of the voice at the copy ring (own, notes 1-3 on the copy: %; back on the input ring after the unfreeze: %)".format(
@@ -1347,13 +1347,13 @@ checkFrozenNotes = {
     var own, ownVoice, note, nodes, bundle, streams, restarted, parkedOn, ok, units;
     startSynthVoice.(voice);
     command.(\setNotePool, 8);
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     command.(\setGrainParam, voice, \freeze, 1.0);
-    server.sync;
+    h.awaitSync;
     own = ownGrain.(voice);
     ownVoice = engine.synths[engine.voiceKey(voice)];
     playNote.(voice, 1, 1.5, 1.0, 330.0);
-    server.sync;
+    h.awaitSync;
     note = slotSynth.(voice, 1);
     nodes = h.synthTree(engine.processGroup);
     check.(note.notNil and: { slotRecord.(voice, 1)[\kind] == \stream } and: { nodes.first.notNil } and: { nodes.first[\id] == note.nodeID }
@@ -1367,14 +1367,14 @@ checkFrozenNotes = {
 
     bundle = server.makeBundle(false, { command.(\noteOn, voice, 0, 62.0, 123.0, 1.25, 0.9) });
     server.sendBundle(nil, *bundle);
-    server.sync;
+    h.awaitSync;
     check.(near.(sentValue.(bundle, own, \noteRate), 1.25) and: { sentValue.(bundle, own, \t_accent) == 1 }
         and: { near.(sentValue.(bundle, own, \velocity), 0.9) } and: { near.(controlOf.(own, \noteRate), 1.25) },
         "notes: noteOn on slot 0 of a frozen synth voice sets the own grain synth's noteRate and fires its accent (sent %)".format(
             sentSets.(bundle, own)));
 
     command.(\noteOff, voice, 0, 0);
-    server.sync;
+    h.awaitSync;
     parkedOn = [controlOf.(own, \noteGate), controlOf.(ownVoice, \noteGate)];
     check.((parkedOn == [0, 0]) and: { slotRecord.(voice, 0)[\parked] },
         "notes: slot 0 of a frozen synth voice parks on its grain synth, and its voice synth with it (ruling 44; [grain synth, voice synth] noteGate: %)".format(parkedOn));
@@ -1382,7 +1382,7 @@ checkFrozenNotes = {
     playNote.(voice, 2, 0.75, 1.0, 165.0);
     playNote.(voice, 3, 1.0, 1.0, 220.0);
     command.(\noteOff, voice, 3, 0);
-    server.sync;
+    h.awaitSync;
     streams = (1 .. 3).collect({ arg slot; slotSynth.(voice, slot) });
     units = h.wireUnits({ command.(\setGrainParam, voice, \freeze, 0.0) });
     restarted = [1, 2].collect({ arg slot; slotSynth.(voice, slot) });
@@ -1396,7 +1396,7 @@ checkFrozenNotes = {
             and: { streams.every({ arg synth; sentValue.(unit, synth, \kill) == 1 }) }
             and: { restarted.every({ arg synth; synth.notNil and: { unit.any({ arg msg; (msg[0] == 9) and: { msg[2] == synth.nodeID } }) } }) }
     }) ? [];
-    server.sync;
+    h.awaitSync;
     ok = streams.every({ arg synth; synth.notNil and: { sentValue.(bundle, synth, \kill) == 1 } })
         and: { restarted.every({ arg synth; synth.notNil and: { streams.includes(synth).not }
             and: { bundle.any({ arg msg; (msg[0] == 9) and: { msg[2] == synth.nodeID } and: { msg[1].asSymbol == engine.voiceDefFor(voice) } }) } }) }
@@ -1430,21 +1430,21 @@ checkSpectralNotes = {
     to.(\setGrainSource, voice, 0);
     to.(\voiceOn, voice, 110.0, 0.4, 0.0, 0.1, 20.0, 1.0);
     to.(\setNotePool, 8);
-    server.sync; 2.2.wait;
+    h.awaitSync; 2.2.wait;
     to.(\setGrainParam, voice, \freezeMode, 1.0);
     to.(\setGrainParam, voice, \freeze, 1.0);
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     to.(\noteExpression, voice, 1, *neutralExpression);
     to.(\noteOn, voice, 1, 67.0, 165.0, 1.5, 1.0);
     to.(\noteOff, voice, 0, 0);
-    server.sync;
+    h.awaitSync;
     note = other.areaState[\notes][\slots][voice][1][\synth];
     kind = other.areaState[\notes][\slots][voice][1][\kind];
     writer = other.ringWriterFor(voice);
     2.4.wait;   // the own grain synth's park closes over the grain release
     bus = Bus.control(server, 1);
     probe = Synth(\strataCheckPeak, [\in, other.voicePathBus(voice, 0), \out, bus], other.processGroup, \addToTail);
-    server.sync;
+    h.awaitSync;
     level = h.measure(probe, bus, 0.5)[0];
     probe.free; bus.free;
     check.((other.tier == \high) and: { writer.notNil } and: { writer.defName.asSymbol == \strataRingWriteSpectral }
@@ -1509,18 +1509,18 @@ checkParkThroughFreeze = {
         var playing, frozen, parkedFrozen, gatesFrozen, unfrozenAt, windows, after, tail, tailEnd, voiceAfter, gatesAfter, silent;
         command.(\setGrainParam, voice, \posSpread, spread);
         command.(\setGrainParam, voice, \grainSize, size);
-        server.sync; 0.6.wait;   // grains of the new settings only
+        h.awaitSync; 0.6.wait;   // grains of the new settings only
         playing = h.measure(heard, heardBus, 0.3)[0];
         silent = playing * silentFraction;
         if (order == \during) {
-            command.(\setGrainParam, voice, \freeze, 1.0); server.sync; 0.3.wait;
+            command.(\setGrainParam, voice, \freeze, 1.0); h.awaitSync; 0.3.wait;
             frozen = h.measure(heard, heardBus, 0.3)[0];
-            command.(\noteOff, voice, 0, 0); server.sync;
+            command.(\noteOff, voice, 0, 0); h.awaitSync;
             (engine.grainRelease + 0.4).wait;   // the own grain synth's park falls over grainRelease
             parkedFrozen = h.measure(heard, heardBus, 0.3)[0];
         } {
-            command.(\noteOff, voice, 0, 0); server.sync; gap.wait;
-            command.(\setGrainParam, voice, \freeze, 1.0); server.sync; 0.3.wait;
+            command.(\noteOff, voice, 0, 0); h.awaitSync; gap.wait;
+            command.(\setGrainParam, voice, \freeze, 1.0); h.awaitSync; 0.3.wait;
             frozen = h.measure(heard, heardBus, 0.3)[0];
             parkedFrozen = frozen;
             0.5.wait;   // past the voice synth's release
@@ -1536,7 +1536,7 @@ checkParkThroughFreeze = {
         tail = windows.reject({ arg window; window[0] >= bound }).inject(0, { arg most, window; max(most, window[2]) });
         tailEnd = windows.select({ arg window; window[2] >= silent }).inject(0, { arg last, window; max(last, window[1]) });
         command.(\noteOn, voice, 0, 60.0, 220.0, 1.0, 1.0);   // unparked again, for the next case
-        server.sync; 0.6.wait;
+        h.awaitSync; 0.6.wait;
         (order: order, spread: spread, size: size, gap: gap, bound: bound, playing: playing, frozen: frozen,
             parkedFrozen: parkedFrozen, gatesFrozen: gatesFrozen, tail: tail, tailEnd: tailEnd, gatesAfter: gatesAfter,
             silentAfter: after.notEmpty and: { after.every({ arg window; window[2] < silent }) },
@@ -1548,7 +1548,7 @@ checkParkThroughFreeze = {
             each[\bound].round(0.001), each[\tailEnd].round(0.001), each[\afterSpan].round(0.01))
     };
     startSynthVoice.(voice);
-    server.sync; 2.3.wait;
+    h.awaitSync; 2.3.wait;
     command.(\setVoiceParam, voice, \attackTime, 0.05);
     command.(\setVoiceParam, voice, \releaseTime, 0.3);
     command.(\setGrainParam, voice, \grainMode, 0.0);
@@ -1558,7 +1558,7 @@ checkParkThroughFreeze = {
     grain = ownGrain.(voice);
     heard = Synth(\strataCheckPeak, [\in, engine.voicePathBus(voice, 0), \out, heardBus], engine.processGroup, \addToTail);
     voiceProbe = Synth(\strataCheckPeak, [\in, engine.granBuses[voice], \out, voiceBus], engine.processGroup, \addToTail);
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     voicePlaying = h.measure(voiceProbe, voiceBus, 0.3)[0];
     results = [
         [\during, 0.0, 0.1, 0, lookback.(0.0) + 0.1 + margin],
@@ -1601,7 +1601,7 @@ checkSilentRestarts = {
     command.(\setNotePool, 16);
     if (engine.bufferFrames[0] == 0) { command.(\loadBuffer, 0, h.stereoPath, 0); h.waitFor({ engine.bufferFrames[0] > 0 }, 3) };
     (1 .. 3).do({ arg slot; playNote.(voice, slot, 1.0, 0.7, 220.0 + (slot * 55)) });
-    server.sync;
+    h.awaitSync;
     restartedOf = { arg messages;
         (1 .. 3).collect({ arg slot; slotSynth.(voice, slot) }).collect({ arg synth;
             messages.detect({ arg msg; synth.notNil and: { msg[0] == 9 } and: { msg[2] == synth.nodeID } }) })
@@ -1609,16 +1609,16 @@ checkSilentRestarts = {
     [1, engine.inputSource, 0].do({ arg source;
         units = h.wireUnits({ command.(\setGrainSource, voice, source) });
         starts.addAll(restartedOf.(wireMessages.(units)));
-        server.sync;
+        h.awaitSync;
     });
     command.(\setGrainParam, voice, \freeze, 1.0);
-    server.sync;
+    h.awaitSync;
     (1 .. 3).do({ arg slot; command.(\noteOff, voice, slot, 1) });
     (1 .. 3).do({ arg slot; playNote.(voice, slot, 1.0, 0.7, 220.0 + (slot * 55)) });
-    server.sync;
+    h.awaitSync;
     units = h.wireUnits({ command.(\setGrainParam, voice, \freeze, 0.0) });
     starts.addAll(restartedOf.(wireMessages.(units)));
-    server.sync;
+    h.awaitSync;
     check.((starts.size == 12) and: { starts.every(_.notNil) }
         and: { starts.every({ arg msg; ((startValue.(msg, \t_accent) ? 0) == 0) and: { (startValue.(msg, \t_trig) ? 0) == 0 }
             and: { near.(startValue.(msg, \velocity), 0.7) } }) },
@@ -1647,14 +1647,14 @@ checkRestartPitches = {
     var streams = pitches.collect({ arg pitch; 2 ** ((pitch - reference) / 12) });
     var playChord = { arg rates;
         pitches.do({ arg pitch, index; playNote.(voice, slots[index], rates[index], 1.0, freqs[index], pitch.asFloat) });
-        server.sync;
+        h.awaitSync;
     };
     var read = { arg name; slots.collect({ arg slot; controlOf.(slotSynth.(voice, slot), name) }) };
     var agree = { arg values, expected, tolerance;
         (values.size == expected.size) and: { values.every({ arg value, index; near.(value, expected[index], tolerance) }) }
     };
-    var switchTo = { arg source; command.(\setGrainSource, voice, source); server.sync };
-    var freeze = { arg value; command.(\setGrainParam, voice, \freeze, value); server.sync };
+    var switchTo = { arg source; command.(\setGrainSource, voice, source); h.awaitSync };
+    var freeze = { arg value; command.(\setGrainParam, voice, \freeze, value); h.awaitSync };
     // [what, the name read, read, expected, tolerance]
     var record = { arg what, name, expected, tolerance = 0.0001; results.add([what, name, read.(name), expected, tolerance]) };
     var scaleNotes = { absolute.collect({ arg rate; engine.areaState[\scale][\notes][voice] + rate.ratiomidi }) };
@@ -1722,14 +1722,14 @@ checkRestartPitches = {
 checkExtraNoteGate = {
     var voice = 2, saved = engine.grainControls[voice].copy, tap = engine.areaState[\record][\voiceTaps][voice];
     var peakBus = Bus.control(server, 1), tone, probe, stage, own, messages, closed, opened, after, restruck, switched, stepped;
-    var heard = { arg body; probe.set(\t_reset, 1); body.value; 0.08.wait; server.sync; h.readBus(peakBus)[0] };
+    var heard = { arg body; probe.set(\t_reset, 1); body.value; 0.08.wait; h.awaitSync; h.readBus(peakBus)[0] };
     tone = Synth(\strataCheckTone, [\out, engine.inputBus], engine.inputSynth, \addBefore);
     if (engine.bufferFrames[0] == 0) { command.(\loadBuffer, 0, h.stereoPath, 0); h.waitFor({ engine.bufferFrames[0] > 0 }, 3) };
     command.(\setGrainParam, voice, \history, 0);
     startInputVoice.(voice);
     command.(\setNotePool, 8);
     [\seqGate, 1, \gateSeconds, 0.1, \gateRelease, 0.05].pairsDo({ arg name, value; command.(\setGrainParam, voice, name, value) });
-    server.sync;
+    h.awaitSync;
     probe = Synth(\strataCheckPeak, [\in, tap, \out, peakBus], engine.processGroup, \addAfter);
     1.0.wait;
     closed = h.measure(probe, peakBus, 0.2)[0];
@@ -1766,7 +1766,7 @@ checkExtraNoteGate = {
     probe.free; tone.free; peakBus.free;
     h.stopAllVoices;
     engine.grainControls[voice] = saved;
-    server.sync;
+    h.awaitSync;
 };
 
 // Ruling 47: a slot-0 noteOn on an unfrozen voice only unparks the own note
@@ -1783,13 +1783,13 @@ checkOwnNoteOnAccent = {
     grain = ownGrain.(buffer);
     command.(\noteOff, karplus, 0, 0);
     command.(\noteOff, buffer, 0, 0);
-    server.sync;
+    h.awaitSync;
     karplusMessages = wireMessages.(h.wireUnits({
         command.(\noteOn, karplus, 0, 60.0, 220.0, 1.0, 0.8);
         command.(\retrigger, karplus, 0.8);
     }));
     bufferMessages = wireMessages.(h.wireUnits({ command.(\noteOn, buffer, 0, 60.0, 220.0, 1.0, 0.8) }));
-    server.sync;
+    h.awaitSync;
     check.((sentCount.(karplusMessages, voiceSynth, \t_trig, 1) == 1) and: { sentCount.(karplusMessages, voiceSynth, \noteGate, 1) == 1 }
         and: { sentCount.(bufferMessages, grain, \t_accent, 1) == 0 } and: { sentCount.(bufferMessages, grain, \noteGate, 1) == 1 },
         "notes: a slot-0 noteOn on an unfrozen voice only unparks it: with the retrigger after it Karplus gets one t_trig, and a buffer voice's grain synth no t_accent (ruling 47; Karplus t_trig sent %, buffer t_accent sent %)".format(
@@ -1810,13 +1810,13 @@ checkFailedStartRoom = {
     startInputVoice.(2);
     startSynthVoice.(3);
     command.(\setNotePool, 16);
-    server.sync;
+    h.awaitSync;
     failed = withheldNote.(3, 3);
-    server.sync;
+    h.awaitSync;
     (engine.startConfirmWait + 0.1).wait;
     slots = (1 .. 7).collect({ arg slot; [1, slot] }) ++ (1 .. 7).collect({ arg slot; [2, slot] }) ++ [[3, 1], [3, 2]];
     withIgnoredLines.(List.new, { slots.do({ arg pair; playNote.(pair[0], pair[1], 1.0) }) });
-    server.sync;
+    h.awaitSync;
     started = slots.count({ arg pair; slotState.(*pair) == \live });
     agree = h.noteNodesAgree;
     check.(failed.notNil and: { started == 16 } and: { agree[0] } and: { engine.unconfirmedStarts[failed].isNil }
@@ -1838,9 +1838,9 @@ checkFreedLeaveWatchers = {
     var voice = 1, watcher = NodeWatcher.newFrom(server), churned, kept, left;
     startBufferVoice.(voice);
     command.(\setNotePool, 2);
-    server.sync;
+    h.awaitSync;
     churned = (1 .. 5).collect({ arg slot; var synth = withheldNote.(voice, slot); command.(\noteOff, voice, slot, 1); synth });
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     kept = churned.select({ arg synth; (1 .. 7).any({ arg slot; slotCutting.(voice, slot) === synth }) });
     left = churned.select({ arg synth; engine.unconfirmedStarts[synth].notNil or: { watcher.nodes[synth.nodeID].notNil } });
     check.((kept.size == 2) and: { left.asSet == kept.asSet },

@@ -101,14 +101,14 @@ SynthDef(\strataCheckWrap, { arg bufnum, record, env, pos = 0.9, rate = 1, dur =
     var sig = GrainBuf.ar(2, Impulse.ar(0), dur, bufnum, rate, pos, 2, -1, env, 16);
     RecordBuf.ar(sig, record, loop: 0, doneAction: 2);
 }).add;
-server.sync;
+h.awaitSync;
 
 probeGroup = Group.after(engine.processGroup);
 quietBus = Bus.audio(server, 2);    // where redirected voice synths play
 nowBus = Bus.audio(server, 1);
 readOut = Bus.audio(server, 2);     // where a measured grain synth plays
 rectEnv = Buffer.loadCollection(server, Array.fill(1024, 1.0));
-server.sync;
+h.awaitSync;
 
 // A voice's grain synth to readOut, then its reads (timeReads) while
 // action runs and seconds pass
@@ -116,8 +116,8 @@ timeReads = { arg voice, seconds, action;
     var bus = Bus.control(server, 7), probe, values;
     engine.synths[engine.grainKey(voice)].set(\out, readOut.index);
     probe = Synth(\strataCheckRingRead, [\in, readOut, \now, nowBus, \out, bus], probeGroup);
-    server.sync; 0.05.wait;
-    probe.set(\t_reset, 1); server.sync;
+    h.awaitSync; 0.05.wait;
+    probe.set(\t_reset, 1); h.awaitSync;
     action.value;
     seconds.wait;
     values = readBus.(bus);
@@ -132,7 +132,7 @@ pitchOf = { arg voice;
     var bus = Bus.control(server, 2), probe, freqs = List.new;
     engine.synths[engine.grainKey(voice)].set(\out, readOut.index);
     probe = Synth(\strataCheckPitch, [\in, readOut, \out, bus], probeGroup);
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     7.do({ 0.1.wait; readBus.(bus) !? { arg pair; if (pair[1] > 0.5) { freqs.add(pair[0]) } } });
     probe.free; bus.free;
     engine.synths[engine.grainKey(voice)].set(\out, engine.voicePathBus(voice, engine.grainSource[voice]).index);
@@ -146,11 +146,11 @@ pitchOf = { arg voice;
 startTimecodeVoice = { arg voice, source, size, density, pitch;
     command.(\setGrainSource, voice, source);
     command.(\voiceOn, voice, 100.0, 0.2, 0.0, size, density, pitch);
-    server.sync;
+    h.awaitSync;
     engine.synths[engine.voiceKey(voice)] !? { arg synth; synth.set(\out, quietBus.index) };
     [\posSpread, \panSpread].do({ arg control; command.(\setGrainParam, voice, control, 0.0) });
     engine.synths[engine.grainKey(voice)].set(\envBuf, rectEnv.bufnum);
-    server.sync;
+    h.awaitSync;
 };
 
 // ---- The SynthDefs ----
@@ -194,7 +194,7 @@ check.([engine.ringReadMargin, engine.ringSpreadSeconds, engine.ringMaxRate] == 
 // with a voice and a recording started, the writers still run last in voiceGroup
 command.(\voiceOn, 2, 220.0, 0.2, 0.0, 0.1, 10.0, 1.0);
 command.(\recordBuffer, 7, 0.5, 1.0, 0, 0, 0, 0, 0);
-0.1.wait; server.sync;
+0.1.wait; h.awaitSync;
 nodes = h.synthTree(engine.voiceGroup);
 writers = nodes.copyRange(nodes.size - (engine.numVoices + 1), nodes.size - 1);
 check.(nodes.count({ arg node; node.def == \strataRingWrite }) == (engine.numVoices + 1)
@@ -218,11 +218,11 @@ command.(\voiceOff, 2);
 // another carries on where it was)
 scratchRing = Buffer.alloc(server, sampleRate, 1);
 phaseBus = Bus.control(server, 1);
-phaseBus.set(1000); server.sync;
+phaseBus.set(1000); h.awaitSync;
 writer = Synth(\strataRingWrite, [\in, quietBus, \bufL, scratchRing, \bufR, scratchRing, \phaseOut, phaseBus], probeGroup);
-server.sync; 0.1.wait;
+h.awaitSync; 0.1.wait;
 readings = h.readBusValue(phaseBus);
-writer.free; server.sync;
+writer.free; h.awaitSync;
 check.(readings.notNil and: { readings > 1000 } and: { readings < (1000 + (0.5 * sampleRate)) },
     "rings: a writer starts from the frame on its phase bus (1000; read % 0.1 s later)".format(readings));
 
@@ -230,7 +230,7 @@ check.(readings.notNil and: { readings > 1000 } and: { readings < (1000 + (0.5 *
 // stopped voice's bus
 badBus = engine.granBuses[5];
 Synth(\strataCheckBadSource, [\out, badBus], engine.voiceGroup, \addToHead);
-0.3.wait; server.sync;
+0.3.wait; h.awaitSync;
 ringOk = [rings[\voiceL][5], rings[\voiceR][5]].every({ arg buffer;
     var condition = Condition(false), values;
     buffer.loadToFloatArray(action: { arg array; values = array; condition.test = true; condition.signal });
@@ -245,12 +245,12 @@ check.(ringOk, "rings: a NaN input writes zeros into the ring");
 // and continues from the end
 rampBuffer = Buffer.loadCollection(server, Array.series(4800, 0, 1).asFloat);
 recordBuffer = Buffer.alloc(server, 3000, 2);
-server.sync;
+h.awaitSync;
 wrapRead = { arg pos, rate;
     var condition = Condition(false), values;
-    recordBuffer.zero; server.sync;
+    recordBuffer.zero; h.awaitSync;
     Synth(\strataCheckWrap, [\bufnum, rampBuffer, \record, recordBuffer, \env, rectEnv, \pos, pos, \rate, rate]);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     recordBuffer.loadToFloatArray(action: { arg array; values = array; condition.test = true; condition.signal });
     h.awaitReply(condition);
     (values ? []).clump(2).collect(_.first)
@@ -288,7 +288,7 @@ check.([readings, [0.5, 1, 2]].flop.every({ arg pair; pair[0].every({ arg rate; 
     "rings: pitchShift 0.5, 1 and 2 read at rates 0.5, 1 and 2 (got %)".format(readings.collect(_.round(0.0001))));
 command.(\voiceOff, 0);
 command.(\voiceOn, 4, 100.0, 0.2, 0.0, 0.2, 10.0, 1.0);
-server.sync;
+h.awaitSync;
 engine.synths[engine.voiceKey(4)].set(\out, quietBus.index);
 readings = [0.5, 1, 2].collect({ arg pitch;
     command.(\setGrainParam, 4, \pitchShift, pitch);
@@ -304,7 +304,7 @@ command.(\voiceOff, 4);
 command.(\voiceOn, 1, 440.0, 0.2, 0.0, 0.2, 10.0, 1.0);
 command.(\setVoiceParam, 1, \index, 0.0);
 command.(\setVoiceParam, 1, \bend, 2.0);
-server.sync; 0.6.wait;
+h.awaitSync; 0.6.wait;
 readings = pitchOf.(1);
 check.((readings / 880 - 1).abs < 0.025, "rings: a synth voice's bend is applied once (880 Hz within 2.5 percent, not 1760; got % Hz)".format(readings.round(0.1)));
 command.(\voiceOff, 1);
@@ -343,7 +343,7 @@ check.((readings[3] < 0.01) and: { readings[4] < 0.01 },
     "rings: grains crossing the ring's end are continuous (largest step % s, % s without a grain)".format(
         readings[3].round(0.0001), readings[4].round(0.0001)));
 // history is for the input ring: the synth source's grain synth stays at 0
-command.(\setGrainParam, 0, \history, 3.0); server.sync;
+command.(\setGrainParam, 0, \history, 3.0); h.awaitSync;
 check.(getControl.(grainSynth, \history) == 0, "rings: history never reaches a synth-sourced voice's grain synth");
 command.(\setGrainParam, 0, \history, 0.0);
 command.(\voiceOff, 0);
@@ -358,7 +358,7 @@ check.((readings[1] >= 2.004) and: { readings[0] <= (2.005 + (block / sampleRate
     "rings: history 2 reads the tone from 2 s back (lookback % to % s)".format(readings[1].round(0.0001), readings[0].round(0.0001)));
 // bufScan reaches a ring grain synth, but the freeze area's neutral
 // ringScanOffset leaves an unfrozen ring's read point where it was
-command.(\setGrainParam, 3, \bufScan, 2.0); server.sync;
+command.(\setGrainParam, 3, \bufScan, 2.0); h.awaitSync;
 ringOk = getControl.(engine.synths[engine.grainKey(3)], \bufScan);
 0.3.wait;
 readings = timeReads.(3, 1.0);
@@ -377,13 +377,13 @@ readsOf = { arg voices, seconds;
     voices.do({ arg voice, index; engine.synths[engine.grainKey(voice)].set(\out, outs[index].index) });
     probes = voices.collect({ arg voice, index;
         Synth(\strataCheckRingRead, [\in, outs[index], \now, nowBus, \out, buses[index]], probeGroup) });
-    server.sync; 0.05.wait;
-    probes.do({ arg probe; probe.set(\t_reset, 1) }); server.sync;
+    h.awaitSync; 0.05.wait;
+    probes.do({ arg probe; probe.set(\t_reset, 1) }); h.awaitSync;
     seconds.wait;
     values = buses.collect({ arg bus; readBus.(bus) });
     probes.do(_.free);
     voices.do({ arg voice; engine.synths[engine.grainKey(voice)].set(\out, engine.voicePathBus(voice, engine.grainSource[voice]).index) });
-    server.sync;
+    h.awaitSync;
     (buses ++ outs).do(_.free);
     check.(voices.every({ arg voice; getControl.(engine.synths[engine.grainKey(voice)], \out)
         == engine.voicePathBus(voice, engine.grainSource[voice]).index }),
@@ -416,7 +416,7 @@ ringStarts = [
     ringStart.(engine.ringBuffersFor(0, engine.inputSource), [\rate, 1, \dur, 0.1, \expect, engine.ringReadMargin,
         \expectB, engine.ringReadMargin])
 ];
-server.sync; 0.1.wait;
+h.awaitSync; 0.1.wait;
 ringStarts.do({ arg each; each[\synth].set(\t_reset, 1) });
 readings = readsOf.([0, 3], (rings[\inputL].numFrames / sampleRate) + 0.3);
 ringStarts = ringStarts.collect({ arg each; var values = readBus.(each[\bus]); each[\synth].free; each[\bus].free; values });
@@ -447,14 +447,14 @@ command.(\setGrainSource, 3, 0);
 toneSynth = Synth(\strataCheckSine, [\out, engine.granBuses[2], \freq, 750], engine.voiceGroup, \addToHead);
 command.(\setGrainSource, 2, 0);
 command.(\voiceOn, 2, 100.0, 0.2, 0.0, 0.1, 20.0, 1.0);
-server.sync;
+h.awaitSync;
 engine.synths[engine.voiceKey(2)] !? { arg synth; synth.set(\out, quietBus.index) };
 [\posSpread, \panSpread].do({ arg control; command.(\setGrainParam, 2, control, 0.0) });
 engine.synths[engine.grainKey(2)].set(\envBuf, -1, \out, readOut.index);
-server.sync; 0.5.wait;
+h.awaitSync; 0.5.wait;
 levelBus = Bus.control(server, 3);
 levelProbe = Synth(\strataCheckRingLevel, [\in, readOut, \out, levelBus], probeGroup);
-server.sync; levelProbe.set(\t_reset, 1);
+h.awaitSync; levelProbe.set(\t_reset, 1);
 (engine.ringSeconds + 0.5).wait;
 readings = readBus.(levelBus);
 levelProbe.free; levelBus.free; toneSynth.free;
@@ -479,7 +479,7 @@ command.(\voiceOff, 2);
     var held = frozen * engine.grainMaxSeconds;
     ringStarts = ringStart.(engine.ringBuffersFor(0, engine.inputSource), [\history, 2.0, \expect, engine.ringReadMargin + 2.0,
         \expectB, engine.ringReadMargin + held]);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     ringStarts[\synth].set(\t_reset, 1);
     20.do({
         var voiceRing = engine.ringBuffersFor(0, 0), inputRing = engine.ringBuffersFor(0, engine.inputSource);
@@ -507,9 +507,9 @@ command.(\voiceOff, 2);
 // (freeze.scd checks that the engine does)
 ringStarts = ringStart.(engine.ringBuffersFor(0, engine.inputSource), [\history, 2.0, \expect, engine.ringReadMargin + 2.0,
     \expectB, engine.ringReadMargin + engine.grainMaxSeconds]);
-server.sync; 0.1.wait;
+h.awaitSync; 0.1.wait;
 ringStarts[\synth].set(\t_reset, 1);
-server.sync;
+h.awaitSync;
 20.do({
     var voiceRing = engine.ringBuffersFor(0, 0), inputRing = engine.ringBuffersFor(0, engine.inputSource);
     server.sendBundle(0.1, ringStarts[\synth].setMsg(\bufL, voiceRing[0].bufnum, \bufR, voiceRing[1].bufnum,
@@ -538,7 +538,7 @@ startTimecodeVoice.(3, engine.inputSource, 0.5, 1.5, 4.0);
     [[\intervalCount, 1.0], [\interval1, 24.0], [\intervalProb, 1.0]].do({ arg pair; command.(\setGrainParam, voice, *pair) });
 });
 command.(\setVoiceParam, 3, \bend, 2.0);
-server.sync; 2.0.wait;                     // the ring holds 2 s of timecode
+h.awaitSync; 2.0.wait;                     // the ring holds 2 s of timecode
 readings = readsOf.([0, 3], 3.0);
 [["a synth voice, rate 16 asked", readings[0]], ["an input voice, rate 32 asked", readings[1]]].do({ arg pair;
     var values = pair[1];
@@ -577,5 +577,5 @@ check.(h.synthNames(other.context.xg).includes(\strataRingWrite).not
 probeGroup.free;
 [quietBus, nowBus, readOut, phaseBus].do(_.free);
 [rectEnv, rampBuffer, recordBuffer, scratchRing].do(_.free);
-server.sync;
+h.awaitSync;
 }

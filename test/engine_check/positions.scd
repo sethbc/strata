@@ -67,14 +67,14 @@ SynthDef(\strataCheckScanPosition, { arg in, peaks;
     var signal = In.ar(in, 2);
     Out.kr(peaks, [A2K.kr(RunningSum.ar(signal[0].abs, 960) / RunningSum.ar(signal[1].abs, 960).max(0.001)), Sweep.kr(0, 1)]);
 }).add;
-server.sync;
+h.awaitSync;
 
 // [difference, phase] of the hook after `wait` seconds at these settings
 compare = { arg settings, wait = 0.4;
     var synth = Synth(\strataCheckScanCompare, [\peaks, out] ++ settings, engine.processGroup, \addToTail), result;
     wait.wait;
     result = readBus.(out);
-    synth.free; server.sync;
+    synth.free; h.awaitSync;
     result
 };
 
@@ -87,10 +87,10 @@ check.((values[0] < 1e-6) and: { values[1] > 0.3 },
 checkScanModes = {
     var run = { arg settings, wait;
         var synth = Synth(\strataCheckScanModes, [\peaks, out] ++ settings, engine.processGroup, \addToTail), result;
-        server.sync;
+        h.awaitSync;
         wait.wait;
         result = h.readBus(out);
-        synth.free; server.sync;
+        synth.free; h.awaitSync;
         result
     };
     var block = server.options.blockSize / server.sampleRate, bounce, held, back;
@@ -130,16 +130,16 @@ checkScanModes.value;
 h.writeTestFile(path, server.sampleRate, (seconds * server.sampleRate).round.asInteger, [0, 0]);
 command.(\loadBuffer, slot, path, 0);
 h.waitFor({ engine.bufferFrames[slot] > 0 }, 3);
-0.1.wait; server.sync;
+0.1.wait; h.awaitSync;
 frames = engine.bufferFrames[slot];
 stepFrames = frames div: steps;
 steps.do({ arg step; engine.buffersL[slot].fill(step * stepFrames, stepFrames, step / steps) });
 engine.buffersR[slot].fill(0, frames, 1);
-server.sync;
+h.awaitSync;
 
 setGrain = { arg ... pairs;
     pairs.pairsDo({ arg name, value; command.(\setGrainParam, voice, name, value) });
-    server.sync;
+    h.awaitSync;
 };
 position = { readBus.(posBus)[0] };
 // [where the grains read, the server's time]
@@ -150,13 +150,13 @@ slope = { arg first, second; (second[0] - first[0]) / (second[1] - first[1]).max
 setGrain.(\posSpread, 0, \panSpread, 0, \panJitter, 0, \bufPos, 0, \bufScan, 0, \loopStart, 0, \loopLength, 1, \scrubRate, 0, \scanHold, 0);
 command.(\setGrainSource, voice, slot + 1);
 command.(\voiceOn, voice, 200.0, 0.5, 0.0, 0.04, 200.0, 1.0);
-server.sync;
+h.awaitSync;
 probe = Synth.before(engine.synths[engine.voiceMixKey(voice)], \strataCheckScanPosition,
     [\in, engine.voicePathBus(voice, 1).index, \peaks, posBus.index]);
 levelBus = Bus.control(server, 1);
 levelProbe = Synth.before(engine.synths[engine.voiceMixKey(voice)], \strataCheckScanLevel,
     [\in, engine.voicePathBus(voice, 1).index, \peaks, levelBus.index]);
-server.sync;
+h.awaitSync;
 level = { readBus.(levelBus)[0] };
 0.2.wait;
 
@@ -168,7 +168,7 @@ hookReset = {
     synth.set(\t_phaseReset, 1);
     0.05.wait;
     result = readBus.(out);
-    synth.free; server.sync;
+    synth.free; h.awaitSync;
     result
 }.value;
 // (3.7: a speed of 1 crosses the 2 s slot in 2 s, as 3.6's 0.5 loops a second did)
@@ -183,7 +183,7 @@ grain = engine.synths[grainKey];
 // fade) and starts another, whose position alone is read after the fade
 command.(\setGrainSource, voice, 0);
 command.(\setGrainSource, voice, slot + 1);
-server.sync;
+h.awaitSync;
 0.15.wait;
 after = position.value;
 check.((hookReset[0] < 1e-6) and: { hookReset[1] < 0.1 }
@@ -235,7 +235,7 @@ check.(values.every({ arg each; each[0] < 1e-6 }) and: { values[0][1] < 1e-6 }
 setGrain.(\scrubRate, 0.125, \scanHold, 1);
 grain = engine.synths[grainKey];
 command.(\setGrainSource, voice, otherSlot + 1);
-server.sync;
+h.awaitSync;
 values = [getControl.(engine.synths[grainKey], \scrubRate), getControl.(engine.synths[grainKey], \scanHold)];
 check.((engine.synths[grainKey] !== grain) and: { values[0].equalWithPrecision(0.125, 1e-6) } and: { values[1] == 1 },
     "positions: scrubRate and scanHold survive a source switch (%)".format(values));
@@ -386,14 +386,14 @@ checkSyncScanEdges = {
     setGrain.(\scanMode, 0, \bufPos, 0);
     command.(\setGrainSource, ringVoice, 0);
     command.(\voiceOn, ringVoice, 200.0, 0.5, 0.0, 0.04, 200.0, 1.0);
-    server.sync;
+    h.awaitSync;
     ringDef = engine.synths[engine.grainKey(ringVoice)] !? { arg synth; synth.defName.asSymbol };
     ringBundle = server.makeBundle(false, { command.(\syncScan, ringVoice, 0.5) });
     received.add(engine.areaState[\positions][\received][\syncScan].copy);
     stoppedBundle = server.makeBundle(false, { command.(\syncScan, stoppedVoice, 0.5) });
     received.add(engine.areaState[\positions][\received][\syncScan].copy);
     command.(\voiceOff, ringVoice);
-    server.sync;
+    h.awaitSync;
     check.(held.inclusivelyBetween(0.15, 0.28) and: { ringDef == \strataGrainRing } and: { ringBundle.isEmpty }
         and: { engine.voiceRunning(stoppedVoice).not } and: { stoppedBundle.isEmpty }
         and: { received.asArray == [[ringVoice, 0.5], [stoppedVoice, 0.5]] },
@@ -420,14 +420,14 @@ checkRegionRestart = {
     command.(\setNotePool, 2);
     command.(\noteExpression, voice, 1, 1.0, 1.0, 0.0, 0.0, 0.0);
     command.(\noteOn, voice, 1, 60.0, 220.0, 1.0, 1.0);
-    server.sync;
+    h.awaitSync;
     note = engine.noteRecord(voice, 1)[\synth];
     bundle = server.makeBundle(false, {
         command.(\setGrainParam, voice, \regionStart, 0.5);
         command.(\setGrainParam, voice, \regionLength, 0.25);
     });
     server.sendBundle(nil, *bundle);
-    server.sync;
+    h.awaitSync;
     noteSent = bundle.select({ arg msg; note.notNil and: { msg[1] == note.nodeID } });
     check.(own.inclusivelyBetween(0.5, 0.58) and: { note.notNil } and: { noteSent.isEmpty }
         and: { h.getControl(note, \regionLength) == 0 } and: { h.getControl(note, \regionStart) == 0 }
@@ -481,7 +481,7 @@ checkRegionHitOneRestart = {
     counts.add(sent.({ command.(\retrigger, voice, 1.0) }));
     setGrain.(\scanMode, 0);
     counts.add(sent.({ command.(\retrigger, voice, 1.0) }));
-    server.sync;
+    h.awaitSync;
     setGrain.(\regionStart, 0, \regionLength, 0, \bufScan, 0);
     check.((counts.asArray == [1, 1, 1, 1, 1, 0]) and: { own.inclusivelyBetween(0.5, 0.58) },
         "positions: a one-shot hit that changes the region restarts the scan once (counts %)"
@@ -506,7 +506,7 @@ checkScanControls = {
 // (the switch check above left the voice on the empty otherSlot: back to the
 // slot of known contents, whose new grain synth the probes still hear)
 command.(\setGrainSource, voice, slot + 1);
-server.sync;
+h.awaitSync;
 0.2.wait;
 checkOneShot.value;
 checkRetriggerRestart.value;
@@ -524,7 +524,7 @@ h.stopAllVoices;
 command.(\setGrainSource, voice, 0);
 command.(\clearBuffer, slot);
 engine.grainControls[voice] = saved;
-server.sync;
+h.awaitSync;
 out.free; posBus.free;
 File.delete(path);
 }

@@ -210,11 +210,11 @@ YAML
 # sclang never exits by itself when engine_check.scd or the class library
 # fails to compile: it waits at its prompt, holding the caller's lock (and
 # CI's job) for good. So the run is wrapped in timeout (sclang_timeout
-# seconds: a full run of every area takes about 33 minutes (3.14.1 and 3.13, 1988 s of areas, the figures in the workflow's comment), the check's own deadline
+# seconds: a full run of every area takes about 33 minutes (3.14.1 and 3.13, 1994 s of areas, the figures in the workflow's comment), the check's own deadline
 # is 30 s less (3270 s by default, passed as STRATA_ENGINE_CHECK_DEADLINE, so a
 # long soak given a longer ENGINE_CHECK_TIMEOUT gets a longer deadline too;
-# the default, 3300 s, is 1.66 times those 1988 s (CI's run 46737592376;
-# 3000 s until 4.0's final fixes, 2700 s until 3.9's reverb area, #819), so a full run in one sclang has 1282 s of room
+# the default, 3300 s, is 1.65 times those 1994 s (CI's run 46737592376;
+# 3000 s until 4.0's final fixes, 2700 s until 3.9's reverb area, #819), so a full run in one sclang has 1276 s of room
 # under the deadline at CI's
 # speed, #816, and a docs test holds the default at 1.5 times the
 # workflow's sum plus 150 s, #1296),

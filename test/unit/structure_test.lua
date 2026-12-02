@@ -4091,12 +4091,18 @@ local function bare_syncs(path)
   return lines
 end
 
-test("the engine check areas that hung sync only through h.awaitSync (#1348)", function()
-  local found = {}
-  for _, name in ipairs({ "buffers", "performance", "memory" }) do
-    for _, where in ipairs(bare_syncs("test/engine_check/" .. name .. ".scd")) do table.insert(found, where) end
+test("every engine check area and the runner sync only through h.awaitSync (#1348, #1353)", function()
+  local files = assert(io.popen("git -C " .. h.shell_quote(repo_root)
+    .. " ls-files 'test/engine_check.scd' 'test/engine_check/*.scd' 'test/engine_check/fixtures/*.scd'"))
+  local found, scanned = {}, 0
+  for path in files:lines() do
+    scanned = scanned + 1
+    for _, where in ipairs(bare_syncs(path)) do table.insert(found, where) end
   end
-  assert_equal(#found, 0, "a bare sync (Server's own, unbounded) at " .. table.concat(found, ", "))
+  assert_true(files:close(), "could not list the engine check's files")
+  assert_true(scanned > 20, "the runner and every area are scanned (" .. scanned .. " files)")
+  assert_equal(#found, 0, "a bare sync (Server's own, unbounded) at " .. table.concat(found, ", ", 1, math.min(#found, 12))
+    .. (#found > 12 and (" and " .. (#found - 12) .. " more") or ""))
   local stripped = code_without_comments("a /* x.sync\n */ b // y.sync\nc \"/t/*/x\"; s.sync;")
   assert_equal(stripped, "a \n b \nc \"/t/*/x\"; s.sync;", "both comment forms are stripped, never inside a string")
   assert_true(("h.awaitSync;"):find("%.sync%f[^%w_]") == nil and ("s.sync;"):find("%.sync%f[^%w_]") ~= nil,

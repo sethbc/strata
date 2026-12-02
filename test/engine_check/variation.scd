@@ -47,7 +47,7 @@ SynthDef(\strataCheckGrainLog, { arg in, rates, durs, ends;
 // second engine (h.startEngine, freed since) has left them reading its freed
 // buffer. On norns one engine runs at a time. Rebuild them for this engine
 engine.addGrainDefs;
-server.sync;
+h.awaitSync;
 
 probeGroup = Group.after(engine.processGroup);
 quietBus = Bus.audio(server, 2);
@@ -58,14 +58,14 @@ rectEnv = Buffer.loadCollection(server, Array.fill(1024, 1.0));
 logRates = Buffer.alloc(server, logFrames, 1);
 logDurs = Buffer.alloc(server, logFrames, 1);
 logEnds = Buffer.alloc(server, logFrames, 1);
-server.sync;
+h.awaitSync;
 
 // The grains a voice (engine voice 0 by default) plays while seconds pass: [rate, length, end] per grain,
 // the first left out (it may have started before the log)
 grainLog = { arg seconds, voice = 0;
     var log, values = [nil, nil, nil];
     [logRates, logDurs, logEnds].do({ arg buffer; buffer.fill(0, logFrames, sentinel) });
-    server.sync;
+    h.awaitSync;
     engine.synths[engine.grainKey(voice)].set(\out, readOut.index);
     log = Synth(\strataCheckGrainLog, [\in, readOut, \rates, logRates, \durs, logDurs, \ends, logEnds], probeGroup);
     seconds.wait;
@@ -73,7 +73,7 @@ grainLog = { arg seconds, voice = 0;
     engine.synths[engine.grainKey(voice)].set(\out, engine.voicePathBus(voice, engine.grainSource[voice]).index);
     h.check(h.getControl(engine.synths[engine.grainKey(voice)], \out) == engine.voicePathBus(voice, engine.grainSource[voice]).index,
         "variation: a grain synth's out is restored to its own path (voice %)".format(voice));
-    server.sync;
+    h.awaitSync;
     [logRates, logDurs, logEnds].do({ arg buffer, index;
         var condition = Condition(false);
         buffer.loadToFloatArray(action: { arg array; values[index] = array; condition.test = true; condition.signal });
@@ -87,11 +87,11 @@ grainLog = { arg seconds, voice = 0;
 startTimecodeVoice = { arg voice, source, size, density, pitch;
     command.(\setGrainSource, voice, source);
     command.(\voiceOn, voice, 100.0, 0.2, 0.0, size, density, pitch);
-    server.sync;
+    h.awaitSync;
     engine.synths[engine.voiceKey(voice)] !? { arg synth; synth.set(\out, quietBus.index) };
     [\posSpread, \panSpread].do({ arg control; command.(\setGrainParam, voice, control, 0.0) });
     engine.synths[engine.grainKey(voice)].set(\envBuf, rectEnv.bufnum);
-    server.sync;
+    h.awaitSync;
 };
 
 // ---- The controls and the scale ----
@@ -320,15 +320,15 @@ timecode.free;
     command.(\loadBuffer, slot, path, 0); h.awaitLoad(slot);
     command.(\setGrainSource, voice, slot + 1);
     command.(\voiceOn, voice, 100.0, 0.5, 0.0, 0.01, 20.0, 1.0);
-    server.sync;
+    h.awaitSync;
     [[\posSpread, 0.0], [\panSpread, 0.0], [\bufPos, 0.25], [\bufScan, 0.0]].do({ arg pair; command.(\setGrainParam, voice, *pair) });
     engine.synths[engine.grainKey(voice)].set(\out, readOut.index, \envBuf, blip.bufnum);
     counter = Synth(\strataCheckGrainCount, [\in, readOut, \out, countBus], probeGroup);
-    server.sync; 0.3.wait;                     // past the grain synth's attack
+    h.awaitSync; 0.3.wait;                     // past the grain synth's attack
     // the grains started in `seconds` from now (a window the server times)
     count = { arg seconds, during;
         counter.set(\seconds, seconds, \t_reset, 1);
-        server.sync;
+        h.awaitSync;
         during.value;
         (seconds + 0.2).wait;
         h.readBus(countBus).first
@@ -392,7 +392,7 @@ timecode.free;
     command.(\voiceOff, voice);
     command.(\setGrainSource, voice, 0);
     command.(\clearBuffer, slot);
-    server.sync;
+    h.awaitSync;
     [countBus, blip].do(_.free);
     File.delete(path);
 }.value;
@@ -404,7 +404,7 @@ timecode.free;
 command.(\loadBuffer, 0, h.stereoPath, 0); h.awaitLoad(0);
 command.(\setGrainSource, 1, 1);
 command.(\voiceOn, 1, 100.0, 0.5, 0.0, 0.1, 10.0, 1.0);
-server.sync;
+h.awaitSync;
 command.(\setGrainParam, 1, \panSpread, 0.0);
 engine.synths[engine.grainKey(1)].set(\out, readOut.index);
 peakProbe = Synth(\strataCheckChannelPeaks, [\in, readOut, \out, peakBus], probeGroup);
@@ -450,7 +450,7 @@ startTimecodeVoice.(1, 1, 0.1, 5.0, 1.0);
 [[\bufPos, 0.3], [\bufScan, 0.0], [\scaleNote, 60.0], [\bufRate, 2 ** (4 / 12)], [\pitchJitter, 12.0], [\quantize, 1.0]]
     .do({ arg pair; command.(\setGrainParam, 1, *pair) });
 command.(\setScale, 0, majorMask);
-server.sync;
+h.awaitSync;
 scaleNote = h.getControl(engine.synths[engine.grainKey(1)], \scaleNote);
 check.((scaleNote - 64).abs < 0.001,
     "variation: a buffer voice's bufRate moves the scaleNote its grain synth gets (60 + 4 semitones; got %)".format(scaleNote));
@@ -493,5 +493,5 @@ probeGroup.free;
 [rectEnv, logRates, logDurs, logEnds].do(_.free);
 File.delete(leftPath);
 File.delete(rampPath);
-server.sync;
+h.awaitSync;
 }

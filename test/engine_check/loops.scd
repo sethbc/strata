@@ -124,13 +124,13 @@ SynthDef(\strataCheckLoopReverseWrap, { arg out, bufnumL, bufFrames = 1, bufPos 
     Out.ar(out, GrainBuf.ar(2, trig, grainSize, bufnumL, -1, pos * (bufFrames / BufFrames.kr(bufnumL)), 2, 0, -1,
         engine.maxGrains));
 }).add;
-server.sync;
+h.awaitSync;
 
 posBus = Bus.control(server, 6);
 posSynth = Synth(\strataCheckLoopStarts, [\out, posBus], engine.processGroup, \addAfter);
 // The readings for these settings (the others as they were)
 starts = { arg settings, seconds = 0.5;
-    posSynth.set(*settings); server.sync;
+    posSynth.set(*settings); h.awaitSync;
     posSynth.set(\t_reset, 1);
     seconds.wait;
     readBus.(posBus)
@@ -227,11 +227,11 @@ near = { arg value, target, frames = 2; (value - target).abs <= frames };
     var bus = Bus.control(server, 3), synth, readings;
     synth = Synth(\strataCheckLoopAlternating, [\out, bus, \validFrames, sampleRate, \rate, grainCase[0],
         \durFrames, grainCase[1], \rateB, grainCase[2], \durFramesB, grainCase[3]], engine.processGroup, \addAfter);
-    server.sync;
+    h.awaitSync;
     synth.set(\t_reset, 1);
     1.0.wait;
     readings = readBus.(bus);
-    synth.free; server.sync; bus.free;
+    synth.free; h.awaitSync; bus.free;
     check.((readings[2] > 30) and: { readings[0] >= -0.01 } and: { readings[1] <= (sampleRate - margin + 0.01) },
         "loops: a grain whose direction or length differs from the grain before's starts inside its own range (rate %, % frames then rate %, % frames; reads % to % of %)"
             .format(grainCase[0], grainCase[1], grainCase[2], grainCase[3], readings[0], readings[1], sampleRate));
@@ -249,20 +249,20 @@ check.([\loopStart, \loopLength].every({ arg name; h.controlFeedsAUGen(\strataGr
 check.([[\loopStart, 0], [\loopLength, 1]].every({ arg pair;
         SynthDescLib.global.at(\strataGrainBuf).controls.detect({ arg each; each.name == pair[0] }).defaultValue == pair[1] }),
     "loops: strataGrainBuf's loop defaults are the whole region");
-posSynth.free; server.sync; posBus.free;
+posSynth.free; h.awaitSync; posBus.free;
 
 // 3.7: a note's region takes the loop's place while regionLength > 0, in
 // every scan mode, and regionLength 0 leaves the loop's starts as they were
 {
     var bus = Bus.control(server, 4), synth = Synth(\strataCheckRegionStarts, [\out, bus], engine.processGroup, \addAfter);
     var regionStarts = { arg settings, seconds = 0.5;
-        synth.set(*settings); server.sync;
+        synth.set(*settings); h.awaitSync;
         synth.set(\t_reset, 1);
         seconds.wait;
         readBus.(bus)
     };
     var inside = List.new, plain = List.new;
-    server.sync;
+    h.awaitSync;
     [0, 1, 2].do({ arg mode;
         [1, -1].do({ arg rate;
             var readings = regionStarts.([\validFrames, sampleRate, \durFrames, 0.1 * sampleRate, \rate, rate, \bufPos, 0.2,
@@ -284,7 +284,7 @@ posSynth.free; server.sync; posBus.free;
     check.(plain.every({ arg readings; (readings[3] > 100) and: { readings[2] < 1e-6 } }),
         "loops: regionLength 0 gives the loop's starts (largest difference from slotGrainPos without the controls: %)"
             .format(plain.collect(_[2])));
-    synth.free; server.sync; bus.free;
+    synth.free; h.awaitSync; bus.free;
 }.value;
 
 // Reads from a slot. The slot holds 0 in [low, high) of its valid region
@@ -308,17 +308,17 @@ loadSlot = { arg seconds, low = 0, high = 1;
         if (first > 0) { buffer.fill(0, first, 1) };
         buffer.fill(last, buffer.numFrames - last, 1);
     });
-    server.sync;
+    h.awaitSync;
     validFrames
 };
 // voice 0 on the slot, its grains to the private bus
 command.(\setGrainSource, voice, slot + 1);
 command.(\voiceOn, voice, 200.0, 0.5, 0.0, 0.2, 40.0, 1.0);
-server.sync;
+h.awaitSync;
 engine.synths[grainKey].set(\out, privateBus.index);
 playSlot = { arg settings;
     settings.pairsDo({ arg name, value; command.(\setGrainParam, voice, name, value) });
-    server.sync;
+    h.awaitSync;
     0.3.wait;  // the grains started before have ended
     measure.(peakProbe, peakBus, 0.6)[0]
 };
@@ -335,11 +335,11 @@ check.(quietFor.(peak), "loops: grains start inside the region (strataGrainBuf, 
 check.(getControl.(engine.synths[grainKey], \loopStart).equalWithPrecision(0.25),
     "loops: setGrainParam sets the loop on a buffer voice's grain synth");
 // the loop survives a source switch (a new grain synth starts with it)
-command.(\setGrainSource, voice, slot + 2); server.sync;
+command.(\setGrainSource, voice, slot + 2); h.awaitSync;
 check.(getControl.(engine.synths[grainKey], \loopStart).equalWithPrecision(0.25)
     and: { getControl.(engine.synths[grainKey], \loopLength).equalWithPrecision(0.25) },
     "loops: a voice's loop reaches the grain synth a source switch starts");
-command.(\setGrainSource, voice, slot + 1); server.sync;
+command.(\setGrainSource, voice, slot + 1); h.awaitSync;
 engine.synths[grainKey].set(\out, privateBus.index);
 
 // a loop at the region's end, or shorter than a grain, with the real def:
@@ -366,7 +366,7 @@ engine.synths[grainKey].set(\out, privateBus.index);
 });
 // ... and those reverse grains play: over a region of 1s they are heard
 [engine.buffersL[slot], engine.buffersR[slot]].do({ arg buffer; buffer.fill(0, buffer.numFrames, 1) });
-server.sync;
+h.awaitSync;
 peak = playSlot.([\loopStart, 0.8, \loopLength, 0.1]);
 check.(peak > 0.05, "loops: the reverseProb 1 grains play (peak %)".format(peak));
 // grains with per-grain draws (the variation area's: reverse at 50%, size
@@ -381,7 +381,7 @@ loadSlot.(1);
         .format(draw[0], draw[1], peak));
 });
 [engine.buffersL[slot], engine.buffersR[slot]].do({ arg buffer; buffer.fill(0, buffer.numFrames, 1) });
-server.sync;
+h.awaitSync;
 peak = playSlot.([]);
 check.(peak > 0.05, "loops: the grains with per-grain draws play (peak %)".format(peak));
 // 3.7: a note's region with the real def, in each scan mode (0 wrap, 1
@@ -414,7 +414,7 @@ check.(peak > 0.05, "loops: the grains with per-grain draws play (peak %)".forma
     // ... and those grains play: the middle region over a slot of 1s
     loadSlot.(1);
     [engine.buffersL[slot], engine.buffersR[slot]].do({ arg buffer; buffer.fill(0, buffer.numFrames, 1) });
-    server.sync;
+    h.awaitSync;
     [0, 1, 2].do({ arg mode;
         played.add(playSlot.([\reverseProb, 0, \bufRate, 1, \scanMode, mode, \bufScan, if (mode == 2) { 0 } { 0.9 },
             \regionStart, 0.5, \regionLength, 0.25]));
@@ -430,7 +430,7 @@ check.(getControl.(engine.synths[grainKey], \out) == engine.voicePathBus(voice, 
     "loops: the grain synth's out is restored to its own path");
 command.(\voiceOff, voice);
 command.(\setGrainSource, voice, 0);
-server.sync;
+h.awaitSync;
 
 // reverse grains in a slot never read the zeroed tail: 1 past the region,
 // at the loops where a reverse grain is closest to frame 0
@@ -438,10 +438,10 @@ reverseWith = { arg defName, settings;
     var synth = Synth(defName, [\out, privateBus, \bufnumL, engine.buffersL[slot], \bufnumR, engine.buffersR[slot],
         \bufFrames, engine.bufferFrames[slot]] ++ settings, engine.processGroup);
     var level;
-    server.sync;
+    h.awaitSync;
     0.3.wait;
     level = measure.(peakProbe, peakBus, 0.6)[0];
-    synth.free; server.sync;
+    synth.free; h.awaitSync;
     level
 };
 loadSlot.(0.25);
@@ -455,13 +455,13 @@ check.(peak > 0.05, "loops: the check hears a reverse grain that crosses frame 0
 });
 // ... and they do play: the same grains over a region of 1s are heard
 [engine.buffersL[slot], engine.buffersR[slot]].do({ arg buffer; buffer.fill(0, buffer.numFrames, 1) });
-server.sync;
+h.awaitSync;
 peak = reverseWith.(\strataCheckLoopReverse, [\loopStart, 0, \loopLength, 0.001]);
 check.(peak > 0.05, "loops: the reverse check's grains play (peak %)".format(peak));
 
 peakProbe.free; probeGroup.free;
 command.(\clearBuffer, slot);
-server.sync;
+h.awaitSync;
 privateBus.free; peakBus.free;
 File.delete(path);
 h.stopAllVoices;

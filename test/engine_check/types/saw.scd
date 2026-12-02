@@ -51,7 +51,7 @@ check.(sawType.notNil and: { sawType >= engine.numVoices }
         Out.kr(out, A2K.kr(Peak.ar(LPF.ar(LPF.ar(sig, 8), 8).abs, reset)
             ++ Peak.ar(sig.abs, reset) ++ [Peak.ar(((codes > 0.5) * (codes < 2.5)).sum, reset)]));
     }).add;
-    server.sync;
+    h.awaitSync;
     group = Group.tail(server);
     buses = cases.collect({ Bus.audio(server, 2) });
     referenceBus = Bus.audio(server, 2);
@@ -68,7 +68,7 @@ check.(sawType.notNil and: { sawType >= engine.numVoices }
     probes = cases.collect({ arg each, index;
         Synth(\strataCheckSawProbe, [\in, buses[index], \out, probeBus.index + (5 * index)], group, \addToTail) });
     referenceProbe = Synth(\strataCheckSawProbe, [\in, referenceBus, \out, referenceOut.index], group, \addToTail);
-    server.sync; settleSeconds.wait;
+    h.awaitSync; settleSeconds.wait;
     server.makeBundle(nil, { (probes ++ [referenceProbe]).do(_.set(\t_reset, 1)) });
     sawSeconds.wait;
     values = h.readBus(probeBus).clump(5);
@@ -96,7 +96,7 @@ check.(sawType.notNil and: { sawType >= engine.numVoices }
             results.collect({ arg each; each[1] }).minItem.round(0.0001), results.collect({ arg each; each[1] }).maxItem.round(0.0001),
             results[0][1].round(0.0001), (referenceValues.copyRange(2, 3).maxItem ? 0).round(0.0001),
             (results[0][1] / (referenceValues.copyRange(2, 3).maxItem ? 0).max(1e-9)).ampdb.round(0.1)));
-    group.free; server.sync;
+    group.free; h.awaitSync;
     buses.do(_.free); referenceBus.free; probeBus.free; referenceOut.free;
 }.value;
 
@@ -111,26 +111,26 @@ check.(sawType.notNil and: { sawType >= engine.numVoices }
         });
         Out.kr(out, bands.flat)
     }).add;
-    server.sync;
+    h.awaitSync;
     group = Group.tail(server);
     audio = Bus.audio(server, 2);
     levels = Bus.control(server, 10);
     source = Synth(\strataSaw, [\out, audio, \freq, 500, \detune, 0, \cutoff, 8000, \res, 0.1,
         \modBus1, silent, \modBus2, silent, \modBus3, silent, \attackTime, 0.01], group, \addToHead);
     Synth(\strataCheckSawDetuneBands, [\in, audio, \out, levels], group, \addToTail);
-    server.sync; 2.wait;
+    h.awaitSync; 2.wait;
     bins = h.readBus(levels).clump(5);
     check.((bins.size == 2) and: { bins.every({ arg side;
         (side[2] > 0.005) and: { [0, 1, 3, 4].every({ arg i; side[i] < (side[2] / 4) }) }
     }) }, "saw: detune 0 puts only the fundamental in the five bins (%)".format(bins));
     source.set(\detune, 0.02);
-    server.sync; 2.wait;
+    h.awaitSync; 2.wait;
     bins = h.readBus(levels).clump(5);
     check.((bins.size == 2) and: { [[2, 3, 4], [0, 1, 2]].every({ arg wanted, channel;
         var side = bins[channel], floor = side[wanted].minItem;
         (floor > 0.005) and: { side[[0, 1, 2, 3, 4].reject({ arg i; wanted.includes(i) })].maxItem < (floor / 4) }
     }) }, "saw: 2 percent detune plays 500/510/520 Hz left and 480/490/500 Hz right (%)".format(bins));
-    group.free; server.sync; levels.free; audio.free
+    group.free; h.awaitSync; levels.free; audio.free
 }.value;
 
 // "types: a held chord's three extra notes on a saw voice start three
@@ -145,7 +145,7 @@ check.(sawType.notNil and: { sawType >= engine.numVoices }
         command.(\noteExpression, voice, slot, 1.0, 1.0, 0.0, 0.0, 0.0);
         command.(\noteOn, voice, slot, 45.0 + (slot * 4), 110.0 * (slot + 1), 1.0, 1.0);
     });
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     own = engine.synths[engine.voiceKey(voice)];
     notes = h.noteSynths(voice);
     check.(sawType.notNil and: { own.notNil } and: { own.defName.asSymbol == \strataSaw }
@@ -157,6 +157,6 @@ check.(sawType.notNil and: { sawType >= engine.numVoices }
     h.stopAllVoices;
     command.(\setNotePool, 0);
     command.(\setVoiceType, voice, voice);
-    server.sync;
+    h.awaitSync;
 }.value;
 }

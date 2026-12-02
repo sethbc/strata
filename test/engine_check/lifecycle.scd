@@ -59,10 +59,10 @@ var controlTriggersFreeingEnvGen = { arg defName, controlName;
 // re-gated it) keeps the voice's mod speed
 var checkModSpeedRestart = { arg voice;
     var key = engine.modKey(voice), oldMod;
-    command.(\setModSpeed, voice, 3.5); server.sync;
+    command.(\setModSpeed, voice, 3.5); h.awaitSync;
     oldMod = engine.synths[key];
     server.sendMsg(\n_free, oldMod.nodeID);  // ends without sclang having freed it
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     check.(engine.synths[key].notNil and: { engine.synths[key] !== oldMod }
         and: { getControl.(engine.synths[key], \speed) == 3.5 },
         "a restarted mod synth keeps the voice's mod speed (got %)".format(engine.synths[key] !? { getControl.(engine.synths[key], \speed) }));
@@ -77,19 +77,19 @@ var checkSupersededAtStart = { arg voice, before;
     var oldTrio = voiceTrio.(voice), fading = engine.fadingSynths[voice];
     command.(\voiceOff, voice);
     command.(\setGrainSource, voice, 9);
-    command.(\voiceOn, voice, 40.0, 0.25, 0.0, 0.1, 10.0, 1.0); server.sync;
+    command.(\voiceOn, voice, 40.0, 0.25, 0.0, 0.1, 10.0, 1.0); h.awaitSync;
     check.(oldTrio[1].isPlaying and: { engine.synths[engine.grainKey(voice)] !== oldTrio[1] }
         and: { fading.includes(oldTrio[1]) } and: { fading.includes(oldTrio[0]) }
         and: { engine.releasingSynths[voice][engine.grainKey(voice)].isNil }
         and: { engine.releasingSynths[voice][engine.voiceKey(voice)].isNil },
         "voiceOn hands the previous source's releasing grain and voice synths to fadingSynths");
-    command.(\voiceOff, voice); server.sync;
+    command.(\voiceOff, voice); h.awaitSync;
     check.(oldTrio[1].isPlaying and: { fading.includes(oldTrio[1]) }, "voiceOff keeps them fading (tracked)");
     command.(\setGrainSource, voice, 0);
-    command.(\voiceOn, voice, 40.0, 0.25, 0.0, 0.1, 10.0, 1.0); 0.15.wait; server.sync;
+    command.(\voiceOn, voice, 40.0, 0.25, 0.0, 0.1, 10.0, 1.0); 0.15.wait; h.awaitSync;
     check.(oldTrio[1].isPlaying.not and: { oldTrio[0].isPlaying.not } and: { engine.cuttingSynths[voice].isEmpty },
         "the next start for another source cuts them (got grain %, voice %)".format(oldTrio[1].isPlaying, oldTrio[0].isPlaying));
-    2.5.wait; server.sync;
+    2.5.wait; h.awaitSync;
     check.(synthNames.(context.xg).size == before, "the voice is back on its synth with one trio");
 };
 
@@ -132,10 +132,10 @@ var checkStopStartCycles = { arg voice;
     check.(trackedGrains <= 3, "six fast stop / source / start / switch cycles hold at most three grain synths after every command (worst %)".format(trackedGrains));
     check.((trackedVoices <= 3) and: { trackedVoices >= 2 }, "and at most three voice synths, two at once after [9, 0] (worst %)".format(trackedVoices));
     command.(\setGrainSource, voice, 0);
-    2.5.wait; server.sync;
+    2.5.wait; h.awaitSync;
     runCycles.({
         var nodes;
-        server.sync;
+        h.awaitSync;
         nodes = synthNodes.(context.xg);
         serverGrains = max(serverGrains, voiceGrainNodes.(nodes, voice).size);
         serverVoices = max(serverVoices, nodes.count({ arg node; node.def == engine.voiceDefFor(voice) }));
@@ -143,7 +143,7 @@ var checkStopStartCycles = { arg voice;
     check.((serverGrains <= 3) and: { serverVoices <= 3 },
         "and the server runs at most three of each after every step (worst % grain, % voice)".format(serverGrains, serverVoices));
     command.(\setGrainSource, voice, 0);
-    2.5.wait; server.sync;
+    2.5.wait; h.awaitSync;
     check.(synthNames.(context.xg).size == before, "the fast cycles leave no extra nodes");
 };
 
@@ -285,7 +285,7 @@ var walkOwnSynths = { arg target, seed, steps, voices, pool;
     modulation[\postIgnored] = { arg line; ignored = ignored + 1; lines.add(line) };
     {
         steps.do({ arg step;
-            if ((Main.elapsedTime - lastSync) > (target.startConfirmWait / 2)) { server.sync; lastSync = Main.elapsedTime; syncs = syncs + 1 };
+            if ((Main.elapsedTime - lastSync) > (target.startConfirmWait / 2)) { h.awaitSync; lastSync = Main.elapsedTime; syncs = syncs + 1 };
             walkStep.(step);
         });
     }.protect({ modulation[\postIgnored] = previous });
@@ -317,7 +317,7 @@ var checkSynthSetWalk = { arg seed;
     [0, 1].do({ arg slot; h.commandTo(target, \loadBuffer, slot, h.stereoPath, 0) });
     h.waitFor({ [0, 1].every({ arg slot; target.bufferFrames[slot] > 0 }) }, 3);
     h.commandTo(target, \setNotePool, pool);
-    server.sync;
+    h.awaitSync;
     start = Main.elapsedTime;
     result = walkOwnSynths.(target, seed, steps, voices, pool);
     seconds = Main.elapsedTime - start;
@@ -346,7 +346,7 @@ var checkInvariantWarnings = { arg voice, before;
     var standIn = { Synth(\strataCheckMemProbe, [\out, standInBus.index], engine.processGroup, \addToTail).register(true) };
     var scriptText = engineCheckScript !? { arg path; File.exists(path).if({ File.readAllString(path) }) };
     engine.postInvariantWarning = { arg line; lines.add(line) };
-    standIns = [standIn.value, standIn.value]; server.sync;
+    standIns = [standIn.value, standIn.value]; h.awaitSync;
     // a switch of a running voice that finds a synth in releasingSynths
     engine.releasingSynths[voice][grainKey] = standIns[0];
     command.(\setGrainSource, voice, 9);
@@ -373,13 +373,13 @@ var checkInvariantWarnings = { arg voice, before;
         "run_engine_check.sh's failure pattern matches the server's line for a grain UGen past maxGrains");
     command.(\voiceOn, voice, 40.0, 0.25, 0.0, 0.1, 10.0, 1.0);
     command.(\setGrainSource, voice, 0);
-    server.sync;
+    h.awaitSync;
     // the first was freed by the stop's freeCuttingSynths already
     standIns.do({ arg synth;
         if (synth.isPlaying) { server.sendBundle(nil, ['/error', -1], ['/n_free', synth.nodeID]) };
         engine.fadingSynths[voice].remove(synth); engine.cuttingSynths[voice].remove(synth);
     });
-    2.5.wait; server.sync;
+    2.5.wait; h.awaitSync;
     standInBus.free;
     check.(synthNames.(context.xg).size == before, "the voice is back on its synth with one trio, the stand-ins gone");
 };
@@ -404,32 +404,32 @@ var checkQuietNodeSends = { arg voice, before;
             freeBehind.([engine.synths[keys[1]]]); command.(\setGrainParam, voice, \grainSize, 0.1) }],
         ["releaseVoice (voiceOff) gating off the live synths", {}, {
             freeBehind.(voiceTrio.(voice)); command.(\voiceOff, voice) }],
-        ["gateVoice (voiceOn) re-gating the releasing synths", { start.value; server.sync; command.(\voiceOff, voice) }, {
+        ["gateVoice (voiceOn) re-gating the releasing synths", { start.value; h.awaitSync; command.(\voiceOff, voice) }, {
             freeBehind.(releasing.(keys)); start.value }],
         ["replaceGrainSynth (a switch) releasing the live synths", {}, {
             freeBehind.(voiceTrio.(voice)); command.(\setGrainSource, voice, 9) }],
         ["cutSynth (the next switch) cutting the fading synths", { command.(\setGrainSource, voice, 0) }, {
             freeBehind.(engine.fadingSynths[voice].asArray); command.(\setGrainSource, voice, 9) }],
         ["gateVoice (voiceOn for another source) releasing the voice synth and re-gating the mod synth", {
-            command.(\setGrainSource, voice, 0); server.sync; command.(\voiceOff, voice); command.(\setGrainSource, voice, 9) }, {
+            command.(\setGrainSource, voice, 0); h.awaitSync; command.(\voiceOff, voice); command.(\setGrainSource, voice, 9) }, {
             freeBehind.(releasing.([keys[0], keys[2]])); start.value }],
         ["stopRecording (stopRecord) freeing a record synth whose take has just ended", {
             command.(\recordBuffer, 7, 0.5, 1.0, 0, 0, 0, 0, 0); 0.2.wait }, {
             freeBehind.([engine.recordSynths[7]]); command.(\stopRecord, 7) }],
         ["bufferChanged (a clear) fading a releasing buffer grain synth", {
-            command.(\setGrainSource, voice, 8); server.sync; command.(\voiceOff, voice) }, {
+            command.(\setGrainSource, voice, 8); h.awaitSync; command.(\voiceOff, voice) }, {
             freeBehind.(releasing.([keys[1]])); command.(\clearBuffer, 7) }]
     ].do({ arg race;
         race[1].value;
-        server.sync; 0.1.wait; server.sync;
+        h.awaitSync; 0.1.wait; h.awaitSync;
         fails.clear;
         race[2].value;
-        server.sync; 0.3.wait; server.sync;    // the engine has restarted what the voice still uses
+        h.awaitSync; 0.3.wait; h.awaitSync;    // the engine has restarted what the voice still uses
         check.(fails.isEmpty, "% sends quietly to synths that have just freed (server failures: %)".format(race[0], fails));
     });
     watcher.free;
     command.(\setGrainSource, voice, 0); start.value;
-    2.5.wait; server.sync;
+    2.5.wait; h.awaitSync;
     check.(synthNames.(context.xg).size == before, "after the races the voice is back on its synth with one trio");
 };
 
@@ -449,11 +449,11 @@ var checkFailedStarts = { arg voice, before;
     // a fresh start whose grain synth never reaches the server
     var startWithoutGrain = {
         var bundle;
-        command.(\voiceOff, voice); 2.5.wait; server.sync;
+        command.(\voiceOff, voice); 2.5.wait; h.awaitSync;
         bundle = server.makeBundle(false, { command.(\voiceOn, voice, 200.0, 0.25, 0.0, 0.1, 10.0, 1.0) });
         unstarted = engine.synths[grainKey];
         server.sendBundle(nil, *bundle.reject({ arg msg; (msg[0] == 9) and: { msg[2] == unstarted.nodeID } }));
-        server.sync;
+        h.awaitSync;
         grainNodes.value.isEmpty and: { engine.synths[grainKey] === unstarted } and: { unstarted.isPlaying }
     };
     var started = {
@@ -464,11 +464,11 @@ var checkFailedStarts = { arg voice, before;
     };
     check.(startWithoutGrain.value, "lifecycle: a grain synth whose /s_new never ran is tracked as playing, with no node (the failure the check makes)");
     command.(\voiceOff, voice); 1.0.wait;
-    command.(\voiceOn, voice, 200.0, 0.25, 0.0, 0.1, 10.0, 1.0); server.sync;
+    command.(\voiceOn, voice, 200.0, 0.25, 0.0, 0.1, 10.0, 1.0); h.awaitSync;
     check.(started.value, "lifecycle: after a stop, a voice whose grain synth never started gets one at its next start (#497; % grain nodes)".format(nodes.size));
     check.(startWithoutGrain.value, "lifecycle: ... and again, on a voice left running");
     1.0.wait;
-    command.(\voiceOn, voice, 200.0, 0.25, 0.0, 0.1, 10.0, 1.0); server.sync;
+    command.(\voiceOn, voice, 200.0, 0.25, 0.0, 0.1, 10.0, 1.0); h.awaitSync;
     check.(started.value, "lifecycle: a running voice whose grain synth never started gets one at its next voiceOn (#497; % grain nodes)".format(nodes.size));
     check.(synthNames.(context.xg).size == before, "lifecycle: the voice is back to one trio");
 };
@@ -481,17 +481,17 @@ var checkFailedStarts = { arg voice, before;
 // on its synth source with one trio.
 var checkFailedStartSwitches = { arg voice, before;
     var grainKey = engine.grainKey(voice), unstarted, bundle, kept;
-    command.(\voiceOff, voice); 2.5.wait; server.sync;
+    command.(\voiceOff, voice); 2.5.wait; h.awaitSync;
     bundle = server.makeBundle(false, { command.(\voiceOn, voice, 200.0, 0.25, 0.0, 0.1, 10.0, 1.0) });
     unstarted = engine.synths[grainKey];
     server.sendBundle(nil, *bundle.reject({ arg msg; (msg[0] == 9) and: { msg[2] == unstarted.nodeID } }));
-    server.sync; 1.0.wait;
-    [9, 0, 9].do({ arg source; command.(\setGrainSource, voice, source); server.sync });
+    h.awaitSync; 1.0.wait;
+    [9, 0, 9].do({ arg source; command.(\setGrainSource, voice, source); h.awaitSync });
     kept = [engine.ringReaders[unstarted].notNil, engine.unconfirmedStarts[unstarted].notNil,
         engine.fadingSynths[voice].includes(unstarted), engine.cuttingSynths[voice].includes(unstarted)];
     check.(kept.every(_.not),
         "lifecycle: a grain synth that never started, switched away three times before a voiceOn, is forgotten (#497; kept as a ring reader, unconfirmed, fading, cutting: %)".format(kept));
-    command.(\setGrainSource, voice, 0); 2.5.wait; server.sync;
+    command.(\setGrainSource, voice, 0); 2.5.wait; h.awaitSync;
     check.(synthNames.(context.xg).size == before, "lifecycle: the voice is back to one trio after the switches");
 };
 
@@ -567,26 +567,26 @@ var checkFailedStartJudged = { arg voices, before;
         if (engine.voiceRunning(voice).not) { command.(\voiceOn, voice, 200.0, 0.25, 0.0, 0.1, 10.0, 1.0) };
         command.(\setGrainSource, voice, 9);
     });
-    server.sync;
+    h.awaitSync;
     voices.do({ arg voice, index;
         failing.([\strataGrainRing], { command.(\setGrainSource, voice, 0) });
         failed.add([voice, engine.synths[engine.grainKey(voice)], [\grainLive, \grainReleasing, \grainCutting][index]]);
     });
-    server.sync;
+    h.awaitSync;
     restartFailing.(voices[0], engine.voiceKey(voices[0]), engine.voiceDefFor(voices[0]), \voiceSynth);
     restartFailing.(voices[0], engine.modKey(voices[0]), \strataMod, \modSynth);
     command.(\voiceOff, voices[1]);
-    [9, 0].do({ arg source; command.(\setGrainSource, voices[2], source); server.sync });
+    [9, 0].do({ arg source; command.(\setGrainSource, voices[2], source); h.awaitSync });
     command.(\setNotePool, 1);
     failing.([engine.voiceDefFor(voices[2]), \strataGrainRing, \strataGrainBuf], {
         command.(\noteOn, voices[2], 1, 64.0, 329.63, 1.0, 0.8) });
     failed.add([voices[2], engine.noteRecord(voices[2], 1)[\synth], \note]);
-    server.sync;
+    h.awaitSync;
     kept = failed.collect({ arg each; [each[2], each[1].notNil and: { heldBy.(each[0], each[1]).notEmpty }] });
     // (past twice startConfirmWait, so the sweep's condition of #1019 is
     // read too; its line shown without the runner's prefix)
     ((2 * engine.startConfirmWait) + 0.25).wait;
-    server.sync;
+    h.awaitSync;
     kept = [kept, failed.collect({ arg each; [each[2], each[1] !? { arg synth; heldBy.(each[0], synth) }] })];
     swept = h.sweepLines(engine, "lifecycle's #1019 check").select({ arg line; line.contains("a start unconfirmed") })
         .collect({ arg line; line.replace("Strata invariant broken: ", "") });
@@ -615,10 +615,10 @@ var checkFailedStartJudged = { arg voices, before;
 // it starts the grain and mod synths.
 var checkRegateReportsStarts = { arg voice;
     var bundle, level = 0, starts = 0, quiet = List.new;
-    command.(\voiceOff, voice); 2.5.wait; server.sync;
+    command.(\voiceOff, voice); 2.5.wait; h.awaitSync;
     bundle = server.makeBundle(false, { command.(\voiceOn, voice, 220.0, 0.25, 0.1, 0.2, 12.0, 1.5) });
     server.sendBundle(nil, *bundle);
-    server.sync;
+    h.awaitSync;
     bundle.do({ arg msg;
         if ((msg[0] == '/error') and: { msg[1] == -1 }) { level = level + 1 };
         if ((msg[0] == '/error') and: { msg[1] == -2 }) { level = level - 1 };
@@ -642,7 +642,7 @@ silentIndex = engine.silentBus.index;
 command.(\setGrainParam, 0, \pitchShift, 2.0);
 command.(\setGrainParam, 0, \posSpread, 0.7);
 command.(\setGrainParam, 0, \windowShape, 0.25);
-server.sync;
+h.awaitSync;
 
 // ---- Audio sources: replace, never stack ----
 check.(grainsBeforeOwnMods.value, "every voice's grain synths run before its mod synth (mirror reaches strataMod)");
@@ -651,7 +651,7 @@ before = synthNames.(context.xg).size;
 oldGrain = engine.synths[\grain0];
 oldVoiceSynth = engine.synths[\voice0];
 command.(\setGrainParam, 0, \bufPos, 0.25);
-command.(\setGrainSource, 0, 3); server.sync;
+command.(\setGrainSource, 0, 3); h.awaitSync;
 check.(synthNames.(context.xg).includes(\strataGrainBuf), "buffer source uses strataGrainBuf");
 check.(synthNames.(context.xg).count({ arg n; n == \strataGrainBuf }) == 2, "one GrainBuf synth per buffer voice (voices 1 and 7)");
 check.(engine.synths[\voice0].isNil, "voice synth released in buffer mode");
@@ -668,10 +668,10 @@ check.(getControl.(stageOf.(0), \mirrorOut) == engine.granBuses[0].index, "the s
 check.(getControl.(grainBuf, \bufFrames) == 0, "an empty slot plays with bufFrames 0");
 check.(grainsBeforeOwnMods.value, "a replacement grain synth still runs before its voice's mod synth");
 after = synthNames.(context.xg).size;
-command.(\setGrainSource, 0, 3); server.sync;
+command.(\setGrainSource, 0, 3); h.awaitSync;
 check.(engine.synths[\grain0] === grainBuf and: { synthNames.(context.xg).size == after },
     "setGrainSource with the current source changes nothing");
-command.(\retrigger, 0, 0.5); server.sync;
+command.(\retrigger, 0, 0.5); h.awaitSync;
 check.(getControl.(stageOf.(0), \velocity) == 0.5, "retrigger carries velocity to the voice's stage (for its accent)");
 command.(\setModSource, 0, 1, 2);
 command.(\setModAmpAmt, 0, 1, 0.5);
@@ -679,13 +679,13 @@ command.(\setModFreqAmt, 0, 2, 0.25);
 command.(\setVoiceParam, 0, \amp, 0.3);
 command.(\setVoiceParam, 0, \rq, 0.2);
 command.(\setGrainParam, 0, \bufRate, 0.5);
-server.sync;
+h.awaitSync;
 check.(getControl.(grainBuf, \modBus1) == engine.modBuses[2].index, "setModSource reaches strataGrainBuf");
 check.(getControl.(stageOf.(0), \modAmpAmt1) == 0.5 and: { getControl.(grainBuf, \modFreqAmt2) == 0.25 },
     "the amp amount reaches the stage and the freq amount strataGrainBuf");
 check.(getControl.(stageOf.(0), \amp).equalWithPrecision(0.3), "the voice's amp sets its stage's level");
 check.(getControl.(grainBuf, \bufRate) == 0.5, "setGrainParam bufRate reaches strataGrainBuf");
-command.(\setGrainSource, 0, 9); server.sync;
+command.(\setGrainSource, 0, 9); h.awaitSync;
 check.(synthNames.(context.xg).count({ arg n; n == \strataGrainBuf }) == 2, "input source uses strataGrainRing (old GrainBuf only releasing)");
 check.(getControl.(grainBuf, \gate) < 0, "switching away releases the GrainBuf synth (forced release)");
 check.(engine.synths[\grain0].defName == \strataGrainRing
@@ -698,17 +698,17 @@ check.(getControl.(engine.synths[\grain0], \out) == engine.voicePathBus(0, 9).in
     "input source: the grain synth writes the voice's other path (its stage applies the level and accent)");
 check.(getControl.(stageOf.(0), \amp).equalWithPrecision(0.3), "the voice's amp sets its stage's level");
 check.(getControl.(engine.synths[\grain0], \pitchShift) == 2.0, "grain controls carry over to the input source");
-command.(\retrigger, 0, 0.75); server.sync;
+command.(\retrigger, 0, 0.75); h.awaitSync;
 check.(getControl.(stageOf.(0), \velocity) == 0.75, "retrigger carries velocity to the stage of an input voice");
 // amplitude crossmod reaches an input-sourced voice through its grain synth
 check.(getControl.(engine.synths[\grain0], \modBus1) == engine.modBuses[2].index
     and: { getControl.(stageOf.(0), \modBus1) == engine.modBuses[2].index }
     and: { getControl.(stageOf.(0), \modAmpAmt1) == 0.5 },
     "input source: the grain synth reads its routed mod bus (rate); the stage reads it for the level, with the slot's amp amount");
-command.(\setModAmpAmt, 0, 2, 0.75); server.sync;
+command.(\setModAmpAmt, 0, 2, 0.75); h.awaitSync;
 check.(getControl.(stageOf.(0), \modAmpAmt2) == 0.75, "setModAmpAmt reaches an input-sourced voice's stage");
 command.(\setModAmpAmt, 0, 2, 0.0);
-command.(\setGrainSource, 0, 0); server.sync;
+command.(\setGrainSource, 0, 0); h.awaitSync;
 check.(engine.synths[\voice0].notNil, "returning to synth restarts the voice synth");
 check.(engine.synths[\voice0].defName == \strataResonator, "the restarted voice synth is the voice's own SynthDef");
 check.(getControl.(engine.synths[\voice0], \rq).equalWithPrecision(0.2)
@@ -726,9 +726,9 @@ check.([\modBus1, \modBus2, \modBus3].every({ arg control; getControl.(engine.sy
 // (3.8: the voice sources end at voiceSourceFirst + numVoices - 1)
 command.(\setGrainSource, 0, engine.voiceSourceFirst + engine.numVoices);
 command.(\setGrainSource, 0, -1);
-server.sync;
+h.awaitSync;
 check.(engine.grainSource[0] == 0, "out-of-range sources are ignored");
-2.5.wait; server.sync;
+2.5.wait; h.awaitSync;
 check.(synthNames.(context.xg).count({ arg n; n == \strataGrainBuf }) == 1, "the released GrainBuf synth is gone");
 check.(synthNames.(context.xg).size == before, "source switching leaves no extra nodes");
 
@@ -740,7 +740,7 @@ names = synthNames.(context.xg);
 grainBefore = names.count({ arg name; grainDefs.includes(name) });
 voiceBefore = names.count({ arg name; voiceDefs.includes(name) });
 [1, 2, 0, 9, 0, 3, 4, 0, 5, 6].do({ arg source; command.(\setGrainSource, 4, source) });
-0.3.wait; server.sync;
+0.3.wait; h.awaitSync;
 names = synthNames.(context.xg);
 grainCount = names.count({ arg name; grainDefs.includes(name) });
 voiceCount = names.count({ arg name; voiceDefs.includes(name) });
@@ -748,12 +748,12 @@ check.(grainCount == (grainBefore + 1),
     "10 source switches leave the live grain synth and one releasing (% grain synths, % before)".format(grainCount, grainBefore));
 check.(voiceCount == (voiceBefore - 1),
     "the voice synths the burst started and released are cut too (% voice synths, % before)".format(voiceCount, voiceBefore));
-2.5.wait; server.sync;
+2.5.wait; h.awaitSync;
 names = synthNames.(context.xg);
 check.(names.count({ arg name; grainDefs.includes(name) }) == grainBefore
     and: { engine.fadingSynths[4].isEmpty } and: { engine.releasingSynths[4].isEmpty },
     "after the release no grain synth is left over and nothing stays tracked (% grain synths, fading %, releasing %)".format(names.count({ arg name; grainDefs.includes(name) }), engine.fadingSynths[4], engine.releasingSynths[4]));
-command.(\setGrainSource, 4, 0); 2.5.wait; server.sync;
+command.(\setGrainSource, 4, 0); 2.5.wait; h.awaitSync;
 check.(synthNames.(context.xg).size == before, "the burst leaves no extra nodes");
 
 // The same switches spread over many control blocks (real E3 detents):
@@ -767,7 +767,7 @@ countVoiceAndGrain = {
 maxGrainCount = 0; maxVoiceCount = 0;
 [1, 2, 0, 9, 0, 3, 4, 0, 5, 6].do({ arg source;
     command.(\setGrainSource, 4, source);
-    0.2.wait; server.sync;    // well past switchCutTime (and CI block jitter), so this switch has been processed
+    0.2.wait; h.awaitSync;    // well past switchCutTime (and CI block jitter), so this switch has been processed
     # grainCount, voiceCount = countVoiceAndGrain.value;
     maxGrainCount = max(maxGrainCount, grainCount);
     maxVoiceCount = max(maxVoiceCount, voiceCount);
@@ -776,18 +776,18 @@ check.(maxGrainCount <= (grainBefore + 1),
     "switches 0.2 s apart keep at most the live grain synth and one releasing (at most % grain synths, % before)".format(maxGrainCount, grainBefore));
 check.(maxVoiceCount <= (voiceBefore + 1),
     "switches 0.2 s apart keep at most one releasing voice synth (at most % voice synths, % before)".format(maxVoiceCount, voiceBefore));
-command.(\setGrainSource, 4, 0); 2.5.wait; server.sync;
+command.(\setGrainSource, 4, 0); 2.5.wait; h.awaitSync;
 check.(synthNames.(context.xg).size == before, "spaced switches leave no extra nodes");
 [1, 2, 0, 9, 0, 3, 4, 0, 5, 6].do({ arg source; command.(\setGrainSource, 4, source); 0.02.wait });
-0.2.wait; server.sync;
+0.2.wait; h.awaitSync;
 # grainCount, voiceCount = countVoiceAndGrain.value;
 check.((grainCount <= (grainBefore + 1)) and: { voiceCount <= voiceBefore },
     "switches 0.02 s apart end with the live grain synth and one releasing (% grain synths, % voice synths; % and % before)".format(
         grainCount, voiceCount, grainBefore, voiceBefore));
-2.5.wait; server.sync;
+2.5.wait; h.awaitSync;
 check.(engine.fadingSynths[4].isEmpty and: { engine.releasingSynths[4].isEmpty },
     "after the release nothing a spaced burst released stays tracked");
-command.(\setGrainSource, 4, 0); 2.5.wait; server.sync;
+command.(\setGrainSource, 4, 0); 2.5.wait; h.awaitSync;
 check.(synthNames.(context.xg).size == before, "the spaced burst leaves no extra nodes");
 
 // Grain node order holds for any switch history: synth -> buffer ->
@@ -796,7 +796,7 @@ check.(synthNames.(context.xg).size == before, "the spaced burst leaves no extra
 // before every one that mirrors into it, and all before the voice's mod synth
 command.(\setGrainSource, 4, 3); 0.3.wait;
 command.(\setGrainSource, 4, 9); 0.3.wait;
-command.(\setGrainSource, 4, 0); server.sync;   // no wait: the buffer grain synth is in its 50 ms cut
+command.(\setGrainSource, 4, 0); h.awaitSync;   // no wait: the buffer grain synth is in its 50 ms cut
 orderNodes = synthNodes.(engine.processGroup);
 orderGrains = voiceGrainNodes.(orderNodes, 4);
 busReadingAt = orderGrains.select({ arg each; each[1] }).collect(_.first);
@@ -807,7 +807,7 @@ check.(voiceModPosition.(orderNodes, 4).notNil and: { orderGrains.every({ arg ea
     "... and every grain synth of the voice before its mod synth (grains at %, mod at %)".format(
         orderGrains.collect(_.first), voiceModPosition.(orderNodes, 4)));
 check.(grainsBeforeOwnMods.value, "every voice's grain synths still run before its mod synth");
-2.5.wait; server.sync;
+2.5.wait; h.awaitSync;
 check.(synthNames.(context.xg).size == before, "the 0 -> 3 -> 9 -> 0 switches leave no extra nodes");
 
 // voiceOn never stacks synths (M6; spec section 5 re-gate). A running
@@ -815,7 +815,7 @@ check.(synthNames.(context.xg).size == before, "the 0 -> 3 -> 9 -> 0 switches le
 before = synthNames.(context.xg).size;
 oldTrio = voiceTrio.(0);
 command.(\voiceOn, 0, 150.0, 0.2, 0.0, 0.1, 10.0, 1.0);
-server.sync;
+h.awaitSync;
 check.(synthNames.(context.xg).size == before, "voiceOn on a running voice creates no nodes (M6)");
 check.(voiceTrio.(0).every({ arg synth, index; synth === oldTrio[index] }), "voiceOn on a running voice keeps its synths");
 check.((getControl.(oldTrio[0], \freq) == 150.0) and: { getControl.(oldTrio[0], \gate) == 1 },
@@ -824,9 +824,9 @@ check.((getControl.(oldTrio[0], \freq) == 150.0) and: { getControl.(oldTrio[0], 
 // voiceOff then voiceOn within the release re-gates the same synths
 oldTrio = voiceTrio.(2);  // Folder: 6 s voice release
 command.(\setVoiceParam, 2, \bend, 1.1);
-command.(\voiceOff, 2); server.sync;
+command.(\voiceOff, 2); h.awaitSync;
 check.(oldTrio.every({ arg synth; getControl.(synth, \gate) == 0 }), "voiceOff gates the trio off");
-command.(\voiceOn, 2, 220.0, 0.25, 0.1, 0.2, 12.0, 1.5); server.sync;
+command.(\voiceOn, 2, 220.0, 0.25, 0.1, 0.2, 12.0, 1.5); h.awaitSync;
 check.(synthNames.(context.xg).size == before, "voiceOn during the release creates no nodes");
 check.(voiceTrio.(2).every({ arg synth, index; synth === oldTrio[index] }), "voiceOn during the release re-gates the same synths");
 check.(oldTrio.every({ arg synth; getControl.(synth, \gate) == 1 }), "re-gated synths are back at gate 1");
@@ -838,9 +838,9 @@ check.(getControl.(oldTrio[0], \bend) == 1, "voiceOn resets bend to 1");
 // Partway through the release the grain (2 s) and mod (0.5 s) synths
 // have freed and the voice synth still releases: it is re-gated, the
 // other two are started
-command.(\voiceOff, 2); 2.5.wait; server.sync;
+command.(\voiceOff, 2); 2.5.wait; h.awaitSync;
 check.(synthNames.(context.xg).size == (before - 2), "2.5 s after voiceOff only the voice synth still releases");
-command.(\voiceOn, 2, 220.0, 0.25, 0.1, 0.2, 12.0, 1.5); server.sync;
+command.(\voiceOn, 2, 220.0, 0.25, 0.1, 0.2, 12.0, 1.5); h.awaitSync;
 after = voiceTrio.(2);
 check.(synthNames.(context.xg).size == before, "voiceOn late in the release brings back one trio");
 check.((after[0] === oldTrio[0]) and: { after[1] !== oldTrio[1] } and: { after[2] !== oldTrio[2] }
@@ -849,10 +849,10 @@ check.(getControl.(after[0], \gate) == 1, "the re-gated voice synth is at gate 1
 
 // After the whole release voiceOn creates fresh synths (Karplus: 2 s release)
 oldTrio = voiceTrio.(5);
-command.(\voiceOff, 5); 2.5.wait; server.sync;
+command.(\voiceOff, 5); 2.5.wait; h.awaitSync;
 check.(synthNames.(context.xg).size == (before - 3), "a released voice's synths free themselves");
 check.(engine.releasingSynths[5].isEmpty, "freed synths are forgotten");
-command.(\voiceOn, 5, 200.0, 0.25, 0.0, 0.1, 10.0, 1.0); server.sync;
+command.(\voiceOn, 5, 200.0, 0.25, 0.0, 0.1, 10.0, 1.0); h.awaitSync;
 after = voiceTrio.(5);
 check.((synthNames.(context.xg).size == before) and: { after.every({ arg synth, index; synth.notNil and: { synth !== oldTrio[index] } }) },
     "voiceOn after the release creates a fresh trio");
@@ -863,36 +863,36 @@ check.((synthNames.(context.xg).size == before) and: { after.every({ arg synth, 
 // never started
 // (inside makeBundle, sendToSynth's messages are flattened into the
 // outer bundle: its /error -1 and -2 keep reports off around them only, #498)
-command.(\voiceOff, 5); 2.5.wait; server.sync;
+command.(\voiceOff, 5); 2.5.wait; h.awaitSync;
 server.makeBundle(0.1, {
     command.(\voiceOn, 5, 200.0, 0.25, 0.0, 0.1, 10.0, 1.0);
     command.(\voiceOff, 5);
 });
 oldTrio = engine.releasingSynths[5].values.asArray;
-0.3.wait; server.sync;
+0.3.wait; h.awaitSync;
 check.((oldTrio.size == 3) and: { synthNames.(context.xg).size == before },
     "voiceOn and voiceOff in one bundle create a trio that is releasing");
-2.5.wait; server.sync;
+2.5.wait; h.awaitSync;
 check.((synthNames.(context.xg).size == (before - 3)) and: { engine.releasingSynths[5].isEmpty }
     and: { oldTrio.every({ arg synth; synth.isPlaying.not }) },
     "a trio started and released in one control block frees after its release (% nodes, % before)".format(
         synthNames.(context.xg).size, before));
-command.(\voiceOn, 5, 200.0, 0.25, 0.0, 0.1, 10.0, 1.0); server.sync;
+command.(\voiceOn, 5, 200.0, 0.25, 0.0, 0.1, 10.0, 1.0); h.awaitSync;
 check.(synthNames.(context.xg).size == before, "the voice starts again after a same-block note");
 
 // A buffer-sourced voice (a grain and a mod synth, no voice synth) re-gates too
 oldTrio = voiceTrio.(6);
-command.(\voiceOff, 6); server.sync;
-command.(\voiceOn, 6, 100.0, 0.25, 0.0, 0.3, 10.0, 1.0); server.sync;
+command.(\voiceOff, 6); h.awaitSync;
+command.(\voiceOn, 6, 100.0, 0.25, 0.0, 0.3, 10.0, 1.0); h.awaitSync;
 after = voiceTrio.(6);
 check.((synthNames.(context.xg).size == before) and: { after[0].isNil } and: { after[1] === oldTrio[1] }
     and: { after[2] === oldTrio[2] } and: { getControl.(after[1], \gate) == 1 }
     and: { getControl.(after[1], \grainSize).equalWithPrecision(0.3) }, "a buffer-sourced voice re-gates its grain and mod synths");
 // The slot changes while the voice releases: the re-gated grain synth
 // takes its new length and rate (M1). Slot 4 holds a 0.1 s take at the server rate.
-command.(\voiceOff, 6); server.sync;
+command.(\voiceOff, 6); h.awaitSync;
 command.(\loadBuffer, 3, stereoPath, 0); h.awaitLoad(3);    // 11025 frames at 22050 Hz
-command.(\voiceOn, 6, 100.0, 0.25, 0.0, 0.3, 10.0, 1.0); server.sync;
+command.(\voiceOn, 6, 100.0, 0.25, 0.0, 0.3, 10.0, 1.0); h.awaitSync;
 after = voiceTrio.(6);
 check.((after[1] === oldTrio[1]) and: { getControl.(after[1], \bufFrames) == 11025 }
     and: { getControl.(after[1], \bufRateScale).equalWithPrecision(22050 / server.sampleRate) },
@@ -907,7 +907,7 @@ command.(\setGrainParam, 3, \grainMode, 1);
 command.(\setGrainParam, 3, \windowShape, 0.75);
 command.(\voiceOff, 3);
 command.(\setGrainSource, 3, 9);  // the input; only recorded: the voice is stopped
-command.(\voiceOn, 3, 40.0, 0.25, 0.0, 0.1, 10.0, 1.0); server.sync;
+command.(\voiceOn, 3, 40.0, 0.25, 0.0, 0.1, 10.0, 1.0); h.awaitSync;
 after = voiceTrio.(3);
 // voiceOn merges its values into the voice's grain controls, so a new
 // grain synth starts in the voice's grain mode (no stray continuous grains; M2)
@@ -920,17 +920,17 @@ check.(after[0].isNil and: { after[1].defName == \strataGrainRing } and: { after
     and: { getControl.(after[1], \bufL) == engine.ringBuffersFor(3, engine.inputSource)[0].bufnum }
     and: { after[2] === oldTrio[2] }, "voiceOn after a source switch in the release builds the new grain synth, re-gates the mod synth");
 check.(grainsBeforeOwnMods.value, "the new mirroring grain synth runs before the re-gated mod synth");
-2.5.wait; server.sync;
+2.5.wait; h.awaitSync;
 check.(oldTrio[0].isPlaying.not and: { oldTrio[1].isPlaying.not } and: { synthNames.(context.xg).size == (before - 1) },
     "the old voice and grain synths free themselves within the grain release (no orphans)");
 // an input-sourced voice re-gates its grain and mod synths
 oldTrio = voiceTrio.(3);
-command.(\voiceOff, 3); server.sync;
-command.(\voiceOn, 3, 40.0, 0.25, 0.0, 0.1, 10.0, 1.0); server.sync;
+command.(\voiceOff, 3); h.awaitSync;
+command.(\voiceOn, 3, 40.0, 0.25, 0.0, 0.1, 10.0, 1.0); h.awaitSync;
 after = voiceTrio.(3);
 check.((synthNames.(context.xg).size == (before - 1)) and: { after[0].isNil } and: { after[1] === oldTrio[1] }
     and: { after[2] === oldTrio[2] } and: { getControl.(after[1], \gate) == 1 }, "an input-sourced voice re-gates its grain and mod synths");
-command.(\setGrainSource, 3, 0); 2.5.wait; server.sync;
+command.(\setGrainSource, 3, 0); 2.5.wait; h.awaitSync;
 check.(synthNames.(context.xg).size == before, "switching back to the synth restores the trio");
 
 checkSupersededAtStart.(3, before);
@@ -948,7 +948,7 @@ checkSynthSetWalk.(9);
     entry = engine.areaState[\freeze][\writerStarts][voice];
     entry[\watch].free;
     NodeWatcher.unregister(writer); // neither recipient sees its /n_go
-    server.sync;
+    h.awaitSync;
     NodeWatcher.register(old, false);
     NodeWatcher.register(writer, false);
     settled = h.waitFor({ engine.areaState[\freeze][\writerStarts][voice].isNil }, 3);
@@ -962,7 +962,7 @@ checkSynthSetWalk.(9);
     // command to the stale ID or strand the real writer at teardown.
     if (tracked.not) { engine.synths[engine.ringWriterKeys[voice]] = writer; writer.register(true) };
     engine.runRingWriter(voice, true);
-    server.sync;
+    h.awaitSync;
     first = h.readBusValue(phase);
     check.(tracked and: { h.waitFor({ h.readBusValue(phase) != first }, 1) },
         "lifecycle: resuming the recovered writer advances the ring head");
@@ -979,16 +979,16 @@ checkRegateReportsStarts.(2);
 // anyway; the engine starts that synth again
 oldTrio = voiceTrio.(2);
 server.sendMsg(\n_free, oldTrio[1].nodeID);  // ends without sclang having freed it
-0.2.wait; server.sync;
+0.2.wait; h.awaitSync;
 after = voiceTrio.(2);
 check.(after[1].notNil and: { after[1] !== oldTrio[1] } and: { after[1].isPlaying }
     and: { synthNames.(context.xg).size == before }, "a running voice's synth that ends unexpectedly is started again");
 // ... its voice synth too (synth source only), from the voice's current
 // values (voiceControls: freq from voiceOn, fold set since) (#505)
-command.(\setVoiceParam, 2, \fold, 0.7); server.sync;
+command.(\setVoiceParam, 2, \fold, 0.7); h.awaitSync;
 oldTrio = voiceTrio.(2);
 server.sendMsg(\n_free, oldTrio[0].nodeID);  // ends without sclang having freed it
-0.2.wait; server.sync;
+0.2.wait; h.awaitSync;
 after = voiceTrio.(2);
 check.(after[0].notNil and: { after[0] !== oldTrio[0] } and: { after[0].isPlaying }
     and: { getControl.(after[0], \fold).equalWithPrecision(0.7) } and: { getControl.(after[0], \freq) == 220.0 }
@@ -998,7 +998,7 @@ checkModSpeedRestart.(2);
 
 // ringReaders holds every strataGrainRing (live, releasing, fading or
 // cutting) with its voice until it frees, then forgets it
-command.(\setGrainSource, 4, 9); server.sync;     // voice 4's synth-source grain synth now fades
+command.(\setGrainSource, 4, 9); h.awaitSync;     // voice 4's synth-source grain synth now fades
 check.((0..(engine.numVoices - 1)).every({ arg voice;
         var synth = engine.synths[engine.grainKey(voice)];
         synth.isNil or: { synth.defName.asSymbol != \strataGrainRing } or: { engine.ringReaders[synth] == voice } })
@@ -1030,22 +1030,22 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
     window = if (engine.respondsTo(\restartWindow)) { engine.restartWindow } { 1 };
     times = engine.areaState[\voices][\restarts] !? { arg all; all[voice] };
     command.(\setGrainSource, voice, 0);
-    command.(\voiceOn, voice, 110.0, 0.2, 0.0, 0.1, 10.0, 1.0); server.sync;
+    command.(\voiceOn, voice, 110.0, 0.2, 0.0, 0.1, 10.0, 1.0); h.awaitSync;
     engine.postInvariantWarning = { arg line; lines.add(line) };
     // restarts older than the window: the voice synth is started again
     old = engine.synths[keys[0]];
     times !? { times.clear; limit.do({ times.add(Main.elapsedTime - window - 0.5) }) };
     server.sendMsg(\n_free, old.nodeID);  // ends without sclang having freed it
-    server.sync; 0.02.wait; server.sync;  // (the /n_end comes before the sync's reply)
+    h.awaitSync; 0.02.wait; h.awaitSync;  // (the /n_end comes before the sync's reply)
     restarted = engine.synths[keys[0]];
     pruned = [restarted.notNil and: { restarted !== old }, lines.size, times !? _.size];
     // restartLimit - 1 restarts just now: one more is started, the others refused
     times !? { times.clear; (limit - 1).do({ times.add(Main.elapsedTime) }) };
     server.sendBundle(nil, *live.value.collect({ arg synth; [\n_free, synth.nodeID] }));
-    server.sync; 0.02.wait; server.sync;
+    h.awaitSync; 0.02.wait; h.awaitSync;
     left = live.value;
     engine.postInvariantWarning = nil;
-    command.(\voiceOn, voice, 110.0, 0.2, 0.0, 0.1, 10.0, 1.0); server.sync;
+    command.(\voiceOn, voice, 110.0, 0.2, 0.0, 0.1, 10.0, 1.0); h.awaitSync;
     cleared = times.notNil and: { times.isEmpty };
     healed = engine.synths[keys[0]];
     onServer = healed.notNil and: { synthNodes.(engine.voiceGroup).any({ arg node; node[\id] == healed.nodeID }) }
@@ -1071,28 +1071,28 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
         var signal = In.ar(in, 2);
         Out.kr(peaks, A2K.kr(RunningSum.ar(signal[0].abs, 960) / RunningSum.ar(signal[1].abs, 960).max(0.001)));
     }).add;
-    server.sync;
+    h.awaitSync;
     h.writeTestFile(path, server.sampleRate, (2 * server.sampleRate).round.asInteger, [0, 0]);
     command.(\loadBuffer, slot, path, 0);
     h.waitFor({ engine.bufferFrames[slot] > 0 }, 3);
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     frames = engine.bufferFrames[slot];
     stepFrames = frames div: steps;
     steps.do({ arg step; engine.buffersL[slot].fill(step * stepFrames, stepFrames, step / steps) });
     engine.buffersR[slot].fill(0, frames, 1);
-    server.sync;
+    h.awaitSync;
     position = { h.readBus(posBus)[0] };
     probe = Synth.before(engine.synths[engine.voiceMixKey(voice)], \strataCheckRegateScan,
         [\in, engine.voicePathBus(voice, 1).index, \peaks, posBus.index]);
-    server.sync;
+    h.awaitSync;
     // (3.7: the scan is a speed, ruling 29: 1 crosses the 2 s slot in 2 s, as 3.6's 0.5 loops a second did)
     [\posSpread, 0, \panSpread, 0, \panJitter, 0, \bufPos, 0, \loopStart, 0, \loopLength, 1, \scrubRate, 0, \scanHold, 0, \bufScan, 1].pairsDo({ arg name, value;
         command.(\setGrainParam, voice, name, value)
     });
     command.(\setGrainSource, voice, slot + 1);
-    server.sync;
+    h.awaitSync;
     command.(\voiceOn, voice, 200.0, 0.5, 0.0, 0.04, 200.0, 1.0);
-    server.sync;
+    h.awaitSync;
     0.15.wait;
     first = position.value;
     check.(first < 0.2, "lifecycle: a new grain synth's scan starts at 0 (the grains at %)".format(first));
@@ -1100,9 +1100,9 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
     1.2.wait;
     moved = position.value;
     grain = engine.synths[grainKey];
-    command.(\voiceOff, voice); server.sync;
+    command.(\voiceOff, voice); h.awaitSync;
     0.05.wait;
-    command.(\voiceOn, voice, 200.0, 0.5, 0.0, 0.04, 200.0, 1.0); server.sync;
+    command.(\voiceOn, voice, 200.0, 0.5, 0.0, 0.04, 200.0, 1.0); h.awaitSync;
     0.1.wait;
     restarted = position.value;
     check.((moved > 0.4) and: { engine.synths[grainKey] === grain } and: { restarted < 0.2 },
@@ -1112,7 +1112,7 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
     // a running voice's voiceOn is no start: its scan goes on
     1.2.wait;
     moved = position.value;
-    command.(\voiceOn, voice, 200.0, 0.5, 0.0, 0.04, 200.0, 1.0); server.sync;
+    command.(\voiceOn, voice, 200.0, 0.5, 0.0, 0.04, 200.0, 1.0); h.awaitSync;
     0.1.wait;
     restarted = position.value;
     check.((moved > 0.4) and: { restarted > (moved - 0.1) },
@@ -1124,7 +1124,7 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
     command.(\setGrainSource, voice, 0);
     command.(\clearBuffer, slot);
     engine.grainControls[voice] = saved;
-    server.sync;
+    h.awaitSync;
     posBus.free;
     File.delete(path);
 }.value;
@@ -1150,35 +1150,35 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
         var signal = In.ar(in, 2)[0], reset = T2A.ar(t_reset);
         Out.kr(out, [A2K.kr(RunningMin.ar(signal, reset)), A2K.kr(RunningMax.ar(signal, reset))]);
     }).add;
-    server.sync;
+    h.awaitSync;
     h.writeTestFile(path, server.sampleRate, (2 * server.sampleRate).round.asInteger, [0, 0]);
     command.(\loadBuffer, slot, path, 0);
     h.waitFor({ engine.bufferFrames[slot] > 0 }, 3);
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     frames = engine.bufferFrames[slot];
     half = frames div: 2;
     [engine.buffersL[slot], engine.buffersR[slot]].do({ arg buffer;
         buffer.fill(0, half, 0.5);
         buffer.fill(half, frames - half, -0.5);
     });
-    server.sync;
+    h.awaitSync;
     [\panSpread, 0, \panJitter, 0, \loopStart, 0, \loopLength, 1, \scrubRate, 0, \scanHold, 0].pairsDo({ arg name, value;
         command.(\setGrainParam, voice, name, value)
     });
     command.(\setGrainSource, voice, slot + 1);
-    server.sync;
+    h.awaitSync;
     // the voice's other path, ahead of its stage
     command.(\voiceOn, voice, 60.0, 0.3, 0.0, 0.1, 20.0, 1.0);
-    server.sync;
+    h.awaitSync;
     probe = Synth.before(engine.synths[engine.voiceMixKey(voice)], \strataCheckStartOrder,
         [\in, engine.voicePathBus(voice, 1).index, \out, minMaxBus.index]);
-    server.sync;
+    h.awaitSync;
     command.(\voiceOff, voice);
     2.6.wait;
 
     // [min, max] of the voice's path over the next seconds
     window = { arg seconds;
-        probe.set(\t_reset, 1); server.sync;
+        probe.set(\t_reset, 1); h.awaitSync;
         seconds.wait;
         h.readBus(minMaxBus).round(0.01)
     };
@@ -1208,8 +1208,8 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
         var result;
         command.(\setGrainParam, voice, \bufPos, 0.75);
         command.(\setGrainParam, voice, \grainMode, 0);
-        server.sync;
-        probe.set(\t_reset, 1); server.sync;
+        h.awaitSync;
+        probe.set(\t_reset, 1); h.awaitSync;
         (0.03 + period.rand).wait;     // anywhere in a control block
         startInLuaOrder.(bufPos, mode);
         0.4.wait;
@@ -1227,7 +1227,7 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
     // and a retrigger then plays one, so the silence is the mode's
     startInLuaOrder.(0.25, 1);
     0.2.wait;
-    probe.set(\t_reset, 1); server.sync;
+    probe.set(\t_reset, 1); h.awaitSync;
     command.(\retrigger, voice, 1.0);
     0.2.wait;
     regated = h.readBus(minMaxBus).round(0.01);
@@ -1248,11 +1248,11 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
     command.(\voiceOff, voice);
     0.3.wait;
     grainValues.(0.25, 0).do({ arg message; command.(*message) });
-    server.sync;
+    h.awaitSync;
     releasing = window.(0.3);
     command.(\voiceOn, voice, 60.0, 0.3, 0.0, 0.1, 20.0, 1.0);
     voiceValues.do({ arg message; command.(*message) });
-    server.sync;
+    h.awaitSync;
     check.(engine.synths[engine.grainKey(voice)].notNil and: { engine.synths[engine.grainKey(voice)].nodeID == node },
         "lifecycle: voiceOn re-gates the releasing grain synth (no new node)");
     0.25.wait;                         // the grains in flight (0.1 s) end
@@ -1267,7 +1267,7 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
     command.(\setGrainSource, voice, 0);
     command.(\clearBuffer, slot);
     engine.grainControls[voice] = saved;
-    server.sync;
+    h.awaitSync;
     minMaxBus.free;
     File.delete(path);
 }.value;
@@ -1322,19 +1322,19 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
         command.(\voiceOn, each, 110.0 + each, 0.2, 0.0, 0.1, 10.0, 1.0);
         chord.(each);
     });
-    server.sync; 0.3.wait; server.sync;
+    h.awaitSync; 0.3.wait; h.awaitSync;
     # grainBefore, voiceBefore = ownCounts.(voice);
     // a burst of ten switches at once
     bursts.do({ arg source; command.(\setGrainSource, voice, source); bounded = bounded and: { slotsBounded.value } });
     live.add(chordsHeld.value);
-    0.3.wait; server.sync;
+    0.3.wait; h.awaitSync;
     # grainCount, voiceCount = ownCounts.(voice);
     agree.add(h.noteNodesAgree);
     check.((grainCount == (grainBefore + 1)) and: { voiceCount == (voiceBefore - 1) } and: { bounded } and: { live.last }
         and: { agree.last[0] },
         "lifecycle: with a chord of four held on five voices, 10 source switches leave the own live grain synth and one releasing, and cut the own voice synth (% grain and % voice synths of its own, % and % before; slots bounded %, chords held %, the server's note synths the slots' %)".format(
             grainCount, voiceCount, grainBefore, voiceBefore, bounded, live.last, agree.last[0]));
-    command.(\setGrainSource, voice, 0); 2.5.wait; server.sync;
+    command.(\setGrainSource, voice, 0); 2.5.wait; h.awaitSync;
     // the same switches 0.2 s apart
     # grainBefore, voiceBefore = ownCounts.(voice);
     bounded = true; live.clear;
@@ -1342,7 +1342,7 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
         command.(\setGrainSource, voice, source);
         bounded = bounded and: { slotsBounded.value };
         live.add(chordsHeld.value);
-        0.2.wait; server.sync;
+        0.2.wait; h.awaitSync;
         # grainCount, voiceCount = ownCounts.(voice);
         maxGrain = max(maxGrain, grainCount);
         maxVoice = max(maxVoice, voiceCount);
@@ -1352,7 +1352,7 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
         and: { agree.last[0] },
         "lifecycle: with a chord of four held on five voices, switches 0.2 s apart keep at most the own live grain synth and one releasing, and one releasing voice synth (at most % grain and % voice synths of its own, % and % before; slots bounded %, chords held %, the server's note synths the slots' %)".format(
             maxGrain, maxVoice, grainBefore, voiceBefore, bounded, live.every(_ == true), agree.last[0]));
-    command.(\setGrainSource, voice, 0); 2.5.wait; server.sync;
+    command.(\setGrainSource, voice, 0); 2.5.wait; h.awaitSync;
     // the fast stop / source / start / switch cycles on voice 3, its chord
     // played again at each start, the other four voices' chords held; the
     // own synths counted as checkStopStartCycles counts them (the engine's
@@ -1373,7 +1373,7 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
             bounded = bounded and: { slotsBounded.value };
         });
     });
-    server.sync; 0.1.wait; server.sync;
+    h.awaitSync; 0.1.wait; h.awaitSync;
     agree.add(h.noteNodesAgree);
     check.((trackedGrains <= 3) and: { trackedVoices <= 3 } and: { trackedVoices >= 2 } and: { bounded } and: { chordsHeld.value }
         and: { agree.last[0] },
@@ -1382,6 +1382,6 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
     command.(\setGrainSource, cycleVoice, 0);
     h.stopAllVoices;
     command.(\setNotePool, 0);
-    server.sync;
+    h.awaitSync;
 }.value;
 }

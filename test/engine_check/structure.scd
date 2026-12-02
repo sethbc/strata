@@ -47,7 +47,7 @@ var freeDuringPendingFades = { arg engine, stereoPath;
     check.(nodeFrees.notEmpty and: { bufferFrees.notEmpty } and: { nodeFrees.maxItem < bufferFrees.minItem },
         "free sends every node free before any buffer free (node frees at %, buffer frees from %)".format(
             nodeFrees, bufferFrees.minItem));
-    1.0.wait; server.sync;
+    1.0.wait; h.awaitSync;
     watcher.free;
     check.(waiting and: { fails.isEmpty } and: { engine.bufferFrames[1] == 0 } and: { engine.recordSynths.every(_.isNil) },
         "free with a clear, a load and a recording waiting for their fade runs none of them (waiting %, server failures %)".format(
@@ -194,7 +194,7 @@ var failingAlloc = {
     try { built.alloc } { arg error; raised = error };
     Engine_Strata.settingsDir = settings[0];
     Engine_Strata.modelPath = settings[1];
-    server.sync;
+    h.awaitSync;
     (engine: built, raised: raised, lines: lines, group: group, delayLine: delayLine)
 };
 
@@ -229,7 +229,7 @@ var checkFreeAfterPartialAlloc = {
     } { arg error; raised = error };
     Engine_Strata.settingsDir = settings[0];
     Engine_Strata.modelPath = settings[1];
-    server.sync;
+    h.awaitSync;
     named = lines.select({ arg line; ["voices", "mix"].any({ arg name; line.find("the " ++ name ++ " area's").notNil }) });
     check.(raised.isNil and: { named.isEmpty },
         "structure: free after an allocState that failed in the rings area raises nothing in voices and mix (#942; raised %, % of % invariant lines name the voices or the mix)".format(
@@ -501,7 +501,7 @@ engine.numVoices.do({ arg voice;
     command.(\setGrainSource, voice, voice + 1);
     command.(\voiceOn, voice, 110.0, 0.2, 0.0, 0.1, 20.0, 1.0);
 });
-server.sync;
+h.awaitSync;
 check.(engine.numVoices.collect({ arg voice;
         var control = getControl.(engine.synths[engine.grainKey(voice)], \recHeadBus);
         (control == engine.slotHeadBus(voice).index) and: { control != engine.areaState[\record][\idleHead].index }
@@ -530,13 +530,13 @@ h.stopAllVoices;
     server.sendBundle(nil,
         (['/s_new', \strataGrainBuf, ids[0], 1, group.nodeID] ++ args.(buses[0])).asOSCArgArray,
         (['/s_new', h.def32[\grainBuf], ids[1], 1, group.nodeID] ++ args.(buses[1]) ++ [\delaySend, 0, \reverbSend, 0]).asOSCArgArray);
-    server.sync;
+    h.awaitSync;
     Synth(\strataCheckBusDiff, [\a, buses[0], \b, buses[1], \out, peaks], group, \addToTail);
     0.3.wait;                  // past the grain synths' attack
     server.sendBundle(nil, ['/n_set', ids[0], \t_trig, 1], ['/n_set', ids[1], \t_trig, 1]);
-    0.3.wait; server.sync;
+    0.3.wait; h.awaitSync;
     values = h.readBus(peaks);
-    group.free; server.sync;
+    group.free; h.awaitSync;
     command.(\clearBuffer, 0);
     buses.do(_.free); sink.free; peaks.free;
     check.((values[1] > 0.001) and: { values[0] < 1e-6 },
@@ -549,7 +549,7 @@ other = h.startEngine;
     h.commandTo(other, \setGrainSource, voice, voice + 1);
     h.commandTo(other, \voiceOn, voice, 110.0, 0.2, 0.0, 0.5, 20.0, 1.0);
 });
-server.sync; 0.2.wait;
+h.awaitSync; 0.2.wait;
 otherLine = other.delayLine;  // (free forgets it: freeDelayLine, #807)
 freeDuringPendingFades.(other, h.stereoPath);
 h.teardownSync("free engine during pending fades");
@@ -584,9 +584,9 @@ check.(engineLeft.(engine).every(_ > 0) and: { engineLeft.(other, otherLine) == 
 // (each left [0, 0, 2])
 {
     var kept = 2.collect({ Buffer.alloc(server, 64, 1) }), counted;
-    server.sync;
+    h.awaitSync;
     counted = engineLeft.(other, kept);
-    kept.do(_.free); server.sync;
+    kept.do(_.free); h.awaitSync;
     check.(counted == [0, 0, 2], "structure: engineLeft counts a delay's line free left allocated (#807; counted %)".format(counted));
 }.value;
 

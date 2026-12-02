@@ -50,7 +50,7 @@ setEnv = { arg route, source, voice, destination, depth = 1.0, attack = 0.05, de
 // Every route stopped and its release over (each check starts from this)
 resetEnvelopes = {
     routes.do({ arg route; command.(\stopFastEnv, route) });
-    server.sync; 0.15.wait; server.sync;
+    h.awaitSync; 0.15.wait; h.awaitSync;
 };
 // body run with the offset node paused (it writes every channel first in
 // every block, so a channel no other node writes holds its last value only
@@ -58,7 +58,7 @@ resetEnvelopes = {
 withOffsetsPaused = { arg body;
     var node = engine.synths[\fastOffsets];
     if (node.notNil) { server.sendMsg('/n_run', node.nodeID, 0) };
-    server.sync;
+    h.awaitSync;
     body.protect({ if (node.notNil) { server.sendMsg('/n_run', node.nodeID, 1) } });
 };
 // A check-only tracker right after fastModGroup (so it reads what the
@@ -74,9 +74,9 @@ tracker = { arg def, voice, destination, size = 1, args;
 // sampler started in the hit's bundle
 sampleHit = { arg voice, destination, times, source;
     var sampler = tracker.(\strataCheckEnvSampler, voice, destination, 8, [\times, times ++ (0 ! (8 - times.size))]), values;
-    server.sync;
+    h.awaitSync;
     server.makeBundle(0.1, { command.(\retrigger, source ? voice, 1.0); sampler[0].set(\t_start, 1) });
-    (0.15 + times.maxItem).wait; server.sync;
+    (0.15 + times.maxItem).wait; h.awaitSync;
     values = h.readBus(sampler[1]).keep(times.size);
     sampler[0].free; sampler[1].free;
     values
@@ -95,7 +95,7 @@ restoreVoices = {
             engine.grainControls[voice] = foundControls[voice].copy;
         };
     });
-    server.sync;
+    h.awaitSync;
 };
 
 // The check's own SynthDefs: a sampler that latches its input at up to
@@ -129,7 +129,7 @@ SynthDef(\strataCheckEnvCount, { arg in, out, t_reset = 0, window = 0.5;
     var open = Sweep.kr(t_reset, 1) < window;
     Out.kr(out, PulseCount.kr((In.kr(in, 1) > 0.5) * open, t_reset));
 }).add;
-server.sync;
+h.awaitSync;
 
 // The area's order, its state at the start, and its numbers
 checkState = {
@@ -174,15 +174,15 @@ checkPlaces = {
         { setEnv.(1, 1, 4, 4) }, { command.(\stopFastEnv, 0) }, { setEnv.(0, 1, 0, 1) }, { command.(\stopFastEnv, 2) }
     ].do({ arg step;
         step.value;
-        server.sync;
+        h.awaitSync;
         counts.add(outside.value);
     });
     command.(\setGrainSource, 1, 0);
     command.(\voiceOn, 1, 110.0, 0.2, 0.0, 0.1, 20.0, 1.0);
-    server.sync; 0.1.wait; server.sync;
+    h.awaitSync; 0.1.wait; h.awaitSync;
     all = nodeCounts.value;
     20.do({ arg index; command.(\retrigger, [1, 3][index % 2], 1.0) });
-    server.sync;
+    h.awaitSync;
     after = nodeCounts.value;
     check.(before.notNil and: { counts.every({ arg each; each == before }) } and: { all.notNil } and: { after == all },
         "envelopes: no command and no hit makes a node outside fastModGroup, and a hit makes none at all (synths and groups outside it before %, after each command %; every node before twenty hits %, after %)".format(
@@ -201,9 +201,9 @@ checkHits = {
     var expected = [[1, 1, 0], [1, 1, 0], [1, 1, 0], [0, 0, 0], [0, 0, 1]], results;
     var fire = { arg action;
         trackers.do({ arg each; each[0].set(\t_reset, 1) });
-        server.sync;
+        h.awaitSync;
         action.value;
-        server.sync; 0.2.wait; server.sync;
+        h.awaitSync; 0.2.wait; h.awaitSync;
         trackers.collect({ arg each; h.readBusValue(each[1]) })
     };
     setEnv.(0, 2, 0, 0, attack: 0.01, decay: 0.01);
@@ -211,7 +211,7 @@ checkHits = {
     setEnv.(2, 3, 2, 2, attack: 0.01, decay: 0.01);
     command.(\setGrainSource, 2, 0);
     command.(\setNotePool, 2);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     results = [
         // retrigger of a stopped voice
         fire.({ command.(\retrigger, 2, 1.0) }),
@@ -249,11 +249,11 @@ checkShape = {
     var linearTimes = [0.025, 0.05, 0.075], linearExpected = [0.25, 0.5, 0.75], linear;
     gateVoice.(4, 1, 0.2);
     setEnv.(0, 4, 4, 1);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     values = sampleHit.(4, 1, times);
     resetEnvelopes.value;
     setEnv.(0, 4, 4, 1, attack: 0.1, curve: 0.0);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     linear = sampleHit.(4, 1, linearTimes);
     check.((values.size == 4) and: { [values, expected].flop.keep(3).every({ arg pair; (pair[0] - pair[1]).abs < 0.05 }) }
         and: { values[3].abs < 1e-3 }
@@ -268,11 +268,11 @@ checkShape = {
 checkEdit = {
     var sampler = tracker.(\strataCheckEnvSampler, 4, 1, 8, [\times, [0.75, 1.75] ++ (0 ! 6)]), values;
     setEnv.(0, 4, 4, 1, attack: 1.0, decay: 0.1, sustain: 0, curve: 0);
-    server.sync;
+    h.awaitSync;
     server.makeBundle(0.1, { command.(\retrigger, 4, 1.0); sampler[0].set(\t_start, 1) });
     server.makeBundle(0.6, { setEnv.(0, 4, 4, 1, attack: 8.0, decay: 0.1, sustain: 0, curve: 0) });
     server.makeBundle(1.35, { command.(\retrigger, 4, 1.0) });
-    1.95.wait; server.sync;
+    1.95.wait; h.awaitSync;
     values = h.readBus(sampler[1]).keep(2);
     check.(((values[0] - 0.75).abs < 0.02) and: { (values[1] - 0.0625).abs < 0.01 },
         "envelopes: editing the attack mid-hit leaves its segment running; the next hit takes the new attack (levels %)".format(values));
@@ -285,18 +285,18 @@ checkSourceChange = {
     [false, true].do({ arg releasing;
         var before, after, control, fired, nodes;
         set.(0, 2);
-        server.sync;
+        h.awaitSync;
         command.(\retrigger, 2, 1.0);
-        0.08.wait; server.sync;
+        0.08.wait; h.awaitSync;
         before = readChannel.(4, 0);
         server.makeBundle(nil, {
             if (releasing) { command.(\stopFastEnv, 0) };
             set.(0, 3); set.(1, 3);
         });
-        0.08.wait; server.sync;
+        0.08.wait; h.awaitSync;
         after = readChannel.(4, 0); control = readChannel.(4, 1);
         command.(\retrigger, 3, 1.0);
-        0.08.wait; server.sync;
+        0.08.wait; h.awaitSync;
         fired = readChannel.(4, 0); nodes = envNodes.value.size;
         check.((before > 0.5) and: { after == 0 } and: { control == 0 } and: { fired > 0.5 } and: { nodes == 2 },
             "envelopes: changing a route's source drops the old tail and takes the new source's hits (releasing %, before %, after %, fresh %, hit %, nodes %)"
@@ -319,22 +319,22 @@ checkSourceFade = {
     var block = server.options.blockSize / server.sampleRate, fade = engine.fastLfoFadeSeconds;
     var set = { arg source; setEnv.(0, source, 4, 4, depth: 1.0, attack: 0.01, decay: 0.01, sustain: 0.5, release: 0.05) };
     gateVoice.(2, 1, 5.0);
-    server.sync;
+    h.awaitSync;
     [false, true].do({ arg releasing;
         var stepper = tracker.(\strataCheckEnvStep, 4, 4, 2), steady, after, nodes, limit;
         set.(2);
-        server.sync;
+        h.awaitSync;
         command.(\retrigger, 2, 1.0);
-        0.1.wait; server.sync;
+        0.1.wait; h.awaitSync;
         stepper[0].set(\t_reset, 1);
-        0.1.wait; server.sync;
+        0.1.wait; h.awaitSync;
         steady = h.readBus(stepper[1]);
         server.makeBundle(nil, {
             stepper[0].set(\t_reset, 1);
             if (releasing) { command.(\stopFastEnv, 0) };
             set.(3);
         });
-        0.1.wait; server.sync;
+        0.1.wait; h.awaitSync;
         after = h.readBus(stepper[1]); nodes = envNodes.value.size;
         limit = steady[1] * block / fade * 1.05;
         check.(((steady[1] - 0.5).abs < 0.01) and: { steady[0] < 1e-4 } and: { after[0] <= limit } and: { after[1].abs < 1e-6 }
@@ -361,21 +361,21 @@ checkMoveFade = {
     var set = { arg source, voice, destination;
         setEnv.(0, source, voice, destination, depth: 1.0, attack: 0.01, decay: 0.01, sustain: 0.5, release: 0.05) };
     gateVoice.(2, 1, 5.0);
-    server.sync;
+    h.awaitSync;
     [[2, 5, 4, "to another voice"], [2, 4, 3, "to another destination"], [3, 5, 4, "to another voice with a source change"]].do({ arg move;
         var stepper = tracker.(\strataCheckEnvStep, 4, 4, 2), steady, after, nodes, limit;
         set.(2, 4, 4);
-        server.sync;
+        h.awaitSync;
         command.(\retrigger, 2, 1.0);
-        0.1.wait; server.sync;
+        0.1.wait; h.awaitSync;
         stepper[0].set(\t_reset, 1);
-        0.1.wait; server.sync;
+        0.1.wait; h.awaitSync;
         steady = h.readBus(stepper[1]);
         server.makeBundle(nil, {
             stepper[0].set(\t_reset, 1);
             set.(move[0], move[1], move[2]);
         });
-        0.1.wait; server.sync;
+        0.1.wait; h.awaitSync;
         after = h.readBus(stepper[1]); nodes = envNodes.value.size;
         limit = steady[1] * block / fade * 1.05;
         check.(((steady[1] - 0.5).abs < 0.01) and: { steady[0] < 1e-4 } and: { after[0] <= limit } and: { after[1].abs < 1e-6 }
@@ -407,26 +407,26 @@ checkEnterRamp = {
         Out.kr(out, [0.002, 0.006, 0.012].collect({ arg time; pair.collect({ arg value; Latch.kr(value, elapsed >= time) }) }).flat);
     }).add;
     gateVoice.(2, 1, 5.0);
-    server.sync;
+    h.awaitSync;
     [[5, 4, "to another voice"], [4, 3, "to another destination"]].do({ arg move;
         var held = tracker.(\strataCheckEnvStep, 4, 4, 2), entered = tracker.(\strataCheckEnvStep, move[0], move[1], 2);
         var pairs = Bus.control(server, 6), sampler, steady, before, after, level, nodes, limit, early;
         set.(4, 4);
-        server.sync;
+        h.awaitSync;
         command.(\retrigger, 2, 1.0);
-        0.1.wait; server.sync;
+        0.1.wait; h.awaitSync;
         held[0].set(\t_reset, 1); entered[0].set(\t_reset, 1);
-        0.1.wait; server.sync;
+        0.1.wait; h.awaitSync;
         steady = h.readBus(held[1]); before = h.readBus(entered[1]);
         sampler = Synth(\strataCheckEnvLevelPair, [\in, channel.(move[0], move[1]), \level, state[\levels].index, \out, pairs],
             modulation[\fastModGroup], \addAfter);
-        server.sync;
+        h.awaitSync;
         server.makeBundle(nil, {
             entered[0].set(\t_reset, 1);
             sampler.set(\t_start, 1);
             set.(move[0], move[1]);
         });
-        0.1.wait; server.sync;
+        0.1.wait; h.awaitSync;
         after = h.readBus(entered[1]); nodes = envNodes.value.size;
         early = h.readBus(pairs).clump(2);
         limit = steady[1] * block / fade * 1.05;
@@ -472,7 +472,7 @@ checkHitUnchanged = {
         var x = In.kr(a, 1), y = In.kr(b, 1);
         Out.kr(out, [RunningMax.kr((x - y).abs, t_reset), RunningMax.kr(x, t_reset)]);
     }).add;
-    server.sync;
+    h.awaitSync;
     server.makeBundle(nil, {
         settings.do({ arg extra, index;
             var common = [\depth, 0.8, \attack, 0.03, \decay, 0.05, \sustain, 0.6, \release, 0.05, \curve, -4] ++ extra;
@@ -487,16 +487,16 @@ checkHitUnchanged = {
         Synth(\strataCheckEnvCompare, [\a, outs.index + (2 * index), \b, outs.index + (2 * index) + 1,
             \out, compared.index + (2 * index)], group, \addToTail)
     });
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     server.makeBundle(nil, {
         group.set(\t_hit, 1);
         comparers.do(_.set(\t_reset, 1));
     });
-    0.6.wait; server.sync;
+    0.6.wait; h.awaitSync;
     values = h.readBus(compared).clump(2);
     check.(values.every({ arg pair; (pair[0] == 0) and: { pair[1] >= (0.8 * 0.9) } }),
         "envelopes: a start from a hit is the pre-#1316 graph's, sample for sample (never moved; [largest difference, peak] plain and looping: %)".format(values));
-    group.free; server.sync;
+    group.free; h.awaitSync;
     [outs, sinks, compared].do(_.free);
 };
 
@@ -515,21 +515,21 @@ checkSecondChange = {
         setEnv.(0, source, voice, 4, depth: 1.0, attack: 0.01, decay: 0.01, sustain: 0.5, release: 0.05) };
     gateVoice.(2, 1, 5.0);
     gateVoice.(3, 1, 5.0);
-    server.sync;
+    h.awaitSync;
     [[3, 5, "a source change"], [2, 6, "a second move"]].do({ arg second;
         var first = tracker.(\strataCheckEnvStep, 4, 4, 2), middle = tracker.(\strataCheckEnvStep, 5, 4, 2);
         var steady, left, between, place, nodes, limit, applied;
         set.(2, 4);
-        server.sync;
+        h.awaitSync;
         command.(\retrigger, 2, 1.0);
-        0.1.wait; server.sync;
+        0.1.wait; h.awaitSync;
         first[0].set(\t_reset, 1);
-        0.1.wait; server.sync;
+        0.1.wait; h.awaitSync;
         steady = h.readBus(first[1]);
         server.makeBundle(nil, { first[0].set(\t_reset, 1); middle[0].set(\t_reset, 1); set.(2, 5) });
         0.005.wait;
         set.(second[0], second[1]);
-        0.15.wait; server.sync;
+        0.15.wait; h.awaitSync;
         left = h.readBus(first[1]); between = h.readBus(middle[1]);
         place = state[\routes][0]; nodes = envNodes.value.size;
         applied = place.notNil and: { place[\source] == second[0] } and: { place[\channel] == channel.(second[1], 4) };
@@ -556,9 +556,9 @@ checkHeldAfterEnd = {
     var place, nodes, ended;
     gateVoice.(2, 1, 5.0);
     set.(4);
-    server.sync;
+    h.awaitSync;
     command.(\retrigger, 2, 1.0);
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     set.(5);
     command.(\stopFastEnv, 0);
     set.(6);
@@ -571,7 +571,7 @@ checkHeldAfterEnd = {
         engine.areaCall(\fastEnvEnded, 0, synth);
     } };
     ended = state[\routes][0].isNil;
-    0.15.wait; server.sync;
+    0.15.wait; h.awaitSync;
     place = state[\routes][0]; nodes = envNodes.value;
     check.(ended and: { place.notNil } and: { place[\running] == true } and: { place[\source] == 2 } and: { place[\channel] == channel.(6, 4) }
         and: { nodes.size == 1 },
@@ -616,14 +616,14 @@ checkLateRelease = {
         var left, steady, place, times = (late: 0);
         var late = { times[\late] = times[\late].max(Main.elapsedTime - SystemClock.seconds) };
         gateVoice.(2, 1, 5.0);
-        server.sync;
+        h.awaitSync;
         go.(4);
-        server.sync;
+        h.awaitSync;
         command.(\retrigger, 2, 1.0);
-        0.2.wait; server.sync;
+        0.2.wait; h.awaitSync;
         left = tracker.(\strataCheckEnvStep, 5, 4, 2);
         steady = tracker.(\strataCheckEnvStep, 4, 4, 2);
-        server.sync; 0.1.wait; server.sync;
+        h.awaitSync; 0.1.wait; h.awaitSync;
         times[\steady] = h.readBus(steady[1])[1];
         steady[0].free; steady[1].free;
         SystemClock.sched(0.05, {
@@ -648,7 +648,7 @@ checkLateRelease = {
             });
             nil
         });
-        0.4.wait; server.sync;
+        0.4.wait; h.awaitSync;
         times[\step] = h.readBus(left[1])[0];
         left[0].free; left[1].free;
         place = state[\routes][0];
@@ -695,14 +695,14 @@ checkOwnSink = {
         state[\levels] = scratch;
         engine.areaCall(\addEnvelopeDefs);
     } { state[\levels] = levels };
-    server.sync;
+    h.awaitSync;
     setEnv.(0, 5, 5, 2);
-    server.sync; 0.2.wait; server.sync;
+    h.awaitSync; 0.2.wait; h.awaitSync;
     kept = h.readBusValue(Bus.new(\control, scratch.index + routes, 1, server));
     nodes = envNodes.value.size;
     resetEnvelopes.value;
     engine.areaCall(\addEnvelopeDefs);
-    server.sync;
+    h.awaitSync;
     scratch.free;
     check.((kept == sentinel) and: { nodes == 1 },
         "envelopes: a node started after the def was rebuilt with another sink writes nothing outside its own engine's channels (the other sink % of %, % node)".format(
@@ -716,10 +716,10 @@ checkUngated = {
     var never = engine.grainControls[6][\seqGate].isNil, times = [0.048, 0.12, 0.2], values, sent;
     command.(\setGrainParam, 6, \gateSeconds, 0.3);
     setEnv.(0, 6, 6, 2);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     values = sampleHit.(6, 2, times);
     gateVoice.(6, 0, 0.3);
-    server.sync;
+    h.awaitSync;
     sent = sampleHit.(6, 2, times);
     check.(never and: { [values, sent].every({ arg each; (each.size == 3) and: { (each[0] - 1).abs < 0.05 } and: { each[1] < 0.3 }
         and: { each[2].abs < 1e-3 } }) },
@@ -735,7 +735,7 @@ checkSustainZero = {
     var times = [0.048, 0.12, 0.2, 0.35], values;
     gateVoice.(4, 1, 0.3);
     setEnv.(0, 4, 4, 3, sustain: 0.0);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     values = sampleHit.(4, 3, times);
     check.((values.size == 4) and: { (values[0] - 1).abs < 0.05 } and: { values.drop(1).every({ arg value; value.abs < 1e-3 }) },
         "envelopes: sustain 0 is attack and decay whatever the hold (gateSeconds 0.3; at % s: %)".format(
@@ -752,10 +752,10 @@ checkFromLevel = {
     var times = [0.19, 0.2, 0.2014, 0.2027, 0.205, 0.21, 0.23, 0.25], values, rising;
     var sampler = tracker.(\strataCheckEnvSampler, 6, 0, 8, [\times, times]);
     setEnv.(0, 6, 6, 0, attack: 0.05, decay: 0.05, sustain: 0.5, release: 0.2, curve: 0.0);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     server.makeBundle(0.1, { command.(\retrigger, 6, 1.0); sampler[0].set(\t_start, 1) });
     server.makeBundle(0.3, { command.(\retrigger, 6, 1.0) });
-    0.5.wait; server.sync;
+    0.5.wait; h.awaitSync;
     values = h.readBus(sampler[1]);
     rising = (2 .. (values.size - 1)).every({ arg index; values[index] >= (values[index - 1] - 1e-4) });
     check.((values.size == 8) and: { (values[0] - 0.275).abs < 0.03 } and: { values.drop(1).every({ arg value; value > 0.2 }) }
@@ -775,15 +775,15 @@ checkLoop = {
     var looped = tracker.(\strataCheckEnvCount, 5, 4), still = tracker.(\strataCheckEnvCount, 5, 3), counts, later;
     setEnv.(0, 5, 5, 4, attack: 0.02, decay: 0.02, sustain: 0.0, release: 0.02, loop: 1);
     setEnv.(1, 5, 5, 3, attack: 0.02, decay: 0.02, sustain: 0.0, release: 0.02, loop: 0);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     [looped, still].do({ arg each; each[0].set(\t_reset, 1) });
-    0.6.wait; server.sync;
+    0.6.wait; h.awaitSync;
     counts = [looped, still].collect({ arg each; h.readBusValue(each[1]) });
     server.makeBundle(nil, {
         setEnv.(1, 5, 5, 3, attack: 0.02, decay: 0.02, sustain: 0.0, release: 0.02, loop: 1);
         still[0].set(\t_reset, 1, \window, 0.3);
     });
-    server.sync; 0.4.wait; server.sync;
+    h.awaitSync; 0.4.wait; h.awaitSync;
     later = h.readBusValue(still[1]);
     check.((engine.voiceRunning(5).not) and: { counts[0] >= 9 } and: { counts[0] <= 13 } and: { counts[1] == 0 } and: { later >= 4 },
         "envelopes: loop starts again at the end with no hit (cycles in 0.5 s: % with loop on, of about 11, % with it off; % in 0.3 s once a route that never ran is set to loop)".format(
@@ -809,9 +809,9 @@ checkLoopPeriod = {
     var settings = [[0.005, 0.2, 156], [0.1, 0.1, 153], [0.0071, 0.0502, 45]];
     var probes = settings.collect({ arg each, index; tracker.(\strataCheckEnvPeriod, 6, index, 3) }), values;
     settings.do({ arg each, index; setEnv.(index, 6, 6, index, attack: each[0], decay: each[1], sustain: 0.0, release: 0.2, loop: 1) });
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     server.makeBundle(nil, { probes.do({ arg probe; probe[0].set(\t_reset, 1) }) });
-    3.2.wait; server.sync;
+    3.2.wait; h.awaitSync;
     values = probes.collect({ arg probe; h.readBus(probe[1]) });
     check.((server.options.blockSize == engine.envControlBlockFrames)
         and: { [settings, values].flop.every({ arg pair; var blocks = pair[0][2], read = pair[1];
@@ -827,13 +827,13 @@ checkLoopPeriod = {
 checkDepth = {
     var peak, both;
     setEnv.(0, 1, 3, 0, -2.0);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     peak = sampleHit.(3, 0, [0.048], 1);
     resetEnvelopes.value;
     gateVoice.(1, 1, 0.5);
     setEnv.(1, 1, 3, 2, 0.3, 0.01, 0.01, 1.0);
     setEnv.(2, 1, 3, 2, 0.2, 0.01, 0.01, 1.0);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     both = sampleHit.(3, 2, [0.1], 1);
     check.((peak.size == 1) and: { (peak[0] + 2).abs < 0.1 } and: { both.size == 1 } and: { (both[0] - 0.5).abs < 0.01 },
         "envelopes: depth -2 reads -2 at the peak, and two routes on one channel add (the peak %; 0.3 and 0.2 together %)".format(
@@ -906,7 +906,7 @@ checkSeries = {
         stoppedBefore = stopped;
     });
     routes.do({ arg route; command.(\stopFastEnv, route) });
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     final = envNodes.value;
     check.(wrong.isEmpty and: { maxNodes <= routes } and: { maxReleasing > 0 } and: { final.isEmpty }
         and: { state[\routes].every(_.isNil) } and: { state[\nodeChannels].isEmpty } and: { readAll.value.every(_ == 0) },
@@ -928,20 +928,20 @@ checkZeroing = {
     withOffsetsPaused.({
         holding.(0, 2, 3, 0.3);
         holding.(1, 2, 3, 0.2);
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
         command.(\stopFastEnv, 0);
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
         one = readChannel.(2, 3);
         command.(\stopFastEnv, 1);
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
         none = readChannel.(2, 3);
         holding.(2, 2, 1, 0.4);
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
         holding.(2, 2, 4, 0.4);
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
         moved = [readChannel.(2, 1), readChannel.(2, 4)];
         command.(\stopFastEnv, 2);
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
     });
     check.(((one - 0.2).abs < 0.02) and: { none == 0 } and: { moved[0] == 0 } and: { (moved[1] - 0.4).abs < 0.02 },
         "envelopes: a stopped route's channel returns to 0, and a moved route zeroes its old channel (one of two stopped: %, of 0.2; both: %; moved: old % and new %, of 0.4)".format(
@@ -969,7 +969,7 @@ checkIgnored = {
         lines.add(ignoredLines.size - count);
         unchanged.add((state[\received].size == kept.size) and: { kept.keys.every({ arg key; kept[key] == state[\received][key] }) });
     });
-    server.sync;
+    h.awaitSync;
     modulation[\postIgnored] = nil;
     check.(unchanged.every(_ == true) and: { lines.every(_ == 1) } and: { nodeCounts.value == before }
         and: { ignoredLines.every({ arg line; line.beginsWith("strata: ") }) } and: { readAll.value.every(_ == 0) }

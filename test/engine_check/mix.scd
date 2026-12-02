@@ -29,7 +29,7 @@ var tone;
 var loadSlot = { arg slot;
     command.(\loadBuffer, slot, slotPaths[slot], 0);
     h.waitFor({ engine.bufferFrames[slot] > 0 });
-    server.sync;
+    h.awaitSync;
 };
 
 // 3.2's grain synth, built from the engine's own reader and grainSignal
@@ -139,10 +139,10 @@ var withComparison = { arg target, body, verbatim = false;
     stage.set(\out, stageBus.index, \delaySendOut, stageBus.index + 2, \reverbSendOut, stageBus.index + 4,
         \mirrorOut, stageBus.index + 6, \tapOut, tapBus.index);
     state[\compare] = Synth(\strataCheckMixCompare, [\refIn, refBus, \stageIn, stageBus, \out, peaks], group, \addToTail);
-    server.sync;
+    h.awaitSync;
     result = body.value(state);
     stageOf.(target).set(*engine.areaState[\mix][\stageControls][target].asKeyValuePairs);
-    group.free; server.sync;
+    group.free; h.awaitSync;
     [refBus, stageBus, tapBus, peaks].do(_.free);
     result
 };
@@ -153,13 +153,13 @@ var prepareVoice = { arg target, source, settings;
     [\filterType, \filterFreq, \filterRes, \filterMix, \dry, \delaySend, \reverbSend].do({ arg name;
         command.(\setGrainParam, target, name, settings[name]) });
     command.(\setGrainSource, target, source);
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
 };
 
 // Reset the comparator, run trigger in the same bundle, wait, read [diff, ref peak]
 var measureSpan = { arg state, seconds, trigger;
     server.makeBundle(nil, { state[\compare].set(\t_reset, 1); trigger.value });
-    seconds.wait; server.sync;
+    seconds.wait; h.awaitSync;
     h.readBus(state[\peaks])
 };
 // Start the voice and a reference copy in one block (inside a bundle)
@@ -191,7 +191,7 @@ var stopVoice = { arg state;
     ([state[\live]] ++ state[\fading].asArray ++ state[\cutting].asArray).do({ arg synth;
         if (synth.notNil) { engine.sendToSynth(synth.freeMsg) } });
     state[\live] = nil; state[\fading].clear; state[\cutting].clear;
-    server.sync;
+    h.awaitSync;
 };
 var inDb = { arg peaks; (peaks[0] / max(peaks[1], 1e-12)).ampdb.round(0.1) };
 var isFinite = { arg value; value.abs < inf };   // false for NaN, inf and -inf
@@ -211,7 +211,7 @@ var compareSteady = { arg message, source, settings, during;
         peaks = if (during.notNil) {
             server.makeBundle(nil, { state[\compare].set(\t_reset, 1) });
             during.value(state);
-            server.sync;
+            h.awaitSync;
             h.readBus(state[\peaks])
         } { measureSpan.(state, 1.0, nil) };
         stopVoice.(state);
@@ -241,16 +241,16 @@ var checkStagePersistence = {
         command.(\setGrainSource, target, (target % engine.numBuffers) + 1);
         command.(\voiceOn, target, 220.0, 0.2, 0.0, 0.2, 40.0, 1.0);
     });
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     engine.numVoices.do({ arg target; command.(\setGrainSource, target, engine.inputSource); command.(\setGrainSource, target, 0) });
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     engine.numVoices.do({ arg target; command.(\voiceOff, target) });
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     // the A -> B -> A -> C recalls: on/synth, off/input, on/synth, on/buffer, at once
     engine.numVoices.do({ arg target; command.(\setGrainSource, target, engine.inputSource); command.(\voiceOff, target) });
     engine.numVoices.do({ arg target; command.(\setGrainSource, target, 0); command.(\voiceOn, target, 110.0, 0.2, 0.0, 0.5, 200.0, 1.0) });
     engine.numVoices.do({ arg target; command.(\setGrainSource, target, target + 1) });
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     h.stopAllVoices;
     check.(same.value, "mix: switches, starts, stops and the A -> B -> A -> C recalls leave every stage's node ID unchanged");
     // the memory area's worst cases: spaced switches then a restart, a burst, every voice among three slots
@@ -259,17 +259,17 @@ var checkStagePersistence = {
         var switchAll = { arg sourceOf; engine.numVoices.do({ arg target; command.(\setGrainSource, target, sourceOf.(target)) }) };
         var steps = [{ arg target; target + 1 }, { engine.inputSource }, { 0 }];
         var slotOf = { arg target, step; ((target + step) % engine.numBuffers) + 1 };
-        startAll.value; server.sync; 0.2.wait;
-        steps.do({ arg sourceOf, step; if (step > 0) { 0.2.wait; server.sync }; switchAll.(sourceOf) });
+        startAll.value; h.awaitSync; 0.2.wait;
+        steps.do({ arg sourceOf, step; if (step > 0) { 0.2.wait; h.awaitSync }; switchAll.(sourceOf) });
         engine.numVoices.do({ arg target; command.(\voiceOff, target) });
-        startAll.value; server.sync; 0.1.wait;
+        startAll.value; h.awaitSync; 0.1.wait;
         steps.do({ arg sourceOf; switchAll.(sourceOf) });
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
         h.stopAllVoices;
         switchAll.({ arg target; slotOf.(target, 0) });
-        startAll.value; server.sync; 0.2.wait;
-        2.do({ arg step; if (step > 0) { 0.2.wait; server.sync }; switchAll.({ arg target; slotOf.(target, step + 1) }) });
-        server.sync; 0.1.wait;
+        startAll.value; h.awaitSync; 0.2.wait;
+        2.do({ arg step; if (step > 0) { 0.2.wait; h.awaitSync }; switchAll.({ arg target; slotOf.(target, step + 1) }) });
+        h.awaitSync; 0.1.wait;
         h.stopAllVoices;
     }.value;
     check.(same.value, "mix: the memory area's worst cases (spaced, burst, all-buffer) leave every stage's node ID unchanged");
@@ -289,10 +289,10 @@ var checkGroupOrder = {
     h.startAllVoices;
     check.(groupsBeforeMods.value, "mix: each mix group sits just before its voice's mod synth");
     engine.synths[engine.modKey(2)] !? { arg mod; server.sendMsg(\n_free, mod.nodeID) };
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     check.(groupsBeforeMods.value, "mix: each mix group sits just before its voice's mod synth, after a mod restart too");
     command.(\setGrainSource, 0, 1); command.(\setGrainSource, 1, engine.inputSource);
-    server.sync;
+    h.awaitSync;
     {
         var nodes = h.synthTree(engine.processGroup), firstStage = nodes.detectIndex({ arg node; node.def == \strataVoiceMix });
         var synthPaths = engine.areaState[\mix][\synthPaths].collect(_.index);
@@ -317,12 +317,12 @@ var checkGrainDefsLostControls = {
 var checkStageValues = {
     var stage = stageOf.(voice), silentIndex = engine.silentBus.index, before;
     var send = { arg name, value; command.(\setGrainParam, voice, name, value) };
-    command.(\voiceOn, voice, 220.0, 0.25, 0.0, 0.1, 20.0, 1.0); server.sync;
+    command.(\voiceOn, voice, 220.0, 0.25, 0.0, 0.1, 20.0, 1.0); h.awaitSync;
     [\filterType, \filterFreq, \filterRes, \filterMix, \dry, \delaySend, \reverbSend].do({ arg name, index;
         var value = [2, 800, 0.7, 0.75, 0.5, 0.2, 0.4][index];
         send.(name, value);
     });
-    server.sync;
+    h.awaitSync;
     check.([\filterType, \filterFreq, \filterRes, \filterMix, \dry, \delaySend, \reverbSend].every({ arg name, index;
         var value = [2, 800, 0.7, 0.75, 0.5, 0.2, 0.4][index];
         getControl.(stage, name).equalWithPrecision(value) and: { engine.grainControls[voice][name] == value }
@@ -333,31 +333,31 @@ var checkStageValues = {
     command.(\setVoiceParam, voice, \amp, 0.3);
     command.(\setModSource, voice, 2, 3);
     command.(\setModAmpAmt, voice, 2, 0.25);
-    server.sync;
+    h.awaitSync;
     check.(getControl.(stage, \amp).equalWithPrecision(0.3) and: { getControl.(stage, \modBus2) == engine.modBuses[3].index }
         and: { getControl.(stage, \modAmpAmt2).equalWithPrecision(0.25) },
         "mix: amp, setModSource and setModAmpAmt reach the stage");
-    command.(\voiceOn, voice, 220.0, 0.6, 0.0, 0.1, 20.0, 1.0); server.sync;
+    command.(\voiceOn, voice, 220.0, 0.6, 0.0, 0.1, 20.0, 1.0); h.awaitSync;
     check.(getControl.(stage, \amp).equalWithPrecision(0.6) and: { getControl.(stage, \modBus2) == silentIndex }
         and: { getControl.(stage, \modAmpAmt2) == 0 },
         "mix: amp, setModSource and setModAmpAmt reach the stage, and voiceOn sends it the reset values");
     // retrigger: only while the voice runs, and it creates no node
     before = h.synthNames(context.xg).size;
-    command.(\retrigger, voice, 0.75); server.sync;
+    command.(\retrigger, voice, 0.75); h.awaitSync;
     check.((getControl.(stage, \velocity) == 0.75) and: { h.synthNames(context.xg).size == before },
         "mix: retrigger reaches the running voice's stage and creates no node");
-    command.(\voiceOff, voice); server.sync;
-    command.(\retrigger, voice, 0.5); server.sync;
+    command.(\voiceOff, voice); h.awaitSync;
+    command.(\retrigger, voice, 0.5); h.awaitSync;
     check.((getControl.(stage, \velocity) == 0.75) and: { h.synthNames(context.xg).size == before },
         "mix: retrigger reaches the stage only while the voice runs and creates no node");
     h.stopAllVoices;
     // a filter change during a crossfade is on the stage; the fading grain synth has no filter control
     command.(\setGrainSource, voice, 1);
-    command.(\voiceOn, voice, 220.0, 0.25, 0.0, 0.1, 20.0, 1.0); server.sync; 0.2.wait;
+    command.(\voiceOn, voice, 220.0, 0.25, 0.0, 0.1, 20.0, 1.0); h.awaitSync; 0.2.wait;
     {
         var fading = engine.synths[engine.grainKey(voice)];
-        command.(\setGrainSource, voice, 2); server.sync;
-        send.(\filterFreq, 1200); server.sync;
+        command.(\setGrainSource, voice, 2); h.awaitSync;
+        send.(\filterFreq, 1200); h.awaitSync;
         check.((getControl.(stage, \filterFreq) == 1200) and: { engine.fadingSynths[voice].includes(fading) }
             and: { SynthDescLib.global.at(fading.defName.asSymbol).controlNames.collect(_.asSymbol).includes(\filterFreq).not },
             "mix: a filter change during a switch's crossfade is on the stage, with no filter control on the fading grain synth");
@@ -366,7 +366,7 @@ var checkStageValues = {
     h.stopAllVoices;
     // silentBus until a crossmod source is set
     command.(\setGrainSource, voice, 0);
-    command.(\voiceOn, voice, 220.0, 0.25, 0.0, 0.1, 20.0, 1.0); server.sync;
+    command.(\voiceOn, voice, 220.0, 0.25, 0.0, 0.1, 20.0, 1.0); h.awaitSync;
     check.([\modBus1, \modBus2, \modBus3].every({ arg name; (getControl.(stage, name) == silentIndex) and: { getControl.(stage, name) != 0 } }),
         "mix: the stage reads silentBus until a crossmod source is set, never control bus 0");
     h.stopAllVoices;
@@ -383,14 +383,14 @@ var checkBadStage = {
     var peakBus = Bus.control(server, 1), pathBadBus = Bus.control(server, 2), probes, pathProbes, peakProbe, oldId, nodes, denormal, level;
     var tap = engine.areaState[\record][\voiceTaps][voice], pathBad;
     command.(\setGrainSource, voice, source);
-    command.(\voiceOn, voice, 220.0, 0.5, 0.0, 0.1, 20.0, 1.0); server.sync; 0.3.wait;
+    command.(\voiceOn, voice, 220.0, 0.5, 0.0, 0.1, 20.0, 1.0); h.awaitSync; 0.3.wait;
     probes = [engine.mainBus, engine.mixBus(\delaySend), engine.mixBus(\reverbSend), engine.granBuses[voice], tap].collect({ arg bus, index;
         Synth(\strataCheckBadValues, [\in, bus, \out, badBus.index + index], group) });
     peakProbe = Synth(\strataCheckPeak, [\in, engine.mainBus, \out, peakBus], group);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     oldId = stageOf.(voice).nodeID;
     stageOf.(voice).set(\filterMix, 0/0);    // a NaN: the replacement starts from the kept filterMix
-    0.3.wait; server.sync;
+    0.3.wait; h.awaitSync;
     level = h.measure(peakProbe, peakBus, 0.4)[0];
     bad = h.readBus(badBus);
     nodes = h.synthTree(mixGroup);
@@ -401,8 +401,8 @@ var checkBadStage = {
     // a denormal alone never replaces it (input and, by the graph, the raw filter outputs)
     oldId = stageOf.(voice).nodeID;
     denormal = Synth(\strataCheckDenormal, [\out, engine.voicePathBus(voice, 0)], engine.processGroup, \addToHead);
-    server.sync; 0.2.wait;
-    denormal.free; server.sync;
+    h.awaitSync; 0.2.wait;
+    denormal.free; h.awaitSync;
     {
         var ugens = SynthDescLib.global.at(\strataVoiceMix).def.children, reply = ugens.detect({ arg ugen; ugen.isKindOf(SendReply) });
         check.((stageOf.(voice).nodeID == oldId) and: { reply.notNil }
@@ -419,12 +419,12 @@ var checkBadStage = {
     pathProbes = [1, 0].collect({ arg pathSource, index;
         Synth(\strataCheckBadValues, [\in, engine.voicePathBus(voice, pathSource), \out, pathBadBus.index + index], group) });
     server.makeBundle(nil, { probes.do({ arg probe; probe.set(\t_reset, 1) }) });
-    server.sync;
+    h.awaitSync;
     server.makeBundle(nil, {
         [1, 0].do({ arg pathSource;
             Synth(\strataCheckBadSource, [\out, engine.voicePathBus(voice, pathSource)], engine.processGroup, \addToHead) });
     });
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     level = h.measure(peakProbe, peakBus, 0.4)[0];
     bad = h.readBus(badBus);
     pathBad = h.readBus(pathBadBus);
@@ -434,7 +434,7 @@ var checkBadStage = {
         "mix: a NaN or inf on either path is zeroed at the stage's input: the same node, nothing bad on the dry bus, the sends, the mirror or the tap, and the voice plays (burst seen on the other and synth paths %, node % -> %, bad seen %, level after %)".format(
             pathBad, oldId, stageOf.(voice).nodeID, bad, level));
     h.stopAllVoices;
-    (probes ++ pathProbes).do(_.free); group.free; server.sync; badBus.free; peakBus.free; pathBadBus.free;
+    (probes ++ pathProbes).do(_.free); group.free; h.awaitSync; badBus.free; peakBus.free; pathBadBus.free;
 };
 
 // A stage's replacement whose /s_new fails (no room in the real-time pool)
@@ -451,8 +451,8 @@ var checkReplacementNeverStarts = {
     bundle = server.makeBundle(false, { engine.areaCall(\replaceBadVoiceMix, old.nodeID, voice) });
     unstarted = stageOf.(voice);
     server.sendBundle(nil, *bundle.reject({ arg msg; (msg[0] == 9) and: { msg[2] == unstarted.nodeID } }));
-    server.sync;
-    (engine.startConfirmWait + 0.2).wait; server.sync;
+    h.awaitSync;
+    (engine.startConfirmWait + 0.2).wait; h.awaitSync;
     nodes = h.synthTree(mixGroup);
     stages = nodes.select({ arg node; node.def == \strataVoiceMix });
     current = stageOf.(voice);
@@ -497,9 +497,9 @@ var checkReplacementFailsTwice = {
     bundle = server.makeBundle(false, { engine.areaCall(\restartVoiceMix, voice, [old], first) });
     second = stageOf.(voice);
     server.sendBundle(nil, *held.(bundle, second));
-    server.sync; counts.add(afterReplace); counts.add(stageCount.value);
-    (engine.startConfirmWait * 0.5).wait; server.sync; counts.add(stageCount.value);
-    (engine.startConfirmWait * 0.5 + 0.2).wait; server.sync;
+    h.awaitSync; counts.add(afterReplace); counts.add(stageCount.value);
+    (engine.startConfirmWait * 0.5).wait; h.awaitSync; counts.add(stageCount.value);
+    (engine.startConfirmWait * 0.5 + 0.2).wait; h.awaitSync;
     nodes = h.synthTree(mixGroup);
     counts.add(stageCount.value);
     current = stageOf.(voice);
@@ -576,7 +576,7 @@ var checkAccentedCrossfade = {
                 });
                 0.1.wait;
             });
-            server.sync;
+            h.awaitSync;
             peaks = h.readBus(state[\peaks]);
             stopVoice.(state);
             check.((peaks.size == 2) and: { peaks[1] > silent } and: { isFinite.(inDb.(peaks)) },
@@ -592,12 +592,12 @@ var checkMirror = {
     var copy, probe, values;
     // synth voice: its own synth on a private bus, copied to the voice bus before the ring writer
     prepareVoice.(voice, 0, defaults);
-    command.(\voiceOn, voice, 220.0, 1.0, 0.0, 0.1, 20.0, 1.0); server.sync;
+    command.(\voiceOn, voice, 220.0, 1.0, 0.0, 0.1, 20.0, 1.0); h.awaitSync;
     engine.synths[engine.voiceKey(voice)].set(\out, copyBus.index);
     copy = Synth(\strataCheckBusCopy, [\in, copyBus, \out, engine.granBuses[voice]], engine.ringWriterFor(voice), \addBefore);
     probe = Synth(\strataCheckBusDiff, [\a, copyBus, \b, engine.granBuses[voice], \out, peaks], group, \addToTail);
-    server.sync; 1.5.wait;   // past enough of the Pulse's attack, the grains running
-    probe.set(\t_reset, 1); 0.5.wait; server.sync;
+    h.awaitSync; 1.5.wait;   // past enough of the Pulse's attack, the grains running
+    probe.set(\t_reset, 1); 0.5.wait; h.awaitSync;
     values = h.readBus(peaks);
     check.((values[0] < 1e-6) and: { values[1] > silent },
         "mix: the mirror carries the buffer and input path only, filtered and after the level (a synth voice's voice bus: difference %, level %)".format(values[0], values[1]));
@@ -612,7 +612,7 @@ var checkMirror = {
         mirrorProbe = Synth(\strataCheckBusDiff, [\a, state[\refBus].index + 6, \b, state[\stageBus].index + 6, \out, mirrorPeaks], state[\group], \addToTail);
         server.makeBundle(nil, { voiceOnPair.(state, 1, settings) });
         0.3.wait;
-        mirrorProbe.set(\t_reset, 1); 1.0.wait; server.sync;
+        mirrorProbe.set(\t_reset, 1); 1.0.wait; h.awaitSync;
         mirrorValues = h.readBus(mirrorPeaks);
         stopVoice.(state);
         mirrorProbe.free; mirrorPeaks.free;
@@ -632,7 +632,7 @@ var checkTap = {
         tapProbe = Synth(\strataCheckBusDiff, [\a, state[\stageBus].index, \b, state[\tapBus], \out, tapPeaks], state[\group], \addToTail);
         server.makeBundle(nil, { voiceOnPair.(state, 1, settings) });
         0.3.wait;
-        tapProbe.set(\t_reset, 1); 1.0.wait; server.sync;
+        tapProbe.set(\t_reset, 1); 1.0.wait; h.awaitSync;
         values = h.readBus(tapPeaks);
         stopVoice.(state);
         tapProbe.free; tapPeaks.free;
@@ -646,7 +646,7 @@ if (hasStage.not) {
     check.(false, "mix: no grain SynthDef has a filter, send, mirror, accent or amp control");
 } {
     addSplitReferences.value;
-    server.sync;
+    h.awaitSync;
     // Two 2 s stereo slots of noise at the server rate (the same seed each run)
     thisThread.randSeed = 330;
     slotPaths.do({ arg path, index;
@@ -657,7 +657,7 @@ if (hasStage.not) {
     });
     loadSlot.(0); loadSlot.(1);
     tone = Synth(\strataCheckTone, [\out, engine.inputBus], engine.inputSynth, \addBefore);
-    server.sync;
+    h.awaitSync;
 
     checkStagePlacement.value;
     checkGrainDefsLostControls.value;
@@ -670,7 +670,7 @@ if (hasStage.not) {
     // sends)
     command.(\setDelay, 0.25, 0.4, 0.5, 0);
     command.(\setReverb, 0.4, 0.8, 0.5, 1);
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     {
         var settings = defaults.copy.putAll((filterFreq: 1000, filterRes: 0.9, filterMix: 1, delaySend: 0.6, reverbSend: 0.3, amp: 0.8));
         var sineSynth = Synth(\strataCheckModSine, [\out, engine.modBuses[0]], engine.voiceGroup, \addToHead);
@@ -707,7 +707,7 @@ if (hasStage.not) {
     // defaults, their levels on their own nodes), the lags settled
     command.(\setDelay, 0.375, 0.4, 0.0, 0);
     command.(\setReverb, 0.43, 0.8, 0.5, 1);
-    server.sync; 1.0.wait;
+    h.awaitSync; 1.0.wait;
     {
         var settings = defaults.copy.putAll((amp: 0.8));
         withComparison.(voice, { arg state;
@@ -720,7 +720,7 @@ if (hasStage.not) {
             server.makeBundle(nil, { switchPair.(state, engine.inputSource, settings) });
             0.6.wait;
             server.makeBundle(nil, { voiceOffPair.(state) });
-            2.2.wait; server.sync;
+            2.2.wait; h.awaitSync;
             {
                 var whole = h.readBus(state[\peaks]);
                 stopVoice.(state);
@@ -740,7 +740,7 @@ if (hasStage.not) {
                 0.5.wait;
                 peaks = measureSpan.(state, 1.2, { voiceOnPair.(state, entry[0], settings) });
                 server.makeBundle(nil, { state[\compare].set(\t_reset, 1); switchPair.(state, 2, settings) });
-                1.2.wait; server.sync;
+                1.2.wait; h.awaitSync;
                 crossPeaks = h.readBus(state[\peaks]);
                 stopVoice.(state);
                 check.((peaks[1] > silent) and: { peaks[0] < 1e-6 } and: { crossPeaks[1] > silent } and: { crossPeaks[0] < 1e-6 },

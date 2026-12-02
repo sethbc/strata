@@ -67,7 +67,7 @@ var checkLoudSave = {
     } {
         check.(false, "the saved loud file can be read");
     };
-    command.(\clearBuffer, 6); server.sync;
+    command.(\clearBuffer, 6); h.awaitSync;
 };
 
 // writeSlot's temporary float files a crash left in the system temp dir
@@ -252,7 +252,7 @@ var checkShortWrite = { arg stereoPath;
         and: { engine.writeGenerations[savePath.standardizePath].isNil },
         "files: a save whose temporary file is short keeps the old file and leaves no .part (left: %)".format(
             PathName(dir).files.collect(_.fileName)));
-    command.(\clearBuffer, 6); server.sync;
+    command.(\clearBuffer, 6); h.awaitSync;
     File.delete(savePath);
 };
 // An sclang error inside a write's routine (injected through
@@ -606,10 +606,10 @@ checkLongSave.value;
     h.waitFor({ engine.bufferFrames[5] == (rate * 2) });
     command.(\saveBuffer, 5, path, 0, 1);
     h.waitFor({ File.exists(path) }, 4);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     written = SoundFile.openRead(path);
     data = if (written.notNil) { var result = h.sameFrames(written, sourcePath); written.close; result } { [1, 0] };
-    command.(\clearBuffer, 5); server.sync;
+    command.(\clearBuffer, 5); h.awaitSync;
     check.((data[0] == 0) and: { data[1] == (rate * 2) },
         "files: saveBuffer with 0 and 1 writes what 3.2's saveBuffer wrote (difference %, % frames)".format(data[0], data[1]));
 }.value;
@@ -638,7 +638,7 @@ checkLongSave.value;
     file.close;
     command.(\loadBuffer, slot, path, 0);
     h.waitFor({ engine.bufferFrames[slot] == frames });
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     // [0.25, 0.75) of the valid region: the second and third quarters
     result = save.(regionPath, 0.25, 0.5);
     saved = SoundFile.openRead(regionPath);
@@ -663,7 +663,7 @@ checkLongSave.value;
             "files: a region under one frame writes nothing and reports failed (start %, length %: failed %, file %)".format(
                 region[0], region[1], result[2], File.exists(smallPath)));
     });
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     [path, regionPath, wholePath].do({ arg each; if (File.exists(each)) { File.delete(each) } });
 }.value;
 
@@ -704,7 +704,7 @@ checkLongSave.value;
     check.((gaps.size == saves) and: { late < lateLimit },
         "files: a save's rename holds sclang under 3 ms, never a fork (% of % rename gaps of a 1 ms task over 3 ms; median % ms, longest % ms)".format(
             late, saves, (sorted[saves div: 2] * 1000).round(0.01), (sorted.last * 1000).round(0.01)));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
 }.value;
 
 // The mover serves saves too: on an engine of its own (h.engine keeps its
@@ -727,7 +727,7 @@ checkLongSave.value;
     mover = other.areaState[\waveform][\mover];
     h.commandTo(other, \loadBuffer, 0, stereoPath, 0);
     waitFor.({ other.bufferFrames[0] == 11025 });
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     ran = save.(0, other);
     check.((ran[\written] == true) and: { framesAt.value == 11025 } and: { mover[\pending] == 0 },
         "files: a save through the mover lands and reports once (% calls, % ms)".format(ran[\calls], ran[\took] !? { (ran[\took] * 1000).round(0.1) }));
@@ -768,7 +768,7 @@ checkLongSave.value;
     h.commandTo(other, \loadBuffer, 0, stereoPath, 0);
     h.commandTo(other, \loadBuffer, 1, h.monoPath, 0);
     waitFor.({ (other.bufferFrames[0] == 11025) and: { other.bufferFrames[1] == 4410 } });
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     ("kill -STOP " ++ mover[\pid]).systemCmd;
     other.writeSlot(0, path, done.(older));
     waitFor.({ mover[\pending] == 1 });
@@ -801,7 +801,7 @@ checkLongSave.value;
     h.commandTo(other, \loadBuffer, 0, stereoPath, 0);
     h.commandTo(other, \loadBuffer, 1, h.monoPath, 0);
     waitFor.({ (other.bufferFrames[0] == 11025) and: { other.bufferFrames[1] == 4410 } });
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     ("kill -STOP " ++ mover[\pid]).systemCmd;
     other.writeSlot(0, path, done.(older));
     waitFor.({ mover[\pending] == 1 });
@@ -835,7 +835,7 @@ checkLongSave.value;
     mover = other.areaState[\waveform][\mover];
     h.commandTo(other, \loadBuffer, 1, h.monoPath, 0);
     waitFor.({ other.bufferFrames[1] == 4410 });
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     other.areaState[\waveform][\mover] = (alive: true, pending: nil);
     other.writeSlot(1, path, { arg written; result[\calls] = result[\calls] + 1; result[\written] = written });
     waitFor.({ result[\calls] > 0 }, 2);
@@ -993,7 +993,7 @@ checkLongSave.value;
             save = e.bufferSaves[0];
             generation = e.writeGenerations[target];
         } { e.buffersR[0] = right };
-        h.server.sync;
+        h.awaitSync;
         waitFor.({ saveReportsAfter.(n).notEmpty });
         probe = Platform.defaultTempDir +/+ ("strata-buf1-" ++ e.instanceTag ++ "-*-" ++ e.areaState[\files][\wavTag] ++ "-L.wav");
         left = probe.pathMatch;
@@ -1023,7 +1023,7 @@ checkLongSave.value;
             e.buffersR[0] = nil;
             protect { h.commandTo(e, \saveBuffer, 0, dir +/+ "free-during-send.wav", 0, 1) } { e.buffersR[0] = right };
             h.freeEngine(e);
-            h.server.sync;
+            h.awaitSync;
             probe = Platform.defaultTempDir +/+ ("strata-buf1-" ++ e.instanceTag ++ "-*-" ++ e.areaState[\files][\wavTag] ++ "-L.wav");
             check.(waitFor.({ probe.pathMatch.isEmpty }) and: { saveReportsAfter.(n).isEmpty },
                 "files: free drains a partially sent preparation without a retired result or float file");

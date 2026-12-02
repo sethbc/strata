@@ -57,7 +57,7 @@ SynthDef(\strataCheckAdditiveNotch, { arg in, out, t_reset = 0, notch = 12000;
         [Peak.ar(sig.abs, reset), Peak.ar(rest.abs, reset)]
     }).flatten));
 }).add;
-server.sync;
+h.awaitSync;
 
 // "additive: its def follows the built-in types in voiceTypeDefs"
 check.(type.notNil and: { type > typeDefs.indexOf(\strataRing) } and: { engine.numVoiceTypes == typeDefs.size },
@@ -76,7 +76,7 @@ if (type.notNil) {
     command.(\setGrainSource, voice, 0);
     command.(\voiceOn, voice, 110.0, 0.3, 0.0, 0.1, 10.0, 1.0);
     setDefaults.value;
-    server.sync;
+    h.awaitSync;
     probe = Synth(\strataCheckAdditiveMeter, [\in, engine.granBuses[voice], \out, bus.index], engine.voiceGroup, \addAfter);
     // the attack (4 s) over
     4.5.wait;
@@ -95,7 +95,7 @@ if (type.notNil) {
                 setDefaults.value;
                 command.(\setVoiceParam, voice, \freq, freq);
                 if (each[1].notNil) { command.(\setVoiceParam, voice, each[1], each[2].asFloat) };
-                server.sync; 0.3.wait;
+                h.awaitSync; 0.3.wait;
                 values = h.measure(probe, bus, 0.6);
                 [0, 1].do({ arg index;
                     var peaks = side.(values, index);
@@ -124,7 +124,7 @@ if (type.notNil) {
             setDefaults.value;
             command.(\setVoiceParam, voice, \freq, freq);
             if (each[1].notNil) { command.(\setVoiceParam, voice, each[1], each[2]) };
-            server.sync; 0.3.wait;
+            h.awaitSync; 0.3.wait;
             values = h.measure(probe, bus, 1.5);
             left = side.(values, 0); right = side.(values, 1);
             if (left.notNil and: { right.notNil } and: { left[3] > 0 } and: { right[3] > 0 }) {
@@ -149,7 +149,7 @@ if (type.notNil) {
         var values, low;
         setDefaults.value;
         command.(\setVoiceParam, voice, \freq, 110.0);
-        server.sync; 2.0.wait;
+        h.awaitSync; 2.0.wait;
         values = h.measure(probe, bus, 6.0);
         low = [0, 1].collect({ arg index; side.(values, index) !? { arg each; [each[1], each[0]] } });
         check.(sounding.(values) and: { low.every({ arg each; each[0] < (each[1] * subsonicCeiling) }) },
@@ -166,7 +166,7 @@ if (type.notNil) {
         command.(\setVoiceParam, voice, \freq, 2000.0);
         command.(\setVoiceParam, voice, \stretch, 1.0);
         command.(\setVoiceParam, voice, \tilt, 0.0);
-        server.sync; 0.5.wait;
+        h.awaitSync; 0.5.wait;
         values = h.measure(probe, bus, 1.0);
         db = [0, 1].collect({ arg index;
             var each = side.(values, index);
@@ -196,10 +196,10 @@ if (type.notNil) {
         command.(\setVoiceParam, voice, \stretch, 1.0);
         command.(\setVoiceParam, voice, \tilt, 0.0);
         command.(\setVoiceParam, voice, \bend, bent);
-        server.sync;
+        h.awaitSync;
         notchProbe = Synth(\strataCheckAdditiveNotch, [\in, engine.granBuses[voice], \out, notchBus.index, \notch, 2000.0 * bent],
             engine.voiceGroup, \addAfter);
-        server.sync; 0.5.wait;
+        h.awaitSync; 0.5.wait;
         values = h.measure(notchProbe, notchBus, 1.0);
         db = [0, 1].collect({ arg index;
             var each = if (values.size == 4) { values.copyRange(index * 2, (index * 2) + 1) };
@@ -210,7 +210,7 @@ if (type.notNil) {
                 db.collect({ arg each; round.(each, 0.1) }), highCeilingDb));
         notchProbe.free;
         command.(\setVoiceParam, voice, \bend, 1.0);
-        server.sync;
+        h.awaitSync;
         notchBus.free;
     }.value;
 
@@ -224,21 +224,21 @@ if (type.notNil) {
             command.(\noteExpression, voice, slot, 1.0, 1.0, 0.0, 0.0, 0.0);
             command.(\noteOn, voice, slot, 64.0 + (index * 3), 330.0 * (index + 1), 1.0, 1.0);
         });
-        server.sync; 0.2.wait;
+        h.awaitSync; 0.2.wait;
         notes = h.noteSynths(voice).select({ arg synth; synth.defName.asSymbol == \strataAdditive });
         nodes = h.synthTree(engine.voiceGroup).count({ arg node; node[\def] == \strataAdditive });
         check.((notes.size == 3) and: { nodes == 4 },
             "additive: three extra notes of a held chord start three synths of its def (% extra notes on it, % on the server with the own note)".format(
                 notes.size, nodes));
         [1, 2, 3].do({ arg slot; command.(\noteOff, voice, slot, 1) });
-        server.sync;
+        h.awaitSync;
         command.(\setNotePool, 0);
     }.value;
 
     probe.free;
     h.stopAllVoices;
     command.(\setVoiceType, voice, voice);
-    server.sync;
+    h.awaitSync;
 };
 bus.free;
 }

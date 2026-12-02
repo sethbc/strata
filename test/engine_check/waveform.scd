@@ -93,13 +93,13 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
     writePerBinFile.(path, rate, binFrames, binValues, prefix);
     command.(\loadBuffer, slot, path, 0.25);
     waitFor.({ engine.bufferFrames[slot] == (binFrames * points) });
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     values = peakBufferValues.(engine, slot);
     points.do({ arg bin; largest = largest.max((values[bin] - binLevel.(bin)).abs) });
     check.((peaksError.(engine, slot) < 0.001) and: { largest < 0.001 },
         "waveform: a load's peaks match a file of known per-bin maxima (short: stored error %, peak buffer error %)".format(
             peaksError.(engine, slot), largest));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(path);
 }.value;
 
@@ -119,7 +119,7 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
     check.(fields.notNil and: { fields[\peaks] == Array.fill(points, "0.125") },
         "waveform: all % bins of a % channel file measure the played pair (first peak %)".format(
             points, channels.size, fields !? { fields[\peaks][0] }));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(path);
 });
 
@@ -128,13 +128,13 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
     var slot = 3, def = \strataCheckPeakFill, peaks, synth, values;
     var fill = {
         synth = Synth(def, [\buf, engine.slotPeakBuffer(slot).bufnum], engine.context.xg);
-        0.05.wait; synth.free; server.sync;
+        0.05.wait; synth.free; h.awaitSync;
     };
     SynthDef(def, { arg buf;
         var phase = Phasor.ar(0, 1, 0, BufFrames.kr(buf));
         BufWr.ar(phase / 64, buf, phase, 1);
     }).add;
-    server.sync;
+    h.awaitSync;
     fill.value;
     engine.readSlotPeaks(slot, points, { peaks = storedPeaks.(engine, slot) });
     waitFor.({ peaks.notNil });
@@ -146,7 +146,7 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
     // of the first 32 bins spread over 64: new bin b covers old bin b div 2, the largest
     check.((0 .. points - 1).every({ arg bin; (peaks[bin] - ((bin div: 2) / points)).abs < 0.0001 }),
         "waveform: a replace take's peaks and an early stop's spread over 64 (early stop: read back %)".format(peaks.keep(4)));
-    server.sync;
+    h.awaitSync;
     values = peakBufferValues.(engine, slot);
     check.((0 .. points - 1).every({ arg bin; (values[bin] - ((bin div: 2) / points)).abs < 0.0001 }),
         "waveform: an early stop's spread reaches the peak buffer too (buffer holds %)".format(values.keep(4)));
@@ -156,7 +156,7 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
     waitFor.({ peaks.notNil });
     check.(((peaks[0] - 0).abs < 0.0001) and: { (peaks[32] - (1 / points)).abs < 0.0001 } and: { (peaks[63] - (2 / points)).abs < 0.0001 },
         "waveform: an early stop's bins all count: each new bin is the largest it covers (read %, %, %)".format(peaks[0], peaks[32], peaks[63]));
-    h.command(\clearBuffer, slot); server.sync;
+    h.command(\clearBuffer, slot); h.awaitSync;
 }.value;
 
 // #313: a slot's overview put on a longer length (a playable recording
@@ -192,7 +192,7 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
     if (File.exists(peaksPath)) { File.delete(peaksPath) };
     command.(\loadBuffer, slot, path, 0);
     waitFor.({ engine.bufferFrames[slot] == (200 * points) });
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     first = readPeaksFile.(peaksPath);
     values = first !? { first[\peaks] } ?? { [] };
     check.(first.notNil
@@ -207,13 +207,13 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
             storedPeaks.(engine, slot).keep(4), values.keep(4)));
     command.(\loadBuffer, slot, path, 0);
     0.1.wait; waitFor.({ engine.bufferFrames[slot] == (200 * points) });
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     second = readPeaksFile.(peaksPath);
     check.(first.notNil and: { second.notNil }
         and: { second[\generation][0].asInteger > first[\generation][0].asInteger },
         "waveform: the peaks file has the format, slot, frames, rate and a rising generation (generations % then %)".format(
             first !? { first[\generation] }, second !? { second[\generation] }));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(path);
 }.value;
 
@@ -227,7 +227,7 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
     check.(unchanged, "waveform: writeSlotPeaks runs its action once the rename ends");
     engine.writeSlotPeaks(slot, 100, { ran = true });
     engine.clearSlot(slot);
-    0.3.wait; server.sync;
+    0.3.wait; h.awaitSync;
     check.(ran.not, "waveform: a slot changed during the write drops writeSlotPeaks' action");
 }.value;
 
@@ -238,7 +238,7 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
     var path = scratchRoot +/+ "waveform-order.wav", slot = 5, peaksPath = engine.peaksPath(slot), found;
     var pollIndex = CronePollRegistry.getPollFromName(\bufferState).index, watcher;
     writePerBinFile.(path, rate, 100, binValues);
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     if (File.exists(peaksPath)) { File.delete(peaksPath) };
     watcher = OSCFunc({ arg msg;
         if ((msg[1] == pollIndex) and: { stateSlot.(msg[2]) == slot } and: { (msg[2].abs % 1000) > 0.01 } and: { found.isNil }) {
@@ -249,7 +249,7 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
     waitFor.({ found.notNil });
     watcher.free;
     check.(found == true, "waveform: the peaks file is in place before the bufferState report (found: %)".format(found));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(path);
 }.value;
 
@@ -260,11 +260,11 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
     if (File.exists(peaksPath)) { File.delete(peaksPath) };
     command.(\loadBuffer, slot, path, 0);
     waitFor.({ engine.bufferFrames[slot] == 4410 });
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     check.(File.exists(peaksPath) and: { peaksPath.beginsWith(scratchRoot) }
         and: { File.exists(home).not or: { File.mtime(home) < loadStart } },
         "waveform: the peaks file lands in the check's settings folder, never in ~/dust (%)".format(peaksPath));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
 }.value;
 
 // Through a .part: a hard link to the old file keeps the old text, which only
@@ -277,13 +277,13 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
     ("ln " ++ peaksPath.shellQuote ++ " " ++ linkPath.shellQuote).systemCmd;
     command.(\loadBuffer, slot, h.monoPath, 0);
     waitFor.({ engine.bufferFrames[slot] == 4410 });
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     kept = File.readAllString(linkPath);
     parts = (dir +/+ "*.peaks.*.part").pathMatch;
     check.((kept == old) and: { File.readAllString(peaksPath) != old } and: { parts.isEmpty },
         "waveform: the peaks file is written through a .part and never left as one (link kept the old text: %, parts left: %)".format(kept == old, parts));
     File.delete(linkPath);
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
 }.value;
 
 // Two registered loads with the same duration: a later length report alone
@@ -432,12 +432,12 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
     writePerBinFile.(path, rate, 100, binValues);
     command.(\loadBuffer, slot, path, 0);
     waitFor.({ engine.bufferFrames[slot] == (100 * points) });
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     before = storedPeaks.(engine, slot).copy;
     command.(\loadBuffer, slot, scratchRoot +/+ "missing.wav", 0);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     command.(\loadBuffer, slot, h.textPath, 0);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     after = storedPeaks.(engine, slot);
     values = peakBufferValues.(engine, slot);
     check.((0 .. points - 1).every({ arg bin; (before[bin] == after[bin]) and: { (values[bin] - before[bin]).abs < 0.0001 } })
@@ -445,7 +445,7 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
         "waveform: a failed load leaves the peaks unchanged (largest % then %)".format(before.maxItem, after.maxItem));
     File.delete(peaksPath);
     command.(\clearBuffer, slot);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     after = storedPeaks.(engine, slot);
     values = peakBufferValues.(engine, slot);
     check.(File.exists(peaksPath).not and: { after.every(_ == 0) } and: { values.every(_ == 0) },
@@ -474,12 +474,12 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
     File.mkdir(peaksPath);
     command.(\loadBuffer, slot, h.monoPath, 0);
     waitFor.({ engine.bufferFrames[slot] == 4410 });
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     check.((engine.bufferFrames[slot] == 4410) and: { h.pollValueNear(\bufferState, (stateBase.(slot) + seconds).neg, 0.011) }
         and: { PathName(peaksPath).isFolder } and: { (dir +/+ "*.peaks.*.part").pathMatch.isEmpty },
         "waveform: a failed peaks write still reports the length (% frames)".format(engine.bufferFrames[slot]));
     ("rmdir " ++ peaksPath.shellQuote).systemCmd;
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
 }.value;
 
 // A failed replacement can leave a readable, same-length sidecar (#1187).
@@ -687,12 +687,12 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
     if (File.exists(engine.peaksPath(slot))) { File.delete(engine.peaksPath(slot)) };
     command.(\loadBuffer, slot, h.stereoPath, 0);
     waitFor.({ engine.bufferFrames[slot] == 11025 });
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     fields = readPeaksFile.(engine.peaksPath(slot));
     check.(fields.notNil and: { fields[\rate] == ["22050"] } and: { fields[\frames] == ["11025"] }
         and: { h.pollValueNear(\bufferState, stateBase.(slot) + 0.5, 0.011) },
         "waveform: a file at another rate writes its own rate, so frames / rate equals the reported seconds (%)".format(fields));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
 }.value;
 
 // A file shorter than 64 frames
@@ -701,7 +701,7 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
     h.writeTestFile(path, rate, 10, [-0.5]);
     command.(\loadBuffer, slot, path, 0);
     waitFor.({ engine.bufferFrames[slot] == 10 });
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     peaks = storedPeaks.(engine, slot);
     check.((h.bufferSample(engine.buffersL[slot], 9) == -0.5) and: { h.bufferSample(engine.buffersR[slot], 9) == -0.5 },
         "waveform: a mono file supplies both played channels");
@@ -710,7 +710,7 @@ check.(engine.peaksPath(2) == (engine.allocSettingsDirectory +/+ "buf3.peaks"),
         and: { peaks.count({ arg each; each > 0 }) == 10 },
         "waveform: a file shorter than 64 frames loads and its peaks fill only the bins its frames reach (% frames, % bins)".format(
             engine.bufferFrames[slot], peaks.count({ arg each; each > 0 })));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(path);
 }.value;
 
@@ -726,11 +726,11 @@ highEngine = startHighEngine.value;
     }, prefix, [1, -1, 1, 1], "WAV", [0, binLevel.(points - 1).neg, 1, 1]);
     h.commandTo(highEngine, \loadBuffer, slot, path, 1.5);
     waitFor.({ highEngine.bufferFrames[slot] == frames }, 20);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     check.((highEngine.bufferFrames[slot] == frames) and: { peaksError.(highEngine, slot) < 0.001 },
         "waveform: a load's peaks match a file of known per-bin maxima (long, from a start: % frames, error %)".format(
             highEngine.bufferFrames[slot], peaksError.(highEngine, slot)));
-    h.commandTo(highEngine, \clearBuffer, slot); server.sync;
+    h.commandTo(highEngine, \clearBuffer, slot); h.awaitSync;
     File.delete(path);
 }.value;
 
@@ -755,7 +755,7 @@ highEngine = startHighEngine.value;
             and: { saveReports.(highEngine).copyToEnd(reports) == [[slot, false]] };
         savedFile = if (saved) { SoundFile.openRead(savePath) };
         count = savedFile !? { arg each; var value = each.numFrames; each.close; value } ? 0;
-        h.commandTo(highEngine, \clearBuffer, slot); server.sync;
+        h.commandTo(highEngine, \clearBuffer, slot); h.awaitSync;
         if (File.exists(savePath)) { File.delete(savePath) };
         times.add(Main.elapsedTime - roundStart);
         if (loaded.not or: { saved.not } or: { count != frames }) { failed.add(round) };

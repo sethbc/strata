@@ -33,14 +33,14 @@ var checkSourceGrains = { arg voice, slot;
     var grainKey = engine.grainKey(voice), privateBus = Bus.audio(server, 2), peakBus = Bus.control(server, 2);
     var group = Group.after(engine.processGroup), path = scratchRoot +/+ "source-grains.wav";
     var tone, probe, peaks, file, frames = server.sampleRate.asInteger;
-    var toPrivate = { engine.synths[grainKey].set(\out, privateBus.index); server.sync };
+    var toPrivate = { engine.synths[grainKey].set(\out, privateBus.index); h.awaitSync };
     var toMain = { engine.synths[grainKey].set(\out, engine.voicePathBus(voice, engine.grainSource[voice]).index) };
 
     grainDefs.do({ arg name;
         check.(controlFeedsAUGen.(name, \pan), "% has a pan control that reaches a UGen".format(name));
     });
     // the synth source's grain synth never pans again (the voice synth does)
-    command.(\setVoiceParam, voice, \pan, -1.0); server.sync;
+    command.(\setVoiceParam, voice, \pan, -1.0); h.awaitSync;
     check.((getControl.(engine.synths[engine.voiceKey(voice)], \pan) == -1) and: { getControl.(engine.synths[grainKey], \pan) == 0 },
         "a synth-sourced voice's pan reaches its voice synth, never its grain synth");
 
@@ -59,11 +59,11 @@ var checkSourceGrains = { arg voice, slot;
     [[slot + 1, "a buffer"], [engine.numBuffers + 1, "an input"]].do({ arg pair;
         var label = pair[1];
         command.(\setVoiceParam, voice, \pan, -1.0);
-        command.(\setGrainSource, voice, pair[0]); server.sync;
+        command.(\setGrainSource, voice, pair[0]); h.awaitSync;
         toPrivate.value;
         check.(getControl.(engine.synths[grainKey], \pan) == -1, "%-sourced voice's grain synth starts at the voice's pan".format(label));
         [[-1.0, [true, false]], [1.0, [false, true]], [0.0, [true, true]]].do({ arg panCase;
-            command.(\setVoiceParam, voice, \pan, panCase[0]); server.sync;
+            command.(\setVoiceParam, voice, \pan, panCase[0]); h.awaitSync;
             peaks = measure.(probe, peakBus, 0.3);
             check.((peaks.size == 2) and: { [0, 1].every({ arg channel;
                     if (panCase[1][channel]) { peaks[channel] > 0.01 } { peaks[channel] < 0.001 } }) },
@@ -72,10 +72,10 @@ var checkSourceGrains = { arg voice, slot;
         });
         // triggered grain mode
         command.(\setGrainParam, voice, \grainMode, 1);
-        0.5.wait; server.sync;                 // the grains in flight have ended
+        0.5.wait; h.awaitSync;                 // the grains in flight have ended
         peaks = measure.(probe, peakBus, 0.3);
         check.(peaks.sum < 0.001, "%-sourced voice in triggered mode is silent without a trigger (peaks %)".format(label, peaks));
-        probe.set(\t_reset, 1); server.sync;
+        probe.set(\t_reset, 1); h.awaitSync;
         command.(\retrigger, voice, 1.0);
         0.3.wait;
         peaks = readBus.(peakBus);
@@ -91,7 +91,7 @@ var checkSourceGrains = { arg voice, slot;
     // rate 2, at 96 kHz (GrainBuf reads two frames per sample there: a limit
     // that left out the buffer's rate scale would read past the end), and
     // with a region shorter than a grain. [file rate, seconds, grain size, rate]
-    command.(\setGrainSource, voice, slot + 1); server.sync;
+    command.(\setGrainSource, voice, slot + 1); h.awaitSync;
     toPrivate.value;
     [[server.sampleRate, 0.25, 0.2, 1], [22050, 0.25, 0.2, 2], [96000, 0.25, 0.2, 1], [server.sampleRate, 0.05, 0.2, 1]].do({ arg grainCase;
         var validFrames;
@@ -105,7 +105,7 @@ var checkSourceGrains = { arg voice, slot;
         command.(\setGrainParam, voice, \bufRate, grainCase[3]);
         command.(\setGrainParam, voice, \bufPos, 0.9);
         command.(\setGrainParam, voice, \bufScan, 0.5);
-        server.sync; 0.3.wait;                 // grains started before the fill have ended
+        h.awaitSync; 0.3.wait;                 // grains started before the fill have ended
         peaks = measure.(probe, peakBus, 0.6);
         check.((peaks.size == 2) and: { peaks.maxItem < 0.001 },
             "grains never read past the valid region (% s at % Hz, grain % s, rate %; peaks %)".format(
@@ -117,7 +117,7 @@ var checkSourceGrains = { arg voice, slot;
     command.(\clearBuffer, slot);
     command.(\setGrainSource, voice, 0);
     tone.free; group.free;
-    2.5.wait; server.sync;
+    2.5.wait; h.awaitSync;
     privateBus.free; peakBus.free;
     File.delete(path);
 };
@@ -156,7 +156,7 @@ var loadNoteSlot = {
     file.close;
     command.(\loadBuffer, noteSlot, notePath, 0);
     h.waitFor({ engine.bufferFrames[noteSlot] == rate }, 3);
-    server.sync;
+    h.awaitSync;
 };
 // The largest |a - scale x b x (1 + accent)| and the largest |b| since
 // t_reset (accent: the engine's own voiceAccent, fired by t_accent at
@@ -173,7 +173,7 @@ var addNoteDiff = {
         Out.kr(out, 4.collect({ arg index;
             A2K.kr(Peak.ar(x * (elapsed >= windows[2 * index]) * (elapsed < windows[(2 * index) + 1]), reset)) }));
     }).add;
-    server.sync;
+    h.awaitSync;
 };
 // [difference, level] of a pair started in one bundle: defName with argsA
 // on outA, with argsB on outB, measured 0.3 s after the start for 0.5 s
@@ -183,9 +183,9 @@ var notePair = { arg defName, argsA, argsB, scale = 1, defNameB;
     diff = Synth(\strataCheckNoteDiff, [\a, outA, \b, outB, \out, peaks, \scale, scale], group, \addToTail);
     server.makeBundle(nil, { [[defName, argsA.(outA)], [defNameB ? defName, argsB.(outB)]].do({ arg each;
         Synth(each[0], each[1], group, \addToHead) }) });
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     result = measure.(diff, peaks, 0.5);
-    group.free; server.sync;
+    group.free; h.awaitSync;
     [outA, outB, peaks].do(_.free);
     result
 };
@@ -274,7 +274,7 @@ var checkNoteAccent = {
         Synth(\strataCheckNoteGrainWindows, [\in, bus, \out, windows.index + (4 * index)], group, \addToTail) });
     trackers.do(_.setn(\windows, [0.004, 0.012, 0.5, 0.8, 0, 0, 0, 0]));
     server.makeBundle(nil, { synths = [outA, outB].collect({ arg bus; Synth(\strataGrainBuf, noteBufArgs.(bus), group, \addToHead) }) });
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     server.makeBundle(0.2, {
         synths[0].set(\velocity, 1, \t_accent, 1);
         diff.set(\velocity, 1, \t_accent, 1, \t_reset, 1);
@@ -282,13 +282,13 @@ var checkNoteAccent = {
     });
     0.2.wait; 0.45.wait;
     model = h.readBus(peaks);
-    0.4.wait; server.sync;
+    0.4.wait; h.awaitSync;
     levels = h.readBus(windows).clump(4);
     check.(pairMatches.(model, 1e-5) and: { (levels[0][0] / levels[1][0].max(1e-9)).inclusivelyBetween(1.7, 2.0) }
         and: { (levels[0][1] - levels[1][1]).abs < (levels[1][1] * 1e-6) } and: { levels[1][1] > 0.01 },
         "grains: t_accent at velocity 1 doubles a grain synth's level for the accent's length (against its twin times 1 + the accent over 0.45 s: [difference, level] %; level over the twin's at 4-12 ms %; peaks 0.5-0.8 s after %, %)".format(
             showPair.(model), (levels[0][0] / levels[1][0].max(1e-9)).round(0.001), levels[0][1].round(0.0001), levels[1][1].round(0.0001)));
-    group.free; server.sync;
+    group.free; h.awaitSync;
     [outA, outB, peaks, windows].do(_.free);
 };
 
@@ -306,7 +306,7 @@ var checkNotePark = {
     tracker = Synth(\strataCheckNoteGrainWindows, [\in, outA, \out, windows.index], group, \addToTail);
     tracker.setn(\windows, [0.3 + release + 0.05, unpark, 0, 0, 0, 0, 0, 0]);
     server.makeBundle(nil, { synths = [outA, outB].collect({ arg bus; Synth(\strataGrainBuf, noteBufArgs.(bus, [\bufScan, 0.5]), group, \addToHead) }) });
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     server.makeBundle(0.2, { tracker.set(\t_reset, 1) });
     server.makeBundle(0.2 + 0.3, { synths[0].set(\noteGate, 0) });
     server.makeBundle(0.2 + unpark, { synths[0].set(\noteGate, 1) });
@@ -319,7 +319,7 @@ var checkNotePark = {
     check.((silent < 1e-4) and: { there } and: { pairMatches.(after) },
         "grains: noteGate parks a grain synth and its scan keeps running (parked: peak % after its % s release, both nodes there %; unparked, against its twin: [difference, level] %)".format(
             silent, release, there, showPair.(after)));
-    group.free; server.sync;
+    group.free; h.awaitSync;
     [outA, outB, peaks, windows].do(_.free);
 };
 
@@ -402,11 +402,11 @@ var checkWindowBank = {
         Out.kr(out, engine.windowPick((windowBank: windowBank, windowShape: windowShape, windowSkew: windowSkew, envBuf: envBuf)));
     }).add;
     pickBus = Bus.control(server, 1);
-    server.sync;
+    h.awaitSync;
     pickSynth = Synth(\strataCheckWindowPick, [\out, pickBus, \windowBank, first], engine.processGroup, \addToTail);
     readPick = { arg shape, skew, envBuf;
         pickSynth.set(\windowShape, shape, \windowSkew, skew, \envBuf, envBuf);
-        server.sync; 0.05.wait;
+        h.awaitSync; 0.05.wait;
         readBus.(pickBus).first
     };
     // [shape, skew, envBuf, the envelope number wanted]
@@ -429,7 +429,7 @@ var checkWindowBank = {
     kept = [engine.grainControls[0][\windowBank], engine.grainControls[0][\envBuf]];
     command.(\setGrainParam, 0, \windowBank, 3);
     command.(\setGrainParam, 0, \envBuf, 3);
-    server.sync;
+    h.awaitSync;
     refused = [getControl.(engine.synths[\grain0], \windowBank), getControl.(engine.synths[\grain0], \envBuf),
         engine.grainControls[0][\windowBank], engine.grainControls[0][\envBuf]];
     check.(refused == ([first, -1] ++ kept),
@@ -443,14 +443,14 @@ var checkWindowBank = {
         engine.synths[\grain1].set(\out, out.index);
         levels = [0.42, 0.57, 0.72].collect({ arg shape;
             command.(\setGrainParam, 1, \windowShape, shape);
-            server.sync; 0.2.wait;
+            h.awaitSync; 0.2.wait;
             measure.(probe, peakBus, 0.3).sum
         });
         command.(\setGrainParam, 1, \windowShape, 0.57);
         engine.synths[\grain1].set(\out, engine.voicePathBus(1, engine.grainSource[1]).index);
         check.(levels.every({ arg level; level > 0.01 }),
             "grains: windowShape 0.42, 0.57 and 0.72 each sound (peaks %)".format(levels.round(0.0001)));
-        group.free; server.sync;
+        group.free; h.awaitSync;
         [out, peakBus].do(_.free);
     }.value;
 
@@ -461,26 +461,26 @@ var checkWindowBank = {
     SynthDef(\strataCheckWindowTrace, { arg in, buf;
         RecordBuf.ar(In.ar(in, 2)[0], buf, loop: 0, doneAction: 2);
     }).add;
-    server.sync;
+    h.awaitSync;
     [[0, -1, 0], [1, 1, (shapes * skews) - 1]].do({ arg corner;
         var ringFrames = (2 * server.sampleRate).asInteger, grainSamples = (0.5 * server.sampleRate).floor.asInteger;
         var ringL = Buffer.alloc(server, ringFrames, 1), ringR = Buffer.alloc(server, ringFrames, 1);
         var phase = Bus.control(server, 1), out = Bus.audio(server, 2), record = Buffer.alloc(server, grainSamples + 64, 1);
         var group = Group.after(engine.processGroup), grain, condition = Condition(false), trace, table = tables[corner[2]], error;
-        server.sync;
+        h.awaitSync;
         [ringL, ringR].do({ arg buffer; buffer.fill(0, ringFrames, 1.0) });
         phase.set(ringFrames div: 2);
-        server.sync;
+        h.awaitSync;
         grain = Synth(\strataGrainRing, [\out, out, \bufL, ringL, \bufR, ringR, \phaseBus, phase, \grainMode, 1,
             \grainSize, 0.5, \posSpread, 0, \panSpread, 0, \rateLevel, 0, \pan, 0, \windowBank, first,
             \windowShape, corner[0], \windowSkew, corner[1],
             \fastModIn, engine.areaState[\modulation][\silentFastModBus].index], group, \addToHead);
-        server.sync; 0.3.wait;                 // past the grain synth's own attack
+        h.awaitSync; 0.3.wait;                 // past the grain synth's own attack
         server.makeBundle(nil, {
             grain.set(\t_trig, 1);
             Synth(\strataCheckWindowTrace, [\in, out, \buf, record], group, \addToTail);
         });
-        0.7.wait; server.sync;
+        0.7.wait; h.awaitSync;
         record.loadToFloatArray(action: { arg array; trace = array; condition.test = true; condition.signal });
         awaitReply.(condition);
         error = (table.notNil and: { trace.notNil }).if({ [0, 1, 2].collect({ arg offset;
@@ -495,7 +495,7 @@ var checkWindowBank = {
         check.(error.notNil and: { error[1] > 0.1 } and: { error[0] < 1e-3 },
             "grains: at shape % / skew % a long grain on a DC ring traces that table within 1e-3 ([largest difference, gain] %)".format(
                 corner[0], corner[1], error));
-        group.free; server.sync;
+        group.free; h.awaitSync;
         [ringL, ringR, phase, out, record].do(_.free);
     });
 };
@@ -573,7 +573,7 @@ command.(\setGrainSource, 5, 0);
 // setGrainSource on a stopped voice only records the source
 before = synthNames.(context.xg).size;
 command.(\setGrainSource, 6, 4);
-server.sync;
+h.awaitSync;
 check.(synthNames.(context.xg).size == before and: { engine.grainSource[6] == 4 },
     "setGrainSource on a stopped voice records the source and creates no nodes");
 
@@ -595,13 +595,13 @@ check.((engine.synths[\grain0].defName == \strataGrainRing)
 
 command.(\setGrainParam, 0, \pitchShift, 2.0);
 command.(\setGrainParam, 0, \posSpread, 0.7);
-server.sync;
+h.awaitSync;
 check.(getControl.(engine.synths[\grain0], \pitchShift) == 2.0, "setGrainParam pitchShift reaches the grain synth");
 
 // Grain mode: 0 = continuous (Impulse), 1 = triggered (one grain per t_trig)
 check.(getControl.(engine.synths[\grain0], \grainMode) == 0, "grain synths start continuous");
 command.(\setGrainParam, 0, \grainMode, 1);
-server.sync;
+h.awaitSync;
 check.(getControl.(engine.synths[\grain0], \grainMode) == 1, "setGrainParam grainMode reaches the grain synth");
 command.(\setGrainParam, 0, \grainMode, 0);
 
@@ -631,16 +631,16 @@ readPeak = {
     awaitReply.(condition);
     value
 };
-server.sync;
+h.awaitSync;
 0.1.wait;                                  // let the grains reach the private bus
 continuousPeak = readPeak.value;
 check.(continuousPeak > 0.01, "a running synth voice's continuous grains sound (peak %)".format(continuousPeak));
 command.(\setGrainParam, 0, \grainMode, 1);
-0.5.wait; server.sync;                     // the grains in flight have ended
+0.5.wait; h.awaitSync;                     // the grains in flight have ended
 untriggeredPeak = readPeak.value;
 check.(untriggeredPeak < 0.001,
     "a triggered-mode synth voice is silent without a trigger (peak %)".format(untriggeredPeak));
-probe.set(\t_reset, 1); server.sync;
+probe.set(\t_reset, 1); h.awaitSync;
 command.(\retrigger, 0, 1.0);
 0.3.wait;
 triggeredPeak = {
@@ -652,9 +652,9 @@ triggeredPeak = {
 check.(triggeredPeak > 0.01, "a retrigger fires a grain in triggered mode (peak %)".format(triggeredPeak));
 command.(\setGrainParam, 0, \grainMode, 0);
 engine.synths[\grain0].set(\out, engine.voicePathBus(0, 0).index);
-server.sync;
+h.awaitSync;
 probe.free; peakBus.free; triggeredBus.free;
-server.sync;
+h.awaitSync;
 checkSourceGrains.(1, 2);
 
 // A flood of retriggers (200 in 0.5 s, as a MIDI flood could send) on a
@@ -670,19 +670,19 @@ checkSourceGrains.(1, 2);
     var probe, one, many;
     writeTestFile.(path, server.sampleRate, (2 * server.sampleRate).asInteger, [1.0, 1.0]);
     command.(\loadBuffer, slot, path, 0); h.awaitLoad(slot);
-    command.(\setGrainSource, voice, slot + 1); server.sync;
+    command.(\setGrainSource, voice, slot + 1); h.awaitSync;
     [[\grainMode, 1], [\grainSize, 0.5], [\posSpread, 0], [\panSpread, 0], [\panJitter, 0], [\sizeJitter, 0], [\bufRate, 1]]
         .do({ arg pair; command.(\setGrainParam, voice, *pair) });
-    server.sync;
+    h.awaitSync;
     engine.synths[engine.grainKey(voice)].set(\out, privateBus.index, \envBuf, rectEnv.bufnum);
     probe = Synth(\strataCheckChannelPeaks, [\in, privateBus, \out, bus], group);
-    server.sync; 0.6.wait;                 // past the grain synth's attack, no grain in flight
-    probe.set(\t_reset, 1); server.sync;
+    h.awaitSync; 0.6.wait;                 // past the grain synth's attack, no grain in flight
+    probe.set(\t_reset, 1); h.awaitSync;
     command.(\retrigger, voice, 1.0);
     0.3.wait;
     one = readBus.(bus)[1];
     0.4.wait;                              // that grain has ended
-    probe.set(\t_reset, 1); server.sync;
+    probe.set(\t_reset, 1); h.awaitSync;
     // timestamped, so the server takes one every 2.5 ms (each in a block of
     // its own) whatever sclang's timing
     200.do({ arg index; server.makeBundle(0.2 + (index * 0.0025), { command.(\retrigger, voice, 1.0) }) });
@@ -695,8 +695,8 @@ checkSourceGrains.(1, 2);
         .do({ arg pair; command.(\setGrainParam, voice, *pair) });
     engine.synths[engine.grainKey(voice)].set(\out, engine.voicePathBus(voice, engine.grainSource[voice]).index);
     command.(\setGrainSource, voice, 0);
-    server.sync;
-    probe.free; group.free; server.sync;
+    h.awaitSync;
+    probe.free; group.free; h.awaitSync;
     [privateBus, bus, rectEnv].do(_.free);
     command.(\clearBuffer, slot);
     File.delete(path);

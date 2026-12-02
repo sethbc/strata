@@ -110,7 +110,7 @@ runCases = { arg cases, seconds;
         resultBus: Bus.control(server, numWindows * fields), stepBuses: List.new) });
     var results;
     made.do({ arg each; each[\resultBus].setAll(0) });
-    server.sync;
+    h.awaitSync;
     server.makeBundle(nil, {
         cases.do({ arg case, index;
             var each = made[index], node;
@@ -137,14 +137,14 @@ runCases = { arg cases, seconds;
     });
     awaitReply.(condition, (seconds * 10) + 10);
     results = made.collect({ arg each; readBus.(each[\resultBus]) });
-    group.free; server.sync;
+    group.free; h.awaitSync;
     made.do({ arg each, index;
         if (cases[index][\inputFrom].isNil) { each[\inBus].free };
         [each[\outBus], each[\resultBus]].do(_.free);
         each[\stepBuses].do(_.free);
         each[\line].do(_.free);
     });
-    silent.free; server.sync;
+    silent.free; h.awaitSync;
     results
 };
 
@@ -426,10 +426,10 @@ checkFreezeCommand = {
     var controls = { engine.areaState[\effects][\controls][\delay] };
     var node = engine.synths[\delay], set, released, lifted, again;
     command.(\setDelayFreeze, 1);
-    server.sync;
+    h.awaitSync;
     set = [getControl.(node, \frozen), controls.value[\frozen]];
     command.(\setDelayFreeze, 0);
-    server.sync;
+    h.awaitSync;
     released = [getControl.(node, \frozen), controls.value[\frozen]];
     check.((set == [1, 1]) and: { released == [0, 0] },
         "delay: setDelayFreeze sets the node's frozen and keeps it (1: node, kept %; 0: %)".format(set, released));
@@ -437,17 +437,17 @@ checkFreezeCommand = {
     // bypassed and lifted in one tick: inside the fade, the same node
     command.(\setBypass, 0, 1);
     command.(\setBypass, 0, 0);
-    server.sync;
+    h.awaitSync;
     lifted = [engine.synths[\delay] === node, engine.synths[\delay] !? { arg synth; getControl.(synth, \frozen) }, controls.value[\frozen]];
     command.(\setBypass, 0, 1);
     // past the fade (bypassFadeTime, 51 ms): freed
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     again = [controls.value[\frozen], engine.synths[\delay].isNil];
     command.(\setDelayFreeze, 0);
-    server.sync;
+    h.awaitSync;
     again = again ++ [controls.value[\frozen]];
     command.(\setBypass, 0, 0);
-    server.sync;
+    h.awaitSync;
     again = again ++ [engine.synths[\delay] !? { arg synth; getControl.(synth, \frozen) }];
     check.((lifted == [true, 1, 1]) and: { again == [0, true, 0, 0] },
         "delay: frozen is kept through a bypass's fade and a lift inside it (same node, the node's and kept %), and dropped once the bypass frees the node (kept, no node, kept after a release, lifted: %)".format(
@@ -471,11 +471,11 @@ checkLiftAfterFreedFreeze = {
         if (when == \beforeBypass) { command.(\setDelayFreeze, 1) };
         command.(\setBypass, 0, 1);
         // past the fade (bypassFadeTime, 51 ms): freed
-        0.1.wait; server.sync;
+        0.1.wait; h.awaitSync;
         if (when == \whileFreed) { command.(\setDelayFreeze, 1) };
         freedKept = engine.areaState[\effects][\controls][\delay][\frozen];
         command.(\setBypass, 0, 0);
-        server.sync;
+        h.awaitSync;
         node = engine.synths[\delay];
         frozen = getControl.(node, \frozen);
         kept = engine.areaState[\effects][\controls][\delay][\frozen];
@@ -484,15 +484,15 @@ checkLiftAfterFreedFreeze = {
             Synth(\strataCheckDelayWindows, [\in, engine.delayBus, \ref, silent, \out, resultBus, \seconds, 0.3,
                 \windows, [0.02, time - 0.03, time + 0.05, 0.28] ++ (0 ! 12)], node, \addAfter);
         });
-        0.35.wait; server.sync;
+        0.35.wait; h.awaitSync;
         values = readBus.(resultBus);
-        tone.free; server.sync;
+        tone.free; h.awaitSync;
         [resultBus, silent].do(_.free);
         results.add([when, freedKept, kept, frozen, windowField.(values, 0, 4).round(0.0001), windowField.(values, 1, 4).round(0.0001)]);
     });
     command.(\setDelayFreeze, 0);
     command.(\setDelay, 0.375, 0.4, 0.0, 0);
-    server.sync;
+    h.awaitSync;
     check.(results.every({ arg each; (each[1] == 0) and: { each[2] == 0 } and: { each[3] == 0 }
             and: { each[4] < 0.001 } and: { each[5] > 0.1 } }),
         "delay: a bypass lifted with frozen kept starts the delay unfrozen at its kept time (when the freeze came, kept once freed, kept and the node's frozen after the lift, the return's peak before and after % s: %)".format(
@@ -504,7 +504,7 @@ checkLiftAfterFreedFreeze = {
 checkIgnoredValues = {
     var lines = List.new, node = engine.synths[\delay], after;
     withIgnoredLines.(lines, { [2, -1].do({ arg value; command.(\setDelayFreeze, value) }) });
-    server.sync;
+    h.awaitSync;
     after = [getControl.(node, \frozen), engine.areaState[\effects][\controls][\delay][\frozen]];
     check.((lines.size == 2) and: { after == [0, 0] },
         "delay: setDelayFreeze of 2 or -1 is ignored with one line each (lines %, node and kept %)".format(lines.asArray, after));
@@ -518,10 +518,10 @@ checkClearCommand = {
     running = capture.value;
     command.(\setBypass, 0, 1);
     fading = capture.value;
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     freed = capture.value;
     command.(\setBypass, 0, 0);
-    server.sync;
+    h.awaitSync;
     check.(running.any({ arg msg; (msg[0] == 15) and: { msg[1] == node.nodeID } and: { msg.indexOf(\t_clear).notNil }
             and: { msg[msg.indexOf(\t_clear) + 1] == 1 } })
         and: { fading.isEmpty } and: { freed.isEmpty } and: { engine.areaState[\effects][\controls][\delay][\t_clear].isNil },
@@ -532,7 +532,7 @@ checkClearCommand = {
 // A fresh engine's delay is unfrozen, the node and the kept value
 checkFreshEngine = {
     var fresh = h.startEngine(()), values;
-    server.sync;
+    h.awaitSync;
     contextChannels = (fresh.context.in_b ++ [fresh.context.out_b]).sum({ arg bus; bus.numChannels });
     values = [fresh.synths[\delay] !? { arg synth; getControl.(synth, \frozen) },
         fresh.areaState[\effects][\controls][\delay][\frozen]];
@@ -556,7 +556,7 @@ guarded.("a fresh engine", checkFreshEngine);
 try { command.(\setDelayFreeze, 0) } { };
 command.(\setBypass, 0, 0);
 command.(\setDelay, 0.375, 0.4, 0.0, 0);
-server.sync;
+h.awaitSync;
 check.(audioChannelsHeld.value == (audioChannelsAtStart + contextChannels),
     "delay: the area leaves no audio bus allocated but the fresh engine's context (#807; % channels held at its start, % at its end, % the context's)".format(
         audioChannelsAtStart, audioChannelsHeld.value, contextChannels));
