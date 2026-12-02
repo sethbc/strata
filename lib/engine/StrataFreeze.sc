@@ -494,6 +494,10 @@
         var starts = areaState[\freeze][\writerStarts], key = this.ringWriterKeys[voice];
         var writer = entry[\writer], live, each, candidate, ids;
         if (this.pastStop or: { starts[voice] !== entry }) { ^this };
+        // a first writer lost at the start is the start's check's until it
+        // has answered (#1396): it starts the writer again under its own id,
+        // so a judgment now would forget the writer the check revives
+        if (this.startCheckPending) { ^this };
         if (this.serverAnswers.not) { ^this };
         if (this.pastStop or: { starts[voice] !== entry }) { ^this };
         ids = this.writerNodeIDs;
