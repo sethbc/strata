@@ -391,14 +391,14 @@
             if (decoded > 0) {
                 chunk = this.playedLoadChunk(chunk, channels, decoded);
                 peaks[bin] = peaks[bin].max(chunk.peak.min(1.0));
-                if (snapshot.notNil and: { snapshot.writeData(chunk) == false }) {
+                if (snapshot.notNil and: { this.writeLoadSnapshot(snapshot, chunk, decoded).not }) {
                     Error("cannot write load snapshot").throw;
                 };
             };
             done = done + decoded;
             if ((decoded < wanted) and: { done < frames }) {
                 if ((frames - done) > loadShortfallFrames) { ^false };
-                if (snapshot.notNil and: { snapshot.writeData(Signal.newClear((frames - done) * snapshot.numChannels)) == false }) {
+                if (snapshot.notNil and: { this.writeLoadSnapshot(snapshot, Signal.newClear((frames - done) * snapshot[\files].size), frames - done).not }) {
                     Error("cannot finish load snapshot").throw;
                 };
                 ^true
@@ -421,6 +421,19 @@
         stereo.putEach((0, 2 .. stereo.size - 2), chunk.at((0, channels .. last)));
         stereo.putEach((1, 3 .. stereo.size - 1), chunk.at((1, channels + 1 .. last + 1)));
         ^stereo
+    }
+
+    // One played chunk of `frames` frames (playedLoadChunk's: mono, or
+    // stereo interleaved) written to a load's snapshot (openLoadSnapshot):
+    // a mono chunk to its one file, a stereo one split into its two mono
+    // files (#1388) by copySeries, a C primitive that copies every second
+    // sample into a new Signal (no index Array, no function per sample).
+    // false when a write fails
+    writeLoadSnapshot { arg snapshot, chunk, frames;
+        var files = snapshot[\files], last = (frames * 2) - 1;
+        if (files.size < 2) { ^files[0].writeData(chunk) != false };
+        ^(files[0].writeData(chunk.copySeries(0, 2, last - 1)) != false)
+            and: { files[1].writeData(chunk.copySeries(1, 3, last)) != false }
     }
 
     // The first frame after a load's bin (integers, so every frame is in
