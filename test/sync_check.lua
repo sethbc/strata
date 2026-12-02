@@ -169,10 +169,15 @@ local function names_no_global(sanitized, start, finish)
   return is_key and innermost_open_bracket(sanitized, start) == "{" or false
 end
 
+-- The one file that may read engine.commands (#1391: the engine gate wraps
+-- each entry's func of norns' table, so every engine.<name>(...) call site
+-- stays as it is and is checked as one)
+sync_check.COMMANDS_READER = "lib/engine_gate.lua"
+
 -- Every use of the global `engine` that is not an engine.<name>(...) call,
--- engine.name, a table key or parameter named engine, or #engine:
--- { line = n, text = description }
-function sync_check.lua_reference_problems(lua_source)
+-- engine.name, a table key or parameter named engine, or #engine (and, in
+-- COMMANDS_READER, a read of engine.commands): { line = n, text = description }
+function sync_check.lua_reference_problems(lua_source, path)
   local sanitized = sanitize_lua(lua_source)
   local problems = {}
   local function problem(offset, text)
@@ -188,7 +193,7 @@ function sync_check.lua_reference_problems(lua_source)
       local name, rest = after:match("^%s*%.%s*([%a_][%w_]*)()")
       if name then
         local follows = after:sub(rest):match("^%s*(.?)")
-        if follows ~= "(" and name ~= "name" then
+        if follows ~= "(" and name ~= "name" and not (name == "commands" and path == sync_check.COMMANDS_READER) then
           problem(start, "engine." .. name .. " is used without a call, so the check cannot see its arguments")
         end
       elseif after:match("^%s*%[") then
@@ -234,7 +239,7 @@ function sync_check.check_sources(lua_sources, sc_source, pending)
   end
 
   for _, source in ipairs(lua_sources) do
-    for _, reference in ipairs(sync_check.lua_reference_problems(source.text)) do
+    for _, reference in ipairs(sync_check.lua_reference_problems(source.text, source.path)) do
       table.insert(problems, string.format("%s:%d %s", source.path, reference.line, reference.text))
     end
 

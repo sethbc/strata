@@ -615,9 +615,9 @@ return function(S)
   -- so the switch's sync is still sent. A start runs them bare, inside its
   -- own rollback (#382), so a raise there undoes the start and is raised
   local grain_restart_errors = {}
-  local function run_grain_restart_hooks(voice_idx, reason)
+  local function run_grain_restart_hooks(voice_idx, reason, contained)
     for index, hook in ipairs(S.registry.grain_restart) do
-      if reason == "start" then
+      if reason == "start" and not contained then
         hook(voice_idx, reason)
       else
         S.lib.ui_frame.contained_call(grain_restart_errors, index, "grain restart hook", hook, voice_idx, reason)
@@ -808,6 +808,17 @@ return function(S)
     resend_modulated_voice_params(voice_idx)
   end
 
+  -- A start's voiceOn (start_voice's and resend_voice's), with value(key,
+  -- stored) and stored(key) the start's. A type without pan (sub) plays it
+  -- at 0, its hidden pan unsent (ruling 20)
+  local function send_voice_on(voice_idx, value, stored)
+    local pan = S.lib.voices.is_synth_key(voice_idx, "pan") and value("pan", stored("pan")) or 0
+    engine.voiceOn(voice_idx - 1, value("freq", stored("freq")), value("amp", stored("amp")),
+      pan, value("grain_size", stored("grain_size")),
+      value("grain_density", stored("grain_density")) * engine_param_value("master_density"),
+      value("grain_pitch", stored("grain_pitch")))
+  end
+
   -- Start a stopped voice and mark it running, redrawing nothing:
   -- toggle_voice redraws after it, and a pattern step once for all the
   -- voices it starts (#527). A voice outside 1..NUM_VOICES, or one already
@@ -842,12 +853,7 @@ return function(S)
     M.send_grain_source(voice_idx)
     M.send_voice_type(voice_idx)
     send_parts(voice_idx, parts, "kept", carried)
-    -- a type without pan (sub) plays it at 0, its hidden pan unsent (ruling 20)
-    local pan = S.lib.voices.is_synth_key(voice_idx, "pan") and value("pan", stored("pan")) or 0
-    engine.voiceOn(voice_idx - 1, value("freq", stored("freq")), value("amp", stored("amp")),
-      pan, value("grain_size", stored("grain_size")),
-      value("grain_density", stored("grain_density")) * engine_param_value("master_density"),
-      value("grain_pitch", stored("grain_pitch")))
+    send_voice_on(voice_idx, value, stored)
     local started, start_error = xpcall(function()
       -- voiceOn built the synths for the source the engine has recorded
       run_grain_restart_hooks(voice_idx, "start")
@@ -864,6 +870,39 @@ return function(S)
     -- them), or sent last when a hook changed one meanwhile
     resend_modulated_voice_params(voice_idx, carried)
     if not (options and options.retrigger_follows) then tell_voice_hit(voice_idx, 1, "start", 1) end
+  end
+
+  -- #1391: the engine gate's repair of a voice the engine missed commands
+  -- of. A running voice gets a start's whole set again, in a start's
+  -- order (the source, the type, the kept values, voiceOn, which re-gates
+  -- and never stacks, the grain restart hooks as at a start, contained,
+  -- the voice-level values, the modulated params), and stays running; no
+  -- hit is told. A stopped voice gets voiceOff (its stop hooks run), then
+  -- its source, type and kept values
+  function M.resend_voice(voice_idx)
+    if not valid_voice(voice_idx) then return end
+    local voice = S.voices[voice_idx]
+    local parts = S.lib.params_setup.voice_engine_parts(voice_idx)
+    if not voice.active then
+      engine.voiceOff(voice_idx - 1)
+      run_voice_stop_hooks(voice_idx)
+      forget_sent_voice_values(voice_idx)
+      M.send_grain_source(voice_idx)
+      M.send_voice_type(voice_idx)
+      send_parts(voice_idx, parts, "kept", {})
+      return
+    end
+    local carried = {}
+    local function value(key, stored) return part_value(carried, voice_idx, key, stored) end
+    local function stored(key) return voice.values[key] end
+    forget_sent_voice_values(voice_idx)
+    M.send_grain_source(voice_idx)
+    M.send_voice_type(voice_idx)
+    send_parts(voice_idx, parts, "kept", carried)
+    send_voice_on(voice_idx, value, stored)
+    run_grain_restart_hooks(voice_idx, "start", true)
+    send_parts(voice_idx, parts, "voice_level", carried)
+    resend_modulated_voice_params(voice_idx, carried)
   end
 
   -- A voiceOff for every running voice (after MIDI is detached, so no note

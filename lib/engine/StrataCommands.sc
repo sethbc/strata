@@ -1,0 +1,137 @@
+// StrataCommands.sc
+// The commands area (#1391): every command the engine takes counts in a
+// bucket (a voice's, the global one or the buffers'), and checkCommands
+// compares Lua's counts with the engine's. Lua's engine gate
+// (lib/engine_gate.lua) paces every command, counts each one it sends in
+// the same buckets and sends a check while nothing waits, so every command
+// it counted before the check reached sclang's socket ahead of it (UDP on
+// loopback keeps the order). The answer, on the commandCheck poll, names
+// the buckets whose difference changed since the last check Lua acted on
+// (a command lost at the socket) and the slots whose load number the
+// engine took from Lua. See docs/notes/engine/structure.md (Commands).
+
++ Engine_Strata {
+    // Counts are taken modulo this (Lua's ENGINE_GATE.count_modulus)
+    commandCountModulus { ^16777216 }
+
+    // The commands that carry their voice (0-based) first and count in its
+    // bucket, and the buffers' commands: Lua's ENGINE_GATE.voice_commands
+    // and buffer_commands list the same (a docs test). Every other command
+    // counts in the global bucket (numVoices), the buffers' in numVoices + 1
+    commandBuckets {
+        var buckets = IdentityDictionary.new;
+        #[\voiceOn, \voiceOff, \retrigger, \setVoiceParam, \setGrainParam, \setGrainSource, \setVoiceType,
+            \setModSource, \setModAmpAmt, \setModFreqAmt, \setModSpeed, \setFastOffset, \noteOn, \noteOff,
+            \noteExpression, \noteRegion, \syncScan].do({ arg name; buckets[name] = \voice });
+        #[\loadBuffer, \recordBuffer, \clearBuffer, \stopRecord, \saveBuffer, \saveBufferRequest,
+            \bindSaveResults, \requestSaveResult, \analyzeBuffer].do({ arg name; buckets[name] = \buffers });
+        ^buckets
+    }
+
+    // The commands area (order 5: its state is there before any area adds
+    // a command, every allocState running before any addCommands)
+    strataAreaCommands {
+        ^(
+            order: 5,
+            allocState: { this.areaCall(\allocCommandState) },
+            addCommands: { this.areaCall(\addCheckCommands) }
+        )
+    }
+
+    // areaState[\commands]: \buckets (commandBuckets), \taken (the commands
+    // taken per bucket), \baseline (per bucket, the difference the last
+    // acknowledged repair left), \lastNumber and \lastDiff (the last check's
+    // number and differences), \answer (its answer), \poll
+    allocCommandState {
+        var state = areaState[\commands], count = numVoices + 2;
+        state[\buckets] = this.commandBuckets;
+        state[\taken] = Array.fill(count, 0);
+        state[\baseline] = Array.fill(count, 0);
+        state[\lastNumber] = nil;
+        state[\lastDiff] = nil;
+        state[\answer] = 0.0;
+    }
+
+    // A copy of the commands taken per bucket (the engine check reads it)
+    commandsTaken { ^areaState[\commands][\taken].copy }
+
+    // CroneEngine's addCommand, each handler counted before it runs (a
+    // check itself is not)
+    addCommand { arg name, format, func;
+        var handler = func;
+        if (name.asSymbol != \checkCommands) { handler = this.areaCall(\countedHandler, name.asSymbol, func) };
+        ^super.addCommand(name, format, handler)
+    }
+
+    countedHandler { arg name, func;
+        ^{ arg msg; this.areaCall(\countCommand, name, msg); func.value(msg) }
+    }
+
+    // The bucket a command counts in: its voice's for a voice command whose
+    // first argument is a voice, the buffers' for a buffer command, else
+    // the global one
+    commandBucket { arg name, msg;
+        var kind = areaState[\commands][\buckets][name], voice = msg[1];
+        if ((kind == \voice) and: { voice.isNumber } and: { voice == voice.asInteger }
+            and: { voice >= 0 } and: { voice < numVoices }) { ^voice.asInteger };
+        if (kind == \buffers) { ^numVoices + 1 };
+        ^numVoices
+    }
+
+    countCommand { arg name, msg;
+        var state = areaState[\commands], bucket;
+        if (state.isNil or: { state[\taken].isNil }) { ^this };
+        bucket = this.commandBucket(name, msg);
+        state[\taken][bucket] = (state[\taken][bucket] + 1) % this.commandCountModulus;
+    }
+
+    addCheckCommands {
+        areaState[\commands][\poll] = this.addPoll(\commandCheck, { areaState[\commands][\answer] ? 0.0 }, false);
+        // number, ack, ack mask, the counts by bucket (numVoices voices,
+        // global, buffers), each slot's loads (numBuffers)
+        this.addCommand(\checkCommands, "iiiiiiiiiiiiiiiiiiii", { arg msg; this.areaCall(\checkCommands, msg) });
+    }
+
+    // A check: number, the answer Lua acted on and the buckets it repaired
+    // then, Lua's counts and each slot's loadBuffer count. A repaired
+    // bucket's difference at that answer becomes its baseline; a bucket
+    // whose difference is not its baseline differs. A slot whose load count
+    // is not Lua's takes Lua's: every load Lua counted reached the socket
+    // before the check, so from here on both count the same loads (Lua
+    // loads that slot again when its last command was a load). Answered on
+    // commandCheck: number * 2^(numVoices + 2 + numBuffers) + slots *
+    // 2^(numVoices + 2) + buckets, one float32 (at most 2^24)
+    checkCommands { arg msg;
+        var state = areaState[\commands], count = numVoices + 2, modulus = this.commandCountModulus;
+        var number, ack, ackMask, diff, differ = 0, slots = 0;
+        if (msg.size < (4 + count + numBuffers)) {
+            "Strata: checkCommands needs % values, got %".format(3 + count + numBuffers, msg.size - 1).postln;
+            ^this
+        };
+        if (msg.copyRange(1, 3 + count + numBuffers).every({ arg value; value.isKindOf(Integer) }).not) {
+            "Strata: checkCommands takes whole numbers only".postln;
+            ^this
+        };
+        number = msg[1]; ack = msg[2]; ackMask = msg[3];
+        diff = Array.fill(count, { arg bucket; (msg[4 + bucket] - state[\taken][bucket]) % modulus });
+        if (state[\lastNumber].notNil and: { ack == state[\lastNumber] }) {
+            count.do({ arg bucket;
+                if (((ackMask >> bucket) & 1) == 1) { state[\baseline][bucket] = state[\lastDiff][bucket] };
+            });
+        };
+        count.do({ arg bucket;
+            if (diff[bucket] != state[\baseline][bucket]) { differ = differ | (1 << bucket) };
+        });
+        numBuffers.do({ arg slot;
+            var loads = msg[4 + count + slot];
+            if ((bufferLoads[slot] % modulus) != loads) {
+                bufferLoads[slot] = loads;
+                slots = slots | (1 << slot);
+            };
+        });
+        state[\lastNumber] = number;
+        state[\lastDiff] = diff;
+        state[\answer] = (((number % 128) << (count + numBuffers)) | (slots << count) | differ).asFloat;
+        state[\poll] !? { arg poll; poll.update(state[\answer]) };
+    }
+}

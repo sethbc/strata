@@ -1,0 +1,422 @@
+-- lib/engine_gate.lua
+-- The engine gate (#1391), S.lib.engine_gate: every engine command goes
+-- through it, paced and in order, so a burst never fills sclang's UDP
+-- socket (which drops what does not fit: 360448 bytes on norns, about 375
+-- datagrams). At its start step it wraps each entry of norns'
+-- engine.commands (lua/core/engine.lua: engine.<name> is that entry's
+-- func) once; cleanup puts norns' funcs back. A command goes at once while
+-- the window has room and nothing waits; otherwise it waits behind the
+-- others, in the order sent, for the next windows (ENGINE_GATE). Never
+-- dropped while the script runs: cleanup drops what still waits (norns has
+-- freed the engine by then, #461).
+-- Each command sent counts in a bucket (a voice's, the global one or the
+-- buffers'); check_seconds after a counted command a check
+-- (engine.checkCommands) carries the counts and each slot's loads, and the
+-- engine answers on the commandCheck poll with the buckets whose counts
+-- differ and the slots whose load number it took from Lua. A differing
+-- voice is sent its whole set again (S.lib.engine_sync.resend_voice, its
+-- extra notes released first), the global bucket the effects, the scale
+-- and the tuning, the buffers' bucket named on the console; a slot whose
+-- last command was a load that never arrived is loaded once more. See
+-- docs/notes/lua/engine-gate.md.
+
+return function(S)
+  local M = {}
+  local GATE = S.constants.ENGINE_GATE
+  local NUM_VOICES = S.constants.NUM_VOICES
+  local NUM_BUFFERS = S.constants.NUM_BUFFERS
+  -- buckets 1..NUM_VOICES are the voices', then the global one, then the buffers'
+  local GLOBAL_BUCKET = NUM_VOICES + 1
+  local BUFFER_BUCKET = NUM_VOICES + 2
+  local NUM_BUCKETS = BUFFER_BUCKET
+  -- the answer's fields: number * 2^(8 + buckets) + slots * 2^buckets + buckets
+  local SLOT_SHIFT = 2 ^ NUM_BUCKETS
+  local NUMBER_SHIFT = SLOT_SHIFT * 2 ^ NUM_BUFFERS
+  local NUMBERS = 127  -- a check's number, 1..NUMBERS, fits the answer's float32
+  local CHECK_COMMAND, ANSWER_POLL = "checkCommands", "commandCheck"
+  -- a command's arguments i..n, nils kept (no table.unpack in CI's LuaJIT)
+  local function unpack(args, i, n)
+    if i <= n then return args[i], unpack(args, i + 1, n) end
+  end
+
+  local voice_commands, buffer_commands = {}, {}
+  for _, name in ipairs(GATE.voice_commands) do voice_commands[name] = true end
+  for _, name in ipairs(GATE.buffer_commands) do buffer_commands[name] = true end
+
+  local function bucket_of(name, first)
+    if voice_commands[name] then
+      if type(first) == "number" and first % 1 == 0 and first >= 0 and first < NUM_VOICES then return first + 1 end
+      return GLOBAL_BUCKET
+    end
+    if buffer_commands[name] then return BUFFER_BUCKET end
+    return GLOBAL_BUCKET
+  end
+
+  -- wrapped: [name] = {entry, original, wrapper} while installed; paced:
+  -- false when norns' table was missing or of another shape
+  local gate = {wrapped = {}, installed = false, paced = false}
+  -- the waiting commands, first..last: {name, original, args, n, bucket}
+  local queue = {first = 1, last = 0}
+  local window = {index = nil, sent = 0}
+  local counts = {}
+  for bucket = 1, NUM_BUCKETS do counts[bucket] = 0 end
+  local check = {
+    number = 0,           -- the last check's number
+    outstanding = nil,    -- the check waiting for its answer: {number, sent_at, total, span_end, retries}
+    due = nil,            -- when the next check goes (nil: none due)
+    ack = {number = 0, mask = 0},  -- the answer acted on and the buckets it repaired
+    streak = {},          -- [bucket] = the checks in a row it was repaired at
+    total = 0,            -- counted commands sent (a check's own not counted)
+  }
+  local repairs = 0
+  -- the buffer commands sent since the last check that covered them:
+  -- {name, slot}, and per slot whether its last buffer command was a load
+  local buffer_span = {}
+  local last_buffer_load = {}
+  local clocks = {flush = nil, check = nil}
+  local error_lines = {}
+
+  local function window_index(now)
+    return math.floor(now / GATE.window_seconds + 1e-6)
+  end
+
+  local function room()
+    local index = window_index(util.time())
+    if index ~= window.index then window.index, window.sent = index, 0 end
+    return GATE.commands_per_window - window.sent
+  end
+
+  local function waiting() return queue.last - queue.first + 1 end
+
+  local ensure_check_clock
+
+  local function note_buffer_command(item)
+    local slot = item.args[1]
+    buffer_span[#buffer_span + 1] = {name = item.name, slot = type(slot) == "number" and slot + 1 or nil}
+    if type(slot) == "number" and slot % 1 == 0 and slot >= 0 and slot < NUM_BUFFERS then
+      if item.name == "loadBuffer" then
+        last_buffer_load[slot + 1] = true
+      elseif item.name == "clearBuffer" or item.name == "recordBuffer" then
+        last_buffer_load[slot + 1] = false
+      end
+    end
+  end
+
+  -- One command on the wire: counted (a check's own is not), then norns' func
+  local function wire(item)
+    window.sent = window.sent + 1
+    if item.bucket then
+      counts[item.bucket] = (counts[item.bucket] + 1) % GATE.count_modulus
+      check.total = check.total + 1
+      if item.bucket == BUFFER_BUCKET then note_buffer_command(item) end
+      if GATE.checks and check.due == nil and check.outstanding == nil then
+        check.due = util.time() + GATE.check_seconds
+        ensure_check_clock()
+      end
+    end
+    item.original(unpack(item.args, 1, item.n))
+  end
+
+  -- The waiting commands the window has room for, in order. One that
+  -- raises is printed once per message and the rest still go
+  local function drain()
+    while queue.first <= queue.last and room() > 0 do
+      local item = queue[queue.first]
+      queue[queue.first] = nil
+      queue.first = queue.first + 1
+      local ok, problem = pcall(wire, item)
+      if not ok then
+        local line = "strata: engine gate: " .. item.name .. " failed: " .. tostring(problem)
+        if not error_lines[line] then error_lines[line] = true; print(line) end
+      end
+    end
+    if queue.first > queue.last then queue.first, queue.last = 1, 0 end
+  end
+
+  -- The flush clock (#654's way): never canceled while the script runs; it
+  -- sleeps to the next window's start and ends at a wake that finds nothing
+  -- waiting
+  local function ensure_flush_clock()
+    if clocks.flush then return end
+    clocks.flush = S.lib.clocks.run(function(handle)
+      while true do
+        local next_start = (window_index(util.time()) + 1) * GATE.window_seconds
+        if not handle.sleep(math.max(next_start - util.time(), 0)) then return end
+        if waiting() == 0 then break end
+        drain()
+        if waiting() == 0 then break end
+      end
+      clocks.flush = nil
+    end)
+  end
+
+  local function submit(item)
+    if queue.first <= queue.last then drain() end
+    if queue.first > queue.last and room() > 0 then
+      wire(item)
+    else
+      queue.last = queue.last + 1
+      queue[queue.last] = item
+      ensure_flush_clock()
+    end
+  end
+
+  -- norns' table, when it has the shape lua/core/engine.lua gives it
+  local function norns_commands()
+    local commands = engine.commands
+    if type(commands) ~= "table" then return nil, "norns' engine.commands is missing" end
+    local found = false
+    for name, entry in pairs(commands) do
+      if type(name) ~= "string" or type(entry) ~= "table" or type(entry.func) ~= "function" then
+        return nil, "norns' engine.commands has another shape"
+      end
+      found = true
+    end
+    if not found then return nil, "norns' engine.commands is empty" end
+    return commands
+  end
+
+  -- Wrap each command once (a second call wraps nothing). Without norns'
+  -- table, or with one of another shape, nothing is wrapped and the
+  -- commands go out unpaced: one console line, never an error
+  function M.install()
+    if gate.installed then return end
+    gate.installed = true
+    local commands, problem = norns_commands()
+    if not commands then
+      gate.paced = false
+      print("strata: engine gate: " .. problem .. "; engine commands go out unpaced and unchecked")
+      return
+    end
+    gate.paced = true
+    for name, entry in pairs(commands) do
+      local original = entry.func
+      local counted = name ~= CHECK_COMMAND
+      local function wrapper(...)
+        local first = ...
+        submit({name = name, original = original, args = {...}, n = select("#", ...),
+          bucket = counted and bucket_of(name, first) or nil})
+      end
+      entry.func = wrapper
+      gate.wrapped[name] = {entry = entry, original = original, wrapper = wrapper}
+    end
+  end
+
+  -- norns' funcs back, where the entry still holds Strata's wrapper (a
+  -- table norns has built again since is left alone)
+  function M.uninstall()
+    for name, wrapped in pairs(gate.wrapped) do
+      if wrapped.entry.func == wrapped.wrapper then wrapped.entry.func = wrapped.original end
+      gate.wrapped[name] = nil
+    end
+    gate.installed, gate.paced = false, false
+  end
+
+  -- Whether engine.<name> goes through the gate now
+  function M.wraps(name)
+    local wrapped = gate.wrapped[name]
+    return wrapped ~= nil and wrapped.entry.func == wrapped.wrapper
+  end
+
+  function M.waiting() return waiting() end
+  function M.repairs() return repairs end
+  function M.paced() return gate.paced end
+
+  -- A copy of the counts, by bucket (1..NUM_VOICES, then the global one,
+  -- then the buffers')
+  function M.counts()
+    local copy = {}
+    for bucket = 1, NUM_BUCKETS do copy[bucket] = counts[bucket] end
+    return copy
+  end
+
+  -- The bucket a command with this first argument counts in
+  M.bucket_of = bucket_of
+  M.GLOBAL_BUCKET, M.BUFFER_BUCKET = GLOBAL_BUCKET, BUFFER_BUCKET
+
+  -- The check itself: never counted, sent through the gate's window like
+  -- any command, only while nothing waits (so every command counted before
+  -- it is on the wire ahead of it)
+  local function send_check()
+    check.number = check.number % NUMBERS + 1
+    local loads = {}
+    for slot = 1, NUM_BUFFERS do loads[slot] = S.buffers[slot].loads_sent % GATE.count_modulus end
+    local retries = check.outstanding and check.outstanding.retries + 1 or 0
+    check.outstanding = {number = check.number, sent_at = util.time(), total = check.total,
+      span_end = #buffer_span, retries = retries}
+    check.due = nil
+    -- number, ack, ack mask, the counts by bucket (the voices', global,
+    -- buffers'), each slot's loads: the engine's checkCommands reads them so
+    local c = counts
+    engine.checkCommands(check.number, check.ack.number, check.ack.mask, c[1], c[2], c[3], c[4], c[5], c[6], c[7],
+      c[GLOBAL_BUCKET], c[BUFFER_BUCKET], loads[1], loads[2], loads[3], loads[4], loads[5], loads[6], loads[7], loads[8])
+  end
+
+  -- The check clock: sends the check when it is due and nothing waits,
+  -- asks again after reply_seconds without an answer (at most
+  -- check_retries times, then one console line), and ends with no check due
+  -- or outstanding. Never canceled while the script runs
+  function ensure_check_clock()
+    if clocks.check or not gate.paced then return end
+    clocks.check = S.lib.clocks.run(function(handle)
+      while true do
+        local now = util.time()
+        local outstanding = check.outstanding
+        local wake
+        if outstanding then
+          wake = outstanding.sent_at + GATE.reply_seconds
+        elseif check.due then
+          wake = check.due
+        else
+          break
+        end
+        if wake > now then
+          if not handle.sleep(wake - now) then return end
+        elseif waiting() > 0 then
+          if not handle.sleep(GATE.window_seconds) then return end
+        elseif outstanding then
+          if outstanding.retries >= GATE.check_retries then
+            check.outstanding = nil
+            print("strata: engine check: no answer to " .. (outstanding.retries + 1) .. " checks; checks wait for the next command")
+          else
+            send_check()
+          end
+        else
+          send_check()
+        end
+      end
+      clocks.check = nil
+    end)
+  end
+
+  -- The voice's repair: its extra notes released through S.lib.notes (the
+  -- targets' notes end with them), then its whole set again
+  local function repair_voice(voice)
+    S.lib.notes.release_extras(voice)
+    S.lib.engine_sync.resend_voice(voice)
+    print("strata: engine check: voice " .. voice .. " missed commands; its whole set sent again ("
+      .. (S.voices[voice].active and "running" or "stopped") .. ")")
+  end
+
+  -- The global bucket's repair: the effects, drift, shimmer, the scale and
+  -- the tuning again
+  local GLOBAL_PARAMS = {"filter_freq", "delay_time", "reverb_mix", "drift_amount", "shimmer_interval"}
+  local function repair_global()
+    for _, id in ipairs(GLOBAL_PARAMS) do
+      if params.lookup[id] then send_param_to_engine(id, params:get(id)) end
+    end
+    S.lib.variation.send_scale()
+    S.lib.tuning.send()
+    S.lib.notes.resend_pool()
+    print("strata: engine check: global commands missed; the effects, scale, tuning and note pool sent again"
+      .. " (engine LFOs, envelopes and scatter follow their next change)")
+  end
+
+  -- The buffers' bucket: never sent again; the commands the check covered
+  -- named on the console, a recording's and a save's with their failure flash
+  local function report_buffers(span_end)
+    local names, flashed = {}, {}
+    for index = 1, span_end do
+      local command = buffer_span[index]
+      names[#names + 1] = command.name .. (command.slot and (" slot " .. command.slot) or "")
+      if command.slot and not flashed[command.slot] then
+        if command.name == "recordBuffer" then
+          flashed[command.slot] = true
+          header_flash("buf " .. command.slot .. " rec lost")
+        elseif command.name == "saveBuffer" or command.name == "saveBufferRequest" then
+          flashed[command.slot] = true
+          header_flash("buf " .. command.slot .. " save failed")
+        end
+      end
+    end
+    print("strata: engine check: a buffer command missed, not sent again: " .. table.concat(names, ", "))
+  end
+
+  local function decode(value)
+    value = math.floor(value + 0.5)
+    local number = math.floor(value / NUMBER_SHIFT)
+    local slots = math.floor(value / SLOT_SHIFT) % 2 ^ NUM_BUFFERS
+    return number, slots, value % SLOT_SHIFT
+  end
+
+  local function bit(mask, index) return math.floor(mask / 2 ^ (index - 1)) % 2 == 1 end
+
+  -- The commandCheck poll: the answer to the outstanding check (any other
+  -- is late and ignored)
+  function M.answered(value)
+    local number, slots, differ = decode(value)
+    local outstanding = check.outstanding
+    if not outstanding or number ~= outstanding.number then return end
+    check.outstanding = nil
+    local ack, done, left = 0, 0, false
+    for bucket = 1, NUM_BUCKETS do
+      if not bit(differ, bucket) then
+        check.streak[bucket] = nil
+      elseif (check.streak[bucket] or 0) >= GATE.give_up then
+        if check.streak[bucket] == GATE.give_up then
+          check.streak[bucket] = GATE.give_up + 1
+          print("strata: engine check: " .. (bucket <= NUM_VOICES and ("voice " .. bucket) or "the "
+            .. (bucket == GLOBAL_BUCKET and "global" or "buffers'") .. " bucket")
+            .. " still differs after " .. GATE.give_up .. " repairs; left as it is")
+        end
+        ack = ack + 2 ^ (bucket - 1)
+      elseif bucket == BUFFER_BUCKET then
+        report_buffers(outstanding.span_end)
+        ack = ack + 2 ^ (bucket - 1)
+      elseif done >= GATE.repairs_per_check then
+        left = true
+      else
+        if bucket == GLOBAL_BUCKET then repair_global() else repair_voice(bucket) end
+        done, repairs = done + 1, repairs + 1
+        check.streak[bucket] = (check.streak[bucket] or 0) + 1
+        ack = ack + 2 ^ (bucket - 1)
+      end
+    end
+    if left then print("strata: engine check: more buckets differ; the rest at the next check") end
+    for index = outstanding.span_end, 1, -1 do table.remove(buffer_span, index) end
+    for slot = 1, NUM_BUFFERS do
+      if bit(slots, slot) and last_buffer_load[slot] and S.buffers[slot].path then
+        print("strata: engine check: buffer " .. slot .. "'s last load never arrived; loading it again")
+        load_buffer(slot, S.buffers[slot].path, S.buffers[slot].start)
+      end
+    end
+    check.ack = {number = number, mask = ack}
+    if left or check.total ~= outstanding.total then
+      check.due = util.time() + GATE.check_seconds
+      ensure_check_clock()
+    end
+  end
+
+  -- What waits is dropped and the clocks end at once: norns frees the
+  -- engine before cleanup (#461), so nothing sent now would reach this
+  -- engine, and a reload's next engine must not get this one's commands
+  local function stop()
+    queue = {first = 1, last = 0}
+    check.outstanding, check.due = nil, nil
+    for key, handle in pairs(clocks) do
+      S.lib.clocks.cancel(handle)
+      clocks[key] = nil
+    end
+  end
+
+  function M.state()
+    return {waiting = waiting(), window = window.index, sent = window.sent, due = check.due,
+      outstanding = check.outstanding and check.outstanding.number, flush = clocks.flush ~= nil,
+      check = clocks.check ~= nil}
+  end
+
+  S.register_start(S.constants.START_ORDER.engine_gate, function()
+    M.install()
+    local answer = poll.set(ANSWER_POLL, M.answered)
+    if answer then answer:start() end
+    gate.poll = answer
+  end)
+
+  S.register_cleanup(S.constants.CLEANUP_ORDER.engine_gate, function()
+    if gate.poll then gate.poll:stop() end
+    stop()
+    M.uninstall()
+  end)
+
+  return M
+end

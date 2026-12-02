@@ -162,6 +162,7 @@ local GRID_LEVELS = {voice_running = 12, voice_stopped = 2, page_shown = 15, pag
 -- scenes before the buffers, which they may use), and the clocks last.
 -- Spaced by 10, so a new step can go between two others
 local START_ORDER = {
+  engine_gate = 1,       -- lib/engine_gate.lua: every engine command wrapped, before anything sends one (#1391)
   started = 5,           -- lib/ui/frame.lua: S.started (redraw, key and enc act from here on)
   voice_list = 10,       -- lib/pages/main.lua: MAIN's voice list
   voice_layout_states = 15,  -- lib/pages/voice.lua: the registered voice params' layout states
@@ -269,6 +270,7 @@ local CLEANUP_ORDER = {
   scrub_glide = 124,        -- lib/positions.lua: the scrub glides and the scan holds
   waveforms = 126,          -- lib/waveforms.lua: the peaks read loop
   engine_budget = 127,      -- lib/engine_sync.lua: the deferred sends' flush clock (3.4)
+  engine_gate = 129,        -- lib/engine_gate.lua: norns' engine funcs back, what waits dropped, its clocks canceled (#1391)
   buffer_start_reload = 128,  -- lib/buffers.lua: a long file's pending start reload
   buffer_polls = 130,       -- lib/buffers.lua: the polls and recording timers
   slices_poll = 131,        -- lib/slices.lua: the bufferOnsets poll stopped, its read clock canceled (3.7)
@@ -358,6 +360,25 @@ return {
   -- messages_per_window sends per window_seconds; a deferrable send past it
   -- waits for the next window
   ENGINE_BUDGET = {messages_per_window = 150, window_seconds = 0.1},
+  -- #1391: the engine gate (lib/engine_gate.lua). At most
+  -- commands_per_window engine commands go out per window_seconds (the
+  -- rest wait, in order: the one value the device rig varies); a check of
+  -- the per-bucket counts goes check_seconds after a counted command, is
+  -- asked again after reply_seconds without an answer, at most
+  -- check_retries times; a check repairs at most repairs_per_check
+  -- buckets, and a bucket repaired at give_up checks in a row is left.
+  -- checks false sends none (the rig's way to measure a loss unrepaired).
+  -- Counts are taken modulo count_modulus. voice_commands carry the voice
+  -- (0-based) first and count in its bucket, buffer_commands in the
+  -- buffers' bucket, every other command in the global one: the engine's
+  -- commandBuckets lists the same (a docs test)
+  ENGINE_GATE = {window_seconds = 0.02, commands_per_window = 100, checks = true, check_seconds = 1, reply_seconds = 0.5,
+    check_retries = 2, repairs_per_check = 2, give_up = 3, count_modulus = 2 ^ 24,
+    voice_commands = {"voiceOn", "voiceOff", "retrigger", "setVoiceParam", "setGrainParam", "setGrainSource",
+      "setVoiceType", "setModSource", "setModAmpAmt", "setModFreqAmt", "setModSpeed", "setFastOffset", "noteOn",
+      "noteOff", "noteExpression", "noteRegion", "syncScan"},
+    buffer_commands = {"loadBuffer", "recordBuffer", "clearBuffer", "stopRecord", "saveBuffer", "saveBufferRequest",
+      "bindSaveResults", "requestSaveResult", "analyzeBuffer"}},
   -- 3.9 (design section 3, #870): the clock helper (lib/clocks.lua) cancels
   -- a stopped clock only while its wait's end is farther off than these:
   -- sleep_margin seconds before a sleep's wake (the learns' former

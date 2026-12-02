@@ -1,0 +1,477 @@
+-- test/unit/engine_gate_test.lua
+-- The engine gate (#1391, lib/engine_gate.lua): every engine command
+-- through norns' engine.commands, paced in order, counted per voice and
+-- checked in band, and the repairs a check's answer asks for
+-- Run alone: lua test/run.lua engine_gate
+
+return function(h)
+local test, assert_true, assert_equal = h.test, h.assert_true, h.assert_equal
+local load_strata, local_value, finish_startup = h.load_strata, h.local_value, h.finish_startup
+
+-- A load at the gate's own window, its checks answered by hand (answer)
+-- unless answers is true (the stub engine answers each at once, as the
+-- engine would)
+local function gate_state(answers)
+  local context = load_strata({paced_engine = true}); finish_startup(context)
+  context.clock.run_for(1)  -- the start's commands out
+  context.engine_answers_checks = answers == true
+  local S = local_value("S")
+  return context, S, S.lib.engine_gate
+end
+
+-- Run the clocks to the middle of the gate's next window
+local function mid_window(context, S)
+  local window = S.constants.ENGINE_GATE.window_seconds
+  local next_start = (math.floor(util.time() / window) + 1) * window
+  context.clock.run_for(next_start + window / 2 - util.time())
+end
+
+-- The calls named name, in order (each call's args)
+local function named(context, name)
+  local found = {}
+  for _, call in ipairs(context.engine_calls) do
+    if call.name == name then found[#found + 1] = call.args end
+  end
+  return found
+end
+
+-- The last check sent (its args)
+local function last_check(context)
+  local checks = named(context, "checkCommands")
+  return checks[#checks]
+end
+
+local function printed_with(context, text)
+  local found = 0
+  for _, line in ipairs(context.printed) do
+    if tostring(line):find(text, 1, true) then found = found + 1 end
+  end
+  return found
+end
+
+-- The check's answer (the commandCheck poll): number, the slots whose load
+-- number the engine took from Lua, the buckets that differ
+local function answer(context, number, slots, buckets)
+  context.polls.fire("commandCheck", number * 131072 + slots * 512 + buckets)
+end
+
+-- Every check sent so far is answered with nothing differing
+local function settle_checks(context, S)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local checks = named(context, "checkCommands")
+  if #checks > 0 then answer(context, checks[#checks][1], 0, 0) end
+end
+
+test("the gate wraps each command once at the start and puts norns' funcs back at cleanup (#1391)", function()
+  local context, S, gate = gate_state()
+  local commands = rawget(engine, "commands")
+  for name in pairs(commands) do assert_true(gate.wraps(name), name .. " goes through the gate") end
+  gate.install()  -- a second install wraps nothing again
+  mid_window(context, S)
+  context.clear_engine_calls()
+  engine.voiceOff(3)
+  assert_equal(#named(context, "voiceOff"), 1, "one call reaches the engine once")
+  assert_equal(gate.counts()[4], 1, "and counts once, in voice 4's bucket")
+  cleanup()
+  for name in pairs(commands) do assert_true(not gate.wraps(name), name .. "'s func is norns' again") end
+end)
+
+test("without norns' engine.commands the commands go out unpaced, with one console line (#1391)", function()
+  local context, S, gate = gate_state()
+  gate.uninstall()
+  local commands = rawget(engine, "commands")
+  rawset(engine, "commands", nil)
+  gate.install()
+  rawset(engine, "commands", commands)
+  assert_equal(printed_with(context, "strata: engine gate:"), 1, "one console line")
+  mid_window(context, S)
+  context.clear_engine_calls()
+  for _ = 1, 3 * S.constants.ENGINE_GATE.commands_per_window do engine.setGrainParam(0, "grainProb", 0.5) end
+  assert_equal(#context.engine_calls, 3 * S.constants.ENGINE_GATE.commands_per_window, "every command went at once")
+  -- an entry without a func is no table the gate knows: unpaced too
+  gate.uninstall()
+  local voice_off = commands.voiceOff
+  commands.voiceOff = {id = voice_off.id, name = "voiceOff", fmt = "i"}
+  gate.install()
+  commands.voiceOff = voice_off
+  assert_equal(printed_with(context, "strata: engine gate:"), 2, "one more line for the other shape")
+  assert_true(not gate.wraps("setGrainParam"), "and nothing is wrapped")
+end)
+
+test("past a window's commands the rest wait in order for the next windows (#1391)", function()
+  local context, S, gate = gate_state()
+  local per_window = S.constants.ENGINE_GATE.commands_per_window
+  assert_equal(per_window, 100, "100 commands a window")
+  assert_equal(S.constants.ENGINE_GATE.window_seconds, 0.02, "of 20 ms")
+  settle_checks(context, S)
+  mid_window(context, S)
+  context.clear_engine_calls()
+  for index = 1, 2 * per_window + 50 do engine.setGrainParam(0, "grainProb", index / 1000) end
+  assert_equal(#context.engine_calls, per_window, "a window's worth goes at once")
+  assert_equal(gate.waiting(), per_window + 50, "the rest wait")
+  context.clock.run_for(S.constants.ENGINE_GATE.window_seconds)
+  assert_equal(#context.engine_calls, 2 * per_window, "the next window takes as many")
+  context.clock.run_for(S.constants.ENGINE_GATE.window_seconds)
+  assert_equal(#context.engine_calls, 2 * per_window + 50, "and the one after the rest")
+  for index, call in ipairs(context.engine_calls) do
+    assert_equal(call.args[3], index / 1000, "in the order they were sent")
+  end
+  assert_equal(gate.waiting(), 0, "nothing waits")
+end)
+
+test("a step's hit goes at once while nothing waits and the window has room (#1391)", function()
+  local context, S, gate = gate_state()
+  mid_window(context, S)
+  context.clear_engine_calls()
+  for _ = 1, S.constants.ENGINE_GATE.commands_per_window - 1 do engine.setGrainParam(0, "grainProb", 0.5) end
+  S.lib.engine_sync.retrigger(1, 1, "step")
+  local calls = context.engine_calls
+  assert_equal(calls[#calls].name, "retrigger", "the hit went at once, the window's last room")
+  assert_equal(gate.waiting(), 0, "nothing waits")
+end)
+
+test("once a command waits every later one waits behind it, a hit too (#1391)", function()
+  local context, S, gate = gate_state()
+  local per_window = S.constants.ENGINE_GATE.commands_per_window
+  settle_checks(context, S)
+  mid_window(context, S)
+  context.clear_engine_calls()
+  for _ = 1, per_window + 1 do engine.setGrainParam(0, "grainProb", 0.25) end
+  -- the next window, before the gate's clock wakes: the waiting one goes first
+  context.set_time(util.time() + S.constants.ENGINE_GATE.window_seconds)
+  S.lib.engine_sync.retrigger(1, 1, "step")
+  assert_equal(context.engine_calls[per_window + 1].name, "setGrainParam", "the waiting param goes first")
+  assert_equal(context.engine_calls[per_window + 2].name, "retrigger", "then the hit, behind it")
+  -- a hit sent while others wait and the window is full waits behind them
+  context.clear_engine_calls()
+  mid_window(context, S)
+  for _ = 1, per_window + 5 do engine.setGrainParam(0, "grainProb", 0.5) end
+  S.lib.engine_sync.retrigger(1, 1, "step")
+  assert_equal(#named(context, "retrigger"), 0, "the hit waits")
+  context.clock.run_for(S.constants.ENGINE_GATE.window_seconds)
+  local calls = context.engine_calls
+  assert_equal(calls[#calls].name, "retrigger", "and goes after every param sent before it")
+  assert_equal(#calls, per_window + 6, "in the next window")
+end)
+
+test("a voice's command counts in its bucket, a buffer command in the buffers', the rest in the global one (#1391)", function()
+  local context, S, gate = gate_state()
+  settle_checks(context, S)
+  mid_window(context, S)
+  local before = gate.counts()
+  engine.setGrainParam(2, "grainProb", 0.5)
+  engine.voiceOff(6)
+  engine.setFilter(1000, 0.5, 0, 1)
+  engine.clearBuffer(3)
+  engine.recordBuffer(0, 4, 1, 0, 0, 0, 0, 0, 0)
+  local after = gate.counts()
+  assert_equal(after[3] - before[3], 1, "voice 3's bucket")
+  assert_equal(after[7] - before[7], 1, "voice 7's bucket")
+  assert_equal(after[8] - before[8], 1, "the global bucket: the filter")
+  assert_equal(gate.bucket_of("setVoiceParam", 7), gate.GLOBAL_BUCKET, "a voice out of range: the global bucket")
+  assert_equal(gate.bucket_of("noteOn", 6), 7, "voice 7's, 0-based first")
+  assert_equal(after[9] - before[9], 2, "the buffers' bucket: the clear and the recording")
+end)
+
+test("a check goes check_seconds after a counted command, with Lua's counts and loads (#1391)", function()
+  local context, S, gate = gate_state()
+  settle_checks(context, S)
+  context.clear_engine_calls()
+  engine.voiceOff(1)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds / 2)
+  assert_equal(#named(context, "checkCommands"), 0, "not yet")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds / 2 + 0.05)
+  local checks = named(context, "checkCommands")
+  assert_equal(#checks, 1, "one check")
+  local counts = gate.counts()
+  for bucket = 1, 9 do assert_equal(checks[1][3 + bucket], counts[bucket], "bucket " .. bucket .. "'s count") end
+  for slot = 1, S.constants.NUM_BUFFERS do
+    assert_equal(checks[1][12 + slot], S.buffers[slot].loads_sent, "slot " .. slot .. "'s loads")
+  end
+  assert_equal(gate.counts()[2], counts[2], "the check itself counts nowhere")
+  -- nothing more sent: no other check
+  answer(context, checks[1][1], 0, 0)
+  context.clock.run_for(3 * S.constants.ENGINE_GATE.check_seconds)
+  assert_equal(#named(context, "checkCommands"), 1, "no check without a command since")
+end)
+
+test("a voice whose count differs is sent a start's whole set again, once, with one console line (#1391)", function()
+  local context, S, gate = gate_state()
+  settle_checks(context, S)
+  assert_true(S.voices[1].active, "voice 1 runs")
+  context.clear_engine_calls()
+  engine.setGrainParam(0, "grainProb", 0.5)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local number = last_check(context)[1]
+  context.clear_engine_calls()
+  answer(context, number, 0, 1)  -- bucket 1: voice 1
+  context.clock.run_for(0.2)
+  assert_equal(named(context, "setGrainSource")[1][1], 0, "the source again")
+  assert_equal(named(context, "setVoiceType")[1][1], 0, "the type again")
+  assert_equal(#named(context, "voiceOn"), 1, "voiceOn (it re-gates, never stacks)")
+  assert_equal(gate.repairs(), 1, "one repair counted")
+  assert_equal(printed_with(context, "strata: engine check: voice 1"), 1, "one console line")
+  assert_true(S.voices[1].active, "the voice runs on")
+  -- the next check acknowledges what was repaired
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local checks = named(context, "checkCommands")
+  assert_equal(checks[#checks][2], number, "the next check names the answer it acts on")
+  assert_equal(checks[#checks][3], 1, "and the bucket it repaired")
+end)
+
+test("a stopped voice whose count differs gets voiceOff and its kept values (#1391)", function()
+  local context, S, gate = gate_state()
+  if S.voices[4].active then toggle_voice(4) end
+  settle_checks(context, S)
+  context.clear_engine_calls()
+  engine.voiceOff(3)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local number = last_check(context)[1]
+  context.clear_engine_calls()
+  answer(context, number, 0, 8)  -- bucket 4: voice 4
+  context.clock.run_for(0.2)
+  assert_equal(named(context, "voiceOff")[1][1], 3, "voiceOff")
+  assert_equal(named(context, "setGrainSource")[1][1], 3, "the source")
+  assert_true(#named(context, "setGrainParam") > 0, "the kept grain values")
+  assert_equal(#named(context, "voiceOn"), 0, "never a start")
+  assert_true(not S.voices[4].active, "the voice stays stopped")
+end)
+
+test("a repair releases the voice's extra notes through the notes module (#1391)", function()
+  local context, S, gate = gate_state()
+  settle_checks(context, S)
+  S.lib.notes.set_pool(4)
+  local function note(key) return {owner = "midi", key = key, pitch = key, velocity = 1, park = true, set_own = function() end} end
+  S.lib.notes.play(1, note(60))
+  S.lib.notes.play(1, note(64))
+  S.lib.notes.play(1, note(67))
+  assert_true(S.lib.notes.held(1) >= 2, "two notes held")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local number = last_check(context)[1]
+  context.clear_engine_calls()
+  answer(context, number, 0, 1)
+  context.clock.run_for(0.2)
+  local offs = named(context, "noteOff")
+  assert_true(#offs >= 1, "the extra notes released")
+  for _, args in ipairs(offs) do
+    assert_equal(args[1], 0, "voice 1's")
+    assert_true(args[2] > 0, "extra slots only")
+    assert_equal(args[3], 0, "released, not cut")
+  end
+  for _, used in ipairs(S.lib.notes.slots(1)) do assert_equal(used.slot, 1, "no extra slot holds a note") end
+end)
+
+test("at most two repairs a check; the rest wait for the next check, with one console line (#1391)", function()
+  local context, S, gate = gate_state()
+  for voice = 1, 4 do if not S.voices[voice].active then toggle_voice(voice) end end
+  settle_checks(context, S)
+  engine.voiceOff(6)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local number = last_check(context)[1]
+  context.clear_engine_calls()
+  local before = gate.repairs()
+  answer(context, number, 0, 15)  -- voices 1-4
+  context.clock.run_for(0.3)
+  assert_equal(gate.repairs() - before, 2, "two repairs")
+  assert_equal(#named(context, "voiceOn"), 2, "two voices sent again")
+  assert_equal(printed_with(context, "the rest at the next check"), 1, "one console line for the rest")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local checks = named(context, "checkCommands")
+  assert_equal(checks[#checks][3], 3, "the next check acknowledges voices 1 and 2 only")
+end)
+
+test("a bucket repaired at give_up checks in a row is left, with one console line (#1391)", function()
+  local context, S, gate = gate_state()
+  settle_checks(context, S)
+  local give_up = S.constants.ENGINE_GATE.give_up
+  for round = 1, give_up + 1 do
+    engine.setGrainParam(0, "grainProb", 0.5)
+    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+    local checks = named(context, "checkCommands")
+    answer(context, checks[#checks][1], 0, 1)
+    context.clock.run_for(0.2)
+    assert_equal(gate.repairs(), math.min(round, give_up), "round " .. round .. "'s repairs")
+  end
+  assert_equal(printed_with(context, "strata: engine check: voice 1 still differs"), 1, "one line as it is left")
+  -- a check where it no longer differs puts it back in play
+  engine.setGrainParam(0, "grainProb", 0.5)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  answer(context, last_check(context)[1], 0, 0)
+  engine.setGrainParam(0, "grainProb", 0.5)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  answer(context, last_check(context)[1], 0, 1)
+  context.clock.run_for(0.2)
+  assert_equal(gate.repairs(), give_up + 1, "repaired again")
+end)
+
+test("a slot whose load number the engine took from Lua gets its last load once more (#1391)", function()
+  local context, S, gate = gate_state()
+  local path = h.test_dir .. "/fixtures/factory_tool/audio/tone.wav"
+  settle_checks(context, S)
+  load_buffer(3, path, 0.5)
+  local sent = S.buffers[3].loads_sent
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local number = last_check(context)[1]
+  context.clear_engine_calls()
+  answer(context, number, 4, 0)  -- slot 3
+  context.clock.run_for(0.2)
+  local loads = named(context, "loadBuffer")
+  assert_equal(#loads, 1, "one load")
+  assert_equal(loads[1][1], 2, "slot 3's")
+  assert_equal(loads[1][2], path, "the same file")
+  assert_equal(loads[1][3], 0.5, "from the same start")
+  assert_equal(S.buffers[3].loads_sent, sent + 1, "numbered after the one the engine took")
+  -- a slot whose last command was a clear is not loaded again
+  clear_buffer(5)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local checks = named(context, "checkCommands")
+  context.clear_engine_calls()
+  answer(context, checks[#checks][1], 16, 0)  -- slot 5
+  context.clock.run_for(0.2)
+  assert_equal(#named(context, "loadBuffer"), 0, "no load for a cleared slot")
+end)
+
+test("a lost buffer command is named on the console, never sent again (#1391)", function()
+  local context, S, gate = gate_state()
+  settle_checks(context, S)
+  engine.recordBuffer(1, 4, 1, 0, 0, 0, 0, 0, 0)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local number = last_check(context)[1]
+  context.clear_engine_calls()
+  answer(context, number, 0, 256)  -- the buffers' bucket
+  context.clock.run_for(0.2)
+  assert_equal(printed_with(context, "recordBuffer slot 2"), 1, "the recording named")
+  assert_equal(#named(context, "recordBuffer"), 0, "never resent")
+end)
+
+test("a check with no answer is asked again, at most check_retries times (#1391)", function()
+  local context, S, gate = gate_state()
+  settle_checks(context, S)
+  context.clear_engine_calls()
+  engine.voiceOff(1)
+  local gate_constants = S.constants.ENGINE_GATE
+  context.clock.run_for(gate_constants.check_seconds + (gate_constants.check_retries + 2) * gate_constants.reply_seconds)
+  local checks = named(context, "checkCommands")
+  assert_equal(#checks, 1 + gate_constants.check_retries, "the check and its retries")
+  assert_true(checks[2][1] ~= checks[1][1], "each with a number of its own")
+  assert_equal(printed_with(context, "strata: engine check: no answer"), 1, "then one console line")
+end)
+
+test("the global bucket sends the effects and the scale again (#1391)", function()
+  local context, S, gate = gate_state()
+  settle_checks(context, S)
+  engine.setFilter(1000, 0.5, 0, 1)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local number = last_check(context)[1]
+  context.clear_engine_calls()
+  answer(context, number, 0, 128)
+  context.clock.run_for(0.2)
+  for _, name in ipairs({"setFilter", "setDelay", "setReverb", "setMasterDrift", "setScale"}) do
+    assert_true(#named(context, name) >= 1, name .. " sent again")
+  end
+end)
+
+test("cleanup drops what waits and stops the gate's clocks (#1391)", function()
+  local context, S, gate = gate_state()
+  mid_window(context, S)
+  for _ = 1, S.constants.ENGINE_GATE.commands_per_window + 20 do engine.setGrainParam(0, "grainProb", 0.5) end
+  assert_true(gate.waiting() > 0, "commands wait")
+  cleanup()
+  assert_equal(gate.waiting(), 0, "dropped")
+  context.clear_engine_calls()
+  context.clock.run_for(3)
+  assert_equal(#named(context, "setGrainParam"), 0, "none goes later")
+  assert_equal(#named(context, "checkCommands"), 0, "and no check")
+end)
+
+
+-- End to end, with the stub engine counting as the engine does and
+-- answering each check at once
+
+test("a load and its start leave the engine's counts where Lua's are: no repair (#1391)", function()
+  local context, S, gate = gate_state(true)
+  context.clock.run_for(3 * S.constants.ENGINE_GATE.check_seconds)
+  assert_true(context.engine_commands_area.last_number ~= nil, "the engine answered a check")
+  assert_equal(gate.repairs(), 0, "nothing to repair: every command the start sent counted alike")
+  assert_equal(printed_with(context, "strata: engine check"), 0, "and nothing on the console")
+end)
+
+test("a source switch lost at the socket is repaired by the next check, once (#1391)", function()
+  local context, S, gate = gate_state(true)
+  context.clock.run_for(2)
+  context.clear_engine_calls()
+  context.lose_engine_calls(1)
+  params:set("v1_source", 2)
+  assert_equal(context.lost_engine_calls[1].name, "setGrainSource", "the switch was lost")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.2)
+  assert_equal(gate.repairs(), 1, "one repair")
+  local sources = named(context, "setGrainSource")
+  assert_equal(sources[#sources][1], 0, "voice 1")
+  assert_equal(sources[#sources][2], 1, "on buffer 1 at last")
+  context.clock.run_for(3 * S.constants.ENGINE_GATE.check_seconds)
+  assert_equal(gate.repairs(), 1, "the next checks find nothing more")
+  assert_equal(printed_with(context, "strata: engine check: voice 1"), 1, "one console line")
+end)
+
+test("a voiceOff lost at the socket is sent again with the voice's kept values (#1391)", function()
+  local context, S, gate = gate_state(true)
+  context.clock.run_for(2)
+  context.clear_engine_calls()
+  context.lose_engine_calls(1)
+  toggle_voice(2)
+  assert_equal(context.lost_engine_calls[1].name, "voiceOff")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.2)
+  local offs = named(context, "voiceOff")
+  assert_equal(#offs, 1, "voiceOff again")
+  assert_equal(offs[1][1], 1, "voice 2's")
+  assert_equal(#named(context, "voiceOn"), 0, "never a start")
+end)
+
+test("a loadBuffer lost at the socket: the slot is loaded once more and the loss named (#1391)", function()
+  local context, S, gate = gate_state(true)
+  local path = h.test_dir .. "/fixtures/factory_tool/audio/tone.wav"
+  context.clock.run_for(2)
+  context.clear_engine_calls()
+  context.lose_engine_calls(1)
+  load_buffer(4, path)
+  assert_equal(context.lost_engine_calls[1].name, "loadBuffer")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.2)
+  local loads = named(context, "loadBuffer")
+  assert_equal(#loads, 1, "loaded once more")
+  assert_equal(loads[1][1], 3, "slot 4")
+  assert_equal(context.engine_commands_area.loads[3], S.buffers[4].loads_sent, "both count the same loads")
+  assert_equal(printed_with(context, "loadBuffer slot 4"), 1, "the loss named")
+  context.clock.run_for(3 * S.constants.ENGINE_GATE.check_seconds)
+  assert_equal(#named(context, "loadBuffer"), 1, "never again")
+end)
+
+
+-- The gate and the engine's commands area bucket alike: Lua's
+-- voice_commands and buffer_commands are the engine's commandBuckets, the
+-- counts' modulus is its commandCountModulus, and checkCommands carries a
+-- number, an ack, a mask, a count per bucket and a load count per slot
+test("the gate's buckets, modulus and check are the engine's commands area's (#1391)", function()
+  local context, S = gate_state()
+  local gate, spec = S.constants.ENGINE_GATE, h.engine_spec
+  local engine_kinds = {}
+  for name, kind in pairs(spec.command_buckets) do engine_kinds[name] = kind end
+  for _, name in ipairs(gate.voice_commands) do
+    assert_equal(engine_kinds[name], "voice", name .. " is a voice command in the engine too")
+    engine_kinds[name] = nil
+  end
+  for _, name in ipairs(gate.buffer_commands) do
+    assert_equal(engine_kinds[name], "buffers", name .. " is a buffer command in the engine too")
+    engine_kinds[name] = nil
+  end
+  assert_equal(next(engine_kinds), nil, "the engine buckets no other command")
+  assert_equal(spec.command_count_modulus, gate.count_modulus, "one modulus")
+  assert_equal(h.signatures.checkCommands, string.rep("i", 3 + S.constants.NUM_VOICES + 2 + S.constants.NUM_BUFFERS),
+    "checkCommands: number, ack, mask, the buckets' counts, the slots' loads")
+  for name in pairs(h.signatures) do
+    if spec.command_buckets[name] == "voice" then
+      assert_equal(h.signatures[name]:sub(1, 1), "i", name .. " carries its voice first, a whole number")
+    end
+  end
+end)
+
+end

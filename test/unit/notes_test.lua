@@ -1813,4 +1813,38 @@ test("release, release_owner, forget_owner, forget and release_all reach the arp
   assert_equal(#context.calls_named("noteOff"), 0, "never a noteOff")
 end)
 
+
+-- #1391: the engine gate's repair of a voice releases its extra notes (a
+-- stuck note is worse than a cut one): noteOff (a release) for each extra
+-- slot, the hooks told each ended (the targets end theirs with them); the
+-- own note is left to the repair's voiceOn. resend_pool sends the pool again
+test("release_extras releases every extra note of a voice and tells the hooks; resend_pool sends the pool (#1391)", function()
+  local context = load_strata()
+  local S = started(context)
+  local _, count = hook_log(S)
+  S.lib.notes.set_pool(4)
+  play(context, 1, 1, 60); play(context, 1, 2, 64); play(context, 1, 3, 67, {hold_to_end = true})
+  play(context, 2, 4, 62)
+  context.clear_engine_calls()
+  S.lib.notes.release_extras(1)
+  local offs = context.calls_named("noteOff")
+  assert_equal(#offs, 2, "both extra notes, the one held to its end too")
+  for _, call in ipairs(offs) do
+    assert_equal(call.args[1], 0, "voice 1's")
+    assert_true(call.args[2] >= 1, "an extra slot")
+    assert_equal(call.args[3], 0, "a release")
+  end
+  assert_equal(count("ended"), 2, "the hooks heard both end")
+  assert_equal(S.lib.notes.find(1, "midi", 1), 1, "the own note stays")
+  assert_equal(S.lib.notes.held(2), 1, "another voice's note stays")
+  S.lib.notes.release_extras(1)
+  S.lib.notes.release_extras(0)
+  assert_equal(#context.calls_named("noteOff"), 2, "nothing more to release, a bad voice ignored")
+  context.clear_engine_calls()
+  S.lib.notes.resend_pool()
+  local pool = context.calls_named("setNotePool")
+  assert_equal(#pool, 1, "the pool again")
+  assert_equal(pool[1].args[1], 4, "as set")
+end)
+
 end

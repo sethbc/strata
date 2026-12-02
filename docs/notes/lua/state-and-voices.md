@@ -21,7 +21,7 @@
   - `S.registry` (`pages`, `params`, `start`, `cleanup`, `grid_layouts`, `voice_params`, `scene_fields`, `source_change`, `param_filters`, `lfo_destinations`, `fx_params`, `grain_restart`, `alt_release`, `menu_close`, `invariants`, and 3.4's `scene_blocks`, `pset_hooks`, `param_touch`, `lock_change`, `step_outputs`, `mod_sources`, and 3.5's `voice_stop`, `freeze_change`, and 3.6's `note_hooks`, `scene_recalled`, `silence_change`, `note_targets`, `ii_devices`, `macro_targets`, `io_sections`, and 3.7's `voice_hit`, `scene_applied`, and 3.8's `grid_pages`, `voice_types`), `S.register_start`, `S.register_cleanup`, `S.register_invariant`, `S.lib`.
   - The `__declared` key set the tests use: a key ever assigned into `S`, even to nil, is recorded there.
 - `lib/constants.lua`: `S.constants`, a plain table. The constants and fixed tables (`NUM_VOICES`, `UI_PAGES`, `GRAIN_MODE_OPTIONS`, `START_ORDER`, `CLEANUP_ORDER`, ...; 3.8 removed `MAIN_PARAMS`: each voice type's record holds its `main` and `list_name`, `docs/notes/lua/types.md`).
-  - Beside the eleven `AGENTS.md` quotes (Named constants): `STANDARD_BUFFER_SECONDS` (16), `STANDARD_PERFORMANCE`, `BUFFER_DATA_VERSION` (3), `NUM_BOOKMARKS` (4), `WAVEFORM_POINTS` (64), `RECORD_SOURCES`, `RECORD_SYNC`, `FILES`, `WAVEFORMS`, `PLAYHEADS` and `SCRUB`; 3.4's `NUM_MACROS` (16), `MACRO_BANK_SIZE` (4), `MACRO_TARGETS` (8), `MATRIX_SLOTS` (16), `NUM_GESTURES` (4), `SCENE_BANK_SIZE` (8), `SCENE_NAME_MAX` (12), `GRID_HOLD.step_edit_seconds` (0.3), `ENGINE_BUDGET` (`messages_per_window` 150, `window_seconds` 0.1: the deferrable sends' budget, `lib/engine_sync.lua`), `NUM_FAST_DESTINATIONS` (5) and `FAST_MOD_NOTE_SLOTS` (1); and 3.5's `NOTE_POOL` (`max` 16 and each tier's default).
+  - Beside the eleven `AGENTS.md` quotes (Named constants): `STANDARD_BUFFER_SECONDS` (16), `STANDARD_PERFORMANCE`, `BUFFER_DATA_VERSION` (3), `NUM_BOOKMARKS` (4), `WAVEFORM_POINTS` (64), `RECORD_SOURCES`, `RECORD_SYNC`, `FILES`, `WAVEFORMS`, `PLAYHEADS` and `SCRUB`; 3.4's `NUM_MACROS` (16), `MACRO_BANK_SIZE` (4), `MACRO_TARGETS` (8), `MATRIX_SLOTS` (16), `NUM_GESTURES` (4), `SCENE_BANK_SIZE` (8), `SCENE_NAME_MAX` (12), `GRID_HOLD.step_edit_seconds` (0.3), `ENGINE_BUDGET` (`messages_per_window` 150, `window_seconds` 0.1: the deferrable sends' budget, `lib/engine_sync.lua`), `ENGINE_GATE` (#1391: the engine gate's window, checks and buckets, `lib/engine_gate.lua`), `NUM_FAST_DESTINATIONS` (5) and `FAST_MOD_NOTE_SLOTS` (1); and 3.5's `NOTE_POOL` (`max` 16 and each tier's default).
 - `lib/voices.lua`: `S.lib.voices`, with `is_synth_key(voice_idx, key)` (whether `key` is in the voice's `param_order`, its current type's keys; false before init; a synth-key test is never `values[key] ~= nil`).
   - `S.voices`, `S.locked`, `S.selected_voice`. There is no density field: the master density is the param `master_density` (read through `engine_param_value` or `params:get`).
   - The global source tests `voice_uses_synth`, `voice_uses_buffer`, `voice_uses_input`, `voice_uses_voice` (3.8), `voice_source_voice` (the voice 1-7 a voice source reads, else nil), `voice_source_label` (the option's name, `v<j>` for a voice source), `voice_buffer_slot`. The four 3.8 names take any index: one that is no voice gives false, false, nil and `""`, never an error (the grid calls them from its keys); the two older predicates index the voice.
@@ -53,6 +53,7 @@ The sequence (`START_ORDER` in `lib/constants.lua`):
 
 | Order | Step | Module |
 |-------|------|--------|
+| 1 | wrap each entry's func of norns' `engine.commands` once, so every engine command goes through the gate, before anything sends one (one console line and unpaced without that table), and start the `commandCheck` poll (#1391, `docs/notes/lua/engine-gate.md`) | `lib/engine_gate.lua` |
 | 5 | set `S.started`: from here on `redraw`, `key` and `enc` act (before it norns can route them to the script, #426) | `lib/ui/frame.lua` |
 | 10 | build MAIN's voice list (`update_voice_list`) | `lib/pages/main.lua` |
 | 15 | add every registered voice-param record's `layout_states` to VOICE's | `lib/pages/voice.lua` |
@@ -167,6 +168,7 @@ The sequence (`CLEANUP_ORDER` in `lib/constants.lua`):
 | 126 | stop the peaks read loop (`S.lib.waveforms.stop`) | `lib/waveforms.lua` |
 | 127 | cancel the send budget's flush clock (`S.engine_budget_clock`) and drop the values waiting for it (3.4; the engine is already freed, #461) | `lib/engine_sync.lua` |
 | 128 | cancel each slot's pending start reload of a long file | `lib/buffers.lua` |
+| 129 | stop the `commandCheck` poll, drop the commands waiting in the engine gate, cancel its flush and check clocks and put norns' `engine.commands` funcs back, so no later script inherits the wrappers (#1391; the engine is already freed, #461) | `lib/engine_gate.lua` |
 | 130 | stop the buffer polls and the recording timers (the engine finishes or frees any recording itself) | `lib/buffers.lua` |
 | 131 | stop the `bufferOnsets` poll and cancel the clock that reads the onsets files (`CLEANUP_ORDER.slices_poll`) (3.7) | `lib/slices.lua` |
 | 132 | stop the `recordState` poll and forget the takes | `lib/record.lua` |
@@ -269,6 +271,7 @@ Every module, in include order (`strata.lua`'s includes), with its `S.lib` name,
 | `lib/types/<key>.lua` (one per voice type, in type order: `resonator`, `fm`, `folder`, `sub`, `pulse`, `karplus`, `ring`, `wave`, `additive`, `noise`, `saw`, `formant`) | `types_<key>` | `docs/notes/lua/types.md` | types_test.lua, types_<key>_test.lua |
 | `lib/ui/frame.lua` | `ui_frame` | `docs/notes/lua/ui-core.md` | ui_test.lua, ui_layout_test.lua |
 | `lib/engine_sync.lua` | `engine_sync` | `docs/notes/lua/engine-sync.md` | engine_sync_test.lua |
+| `lib/engine_gate.lua` | `engine_gate` | `docs/notes/lua/engine-gate.md` | engine_gate_test.lua |
 | `lib/data_files.lua` | `data_files` | `docs/notes/lua/data-files.md` | data_files_test.lua |
 | `lib/chance.lua` | `chance` | `docs/notes/lua/chance.md` | chance_test.lua |
 | `lib/side_files.lua` | `side_files` | `docs/notes/lua/data-files.md` (Side files) | side_files_test.lua |

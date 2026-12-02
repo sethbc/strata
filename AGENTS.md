@@ -1,12 +1,12 @@
 # AGENTS.md
 
-This file gives coding agents guidance for working in this repository. It is an index: the rules every change needs, the engine command interface and how to run the checks. Each module's details are in its own notes file (see the module table): read that file before changing the module.
+An index for coding agents: the rules every change needs, the engine command interface and how to run the checks. Each module's details are in its notes file (the module table): read it before changing the module.
 
 **Keep this file short**: every agent loads all of it, and a test fails above 8,000 words. A rule here is one or two lines naming the notes file whose "Must not break" list holds the detail; history belongs in `docs/history.md`, and how something works in its module's notes.
 
 ## Project Overview
 
-Strata is an ambient granular soundscape generator for monome norns (its features: README.md and the user pages under docs/user/). The current release is 3.9.0 (see CHANGELOG.md).
+Strata is an ambient granular soundscape generator for monome norns. The current release is 3.9.0 (see CHANGELOG.md).
 
 **Where things are documented:**
 - `docs/status.md`: **read first.** The open items (with GitHub issues) and the limits to plan around. Update it at the end of each piece of work.
@@ -16,9 +16,9 @@ Strata is an ambient granular soundscape generator for monome norns (its feature
 - docs/notes/lua/: the Lua notes, one file per module (the module table below says which). Each opens with "Must not break", then what the module owns and how it works.
 - docs/notes/engine/: the engine notes, one file per area of the engine check, each opening with "Must not break": `docs/notes/engine/structure.md`, `docs/notes/engine/voices.md`, `docs/notes/engine/grains.md`, `docs/notes/engine/lifecycle.md`, `docs/notes/engine/memory.md`, `docs/notes/engine/performance.md`, `docs/notes/engine/buffers.md`, `docs/notes/engine/files.md`, `docs/notes/engine/record.md`, `docs/notes/engine/waveform.md`, `docs/notes/engine/positions.md`, `docs/notes/engine/loops.md`, `docs/notes/engine/effects.md`, `docs/notes/engine/delay.md`, `docs/notes/engine/shimmer.md`, `docs/notes/engine/reverb.md`, `docs/notes/engine/mix.md`, `docs/notes/engine/rings.md`, `docs/notes/engine/outrings.md`, `docs/notes/engine/freeze.md`, `docs/notes/engine/variation.md`, `docs/notes/engine/modulation.md`, `docs/notes/engine/envelopes.md`, `docs/notes/engine/notes.md`, `docs/notes/engine/onsets.md`, `docs/notes/engine/types.md`, `docs/notes/engine/tuning.md`.
 - `docs/checks.md`: how to run every check, what each needs, and CI.
-- `docs/notes/test-harness.md`: how the test harness works (the stubs, the runner, the engine check's runner).
-- `docs/workflow.md`: how a session runs work packages through agents (the skills at each step, the controller, workers and reviewers, the ledger, briefs, reports, landing, a release's steps).
-- README.md: a short overview, quick start and index of the user documentation, which is one page per area under docs/user/ (`docs/user/controls.md`, `docs/user/grid.md`, `docs/user/arc.md`, `docs/user/params.md`, ...).
+- `docs/notes/test-harness.md`: how the test harness works.
+- `docs/workflow.md`: how a session runs work packages through agents (skills, controller, workers, reviewers, ledger, landing, releases).
+- README.md: a short overview, quick start and index of the user documentation, one page per area under docs/user/.
 
 ## How work is done: the superpowers skills
 
@@ -92,7 +92,7 @@ A top-level module `lib/<name>.lua` the table leaves out is `S.lib.<name>`, its 
 | the test harness (`test/norns_stubs.lua`, `test/sync_check.lua`, ...) | | `docs/notes/test-harness.md` | stubs_test.lua, docs_test.lua |
 | the page renders (`test/render_pages.lua`, `test/render_pages.py`, run on demand) | | `docs/notes/lua/ui/layout-and-renders.md` | ui_layout_test.lua (the JSON dump) |
 
-Each screen page, grid page, grid layout and the arc's page rings have their own user page (`docs/user/pages/<page>.md`, `docs/user/grid/pages/<page>.md`, `docs/user/grid/<size>.md`, `docs/user/arc.md`), notes file and unit test file, so the work on one page or layout edits only its own files. The release history and future ideas are in `docs/history.md`.
+Each screen page, grid page, grid layout and the arc's page rings have their own user page (`docs/user/pages/<page>.md`, `docs/user/grid/pages/<page>.md`, `docs/user/grid/<size>.md`, `docs/user/arc.md`), notes file and unit test file, so the work on one page or layout edits only its own files.
 
 ### Lua modules and `S`
 
@@ -157,10 +157,11 @@ Details, and how to register each kind of record: `docs/notes/lua/state-and-voic
 | `engine.noteRegion(voice, slot, start, length)` | `"iiff"` | Voice 0-6's extra slot 1-7: start and length 0-1 of the valid region (length 0 = the loop) |
 | `engine.syncScan(voice, phase)` | `"if"` | Voice 0-6's own scan phase, 0-2 passes |
 | `engine.setSlotGain(slot, gain)` | `"if"` | Slot 0-7's gain, 0-16 |
+| `engine.checkCommands(number, ack, mask, v1,v2,v3,v4,v5,v6,v7,global,buffers, l1,l2,l3,l4,l5,l6,l7,l8)` | `"iiiiiiiiiiiiiiiiiiii"` | The engine gate's check, answered on `commandCheck` |
 
 **Guarded commands** ignore an out-of-range index or a non-finite continuous argument with one console line; a continuous argument out of the ranges above is clipped, or ignored alike by `setTuning` and `setTuningTone` (`docs/notes/engine/modulation.md`, `docs/notes/engine/envelopes.md`, `docs/notes/engine/notes.md`, `docs/notes/engine/positions.md`, `docs/notes/engine/effects.md`, `docs/notes/engine/tuning.md`, `docs/notes/engine/onsets.md`): `setFastLfo`, `stopFastLfo`, `syncFastLfo`, `setScatter`, `setFastOffset`, `setFastEnv`, `stopFastEnv`, `noteOn`, `noteOff`, `noteExpression`, `setNotePool`, `noteRegion`, `syncScan`, `setSlotGain`, `analyzeBuffer`, `setDelay`, `setDelayFreeze`, `setReverbFreeze`, `setTuning`, `setTuningTone`, `setShimmer`.
 
-**Polls** (engine → Lua) pack each report into one float, and Lua matches each report to the command it names or, for `freezeEnded`, the engine's count of the freezes it ended (`docs/notes/lua/freeze.md`): `docs/notes/engine/buffers.md` (Polls, The polls' encodings), `docs/notes/engine/record.md`, `docs/notes/lua/buffers.md` and `docs/notes/lua/record.md`.
+**Polls** (engine → Lua) pack each report into one float, and Lua matches each report to the command it names or, for `freezeEnded`, the engine's count of the freezes it ended (`docs/notes/lua/freeze.md`), and `commandCheck` to its check's number (`docs/notes/lua/engine-gate.md`): `docs/notes/engine/buffers.md` (Polls, The polls' encodings), `docs/notes/engine/record.md`, `docs/notes/lua/buffers.md` and `docs/notes/lua/record.md`.
 
 **Index conversion**: voices are 0-indexed in SC and 1-indexed in Lua, so always pass `voice_idx - 1`. Mod sources go through `engine_mod_source()` (Lua 0 = none / 1-7 → SC -1 / 0-6).
 
@@ -218,6 +219,7 @@ The engine's (under docs/notes/engine/):
 - **The engine runs the tier Lua reads**: `parseActivePerformance` stays identical to `S.lib.performance.parse_active_text`, the step-down arithmetic matches what the areas allocate (`fixedBufferBytes`), and the poll's slot length only ever lowers Lua's `S.performance.buffer_seconds`. `docs/notes/engine/performance.md`, `docs/notes/lua/performance.md`
 
 The Lua side's, across modules:
+- **The engine gate** (#1391): every engine command goes through `S.lib.engine_gate` (norns' `engine.commands` funcs wrapped at its start step, put back at cleanup), paced, in order, never dropped while the script runs; the engine counts commands in Lua's buckets (`commandBuckets`). `docs/notes/lua/engine-gate.md`
 - **Param → engine**: a control param's action calls `send_param_to_engine(id, value)` with an `S.engine_senders[id]` entry, never `engine.*`; a command carrying several params reads the others with `engine_param_value(id)`; LFOs never `params:set` their destination. `docs/notes/lua/engine-sync.md`, `docs/notes/lua/lfos.md`
 - **Scenes**: a new captured field needs `validate_scene` coverage and a `fill_scene` default; discrete keys switch at the end of a transition, never crossfade; a recall sends one full sync per running voice whose source or type changed; a scene's synth keys are its own type's. `docs/notes/lua/scenes.md`
 - **Data files** (`scenes.data`, `buffers.data`, `macros.data`, `matrix.data`, `gestures.data`, `sequences.data`, `samples.data`, `grids.data`, `notes.data`, `io.data`, `factory.data`, `voices.data`) are written only through `S.lib.data_files.write` and read only through `S.lib.data_files.read`, never `tab.save` or `tab.load`; no backup is replaced while names remain. `docs/notes/lua/data-files.md`, `docs/notes/lua/scenes.md`, `docs/notes/lua/buffers.md`
@@ -271,11 +273,11 @@ How to run each check, what it needs and how CI runs them: `docs/checks.md`. How
 **On norns:** copy to `~/dust/code/` and use SYSTEM > RESTART after engine changes. maiden’s `;restart` restarts only matron.
 
 **Off-device checks** (run from the repo root before committing; CI runs all three):
-- `lua test/run.lua` and `luajit test/run.lua`: the behavior tests against norns stubs, one file per module under test/unit/; `lua test/run.lua <filter>` runs the files whose name contains `<filter>`. Run your module's file while you work and the whole suite before pushing. The run includes the sync check, the docs checks, the changelog fragment check and the module safety nets (`docs/notes/test-harness/run-and-helpers.md`); the engine stub rejects any `engine.*` call the engine source would not take (`docs/notes/test-harness/engine-stub-and-sync.md`).
+- `lua test/run.lua` and `luajit test/run.lua`: the behavior tests against norns stubs, one file per module under test/unit/; `lua test/run.lua <filter>` runs the files whose names contain it. Run your module's file while you work and the whole suite before pushing. The run includes the sync check, the docs checks, the changelog fragment check and the module safety nets (`docs/notes/test-harness/run-and-helpers.md`); the engine stub rejects any `engine.*` call the engine source would not take (`docs/notes/test-harness/engine-stub-and-sync.md`).
 - `lua test/sync_check.lua`: every `engine.<name>(...)` call has a matching `addCommand`, and every command is used but those in its `PENDING_COMMANDS`. Call engine commands only as `engine.<name>(...)`, never through another use of `engine`.
 - `test/run_engine_check.sh [path/to/norns]`: compiles the engine against norns `sc/core` and runs the area files `test/engine_check/<area>.scd` on a silent scsynth. `STRATA_ENGINE_CHECK_AREAS=memory` runs only the areas it names: work on an area with its own run, and run all areas before pushing (CI's shards: about 35 minutes of areas). Give each worktree's runs their own `$STRATA_SC_PORT` (default 57110; avoid 57120 and the few above it). A new area adds its file, its name in `areaOrder` and its notes file.
 - `test/run_engine_check_313.sh [-s version] [-n runs] [-j parallel] [-o log_dir] [-1] [-l] [-c] [path/to/norns]`: the engine check on SuperCollider 3.13 (norns' and CI's version) in Docker, as CI's shards (read from `.github/workflows/test.yml`); `-1` runs it in one sclang, `-l` prints the shards, `-c` classifies a log folder again (`docs/notes/test-harness/engine-check-runner.md`).
-- Page renders, on demand (`lua test/render_pages.lua <dir>`, then `python3 test/render_pages.py <dir> --font ~/src/norns/resources/norns.ttf`): look at them after a layout change (`docs/notes/lua/ui/layout-and-renders.md`).
+- Page renders, on demand: look at them after a layout change (`docs/notes/lua/ui/layout-and-renders.md`, `docs/checks.md`).
 - Add a test to the unit file of the module you change, for every behavior change; a name the tests reach (`local_value()`, `find_upvalue()`) stays a field of `S` or `S.constants`.
 - The stubs mirror the real norns libraries (`~/src/norns/lua`): check there before changing them (`docs/notes/test-harness/stubs.md`). `param.t` holds numeric type codes: never compare it with a string.
 - `test/StrataTestNoBoot.sc.in` is deliberately not a `.sc` file (norns compiles every `.sc` under `~/dust`).

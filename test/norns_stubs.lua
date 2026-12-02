@@ -556,6 +556,15 @@ function stubs.engine_spec_from_source(source)
     spec.voice_level_grain_controls[name] = true
   end
 
+  -- #1391: the commands area's buckets (StrataCommands.sc's commandBuckets:
+  -- each #[...] list's names, then the kind they map to)
+  spec.command_buckets = {}
+  local buckets_body = source:match("commandBuckets%s*{(.-)%^buckets")
+  for list, kind in (buckets_body or ""):gmatch("#%[(.-)%]%.do%(%{%s*arg%s+name;%s*buckets%[name%]%s*=%s*\\(%a+)") do
+    for name in list:gmatch("\\([%a_][%w_]*)") do spec.command_buckets[name] = kind end
+  end
+  spec.command_count_modulus = engine_number(source, "commandCountModulus")
+
   for name, low, high in source:gmatch("([%a_][%w_]*)%.round%.clip%(%s*(%-?%d+)%s*,%s*(%-?%d+)%s*%)") do
     local range = { tonumber(low), tonumber(high) }
     local known = spec.enumerations[name]
@@ -853,6 +862,16 @@ local function engine_argument_checks(spec, lookup_param, buffer_seconds)
         or range("loop", args[11], 0, 1)
     end,
     stopFastEnv = function(args) return range("route", args[1], 0, spec.num_env_routes - 1) end,
+    -- #1391's check (lib/engine_gate.lua): a number 1..127, the answer it
+    -- acts on, a mask, then counts, every one a whole number at least 0
+    checkCommands = function(args)
+      for index, value in ipairs(args) do
+        if not is_integer(value) or value < 0 then
+          return "value " .. index .. " (" .. tostring(value) .. ") is not a whole number at least 0"
+        end
+      end
+      return range("number", args[1], 1, 127)
+    end,
   }
   for command, check in pairs(checks) do
     checks[command] = function(args) return check(args) or continuous(command, args) end
@@ -3702,9 +3721,66 @@ function stubs.install(options)
     if not lose_poll then context.polls.fire("bufferSaveResult", value) end
   end
 
+  -- #1391: the engine's commands area (StrataCommands.sc), as the engine
+  -- runs it: each command taken counts in its bucket (0-based: a voice's,
+  -- numVoices the global one, numVoices + 1 the buffers'), each slot's
+  -- loadBuffer commands count, and a check is answered on the commandCheck
+  -- poll at once (context.engine_answers_checks; false: a test answers by
+  -- hand). context.lose_engine_calls(n): the next n commands (never a
+  -- check) are lost at the socket, kept in context.lost_engine_calls
+  local command_spec = options.engine_spec
+  local bucket_count = command_spec.num_voices + 2
+  local commands_area = { taken = {}, baseline = {}, loads = {}, last_number = nil, last_diff = nil }
+  for bucket = 0, bucket_count - 1 do commands_area.taken[bucket], commands_area.baseline[bucket] = 0, 0 end
+  for slot = 0, command_spec.num_buffers - 1 do commands_area.loads[slot] = 0 end
+  context.engine_commands_area = commands_area
+  context.engine_answers_checks = true
+  context.engine_losses = 0
+  context.lost_engine_calls = {}
+  function context.lose_engine_calls(n) context.engine_losses = n end
+  local function count_command(name, args)
+    local kind, voice, bucket = command_spec.command_buckets[name], args[1], command_spec.num_voices
+    if kind == "voice" and is_integer(voice) and voice >= 0 and voice < command_spec.num_voices then
+      bucket = voice
+    elseif kind == "buffers" then
+      bucket = command_spec.num_voices + 1
+    end
+    commands_area.taken[bucket] = (commands_area.taken[bucket] + 1) % command_spec.command_count_modulus
+    if name == "loadBuffer" then commands_area.loads[args[1]] = commands_area.loads[args[1]] + 1 end
+  end
+  local function answer_check(args)
+    local modulus = command_spec.command_count_modulus
+    local number, ack, ack_mask = args[1], args[2], args[3]
+    local diff, differ, slots = {}, 0, 0
+    for bucket = 0, bucket_count - 1 do diff[bucket] = (args[4 + bucket] - commands_area.taken[bucket]) % modulus end
+    if commands_area.last_number ~= nil and ack == commands_area.last_number then
+      for bucket = 0, bucket_count - 1 do
+        if math.floor(ack_mask / 2 ^ bucket) % 2 == 1 then commands_area.baseline[bucket] = commands_area.last_diff[bucket] end
+      end
+    end
+    for bucket = 0, bucket_count - 1 do
+      if diff[bucket] ~= commands_area.baseline[bucket] then differ = differ + 2 ^ bucket end
+    end
+    for slot = 0, command_spec.num_buffers - 1 do
+      local loads = args[4 + bucket_count + slot]
+      if commands_area.loads[slot] % modulus ~= loads then
+        commands_area.loads[slot] = loads
+        slots = slots + 2 ^ slot
+      end
+    end
+    commands_area.last_number, commands_area.last_diff = number, diff
+    local value = (number % 128) * 2 ^ (bucket_count + command_spec.num_buffers) + slots * 2 ^ bucket_count + differ
+    commands_area.answer = value
+    if context.engine_answers_checks then context.polls.fire("commandCheck", value) end
+  end
+
+  -- As lua/core/engine.lua has it: Engine.commands[name] = {id, name, fmt,
+  -- func} for each command the engine reported (ids from 1, here in name
+  -- order), and Engine.__index answers engine.<name> with that entry's func
+  -- (rawget otherwise). A name the engine lacks answers a function that
+  -- raises when called, naming it
   local engine = { name = nil }
-  setmetatable(engine, {
-    __index = function(_, command_name)
+  local function checked_call(command_name)
       return function(...)
         local args = { ... }
         local count = select("#", ...)
@@ -3734,9 +3810,34 @@ function stubs.install(options)
         end
         local problem = argument_checks[command_name](args)
         if problem then error("engine." .. command_name .. ": " .. problem, 2) end
+        -- #1391: a command lost at sclang's socket reaches nothing
+        if command_name ~= "checkCommands" and context.engine_losses > 0 then
+          context.engine_losses = context.engine_losses - 1
+          table.insert(context.lost_engine_calls, { name = command_name, args = args })
+          return
+        end
         table.insert(context.engine_calls, { name = command_name, args = args })
+        if command_name == "checkCommands" then
+          answer_check(args)
+        else
+          count_command(command_name, args)
+        end
         if command_name == "bindSaveResults" then bind_receipt(args[1]) end
       end
+  end
+  local commands = {}
+  local command_names = {}
+  for command_name in pairs(context.signatures) do command_names[#command_names + 1] = command_name end
+  table.sort(command_names)
+  for id, command_name in ipairs(command_names) do
+    commands[command_name] = { id = id, name = command_name, fmt = context.signatures[command_name],
+      func = checked_call(command_name) }
+  end
+  engine.commands = commands
+  setmetatable(engine, {
+    __index = function(_, command_name)
+      if commands[command_name] then return commands[command_name].func end
+      return checked_call(command_name)
     end,
   })
 

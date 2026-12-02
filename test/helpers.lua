@@ -152,6 +152,7 @@ local function write_pending_performance_active(data_dir)
   file:close()
 end
 
+local shared_state  -- below
 local function load_strata(options)
   options = options or {}
   loads = loads + 1
@@ -169,6 +170,14 @@ local function load_strata(options)
   -- lua/core/script.lua's Script.load: the script's redraw and refresh, for
   -- the menu's set_mode(false) to put back (#521)
   norns.script.redraw, norns.script.refresh = rawget(_G, "redraw"), rawget(_G, "refresh")
+  -- #1391: the engine gate paces at its own window and checks the counts
+  -- only for a test that asks (options.paced_engine); every other test's
+  -- window has room for any burst, so its commands reach the stub engine
+  -- as they are sent, in the same order, and no check is sent
+  if not options.paced_engine then
+    local gate = shared_state().constants.ENGINE_GATE
+    if gate then gate.commands_per_window, gate.checks = math.huge, false end
+  end
   if options.before_init then options.before_init(context) end
   init()
   context.check_param_groups()
@@ -177,7 +186,7 @@ end
 
 -- The script's shared table S (lib/state.lua): the upvalue S of init, or
 -- nil before a load
-local function shared_state()
+function shared_state()
   local init_function = rawget(_G, "init")
   if type(init_function) ~= "function" then return nil end
   local index = 1
