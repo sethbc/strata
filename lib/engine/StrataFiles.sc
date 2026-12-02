@@ -425,12 +425,15 @@
 
     // One played chunk of `frames` frames (playedLoadChunk's: mono, or
     // stereo interleaved) written to a load's snapshot (openLoadSnapshot):
-    // a mono chunk to its one file, a stereo one split into its two mono
+    // a mono chunk to its one file; a stereo one as it is to an interleaved
+    // snapshot's stage (one write; split after the command,
+    // splitLoadSnapshot, which passes split), or split into the two mono
     // files (#1388) by copySeries, a C primitive that copies every second
     // sample into a new Signal (no index Array, no function per sample).
     // false when a write fails
-    writeLoadSnapshot { arg snapshot, chunk, frames;
+    writeLoadSnapshot { arg snapshot, chunk, frames, split = false;
         var files = snapshot[\files], last = (frames * 2) - 1;
+        if (split.not and: { snapshot[\stage].notNil }) { ^snapshot[\stage].writeData(chunk) != false };
         if (files.size < 2) { ^files[0].writeData(chunk) != false };
         ^(files[0].writeData(chunk.copySeries(0, 2, last - 1)) != false)
             and: { files[1].writeData(chunk.copySeries(1, 3, last)) != false }

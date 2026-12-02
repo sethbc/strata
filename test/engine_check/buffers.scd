@@ -292,26 +292,31 @@ var checkPackedLoadEdges = {
 // input, even if the server has already completed some reads.
 var checkLoadSnapshotBudget = {
     var other = h.startEngine, live = other.areaState[\buffers][\snapshots];
-    var path = scratchRoot +/+ "snapshot-budget.wav", n = loadFailures.value.size, bytes = 0, healthy = true, zeroes = 0, left = other.buffersL[0];
+    var path = scratchRoot +/+ "snapshot-budget.wav", n = loadFailures.value.size, bytes = 0, healthy = true, zeroes = 0, left = other.buffersL[0], seen = List.new;
     h.writeTestFile(path, 48000, 9000, [0.25, -0.5, 0.8]);
     other.numBuffers.do({ arg i; h.commandTo(other, \loadBuffer, i, path, 0) });
-    // (#1388) each stage is two mono float files, the first two channels
-    // of the three-channel source, one each: their first samples are those
+    // (#1388) each stage holds the first two channels of the three-channel
+    // source, interleaved in one stereo float file the command wrote (its
+    // first pair is theirs); its two mono files, split from it after the
+    // command, are still headers alone
     live.do({ arg name;
-        var files = other.loadSnapshotPaths(name, 2);
-        files.do({ arg file, channel;
-            var info = SoundFile.openRead(file), first = Signal.newClear(1);
+        var stage = other.loadSnapshotStagePath(name), info = SoundFile.openRead(stage), first = Signal.newClear(2);
+        bytes = bytes + File.fileSize(stage);
+        info !? { info.readData(first); info.close; seen.add([info.numFrames, info.numChannels, info.sampleFormat, first[0], first[1]]) };
+        healthy = healthy and: { info.notNil } and: {
+            (info.numFrames == 9000) and: { info.numChannels == 2 } and: { info.sampleFormat == "float" }
+                and: { first[0] == 0.25 } and: { first[1] == -0.5 }
+        };
+        other.loadSnapshotPaths(name, 2).do({ arg file;
+            var mono = SoundFile.openRead(file), frames = mono !? { mono.numFrames };
+            mono !? { mono.close };
             bytes = bytes + File.fileSize(file);
-            healthy = healthy and: { info.notNil } and: {
-                info.readData(first);
-                info.close;
-                (info.numFrames == 9000) and: { info.numChannels == 1 } and: { info.sampleFormat == "float" }
-                    and: { first[0] == [0.25, -0.5][channel] }
-            };
+            seen.add(frames);
+            healthy = healthy and: { frames == 0 };
         });
     });
     check.(live.size == other.numBuffers and: { healthy } and: { bytes <= (other.numBuffers * ((9000 * 8) + 2048)) },
-        "buffers: eight pending reads own eight stages of two mono files limited to the selected stereo samples (bytes %)".format(bytes));
+        "buffers: eight pending reads own eight stages limited to the selected stereo samples, staged interleaved by the commands (bytes %, %)".format(bytes, seen.keep(6)));
     other.buffersL[0] = (numFrames: left.numFrames, bufnum: left.bufnum,
         zero: { zeroes = zeroes + 1; left.zero },
         read: { arg self ... args; left.performList(\read, args) });
@@ -374,9 +379,9 @@ var checkLoadSnapshotCleanup = { arg freeAtEnd;
         h.awaitLoad(0, other);
         files = (dir +/+ "strata-load-*.part").pathMatch;
         if (denied) {
-            // (#1388: the stereo source's two mono files, under the one name)
-            check.(files.size == 2 and: { live.size == 1 }
-                and: { files.asSet == other.loadSnapshotPaths(live.asArray[0], 2).asSet },
+            // (#1388: the stereo source's two mono files and its stage, under the one name)
+            check.(files.size == 3 and: { live.size == 1 }
+                and: { files.asSet == (other.loadSnapshotPaths(live.asArray[0], 2) ++ [other.loadSnapshotStagePath(live.asArray[0])]).asSet },
                 "buffers: a snapshot the directory will not unlink stays accounted for after successful server reads");
         } {
             h.notMeasured("buffers: a snapshot the directory will not unlink stays accounted for after successful server reads: a directory without write permission still unlinks here, as root");
@@ -428,6 +433,19 @@ var checkVanishedFileLoad = { arg stereoPath, monoPath;
     check.(engine.areaState[\buffers][\snapshots].isEmpty and: { (engine.scratchDir +/+ "strata-load-*").pathMatch.isEmpty },
         "buffers: a load canceled by a newer one inside its fade, and the newer load, leave none of their snapshot files (#1388; left %)".format(
             (engine.scratchDir +/+ "strata-load-*").pathMatch.collect(_.basename)));
+    // a stereo load whose stage is gone before its split (#1388): the load
+    // was taken, so it fails with the slot emptied, and leaves no file
+    before = loadFailures.value.size;
+    command.(\loadBuffer, 2, stereoPath, 0);
+    expected = ((engine.bufferLoads[2] * 2) + 1) * engine.numBuffers + 2;
+    engine.areaState[\buffers][\snapshots].do({ arg key; File.delete(engine.loadSnapshotStagePath(key)) });
+    // (zeroed after the lengthened fade wait, 0.5 s here)
+    check.(waitFor.({ loadFailures.value.size > before }) and: { waitFor.({ bufferSample.(engine.buffersL[2], 100) == 0 }) }
+        and: { h.awaitSync; loadFailures.value.drop(before) == [expected] } and: { engine.bufferFrames[2] == 0 }
+        and: { engine.areaState[\buffers][\snapshots].isEmpty } and: { (engine.scratchDir +/+ "strata-load-*").pathMatch.isEmpty },
+        "buffers: a stereo load whose stage is gone before its split fails with the slot emptied and leaves no snapshot file (#1388; failures % expected %, % frames, left %)".format(
+            loadFailures.value.drop(before), expected, engine.bufferFrames[2], (engine.scratchDir +/+ "strata-load-*").pathMatch.collect(_.basename)));
+    command.(\loadBuffer, 2, monoPath, 0); h.awaitLoad(2);
 };
 
 // Grain synths that are no longer the voice's (releasing after voiceOff,
@@ -661,22 +679,30 @@ var checkBufferFades = { arg stereoPath, monoPath, longPath;
             and: { File.exists(engine.scratchDir +/+ "buf3.wav") == case[3].isNil },
             "% inside the fade wins (% frames)".format(case[0], engine.bufferFrames[2]));
     });
-    // A slot no voice plays changes without the wait
-    // (its reads are among the command's own messages: never a time, #706)
-    // (#1388: two plain /b_read, the left buffer's of the -L file and the
-    // right's of the -R one, or a mono file's one file for both; never a
+    // A slot no voice plays changes without the wait: its length is in
+    // place well inside the lengthened fade wait (0.5 s; waited on, never a
+    // fixed time, #706). A mono file's reads are among the command's own
+    // messages; a stereo file's follow its split, in a routine (#1388: two
+    // plain /b_read, the left buffer's of the -L file and the right's of
+    // the -R one, or a mono file's one file for both; never a
     // /b_readChannel, whose channel list costs the server a temporary)
-    [[monoPath, 4410, ["-L", "-L"]], [stereoPath, 11025, ["-L", "-R"]]].do({ arg case;
-        var bufnums = [engine.buffersL[5].bufnum, engine.buffersR[5].bufnum], sides, channelReads;
+    [[monoPath, 4410, ["-L", "-L"], 2], [stereoPath, 11025, ["-L", "-R"], 0]].do({ arg case;
+        var bufnums = [engine.buffersL[5].bufnum, engine.buffersR[5].bufnum], sides, channelReads, inCommand, began, took;
+        var isRead = { arg msg; (msg[0].asString == "/b_read") and: { bufnums.includes(msg[1]) } };
+        began = Main.elapsedTime;
         units = h.wireUnits({ command.(\loadBuffer, 5, case[0], 0) }).flatten(1);
-        reads = units.select({ arg msg; (msg[0].asString == "/b_read") and: { bufnums.includes(msg[1]) } });
+        inCommand = units.count(isRead);
+        units = units ++ h.wireUnits({ waitFor.({ engine.bufferFrames[5] == case[1] }, 2) }).flatten(1);
+        took = Main.elapsedTime - began;
+        h.awaitLoad(5);
+        reads = units.select(isRead);
         channelReads = units.count({ arg msg; msg[0].asString == "/b_readChannel" });
         sides = bufnums.collect({ arg bufnum;
             reads.detect({ arg msg; msg[1] == bufnum }) !? { arg msg; msg[2].asString.drop(-5).keep(-2) } });
-        h.awaitLoad(5);
-        check.((reads.size == 2) and: { channelReads == 0 } and: { sides == case[2] } and: { engine.bufferFrames[5] == case[1] },
-            "a slot no voice plays loads without the fade wait (% /b_read of the snapshot's % files and % /b_readChannel sent with the command)".format(
-                reads.size, sides, channelReads));
+        check.((reads.size == 2) and: { inCommand == case[3] } and: { channelReads == 0 }
+            and: { sides == case[2] } and: { engine.bufferFrames[5] == case[1] } and: { took < 0.4 },
+            "a slot no voice plays loads without the fade wait (in % s; % /b_read of the snapshot's % files, % of them in the command, % /b_readChannel)".format(
+                took.round(0.001), reads.size, sides, inCommand, channelReads));
     });
     command.(\clearBuffer, 5); h.awaitSync;
     check.(engine.bufferFrames[5] == 0 and: { bufferSample.(engine.buffersL[5], 100) == 0 },
@@ -738,16 +764,23 @@ var writeDamagedLongFlac = { arg path;
 
 // #1388: a full slot's load, timed (three loads into an unplayed slot, the
 // median): from the command to the length in place (frames set in the
-// peaks write's action), and the command's own sclang time (a standard
-// slot's check and snapshot run in it). What the load sends to the server
-// in that time is gathered (the server's address swapped as wireUnits does,
-// put back before the check): two plain /b_read of its two mono snapshot
-// files, never a /b_readChannel. Both buffers then hold the file's two
-// channels sample for sample at its first, middle and last frames, and no
-// snapshot file is left. The times are given, not bounded (a loaded
-// machine would fail a bound): the report compares them across the change
+// peaks write's action), the command's own sclang time (a standard slot's
+// check runs in it), and the longest stretch sclang serves nothing during
+// the load: a routine ticking every millisecond from the command to the
+// length, its largest gap between ticks. Both are bounded against the
+// check's decode alone, timed on this machine just before (decoding at
+// most a standard slot's frames, fileDecodes without a snapshot): the
+// command under 10 times it (and 5 ms), the gap under 3 times it (and
+// 5 ms), so the snapshot's split and writes, which run in a routine that
+// yields after every chunk, never block commands for the whole file. What
+// the load sends to the server is gathered (the server's address swapped
+// as wireUnits does, put back before the check): two plain /b_read of its
+// two mono snapshot files, never a /b_readChannel. Both buffers then hold
+// the file's two channels sample for sample at its first, middle and last
+// frames, and no snapshot file is left.
 var checkLoadTimes = { arg target, path, seconds, slot;
     var rate = server.sampleRate.asInteger, frames = seconds * rate, totals = List.new(3), commands = List.new(3);
+    var gaps = List.new(3), decodes = List.new(3), decodeFrames = frames.min(target.loadCheckAtOnceFrames);
     var real = server.addr, units = List.new(64), reads, channelReads, readPaths, samples, wanted, median;
     var file = SoundFile.openRead(path), expected = Signal.newClear(6), probeFrames = [0, frames div: 2, frames - 1];
     // the file's own samples at the probed frames, read in a fresh array a frame at a time
@@ -757,8 +790,16 @@ var checkLoadTimes = { arg target, path, seconds, slot;
         expected[i * 2] = pair[0]; expected[(i * 2) + 1] = pair[1];
     });
     file.close;
+    // the decode alone: what a standard slot's command must do (its check)
+    3.do({
+        var began, source = SoundFile.openRead(path);
+        began = Main.elapsedTime;
+        target.fileDecodes(source, decodeFrames, false, nil, nil, nil);
+        decodes.add(Main.elapsedTime - began);
+        source.close;
+    });
     3.do({ arg trial;
-        var began, sent;
+        var began, sent, ticker, last, gap = 0;
         h.commandTo(target, \clearBuffer, slot); h.awaitSync;
         if (trial == 2) {
             server.addr = (addr: real.addr, port: real.port, hostname: real.hostname, socket: real.socket, isLocal: real.isLocal,
@@ -768,11 +809,19 @@ var checkLoadTimes = { arg target, path, seconds, slot;
                 sendClumpedBundles: { arg self, time ... msgs; units.addAll(msgs); real.sendClumpedBundles(time, *msgs) },
                 sendRaw: { arg self, raw; real.sendRaw(raw) });
         };
+        last = Main.elapsedTime;
+        ticker = Routine({ loop {
+            var now = Main.elapsedTime;
+            gap = gap.max(now - last); last = now;
+            0.001.wait;
+        } }).play(SystemClock);
+        0.01.wait; gap = 0; last = Main.elapsedTime;
         began = Main.elapsedTime;
         h.commandTo(target, \loadBuffer, slot, path, 0);
         sent = Main.elapsedTime - began;
         while { (target.bufferFrames[slot] != frames) and: { (Main.elapsedTime - began) < (seconds + 30) } } { 0.005.wait };
-        totals.add(Main.elapsedTime - began); commands.add(sent);
+        ticker.stop;
+        totals.add(Main.elapsedTime - began); commands.add(sent); gaps.add(gap.max(Main.elapsedTime - last));
         server.addr = real;
     });
     h.awaitSync;
@@ -791,6 +840,14 @@ var checkLoadTimes = { arg target, path, seconds, slot;
             ++ "(#1388; % s to the length in place, % s in the command, medians of %, %; reads %, /b_readChannel %, samples % of %)").format(
             seconds, median.(totals).round(0.001), median.(commands).round(0.001), totals.collect(_.round(0.001)),
             commands.collect(_.round(0.001)), readPaths.collect(_.basename), channelReads, samples, expected.asArray));
+    check.(median.(commands) < ((10 * median.(decodes)) + 0.005),
+        "buffers: a % s slot's load command takes under 10 times the check's decode alone and 5 ms (#1388; command % s, decode % s, medians of %, %)".format(
+            seconds, median.(commands).round(0.0001), median.(decodes).round(0.0001),
+            commands.collect(_.round(0.0001)), decodes.collect(_.round(0.0001))));
+    check.(median.(gaps) < ((3 * median.(decodes)) + 0.005),
+        "buffers: during a % s slot's load sclang serves commands at least every 3 times the check's decode alone and 5 ms (#1388; largest gap % s, decode % s, medians of %, %)".format(
+            seconds, median.(gaps).round(0.0001), median.(decodes).round(0.0001),
+            gaps.collect(_.round(0.0001)), decodes.collect(_.round(0.0001))));
     h.commandTo(target, \clearBuffer, slot); h.awaitSync;
 };
 
