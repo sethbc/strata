@@ -291,15 +291,15 @@ jobs:
   # groups are balanced from the per-area times the check prints ("area
   # <name>: <seconds> s"); every area is in exactly one shard
   # (test/unit/docs_test.lua checks it). Rebalance when an area grows.
-  # Area times on SuperCollider 3.13 (s, whole seconds, each engine shard's log of the tests run 46815168975 on main at 5d55a6f1, 2026-12-02, #1372; voices holds #1345's Karplus DC check, 20 s, which the table before left out; files is that run's 70 s and 2 s of #1374's second stub check, from a local run of the area):
-  # types 174, lifecycle 173, variation 136, effects 127, memory 126, record 124, reverb 103, loops 100,
+  # Area times on SuperCollider 3.13 (s, whole seconds, each engine shard's log of the tests run 46815168975 on main at 5d55a6f1, 2026-12-02, #1372; voices holds #1345's Karplus DC check, 20 s, which the table before left out; files is that run's 70 s and 2 s of #1374's second stub check, from a local run of the area; lifecycle and record hold #1370's and #1369's checks, 180 s and 127 s in a Docker 3.13 run of those areas):
+  # lifecycle 180, types 174, variation 136, effects 127, record 127, memory 126, reverb 103, loops 100,
   # voices 97, buffers 96, modulation 91, notes 90, outrings 89, mix 72, freeze 72, files 72, rings 69,
   # grains 49, shimmer 43, waveform 37, envelopes 34, delay 27, positions 25, structure 17,
-  # performance 14, onsets 11, tuning 9: 2077 s in all. The slowest shard is buffers, loops and types, about 370 s
+  # performance 14, onsets 11, tuning 9: 2087 s in all. The slowest shard is buffers, loops and types, about 370 s
   # of areas, under each shard's 570 s; lifecycle, files, positions and notes take about
-  # 360 s, effects, voices and outrings 313 s, modulation, freeze, envelopes, tuning and reverb
+  # 367 s, effects, voices and outrings 313 s, modulation, freeze, envelopes, tuning and reverb
   # 309 s, mix, variation, grains, structure and performance 288 s, record, waveform, onsets, delay and shimmer
-  # 242 s, and memory and rings 195 s. In that run every shard passed.
+  # 245 s, and memory and rings 195 s. In that run every shard passed.
   # memory runs first in its shard (areaOrder), so CI's memory figures are the area's alone.
   # Since #652 the areas no longer depend on each other's order, so the grouping is a
   # choice for the times alone; files and structure share no shard only because this
