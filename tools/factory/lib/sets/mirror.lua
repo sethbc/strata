@@ -36,8 +36,9 @@
 --
 -- The recipe (4.0, Task 7c; a draft the maintainer tunes by ear, design
 -- section 1). Each scene starts from the same baseline (every param any
--- scene changes, at one value, and every voice stopped), then sets only
--- what the scene is about, so a scene reads on its own. Levels were set by
+-- scene changes, at one value, and every voice stopped with its steps
+-- cleared), then sets only what the scene is about, so a scene reads on
+-- its own. Levels were set by
 -- the scene meter (tools/factory/lib/meter.lua) toward its drafting aims.
 --
 -- Gain under one (the design's rule for voice-source loops and the
@@ -86,8 +87,11 @@ local FREEZE = {hold = 1, spectral = 2}
 -- level by the model above
 local LOOPBACK_OVERLAP = 1.5
 
--- Strata's voices (the recipe stops every voice a scene does not play)
+-- Strata's voices (the recipe stops every voice a scene does not play) and
+-- the steps of a pattern (S.constants.PATTERN_LENGTH: the recipe is given
+-- only the helpers)
 local ALL_VOICES = {1, 2, 3, 4, 5, 6, 7}
+local PATTERN_LENGTH = 16
 
 -- The voices any scene plays, and the per-voice params any scene changes,
 -- at the baseline every scene starts from
@@ -147,10 +151,14 @@ local function loop_voice(r, n, settings)
   voice(r, n, settings)
 end
 
--- The baseline: every voice stopped, every param a scene changes at its
--- base value
+-- The baseline: every voice stopped with every step cleared (its level and
+-- attributes, as the other recipes clear theirs: no scene keeps a pattern
+-- of the scene built before), every param a scene changes at its base value
 local function baseline(r)
-  for _, n in ipairs(ALL_VOICES) do r.voice(n, false) end
+  for _, n in ipairs(ALL_VOICES) do
+    for step = 1, PATTERN_LENGTH do r.step(n, step, 0, {clear = true}) end
+    r.voice(n, false)
+  end
   for _, n in ipairs(USED_VOICES) do
     for _, pair in ipairs(VOICE_BASE) do r.set("v" .. n .. "_" .. pair[1], pair[2]) end
   end
