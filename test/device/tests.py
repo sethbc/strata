@@ -1840,6 +1840,18 @@ class EmptyEvidence(unittest.TestCase):
         self.assertEqual(verdict, judge.NOT_YET, what)
         self.assertEqual(judge.cm3_load(dict(out, xruns=0), "7.2")[0], judge.PROXY)
 
+    def test_the_cm3_proxy_s_load_with_a_field_unread_is_not_yet_and_a_fault_it_reads_fails(self):
+        out = {"tier": "standard", "cpu_limited": True, "jack_cpu_max": 50.0, "window_s": 20, "xruns": 0,
+               "listen": {"silent": [False, False]}, "probe": {"engine": True, "missing": []}, "faults": []}
+        self.assertEqual(judge.cm3_load({}, "7.2")[0], judge.NOT_YET)
+        for field in ("tier", "cpu_limited", "jack_cpu_max", "listen", "probe"):
+            verdict, what = judge.cm3_load({k: v for k, v in out.items() if k != field}, "7.2")
+            self.assertEqual(verdict, judge.NOT_YET, (field, what))
+            self.assertIn("rerun the step", what)
+        for change in ({"tier": "high"}, {"cpu_limited": False}, {"jack_cpu_max": 91.0},
+                       {"listen": {"silent": [True]}}, {"probe": {"engine": False, "missing": []}}):
+            self.assertEqual(judge.cm3_load(dict(out, **change), "7.2")[0], judge.FAILED, change)
+
     def test_the_reloads_with_no_reload_are_not_yet(self):
         out = {"reloads": [], "times": [], "count": 0}
         self.assertEqual(judge.reloads(out)[0], judge.NOT_YET)
@@ -2448,7 +2460,15 @@ class Landing10(unittest.TestCase):
         verdict, what = judge.reload_errors(resume, 50)
         self.assertEqual(verdict, judge.PASSED, what)  # documented as norns' own (#1410)
         self.assertIn("1 of norns' own", what)
-        # over judge.RESUME_LINES_PER_RELOAD a reload, even the documented line fails
+        # the bound is the measured rate (7 in 50 reloads) and its Poisson margin, not one a reload: 7 lines in
+        # 50 reloads pass, 15 still do, 16 and one a reload (50 in 50) fail
+        self.assertEqual(judge.RESUME_LINES_PER_RELOAD, 0.14)
+        self.assertEqual(judge.reload_errors(resume * 7, 50)[0], judge.PASSED)
+        self.assertEqual(judge.reload_errors(resume * 15, 50)[0], judge.PASSED)
+        verdict, what = judge.reload_errors(resume * 16, 50)
+        self.assertEqual(verdict, judge.FAILED, what)
+        self.assertIn("bound 15 in 50 reloads", what)
+        self.assertEqual(judge.reload_errors(resume * 50, 50)[0], judge.FAILED)
         self.assertEqual(judge.reload_errors(resume * 4, 3)[0], judge.FAILED)
         paramset = ("lua error", "lib/x.lua:3: invalid paramset index: v1_grain_pitch")
         self.assertEqual(judge.reload_errors(resume + [paramset], 50)[0], judge.FAILED)
@@ -2917,6 +2937,25 @@ class Honesty(unittest.TestCase):
             self.assertIn("4.3", done)
             self.assertEqual(r.read_json("verdicts.json", {})["4.3"]["verdict"], "NOT YET")
 
+    def test_rejudge_names_each_file_a_judge_also_reads_that_the_folder_lacks(self):
+        # a new output folder given only a step's own file is judged without the background, the consoles
+        # before the reloads or #1391's other files: rejudge says which, by name
+        import rig as rigmod
+        import rejudge
+        with tempfile.TemporaryDirectory() as folder:
+            r = rigmod.Rig("device.invalid", folder, results_path=os.path.join(folder, "R.md"))
+            r.save_json("7", "seven-synths", {"tier": "standard", "cpu_limited": True})
+            r.save_json("1391", "count-proof", {})
+            r.save_json("1391", "hook-cost", {"runs": []})
+            rejudge.rejudge(r, only=["7.2", "#1391"])
+            with open(os.path.join(folder, "rig.log"), encoding="utf-8") as handle:
+                log = handle.read()
+            for name in ("xruns/xr600.json", "xruns/xr-sweep.json", "1391/raw-loss.json", "1391/lateness.json",
+                         "1391/silent-voices.json"):
+                self.assertIn("no %s" % name, log)
+            self.assertNotIn("no 1391/hook-cost.json", log)
+            self.assertIn("[!L]*/sclang-*.txt", " ".join(rejudge.AUXILIARY["#1386"]))
+
     def test_a_verdict_records_the_commit_and_the_date_of_the_run_its_evidence_comes_from(self):
         import rig as rigmod
         with tempfile.TemporaryDirectory() as folder:
@@ -3124,12 +3163,15 @@ class Gate1391(unittest.TestCase):
         self.assertEqual(section1391.voice_mismatches([]), [{"voice": None, "field": "no read", "lua": None,
                                                               "engine": None}])
 
-    def proof(self, paced_sc=600, unpaced_sc=3301, gate_lost=2699, df20=2699):
+    def proof(self, paced_sc=600, unpaced_sc=3301, gate_lost=2699, df20=2699,
+              paced_settings=None, unpaced_settings=None):
         return {"paced": {"command": "setMasterDrift", "n": 600,
+                          "settings": paced_settings or {"window": 100, "checks": True},
                           "counts": {"lua_sent": 601, "sclang_received": 600 + (paced_sc == 600),
                                      "lua_names": {"setMasterDrift": 600, "checkCommands": 1},
                                      "sclang_names": {"setMasterDrift": paced_sc, "checkCommands": 1}}},
                 "unpaced": {"command": "setMasterDrift", "n": 6000,
+                            "settings": unpaced_settings or {"window": 100000, "checks": False},
                             "counts": {"lua_sent": 6000, "sclang_received": unpaced_sc,
                                        "lua_names": {"setMasterDrift": 6000},
                                        "sclang_names": {"setMasterDrift": unpaced_sc}},
@@ -3154,10 +3196,11 @@ class Gate1391(unittest.TestCase):
         events = [self.event(name) for name in judge.GATE_EVENTS]
         for name, change in changes.items():
             events = [self.event(e["event"], **change) if e["event"] == name else e for e in events]
-        return {"events": events}
+        return {"settings": {"window": 100, "checks": True}, "events": events}
 
     def unpaced(self, lost=300, repairs=4, mismatches_3s=()):
-        return {"events": [dict(self.event("set load (cuts)", lost=lost, repairs=repairs),
+        return {"settings": {"window": 100000, "checks": True},
+                "events": [dict(self.event("set load (cuts)", lost=lost, repairs=repairs),
                                 mismatches_3s=list(mismatches_3s))]}
 
     def test_1391_passes_with_nothing_lost_no_repair_and_the_engine_s_voices_lua_s(self):
@@ -3193,6 +3236,82 @@ class Gate1391(unittest.TestCase):
         self.assertEqual(verdict, judge.FAILED)
         for told in ("108 ms", "at 50 a window", "unpaced:"):
             self.assertIn(told, what)
+
+    def test_1391_is_not_yet_unless_each_run_recorded_the_settings_it_was_to_run_at(self):
+        # the gated run at the gate's own settings (window 100, checks on); the proof's paced burst there too,
+        # its lossy burst with the window opened and the checks off
+        for settings in (None, {"window": 50, "checks": True}, {"window": 100, "checks": False}):
+            gated = self.gated()
+            if settings is None:
+                del gated["settings"]
+            else:
+                gated["settings"] = settings
+            verdict, what = judge.gate_1391(self.proof(), gated, self.unpaced())
+            self.assertEqual(verdict, judge.NOT_YET, (settings, what))
+            self.assertIn("settings", what)
+        # the unpaced run with the window opened and the checks on (they make the repairs)
+        for settings in (None, {"window": 100, "checks": True}, {"window": 100000, "checks": False}):
+            unpaced = self.unpaced()
+            if settings is None:
+                del unpaced["settings"]
+            else:
+                unpaced["settings"] = settings
+            verdict, what = judge.gate_1391(self.proof(), self.gated(), unpaced)
+            self.assertEqual(verdict, judge.NOT_YET, (settings, what))
+            self.assertIn("the unpaced run", what)
+        for change in ({"paced_settings": {"window": 100000, "checks": True}},
+                       {"unpaced_settings": {"window": 100000, "checks": True}}):
+            self.assertFalse(judge.count_proof(self.proof(**change))[0], change)
+        bare = self.proof()
+        del bare["paced"]["settings"]
+        ok, text = judge.count_proof(bare)
+        self.assertFalse(ok)
+        self.assertIn("settings not recorded", text)
+
+    def hooks(self):
+        runs = []
+        for without, with_hooks in ((43, 4), (0, 29), (25, 20), (1, 34), (36, 25), (25, 0)):
+            runs += [{"hooks": False, "engine_lost": without, "sent": 7000},
+                     {"hooks": True, "engine_lost": with_hooks, "sent": 7000}]
+        return {"runs": runs}
+
+    def test_1391_tells_the_hooks_cost_and_a_set_load_s_time_against_the_unpaced(self):
+        gated = self.gated()
+        for event in gated["events"]:
+            event.update(seconds=0.55, drained_s=0.01)
+        unpaced = self.unpaced()
+        unpaced["events"][0].update(seconds=0.56, drained_s=0.02)
+        verdict, what = judge.gate_1391(self.proof(), gated, unpaced, hooks=self.hooks())
+        self.assertEqual(verdict, judge.PASSED, what)
+        self.assertIn("[43, 0, 25, 1, 36, 25] without the hooks", what)
+        self.assertIn("[4, 29, 20, 34, 25, 0] with them", what)
+        self.assertIn("set load (cuts) 0.55 s and 0.01 s draining with the gate, 0.56 s and 0.02 s with the "
+                      "window opened", what)
+        _, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced())
+        self.assertIn("the hooks' cost not measured", what)
+
+    def test_1391_s_row_reads_the_hooks_cost_from_its_file(self):
+        import rig as rigmod
+        with tempfile.TemporaryDirectory() as folder:
+            r = rigmod.Rig("device.invalid", folder, results_path=os.path.join(folder, "R.md"))
+            r.save_json("1391", "count-proof", self.proof())
+            r.save_json("1391", "gated", self.gated())
+            r.save_json("1391", "unpaced", self.unpaced())
+            r.save_json("1391", "hook-cost", self.hooks())
+            section1391.judgment(r)
+            entry = r.read_json("verdicts.json", {})["#1391"]
+            self.assertIn("[43, 0, 25, 1, 36, 25] without the hooks", entry["what"])
+            self.assertIn("1391/hook-cost.json", entry["evidence"])
+
+    def test_1391_s_checks_off_figures_are_each_one_trial_with_the_run_to_run_spread(self):
+        raw = {"windows": [{"window": w, "events": [self.event("fast source switches", lost=lost)]}
+                           for w, lost in ((100, 54), (50, 0), (25, 0))]}
+        _, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced(), raw=raw, hooks=self.hooks())
+        self.assertIn("one trial each window", what)
+        self.assertIn("lost 0 to 43", what)
+        _, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced(), raw=raw)
+        self.assertIn("one trial each window", what)
+        self.assertIn("run-to-run spread not measured", what)
 
     def test_1391_is_not_yet_without_its_proof_its_events_or_its_unpaced_run(self):
         self.assertEqual(judge.gate_1391(self.proof(paced_sc=599), self.gated(), self.unpaced())[0], judge.NOT_YET)

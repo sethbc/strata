@@ -575,8 +575,8 @@ def judgment(rig):
     def read(name):
         return rig.read_json(os.path.join(SECTION, name + ".json"), None)
     files = ["%s/%s.json" % (SECTION, name) for name in ("count-proof", "gated", "unpaced", "raw-loss", "lateness",
-                                                         "silent-voices") if read(name) is not None]
+                                                         "silent-voices", "hook-cost") if read(name) is not None]
     verdict, what = judge.gate_1391(read("count-proof"), read("gated"), read("unpaced"), raw=read("raw-loss"),
-                                    lateness=read("lateness"), silent=read("silent-voices"))
+                                    lateness=read("lateness"), silent=read("silent-voices"), hooks=read("hook-cost"))
     rig.verdict("#1391", verdict, what, evidence=", ".join(files))
     return 0
