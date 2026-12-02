@@ -4047,26 +4047,43 @@ local function read_repo_text(path)
   return text
 end
 
+-- Whether code waits right after a teardown (h.freeEngine or
+-- h.stopAllVoices) on anything but the teardown barrier: Server's own sync,
+-- or h.awaitSync (#1353), which gives up without naming withheld replies
+local function waits_after_teardown_unbarred(text)
+  local code = text:gsub("//[^\n]*", ""):gsub("%d[%d.]*%.wait%s*;", "")
+  code = code:gsub("h%.stopAllVoices%s*%b()", "h.stopAllVoices")
+  for _, wait in ipairs({ "server%.sync%f[%W]", "h%.awaitSync%f[%W]" }) do
+    if code:find("h%.freeEngine%s*%b()%s*;%s*" .. wait) or code:find("h%.stopAllVoices%s*;%s*" .. wait) then return true end
+  end
+  return false
+end
+
 test("engine area teardown barriers use the bounded sync (#1119)", function()
   local files = assert(io.popen("git -C " .. h.shell_quote(repo_root) .. " ls-files 'test/engine_check/*.scd'"))
   local unbounded = {}
   for path in files:lines() do
-    local code = read_repo_text(path):gsub("//[^\n]*", ""):gsub("%d[%d.]*%.wait%s*;", "")
-    code = code:gsub("h%.stopAllVoices%s*%b()", "h.stopAllVoices")
-    if code:find("h%.freeEngine%s*%b()%s*;%s*server%.sync%f[%W]")
-      or code:find("h%.stopAllVoices%s*;%s*server%.sync%f[%W]") then
+    if waits_after_teardown_unbarred(read_repo_text(path)) then
       table.insert(unbounded, path)
     end
   end
   assert_true(files:close(), "could not list the engine check areas")
   assert_equal(#unbounded, 0, "unbounded teardown sync in " .. table.concat(unbounded, ", "))
+  for _, case in ipairs({
+    { "h.freeEngine(other); server.sync;", true }, { "h.stopAllVoices(engine); 0.1.wait; server.sync;", true },
+    { "h.freeEngine(other); h.awaitSync;", true }, { "h.stopAllVoices; h.awaitSync(\"x\");", true },
+    { "h.freeEngine(other); h.teardownSync(\"free\");", false }, { "h.stopAllVoices; command.(\\x); h.awaitSync;", false },
+  }) do
+    assert_equal(waits_after_teardown_unbarred(case[1]), case[2], "the scan on " .. case[1])
+  end
 end)
 
 -- #1348: Server's own sync waits for ever, and a /synced the kernel drops
 -- (a full receive buffer) then holds the shard to its deadline. The areas
 -- that hung sync only through h.awaitSync: no `.sync` on any receiver,
 -- outside both kinds of comment (awaitSync's capital S keeps it clear)
--- SuperCollider code without its comments, outside strings and symbols (a
+-- SuperCollider code without its comments, outside strings, symbols and
+-- char literals (a
 -- shell line's "/task/*/children" opens none); a block comment keeps its
 -- line breaks, so the line numbers hold
 local function code_without_comments(text)
@@ -4077,6 +4094,9 @@ local function code_without_comments(text)
       out[#out + 1] = c
       if c == "\\" then out[#out + 1] = text:sub(i + 1, i + 1); i = i + 1
       elseif c == quote then quote = nil end
+    elseif c == "$" then
+      -- a char literal: $ and the character after it ($" opens no string)
+      out[#out + 1] = text:sub(i, i + 1); i = i + 1
     elseif c == '"' or c == "'" then
       quote = c; out[#out + 1] = c
     elseif pair == "//" then
@@ -4118,6 +4138,9 @@ test("every engine check area and the runner sync only through h.awaitSync (#134
     .. (#found > 12 and (" and " .. (#found - 12) .. " more") or ""))
   local stripped = code_without_comments("a /* x.sync\n */ b // y.sync\nc \"/t/*/x\"; s.sync;")
   assert_equal(stripped, "a \n b \nc \"/t/*/x\"; s.sync;", "both comment forms are stripped, never inside a string")
+  -- a char literal ($" or $' or $/) opens no string and starts no comment
+  assert_equal(code_without_comments("a = $\"; b // y.sync\nc = $'; $/; d // z\ne"), "a = $\"; b \nc = $'; $/; d \ne",
+    "a char literal is read as one character")
   assert_true(("h.awaitSync;"):find("%.sync%f[^%w_]") == nil and ("s.sync;"):find("%.sync%f[^%w_]") ~= nil,
     "the scan passes h.awaitSync and finds s.sync")
 end)

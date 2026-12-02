@@ -1023,7 +1023,7 @@ checkLongSave.value;
             e.buffersR[0] = nil;
             protect { h.commandTo(e, \saveBuffer, 0, dir +/+ "free-during-send.wav", 0, 1) } { e.buffersR[0] = right };
             h.freeEngine(e);
-            h.awaitSync;
+            h.teardownSync("free engine during a save's preparation");
             probe = Platform.defaultTempDir +/+ ("strata-buf1-" ++ e.instanceTag ++ "-*-" ++ e.areaState[\files][\wavTag] ++ "-L.wav");
             check.(waitFor.({ probe.pathMatch.isEmpty }) and: { saveReportsAfter.(n).isEmpty },
                 "files: free drains a partially sent preparation without a retired result or float file");
