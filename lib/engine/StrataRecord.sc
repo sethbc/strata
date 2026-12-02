@@ -504,9 +504,20 @@
                 buffersR[index].zero;
                 // sclang's copy too: the file written at arming is made from it
                 this.clearSlotPeaks(index);
-                // (a give-up starts the take, #1352: the server zeroes in order)
+                // A give-up syncs again (#1369): the record synth's /s_new
+                // is not queued behind the asynchronous /b_zero, so started
+                // before the zeroing is done it would be wiped by it. A
+                // sync sent after the zeroing is answered only once the
+                // zeroing is done; the take waits for one, until it is
+                // stopped or replaced (recordSynths, slotChanges: the record
+                // area's stop at a free empties recordSynths)
                 fork({
-                    this.areaCall(\strataSync, "buffer %'s recording".format(index + 1), "starting it");
+                    var synced = false;
+                    var waiting = { (recordSynths[index] === take[\synth]) and: { slotChanges[index] == take[\change] } };
+                    while { synced.not and: { waiting.value } } {
+                        synced = this.areaCall(\strataSync, "buffer %'s recording".format(index + 1),
+                            "syncing again before the take starts");
+                    };
                     this.areaCall(\startTake, index, take);
                 }, SystemClock);
             });
