@@ -395,6 +395,38 @@ var checkStartCheckHeld = {
     h.teardownSync("free engine after a node held no more");
 };
 
+// The start's check stops being pending even when starting its nodes again
+// raises (round 1 of #1396's review): its flag is cleared and its waiter
+// signaled in an ensure, so alloc goes on and the ring writers' start
+// judgments run; left pending, every first writer's judgment would poll
+// for good. A missing node's record with no place (an \s_new without its
+// add action) makes restartMissingNodes raise in the query's responder,
+// whose error the check's stand-in dispatcher catches (one would print an
+// ERROR line); a writer start that never reached the server, watched
+// before the check, is judged (forgotten) once the flag is clear.
+var checkStartCheckRaises = {
+    var target = h.startEngine, state = target.areaState[\persistent], starts = target.areaState[\freeze][\writerStarts];
+    var dispatcher = OSCFunc.defaultDispatcher, caught = List.new, filter, returned = false, writer, entry, voice = 3;
+    filter = { arg msg, time, addr, port; try { dispatcher.value(msg, time, addr, port) } { arg error; caught.add(error.errorString) } };
+    writer = Synth.basicNew(\strataRingWrite, server, 99000 + 8);
+    target.areaCall(\watchWriterStart, voice, writer, true, nil);
+    entry = starts[voice];
+    state[\made] = [[9, \strataRingWrite, 99000 + 7]];
+    state[\holders] = IdentityDictionary.new;
+    state[\checkPending] = true;
+    thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+    protect {
+        fork({ target.areaCall(\confirmPersistentNodes); returned = true }, SystemClock);
+        (2 * target.startConfirmWait + target.judgeSyncSeconds).wait;
+    } { thisProcess.replaceOSCRecvFunc(filter, dispatcher) };
+    check.((caught.size == 1) and: { returned } and: { target.startCheckPending.not } and: { starts[voice].isNil },
+        "structure: the start's check that raises as it starts its nodes again stops being pending, so its waiter goes on and a writer's start judgment runs (#1396; raised %, returned %, pending %, the writer's start judged %)".format(
+            caught, returned, target.startCheckPending, starts[voice] !== entry));
+    state[\checkPending] = false;
+    h.freeEngine(target);
+    h.teardownSync("free engine after a raised start check");
+};
+
 // A stage whose /s_new never reached the server at the engine's start
 // (#1386: on a device one stage's /s_new arrived before its group, and the
 // voice was silent all session) is started again by the start's check, in
@@ -1059,6 +1091,7 @@ checkFreeAfterDeadFirst.value;
 checkStartRecovers.value;
 checkStartCheckBeforeJudgment.value;
 checkStartCheckHeld.value;
+checkStartCheckRaises.value;
 checkStartBundles.value;
 checkAllocRolledBack.value;
 checkFreeAfterPartialAlloc.value;
