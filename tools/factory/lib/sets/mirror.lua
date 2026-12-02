@@ -161,9 +161,9 @@ return {
     r.set("tempo", 80)  -- rig: the packer drops its line, the scenes keep it
 
     -- 1 halo: needs nothing. Voice 1, a karplus string plucking itself
-    -- about every 0.7 s with a long ring, is the only sound source; voices
-    -- 2 and 3 read it (a chain from voice 1, no loop): dense clouds of long
-    -- grains (16 at once each, which is what lifts a pluck to a halo's
+    -- twice a second with a long ring, is the only sound source; voices 2
+    -- and 3 read it (a chain from voice 1, no loop): dense clouds of long
+    -- grains (about 26 at once each, which is what lifts a pluck to a halo's
     -- level) an octave and a fifth up, spread across the field. Reverb and
     -- a soft octave shimmer make the halo; a ping-pong delay widens it.
     -- No voice here reads itself, so the clouds' gain closes no loop.
@@ -171,17 +171,17 @@ return {
     r.set("v1_freq", 147)  -- D3
     r.set("v1_decay", 10)
     r.set("v1_damping", 0.15)
-    r.set("v1_excite", 1.5)
+    r.set("v1_excite", 2)
     voice(r, 1, {amp = 1, attack = 0.5, release = 6, grain_size = 0.2, grain_density = 20})
     voice(r, 2, {source = voice_source(1), amp = 1, pan = -0.6, grain_pitch = 2, grain_size = 0.4,
-      grain_density = 40, grain_spread = 1, attack = 3, release = 6})
+      grain_density = 64, grain_spread = 1, attack = 3, release = 6})
     voice(r, 3, {source = voice_source(1), amp = 1, pan = 0.6, grain_pitch = 1.5, grain_size = 0.5,
-      grain_density = 32, grain_spread = 1, attack = 4, release = 6})
-    r.set("reverb_mix", 0.85)
+      grain_density = 52, grain_spread = 1, attack = 4, release = 6})
+    r.set("reverb_mix", 1)
     r.set("reverb_size", 0.88)
     r.set("reverb_damp", 0.4)
-    r.set("shimmer_reverb", 0.35)  -- an octave up (shimmer_interval 3)
-    r.set("delay_mix", 0.45)
+    r.set("shimmer_reverb", 0.45)  -- an octave up (shimmer_interval 3)
+    r.set("delay_mix", 0.6)
     r.set("delay_time", 0.62)
     r.set("delay_feedback", 0.45)
     r.set("delay_pingpong", 0.3)
@@ -199,8 +199,8 @@ return {
     voice(r, 2, {source = SOURCE.input, history = 2, amp = 0.35, pan = 0.5, grain_pitch = 2, grain_size = 0.03,
       grain_density = 40, grain_spread = 0.6, grain_prob = 70})
     r.set("v4_morph", 0.15)
-    voice(r, 4, {amp = 0.25, attack = 6, release = 8})
-    voice(r, 5, {amp = 0.3, attack = 6, release = 8})
+    voice(r, 4, {amp = 0.3, attack = 6, release = 8})
+    voice(r, 5, {amp = 0.35, attack = 6, release = 8})
     r.set("reverb_mix", 0.35)
     r.set("reverb_size", 0.6)
     r.set("reverb_damp", 0.55)
@@ -265,9 +265,9 @@ return {
     -- voice 5 reads voice 1 an octave down: another branch of the chain
     loop_voice(r, 5, {source = voice_source(1), amp = 1, grain_pitch = 0.5, grain_size = 0.25,
       grain_density = 6, grain_spread = 1})
-    r.set("reverb_mix", 0.9)
+    r.set("reverb_mix", 1)
     r.set("reverb_size", 0.8)
-    r.set("delay_mix", 0.6)
+    r.set("delay_mix", 0.75)
     r.set("delay_time", 0.45)
     r.set("delay_feedback", 0.45)
     r.set("delay_pingpong", 0.2)
@@ -277,7 +277,7 @@ return {
     -- 5 trail: voice 1 grains the input just behind the player in short
     -- grains, mostly into the delay (dry 0.35): a long ping-pong at
     -- feedback 0.65, ready for the delay freeze. With nothing plugged in
-    -- voice 3, a karplus string, plucks itself about every 0.7 s into the
+    -- voice 3, a karplus string, plucks itself twice a second into the
     -- same echoes (a synth voice; the header teaches no self-read here).
     -- Voice 1's pattern only matters while the patterns play (K2 on SEQ):
     -- pulse gates it to its steps, chopping the input.
@@ -287,9 +287,9 @@ return {
     r.pattern(1, {12, 0, 0, 12, 0, 0, 12, 0, 0, 0, 12, 0, 0, 12, 0, 0})
     r.set("v3_decay", 10)
     r.set("v3_damping", 0.15)
-    r.set("v3_excite", 1.5)
+    r.set("v3_excite", 2)
     voice(r, 3, {amp = 1, pan = 0.4, dry = 1, attack = 0.5, grain_size = 0.2, grain_density = 40})
-    r.set("reverb_mix", 0.55)
+    r.set("reverb_mix", 0.8)
     r.set("reverb_size", 0.75)
     r.set("delay_mix", 1)
     r.set("delay_time", 0.75)
