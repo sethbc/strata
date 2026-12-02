@@ -134,13 +134,20 @@ def box_rects(x, y, w, h):
 # small box's in "overlapping, one bottom edge lost" (13 of 4000 random
 # touching layouts and 147 of 4000 overlapping ones differed; never with
 # outlines of four edge rects, all drawn the right way round)
+# Each case: its name, its shapes, and whether the stub refuses it in one
+# fill (two of its rects of different shapes, insides included, have
+# vertical edges at one x over a shared stretch of y; #1398)
 BOX_FILLS = [
-    ("apart by a clear pixel", [box_rects(0, 0, 4, 4), box_rects(5, 0, 4, 4), box_rects(0, 5, 9, 3)]),
-    ("a 4x4 box inside a 6x6", [box_rects(0, 0, 6, 6), box_rects(1, 1, 4, 4)]),
-    ("two boxes sharing an edge column", [box_rects(0, 0, 4, 4), box_rects(3, 0, 4, 4)]),
-    ("a box and a filled rect over it", [box_rects(0, 0, 4, 4), [(2, 2, 3, 3)]]),
-    ("touching, one bottom edge lost", [box_rects(5, 0, 3, 7), box_rects(8, 1, 6, 4)]),
-    ("overlapping, one bottom edge lost", [box_rects(14, 6, 3, 4), box_rects(7, 4, 8, 9)]),
+    ("apart by a clear pixel", [box_rects(0, 0, 4, 4), box_rects(5, 0, 4, 4), box_rects(0, 5, 9, 3)], False),
+    ("touching at a corner", [box_rects(0, 0, 4, 4), box_rects(4, 4, 4, 4)], False),
+    ("stacked one below another", [box_rects(0, 0, 5, 4), box_rects(2, 4, 6, 3)], False),
+    ("stacked, left edges at one x", [box_rects(0, 0, 4, 3), box_rects(0, 3, 4, 3)], False),
+    ("nested with a clear pixel", [box_rects(0, 0, 8, 8), box_rects(2, 2, 4, 4)], False),
+    ("a box and a filled rect over it", [box_rects(0, 0, 4, 4), [(2, 2, 3, 3)]], False),
+    ("a 4x4 box inside a 6x6", [box_rects(0, 0, 6, 6), box_rects(1, 1, 4, 4)], True),
+    ("two boxes sharing an edge column", [box_rects(0, 0, 4, 4), box_rects(3, 0, 4, 4)], True),
+    ("touching, one bottom edge lost", [box_rects(5, 0, 3, 7), box_rects(8, 1, 6, 4)], True),
+    ("overlapping, one bottom edge lost", [box_rects(14, 6, 3, 4), box_rects(7, 4, 8, 9)], True),
 ]
 BOX_FILL_WIDTH, BOX_FILL_HEIGHT = 20, 14
 
@@ -160,9 +167,9 @@ def box_fill_rows(shapes, separate):
 
 def print_box_fills():
     print("  local cairo_box_fills = {")
-    for name, shapes in BOX_FILLS:
+    for name, shapes, refused in BOX_FILLS:
         lua_shapes = ", ".join("{%s}" % ", ".join("{%g, %g, %g, %g}" % rect for rect in shape) for shape in shapes)
-        print('    {name = "%s", shapes = {%s},' % (name, lua_shapes))
+        print('    {name = "%s", refused = %s, shapes = {%s},' % (name, "true" if refused else "false", lua_shapes))
         print("      one_fill = {%s}," % box_fill_rows(shapes, False))
         print("      one_by_one = {%s}}," % box_fill_rows(shapes, True))
     print("  }")

@@ -2943,58 +2943,60 @@ local function make_screen()
   -- between building it and painting it wins (cairo's source color at
   -- cairo_stroke or cairo_fill, #474)
   local paints = 0  -- fills and strokes so far, for lit_pixels' order
-  -- Boxes sharing one fill stay a clear pixel apart (#1398). By the
-  -- nonzero rule alone a box (S.lib.ui_text.box_path: the box, and its
-  -- inside drawn the other way round) winds 1 on its ring and 0 inside, so
-  -- one fill would light the union of its boxes, as lit_pixels draws it;
-  -- cairo's fill of rects (pycairo 1.29.0 on cairo 1.18.4) agrees for
-  -- boxes a clear pixel apart, but where boxes touch or overlap it
-  -- sometimes loses a box's bottom edge (test/cairo_fixtures.py's two
-  -- "lost" cases), which this model cannot foresee. So a fill holding a
-  -- box (a rect drawn the other way round) raises when any two of its
-  -- rects drawn the right way touch or share a pixel, corners included;
-  -- rects alone may (cairo lights their union, as here)
-  local function refuse_touching_boxes()
-    local has_box = false
+  -- Boxes sharing one fill (#1398). By the nonzero rule alone a box
+  -- (S.lib.ui_text.box_path: the box, then its inside drawn the other way
+  -- round) winds 1 on its ring and 0 inside, so one fill lights the union
+  -- of its shapes, as lit_pixels draws it. Cairo (pycairo 1.29.0 on cairo
+  -- 1.18.4) agrees, but where a box's rect and a rect of another shape have
+  -- vertical edges at one x over a shared stretch of y, its rectilinear
+  -- fill sometimes loses part of a box's bottom ring row, which this model
+  -- cannot foresee: every one of 40458 losses in 2.6 million ordered pairs
+  -- of shapes up to 8x8 had such edges, and corner touches, stacked boxes,
+  -- boxes nested a clear pixel apart and plain rects alone never lost. So a
+  -- fill raises on those edges only. (Cairo's general, non-rectilinear fill
+  -- would also light a 3-wide box's 1 px inside; no Strata fill takes it,
+  -- as nothing in lib/ draws an arc or curve.)
+  local function refuse_shared_edges()
+    -- each rect's shape: a rect drawn the other way round is the inside of
+    -- the rect before it (box_path's order)
+    local shape, boxed, count = {}, {}, 0
     for index = path_first_rect, #screen.rects do
       local rect = screen.rects[index]
-      if rect.w < 0 or rect.h < 0 then has_box = true end
-    end
-    if not has_box then return end
-    local owner = {}
-    local function pixels_of(rect, visit)
-      for x = math.ceil(rect.x - 0.5), math.ceil(rect.x + rect.w - 0.5) - 1 do
-        for y = math.ceil(rect.y - 0.5), math.ceil(rect.y + rect.h - 0.5) - 1 do visit(x, y) end
+      if (rect.w < 0 or rect.h < 0) and count > 0 then
+        shape[index] = count
+        boxed[count] = true
+      else
+        count = count + 1
+        shape[index] = count
       end
     end
-    for index = path_first_rect, #screen.rects do
-      local rect = screen.rects[index]
-      if rect.w > 0 and rect.h > 0 then
-        pixels_of(rect, function(x, y) owner[string.format("%d,%d", x, y)] = index end)
-      end
+    if not next(boxed) then return end
+    local function edges(rect)
+      local top, bottom = math.min(rect.y, rect.y + rect.h), math.max(rect.y, rect.y + rect.h)
+      return {rect.x, rect.x + rect.w}, top, bottom
     end
-    for index = path_first_rect, #screen.rects do
-      local rect = screen.rects[index]
-      if rect.w > 0 and rect.h > 0 then
-        pixels_of(rect, function(x, y)
-          for dx = -1, 1 do
-            for dy = -1, 1 do
-              local key = string.format("%d,%d", x + dx, y + dy)
-              local other = owner[key]
-              if other and other ~= index then
-                error(string.format("screen.fill: boxes in one fill touch or overlap at %s (rects %d and %d of "
-                  .. "the path), where cairo can lose a box's edge: keep them a clear pixel apart or fill them "
-                  .. "one by one", string.format("%d,%d", x, y), math.min(index, other) - path_first_rect + 1,
-                  math.max(index, other) - path_first_rect + 1), 0)
+    for first = path_first_rect, #screen.rects do
+      for second = first + 1, #screen.rects do
+        local a, b = shape[first], shape[second]
+        if a ~= b and (boxed[a] or boxed[b]) then
+          local xs_a, top_a, bottom_a = edges(screen.rects[first])
+          local xs_b, top_b, bottom_b = edges(screen.rects[second])
+          local top, bottom = math.max(top_a, top_b), math.min(bottom_a, bottom_b)
+          for _, x_a in ipairs(xs_a) do
+            for _, x_b in ipairs(xs_b) do
+              if x_a == x_b and bottom > top then
+                error(string.format("screen.fill: rects %d and %d of the path have vertical edges at x %g over y %g-%g, "
+                  .. "where cairo can lose a box's bottom edge (#1398): move one a column over or fill them one by one",
+                  first - path_first_rect + 1, second - path_first_rect + 1, x_a, top, bottom), 0)
               end
             end
           end
-        end)
+        end
       end
     end
   end
   local function end_path(filled)
-    if filled then refuse_touching_boxes() end
+    if filled then refuse_shared_edges() end
     paints = paints + 1
     for index = path_first_line, #screen.lines do
       screen.lines[index].filled, screen.lines[index].level = filled, screen.current_level

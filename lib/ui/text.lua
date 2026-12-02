@@ -99,11 +99,12 @@ return function(S)
   -- the other way round (a negative width), which cairo's fill leaves
   -- dark by the nonzero rule (matron sets no other); a box too thin for an
   -- inside is the one rect. A page draws a level's boxes with box_path
-  -- each and one screen.fill(), so many boxes cost few screen calls. The
-  -- boxes of one fill stay a clear pixel apart: where boxes touch or
-  -- overlap, cairo's fill sometimes loses a box's bottom edge, though the
-  -- nonzero rule alone would light their union (#1398; the screen stub's
-  -- fill refuses it)
+  -- each and one screen.fill(), so many boxes cost few screen calls. No
+  -- two shapes of one fill have vertical edges at one x over a shared
+  -- stretch of y: there cairo's rectilinear fill sometimes loses part of a
+  -- box's bottom edge (every loss measured had such edges; corners,
+  -- stacked and nested boxes never lose), though the nonzero rule alone
+  -- would light their union (#1398; the screen stub's fill refuses it)
   function M.box_path(x, y, w, h)
     screen.rect(x, y, w, h)
     if w > 2 and h > 2 then screen.rect(x + w - 1, y + 1, -(w - 2), h - 2) end
