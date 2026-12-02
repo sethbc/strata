@@ -345,10 +345,10 @@ var awaitReply = { arg condition, timeout = 5;
 // kernel then drops what comes next: the run's /synced among them (#1119,
 // #1348; the drop counts in /proc/net/udp). Returns the reply, or nil
 // after replySeconds. kind begins the retry line ("teardown" or "sync").
-// resend (send unless given) is what the retry sends: a /sync alone when
-// send also carried commands, which must not run twice.
+// resend (send unless given) is what the retry sends, and retryNote (an
+// optional text) what the retry line adds about it.
 var replySeconds = 5, retrySeconds = 1;
-var boundedReply = { arg kind, stage, path, template, send, resend;
+var boundedReply = { arg kind, stage, path, template, send, resend, retryNote;
     var ready = Condition(false), reply, start = Main.elapsedTime, retry;
     var watcher = OSCFunc({ arg msg; reply = msg; ready.test = true; ready.signal },
         path, server.addr, argTemplate: template);
@@ -356,12 +356,15 @@ var boundedReply = { arg kind, stage, path, template, send, resend;
     protect {
         SystemClock.schedAbs(start + replySeconds, timer);
         if (path == '/synced') {
-            // Only the barrier is idempotent and uniquely tagged. Either
-            // matching reply acknowledges the commands sent before it.
+            // Only the barrier is idempotent and uniquely tagged. A matching
+            // reply acknowledges only the commands that reached scsynth
+            // before its /sync: a lone /sync's reply says nothing of commands
+            // that traveled in a lost datagram, so a retry that must vouch
+            // for them sends them again with it (awaitSync, #1373).
             retry = Routine({
                 if (reply.isNil and: { Main.elapsedTime < (start + replySeconds) }) {
-                    ("% %: %: retry /sync % after % s without /synced".format(
-                        kind, running ? "engine", stage, template[0], retrySeconds)).postln;
+                    ("% %: %: retry /sync % after % s without /synced%".format(
+                        kind, running ? "engine", stage, template[0], retrySeconds, retryNote ? "")).postln;
                     (resend ? send).value;
                 };
             });
@@ -392,15 +395,31 @@ var teardownSync = { arg stage;
 // stage (optional) says what the sync follows; the line also names the
 // last check's. onLost takes the failure line in place of the FAIL (the
 // helper's own check). messages (the runner's paced groups) go in one
-// bundle with the first /sync, as Server's sync(nil, messages) sends them;
-// the retry sends the /sync alone. Returns whether the reply came.
-var awaitSync = { arg stage, onLost, messages;
+// bundle with the first /sync, as Server's sync(nil, messages) sends them.
+// The reply to a lone /sync would not say whether a lost bundle's commands
+// ran (#1373), so with twice true (pacedGroup: every command safe to send
+// twice) the retry sends the whole bundle again, and either copy's reply
+// vouches for a whole copy of the commands; otherwise the retry sends the
+// /sync alone, and a reply that comes only after it fails as a lost one
+// does: whether the commands ran is unknown. Returns whether the reply came
+// and vouches for the commands.
+var awaitSync = { arg stage, onLost, messages, twice = false;
     var id = UniqueID.next, after = "after \"" ++ lastCheck ++ "\"", message, alone = { server.sendMsg('/sync', id) };
+    var bundle = messages !? { { server.sendBundle(nil, *(messages ++ [['/sync', id]])) } }, retried = false, reply;
     stage = if (stage.isNil) { after } { stage ++ ", " ++ after };
-    if (boundedReply.("sync", stage, '/synced', [id],
-        if (messages.isNil) { alone } { { server.sendBundle(nil, *(messages ++ [['/sync', id]])) } }, alone).notNil) { true } {
+    reply = boundedReply.("sync", stage, '/synced', [id], bundle ? alone,
+        case { bundle.isNil } { alone } { twice } { bundle } { { retried = true; alone.value } },
+        if (bundle.notNil and: { twice }) { " (sent again with the group's commands, %)".format(messages.size) });
+    case
+    { reply.isNil } {
         message = "%: %: no /synced % within % s (a reply lost; the area goes on)".format(
             running ? "engine", stage, id, replySeconds);
+    }
+    { retried } {
+        message = "%: %: /synced % came only after the /sync was sent again alone, and its commands (%) are not safe to send twice: whether they ran is unknown".format(
+            running ? "engine", stage, id, messages.collect({ arg each; each[0] }).asSet.asArray.sort.join(", "));
+    };
+    if (message.isNil) { true } {
         if (onLost.notNil) { onLost.value(message) } { check.(false, message) };
         false
     }
@@ -657,6 +676,24 @@ var readBus = { arg bus;
     awaitReply.(condition);
     values ? []
 };
+// The commands a paced group may send twice (#1373): a second copy leaves
+// the server as one does, since nothing reads or writes a group's buffers
+// or buses while it waits (the check routine waits, and no engine
+// allocates a bufnum after its build). /b_alloc allocates the bufnum again,
+// zeroed, and frees the first copy's memory; /b_free of a freed buffer
+// frees nothing; /c_set, /c_setn and /c_fill write the same values again.
+// Never with a completion message: every argument a number (or nil). Read
+// without a leading slash, which scsynth takes either way (Buffer's free
+// message has none).
+var pacedTwice = [\b_alloc, \b_free, \c_set, \c_setn, \c_fill];
+// A paced group of commands (measureWindows' allocations, zeroing and
+// frees), one bundle with its sync (awaitSync): sent again whole when every
+// command may run twice, else failed by a reply that only a lone retry
+// earned. onLost takes the failure line. Returns whether the commands ran.
+var pacedGroup = { arg stage, messages, onLost;
+    awaitSync.(stage, onLost, messages, messages.every({ arg each;
+        pacedTwice.includes(each[0].asString.replace("/", "").asSymbol) and: { each.drop(1).every({ arg value; value.isNil or: { value.isNumber } }) } }))
+};
 // Both effects run all their window probes in one server bundle. One lost
 // reply ends the shard: the watchdog runs on SystemClock while the check
 // Routine is suspended, even inside a sync. Quitting this private
@@ -681,12 +718,19 @@ var measureWindows = { arg area, seconds, count, group, prepare, launch, release
     // Buffer operations each return a /done datagram. Pace both directions:
     // one small bundle and its /synced before the next, so hundreds of
     // /done replies cannot crowd the barrier out of the UDP receive queue.
-    var syncCommands = { arg body;
-        server.makeBundle(false, body).clump(32).do({ arg messages; awaitSync.("a batch's paced commands", nil, messages) });
+    // A group whose commands are not known to have run ends the batch with
+    // an error naming the batch, the stage and the group (#1373): never a
+    // measurement of buffers or buses in an unknown state.
+    var syncCommands = { arg name, body;
+        var groups = server.makeBundle(false, body).clump(32);
+        groups.do({ arg messages, index;
+            pacedGroup.("batch %: %, paced group %/%".format(label, name, index + 1, groups.size), messages,
+                { arg line; Error(line ++ "; the batch ends").throw });
+        });
     };
     protect {
         stage.("setup sync");
-        syncCommands.({
+        syncCommands.("setup", {
             buses = prepare.value;
             buses.do(_.setAll(0));
         });
@@ -710,7 +754,7 @@ var measureWindows = { arg area, seconds, count, group, prepare, launch, release
         stage.("group free sync");
         group.free; awaitSync.("a batch's group freed");
         stage.("buffer free sync");
-        syncCommands.(release);
+        syncCommands.("release", release);
         ("batch %: end (+% s)".format(label, (Main.elapsedTime - start).round(0.01))).postln;
     } { timer !? { timer.stop } };
     results
@@ -1038,6 +1082,65 @@ var sweepBookkeeping = { arg area;
 // holds there; each condition broken on purpose (the records set by hand,
 // then put back, with no yield between, so no reply or timer meets them)
 // shows its line and no other; a legal neighbor of each shows none
+// The paced groups' retry (#1373), checked once before the areas: a
+// /synced acknowledges only the commands that reached scsynth before its
+// /sync, so a group whose bundle is lost on its way out must not pass on
+// the reply to a lone /sync. Each case loses the group's first bundle (a
+// stand-in for the server's address, as wireUnits swaps it in, drops it, as
+// a full receive queue at scsynth's socket would) and reads what the
+// commands should have done: a group of the batches' own allocations and
+// zeroing, and one of their frees, each sent again whole; and a group
+// holding a command that is not safe to send twice, which fails, naming its
+// stage, and is never acknowledged
+var checkPacedGroups = {
+    var real = server.addr, dropped = 0, bus = Bus.control(server, 1), buffer, bufnum, messages, answered, lost, frames, before;
+    var losingFirst = { arg body;
+        dropped = 0;
+        server.addr = (addr: real.addr, port: real.port, hostname: real.hostname, socket: real.socket, isLocal: real.isLocal,
+            hasBundle: false,
+            sendMsg: { arg self ... msg; real.sendMsg(*msg) },
+            sendBundle: { arg self, time ... msgs; if (dropped == 0) { dropped = 1 } { real.sendBundle(time, *msgs) } },
+            sendClumpedBundles: { arg self, time ... msgs; if (dropped == 0) { dropped = 1 } { real.sendClumpedBundles(time, *msgs) } },
+            sendRaw: { arg self, raw; real.sendRaw(raw) });
+        body.protect({ server.addr = real });
+    };
+    // a buffer's frames as the server holds them (/b_query), -1 without a reply
+    var framesOf = { arg number;
+        var condition = Condition(false), reply;
+        OSCFunc({ arg msg; reply = msg; condition.test = true; condition.signal }, '/b_info', server.addr, argTemplate: [number]).oneShot;
+        server.sendMsg('/b_query', number);
+        if (awaitReply.(condition)) { reply[2] } { -1 }
+    };
+    var run = { arg stage;
+        lost = nil;
+        losingFirst.({ answered = pacedGroup.(stage, messages, { arg line; lost = line }) });
+    };
+    bus.set(1); awaitSync.("paced groups: the check's bus set to 1");
+    messages = server.makeBundle(false, { buffer = Buffer.alloc(server, 64, 1); bus.setAll(0) });
+    bufnum = buffer.bufnum;
+    run.("paced groups: an allocation and a zeroing");
+    frames = framesOf.(bufnum);
+    check.((dropped == 1) and: { answered == true } and: { lost.isNil } and: { frames == 64 } and: { readBusValue.(bus) == 0 },
+        "paced groups: a group of allocations and zeroing whose bundle is lost is sent again whole, so its commands ran (#1373; bundles lost %, acknowledged %, %; frames %, the bus %)".format(
+            dropped, answered, lost, frames, readBusValue.(bus)));
+    buffer.free; buffer = Buffer.alloc(server, 64, 1); bufnum = buffer.bufnum;
+    awaitSync.("paced groups: a buffer to free allocated");
+    before = framesOf.(bufnum);
+    messages = server.makeBundle(false, { buffer.free });
+    run.("paced groups: a free");
+    frames = framesOf.(bufnum);
+    check.((before == 64) and: { dropped == 1 } and: { answered == true } and: { lost.isNil } and: { frames == 0 },
+        "paced groups: a group of frees whose bundle is lost is sent again whole, so its commands ran (#1373; frames before %, bundles lost %, acknowledged %, %; frames after %)".format(
+            before, dropped, answered, lost, frames));
+    messages = [['/g_new', server.nextNodeID, 1, 1]];
+    run.("paced groups: a group that is not safe to send twice");
+    check.((dropped == 1) and: { answered == false } and: { lost.notNil }
+        and: { lost.contains("paced groups: a group that is not safe to send twice") } and: { lost.contains("/g_new") },
+        "paced groups: a group whose commands are not safe to send twice, its bundle lost, fails with a line naming its stage and is never acknowledged (#1373; bundles lost %, acknowledged %, %)".format(
+            dropped, answered, lost));
+    bus.free;
+};
+
 var checkSweep = {
     var state = { arg name; engine.areaState[name] }, takes = state.(\record)[\takes], effects = state.(\effects);
     var stand = Object.new, mover = state.(\waveform)[\mover], announced = state.(\buffers)[\announced];
@@ -1359,6 +1462,8 @@ runChecks = {
         );
 
         checkSweep.value;
+        // (not in the files area's save-restart writers, which run no batch)
+        if (thisProcess.argv.first != "save-restart") { checkPacedGroups.value };
         areas.do({ arg name;
             var file = if ((name == \files) and: { thisProcess.argv.first == "save-restart" }) {
                 testDir +/+ "engine_check/fixtures/save-restart.scd"
