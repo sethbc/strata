@@ -7,8 +7,10 @@
 -- the mask's notes. Every scene sounds as soon as it is recalled, with the
 -- patterns stopped; press K2 on SEQ to hear its step notes and chords. No
 -- samples, and nothing to plug in, except a MIDI keyboard for the last
--- scene. Loading the set sets the tempo to 72 BPM. The tuning stays chosen
--- until you pick another in SETUP's scale & tuning editor.
+-- scene. Loading the set sets the tempo to 72 BPM. Recalling a scene never
+-- changes the tuning: it stays until you pick another in SETUP's scale &
+-- tuning editor, load a PSET or load another set (the other sets play in
+-- twelve equal tones).
 --
 -- 1 `bells`: a self-plucking karplus string and a ring voice over a
 --   five-note mask (C D E G A), quantize on. Try: play the patterns, then
@@ -22,7 +24,8 @@
 -- 3 `ladder`: a wave voice whose grains climb a chord of the scale and
 --   come back down (intervals `chord`, arp `up-down`), over a soft
 --   additive pad, in C lydian. Try: play the patterns: each step moves the
---   whole ladder; turn voice 5's `dens` on MAIN for a faster or slower
+--   whole ladder; then, on MAIN, pick voice 5 with E2, press K2 until `>`
+--   is on `dens` (its third field) and turn E3 for a faster or slower
 --   climb.
 -- 4 `drone`: sub and resonator on a root and its pure fifth, the root
 --   moved to D, under a shimmer a fifth up. Try: change `root` in SETUP's
@@ -244,7 +247,13 @@ return {
     filter(3, 5000, 0.5, 0)
     sequencer(3, GATE.accent, DIVISION.quarter)
     -- three notes a chord on each of the two voices: two extra notes each,
-    -- four in all, the standard tier's whole pool, so no chord grows past three
+    -- four in all, the standard tier's whole pool, so no chord grows past three.
+    -- In accent mode a chord's notes are held to the next chord, which
+    -- re-pitches them in place (lib/notes.lua's branch 1; the engine's live
+    -- slot: no new node and no release), so no tail is cut on either tier.
+    -- Only a restart of the patterns within the 6 to 8 s releases after a
+    -- stop cuts the old tails on standard (makeNoteRoom), where high's pool
+    -- lets them ring (the fix wave's probe, #1361)
     steps(3, {{1, 12, {0, 2, 4}}, {5, 10, {-2, 0, 2}}, {9, 11, {-4, -2, 0}}, {13, 10, {-1, 1, 3}}})
 
     set_voice(4, "type", TYPE.additive)

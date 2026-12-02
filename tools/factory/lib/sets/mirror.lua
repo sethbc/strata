@@ -25,9 +25,10 @@
 --   sounding to read itself (BUFFER, its source: its own number) and its
 --   tail rings out and dies away. Turn that voice's level up for a longer
 --   tail: with this scene's grains even full level keeps the loop dying.
---   Leave its grain size and density as they are, and FX's density at 1
---   or below: raising any of them can hold a loop at full scale, where it
---   never dies.
+--   Leave its grain size, density, shape and cloud (VOICE's grain
+--   section) where the scene puts them, and FX's density at 1 or below:
+--   larger or denser grains, a flatter grain shape or the overlap cloud
+--   can hold a loop at full scale, where it never dies.
 -- 5 `trail`: the input in short grains into a long ping-pong delay, with a
 --   string plucking itself. Play a phrase, then freeze the delay (FX,
 --   ALT+K3 on a delay row) and play over the loop; K2 on SEQ chops the
@@ -45,7 +46,17 @@
 -- itself. A reader's gain on one pass is its level times its grains'
 -- overlap (size x density) times 0.5, the Hann window's mean, at most,
 -- when its grains are in step (pitch 1, no spread); spread and pitch only
--- lower it. FX's density (`master_density`, 0.1-2, 1 in every scene)
+-- lower it. A flatter grain shape raises the window's mean (the engine's
+-- shapes above the Hann are 1 - cos^4, 1 - cos^8 and 1 - cos^16 of pi x,
+-- means 0.63, 0.73 and 0.80), so a voice here at full level with a shape
+-- of 0.79 or more (the last two) gains 1.09 or 1.21 a pass; a pointed
+-- shape lowers it, and the skew keeps it (a piecewise linear warp of a
+-- window symmetric about its middle, StrataGrainDefs.sc's windowTables).
+-- The overlap cloud plays grain_overlap x FX density grains at once in
+-- place of size x density (0.25-16, 2 when first turned on: 1.0 a pass at
+-- full level, a loop that never dies). Every voice here keeps the default
+-- shape (the Hann) and the density cloud, and the header names both as
+-- what to leave where the scene puts them. FX's density (`master_density`, 0.1-2, 1 in every scene)
 -- multiplies every voice's density, so it multiplies a loop's gain too.
 -- In `loopback` every voice's grains have size x density at most 1.5
 -- (LOOPBACK_OVERLAP), so any voice there the player switches to read

@@ -6,7 +6,10 @@
 -- and starts again from the first. To stay on one scene, turn `seq` off on
 -- SCENES. On every scene, macro 1 (MOD) opens the brightness and macro 2
 -- adds space; the morph's four corners are the first four scenes. Recalling
--- a scene sets the tempo to 70.
+-- a scene sets the tempo to 70. The tour's next fade takes back what you
+-- change, so before you try a scene's tip, turn `seq` off on SCENES (E3 to
+-- the left on the `seq` field); K3 on a slot there recalls the scene you
+-- want.
 --
 -- Scenes:
 -- 1 `low tide`: a sub, a wavetable and an additive drone on A, deep in the

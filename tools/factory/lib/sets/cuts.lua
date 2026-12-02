@@ -12,8 +12,9 @@
 --   phrase. Try moving a step's `slice` on SEQ (hold ALT+K2 on a step,
 --   then let go, to open its edit view).
 -- 2 `shuffle`: the same slices out of order, with ratchets and a chance
---   lane five steps long, so no two bars drop the same hits. Try SEQ's
---   `len chance` row, or a quick ALT+K2 for a new pattern.
+--   lane five steps long, so no two bars drop the same hits. Try the
+--   `len chance` row in SEQ's edit view, or a quick ALT+K2 for a new
+--   pattern.
 -- 3 `halves`: voice 1 alternates its own two one-bar patterns, A A B A,
 --   while voice 5 plays hats on 12 steps with lanes of 5 and 7. Try SEQ's
 --   `letter` row in the edit view to switch letters by hand (or the grid's
@@ -22,10 +23,11 @@
 --   speed and a fourth down into a synced delay. Try FX's delay rows.
 -- 5 `dust`: the air, with sparks of the beat, and a beat thinned out by
 --   step conditions (`1:2`, `pre` and the others), so it changes bar by
---   bar. Try a step's `cond` on SEQ.
+--   bar. Try a step's `cond` row in SEQ's edit view.
 -- 6 `turn`: everything at once. The chain is set up over scenes 1 to 4,
---   four bars each, and left off: turn on SEQ's `chain` row and the
---   patterns walk through the first four scenes.
+--   four bars each, and left off: turn on the `chain` row in SEQ's edit
+--   view (its chain section) and the patterns walk through the first four
+--   scenes.
 
 -- How the recipe is built (not part of the user page):
 -- - Voice 1 is the sliced beat in every scene: buffer scan 1, one shot,
