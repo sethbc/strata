@@ -2781,6 +2781,34 @@ test("the engine's sample paths run no sclang function per sample (#131)", funct
   assert_true((loop or ""):find("this%.interleaveChunk%(") ~= nil, "each chunk goes through interleaveChunk")
 end)
 
+-- #1388: a /b_readChannel with a channel list makes scsynth allocate and
+-- free a temporary of the whole region times the file's channels in its
+-- non-real-time thread, which cost a period on a Pi 4 at every load. A
+-- load reads its two mono snapshot files with a plain /b_read each (straight
+-- into the buffer), and no engine file sends a channel-list read
+local function channel_list_reads(text)
+  local found = {}
+  for line in (stubs.strip_sc_comments(text) .. "\n"):gmatch("([^\n]*)\n") do
+    if line:find("readChannel", 1, true) then found[#found + 1] = line end
+  end
+  return found
+end
+
+test("no engine file reads a sound file with a channel list (#1388)", function()
+  assert_equal(#channel_list_reads("buffersL[i].readChannel(path, 0, n, 0, false, [0]);"), 1, "caught: Buffer.readChannel")
+  assert_equal(#channel_list_reads("server.sendMsg(\"/b_readChannel\", 1, path);"), 1, "caught: the raw command")
+  assert_equal(#channel_list_reads("buffersL[i].read(path, 0, n, 0, false); // not readChannel"), 0, "allowed: a plain read")
+  local reads, apply = 0, nil
+  for _, file in ipairs(engine_files()) do
+    local found = channel_list_reads(file.text)
+    assert_equal(#found, 0, file.path .. " reads with a channel list: " .. table.concat(found, ", "))
+    apply = apply or sc_method_body(file.text, "applyLoad")
+  end
+  assert_true(apply ~= nil, "the engine defines applyLoad")
+  for _ in (apply or ""):gmatch("buffers[LR]%[index%]%.read%(") do reads = reads + 1 end
+  assert_equal(reads, 2, "applyLoad reads each buffer of the slot with one plain /b_read")
+end)
+
 -- 3.8's tuning table (design §6.2): every frame is worked out by Signal
 -- primitives, the one sclang loop a while over the tones' boundaries
 test("the tuning table is built with Signal primitives (#131)", function()
