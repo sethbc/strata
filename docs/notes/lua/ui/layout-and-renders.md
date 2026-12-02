@@ -11,6 +11,7 @@
 - no two strings on a row overlap, and nothing leaves 128×64: each string is a box from where a norns starts its ink (`stubs.text_left`: a right-aligned one ends its ink a pixel before x) one advance wide (`stubs.text_width`, its ink and one blank column; a trailing space draws nothing and adds none), so two boxes that touch leave a pixel between their inks, and only the ink must stay on the screen (`docs/notes/test-harness/stubs.md`);
 - the page title at 0,8, then one page dot per page (ten 2×2 rects at x 32, 36, ..., 68, the first at least 4 px after the title; FX's a 2×5 bar exactly while `S.lib.fx_hold.any_frozen()`, 3.8; every header rect over the dots' span must be one of them, so a rect of another shape there fails), or, while a header flash shows (`S.lib.ui_flash.text("header")`), its text at 40,8 and no dots;
 - a string with a descender (g, j, p, q, y) has no string it overlaps horizontally less than 7 px below it (the font draws 2 px under the baseline; #422);
+- no shape lights a pixel a header text's ink can reach (`h.text_ink_pixels`: rows 3-7 under its ink, and rows 8-9 under its g, j, p, q and y, row 8 under its $, `,` and Q; #1399). SCENES' layout states draw the cursor on each column's first slot under a flash of descenders, where the right column's box met them;
 - no header rect (a dot, the play mark: rects above y 9) lies under a header string;
 - a hint row is drawn at y=62;
 - on MAIN every string between the header and the hint row ends by x=60 or starts at x=65 or later (never across the divider).

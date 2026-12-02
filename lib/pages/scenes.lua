@@ -36,6 +36,10 @@ return function(S)
     name_width = 42,             -- the name is cut to this
     mark_width = 5,              -- the sequencer mark before the name (">" and a space)
     cursor_width = 18,           -- the cursor box, from the column edge, around number and box
+    -- the first row a cursor box under the header flash's columns may
+    -- light: a flash's g, j, p, q and y reach row 9, the row under the
+    -- header's baseline 8 (#1399)
+    below_flash_y = 10,
     fields_y = {48, 55},         -- the field rows' text baselines (two rows in view)
     fields_per_row = 2,          -- a field row's fields, one per column
   }
@@ -178,8 +182,16 @@ return function(S)
     end
     if slot == cursor then
       screen.level(15)
-      -- one clear pixel around the number and box, inside and out
-      S.lib.ui_text.box(x, y - SCENES_PAGE.box_size - 2, SCENES_PAGE.cursor_width, SCENES_PAGE.box_size + 4)
+      -- one clear pixel around the number and box, inside and out; under
+      -- the header flash's columns (the right column) the first row's box
+      -- starts a row lower, below the flash's descenders, and its clear
+      -- pixel above the number goes (#1399)
+      local top, bottom = y - SCENES_PAGE.box_size - 2, y + 1
+      local HEADER = S.constants.HEADER
+      if x + SCENES_PAGE.cursor_width > HEADER.flash_x and x < HEADER.flash_x + HEADER.flash_width then
+        top = math.max(top, SCENES_PAGE.below_flash_y)
+      end
+      S.lib.ui_text.box(x, top, SCENES_PAGE.cursor_width, bottom - top + 1)
     end
   end
 
@@ -397,6 +409,15 @@ return function(S)
         if field_id == "scene_sequencer_enabled" then S.cursors.scene = NUM_SCENES + index end
       end
     end))
+    -- the cursor on each column's first slot under a header flash with
+    -- descenders over the whole flash (#1399: they reach row 9)
+    for _, cursor in ipairs({1, SCENES_PAGE.rows_per_column + 1}) do
+      table.insert(states, state("cursor " .. cursor .. " under a header flash", function()
+        populate_all()
+        S.cursors.scene = cursor
+        header_flash(string.rep("gjpqy ", 16))
+      end))
+    end
     table.insert(states, state("S16 current beside REC", function()
       populate_all()
       S.current_scene = NUM_SCENES

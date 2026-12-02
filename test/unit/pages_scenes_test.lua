@@ -87,6 +87,35 @@ test("SCENES' frame makes no more screen calls than its stroked boxes did (#1380
   assert_true(context.screen.call_count <= 105, context.screen.call_count .. " calls, at most 105")
 end)
 
+-- #1399: a header flash's descenders reach row 9 (norns' font draws g, j,
+-- p, q and y a row below the baseline 8). With the cursor on any slot of
+-- either column and either bank, no pixel the cursor box or a slot box
+-- lights lies where a header text's ink can reach (h.text_ink_pixels: rows
+-- 3-7 under its ink, and rows 8-9 under its descenders): the real flashes that
+-- met the right column's box (`buf 8 replaced`, `save queue full`) and a
+-- line of descenders over the whole flash
+test("SCENES' boxes stay clear of a header flash's descenders, the cursor on any slot (#1399)", function()
+  local context = started_on_scenes()
+  local S = local_value("S")
+  for slot = 1, S.constants.NUM_SCENES do capture_scene(slot) end
+  for _, flash in ipairs({"buf 8 replaced", "save queue full", string.rep("gjpqy ", 16)}) do
+    for slot = 1, S.constants.NUM_SCENES do
+      S.lib.pages_scenes.move_cursor(slot)
+      header_flash(flash)
+      redraw()
+      local lit = h.stubs.lit_pixels(context.screen)
+      for _, entry in ipairs(context.screen.texts) do
+        if entry.y == 8 then
+          for key in pairs(h.text_ink_pixels(entry)) do
+            assert_true(lit[key] == nil, string.format("slot %d, flash '%s': a box lights %s under '%s'",
+              slot, flash, key, entry.text))
+          end
+        end
+      end
+    end
+  end
+end)
+
 test("SCENES' cursor and slot boxes light the pixels the layout means (#1380)", function()
   local context, S = started_on_scenes()
   local PAGE = S.lib.pages_scenes.layout
@@ -97,6 +126,8 @@ test("SCENES' cursor and slot boxes light the pixels the layout means (#1380)", 
     local x = PAGE.column_x[column]
     local y = PAGE.first_row_y + ((slot - 1) % PAGE.rows_per_column) * PAGE.row_spacing
     local top, height = y - PAGE.box_size - 2, PAGE.box_size + 4
+    -- #1399: the right column's first row starts below the flash's descenders
+    if column == 2 and top < PAGE.below_flash_y then top, height = PAGE.below_flash_y, y + 1 - PAGE.below_flash_y + 1 end
     local cursor = h.lit_box(context, x, top, PAGE.cursor_width, height)
     assert_true(cursor and cursor.level == 15, "slot " .. slot .. ": the cursor box closed on four sides at 15")
     local pixels = h.stubs.lit_pixels(context.screen)
