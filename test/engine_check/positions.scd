@@ -61,6 +61,16 @@ SynthDef(\strataCheckScanModes, { arg peaks, bufScan = 1, bufPos = 0, scanMode =
 SynthDef(\strataCheckScanLevel, { arg in, peaks;
     Out.kr(peaks, A2K.kr(RunningSum.ar(In.ar(in, 2)[1].abs, 480) / 480));
 }).add;
+// What the server heard of that level since t_reset (#1401): its highest
+// value, the server's times, from the reset, when it was first and last
+// above 0.01 (1e6 and 0 while it never was), and the time now, so whether a
+// voice sounded, and for how long, never depends on when sclang reads
+SynthDef(\strataCheckGapPass, { arg in, peaks, t_reset = 0;
+    var level = RunningSum.ar(In.ar(in, 2)[1].abs, 480) / 480;
+    var time = Sweep.ar(t_reset, 1), sounding = level > 0.01;
+    Out.kr(peaks, A2K.kr([Peak.ar(level, t_reset), RunningMin.ar(time + ((1 - sounding) * 1e6), t_reset),
+        RunningMax.ar(time * sounding, t_reset), time]));
+}).add;
 // Where a voice's grains read (left / right, summed over 20 ms: the voice
 // runs with no pan spread or pan jitter, which would move the ratio) and the
 // server's own time, so a slope never depends on sclang's clock
@@ -511,15 +521,28 @@ checkScanControls = {
 // #1368). On otherSlot (0.5 s, the right channel 1), in each of the three
 // gaps: a clear (then a load gives the length), a load's own gap (between its
 // zero report and its length report) and a replace take (the length at its
-// end; the take is silence, so the right channel is filled with 1 again).
-// In each gap the own grain synth of `voice` and an extra note of noteVoice
-// (whose own note plays at amp 0) start: a source switch and a noteOn. The
-// level of each voice, 0.25 s and 0.7 s after the length arrived: sounding
-// inside the pass, silent after it (the readers left on otherSlot by each
-// case's end are silenced by the next case's emptying: bufFrames 0)
+// end; the take records the check's tone, so the pass has sound from the
+// length's arrival). In each gap the own grain synth of `voice` and an
+// extra note of noteVoice (whose own note plays at amp 0) start: a source
+// switch and a noteOn. What each voice sounded is the server's
+// (\strataCheckGapPass, reset before the command that brings the length,
+// #1401): a level above 0.01, for between 0.45 s and 0.6 s of the server's
+// time (one pass of 0.5 s, not a blip and not two), read 0.7 s after the
+// length arrived, when each voice's level must be silent (the readers left
+// on otherSlot by each case's end are silenced by the next case's
+// emptying: bufFrames 0). No read depends on when sclang reads within the
+// pass: a stalled sclang only reads the silence later
 checkGapReaders = {
     var gapSeconds = 0.5, gapFrames = (gapSeconds * server.sampleRate).round.asInteger;
     var noteLevelBus = Bus.control(server, 1), noteProbe, noteLevel = { readBus.(noteLevelBus)[0] };
+    var ownPassBus = Bus.control(server, 4), notePassBus = Bus.control(server, 4), ownPass, notePass;
+    var resetPasses = { [ownPass, notePass].do({ arg probe; probe.set(\t_reset, 1) }) };
+    // [the highest level, the seconds it sounded (last above 0.01 less
+    // first), the seconds from its last sound to the read (the silent read's
+    // margin, reported only)], all the server's
+    var heard = { arg bus; var values = readBus.(bus);
+        [values[0], values[2] - values[1], values[3] - values[2]].collect(_.round(0.001)) };
+    var onePass = { arg pass; (pass[0] > 0.01) and: { pass[1].inclusivelyBetween(0.45, 0.6) } };
     var setGrainOf = { arg which ... pairs; pairs.pairsDo({ arg name, value; command.(\setGrainParam, which, name, value) }) };
     var results = List.new;
     var startReaders = {
@@ -529,21 +552,20 @@ checkGapReaders = {
         command.(\noteOn, noteVoice, 1, 60.0, 220.0, 1.0, 1.0);
         frames
     };
+    // (the pass ends within 0.5 s of the length's arrival, before the
+    // awaited report returns plus 0.7 s)
     var measure = { arg name, framesAtStart, inGap, into;
-        var early, late;
-        engine.buffersR[otherSlot].fill(0, engine.bufferFrames[otherSlot], 1);
-        h.awaitSync;
-        0.25.wait;
-        early = [level.value, noteLevel.value];
-        0.45.wait;
+        var passes, late;
+        0.7.wait;
+        passes = [heard.(ownPassBus), heard.(notePassBus)];
         late = [level.value, noteLevel.value];
-        (into ? results).add([name, framesAtStart, inGap, early, late]);
+        (into ? results).add([name, framesAtStart, inGap, passes, late]);
         command.(\noteOff, noteVoice, 1, 1);
         command.(\setGrainSource, voice, slot + 1);
         command.(\setGrainSource, noteVoice, slot + 1);
         h.awaitSync;
     };
-    var frames, inGap, regate = List.new, old, fresh;
+    var frames, inGap, regate = List.new, old, fresh, tone;
     h.writeTestFile(gapPath, server.sampleRate, gapFrames, [0, 1]);
     [voice, noteVoice].do({ arg which;
         setGrainOf.(which, \posSpread, 0, \panSpread, 0, \panJitter, 0, \bufPos, 0, \bufScan, 1, \loopStart, 0,
@@ -556,6 +578,10 @@ checkGapReaders = {
     h.awaitSync;
     noteProbe = Synth.before(engine.synths[engine.voiceMixKey(noteVoice)], \strataCheckScanLevel,
         [\in, engine.voicePathBus(noteVoice, 1).index, \peaks, noteLevelBus.index]);
+    ownPass = Synth.before(engine.synths[engine.voiceMixKey(voice)], \strataCheckGapPass,
+        [\in, engine.voicePathBus(voice, 1).index, \peaks, ownPassBus.index]);
+    notePass = Synth.before(engine.synths[engine.voiceMixKey(noteVoice)], \strataCheckGapPass,
+        [\in, engine.voicePathBus(noteVoice, 1).index, \peaks, notePassBus.index]);
     // slot's gain 0: the readers each switch leaves fading on slot are silent
     command.(\setSlotGain, slot, 0.0);
     command.(\loadBuffer, otherSlot, gapPath, 0);
@@ -567,21 +593,26 @@ checkGapReaders = {
     h.awaitSync;
     0.15.wait;
     inGap = [level.value, noteLevel.value];
+    resetPasses.value;
     command.(\loadBuffer, otherSlot, gapPath, 0);
     h.awaitLoad(otherSlot);
     measure.(\clear, frames, inGap);
 
     // a load's gap: the load's zero report is made in its command, the
     // length comes once the file is read
+    resetPasses.value;
     command.(\loadBuffer, otherSlot, gapPath, 0);
     frames = startReaders.value;
     h.awaitLoad(otherSlot);
     measure.(\load, frames, nil);
 
-    // a replace take (feedback 0, no loop) of the slot's length
+    // a replace take (feedback 0, no loop) of the slot's length, of the tone
+    tone = Synth(\strataCheckTone, [\out, engine.inputBus], engine.voiceGroup, \addToHead);
+    resetPasses.value;
     command.(\recordBuffer, otherSlot, gapSeconds, 1.0, 0, 0, 0, 0, 0);
     frames = startReaders.value;
     h.awaitTake(otherSlot, nil, 5 + gapSeconds);
+    tone.free;
     measure.(\take, frames, nil);
 
     // A voiceOn inside a gap while the own slot reader still releases: the
@@ -603,11 +634,12 @@ checkGapReaders = {
         and: { engine.fadingSynths[voice].includes(old) };
     h.awaitSync;
     0.6.wait;
+    resetPasses.value;
     command.(\loadBuffer, otherSlot, gapPath, 0);
     h.awaitLoad(otherSlot);
     measure.(\regate, frames, nil, regate);
 
-    noteProbe.free; noteLevelBus.free;
+    noteProbe.free; noteLevelBus.free; ownPass.free; notePass.free; ownPassBus.free; notePassBus.free;
     command.(\setSlotGain, slot, 1.0);
     command.(\voiceOff, noteVoice);
     command.(\setNotePool, 0);
@@ -615,13 +647,13 @@ checkGapReaders = {
     h.awaitSync;
     check.(results.every({ arg each;
         (each[1] == 0) and: { each[2].isNil or: { each[2].every({ arg value; value < 1e-4 }) } }
-            and: { each[3].every({ arg value; value > 0.01 }) } and: { each[4].every({ arg value; value < 1e-4 }) }
+            and: { each[3].every(onePass) } and: { each[4].every({ arg value; value < 1e-4 }) }
     }) and: { results.size == 3 },
-        "positions: a one-shot reader started while its slot reads 0 s waits for the length, then plays one pass (#1379) ([gap, frames at the start, levels in the gap, [own, extra] 0.25 s and 0.7 s after the length]: %)"
+        "positions: a one-shot reader started while its slot reads 0 s waits for the length, then plays one pass (#1379) ([gap, frames at the start, levels in the gap, [own, extra] [highest level, seconds sounding, seconds from the last sound to the read] from the length on, levels 0.7 s after it]: %)"
             .format(results.asArray));
-    check.(fresh and: { regate.size == 1 } and: { regate[0][1] == 0 } and: { regate[0][3][0] > 0.01 }
+    check.(fresh and: { regate.size == 1 } and: { regate[0][1] == 0 } and: { onePass.(regate[0][3][0]) }
         and: { regate[0][4][0] < 1e-4 },
-        "positions: a voice started again inside its slot's gap fades its releasing slot reader and starts a new one, which waits for the length (#1379) (a new reader, the old one fading: %; [gap, frames at the start, levels in the gap, [own, extra] 0.25 s and 0.7 s after the length]: %)"
+        "positions: a voice started again inside its slot's gap fades its releasing slot reader and starts a new one, which waits for the length (#1379) (a new reader, the old one fading: %; [gap, frames at the start, levels in the gap, [own, extra] [highest level, seconds sounding, seconds from the last sound to the read] from the length on, levels 0.7 s after it]: %)"
             .format(fresh, regate.asArray));
 };
 
