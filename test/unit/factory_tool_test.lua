@@ -1224,8 +1224,16 @@ end)
 
 test("rules: a scene that can sound only with something plugged in fails, naming the scene (#1360)", function()
   -- the fixture's scene 1 plays voice 1's synth alone (voice 2 stopped)
-  local verify, constants = tool("verify"), nil
-  with_session({tier = "standard"}, function(s) constants = s.S.constants end)
+  local verify, constants, gate_mode, triggered = tool("verify"), nil, nil, nil
+  with_session({tier = "standard"}, function(s)
+    constants = s.S.constants
+    for index, mode in ipairs(s.S.lib.sequencer.SEQ.modes) do if mode == "gate" then gate_mode = index end end
+    for index, mode in ipairs(constants.GRAIN_MODE_OPTIONS) do if mode == "triggered" then triggered = index end end
+    local values = s.S.lib.scenes.capture_voice(1).values
+    for _, key in ipairs({"seq_gate", "seq_gate_floor", "grain_mode"}) do
+      assert_true(values[key] ~= nil, "a scene holds a voice's " .. key)
+    end
+  end)
   local input, reads = constants.SOURCE_INPUT, function(voice) return constants.SOURCE_VOICE_FIRST + voice - 1 end
   local cases = {
     {name = "muted", change = function(v) v[1].values.mute = 1 end},
@@ -1239,6 +1247,17 @@ test("rules: a scene that can sound only with something plugged in fails, naming
     {name = "each-other", change = function(v)
       v[1].source = reads(2)
       v[2].active, v[2].source = true, reads(1)
+    end},
+    -- the patterns stopped: a gate-mode voice is gated shut but for its
+    -- floor, and a triggered voice makes a grain only on a hit
+    {name = "gated", change = function(v) v[1].values.seq_gate, v[1].values.seq_gate_floor = gate_mode, 0 end},
+    {name = "triggered", change = function(v) v[1].values.grain_mode = triggered end},
+    {name = "reads-gated", change = function(v)
+      v[1].values.seq_gate, v[1].values.seq_gate_floor = gate_mode, 0
+      v[2].active, v[2].source = true, reads(1)
+    end},
+    {name = "gated-floor", passes = true, change = function(v)
+      v[1].values.seq_gate, v[1].values.seq_gate_floor = gate_mode, 0.3
     end},
     {name = "reads-synth", passes = true, change = function(v)
       v[1].source = reads(2)
