@@ -57,6 +57,21 @@ test("sync_check fails on engine uses it cannot check: engine[...], references, 
   end
 end)
 
+-- #1391: the engine gate reads norns' engine.commands to wrap each entry's
+-- func; only lib/engine_gate.lua may, and only read it
+test("sync_check lets lib/engine_gate.lua alone read engine.commands (#1391)", function()
+  local sample = "local commands = engine.commands"
+  assert_equal(#sync_check.lua_reference_problems(sample, "lib/engine_gate.lua"), 0, "the gate reads it")
+  assert_equal(#sync_check.lua_reference_problems(sample, "lib/other.lua"), 1, "another file may not")
+  assert_equal(#sync_check.lua_reference_problems(sample), 1, "nor a source without a path")
+  assert_equal(#sync_check.lua_reference_problems("engine.commands(1)", "lib/engine_gate.lua"), 0,
+    "a call is a command call, checked as one")
+  local ok, problems = sync_check.check_sources({ { path = "strata.lua", text = "" },
+    { path = "lib/x.lua", text = sample } }, engine_sources())
+  assert_true(not ok and table.concat(problems, "\n"):find("lib/x.lua:1", 1, true) ~= nil,
+    "the whole check fails on another file's read")
+end)
+
 test("sync_check accepts a table key or parameter named engine and #engine (#51)", function()
   local allowed = table.concat({
     'local t = { engine = 1 }',
@@ -106,7 +121,11 @@ test("sync check reports a bad engine call in a module file", function()
   local sources = read_lua_sources()
   assert_equal(sources[1].path, "strata.lua", "strata.lua comes first")
   local moved = { { path = "strata.lua", text = "" } }
-  for _, source in ipairs(sources) do table.insert(moved, { path = "lib/moved_" .. #moved .. ".lua", text = source.text }) end
+  -- (the engine gate keeps its path: only it may read engine.commands, #1391)
+  for _, source in ipairs(sources) do
+    local path = source.path == sync_check.COMMANDS_READER and source.path or ("lib/moved_" .. #moved .. ".lua")
+    table.insert(moved, { path = path, text = source.text })
+  end
   ok, report = problems_of(moved)
   assert_true(ok, "the calls moved into modules still cover every command:\n" .. report)
   ok, report = problems_of({ { path = "strata.lua", text = "" } })

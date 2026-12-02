@@ -1103,12 +1103,17 @@ test("a delivered send and record_as_sent each tell the scan of a stored value t
   assert_equal(table.concat(told, " "), "v1_buf_scan v1_loop_length", "each change told once")
 end)
 
--- #649 (ruling 93): the budget's exception. A discrete switch (a recall's,
--- a transition's end, a morph crossing) goes at once, whole, in recall
--- order, uncounted, even inside deferrable with the window full; a
--- continuous value written beside it waits in the budget
-test("a morph crossing at a full window: its discrete switch goes at once, uncounted; its continuous value waits (#649)", function()
-  local context = load_strata(); finish_startup(context)
+-- #649: the budget's exception, and #1391's gate. A discrete switch (a
+-- recall's, a transition's end, a morph crossing) is never counted or
+-- deferred by the budget, even inside deferrable with the window full; a
+-- continuous value written beside it waits in the budget. Since #1391 every
+-- command goes through the engine gate: the switch waits there behind
+-- what was sent before it, whole and in recall order, and lands within
+-- the gate's bound: one window_seconds per commands_per_window commands
+-- waiting ahead of it and in it (here the budget's 150 sends fill one gate
+-- window and half the next, so the switch lands within a few windows)
+test("a morph crossing at a full window: its discrete switch goes through the gate in order, uncounted, within the bound; its continuous value waits (#649, #1391)", function()
+  local context = load_strata({paced_engine = true}); finish_startup(context)
   local S = local_value("S")
   local sync = S.lib.engine_sync
   S.drift_metro:stop()
@@ -1128,7 +1133,16 @@ test("a morph crossing at a full window: its discrete switch goes at once, uncou
   spend_budget(S)
   context.clear_engine_calls()
   params:set("morph", 0.6)
-  context.clock.run_for(0.01)   -- the crossing's apply, in the same window
+  context.clock.run_for(0.01)   -- the crossing's apply, in the same budget window
+  assert_equal(sync.budget_state().sent, 150, "none of it counted: the budget's window is where it was")
+  assert_equal(sync.budget_state().pending, 1, "the crossing's continuous value waits in the budget")
+  local gate = S.constants.ENGINE_GATE
+  local behind = S.lib.engine_gate.waiting()
+  assert_true(behind > 0, "the switch waits in the gate behind the budget's sends")
+  local bound = math.ceil(behind / gate.commands_per_window + 1) * gate.window_seconds
+  assert_true(bound < 0.1, "a bound under the budget's window: " .. bound .. " s")
+  context.clock.run_for(bound)
+  assert_equal(S.lib.engine_gate.waiting(), 0, "all of it landed within the bound")
   local function index_of(name, second)
     for index, call in ipairs(context.engine_calls) do
       if call.name == name and call.args[1] == 2 and (second == nil or call.args[2] == second) then return index end
@@ -1136,17 +1150,17 @@ test("a morph crossing at a full window: its discrete switch goes at once, uncou
   end
   local source, envelope, voice_on = index_of("setGrainSource", 1), index_of("setGrainParam", "overlapOn"),
     index_of("voiceOn")
-  assert_true(S.voices[3].active and voice_on ~= nil, "the crossing started voice 3 at once")
+  assert_true(S.voices[3].active and voice_on ~= nil, "the crossing started voice 3 within the bound")
   assert_true(source ~= nil and source < voice_on, "its source went first")
   assert_true(envelope ~= nil and envelope < voice_on, "its grain values before voiceOn")
   assert_equal(context.engine_calls[envelope].args[3], 1, "at scene 2's cloud")
-  assert_equal(sync.budget_state().sent, 150, "none of it counted: the window is where it was")
-  assert_equal(#context.calls_named("setReverb"), 0, "the crossing's continuous value waits")
-  assert_equal(sync.budget_state().pending, 1)
   context.clock.run_for(0.1)
-  local reverb = context.calls_named("setReverb")
-  assert_equal(#reverb, 1, "and goes in the next window")
-  assert_near(reverb[1].args[1], 0.2 + 0.6 * (0.6 - 0.2), 1e-9, "at the blend")
+  local blend, reverb = 0.2 + 0.6 * (0.6 - 0.2), {}
+  for index, call in ipairs(context.engine_calls) do
+    if call.name == "setReverb" and math.abs(call.args[1] - blend) < 1e-9 then reverb[#reverb + 1] = index end
+  end
+  assert_equal(#reverb, 1, "the continuous value goes once, in the budget's next window")
+  assert_true(reverb[1] > voice_on, "after the switch, in the order sent")
 end)
 
 test("a base override is a finite number; anything else raises naming the param", function()

@@ -834,6 +834,63 @@ var checkVoiceHit = {
         "structure: voiceHit runs every area's hook in order with the voice and the kind (wrong: %)".format(failed.asArray));
 };
 
+// #1391: the commands area. Every command taken counts in its bucket
+// (a voice's for a voice command, the buffers' for a buffer command, the
+// global one otherwise; a check itself nowhere); checkCommands answers on
+// commandCheck: number << 17 | slots << 9 | buckets, a bucket differing
+// when Lua's count less the engine's is not the baseline the last
+// acknowledged repair left, a slot when its load count is not Lua's (which
+// the engine then takes). Ends with slot 5's load count as it was
+var checkCommandCounts = {
+    var voices = engine.numVoices, buckets = voices + 2, failed = List.new, taken, loads, sent, answers;
+    // voice 2's grain controls as found: the counted setGrainParam below is
+    // put back, so a later area (variation's grainProb check) finds them so
+    var foundControls = engine.grainControls[2].copy;
+    var expect = { arg what, got, wanted; if (got != wanted) { failed.add([what, got, wanted]) } };
+    // (the poll's value comes back over OSC, so wait for it)
+    var check1391 = { arg number, ack, mask, counts, slotLoads;
+        var before = h.pollValues(\commandCheck).size;
+        command.(\checkCommands, number, ack, mask, *(counts ++ slotLoads));
+        h.waitFor({ h.pollValues(\commandCheck).size > before }, 2);
+        answers = h.pollValues(\commandCheck);
+        if (answers.size > before) { answers.last.asInteger } { nil };
+    };
+    CronePollRegistry.getPollFromName(\commandCheck).start;  // Lua starts it at its start step
+    expect.(\format, formatOf.(\checkCommands), "i".dup(3 + buckets + engine.numBuffers).join);
+    expect.(\voiceBucket, engine.commandBucket(\setGrainParam, [nil, 2, \grainProb, 0.5]), 2);
+    expect.(\voiceOutOfRange, engine.commandBucket(\voiceOff, [nil, voices]), voices);
+    expect.(\bufferBucket, engine.commandBucket(\loadBuffer, [nil, 0, "x", 0]), voices + 1);
+    expect.(\globalBucket, engine.commandBucket(\setFilter, [nil, 1000.0, 0.5, 0, 1.0]), voices);
+    taken = engine.commandsTaken; loads = engine.bufferLoads.copy;
+    expect.(\equal, check1391.(1, 0, 0, taken, loads), 1 << 17);
+    expect.(\checkUncounted, engine.commandsTaken, taken);
+    command.(\setGrainParam, 2, \grainProb, 0.5);
+    expect.(\counted, engine.commandsTaken[2], (taken[2] + 1) % engine.commandCountModulus);
+    // Lua sent two to voice 3's bucket, the engine took one
+    sent = taken.copy; sent[2] = sent[2] + 2;
+    expect.(\lost, check1391.(2, 1, 0, sent, loads), (2 << 17) | (1 << 2));
+    expect.(\stillLost, check1391.(3, 1, 0, sent, loads), (3 << 17) | (1 << 2));
+    // repaired at answer 3: the next check acknowledges it
+    expect.(\acknowledged, check1391.(4, 3, 1 << 2, sent, loads), 4 << 17);
+    expect.(\staleAck, check1391.(5, 3, 1 << 2, sent, loads), 5 << 17);
+    sent[2] = sent[2] + 1;
+    expect.(\lostAgain, check1391.(6, 5, 0, sent, loads), (6 << 17) | (1 << 2));
+    // a load Lua counted and the engine never took: the engine takes Lua's count
+    sent = engine.commandsTaken; sent[2] = sent[2] + 2;
+    loads = loads.copy; loads[5] = loads[5] + 1;
+    expect.(\loadLost, check1391.(7, 6, 1 << 2, sent, loads), (7 << 17) | (1 << (buckets + 5)));
+    expect.(\loadTaken, engine.bufferLoads[5], loads[5]);
+    loads[5] = loads[5] - 1;
+    check1391.(8, 7, 0, sent, loads);
+    expect.(\loadBack, engine.bufferLoads[5], loads[5]);
+    command.(\setGrainParam, 2, \grainProb, foundControls[\grainProb] ? 1.0);  // the def's default
+    engine.grainControls[2] = foundControls;
+    expect.(\grainControlsBack, engine.grainControls[2], foundControls);
+    CronePollRegistry.getPollFromName(\commandCheck).stop;  // as the check found it
+    check.(failed.isEmpty, "structure: commands count by bucket and checkCommands answers on commandCheck (#1391) (wrong: %)"
+        .format(failed.asArray));
+};
+
 // SynthDefs
 allDefs.do({ arg name;
     check.(SynthDescLib.global.at(name).notNil, "SynthDef % built".format(name));
@@ -1084,6 +1141,7 @@ check.(engineLeft.(engine).every(_ > 0) and: { engineLeft.(other, otherLine) == 
 h.stopAllVoices;
 
 checkVoiceHit.value;
+checkCommandCounts.value;
 checkFreeContained.value;
 checkReplyFlood.value;
 checkFreeReentry.value;

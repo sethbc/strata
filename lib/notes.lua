@@ -837,6 +837,17 @@ return function(S)
     held_changed()
   end
 
+  -- #1391: the engine gate's repair of voice: every extra note released
+  -- (noteOff with cut 0, in slot order; a note held to its end too: a stuck
+  -- note is worse than a cut one), each one's hooks told it ended, so the
+  -- targets end theirs in step. The own note is left to the repair's voiceOn
+  function M.release_extras(voice)
+    if not whole_in(voice, 1, NUM_VOICES) then return end
+    for slot = 2, NOTE_SLOTS do
+      if slots[voice][slot] then release_slot(voice, slot) end
+    end
+  end
+
   -- A note held to its end (3.7's hold_to_end) is left alone: false. A note
   -- in no slot may be the arpeggiator's (3.8: S.lib.arp.release)
   function M.release(voice, owner, key)
@@ -1041,6 +1052,11 @@ return function(S)
     flush.stopped = true
     for _, record in ipairs(flush.queue) do record.due = false end
     flush.queue = {}
+  end
+
+  -- #1391: the pool again (the engine gate's repair of the global bucket)
+  function M.resend_pool()
+    engine.setNotePool(M.pool())
   end
 
   -- Set the pool, a whole number clamped to 0..NOTE_POOL.max: notes.data is

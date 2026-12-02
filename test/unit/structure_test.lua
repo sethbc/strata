@@ -1192,7 +1192,7 @@ local CLEANUP_STEPS = { "clocks early", "tempo handler", "menu watch", "scenes s
   "quantized actions", "scene sequencer", "scene transition",
   "morph clock", "macro clock", "factory clock", "zones learn", "matrix learn", "notes flush", "lfos", "playheads clock", "scan holds", "waveform loop",
   "engine budget",
-  "buffer start reload", "buffer polls and timers", "slices poll", "record poll", "freeze poll", "input meter", "voice picker", "scale editor", "flashes", "modal owners",
+  "buffer start reload", "engine gate", "buffer polls and timers", "slices poll", "record poll", "freeze poll", "input meter", "voice picker", "scale editor", "flashes", "modal owners",
   "targets ended",
   "remote closing", "ii stopped", "crow lines", "controllers", "remote", "osc event", "tape off", "midi handler", "midi out",
   "midi ports", "voices off", "grids dark", "arc dark", "clocks" }
@@ -1310,6 +1310,7 @@ test("cleanup runs every registered step in today's order", function()
   watch_method(S.gestures[1].pattern.metro, "stop", "gesture recorders")
   watch_method(S.lib.positions, "hold_scan", "scan holds")
   watch_method(S.lib.notes, "stop_flush", "notes flush")
+  watch_method(S.lib.engine_gate, "uninstall", "engine gate")  -- #1391: norns' funcs back, what waits dropped
   watch_method(S.lib.io_targets, "stop_all", "targets ended")
   watch_method(S.lib.io_midi_out, "stop", "midi out")  -- lib/io/midi_out.lua: after the remote's release (#1010), the zones taken down, the express queue dropped
   watch_method(S.lib.io_ii, "stop", "ii stopped")  -- lib/io/ii.lua: the leaving sequence while it leads, then nothing more
@@ -1410,6 +1411,7 @@ local function start_steps()
   end
   table.insert(voice_sync, 1, "clock started")
   return {
+    { "engine gate", { "poll set commandCheck", "poll started commandCheck" } },  -- #1391: before anything sends
     { "started", {} },
     { "voice list", { "voice list built" } },
     { "voice layout states", {} },
@@ -1705,7 +1707,7 @@ test("every variable Engine_Strata.sc declares is used in the engine's code", fu
 end)
 
 -- The engine areas and their orders (the 3.2 design, §0)
-local ENGINE_AREAS = { performance = 10, voices = 20, typeWave = 21, typeAdditive = 22, typeNoise = 23,
+local ENGINE_AREAS = { commands = 5, performance = 10, voices = 20, typeWave = 21, typeAdditive = 22, typeNoise = 23,
   typeSaw = 24, typeFormant = 25, grains = 30, buffers = 40, files = 50, effects = 60, rings = 70,
   scale = 80, variation = 90, loop = 100, freeze = 110, mix = 120, record = 130, outRings = 135, waveform = 140, positions = 150,
   modulation = 160, notes = 170, onsets = 180, envelopes = 190, persistent = 200 }

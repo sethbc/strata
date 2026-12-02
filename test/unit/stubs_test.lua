@@ -2373,6 +2373,37 @@ local function assert_stub_refuses(expected_text, command, ...)
     "engine." .. command .. "'s refusal names " .. expected_text .. ": " .. tostring(message))
 end
 
+-- norns' lua/core/engine.lua: Engine.commands[name] = {id, name, fmt, func}
+-- for each command the engine reported, and engine.<name> is that entry's
+-- func (Engine.__index), so a script that replaces an entry's func changes
+-- what engine.<name> calls (#1391's gate). A name the engine lacks still
+-- raises when called
+test("the engine stub has norns' Engine.commands, read by engine.<name> (#1391)", function()
+  local context = load_strata()
+  local commands = rawget(engine, "commands")
+  assert_true(type(commands) == "table", "engine.commands is a table")
+  local ids, count = {}, 0
+  for name, signature in pairs(signatures) do
+    local entry = commands[name]
+    assert_true(type(entry) == "table", name .. " has an entry")
+    assert_equal(entry.name, name, name .. "'s entry names it")
+    assert_equal(entry.fmt, signature, name .. "'s entry has its format")
+    assert_true(type(entry.id) == "number" and not ids[entry.id], name .. " has an id of its own")
+    ids[entry.id] = true
+    assert_true(engine[name] == entry.func, "engine." .. name .. " is its entry's func")
+    count = count + 1
+  end
+  for id = 1, count do assert_true(ids[id], "the ids run 1.." .. count) end
+  local real, heard = commands.voiceOff.func, nil
+  commands.voiceOff.func = function(...) heard = {...}; return real(...) end
+  context.clear_engine_calls()
+  engine.voiceOff(2)
+  assert_equal(heard and heard[1], 2, "a replaced func is what engine.<name> calls")
+  assert_equal(#context.engine_calls, 1, "and the call still reaches the engine")
+  commands.voiceOff.func = real
+  assert_true(not pcall(engine.noSuchCommand, 1), "a name the engine lacks still raises when called")
+end)
+
 test("the engine stub checks the five modulation commands", function()
   local context = load_strata()
   assert_stub_refuses("lfo 6 is outside 0..5", "setFastLfo", 6, 0, 0, 0, 1, 0.5, 0)
