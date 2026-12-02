@@ -113,6 +113,30 @@ GROUPS = [
     (("#1391",), ("1391/count-proof.json", "1391/gated.json", "1391/unpaced.json"), gate_group),
 ]
 
+# The other files a row's judge reads beside its own (globs under the output
+# folder): one missing is said by name, since the row is then judged without
+# it (a new output folder needs them copied in from the run that wrote them)
+BACKGROUND_FILES = ("xruns/xr600.json", "xruns/xr-sweep.json")
+AUXILIARY = {
+    "7.2": BACKGROUND_FILES, "7.3": BACKGROUND_FILES, "7.4": BACKGROUND_FILES, "17.10": BACKGROUND_FILES,
+    # the times before the fix: every sclang console outside L10/ (landing10.times_before), rig.log's marks
+    # and the recurrences
+    "#1386": ("[!L]*/sclang-*.txt", "rig.log", "recurrences.json"),
+    "#1391": ("1391/raw-loss.json", "1391/lateness.json", "1391/silent-voices.json", "1391/hook-cost.json"),
+    "6.1": ("6/soak-samples.json",),
+}
+
+
+def say_missing(rig, items):
+    """Log each file AUXILIARY names for these items that the output folder
+    lacks."""
+    for item in items:
+        for name in AUXILIARY.get(item, ()):
+            if not glob.glob(os.path.join(rig.out, name)):
+                rig.log("rejudge %s: no %s, so judged without it (copy it into the output folder from the run "
+                        "that wrote it)" % (item, name))
+
+
 # The verdicts a step writes that no saved file gives again
 NOT_REJUDGED = {
     "17.9": "judged by `step first_run` from device.sh set-aside's own output at the session's first set-aside "
@@ -179,6 +203,7 @@ def rejudge(rig, only=None):
         if not rests_on(rig, item, evidence):
             rig.log("rejudge %s: its verdict rests on other evidence than %s: left as it is" % (item, evidence))
             continue
+        say_missing(rig, [item])
         verdict, what = run(rig, out)
         before = rig.read_json("verdicts.json", {}).get(item) or {}
         rig.verdict(item, verdict, what, evidence=before.get("evidence") or evidence, judged_from=evidence,
@@ -195,6 +220,7 @@ def rejudge(rig, only=None):
             rig.log("rejudge %s: a verdict rests on other evidence than %s: left as it is" % (", ".join(items),
                                                                                               present[0]))
             continue
+        say_missing(rig, items)
         run(rig)
         done += list(items)
     return done

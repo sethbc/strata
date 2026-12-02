@@ -974,12 +974,16 @@ def cm3_load(out, item):
     tell #1391's part). A failure reads `fails under the proxy`, with the
     clock sweep."""
     problems, notes = [], []
-    if out.get("tier") != "standard":
+    # a field the evidence lacks is a check not made (NOT YET), never a fault
+    unread = [name for name, key in (("the tier", "tier"), ("the CPU limit", "cpu_limited"),
+                                     ("norns' CPU readout", "jack_cpu_max"), ("the listen", "listen"),
+                                     ("the engine probe", "probe")) if out.get(key) is None]
+    if "tier" in out and out["tier"] != "standard":
         problems.append("the standard tier was not running (%s)" % out.get("tier"))
-    if not out.get("cpu_limited"):
+    if out.get("cpu_limited") is not None and not out["cpu_limited"]:
         problems.append("the 600 MHz limit was not holding")
     cpu = out.get("jack_cpu_max")
-    if cpu is None or cpu >= CPU_BOUND:
+    if cpu is not None and cpu >= CPU_BOUND:
         problems.append("norns' CPU readout reached %s %% (bound %.0f %%)" % (cpu, CPU_BOUND))
     xruns = out.get("xruns")
     expected, bound = background_bound(out)
@@ -997,13 +1001,13 @@ def cm3_load(out, item):
     for kind in ("silent", "dropouts", "zero_runs"):
         if any(listen.get(kind) or []):
             problems.append("the listen: %s %s" % (kind, listen.get(kind)))
-    if not listen:
+    if out.get("listen") is not None and not listen:
         problems.append("no listen")
     silent = out.get("voices_silent") or []
     if silent:  # never excused by another run's figure (#1406); the step's own counts tell #1391's part
         problems.append("voices silent alone: %s" % silent)
     probe = out.get("probe") or {}
-    if not probe.get("engine") or probe.get("missing"):
+    if out.get("probe") is not None and (not probe.get("engine") or probe.get("missing")):
         problems.append("the engine probe: engine %s, missing %s" % (probe.get("engine"), probe.get("missing")))
     problems += ["a console fault: " + line for line in unfiled(out.get("faults"))]
     sweep = out.get("sweep")
@@ -1017,6 +1021,8 @@ def cm3_load(out, item):
                 ("; " + "; ".join(notes)) if notes else "", faults_text(out.get("faults")), sweep_text, CM3_PROXY))
     if problems:
         return FAILED, UNDER_PROXY + ": " + "; ".join(problems) + ". " + what
+    if unread:
+        return NOT_YET, "%s not read (rerun the step). %s" % (", ".join(unread), what)
     if xruns is None:
         return NOT_YET, "its xruns not read (rerun the step). " + what
     return PROXY, what
@@ -1136,14 +1142,23 @@ def reproduced_1386(out, before_seen, before_count, after=()):
 # Troubleshooting: harmless, about one reload in seven on a device; the rig's 50 reloads: 7)
 RESUME_LINE = re.compile(r"core/clock\.lua:62: bad argument #1 to 'resume'")
 RESUME_TRACE = re.compile(r"^\s*(stack traceback:|\S*core/clock\.lua:62: in function 'core/clock\.resume')\s*$")
-RESUME_LINES_PER_RELOAD = 1  # over this many a reload, even norns' own line fails
+RESUME_LINES_PER_RELOAD = 0.14  # the rate measured: 7 lines in 50 reloads (L10/reloads.json)
+
+
+def resume_bound(count):
+    """The most of norns' own resume lines `count` reloads may show: the
+    measured rate's expected count, BACKGROUND_SIGMAS of its Poisson spread
+    and one (as cm3_load's background), whole lines: 15 in 50 reloads, so
+    one a reload (50 in 50) fails."""
+    expected = RESUME_LINES_PER_RELOAD * count
+    return int(expected + BACKGROUND_SIGMAS * expected ** 0.5 + 1)
 
 
 def reload_errors(faults, count):
     """#1384: no error line in maiden's (matron's) stream over `count`
     reloads (faults: consoles.scan's (kind, line) of matron's console),
     norns' own resume line and its own traceback lines counted apart and
-    told, up to RESUME_LINES_PER_RELOAD a reload (#1410)."""
+    told, up to resume_bound(count) (#1410)."""
     resumes, others, after_resume = 0, [], False
     for kind, line in faults:
         if RESUME_LINE.search(line):
@@ -1155,12 +1170,12 @@ def reload_errors(faults, count):
             others.append((kind, line))
     if not count:
         return NOT_YET, "no reload ran: %d error lines read" % len(faults)
-    own = "%d of norns' own `clock.lua:62 ... 'resume'` lines (harmless, documented; bound %d a reload)" % (
-        resumes, RESUME_LINES_PER_RELOAD)
+    own = ("%d of norns' own `clock.lua:62 ... 'resume'` lines (harmless, documented; bound %d in %d reloads: "
+           "the measured %.2f a reload and its margin)" % (resumes, resume_bound(count), count, RESUME_LINES_PER_RELOAD))
     if others:
         return FAILED, "%d error lines in matron's stream over %d reloads: %s; and %s" % (
             len(others), count, "; ".join(line[:120] for _, line in others[:3]), own)
-    if resumes > RESUME_LINES_PER_RELOAD * count:
+    if resumes > resume_bound(count):
         return FAILED, "%s over %d reloads: more than the bound" % (own, count)
     return PASSED, "no other error line in matron's stream over %d reloads; %s" % (count, own)
 
@@ -1651,6 +1666,24 @@ def filter_sends(out):
 GATE_EVENTS = ("set load (cuts)", "set load (tide)", "fast source switches", "all seven at once")
 
 
+# The gate's settings each #1391 run must have recorded (docs/notes/lua/engine-gate.md, On a device): its
+# own (ENGINE_GATE: 100 commands a window, the checks on), and opened with the checks off (the lossy burst)
+GATE_WINDOW, OPEN_GATE_WINDOW = 100, 100000
+GATE_SETTINGS = {"window": GATE_WINDOW, "checks": True}
+OPEN_GATE_SETTINGS = {"window": OPEN_GATE_WINDOW, "checks": False}
+UNPACED_SETTINGS = {"window": OPEN_GATE_WINDOW, "checks": True}  # the unpaced run: the checks make the repairs
+
+
+def settings_problems(label, settings, wanted):
+    """Why a run's recorded gate settings are not those it was to run at
+    (none recorded included): [] when they are."""
+    if not settings:
+        return ["%s's gate settings not recorded" % label]
+    if any(settings.get(key) != value for key, value in wanted.items()):
+        return ["%s ran at the gate's settings %s, not %s" % (label, settings, wanted)]
+    return []
+
+
 def counts_lost(counts):
     """Lua's sent less sclang's received, or None when either is unread."""
     if not counts or counts.get("lua_sent") is None or counts.get("sclang_received") is None:
@@ -1668,6 +1701,8 @@ def count_proof(proof):
         return False, "no count proof"
     problems = []
     paced, unpaced = proof["paced"], proof["unpaced"]
+    for name, burst, wanted in (("paced", paced, GATE_SETTINGS), ("unpaced", unpaced, OPEN_GATE_SETTINGS)):
+        problems += settings_problems("the %s burst" % name, burst.get("settings"), wanted)
     counts, name = paced["counts"] or {}, paced["command"]
     sent = (counts.get("lua_names") or {}).get(name)
     heard = (counts.get("sclang_names") or {}).get(name)
@@ -1692,27 +1727,76 @@ def gate_event_text(event):
         len(event.get("mismatches") or []))
 
 
-def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None):
-    """#1391 on the device: with the counts proven (count_proof), each of
-    GATE_EVENTS with the gate and its checks on loses nothing by the
+def hook_losses(hooks, with_hooks):
+    """hook_cost's runs' losses by the engine's own count, with or without
+    the rig's counting hooks."""
+    return [run["engine_lost"] for run in (hooks or {}).get("runs", []) if bool(run.get("hooks")) == with_hooks]
+
+
+def set_load_times(gated, unpaced):
+    """A set load's time (its commands sent, then the gate's queue
+    draining) with the gate at its settings against the window opened, as
+    #1391's acceptance asks ("a set load is not made noticeably slower")."""
+    def times(run):
+        return {e["event"]: e for e in (run or {}).get("events", [])
+                if e["event"].startswith("set load") and e.get("seconds") is not None}
+    paced, opened = times(gated), times(unpaced)
+    if not paced:
+        return "a set load's time with the gate not measured"
+    parts = []
+    for name, event in sorted(paced.items()):
+        text = "%s %.2f s and %.2f s draining with the gate" % (name, event["seconds"], event.get("drained_s") or 0)
+        if name in opened:
+            text += ", %.2f s and %.2f s with the window opened" % (opened[name]["seconds"],
+                                                                     opened[name].get("drained_s") or 0)
+        else:
+            text += " (with the window opened not measured)"
+        parts.append(text)
+    return "a set load's time: " + "; ".join(parts)
+
+
+def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks=None):
+    """#1391 on the device: with the counts proven (count_proof, each burst
+    at the settings it was to run at), each of GATE_EVENTS with the gate
+    at its own settings (GATE_SETTINGS, recorded) loses nothing by the
     in-band counts, needs no repair and leaves the engine's voices as
     Lua's; the unpaced run (the gate's window opened) loses commands, the
     checks repair them (repairs above 0) and the engine's voices are Lua's
     3 s after; and no trial of `silent` (section1391.silent_voices) leaves
     a voice differing after its settle (those that lost none of their own
-    commands, which the check cannot see, named apart). The raw loss with the checks off (`raw`) and a hit's
-    lateness behind a recall (`lateness`) are told, not judged; every part
-    is told whatever the verdict."""
+    commands, which the check cannot see, named apart). Told, not judged:
+    the raw loss with the checks off (`raw`, one trial a window, beside the
+    run-to-run spread hook_cost measured), a hit's lateness behind a recall
+    (`lateness`), the rig's hooks' cost (`hooks`, hook-cost.json) and a set
+    load's time against the window opened; every part is told whatever the
+    verdict."""
     proved, proof_text = count_proof(proof)
     told = []
-    for row in (raw or {}).get("windows", []):
-        told.append("checks off at %s a window: %s" % (row["window"], ", ".join(
-            "%s %s of %s lost in %.2f s" % (e["event"], counts_lost(e), e.get("lua_sent"), e.get("seconds") or 0)
-            for e in row["events"])))
+    spread = hook_losses(hooks, False)
+    if (raw or {}).get("windows"):
+        told.append("checks off, one trial each window (the switches about %s commands): %s; %s" % (
+            max([e.get("lua_sent") or 0 for row in raw["windows"] for e in row["events"]] or [0]),
+            "; ".join("at %s a window: %s" % (row["window"], ", ".join(
+                "%s %s of %s lost in %.2f s" % (e["event"], counts_lost(e), e.get("lua_sent"), e.get("seconds") or 0)
+                for e in row["events"])) for row in raw["windows"]),
+            ("a run's loss varies run to run: 7.3's switches without the hooks lost %d to %d by the engine's own "
+             "count over %d runs (hook-cost.json), so one trial's figure is no result" % (
+                 min(spread), max(spread), len(spread))) if spread else "the run-to-run spread not measured"))
     if lateness:
         told.append("a step's hit behind a seven-voice recall: %s" % lateness.get("text"))
+    if spread:
+        told.append("the rig's counting hooks' cost: 7.3's switches lost %s without the hooks and %s with them, by "
+                    "the engine's own count (hook-cost.json)" % (spread, hook_losses(hooks, True)))
+    else:
+        told.append("the hooks' cost not measured")
+    told.append(set_load_times(gated, unpaced))
     if not proved:
-        return NOT_YET, "the counts are not proven: " + proof_text
+        return NOT_YET, "the counts are not proven: " + proof_text + ". " + "; ".join(told)
+    unset = settings_problems("the gated run", (gated or {}).get("settings"), GATE_SETTINGS)
+    if unpaced:
+        unset += settings_problems("the unpaced run", unpaced.get("settings"), UNPACED_SETTINGS)
+    if unset:
+        return NOT_YET, "; ".join(unset) + ": not the run #1391 asks for. " + "; ".join(told)
     events = {e["event"]: e for e in (gated or {}).get("events", [])}
     missing = [name for name in GATE_EVENTS if name not in events]
     if missing:
