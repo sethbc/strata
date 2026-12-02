@@ -318,7 +318,8 @@ end
 -- A device folder, made at run time: a high-tier session runs the fixture
 -- recipe (and change(s, r), when given), recalls scene 1 with no fade, as
 -- the maintainer does before saving (unless opts.unrecalled: the PSET then
--- holds the last scene's state), saves PSET 7 in its data folder
+-- holds the last scene's state), runs opts.after_recall(s) when given
+-- (the drift's metro, a turn), saves PSET 7 in its data folder
 -- and has its data folder (the device's dust/data/strata/) and audio folder
 -- (dust/audio/) copied out before it closes. extra_audio adds files to the
 -- session's audio ({[name] = path}). Returns pack's source: the PSET, the
@@ -346,6 +347,7 @@ local function device_folder(name, change, extra_audio, opts)
     if change then change(s, r) end
     s:settle()
     if not (opts and opts.unrecalled) then recall_scene(1, 0) end
+    if opts and opts.after_recall then opts.after_recall(s) end  -- what runs on a device before its save
     params:write(norns.state.data .. PSET_SEVEN, "probe")
     s:settle()
     assert_true(#s.errors == 0, "the session reported no errors:\n" .. listed(s.errors))
@@ -456,18 +458,95 @@ test("the pack command packs a device folder into --out under the name and versi
   assert_true(not ok and names(problems, "nameless"), "a key no index or recipe names is refused:\n" .. listed(problems))
 end)
 
-test("pack refuses a PSET saved in another scene's state, naming the first line the load moves (#1354)", function()
-  -- saved after scene 4 with no recall of scene 1: v2_source 2 (a buffer),
-  -- which the load's recall of scene 1 sets back to 1 (the synth)
-  local source = device_folder("unrecalled", nil, nil, {unrecalled = true})
-  local out = seeded_out("unrecalled-out", "probe")
-  local before = out_state(out)
+-- The device folder made with opts packed into a seeded --out by the pack
+-- command: ok, problems (its notes among them), the packed set.params lines
+-- ({[id] = raw}) and scene 1's values ({[id] = value}, from the packed
+-- scenes, as the script lists them)
+local function pack_device(name, opts)
+  local source = device_folder(name, nil, nil, opts)
+  local out = seeded_out(name .. "-out", "probe")
   local ok, problems = tool("factory").pack(source.data_dir, tonumber(PSET_SEVEN:match("(%d+)")), "probe",
     {out = out, audio_root = source.audio_root, audio_prefix = source.audio_prefix, rendered = source.rendered})
-  assert_true(not ok, "the pack fails")
-  assert_true(names(problems, "the line v2_source = 2 reads back as 1 after the load"),
-    "the line named:\n" .. listed(problems))
-  assert_equal(out_state(out), before, "--out is byte for byte as it was")
+  local lines, scene = {}, {}
+  if ok then
+    with_session({tier = "high"}, function(s)
+      lines = s.S.lib.factory.parse_params(file_text(out .. "probe/set.params"))
+      local value = assert(s.S.lib.data_files.read(out .. "probe/set.scenes.data"))
+      for _, entry in ipairs(s.S.lib.scenes.scene_entries(value.scenes[1].data)) do
+        if entry.id ~= nil then scene[entry.id] = entry.value end
+      end
+    end)
+  end
+  return ok, problems, lines, scene
+end
+
+-- Every set.params line of a scene field holds scene 1's value
+local function holds_scene_one(lines, scene, what)
+  local compared = 0
+  for id, value in pairs(scene) do
+    if lines[id] ~= nil and type(value) == "number" then
+      compared = compared + 1
+      assert_near(tonumber(lines[id]), value, 1e-9 * math.max(1, math.abs(value)), what .. ": " .. id .. " is scene 1's")
+    end
+  end
+  assert_true(compared > 50, what .. ": every scene field compared (" .. compared .. ")")
+end
+
+test("pack's list of the drift's keys is every param drift_update walks (#1354)", function()
+  local keys = tool("pack").DRIFT_KEYS
+  assert_true(type(keys) == "table" and #keys > 0, "pack names the drift's keys")
+  with_session({tier = "high"}, function(s)
+    params:set("v2_source", s.S.constants.SOURCE_SYNTH + 1)  -- a buffer voice drifts its position too
+    params:set("v2_buf_pos", 0.5)  -- off the range's edge, where a step down is clamped back
+    for voice = 1, s.S.constants.NUM_VOICES do
+      if not s.S.voices[voice].active then toggle_voice(voice) end
+    end
+    local before = {}
+    for _, id in ipairs(s.S.lib.params_setup.record_param_ids()) do before[id] = params:get(id) end
+    for _ = 1, 5 do drift_update() end
+    local moved = {}
+    for id, value in pairs(before) do
+      if params:get(id) ~= value then
+        local key = id:match("^v%d+_(.+)$")
+        local listed_key = false
+        for _, name in ipairs(keys) do listed_key = listed_key or key == name end
+        assert_true(listed_key, "drift_update walks " .. id .. ", which pack.DRIFT_KEYS does not name")
+        moved[key] = true
+      end
+    end
+    for _, name in ipairs(keys) do assert_true(moved[name], "drift_update walks " .. name) end
+  end)
+end)
+
+test("pack writes the first scene's values of a PSET the drift walked after the recall, in one line (#1354)", function()
+  -- on a device the drift's metro moves v<i>_grain_pitch (and a buffer
+  -- voice's buf_pos) of every running voice ten times a second
+  local ok, problems, lines, scene = pack_device("drifted", {after_recall = function()
+    for _ = 1, 20 do drift_update() end
+  end})
+  assert_true(ok, "the pack passes:\n" .. listed(problems))
+  holds_scene_one(lines, scene, "drifted")
+  assert_true(names(problems, "the drift's keys (grain_pitch, buf_pos) differed on 1 line"),
+    "the drift summed up in one line:\n" .. listed(problems))
+  assert_true(not names(problems, "v1_grain_pitch was"), "and not named a line each:\n" .. listed(problems))
+end)
+
+test("pack writes scene 1's value over a live value the device never saved into it, and says so (#1354)", function()
+  local ok, problems, lines, scene = pack_device("live-amp", {after_recall = function() params:set("v1_amp", 0.7) end})
+  assert_true(ok, "the pack passes:\n" .. listed(problems))
+  holds_scene_one(lines, scene, "live-amp")
+  assert_true(names(problems, "v1_amp was 0.7 in the PSET; the set holds 0.4"), "the line with both values:\n" .. listed(problems))
+  assert_true(names(problems, "scene 1's, which a load recalls: a change meant to ship must be saved into its scene"),
+    "the closing line:\n" .. listed(problems))
+end)
+
+test("pack writes the first scene's values of a PSET saved in another scene's state (#1354)", function()
+  -- saved after scene 4 with no recall: v2_source 2 (a buffer); scene 1 has 1
+  local ok, problems, lines, scene = pack_device("unrecalled", {unrecalled = true})
+  assert_true(ok, "the pack passes:\n" .. listed(problems))
+  holds_scene_one(lines, scene, "unrecalled")
+  assert_equal(lines.v2_source, "1", "v2_source is scene 1's")
+  assert_true(names(problems, "v2_source was 2 in the PSET; the set holds 1"), "said:\n" .. listed(problems))
 end)
 
 test("pack refuses a slot with a start other than 0, naming the slot", function()

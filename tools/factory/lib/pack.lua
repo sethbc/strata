@@ -31,6 +31,13 @@ local pack = {}
 -- A norns' dust/audio/ (device.sh pull reads the same prefix)
 pack.DEVICE_AUDIO = "/home/we/dust/audio/"
 
+-- The voice keys the drift walks (lib/mutation.lua's drift_update, on its
+-- 10 Hz metro, for every running unlocked voice: grain_pitch, and buf_pos
+-- on a buffer voice), which the script does not list: the pack command
+-- sums up a pulled PSET's drifted lines in one note (#1354). A test runs
+-- drift_update and fails if it walks a key not named here
+pack.DRIFT_KEYS = {"grain_pitch", "buf_pos"}
+
 -- (the side files are asked of the script: side_names)
 local PACK = {
   side_probe = "factory-side-probe/",  -- under the session's data folder
@@ -308,7 +315,7 @@ function pack.write(S, source, key, name, version, out_dir)
     session.helpers().remove_tree(set_dir)  -- no half a set (checked: inside the tool's temporary folder)
     return false, {tostring(failure)}
   end
-  return true, {}
+  return true, {}, {}  -- the third: notes (#1358: the lines --drop dropped)
 end
 
 function pack.set(source, key, name, version, out_dir)
