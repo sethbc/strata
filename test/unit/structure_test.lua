@@ -1962,7 +1962,8 @@ local AREA_HOOKS = { "allocState", "addDefs", "addCommands", "start", "stop", "f
 -- the ninth line's two are alloc's and free's paced reads of the server's
 -- replies (#1387: drainAfter from the allocState wrappers and
 -- runAreaPhases' area functions, drainReplies from those and from
--- drainAfter); the last two are the start's persistent nodes (#1386:
+-- drainAfter; drainingHook, which makes the allocState wrapper strataAreas
+-- keeps); the last two are the start's persistent nodes (#1386:
 -- startPersistent from the starts' loops, restartMissingNodes from the
 -- start's check's reply)
 local AREA_CALL_METHODS = { "ringGrainReader", "slotGrainReader", "recordSynthFreed", "ringHeadFrame", "gateVoice",
@@ -1973,7 +1974,7 @@ local AREA_CALL_METHODS = { "ringGrainReader", "slotGrainReader", "recordSynthFr
   "replaceBadVoiceMix", "restartVoiceMix",
   "beginRecording",
   "strataSync",
-  "drainAfter", "drainReplies",
+  "drainAfter", "drainReplies", "drainingHook",
   "startPersistent", "restartMissingNodes" }
 -- the calls that hand a function to something that runs it later (the
 -- class library's and the engine's own): a method that makes one keeps its
@@ -2107,6 +2108,14 @@ test("an area hook, strataAreas and a method that keeps a closure are called thr
   local areas_body = sc_method_body(util, "strataAreas") or ""
   assert_true(areas_body:match("this%.areaCall%(method%.name%)") and not areas_body:match("this%.perform%("),
     "lib/engine/StrataUtil.sc: strataAreas calls each area's method through this.areaCall(method.name)")
+  -- #1387's review: alloc calls strataAreas straight (lib/Engine_Strata.sc
+  -- is never edited), so a function made in strataAreas and kept (stored
+  -- in an area's Event) would keep alloc's frame and its freed caller. The
+  -- direct-call scan above reads calls, not where a kept function is made:
+  -- strataAreas stores no function literal (a wrapper is made in a method
+  -- called through areaCall, drainingHook)
+  assert_true(not areas_body:match("=%s*{"),
+    "lib/engine/StrataUtil.sc: strataAreas stores no function literal (#211: make it in a method called through areaCall)")
   local call_body = sc_method_body(util, "areaCall") or ""
   assert_true(call_body:match("result%s*=%s*this%.performList%(selector,%s*args%)") and call_body:match("%^%s*result%s*$"),
     "lib/engine/StrataUtil.sc: areaCall assigns the method's result and then returns it (never ^this.performList)")
