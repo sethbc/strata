@@ -1068,6 +1068,24 @@ test("a replace take settled empty by a periodic report follows its late recordi
   assert_equal(S.lib.record.clock_role(1), nil)
 end)
 
+test("a replace take its fallback settled from a stale length follows its late recording report (#1395)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  local buffers = S.buffers
+  local fallback = S.lib.buffers.BUFFER_SETTLE.fallback_seconds
+  params:set("record_duration", 4)
+  record_buffer(1); slot_report(context, 1, 3)      -- a report of 3 s while it records
+  context.clock.run_for(4 + fallback + 0.1)         -- the fallback settles from that length
+  assert_equal(S.lib.buffers.status(1), "loaded"); assert_equal(buffers[1].name, "take 1")
+  late_report(context, 1, 1)                        -- the engine starts now
+  assert_equal(S.lib.buffers.status(1), "recording", "Lua follows the engine")
+  assert_true(not S.lib.buffers.is_free(1)); assert_equal(S.lib.record.clock_role(1), "take")
+  assert_equal(buffers[1].path, nil, "no scratch path before the engine has written it")
+  context.clock.run_for(4.05); slot_report(context, 1, 4); late_report(context, 1, 2)
+  assert_equal(S.lib.buffers.status(1), "loaded"); assert_equal(buffers[1].name, "take 1")
+  assert_equal(buffers[1].path, scratch_take_path(1)); assert_equal(S.lib.record.clock_role(1), nil)
+end)
+
 test("a stopped take's recording report while its fallback waits leaves the fallback as it is (#1395)", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
