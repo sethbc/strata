@@ -186,7 +186,7 @@ The engine's (under docs/notes/engine/):
 - **Freeze** changes a synth voice's ring writer only with `run` or `Synth.replace`; an input or voice-source freeze uses only the voice's copy ring (`copyRingFor`, `copyWriterKeys`); spectral exists on high only; a source switch unfreezes first; an unfreeze's re-point and `freeze` 0 go in one bundle; ring reads come from `grainReadPairs`. `docs/notes/engine/freeze.md`
 - **No `LocalBuf` in any engine SynthDef** (a structure test enforces it). `docs/notes/engine/freeze.md`
 - **Every SoundFile `readData` reads into a fresh array** (`freshReadArray`; a structure test enforces it). `docs/notes/engine/files.md`
-- **Replies only through `serverReply`**: `docs/notes/engine/structure.md`
+- **`serverReply`, never `sync`/`getn`/`Bus.get`**: `docs/notes/engine/structure.md`
 - **No per-sample sclang loop in engine code**: build sample arrays with C primitives (a structure test enforces it in `StrataFiles.sc` and the tuning table). `docs/notes/engine/files.md`
 - **Long-lived frames**: hooks, `strataAreas` and a function's call (a command, `onFree`, fork, `sched`) of a method that keeps a closure go through `areaCall` (#211; a test checks the hooks, its listed calls and every engine function, #689). `docs/notes/engine/structure.md`
 - **No List that grows without bound while sclang allocates heavily** (an OSC responder, a polling loop, a long routine): make it with room for all it will hold (`List.new(n)`) or bound it. `docs/notes/engine/files.md`
