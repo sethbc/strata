@@ -286,19 +286,21 @@
     // wait here would hang every later engine load until norns restarts.
     // At the bound: one console line (count and line in
     // areaState[\freeGivenUp]), and the second returns without freeing
-    // anything. What the dead free had not reached stays allocated until
-    // the server restarts; freeing it again from here could free what the
-    // first already had (a node twice, a buffer's number handed back to
-    // sclang's allocator twice, so two later buffers would share it), and
-    // the next engine allocates from the allocators as they are, so it
-    // loads and plays on the half-freed one's leftovers.
+    // anything: freeing again from here could free what the first already
+    // had (a node twice, a buffer's number handed back to sclang's
+    // allocator twice, so two later buffers would share it). A first free
+    // that is only slow goes on and frees everything when it finishes. One
+    // that died leaves what it had not reached: the old engine's nodes may
+    // go on sounding (its master writes to the output if the stop pass
+    // never reached the effects area) and hold real-time memory, so the
+    // next engine's starts can fail; the line says to restart norns then.
     awaitFirstFree { arg freeing;
         var start = Main.elapsedTime, bound, line;
         if (freeing[\done] or: { thisThread === thisProcess.mainThread }) { ^this };
         bound = this.freeWaitSeconds;
         while { freeing[\done].not and: { (Main.elapsedTime - start) < bound } } { this.freeWaitStep.wait };
         if (freeing[\done].not) {
-            line = "strata: the engine's free: the free begun before it has not finished within % s; going on without freeing (what that free had not reached stays allocated)".format(bound.round(0.01));
+            line = "strata: the engine's free: the free begun before it has not finished within % s; going on without freeing (that free may still finish; if the sound is wrong, restart norns: SYSTEM > RESTART)".format(bound.round(0.01));
             if (areaState[\freeGivenUp].isNil) { areaState[\freeGivenUp] = (count: 0, line: "") };
             areaState[\freeGivenUp][\count] = areaState[\freeGivenUp][\count] + 1;
             areaState[\freeGivenUp][\line] = line;
