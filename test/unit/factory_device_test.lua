@@ -1077,6 +1077,53 @@ local function says_kept(output, kept)
   return output:find(kept, 1, true) ~= nil and output:find("run restore again", 1, true) ~= nil
 end
 
+-- Every name the script itself writes beside scenes.data in a session (#1389):
+-- a load's backups (.bak, .bak.2 ...), the unloadable file's .kept names and
+-- the give-way's .dropped, taken from the script's own constants
+local function session_file_names()
+  local context = load_strata(); finish_startup(context)
+  local count = local_value("S").lib.data_files.DATA_FILES.backups
+  local kept = local_value("S").lib.scenes.SCENE_LOAD.kept_suffix
+  local names = { "scenes.data.dropped" }
+  for _, suffix in ipairs({ ".bak", kept }) do
+    for number = 1, count do
+      names[#names + 1] = "scenes.data" .. suffix .. (number > 1 and ("." .. number) or "")
+    end
+  end
+  return names
+end
+
+test("restore removes the backups a session's loads made, listing each (#1389)", function()
+  local device = fake_device()
+  local kept = "dust/data/strata-kept-" .. today()
+  device.file(kept .. "/strata-01.pset", "mine")
+  device.file("dust/data/strata/scenes.data", "live")
+  device.file("dust/data/strata/factory.data")
+  local names = session_file_names()
+  for _, name in ipairs(names) do device.file("dust/data/strata/" .. name, "backup") end
+  local output, status = device.run({ HOST, "restore" })
+  assert_equal(status, 0, output)
+  for _, name in ipairs(names) do
+    assert_true(output:find(name, 1, true) ~= nil, "lists " .. name .. ": " .. output)
+  end
+  assert_equal(device.text("dust/data/strata/strata-01.pset"), "mine", "the kept folder is back")
+  assert_true(device.text("dust/data/strata/scenes.data.bak") == nil, "the session's backup is gone")
+end)
+
+test("restore still refuses an unknown file beside the session's backups, naming it (#1389)", function()
+  local device = fake_device()
+  local kept = "dust/data/strata-kept-" .. today()
+  device.file(kept .. "/strata-01.pset", "mine")
+  device.file("dust/data/strata/scenes.data.bak", "backup")
+  device.file("dust/data/strata/scenes.data.bak.10", "not a name a load writes")
+  device.file("dust/data/strata/buffers.data.bak", "another file's")
+  local output, status = device.run({ HOST, "restore" })
+  assert_true(status ~= 0, output)
+  assert_true(output:find("scenes.data.bak.10", 1, true) ~= nil, "names it: " .. output)
+  assert_equal(device.text("dust/data/strata/scenes.data.bak"), "backup", "nothing removed")
+  assert_equal(device.text(kept .. "/strata-01.pset"), "mine", "the kept folder stays")
+end)
+
 test("restore removes an empty first-run folder and renames the kept one back", function()
   local device = fake_device()
   device.file("dust/data/strata-kept-" .. today() .. "/strata-01.pset", "mine")
