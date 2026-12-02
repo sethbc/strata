@@ -17,14 +17,17 @@
     // The commands that carry their voice (0-based) first and count in its
     // bucket, and the buffers' commands: Lua's ENGINE_GATE.voice_commands
     // and buffer_commands list the same (a docs test). Every other command
-    // counts in the global bucket (numVoices), the buffers' in numVoices + 1
+    // counts in the global bucket (numVoices), the buffers' in numVoices + 1,
+    // but the uncounted (\none, Lua's uncounted_commands): the check itself
+    // and the two its owner sends again until answered
     commandBuckets {
         var buckets = IdentityDictionary.new;
         #[\voiceOn, \voiceOff, \retrigger, \setVoiceParam, \setGrainParam, \setGrainSource, \setVoiceType,
             \setModSource, \setModAmpAmt, \setModFreqAmt, \setModSpeed, \setFastOffset, \noteOn, \noteOff,
             \noteExpression, \noteRegion, \syncScan].do({ arg name; buckets[name] = \voice });
         #[\loadBuffer, \recordBuffer, \clearBuffer, \stopRecord, \saveBuffer, \saveBufferRequest,
-            \bindSaveResults, \requestSaveResult, \analyzeBuffer].do({ arg name; buckets[name] = \buffers });
+            \analyzeBuffer].do({ arg name; buckets[name] = \buffers });
+        #[\checkCommands, \requestSaveResult, \bindSaveResults].do({ arg name; buckets[name] = \none });
         ^buckets
     }
 
@@ -55,11 +58,11 @@
     // A copy of the commands taken per bucket (the engine check reads it)
     commandsTaken { ^areaState[\commands][\taken].copy }
 
-    // CroneEngine's addCommand, each handler counted before it runs (a
-    // check itself is not)
+    // CroneEngine's addCommand, each handler counted before it runs (an
+    // uncounted one, \none in commandBuckets, is not)
     addCommand { arg name, format, func;
         var handler = func;
-        if (name.asSymbol != \checkCommands) { handler = this.areaCall(\countedHandler, name.asSymbol, func) };
+        if (this.commandBuckets[name.asSymbol] != \none) { handler = this.areaCall(\countedHandler, name.asSymbol, func) };
         ^super.addCommand(name, format, handler)
     }
 

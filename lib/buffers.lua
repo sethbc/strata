@@ -857,9 +857,11 @@ return function(S)
   -- The legacy poll identifies a physical write. Direct callers can occupy
   -- those numbers too. A matching entry in our session inode independently
   -- proves this Lua request's outcome; a plain poll can only wake a scan.
-  local function settle_save(slot, buffer, index)
-    local failed = saved_outcome(slot, buffer.pending_saves[index].number)
-    if failed == nil then return end
+  local stop_save_clock_when_idle
+  -- The pending save at index ends, failed or written: the queue advances
+  -- and its flash shows (the receipt's outcome, or a save the engine gate
+  -- found lost at sclang's socket, save_lost)
+  local function finish_save(slot, buffer, index, failed)
     local save = table.remove(buffer.pending_saves, index)
     update_save_param(slot, buffer)
     if failed then
@@ -882,6 +884,21 @@ return function(S)
     return true
   end
 
+  local function settle_save(slot, buffer, index)
+    local failed = saved_outcome(slot, buffer.pending_saves[index].number)
+    if failed == nil then return end
+    return finish_save(slot, buffer, index, failed)
+  end
+
+  -- The result clock ends once no slot has a save pending
+  stop_save_clock_when_idle = function()
+    for _, other in ipairs(S.buffers) do
+      if other.pending_saves[1] then return end
+    end
+    if receipt.clock then S.lib.clocks.stop(receipt.clock) end
+    receipt.clock = nil
+  end
+
   sweep_save_results = function(slot)
     local buffer = S.buffers[slot]
     if not buffer.pending_saves[1] then return end
@@ -889,11 +906,23 @@ return function(S)
     while buffer.pending_saves[index] do
       if not settle_save(slot, buffer, index) then index = index + 1 end
     end
-    for _, other in ipairs(S.buffers) do
-      if other.pending_saves[1] then return end
+    stop_save_clock_when_idle()
+  end
+
+  -- #1391: the engine gate found this save's saveBufferRequest lost at
+  -- sclang's socket (the engine never heard it, so no result will come):
+  -- it settles as a failed save does, unless its result came meanwhile
+  function M.save_lost(slot, number)
+    local buffer = valid_buffer_slot(slot) and S.buffers[slot]
+    if not buffer then return false end
+    for index, save in ipairs(buffer.pending_saves) do
+      if save.number == number then
+        if settle_save(slot, buffer, index) == nil then finish_save(slot, buffer, index, true) end
+        stop_save_clock_when_idle()
+        return true
+      end
     end
-    S.lib.clocks.stop(receipt.clock)
-    receipt.clock = nil
+    return false
   end
 
   function buffer_save_result(value)

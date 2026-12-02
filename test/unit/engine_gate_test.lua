@@ -331,6 +331,21 @@ test("a slot whose load number the engine took from Lua gets its last load once 
   assert_equal(#named(context, "loadBuffer"), 0, "no load for a cleared slot")
 end)
 
+test("a slot loaded again after the check is not reloaded by the check's answer: its newest load is on its way (#1391)", function()
+  local context, S, gate = gate_state()
+  local path = h.test_dir .. "/fixtures/factory_tool/audio/tone.wav"
+  settle_checks(context, S)
+  load_buffer(3, path, 0.5)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local number = last_check(context)[1]
+  load_buffer(3, path, 0.25)  -- after the check went
+  context.clear_engine_calls()
+  answer(context, number, 4, 0)  -- slot 3's loads taken from Lua
+  context.clock.run_for(0.2)
+  assert_equal(#named(context, "loadBuffer"), 0, "no load again")
+  assert_equal(printed_with(context, "last load never arrived"), 0, "and no line")
+end)
+
 test("a lost buffer command is named on the console, never sent again (#1391)", function()
   local context, S, gate = gate_state()
   settle_checks(context, S)
@@ -445,6 +460,97 @@ test("a loadBuffer lost at the socket: the slot is loaded once more and the loss
   assert_equal(#named(context, "loadBuffer"), 1, "never again")
 end)
 
+-- A slot holding 4 s of audio the engine confirmed (a save needs one)
+local function loaded_slot(context, S, slot)
+  load_buffer(slot, h.test_dir .. "/fixtures/factory_tool/audio/tone.wav")
+  context.clock.run_for(0.1)
+  context.polls.fire("bufferState", context.polls.buffer_state_value(slot, S.buffers[slot].loads_sent, 4))
+  context.clock.run_for(3 * S.constants.ENGINE_GATE.check_seconds)
+end
+
+test("a saveBufferRequest lost at the socket settles as failed in the buffers module (#1391)", function()
+  local context, S, gate = gate_state(true)
+  loaded_slot(context, S, 3)
+  context.clear_engine_calls()
+  context.lose_engine_calls(1)
+  assert_true(save_buffer(3), "the save is sent")
+  assert_equal(context.lost_engine_calls[1].name, "saveBufferRequest", "and lost")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.2)
+  assert_true(not S.lib.buffers.saving(3), "settled: no save pending")
+  assert_equal(#S.buffers[3].pending_saves, 0, "the save queue advanced")
+  assert_equal(S.lib.ui_flash.text("header"), "buf 3 save failed", "its failure flash")
+  context.clear_engine_calls()
+  context.clock.run_for(5)
+  assert_equal(#named(context, "requestSaveResult"), 0, "its result is never asked for again")
+  assert_equal(#named(context, "checkCommands"), 0, "and no check goes while idle")
+  assert_equal(#named(context, "saveBufferRequest"), 0, "never sent again")
+end)
+
+test("requestSaveResult and bindSaveResults count in no bucket: their owner sends them again (#1391)", function()
+  local context, S, gate = gate_state()
+  assert_equal(gate.bucket_of("requestSaveResult", 0), nil, "requestSaveResult uncounted")
+  assert_equal(gate.bucket_of("bindSaveResults", "x"), nil, "bindSaveResults uncounted")
+  assert_equal(gate.bucket_of("checkCommands", 1), nil, "nor the check")
+  mid_window(context, S)
+  local before = gate.counts()
+  engine.requestSaveResult(0, 1)
+  local after = gate.counts()
+  for bucket = 1, #before do assert_equal(after[bucket], before[bucket], "bucket " .. bucket .. " unchanged") end
+end)
+
+test("a recordBuffer lost at the socket ends its take through the record module, with its flash (#1391)", function()
+  local context, S, gate = gate_state(true)
+  context.clock.run_for(2)
+  context.clear_engine_calls()
+  context.lose_engine_calls(1)
+  record_buffer(2)
+  assert_equal(context.lost_engine_calls[1].name, "recordBuffer", "the recording was lost")
+  assert_true(S.lib.record.state(2) ~= nil, "Lua shows it recording")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.2)
+  assert_equal(S.lib.record.state(2), nil, "ended")
+  assert_equal(S.lib.record.clock_role(2), nil, "its timer canceled")
+  assert_true(not S.buffers[2].recording and not S.buffers[2].finishing, "the slot no longer records")
+  assert_equal(S.lib.ui_flash.text("header"), "buf 2 rec lost", "its flash")
+  assert_equal(#named(context, "recordBuffer"), 0, "never sent again")
+end)
+
+test("a recording the engine reported is not ended by the buffers' bucket (#1391)", function()
+  local context, S, gate = gate_state()
+  settle_checks(context, S)
+  record_buffer(2)
+  local number = S.buffers[2].records_sent
+  -- the engine heard it: its "recording" report (state 1)
+  context.polls.fire("recordState", ((number * 4) + 1) * S.constants.NUM_BUFFERS + 1)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  answer(context, last_check(context)[1], 0, 256)
+  context.clock.run_for(0.2)
+  assert_true(S.lib.record.state(2) ~= nil, "still recording")
+  assert_true(S.lib.ui_flash.text("header") ~= "buf 2 rec lost", "no flash")
+end)
+
+test("a clearBuffer or stopRecord that is its slot's last buffer command is sent again when the buffers differ (#1391)", function()
+  local context, S, gate = gate_state()
+  settle_checks(context, S)
+  clear_buffer(5)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local number = last_check(context)[1]
+  context.clear_engine_calls()
+  answer(context, number, 0, 256)
+  context.clock.run_for(0.2)
+  local clears = named(context, "clearBuffer")
+  assert_equal(#clears, 1, "the clear again")
+  assert_equal(clears[1][1], 4, "slot 5's")
+  settle_checks(context, S)
+  engine.stopRecord(6)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  number = last_check(context)[1]
+  context.clear_engine_calls()
+  answer(context, number, 0, 256)
+  context.clock.run_for(0.2)
+  assert_equal(#named(context, "stopRecord"), 1, "the stop again (a no-op without a recording)")
+  assert_equal(#named(context, "clearBuffer"), 0, "an earlier span's clear is not sent again")
+end)
+
 
 -- The gate and the engine's commands area bucket alike: Lua's
 -- voice_commands and buffer_commands are the engine's commandBuckets, the
@@ -461,6 +567,10 @@ test("the gate's buckets, modulus and check are the engine's commands area's (#1
   end
   for _, name in ipairs(gate.buffer_commands) do
     assert_equal(engine_kinds[name], "buffers", name .. " is a buffer command in the engine too")
+    engine_kinds[name] = nil
+  end
+  for _, name in ipairs(gate.uncounted_commands) do
+    assert_equal(engine_kinds[name], "none", name .. " is uncounted in the engine too")
     engine_kinds[name] = nil
   end
   assert_equal(next(engine_kinds), nil, "the engine buckets no other command")

@@ -33,17 +33,20 @@ return function(S)
   local SLOT_SHIFT = 2 ^ NUM_BUCKETS
   local NUMBER_SHIFT = SLOT_SHIFT * 2 ^ NUM_BUFFERS
   local NUMBERS = 127  -- a check's number, 1..NUMBERS, fits the answer's float32
-  local CHECK_COMMAND, ANSWER_POLL = "checkCommands", "commandCheck"
+  local ANSWER_POLL = "commandCheck"
   -- a command's arguments i..n, nils kept (no table.unpack in CI's LuaJIT)
   local function unpack(args, i, n)
     if i <= n then return args[i], unpack(args, i + 1, n) end
   end
 
-  local voice_commands, buffer_commands = {}, {}
+  local voice_commands, buffer_commands, uncounted = {}, {}, {}
   for _, name in ipairs(GATE.voice_commands) do voice_commands[name] = true end
   for _, name in ipairs(GATE.buffer_commands) do buffer_commands[name] = true end
+  for _, name in ipairs(GATE.uncounted_commands) do uncounted[name] = true end
 
+  -- nil for an uncounted command
   local function bucket_of(name, first)
+    if uncounted[name] then return nil end
     if voice_commands[name] then
       if type(first) == "number" and first % 1 == 0 and first >= 0 and first < NUM_VOICES then return first + 1 end
       return GLOBAL_BUCKET
@@ -70,9 +73,9 @@ return function(S)
   }
   local repairs = 0
   -- the buffer commands sent since the last check that covered them:
-  -- {name, slot}, and per slot whether its last buffer command was a load
+  -- {name, slot, args}, and per slot its last buffer command (one of those)
   local buffer_span = {}
-  local last_buffer_load = {}
+  local last_buffer_command = {}
   local clocks = {flush = nil, check = nil}
   local error_lines = {}
 
@@ -92,14 +95,10 @@ return function(S)
 
   local function note_buffer_command(item)
     local slot = item.args[1]
-    buffer_span[#buffer_span + 1] = {name = item.name, slot = type(slot) == "number" and slot + 1 or nil}
-    if type(slot) == "number" and slot % 1 == 0 and slot >= 0 and slot < NUM_BUFFERS then
-      if item.name == "loadBuffer" then
-        last_buffer_load[slot + 1] = true
-      elseif item.name == "clearBuffer" or item.name == "recordBuffer" then
-        last_buffer_load[slot + 1] = false
-      end
-    end
+    local valid = type(slot) == "number" and slot % 1 == 0 and slot >= 0 and slot < NUM_BUFFERS
+    local command = {name = item.name, slot = valid and slot + 1 or nil, args = item.args}
+    buffer_span[#buffer_span + 1] = command
+    if valid then last_buffer_command[slot + 1] = command end
   end
 
   -- One command on the wire: counted (a check's own is not), then norns' func
@@ -191,11 +190,9 @@ return function(S)
     gate.paced = true
     for name, entry in pairs(commands) do
       local original = entry.func
-      local counted = name ~= CHECK_COMMAND
       local function wrapper(...)
         local first = ...
-        submit({name = name, original = original, args = {...}, n = select("#", ...),
-          bucket = counted and bucket_of(name, first) or nil})
+        submit({name = name, original = original, args = {...}, n = select("#", ...), bucket = bucket_of(name, first)})
       end
       entry.func = wrapper
       gate.wrapped[name] = {entry = entry, original = original, wrapper = wrapper}
@@ -243,7 +240,7 @@ return function(S)
     for slot = 1, NUM_BUFFERS do loads[slot] = S.buffers[slot].loads_sent % GATE.count_modulus end
     local retries = check.outstanding and check.outstanding.retries + 1 or 0
     check.outstanding = {number = check.number, sent_at = util.time(), total = check.total,
-      span_end = #buffer_span, retries = retries}
+      span_end = #buffer_span, retries = retries, loads = loads}
     check.due = nil
     -- number, ack, ack mask, the counts by bucket (the voices', global,
     -- buffers'), each slot's loads: the engine's checkCommands reads them so
@@ -312,24 +309,35 @@ return function(S)
       .. " (engine LFOs, envelopes and scatter follow their next change)")
   end
 
-  -- The buffers' bucket: never sent again; the commands the check covered
-  -- named on the console, a recording's and a save's with their failure flash
+  -- The buffers' bucket: the commands the check covered named on the
+  -- console. A recording or a save is never sent again (sent late it
+  -- records the wrong moment, or writes what the slot holds by then): each
+  -- settles through its owner as lost, a save as a failed one
+  -- (S.lib.buffers.save_lost), a recording the engine never reported as a
+  -- canceled one (S.lib.record.recording_lost), each with its flash. A
+  -- clear or a stop that is still its slot's last buffer command is sent
+  -- again (each a no-op where it arrived: the slot already empty, no
+  -- recording to stop); a load's own slot bit says whether it arrived
+  -- (M.answered). analyzeBuffer's owner sends it again past its timeout
   local function report_buffers(span_end)
-    local names, flashed = {}, {}
+    local names, ended = {}, {}
     for index = 1, span_end do
       local command = buffer_span[index]
-      names[#names + 1] = command.name .. (command.slot and (" slot " .. command.slot) or "")
-      if command.slot and not flashed[command.slot] then
-        if command.name == "recordBuffer" then
-          flashed[command.slot] = true
-          header_flash("buf " .. command.slot .. " rec lost")
-        elseif command.name == "saveBuffer" or command.name == "saveBufferRequest" then
-          flashed[command.slot] = true
-          header_flash("buf " .. command.slot .. " save failed")
-        end
+      local slot = command.slot
+      names[#names + 1] = command.name .. (slot and (" slot " .. slot) or "")
+      if slot and command.name == "saveBufferRequest" then
+        S.lib.buffers.save_lost(slot, command.args[5])
+      elseif slot and command.name == "recordBuffer" and not ended[slot] then
+        ended[slot] = true
+        S.lib.record.recording_lost(slot)
+      elseif slot and last_buffer_command[slot] == command and command.name == "clearBuffer" then
+        engine.clearBuffer(slot - 1)
+      elseif slot and last_buffer_command[slot] == command and command.name == "stopRecord" then
+        engine.stopRecord(slot - 1)
       end
     end
-    print("strata: engine check: a buffer command missed, not sent again: " .. table.concat(names, ", "))
+    print("strata: engine check: a buffer command missed: " .. table.concat(names, ", ")
+      .. " (a save or recording settled as lost, a slot's last clear or stop sent again)")
   end
 
   local function decode(value)
@@ -374,8 +382,13 @@ return function(S)
     end
     if left then print("strata: engine check: more buckets differ; the rest at the next check") end
     for index = outstanding.span_end, 1, -1 do table.remove(buffer_span, index) end
+    -- a slot whose loads the engine took from Lua: loaded again when its
+    -- last buffer command is a load sent before the check (a load sent
+    -- since is the slot's newest and on its way: nothing to do)
     for slot = 1, NUM_BUFFERS do
-      if bit(slots, slot) and last_buffer_load[slot] and S.buffers[slot].path then
+      local last = last_buffer_command[slot]
+      if bit(slots, slot) and last and last.name == "loadBuffer" and S.buffers[slot].path
+        and S.buffers[slot].loads_sent % GATE.count_modulus == outstanding.loads[slot] then
         print("strata: engine check: buffer " .. slot .. "'s last load never arrived; loading it again")
         load_buffer(slot, S.buffers[slot].path, S.buffers[slot].start)
       end
