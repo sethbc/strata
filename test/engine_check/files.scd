@@ -98,7 +98,7 @@ var checkStaleTempFiles = {
     engine.scratchDir = savedDir;
     ("chmod 755 " ++ unreadable.shellQuote).systemCmd;
     if (readable) {
-        check.(true, "(skipped: a directory without search permission is still searchable here, as root)");
+        h.notMeasured("files: deleteStaleParts leaves, posts and returns a .part file whose age it cannot read: a directory without search permission is still searchable here, as root");
     } {
         check.(result.isKindOf(Array) and: { result.includesEqual(unreadable +/+ "buf4.wav.9.part") }
             and: { File.exists(unreadable +/+ "buf4.wav.9.part") },
@@ -1126,7 +1126,7 @@ checkLongSave.value;
         protect {
             if (searchable) {
                 waitFor.({ calls == 1 });
-                check.(true, "(skipped: a directory without search permission is still searchable here, as root)");
+                h.notMeasured("files: a peaks result stays pending while its exited mover's source and markers cannot be inspected: a directory without search permission is still searchable here, as root");
             } {
                 check.(waitFor.({ mover[\exited] }), "files: the peaks mover exits after committing the file and losing directory search");
                 0.15.wait;

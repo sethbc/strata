@@ -666,8 +666,9 @@ checkLateRelease = {
     limit = result[\steady] * block / fade * 1.05;
     if (result[\late] > lateLimit) {
         // sclang stalled in every attempt: nothing measured cleanly, which
-        // says nothing of the fix (the line names the stalls)
-        check.(true, "envelopes: a held change applied late dates the route's next fade window from when it ran: not measured, sclang ran the scenario's callbacks late in all % attempts (largest lateness ms %, over %)".format(
+        // says nothing of the fix, nor fails it; the unmeasured line (the
+        // runner and the 3.13 classifier count them, #1375) names the stalls
+        h.notMeasured("envelopes: a held change applied late dates the route's next fade window from when it ran: sclang ran the scenario's callbacks late in all % attempts (largest lateness ms %, over %)".format(
             tried, lateness, (lateLimit * 1000).round(0.01)));
     } {
         check.((result[\secondHeld] == true) and: { result[\busyEnd].notNil } and: { result[\window].notNil }

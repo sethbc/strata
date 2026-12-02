@@ -4059,6 +4059,34 @@ test("a log with a sync's retry line passes the 3.13 classifier (#1353)", functi
   h.remove_tree(root)
 end)
 
+-- #1375: a check that could not measure here posts an "unmeasured " line,
+-- which no classifier class matches, and the summary counts them, each
+-- once: a failed log repeats its lines after the full output's marker
+local UNMEASURED_LINE = "unmeasured envelopes: a held change applied late dates the route's next fade window from when it ran: sclang ran the scenario's callbacks late in all 3 attempts (largest lateness ms [21.5, 30.1, 25.0], over 10.0)"
+
+test("the 3.13 classifier passes a log with an unmeasured line and counts every one (#1375)", function()
+  local shell_quote, root = h.shell_quote, data_root .. "sc313-unmeasured"
+  write_shard_fixtures(root, {
+    { "1", 0, "ok   envelopes: a check\n" .. UNMEASURED_LINE .. "\nENGINE CHECK PASSED\n" },
+    { "2", 0, "ok   envelopes: a check\nENGINE CHECK PASSED\n" },
+    { "3", 1, UNMEASURED_LINE .. "\nFAIL files: a check\n--- full sclang output ---\n" .. UNMEASURED_LINE .. "\nFAIL files: a check\n" },
+  })
+  local output = run_313_script(root, "-c -n 3 -o " .. shell_quote(root))
+  for _, expected in ipairs({ "run 1: passed\n", "run 2: passed\n", "run 3: failed (FAIL files: a check)",
+      "passed 2 of 3; failed 1;", "checks not measured: 2 (#1375: each an unmeasured line in its log)\n",
+      "  1 in " .. root .. "/run-1.log\n", "  1 in " .. root .. "/run-3.log\n", "exit=1" }) do
+    assert_true(output:find(expected, 1, true) ~= nil, "the summary holds \"" .. expected .. "\": " .. output)
+  end
+  assert_true(output:find("run-2.log\n", 1, true) == nil, "a log with none is not listed: " .. output)
+  h.remove_tree(root)
+  root = data_root .. "sc313-measured"
+  write_shard_fixtures(root, { { "1", 0, "ok   envelopes: a check\nENGINE CHECK PASSED\n" } })
+  output = run_313_script(root, "-c -n 1 -o " .. shell_quote(root))
+  assert_true(output:find("checks not measured: 0 (#1375: each an unmeasured line in its log)\n", 1, true) ~= nil
+    and output:find("exit=0", 1, true) ~= nil, "a run with none says 0: " .. output)
+  h.remove_tree(root)
+end)
+
 test("a capped or killed log with collector errors is a collector failure that says so (#687)", function()
   local shell_quote, root = h.shell_quote, data_root .. "sc313-collector-capped"
   write_shard_fixtures(root, {
@@ -4205,6 +4233,68 @@ test("the runner's filtered log shows a sync's retry, and its pass test passes i
     "the filter keeps the retry line and drops the rest")
   assert_equal(grep(fails), "", "the pass test finds nothing to fail in a retry line")
   h.remove_tree(root)
+end)
+
+-- #1375: the runner keeps a check's unmeasured line, counts them after its
+-- filtered log and in a full run's summary, and passes the run on them
+test("the runner keeps and counts a check that did not measure, and passes the run on it (#1375)", function()
+  local second = "unmeasured files: a stale part in a directory without search permission: still searchable here, as root"
+  local output = run_fake_runner("unmeasured", { environment = "STRATA_ENGINE_CHECK_AREAS=envelopes,files", body = function()
+    return { "echo 'CroneEngine adding command'", "echo " .. h.shell_quote("ok   envelopes: a check"),
+      "echo " .. h.shell_quote(UNMEASURED_LINE), "echo " .. h.shell_quote(second), 'echo "ENGINE CHECK PASSED"' }
+  end })
+  assert_true(output:find(UNMEASURED_LINE .. "\n" .. second .. "\nENGINE CHECK PASSED\n", 1, true) ~= nil, "the filter keeps both lines: " .. output)
+  assert_true(output:find("\nchecks not measured: 2 (#1375: each an unmeasured line above)\nexit=0\n", 1, true) ~= nil,
+    "the count, and the run passes: " .. output)
+  assert_true(output:find("full sclang output", 1, true) == nil, "no failure's full output: " .. output)
+  output = run_fake_runner("measured", { environment = "STRATA_ENGINE_CHECK_AREAS=envelopes", body = function()
+    return { "echo " .. h.shell_quote("ok   envelopes: a check"), 'echo "ENGINE CHECK PASSED"' }
+  end })
+  assert_true(output:find("not measured", 1, true) == nil and output:find("exit=0", 1, true) ~= nil, "none, no count: " .. output)
+  local shards = workflow_shards()
+  output = run_fake_runner("unmeasured-full", { body = function()
+    return { 'if [ "${STRATA_ENGINE_CHECK_AREAS-}" = ' .. h.shell_quote(shards[2]) .. ' ]; then echo ' .. h.shell_quote(UNMEASURED_LINE) .. '; fi',
+      'echo "ENGINE CHECK PASSED"' }
+  end })
+  assert_true(output:find("\nshard " .. shards[2] .. ": passed in %d+ s, 1 check not measured\n") ~= nil, "the shard's line counts it: " .. output)
+  assert_true(output:find("\nshard " .. shards[1] .. ": passed in %d+ s\n") ~= nil, "a shard with none says nothing of it: " .. output)
+  assert_true(output:find("\nchecks not measured: 1 in all (#1375)\nENGINE CHECK PASSED: " .. #shards .. " of " .. #shards
+    .. " shards\nexit=0\n", 1, true) ~= nil, "the run's count, and it passes: " .. output)
+end)
+
+-- #1375: a check that cannot measure here (sclang too late for it, or a
+-- permission root ignores) says so through h.notMeasured, never on an ok
+-- line nor a bare line: no check.(true, ...) and no posted line that says
+-- it skipped or did not measure
+local function unmeasured_passes(text)
+  local found, code = {}, code_without_comments(text)
+  for _, pattern in ipairs({ "check%.?%(%s*true%s*,%s*(\"[^\"]*)", "(\"[^\"]*)\"%s*%.postln" }) do
+    for message in code:gmatch(pattern) do
+      if message:find("skipped", 1, true) or message:find("not measured", 1, true) then found[#found + 1] = message:sub(1, 90) end
+    end
+  end
+  return found
+end
+
+test("a check that did not measure says so on an unmeasured line, never an ok one (#1375)", function()
+  local files = assert(io.popen("git -C " .. h.shell_quote(repo_root) .. " ls-files 'test/engine_check.scd' 'test/engine_check/*.scd'"))
+  local found = {}
+  for path in files:lines() do
+    for _, message in ipairs(unmeasured_passes(read_repo_text(path))) do found[#found + 1] = path .. ": " .. message end
+  end
+  assert_true(files:close(), "could not list the engine check's files")
+  assert_equal(table.concat(found, " | "), "", "a check that did not measure posts an ok or a bare line")
+  for _, case in ipairs({ { 'check.(true, "(skipped: still searchable here, as root)");', 1 },
+      { 'h.check(true, "x: not measured, sclang ran late");', 1 }, { '"x: the flush check is skipped".postln;', 1 },
+      { 'check.(true, "commands on a never-started voice do not throw (M6)");', 0 },
+      { 'h.notMeasured("x: the flush check: no /dev/full here");', 0 } }) do
+    assert_equal(#unmeasured_passes(case[1]), case[2], "the scan on " .. case[1])
+  end
+  local runner = read_repo_text("test/engine_check.scd")
+  assert_true(runner:find("notMeasured: { arg self, message; notMeasured.(message) }", 1, true) ~= nil, "the runner gives h.notMeasured")
+  assert_true(runner:find('("unmeasured " ++ message).postln', 1, true) ~= nil, "which posts the unmeasured line")
+  assert_true(read_repo_text("test/engine_check/envelopes.scd"):find('h.notMeasured("envelopes: a held change applied late', 1, true) ~= nil,
+    "the late-release check's stalls go through it")
 end)
 
 test("the workflow reads only, keeps no credentials and pins by full commit (#490, #533)", function()
