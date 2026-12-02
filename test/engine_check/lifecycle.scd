@@ -1511,7 +1511,8 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
             value = engine.bufferSaveResultValue(slot, save, mode == \all);
             ok = h.waitFor({ pollHas.(\bufferSaveResult, value) }, bound + 3);
         });
-        check.(ok and: { dropped >= 1 } and: { File.exists(savePath) == (mode == \once) },
+        check.(ok and: { dropped >= 1 } and: { File.exists(savePath) == (mode == \once) }
+            and: { ownGiveUp.(mode, lostBefore, "the save of buffer %".format(slot + 1)) },
             "lifecycle: a save whose /synced is withheld (%) % within its bound (#1352; reported %, % replies dropped, file %, %)"
                 .format(mode, if (mode == \once) { "is written" } { "fails through bufferSaveResult" },
                     ok, dropped, File.exists(savePath), lost.value[\line]));
@@ -1527,7 +1528,7 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
             count = engine.areaState[\onsets][\analyses][slot];
             ok = h.waitFor({ pollHas.(\bufferOnsets, engine.bufferOnsetsValue(slot, count, mode == \all)) }, bound + 3);
         });
-        check.(ok and: { dropped >= 1 },
+        check.(ok and: { dropped >= 1 } and: { ownGiveUp.(mode, lostBefore, "buffer %'s analysis".format(slot + 1)) },
             "lifecycle: an analysis whose /synced is withheld (%) % within its bound (#1352; reported %, % replies dropped, %)"
                 .format(mode, if (mode == \once) { "reports its onsets" } { "reports failed" }, ok, dropped, lost.value[\line]));
     });
@@ -1535,14 +1536,14 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
 
     // A replace recording: its sync after the slot's zeroing (prepareTake),
     // then its end's /b_getn of the peak buffer (endTake). Each goes on
-    [['/synced', { aboveNow.value }], ['/b_setn', { peakBuffer }]].do({ arg wait;
+    [['/synced', { aboveNow.value }, "buffer %'s recording"], ['/b_setn', { peakBuffer }, "buffer %'s overview"]].do({ arg wait;
         [\once, \all].do({ arg mode;
             lostBefore = lost.value[\count];
             dropped = withholding.(wait[0], wait[1].value, mode, {
                 command.(\recordBuffer, slot, 0.2, 1.0, 0, 0, 0, 0, 0);
                 ok = h.waitFor({ takeOver.value and: { engine.bufferFrames[slot] > 0 } }, 0.2 + bound + 3);
             });
-            check.(ok and: { dropped >= 1 },
+            check.(ok and: { dropped >= 1 } and: { ownGiveUp.(mode, lostBefore, wait[2].format(slot + 1), wait[0]) },
                 "lifecycle: a recording whose % is withheld (%) ends within its bound (#1352; ended %, % replies dropped, % frames, %)"
                     .format(wait[0], mode, ok, dropped, engine.bufferFrames[slot], lost.value[\line]));
             h.waitFor(takeOver, 5);
@@ -1555,11 +1556,12 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
     [\once, \all].do({ arg mode;
         load.value; h.waitFor(loaded, 5);
         frames = engine.bufferFrames[slot];
+        lostBefore = lost.value[\count];
         dropped = withholding.('/b_setn', peakBuffer, mode, {
             command.(\recordBuffer, slot, 0.5, 1.0, 0.5, 0, 0, 0, 0);
             ok = h.waitFor({ takeOver.value and: { engine.bufferFrames[slot] > frames } }, 0.5 + (2 * bound) + 3);
         });
-        check.(ok and: { dropped >= 1 },
+        check.(ok and: { dropped >= 1 } and: { ownGiveUp.(mode, lostBefore, "buffer %'s overview".format(slot + 1), '/b_setn') },
             "lifecycle: a playable recording whose overview read is withheld (%) is sent and ends within its bound (#1352; ended %, % replies dropped, % frames from %, %)"
                 .format(mode, ok, dropped, engine.bufferFrames[slot], frames, lost.value[\line]));
         h.waitFor(takeOver, 5);
@@ -1587,11 +1589,13 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
     [\once, \all].do({ arg mode;
         command.(\recordBuffer, slot, 3.0, 1.0, 0, 0, 0, 0, 0);
         h.waitFor({ engine.areaState[\record][\takes][slot] !? { arg take; take[\started] } ? false }, 2);
+        lostBefore = lost.value[\count];
         dropped = withholding.('/c_set', frameBus, mode, {
             command.(\stopRecord, slot);
             ok = h.waitFor({ takeOver.value and: { engine.bufferFrames[slot] > 0 } }, bound + 3);
         });
-        check.(ok and: { dropped >= 1 } and: { engine.bufferFrames[slot] < (3.0 * rate) or: { mode == \all } },
+        check.(ok and: { dropped >= 1 } and: { engine.bufferFrames[slot] < (3.0 * rate) or: { mode == \all } }
+            and: { ownGiveUp.(mode, lostBefore, "the stop of buffer %'s recording".format(slot + 1), '/c_set') },
             "lifecycle: a stopped recording whose frame count is withheld (%) ends within its bound (#1352; ended %, % replies dropped, % frames, %)"
                 .format(mode, ok, dropped, engine.bufferFrames[slot], lost.value[\line]));
         h.waitFor(takeOver, 5);
@@ -1606,13 +1610,15 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
         var leftOver;
         command.(\recordBuffer, slot, 0.3, 1.0, 0, 0, 0.9, 0, 0);
         h.waitFor({ engine.areaState[\record][\takes][slot] !? { arg take; take[\sent] == true } ? false }, 2);
+        lostBefore = lost.value[\count];
         dropped = withholding.('/synced', aboveNow.value, mode, {
             command.(\stopRecord, slot);
             ok = h.waitFor(takeOver, bound + 2);
             h.waitFor({ responders.('/synced') == respondersBefore[0] }, bound + 1);
             leftOver = responders.('/synced') - respondersBefore[0];
         });
-        check.(ok and: { dropped >= 1 } and: { leftOver == 0 },
+        check.(ok and: { dropped >= 1 } and: { leftOver == 0 }
+            and: { ownGiveUp.(mode, lostBefore, "the stop of buffer %'s recording".format(slot + 1)) },
             "lifecycle: a take armed by level, stopped before it armed, its /synced withheld (%), is canceled and its wait ends within its bound (#1352; canceled %, % replies dropped, % /synced responders left, %)"
                 .format(mode, ok, dropped, leftOver, lost.value[\line]));
         h.waitFor(takeOver, 5);
@@ -1625,11 +1631,12 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
         command.(\setGrainSource, voice, engine.inputSource);
         command.(\voiceOn, voice, 100.0, 0.0, 0.0, 0.1, 10.0, 1.0);
         0.2.wait;
+        lostBefore = lost.value[\count];
         dropped = withholding.('/synced', aboveNow.value, mode, {
             command.(\setGrainParam, voice, \freeze, 1.0);
             ok = h.waitFor({ state[\copied][voice] == true }, bound + 3);
         });
-        check.(ok and: { dropped >= 1 },
+        check.(ok and: { dropped >= 1 } and: { ownGiveUp.(mode, lostBefore, "voice %'s hold".format(voice + 1)) },
             "lifecycle: an input hold whose copy's /synced is withheld (%) lands within its bound (#1352; copied %, % replies dropped, %)"
                 .format(mode, ok, dropped, lost.value[\line]));
         command.(\setGrainParam, voice, \freeze, 0.0);
@@ -1675,7 +1682,9 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
         elapsed = Main.elapsedTime - start;
         h.waitFor({ built.notNil }, 5);
         Engine_Strata.settingsDir = saved[0]; Engine_Strata.modelPath = saved[1];
-        check.(ok and: { dropped >= 1 } and: { built.notNil and: { built.commands.size == engine.commands.size } },
+        check.(ok and: { dropped >= 1 } and: { built.notNil and: { built.commands.size == engine.commands.size } }
+            and: { (built.areaState[\lostReplies] !? { arg each; each[\count] } ? 0) == if (mode == \all) { 1 } { 0 } }
+            and: { (mode == \once) or: { built.areaState[\lostReplies][\line].contains("the engine's start: no /synced") } },
             "lifecycle: an engine's alloc whose /synced is withheld (%) returns within its bound, every command added (#1352; built %, % replies dropped, % s, % commands)"
                 .format(mode, ok, dropped, elapsed.round(0.01), built !? { built.commands.size }));
         if (built.notNil and: { mode == \all }) {
