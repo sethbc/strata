@@ -109,7 +109,7 @@ GROUPS = [
     (("17.4", "17.6", "17.7"), ("17/each-set-pi4.json", "17/each-set-cm3-proxy.json"), each_set_group),
     (("#1386", "#1387", "#1384"), ("L10/reloads.json",), reloads_group),
     (("6.1",), ("6/soak.json",), soak_group),
-    (("#1388", "#1404"), ("1388/load-gaps-high-16s-085a86bb.json",), load_gaps_group),
+    (("#1388", "#1404"), ("1388/load-gaps-*.json",), load_gaps_group),
     (("#1391",), ("1391/count-proof.json", "1391/gated.json", "1391/unpaced.json"), gate_group),
 ]
 
@@ -160,7 +160,14 @@ def rests_on(rig, item, evidence):
 
 def rejudge(rig, only=None):
     """Each entry and group judged again from its saved files (all, or the
-    items in `only`); returns the items written."""
+    items in `only`); returns the items written. First every recurrence is
+    pointed at the file that holds it (rig.relocate_recurrences: one a run
+    recorded names a file a later run of that name moved aside)."""
+    import rig as rig_module
+    recurrences, changed = rig_module.relocate_recurrences(rig.out, rig.read_json("recurrences.json", {}))
+    if changed:
+        rig.write_results(recurrences=recurrences)
+        rig.log("rejudge: recurrences pointed at the kept files that hold them")
     done = []
     for item, evidence, run in ENTRIES:
         if only and item not in only:
@@ -180,11 +187,11 @@ def rejudge(rig, only=None):
     for items, files, run in GROUPS:
         if only and not set(items) & set(only):
             continue
-        present = [f for f in files if glob.glob(os.path.join(rig.out, f))]
+        present = sorted(os.path.relpath(path, rig.out) for f in files for path in glob.glob(os.path.join(rig.out, f)))
         if not present:
             rig.log("rejudge %s: no %s" % (", ".join(items), " or ".join(files)))
             continue
-        if not all(rests_on(rig, item, present[0]) for item in items):
+        if not all(any(rests_on(rig, item, path) for path in present) for item in items):
             rig.log("rejudge %s: a verdict rests on other evidence than %s: left as it is" % (", ".join(items),
                                                                                               present[0]))
             continue

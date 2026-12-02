@@ -400,6 +400,7 @@ EACH_SET_OWED = {
             "tiers, and on the CM3 the patterns restarted within a few seconds cutting the old chord's tails",
 }
 PEAK_CEILING_DB = -0.4  # \strataMaster's Limiter at 0.95 (-0.45 dB), with the 16-bit file's rounding
+EACH_SET_KEYS = ("tide", "cuts", "mirror", "chime")  # the factory sets 17.4 loads on each tier (section17.each_set)
 
 
 def scene_problems(sound):
@@ -424,6 +425,7 @@ def each_set(outs):
     meter for the ear); any fault measured: FAILED."""
     items = {"17.4": [], "17.6": [], "17.7": []}
     figures = {"17.4": [], "17.6": [], "17.7": []}
+    unmeasured = {"17.4": [], "17.6": [], "17.7": []}  # a check not made: NOT YET, never a pass or a failure
     for tier, out in outs.items():
         for key, entry in out.items():
             faults = (entry.get("faults") or []) + (entry.get("second_faults") or [])
@@ -453,15 +455,18 @@ def each_set(outs):
             steps = list((entry.get("steps") or {}).values())
             figures["17.4"].append("%s %s: ends on %s, scenes %s, %s" % (
                 tier, key, (entry.get("ends_on") or {}).get("scene"), entry.get("scenes"), faults_text(faults)))
-            if still:
+            rms = [x for s in still for x in s.get("rms_db") or []]
+            peaks = [x for s in still for x in s.get("peak_db") or []]
+            if rms and peaks:
                 figures["17.6"].append("%s %s: RMS %.1f to %.1f dB, peak at most %.1f dB" % (
-                    tier, key, min(min(s["rms_db"]) for s in still), max(max(s["rms_db"]) for s in still),
-                    max(max(s["peak_db"]) for s in still)))
-            if steps:
+                    tier, key, min(rms), max(rms), max(peaks)))
+            step_peaks = [x for s in steps for x in s.get("peak_db") or []]
+            if step_peaks:
                 figures["17.7"].append("%s %s with steps: peak at most %.1f dB, clicks %s" % (
-                    tier, key, max(max(s["peak_db"]) for s in steps), [sum(s.get("clicks") or []) for s in steps]))
+                    tier, key, max(step_peaks), [sum(s.get("clicks") or []) for s in steps]))
         if "CM3" in tier and "mirror" in out and "freeze_modes_hold" not in out["mirror"]:
             items["17.4"].append("%s mirror: the spectral freeze modes not measured" % tier)
+        unmeasured["17.4"] += ["%s %s: not measured" % (tier, key) for key in EACH_SET_KEYS if key not in out]
     tiers = sorted(outs)
     both = any("Pi 4" in t for t in tiers) and any("CM3" in t for t in tiers)
     verdicts = {}
@@ -477,6 +482,9 @@ def each_set(outs):
         elif items[item]:
             # measured only on the stand-in: the 600 MHz proxy's xruns make full-scale samples and dropouts
             verdicts[item] = (FAILED, "%s: %s. %s" % (UNDER_PROXY, "; ".join(items[item]), what))
+        elif unmeasured[item]:
+            verdicts[item] = (NOT_YET, "%s (rerun `step each_set` on each tier). %s" % (
+                "; ".join(unmeasured[item]), what))
         else:
             verdicts[item] = ((NOT_YET if owed or not both else PROXY), what)
     return verdicts
@@ -509,12 +517,28 @@ def lost_replies(counts, synced_lines, norns_needed=("Pi 4", "factory norns"), e
     return PASSED, "%s; %s" % (text, lines)
 
 
+SOAK_PROCESSES = ("matron", "sclang", "scsynth")  # a soak reads each one's pid throughout
+
+
+def pids_unread(summary):
+    """The processes whose pid a soak never read: whether one restarted is
+    not known."""
+    pids = summary.get("pids") or {}
+    return [name for name in SOAK_PROCESSES if not pids.get(name)]
+
+
+def pids_text(summary):
+    return ", ".join("%s %s" % (name, pids[0] if pids else "not read")
+                     for name, pids in sorted((summary.get("pids") or {}).items())) or "none read"
+
+
 def soak(summary):
     """6.1: no crash or restart (one pid each), no unfiled console fault,
     no listen silent or with a dropout or zero run, no xrun of Strata's
     own (those in no rig event's window)."""
     problems = []
-    restarted = [name for name, pids in (summary.get("pids") or {}).items() if len(set(pids)) != 1]
+    unread = pids_unread(summary)
+    restarted = [name for name, pids in (summary.get("pids") or {}).items() if len(set(pids)) > 1]
     if restarted:
         problems.append("a process restarted or crashed: %s" % restarted)
     problems += ["a console fault: " + line for line in unfiled(summary.get("faults"))]
@@ -532,10 +556,13 @@ def soak(summary):
     growth = (summary.get("rss_growth_kb") or {}).get("matron_lua")
     what = ("%.0f min: one pid each (%s), %d listens clean, xruns %d of Strata's own and %d charged to the recorder, "
             "matron's Lua heap grew %s KB; %s" % (
-                summary.get("minutes", 0), ", ".join("%s %s" % (k, v[0]) for k, v in (summary.get("pids") or {}).items()),
+                summary.get("minutes", 0), pids_text(summary),
                 len(summary.get("listens") or []), xruns.get("strata", 0), xruns.get("rig", 0),
                 "%.0f" % growth if growth is not None else "not read", faults_text(summary.get("faults"))))
-    if problems and held:
+    if unread and not problems:
+        return NOT_YET, "the pids of %s not read: whether a process restarted is not known. %s" % (
+            ", ".join(unread), what)
+    if problems and held and not unread:
         # only xruns fail it: the item's own requirement held, and the row says so first
         return FAILED, ("#6's own requirement for this row, that sclang never crashes, held (one pid each, no console "
                         "fault, every listen sounding); the FAILED is #1388's xruns alone: %s. %s" % (
@@ -584,7 +611,14 @@ def karplus_level(out):
     what = "; ".join(parts) + ". Voice 1 alone, the same amp, its sends at 0; the meter for the ear"
     if missing:
         return FAILED, "silent: %s. %s" % (", ".join(missing), what)
+    unread = ["%s at %s Hz" % (kind, pitch) for pitch in out.get("pitches_hz") or [] for kind in KARPLUS_KINDS
+              if str(pitch) not in (readings.get(kind) or {})]
+    if not out.get("pitches_hz") or unread:
+        return NOT_YET, "not read: %s. %s" % (", ".join(unread) or "no pitch", what)
     return PROXY, what
+
+
+KARPLUS_KINDS = ("karplus", "wave", "fm")  # #1350's voice types, each read at every pitch
 
 
 LOAD_STEP_READ_AFTER_S = 3.0  # section1388 reads the xruns this long after a step ends
@@ -658,7 +692,12 @@ def load_steps(outs):
 
 # #1388 and #1404 after the fix (section1388.load_gaps): each load's xruns
 # and sclang's largest gap (a 1 ms ticker in sclang) while voices play
-FIX_1388_COMMIT = "085a86bb"  # landing 11 (#1403): the commit a run must hold to judge the fix
+BEFORE_1388_COMMIT = "70464358"  # the commit before #1388's fix: its runs are the contrast, never the verdict
+# The commits known to hold #1388's fix (a4b2ddd5) or to descend from it, oldest first, each checked with
+# `git merge-base --is-ancestor a4b2ddd5 <commit>` when added (the rig cannot run git on evidence): a run counts
+# only at one of these; any other commit, or none recorded, is not counted and keeps the row from PASSED
+FIX_1388_COMMITS = ("085a86bbb132eb571a1d8d0a02e8b9930fdb6006",  # landing 11 (#1403), the device's in out2
+                    "3f89603977b9dd1a25ec8bea65aff903a7d9c4f4")  # main on 2026-12-02
 # the engine check's own rule for a load's largest gap (test/engine_check/buffers.scd, checkLoadTimes):
 # under this many times the check's decode alone (at most a standard slot's frames, timed in the same run)
 LOAD_GAP_DECODES = 3
@@ -666,82 +705,162 @@ LOAD_GAP_SLACK_S = 0.005  # and this
 STALL_SEEN = 0.8  # the ticker's proof: an injected stall of sclang reads at least this share of its length
 
 
-def fixed_runs(runs):
-    """The load_gaps runs of the fixed commit (or a later one, not the
-    commit before the fix), by slot length."""
-    out = {}
+def same_commit(recorded, known):
+    """Whether a recorded commit names `known` (whole, or by a prefix of 8
+    or more characters either way)."""
+    recorded, known = (recorded or "").strip().lower(), known.strip().lower()
+    return len(recorded) >= 8 and (known.startswith(recorded) or recorded.startswith(known))
+
+
+def fix_runs(runs, known=FIX_1388_COMMITS):
+    """The load_gaps runs sorted by the commit each recorded: (fixed:
+    {(slot seconds, cores limited): [runs]}, every run of a commit in
+    `known`; before: the commit before the fix's runs, the contrast;
+    unplaced: [reason] for each run of any other commit or none, which
+    the rig cannot place after the fix). Every run counts, in the order
+    given: none replaces another."""
+    fixed, before, unplaced = {}, [], []
     for run in runs:
-        if run.get("commit") and run["commit"].startswith("70464358"):
-            continue
-        out[int(run["slot_seconds"])] = run
-    return out
+        commit = run.get("commit")
+        if any(same_commit(commit, k) for k in known):
+            fixed.setdefault((int(run["slot_seconds"]), bool(run.get("cpu_limited"))), []).append(run)
+        elif same_commit(commit, BEFORE_1388_COMMIT):
+            before.append(run)
+        else:
+            unplaced.append("%s (%s s slots): %s" % (
+                run.get("file") or "a run", run.get("slot_seconds"),
+                ("commit %s, not among the commits known to hold the fix (judge.FIX_1388_COMMITS)" % commit[:8])
+                if commit else "commit not recorded"))
+    return fixed, before, unplaced
+
+
+def pooled_loads(runs):
+    """Every run's loads and shams at one slot length, pooled: {loads,
+    shams (None when no run had any), quiet xruns and spans, and where
+    each load's xrun is ([(file, load number, xruns)])}."""
+    loads = [t["xruns"] for run in runs for t in run.get("trials") or []]
+    shammed = [run for run in runs if "shams" in run]
+    shams = [t["xruns"] for run in shammed for t in run["shams"]] if shammed else None
+    holders = [(run.get("file") or "a run", index + 1, t["xruns"]) for run in runs
+               for index, t in enumerate(run.get("trials") or []) if t["xruns"]]
+    return {"loads": loads, "shams": shams, "quiet_xruns": sum(run["quiet"]["xruns"] for run in runs if "quiet" in run),
+            "quiet_spans": ["%s s" % run["quiet"]["seconds"] for run in runs if "quiet" in run], "holders": holders,
+            "runs": len(runs)}
+
+
+def pooled_text(label, pool):
+    shams = pool["shams"]
+    text = "%s (%d run%s): %d xrun%s at %d loads, %s, %d in %d quiet span%s (%s)" % (
+        label, pool["runs"], "" if pool["runs"] == 1 else "s", sum(pool["loads"]),
+        "" if sum(pool["loads"]) == 1 else "s", len(pool["loads"]),
+        "%d at %d shams" % (sum(shams), len(shams)) if shams is not None else "no shams",
+        pool["quiet_xruns"], len(pool["quiet_spans"]), "" if len(pool["quiet_spans"]) == 1 else "s",
+        ", ".join(pool["quiet_spans"]) or "none")
+    if pool["holders"]:
+        text += "; the xruns: " + ", ".join("%d at %s's load %d" % (x, f, n) for f, n, x in pool["holders"])
+    return text
 
 
 def load_xruns_1388(runs):
     """#1388: no more xruns at the loads of a 16 s and a 60 s slot with
-    voices playing than at as many shams (every call of a load trial but
-    the load: the rig's own background), on the fixed commit (a run of
-    the commit before the fix is the contrast, told). #1388 expects 0."""
-    by_length = fixed_runs(runs)
-    parts, over, unshammed = [], [], []
-    for length, run in sorted(by_length.items()):
-        loads = [t["xruns"] for t in run["trials"]]
-        shams = [t["xruns"] for t in run["shams"]] if "shams" in run else None
-        parts.append("%d s slots: %s xruns at the loads, %s at as many shams (%s in a quiet %d s)" % (
-            length, loads, shams, run["quiet"]["xruns"], run["quiet"]["seconds"]))
-        if shams is None:
-            unshammed.append(str(length))
-        elif sum(loads) > sum(shams):
-            over.append("%d s slots: %d xruns at the loads against %d at the shams" % (length, sum(loads), sum(shams)))
-    before = ["before the fix (70464358), %s s slots: %s" % (run["slot_seconds"], [t["xruns"] for t in run["trials"]])
-              for run in runs if (run.get("commit") or "").startswith("70464358")]
-    what = "; ".join(parts + before)
+    voices playing than at the shams (every call of a load trial but the
+    load: the rig's own background), every run of a commit known to hold
+    the fix pooled at each length (judge.FIX_1388_COMMITS; a run of any
+    other commit or none is not counted, and keeps the row NOT YET), and
+    the CM3 proxy's figure given (a fixed run with the cores limited: told,
+    not judged, as #1388's acceptance asks). The loads fail when their
+    xruns pass the shams' pooled count scaled to the loads' number: the
+    shams and quiet spans measured the background at none (rule-changes.md),
+    so an xrun at a load is the load's, and #1388 expects 0. A run of the
+    commit before the fix is the contrast, told."""
+    fixed, before, unplaced = fix_runs(runs)
+    parts, over, owed = [], [], []
+    for length in (16, 60):
+        pool = pooled_loads(fixed.get((length, False), []))
+        if not pool["loads"]:
+            owed.append("no load measured at %d s slots on the fixed commit" % length)
+            continue
+        parts.append(pooled_text("%d s slots" % length, pool))
+        if pool["shams"] is None or not pool["shams"]:
+            owed.append("no shams at %d s slots" % length)
+        elif sum(pool["loads"]) > sum(pool["shams"]) * len(pool["loads"]) / float(len(pool["shams"])):
+            over.append("%d s slots: %d xrun%s at %d loads against %d at %d shams" % (
+                length, sum(pool["loads"]), "" if sum(pool["loads"]) == 1 else "s", len(pool["loads"]),
+                sum(pool["shams"]), len(pool["shams"])))
+    for (length, limited), group in sorted(fixed.items()):
+        if not limited and length not in (16, 60):
+            parts.append(pooled_text("%d s slots (told)" % length, pooled_loads(group)))
+    proxy = [(length, group) for (length, limited), group in sorted(fixed.items()) if limited]
+    proxy = [(length, pooled_loads(group)) for length, group in proxy]
+    proxy = [(length, pool) for length, pool in proxy if pool["loads"]]
+    if proxy:
+        parts += ["the CM3 proxy's figure, %s (told, not judged: %s)" % (pooled_text("%d s slots" % length, pool),
+                                                                          CM3_PROXY) for length, pool in proxy]
+    else:
+        owed.append("the CM3 proxy's figure not given (`step tier standard 16`, then `step load_gaps 3 600` on a "
+                    "fixed commit)")
+    parts += ["before the fix (%s), %s s slots: %s" % (BEFORE_1388_COMMIT, run["slot_seconds"],
+                                                         [t["xruns"] for t in run.get("trials") or []])
+              for run in before]
+    if unplaced:
+        parts.append("not counted: " + "; ".join(unplaced))
+        owed.append("%d run%s the rig cannot place after the fix" % (len(unplaced), "" if len(unplaced) == 1 else "s"))
+    what = "; ".join(parts) or "no load_gaps run"
     if over:
         return FAILED, "; ".join(over) + ". " + what
-    missing = [str(n) for n in (16, 60) if n not in by_length]
-    if missing or unshammed:
-        return NOT_YET, "%s%s%s" % ("not measured at %s s slots; " % " and ".join(missing) if missing else "",
-                                    "no shams at %s s slots; " % " and ".join(unshammed) if unshammed else "", what)
+    if owed:
+        return NOT_YET, "; ".join(owed) + ". " + what
     return PASSED, what
 
 
 def load_gap_1404(runs):
     """#1404: the largest stretch sclang serves no command during a 16 s,
     60 s and 300 s load is under the engine check's bound (LOAD_GAP_DECODES
-    times the decode alone timed in the run, and LOAD_GAP_SLACK_S): a
-    snapshot's writeback no longer holds it, on the fixed commit,
-    once the ticker read an injected stall (STALL_SEEN) in each run; the
-    quiet gap and the commit before the fix's figures told."""
-    by_length = fixed_runs(runs)
-    parts, problems, blind, undecoded = [], [], [], []
-    for length, run in sorted(by_length.items()):
-        gaps = [t["gap_s"] for t in run["trials"]]
-        decodes = sorted(run.get("decodes_s") or [])
-        bound = LOAD_GAP_DECODES * decodes[len(decodes) // 2] + LOAD_GAP_SLACK_S if decodes else None
-        parts.append("%d s: largest gaps %s ms (quiet %s ms; bound %s ms, %d times the decode alone %s ms and %.0f ms; "
-                     "a %s s stall read %s s)" % (
-                         length, [round(g * 1000, 1) for g in gaps], round(run["quiet"]["gap_s"] * 1000, 1),
-                         round(bound * 1000, 1) if bound else None, LOAD_GAP_DECODES,
-                         [round(d * 1000, 1) for d in decodes], LOAD_GAP_SLACK_S * 1000,
-                         run["proof"]["stall_s"], run["proof"]["gap_s"]))
-        if run["proof"]["gap_s"] < STALL_SEEN * run["proof"]["stall_s"]:
-            blind.append("%d s" % length)
-        elif bound is None:
-            undecoded.append("%d s" % length)
-        elif max(gaps) >= bound:
-            problems.append("%d s: sclang served no command for %.0f ms (bound %.0f ms)" % (
-                length, max(gaps) * 1000, bound * 1000))
-    parts += ["before the fix (70464358), %s s: %s ms" % (run["slot_seconds"], [round(t["gap_s"] * 1000, 1)
-                                                                              for t in run["trials"]])
-              for run in runs if (run.get("commit") or "").startswith("70464358")]
-    what = "; ".join(parts)
+    times the decode alone timed in the same run, and LOAD_GAP_SLACK_S): a
+    snapshot's writeback no longer holds it. Every run of a commit known to
+    hold the fix counts (judge.FIX_1388_COMMITS), each against its own
+    bound and only once its ticker read an injected stall (STALL_SEEN); a
+    length needs one such run with loads; the quiet gap, the runs that
+    cannot be judged and the commit before the fix's figures told."""
+    fixed, before, unplaced = fix_runs(runs)
+    parts, problems, owed = [], [], []
+    for length in (16, 60, 300):
+        judged, why = 0, []
+        for run in fixed.get((length, False), []):
+            gaps = [t["gap_s"] for t in run.get("trials") or []]
+            decodes = sorted(run.get("decodes_s") or [])
+            bound = LOAD_GAP_DECODES * decodes[len(decodes) // 2] + LOAD_GAP_SLACK_S if decodes else None
+            parts.append("%d s%s: largest gaps %s ms (quiet %s ms; bound %s ms, %d times the decode alone %s ms and "
+                         "%.0f ms; a %s s stall read %s s)" % (
+                             length, " (%s)" % run["file"] if run.get("file") else "",
+                             [round(g * 1000, 1) for g in gaps], round(run["quiet"]["gap_s"] * 1000, 1),
+                             round(bound * 1000, 1) if bound else None, LOAD_GAP_DECODES,
+                             [round(d * 1000, 1) for d in decodes], LOAD_GAP_SLACK_S * 1000,
+                             run["proof"]["stall_s"], run["proof"]["gap_s"]))
+            if not gaps:
+                why.append("a run with no load")
+            elif run["proof"]["gap_s"] < STALL_SEEN * run["proof"]["stall_s"]:
+                why.append("a run whose ticker missed its stall")
+            elif bound is None:
+                why.append("a run with no decode timed")
+            else:
+                judged += 1
+                if max(gaps) >= bound:
+                    problems.append("%d s: sclang served no command for %.0f ms (bound %.0f ms)" % (
+                        length, max(gaps) * 1000, bound * 1000))
+        if not judged:
+            owed.append("%d s: no load judged on the fixed commit%s" % (length, " (%s)" % ", ".join(why) if why else ""))
+    parts += ["before the fix (%s), %s s: %s ms" % (BEFORE_1388_COMMIT, run["slot_seconds"],
+                                                     [round(t["gap_s"] * 1000, 1) for t in run.get("trials") or []])
+              for run in before]
+    if unplaced:
+        parts.append("not counted: " + "; ".join(unplaced))
+        owed.append("%d run%s the rig cannot place after the fix" % (len(unplaced), "" if len(unplaced) == 1 else "s"))
+    what = "; ".join(parts) or "no load_gaps run"
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
-    missing = [str(n) for n in (16, 60, 300) if n not in by_length]
-    if blind or missing or undecoded:
-        return NOT_YET, "%s%s%s%s" % ("the ticker missed its stall at %s; " % ", ".join(blind) if blind else "",
-                                      "no decode timed at %s; " % ", ".join(undecoded) if undecoded else "",
-                                      "not measured at %s s; " % ", ".join(missing) if missing else "", what)
+    if owed:
+        return NOT_YET, "; ".join(owed) + ". " + what
     return PASSED, what
 
 
@@ -779,9 +898,12 @@ def type_costs(out):
     single = out.get("single") or {}
     ranked = sorted(single.items(), key=lambda pair: (pair[1], pair[0]))
     seven = out.get("seven") or {}
-    return PROXY, "xruns per %s s, 600 MHz, standard tier; one voice: %s; seven voices of %s: %s. %s" % (
-        out.get("seconds"), ", ".join("%s %d" % pair for pair in ranked), seven.get("key"), seven.get("xruns"),
-        CM3_PROXY)
+    what = "xruns per %s s, 600 MHz, standard tier; one voice: %s; seven voices of %s: %s. %s" % (
+        out.get("seconds"), ", ".join("%s %d" % pair for pair in ranked) or "none", seven.get("key"),
+        seven.get("xruns"), CM3_PROXY)
+    if not single or seven.get("xruns") is None:
+        return NOT_YET, "not measured: %s. %s" % ("no type alone" if not single else "seven voices", what)
+    return PROXY, what
 
 
 TAKE_S = 16.0
@@ -837,9 +959,11 @@ def cm3_load(out, item):
     cpu = out.get("jack_cpu_max")
     if cpu is None or cpu >= CPU_BOUND:
         problems.append("norns' CPU readout reached %s %% (bound %.0f %%)" % (cpu, CPU_BOUND))
-    xruns = out.get("xruns", 0)
+    xruns = out.get("xruns")
     expected, bound = background_bound(out)
-    if xruns > bound:
+    if xruns is None:
+        notes.append("its xruns not read")
+    elif xruns > bound:
         if expected is None:
             problems.append("%d xruns in the measured window (no idle background measured)" % xruns)
         else:
@@ -869,7 +993,11 @@ def cm3_load(out, item):
                 xruns, listen.get("silent"), listen.get("dropouts"), listen.get("zero_runs"),
                 ("; each voice alone: %s" % out["voice_db"]) if out.get("voice_db") else "",
                 ("; " + "; ".join(notes)) if notes else "", faults_text(out.get("faults")), sweep_text, CM3_PROXY))
-    return (FAILED, UNDER_PROXY + ": " + "; ".join(problems) + ". " + what) if problems else (PROXY, what)
+    if problems:
+        return FAILED, UNDER_PROXY + ": " + "; ".join(problems) + ". " + what
+    if xruns is None:
+        return NOT_YET, "its xruns not read (rerun the step). " + what
+    return PROXY, what
 
 
 # ------------------------------------------- the device checks of #1377, #1380 and #1384 to #1389
@@ -942,7 +1070,11 @@ def reloads(out):
                 len(rows), "unchanged" if not any(r["df20_after"] != r["df20_before"] for r in rows) else "rose",
                 missing, "" if missing == 1 else "s", spread(t["free_s"] for t in times),
                 spread(t["alloc_s"] for t in times), spread(r.get("load_s") for r in rows)))
-    return (FAILED, "; ".join(problems[:8]) + ". " + what) if problems else (PASSED, what)
+    if problems:
+        return FAILED, "; ".join(problems[:8]) + ". " + what
+    if not rows:
+        return NOT_YET, "no reload ran. " + what
+    return PASSED, what
 
 
 def reproduced_1386(out, before_seen, before_count, after=()):
@@ -966,6 +1098,8 @@ def reproduced_1386(out, before_seen, before_count, after=()):
         return FAILED, ("a mix stage missing after the fix reached the device: %s. %s" % (
             "; ".join("%s: %s (%s)" % (r.get("at"), r.get("what"), r.get("evidence") or "no evidence")
                       for r in after[:4]), what))
+    if not rows:
+        return NOT_YET, "no reload ran: " + what
     if before_seen is None:
         return NOT_DONE, ("how often it showed before the fix is not known (recurrences.json's #1386 lines cannot be "
                           "placed before or after the first reloads run): " + what)
@@ -997,6 +1131,8 @@ def reload_errors(faults, count):
         else:
             after_resume = False
             others.append((kind, line))
+    if not count:
+        return NOT_YET, "no reload ran: %d error lines read" % len(faults)
     own = "%d of norns' own `clock.lua:62 ... 'resume'` lines (harmless, documented; bound %d a reload)" % (
         resumes, RESUME_LINES_PER_RELOAD)
     if others:
@@ -1053,13 +1189,17 @@ def backups_gave_way(trials):
         problems += ["trial %d: %s" % (index, p) for p in shift]
         if gone != trial.get("gone"):
             problems.append("trial %d: the line named %s, the contents show %s" % (index, trial.get("gone"), gone))
-        last = max(backup_number(n) for n in before)
+        last = max([backup_number(n) for n in before if backup_number(n) is not None] or [0])
         moved = ("and bak.%d to bak.%d moved down a name" % (backup_number(gone) + 1, last)
                  if gone and backup_number(gone) < last else "")
         parts.append("trial %d: by content %s gave way %s%s, %d flash" % (
             index, gone, moved, (", %s (unreadable) kept" % unreadable) if unreadable else "", flashes))
     what = "; ".join(parts)
-    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+    if problems:
+        return FAILED, "; ".join(problems) + ". " + what
+    if not trials:
+        return NOT_YET, "no trial ran"
+    return PASSED, what
 
 
 def restore_after_sets(out):
@@ -1079,7 +1219,11 @@ def restore_after_sets(out):
     what = "restore after %s: removed %s; the data folder %s" % (
         ", ".join(out.get("sets") or []), ", ".join(out.get("removed") or []) or "nothing listed",
         "as before set-aside (%d files)" % len(before) if not changed else "changed")
-    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+    if problems:
+        return FAILED, "; ".join(problems) + ". " + what
+    if not before:
+        return NOT_YET, "no checksums of the data folder from before set-aside: nothing compared. " + what
+    return PASSED, what
 
 
 def soak_crash(summary):
@@ -1087,12 +1231,18 @@ def soak_crash(summary):
     pid each, no fault line, filed or not: a collector error is a fault
     line); its xruns are #1388's, told, not judged."""
     problems = ["%s restarted (%s)" % (name, ", ".join(sorted(set(pids))))
-                for name, pids in sorted((summary.get("pids") or {}).items()) if len(set(pids)) != 1]
+                for name, pids in sorted((summary.get("pids") or {}).items()) if len(set(pids)) > 1]
     problems += ["a console fault: %s" % fault[-1][:160] for fault in summary.get("faults") or []]
+    unread = pids_unread(summary)
     what = "%.0f min after a reload: %s; %s xruns of Strata's own (#1388, not judged here)" % (
-        summary.get("minutes", 0), "one pid each" if not problems else "see above",
+        summary.get("minutes", 0), "one pid each" if not problems and not unread else pids_text(summary),
         (summary.get("xruns") or {}).get("strata", 0))
-    return (FAILED, "; ".join(problems[:6]) + ". " + what) if problems else (PASSED, what)
+    if problems:
+        return FAILED, "; ".join(problems[:6]) + ". " + what
+    if unread:
+        return NOT_YET, "the pids of %s not read: whether a process restarted is not known. %s" % (
+            ", ".join(unread), what)
+    return PASSED, what
 
 
 PIXEL_COVERS = {
@@ -1132,6 +1282,8 @@ def pixel_exact(results_by_state, proof=None, issue=None, checks=None):
         else:
             parts.append(state)
     what = "pixel for pixel: %s" % (", ".join(parts) or "none")
+    if not results_by_state and not problems:
+        return NOT_YET, "no page state compared. " + what
     if proof is not None and (proof.get("unexplained") or proof.get("explained_pixels")):
         what += "; a frame marked on purpose differed (%d region%s)" % (
             len(proof.get("unexplained") or []), "" if len(proof.get("unexplained") or []) == 1 else "s")
@@ -1438,7 +1590,7 @@ def filter_sends(out):
         parts.append("voice %s: delay %.1f dB, reverb %.1f dB (each silent at 0)" % (voice, sends["delay"],
                                                                                       sends["reverb"]))
     judged = list(parts)
-    pending = []
+    pending = [] if out["sends"] else ["the sends (no send tried)"]
     fdn = out.get("fdn") or {}
     if fdn.get("tier") == "high" and fdn.get("proof_kind") != "rings":
         pending.append("the FDN's tail (its proof was a steady tone, not a tail that rings: the %.0f dB line has "
