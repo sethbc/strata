@@ -855,6 +855,7 @@ return function(S)
     -- (nil reads as the loop's region: a value no region equals)
     if whole_in(voice, 1, NUM_VOICES) then own_sent[voice] = {false, false} end
   end
+  S.register_engine_resend({name = "own region", voice = true, fn = M.forget_own_region_sent})
 
   -- #1391: after the engine gate's repair of a running voice: its voiceOn
   -- reset slot 0's expression in the engine, so sent records the neutral

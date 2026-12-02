@@ -1187,6 +1187,11 @@ test("register_engine_resend checks its record and refuses a duplicate (#1391)",
   assert_true(refused(S.register_engine_resend, { name = "probe resend", fn = fn }), "a second probe")
   assert_true(refused(S.register_engine_resend, { name = "no function" }), "without fn")
   assert_true(refused(S.register_engine_resend, { name = "extra", fn = fn, other = 1 }), "an unknown field")
+  -- a per-voice resend (a voice's repair runs it first): voice is true
+  S.register_engine_resend({ name = "probe voice resend", fn = fn, voice = true })
+  assert_equal(S.registry.engine_resend[before + 2].voice, true, "a per-voice resend is kept, marked")
+  assert_true(refused(S.register_engine_resend, { name = "voice false", fn = fn, voice = false }), "voice false")
+  assert_true(refused(S.register_engine_resend, { name = "voice 1", fn = fn, voice = 1 }), "voice not true")
 end)
 
 -- 3.7's scene_applied (1d's review): a named record with an fn, run once by

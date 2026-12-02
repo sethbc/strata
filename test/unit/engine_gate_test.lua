@@ -391,7 +391,9 @@ test("the global bucket resends the whole global state through each owner's regi
   assert_true(#named(context, "setTuningTone") >= 1, "the tuning's tones with it")
   assert_equal(#named(context, "clearDelay"), 0, "a one-shot never")
   local names = {}
-  for _, record in ipairs(S.registry.engine_resend) do names[#names + 1] = record.name end
+  for _, record in ipairs(S.registry.engine_resend) do
+    if not record.voice then names[#names + 1] = record.name end  -- a voice's own: its repair's
+  end
   assert_true(#names >= 11, "every owner registered its resend")
   assert_equal(printed_with(context, "global commands missed; sent again: " .. table.concat(names, ", ")), 1,
     "the console line names each")
@@ -645,6 +647,118 @@ test("a repaired running voice gets its own note's expression again after its vo
 end)
 
 -- minor 6: a command counts only once norns' func has sent it
+-- #1391's re-review: every cache of what a module last sent to a voice
+-- (docs/notes/lua/engine-gate.md, the per-voice resends). Each test loses
+-- one command of that cache's, the check flags the voice, and the repair
+-- sends the value again. lose_and_repair runs action with the next command
+-- named name lost, then the clocks for the check and its repair; it gives
+-- the lost call and the calls after the loss
+local function lose_and_repair(context, S, gate, name, action)
+  context.clear_engine_calls()
+  context.lose_engine_call(name)
+  local repairs = gate.repairs()
+  action()
+  local lost = context.lost_engine_calls[#context.lost_engine_calls]
+  assert_true(lost ~= nil and lost.name == name, name .. " lost at the socket")
+  context.clock.run_for(5)
+  assert_true(gate.repairs() > repairs, "the check flagged the voice and repaired it")
+  return lost
+end
+local function sent_after(context, name, matches)
+  local found = {}
+  for _, call in ipairs(context.engine_calls) do
+    if call.name == name and (not matches or matches(call.args)) then found[#found + 1] = call.args end
+  end
+  return found
+end
+
+test("a lost matrix fast offset is sent again by its voice's repair, at the value Lua holds (#1391)", function()
+  local context, S, gate = gate_state(true)
+  if not S.voices[1].active then S.lib.engine_sync.start_voice(1) end
+  context.clock.run_for(3)
+  lose_and_repair(context, S, gate, "setFastOffset", function()
+    S.lib.engine_sync.send_engine_value("matrix fast 1 0", 0.5)
+  end)
+  local again = sent_after(context, "setFastOffset", function(args) return args[1] == 0 and args[3] == 0 end)
+  assert_equal(#again, 1, "setFastOffset for voice 1's destination 0 again")
+  assert_equal(again[1][4], 0.5, "at the value Lua holds")
+end)
+
+test("a lost final 0 of a matrix fast offset is sent again: the offset does not stay (#1391)", function()
+  local context, S, gate = gate_state(true)
+  if not S.voices[1].active then S.lib.engine_sync.start_voice(1) end
+  S.lib.engine_sync.send_engine_value("matrix fast 1 3", 0.4)
+  context.clock.run_for(3)
+  lose_and_repair(context, S, gate, "setFastOffset", function()
+    S.lib.engine_sync.send_engine_value("matrix fast 1 3", 0)
+  end)
+  local again = sent_after(context, "setFastOffset", function(args) return args[1] == 0 and args[3] == 3 end)
+  assert_equal(#again, 1, "the 0 again")
+  assert_equal(again[1][4], 0, "the offset back to 0")
+end)
+
+test("a lost gateSeconds is sent again by its voice's repair (#1391)", function()
+  local context, S, gate = gate_state(true)
+  params:set("v1_seq_gate", 2)
+  if not S.voices[1].active then S.lib.engine_sync.start_voice(1) end
+  context.clock.run_for(3)
+  local lost = lose_and_repair(context, S, gate, "setGrainParam", function() params:set("v1_seq_gate_length", 3) end)
+  assert_equal(lost.args[2], "gateSeconds", "the gate length was the lost command")
+  local again = sent_after(context, "setGrainParam", function(args) return args[1] == 0 and args[2] == "gateSeconds" end)
+  assert_equal(#again, 1, "gateSeconds again")
+  assert_equal(again[1][3], lost.args[3], "at the length Lua holds")
+end)
+
+test("a lost voiceMute is sent again by its voice's repair (#1391)", function()
+  local context, S, gate = gate_state(true)
+  if not S.voices[1].active then S.lib.engine_sync.start_voice(1) end
+  context.clock.run_for(3)
+  lose_and_repair(context, S, gate, "setGrainParam", function() params:set("v1_mute", 1) end)
+  local again = sent_after(context, "setGrainParam", function(args) return args[1] == 0 and args[2] == "voiceMute" end)
+  assert_true(#again >= 1 and again[#again][3] == 1, "voiceMute 1 again")
+end)
+
+test("a lost own region is sent again by its voice's repair (#1391)", function()
+  local context, S, gate = gate_state(true)
+  if not S.voices[1].active then S.lib.engine_sync.start_voice(1) end
+  context.clock.run_for(3)
+  lose_and_repair(context, S, gate, "setGrainParam", function() S.lib.notes.set_own_region(1, {0.25, 0.5}) end)
+  local starts = sent_after(context, "setGrainParam", function(args) return args[1] == 0 and args[2] == "regionStart" end)
+  assert_true(#starts >= 1 and starts[#starts][3] == 0.25, "regionStart 0.25 again")
+end)
+
+test("a lost arpeggio list is sent again by its voice's repair (#1391)", function()
+  local context, S, gate = gate_state(true)
+  if not S.voices[1].active then S.lib.engine_sync.start_voice(1) end
+  context.clock.run_for(3)
+  local up = 0
+  for index, option in ipairs(params:lookup_param("v1_arp").options) do if option == "up" then up = index end end
+  lose_and_repair(context, S, gate, "setGrainParam", function() params:set("v1_arp", up) end)
+  local counts = sent_after(context, "setGrainParam", function(args) return args[1] == 0 and args[2] == "intervalCount" end)
+  assert_true(#counts >= 1, "the list (interval1..8, intervalCount) again")
+  local ons = sent_after(context, "setGrainParam", function(args) return args[1] == 0 and args[2] == "arpOn" end)
+  assert_true(#ons >= 1 and ons[#ons][3] == 1, "arpOn 1 again")
+end)
+
+test("a lost bend is sent again by its voice's repair (#1391)", function()
+  local context, S, gate = gate_state(true)
+  if not S.voices[1].active then S.lib.engine_sync.start_voice(1) end
+  context.clock.run_for(3)
+  lose_and_repair(context, S, gate, "setVoiceParam", function() midi_set_bend(1, 1.5) end)
+  local bends = sent_after(context, "setVoiceParam", function(args) return args[1] == 0 and args[2] == "bend" end)
+  assert_true(#bends >= 1 and bends[#bends][3] == 1.5, "bend 1.5 again")
+end)
+
+test("a lost param value is sent again by its voice's repair, though Lua recorded it as sent (#1391)", function()
+  local context, S, gate = gate_state(true)
+  if not S.voices[1].active then S.lib.engine_sync.start_voice(1) end
+  context.clock.run_for(3)
+  local lost = lose_and_repair(context, S, gate, "setGrainParam", function() params:set("v1_grain_size", 0.3) end)
+  assert_equal(lost.args[2], "grainSize", "the grain size was the lost command")
+  local sizes = sent_after(context, "setGrainParam", function(args) return args[1] == 0 and args[2] == "grainSize" end)
+  assert_true(#sizes >= 1 and sizes[#sizes][3] == lost.args[3], "grainSize again at its value")
+end)
+
 test("a command whose norns func raises counts nothing, at once or queued, and a queued one is printed with its name and a traceback (#1391)", function()
   local context, S, gate = gate_state(true)
   settle_checks(context, S)

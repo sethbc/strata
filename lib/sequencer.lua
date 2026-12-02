@@ -687,6 +687,11 @@ return function(S)
     gate_sent[voice_idx] = seconds
     engine.setGrainParam(voice_idx - 1, "gateSeconds", seconds)
   end
+  -- #1391: a voice's repair forgets the gate length sent last (it may be
+  -- the one lost), so the voice's set (this record's sync) sends it again
+  S.register_engine_resend({name = "gate length", voice = true, fn = function(voice_idx)
+    gate_sent[voice_idx] = nil
+  end})
 
   -- A step's gate in seconds: the step's gate (or the voice's length) in
   -- steps x the voice's nominal step in seconds / hits, clamped. With a

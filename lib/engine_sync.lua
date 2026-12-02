@@ -894,6 +894,19 @@ return function(S)
     if not valid_voice(voice_idx) then return end
     local voice = S.voices[voice_idx]
     local parts = S.lib.params_setup.voice_engine_parts(voice_idx)
+    -- what the engine may have missed is not what Lua recorded as sent:
+    -- each owner's per-voice resend (S.register_engine_resend with voice)
+    -- forgets its record, so the set below sends it, and sends what no set
+    -- carries (the matrix's fast offsets, which the engine keeps through
+    -- voiceOn), each contained
+    for _, record in ipairs(S.registry.engine_resend) do
+      if record.voice then
+        local ok, problem = xpcall(function() record.fn(voice_idx) end, with_traceback)
+        if not ok then
+          print("strata: engine check: voice " .. voice_idx .. "'s resend of " .. record.name .. " failed: " .. tostring(problem))
+        end
+      end
+    end
     if not voice.active then
       engine.voiceOff(voice_idx - 1)
       run_voice_stop_hooks(voice_idx)
@@ -907,9 +920,6 @@ return function(S)
     local function value(key, stored) return part_value(carried, voice_idx, key, stored) end
     local function stored(key) return voice.values[key] end
     forget_sent_voice_values(voice_idx)
-    -- what the engine may have missed is not what Lua recorded as sent: the
-    -- own region goes with the set, as at a start
-    S.lib.notes.forget_own_region_sent(voice_idx)
     M.send_grain_source(voice_idx)
     M.send_voice_type(voice_idx)
     send_parts(voice_idx, parts, "kept", carried)
