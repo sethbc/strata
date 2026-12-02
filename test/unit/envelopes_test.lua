@@ -416,6 +416,41 @@ test("a route's second change waits out the first one's fade", function()
   assert_near(envelopes.CHANGE_INTERVAL, fade + 64 / 48000, 1e-12, "the model's interval is the engine's fade and a block")
 end)
 
+-- #1391's re-review: the engine gate's global repair resends every route,
+-- but a route whose change the spacing holds back (#1338) is left to its
+-- reconcile, which sends it when the interval is over: the repair never
+-- cuts a fade the engine is still in
+test("the gate's global repair skips a route the spacing holds back; it goes after the interval (#1391)", function()
+  local context, S, envelopes = loaded()
+  local resend
+  for _, record in ipairs(S.registry.engine_resend) do
+    if record.name == "envelope routes" then resend = record.fn end
+  end
+  assert_true(resend ~= nil, "the routes' resend is registered")
+  route(S, 3, "env2", "v5_filter_freq", 50)
+  lfo_step(context, 4)
+  context.clear_engine_calls()
+  route(S, 3, "env2", "v4_filter_freq", 50)
+  for _ = 1, 4 do
+    if #context.calls_named("setFastEnv") < 1 then lfo_step(context) end
+  end
+  assert_equal(#context.calls_named("setFastEnv"), 1, "the move to voice 4 is sent")
+  context.set_time(util.time() + 0.005)
+  route(S, 3, "env2", "v6_filter_freq", 50)
+  context.clear_engine_calls()
+  resend()
+  for _, call in ipairs(context.calls_named("setFastEnv")) do
+    assert_true(call.args[1] ~= 2, "route 3 held back, not resent: " .. call_text(call))
+  end
+  for _ = 1, 6 do lfo_step(context) end
+  local sent = {}
+  for _, call in ipairs(context.calls_named("setFastEnv")) do
+    if call.args[1] == 2 then sent[#sent + 1] = call end
+  end
+  assert_equal(#sent, 1, "route 3 goes once the interval is over")
+  assert_equal(sent[1].args[3], 5, "to voice 6, the routing as it stands")
+end)
+
 -- #1317's spacing holds back only a change that starts an engine fade
 -- (another source, voice or destination than the last one sent): a depth
 -- sweep of one route goes at every 48 Hz step

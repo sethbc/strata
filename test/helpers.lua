@@ -865,13 +865,6 @@ local function table_cells(line)
   return cells
 end
 
--- The rows {state, event, next} of a table under the heading `### <machine>`
--- of a notes file (a path from the repository's root, or absolute): the
--- first, or the number-th (a whole number from 1) when number is given,
--- from its columns State, Event and Next wherever they stand, backticks
--- stripped. Headings and tables inside code fences do not count; the table
--- must come before the section's next heading. Raises on a file it cannot
--- read, no such heading, no such table under it, or a column missing
 -- #1391: the engine's checkCommands as test vectors
 -- (test/command_check_vectors.txt, which the engine check's structure area
 -- reads too): each step {number, ack, mask, counts, loads, buckets, slots,
@@ -896,6 +889,13 @@ local function command_check_vectors()
   return steps
 end
 
+-- The rows {state, event, next} of a table under the heading `### <machine>`
+-- of a notes file (a path from the repository's root, or absolute): the
+-- first, or the number-th (a whole number from 1) when number is given,
+-- from its columns State, Event and Next wherever they stand, backticks
+-- stripped. Headings and tables inside code fences do not count; the table
+-- must come before the section's next heading. Raises on a file it cannot
+-- read, no such heading, no such table under it, or a column missing
 local function notes_table(path, machine, number)
   if number ~= nil and not (type(number) == "number" and number >= 1 and number == math.floor(number)) then
     error("notes_table: the table's number is a whole number from 1, not " .. tostring(number), 2)

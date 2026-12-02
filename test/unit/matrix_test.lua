@@ -434,7 +434,7 @@ test("matrix: a fast send past the budget waits and goes out first in the next w
   context.clear_engine_calls(); step_in_window()
   fill = false
   assert_equal(math.floor(util.time() / budget.window_seconds), window, "the step shares the window")
-  assert_equal(#context.calls_named("setFastOffset"), 0, "the window's 150 are spent: the offset waits")
+  assert_equal(#context.calls_named("setFastOffset"), 0, "the window's budget is spent: the offset waits")
   assert_equal(sync.budget_state().pending, 1, "one value waits")
   params:set("macro_1", 0.6)                      -- a newer sum: 0.3
   context.clear_engine_calls(); step_in_window()

@@ -379,8 +379,11 @@ return {
   -- commandBuckets lists the same (a docs test)
   -- hit_room: the commands a gate window keeps past the budget's
   -- (commands_per_window - ENGINE_BUDGET.messages_per_window, engine_sync_test):
-  -- a step's worst (seven retriggers, the whole note pool's 16 noteOn, the
-  -- notes flush's 16 noteExpression: 39) with room for hand edits
+  -- a step's hits (seven retriggers, the whole note pool's 16 noteOn, the
+  -- notes flush's 16 noteExpression: 39) with room for hand edits. The
+  -- arpeggiator's lists count in the budget's window but never wait (up to
+  -- 63 at one LFO step): with a step's hits in the same window, 102, so 2
+  -- wait one window (docs/notes/lua/engine-gate.md)
   -- window_tolerance: a window is floor(time / window_seconds +
   -- window_tolerance), the gate's and the budget's alike, so a clock that
   -- wakes at a window's start (a float hair before it) is in it
