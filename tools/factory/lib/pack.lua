@@ -100,16 +100,29 @@ end
 -- by a probe PSET the session writes in a folder of its data folder,
 -- removed after (two of the hooks, morph and voice_presets, write none):
 -- the names, in the loader's order
+-- (the re-review) every hook of those that writes (its write field: five
+-- today) must leave its file, or its name is a problem: a write the script
+-- refused (may_write) never drops a side file silently. The names, and
+-- the problems
 local function side_names(S)
   local probe = norns.state.data .. PACK.side_probe
   if not succeeded(os.execute("mkdir -p " .. shell_quote(probe))) then error("cannot make " .. probe, 0) end
   params:write(probe .. "probe.pset")
-  local names = {}
+  local writes = {}
+  for _, hook in ipairs(S.registry.pset_hooks) do
+    if type(hook.write) == "function" then writes[hook.name] = true end
+  end
+  local names, problems = {}, {}
   for _, name in ipairs(S.lib.factory.FACTORY.pset_hooks) do
-    if exists(probe .. "probe." .. name .. ".data") then names[#names + 1] = name end
+    if exists(probe .. "probe." .. name .. ".data") then
+      names[#names + 1] = name
+    elseif writes[name] then
+      problems[#problems + 1] = "the script's own PSET write made no " .. name .. " side file (its hook writes one):"
+        .. " the set would lose it"
+    end
   end
   session.helpers().remove_tree(probe)
-  return names
+  return names, problems
 end
 
 -- The data folder's active tier, or nil and why
@@ -192,15 +205,29 @@ local function check_slot(context, slot, value)
   return {name = name, path = value, record = sample_record(context.samples, value)}
 end
 
+-- The first --drop pattern an id matches (source.drop), or nil
+local function dropping(context, id)
+  for _, pattern in ipairs(context.source.drop) do
+    if id:find(pattern) then return pattern end
+  end
+  return nil
+end
+
 -- The PSET's lines, checked: the set.params lines, the files ({[name] =
--- {path, record, slot}}), and the problems
+-- {path, record, slot}}), the problems and the notes (each line a --drop
+-- pattern dropped on purpose, #1358)
 local function read_lines(context, text)
   local S = context.S
   local strata = {}
   for _, id in ipairs(S.lib.params_setup.record_param_ids()) do strata[id] = true end
-  local lines, files, problems, unknown = {}, {}, {}, {}
+  local lines, files, problems, unknown, notes = {}, {}, {}, {}, {}
   for line in text:gmatch("[^\n]+") do
     local id, value = S.lib.params_setup.pset_line(line)
+    local pattern = id and dropping(context, id)
+    if pattern then
+      notes[#notes + 1] = "dropped by --drop " .. pattern .. ": " .. id
+      id = nil
+    end
     -- an id the script does not know that is no rig id (#1358): a param
     -- renamed since the device's commit, whose tuned value would be lost
     if id and params.lookup[id] == nil and not S.lib.factory.is_rig(id) then unknown[#unknown + 1] = id end
@@ -228,10 +255,27 @@ local function read_lines(context, text)
   end
   if #unknown > 0 then
     problems[#problems + 1] = "the PSET has lines for params the script does not know (" .. table.concat(unknown, ", ")
-      .. "): the device ran another commit (load this one there, set them again and save) or a mod added them"
-      .. " (remove their lines from the pulled PSET)"
+      .. "): the device ran another commit (load this one there, set them again and save), or a mod added them"
+      .. " (drop a foreign mod's params on purpose with --drop and a Lua pattern of their ids, as --drop '^nb_')"
   end
-  return lines, files, problems
+  return lines, files, problems, notes
+end
+
+-- Each --drop pattern that matches one of the set's sound params (a
+-- param the loader sets: a typo must not drop a tuned value), as problems
+local function drop_problems(S, drop)
+  local problems = {}
+  local ids = S.lib.params_setup.record_param_ids()
+  for _, pattern in ipairs(drop) do
+    for _, id in ipairs(ids) do
+      if id:find(pattern) and not S.lib.factory.is_rig(id) and S.lib.factory.sound_param(params:lookup_param(id)) then
+        problems[#problems + 1] = "--drop " .. pattern .. " matches " .. id .. ", one of the set's sound params: a --drop"
+          .. " pattern names only params the script does not have"
+        break
+      end
+    end
+  end
+  return problems
 end
 
 -- The set written: the folder, set.params, the side files, the samples
@@ -276,8 +320,15 @@ local function checked(source, key, name, version, out_dir, FACTORY)
     return nil, "pack: " .. out_dir .. " is outside the tool's temporary folder " .. root .. " (or names . or ..):"
       .. " pack.write writes a set only there"
   end
+  local drop = {}
+  for _, pattern in ipairs(type(source.drop) == "table" and source.drop or {}) do
+    if type(pattern) ~= "string" or pattern == "" or not pcall(string.find, "", pattern) then
+      return nil, "pack: --drop " .. tostring(pattern) .. " is no Lua pattern"
+    end
+    drop[#drop + 1] = pattern
+  end
   return {pset = source.pset, data_dir = folder(source.data_dir), audio_root = folder(source.audio_root),
-    audio_prefix = folder(source.audio_prefix or pack.DEVICE_AUDIO), rendered = folder(source.rendered)}
+    audio_prefix = folder(source.audio_prefix or pack.DEVICE_AUDIO), rendered = folder(source.rendered), drop = drop}
 end
 
 function pack.write(S, source, key, name, version, out_dir)
@@ -301,12 +352,15 @@ function pack.write(S, source, key, name, version, out_dir)
   for _, problem in ipairs({samples_problem, buffers_problem}) do problems[#problems + 1] = problem end
   local base = source.pset:gsub("%.pset$", "")
   local side_paths = {}
-  for _, side in ipairs(side_names(S)) do
+  local sides, side_problems = side_names(S)
+  for _, problem in ipairs(side_problems) do problems[#problems + 1] = problem end
+  for _, side in ipairs(sides) do
     side_paths[side] = base .. "." .. side .. ".data"
     if not exists(side_paths[side]) then problems[#problems + 1] = "the PSET has no " .. side_paths[side] end
   end
+  for _, problem in ipairs(drop_problems(S, source.drop)) do problems[#problems + 1] = problem end
   local context = {S = S, source = source, samples = samples or nil, buffers = buffers or nil, set_dir = set_dir}
-  local lines, files, slot_problems = read_lines(context, text)
+  local lines, files, slot_problems, notes = read_lines(context, text)
   for _, problem in ipairs(slot_problems) do problems[#problems + 1] = problem end
   if #problems > 0 then return false, problems end
   table.insert(lines, 1, "-- " .. name)
@@ -315,15 +369,15 @@ function pack.write(S, source, key, name, version, out_dir)
     session.helpers().remove_tree(set_dir)  -- no half a set (checked: inside the tool's temporary folder)
     return false, {tostring(failure)}
   end
-  return true, {}, {}  -- the third: notes (#1358: the lines --drop dropped)
+  return true, {}, notes  -- the notes: the lines --drop dropped (#1358)
 end
 
 function pack.set(source, key, name, version, out_dir)
   local s = session.open({tier = "high"})
-  local ok, done, problems = pcall(pack.write, s.S, source, key, name, version, out_dir)
+  local ok, done, problems, notes = pcall(pack.write, s.S, source, key, name, version, out_dir)
   s:close()
-  if not ok then return false, {tostring(done)} end
-  return done, problems
+  if not ok then return false, {tostring(done)}, {} end
+  return done, problems, notes or {}
 end
 
 package.loaded[REGISTRY_KEY] = pack
