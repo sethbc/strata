@@ -3433,12 +3433,15 @@ class Gate1391(unittest.TestCase):
         self.assertIn("pattern_toggle", section1391.LATENESS_PUT_BACK)
 
     def test_the_lateness_step_s_keep_and_put_back_restore_the_script_on_the_stubs(self):
-        # the chunks the step sends matron, run in plain Lua against a script's params, patterns and transport
+        # the chunks the step sends matron, run in plain Lua against a script's params, patterns and transport:
+        # a clean run, and a run after one killed between its keep and its put-back (whose rig_kept1391 holds the
+        # script as found: the next keep puts it back first, never keeping the killed run's settings over it)
         keep, put_back = section1391.lateness_keep(), section1391.LATENESS_PUT_BACK
         setup = section1391.LATENESS_SETUP % (section1391.BPM, section1391.VOICES, section1391.DIVISION)
         bursts = [section1391.BURST_AT_PHASE % (section1391.DIVISION_BEATS, sleep, section1391.VOICES, source)
                   for sleep, source in ((0.0, 2), (0.1, 12))]
-        for playing in ("false", "true"):
+        killed_run = "run(%r)\nrun(%r)\n%s\n" % (keep, setup, "\n".join("run(%r)" % b for b in bursts))
+        for playing, killed in (("false", ""), ("true", ""), ("false", killed_run), ("true", killed_run)):
             program = """
 local values = {clock_tempo = 90, scene_sequencer_enabled = 1}
 for v = 1, 7 do
@@ -3465,6 +3468,7 @@ local function snapshot()
 end
 local before = snapshot()
 local function run(text) assert(load(text))() end
+%s
 run(%r)
 run(%r)
 %s
@@ -3473,10 +3477,11 @@ run(%r)
 run(%r)
 print(snapshot() == before and "same" or ("differs: " .. snapshot() .. " / " .. before))
 print("kept left: " .. tostring(rig_kept1391))
-""" % (playing, keep, setup, "\n".join("run(%r)" % b for b in bursts), section1391.LATENESS_STOP, put_back)
+""" % (playing, killed, keep, setup, "\n".join("run(%r)" % b for b in bursts), section1391.LATENESS_STOP,
+       put_back)
             code, output = self.run_lua(program)
-            self.assertEqual(code, 0, output)
-            self.assertIn("same", output)
+            self.assertEqual(code, 0, (playing, bool(killed), output))
+            self.assertIn("same", output, (playing, bool(killed)))
             self.assertIn("kept left: nil", output)
 
     def test_1391_fails_when_the_unpaced_run_s_loss_is_not_repaired_in_time(self):

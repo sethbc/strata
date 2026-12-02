@@ -399,8 +399,12 @@ LATENESS_PUT_BACK = ('local k, n = rig_kept1391, 0; if k then local S = rig.stat
 
 
 def lateness_keep():
-    """LATENESS_KEEP's chunk for this script's voices and steps."""
-    return LATENESS_KEEP % (", ".join('"%s"' % g for g in LATENESS_GLOBALS), VOICES,
+    """LATENESS_KEEP's chunk for this script's voices and steps, after
+    LATENESS_PUT_BACK: a killed run's leftover rig_kept1391 holds the script
+    as found, so it is put back before anything is kept (as
+    norns.keep_files puts a killed run's copy back first); with none, the
+    put-back does nothing."""
+    return LATENESS_PUT_BACK + "; " + LATENESS_KEEP % (", ".join('"%s"' % g for g in LATENESS_GLOBALS), VOICES,
                             ", ".join('"%s"' % k for k in LATENESS_VOICE_KEYS), VOICES, LATENESS_STEPS)
 
 
