@@ -1180,8 +1180,10 @@ end)
 -- are saved before anything stops, the LFOs give their destinations back
 -- before the voices go off, MIDI is detached before the voices go off, the
 -- controllers go dark, and the clock helper's retired clocks are canceled
--- last (3.9, #870: the grids' own step ends their hold clocks late)
-local CLEANUP_STEPS = { "tempo handler", "menu watch", "scenes saved", "macros saved", "sequences saved",
+-- last (3.9, #870: the grids' own step ends their hold clocks late). First
+-- of all (#1384) the helper cancels every clock and disarms every metro it
+-- owns, logged as one effect: the modules' own steps cancel theirs again
+local CLEANUP_STEPS = { "clocks early", "tempo handler", "menu watch", "scenes saved", "macros saved", "sequences saved",
   "gestures saved",
   "matrix saved", "samples saved", "rig saved",
   "buffer paths saved",
@@ -1242,7 +1244,11 @@ test("cleanup runs every registered step in today's order", function()
   -- the steps' observable effects, each logged once in a row; "|" marks
   -- the start of each registered step
   local log = {}
-  local function observe(step) if log[#log] ~= step then table.insert(log, step) end end
+  local early = false  -- inside the helper's first step: its cancels and stops are its one effect
+  local function observe(step)
+    if early then step = "clocks early" end
+    if log[#log] ~= step then table.insert(log, step) end
+  end
   local function watch_field(target, key, step)
     assert_equal(getmetatable(target), nil, "a plain table to watch " .. key .. " on")
     local value = rawget(target, key)
@@ -1352,6 +1358,15 @@ test("cleanup runs every registered step in today's order", function()
   for _, record in ipairs(registered) do
     local step = record.fn
     record.fn = function(...) table.insert(log, "|"); return step(...) end
+    if record.order == S.constants.CLEANUP_ORDER.clocks_early then
+      record.fn = function(...)
+        table.insert(log, "|")
+        early = true
+        local done, failure = pcall(step, ...)
+        early = false
+        if not done then error(failure, 0) end
+      end
+    end
   end
   local ok, problem = pcall(cleanup)
   S.lib.data_files.write, clock.cancel, params.set = real_save, real_cancel, nil
@@ -4515,6 +4530,7 @@ local EVENT_HOLDERS = {
   ["lib/mutation.lua S.mutation_metro"] = "the mutation metro (metro.init), not a MIDI vport",
   ["lib/gestures.lua pattern.metro"] = "a gesture recorder's metro (norns' pattern_time), not a MIDI vport",
   ["lib/io/osc.lua osc"] = "norns' OSC module (osc.event), not a MIDI vport",
+  ["lib/clocks.lua timer"] = "a metro the clock helper owns (own_metro), its event cleared at cleanup (#1384), not a MIDI vport",
 }
 
 -- The lines of a Lua source (at path) that break the MIDI ports' rule, which

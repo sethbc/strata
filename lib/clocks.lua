@@ -225,6 +225,39 @@ return function(S)
     end
   end)
 
+  -- #1384: the metros Strata makes, [timer] = true. Every one is owned
+  -- here (own_metro(timer) returns it), so cleanup's first step disarms it:
+  -- norns' script clear frees every metro but keeps its event, and a tick
+  -- matron posted before the free is delivered after the clear, when the
+  -- paramset is empty
+  M.metros = {}
+  function M.own_metro(timer)
+    if timer ~= nil then M.metros[timer] = true end
+    return timer
+  end
+
+  -- Cleanup, the first step (#1384). Every owned metro is stopped and its
+  -- event cleared, so a late tick finds none (_norns.metro calls an event
+  -- only if there is one). Every clock is canceled, the loop norns'
+  -- clock.cleanup runs after cleanup() (it cancels whatever clock.threads
+  -- holds, a mod's too), run first: matron posts each clock's resume when
+  -- its wait ends, also while cleanup() runs, and delivers it after the
+  -- clear, when clock.resume finds no coroutine and raises (clock.lua:62).
+  -- The later steps' file writes take a card's time, so canceling first
+  -- leaves only a resume posted between the clear's start and this step
+  -- (a print and an OSC send): norns' own, for any script with a clock.
+  -- The modules' own steps cancel theirs again, which ends nothing more
+  S.register_cleanup(S.constants.CLEANUP_ORDER.clocks_early, function()
+    for timer in pairs(M.metros) do
+      timer:stop()
+      timer.event = nil
+    end
+    local running = coroutine.running()
+    for id, thread in pairs(clock.threads or {}) do
+      if thread ~= running then clock.cancel(id) end
+    end
+  end)
+
   -- Cleanup, the last step (the grids' own step ends their hold clocks
   -- late): cancel every retired clock still waiting, and forget the bare
   -- stops

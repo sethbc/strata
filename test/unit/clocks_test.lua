@@ -208,6 +208,90 @@ test("cleanup leaves no clock of the helper", function()
   assert_equal(next(clocks.retired), nil, "nothing is kept")
 end)
 
+-- #1384: norns' script clear runs cleanup(), then empties the paramset;
+-- matron delivers every tick and resume it posted meanwhile, after the
+-- clear. A metro's late tick must find no event (Metro.free keeps it), so
+-- the helper owns every metro Strata makes (own_metro) and its first
+-- cleanup step stops each and clears its event
+local function with_empty_paramset(fn)
+  local names, saved = { "set", "get", "lookup_param", "set_raw", "delta" }, {}
+  for _, name in ipairs(names) do
+    saved[name] = rawget(params, name)
+    params[name] = function(_, id) error("invalid paramset index: " .. tostring(id), 2) end
+  end
+  local ok, failure = pcall(fn)
+  for _, name in ipairs(names) do params[name] = saved[name] end
+  if not ok then error(failure, 0) end
+end
+
+test("after cleanup a late tick of every metro Strata made does nothing (#1384)", function()
+  local context, S, clocks = loaded()
+  h.finish_startup(context)
+  assert_true(#context.metro.all >= 6, "the drift, the mutations and the four gesture recorders' metros")
+  for index, timer in ipairs(context.metro.all) do
+    assert_true(clocks.metros[timer], "metro " .. index .. " is the helper's (own_metro)")
+  end
+  assert_true(S.drift_metro.running and S.drift_metro.event ~= nil, "the drift ticks")
+  cleanup()
+  with_empty_paramset(function()
+    for index, timer in ipairs(context.metro.all) do
+      local ok, failure = pcall(context.metro.tick, timer, 1)
+      assert_true(ok, "metro " .. index .. "'s late tick does nothing: " .. tostring(failure))
+      assert_equal(timer.event, nil, "metro " .. index .. "'s event cleared")
+      assert_true(not timer.running, "metro " .. index .. " stopped")
+    end
+  end)
+end)
+
+-- #1384, the rule in the source: every metro.init in the script is
+-- wrapped in own_metro, and a file that makes pattern_time patterns (each
+-- with its own metro) owns their metros too, so a metro made later than
+-- the test above looks is disarmed all the same
+test("every metro the script makes goes through own_metro (#1384)", function()
+  local makers = 0
+  for _, source in ipairs(h.read_lua_sources()) do
+    local code = h.sync_check.sanitize_lua(source.text)
+    for line in code:gmatch("[^\n]+") do
+      if line:find("metro.init(", 1, true) then
+        makers = makers + 1
+        assert_true(line:find("own_metro(metro.init(", 1, true) ~= nil,
+          source.path .. ": a metro.init outside own_metro: " .. line)
+      end
+    end
+    if code:find("pattern_time.new(", 1, true) then
+      makers = makers + 1
+      assert_true(code:find("own_metro(", 1, true) ~= nil, source.path .. ": pattern_time's metros are not owned")
+    end
+  end
+  assert_true(makers >= 3, "the drift's, the mutations' and the gesture recorders' metros found")
+end)
+
+-- #1384: every resume matron posts between the clear's start and a clock's
+-- cancel reaches clock.resume after the clear, which raises for a canceled
+-- coroutine (clock.lua:62). cleanup()'s file writes take a card's time, so
+-- every clock is ended at its first step, before any write
+test("cleanup ends every clock at its first step, before any file is written (#1384)", function()
+  local context, S = loaded()
+  h.finish_startup(context)
+  context.clock.run_for(0.5)
+  assert_true(context.clock.pending_count() > 0, "clocks run before cleanup")
+  local orders = {}
+  for _, order in pairs(S.constants.CLEANUP_ORDER) do table.insert(orders, order) end
+  table.sort(orders)
+  assert_equal(orders[1], S.constants.CLEANUP_ORDER.clocks_early, "the helper's early step is the first")
+  local data_files = S.lib.data_files
+  local real_write, at_first_write = data_files.write, nil
+  data_files.write = function(...)
+    if at_first_write == nil then at_first_write = context.clock.pending_count() end
+    return real_write(...)
+  end
+  local ok, failure = pcall(cleanup)
+  data_files.write = real_write
+  assert_true(ok, tostring(failure))
+  assert_true(at_first_write ~= nil, "cleanup writes a file")
+  assert_equal(at_first_write, 0, "no clock is left when the first file is written")
+end)
+
 test("the invariant fails for a retired handle whose coroutine is dead and still kept", function()
   local context, S, clocks = loaded()
   local invariant = clocks_invariant(S)

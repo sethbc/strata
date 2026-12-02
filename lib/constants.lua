@@ -231,8 +231,12 @@ local FINE_DIVISOR = 10
 -- before the voiceOff step, and the controllers go dark last. norns frees
 -- the engine before it calls cleanup() (#461), so no engine command a step
 -- sends arrives: the voices have already stopped with the engine. Spaced by
--- 10, so a new step can go between two others
+-- 10, so a new step can go between two others. Every clock is canceled and
+-- every metro disarmed first, before the writes (#1384: a resume or tick
+-- matron posts meanwhile reaches the script after the clear); the modules'
+-- own steps still end theirs
 local CLEANUP_ORDER = {
+  clocks_early = 5,         -- lib/clocks.lua: every clock canceled, every owned metro stopped and its event cleared (#1384)
   tempo_handler = 10,       -- lib/params_setup.lua: the clock's tempo handler back
   menu_watch = 20,          -- lib/ui/menu_watch.lua: the norns menu's set_mode back
   scenes_save = 30,         -- lib/scenes.lua: scenes.data
