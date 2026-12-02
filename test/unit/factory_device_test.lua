@@ -326,6 +326,21 @@ test("push sends the named commit's export and removes only the pushed drafts' i
   assert_true(device.has("dust/audio/strata/factory"), "the install folder stays")
 end)
 
+-- a build's leftover .<key>.old or .<key>.new folder is no draft (#1363)
+test("push sends no hidden folder of the drafts", function()
+  local device = fake_device()
+  device.export({ ["strata.lua"] = "-- the script" })
+  device.file("dust/code/strata/strata.lua", "-- old")
+  local drafts = drafts_folder(device, { { key = "tide", name = "tide", version = 1 } })
+  mkdir(drafts .. "/.tide.old"); write_text(drafts .. "/.tide.old/set.params", "old")
+  mkdir(drafts .. "/.tide.new"); write_text(drafts .. "/.tide.new/set.params", "new")
+  local output, status = device.run({ HOST, "push", "main", "--drafts", drafts })
+  assert_equal(status, 0, output)
+  assert_true(device.has("dust/code/strata/factory/tide/set.params"), "the draft is pushed")
+  assert_equal(table.concat(device.listing("dust/code/strata/factory"), " "), "tide/ index.data tide/set.params",
+    "and no hidden folder")
+end)
+
 test("push leaves the device's .git alone", function()
   local device = fake_device()
   device.export({ ["strata.lua"] = "-- new" })
@@ -466,6 +481,29 @@ test("pull copies a PSET's files and the audio its buffer lines name", function(
   assert_equal(copies, 1, "two slots naming one file copy it once")
 end)
 
+-- the script writes samples.data and buffers.data only on a change or at
+-- cleanup, and pack takes a data folder without them (#1363)
+test("pull copies a PSET whose device has no samples.data or buffers.data", function()
+  local device = fake_device()
+  local data = "dust/data/strata/"
+  device.file(data .. "strata-02.pset", '"v1_level": 0.5\n')
+  for _, name in ipairs({ "strata-02.scenes.data", "strata-02.macros.data", "strata-02.matrix.data",
+      "strata-02.gestures.data", "strata-02.sequences.data", "performance_active.data" }) do
+    device.file(data .. name)
+  end
+  local out = device.root .. "/pulled"
+  local output, status = device.run({ HOST, "pull", "2", out })
+  assert_equal(status, 0, output)
+  assert_true(output:find("no samples.data", 1, true) ~= nil and output:find("no buffers.data", 1, true) ~= nil,
+    "says which it did not find: " .. output)
+  assert_true(exists(out .. "/data/strata-02.pset") and exists(out .. "/data/performance_active.data"))
+  assert_true(not exists(out .. "/data/samples.data"), "none made up")
+  -- a required file missing still fails
+  os.remove(device.home .. "/" .. data .. "strata-02.macros.data")
+  output, status = device.run({ HOST, "pull", "2", device.root .. "/pulled-2" })
+  assert_true(status ~= 0 and output:find("strata-02.macros.data", 1, true) ~= nil, "a side file is needed: " .. output)
+end)
+
 test("pull refuses a buffer line outside the factory audio, copying no audio", function()
   local device = fake_device()
   local data = "dust/data/strata/"
@@ -484,6 +522,76 @@ test("pull refuses a buffer line outside the factory audio, copying no audio", f
   for _, line in ipairs(device.calls()) do
     assert_true(not line:find("dust/audio", 1, true), "no audio copied: " .. line)
   end
+end)
+
+---------------------------------------------------------------------------
+-- #1276's WAVs (take-saves)
+---------------------------------------------------------------------------
+
+-- save_latency.lua's saves land in a folder of its own, which take-saves
+-- copies to the workstation and empties file by file (#1363)
+local SAVES = "dust/audio/strata/save-latency/"
+
+test("take-saves copies the measurement's WAVs and removes exactly those, by name", function()
+  local device = fake_device()
+  device.file(SAVES .. "20261201-101500-buf1.wav", "one")
+  device.file(SAVES .. "20261201-101500-buf2.wav", "two")
+  device.file("dust/audio/strata/20261201-090000-buf1.wav", "the player's save")
+  local out = device.root .. "/saves"
+  local output, status = device.run({ HOST, "take-saves", out })
+  assert_equal(status, 0, output)
+  assert_equal(file_text(out .. "/20261201-101500-buf1.wav"), "one")
+  assert_equal(file_text(out .. "/20261201-101500-buf2.wav"), "two")
+  assert_true(output:find(out, 1, true) ~= nil, "the copy's path printed: " .. output)
+  assert_true(not device.has(SAVES), "the measurement's folder is gone")
+  assert_equal(device.text("dust/audio/strata/20261201-090000-buf1.wav"), "the player's save", "the player's audio stays")
+  -- no mirror (mirror's rsync runs with -rlpt), and each removal a single file's
+  for _, line in ipairs(device.calls()) do
+    assert_true(not (line:match("^rsync ") and line:find("[-rlpt]", 1, true)), "no mirror: " .. line)
+    for flag in line:gmatch("rm (%S+)") do assert_equal(flag, "-f", "a file's removal: " .. line) end
+  end
+  output, status = device.run({ HOST, "take-saves", device.root .. "/saves-2" })
+  assert_true(status ~= 0 and output:find("no WAV", 1, true) ~= nil, "nothing to take: " .. output)
+  output, status = device.run({ HOST, "take-saves", out })
+  assert_true(status ~= 0 and output:find("already there", 1, true) ~= nil, "a copy is never overwritten: " .. output)
+end)
+
+test("take-saves removes nothing while a save is written or when its copy fails", function()
+  local device = fake_device()
+  device.file(SAVES .. "20261201-101500-buf1.wav", "one")
+  device.file(SAVES .. "20261201-101500-buf2.wav.3-1.part", "being written")
+  local output, status = device.run({ HOST, "take-saves", device.root .. "/saves" })
+  assert_true(status ~= 0 and output:find("20261201-101500-buf2.wav.3-1.part", 1, true) ~= nil, "refused: " .. output)
+  assert_equal(device.text(SAVES .. "20261201-101500-buf1.wav"), "one", "nothing removed")
+  os.remove(device.home .. "/" .. SAVES .. "20261201-101500-buf2.wav.3-1.part")
+  device.rsync_fails_on("save-latency")
+  output, status = device.run({ HOST, "take-saves", device.root .. "/saves-failed" })
+  assert_true(status ~= 0 and output:find("nothing was removed", 1, true) ~= nil, "a failed copy: " .. output)
+  assert_equal(device.text(SAVES .. "20261201-101500-buf1.wav"), "one", "nothing removed")
+end)
+
+-- save_latency.lua on the stubs: its saves go to the folder take-saves
+-- empties, and the save name rule is the script's own again after it
+test("save_latency saves into dust/audio/strata/save-latency/ and puts the save name back", function()
+  local context = load_strata(); finish_startup(context)
+  load_buffer(1, context.audio_dir .. "sample.wav")
+  context.polls.fire("bufferState", context.polls.buffer_state_value(1, 1, 4))
+  local normal = buffer_save_path(1)
+  local env = setmetatable({
+    print = function() end,
+    osc = { send = function() end },
+    _norns = { audio_get_xrun_count = function() return 0 end },
+    clock = { run = function(fn) return fn() end, sleep = function() error("stopped here") end },
+  }, { __index = _G })
+  local trial = assert(loadfile(h.repo_root .. "/test/hardware/save_latency.lua", "t", env))()
+  pcall(trial, 1)
+  local saves = context.calls_named("saveBufferRequest")
+  assert_equal(#saves, 1)
+  local folder = _path.audio .. "strata/save-latency/"
+  assert_equal(saves[1].args[2]:sub(1, #folder), folder, "the save went to the measurement's folder: " .. saves[1].args[2])
+  assert_true(saves[1].args[2]:match("/%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d%-buf1%.wav$") ~= nil,
+    "under the name the script gives it: " .. saves[1].args[2])
+  assert_equal(buffer_save_path(1):match("^(.*/)"), normal:match("^(.*/)"), "the next save goes where it always did")
 end)
 
 ---------------------------------------------------------------------------
@@ -513,6 +621,51 @@ test("set-aside ends the running script through the REPL before it renames the f
   assert_true(clear ~= nil and rename ~= nil and clear < rename,
     "the clear is sent and answered before the rename: " .. table.concat(device.calls(), "\n"))
   assert_true(device.calls()[clear]:find("[5555]", 1, true) ~= nil, "to matron")
+end)
+
+-- matron's clear frees the engine asynchronously in sclang (#1363): the
+-- rename waits for sclang's Crone.engine to be nil and for no engine write
+-- (a .part) left in the data folder
+test("set-aside waits for the engine to free and for its writes to end before the rename", function()
+  local device = fake_device()
+  device.file("dust/data/strata/strata-01.pset", "mine")
+  local output, status = device.run({ HOST, "set-aside" })
+  assert_equal(status, 0, output)
+  local clear, engine, rename = device.first_call(CLEAR), device.first_call("[5556]"), device.first_call("mv --")
+  assert_true(clear ~= nil and engine ~= nil and rename ~= nil and clear < engine and engine < rename,
+    "the clear, then sclang asked, then the rename: " .. table.concat(device.calls(), "\n"))
+  assert_true(device.calls()[engine]:find("Crone.engine.isNil", 1, true) ~= nil, device.calls()[engine])
+end)
+
+test("set-aside refuses, touching nothing, while the engine is not freed", function()
+  for _, answer in ipairs({ "strata-device: engine=false\n", "" }) do
+    local device = fake_device()
+    device.file("dust/data/strata/strata-01.pset", "mine")
+    device.repl_sc(answer)
+    local output, status = device.run({ HOST, "set-aside" })
+    assert_true(status ~= 0 and output:find("engine", 1, true) ~= nil and output:find("nothing was touched", 1, true) ~= nil,
+      "refused: " .. output)
+    assert_true(device.first_call("mv --") == nil and device.has("dust/data/strata/strata-01.pset"), "no rename")
+    assert_true(device.first_call("sleep ") ~= nil, "it waited between the questions")
+  end
+end)
+
+test("set-aside waits out an engine write's .part, and refuses one that stays", function()
+  local device = fake_device()
+  device.file("dust/data/strata/strata-01.pset", "mine")
+  device.file("dust/data/strata/buf1.peaks.7-3.part", "in flight")
+  -- the mover renames it after the first look
+  device.before_remote({ 'case $1 in *".part"*) if [ -f looked ]; then mv dust/data/strata/buf1.peaks.7-3.part dust/data/strata/buf1.peaks; fi; : > looked ;; esac' })
+  local output, status = device.run({ HOST, "set-aside" })
+  assert_equal(status, 0, output)
+  assert_equal(device.text("dust/data/strata-kept-" .. today() .. "/buf1.peaks"), "in flight", "renamed before the move")
+  local stuck = fake_device()
+  stuck.file("dust/data/strata/strata-01.pset", "mine")
+  stuck.file("dust/data/strata/buf2.peaks.9-1.part", "left")
+  output, status = stuck.run({ HOST, "set-aside" })
+  assert_true(status ~= 0 and output:find("buf2.peaks.9-1.part", 1, true) ~= nil, "names the .part: " .. output)
+  assert_true(output:find("rm -- 'dust/data/strata/buf2.peaks.9-1.part'", 1, true) ~= nil, "says how to remove it: " .. output)
+  assert_true(stuck.first_call("mv --") == nil and stuck.has("dust/data/strata/buf2.peaks.9-1.part"), "nothing touched")
 end)
 
 test("set-aside and restore refuse, touching nothing, when the REPL does not answer", function()
@@ -556,6 +709,33 @@ test("restore refuses, listing the files, when the first run's folder holds a PS
   end
   assert_equal(device.text("dust/data/strata/strata-02.pset"), "saved during the check", "nothing removed")
   assert_equal(device.text("dust/data/strata-kept-" .. today() .. "/strata-01.pset"), "mine", "the kept folder stays")
+end)
+
+-- What restore says to do about entries no first run writes (#1363):
+-- today's leftovers of the session it knows are removed by hand; anything
+-- else is copied off first; an earlier day's may be the player's own
+test("restore's refusal says what to remove by hand and what to copy off first", function()
+  local device = fake_device()
+  device.file("dust/data/strata-kept-" .. today() .. "/strata-01.pset", "mine")
+  for _, name in ipairs({ "scenes.data", "strata-97.pset", "strata-97.scenes.data", "buf1.peaks.4-2.part",
+      "strata-02.pset" }) do
+    device.file("dust/data/strata/" .. name)
+  end
+  local output, status = device.run({ HOST, "restore" })
+  assert_true(status ~= 0, output)
+  for _, name in ipairs({ "strata-97.pset", "strata-97.scenes.data", "buf1.peaks.4-2.part" }) do
+    assert_true(output:find("ssh we@" .. HOST .. " \"rm -- 'dust/data/strata/" .. name .. "'\"", 1, true) ~= nil,
+      "how to remove " .. name .. ": " .. output)
+  end
+  assert_true(output:find("rm -- 'dust/data/strata/strata-02.pset'", 1, true) == nil, "no removal of a PSET it does not know")
+  assert_true(output:find("copy each off", 1, true) ~= nil and output:find("strata-02.pset", 1, true) ~= nil, output)
+  assert_equal(device.text("dust/data/strata/strata-97.pset"), "dust/data/strata/strata-97.pset", "nothing removed")
+  local earlier = fake_device()
+  earlier.file("dust/data/strata-kept-2026-11-30/strata-01.pset", "older")
+  earlier.file("dust/data/strata/strata-97.pset")
+  output, status = earlier.run({ HOST, "restore", "--kept", "2026-11-30" })
+  assert_true(status ~= 0 and output:find("may be the player's own", 1, true) ~= nil, output)
+  assert_true(output:find("rm --", 1, true) == nil, "no removal suggested beside the player's data: " .. output)
 end)
 
 -- Every failure after the first change names the kept folder and says to
@@ -618,6 +798,19 @@ test("restore says so when the rename back fails after the delete", function()
   assert_true(status ~= 0, output)
   assert_true(says_kept(output, kept), "names the kept folder and says to run restore again: " .. output)
   assert_equal(device.text(kept .. "/strata-01.pset"), "mine", "the kept folder stays")
+end)
+
+test("restore says it is done when the rename back went through but its reply was lost (#1363)", function()
+  local device = fake_device()
+  local kept = "dust/data/strata-kept-" .. today()
+  device.file(kept .. "/strata-01.pset", "mine")
+  device.file("dust/data/strata/scenes.data", "first run")
+  device.ssh_reply_lost_on("mv --")
+  local output, status = device.run({ HOST, "restore" })
+  assert_equal(status, 0, output)
+  assert_true(output:find("renamed back", 1, true) ~= nil and output:find("run restore again", 1, true) == nil,
+    "says it is done: " .. output)
+  assert_equal(device.text("dust/data/strata/strata-01.pset"), "mine")
 end)
 
 test("restore refuses a kept folder from an earlier day unless --kept names it", function()
@@ -863,13 +1056,17 @@ test("restore refuses when nothing was set aside", function()
   assert_equal(device.text("dust/data/strata/scenes.data"), "mine")
 end)
 
--- The list is not written from memory: a first run on the stubs (the
--- fixture's set, dusk, is its first run), a minute of it and its cleanup,
--- then restore over the folder it wrote
+-- The list is not written from memory: a first run on the stubs, a minute
+-- of it and its cleanup, then restore over the folder it wrote. The first
+-- run is the shipped one (the repository's factory/, its index's first-run
+-- set) once factory/ is there, and the fixture's (dusk) until then (#1363)
 test("restore's list holds every file a first run on the stubs writes", function()
   local script_dir = data_root .. "device-first-run-script/"
   mkdir(script_dir .. "factory")
-  os.execute("cp -R " .. shell_quote(h.repo_root .. "/test/fixtures/factory/") .. ". " .. shell_quote(script_dir .. "factory/"))
+  local shipped = exists(h.repo_root .. "/factory/index.data")
+  local sets = h.repo_root .. (shipped and "/factory/" or "/test/fixtures/factory/")
+  os.execute("cp -R " .. shell_quote(sets) .. ". " .. shell_quote(script_dir .. "factory/"))
+  assert_true(exists(script_dir .. "factory/index.data"), "the first run's sets from " .. sets)
   h.write_performance_active({ tier = "standard", buffer_seconds = 16, max_grains = 128, history_seconds = 4,
     reason = "test" })
   local context = load_strata({ script_dir = script_dir })
@@ -958,14 +1155,18 @@ mask = read(4)
 payload = bytes(b ^ mask[i % 4] for i, b in enumerate(read(length)))
 with open(payload_file, "wb") as f:
     f.write(payload)
-reply = ("received %d bytes\n" % len(payload)).encode()
-conn.sendall(bytes([0x81, len(reply)]) + reply)
+# the reply: the frames argv[3] lists (JSON), else one frame of the size
+import json
+frames = json.loads(sys.argv[3]) if len(sys.argv) > 3 else ["received %d bytes\n" % len(payload)]
+for frame in frames:
+    data = frame.encode()
+    conn.sendall(bytes([0x81, len(data)]) + data)
 conn.close()
 ]]
 
 -- repl.py run against SERVER with these arguments after the host and
 -- port; returns its output and exit status, and the payload SERVER kept
-local function run_repl(name, args)
+local function run_repl(name, args, frames)
   local folder = data_root .. "repl-" .. name
   mkdir(folder)
   write_text(folder .. "/server.py", SERVER)
@@ -974,7 +1175,7 @@ local function run_repl(name, args)
   local words = {}
   for i, word in ipairs(args) do words[i] = shell_quote(word) end
   local output = command_output("( " .. shell_quote(python) .. " -I " .. shell_quote(folder .. "/server.py") .. " "
-    .. shell_quote(port_file) .. " " .. shell_quote(payload_file) .. " > " .. shell_quote(folder .. "/server.log") .. " 2>&1 & "
+    .. shell_quote(port_file) .. " " .. shell_quote(payload_file) .. " " .. (frames and shell_quote(frames) or "") .. " > " .. shell_quote(folder .. "/server.log") .. " 2>&1 & "
     .. "n=0; while [ ! -s " .. shell_quote(port_file) .. " ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done; "
     .. shell_quote(python) .. " -I " .. shell_quote(REPL) .. " 127.0.0.1 \"$(cat " .. shell_quote(port_file) .. ")\" "
     .. table.concat(words, " ") .. " 2>&1; echo \"exit=$?\"; wait )")
@@ -1002,6 +1203,18 @@ test("repl.py --until stops at the line it names, and exits 3 when it never come
   output, status, _, log = run_repl("until-missed", { "lua", "--wait", "2", "--until", "strata-device: script=",
     "--text=x" })
   assert_equal(status, 3, "no such line: " .. output .. log)
+end)
+
+-- matron's answer can come in two frames, split inside its line: --until
+-- waits for the line's end (#1363)
+test("repl.py --until waits for the whole line when a frame ends inside it", function()
+  local output, status, _, log = run_repl("until-split", { "lua", "--wait", "10", "--until", "strata-device: script=",
+    "--text=x" }, '["# script clear\\nstrata-device: script=", "none\\n"]')
+  assert_equal(status, 0, output .. log)
+  assert_true(output:find("strata-device: script=none", 1, true) ~= nil, "the whole line: " .. output .. log)
+  output, status, _, log = run_repl("until-unended", { "lua", "--wait", "2", "--until", "strata-device: script=",
+    "--text=x" }, '["strata-device: script=no"]')
+  assert_equal(status, 3, "a line that never ends is no answer: " .. output .. log)
 end)
 
 -- matron's REPL reads a line at a time (RX_BUF_LEN, 4096 bytes) and runs
@@ -1061,16 +1274,37 @@ test("preset_reload refuses unless the data folder is set aside, and runs when i
   assert_true(not ok and tostring(why):find("device.sh set-aside", 1, true) ~= nil, "refused: " .. tostring(why))
   assert_true(S.scenes[3].populated, "the live scenes are left alone")
   assert_true(not exists(norns.state.data .. "strata-97.pset"), "nothing written")
-  mkdir(context.data_dir .. "strata-kept-2026-11-30")
+  mkdir(context.data_dir .. "strata-kept-" .. today())
   trial(0)
   context.clock.run_for(30)
   assert_true((lines[#lines] or ""):match("^preset reload scenes=0 ") ~= nil, "the guard passes: " .. table.concat(lines, "\n"))
 end)
 
+-- An earlier day's kept folder sits beside the player's own live data
+-- (#1363): refused; yesterday's passes, since set-aside names the folder by
+-- the workstation's date and the norns may keep another time zone's
+test("preset_reload refuses a kept folder from an earlier day", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  S.lib.scenes.save(3)
+  local trial, lines = reload_trial(context)
+  local week_ago = os.date("%Y-%m-%d", os.time() - 7 * 86400)
+  mkdir(context.data_dir .. "strata-kept-" .. week_ago)
+  local ok, why = pcall(trial, 0)
+  assert_true(not ok and tostring(why):find("strata-kept-" .. week_ago, 1, true) ~= nil
+    and tostring(why):find("earlier day", 1, true) ~= nil, "refused: " .. tostring(why))
+  assert_true(S.scenes[3].populated, "the live scenes are left alone")
+  os.execute("rmdir " .. shell_quote(context.data_dir .. "strata-kept-" .. week_ago))
+  mkdir(context.data_dir .. "strata-kept-" .. os.date("%Y-%m-%d", os.time() - 86400))
+  trial(0)
+  context.clock.run_for(30)
+  assert_true((lines[#lines] or ""):match("^preset reload scenes=0 ") ~= nil, "yesterday's passes: " .. table.concat(lines, "\n"))
+end)
+
 test("preset_reload refuses when PSET 98 exists, and removes its own files after a run", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
-  mkdir(context.data_dir .. "strata-kept-2026-11-30")
+  mkdir(context.data_dir .. "strata-kept-" .. today())
   S.lib.scenes.save(3)  -- live scenes no PSET holds: never kept as a .bak, they are the first run's
   local pset_last = norns.state.data .. "pset-last.txt"
   write_text(pset_last, "3\n")

@@ -4,7 +4,10 @@
 -- params and sixteen scenes, so it runs only inside the set-aside window
 -- (tools/factory/device.sh set-aside, which keeps the player's data folder
 -- as data/strata-kept-<date>; restore after): with no strata-kept-* folder
--- beside the data folder it refuses. Run from matron's REPL with Strata
+-- of today (or the day before or after: set-aside names it by the
+-- workstation's date, and the norns may keep another time zone's) beside
+-- the data folder it refuses, since an earlier day's sits beside the
+-- player's own live data. Run from matron's REPL with Strata
 -- loaded, a fresh matron for each bank and revision:
 --   reload = dofile(_path.code .. "strata/test/hardware/preset_reload.lua"); reload(16)
 -- or, on a revision without this file, from a workstation:
@@ -24,7 +27,9 @@ local RELOAD = {
   side_suffixes = {".scenes.data", ".macros.data", ".matrix.data", ".gestures.data", ".sequences.data"},
   status = "/proc/self/status",  -- matron's own: VmHWM, its peak resident memory
   hook = "scenes",
-  kept = "^strata%-kept%-%d%d%d%d%-%d%d%-%d%d/?$",  -- device.sh set-aside's folder, beside the data folder
+  kept = "^strata%-kept%-(%d%d%d%d)%-(%d%d)%-(%d%d)/?$",  -- device.sh set-aside's folder, beside the data folder
+  kept_days = 1,  -- how many days from the norns' date its date may be (time zones)
+  day_seconds = 86400,
   pset_last = "pset-last.txt",  -- norns' last used PSET, in the data folder
 }
 
@@ -40,9 +45,24 @@ return function(scenes)
     index = index + 1
   end
   assert(S and S.lib and S.lib.scenes, "load Strata first")
-  local set_aside = false
+  local set_aside, earlier = false, nil
+  local today = os.date("*t")
+  local noon = os.time({year = today.year, month = today.month, day = today.day, hour = 12})
   for _, entry in ipairs(util.scandir(_path.data)) do
-    if entry:match(RELOAD.kept) then set_aside = true end
+    local year, month, day = entry:match(RELOAD.kept)
+    if year then
+      local kept = os.time({year = tonumber(year), month = tonumber(month), day = tonumber(day), hour = 12})
+      -- whole days apart, rounded (a daylight saving change moves noon an hour)
+      if math.abs(math.floor((kept - noon) / RELOAD.day_seconds + 0.5)) <= RELOAD.kept_days then
+        set_aside = true
+      else
+        earlier = entry
+      end
+    end
+  end
+  if not set_aside and earlier then
+    error("the kept folder " .. earlier .. " is from an earlier day, so the data folder may be the player's own:"
+      .. " restore it (tools/factory/device.sh restore --kept <date>), then set-aside again")
   end
   if not set_aside then
     error("the data folder is not set aside: run tools/factory/device.sh set-aside first (no strata-kept-* in "
