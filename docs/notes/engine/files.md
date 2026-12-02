@@ -15,6 +15,7 @@
 - A write's routine runs inside `try`: an sclang error in it is posted as `strata: cannot write <path> (<error class>)` (never with the word the engine check fails on), closes every sound file the interleave opened (each close in its own `try`), deletes its temporary and `.part` files and, if it is still the newest write, removes its `writeGenerations` entry and reports failed. A folder at the path fails the write before the rename (`mv -f` would move the file into it).
 - The engine check never writes into `~/dust`: it points `scratchDir` at a temporary directory.
 - A chunk loop in a routine (the interleave, a long file's decode check) waits through `yieldToCommands`, never a plain `wait`: a routine whose chunks outlast its waits falls behind its logical time, and SystemClock then runs it again at once without releasing sclang's lock, so every OSC message (matron's commands) waits until the loop ends.
+- **A save's sync after the server's temporary writes is bounded** (`strataSync`, #1352; `fileSyncSeconds`): a give-up fails the write through its report (`bufferSaveResult`, a scratch take's `takeWriteFailed`), never interleaves temporaries that may be half written ([lifecycle.md](lifecycle.md), Bounded waits for a server reply).
 
 ## File writes
 
