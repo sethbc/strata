@@ -1110,17 +1110,19 @@ var sweepBookkeeping = { arg area;
 // zeroing, and one of their frees, each sent again whole; and a group
 // holding a command that is not safe to send twice, which fails, naming its
 // stage, and is never acknowledged. And a group whose first reply is only
-// late, not lost (each bundle queued behind a slow /b_gen on a large
-// buffer, the retry 0.2 s after the send): its second copy goes out all
-// the same, and when the first copy's /synced left scsynth before that
-// copy arrived (sclang slow to read it), the second copy's /b_alloc would
-// still be running at the next step, a zeroed buffer swapped in under a
-// probe. So the group is done only once one more /sync, sent after the
-// second copy, is answered: scsynth answers it only after every command
-// that arrived before it
+// late, not lost (the check holds every /synced of the group's /sync back
+// in sclang's receive function, as the performance area's sync check
+// withholds one, and hands them on only once the second copy has gone out,
+// the retry 0.2 s after the send: late by construction, whatever the
+// machine's speed): its second copy goes out, and when the first copy's
+// /synced left scsynth before that copy arrived (sclang slow to read it),
+// the second copy's /b_alloc would still be running at the next step, a
+// zeroed buffer swapped in under a probe. So the group is done only once
+// one more /sync, sent after the second copy, is answered: scsynth answers
+// it only after every command that arrived before it
 var checkPacedGroups = {
     var real = server.addr, dropped = 0, bus = Bus.control(server, 1), buffer, bufnum, messages, answered, lost, frames, before;
-    var sends = List.new, big, held, later;
+    var sends = List.new, held, later, dispatcher = OSCFunc.defaultDispatcher, mark, groupSync, kept = List.new, released = false, start;
     var losingFirst = { arg body;
         dropped = 0;
         server.addr = (addr: real.addr, port: real.port, hostname: real.hostname, socket: real.socket, isLocal: real.isLocal,
@@ -1131,15 +1133,30 @@ var checkPacedGroups = {
             sendRaw: { arg self, raw; real.sendRaw(raw) });
         body.protect({ server.addr = real });
     };
-    // each bundle queued behind a slow /b_gen on `big`, so its /synced comes
-    // late; sends records what goes out: \bundle, or a lone message's path
-    var slowingEach = { arg body;
+    // every /synced of the first /sync above `mark` (the group's own:
+    // awaitSync takes the next UniqueID) kept back until the second copy
+    // has gone out, then handed on together (one that comes later passes
+    // at once); any other reply passes (`real`: server.addr is the
+    // stand-in while the group runs). A retry that never sends the second
+    // copy never hears a reply: the group gives up after 5 s and fails
+    var lateReplies = { arg msg, time, addr, port;
+        if ((addr == real) and: { released.not } and: { msg[0] == '/synced' } and: { msg[1] > mark }
+            and: { groupSync.isNil or: { msg[1] == groupSync } }) {
+            groupSync = msg[1];
+            kept.add([msg, time, addr, port]);
+        } { dispatcher.value(msg, time, addr, port) }
+    };
+    var handOn = { released = true; kept.do({ arg each; dispatcher.value(*each) }); kept.clear; nil };
+    // sends records what goes out: \bundle, or a lone message's path; the
+    // kept replies handed on just after the second bundle
+    var recordingSends = { arg body;
         sends.clear;
         server.addr = (addr: real.addr, port: real.port, hostname: real.hostname, socket: real.socket, isLocal: real.isLocal,
             hasBundle: false,
             sendMsg: { arg self ... msg; sends.add(msg[0].asSymbol); real.sendMsg(*msg) },
             sendBundle: { arg self, time ... msgs;
-                sends.add(\bundle); real.sendMsg('/b_gen', big.bufnum, "sine1", 0, 1, 1, 1, 1, 1, 1); real.sendBundle(time, *msgs) },
+                sends.add(\bundle); real.sendBundle(time, *msgs);
+                if (sends.occurrencesOf(\bundle) == 2) { SystemClock.sched(0, handOn) } },
             sendClumpedBundles: { arg self, time ... msgs; real.sendClumpedBundles(time, *msgs) },
             sendRaw: { arg self, raw; real.sendRaw(raw) });
         body.protect({ server.addr = real });
@@ -1178,20 +1195,21 @@ var checkPacedGroups = {
         and: { lost.contains("paced groups: a group that is not safe to send twice") } and: { lost.contains("/g_new") },
         "paced groups: a group whose commands are not safe to send twice, its bundle lost, fails with a line naming its stage and is never acknowledged (#1373; bundles lost %, acknowledged %, %)".format(
             dropped, answered, lost));
-    big = Buffer.alloc(server, 12500000, 1); buffer = Buffer.alloc(server, 64, 1); bufnum = buffer.bufnum;
-    awaitSync.("paced groups: a large buffer and a group's buffer allocated");
+    buffer = Buffer.alloc(server, 64, 1); bufnum = buffer.bufnum;
+    awaitSync.("paced groups: a group's buffer allocated");
     messages = [['/b_alloc', bufnum, 64, 1]];
-    lost = nil; held = retrySeconds; retrySeconds = 0.2;
+    lost = nil; held = retrySeconds; retrySeconds = 0.2; mark = UniqueID.id; start = Main.elapsedTime;
+    thisProcess.replaceOSCRecvFunc(dispatcher, lateReplies);
     protect {
-        slowingEach.({ answered = pacedGroup.("paced groups: a group whose first reply is late", messages, { arg line; lost = line }) });
-    } { retrySeconds = held };
+        recordingSends.({ answered = pacedGroup.("paced groups: a group whose first reply is late", messages, { arg line; lost = line }) });
+    } { thisProcess.replaceOSCRecvFunc(lateReplies, dispatcher); retrySeconds = held; released = true; kept.clear };
     // what went out after the second copy, before the group was done
     later = sends.copyRange((sends.indexOf(\bundle) ? 0) + 1, sends.size - 1);
     later = later.copyRange((later.indexOf(\bundle) ? (later.size - 1)) + 1, later.size - 1);
     check.((sends.occurrencesOf(\bundle) == 2) and: { answered == true } and: { lost.isNil } and: { later.includes('/sync') },
-        "paced groups: a group whose first reply is late is sent again, and is done only once a /sync sent after its second copy is answered (#1373; sent %, acknowledged %, %)".format(
-            sends.asArray, answered, lost));
-    buffer.free; big.free;
+        "paced groups: a group whose first reply is late is sent again, and is done only once a /sync sent after its second copy is answered (#1373; sent %, acknowledged %, %; done after % s, its first reply held until the second copy went out)".format(
+            sends.asArray, answered, lost, (Main.elapsedTime - start).round(0.01)));
+    buffer.free;
     awaitSync.("paced groups: the check's buffers freed");
     bus.free;
 };
