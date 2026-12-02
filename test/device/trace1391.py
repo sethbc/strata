@@ -20,6 +20,10 @@ import norns
 SECTION = "1391"
 SCLANG_PORT, SERVER_PORT, MATRON_PORT = 57120, 57110, 8888
 WINDOW_S = 0.02  # the gate's window (ENGINE_GATE.window_seconds)
+# scsynth's command numbers (SuperCollider's SC_OSC_Commands.h) sclang sends
+# in place of an address
+SERVER_COMMANDS = {9: "/s_new", 11: "/n_free", 12: "/n_run", 15: "/n_set", 18: "/n_before", 19: "/n_after",
+                   21: "/g_new", 22: "/g_head", 23: "/g_tail", 52: "/sync", 58: "/error", 62: "/n_order"}
 
 
 # ------------------------------------------------------------ reading a trace
@@ -40,7 +44,11 @@ def osc_message(data):
                 out.append(osc_message(data[at + 4:at + 4 + size]))
                 at += 4 + size
             return "#bundle", out
-        path, at = _string(data, 0)
+        if len(data) >= 8 and data[:3] == b"\0\0\0" and data[3] in SERVER_COMMANDS:
+            # a server command sent by its number (sclang's Synth.newMsg is [9, ...])
+            path, at = SERVER_COMMANDS[data[3]], 4
+        else:
+            path, at = _string(data, 0)
         if not path.startswith("/"):
             return None, []
     except (ValueError, struct.error):
