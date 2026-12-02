@@ -1099,7 +1099,7 @@ test("with ALT on a delay or reverb row the hint is K2:rand K3:freeze E3:fine, o
   key(2, 1); context.clock.run_for(S.constants.ALT_HOLD_SECONDS)
   local widest = shown_hint(context)
   assert_equal(widest, "K2:cancel K3:unfreeze E3:fine", "the widest ALT hint")
-  assert_equal(screen.text_extents(widest), 122, "measures 122 px")
+  assert_equal(screen.text_extents(widest), 121, "measures 121 px of ink (#1377)")
   assert_screen_layout(context, "FX ALT on a frozen delay row")
   key(2, 0)
   -- a reverb not offered (the standard tier): no K3

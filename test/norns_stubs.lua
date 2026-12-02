@@ -2594,16 +2594,42 @@ local GLYPH_ADVANCES = {
 -- never passes a string norns draws wider ("●" is 6 px in norns.ttf)
 local OTHER_GLYPH_ADVANCE = 6
 
--- The width norns' font draws `text` in: the sum of its glyphs' advances
--- (GLYPH_ADVANCES; the font has no kerning). The stub's
--- screen.text_extents and the layout tests both use it. It counts UTF-8
--- characters, not bytes, so a multi-byte glyph such as "●" is one.
+-- The width norns' font advances `text` by: the sum of its glyphs'
+-- advances (GLYPH_ADVANCES; the font has no kerning), each glyph's ink and
+-- the blank column after it. The layout tests' box for a text (its ink
+-- and one blank column, so two boxes that touch leave a pixel between
+-- the inks). It counts UTF-8 characters, not bytes, so a multi-byte glyph
+-- such as "●" is one.
 function stubs.text_width(text)
   local width = 0
   for char in text:gmatch("[^\128-\191][\128-\191]*") do
     width = width + (#char == 1 and GLYPH_ADVANCES[char:byte() - 31] or OTHER_GLYPH_ADVANCE)
   end
   return width
+end
+
+-- What a norns' screen.text_extents returns for `text` (#1377): cairo's
+-- ink width (matron's screen_text_extents passes cairo_text_extents'
+-- width), from the first glyph with ink to the last one's ink, so the
+-- last glyph's blank column and any space at either end count nothing.
+-- Every glyph of norns.ttf at 8 px starts its ink at its origin and ends
+-- it one column before its advance (test/fixtures/device-screen.lua).
+function stubs.ink_width(text)
+  local inked = text:match("^ *(.-) *$")
+  if inked == "" then return 0 end
+  return stubs.text_width(inked) - 1
+end
+
+-- Where a norns starts drawing an entry the stub recorded ({text, x,
+-- align}): matron's screen_text_right moves left by the ink width, and
+-- screen_text_center by half of it, before cairo_show_text, which places
+-- each glyph at its origin rounded half up (cairo's _cairo_lround). A
+-- leading space is not in the ink width, so a right-aligned text that
+-- starts with one reaches past x.
+function stubs.text_left(entry)
+  if entry.align == "right" then return entry.x - stubs.ink_width(entry.text) end
+  if entry.align == "center" then return math.floor(entry.x - stubs.ink_width(entry.text) / 2 + 0.5) end
+  return entry.x
 end
 
 local function make_screen()
@@ -2630,8 +2656,9 @@ local function make_screen()
   function screen.text(str) record_text(str, "left", "screen_text") end
   function screen.text_right(str) record_text(str, "right", "screen_text_right") end
   function screen.text_center(str) record_text(str, "center", "screen_text_center") end
-  -- lua/core/screen.lua: text_extents(str) returns width, height
-  function screen.text_extents(str) return stubs.text_width(check_string(str, 1, "screen_text_extents")), 8 end
+  -- lua/core/screen.lua: text_extents(str) returns width, height; the
+  -- width is a norns' ink width (stubs.ink_width, #1377)
+  function screen.text_extents(str) return stubs.ink_width(check_string(str, 1, "screen_text_extents")), 8 end
   -- lines and rectangles are recorded too (from/to points, x/y/w/h), so
   -- tests can check that drawings stay in their area. screen.fill() marks
   -- the ones drawn since the last fill or stroke `filled = true`,

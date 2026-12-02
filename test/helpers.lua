@@ -1462,11 +1462,13 @@ end
 
 local text_width = stubs.text_width
 
+-- A drawn text's box: from where a norns starts it (stubs.text_left: a
+-- right-aligned or centered text moves by its ink width, #1377) for its
+-- advances (its ink and one blank column), so two boxes that touch leave
+-- a pixel between their inks; a trailing space draws nothing and has none
 local function text_span(entry)
-  local width = text_width(entry.text)
-  if entry.align == "right" then return entry.x - width, entry.x end
-  if entry.align == "center" then return entry.x - width / 2, entry.x + width / 2 end
-  return entry.x, entry.x + width
+  local left = stubs.text_left(entry)
+  return left, left + text_width((entry.text:gsub(" +$", "")))
 end
 
 -- The screen pages in E1 order (S.constants.UI_PAGES)
@@ -1533,7 +1535,8 @@ local function assert_screen_layout(context, where)
   local rows = {}
   for _, entry in ipairs(context.screen.texts) do
     local left, right = text_span(entry)
-    assert_true(left >= 0 and right <= 128 and entry.y <= 64,
+    -- the ink, the box less its blank column, stays on the screen (#1377)
+    assert_true(left >= 0 and right - 1 <= 128 and entry.y <= 64,
       string.format("'%s' at %d,%d leaves the screen (%s)", entry.text, entry.x, entry.y, where))
     rows[entry.y] = rows[entry.y] or {}
     for _, other in ipairs(rows[entry.y]) do

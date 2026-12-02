@@ -200,8 +200,50 @@ test("stub text widths are norns' font advances (#479)", function()
   for text, width in pairs(expected) do
     assert_equal(text_width(text), width, "'" .. text .. "'")
   end
-  assert_equal(screen.text_extents("40%"), 16, "screen.text_extents measures the same")
-  assert_equal(context.screen.text_extents("MAIN"), 20, "and for the capitals")
+  -- text_extents is the device's ink width, 1 px less (#1377)
+  assert_equal(screen.text_extents("40%"), 15, "screen.text_extents measures the ink, the advances less 1")
+  assert_equal(context.screen.text_extents("MAIN"), 19, "and for the capitals")
+end)
+
+-- What a norns measured (test/fixtures/device-screen.lua): text_extents is
+-- cairo's ink width, the advances' sum less the last glyph's trailing blank
+-- pixel, and a trailing space counts nothing; text_width stays the advance
+-- sum, the box the layout tests reason with (#1377)
+test("the screen stub's text_extents measures what a norns measures (#1377)", function()
+  load_strata()
+  local device = dofile(repo_root .. "/test/fixtures/device-screen.lua")
+  assert_equal(#device.glyphs, 95, "the fixture measures every printable ASCII glyph")
+  for index, measured in ipairs(device.glyphs) do
+    local glyph = string.char(31 + index)
+    assert_equal(screen.text_extents(glyph), measured[1], "'" .. glyph .. "' alone")
+    assert_equal(screen.text_extents(glyph .. glyph) - screen.text_extents(glyph), measured[2],
+      "'" .. glyph .. "' twice, less once")
+    assert_equal(screen.text_extents("|" .. glyph .. "|"), measured[3], "'" .. glyph .. "' between bars")
+    -- the advance the layout tests use is the device's: between bars it
+    -- adds its advance to the first bar's 2 and the last bar's ink, 1
+    assert_equal(text_width(glyph), measured[3] - 3, "'" .. glyph .. "''s advance")
+  end
+  for _, measured in ipairs(device.texts) do
+    assert_equal(screen.text_extents(measured[1]), measured[2], "'" .. measured[1] .. "'")
+  end
+  assert_equal(screen.text_extents("ab  "), screen.text_extents("ab"), "trailing spaces count nothing")
+  assert_equal(screen.text_extents(""), 0, "an empty text measures 0")
+  -- cairo's ink box skips a glyph with no ink at either end (a leading
+  -- space too: x_bearing holds it, and norns' text_right ignores that)
+  assert_equal(screen.text_extents("  ab"), screen.text_extents("ab"), "leading spaces count nothing either")
+  assert_equal(text_width("ab "), text_width("ab") + 4, "text_width keeps the space's advance")
+end)
+
+-- Where norns' text_right and text_center start a text (screen.cc: a move
+-- left by the ink width, or half of it, rounded as cairo places a glyph),
+-- and the box the layout tests take from it (#1377)
+test("the screen stub places aligned text where a norns does (#1377)", function()
+  load_strata()
+  local function entry(text, x, align) return {text = text, x = x, align = align} end
+  assert_equal(stubs.text_left(entry("synth", 127, "right")), 104, "right: x less the ink width")
+  assert_equal(stubs.text_left(entry("synth", 127, "left")), 127, "left: at x")
+  assert_equal(stubs.text_left(entry("MAIN", 64, "center")), 55, "center: half the ink, 9.5, rounded up")
+  assert_equal(stubs.text_left(entry(" ab", 20, "right")), 20 - 9, "a leading space is not in the move")
 end)
 
 test("stub params support option, group, trigger, binary, file and set_action", function()

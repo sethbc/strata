@@ -1,6 +1,6 @@
 -- lib/ui/text.lua
--- Text helpers for the screen pages: fit_text and printable are fields of
--- this module's table (S.lib.ui_text).
+-- Text helpers for the screen pages: fit_text, printable, glyph_gap and
+-- advance are fields of this module's table (S.lib.ui_text).
 
 return function(S)
   local M = {}
@@ -41,11 +41,14 @@ return function(S)
   M.printable = printable
 
   -- Cut text, a whole UTF-8 character at a time, until it fits max_width px.
-  -- It stops when a pass cuts nothing (only continuation bytes are left),
-  -- so a text it cannot shorten comes back as it is instead of looping
-  -- inside a draw (#514)
+  -- norns' text_extents is the text's ink (its glyphs' advances less the
+  -- last one's blank column; a trailing space counts nothing), so a text
+  -- fits while its ink is narrower than max_width: it ends at least a pixel
+  -- before max_width, the gap the layout means (#1377). It stops when a pass
+  -- cuts nothing (only continuation bytes are left), so a text it cannot
+  -- shorten comes back as it is instead of looping inside a draw (#514)
   local function fit_text(text, max_width)
-    while text ~= "" and screen.text_extents(text) > max_width do
+    while text ~= "" and screen.text_extents(text) >= max_width do
       local shorter = text:gsub("[^\128-\191][\128-\191]*$", "")
       if shorter == text then break end
       text = shorter
@@ -53,6 +56,20 @@ return function(S)
     return text
   end
   M.fit_text = fit_text
+
+  -- The blank pixel norns' font leaves between two glyphs, which
+  -- text_extents (the ink) leaves out: texts placed one after another by
+  -- their extents add it to read as one string (#1377)
+  M.glyph_gap = 1
+
+  -- How far a text moves the pen: where a text drawn after it starts to
+  -- read as one string with it. text_extents leaves out the last glyph's
+  -- blank column and any leading or trailing space, so a text is measured
+  -- between two bars, less the two bars measured alone (#1377)
+  function M.advance(text)
+    if text == "" then return 0 end
+    return screen.text_extents("|" .. text .. "|") - screen.text_extents("||")
+  end
 
   return M
 end

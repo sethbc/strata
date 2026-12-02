@@ -22,9 +22,9 @@ return function(S)
   -- moves as they come and go; "OFF [L] [T] [F]" fills it to x 127), the three fields on y 34/42/50 (the cursor, the
   -- label, the value right-aligned). The name gives way to the source:
   -- it is cut to end name_gap px before it. 3.4: the mark (~) follows the
-  -- name while the engine's modulation moves the voice, and the name is cut
-  -- by its width and mark_gap more, so the mark ends 2 px before the
-  -- source (y 26 is full). #1025: a field a step lock or a step's note
+  -- name, mark_gap px after its ink, while the engine's modulation moves
+  -- the voice, and the name is cut by its width and mark_gap more, so the
+  -- mark ends 2 px before the source (y 26 is full). #1025: a field a step lock or a step's note
   -- holds shows step_lock_tag in its label's place, at the field's level,
   -- and its value whole (the controller's ruling: beside the label and the
   -- tag, a freq from 100 Hz would lose its unit)
@@ -161,7 +161,8 @@ return function(S)
     screen.move(LAYOUT.left, LAYOUT.name_y)
     screen.text(name)
     if mark then
-      screen.move(LAYOUT.left + screen.text_extents(name), LAYOUT.name_y)
+      -- mark_gap px after the name's ink (text_extents is the ink, #1377)
+      screen.move(LAYOUT.left + screen.text_extents(name) + LAYOUT.mark_gap, LAYOUT.name_y)
       screen.text(mark)
     end
     screen.level(LAYOUT.dim)
