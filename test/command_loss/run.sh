@@ -39,10 +39,19 @@ if [ ! -f "$dir/factory/index.data" ]; then
 fi
 ( ulimit -v 4000000; GATE_WINDOW=${GATE_WINDOW:-100} lua test/command_loss/capture.lua "$dir" ) || exit 1
 
+# Stop the engine this run started, and only it (#1412: never a pattern
+# that matches another tree's or another port's run): its
+# run_engine_check.sh, whose TERM trap stops its sclang and the scsynth
+# that sclang booted; then wait for this port's scsynth to go
+engine_pid=
 stop_engine() {
-  for pid in $(pgrep -f "sclang .*command_loss/engine.scd"); do kill "$pid"; done
+  if [ -n "$engine_pid" ]; then
+    kill -TERM "$engine_pid" 2>/dev/null
+    wait "$engine_pid" 2>/dev/null
+    engine_pid=
+  fi
   i=0
-  while [ $i -lt 40 ] && pgrep -f "scsynth.*-u ${STRATA_SC_PORT:-57800}" > /dev/null; do sleep 0.5; i=$((i + 1)); done
+  while [ $i -lt 40 ] && pgrep -f "scsynth.*-u ${STRATA_SC_PORT:-57800}( |$)" > /dev/null; do sleep 0.5; i=$((i + 1)); done
 }
 
 # a fresh engine under the shim; $1 names its log, $2 (optional) the port
@@ -55,6 +64,7 @@ start_engine() {
     STRATA_LOSS_REPLY_PORT=${2:-} STRATA_ENGINE_CHECK_AREAS=voices \
     STRATA_ENGINE_CHECK_SCRIPT=$tree/test/command_loss/engine.scd ENGINE_CHECK_TIMEOUT=900 \
     test/run_engine_check.sh "$norns" > "$dir/engine-$1.log" 2>&1 &
+  engine_pid=$!
   i=0
   while [ $i -lt 90 ] && [ ! -f "$dir/ready.txt" ]; do sleep 1; i=$((i + 1)); done
   [ -f "$dir/ready.txt" ] || { echo "the engine did not start: $dir/engine-$1.log" >&2; stop_engine; exit 1; }
