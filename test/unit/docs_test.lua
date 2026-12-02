@@ -3551,6 +3551,29 @@ test("the engine check's default timeout is half as much again as a full run's a
   end
 end)
 
+-- #1376: the runner's notes give a table of its waits, a row for each
+-- waiting helper the runner defines (each named as the runner names it),
+-- and no line still says that every reply goes through awaitReply
+test("the runner's notes give a row for each of the runner's waits, as the runner defines them (#1376)", function()
+  local notes = read_repo_file("docs/notes/test-harness/engine-check-runner.md")
+  local runner = read_repo_file("test/engine_check.scd")
+  assert_true(notes:find("goes through `awaitReply`", 1, true) == nil, "no line says every reply goes through awaitReply")
+  local rows = {}
+  for first in notes:gmatch("\n%s*| ([^|\n]+) |") do rows[#rows + 1] = first end
+  local helpers = {}
+  for _, first in ipairs(rows) do
+    for name in first:gmatch("`([%a]+)[`%(]") do
+      if runner:find("[%s,]" .. name .. " = {") then helpers[name] = true end
+    end
+  end
+  for _, name in ipairs({ "awaitReply", "boundedReply", "teardownReply", "teardownSync", "awaitSync", "setupSync", "pacedGroup",
+      "measureWindows", "waitFor" }) do
+    assert_true(runner:find("[%s,]" .. name .. " = {") ~= nil, "the runner defines " .. name)
+    assert_true(helpers[name] == true, "the notes' table of waits has a row for " .. name)
+  end
+  assert_true(notes:find("\n%s*| the run's deadline |") ~= nil, "and one for the run's deadline")
+end)
+
 -- #1372: every copy of the area times' whole states the sum the workflow's
 -- table states, so a package that lengthens an area moves them together
 -- (the voices area's 20 s of #1345 once reached the table's areas but none
