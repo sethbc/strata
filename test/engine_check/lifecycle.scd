@@ -1449,6 +1449,15 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
         }
     };
     var fileText = { arg file; if (File.exists(file)) { File.readAllString(file) } };
+    // A context built in the block, freed whole before the areas after it:
+    // its analysis synths sit beside its groups (\addAfter ig and og), not
+    // in them, and write its control buses, so they go first; a bus freed
+    // under one would come back to the next Bus.control still written
+    var freeContext = { arg each;
+        (each.in_s ++ each.amp_in_s ++ each.amp_out_s ++ each.pitch_in_s).do(_.free);
+        [each.ig, each.xg, each.og].do(_.free);
+        (each.in_b ++ each.amp_in_b ++ each.amp_out_b ++ each.pitch_in_b ++ [each.out_b]).do(_.free);
+    };
     var peakBuffer = { arg msg; msg[1] == engine.slotPeakBuffer(slot).bufnum };
     var frameBus = { arg msg; msg[1] == engine.recordFrameBuses[slot].index };
     var loaded = { (engine.bufferFrames[slot] > 0) and: { engine.loadsSuperseded(slot) >= engine.bufferLoads[slot] } };
@@ -1670,7 +1679,7 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
     // the freed engine it must not read into the server either
     [\once, \all].do({ arg mode;
         var target = CroneAudioContext.new(server), built, saved = [Engine_Strata.settingsDir, Engine_Strata.modelPath];
-        var loadOn, pending, freeSeconds, ended, lostThen, next, nextTarget, before, after, deferred;
+        var loadOn, pending, freeSeconds, ended, lostThen, next, nextTarget, before, after, deferred, stillWaiting;
         target.out_b = Bus.audio(server, 2);
         Engine_Strata.settingsDir = h.tempDir +/+ "sync-bound-settings-%/".format(mode);
         Engine_Strata.modelPath = h.tempDir +/+ "no-board-model";
@@ -1709,17 +1718,20 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
                 Engine_Strata.new(nextTarget, { arg made; next = made });
                 h.waitFor({ next.notNil }, 8);
                 Engine_Strata.settingsDir = saved[0]; Engine_Strata.modelPath = saved[1];
+                // the old load must still wait now, or before and after
+                // would both come after its give-up (a slow build)
+                stillWaiting = responders.('/synced') > respondersBefore[0];
                 before = [serverValues.(0), next !? { fileText.(next.peaksPath(0)) }];
                 ended = h.waitFor({ responders.('/synced') == respondersBefore[0] }, 5 + 1);
                 h.waitFor({ false }, 1);  // a peaks write's rename, had one started
                 after = [serverValues.(0), next !? { fileText.(next.peaksPath(0)) }];
-                check.(next.notNil and: { deferred } and: { after == before },
+                check.(stillWaiting, "lifecycle: the freed engine's load still waits when the next engine is up (#1352; still waiting %: if not, the build outlasted the wait's bound and the check below would prove nothing)".format(stillWaiting));
+                check.(next.notNil and: { deferred } and: { stillWaiting } and: { after == before },
                     "lifecycle: a freed engine's load that gives up after the next engine is built, and the load deferred behind it, leave server buffer 0 and the shared peaks file as they were (#1352; deferred %, buffer 0 kept %, peaks file kept %; first values % then %)"
                         .format(deferred, after[0] == before[0], after[1] == before[1], before[0].keep(4), after[0].keep(4)));
                 next !? { h.freeEngine(next) };
                 h.waitFor({ false }, 0.2);
-                [nextTarget.ig, nextTarget.xg, nextTarget.og].do(_.free);
-                (nextTarget.in_b ++ nextTarget.amp_in_b ++ nextTarget.amp_out_b ++ nextTarget.pitch_in_b ++ [nextTarget.out_b]).do(_.free);
+                freeContext.(nextTarget);
                 check.(pending and: { freeSeconds < 1 } and: { ended }
                     and: { (built.areaState[\lostReplies] !? { arg lostOf; lostOf[\count] } ? 0) == (lostThen + 1) },
                     "lifecycle: an engine freed while a sync waits frees at once, and the wait ends at its bound, its responder with it (#1352; waiting %, free % s, ended %, % /synced responders, % before)"
@@ -1729,8 +1741,7 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
             built !? { h.freeEngine(built) };
         };
         h.waitFor({ false }, 0.2);
-        [target.ig, target.xg, target.og].do(_.free);
-        (target.in_b ++ target.amp_in_b ++ target.amp_out_b ++ target.pitch_in_b ++ [target.out_b]).do(_.free);
+        freeContext.(target);
     });
     File.delete(path);
     File.delete(savePath);
