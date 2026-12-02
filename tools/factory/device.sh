@@ -23,9 +23,11 @@ usage: tools/factory/device.sh [<host>] <command> ...  (the host, else $STRATA_N
   run lua|sc [--wait <s>] <text>    a line to matron (5555) or sclang (5556), the reply printed
   run lua|sc [--wait <s>] --file <path>
   set-aside                         the script ended, dust/data/strata renamed to dust/data/strata-kept-<YYYY-MM-DD>
-  restore [--kept <YYYY-MM-DD> [--yes]]
-                                    the script ended, a first run's dust/data/strata removed, today's
-                                    kept folder renamed back (an earlier day's only when named, with --yes)
+  restore                           the script ended, a first run's dust/data/strata removed, today's
+                                    kept folder renamed back
+  restore --kept <YYYY-MM-DD>       an earlier day's: dust/data/strata listed, and the value to confirm with
+  restore --kept <YYYY-MM-DD> --confirm <value> [--copy-to <new dir>]
+                                    dust/data/strata copied to the workstation and checked, then restored
 EOF
   exit 2
 }
@@ -54,6 +56,17 @@ FIRST_RUN_FOLDERS="tunings"
 # script's cleanup writes its files)
 CLEAR_MARK="strata-device: script="
 CLEAR_SECONDS=30
+# A folder's contents, a line each, sorted: "dir <path>", "other <path>"
+# (neither a file nor a folder) and each file's cksum (CRC, bytes, path).
+# Run in the folder, on the device and on the workstation alike (POSIX
+# find, printf, cksum and sort): two folders hold the same when their
+# listings are equal
+CONTENT_LISTING='{ find . -mindepth 1 -type d -exec printf "dir %s\n" {} +;
+  find . -mindepth 1 ! -type d ! -type f -exec printf "other %s\n" {} +;
+  find . -type f -exec cksum {} +; } | LC_ALL=C sort'
+# Where an earlier day's restore copies dust/data/strata by default: a new
+# folder under this, named for the host and the time
+COPIES_FOLDER=strata-device-copies
 
 is_command() {
   case $1 in push | restart | pull | run | set-aside | restore) return 0 ;; esac
@@ -379,26 +392,76 @@ first_run_entry() {
   return 1
 }
 
-# restore [--kept <YYYY-MM-DD> [--yes]]
+# The copy folder an earlier day's restore makes (copy_dir), checked before
+# anything reaches the device: on the workstation, outside this checkout,
+# new (never a folder a run made before), in a folder that is there
+check_copy_dir() {
+  check_local "$copy_dir"
+  [ ! -e "$copy_dir" ] && [ ! -L "$copy_dir" ] || die "$copy_dir is already there: name a new folder; nothing was touched"
+  parent=$(dirname -- "$copy_dir")
+  [ -d "$parent" ] || die "no folder $parent to make the copy in; nothing was touched"
+  parent=$(cd -P -- "$parent" && pwd -P)
+  checkout=$(cd -P -- "$repo" && pwd -P)
+  case "$parent/" in
+    "$checkout"/*) die "$copy_dir is inside the repository's checkout: name a folder outside it; nothing was touched" ;;
+  esac
+}
+
+# dust/data/strata's contents (CONTENT_LISTING), or nothing when it is not
+# there; a failed ssh ends the script
+data_contents() {
+  remote "if [ -d dust/data/strata ]; then cd dust/data/strata && $CONTENT_LISTING; fi" ||
+    die "could not list dust/data/strata; nothing was touched"
+}
+
+# dust/data/strata copied to copy_dir (a read), and the copy checked
+# against contents, the listing the removal will check again; any failure
+# ends the script before anything is removed
+copy_data() {
+  mkdir -- "$copy_dir" || die "could not make $copy_dir; nothing was removed, and $kept still holds the data set aside"
+  rsync -rlt -- "we@$host:dust/data/strata/" "$copy_dir/" ||
+    die "the copy of dust/data/strata to $copy_dir failed, so nothing was removed; $kept still holds the data set aside"
+  copied=$(cd -- "$copy_dir" && sh -c "$CONTENT_LISTING") ||
+    die "could not read the copy at $copy_dir, so nothing was removed; $kept still holds the data set aside"
+  [ "$copied" = "$contents" ] ||
+    die "the copy at $copy_dir differs from dust/data/strata, so nothing was removed; $kept still holds the data set aside"
+  echo "copied dust/data/strata to $copy_dir (every file checked)"
+}
+
+# restore [--kept <YYYY-MM-DD> [--confirm <value> [--copy-to <new dir>]]]
 restore() {
   named=""
-  confirmed=""
+  confirm=""
+  copy_dir=""
+  old_yes=""
   while [ $# -gt 0 ]; do
     case $1 in
-      --kept)
+      --kept | --confirm | --copy-to)
         [ $# -ge 2 ] || usage
-        named=$2
+        case $1 in
+          --kept) named=$2 ;;
+          --confirm) confirm=$2 ;;
+          *) copy_dir=$2 ;;
+        esac
         shift 2
         ;;
       --yes)
-        confirmed=yes
+        old_yes=yes
         shift
         ;;
       *) usage ;;
     esac
   done
-  if [ -n "$confirmed" ] && [ -z "$named" ]; then usage; fi
+  # the one-call form deleted in the run that listed (#1359): refused, in
+  # whatever order its words come
+  if [ -n "$old_yes" ]; then
+    die "restore --yes no longer restores; nothing was touched. An earlier day's kept folder is restored in two steps: restore --kept <YYYY-MM-DD> lists dust/data/strata and prints a value, then restore --kept <YYYY-MM-DD> --confirm <value> [--copy-to <new dir>] copies dust/data/strata to this workstation, checks the copy and restores"
+  fi
+  if [ -n "$confirm" ] && [ -z "$named" ]; then usage; fi
+  if [ -n "$copy_dir" ] && [ -z "$confirm" ]; then usage; fi
+  case $confirm in *[!0-9]*) die "not a value from restore --kept's listing: $confirm" ;; esac
   if [ -n "$named" ]; then check_date "$named"; fi
+  if [ -n "$copy_dir" ]; then check_copy_dir; fi
   kept=""
   found=$(kept_folders) || die "could not list the kept folders on the device; nothing was touched"
   [ -n "$found" ] || die "nothing was set aside: no dust/data/strata-kept-* folder"
@@ -408,21 +471,21 @@ restore() {
   [ "$found" != "$date" ] || die "not a kept folder: $found"
   if [ -n "$named" ] && [ "$named" != "$date" ]; then die "no kept folder of $named: the kept folder is $found"; fi
   kept=$found
+  earlier=""
   if [ "$date" != "$(date +%Y-%m-%d)" ]; then
+    earlier=yes
     if [ -z "$named" ]; then
-      die "$kept was set aside on $date, not today, so dust/data/strata may hold the player's own files since; nothing was touched. To restore it anyway, in two steps: restore --kept $date shows the files dust/data/strata holds now, with their dates, and the same command with --yes restores"
+      die "$kept was set aside on $date, not today, so dust/data/strata may hold the player's own files since; nothing was touched. To restore it anyway, in two steps: restore --kept $date lists the files dust/data/strata holds now, with their dates, and prints a value; restore --kept $date --confirm <that value> copies dust/data/strata to this workstation, checks the copy and restores"
     fi
-    echo "dust/data/strata now holds (modified, name):"
-    remote 'if [ -d dust/data/strata ]; then cd dust/data/strata && find . -mindepth 1 -printf "  %TY-%Tm-%Td %TH:%TM  %P\n"; fi' ||
-      die "could not list dust/data/strata; nothing was touched"
-    if [ -z "$confirmed" ]; then
-      die "$kept is from $date, not today: add --yes to remove what is listed above and rename $kept back; nothing was touched"
-    fi
+  elif [ -n "$confirm" ]; then
+    die "$kept is today's: run restore without --kept and --confirm; nothing was touched"
   fi
   end_script
   listing=$(remote 'if [ -d dust/data/strata ]; then echo present; cd dust/data/strata && find . -mindepth 1 -printf "%y %P\n"; fi') ||
     die "could not list dust/data/strata; nothing was touched"
+  present=""
   if [ -n "$listing" ]; then
+    present=yes
     listing=$(printf '%s\n' "$listing" | sed '1d')
     extra=""
     while IFS= read -r entry <&3; do
@@ -441,11 +504,40 @@ EOF
       } >&2
       exit 1
     fi
+  fi
+  # an earlier day's (#1359): its listing-only run prints the value, and
+  # the restoring run copies the folder to the workstation, checked, then
+  # removes only while the folder still holds what was copied
+  guard=""
+  if [ -n "$earlier" ]; then
+    contents=$(data_contents)
+    value=$(printf '%s\n' "$contents" | cksum | cut -d ' ' -f 1)
+    if [ -z "$confirm" ]; then
+      echo "dust/data/strata now holds (modified, name):"
+      remote 'if [ -d dust/data/strata ]; then cd dust/data/strata && find . -mindepth 1 -printf "  %TY-%Tm-%Td %TH:%TM  %P\n"; fi' ||
+        die "could not list dust/data/strata; nothing was touched"
+      die "$kept is from $date, not today; nothing was removed or renamed. To copy what is listed above to this workstation and then restore $kept: tools/factory/device.sh restore --kept $date --confirm $value [--copy-to <new dir>]"
+    fi
+    [ "$confirm" = "$value" ] ||
+      die "dust/data/strata changed since the listing that printed $confirm; nothing was touched. List it again: restore --kept $date"
+    if [ -n "$present" ]; then
+      if [ -z "$copy_dir" ]; then
+        copies="${HOME:?}/$COPIES_FOLDER"
+        mkdir -p -- "$copies" || die "could not make $copies; nothing was touched"
+        copy_dir="$copies/$host-$(date +%Y-%m-%d-%H%M%S)"
+        check_copy_dir
+      fi
+      copy_data
+      guard="; now=\$(cd dust/data/strata && $CONTENT_LISTING); [ \"\$now\" = $(q "$contents") ] || exit 3"
+    fi
+  fi
+  if [ -n "$present" ]; then
     echo "removing the first run's dust/data/strata, which holds:"
     printf '%s\n' "$listing" | sed 's/^[a-z] /  /'
     # by name, in one command: a file written since the listing is no name
-    # of the list, so it stays and the last rmdir fails
-    removal="set -e"
+    # of the list, so it stays and the last rmdir fails; an earlier day's
+    # removes nothing unless the folder holds what was copied (guard)
+    removal="set -e$guard"
     for name in $FIRST_RUN_FILES; do
       path=$(q "dust/data/strata/$name")
       removal="$removal; if [ -f $path ]; then rm -f -- $path; fi"
@@ -460,6 +552,9 @@ EOF
     # 255 is ssh's own: the command never ran, or the connection dropped
     if [ "$removal_status" -eq 255 ]; then
       restore_failed "the connection failed during the removal, so dust/data/strata may be as it was"
+    fi
+    if [ -n "$guard" ] && [ "$removal_status" -eq 3 ]; then
+      die "dust/data/strata changed after it was copied to $copy_dir, so nothing was removed; $kept still holds the data set aside. List it again: restore --kept $date"
     fi
     if [ "$removal_status" -ne 0 ]; then
       left=$(remote 'cd dust/data/strata && find . -mindepth 1 -printf "  %P\n"' 2> /dev/null || true)
