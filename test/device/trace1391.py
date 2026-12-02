@@ -1,0 +1,562 @@
+"""#1391 and #1420 on the device: where engine commands and the server's
+replies are lost, and what sclang was doing then. A trace captures every
+UDP datagram into and out of sclang's socket (port 57120) on the device's
+loopback with tcpdump (before the socket: a datagram the socket drops is
+captured too), samples the socket's queue and drop counter from
+/proc/net/udp every half millisecond, and records in sclang, for every
+message it handles, when it was read from the socket and when its handler
+began, and for every engine command when its handler ended. The three are
+on the device's one wall clock. Each step is a function of a Rig (rig.py),
+registered in sections.STEPS. See docs/notes/test-harness/device-rig.md
+(#1391's socket trace).
+"""
+import os
+import re
+import struct
+import time
+
+import norns
+
+SECTION = "1391"
+SCLANG_PORT, SERVER_PORT, MATRON_PORT = 57120, 57110, 8888
+WINDOW_S = 0.02  # the gate's window (ENGINE_GATE.window_seconds)
+
+
+# ------------------------------------------------------------ reading a trace
+def _string(data, at):
+    end = data.index(b"\0", at)
+    return data[at:end].decode("utf-8", "replace"), at + ((end - at) // 4 + 1) * 4
+
+
+def osc_message(data):
+    """(path, args) of an OSC message, or ("#bundle", [(path, args), ...]);
+    a message cut short (the capture's length) keeps the arguments it has;
+    (None, []) for what is not OSC."""
+    try:
+        if data.startswith(b"#bundle\0"):
+            out, at = [], 16
+            while at + 4 <= len(data):
+                size = struct.unpack(">i", data[at:at + 4])[0]
+                out.append(osc_message(data[at + 4:at + 4 + size]))
+                at += 4 + size
+            return "#bundle", out
+        path, at = _string(data, 0)
+        if not path.startswith("/"):
+            return None, []
+    except (ValueError, struct.error):
+        return None, []
+    args = []
+    try:
+        tags, at = _string(data, at)
+        for tag in tags[1:]:
+            if tag == "i":
+                args.append(struct.unpack(">i", data[at:at + 4])[0])
+                at += 4
+            elif tag == "f":
+                args.append(round(struct.unpack(">f", data[at:at + 4])[0], 6))
+                at += 4
+            elif tag == "s":
+                value, at = _string(data, at)
+                args.append(value)
+            else:
+                break
+    except (ValueError, struct.error):
+        pass
+    return path, args
+
+
+def read_pcap(path):
+    """[(time, source port, destination port, payload), ...] of a pcap
+    file's UDP datagrams over IPv4 (tcpdump -i lo: Ethernet link type)."""
+    with open(path, "rb") as handle:
+        data = handle.read()
+    magic, _, _, _, _, _, linktype = struct.unpack("<IHHiIII", data[:24])
+    if magic != 0xa1b2c3d4 or linktype != 1:
+        raise norns.RigError("not a microsecond pcap of Ethernet frames: %s" % path)
+    out, at = [], 24
+    while at + 16 <= len(data):
+        seconds, micros, length, _ = struct.unpack("<IIII", data[at:at + 16])
+        frame = data[at + 16:at + 16 + length]
+        at += 16 + length
+        if len(frame) < 42 or frame[12:14] != b"\x08\x00" or frame[23] != 17:
+            continue
+        header = (frame[14] & 0x0f) * 4
+        sport, dport = struct.unpack(">HH", frame[14 + header:18 + header])
+        out.append((seconds + micros / 1e6, sport, dport, frame[22 + header:]))
+    return out
+
+
+def classify(packets, sclang=SCLANG_PORT, server=SERVER_PORT):
+    """Each datagram as {t, kind, path, args, key}: kind command (to
+    sclang, a /command/), rig (to sclang, the rig's /rig/ markers), reply
+    (from the server to sclang), to_server, to_matron (sclang's polls and
+    REPL answers) or other; key is (path, first argument) for a message."""
+    out = []
+    for at, sport, dport, payload in packets:
+        path, args = osc_message(payload)
+        if dport == sclang and sport == server:
+            kind = "reply"
+        elif dport == sclang:
+            kind = "command" if (path or "").startswith("/command/") else "rig" if (path or "").startswith("/rig/") \
+                else "other"
+        elif sport == sclang and dport == server:
+            kind = "to_server"
+        elif sport == sclang:
+            kind = "to_matron"
+        else:
+            kind = "other"
+        # sclang's trace keeps a first argument as a whole number, -1 for none
+        # or a string (SC_TRACE_ON)
+        first = int(args[0]) if path != "#bundle" and args and isinstance(args[0], (int, float)) else -1
+        out.append({"t": at, "kind": kind, "path": path, "args": args, "key": (path, first)})
+    return out
+
+
+def per_window(times, start, end, window=WINDOW_S):
+    """How many of `times` fall in each window from `start` to `end`."""
+    counts = [0] * max(1, int(round((end - start) / window)))
+    for at in times:
+        index = int((at - start) // window)
+        if 0 <= index < len(counts):
+            counts[index] += 1
+    return counts
+
+
+def dropped(captured, received):
+    """The indices of `captured` (keys in wire order) that sclang never
+    handled, `received` being the keys it handled in order: a datagram
+    the socket drops leaves a gap, never a reordering (loopback UDP)."""
+    out, at = [], 0
+    for key in received:
+        while at < len(captured) and captured[at] != key:
+            out.append(at)
+            at += 1
+        at += 1
+    out.extend(range(at, len(captured)))
+    return out
+
+
+def parse_rxq(text):
+    """The socket sampler's lines: [(time, bytes queued, drops), ...]."""
+    out = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 3:
+            try:
+                out.append((float(parts[0]), int(parts[1]), int(parts[2])))
+            except ValueError:
+                continue
+    return out
+
+
+def parse_sc_trace(text):
+    """sclang's trace (SC_DUMP's lines) on the epoch clock: names by index,
+    commands [{name, first, read, start, end}], messages [{key, read,
+    entry}]; K lines pair sclang's elapsed time with the wall clock."""
+    names, calibration, commands, messages = {}, [], [], []
+    rows = []
+    for line in text.splitlines():
+        parts = line.split(" ", 2) if line.startswith("N ") else line.split()
+        if not parts:
+            continue
+        if parts[0] == "N" and len(parts) == 3:
+            names[int(parts[1])] = parts[2]
+        elif parts[0] == "K" and len(parts) == 3:
+            calibration.append(float(parts[2]) - float(parts[1]))
+        elif parts[0] in ("C", "M"):
+            rows.append(parts)
+    offset = sum(calibration) / len(calibration) if calibration else 0.0
+    for parts in rows:
+        name, first = names.get(int(float(parts[1])), "?"), int(float(parts[2]))
+        if parts[0] == "C" and len(parts) == 6:
+            commands.append({"name": name, "first": first, "key": (name, first), "read": float(parts[3]) + offset,
+                             "start": float(parts[4]) + offset, "end": float(parts[5]) + offset})
+        elif parts[0] == "M" and len(parts) == 5:
+            messages.append({"name": name, "first": first, "key": (name, first), "read": float(parts[3]) + offset,
+                             "entry": float(parts[4]) + offset})
+    return {"names": names, "commands": commands, "messages": messages, "offset": offset}
+
+
+def handler_stats(commands):
+    """Per command name: count, mean, 95th percentile, longest and total
+    handler time in ms."""
+    by_name = {}
+    for command in commands:
+        by_name.setdefault(command["name"], []).append((command["end"] - command["start"]) * 1000.0)
+    out = {}
+    for name, times in by_name.items():
+        times.sort()
+        out[name] = {"count": len(times), "mean_ms": round(sum(times) / len(times), 4),
+                     "p95_ms": round(times[min(len(times) - 1, int(len(times) * 0.95))], 4),
+                     "max_ms": round(times[-1], 4), "total_ms": round(sum(times), 4)}
+    return out
+
+
+def busy_by_window(commands, start, end, window=WINDOW_S):
+    """The fraction of each window sclang spent in engine command handlers."""
+    busy = [0.0] * max(1, int(round((end - start) / window)))
+    for command in commands:
+        at, finish = command["start"], command["end"]
+        index = int((at - start) // window)
+        while at < finish:
+            # the window's own edge, past `at` whatever the rounding
+            # (start + (index + 1) * window can equal `at` at epoch times)
+            edge = start + (index + 1) * window
+            if edge <= at:
+                index += 1
+                continue
+            edge = min(finish, edge)
+            if 0 <= index < len(busy):
+                busy[index] += edge - at
+            at = edge
+            index += 1
+    return [round(b / window, 4) for b in busy]
+
+
+def socket_waits(packets, commands):
+    """For each command sclang handled, the seconds from its datagram on
+    the wire to its handler's start (the socket's queue and the wait for
+    the interpreter), matched in order (dropped datagrams skipped)."""
+    captured = [p for p in packets if p["kind"] == "command"]
+    lost = set(dropped([p["key"] for p in captured], [c["key"] for c in commands]))
+    arrived = [p for index, p in enumerate(captured) if index not in lost]
+    return [round(c["start"] - p["t"], 6) for p, c in zip(arrived, commands)]
+
+
+def analyze(packets, sc, rxq, began, tcpdump=""):
+    """The trace's figures: datagrams into sclang's socket by kind and per
+    window, those sclang never handled (by name and first argument), the
+    socket's fullest queue and its drops, sclang's handler times by name
+    and busy time per window, the waits in the socket."""
+    into = [p for p in packets if p["kind"] in ("command", "reply", "rig", "other")]
+    start = min([p["t"] for p in into] or [began])
+    end = max([p["t"] for p in into] or [began]) + WINDOW_S
+    # what sclang read before the capture's first datagram is no part of it
+    sc = dict(sc, commands=[c for c in sc["commands"] if c["read"] >= start],
+              messages=[m for m in sc["messages"] if m["read"] >= start])
+    out = {"captured": {}, "per_window_max": {}, "per_window_mean": {}}
+    for kind in ("command", "reply", "rig", "other", "to_server", "to_matron"):
+        times = [p["t"] for p in packets if p["kind"] == kind]
+        out["captured"][kind] = len(times)
+        if kind in ("command", "reply") and times:
+            windows = per_window(times, start, end)
+            out["per_window_max"][kind] = max(windows)
+            out["per_window_mean"][kind] = round(sum(windows) / float(len(windows)), 2)
+    out["per_window_max"]["into_sclang"] = max(per_window([p["t"] for p in into], start, end))
+    replies = {}
+    for p in packets:
+        if p["kind"] == "reply":
+            replies[p["path"]] = replies.get(p["path"], 0) + 1
+    out["replies_by_path"] = replies
+    handled = {"command": [c["key"] for c in sc["commands"]],
+               "reply": [m["key"] for m in sc["messages"] if not str(m["name"]).startswith(("/command/", "/rig/"))]}
+    out["not_handled"] = {}
+    for kind in ("command", "reply"):
+        captured = [p for p in packets if p["kind"] == kind]
+        missing = dropped([p["key"] for p in captured], handled[kind])
+        by_key = {}
+        for index in missing:
+            label = "%s %s" % captured[index]["key"]
+            by_key[label] = by_key.get(label, 0) + 1
+        out["not_handled"][kind] = {"count": len(missing), "by_key": by_key,
+                                    "at_s": [round(captured[i]["t"] - start, 4) for i in missing][:400]}
+    out["rxq_max_bytes"] = max([r[1] for r in rxq] or [0])
+    out["rxq_drops"] = (rxq[-1][2] - rxq[0][2]) if rxq else None
+    out["rxq_drops_at_s"] = [round(r[0] - start, 4) for r in rxq if r[2] != rxq[0][2]][:50]
+    out["handlers"] = handler_stats(sc["commands"])
+    busy = busy_by_window(sc["commands"], start, end)
+    out["busy_max"] = max(busy) if busy else 0
+    out["busy_windows_over_half"] = sum(1 for b in busy if b > 0.5)
+    waits = sorted(socket_waits(packets, sc["commands"]))
+    out["wait_max_s"] = waits[-1] if waits else None
+    out["wait_p95_s"] = waits[int(len(waits) * 0.95)] if waits else None
+    reads = sorted(m["read"] for m in sc["messages"])
+    gaps = [b - a for a, b in zip(reads, reads[1:])]
+    out["read_gap_max_s"] = round(max(gaps), 4) if gaps else None
+    found = re.search(r"(\d+) packets? dropped by kernel", tcpdump)
+    out["capture_dropped"] = int(found.group(1)) if found else None
+    out["start"], out["span_s"] = start, round(end - start, 3)
+    return out
+
+
+def node_fates(packets, sc):
+    """Each node sclang created (/s_new to the server, in a bundle or
+    alone): its def and named controls, when it was created, whether the
+    server's /n_go for it reached the socket and whether sclang handled it,
+    how long after its creation sclang freed it (/n_free; None if never),
+    and whether its /n_end reached the socket and was handled."""
+    handled = {}
+    for message in sc["messages"]:
+        handled.setdefault(message["key"], 0)
+        handled[message["key"]] += 1
+    fates = {}
+    for packet in packets:
+        if packet["kind"] == "to_server":
+            messages = packet["args"] if packet["path"] == "#bundle" else [(packet["path"], packet["args"])]
+            for path, args in messages:
+                if path == "/s_new" and len(args) > 1:
+                    controls = {args[i]: args[i + 1] for i in range(4, len(args) - 1, 2) if isinstance(args[i], str)}
+                    fates[args[1]] = {"def": args[0], "controls": controls, "created": packet["t"], "n_go": False,
+                                      "n_go_handled": False, "freed_by_sclang_after_s": None, "n_end": False,
+                                      "n_end_handled": False}
+                elif path == "/n_free":
+                    for node in args:
+                        if node in fates and fates[node]["freed_by_sclang_after_s"] is None:
+                            fates[node]["freed_by_sclang_after_s"] = round(packet["t"] - fates[node]["created"], 6)
+        elif packet["kind"] == "reply" and packet["path"] in ("/n_go", "/n_end") and packet["args"]:
+            fate = fates.get(packet["args"][0])
+            if fate is not None:
+                what = packet["path"][1:]
+                fate[what] = True
+                count = handled.get((packet["path"], packet["args"][0]), 0)
+                if count:
+                    fate[what + "_handled"] = True
+                    handled[(packet["path"], packet["args"][0])] = count - 1
+    return fates
+
+
+def killed_after_lost_start(fates):
+    """The nodes the server started (its /n_go on the wire) whose /n_go
+    sclang never handled and which sclang then freed itself: a running
+    synth the engine judged a failed start."""
+    return sorted(node for node, fate in fates.items() if fate["n_go"] and not fate["n_go_handled"]
+                  and fate["freed_by_sclang_after_s"] is not None)
+
+
+def parse_state(reply):
+    """SC_STATE's lines: {voice: {field: text}}."""
+    out = {}
+    for line in reply.splitlines():
+        if line.startswith("rig-state "):
+            parts = line.split()
+            out[int(parts[1])] = dict(part.split("=", 1) for part in parts[2:] if "=" in part)
+    return out
+
+
+# ------------------------------------------------------------ on the device
+# sclang's side: every engine command's OSCdef wrapped to note, after its
+# handler, [name, first argument, read from the socket, handler start,
+# handler end]; an OSC receive function notes every message's [path, first
+# argument, read, entry] (the server's replies among them). Kept in
+# preallocated DoubleArrays (no allocation per message but a path's first
+# sight), dumped to a file after the event (SC_DUMP), all taken out by
+# SC_TRACE_OFF; K lines pair Main.elapsedTime with the wall clock
+TRACE_ROWS = 60000
+SC_TRACE_ON = (
+    '~rigTraceC = DoubleArray.newClear(%(rows)d * 5); ~rigTraceCn = 0; '
+    '~rigTraceM = DoubleArray.newClear(%(rows)d * 4); ~rigTraceMn = 0; '
+    '~rigTraceNames = List.new(256); ~rigTraceIx = IdentityDictionary.new; '
+    '~rigTraceIndex = { arg sym; var i = ~rigTraceIx[sym]; if (i.isNil) { i = ~rigTraceNames.size; '
+    '~rigTraceNames.add(sym); ~rigTraceIx[sym] = i }; i }; '
+    '~rigTraceK = List.new(8); ~rigTraceK.add([Main.elapsedTime, Date.localtime.rawSeconds]); '
+    '~rigTraceWrapped = ~rigTraceWrapped ?? { IdentityDictionary.new }; '
+    'OSCdef.all.keysValuesDo({ arg key, def; var f, ix; '
+    'if (def.path.asString.beginsWith("/command/") and: { ~rigTraceWrapped[key].isNil }) { '
+    'f = def.func; ix = ~rigTraceIndex.(def.path.asSymbol); ~rigTraceWrapped[key] = f; '
+    'def.prFunc_({ arg msg, time, addr, port; var s = Main.elapsedTime, n, a = msg[1]; '
+    'f.value(msg, time, addr, port); n = ~rigTraceCn; '
+    'if (n.notNil and: { n + 5 <= ~rigTraceC.size }) { ~rigTraceC[n] = ix; '
+    '~rigTraceC[n + 1] = if (a.isNumber) { a } { -1 }; ~rigTraceC[n + 2] = time; ~rigTraceC[n + 3] = s; '
+    '~rigTraceC[n + 4] = Main.elapsedTime; ~rigTraceCn = n + 5 } }) } }); '
+    '~rigTraceRecv = ~rigTraceRecv ?? { { arg msg, time, addr, port; var n = ~rigTraceMn, a = msg[1]; '
+    'if (n.notNil and: { n + 4 <= ~rigTraceM.size }) { ~rigTraceM[n] = ~rigTraceIndex.(msg[0].asSymbol); '
+    '~rigTraceM[n + 1] = if (a.isNumber) { a } { -1 }; ~rigTraceM[n + 2] = time; '
+    '~rigTraceM[n + 3] = Main.elapsedTime; ~rigTraceMn = n + 4 } } }; '
+    'thisProcess.removeOSCRecvFunc(~rigTraceRecv); thisProcess.addOSCRecvFunc(~rigTraceRecv); '
+    'postln("rig-trace on " ++ ~rigTraceWrapped.size)') % {"rows": TRACE_ROWS}
+SC_ZERO = ('~rigTraceCn = 0; ~rigTraceMn = 0; ~rigTraceK = List.new(8); '
+           '~rigTraceK.add([Main.elapsedTime, Date.localtime.rawSeconds]); postln("rig-trace zero")')
+SC_DUMP = (
+    '~rigTraceK.add([Main.elapsedTime, Date.localtime.rawSeconds]); File.use("%s", "w", { arg f; var i; '
+    '~rigTraceK.do({ arg k; f.write("K " ++ k[0].asStringPrec(17) ++ " " ++ k[1].asStringPrec(17) ++ "\\n") }); '
+    '~rigTraceNames.do({ arg n, j; f.write("N " ++ j ++ " " ++ n ++ "\\n") }); '
+    'i = 0; while { i < ~rigTraceCn } { f.write("C " ++ ~rigTraceC[i].asInteger ++ " " ++ ~rigTraceC[i + 1].asInteger '
+    '++ " " ++ ~rigTraceC[i + 2].asStringPrec(17) ++ " " ++ ~rigTraceC[i + 3].asStringPrec(17) ++ " " '
+    '++ ~rigTraceC[i + 4].asStringPrec(17) ++ "\\n"); i = i + 5 }; '
+    'i = 0; while { i < ~rigTraceMn } { f.write("M " ++ ~rigTraceM[i].asInteger ++ " " ++ ~rigTraceM[i + 1].asInteger '
+    '++ " " ++ ~rigTraceM[i + 2].asStringPrec(17) ++ " " ++ ~rigTraceM[i + 3].asStringPrec(17) ++ "\\n"); '
+    'i = i + 4 } }); postln("rig-trace dumped")')
+SC_TRACE_OFF = (
+    '(~rigTraceWrapped ? ()).keysValuesDo({ arg key, f; OSCdef.all[key] !? { arg def; def.prFunc_(f) } }); '
+    '~rigTraceWrapped = nil; thisProcess.removeOSCRecvFunc(~rigTraceRecv); ~rigTraceRecv = nil; '
+    '~rigTraceC = nil; ~rigTraceM = nil; ~rigTraceCn = nil; ~rigTraceMn = nil; ~rigTraceNames = nil; '
+    '~rigTraceIx = nil; ~rigTraceIndex = nil; ~rigTraceK = nil; postln("rig-trace off")')
+# the engine's own record of each voice after an event (#1420): source,
+# whether it runs, its voice, grain and mod synths (node id, p playing or x
+# not), its releasing, fading and cutting synths, its unconfirmed starts and
+# the ring readers it owns
+SC_STATE = (
+    'var e = Crone.engine, ids = { arg list; list.collect({ arg s; s.nodeID }).asArray.sort }; '
+    '(0..6).do({ arg v; var keys = [e.voiceKey(v), e.grainKey(v), e.modKey(v)]; '
+    'postln("rig-state " ++ (v + 1) ++ " source=" ++ e.grainSource[v] ++ " running=" ++ e.voiceRunning(v).binaryValue '
+    '++ " synths=" ++ keys.collect({ arg k; var s = e.synths[k]; '
+    'if (s.isNil) { "-" } { s.nodeID.asString ++ (if (s.isPlaying) { "p" } { "x" }) } }).join(",") '
+    '++ " releasing=" ++ ids.(e.releasingSynths[v].values).join(",") ++ " fading=" ++ ids.(e.fadingSynths[v]).join(",") '
+    '++ " cutting=" ++ ids.(e.cuttingSynths[v]).join(",") ++ " unconfirmed=" '
+    '++ ids.(e.unconfirmedStarts.keys.select({ arg s; keys.any({ arg k; e.synths[k] === s }) '
+    'or: { e.fadingSynths[v].includes(s) } or: { e.cuttingSynths[v].includes(s) } })).join(",") '
+    '++ " readers=" ++ ids.(e.ringReaders.keys.select({ arg s; e.ringReaders[s] == v })).join(",") '
+    '++ " buses=" ++ [e.granBuses[v].index, e.voicePathBus(v, 0).index, e.voicePathBus(v, 1).index].join(",")) }); '
+    'postln("rig-state-end")')
+SC_TREE = ('OSCFunc({ arg msg; postln("rig-tree " ++ msg.join(" ")) }, \'/g_queryTree.reply\').oneShot; '
+           'Crone.server.sendMsg(\'/g_queryTree\', 0, 0)')
+SAMPLER = "rxq_sampler.py"
+EVENT_SECONDS = {"cuts": 14, "switches": 16, "at_once": 9, "proof": 6}
+SETTLE_S = 8
+
+
+def capture_start(rig, tag, seconds):
+    """tcpdump on the loopback for every datagram to or from sclang's port,
+    and the socket sampler (with sclang's and scsynth's threads), for
+    `seconds`, in the background on the device: the ssh process and the
+    files' names on the device."""
+    import subprocess
+    names = {kind: "%s/trace-%s.%s" % (norns.RIG_AUDIO, tag, kind) for kind in ("pcap", "rxq", "tcpdump")}
+    names["threads"] = names["rxq"] + ".threads"
+    pids = ",".join(rig.device.ssh("pgrep -x sclang; pgrep -x scsynth").split())
+    command = ("sudo timeout %d tcpdump -i lo -n -s 0 -B 65536 -U -Z %s -w %s 'udp port %d' 2>%s & "
+               "timeout %d python3 %s/%s %d %s %X %s & wait" % (
+                   seconds, norns.user(), names["pcap"], SCLANG_PORT, names["tcpdump"], seconds + 2, norns.RIG_AUDIO,
+                   SAMPLER, seconds, names["rxq"], SCLANG_PORT, pids))
+    process = subprocess.Popen(["ssh", "-n", "-o", "BatchMode=yes", rig.device.target, command],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(2.5)
+    return process, names
+
+
+def capture_finish(rig, process, names, tag):
+    """The capture waited out, its files fetched into the section's folder
+    (an earlier run's file of a name kept) and removed from the device by name."""
+    process.wait(timeout=180)
+    local = {}
+    for kind, remote in names.items():
+        path = rig.evidence_path(SECTION, "trace-%s.%s" % (tag, "pcap" if kind == "pcap" else kind + ".txt"))
+        rig.device.fetch(remote, path)
+        rig.device.ssh("rm -f -- %s" % remote)
+        local[kind] = path
+    return local
+
+
+def sc_dump(rig, tag):
+    """sclang's trace dumped on the device, fetched, removed by name."""
+    remote = "%s/%s/trace-%s-sc.txt" % (norns.home(), norns.RIG_AUDIO, tag)
+    rig.device.sc(SC_DUMP % remote, wait=90, until="rig-trace dumped")
+    path = rig.evidence_path(SECTION, "trace-%s-sc.txt" % tag)
+    rig.device.fetch(remote, path)
+    rig.device.ssh("rm -f -- %s/trace-%s-sc.txt" % (norns.RIG_AUDIO, tag))
+    return path
+
+
+def run_event(rig, event):
+    """One event (EVENT_SECONDS' names): cuts' load, 7.3's 70 switches, all
+    seven voices' sources at once (section1391's), or the proof's burst of
+    3000 setMasterDrift (unpaced, it overflows the socket on purpose)."""
+    import late
+    import section1391
+    import section17
+    if event == "cuts":
+        return section17.load_set(rig, "cuts")
+    late.quiet_strata(rig)
+    if event == "switches":
+        return section17.switches(rig)
+    if event == "at_once":
+        return section1391.all_at_once(rig)
+    if event == "proof":
+        return section1391.burst(rig, 3000)
+    raise norns.RigError("no event %s (events: %s)" % (event, ", ".join(EVENT_SECONDS)))
+
+
+def summarize(files, began):
+    """analyze over the files capture_finish and sc_dump wrote."""
+    with open(files["rxq"], encoding="utf-8") as handle:
+        rxq = parse_rxq(handle.read())
+    with open(files["sc"], encoding="utf-8") as handle:
+        sc = parse_sc_trace(handle.read())
+    with open(files["tcpdump"], encoding="utf-8", errors="replace") as handle:
+        tcpdump = handle.read()
+    return analyze(classify(read_pcap(files["pcap"])), sc, rxq, began, tcpdump)
+
+
+def summary_text(record):
+    s = record["summary"]
+    return ("%d commands and %d replies into sclang; not handled: %d commands, %d replies; DF20 +%s; socket at most "
+            "%d bytes; handlers busy at most %.0f%% of a window; longest wait %s s; longest gap between reads %s s; "
+            "%d repairs; mismatches %s" % (
+                s["captured"].get("command", 0), s["captured"].get("reply", 0), s["not_handled"]["command"]["count"],
+                s["not_handled"]["reply"]["count"], record["df20_rise"], s["rxq_max_bytes"], 100 * s["busy_max"],
+                s["wait_max_s"], s["read_gap_max_s"], record["repairs"],
+                [(m["voice"], m["field"]) for m in record["mismatches"]]))
+
+
+def traced_event(rig, event, window, checks):
+    """One event traced at the gate's `window`, its checks on or off: the
+    capture, the sampler and sclang's trace, then (once the gate drained
+    and the capture's SETTLE_S ran out) the engine's state, the node tree
+    and both sides' voices. The files are kept; the record is returned."""
+    import section1391
+    import section17
+    tag = "%s-w%d-%s-%s" % (event, window, "checks" if checks else "nochecks", time.strftime("%H%M%S"))
+    section1391.gate_settings(rig, window=window, checks=checks)
+    rig.device.sc(SC_ZERO, wait=3, until="rig-trace zero")
+    df20, repairs = section17.drops(rig).get("DF20"), section1391.repairs(rig)
+    process, names = capture_start(rig, tag, EVENT_SECONDS[event] + SETTLE_S)
+    began = time.time()
+    run_event(rig, event)
+    section1391.wait_drained(rig)
+    files = capture_finish(rig, process, names, tag)
+    files["sc"] = sc_dump(rig, tag)
+    state = rig.device.sc(SC_STATE, wait=5, until="rig-state-end")
+    tree = rig.device.sc(SC_TREE, wait=5, until="rig-tree")
+    reads = section1391.read_voices(rig)
+    record = {"event": event, "window": window, "checks": checks, "tag": tag, "began": began,
+              "df20_rise": section17.drops(rig).get("DF20") - df20, "repairs": section1391.repairs(rig) - repairs,
+              "state": parse_state(state), "tree": [line for line in tree.splitlines() if line.startswith("rig-tree")],
+              "mismatches": section1391.voice_mismatches(reads), "reads": [list(r) for r in reads],
+              "files": {kind: os.path.relpath(path, rig.out) for kind, path in files.items()}}
+    record["summary"] = summarize(files, began)
+    rig.log("#1391 trace %s: %s" % (tag, summary_text(record)))
+    return record
+
+
+def with_trace(rig, body):
+    """body(the gate's settings found) with sclang's trace on and the
+    sampler on the device; the gate's settings put back as found, the
+    trace taken out and the sampler removed by name, whatever happens."""
+    import section1391
+    found = section1391.gate_settings(rig)
+    rig.device.send(os.path.join(os.path.dirname(os.path.abspath(__file__)), SAMPLER),
+                    "%s/%s" % (norns.RIG_AUDIO, SAMPLER))
+    rig.device.sc(SC_TRACE_ON, wait=5, until="rig-trace on")
+    try:
+        return body(found)
+    finally:
+        try:
+            section1391.gate_settings(rig, window=found["window"], checks=found["checks"])
+        finally:
+            try:
+                rig.device.sc(SC_TRACE_OFF, wait=5, until="rig-trace off")
+            finally:
+                rig.device.ssh("rm -f -- %s/%s" % (norns.RIG_AUDIO, SAMPLER))
+
+
+def socket_trace(rig, events="cuts,switches,at_once", windows="100", checks="off"):
+    """Each of `events` traced at each of `windows` (commands a window),
+    the gate's checks off or on: the trace-<tag>.* files and
+    socket-trace.json in 1391/, both consoles beside them."""
+    out = {"traces": []}
+
+    def body(found):
+        out["settings_found"] = found
+        for window in [int(w) for w in windows.split(",") if w]:
+            for event in [e for e in events.split(",") if e]:
+                out["traces"].append(traced_event(rig, event, window, checks == "on"))
+                rig.report("rig.stop_all(); rig.status()", "status")
+                time.sleep(2)
+        return out
+    rig.listen(SECTION)
+    try:
+        with_trace(rig, body)
+    finally:
+        rig.quiet()
+        rig.save_json(SECTION, "socket-trace", out)
+    return 0

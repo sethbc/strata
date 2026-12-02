@@ -38,6 +38,7 @@ import section17  # noqa: E402
 import section7  # noqa: E402
 import sections  # noqa: E402
 import startup  # noqa: E402
+import trace1391  # noqa: E402
 import wavmeasure as wm  # noqa: E402
 
 RATE = 48000
@@ -2935,6 +2936,190 @@ class Gate1391(unittest.TestCase):
         self.assertEqual(judge.gate_1391(self.proof(), self.gated(), self.unpaced(repairs=0))[0], judge.FAILED)
         self.assertEqual(judge.gate_1391(self.proof(), self.gated(), self.unpaced(mismatches_3s=[wrong]))[0],
                          judge.FAILED)
+
+
+def osc_bytes(path, args):
+    """An OSC message (int, float and string arguments), as matron sends one."""
+    import struct
+
+    def padded(text):
+        raw = text.encode() + b"\0"
+        return raw + b"\0" * (-len(raw) % 4)
+    tags, body = ",", b""
+    for arg in args:
+        if isinstance(arg, int):
+            tags, body = tags + "i", body + struct.pack(">i", arg)
+        elif isinstance(arg, float):
+            tags, body = tags + "f", body + struct.pack(">f", arg)
+        else:
+            tags, body = tags + "s", body + padded(arg)
+    return padded(path) + padded(tags) + body
+
+
+def pcap_bytes(frames, linktype=1):
+    """A pcap file of (time, source port, destination port, payload) UDP
+    datagrams on loopback (tcpdump -i lo's link type, Ethernet)."""
+    import struct
+    out = struct.pack("<IHHiIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, linktype)
+    for at, sport, dport, payload in frames:
+        udp = struct.pack(">HHHH", sport, dport, 8 + len(payload), 0) + payload
+        ip = struct.pack(">BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0, b"\x7f\0\0\1", b"\x7f\0\0\1") + udp
+        frame = b"\0" * 12 + b"\x08\x00" + ip
+        out += struct.pack("<IIII", int(at), int(round((at % 1) * 1e6)), len(frame), len(frame)) + frame
+    return out
+
+
+class Trace1391(unittest.TestCase):
+    """#1391 and #1420's socket trace: every datagram into and out of
+    sclang's socket captured on the device's loopback, against what sclang
+    handled and for how long."""
+
+    def test_an_osc_message_is_read_with_its_arguments(self):
+        self.assertEqual(trace1391.osc_message(osc_bytes("/command/setGrainSource", [2, 12])),
+                         ("/command/setGrainSource", [2, 12]))
+        path, args = trace1391.osc_message(osc_bytes("/command/setGrainParam", [1, "bufPos", 0.5]))
+        self.assertEqual((path, args), ("/command/setGrainParam", [1, "bufPos", 0.5]))
+
+    def test_a_message_cut_by_the_capture_s_length_keeps_what_it_has(self):
+        data = osc_bytes("/n_go", [1001, 2, -1, -1, 0])
+        self.assertEqual(trace1391.osc_message(data[:-8]), ("/n_go", [1001, 2, -1]))
+        self.assertEqual(trace1391.osc_message(b"\x00\x01"), (None, []))
+
+    def test_a_bundle_gives_its_messages(self):
+        import struct
+        inner = osc_bytes("/s_new", ["strataGrainRing", 1200, 0, 3])
+        bundle = b"#bundle\0" + struct.pack(">Q", 1) + struct.pack(">i", len(inner)) + inner
+        self.assertEqual(trace1391.osc_message(bundle), ("#bundle", [("/s_new", ["strataGrainRing", 1200, 0, 3])]))
+
+    def test_a_pcap_file_reads_back_each_datagram(self):
+        frames = [(100.25, 40000, 57120, osc_bytes("/command/voiceOn", [0, 220.0])),
+                  (100.5, 57110, 57120, osc_bytes("/n_go", [1001, 2, -1, -1, 0]))]
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "a.pcap")
+            with open(path, "wb") as handle:
+                handle.write(pcap_bytes(frames))
+            packets = trace1391.read_pcap(path)
+        self.assertEqual([(round(p[0], 3), p[1], p[2]) for p in packets], [(100.25, 40000, 57120), (100.5, 57110, 57120)])
+        self.assertEqual(trace1391.osc_message(packets[1][3])[0], "/n_go")
+
+    def test_datagrams_are_told_apart_by_where_they_go(self):
+        packets = [(1.0, 40000, 57120, osc_bytes("/command/voiceOn", [0])),
+                   (1.1, 57110, 57120, osc_bytes("/n_go", [5])),
+                   (1.2, 57120, 57110, osc_bytes("/n_set", [5])),
+                   (1.3, 40000, 57120, osc_bytes("/rig/zero", [])),
+                   (1.4, 57120, 8888, osc_bytes("/poll/value", [1]))]
+        kinds = [d["kind"] for d in trace1391.classify(packets)]
+        self.assertEqual(kinds, ["command", "reply", "to_server", "rig", "to_matron"])
+        self.assertEqual(trace1391.classify(packets)[0]["key"], ("/command/voiceOn", 0))
+
+    def test_counts_by_window(self):
+        self.assertEqual(trace1391.per_window([0.0, 0.001, 0.019, 0.02, 0.065], 0.0, 0.08, 0.02), [3, 1, 0, 1])
+
+    def test_what_sclang_never_handled_is_found_in_order(self):
+        captured = [("a", 0), ("b", 1), ("a", 0), ("c", 2), ("a", 0), ("d", 3)]
+        received = [("a", 0), ("a", 0), ("d", 3)]
+        self.assertEqual(trace1391.dropped(captured, received), [1, 3, 4])
+        self.assertEqual(trace1391.dropped(captured, captured), [])
+
+    def test_the_socket_s_queue_is_read(self):
+        self.assertEqual(trace1391.parse_rxq("10.5 0 31873\n10.6 4096 31873\nbad\n10.7 360448 31880\n"),
+                         [(10.5, 0, 31873), (10.6, 4096, 31873), (10.7, 360448, 31880)])
+
+    SC_TRACE = ("K 100.0 5000.0\nN 0 /command/setGrainSource\nN 1 /command/setGrainParam\nN 2 /n_go\n"
+                "C 0 2 100.010 100.011 100.015\nC 1 2 100.012 100.015 100.0152\nC 1 3 100.013 100.0152 100.0154\n"
+                "M 2 1001 100.014 100.016\nK 110.0 5010.0\n")
+
+    def test_sclang_s_trace_is_read_on_the_epoch_clock(self):
+        trace = trace1391.parse_sc_trace(self.SC_TRACE)
+        self.assertEqual(trace["names"][0], "/command/setGrainSource")
+        first = trace["commands"][0]
+        self.assertEqual((first["name"], first["first"]), ("/command/setGrainSource", 2))
+        self.assertAlmostEqual(first["read"], 5000.010, places=6)
+        self.assertAlmostEqual(first["end"] - first["start"], 0.004, places=6)
+        self.assertEqual(trace["messages"][0]["key"], ("/n_go", 1001))
+
+    def test_handler_times_by_name(self):
+        stats = trace1391.handler_stats(trace1391.parse_sc_trace(self.SC_TRACE)["commands"])
+        self.assertEqual(stats["/command/setGrainSource"]["count"], 1)
+        self.assertAlmostEqual(stats["/command/setGrainSource"]["mean_ms"], 4.0, places=3)
+        self.assertAlmostEqual(stats["/command/setGrainParam"]["total_ms"], 0.4, places=3)
+
+    def test_busy_time_by_window(self):
+        commands = trace1391.parse_sc_trace(self.SC_TRACE)["commands"]
+        busy = trace1391.busy_by_window(commands, 5000.0, 5000.04, 0.02)
+        self.assertEqual(len(busy), 2)
+        self.assertAlmostEqual(busy[0], 0.0044 / 0.02, places=3)
+        self.assertEqual(busy[1], 0.0)
+
+    def test_busy_time_ends_on_a_window_s_edge_in_floating_point(self):
+        # at epoch times, (start + 0.02 - start) // 0.02 is 0 in floating
+        # point, whose window ends where the handler starts: the first trace
+        # on the device never returned
+        start = 1796251761.0
+        handler = [{"start": start + 0.02, "end": start + 0.03}]
+        busy = trace1391.busy_by_window(handler, start, start + 0.1, 0.02)
+        self.assertAlmostEqual(sum(busy) * 0.02, 0.01, places=6)
+
+    def test_the_longest_wait_in_the_socket(self):
+        packets = [{"t": 5000.010, "kind": "command", "key": ("/command/setGrainSource", 2)},
+                   {"t": 5000.011, "kind": "command", "key": ("/command/setGrainParam", 2)}]
+        commands = trace1391.parse_sc_trace(self.SC_TRACE)["commands"]
+        waits = trace1391.socket_waits(packets, commands)
+        self.assertAlmostEqual(waits[0], 0.001, places=6)
+        self.assertAlmostEqual(waits[1], 0.004, places=6)
+
+    def test_a_trace_names_the_commands_and_replies_sclang_never_handled(self):
+        packets = trace1391.classify([
+            (5000.010, 40000, 57120, osc_bytes("/command/setGrainSource", [2, 12])),
+            (5000.011, 40000, 57120, osc_bytes("/command/setGrainParam", [2, "bufPos", 0.5])),
+            (5000.0115, 40000, 57120, osc_bytes("/command/voiceOn", [4, 220.0])),
+            (5000.012, 40000, 57120, osc_bytes("/command/setGrainParam", [3, "bufPos", 0.5])),
+            (5000.0135, 57110, 57120, osc_bytes("/n_go", [1000, 2, -1, -1, 0])),
+            (5000.0136, 57110, 57120, osc_bytes("/n_go", [1001, 2, -1, -1, 0]))])
+        sc = trace1391.parse_sc_trace(self.SC_TRACE)
+        rxq = [(5000.0, 0, 10), (5000.0116, 360448, 11), (5000.02, 0, 12)]
+        out = trace1391.analyze(packets, sc, rxq, 5000.0, "2 packets captured\n0 packets dropped by kernel\n")
+        self.assertEqual(out["captured"]["command"], 4)
+        self.assertEqual(out["not_handled"]["command"]["by_key"], {"/command/voiceOn 4": 1})
+        self.assertEqual(out["not_handled"]["reply"]["by_key"], {"/n_go 1000": 1})
+        self.assertEqual((out["rxq_max_bytes"], out["rxq_drops"], out["capture_dropped"]), (360448, 2, 0))
+        self.assertAlmostEqual(out["handlers"]["/command/setGrainSource"]["max_ms"], 4.0, places=3)
+        # what sclang handled before the capture's first datagram is no part of it
+        early = self.SC_TRACE.replace("C 0 2 100.010", "C 1 2 99.0 99.0 99.001\nC 0 2 100.010")
+        out = trace1391.analyze(packets, trace1391.parse_sc_trace(early), rxq, 5000.0)
+        self.assertEqual(out["not_handled"]["command"]["by_key"], {"/command/voiceOn 4": 1})
+
+    def test_each_node_s_fate_is_followed_through_the_socket(self):
+        import struct
+
+        def bundle(*messages):
+            out = b"#bundle\0" + struct.pack(">Q", 1)
+            for message in messages:
+                out += struct.pack(">i", len(message)) + message
+            return out
+        packets = trace1391.classify([
+            (10.0, 57120, 57110, bundle(osc_bytes("/s_new", ["strataGrainRing", 1001, 0, 3, "out", 40]),
+                                        osc_bytes("/s_new", ["strataMod", 1002, 1, 4, "in", 20]))),
+            (10.01, 57110, 57120, osc_bytes("/n_go", [1001, 3, -1, -1, 0])),
+            (10.01, 57110, 57120, osc_bytes("/n_go", [1002, 4, -1, -1, 0])),
+            (10.6, 57120, 57110, bundle(osc_bytes("/error", [-1]), osc_bytes("/n_free", [1001]),
+                                        osc_bytes("/error", [-2]))),
+            (10.61, 57110, 57120, osc_bytes("/n_end", [1001, 3, -1, -1, 0]))])
+        sc = trace1391.parse_sc_trace("K 0 0\nN 0 /n_go\nN 1 /n_end\nM 0 1002 10.02 10.02\nM 1 1001 10.62 10.62\n")
+        fates = trace1391.node_fates(packets, sc)
+        self.assertEqual(fates[1001]["def"], "strataGrainRing")
+        self.assertEqual(fates[1001]["controls"], {"out": 40})
+        self.assertEqual((fates[1001]["n_go"], fates[1001]["n_go_handled"]), (True, False))
+        self.assertAlmostEqual(fates[1001]["freed_by_sclang_after_s"], 0.6, places=6)
+        self.assertEqual((fates[1002]["n_go_handled"], fates[1002]["freed_by_sclang_after_s"]), (True, None))
+        self.assertEqual(trace1391.killed_after_lost_start(fates), [1001])
+
+    def test_the_engine_s_record_of_each_voice_is_read(self):
+        state = trace1391.parse_state("rig-state 2 source=0 running=0 synths=-,-,1012p releasing= fading=1001 "
+                                      "cutting= unconfirmed= readers=\nrig-state-end\n")
+        self.assertEqual(state[2]["synths"], "-,-,1012p")
+        self.assertEqual(state[2]["fading"], "1001")
+        self.assertEqual(state[2]["readers"], "")
 
 
 class DeviceFiles(unittest.TestCase):
