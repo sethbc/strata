@@ -60,6 +60,12 @@ LOCK_ON_DEVICE = RIG_AUDIO + "/rig.lock"
 # mixer, its reverb and compressor: a gap or a click of Strata's reads
 # there as it is, where norns' reverb fills a gap and rings after a click),
 # or crone's output (what reaches the jacks)
+# A killed run's routine and receive function in sclang, removed at every
+# run's start (preflight): section1388's ~rigTicker (a routine waking every
+# millisecond) and section1391's ~rigHitFunc with its list
+SC_LEFTOVERS_OFF = ('~rigTicker !? { ~rigTicker.stop }; ~rigTicker = nil; '
+                    '~rigHitFunc !? { thisProcess.removeOSCRecvFunc(~rigHitFunc) }; ~rigHitFunc = nil; ~rigHits = nil; '
+                    'postln("rig-leftovers off")')
 ENGINE_OUT = ["SuperCollider:out_1", "SuperCollider:out_2"]
 CRONE_OUT = ["crone:output_1", "crone:output_2"]
 
@@ -306,6 +312,8 @@ class Rig:
         ok, checks = self.check(expected["commit"], expected.get("drafts"), section=section, put_back=False)
         if not ok:
             raise norns.RigError("start-up checks failed: " + "; ".join(c["name"] for c in checks if not c["ok"]))
+        # what a killed run left running in sclang: load_gaps' 1 ms ticker and the lateness step's hits
+        self.device.sc(SC_LEFTOVERS_OFF, wait=3, until="rig-leftovers off")
         if self.strata_loaded():
             self.probe_engine(section)  # a broken engine fails every verdict this run gives
 
