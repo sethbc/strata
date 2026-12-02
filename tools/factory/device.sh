@@ -76,6 +76,16 @@ COPIES_FOLDER=strata-device-copies
 ENGINE_MARK="strata-device: engine="
 ENGINE_TRIES=10
 PART_TRIES=5
+# The wait instead of sclang's answer when it cannot be read (its text was
+# read from norns' source, never seen on a device): Crone's deinit frees
+# the engine's OSC commands, runs Strata's free (nodes and buffers freed,
+# the mover's FIFO closed: no wait in it) and one server sync, well under a
+# second, and the mover's last renames end within peaksMoverTimeout (1 s,
+# its subprocess fallback); 5 s is several times both, and the .part check
+# after it still decides
+ENGINE_FALLBACK_SECONDS=5
+# How much of an unreadable answer the fallback's line shows
+ANSWER_SHOWN=160
 # test/hardware/save_latency.lua's saves (#1276), which take-saves empties
 SAVES_FOLDER=dust/audio/strata/save-latency
 
@@ -229,22 +239,35 @@ removal_line() {
 # norns' Script.clear frees the engine asynchronously (it sends
 # /engine/free to sclang, whose deinit runs after matron has answered), and
 # a peaks file the engine staged as a .part is renamed by its mover after
-# that: so before a rename or a listing, sclang's Crone.engine must be nil
-# (else the script ends, touching nothing), and dust/data/strata must hold
-# no .part: one that stays ends the script, named with its removal, when $1
-# is refuse-parts (set-aside), and is left to restore's listing otherwise,
-# which refuses it with the rest of what no first run writes
+# that: so before a rename or a listing, sclang's Crone.engine must be nil:
+# an answer read as false after ENGINE_TRIES ends the script, touching
+# nothing; one that cannot be read (no reply, a refused connection, other
+# text) is shown in one line and replaced by ENGINE_FALLBACK_SECONDS of
+# waiting. Then, either way, dust/data/strata must hold no .part: one that
+# stays ends the script, named with its removal, when $1 is refuse-parts
+# (set-aside), and is left to restore's listing otherwise, which refuses it
+# with the rest of what no first run writes
 settle_engine() {
   tries=0
   while :; do
     answer=$(python3 "$here/repl.py" "$host" 5556 sc --wait 5 --until "$ENGINE_MARK" \
       "--text=postln(\"strata-device: \" ++ \"engine=\" ++ Crone.engine.isNil)" 2>&1) || true
     freed=$(printf '%s\n' "$answer" | sed -n "s/^$ENGINE_MARK//p" | tail -n 1)
-    [ "$freed" = true ] && break
-    tries=$((tries + 1))
-    [ "$tries" -lt "$ENGINE_TRIES" ] ||
-      die "sclang did not answer that the engine is freed (Crone.engine.isNil: ${freed:-no answer}); nothing was touched"
-    sleep 1
+    case $freed in
+      true) break ;;
+      false)
+        tries=$((tries + 1))
+        [ "$tries" -lt "$ENGINE_TRIES" ] ||
+          die "sclang answers that the engine is still there after $ENGINE_TRIES questions a second apart (Crone.engine.isNil: false); nothing was touched"
+        sleep 1
+        ;;
+      *)
+        shown=$(printf '%s' "$answer" | tr '\n' '|' | cut -c "1-$ANSWER_SHOWN")
+        echo "sclang's answer about the engine could not be read (received: \"$shown\"); waiting $ENGINE_FALLBACK_SECONDS s instead"
+        sleep "$ENGINE_FALLBACK_SECONDS"
+        break
+        ;;
+    esac
   done
   tries=0
   while :; do
