@@ -616,31 +616,31 @@ checkCommand = {
         pair[0].notNil and: { pair[0].equalWithPrecision(pair[1], 1e-6) } }) } };
     var set, lifted, again;
     command.(\setShimmer, 0.6, 0.4, 3);
-    server.sync;
+    h.awaitSync;
     set = [read.(\delay), read.(\reverb), kept.(\delay), kept.(\reverb)];
     command.(\setBypass, 0, 1); command.(\setBypass, 1, 1);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     command.(\setBypass, 0, 0); command.(\setBypass, 1, 0);
-    server.sync;
+    h.awaitSync;
     lifted = [read.(\delay), read.(\reverb)];
     check.(near.(set[0], [0.6, 3]) and: { near.(set[1], [0.4, 3]) } and: { near.(set[2], [0.6, 3]) } and: { near.(set[3], [0.4, 3]) }
         and: { near.(lifted[0], [0.6, 3]) } and: { near.(lifted[1], [0.4, 3]) },
         "shimmer: setShimmer(0.6, 0.4, 3) sets the delay's and the reverb's shimmer and ratio and keeps them (nodes %, %; kept %, %), and a lift keeps the shimmer (the lifted nodes %, %)".format(
             set[0], set[1], set[2], set[3], lifted[0], lifted[1]));
     command.(\setBypass, 0, 1); command.(\setBypass, 1, 1);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     command.(\setShimmer, 0.25, 0.75, 0.5);
-    server.sync;
+    h.awaitSync;
     again = [kept.(\delay), kept.(\reverb), engine.synths[\delay].isNil and: { engine.synths[\reverb].isNil }];
     command.(\setBypass, 0, 0); command.(\setBypass, 1, 0);
-    server.sync;
+    h.awaitSync;
     again = again ++ [read.(\delay), read.(\reverb)];
     check.(near.(again[0], [0.25, 0.5]) and: { near.(again[1], [0.75, 0.5]) } and: { again[2] == true }
         and: { near.(again[3], [0.25, 0.5]) } and: { near.(again[4], [0.75, 0.5]) },
         "shimmer: setShimmer while both are bypassed is kept, and the lift creates the nodes with it (kept %, %, no nodes %; lifted %, %)".format(
             *again));
     command.(\setShimmer, 0, 0, 2);
-    server.sync;
+    h.awaitSync;
 };
 
 // A non-finite value in any of setShimmer's three places is ignored with
@@ -651,16 +651,16 @@ checkIgnoredValues = {
         [getControl.(engine.synths[key], \shimmer), getControl.(engine.synths[key], \shimmerRatio)]
             ++ engine.areaState[\effects][\controls][key].atAll([\shimmer, \shimmerRatio]) }) };
     command.(\setShimmer, 0.5, 0.5, 1.5);
-    server.sync;
+    h.awaitSync;
     before = state.value;
     withIgnoredLines.(lines, { [[nan, 0.2, 2], [0.2, inf, 2], [0.2, 0.2, -inf]].do({ arg values; command.(\setShimmer, *values) }) });
-    server.sync;
+    h.awaitSync;
     after = state.value;
     check.((lines.size == 3) and: { after == before },
         "shimmer: setShimmer with a NaN or infinite value in each place is ignored with one line each (lines %; before %, after %)".format(
             lines.asArray, before, after));
     command.(\setShimmer, 0, 0, 2);
-    server.sync;
+    h.awaitSync;
 };
 
 // Shimmer's four rings (shimmerRingFrames, one channel each, bufnums that
@@ -676,17 +676,17 @@ checkRings = {
     command.(\setShimmer, 1, 1, 2);
     noise = [\delaySend, \reverbSend].collect({ arg name;
         Synth(\strataCheckShimmerInput, [\out, engine.mixBus(name), \level, 0.25], engine.processGroup, \addToTail) });
-    server.sync; 0.5.wait;
+    h.awaitSync; 0.5.wait;
     filled = rings !? { rings.collect({ arg buffer; ringPeak.(buffer) }) };
-    noise.do(_.free); server.sync;
+    noise.do(_.free); h.awaitSync;
     command.(\setBypass, 0, 1); command.(\setBypass, 1, 1);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     emptied = rings !? { rings.collect({ arg buffer; ringPeak.(buffer) }) };
     command.(\setBypass, 0, 0); command.(\setBypass, 1, 0);
-    server.sync;
+    h.awaitSync;
     lifted = nodeRings.value;
     command.(\setShimmer, 0, 0, 2);
-    server.sync;
+    h.awaitSync;
     check.(rings.notNil and: { rings.size == 4 } and: { rings.every({ arg buffer; (buffer.numFrames == engine.shimmerRingFrames)
             and: { buffer.numChannels == 1 } }) } and: { bufnums.asSet.size == 4 } and: { first == bufnums } and: { lifted == bufnums },
         "shimmer: four rings of % frames, one channel each, the delay's node on the first two and the reverb's on the last two, through a bypass and its lift (bufnums %, the nodes' %, lifted %)".format(
@@ -706,7 +706,7 @@ checkFresh = {
         [target.synths[key] !? { arg synth; [getControl.(synth, \shimmer), getControl.(synth, \shimmerRatio)] },
             target.areaState[\effects][\controls][key].atAll([\shimmer, \shimmerRatio])] }) };
     var fresh = h.startEngine(()), high, freshValues, highValues, highRings, highBufnums, lifted;
-    server.sync;
+    h.awaitSync;
     freshValues = readEngine.(fresh);
     h.freeEngine(fresh);
     h.teardownSync("free fresh engine");
@@ -715,15 +715,15 @@ checkFresh = {
     write.(root +/+ "model", "Raspberry Pi 4 Model B Rev 1.4");
     write.(root +/+ "meminfo", "MemTotal:        8000000 kB\nMemFree:         6000000 kB\nMemAvailable:    7000000 kB\n");
     high = h.startEngine((settingsDir: root, modelPath: root +/+ "model", meminfoPath: root +/+ "meminfo"));
-    server.sync;
+    h.awaitSync;
     highValues = readEngine.(high);
     highBufnums = high.areaState[\effects][\shimmerRings] !? { arg rings; rings.collect(_.bufnum) };
     highRings = high.synths[\reverb] !? { arg synth; [synth.defName.asSymbol, getControl.(synth, \shiftL), getControl.(synth, \shiftR)] };
     h.commandTo(high, \setShimmer, 0.5, 0.7, 1.5);
     h.commandTo(high, \setBypass, 1, 1);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     h.commandTo(high, \setBypass, 1, 0);
-    server.sync;
+    h.awaitSync;
     lifted = high.synths[\reverb] !? { arg synth; [getControl.(synth, \shimmer), getControl.(synth, \shimmerRatio),
         getControl.(synth, \shiftL), getControl.(synth, \shiftR)] };
     h.freeEngine(high);
@@ -757,5 +757,5 @@ guarded.("a fresh engine", checkFresh);
 try { command.(\setShimmer, 0, 0, 2) } { };
 command.(\setBypass, 0, 0);
 command.(\setBypass, 1, 0);
-server.sync;
+h.awaitSync;
 }

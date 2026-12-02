@@ -69,14 +69,14 @@ SynthDef(\strataCheckWaveLevel, { arg in, out, t_reset = 0, from = 0, to = 2, hi
         Latch.kr(energy, elapsed >= from), Latch.kr(energy, elapsed >= to),
         Latch.kr(highEnergy, elapsed >= from), Latch.kr(highEnergy, elapsed >= to)]);
 }).add;
-server.sync;
+h.awaitSync;
 
 // \strataWave holds its bank's first bufnum as a constant, and every engine
 // built on this server re-adds it with its own bank: an earlier area's
 // second engine (h.startEngine, freed since) has left it reading that
 // engine's freed bank. On norns one engine runs at a time. Rebuild it for
 // this engine
-if (engine.respondsTo(\addWaveDef)) { engine.areaCall(\addWaveDef); server.sync };
+if (engine.respondsTo(\addWaveDef)) { engine.areaCall(\addWaveDef); h.awaitSync };
 
 // "wave: the bank is eight consecutive buffers holding wavetableBankFrames":
 // waveBankSize buffers of waveTableFrames, consecutive bufnums (VOsc3 reads
@@ -126,7 +126,7 @@ if (engine.respondsTo(\addWaveDef)) { engine.areaCall(\addWaveDef); server.sync 
             bufnums, before, after, freed));
 }.value;
 // (the second engine re-added the def with its own bank)
-if (engine.respondsTo(\addWaveDef)) { engine.areaCall(\addWaveDef); server.sync };
+if (engine.respondsTo(\addWaveDef)) { engine.areaCall(\addWaveDef); h.awaitSync };
 
 // "wave: at its defaults and at each own key's range ends, at 110 and
 // 2000 Hz, the voice is finite, peaks above levelFloor and under 1": one
@@ -141,11 +141,11 @@ if (engine.respondsTo(\addWaveDef)) { engine.areaCall(\addWaveDef); server.sync 
         if (known) { cases.do({ arg args, index; startWave.(buses[index], group, [\freq, freq] ++ args) }) };
         probes = cases.collect({ arg args, index;
             Synth(\strataCheckWaveLevel, [\in, buses[index], \out, levels.index + (index * probeChannels)], group, \addToTail) });
-        server.sync; 0.5.wait;
+        h.awaitSync; 0.5.wait;
         probes.do(_.set(\t_reset, 1));
         1.5.wait;
         h.readBus(levels).clump(probeChannels).do({ arg values, index; results.add([freq, cases[index], values[0], values[2]]) });
-        group.free; server.sync; buses.do(_.free); levels.free;
+        group.free; h.awaitSync; buses.do(_.free); levels.free;
     });
     check.(known and: { results.size == (2 * cases.size) } and: { results.every({ arg each;
         (each[3] == 0) and: { each[2] > levelFloor } and: { each[2] < levelCeiling } }) },
@@ -167,14 +167,14 @@ if (engine.respondsTo(\addWaveDef)) { engine.areaCall(\addWaveDef); server.sync 
         startWave.(buses[index], group, [\freq, freq, \morph, 1, \detune, 0, \morphDepth, 0]) }) };
     probes = freqs.collect({ arg freq, index;
         Synth(\strataCheckWaveLevel, [\in, buses[index], \out, levels.index + (index * probeChannels)], group, \addToTail) });
-    server.sync; 0.5.wait;
+    h.awaitSync; 0.5.wait;
     probes.do(_.set(\t_reset, 1));
     1.5.wait;
     results = h.readBus(levels).clump(probeChannels).collect({ arg values; [values[0], values[2]] });
     check.(known and: { results.every({ arg each; (each[1] == 0) and: { each[0] > levelFloor } and: { each[0] < levelCeiling } }) },
         "wave: in phase at the brightest table (morph 1, detune 0, no wander) the voice peaks under % at 110 and 2000 Hz ([Hz, peak, bad]: %)".format(
             levelCeiling, [freqs, results].flop.collect({ arg each; [each[0], each[1][0].round(0.0001), each[1][1]] })));
-    group.free; server.sync; buses.do(_.free); levels.free;
+    group.free; h.awaitSync; buses.do(_.free); levels.free;
 }.value;
 
 // "wave: below 8 Hz the voice peaks under subsonicCeiling of its peak":
@@ -184,14 +184,14 @@ if (engine.respondsTo(\addWaveDef)) { engine.areaCall(\addWaveDef); server.sync 
     var group = Group.tail(server), bus = Bus.audio(server, 2), levels = Bus.control(server, probeChannels), probe, values;
     if (known) { startWave.(bus, group, [\freq, 110]) };
     probe = Synth(\strataCheckWaveLevel, [\in, bus, \out, levels.index], group, \addToTail);
-    server.sync; 2.0.wait;
+    h.awaitSync; 2.0.wait;
     probe.set(\t_reset, 1);
     4.0.wait;
     values = h.readBus(levels);
     check.(known and: { values[0] > levelFloor } and: { values[1] < (values[0] * subsonicCeiling) },
         "wave: below 8 Hz the voice peaks under % of its peak (at 110 Hz: below 8 Hz % of a peak of %)".format(
             subsonicCeiling, values[1].round(0.0001), values[0].round(0.0001)));
-    group.free; server.sync; bus.free; levels.free;
+    group.free; h.awaitSync; bus.free; levels.free;
 }.value;
 
 // "wave: the eight tables play within 3 dB of each other": at 220 Hz, at
@@ -208,7 +208,7 @@ if (engine.respondsTo(\addWaveDef)) { engine.areaCall(\addWaveDef); server.sync 
     if (known) { morphs.do({ arg morph, index; startWave.(buses[index], group, [\freq, 220, \morph, morph, \morphDepth, 0]) }) };
     probes = buses.collect({ arg bus, index;
         Synth(\strataCheckWaveLevel, [\in, bus, \out, levels.index + (index * probeChannels), \from, 0.5, \to, 2.5], group, \addToTail) });
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     server.makeBundle(0.1, { probes.do(_.set(\t_reset, 1)) });
     3.0.wait;
     rms = h.readBus(levels).clump(probeChannels).collect({ arg values; windowRms.(values, 2)[0] });
@@ -218,7 +218,7 @@ if (engine.respondsTo(\addWaveDef)) { engine.areaCall(\addWaveDef); server.sync 
         and: { spreadDb <= tableSpreadDb },
         "wave: the eight tables play within 3 dB of each other (RMS at 220 Hz, morph % : %; % dB from the quietest to the loudest, at most %; at morph 0.3: %)".format(
             morphs.drop(-1).round(0.001), tables.round(0.0001), spreadDb.round(0.01), tableSpreadDb, rms.last.round(0.0001)));
-    group.free; server.sync; buses.do(_.free); levels.free;
+    group.free; h.awaitSync; buses.do(_.free); levels.free;
 }.value;
 
 // "wave: morph 0 and 1 both play, and they differ": at 220 Hz with
@@ -235,7 +235,7 @@ if (engine.respondsTo(\addWaveDef)) { engine.areaCall(\addWaveDef); server.sync 
     probes = buses.collect({ arg bus, index;
         Synth(\strataCheckWaveLevel, [\in, bus, \out, levels.index + (index * probeChannels), \from, 0.5, \to, 2.5, \high, 990],
             group, \addToTail) });
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     server.makeBundle(0.1, { probes.do(_.set(\t_reset, 1)) });
     3.0.wait;
     rms = h.readBus(levels).clump(probeChannels).collect({ arg values; windowRms.(values, 2) });
@@ -243,7 +243,7 @@ if (engine.respondsTo(\addWaveDef)) { engine.areaCall(\addWaveDef); server.sync 
     check.(known and: { rms.every({ arg each; each[0] > levelFloor }) } and: { (shares[1] - shares[0]) >= morphMinimumShare },
         "wave: morph 0 and 1 both play, and they differ (at 220 Hz: RMS morph 0 %, morph 1 %; share of the energy above the fourth harmonic, morph 0 %, morph 1 %, at least % more)".format(
             rms[0][0].round(0.0001), rms[1][0].round(0.0001), shares[0].round(0.001), shares[1].round(0.001), morphMinimumShare));
-    group.free; server.sync; buses.do(_.free); levels.free;
+    group.free; h.awaitSync; buses.do(_.free); levels.free;
 }.value;
 
 // "wave: the extra notes read the bank": voice 0 on the wave type holds a
@@ -261,7 +261,7 @@ if (engine.respondsTo(\addWaveDef)) { engine.areaCall(\addWaveDef); server.sync 
         command.(\noteExpression, voice, slot, 1.0, 1.0, 0.0, 0.0, 0.0);
         command.(\noteOn, voice, slot, 60.0 + slot, 220.0 + (slot * 55), 1.0, 1.0);
     });
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     notes = slots.collect({ arg slot; engine.noteRecord(voice, slot)[\synth] });
     defs = notes.collect({ arg synth; synth !? { synth.defName.asSymbol } });
     group = Group.after(engine.voiceGroup);
@@ -270,12 +270,12 @@ if (engine.respondsTo(\addWaveDef)) { engine.areaCall(\addWaveDef); server.sync 
     notes.do({ arg synth, index; synth !? { synth.set(\out, buses[index]) } });
     probes = slots.collect({ arg slot, index;
         Synth(\strataCheckWaveLevel, [\in, buses[index], \out, levels.index + (index * probeChannels)], group) });
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     probes.do(_.set(\t_reset, 1));
     1.0.wait;
     values = h.readBus(levels).clump(probeChannels);
     command.(\setVoiceParam, voice, \morph, 0.9);
-    server.sync;
+    h.awaitSync;
     morphs = notes.collect({ arg synth; synth !? { h.getControl(synth, \morph) } });
     check.(known and: { defs.every(_ == \strataWave) }
         and: { engine.synths[engine.voiceKey(voice)] !? { arg synth; synth.defName.asSymbol == \strataWave } ? false }

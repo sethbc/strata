@@ -77,7 +77,7 @@ rounds.do({ arg round;
         { checkFrames.not } { [0, savedFile.numFrames] }
         { sameAsSource.(savedFile) };
     savedFile !? { savedFile.close };
-    h.commandTo(other, \clearBuffer, slot); server.sync;
+    h.commandTo(other, \clearBuffer, slot); h.awaitSync;
     times.add(Main.elapsedTime - roundStart);
     if (loaded.not or: { saved.not } or: { deviation[0] != 0 } or: { deviation[1] != frames }) {
         failed.add(round);

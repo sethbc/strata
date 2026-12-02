@@ -17,7 +17,7 @@ var sampleRate = server.sampleRate, blockSize = server.options.blockSize;
 var fadeFrames = (0.005 * sampleRate).round.asInteger;
 var seconds = 0.2, tone, frames;
 var inputSynth = engine.inputSynth;
-var settle = { arg time = 0.05; time.wait; server.sync };
+var settle = { arg time = 0.05; time.wait; h.awaitSync };
 // bufferState (#578): the slot index a value names, ((loads % bufferStateLoads)
 // * (numBuffers + 1) + slot index) being its thousands, and a slot's
 // thousands now, which its reports carry until its next load
@@ -32,7 +32,7 @@ var isRecording = { arg slot; engine.recordSynths[slot].notNil };
 // is written asynchronously, then its length) or been canceled: h.awaitTake,
 // which fails the check by area and slot when it has not within limit (#718)
 var waitDone = { arg slot, limit = 5; h.awaitTake(slot, nil, limit) };
-var reset = { arg slot; h.command(\clearBuffer, slot); server.sync };
+var reset = { arg slot; h.command(\clearBuffer, slot); h.awaitSync };
 // states of the slot's reports since `start` (an index into the poll's values)
 var reportsFor = { arg slot, start = 0;
     h.pollValues(\recordState).drop(start).collect({ arg value;
@@ -96,12 +96,12 @@ var measured = { arg defName, args, time, target;
     var bus = Bus.control(server, 2), synth, values;
     target = target ?? { state[\tapGroup] ?? { engine.processGroup } };
     bus.setn([0, 0]);
-    server.sync;
+    h.awaitSync;
     synth = Synth(defName, args ++ [\out, bus.index], target, \addToTail);
     (time + 0.03).wait;
-    server.sync;
+    h.awaitSync;
     values = h.readBus(bus);
-    synth.free; server.sync; bus.free;
+    synth.free; h.awaitSync; bus.free;
     values
 };
 // [largest |a - b| over `count` frames from `first`, largest |a|]
@@ -123,7 +123,7 @@ var stepPeak = { arg buffer, count;
 var sourceMatches = { arg slot, source, busNumber, label, duration = 0.25, prepare, during;
     var delay = 0.35, count = (duration * sampleRate).round.asInteger;
     var capture = Buffer.alloc(server, count + (blockSize * 2), 1), id = server.nextNodeID, comparison;
-    server.sync;
+    h.awaitSync;
     prepare.value;
     record.(slot, duration, 1.0, 0, source, 0, 0, delay);
     server.sendBundle(delay, ['/s_new', \strataCheckCapture, id, 1, (state[\tapGroup] ?? { context.xg }).nodeID,
@@ -132,7 +132,7 @@ var sourceMatches = { arg slot, source, busNumber, label, duration = 0.25, prepa
     waitDone.(slot, delay + duration + 1);
     settle.(0.1);
     comparison = compareBuffers.(engine.buffersL[slot], capture, fadeFrames + 8, count - (2 * fadeFrames) - 16);
-    capture.free; server.sync;
+    capture.free; h.awaitSync;
     reset.(slot);
     check.((comparison[0] < 1e-5) and: { comparison[1] > 0.001 } and: { engine.recordSynths[slot].isNil },
         "% (difference %, level %)".format(label, comparison[0], comparison[1]));
@@ -140,9 +140,9 @@ var sourceMatches = { arg slot, source, busNumber, label, duration = 0.25, prepa
 // voice playing slot (engine index) at 0.1 s grains, density 20
 var startVoiceOn = { arg voice, slot, grainSize = 0.1, density = 20, pitch = 1;
     h.command(\setGrainSource, voice, slot + 1);
-    server.sync;
+    h.awaitSync;
     h.command(\voiceOn, voice, 110.0, 0.5, 0.0, grainSize, density, pitch);
-    server.sync;
+    h.awaitSync;
 };
 var voiceBufFrames = { arg voice; h.getControl(engine.synths[engine.grainKey(voice)], \bufFrames) };
 var numBuffersReset = {
@@ -162,7 +162,7 @@ var test = { arg name, body;
 var guardBus = Bus.control(server, 2);
 var guardFrame = { arg frame, rate, durFrames, head, length, lowest = 0, highest = 1e7;
     guardBus.setn([head, length]);
-    server.sync;
+    h.awaitSync;
     measured.(\strataCheckGuard, [\frame, frame, \rate, rate, \durFrames, durFrames, \recHead, guardBus.index,
         \lowest, lowest, \highest, highest], 0.05, engine.processGroup)[0]
 };
@@ -240,7 +240,7 @@ SynthDef(\strataCheckRateScale, { arg buf, out; Out.kr(out, BufRateScale.kr(buf)
 SynthDef(\strataCheckAlternating, { arg out, period;
     Out.ar(out, (((Sweep.ar(0, 1 / period) % 2) < 1) * -1 + ((Sweep.ar(0, 1 / period) % 2) >= 1)) * 0.5 ! 2);
 }).add;
-server.sync;
+h.awaitSync;
 
 check.((state[\headBuses].size == 8)
     and: { state[\headBuses].every({ arg bus; (bus.numChannels == 2) and: { bus.rate == \control } and: { h.readBus(bus) == [-1.0, 0.0] } }) }
@@ -254,7 +254,7 @@ engine.recordStatePoll.start;
 engine.takeWriteFailedPoll.start;
 check.(h.formatOf(\recordBuffer) == "ifffififf", "record: recordBuffer takes nine arguments (format ifffififf)");
 tone = Synth(\strataCheckTone, [\out, engine.inputBus], inputSynth, \addBefore);
-server.sync;
+h.awaitSync;
 h.command(\loadBuffer, 0, h.stereoPath, 0);
 h.waitFor({ engine.bufferFrames[0] > 0 });
 record.(0, seconds);
@@ -266,16 +266,16 @@ check.((engine.bufferFrames[0] == frames) and: { engine.recordSynths[0].isNil }
     and: { h.bufferSample(engine.buffersL[0], 500).abs > 0.001 },
     "record: recordBuffer takes nine arguments and records the input as a replace take (frames %, a sample %)".format(
         engine.bufferFrames[0], h.bufferSample(engine.buffersL[0], 500)));
-tone.free; server.sync;
+tone.free; h.awaitSync;
 check.(CronePollRegistry.getPollFromName(\recordState).notNil, "record: the recordState poll exists");
-h.command(\clearBuffer, 0); server.sync;
+h.command(\clearBuffer, 0); h.awaitSync;
 
 // ---- the record sources ------------------------------------------------
 test.("record: input records the input bus", {
     var marked = Synth(\strataCheckMarked, [\out, engine.inputBus], inputSynth, \addBefore);
-    server.sync;
+    h.awaitSync;
     sourceMatches.(0, 0, engine.inputBus, "record: input records the input bus");
-    marked.free; server.sync;
+    marked.free; h.awaitSync;
 });
 test.("record: a voice source records its grain output, through a source switch", {
     h.command(\loadBuffer, 5, h.stereoPath, 0);
@@ -296,14 +296,14 @@ test.("record: pre-master equals masterSum, with the delay and reverb bypassed a
     sum = Synth(\strataCheckMasterSum, [\in, engine.filterBus, \delayIn, engine.delayBus, \reverbIn, engine.reverbBus,
         \out, sumBus], state[\tapGroup] ?? { context.xg }, \addToTail);
     probe = Synth(\strataCheckBusDiff, [\a, state[\preMasterBus] ?? { sumBus }, \b, sumBus, \out, diffBus], sum, \addAfter);
-    server.sync;
+    h.awaitSync;
     diff[0] = h.measure(probe, diffBus, 0.3);
     h.command(\setBypass, 0, 1); h.command(\setBypass, 1, 1);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     diff[1] = h.measure(probe, diffBus, 0.2);
     h.command(\setBypass, 0, 0); h.command(\setBypass, 1, 0);
     h.command(\voiceOff, 2);
-    probe.free; sum.free; server.sync; sumBus.free; diffBus.free;
+    probe.free; sum.free; h.awaitSync; sumBus.free; diffBus.free;
     check.(state[\preMasterBus].notNil and: { diff.every({ arg each; (each[0] < 1e-5) and: { each[1] > 0.001 } }) },
         "% (differences %)".format(label, diff.collect(_.round(1e-6))));
     h.command(\setDelay, 0.01, 0, 0, 0);
@@ -320,10 +320,10 @@ test.("record: pre-master is 0.7 of the three buses' sum", {
     sum = Synth(\strataCheckPlainSum, [\a, engine.filterBus, \b, engine.delayBus, \c, engine.reverbBus, \out, sumBus],
         state[\tapGroup] ?? { context.xg }, \addToTail);
     probe = Synth(\strataCheckBusDiff, [\a, state[\preMasterBus] ?? { sumBus }, \b, sumBus, \out, diffBus], sum, \addAfter);
-    server.sync;
+    h.awaitSync;
     diff = h.measure(probe, diffBus, 0.3);
     h.command(\voiceOff, 2);
-    probe.free; sum.free; server.sync; sumBus.free; diffBus.free;
+    probe.free; sum.free; h.awaitSync; sumBus.free; diffBus.free;
     check.(state[\preMasterBus].notNil and: { diff[0] < 1e-5 } and: { diff[1] > 0.001 },
         "record: pre-master is 0.7 of the three buses' sum (difference %, level %)".format(diff[0], diff[1]));
     h.command(\setDelay, 0.01, 0, 0, 0);
@@ -365,7 +365,7 @@ test.("record: the peak buffer follows a loop recording, each bin min(1, old pea
     h.waitFor({ engine.bufferFrames[2] > 0 });
     source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
     engine.slotPeakBuffer(2).fill(0, engine.waveformPoints, 0.25);
-    server.sync;
+    h.awaitSync;
     // the recording starts at its timestamp; the copy is taken on the
     // server halfway through the last bin of the first pass (one bin is
     // 62 ms of 4 s), whenever sclang reads it (#379: a read by sclang had
@@ -373,14 +373,14 @@ test.("record: the peak buffer follows a loop recording, each bin min(1, old pea
     record.(2, loopSeconds, 1.0, 0.5, 0, 0, 1, delay);
     server.sendBundle(delay + (63.5 / 64 * loopSeconds), ['/s_new', \strataCheckCopyPeaks, id, 1, state[\tapGroup].nodeID,
         \from, engine.slotPeakBuffer(2).bufnum, \to, copy.bufnum]);
-    (delay + loopSeconds + 0.1).wait; server.sync;
+    (delay + loopSeconds + 0.1).wait; h.awaitSync;
     values = { var condition = Condition(false), result;
         copy.getn(0, engine.waveformPoints, { arg array; result = array; condition.test = true; condition.signal });
         h.awaitReply(condition); result }.value;
     h.command(\stopRecord, 2);
     source.free;
     waitDone.(2);
-    copy.free; server.sync;
+    copy.free; h.awaitSync;
     check.(values.notNil and: { values.size == 64 } and: { values.every({ arg each; (each - 0.625).abs < 1e-3 }) },
         "record: the peak buffer follows a loop recording, each bin min(1, old peak x keep + new peak) (values % ... %)".format(
             values !? { values.keep(2) }, values !? { values.keep(-2) }));
@@ -391,7 +391,7 @@ test.("record: a second pass keeps old x feedback + new within 1e-4", {
     h.command(\loadBuffer, 2, path, 0);
     h.waitFor({ engine.bufferFrames[2] > 0 });
     source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
-    server.sync;
+    h.awaitSync;
     record.(2, loopSeconds, 1.0, 0.5, 0, 0, 1);
     h.waitFor({ var head = h.readBus(state[\headBuses][2])[0];
         if (head >= 0 and: { head < last }) { wraps = wraps + 1 };
@@ -425,10 +425,10 @@ test.("record: loop mode wraps at D and keeps going until stopRecord", {
 test.("record: the 5 ms fades leave no step over 0.01 on a constant signal", {
     var source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
     var count = (0.2 * sampleRate).round.asInteger, peak;
-    server.sync;
+    h.awaitSync;
     record.(3, 0.2);
     waitDone.(3);
-    source.free; server.sync;
+    source.free; h.awaitSync;
     peak = stepPeak.(engine.buffersL[3], count);
     check.(peak < 0.01, "record: the 5 ms fades leave no step over 0.01 on a constant signal (largest step %)".format(peak));
 });
@@ -436,13 +436,13 @@ test.("record: a replace take without threshold or delay equals 3.2's except its
     var duration = 0.5, count = (duration * sampleRate).round.asInteger;
     var framesBus = Bus.control(server, 1), input, starts, offset, later, earlier, comparison;
     input = Synth(\strataCheckMarked, [\out, engine.inputBus], inputSynth, \addBefore);
-    server.sync;
+    h.awaitSync;
     Synth(h.def32[\record], [\in, engine.inputBus, \bufnumL, engine.buffersL[1].bufnum, \bufnumR, engine.buffersR[1].bufnum,
         \level, 1.0, \duration, duration, \framesOut, framesBus.index], inputSynth, \addAfter);
     record.(0, duration);
     (duration + 0.3).wait;
     h.waitFor({ engine.bufferFrames[0] == count }, 2);
-    input.free; server.sync;
+    input.free; h.awaitSync;
     // the sample each take recorded just after its fade (frame 0 is faded)
     starts = [0, 1].collect({ arg slot; (h.bufferSample(engine.buffersL[slot], fadeFrames + 8) * (2 ** 24)).round.asInteger - (fadeFrames + 8) });
     offset = (starts[0] - starts[1]).abs;
@@ -464,7 +464,7 @@ test.("record: the threshold arms at the crossing and the take starts 10 ms befo
     armedBefore = h.readBus(state[\headBuses][0])[0];
     source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
     waitDone.(0, 2);
-    source.free; server.sync;
+    source.free; h.awaitSync;
     marker = firstFrameAbove.(engine.buffersL[0], count, 0.2);
     check.((armedBefore == -1) and: { engine.bufferFrames[0] == count } and: { marker.inclusivelyBetween(464, 640) },
         "record: the threshold arms at the crossing and the take starts 10 ms before it (head before % , the crossing at frame %)".format(armedBefore, marker));
@@ -472,13 +472,13 @@ test.("record: the threshold arms at the crossing and the take starts 10 ms befo
 test.("record: a source below the threshold never starts", {
     var source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.1], inputSynth, \addBefore);
     var start = nowReports.value, head, states;
-    server.sync;
+    h.awaitSync;
     record.(0, 0.2, 1.0, 0, 0, 0.25);
-    0.4.wait; server.sync;
+    0.4.wait; h.awaitSync;
     head = h.readBus(state[\headBuses][0])[0];
     h.command(\stopRecord, 0);
     settle.(0.05);
-    source.free; server.sync;
+    source.free; h.awaitSync;
     states = reportsFor.(0, start).collect(_[2]);
     check.((head == -1) and: { states.includes(1).not } and: { engine.recordSynths[0].isNil },
         "record: a source below the threshold never starts (head %, states %)".format(head, states));
@@ -495,7 +495,7 @@ test.("record: delay starts the take within one block of its timestamp, also aft
     server.sendBundle(delay, ['/s_new', \strataCheckTimecode, id, 2, inputSynth.nodeID, \out, engine.inputBus.index]);
     waitDone.(4, delay + 1);
     server.sendBundle(nil, ['/n_free', id]);
-    server.sync;
+    h.awaitSync;
     value = h.bufferSample(engine.buffersL[4], frame);
     error = (value - (frame / sampleRate)).abs * sampleRate;
     check.(error <= (blockSize + 1),
@@ -521,7 +521,7 @@ test.("record: a synced take's delay runs from the command's send, not from when
     0.05.wait;
     h.awaitTake(4, nil, delay + 5);
     server.sendBundle(nil, ['/n_free', id]);
-    server.sync;
+    h.awaitSync;
     value = h.bufferSample(engine.buffersL[4], frame);
     error = (value - (frame / sampleRate)).abs * sampleRate;
     // (10 ms: well inside the 100 ms sclang was held)
@@ -558,7 +558,7 @@ test.("record: an idle engine's synced take starts delay after its send", {
         ['/s_new', \strataCheckTimecode, id, 2, inputSynth.nodeID, \out, engine.inputBus.index]) };
     h.awaitTake(4, nil, delay + 5);
     server.sendBundle(nil, ['/n_free', id]);
-    server.sync;
+    h.awaitSync;
     value = h.bufferSample(engine.buffersL[4], frame);
     error = (value - (frame / sampleRate)).abs * sampleRate;
     check.(decided.notNil and: { decided.abs < decisionBackstop } and: { engine.bufferFrames[4] == (0.3 * sampleRate).round.asInteger } and: { error <= 2 },
@@ -718,7 +718,7 @@ test.("record: a synced take queued behind a busy sclang starts delay after its 
     };
     slots.do({ arg slot; waitDone.(slot, delay + 2) });
     server.sendBundle(nil, ['/n_free', timecode]);
-    server.sync;
+    h.awaitSync;
     kept = slots.collect({ arg slot; engine.bufferFrames[slot] });
     starts = slots.collect({ arg slot; timecodeAt + h.bufferSample(engine.buffersL[slot], frame) - (frame / sampleRate) });
     errors = if (sends.size == 2) { [starts, sends].flop.collect({ arg pair; ((pair[0] - (pair[1] + delay)) * 1000).round(0.01) }) } { [] };
@@ -767,7 +767,7 @@ test.("record: a send time over 10 s old is posted and the delay runs from sclan
         "record: a send time over 10 s old is posted and the delay runs from sclang's handling (line %, then %, off by % and %)".format(
             line, lineAfter, fromNow, unknown));
     [4, 5].do({ arg slot; h.command(\stopRecord, slot) });
-    server.sync;
+    h.awaitSync;
 });
 test.("record: a synced replace take keeps its slot playing until bufferFadeWait + recordPrepMargin before the take", {
     // (#379: each read half a second or more from the preparation, which
@@ -778,9 +778,9 @@ test.("record: a synced replace take keeps its slot playing until bufferFadeWait
     h.waitFor({ engine.bufferFrames[4] > 0 });
     startVoiceOn.(1, 4);
     record.(4, 1.0, 1.0, 0, 0, 0, 0, delay);
-    (prepareAt - 0.5).wait; server.sync;
+    (prepareAt - 0.5).wait; h.awaitSync;
     before = engine.bufferFrames[4]; duringPlay = voiceBufFrames.(1);
-    ((delay + 0.5) - (prepareAt - 0.5)).wait; server.sync;
+    ((delay + 0.5) - (prepareAt - 0.5)).wait; h.awaitSync;
     after = engine.bufferFrames[4];
     waitDone.(4, 3);
     check.((before > 0) and: { duringPlay == before } and: { after == 0 },
@@ -1155,14 +1155,14 @@ test.("record: a synced replace take keeps its slot playing until bufferFadeWait
         clearSlot.value;
         soon.({ mover[\pending] == 0 });
         source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
-        server.sync;
+        h.awaitSync;
         holdMover.value;
         protect {
             replaceTake.value;
             reachPhase.(\ending);
             phase = walkPhase.(slot);
             source.free;
-            server.sync;
+            h.awaitSync;
             marks = marks + 1;
             mark = marks;
             NetAddr.localAddr.sendMsg('/poll/value', markIndex, mark);
@@ -1178,7 +1178,7 @@ test.("record: a synced replace take keeps its slot playing until bufferFadeWait
             "record: a playable recording sent while a replace take is ending leaves the take's audio (#966; phase %, reports %, % frames, sample %)".format(
                 phase, events, engine.bufferFrames[slot], sample));
         clearSlot.value;
-        server.sync;
+        h.awaitSync;
     });
     // Rows 5 and 16, a long file's check (#982): only a high engine checks
     // a file in a routine (one longer than standardBufferSeconds at the
@@ -1303,12 +1303,12 @@ test.("record: with a delay and a threshold, arming begins at the delay and the 
     var delay = 0.3, count = (0.15 * sampleRate).round.asInteger, source, head, marker, written;
     // above the threshold before the delay: nothing is written until the delay is over
     source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
-    server.sync;
+    h.awaitSync;
     record.(0, 0.15, 1.0, 0, 0, 0.25, 0, delay);
-    (delay * 0.5).wait; server.sync;
+    (delay * 0.5).wait; h.awaitSync;
     head = h.readBus(state[\headBuses][0])[0];
     written = h.bufferSample(engine.buffersL[0], 100);
-    source.free; server.sync;
+    source.free; h.awaitSync;
     h.command(\stopRecord, 0); settle.(0.05);
     reset.(0);
     // silent past the delay: arming begins at the delay, the level starts the take
@@ -1316,7 +1316,7 @@ test.("record: with a delay and a threshold, arming begins at the delay and the 
     (delay + 0.1).wait;
     source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
     waitDone.(0, 2);
-    source.free; server.sync;
+    source.free; h.awaitSync;
     marker = firstFrameAbove.(engine.buffersL[0], count, 0.2);
     check.((head == -1) and: { written == 0 } and: { engine.bufferFrames[0] == count } and: { marker.inclusivelyBetween(464, 640) },
         "record: with a delay and a threshold, arming begins at the delay and the level starts the take (head during the wait %, sample %, crossing at frame %)".format(head, written, marker));
@@ -1345,7 +1345,7 @@ test.("record: a playable recording keeps the slot playing and sets its length t
     h.waitFor({ engine.bufferFrames[4] == v });
     startVoiceOn.(1, 4);
     source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
-    server.sync;
+    h.awaitSync;
     record.(4, seconds, 1.0, 0.5);
     atCommand = engine.bufferFrames[4];
     settle.(0.2);
@@ -1361,7 +1361,7 @@ test.("record: a playable recording keeps the slot playing and sets its length t
     runningAtGrain = isRecording.(4) and: { state[\takes][4].notNil };
     h.command(\stopRecord, 4);
     h.awaitTake(4);
-    source.free; server.sync;
+    source.free; h.awaitSync;
     check.((atCommand == v) and: { atStart == d } and: { atGrain == d } and: { runningAtGrain } and: { engine.bufferFrames[4] == d },
         "record: a playable recording keeps the slot playing and sets its length to max(V, D) at its start (at the command %, at the start %, voice % while recording %, at the end %)".format(
             atCommand, atStart, atGrain, runningAtGrain, engine.bufferFrames[4]));
@@ -1370,14 +1370,14 @@ test.("record: a playable recording into an empty slot zeroes it after the fade"
     var stain = (1.5 * sampleRate).round.asInteger, inside, after, count = (0.3 * sampleRate).round.asInteger;
     h.command(\setGrainSource, 1, 5);
     h.command(\voiceOn, 1, 110.0, 0.5, 0.0, 0.1, 20.0, 1.0);
-    server.sync;
+    h.awaitSync;
     engine.bufferFadeWait = 0.3;
     engine.buffersL[4].set(stain, 0.7);
-    server.sync;
+    h.awaitSync;
     record.(4, 0.3, 1.0, 0.5);
-    0.15.wait; server.sync;
+    0.15.wait; h.awaitSync;
     inside = h.bufferSample(engine.buffersL[4], stain);
-    0.3.wait; server.sync;
+    0.3.wait; h.awaitSync;
     after = h.bufferSample(engine.buffersL[4], stain);
     engine.bufferFadeWait = 0.06;
     waitDone.(4);
@@ -1410,7 +1410,7 @@ test.("record: a recording longer than the slot's audio puts the old overview in
     h.command(\loadBuffer, 4, path, 0);
     h.waitFor({ engine.bufferFrames[4] == v });
     record.(4, 4.0, 1.0, 1.0, 0, 0, 1);
-    0.7.wait; server.sync;
+    0.7.wait; h.awaitSync;
     h.command(\stopRecord, 4);
     waitDone.(4);
     settle.(0.1);
@@ -1428,7 +1428,7 @@ test.("record: the peaks file of the new length is in place when it is reported"
     var lengthIndex = CronePollRegistry.getPollFromName(\bufferState).index, watcher, atReport, peaksPath = engine.peaksPath(4).standardizePath, base;
     h.command(\loadBuffer, 4, path, 0);
     h.waitFor({ engine.bufferFrames[4] == v });
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     base = stateBase.(4);
     watcher = OSCFunc({ arg msg;
         if ((msg[1] == lengthIndex) and: { (msg[2] - (base + 4)).abs < 0.005 } and: { atReport.isNil }) { atReport = peaksFileFrames.(peaksPath) };
@@ -1459,7 +1459,7 @@ test.("record: the periodic bufferState never announces an arming's length befor
     var during, fileDuring, armed, after, fileAfter, base;
     h.command(\loadBuffer, 4, path, 0);
     h.waitFor({ engine.bufferFrames[4] == v });
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     base = stateBase.(4);
     ("kill -STOP " ++ mover[\pid]).systemCmd;
     record.(4, 4.0, 1.0, 1.0, 0, 0, 1);
@@ -1483,7 +1483,7 @@ test.("record: a recording that never arms gives the overview back", {
     var path = writeLevelFile.("quarter-second.wav", 1, 0.25), v = sampleRate.round.asInteger, armed, after, stored;
     h.command(\loadBuffer, 4, path, 0);
     h.waitFor({ engine.bufferFrames[4] == v });
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     record.(4, 4.0, 1.0, 1.0, 0, 0.9, 1);
     settle.(0.2);
     armed = peakBufferValues.(4);
@@ -1525,7 +1525,7 @@ test.("record: no grain reads across the head at rates -4, -1, 0.5, 1 and 4 with
             \out, engine.inputBus.index, \period, loopSeconds]);
         // the voices start once the head runs (grains already playing when
         // a recording starts are not moved: design 3.3 section 1.5)
-        (delay + 0.1).wait; server.sync;
+        (delay + 0.1).wait; h.awaitSync;
         voices.do({ arg voice;
             h.command(\setGrainSource, voice, 3);
             h.command(\voiceOn, voice, 110.0, 0.5, 0.0, 0.5, 1.9, rate);
@@ -1535,14 +1535,14 @@ test.("record: no grain reads across the head at rates -4, -1, 0.5, 1 and 4 with
             h.command(\setGrainParam, voice, \bufPos, voice / voices);
             h.command(\setGrainParam, voice, \posSpread, 1);
         });
-        server.sync;
-        2.2.wait; server.sync;
+        h.awaitSync;
+        2.2.wait; h.awaitSync;
         results.add([rate, reverse, buses.collect({ arg bus; h.readBus(bus)[0] })]);
         h.command(\stopRecord, 2);
         waitDone.(2);
         server.sendBundle(nil, ['/n_free', id]);
         voices.do({ arg voice; h.command(\voiceOff, voice) });
-        group.free; server.sync; buses.do(_.free);
+        group.free; h.awaitSync; buses.do(_.free);
         h.stopAllVoices;
     });
     // (with the guard disabled, measured 3.14.1: 0.019 at rate 4, 0.031 at
@@ -1581,21 +1581,21 @@ test.("record: no grain reads across the head in a slot whose buffer keeps anoth
         record.(2, loopSeconds, 1.0, 0, 0, 0, 1, delay);
         server.sendBundle(delay, ['/s_new', \strataCheckAlternating, id, 2, inputSynth.nodeID,
             \out, engine.inputBus.index, \period, loopSeconds]);
-        (delay + 0.1).wait; server.sync;
+        (delay + 0.1).wait; h.awaitSync;
         voices.do({ arg voice;
             h.command(\setGrainSource, voice, 3);
             h.command(\voiceOn, voice, 110.0, 0.5, 0.0, 0.5, 1.9, rate);
             [[\reverseProb, 0], [\panJitter, 0], [\sizeJitter, 0], [\bufPos, voice / voices], [\posSpread, 1]].do({ arg pair;
                 h.command(\setGrainParam, voice, *pair) });
         });
-        server.sync;
-        2.2.wait; server.sync;
+        h.awaitSync;
+        2.2.wait; h.awaitSync;
         results.add([fileCase[1], rate, engine.bufferSampleRates[2], scale, buses.collect({ arg bus; h.readBus(bus)[0] })]);
         h.command(\stopRecord, 2);
         waitDone.(2);
         server.sendBundle(nil, ['/n_free', id]);
         voices.do({ arg voice; h.command(\voiceOff, voice) });
-        group.free; server.sync; buses.do(_.free);
+        group.free; h.awaitSync; buses.do(_.free);
         h.stopAllVoices;
     });
     File.delete(fastPath);
@@ -1658,7 +1658,7 @@ test.("record: a loop shorter than the guard zone keeps its grains sounding insi
     h.waitFor({ engine.bufferFrames[2] == frames }, 3);
     engine.buffersL[2].fill(frames, engine.buffersL[2].numFrames - frames, 2.0);
     engine.buffersR[2].fill(frames, engine.buffersR[2].numFrames - frames, 0.5);
-    server.sync;
+    h.awaitSync;
     record.(2, loopSeconds, 1.0, 0, 0, 0, 1, delay);
     server.sendBundle(delay, ['/s_new', \strataCheckRecTimecode, id, 2, inputSynth.nodeID,
         \out, engine.inputBus.index, \frames, d, \scale, 1 / frames]);
@@ -1670,14 +1670,14 @@ test.("record: a loop shorter than the guard zone keeps its grains sounding insi
     busesOut = Bus.control(server, 5);
     group = Group.tail(context.xg);
     Synth(\strataCheckReadPositions, [\in, state[\voiceTaps][0], \out, busesOut], group);
-    server.sync;
+    h.awaitSync;
     2.5.wait;
     values = h.readBus(busesOut);
     h.command(\stopRecord, 2);
     h.command(\voiceOff, 0);
     waitDone.(2);
     server.sendBundle(nil, ['/n_free', id]);
-    group.free; server.sync; busesOut.free;
+    group.free; h.awaitSync; busesOut.free;
     // values: [largest position, largest of 1 - position, peak, bad values]
     check.((values[0] <= ((highest + durFrames) / frames + 1e-3)) and: { (1 - values[1]) >= -1e-3 }
         and: { values[2] > 0.0316 } and: { values[3] < 0.5 },
@@ -1708,15 +1708,15 @@ test.("record: the frames bus counts from arming, past a one-shot's last block",
     var frames = (0.3 * sampleRate).round.asInteger, bufs = 2.collect({ Buffer.alloc(server, sampleRate, 1) });
     var peaks = Buffer.alloc(server, engine.waveformPoints, 1), framesBus = Bus.control(server, 1), headBus = Bus.control(server, 2);
     var id = server.nextNodeID, counted;
-    server.sync;
+    h.awaitSync;
     server.sendBundle(0.1, ['/s_new', \strataRecord, id, 1, (state[\tapGroup] ?? { context.xg }).nodeID,
         \in, engine.inputBus.index, \bufnumL, bufs[0].bufnum, \bufnumR, bufs[1].bufnum, \frames, frames, \peakFrames, frames,
         \peakBuf, peaks.bufnum, \framesOut, framesBus.index, \headOut, headBus.index, \replyID, 99]);
     server.sendBundle(0.1 + ((frames - 32) / sampleRate), ['/error', -1], ['/n_set', id, \gate, 0]);
-    (0.1 + 0.3 + 0.2).wait; server.sync;
+    (0.1 + 0.3 + 0.2).wait; h.awaitSync;
     counted = h.readBusValue(framesBus) + blockSize;
     server.sendBundle(nil, ['/error', -1], ['/n_free', id]);
-    server.sync;
+    h.awaitSync;
     bufs.do(_.free); peaks.free; framesBus.free; headBus.free;
     check.(counted >= frames,
         "record: the frames bus counts from arming, past a one-shot's last block (% counted for a % frame take)".format(counted, frames));
@@ -1742,7 +1742,7 @@ test.("record: a stop as the recording arms fades it out and keeps what it wrote
     h.command(\loadBuffer, 2, path, 0);
     h.waitFor({ engine.bufferFrames[2] > 0 });
     source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
-    server.sync;
+    h.awaitSync;
     record.(2, 0.5, 1.0, 0.5, 0, 0, 0, delay);
     // 5 ms before its timestamp: the server computes ahead of the clock
     // (its latency, a JACK period here), so it may well have armed and
@@ -1751,7 +1751,7 @@ test.("record: a stop as the recording arms fades it out and keeps what it wrote
     (delay - 0.005).wait;
     h.command(\stopRecord, 2);
     waitDone.(2, 2);
-    source.free; server.sync;
+    source.free; h.awaitSync;
     peak = stepPeak.(engine.buffersL[2], (0.2 * sampleRate).round.asInteger);
     states = reportsFor.(2, start).collect(_[2]);
     check.((peak < 0.01) and: { engine.bufferFrames[2] == (1.0 * sampleRate).round.asInteger }
@@ -1784,7 +1784,7 @@ test.("record: rapid record, load, clear and stop leave at most one record synth
 test.("record: a stopped recording's frame count is read in onFree and includes its fade", {
     var atStop, kept, slot = 1, source, inFade, past;
     source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
-    server.sync;
+    h.awaitSync;
     record.(slot, 0.8);
     settle.(0.25);
     atStop = h.readBusValue(engine.recordFrameBuses[slot]);
@@ -1792,7 +1792,7 @@ test.("record: a stopped recording's frame count is read in onFree and includes 
     waitDone.(slot, 2);
     settle.(0.1);
     kept = engine.bufferFrames[slot];
-    source.free; server.sync;
+    source.free; h.awaitSync;
     // within the frames kept the signal is still fading (the count includes
     // the 5 ms fade), just past them nothing was written
     inFade = h.bufferSample(engine.buffersL[slot], kept - (fadeFrames / 2).asInteger - blockSize);
@@ -1888,7 +1888,7 @@ test.("record: a scratch take that cannot be written is reported with its record
         record.(slot, 0.2);
         waitDone.(slot, 2);
         h.waitFor({ File.exists(engine.scratchPath(slot).standardizePath) }, 3);
-        0.3.wait; server.sync;
+        0.3.wait; h.awaitSync;
         second = failures.value.drop(start);
     } { engine.scratchDir = saved };
     check.((first == [((number * engine.numBuffers) + slot).asFloat]) and: { written.not } and: { engine.bufferFrames[slot] == frames }
@@ -1904,17 +1904,17 @@ test.("record: a loop recording's peaks file refreshes every peakRefreshSeconds 
     // past the fourth (#379). Each refresh writes, finds its overview
     // unchanged, or holds a changed one back (#523): all three count
     source = noiseSource.value;
-    server.sync;
+    h.awaitSync;
     record.(slot, loopSeconds, 1.0, 0, 0, 0, 1);
     settle.(0.1);
     before = peakCountsNow.value;
     framesBefore = engine.bufferFrames[slot];
-    1.6.wait; server.sync;
+    1.6.wait; h.awaitSync;
     refreshes = [\refreshes, \unchanged, \held].sum({ arg key; peakCountSince.(before, key) });
     reportsAfter = peakCountSince.(before, \reports);
     h.command(\stopRecord, slot);
     waitDone.(slot, 2);
-    source.free; server.sync;
+    source.free; h.awaitSync;
     check.([3, 4].includes(refreshes) and: { reportsAfter == 0 } and: { engine.bufferFrames[slot] == framesBefore },
         "record: a loop recording's peaks file refreshes every peakRefreshSeconds without a bufferState report (% refreshes, % reports, frames %)".format(
             refreshes, reportsAfter, engine.bufferFrames[slot]));
@@ -1931,13 +1931,13 @@ test.("record: a loop recording's refresh writes its peaks file only when the ov
     record.(slot, 0.25, 1.0, 0, 0, 0, 1);
     settle.(0.1);
     before = peakCountsNow.value;
-    1.6.wait; server.sync;
+    1.6.wait; h.awaitSync;
     silentWrites = peakCountSince.(before, \refreshes);
     silentSkips = peakCountSince.(before, \unchanged);
     source = noiseSource.value;
-    server.sync;
+    h.awaitSync;
     before = peakCountsNow.value;
-    6.wait; server.sync;
+    6.wait; h.awaitSync;
     noisyWrites = peakCountSince.(before, \refreshes);
     noisySkips = peakCountSince.(before, \unchanged);
     noisyHeld = peakCountSince.(before, \held);
@@ -1945,7 +1945,7 @@ test.("record: a loop recording's refresh writes its peaks file only when the ov
     h.command(\stopRecord, slot);
     waitDone.(slot, 2);
     endWrites = peakCountSince.(before, \reports);
-    source.free; server.sync;
+    source.free; h.awaitSync;
     check.((silentWrites == 0) and: { [3, 4].includes(silentSkips) } and: { [2, 3].includes(noisyWrites) } and: { noisySkips == 0 }
         and: { noisyHeld >= 8 } and: { endWrites == 1 } and: { File.exists(peaksPath) },
         "record: a loop recording's refresh writes its peaks file only when the overview changed, at most every 2 s (silence: % written, % unchanged; noise over 6 s: % written, % held, % unchanged; the end: % written)".format(
@@ -1976,10 +1976,10 @@ test.("record: a command sent during a peaks refresh is handled with the refresh
     var slot = 2, rounds = 10, counters = state[\peakWrites], mover = engine.areaState[\waveform][\mover];
     var results = List.new(rounds), ping, usable, source = noiseSource.value, good, round;
     var path = File.realpath(engine.peaksPath(slot).dirname) +/+ engine.peaksPath(slot).basename;
-    server.sync;
+    h.awaitSync;
     record.(slot, 0.25, 1.0);
     waitDone.(slot, 2);
-    source.free; server.sync;
+    source.free; h.awaitSync;
     // the take's scratch write ended, so no rename of its own comes in a round
     h.waitFor({ engine.writeGenerations.isEmpty and: { engine.pathRenames.isEmpty } });
     usable = mover.notNil and: { mover[\alive] };
@@ -2037,14 +2037,14 @@ test.("record: a command sent during a peaks refresh is handled with the refresh
     h.command(\loadBuffer, slot, path, 0); h.awaitLoad(slot);
     h.command(\setGrainSource, voice, slot + 1);
     h.command(\voiceOn, voice, 110.0, 0.2, 0.0, 0.1, 20.0, 1.0);
-    server.sync;
+    h.awaitSync;
     [[\replace, 0, 0, 0, 0], [\overdub, 0.5, 0, 0, 0], [\loop, 0, 1, 0, 0], [\armed, 0, 0, 0.5, 0]].do({ arg kind;
         var kept, live;
         h.command(\setSlotGain, slot, 4.0);
-        server.sync;
+        h.awaitSync;
         record.(slot, 0.2, 1.0, kind[1], 0, kind[3], kind[2], kind[4]);
         kept = gains[slot];
-        server.sync;
+        h.awaitSync;
         live = liveGain.value;
         results.add([kind[0], kept, live]);
         h.command(\stopRecord, slot);
@@ -2057,14 +2057,14 @@ test.("record: a command sent during a peaks refresh is handled with the refresh
     [[\overdub, 0.5], [\replace, 0]].do({ arg kind;
         var waiting, waitingLive, prepared, preparedLive;
         h.command(\setSlotGain, slot, 4.0);
-        server.sync;
+        h.awaitSync;
         record.(slot, 0.2, 1.0, kind[1], 0, 0, 0, 1.0);
         0.4.wait;
-        server.sync;
+        h.awaitSync;
         waiting = gains[slot];
         waitingLive = liveGain.value;
         1.0.wait;
-        server.sync;
+        h.awaitSync;
         prepared = gains[slot];
         preparedLive = liveGain.value;
         synced.add([kind[0], waiting, waitingLive, prepared, preparedLive]);
@@ -2073,12 +2073,12 @@ test.("record: a command sent during a peaks refresh is handled with the refresh
     });
     h.command(\loadBuffer, slot, path, 0); h.awaitLoad(slot);
     h.command(\setSlotGain, slot, 4.0);
-    server.sync;
+    h.awaitSync;
     record.(slot, 0.2, 1.0, 0.5, 0, 0, 0, 1.0);
     0.2.wait;
     h.command(\stopRecord, slot);
     1.2.wait;
-    server.sync;
+    h.awaitSync;
     synced.add([\stopped, gains[slot], liveGain.value]);
     check.(synced[0 .. 1].every({ arg each; (each[1] == 4) and: { each[2] == 4 } and: { each[3] == 1 } and: { each[4] == 1 } })
         and: { synced[2][1] == 4 } and: { synced[2][2] == 4 },

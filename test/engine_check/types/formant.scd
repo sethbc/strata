@@ -45,7 +45,7 @@ SynthDef(\strataCheckFormantProbe, { arg in, out, t_reset = 0;
         Peak.ar(CheckBadValues.ar(sig[0], 0, 0).max(CheckBadValues.ar(sig[1], 0, 0)), reset)
     ]));
 }).add;
-server.sync;
+h.awaitSync;
 
 // Voice v on the type at the given own values and pitch: as Lua starts a
 // voice, its synthesis values right after voiceOn (which resets them)
@@ -61,7 +61,7 @@ stopVoices = {
         command.(\setVoiceType, voice, voice);
         touched.do({ arg key; engine.voiceControls[voice].removeAt(key) });
     });
-    server.sync;
+    h.awaitSync;
 };
 
 // Each case at once on its own voice (at most numVoices a run): [label,
@@ -70,15 +70,15 @@ measureCases = { arg list, settle, seconds;
     var values;
     bus = Bus.control(server, 3 * list.size);
     list.do({ arg case, voice; play.(voice, case[1], case[2]) });
-    server.sync; (attackSeconds + settle).wait;
+    h.awaitSync; (attackSeconds + settle).wait;
     probes = list.collect({ arg case, voice;
         Synth(\strataCheckFormantProbe, [\in, engine.granBuses[voice], \out, bus.index + (3 * voice)], engine.voiceGroup, \addAfter)
     });
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     server.makeBundle(nil, { probes.do(_.set(\t_reset, 1)) });
     seconds.wait;
     values = h.readBus(bus).clump(3);
-    probes.do(_.free); server.sync; bus.free;
+    probes.do(_.free); h.awaitSync; bus.free;
     stopVoices.value;
     values
 };
@@ -142,9 +142,9 @@ pitches.do({ arg freq;
     var voice = 0, notes;
     play.(voice, (), 110.0);
     command.(\setNotePool, 3);
-    server.sync;
+    h.awaitSync;
     [1, 2, 3].do({ arg slot; command.(\noteOn, voice, slot, 60.0 + slot, 110.0 * (1 + (slot / 4)), 1.0, 0.8) });
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     notes = h.noteSynths(voice);
     check.((notes.size == 3) and: { notes.every({ arg synth; synth.defName.asSymbol == def }) }
         and: { h.noteNodesAgree(engine)[0] },
@@ -152,7 +152,7 @@ pitches.do({ arg freq;
             notes.collect({ arg synth; synth.defName }), h.noteNodesAgree(engine)));
     [1, 2, 3].do({ arg slot; command.(\noteOff, voice, slot, 1) });
     command.(\setNotePool, 0);
-    server.sync;
+    h.awaitSync;
     stopVoices.value;
 }.value;
 };

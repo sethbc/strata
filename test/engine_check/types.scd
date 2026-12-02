@@ -22,7 +22,7 @@ var nodeIDs = { h.synthTree(context.xg).collect({ arg node; node[\id] }) };
 var startVoice = { arg voice, freq = 220.0;
     command.(\setGrainSource, voice, 0);
     command.(\voiceOn, voice, freq, 0.2, 0.0, 0.1, 10.0, 1.0);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
 };
 var typeFiles;
 
@@ -52,7 +52,7 @@ check.((typeDefs.size >= engine.numVoices) and: { typeDefs.every({ arg name;
     controlOld = engine.synths[engine.voiceKey(2)];
     command.(\voiceOff, 0);
     command.(\voiceOff, 2);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     engine.areaState[\voices][\types] !? { arg types; types[0] = 1 };
     units = h.wireUnits({ command.(\voiceOn, 0, 220.0, 0.2, 0.0, 0.1, 10.0, 1.0) });
     cutting = engine.cuttingSynths[0].includes(old);
@@ -60,7 +60,7 @@ check.((typeDefs.size >= engine.numVoices) and: { typeDefs.every({ arg name;
     killed = units.flatten(1).any({ arg msg; isKillOf.(msg, old) });
     command.(\voiceOn, 2, 220.0, 0.2, 0.0, 0.1, 10.0, 1.0);
     control = engine.synths[engine.voiceKey(2)];
-    (engine.switchCutTime + 0.1).wait; server.sync;
+    (engine.switchCutTime + 0.1).wait; h.awaitSync;
     gone = nodeIDs.value.includes(old.nodeID).not;
     check.(cutting and: { killed } and: { gone } and: { new !== old } and: { new.notNil }
         and: { new.defName.asSymbol == \strataFM } and: { nodeIDs.value.includes(new.nodeID) },
@@ -87,7 +87,7 @@ check.(h.formatOf(\setVoiceType) == "ii", "types: setVoiceType is \"ii\" (%)".fo
     before = state.value;
     [-1, engine.numVoices, 99, 1.5].do({ arg voice; try { command.(\setVoiceType, voice, 1) } { raised = raised + 1 } });
     [-1, typeDefs.size, 99, 1.5].do({ arg type; try { command.(\setVoiceType, 0, type) } { raised = raised + 1 } });
-    server.sync;
+    h.awaitSync;
     after = state.value;
     check.((raised == 0) and: { after == before },
         "types: setVoiceType ignores the voices -1, %, 99 and 1.5 and the types -1, %, 99 and 1.5, changing nothing (% raised; changed: %)".format(
@@ -95,7 +95,7 @@ check.(h.formatOf(\setVoiceType) == "ii", "types: setVoiceType is \"ii\" (%)".fo
     // the same type again: no node, the cutting set as it was
     before = state.value;
     command.(\setVoiceType, 0, 0);
-    server.sync;
+    h.awaitSync;
     after = state.value;
     check.(after == before, "types: setVoiceType of the voice's own type is a no-op (changed: %)".format(
         [\nodes, \keys, \synths, \voiceControls, \cutting, \types].select({ arg name, index; after[index] != before[index] })));
@@ -108,10 +108,10 @@ check.(h.formatOf(\setVoiceType) == "ii", "types: setVoiceType is \"ii\" (%)".fo
     var nodesBefore, nodesAfter, new;
     nodesBefore = nodeIDs.value.size;
     command.(\setVoiceType, 1, 3);
-    server.sync;
+    h.awaitSync;
     nodesAfter = nodeIDs.value.size;
     command.(\voiceOn, 1, 220.0, 0.2, 0.0, 0.1, 10.0, 1.0);
-    server.sync;
+    h.awaitSync;
     new = engine.synths[engine.voiceKey(1)];
     check.((nodesAfter == nodesBefore) and: { typeOf.(1) == 3 } and: { new.notNil } and: { new.defName.asSymbol == typeDefs[3] }
         and: { h.synthTree(context.xg).any({ arg node; (node[\id] == new.nodeID) and: { node[\def] == typeDefs[3] } }) },
@@ -127,13 +127,13 @@ check.(h.formatOf(\setVoiceType) == "ii", "types: setVoiceType is \"ii\" (%)".fo
     var voice = each[0], source = each[1], type = each[2], without, back;
     command.(\setGrainSource, voice, source);
     command.(\voiceOn, voice, 220.0, 0.2, 0.0, 0.1, 10.0, 1.0);
-    server.sync;
+    h.awaitSync;
     command.(\setVoiceType, voice, type);
-    server.sync;
+    h.awaitSync;
     without = engine.synths[engine.voiceKey(voice)].isNil and: { h.synthTree(context.xg).every({ arg node;
         isVoiceDef.(node[\def]).not or: { node[\controls][\out].asInteger != engine.granBuses[voice].index } }) };
     command.(\setGrainSource, voice, 0);
-    server.sync;
+    h.awaitSync;
     back = engine.synths[engine.voiceKey(voice)];
     check.(without and: { typeOf.(voice) == type } and: { back.notNil } and: { back.defName.asSymbol == typeDefs[type] },
         "types: a voice on source % records its type with no voice synth, and its switch to the synth plays it (no voice synth %, type %, then %)".format(
@@ -166,17 +166,17 @@ check.(h.formatOf(\setVoiceType) == "ii", "types: setVoiceType is \"ii\" (%)".fo
     new = engine.synths[engine.voiceKey(voice)];
     cutting = engine.cuttingSynths[voice].includes(old);
     bundled = units.any({ arg unit; unit.any({ arg msg; isStartOf.(msg, new) }) and: { unit.any({ arg msg; isKillOf.(msg, old) }) } });
-    server.sync;
+    h.awaitSync;
     head = h.synthTree(engine.voiceGroup).first !? { arg node; node[\id] == new.nodeID } ? false;
-    (engine.switchCutTime + 0.1).wait; server.sync;
+    (engine.switchCutTime + 0.1).wait; h.awaitSync;
     gone = nodeIDs.value.includes(old.nodeID).not;
     check.((new !== old) and: { new.notNil } and: { new.defName.asSymbol == typeDefs[2] } and: { cutting } and: { bundled }
         and: { head } and: { gone } and: { engine.synths.keys.count({ arg key; key == engine.voiceKey(voice) }) == 1 },
         "types: setVoiceType on a running synth voice cuts its voice synth and starts the type's at the head of voiceGroup in one bundle (new %, old cutting %, one bundle %, at the head %, old gone %)".format(
             new !? { new.defName }, cutting, bundled, head, gone));
     types.do({ arg type; command.(\setVoiceType, voice, type); tracked = max(tracked, trackedCount.value) });
-    (engine.switchCutTime + 0.1).wait; server.sync;
-    types.do({ arg type; command.(\setVoiceType, voice, (type + 1) % typeDefs.size); server.sync; onServer = max(onServer, serverCount.value) });
+    (engine.switchCutTime + 0.1).wait; h.awaitSync;
+    types.do({ arg type; command.(\setVoiceType, voice, (type + 1) % typeDefs.size); h.awaitSync; onServer = max(onServer, serverCount.value) });
     check.((tracked == 2) and: { onServer <= 2 } and: { onServer >= 1 },
         "types: six switches of a running voice hold at most two voice synths (tracked: at most %, on the server: at most %)".format(tracked, onServer));
     h.stopAllVoices;
@@ -200,7 +200,7 @@ check.(h.formatOf(\setVoiceType) == "ii", "types: setVoiceType is \"ii\" (%)".fo
         command.(\noteOn, voice, slot, 60.0 + slot, 220.0 + (slot * 55), 1.0, 1.0);
     });
     command.(\noteOff, voice, 4, 0);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     old = slots.collect({ arg slot; record.(slot)[\synth] });
     oldVoice = engine.synths[engine.voiceKey(voice)];
     units = h.wireUnits({ command.(\setVoiceType, voice, 2) });
@@ -211,7 +211,7 @@ check.(h.formatOf(\setVoiceType) == "ii", "types: setVoiceType is \"ii\" (%)".fo
         unit.any({ arg msg; isStartOf.(msg, newVoice) }) and: { unit.any({ arg msg; isKillOf.(msg, oldVoice) }) }
             and: { [1, 2, 3].every({ arg slot; unit.any({ arg msg; isStartOf.(msg, after[slot - 1]) })
                 and: { unit.any({ arg msg; isKillOf.(msg, old[slot - 1]) }) } }) } });
-    server.sync;
+    h.awaitSync;
     freqs = [1, 2, 3].collect({ arg slot; after[slot - 1] !? { arg synth; h.getControl(synth, \freq) } });
     ok = [1, 2, 3].every({ arg slot; var synth = after[slot - 1];
         synth.notNil and: { synth !== old[slot - 1] } and: { synth.defName.asSymbol == typeDefs[2] }
@@ -231,9 +231,9 @@ check.(h.formatOf(\setVoiceType) == "ii", "types: setVoiceType is \"ii\" (%)".fo
     var voice = 5, new;
     startVoice.(voice);
     command.(\noteOff, voice, 0, 0);
-    server.sync;
+    h.awaitSync;
     command.(\setVoiceType, voice, 0);
-    server.sync;
+    h.awaitSync;
     new = engine.synths[engine.voiceKey(voice)];
     check.(new.notNil and: { new.defName.asSymbol == typeDefs[0] } and: { h.getControl(new, \noteGate) == 0 },
         "types: a parked own note stays parked on the new type's voice synth (noteGate %)".format(new !? { h.getControl(new, \noteGate) }));
@@ -247,11 +247,11 @@ check.(h.formatOf(\setVoiceType) == "ii", "types: setVoiceType is \"ii\" (%)".fo
     var voice = 6, old, back;
     startVoice.(voice);
     command.(\setVoiceType, voice, 3);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     old = engine.synths[engine.voiceKey(voice)];
     server.sendMsg('/n_free', old.nodeID);
     h.waitFor({ engine.synths[engine.voiceKey(voice)] !== old }, 2);
-    server.sync;
+    h.awaitSync;
     back = engine.synths[engine.voiceKey(voice)];
     check.(back.notNil and: { back !== old } and: { back.defName.asSymbol == typeDefs[3] },
         "types: a voice synth that frees on its own is started again as the voice's current type (%)".format(back !? { back.defName }));
@@ -287,7 +287,7 @@ SynthDef(\strataCheckTypesWindowRms, { arg in, out, t_reset = 0;
     var square = In.ar(in, 2).squared.sum * 0.5;
     Out.kr(out, A2K.kr(Sweep.ar(t_reset, square * SampleRate.ir) / Sweep.ar(t_reset, SampleRate.ir).max(1)));
 }).add;
-server.sync;
+h.awaitSync;
 {
     // The hold case's limit (dB, either way), and the spectral case's band
     // (dB, the held second after the waiting switch against the held second
@@ -347,9 +347,9 @@ server.sync;
             run.(\noteExpression, voice, slot, 1.0, 1.0, 0.0, 0.0, 0.0);
             run.(\noteOn, voice, slot, 60.0, 220.0, 1.0 + (slot / 4), 1.0);
         });
-        server.sync;
+        h.awaitSync;
         meter = Synth(\strataCheckTypesWindowRms, [\in, target.voicePathBus(voice, 0), \out, meterBus], target.processGroup, \addToTail);
-        server.sync;
+        h.awaitSync;
         writerBefore = target.ringWriterFor(voice);
         streams = [1, 2].collect({ arg slot; [target.noteRecord(voice, slot)[\kind], target.noteRecord(voice, slot)[\synth]] });
         old = target.synths[target.voiceKey(voice)];
@@ -415,12 +415,12 @@ server.sync;
             fm = target.synths[target.voiceKey(voice)];
             cutting = target.cuttingSynths[voice].includes(old);
             bundled = units.any({ arg unit; unit.any({ arg msg; isStartOf.(msg, fm) }) and: { unit.any({ arg msg; isKillOf.(msg, old) }) } });
-            server.sync;
+            h.awaitSync;
             onServer = max(onServer, serverVoiceSynths.(target, voice));
             fmIndex = fm !? { arg synth; h.getControl(synth, \index) };
             notesAfter = [1, 2].collect({ arg slot; var record = target.noteRecord(voice, slot);
                 [record[\kind], record[\synth] !? { arg synth; synth.defName.asSymbol }] });
-            (target.switchCutTime + 0.1).wait; server.sync;
+            (target.switchCutTime + 0.1).wait; h.awaitSync;
             count.value; onServer = max(onServer, serverVoiceSynths.(target, voice));
             gone = h.synthTree(target.voiceGroup).every({ arg node; node[\id] != old.nodeID });
             check.(fm.notNil and: { fm !== old } and: { fm.defName.asSymbol == \strataFM } and: { cutting } and: { bundled } and: { gone }
@@ -445,7 +445,7 @@ server.sync;
         h.stopAllVoices(target);
         run.(\setNotePool, 0);
         run.(\setVoiceType, voice, voice);
-        server.sync;
+        h.awaitSync;
     };
     // The waiting switch's other cases, on a high engine, voice 0 on the
     // Resonator at 220 Hz frozen spectral: a second switch replaces the
@@ -463,9 +463,9 @@ server.sync;
             run.(\setGrainSource, voice, 0);
             run.(\setGrainParam, voice, \freezeMode, 1.0);
             run.(\voiceOn, voice, 220.0, 0.2, 0.0, 0.1, 10.0, 1.0);
-            server.sync; 0.3.wait;
+            h.awaitSync; 0.3.wait;
             run.(\setGrainParam, voice, \freeze, 1.0);
-            server.sync;
+            h.awaitSync;
             target.synths[key]
         };
         var settle = {
@@ -473,7 +473,7 @@ server.sync;
             run.(\setGrainParam, voice, \freezeMode, 0.0);
             h.stopAllVoices(target);
             run.(\setVoiceType, voice, voice);
-            server.sync; (target.switchCutTime + 0.1).wait;
+            h.awaitSync; (target.switchCutTime + 0.1).wait;
         };
         var old, waited, units, now, held, tracked = 0, onServer = 0;
         var bound = { tracked = max(tracked, trackedVoiceSynths.(target, voice)) };
@@ -485,7 +485,7 @@ server.sync;
         waited = target.synths[key] === old;
         units = h.wireUnits({ run.(\setGrainParam, voice, \freeze, 0.0) });
         now = target.synths[key];
-        server.sync;
+        h.awaitSync;
         check.(waited and: { now.notNil } and: { now.defName.asSymbol == \strataFolder } and: { kills.(units) == 1 }
             and: { target.cuttingSynths[voice].includes(old) } and: { starts.(units, \strataFM) == 0 },
             "types: a second switch under the freeze replaces the first (waited %, then %, % cut, % FM starts)".format(
@@ -499,7 +499,7 @@ server.sync;
         run.(\setVoiceType, voice, 0);
         waited = target.synths[key] === old;
         units = h.wireUnits({ run.(\setGrainParam, voice, \freeze, 0.0) });
-        server.sync;
+        h.awaitSync;
         check.(waited and: { target.synths[key] === old } and: { old.isPlaying } and: { kills.(units) == 0 }
             and: { target.cuttingSynths[voice].isEmpty } and: { target.voiceType(voice) == 0 },
             "types: a switch back to the running type under the freeze cancels the wait (the same Resonator %, % cut, type %)".format(
@@ -516,7 +516,7 @@ server.sync;
         held = target.synths[key];
         run.(\setGrainSource, voice, 0);
         now = target.synths[key];
-        server.sync;
+        h.awaitSync;
         check.(waited and: { held.isNil } and: { now.notNil } and: { now.defName.asSymbol == \strataFM }
             and: { target.areaState[\freeze][\frozen][voice].not } and: { trackedVoiceSynths.(target, voice) <= 2 },
             "types: a waiting switch is applied whatever ends the freeze (a source switch away and back: waited %, away %, back %, frozen %, % voice synths)".format(
@@ -536,15 +536,15 @@ server.sync;
         waited = target.synths[key] === old;
         run.(\voiceOff, voice);
         bound.value;
-        server.sync; onServer = max(onServer, serverVoiceSynths.(target, voice));
+        h.awaitSync; onServer = max(onServer, serverVoiceSynths.(target, voice));
         run.(\voiceOn, voice, 220.0, 0.2, 0.0, 0.1, 10.0, 1.0);
         bound.value;
         now = target.synths[key];
         held = target.cuttingSynths[voice].includes(old);
-        server.sync; onServer = max(onServer, serverVoiceSynths.(target, voice));
+        h.awaitSync; onServer = max(onServer, serverVoiceSynths.(target, voice));
         units = h.wireUnits({ run.(\setGrainParam, voice, \freeze, 0.0) });
         bound.value;
-        server.sync; onServer = max(onServer, serverVoiceSynths.(target, voice));
+        h.awaitSync; onServer = max(onServer, serverVoiceSynths.(target, voice));
         check.(waited and: { now.notNil } and: { now.defName.asSymbol == \strataFM } and: { held }
             and: { kills.(units) == 0 } and: { target.synths[key] === now } and: { tracked <= 2 } and: { onServer <= 2 },
             "types: a waiting switch is applied whatever ends the freeze (voiceOff then voiceOn: waited %, then %, the Resonator cut %, % cut at the unfreeze, voice synths at most % tracked and % on the server)".format(
@@ -564,19 +564,19 @@ server.sync;
         held = target.ringWriterFor(voice);
         run.(\voiceOff, voice);
         bound.value;
-        server.sync; onServer = max(onServer, serverVoiceSynths.(target, voice));
+        h.awaitSync; onServer = max(onServer, serverVoiceSynths.(target, voice));
         units = h.wireUnits({ run.(\setVoiceType, voice, 1) });
         bound.value;
         waited = [target.synths[key].isNil, target.releasingSynths[voice][key] === old, target.voiceType(voice) == 1,
             target.cuttingSynths[voice].isEmpty, units.flatten(1).isEmpty];
-        server.sync; onServer = max(onServer, serverVoiceSynths.(target, voice));
+        h.awaitSync; onServer = max(onServer, serverVoiceSynths.(target, voice));
         run.(\voiceOn, voice, 220.0, 0.2, 0.0, 0.1, 10.0, 1.0);
         bound.value;
         now = target.synths[key];
         // read at once: the cut ends within switchCutTime (50 ms), about a
         // sync and a tree query
         units = [target.cuttingSynths[voice].includes(old), target.releasingSynths[voice][key].isNil];
-        server.sync; onServer = max(onServer, serverVoiceSynths.(target, voice));
+        h.awaitSync; onServer = max(onServer, serverVoiceSynths.(target, voice));
         check.(waited.every(_.value) and: { now.notNil } and: { now !== old } and: { now.defName.asSymbol == \strataFM }
             and: { units.every(_.value) }
             and: { target.areaState[\freeze][\frozen][voice] } and: { target.spectralHoldsVoice(voice) }
@@ -595,7 +595,7 @@ server.sync;
         waited = target.synths[key] === old;
         run.(\setGrainParam, voice, \freezeMode, 0.0);
         now = target.synths[key];
-        server.sync;
+        h.awaitSync;
         check.(waited and: { now.notNil } and: { now.defName.asSymbol == \strataFM } and: { target.cuttingSynths[voice].includes(old) }
             and: { target.areaState[\freeze][\frozen][voice] } and: { target.areaState[\freeze][\mode][voice] == \hold }
             and: { target.ringWriterFor(voice) !? { arg writer; writer.defName.asSymbol == \strataRingWrite } ? false },
@@ -625,13 +625,13 @@ server.sync;
                 run.(\noteExpression, voice, slot, 1.0, 1.0, 0.0, 0.0, 0.0);
                 run.(\noteOn, voice, slot, 60.0 + slot, 220.0 + (slot * 55), 1.0, 1.0);
             });
-            server.sync; 0.3.wait;
+            h.awaitSync; 0.3.wait;
             run.(\setGrainParam, voice, \freeze, 1.0);
-            server.sync;
+            h.awaitSync;
             held = target.synths[key];
             notesBefore = slots.collect({ arg slot; record.(slot)[\synth] });
             run.(\setVoiceType, voice, 1);
-            server.sync; 0.1.wait;
+            h.awaitSync; 0.1.wait;
             notesDuring = slots.collect({ arg slot; record.(slot)[\synth] });
             noteUnits = h.wireUnits({ run.(\setGrainParam, voice, \freeze, 0.0) });
             fmVoice = target.synths[key];
@@ -641,7 +641,7 @@ server.sync;
                 unit.any({ arg msg; isStartOf.(msg, fmVoice) }) and: { unit.any({ arg msg; isKillOf.(msg, held) }) }
                     and: { notesAfter.every({ arg synth; unit.any({ arg msg; isStartOf.(msg, synth) }) }) }
                     and: { notesBefore.every({ arg synth; unit.any({ arg msg; isKillOf.(msg, synth) }) }) } });
-            server.sync;
+            h.awaitSync;
             freqs = notesAfter.collect({ arg synth; synth !? { h.getControl(synth, \freq) } });
             check.((target.synths[key] === fmVoice) and: { held !== fmVoice }
                 and: { notesBefore.every({ arg synth; synth.notNil and: { synth.defName.asSymbol == \strataResonator } }) }

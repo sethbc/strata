@@ -50,12 +50,12 @@ var playCases = { arg cases, settle, seconds, during;
         Synth(\strataCheckChannelPeaks, [\in, buses[index], \out, peakBus.index + (2 * index)], group, \addToTail);
         Synth(\strataCheckBadValues, [\in, buses[index], \out, badBus.index + index], group, \addToTail);
     });
-    server.sync; settle.wait;
+    h.awaitSync; settle.wait;
     group.set(\t_reset, 1);
     if (during.notNil) { during.(synths, seconds) } { seconds.wait };
     peaks = readBus.(peakBus).clump(2).collect(_.maxItem);
     bad = readBus.(badBus);
-    group.free; server.sync;
+    group.free; h.awaitSync;
     peakBus.free; badBus.free; buses.do(_.free);
     [peaks, bad]
 };
@@ -64,7 +64,7 @@ if (desc.isNil) {
     check.(false, "noise: \\strataNoise is a SynthDef the engine added");
 } {
     addRmsDef.value;
-    server.sync;
+    h.awaitSync;
 
     // "noise: \strataNoise sits in voiceTypeDefs at Lua's place": the
     // record's index is its place among strata.lua's lib/types/ includes
@@ -112,7 +112,7 @@ if (desc.isNil) {
                 [\out, buses[index], \freq, 220, \modBus1, silent, \modBus2, silent, \modBus3, silent] ++ quick, group);
             Synth(\strataCheckNoiseRms, [\in, buses[index], \out, rmsBus.index + index], group, \addToTail);
         });
-        server.sync; 0.5.wait;
+        h.awaitSync; 0.5.wait;
         group.set(\t_reset, 1);
         6.wait;
         rms = readBus.(rmsBus);
@@ -122,7 +122,7 @@ if (desc.isNil) {
         check.(db.abs <= 3,
             "noise: at its defaults it plays as loud as the Pulse voice (RMS at 220 Hz % against %, % dB; at most 3)".format(
                 show.(noise), show.(pulse), db.round(0.01)));
-        group.free; server.sync; rmsBus.free; buses.do(_.free);
+        group.free; h.awaitSync; rmsBus.free; buses.do(_.free);
     }.value;
 
     // "noise: nothing under 8 Hz": pink noise has energy near 0 Hz, so the
@@ -138,14 +138,14 @@ if (desc.isNil) {
             Synth(\strataCheckNoiseSubsonic, [\in, buses[index], \out, bus.index + (2 * index)], group, \addToTail);
         });
         // (the probes' lowpasses settle before the measurement starts)
-        server.sync; 1.0.wait;
+        h.awaitSync; 1.0.wait;
         group.set(\t_reset, 1);
         10.wait;
         values = readBus.(bus).clump(2);
         check.((values.size == cases.size) and: { values.every({ arg pair; (pair[1] > 0.005) and: { pair[0] < (pair[1] * 0.15) } }) },
             "noise: nothing under 8 Hz (below 8 Hz against the whole peak, at the defaults and the bank at 0: %)".format(
                 values.collect({ arg pair; pair.collect(show) })));
-        group.free; server.sync; bus.free; buses.do(_.free);
+        group.free; h.awaitSync; bus.free; buses.do(_.free);
     }.value;
 
     // "noise: q 0.005, grit 1, accents every 0.25 s for 4 s stay under 1":
@@ -209,7 +209,7 @@ if (desc.isNil) {
             command.(\voiceOn, voice, 110.0, 0.3, 0.0, 0.1, 10.0, 1.0);
             command.(\setNotePool, engine.notePoolMax);
             [1, 2, 3].do({ arg slot; command.(\noteOn, voice, slot, 48.0 + (slot * 4), 110.0 * (1 + (slot * 0.25)), 1.0, 1.0) });
-            server.sync; 0.1.wait;
+            h.awaitSync; 0.1.wait;
         };
         notes = h.noteSynths(voice);
         check.((engine.voiceDefFor(voice) == defName) and: { notes.size == 3 }
@@ -219,7 +219,7 @@ if (desc.isNil) {
         h.stopAllVoices;
         command.(\setNotePool, 0);
         command.(\setVoiceType, voice, voice);
-        server.sync;
+        h.awaitSync;
     }.value;
 };
 }

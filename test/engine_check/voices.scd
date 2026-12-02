@@ -134,33 +134,33 @@ var checkKarplusDC = {
         var reset = T2A.ar(t_reset), count = Sweep.ar(reset, SampleRate.ir).max(1), sig = In.ar(in, 2);
         Out.kr(out, A2K.kr((Integrator.ar(sig, 1 - reset) / count) ++ (Integrator.ar(sig.squared, 1 - reset) / count).sqrt));
     }).add;
-    server.sync;
+    h.awaitSync;
     selfCases.do({ arg case, index;
         Synth(\strataKarplus, [\out, audio.index + (2 * index), \freq, case[0], \damping, case[1], \excite, case[2],
             \modBus1, silent, \modBus2, silent, \modBus3, silent], group, \addToHead);
         Synth(\strataCheckMeanRms, [\in, audio.index + (2 * index), \out, levels.index + (4 * index)], group, \addToTail);
     });
-    server.sync; 0.5.wait;
+    h.awaitSync; 0.5.wait;
     group.set(\t_reset, 1); karplusDCSeconds.wait;
     values = readBus.(levels);
     selfCases.do({ arg case, index;
         results.add(["self-plucking at % Hz, damping %, excite % Hz".format(*case), values.copyRange(4 * index, (4 * index) + 3)]);
     });
-    group.free; server.sync; levels.free; audio.free;
+    group.free; h.awaitSync; levels.free; audio.free;
     [50.0, 600.0].do({ arg freq;
         var bus = Bus.control(server, 4), probe;
         command.(\setGrainSource, karplus, 0);
         command.(\setVoiceParam, karplus, \damping, 0.9);
         command.(\setVoiceParam, karplus, \excite, 0.1);
-        server.sync;
+        h.awaitSync;
         command.(\voiceOn, karplus, freq, 0.35, 0.0, 0.1, 10.0, 1.0);
-        server.sync; 0.5.wait;
+        h.awaitSync; 0.5.wait;
         probe = Synth(\strataCheckMeanRms, [\in, engine.granBuses[karplus], \out, bus.index], engine.voiceGroup, \addAfter);
-        server.sync;
+        h.awaitSync;
         probe.set(\t_reset, 1);
         (karplusDCSeconds * 2).do({ arg count; command.(\retrigger, karplus, [1.0, 0.6].wrapAt(count)); 0.5.wait });
         results.add(["plucked by retrigger at % Hz, damping 0.9".format(freq), readBus.(bus)]);
-        probe.free; server.sync; bus.free;
+        probe.free; h.awaitSync; bus.free;
         command.(\voiceOff, karplus);
         h.stopAllVoices;
     });
@@ -192,7 +192,7 @@ var checkModSlots = { arg voice;
         command.(\setModFreqAmt, voice, slot, 0.5);
     });
     command.(\setModAmpAmt, voice, 3, 0.25);
-    server.sync;
+    h.awaitSync;
     stray = ["modBus", "modAmpAmt", "modFreqAmt"].collect({ arg prefix; [0, 4, -1].collect({ arg slot; (prefix ++ slot).asSymbol }) })
         .flatten.select({ arg name; engine.voiceControls[voice][name].notNil });
     check.(stray.isEmpty and: { getControl.(synth, \modAmpAmt3) == 0.25 } and: { engine.voiceControls[voice][\modAmpAmt3] == 0.25 },
@@ -215,11 +215,11 @@ var checkResonatorCeiling = {
             \modFreqAmt1, 2], group);
     });
     probe = Synth(\strataCheckBadValues, [\in, out, \out, badBus], group, \addToTail);
-    server.sync;
+    h.awaitSync;
     bad = measure.(probe, badBus, 1.5);
     check.(bad == [0], "Resonators with a cutoff far past Nyquist stay finite (bad values seen: %)".format(bad));
     group.free; out.free; modBus.free; badBus.free;
-    server.sync;
+    h.awaitSync;
 };
 
 // The Resonator's level: DynKlank's resonators driven by noise ring far
@@ -275,7 +275,7 @@ var checkResonatorLevel = {
         Synth(\strataCheckChannelPeaks, [\in, buses[index], \out, peakBus.index + (2 * index)], group, \addToTail);
         if (index < extremeStart) { Synth(\strataCheckRms, [\in, buses[index], \out, rmsBus.index + index], group, \addToTail) };
     });
-    server.sync; 4.5.wait;                     // past the 4 s attack
+    h.awaitSync; 4.5.wait;                     // past the 4 s attack
     group.set(\t_reset, 1);
     4.wait;                                    // the RMS meters have forgotten the attack
     rms = readBus.(rmsBus);
@@ -301,7 +301,7 @@ var checkResonatorLevel = {
     check.(pannedPeaks.notNil and: { pannedPeaks[1] >= 0.9 } and: { pannedPeaks[1] <= 1.05 } and: { pannedPeaks[0] < 0.001 },
         "a Resonator extreme panned hard right peaks at its limiter's level, 0.9-1.05 (got %)".format(pannedPeaks));
     group.free; modBus.free; peakBus.free; rmsBus.free; buses.do(_.free);
-    server.sync;
+    h.awaitSync;
 };
 
 // A NaN or inf on a voice bus (a voice blowing up) never reaches its mod bus
@@ -326,24 +326,24 @@ var checkModGuard = {
         Out.kr(out, [A2K.kr(Peak.ar((engine.zeroBadValues(audio) - audio).abs)),
             Peak.kr((engine.zeroBadValues(control) - control).abs), A2K.kr(Peak.ar(audio.abs)), Peak.kr(control.abs)]);
     }).add;
-    server.sync;
+    h.awaitSync;
     Synth(\strataCheckTone, [\out, voiceBus], group);
     Synth(\strataCheckGuardAB, [\in, voiceBus, \out, abBus], group, \addToTail);
-    server.sync; 0.5.wait;
+    h.awaitSync; 0.5.wait;
     ab = readBus.(abBus);
     check.((guards == 2) and: { ab.size == 4 } and: { ab[0] == 0 } and: { ab[1] == 0 } and: { ab[2] > 0.1 } and: { ab[3] > 0.1 },
         "strataMod guards its input and output (% CheckBadValues) and the guard passes normal values bit for bit (largest difference audio %, control %; peaks %, %)".format(
             guards, ab[0], ab[1], ab[2], ab[3]));
-    group.freeAll; server.sync;
+    group.freeAll; h.awaitSync;
     Synth(\strataCheckTone, [\out, voiceBus], group);
     mod = Synth(\strataMod, [\in, voiceBus, \out, modBus], group, \addToTail);
     Synth(\strataCheckBadValues, [\in, voiceBus, \out, voiceBadBus], mod, \addBefore);
     Synth(\strataResonator, [\out, out, \modBus1, modBus.index, \modBus2, silent, \modBus3, silent,
         \modAmpAmt1, 2, \modFreqAmt1, 2], group, \addToTail);
     probe = Synth(\strataCheckBadValues, [\in, out, \out, badBus], group, \addToTail);
-    server.sync; 0.5.wait;
+    h.awaitSync; 0.5.wait;
     Synth(\strataCheckBadSource, [\out, voiceBus], group, \addToHead);
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     voiceBad = readBus.(voiceBadBus);
     check.(voiceBad.notEmpty and: { voiceBad[0] > 0 }, "the check's burst puts NaN and inf on the voice bus (seen: %)".format(voiceBad));
     bad = measure.(probe, badBus, 0.5);
@@ -352,7 +352,7 @@ var checkModGuard = {
         "after the burst strataMod's output is finite and follows the voice again (got %)".format(modValue));
     check.(bad == [0], "a voice crossmodulated by a voice that blew up stays finite (bad values seen: %)".format(bad));
     group.free; voiceBus.free; out.free; modBus.free; voiceBadBus.free; badBus.free; abBus.free;
-    server.sync;
+    h.awaitSync;
 };
 
 // The FM and Ring voices leave nothing under the audible range on their
@@ -370,17 +370,17 @@ var checkSubsonic = {
     }).add;
     command.(\setGrainSource, 1, 0);
     command.(\setGrainSource, 6, 0);
-    server.sync;
+    h.awaitSync;
     command.(\voiceOn, 1, 80.0, 0.25, 0.0, 0.1, 20.0, 1.0);
     command.(\setVoiceParam, 1, \ratio, 1.0);
     command.(\setVoiceParam, 1, \index, 2.0);
     command.(\voiceOn, 6, 300.0, 0.25, 0.0, 0.1, 20.0, 1.0);
     command.(\setVoiceParam, 6, \ratio, 1.0);
-    server.sync; 6.0.wait;
+    h.awaitSync; 6.0.wait;
     probes = [Synth(\strataCheckSubsonic, [\in, engine.granBuses[1], \out, bus.index], engine.voiceGroup, \addAfter),
         Synth(\strataCheckSubsonic, [\in, engine.granBuses[6], \out, bus.index + 2], engine.voiceGroup, \addAfter)];
     // (the probes' lowpasses settle before the measurement starts)
-    server.sync; 1.0.wait;
+    h.awaitSync; 1.0.wait;
     server.makeBundle(nil, { probes.do(_.set(\t_reset, 1)) }); 14.0.wait;
     values = readBus.(bus);
     check.((values.size == 4) and: { values[1] > 0.1 } and: { values[0] < (values[1] * subsonicCeiling) },
@@ -389,7 +389,7 @@ var checkSubsonic = {
     check.((values.size == 4) and: { values[3] > 0.1 } and: { values[2] < (values[3] * subsonicCeiling) },
         "voices: nor does the Ring voice at ratio 1 (below 8 Hz % of a peak of %)".format(
             values[2].round(0.0001), values[3].round(0.0001)));
-    probes.do(_.free); server.sync; bus.free;
+    probes.do(_.free); h.awaitSync; bus.free;
     command.(\voiceOff, 1); command.(\voiceOff, 6);
     h.stopAllVoices;
 };
@@ -408,15 +408,15 @@ var checkPulseRes = {
         Out.kr(out, A2K.kr((Integrator.ar(sig.squared, 1 - reset) / Sweep.ar(reset, SampleRate.ir).max(1)).sqrt));
     }).add;
     command.(\setGrainSource, 4, 0);
-    server.sync;
+    h.awaitSync;
     command.(\voiceOn, 4, 250.0, 0.3, 0.0, 0.1, 20.0, 1.0);
     command.(\setVoiceParam, 4, \cutoff, 1000.0);
     command.(\setVoiceParam, 4, \width, 0.5);
-    server.sync; 3.0.wait;
+    h.awaitSync; 3.0.wait;
     probe = Synth(\strataCheckPulseRms, [\in, engine.granBuses[4], \out, bus.index], engine.voiceGroup, \addAfter);
     levels = [0.1, 1.0, 0.1, 1.0].collect({ arg res;
         command.(\setVoiceParam, 4, \res, res);
-        server.sync; 0.3.wait;
+        h.awaitSync; 0.3.wait;
         probe.set(\t_reset, 1); 6.0.wait;
         readBus.(bus)[0] ? 0
     });
@@ -424,7 +424,7 @@ var checkPulseRes = {
     check.((levels.minItem > 0.01) and: { ratioDb >= pulseResMinimumDb },
         "voices: the Pulse voice's res rises with resonance (RMS at res 0.1, 1, 0.1, 1: %; res 1 over res 0.1: % dB)".format(
             levels.round(0.0001), ratioDb.round(0.01)));
-    probe.free; server.sync; bus.free;
+    probe.free; h.awaitSync; bus.free;
     command.(\voiceOff, 4);
     h.stopAllVoices;
 };
@@ -445,7 +445,7 @@ var checkEngineOwnedControls = { arg bufferVoice, synthVoice;
     var grainNames, voiceNames;
     command.(\setGrainParam, bufferVoice, \kill, 1);
     command.(\setVoiceParam, synthVoice, \kill, 1);
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     check.((engine.synths[grainKey] === grain) and: { grain.isPlaying } and: { engine.grainControls[bufferVoice][\kill].isNil }
         and: { engine.synths[voiceKey] === voiceSynth } and: { voiceSynth.isPlaying } and: { engine.voiceControls[synthVoice][\kill].isNil },
         "voices: setGrainParam and setVoiceParam refuse kill: the grain and voice synths play on (#458)");
@@ -459,7 +459,7 @@ var checkEngineOwnedControls = { arg bufferVoice, synthVoice;
     grainNames.pairsDo({ arg name, value; command.(\setGrainParam, bufferVoice, name, value) });
     voiceNames = [\gate, 1, \out, engine.granBuses[synthVoice].index, \t_trig, 0, \velocity, 1, \modAmpAmt1, 0.0001, \modFreqAmt1, 0.0001];
     voiceNames.pairsDo({ arg name, value; command.(\setVoiceParam, synthVoice, name, value) });
-    server.sync;
+    h.awaitSync;
     check.(unchanged.(engine.grainControls[bufferVoice], keptGrain, grainNames.clump(2).collect(_[0])),
         "voices: setGrainParam keeps none of gate, out, t_trig, the slot's controls, envBuf, windowBank, ringLevel, rateLevel, pan, bend or the crossmod (#458; kept: %)".format(
             grainNames.clump(2).collect(_[0]).reject({ arg name; engine.grainControls[bufferVoice][name] == keptGrain[name] })));
@@ -469,7 +469,7 @@ var checkEngineOwnedControls = { arg bufferVoice, synthVoice;
     // (only where the engine took them)
     engine.grainControls[bufferVoice] = keptGrain; engine.voiceControls[synthVoice] = keptVoice;
     command.(\setModAmpAmt, synthVoice, 1, 0); command.(\setModFreqAmt, synthVoice, 1, 0);
-    server.sync;
+    h.awaitSync;
 };
 
 // A voice param a buffer voice's grain SynthDef lacks (the Ring voice's
@@ -484,7 +484,7 @@ var checkVoiceParamSends = { arg voice;
     if (sent.notEmpty) { server.sendBundle(nil, *sent) };
     panSent = server.makeBundle(false, { command.(\setVoiceParam, voice, \pan, 0.0) }) ? [];
     if (panSent.notEmpty) { server.sendBundle(nil, *panSent) };
-    server.sync;
+    h.awaitSync;
     check.(nodeSets.(sent).isEmpty,
         "voices: setVoiceParam of a control the grain SynthDef lacks sends a buffer voice's grain synth nothing (#501; sent %)".format(sent));
     check.((nodeSets.(panSent).size == 1) and: { nodeSets.(panSent)[0].asArray == [15, grain.nodeID, \pan, 0.0] },
@@ -563,7 +563,7 @@ var addNoteDefs = {
             }).add;
         });
     };
-    server.sync;
+    h.awaitSync;
 };
 var startPrivate = { arg defName, bus, group, args;
     Synth(defName, [\out, bus, \modBus1, noteSilent.value, \modBus2, noteSilent.value, \modBus3, noteSilent.value] ++ args, group)
@@ -587,7 +587,7 @@ var checkNoteDefaults = {
                 \value, controlDefault.(defName, entry[0]), \noteMain, 0], group);
         });
     };
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     values = h.readBus(bus);
     mains = if (probes) { voiceDefs.collect({ arg defName, index;
         (values[3 + index] - controlDefault.(defName, engine.noteMainRanges[defName][0])).abs }) } { [1] };
@@ -595,7 +595,7 @@ var checkNoteDefaults = {
         "voices: every voice def plays 3.4's values with the note controls at their defaults (defaults %, the park and its lowest and highest %, noteMainValue at noteMain 0 off its control by %)".format(
             defaults, values.keep(3), mains));
     group.free; bus.free;
-    server.sync;
+    h.awaitSync;
 };
 
 // The park (notePark: design 3.5 §3.2, ruling 4): 1 from the first block
@@ -615,17 +615,17 @@ var checkNotePark = {
         startedParked = Synth(\strataCheckNotePark, [\out, bus.index + 3, \noteGate, 0], group);
         ramps = [\strataCheckNoteParkRamp, \strataCheckNoteParkJump].collect({ arg defName, index;
             Synth(defName, [\out, bus.index + 6 + (2 * index)], group) });
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
         parked = h.readBus(bus);
-        open.set(\noteGate, 0); server.sync; 0.15.wait;
+        open.set(\noteGate, 0); h.awaitSync; 0.15.wait;
         down = h.readBus(bus)[0];
-        open.set(\noteGate, 1); server.sync; 0.15.wait;
+        open.set(\noteGate, 1); h.awaitSync; 0.15.wait;
         up = h.readBus(bus)[0];
         // the ramps, in server time: parked with the reset, unparked 0.3 s
         // later; latched at 0.1 s (half the release) and 0.4 s (half the attack)
         server.makeBundle(0.2, { ramps.do(_.set(\noteGate, 0, \t_reset, 1)) });
         server.makeBundle(0.2 + 0.3, { ramps.do(_.set(\noteGate, 1)) });
-        0.8.wait; server.sync;
+        0.8.wait; h.awaitSync;
         ramp = h.readBus(bus).drop(6).clump(2);
         // both park probes still there (no doneAction): the open one, parked
         // and unparked, and the one started parked
@@ -636,7 +636,7 @@ var checkNotePark = {
             parked.keep(3), parked.drop(3).keep(3), down, up, ramp[0].collect({ arg level; level.round(0.0001) }), ramp[1], probes));
     };
     group.free; bus.free;
-    server.sync;
+    h.awaitSync;
 };
 
 // "voices: noteAmp 0.5 halves a voice synth's level and noteBend 2 doubles
@@ -651,7 +651,7 @@ var checkNoteAmpBend = {
     [base, base ++ [\noteAmp, 0.5], base ++ [\noteBend, 2], base ++ [\freq, 200]].do({ arg args, index;
         startPrivate.(\strataSub, buses[index], group, args) });
     trackers = buses.collect({ arg bus, index; Synth(\strataCheckNoteCount, [\in, bus, \out, counts.index + (2 * index)], group, \addToTail) });
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     server.makeBundle(nil, { trackers.do(_.set(\t_reset, 1)) });
     1.0.wait;
     values = h.readBus(counts).clump(2);
@@ -660,7 +660,7 @@ var checkNoteAmpBend = {
         "voices: noteAmp 0.5 halves a voice synth's level and noteBend 2 doubles its frequency (Sub: peaks %, upward zero crossings in 1 s %: reference, noteAmp 0.5, noteBend 2, 200 Hz)".format(
             values.collect({ arg each; each[0].round(0.0001) }), values.collect(_[1])));
     group.free; buses.do(_.free); counts.free;
-    server.sync;
+    h.awaitSync;
 };
 
 // "voices: noteGate 0 silences a voice synth within its release and leaves
@@ -673,19 +673,19 @@ var checkNoteGateVoice = {
     pulse = startPrivate.(\strataPulse, bus, group, [\freq, 250, \amp, 0.3, \attackTime, 0.1, \releaseTime, 0.05]);
     tracker = Synth(\strataCheckNoteWindows, [\in, bus, \out, peaks.index], group, \addToTail);
     tracker.setn(\windows, [0, 0.3, 0.45, 0.65, 0.7, 0.8, 0.85, 1.0]);
-    server.sync; 0.4.wait;
+    h.awaitSync; 0.4.wait;
     server.makeBundle(0.2, { tracker.set(\t_reset, 1) });
     server.makeBundle(0.2 + 0.3, { pulse.set(\noteGate, 0) });
     server.makeBundle(0.2 + 0.7, { pulse.set(\noteGate, 1) });
     0.75.wait;                             // 0.55 s after the reset: parked
     there = h.synthNames(group).includes(\strataPulse);
-    0.55.wait; server.sync;
+    0.55.wait; h.awaitSync;
     values = h.readBus(peaks);
     check.((values[0] > 0.01) and: { values[1] < 1e-4 } and: { there } and: { values[2] > (0.5 * values[0]) },
         "voices: noteGate 0 silences a voice synth within its release and leaves it running; noteGate 1 brings it back (Pulse, releaseTime 0.05: peak before %, 0.15-0.35 s after the park %, node there %, within the 0.1 s attack after %, after %)".format(
             values[0].round(0.0001), values[1], there, values[2].round(0.0001), values[3].round(0.0001)));
     group.free; bus.free; peaks.free;
-    server.sync;
+    h.awaitSync;
 };
 
 // "voices: attackTime 0.01 brings the Resonator to nine tenths of its level
@@ -704,17 +704,17 @@ var checkNoteAttack = {
         \attackTime, 0.01, \releaseTime, 0.5], group);
     tracker = Synth(\strataCheckNoteWindows, [\in, bus, \out, peaks.index, \channel, 1], group, \addToTail);
     tracker.setn(\windows, [0, 0.3, 0.45, 0.5, 0.5, 0.6, 0.6, 0.9]);
-    server.sync; 1.5.wait;
+    h.awaitSync; 1.5.wait;
     server.makeBundle(0.2, { tracker.set(\t_reset, 1) });
     server.makeBundle(0.2 + 0.3, { resonator.set(\gate, 0) });
     server.makeBundle(0.2 + 0.5, { resonator.set(\gate, 1) });
-    1.2.wait; server.sync;
+    1.2.wait; h.awaitSync;
     values = h.readBus(peaks);
     check.((values[0] > 0.5) and: { values[1] < (0.5 * values[0]) } and: { values[2] >= (0.9 * values[0]) },
         "voices: attackTime 0.01 brings the Resonator to nine tenths of its level within 0.1 s (right channel peaks: before %, in the release %, 0.1 s after the gate %, after %)".format(
             *values.collect({ arg value; value.round(0.0001) })));
     group.free; bus.free; peaks.free; modBus.free;
-    server.sync;
+    h.awaitSync;
 };
 
 // "voices: the default attack and release are each def's times of 3.4":
@@ -776,7 +776,7 @@ var checkNoteMain = {
                 expected.add(each[2]);
             });
         });
-        server.sync; 0.2.wait;
+        h.awaitSync; 0.2.wait;
         values = h.readBus(bus);
         errors = [values, expected].flop.collect({ arg pair; (pair[0] - pair[1]).abs });
         graphs = voiceDefs.collect({ arg defName;
@@ -790,7 +790,7 @@ var checkNoteMain = {
             "voices: noteMain 1 puts each def's expression control at its range's end (noteMainValue on the server, largest error % over % cases; each def's graph clips noteMain's offset of its control to the range: %)".format(
                 errors.maxItem, expected.size, [voiceDefs, graphs].flop));
         group.free; bus.free;
-        server.sync;
+        h.awaitSync;
     };
 };
 
@@ -832,7 +832,7 @@ SynthDef(\strataCheckBentVoiceMix, { arg out, t_trig = 0, velocity = 1;
     var accent = EnvGen.kr(Env.perc(0.005, 0.4), t_trig, levelScale: velocity);
     Out.ar(out, In.ar(0, 2) * (1 + accent) * velocity);
 }).add;
-server.sync;
+h.awaitSync;
 check.(velocityOnlyScalesAccents.(\strataCheckBentVoiceMix, false).not, "voices: a bent copy of strataVoiceMix fails the velocity check");
 checkKarplusMutants.value;
 
@@ -864,7 +864,7 @@ check.(silentIndex != context.amp_in_b[0].index and: { silentIndex != 0 },
     });
     ranges.add([cursor, 256]);
     ranges.do({ arg range; server.sendMsg('/c_fill', range[0], range[1], 1) });
-    server.sync;
+    h.awaitSync;
     other = h.startEngine;
     value = h.readBusValue(other.silentBus);
     dirty = ranges.any({ arg range; other.silentBus.index.inclusivelyBetween(range[0], range[0] + range[1] - 1) });
@@ -874,7 +874,7 @@ check.(silentIndex != context.amp_in_b[0].index and: { silentIndex != 0 },
     h.freeEngine(other);
     h.teardownSync("free voice test engine");
     ranges.do({ arg range; server.sendMsg('/c_fill', range[0], range[1], 0) });
-    server.sync;
+    h.awaitSync;
 }.value;
 
 // Start every voice
@@ -884,14 +884,14 @@ check.(getControl.(engine.synths[\voice0], \modBus1) == silentIndex,
     "voiceOn routes unused mod slots to the silent bus (I4)");
 
 command.(\setModSource, 1, 2, 0);
-server.sync;
+h.awaitSync;
 check.(getControl.(engine.synths[\voice1], \modBus2) == engine.modBuses[0].index,
     "setModSource routes a slot to the source voice's mod bus");
 
 // Pitchbend: bend is a voice-level control (voice synth; strataGrainBuf for a buffer source)
 command.(\setVoiceParam, 0, \bend, 1.05);
 command.(\setVoiceParam, 6, \bend, 0.95);
-server.sync;
+h.awaitSync;
 check.(getControl.(engine.synths[\voice0], \bend).equalWithPrecision(1.05), "setVoiceParam bend reaches voice0");
 check.(getControl.(engine.synths[\grain6], \bend).equalWithPrecision(0.95),
     "setVoiceParam bend reaches a buffer-sourced voice's strataGrainBuf");
@@ -899,13 +899,13 @@ command.(\setVoiceParam, 0, \bend, 1.0);
 command.(\setVoiceParam, 6, \bend, 1.0);
 
 // retrigger clamps its velocity to 0-1 (MIDI sends velocity / 127)
-command.(\retrigger, 3, 2.5); server.sync;
+command.(\retrigger, 3, 2.5); h.awaitSync;
 check.(getControl.(engine.synths[\voice3], \velocity) == 1, "retrigger clamps velocity above 1");
-command.(\retrigger, 3, -0.5); server.sync;
+command.(\retrigger, 3, -0.5); h.awaitSync;
 check.(getControl.(engine.synths[\voice3], \velocity) == 0, "retrigger clamps velocity below 0");
 command.(\retrigger, 3, 1.0);
 command.(\setModSource, 1, 2, -1);
-server.sync;
+h.awaitSync;
 check.(getControl.(engine.synths[\voice1], \modBus2) == silentIndex,
     "setModSource -1 routes to the silent bus (I4)");
 checkModSlots.(1);
@@ -915,7 +915,7 @@ checkVoiceParamSends.(6);
 // retrigger carries velocity to the voice synth (accent depth)
 before = synthNames.(context.xg).size;
 command.(\retrigger, 0, 0.5);
-server.sync;
+h.awaitSync;
 check.(getControl.(engine.synths[\voice0], \velocity) == 0.5, "retrigger sets velocity on the voice synth");
 check.(synthNames.(context.xg).size == before, "a velocity retrigger creates no nodes");
 
@@ -926,7 +926,7 @@ checkModGuard.value;
 // retrigger never creates nodes (C3)
 before = synthNames.(context.xg).size;
 50.do({ arg count; command.(\retrigger, count % engine.numVoices, 1.0) });
-server.sync;
+h.awaitSync;
 after = synthNames.(context.xg).size;
 check.(before == after, "50 retriggers create no nodes (% before, % after)".format(before, after));
 
@@ -951,7 +951,7 @@ check.(engine.synths[\voice4].isNil, "voiceOff forgets the stopped voice's synth
     var keptState = { [engine.voiceControls.collect(sorted), engine.grainControls.collect(sorted),
         engine.grainSource.copy, engine.modSpeeds.copy, engine.numVoices.collect({ arg voice; engine.voiceType(voice) })] };
     command.(\voiceOn, 0, 220.0, 0.2, 0.0, 0.1, 10.0, 1.0);
-    server.sync;
+    h.awaitSync;
     synthsBefore = synthNames.(context.xg).size;
     enginesBefore = engine.synths.size;
     releasingBefore = releasingTotal.value;
@@ -971,7 +971,7 @@ check.(engine.synths[\voice4].isNil, "voiceOff forgets the stopped voice's synth
         try { command.(\setModSpeed, index, 3.0) } { raised = raised + 1 };
         try { command.(\setVoiceType, index, 1) } { raised = raised + 1 };
     });
-    server.sync;
+    h.awaitSync;
     kept = keptState.value;
     // <= because a synth released above (voice 4) may free itself between the reads
     check.((raised == 0) and: { synthNames.(context.xg).size <= synthsBefore }
@@ -984,7 +984,7 @@ check.(engine.synths[\voice4].isNil, "voiceOff forgets the stopped voice's synth
     // voiceOn converts its index first: 1.5 is voice 1 (running, so it takes the new freq)
     freqBefore = getControl.(engine.synths[\voice1], \freq);
     command.(\voiceOn, 1.5, 333.0, 0.2, 0.0, 0.1, 10.0, 1.0);
-    server.sync;
+    h.awaitSync;
     check.((freqBefore != 333.0) and: { getControl.(engine.synths[\voice1], \freq) == 333.0 },
         "voiceOn 1.5 is voiceOn 1 (#504; voice 1 at % Hz, then %)".format(freqBefore, getControl.(engine.synths[\voice1], \freq)));
 }.value;
@@ -998,18 +998,18 @@ check.(engine.synths[\voice4].isNil, "voiceOff forgets the stopped voice's synth
     probe = Synth(\strataCheckChannelPeaks, [\in, audio, \out, levels], group, \addToTail);
     sides = [-1, 1].collect({ arg pan, channel;
         var peaks;
-        source.set(\pan, pan); server.sync; 0.15.wait;
+        source.set(\pan, pan); h.awaitSync; 0.15.wait;
         peaks = measure.(probe, levels, 0.25);
         check.((peaks.size == 2) and: { peaks[channel] > 0.01 } and: { peaks[1 - channel] < 0.001 },
             "voices: FM pan % sounds on one side (#1245; peaks %)".format(pan, peaks));
         peaks[channel]
     });
-    source.set(\pan, 0); server.sync; 0.15.wait;
+    source.set(\pan, 0); h.awaitSync; 0.15.wait;
     center = measure.(probe, levels, 0.25);
     check.((center.size == 2) and: { sides.every({ arg peak, channel;
         (peak > 0.01) and: { (center[channel] / peak).inclusivelyBetween(0.69, 0.73) }
     }) }, "voices: FM center plays both sides at equal-power gain (#1245; center %, hard-pan levels %)".format(center, sides));
-    group.free; server.sync; levels.free; audio.free;
+    group.free; h.awaitSync; levels.free; audio.free;
 }.value;
 // fmPanGain is the FM voice's alone (#1293): every voice def's Balance2
 // is read from its graph, and only \strataFM's takes fmPanGain as its
@@ -1064,7 +1064,7 @@ check.(engine.synths[\voice4].isNil, "voiceOff forgets the stopped voice's synth
         sig = Pan2.ar(sig, pan);
         Out.ar(out, sig * env * modAmp);
     }).add;
-    server.sync;
+    h.awaitSync;
     args = [\freq, 220, \index, 0, \modFreq, 0, \attackTime, 0.01, \modBus1, silent, \modBus2, silent, \modBus3, silent];
     server.makeBundle(nil, {
         Synth(\strataCheckFMSeed, [\seed, seed], group, \addToTail);
@@ -1075,7 +1075,7 @@ check.(engine.synths[\voice4].isNil, "voiceOff forgets the stopped voice's synth
     [0, 2].do({ arg offset;
         Synth(\strataCheckChannelPeaks, [\in, audio.index + offset, \out, levels.index + offset], group, \addToTail);
     });
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     group.set(\t_reset, 1); 0.25.wait;
     peaks = readBus.(levels);
     ratios = (peaks.size == 4).if({ [peaks[0] / peaks[2].max(1e-9), peaks[1] / peaks[3].max(1e-9)] }, { [0, 0] });
@@ -1084,7 +1084,7 @@ check.(engine.synths[\voice4].isNil, "voiceOff forgets the stopped voice's synth
         and: { ratios.every({ arg each; each.ampdb.abs <= 0.5 }) },
         "voices: an FM voice at center plays 3.9.0's level on each side (#1293; within 0.5 dB: % dB, peaks % against 3.9.0's %)".format(
             ratios.collect({ arg each; each.ampdb.round(0.01) }), peaks.keep(2).round(0.0001), peaks.drop(2).round(0.0001)));
-    group.free; server.sync; levels.free; audio.free;
+    group.free; h.awaitSync; levels.free; audio.free;
 }.value;
 
 checkSubsonic.value;

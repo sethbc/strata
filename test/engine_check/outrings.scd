@@ -99,7 +99,7 @@ SynthDef(\strataCheckOutHeard, { arg in, out, t_reset = 0;
     var reset = T2A.ar(t_reset), heard = SetResetFF.ar(In.ar(in, 2).abs.sum > 0.001, reset);
     Out.kr(out, A2K.kr(Sweep.ar(reset, 1 - heard)));
 }).add;
-server.sync;
+h.awaitSync;
 
 // Whether one packet (a bundle) sets node nodeID's bufL and its freeze to
 // value (freeze.scd's)
@@ -124,7 +124,7 @@ nowBus = Bus.audio(server, 1);
 readOut = Bus.audio(server, 2);
 rectEnv = Buffer.loadCollection(server, Array.fill(1024, 1.0));
 stepBus = Bus.control(server, 3);
-server.sync;
+h.awaitSync;
 
 outRing = { arg voice; engine.tryPerform(\outRingFor, voice) ? [] };
 grainOf = { arg voice; engine.synths[engine.grainKey(voice)] };
@@ -133,19 +133,19 @@ grainOf = { arg voice; engine.synths[engine.grainKey(voice)] };
 startReader = { arg voice, source, size = 0.1, density = 20.0, amp = 0.2, rect = false;
     command.(\setGrainSource, voice, source);
     command.(\voiceOn, voice, 100.0, amp, 0.0, size, density, 1.0);
-    server.sync;
+    h.awaitSync;
     engine.synths[engine.voiceKey(voice)] !? { arg synth; synth.set(\out, quietBus.index) };
     [\posSpread, \panSpread].do({ arg control; command.(\setGrainParam, voice, control, 0.0) });
     if (rect) { grainOf.(voice).set(\envBuf, rectEnv.bufnum) };
-    server.sync;
+    h.awaitSync;
 };
 // A voice's grain synth to readOut, then its timecode reads while seconds pass
 timeReads = { arg voice, seconds;
     var bus = Bus.control(server, 2), probe, values;
     grainOf.(voice).set(\out, readOut.index);
     probe = Synth(\strataCheckOutRead, [\in, readOut, \now, nowBus, \out, bus], probeGroup, \addToTail);
-    server.sync; 0.05.wait;
-    probe.set(\t_reset, 1); server.sync;
+    h.awaitSync; 0.05.wait;
+    probe.set(\t_reset, 1); h.awaitSync;
     seconds.wait;
     values = h.readBus(bus);
     probe.free; bus.free;
@@ -156,7 +156,7 @@ timeReads = { arg voice, seconds;
 peakOver = { arg bus, seconds;
     var out = Bus.control(server, 1), probe, value;
     probe = Synth(\strataCheckPeak, [\in, bus, \out, out], probeGroup, \addToTail);
-    server.sync; probe.set(\t_reset, 1);
+    h.awaitSync; probe.set(\t_reset, 1);
     seconds.wait;
     value = h.readBusValue(out);
     probe.free; out.free;
@@ -166,7 +166,7 @@ peakOver = { arg bus, seconds;
 levelOver = { arg bus, seconds;
     var out = Bus.control(server, 2), probe, values;
     probe = Synth(\strataCheckOutLevel, [\in, bus, \out, out], probeGroup, \addToTail);
-    server.sync; probe.set(\t_reset, 1); server.sync;
+    h.awaitSync; probe.set(\t_reset, 1); h.awaitSync;
     seconds.wait;
     values = h.readBus(out);
     probe.free; out.free;
@@ -177,7 +177,7 @@ ringPeaks = { arg buffers;
     var buses = buffers.collect({ Bus.control(server, 2) }), probes, values;
     probes = buffers.collect({ arg buffer, index;
         Synth(\strataCheckOutRingPeak, [\buf, buffer, \out, buses[index]], probeGroup, \addToTail) });
-    server.sync; probes.do({ arg probe; probe.set(\t_reset, 1) });
+    h.awaitSync; probes.do({ arg probe; probe.set(\t_reset, 1) });
     ((buffers.collect(_.numFrames).maxItem / sampleRate) + 0.2).wait;
     values = buses.collect({ arg bus; h.readBus(bus) });
     probes.do(_.free); buses.do(_.free);
@@ -231,22 +231,22 @@ scratchL = Buffer.alloc(server, sampleRate, 1);
 scratchR = Buffer.alloc(server, sampleRate, 1);
 phaseBus = Bus.control(server, 1);
 badBus = Bus.audio(server, 2);
-server.sync;
+h.awaitSync;
 phaseBus.set(0);
 tone = Synth(\strataCheckOutConstant, [\out, badBus, \left, 0.25, \right, 2.0], probeGroup);
 writer = Synth(\strataOutRingWrite, [\in, badBus, \bufL, scratchL, \bufR, scratchR, \phaseOut, phaseBus], probeGroup, \addToTail);
-server.sync; 1.1.wait;
+h.awaitSync; 1.1.wait;
 readings = [h.bufferSample(scratchL, 100), h.bufferSample(scratchR, 100)];
 tone.free; writer.free;
 check.(readings.notNil and: { (readings[0] - 0.25).abs < 1e-6 } and: { (readings[1] - 0.875).abs < 1e-6 },
     "outrings: the writer passes 0.25 and writes 2 as 0.875 (softclip; got %)".format(readings));
 scratchL.fill(0, sampleRate, 0.3); scratchR.fill(0, sampleRate, 0.3);
-server.sync;
+h.awaitSync;
 tone = Synth(\strataCheckOutBad, [\out, badBus], probeGroup);
 writer = Synth(\strataOutRingWrite, [\in, badBus, \bufL, scratchL, \bufR, scratchR, \phaseOut, phaseBus], probeGroup, \addToTail);
-server.sync; 1.1.wait;
+h.awaitSync; 1.1.wait;
 tone.free; writer.free;
-server.sync;
+h.awaitSync;
 readings = ringPeaks.([scratchL, scratchR]);
 check.(readings.every({ arg pair; (pair[0] == 0) and: { pair[1] == 0 } }),
     "outrings: the writer writes inf and NaN as 0 (every frame over the 0.3 it held: [peak, bad] %)".format(readings));
@@ -258,7 +258,7 @@ bufnums = (state[\left] ++ state[\right]).collect(_.bufnum);
 writers = engine.outRingWriterKeys.collect({ arg key; engine.synths[key] });
 stepProbe = Synth(\strataCheckOutHeadStep, [\in, outRing.(0)[2], \out, stepBus, \frames, outRing.(0)[0].numFrames,
     \block, block], probeGroup);
-server.sync; 0.05.wait; stepProbe.set(\t_reset, 1); server.sync;
+h.awaitSync; 0.05.wait; stepProbe.set(\t_reset, 1); h.awaitSync;
 command.(\voiceOn, 0, 220.0, 0.2, 0.0, 0.1, 10.0, 1.0);
 0.3.wait;
 command.(\setGrainSource, 0, engine.inputSource);
@@ -280,11 +280,11 @@ h.stopAllVoices;
 
 // setGrainSource takes the last voice source and ignores the next and -1
 command.(\setGrainSource, 0, first + engine.numVoices - 1);
-server.sync;
+h.awaitSync;
 ok = engine.grainSource[0] == (first + engine.numVoices - 1);
 command.(\setGrainSource, 0, first + engine.numVoices);
 command.(\setGrainSource, 0, -1);
-server.sync;
+h.awaitSync;
 check.(ok and: { engine.grainSource[0] == (first + engine.numVoices - 1) },
     "outrings: setGrainSource takes % (voice %'s ring) and ignores % and -1 (source %)".format(
         first + engine.numVoices - 1, engine.numVoices, first + engine.numVoices, engine.grainSource[0]));
@@ -298,7 +298,7 @@ command.(\setGrainSource, 0, 0);
 tone = Synth(\strataCheckTone, [\out, engine.inputBus], engine.voiceGroup, \addToHead);
 startReader.(1, engine.inputSource);
 [\dry, \delaySend, \reverbSend].do({ arg control; command.(\setGrainParam, 1, control, 0.0) });
-server.sync; 0.4.wait;
+h.awaitSync; 0.4.wait;
 readings = mixBuses.collect({ arg bus; peakOver.(bus, 0.5) });
 check.(readings.every({ arg peak; peak < (-90.dbamp) }),
     "outrings: a voice at dry 0 and sends 0 leaves the master's buses below -90 dBFS (dry, delay send, reverb send peaks %)".format(readings));
@@ -343,7 +343,7 @@ expect = (2 * block / sampleRate) + engine.ringReadMargin;
 [[2, 3, "after"], [engine.numVoices - 1, 0, "before"]].do({ arg pair;
     var read = pair[0], readerVoice = pair[1];
     tapSound = Synth(\strataCheckOutTimecode, [\out, taps[read], \now, nowBus], probeGroup);
-    server.sync; 0.5.wait;
+    h.awaitSync; 0.5.wait;
     startReader.(readerVoice, sourceOf.(read), 0.004, 187.3, 0.2, true);
     0.3.wait;
     readings = timeReads.(readerVoice, 2.0);
@@ -357,7 +357,7 @@ expect = (2 * block / sampleRate) + engine.ringReadMargin;
 // ---- A self-read plays ----
 startReader.(4, sourceOf.(4));
 tapSound = Synth(\strataCheckOutTone, [\out, taps[4]], probeGroup);
-server.sync; 0.3.wait;
+h.awaitSync; 0.3.wait;
 readings = peakOver.(engine.voicePathBus(4, sourceOf.(4)), 0.5);
 tapSound.free;
 check.(readings > 0.01, "outrings: a voice reading its own ring plays (peak %)".format(readings.round(0.0001)));
@@ -374,7 +374,7 @@ stages = [0, 1].collect({ arg voice; engine.synths[engine.voiceMixKey(voice)] })
 startReader.(0, sourceOf.(1), 0.5, 200.0, 2.0);
 startReader.(1, sourceOf.(0), 0.5, 200.0, 2.0);
 tapSound = Synth(\strataCheckOutTone, [\out, taps[0], \level, 0.5], probeGroup);
-server.sync; badProbe.set(\t_reset, 1);
+h.awaitSync; badProbe.set(\t_reset, 1);
 0.2.wait;
 tapSound.free;
 5.0.wait;
@@ -392,7 +392,7 @@ startReader.(5, sourceOf.(1));
 command.(\setNotePool, 4);
 command.(\noteExpression, 5, 1, 1.0, 1.0, 0.0, 0.0, 0.0);
 command.(\noteOn, 5, 1, 60.0, 261.63, 1.5, 1.0);
-server.sync;
+h.awaitSync;
 record = engine.areaState[\notes][\slots][5][1];
 check.((record[\kind] == \input) and: { record[\synth].notNil } and: { getControl.(record[\synth], \pitchShift) == 1.5 }
     and: { engine.perNoteGrainControls(5).includes(\pitchShift) },
@@ -414,18 +414,18 @@ startReader.(3, sourceOf.(2));
 (engine.outRingSeconds + 0.3).wait;
 reader = grainOf.(3);
 writer = engine.synths[engine.outRingWriterKeys[2]];
-writer.run(false); server.sync; 0.05.wait;
+writer.run(false); h.awaitSync; 0.05.wait;
 expect = h.readBusValue(outRing.(2)[2]);
 command.(\setGrainParam, 3, \freeze, 1.0);
 ok = h.waitFor({ engine.areaState[\freeze][\copied][3] }, 1);
-server.sync;
+h.awaitSync;
 // copy frame k against ring frame (end + k), end the head less the margin
 readings = [0, 1].collect({ arg channel;
     var bus = Bus.control(server, 2), frames = outRing.(2)[0].numFrames, probe, values;
     var end = (expect - (engine.ringReadMargin * sampleRate)).round.asInteger.mod(frames);
     probe = Synth(\strataCheckOutRotation, [\bufA, copyRing.(3)[channel], \bufB, outRing.(2)[channel], \offset, end, \out, bus],
         probeGroup, \addToTail);
-    server.sync; probe.set(\t_reset, 1);
+    h.awaitSync; probe.set(\t_reset, 1);
     ((frames / sampleRate) + 0.2).wait;
     values = h.readBus(bus);
     probe.free; bus.free;
@@ -443,7 +443,7 @@ writer.run(true);
 // the unfreeze points the reader back at the out ring and sends its freeze
 // 0 in one bundle
 units = h.wireUnits({ command.(\setGrainParam, 3, \freeze, 0.0) });
-server.sync;
+h.awaitSync;
 check.(inOneBundle.(units, reader.nodeID, 0) and: { getControl.(reader, \bufL) == outRing.(2)[0].bufnum }
     and: { getControl.(reader, \phaseBus) == outRing.(2)[2].index },
     "outrings: a reader's unfreeze points it back at the read voice's ring in one bundle with its freeze 0");
@@ -460,9 +460,9 @@ command.(\setGrainParam, 3, \freeze, 1.0);
 ok = h.waitFor({ engine.areaState[\freeze][\copied][3] }, 0.5);
 command.(\setGrainParam, 3, \freeze, 0.0);
 copyRing.(3).keep(2).do(_.zero);
-server.sync;
+h.awaitSync;
 command.(\setGrainParam, 3, \freeze, 1.0);
-server.sync;
+h.awaitSync;
 readings = [ok and: { engine.areaState[\freeze][\faded][3].includes(reader) }, getControl.(reader, \ringLevel),
     engine.areaState[\freeze][\copied][3]];
 command.(\setGrainSource, 3, sourceOf.(4));
@@ -485,7 +485,7 @@ startReader.(3, sourceOf.(2));
 reader = grainOf.(3);
 readings = [\bufL, \bufR, \phaseBus].collect({ arg control; getControl.(reader, control) });
 command.(\setGrainParam, 2, \freeze, 1.0);
-server.sync; 0.1.wait;
+h.awaitSync; 0.1.wait;
 ok = h.readBusValue(outRing.(2)[2]);
 0.2.wait;
 check.(([\bufL, \bufR, \phaseBus].collect({ arg control; getControl.(reader, control) }) == readings)
@@ -507,13 +507,13 @@ startReader.(3, sourceOf.(2), 0.05, 100.0);
 command.(\setGrainParam, 3, \freeze, 1.0);
 h.waitFor({ engine.areaState[\freeze][\copied][3] }, 1);
 command.(\voiceOn, 2, 100.0, 0.2, 0.0, 0.1, 20.0, 1.0);
-server.sync;
+h.awaitSync;
 [\posSpread, \panSpread].do({ arg control; command.(\setGrainParam, 2, control, 0.0) });
 readings = [peakOver.(engine.voicePathBus(3, sourceOf.(2)), 0.3)];
 0.7.wait;
 heardBus = Bus.control(server, 1);
 heardProbe = Synth(\strataCheckOutHeard, [\in, engine.voicePathBus(3, sourceOf.(2)), \out, heardBus], probeGroup, \addToTail);
-server.sync;
+h.awaitSync;
 heardProbe.set(\t_reset, 1);
 command.(\setGrainParam, 3, \freeze, 0.0);
 0.3.wait;
@@ -544,7 +544,7 @@ lateCopyChecks = {
         var bus = Bus.control(server, 2), probe, times, last;
         probe = Synth(\strataCheckOutCopyTimes, [\bufL, ring[0], \bufR, ring[1], \start, size - span, \frames, span,
             \out, bus], probeGroup, \addToTail);
-        server.sync; probe.set(\t_reset, 1);
+        h.awaitSync; probe.set(\t_reset, 1);
         ((span / sampleRate) + 0.1).wait;
         times = h.readBus(bus);
         probe.free; bus.free;
@@ -613,7 +613,7 @@ lateCopyChecks = {
     h.waitFor({ freeze[\frozen][3].not }, (2 * late) + 2);
     engine.beforeCopyHook = nil;
     engine.tryPerform(\copyAttempts_, nil);
-    server.sync;
+    h.awaitSync;
     check.((attempts.asArray == [1, 2]) and: { frozenState.(3) == [false, false, 0] }
         and: { getControl.(grainOf.(3), \freeze) == 0 } and: { getControl.(grainOf.(3), \bufL) == outRing.(2)[0].bufnum }
         and: { getControl.(grainOf.(3), \phaseBus) == outRing.(2)[2].index }
@@ -662,7 +662,7 @@ lateCopyChecks = {
         h.waitFor({ freeze[\copied][3] }, late + 5);
     });
     engine.beforeCopyHook = nil;
-    server.sync;
+    h.awaitSync;
     check.(freeze[\copied][3] and: { attempts.notEmpty } and: { attempts.first >= 2 } and: { lines.isEmpty },
         "outrings: a copy whose head the server did not give within 1 s (its reply held until the engine gave up) is made again, and the missing head is no late copy: no late line (attempts with a head %, lines %)".format(
             attempts, lines));
@@ -682,7 +682,7 @@ lateCopyChecks = {
     });
     engine.beforeCopyHook = nil;
     engine.tryPerform(\copyAttempts_, nil);
-    server.sync;
+    h.awaitSync;
     check.(attempts.isEmpty and: { frozenState.(3) == [false, false, 0] } and: { lines.size == 1 }
         and: { lines.first.contains("abandoned") } and: { lines.first.contains("no head") }
         and: { lines.first.contains("late").not } and: { endedReport.(3, endedBefore + 1) },
@@ -700,7 +700,7 @@ lateCopyChecks = {
     command.(\setGrainParam, 3, \freeze, 1.0);
     h.waitFor({ attempts.includes(3) }, (2 * late) + 2);
     copyRing.(3).keep(2).do(_.zero);
-    server.sync;
+    h.awaitSync;
     command.(\setGrainSource, 3, sourceOf.(4));
     (late + 0.3).wait;
     engine.beforeCopyHook = nil;
@@ -718,7 +718,7 @@ lateCopyChecks = {
     values = (outRings: engine.areaState[\outRings], left: engine.areaState[\outRings][\left][6],
         right: engine.areaState[\outRings][\right][6], shortL: Buffer.alloc(server, sampleRate, 1),
         shortR: Buffer.alloc(server, sampleRate, 1));
-    server.sync;
+    h.awaitSync;
     startReader.(4, sourceOf.(6));
     values[\outRings][\left][6] = values[\shortL];
     values[\outRings][\right][6] = values[\shortR];
@@ -728,7 +728,7 @@ lateCopyChecks = {
     engine.beforeCopyHook = nil;
     values[\outRings][\left][6] = values[\left];
     values[\outRings][\right][6] = values[\right];
-    server.sync;
+    h.awaitSync;
     check.((attempts.asArray == [1]) and: { frozenState.(4) == [false, false, 0] } and: { lines.size == 1 }
         and: { lines.first.contains("refused") } and: { getControl.(grainOf.(4), \freeze) == 0 }
         and: { endedReport.(4, endedBefore + 1) },
@@ -751,7 +751,7 @@ inputRing = engine.ringBuffersFor(4, engine.inputSource);
 startReader.(4, engine.inputSource);
 readings = [1, 2, 0].collect({ arg channel;
     command.(\setGrainParam, 4, \inputChannel, channel);
-    server.sync;
+    h.awaitSync;
     [getControl.(grainOf.(4), \bufL), getControl.(grainOf.(4), \bufR)]
 });
 check.(readings == [[inputRing[0].bufnum, inputRing[0].bufnum], [inputRing[1].bufnum, inputRing[1].bufnum],
@@ -760,28 +760,28 @@ check.(readings == [[inputRing[0].bufnum, inputRing[0].bufnum], [inputRing[1].bu
 command.(\setGrainParam, 4, \inputChannel, 1);
 command.(\setGrainParam, 4, \freeze, 1.0);
 ok = h.waitFor({ engine.areaState[\freeze][\copied][4] }, 1);
-server.sync;
+h.awaitSync;
 readings = [getControl.(grainOf.(4), \bufL), getControl.(grainOf.(4), \bufR)];
 command.(\setGrainParam, 4, \freeze, 0.0);
-server.sync;
+h.awaitSync;
 check.(ok and: { readings == [copyRing.(4)[0].bufnum, copyRing.(4)[0].bufnum] }
     and: { [getControl.(grainOf.(4), \bufL), getControl.(grainOf.(4), \bufR)] == [inputRing[0].bufnum, inputRing[0].bufnum] },
     "outrings: on a frozen input voice inputChannel 1 reads the copy's left twice, and the unfreeze the input's left twice (frozen %)".format(readings));
 command.(\setGrainSource, 4, 0);
-server.sync;
+h.awaitSync;
 command.(\setGrainSource, 4, engine.inputSource);
-server.sync;
+h.awaitSync;
 check.((engine.grainControls[4][\inputChannel] == 1)
     and: { [getControl.(grainOf.(4), \bufL), getControl.(grainOf.(4), \bufR)] == [inputRing[0].bufnum, inputRing[0].bufnum] },
     "outrings: inputChannel is kept across a switch away and back");
 command.(\setGrainParam, 4, \inputChannel, 5);
-server.sync;
+h.awaitSync;
 check.(engine.grainControls[4][\inputChannel] == 2, "outrings: inputChannel is rounded and clipped to 0-2 (5 kept as %)".format(
     engine.grainControls[4][\inputChannel]));
 command.(\setGrainParam, 4, \inputChannel, 0);
 startReader.(5, sourceOf.(1));
 command.(\setGrainParam, 5, \inputChannel, 2);
-server.sync;
+h.awaitSync;
 check.(([getControl.(grainOf.(5), \bufL), getControl.(grainOf.(5), \bufR)] == [outRing.(1)[0].bufnum, outRing.(1)[1].bufnum])
     and: { h.grainDefs.every({ arg name; SynthDescLib.global.at(name).controlNames.collect(_.asSymbol).includes(\inputChannel).not }) },
     "outrings: a voice source ignores inputChannel, and no grain def has the control");
@@ -804,7 +804,7 @@ spectralNodes = { h.synthTree(other.context.xg).select({ arg node; node.def == \
 otherCommand.(\setGrainSource, 3, sourceOf.(2));
 otherCommand.(\voiceOn, 3, 100.0, 0.2, 0.0, 0.1, 20.0, 1.0);
 otherCommand.(\setGrainParam, 3, \freezeMode, 1.0);
-server.sync; 0.3.wait;
+h.awaitSync; 0.3.wait;
 stepProbe = Synth(\strataCheckOutHeadStep, [\in, other.copyRingFor(3)[2], \out, stepBus,
     \frames, other.copyRingFor(3)[0].numFrames, \block, block], other.processGroup, \addToHead);
 otherCommand.(\setGrainParam, 3, \freeze, 1.0);
@@ -813,7 +813,7 @@ copiedAt = Main.elapsedTime;
 readings = h.readBusValue(other.copyRingFor(3)[2]);
 copiedAt = (Main.elapsedTime - copiedAt + 0.05) * sampleRate;
 stepProbe.set(\t_reset, 1);
-server.sync;
+h.awaitSync;
 nodes = spectralNodes.value;
 writer = other.synths[other.copyWriterKeys[3]];
 check.(ok and: { other.tier == \high } and: { nodes.size == 1 } and: { nodes[0].id == writer.nodeID }
@@ -836,7 +836,7 @@ check.(other.spectralHoldsVoice(3).not and: { other.voiceType(3) == 0 } and: { o
     "outrings: a frozen reader's type switch is recorded at once, and no voice synth starts (type %)".format(other.voiceType(3)));
 otherCommand.(\setVoiceType, 3, 3);
 otherCommand.(\setGrainParam, 3, \freeze, 0.0);
-server.sync;
+h.awaitSync;
 stepProbe.set(\t_reset, 1);
 0.3.wait;
 readings = steps.value;
@@ -845,7 +845,7 @@ check.(other.synths[other.copyWriterKeys[3]].isNil and: { spectralNodes.value.is
 otherCommand.(\setGrainParam, 3, \freeze, 1.0);
 ok = h.waitFor({ other.synths[other.copyWriterKeys[3]].notNil }, 1);
 otherCommand.(\setGrainSource, 3, sourceOf.(4));
-server.sync;
+h.awaitSync;
 check.(ok and: { other.synths[other.copyWriterKeys[3]].isNil } and: { spectralNodes.value.isEmpty },
     "outrings: a switch frees a frozen reader's copy writer");
 stepProbe.free;

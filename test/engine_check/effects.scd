@@ -60,15 +60,15 @@ floodFit = {
     bus.setAll(0);
     server.sendBundle(nil, *reserve.collect({ arg id; ['/s_new', \strataCheckMemProbe, id, 1, engine.processGroup.nodeID,
         \out, reserveBus.index] }));
-    server.sync; 0.01.wait;
+    h.awaitSync; 0.01.wait;
     server.sendBundle(nil, *([['/error', -1]] ++ ids.collect({ arg id, index;
         ['/s_new', \strataCheckEffectsPoolProbe, id, 1, engine.processGroup.nodeID, \out, bus.index + index]
     }) ++ reserve.collect({ arg id; ['/n_free', id] })));
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     values = readBus.(bus);
     count = values.count({ arg value; value > 0.5 });
     server.sendBundle(nil, ['/error', -1], *ids.collect({ arg id; ['/n_free', id] }));
-    server.sync;
+    h.awaitSync;
     bus.free; reserveBus.free;
     count
 };
@@ -76,9 +76,9 @@ smallProbeKB = {
     var bus = Bus.control(server, 4), without, with, probes;
     without = floodFit.value;
     probes = 4.collect({ arg index; Synth(\strataCheckMemProbe, [\out, bus.index + index], engine.processGroup, \addToTail) });
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     with = floodFit.value;
-    probes.do(_.free); server.sync; bus.free;
+    probes.do(_.free); h.awaitSync; bus.free;
     1028 / (without - with).max(1)
 };
 
@@ -228,7 +228,7 @@ SynthDef(\strataCheckMasterLevel, { arg in, clean, out, t_reset = 0;
     Out.kr(out, A2K.kr([RunningMin.ar(master, reset), RunningMax.ar(master, reset),
         RunningMin.ar(reference, reset), RunningMax.ar(reference, reset), Peak.ar((output - plain).abs, reset)]));
 }).add;
-server.sync;
+h.awaitSync;
 
 // The largest sample step a filter of def (fully wet, a 1 kHz sine at its
 // cutoff, where lowpass and highpass are in antiphase) takes while its type
@@ -291,7 +291,7 @@ checkFilterTypes = {
             Synth(\strataCheckChannelPeaks, [\in, outBuses[index], \out, peakBus.index + (index * 2)], group, \addToTail)
         });
     });
-    server.sync; 0.5.wait;
+    h.awaitSync; 0.5.wait;
     server.makeBundle(nil, { probes.do({ arg probe; probe.set(\t_reset, 1) }) });
     0.3.wait;
     gains = readBus.(peakBus).clump(2).collect({ arg pair; (pair[0] / 0.5).round(0.001) });
@@ -304,7 +304,7 @@ checkFilterTypes = {
             "effects: each filter type passes and stops what its name says (%: gains on 100 Hz, 1 kHz and 10 kHz at a 1 kHz cutoff: lowpass %, highpass %, bandpass %)".format(
                 def, byType[0], byType[1], byType[2]));
     });
-    group.free; server.sync;
+    group.free; h.awaitSync;
     (toneBuses ++ outBuses ++ [peakBus]).do(_.free);
 };
 
@@ -323,7 +323,7 @@ checkCutoffStep = {
     var cases = [[1, 1.0, 3], [2, 1.0, 3], [0, 1.0, 1.5], [1, 0.5, 1.5]], defs = [\strataFilter, \strataCheckVoiceFilter];
     var peakBus = Bus.control(server, cases.size * 4), freqBus = Bus.control(server, 1), group = Group.tail(server);
     var inBus = Bus.audio(server, 2), outBuses = cases.collect({ defs.collect({ Bus.audio(server, 2) }) }), peaks;
-    freqBus.set(20); server.sync;
+    freqBus.set(20); h.awaitSync;
     server.makeBundle(nil, {
         Synth(\strataCheckCutoffStepSource, [\out, inBus, \freqOut, freqBus], group, \addToTail);
         cases.do({ arg each, index;
@@ -336,9 +336,9 @@ checkCutoffStep = {
             });
         });
     });
-    server.sync; 4.5.wait;
+    h.awaitSync; 4.5.wait;
     peaks = readBus.(peakBus);
-    group.free; server.sync;
+    group.free; h.awaitSync;
     cases.do({ arg each, index;
         var four = peaks.copyRange(index * 4, (index * 4) + 3);
         check.((four.size == 4) and: { four[0] > 0.01 } and: { four[2] > 0.01 } and: { four[1] < each[2] } and: { four[3] < each[2] },
@@ -370,7 +370,7 @@ checkFilterAsBefore = {
     // engine filter's level) over the given seconds from now
     set = { arg ... controls; server.makeBundle(nil, { filter.set(*controls); copy.set(*controls) }) };
     differ = { arg seconds = 0.6; probe.set(\t_reset, 1); seconds.wait; readBus.(diffBus) };
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     results = [0, 2].collect({ arg type;
         var steady, fall, rise;
         set.(\filterType, type, \freq, 20000, \res, 0.9); 0.5.wait;
@@ -393,7 +393,7 @@ checkFilterAsBefore = {
     check.(results.every({ arg pair; (pair.size == 2) and: { pair[0] < 1e-6 } and: { pair[1] > 0.01 } }),
         "effects: the highpass in steady state is 3.0's within 1e-6 (at 20 Hz, 1 kHz and 20 kHz: differences %, levels %)".format(
             results.collect(_[0]), results.collect({ arg pair; pair[1] !? { arg value; value.round(0.001) } })));
-    group.free; server.sync;
+    group.free; h.awaitSync;
     [inBus, engineBus, copyBus, diffBus].do(_.free);
 };
 // the largest step since the probe on bus was last reset
@@ -421,7 +421,7 @@ checkFreshDefaults = {
     var read = { arg key, controls; controls.collect({ arg control; fresh.synths[key] !? { arg synth; getControl.(synth, control) } }) };
     var near = { arg got, wanted; (got.size == wanted.size) and: { [got, wanted].flop.every({ arg pair;
         pair[0].notNil and: { pair[0].equalWithPrecision(pair[1], 1e-6) } }) } };
-    server.sync;
+    h.awaitSync;
     values = (
         filters: [\filter, \filterDelay, \filterReverb].collect({ arg key; read.(key, [\freq, \res, \filterType, \mix]) }),
         delay: read.(\delay, [\time, \feedback, \mix, \pingPong]),
@@ -498,9 +498,9 @@ checkEffectsGuard = {
         var badBus = Bus.control(server, 1), busBadBus = Bus.control(server, 1), probe, busProbe, bad, busBad;
         probe = Synth(\strataCheckBadValues, [\in, context.out_b, \out, badBus], context.xg, \addAfter);
         busProbe = Synth(\strataCheckBadValues, [\in, pair[1], \out, busBadBus], engine.processGroup, \addAfter);
-        server.sync;
+        h.awaitSync;
         Synth(\strataCheckBadSource, [\out, pair[1]], engine.processGroup, \addToTail);
-        server.sync; 0.3.wait;
+        h.awaitSync; 0.3.wait;
         busBad = readBus.(busBadBus);
         bad = measure.(probe, badBus, 0.5);
         check.(busBad.notEmpty and: { busBad[0] > 0 } and: { bad == [0] },
@@ -523,7 +523,7 @@ checkEffectSendsReported = {
     var quiet = { arg messages; messages.any({ arg msg; (msg[0] == '/error') and: { msg[1] == -1 } }) };
     var filter = engine.synths[\filter], freed = Group.tail(server);
     var captured, filterTargets;
-    server.sync; freed.free; server.sync;
+    h.awaitSync; freed.free; h.awaitSync;
     engine.synths[\filter] = freed;
     captured = [{ command.(\setFilter, 5000.0, 0.5, 0, 0.0) }, { command.(\setDelay, 0.375, 0.4, 0.0, 0) },
         { command.(\setReverb, 0.43, 0.8, 0.5, 1) }, { command.(\setMasterDrift, 0.01) }, { command.(\setVoiceParam, 0, \amp, 0.2) }
@@ -554,9 +554,9 @@ checkPlainChain = { arg k;
     command.(\setDelay, 0.21, 0.5, 0.5, 0);
     command.(\setReverb, 0.4, 0.7, 0.3, k);
     command.(\setBypass, 0, 1); command.(\setBypass, 1, 1);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     command.(\setBypass, 0, 0); command.(\setBypass, 1, 0);
-    server.sync;
+    h.awaitSync;
     copy = Synth(\strataCheckPlainReverb, [\send, mixBus.(\reverbSendPost), \delay, engine.delayBus, \out, copyBus,
         \k, k, \mix, 0.4, \size, 0.7, \damp, 0.3], engine.synths[\reverb], \addAfter);
     sums = [
@@ -565,7 +565,7 @@ checkPlainChain = { arg k;
         Synth(\strataCheckPlainSum, [\a, engine.filterBus, \b, engine.delayBus, \c, engine.reverbBus, \out, plainBus],
             engine.synths[\master], \addBefore)
     ];
-    0.6.wait; server.sync;   // the lifted levels settle
+    0.6.wait; h.awaitSync;   // the lifted levels settle
     server.makeBundle(nil, {
         var peaks;
         source = Synth(\strataCheckChainSource, [\out, engine.mainBus, \raw, rawBus]
@@ -584,7 +584,7 @@ checkPlainChain = { arg k;
     check.((sumPeaks.size == 2) and: { sumPeaks[1] > 0.01 } and: { sumPeaks[0] < 1e-6 },
         "effects: masterSum is 0.7 of the dry bus and the two returns within 1e-6 (delay to reverb %: difference %, largest sample %)".format(
             k, sumPeaks[0], sumPeaks[1]));
-    source.free; copy.free; sums.do(_.free); group.free; server.sync;
+    source.free; copy.free; sums.do(_.free); group.free; h.awaitSync;
     [rawBus, copyBus, sumBus, plainBus, energyBus, sumPeakBus].do(_.free);
 };
 
@@ -600,25 +600,25 @@ checkDefaultBalance = {
     command.(\setDelay, 0.375, 0.4, 0.0, 0);
     command.(\setReverb, 0.43, 0.8, 0.5, 1);
     command.(\setBypass, 0, 1); command.(\setBypass, 1, 1);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     command.(\setBypass, 0, 0); command.(\setBypass, 1, 0);
-    server.sync;
+    h.awaitSync;
     Synth(\strataCheckLaw37, [\in, rawBus, \out, lawBus], group, \addToTail);
     sum = Synth(\strataCheckMasterSum, [\in, engine.filterBus, \delayIn, engine.delayBus, \reverbIn, engine.reverbBus,
         \out, sumBus], engine.synths[\master], \addBefore);
-    0.6.wait; server.sync;
+    0.6.wait; h.awaitSync;
     server.makeBundle(nil, {
         source = Synth(\strataCheckChainSource, [\out, engine.mainBus, \raw, rawBus]
             ++ engine.mixBusControls.asKeyValuePairs, engine.processGroup, \addToTail);
         Synth(\strataCheckCompare, [\in, sumBus, \ref, lawBus, \out, energyBus], group, \addToTail);
     });
-    1.5.wait; server.sync;
+    1.5.wait; h.awaitSync;
     energies = readBus.(energyBus);
     ratio = if (energies.size == 2 and: { energies[1] > 0 }) { (energies[0] / energies[1]).sqrt } { 1 };
     check.((energies.size == 2) and: { energies[1] > 1 } and: { ratio < 0.01 },
         "effects: at the defaults the master's input is 3.7's law (0.7 dry + 0.3 reverb) within -40 dB (% dB, reference energy %)".format(
             (ratio.max(1e-12).ampdb).round(0.1), energies[1] ? 0));
-    source.free; sum.free; group.free; server.sync;
+    source.free; sum.free; group.free; h.awaitSync;
     [rawBus, lawBus, sumBus, energyBus].do(_.free);
 };
 
@@ -644,15 +644,15 @@ checkPlainSends = {
     }).add;
     command.(\setDelay, 0.375, 0.4, 0.8, 0);
     command.(\setReverb, 0.9, 0.8, 0.5, 1);
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     results = cases.collect({ arg each;
         source = Synth(\strataCheckChainSource, [\out, dryBus, \raw, rawBus, \dry, each[0], \delaySend, each[1],
             \reverbSend, each[2], \delaySendOut, delayBus.index, \reverbSendOut, reverbBus.index], group);
         probe = Synth(\strataCheckSendPeaks, [\raw, rawBus, \dry, dryBus, \delay, delayBus, \reverb, reverbBus, \out, peakBus,
             \dryGain, each[0], \delayGain, each[1], \reverbGain, each[2]], group, \addToTail);
-        server.sync; 0.2.wait;
+        h.awaitSync; 0.2.wait;
         peaks = measure.(probe, peakBus, 0.5);
-        source.free; probe.free; server.sync;
+        source.free; probe.free; h.awaitSync;
         peaks
     });
     check.(results.every({ arg each; (each.size == 4) and: { each[3] > 0.1 } and: { each.keep(3).every({ arg peak; peak < 1e-5 }) } }),
@@ -677,7 +677,7 @@ checkEchoesWithoutReverb = {
     returnPeaks.setAll(0); sumPeaks.setAll(0);
     sum = Synth(\strataCheckMasterSum, [\in, engine.filterBus, \delayIn, engine.delayBus, \reverbIn, engine.reverbBus,
         \out, sumBus], engine.synths[\master], \addBefore);
-    server.sync; 0.5.wait;
+    h.awaitSync; 0.5.wait;
     server.makeBundle(nil, {
         var analysis;
         Synth(\strataCheckLeftImpulse, [\out, mixBus.(\delaySend)], engine.processGroup, \addToTail);
@@ -688,7 +688,7 @@ checkEchoesWithoutReverb = {
         OSCFunc({ condition.test = true; condition.signal }, '/n_end', server.addr, argTemplate: [analysis.nodeID]).oneShot;
     });
     awaitReply.(condition, 10);
-    server.sync;
+    h.awaitSync;
     onReturn = readBus.(returnPeaks);
     onSum = readBus.(sumPeaks);
     check.((onReturn.size == 6) and: { onSum.size == 6 } and: { onReturn[2].equalWithPrecision(0.5, 0.001) }
@@ -696,12 +696,12 @@ checkEchoesWithoutReverb = {
         and: { [0, 1, 3, 4, 5].every({ arg index; (onReturn[index] < 0.001) and: { onSum[index] < 0.001 } }) },
         "effects: a reverb at level 0 leaves the echoes: the master's input holds the delay's return at 0.7 x its level (left peaks before, at and after the echo: return %, master's input %)".format(
             onReturn.collect({ arg value; value.round(0.0001) }), onSum.collect({ arg value; value.round(0.0001) })));
-    sum.free; server.sync;
+    sum.free; h.awaitSync;
     [sumBus, returnPeaks, sumPeaks].do(_.free);
     command.(\setMasterDrift, 0.01);
     command.(\setReverb, 0.43, 0.8, 0.5, 1);
     command.(\setDelay, 0.375, 0.4, 0.0, 0);
-    server.sync;
+    h.awaitSync;
 };
 
 // The master leaves a steady tone steady (#306). Its drift shifter has no
@@ -721,12 +721,12 @@ checkMasterSteady = {
     command.(\setFilter, 5000.0, 0.5, 0, 0.0);
     command.(\setDelay, 0.375, 0.4, 0.0, 0);
     command.(\setReverb, 0.0, 0.8, 0.5, 1);
-    server.sync;
+    h.awaitSync;
     tone = Synth(\strataCheckSine, [\out, engine.mainBus, \freq, 1000], engine.processGroup, \addToTail);
     probe = Synth(\strataCheckMasterLevel, [\in, context.out_b, \clean, engine.filterBus, \out, bus], context.xg, \addAfter);
     swings = [0.0, 0.01, 0.1].collect({ arg drift;
         command.(\setMasterDrift, drift);
-        server.sync; 0.5.wait;
+        h.awaitSync; 0.5.wait;
         probe.set(\t_reset, 1); 3.0.wait;
         values = readBus.(bus);
         check.((values.size == 5) and: { values[2] > 0.1 } and: { values[0] > (values[2] * 0.5) },
@@ -741,10 +741,10 @@ checkMasterSteady = {
     check.(swings.every({ arg pair; pair[0] < (pair[1] + 1) }),
         "effects: a steady 1 kHz sine leaves the master steady at drift 0, 0.01 and 0.1 (its level moves % dB; without the shifter % dB)".format(
             swings.collect(_[0]), swings.collect(_[1])));
-    tone.free; probe.free; server.sync; bus.free;
+    tone.free; probe.free; h.awaitSync; bus.free;
     command.(\setMasterDrift, 0.01);
     command.(\setReverb, 0.43, 0.8, 0.5, 1);
-    server.sync;
+    h.awaitSync;
 };
 
 // A command's messages, captured (makeBundle(false) sends nothing) and
@@ -772,20 +772,20 @@ setsNoBus = { arg messages;
 checkBypassFrees = {
     var before, after, lifted, messages;
     command.(\setDelay, 0.3, 0.45, 0.6, 0);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     before = engine.synths[\delay];
     messages = sentBy.(\setBypass, 0, 1);
     check.((engine.synths[\delay] === before) and: { setsControl.(messages, before, \mix, 0) }
         and: { setsNoBus.(messages) } and: { messages.any({ arg msg; msg[0] == 11 }).not },
         "effects: setBypass first sets the delay's level to 0, keeping the node for the fade and setting no bus (sent %)".format(
             messages));
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     after = chainTail.value;
     check.(engine.synths[\delay].isNil and: { delayNodes.value == 0 }
         and: { after == [\strataFilter, \strataFilter, \strataFilter, \strataReverb, \strataMaster] },
         "effects: setBypass frees the delay after the mix fade (chain %)".format(after));
     command.(\setBypass, 0, 0);
-    server.sync;
+    h.awaitSync;
     lifted = engine.synths[\delay];
     check.(lifted.notNil and: { lifted !== before } and: { delayNodes.value == 1 }
         and: { chainTail.value == [\strataFilter, \strataFilter, \strataFilter, \strataDelay, \strataReverb, \strataMaster] }
@@ -796,12 +796,12 @@ checkBypassFrees = {
     // a lift inside the wait cancels the free: the same node, its mix back
     command.(\setBypass, 0, 1);
     command.(\setBypass, 0, 0);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     check.((engine.synths[\delay] === lifted) and: { delayNodes.value == 1 } and: { getControl.(lifted, \mix).equalWithPrecision(0.6) },
         "effects: a bypass lifted inside its fade cancels the free (the same node, its mix restored)");
     // others ignored
     command.(\setBypass, 2, 1); command.(\setBypass, -1, 1); command.(\setBypass, 0, 2);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     check.((engine.synths[\delay] === lifted) and: { engine.synths[\reverb].notNil } and: { delayNodes.value == 1 },
         "effects: setBypass ignores any other effect or value");
 };
@@ -824,19 +824,19 @@ checkLiftStartsSmoothly = { arg effect;
     command.(\setMasterDrift, 0.0);
     if (effect == 0) { command.(\setReverb, 0.0, 0.8, 0.5, 1); command.(\setDelay, 0.05, 0.4, 0.5, 0) } {
         command.(\setDelay, 0.375, 0.4, 0.0, 0); command.(\setReverb, 0.5, 0.8, 0.5, 1) };
-    server.sync;
+    h.awaitSync;
     tone = Synth(\strataCheckSine, [\out, mixBus.([\delaySend, \reverbSend][effect]), \freq, 100], engine.processGroup, \addToTail);
     stepProbe = Synth(\strataCheckStep, [\in, [engine.delayBus, engine.reverbBus][effect], \out, stepBus],
         engine.synths[\master], \addAfter);
     outStepProbe = Synth(\strataCheckStep, [\in, context.out_b, \out, outStepBus], context.xg, \addAfter);
     resetBoth = { stepProbe.set(\t_reset, 1); outStepProbe.set(\t_reset, 1) };
     readBoth = { [readBus.(stepBus)[0], readBus.(outStepBus)[0]] };
-    server.sync; 1.0.wait;
+    h.awaitSync; 1.0.wait;
     server.makeBundle(nil, { resetBoth.value }); 0.5.wait;
     steady = readBoth.value;
     lifted = 8.collect({ arg index;
         command.(\setBypass, effect, 1);
-        (0.2 + (index * 0.0013)).wait; server.sync;
+        (0.2 + (index * 0.0013)).wait; h.awaitSync;
         server.makeBundle(nil, { resetBoth.value; command.(\setBypass, effect, 0) });
         0.4.wait;
         readBoth.value
@@ -848,12 +848,12 @@ checkLiftStartsSmoothly = { arg effect;
             lifted.collect(_[0]).select(_.notNil).maxItem !? { arg value; value.round(0.00001) },
             lifted.collect(_[1]).select(_.notNil).maxItem !? { arg value; value.round(0.00001) },
             steady[0] !? { arg value; value.round(0.00001) }, steady[1] !? { arg value; value.round(0.00001) }));
-    tone.free; stepProbe.free; outStepProbe.free; server.sync;
+    tone.free; stepProbe.free; outStepProbe.free; h.awaitSync;
     stepBus.free; outStepBus.free;
     command.(\setMasterDrift, 0.01);
     command.(\setReverb, 0.43, 0.8, 0.5, 1);
     command.(\setDelay, 0.375, 0.4, 0.0, 0);
-    server.sync;
+    h.awaitSync;
 };
 
 // The bypass's free lands after the mix's lag has run out also when the
@@ -876,24 +876,24 @@ checkBypassFreeTiming = {
     command.(\setMasterDrift, 0.0);
     command.(\setReverb, 0.0, 0.8, 0.5, 1);
     command.(\setDelay, 0.05, 0.4, 0.5, 0);
-    server.sync;
+    h.awaitSync;
     tone = Synth(\strataCheckSine, [\out, mixBus.(\delaySend), \freq, 100], engine.processGroup, \addToTail);
     stepProbe = Synth(\strataCheckStep, [\in, engine.delayBus, \out, stepBus], engine.synths[\master], \addAfter);
-    server.sync; 1.0.wait;
+    h.awaitSync; 1.0.wait;
     stepProbe.set(\t_reset, 1); 0.5.wait;
     steady = readBus.(stepBus)[0];
     results = 4.collect({
         var sentAt, late, step, freed;
-        stepProbe.set(\t_reset, 1); server.sync;
+        stepProbe.set(\t_reset, 1); h.awaitSync;
         sentAt = Main.elapsedTime;
         address.sendMsg('/command/setBypass', 0, 1);
         while { Main.elapsedTime < (sentAt + 0.1) } { };   // the interpreter busy: the handler runs 100 ms late
         late = engine.areaState[\effects][\bypassed][\delay].not;   // it has not run yet
-        0.4.wait; server.sync;
+        0.4.wait; h.awaitSync;
         step = readBus.(stepBus)[0];
         freed = engine.areaState[\effects][\bypassed][\delay] and: { engine.synths[\delay].isNil } and: { delayNodes.value == 0 };
         command.(\setBypass, 0, 0);
-        server.sync; 1.0.wait;
+        h.awaitSync; 1.0.wait;
         [step, late and: { freed }]
     });
     check.(steady.notNil and: { steady > 0.001 } and: { results.every({ arg each;
@@ -901,11 +901,11 @@ checkBypassFreeTiming = {
         "effects: a bypass whose handler runs 100 ms late frees the delay after its fade (largest step on the return from the bypass to after the free %, % in steady state; ran late and freed %)".format(
             results.collect({ arg each; each[0] !? { arg value; value.round(0.00001) } }), steady !? { arg value; value.round(0.00001) },
             results.collect(_[1])));
-    tone.free; stepProbe.free; server.sync; stepBus.free;
+    tone.free; stepProbe.free; h.awaitSync; stepBus.free;
     command.(\setMasterDrift, 0.01);
     command.(\setReverb, 0.43, 0.8, 0.5, 1);
     command.(\setDelay, 0.375, 0.4, 0.0, 0);
-    server.sync;
+    h.awaitSync;
 };
 
 // A delay line of the engine's size for a check's own \strataDelay: two
@@ -913,8 +913,8 @@ checkBypassFreeTiming = {
 // running line; a bufnum left out is buffer 0), then two shimmer rings
 // (3.8: shiftL, shiftR, for the same reason). Free them with freeLine
 allocLine = { var line = 2.collect({ Buffer.alloc(server, engine.delayLineFrames, 1) })
-    ++ 2.collect({ Buffer.alloc(server, engine.shimmerRingFrames, 1) }); server.sync; line };
-freeLine = { arg line; line.do(_.free); server.sync };
+    ++ 2.collect({ Buffer.alloc(server, engine.shimmerRingFrames, 1) }); h.awaitSync; line };
+freeLine = { arg line; line.do(_.free); h.awaitSync };
 
 // A node of the engine's own \strataDelay on buses and a line of its own
 // (the engine's delay untouched), fed a one-sample impulse on the left in
@@ -927,7 +927,7 @@ echoPeaks = { arg controls, windows;
     var resultBus = Bus.control(server, 6), condition = Condition(false), seconds = windows.last + 0.05, values;
     var line = allocLine.value;
     resultBus.setAll(0);
-    server.sync;
+    h.awaitSync;
     server.makeBundle(nil, {
         var analysis;
         Synth(\strataCheckLeftImpulse, [\out, inBus], group, \addToTail);
@@ -940,7 +940,7 @@ echoPeaks = { arg controls, windows;
     });
     awaitReply.(condition, seconds * 10);
     values = readBus.(resultBus);
-    group.free; server.sync;
+    group.free; h.awaitSync;
     [inBus, outBus, resultBus].do(_.free);
     freeLine.(line);
     values
@@ -971,23 +971,23 @@ checkPingPong = {
 checkPingPongKept = {
     var lifted, again;
     command.(\setDelay, 0.3, 0.45, 0.6, 0.7);
-    server.sync;
+    h.awaitSync;
     command.(\setBypass, 0, 1);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     command.(\setBypass, 0, 0);
-    server.sync;
+    h.awaitSync;
     lifted = engine.synths[\delay] !? { arg synth; getControl.(synth, \pingPong) };
     command.(\setBypass, 0, 1);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     command.(\setDelay, 0.3, 0.45, 0.6, 0.35);
-    server.sync;
+    h.awaitSync;
     command.(\setBypass, 0, 0);
-    server.sync;
+    h.awaitSync;
     again = engine.synths[\delay] !? { arg synth; getControl.(synth, \pingPong) };
     check.(lifted.notNil and: { lifted.equalWithPrecision(0.7) } and: { again.notNil } and: { again.equalWithPrecision(0.35) },
         "effects: pingPong is kept through a bypass and its lift (lifted %, set while bypassed then lifted %)".format(lifted, again));
     command.(\setDelay, 0.375, 0.4, 0.0, 0);
-    server.sync;
+    h.awaitSync;
 };
 
 // The delay line holds 5.4 s (3.8 design §0.2): an impulse comes back at
@@ -1019,14 +1019,14 @@ checkDelayLine = {
     nodeBufnums = { engine.synths[\delay] !? { arg synth; [getControl.(synth, \bufL), getControl.(synth, \bufR)] } };
     first = nodeBufnums.value;
     noise = Synth(\strataCheckPinkNoise, [\out, mixBus.(\delaySend)], engine.processGroup, \addToTail);
-    server.sync; 0.5.wait;
+    h.awaitSync; 0.5.wait;
     filled = line !? { line.collect({ arg buffer; lineMax.(buffer) }) };
-    noise.free; server.sync;
+    noise.free; h.awaitSync;
     command.(\setBypass, 0, 1);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     emptied = line !? { line.collect({ arg buffer; lineMax.(buffer) }) };
     command.(\setBypass, 0, 0);
-    server.sync;
+    h.awaitSync;
     lifted = nodeBufnums.value;
     check.(line.notNil and: { line.size == 2 } and: { line.every({ arg buffer; (buffer.numFrames == 262144)
             and: { buffer.numChannels == 1 } }) } and: { first == bufnums } and: { lifted == bufnums }
@@ -1053,16 +1053,16 @@ checkLiftStartsEmpty = {
     command.(\setReverb, 0.0, 0.8, 0.5, 1);
     command.(\setDelay, 0.5, 0.9, 1.0, 0);
     heardBus.setAll(0); afterBus.setAll(0);
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     server.makeBundle(nil, {
         Synth(\strataCheckLeftImpulse, [\out, mixBus.(\delaySend)], engine.processGroup, \addToTail);
         Synth(\strataCheckEchoPeaks, [\in, engine.delayBus, \out, heardBus, \windows, [0.45, 0.6, 0.95, 1.1, 1.1, 1.2],
             \seconds, 1.25], engine.synths[\master], \addAfter);
     });
-    1.3.wait; server.sync;
+    1.3.wait; h.awaitSync;
     heard = readBus.(heardBus);
     command.(\setBypass, 0, 1);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     server.makeBundle(nil, {
         var analysis;
         command.(\setBypass, 0, 0);
@@ -1080,7 +1080,7 @@ checkLiftStartsEmpty = {
     command.(\setMasterDrift, 0.01);
     command.(\setReverb, 0.43, 0.8, 0.5, 1);
     command.(\setDelay, 0.375, 0.4, 0.0, 0);
-    server.sync;
+    h.awaitSync;
 };
 
 // The buffer line plays what 3.7's DelayC played: the engine's \strataDelay
@@ -1095,7 +1095,7 @@ checkLineAsDelayC = {
         var line = allocLine.value, condition = Condition(false), seconds = 5.5, values;
         var controls = [\time, 0.30928, \feedback, 0.4, \pingPong, 0.5, \mix, 1];
         resultBus.setAll(0);
-        server.sync;
+        h.awaitSync;
         server.makeBundle(nil, {
             var copy, node, analysis;
             if (lfo) { Synth(\strataCheckTimeLfo, [\out, timeBus], group, \addToTail) };
@@ -1111,7 +1111,7 @@ checkLineAsDelayC = {
         });
         awaitReply.(condition, seconds * 10);
         values = readBus.(resultBus);
-        group.free; server.sync;
+        group.free; h.awaitSync;
         [noiseBus, outA, outB, timeBus, resultBus].do(_.free);
         freeLine.(line);
         values
@@ -1132,12 +1132,12 @@ checkBypassToggling = {
         most = most.max(delayNodes.value);
         0.04.wait;
     });
-    0.3.wait; server.sync;
+    0.3.wait; h.awaitSync;
     check.((most <= 1) and: { bypassed == 1 } and: { delayNodes.value == 0 } and: { engine.synths[\delay].isNil },
         "effects: 20 Hz bypass toggling for 2 s keeps at most one delay node and none once bypassed (most %, at the end %)".format(
             most, delayNodes.value));
     command.(\setBypass, 0, 0);
-    server.sync;
+    h.awaitSync;
     check.((delayNodes.value == 1) and: { engine.synths[\delay].notNil }, "effects: and lifting it brings one back");
     // at about 15 Hz each bypass outlasts the fade (bypassFadeTime, about
     // 51 ms), so its free is sent and the next lift creates a new node
@@ -1150,12 +1150,12 @@ checkBypassToggling = {
         0.067.wait;
         most = most.max(delayNodes.value);
     });
-    0.3.wait; server.sync;
+    0.3.wait; h.awaitSync;
     check.((most <= 1) and: { created.size >= 8 } and: { delayNodes.value == 0 } and: { engine.synths[\delay].isNil },
         "effects: 15 Hz bypass toggling frees and re-creates the delay, never two nodes and none once bypassed (most %, % nodes made, at the end %)".format(
             most, created.size, delayNodes.value));
     command.(\setBypass, 0, 0);
-    server.sync;
+    h.awaitSync;
     check.((delayNodes.value == 1) and: { engine.synths[\delay].notNil }, "effects: and lifting it brings one back again");
 };
 
@@ -1166,10 +1166,10 @@ checkMixThroughZero = {
     50.do({ arg index;
         var mix = (0.4 * sin(index * 0.5)).max(0);
         command.(\setDelay, 0.3, 0.45, mix, 0);
-        if (index == 7) { server.sync; zeroLevel = getControl.(node, \mix) };
+        if (index == 7) { h.awaitSync; zeroLevel = getControl.(node, \mix) };
         0.02.wait;
     });
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     check.((engine.synths[\delay] === node) and: { delayNodes.value == 1 } and: { zeroLevel == 0 }
         and: { h.synthTree(context.xg).any({ arg each; each[\id] == node.nodeID }) },
         "effects: a level swept through 0 never frees the node (the node's level at 0: %)".format(zeroLevel));
@@ -1184,14 +1184,14 @@ checkSetWhileBypassed = {
     check.(setsControl.(messages, fading, \mix, 0) and: { setsControl.(messages, fading, \time, 0.2) }
         and: { setsNoBus.(messages) },
         "effects: setDelay during the bypass fade sets the time and keeps the level at 0, setting no bus (sent %)".format(messages));
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     command.(\setDelay, 0.5, 0.6, 0.8, 0);
-    server.sync;
+    h.awaitSync;
     kept = engine.areaState[\effects][\controls][\delay].atAll([\time, \feedback, \mix]);
     check.(engine.synths[\delay].isNil and: { delayNodes.value == 0 } and: { kept == [0.5, 0.6, 0.8] },
         "effects: setDelay while bypassed stores its values, with no node to set (kept %)".format(kept));
     command.(\setBypass, 0, 0);
-    server.sync;
+    h.awaitSync;
     lifted = engine.synths[\delay];
     check.(lifted.notNil and: { getControl.(lifted, \time).equalWithPrecision(0.5) }
         and: { getControl.(lifted, \feedback).equalWithPrecision(0.6) } and: { getControl.(lifted, \mix).equalWithPrecision(0.8) },
@@ -1207,15 +1207,15 @@ checkReverbBypass = {
     messages = sentBy.(\setBypass, 1, 1);
     check.(setsControl.(messages, before, \mix, 0) and: { setsNoBus.(messages) },
         "effects: setBypass sets the reverb's level to 0 for its fade, setting no bus (sent %)".format(messages));
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     command.(\setReverb, 0.35, 0.6, 0.2, 0.25);
-    server.sync;
+    h.awaitSync;
     kept = engine.areaState[\effects][\controls][\reverb].atAll([\mix, \size, \damp, \delayToReverb]);
     check.(engine.synths[\reverb].isNil and: { h.synthNames(context.xg).includes(\strataReverb).not }
         and: { engine.synths[\delay] === delay } and: { kept == [0.35, 0.6, 0.2, 0.25] },
         "effects: setBypass frees the reverb after its fade and leaves the delay; setReverb while bypassed is kept (kept %)".format(kept));
     command.(\setBypass, 1, 0);
-    server.sync;
+    h.awaitSync;
     lifted = engine.synths[\reverb];
     check.(lifted.notNil and: { lifted !== before } and: { lifted.defName.asSymbol == \strataReverb }
         and: { chainTail.value == [\strataFilter, \strataFilter, \strataFilter, \strataDelay, \strataReverb, \strataMaster] }
@@ -1224,7 +1224,7 @@ checkReverbBypass = {
         "effects: lifting the reverb's bypass re-creates it before the master with the kept controls, delay to reverb among them (level %, delay to reverb %)".format(
             lifted !? { getControl.(lifted, \mix) }, lifted !? { getControl.(lifted, \delayToReverb) }));
     command.(\setReverb, 0.43, 0.8, 0.5, 1);
-    server.sync;
+    h.awaitSync;
 };
 
 // The FDN (the high tier's reverb) against FreeVerb2, both fully wet at
@@ -1251,7 +1251,7 @@ checkFdn = {
         var lines = defNames.collect({ engine.newReverbLines });
         var condition = Condition(false), values;
         resultBus.setAll(0);
-        server.sync;
+        h.awaitSync;
         server.makeBundle(nil, {
             var analysis;
             Synth(\strataCheckImpulse, [\out, inBus], group, \addToTail);
@@ -1266,7 +1266,7 @@ checkFdn = {
         });
         awaitReply.(condition, seconds * 10);
         values = readBus.(resultBus);
-        group.free; server.sync;
+        group.free; h.awaitSync;
         ([inBus, nothing, resultBus] ++ outBuses ++ rings.flatten ++ lines.flatten).do(_.free);
         defNames.collect({ arg defName, index;
             var above5, above35, reached, peak;
@@ -1279,13 +1279,13 @@ checkFdn = {
     var poolKB = { arg defName;
         var inBus = Bus.audio(server, 2), outBus = Bus.audio(server, 2), without, with, synth;
         var rings = 2.collect({ Buffer.alloc(server, engine.shimmerRingFrames, 1) }), lines = engine.newReverbLines;
-        server.sync;
+        h.awaitSync;
         without = floodFit.value;
         synth = Synth(defName, [\in, inBus, \delayIn, inBus, \out, outBus, \shiftL, rings[0], \shiftR, rings[1],
             \lineBuf, lines[0]], engine.processGroup, \addToTail);
-        server.sync; 0.05.wait;
+        h.awaitSync; 0.05.wait;
         with = floodFit.value;
-        synth.free; server.sync; inBus.free; outBus.free; (rings ++ lines).do(_.free);
+        synth.free; h.awaitSync; inBus.free; outBus.free; (rings ++ lines).do(_.free);
         (without - with) * probeKB
     };
     var rt60 = rt60s.([\strataReverb, \strataReverbFDN]), freeverb = rt60[0], fdn = rt60[1];
@@ -1313,9 +1313,9 @@ checkFdn = {
             "effects: a fresh high engine's FDN starts at level 0.43, size 0.8, damp 0.5 and delay to reverb 1 (got %)".format(fresh));
     }.value;
     h.commandTo(high, \setBypass, 1, 1);
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     h.commandTo(high, \setBypass, 1, 0);
-    server.sync;
+    h.awaitSync;
     check.((high.tier == \high) and: { highReverb == \strataReverbFDN }
         and: { high.synths[\reverb] !? { arg synth; synth.defName.asSymbol } == \strataReverbFDN }
         and: { engine.synths[\reverb].defName.asSymbol == \strataReverb },
@@ -1332,7 +1332,7 @@ checkFdn = {
             var resultBus = Bus.control(server, 6), condition = Condition(false), values;
             resultBus.setAll(0);
             h.commandTo(high, \setReverb, 1.0, 0.8, 0.5, k);
-            server.sync; 0.3.wait;
+            h.awaitSync; 0.3.wait;
             server.makeBundle(nil, {
                 var analysis;
                 Synth(\strataCheckImpulse, [\out, high.delayBus], high.synths[\reverb], \addBefore);
@@ -1352,7 +1352,7 @@ checkFdn = {
             "effects: the FDN takes delay to reverb of the delay's return: an impulse on the return alone leaves it silent at 0 and sounds at 1 (peaks at 0 %, at 1 %)".format(
                 none.collect({ arg value; value.round(0.000001) }), some.collect({ arg value; value.round(0.0001) })));
         h.commandTo(high, \setReverb, 0.43, 0.8, 0.5, 1);
-        server.sync;
+        h.awaitSync;
     }.value;
     h.freeEngine(high);
     h.teardownSync("free high engine");
@@ -1399,7 +1399,7 @@ checkRouting.value;
 command.(\setFilter, 5000.0, 0.5, 0, 0.0);
 command.(\setDelay, 0.375, 0.4, 0.0, 0);
 command.(\setReverb, 0.4, 0.7, 0.3, 0.6);
-server.sync;
+h.awaitSync;
 {
     var got = [\mix, \size, \damp, \delayToReverb].collect({ arg name; getControl.(engine.synths[\reverb], name) });
     check.((got.size == 4) and: { [got, [0.4, 0.7, 0.3, 0.6]].flop.every({ arg pair;
@@ -1407,17 +1407,17 @@ server.sync;
         "effects: setReverb sets the reverb's level, size, damping and delay to reverb (got %)".format(got));
 }.value;
 command.(\setReverb, 0.43, 0.8, 0.5, 1);
-server.sync;
+h.awaitSync;
 
 command.(\setFilter, 800.0, 0.2, 1, 1.0);
-server.sync;
+h.awaitSync;
 check.([\filter, \filterDelay, \filterReverb].every({ arg key;
     var synth = engine.synths[key];
     (getControl.(synth, \filterType) == 1) and: { getControl.(synth, \freq) == 800.0 }
         and: { getControl.(synth, \res).equalWithPrecision(0.2) } and: { getControl.(synth, \mix) == 1.0 }
 }), "effects: setFilter sets all three master filters");
 command.(\setDelay, 0.25, 0.5, 0.5, 0.25);
-server.sync;
+h.awaitSync;
 check.(getControl.(engine.synths[\delay], \time) == 0.25, "setDelay sets time");
 check.(getControl.(engine.synths[\delay], \feedback) == 0.5, "setDelay sets feedback");
 check.(getControl.(engine.synths[\delay], \mix) == 0.5, "setDelay sets mix");
@@ -1435,7 +1435,7 @@ check.(getControl.(engine.synths[\delay], \pingPong) == 0.25, "setDelay sets pin
         [[nan, 0.5, 0.5, 0.25], [0.25, inf, 0.5, 0.25], [0.25, 0.5, nan, 0.25], [0.25, 0.5, 0.5, -inf]].do({ arg values;
             command.(\setDelay, *values) });
     }.protect({ modulation[\postIgnored] = previous });
-    server.sync;
+    h.awaitSync;
     after = controls.collect({ arg name; getControl.(engine.synths[\delay], name) });
     check.((lines.size == 4) and: { lines.every({ arg line; line.beginsWith("strata: setDelay ignored: ") }) }
         and: { after == before } and: { engine.areaState[\effects][\controls][\delay] == kept },
@@ -1475,5 +1475,5 @@ command.(\setFilter, 5000.0, 0.5, 0, 0.0);
 command.(\setDelay, 0.375, 0.4, 0.0, 0);
 command.(\setReverb, 0.43, 0.8, 0.5, 1);
 command.(\setMasterDrift, 0.01);
-server.sync;
+h.awaitSync;
 }

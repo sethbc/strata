@@ -70,7 +70,7 @@ maskAllowed = { arg tones, mask; tones.select({ arg tone, degree; mask.bitAnd(1 
 sendTuning = { arg tones, period, order;
     command.(\setTuning, tones.size, period.asFloat);
     (order ? (0 .. (tones.size - 1))).do({ arg index; command.(\setTuningTone, index, tones[index].asFloat) });
-    server.sync;
+    h.awaitSync;
 };
 // How many frames of table miss the brute force's tone (exact: equal; else
 // within 1e-4 semitone, frames within 1e-3 of a midpoint left out), counted
@@ -124,22 +124,22 @@ check.(missed == 0, "tuning: every default frame is the nearest whole note to it
 }.value;
 
 // ---- The scale's mask ----
-command.(\setScale, 0, majorMask); server.sync;
+command.(\setScale, 0, majorMask); h.awaitSync;
 table = readTable.value;
 missed = mismatches.(table, maskAllowed.(equal12, majorMask), engine.octaveCents, 0);
 check.(missed == 0, "tuning: setScale(0, C major) fills the table with the nearest tone of the scale, a tie down (% missed)".format(missed));
-command.(\setScale, 2, majorMask); server.sync;
+command.(\setScale, 2, majorMask); h.awaitSync;
 table = readTable.value;
 missed = mismatches.(table, maskAllowed.(equal12, majorMask), engine.octaveCents, 2);
 check.(missed == 0, "tuning: the mask is from the root (D major; % missed)".format(missed));
 before = [engine.scaleRootAndMask, table];
 check.(capture.({
     [[12, majorMask], [-1, majorMask], [0, 0], [0, 4096], [0, -5]].do({ arg pair; command.(\setScale, pair[0], pair[1]) });
-    server.sync;
+    h.awaitSync;
 }) == 0, "tuning: setScale ignores a bad root or mask silently, as 3.7 did");
 check.((engine.scaleRootAndMask == before[0]) and: { sameAs.(readTable.value, before[1]) },
     "tuning: setScale ignores a bad root or mask, the table unchanged (kept %)".format(engine.scaleRootAndMask));
-command.(\setScale, 0, engine.chromaticMask); server.sync;
+command.(\setScale, 0, engine.chromaticMask); h.awaitSync;
 
 // ---- Another tuning ----
 sendTuning.(equal19, engine.octaveCents);
@@ -147,7 +147,7 @@ table = readTable.value;
 missed = mismatches.(table, equal19, engine.octaveCents, 0, false);
 check.((engine.tuningTonesAndPeriod[0].size == 19) and: { missed == 0 },
     "tuning: a 19-tone tuning lands every frame on the nearest 19-EDO pitch from C4 (% missed)".format(missed));
-command.(\setScale, 0, majorMask); server.sync;
+command.(\setScale, 0, majorMask); h.awaitSync;
 check.(sameAs.(readTable.value, table), "tuning: setScale(0, C major) under 19 tones changes no frame (every tone allowed)");
 // twelve just tones with the mask
 sendTuning.(jiNormal, engine.octaveCents);
@@ -175,7 +175,7 @@ sendTuning.(equal12, engine.octaveCents);
 // ---- Sets that keep the old tuning ----
 before = [readTable.value, engine.tuningTonesAndPeriod];
 ignored = { arg what, expected, fn;
-    var posted = capture.({ fn.value; server.sync });
+    var posted = capture.({ fn.value; h.awaitSync });
     check.((posted == expected) and: { sameAs.(readTable.value, before[0]) } and: { engine.tuningTonesAndPeriod == before[1] },
         "tuning: % keeps the old tuning (% console lines of %: %)".format(what, posted, expected, lines.asArray));
 };
@@ -239,17 +239,17 @@ readOut = Bus.audio(server, 2);
 rectEnv = Buffer.loadCollection(server, Array.fill(1024, 1.0));
 logRates = Buffer.alloc(server, logFrames, 1);
 logDurs = Buffer.alloc(server, logFrames, 1);
-server.sync;
+h.awaitSync;
 grainLog = { arg seconds;
     var log, values = [nil, nil];
     [logRates, logDurs].do({ arg buffer; buffer.fill(0, logFrames, sentinel) });
-    server.sync;
+    h.awaitSync;
     engine.synths[engine.grainKey(0)].set(\out, readOut.index);
     log = Synth(\strataCheckTuningGrainLog, [\in, readOut, \rates, logRates, \durs, logDurs], probeGroup);
     seconds.wait;
     log.free;
     engine.synths[engine.grainKey(0)].set(\out, engine.voicePathBus(0, engine.grainSource[0]).index);
-    server.sync;
+    h.awaitSync;
     [logRates, logDurs].do({ arg buffer, index;
         var condition = Condition(false);
         buffer.loadToFloatArray(action: { arg array; values[index] = array; condition.test = true; condition.signal });
@@ -261,11 +261,11 @@ grainLog = { arg seconds;
 timecode = Synth(\strataCheckTuningTimecode, [\out, engine.granBuses[0]], engine.voiceGroup, \addToHead);
 command.(\setGrainSource, 0, 0);
 command.(\voiceOn, 0, 100.0, 0.2, 0.0, 0.1, 5.0, 1.0);
-server.sync;
+h.awaitSync;
 engine.synths[engine.voiceKey(0)] !? { arg synth; synth.set(\out, quietBus.index) };
 [\posSpread, \panSpread].do({ arg control; command.(\setGrainParam, 0, control, 0.0) });
 engine.synths[engine.grainKey(0)].set(\envBuf, rectEnv.bufnum);
-server.sync;
+h.awaitSync;
 1.0.wait;  // the ring holds a second of timecode
 sendTuning.(equal19, engine.octaveCents);
 command.(\setGrainParam, 0, \scaleNote, 60.0);
@@ -289,5 +289,5 @@ timecode.free;
 probeGroup.free;
 [quietBus, readOut].do(_.free);
 [rectEnv, logRates, logDurs].do(_.free);
-server.sync;
+h.awaitSync;
 }

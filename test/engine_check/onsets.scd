@@ -158,7 +158,7 @@ var checkClicks = {
     check.(tempFilesOf.(engine, slot, run[\count]).isEmpty and: { partFilesOf.(engine, slot).isEmpty },
         "onsets: the pass leaves no temporary file (temporary %, .part %)".format(
             tempFilesOf.(engine, slot, run[\count]), partFilesOf.(engine, slot)));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(path);
 };
 
@@ -201,7 +201,7 @@ var checkTexture = {
         and: { strengths.every({ arg each, i; (each - expected[i]).abs < 0.0015 }) },
         "onsets: a strength is the rise in level: a hit after silence and hits in a texture stay distinct, non-zero and in order (found %, strengths %, expected %)".format(
             found, texts, expected.round(0.001)));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(path);
 };
 
@@ -243,7 +243,7 @@ var checkNone = {
         and: { run[\fields][\onsets] == [] } and: { run[\fields][\strengths] == [] } }),
         "onsets: silence gives none, and a steady tone gives none (silence %, tone %)".format(
             silent[\fields] !? { arg each; each[\onsets] }, steady[\fields] !? { arg each; each[\onsets] }));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(silentPath); File.delete(tonePath);
 };
 
@@ -278,7 +278,7 @@ var checkKept = {
         and: { found == expected },
         "onsets: at most 63, at least 30 ms apart, the strongest kept (% kept, smallest gap %, expected % at %)".format(
             found.size, gaps.minItem, expected.size, expected.copyRange(0, 4)));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(path);
     sparseClicks = (0 .. 99).collect({ arg k; first + (k * sparseSpacing) });
     writeClickFile.(sparsePath, (4.2 * rate).asInteger, sparseClicks, (0 .. 99).collect({ arg k; 0.05 * (18 ** (k / 99)) }));
@@ -288,7 +288,7 @@ var checkKept = {
     check.((sparseRun[\failed] == false) and: { sparseFound == sparseClicks.drop(37).collect({ arg click; click div: hop * hop }) },
         "onsets: of 100 candidates the 63 strongest are kept (% kept, from % to %)".format(
             sparseFound.size, sparseFound.first, sparseFound.last));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(sparsePath);
 };
 
@@ -327,7 +327,7 @@ var checkInterrupted = {
     check.((outcomes.size == 3) and: { outcomes.every({ arg each; each.drop(1) == [true, false, 0, 0, true] }) },
         "onsets: a load, a clear or a recording sent during the pass makes it report failed and leave no file ([kind, failed, file, temporary, .part, stopped at once]: %)".format(
             outcomes.asArray));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(path);
 };
 
@@ -381,7 +381,7 @@ var checkSuperseded = {
         and: { allTempFilesOf.(engine, slot).isEmpty } and: { partFilesOf.(engine, slot).isEmpty },
         "onsets: one pair of temporary files at a time while a newer pass runs (%; left %, .part %)".format(
             pairs.collect({ arg each; each.basename }), allTempFilesOf.(engine, slot), partFilesOf.(engine, slot)));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(path);
 };
 
@@ -419,7 +419,7 @@ var checkOlderRename = {
         and: { fields.notNil } and: { fields[\frames] == [frames.asString] } and: { partFilesOf.(engine, slot).isEmpty },
         "onsets: a pass that finds its slot changed after its rename was handed on leaves a newer pass's file, whose pending write revoked it (mover held %, handed on %, older failed while held %; failed %, %; file %)".format(
             stopped, handedOlder, olderFailed, older !? { older[\failed] }, newer !? { newer[\failed] }, fields.notNil));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(path);
 };
 
@@ -455,7 +455,7 @@ var checkRenameOrder = {
             });
             full = mover[\pending] == engine.peaksMoverBacklog;
             [engine.buffersL[slot], engine.buffersR[slot]].do({ arg buffer; buffer.set(clicks[1], 0.9) });
-            server.sync;
+            h.awaitSync;
             engine.slotChanged(slot);
             newer = startAnalysis.(engine, slot);
             finishAnalysis.(older);
@@ -469,7 +469,7 @@ var checkRenameOrder = {
         "onsets: the newer pass's file stays in place over an older pass's rename by subprocess (#963; mover held %, handed on %, backlog full %; failed %, %; onsets %)".format(
             stopped, handedOlder, full, older !? { older[\failed] }, newer !? { newer[\failed] }, onsetFrames.(fields)));
     fills.do({ arg each; if (File.exists(each)) { File.delete(each) } });
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(path);
 };
 
@@ -555,7 +555,7 @@ var checkPublication = {
 // records (one holding audio, in a playable recording). Nothing is written.
 var checkRefused = {
     var slot = 4, count, empty, recording, atOnce = List.new(2), wasRecording, frames, path = scratchRoot +/+ "onsets-held.wav";
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     count = analysesOf.(engine)[slot] + 1;
     empty = startAnalysis.(engine, slot);
     atOnce.add(poll.value == engine.bufferOnsetsValue(slot, count, true));
@@ -575,7 +575,7 @@ var checkRefused = {
         and: { tempFilesOf.(engine, slot, count).isEmpty } and: { tempFilesOf.(engine, slot, count + 1).isEmpty },
         "onsets: an empty slot and a recording slot are refused with a failed report (failed %, %; recording %, % frames; at once %)".format(
             empty[\failed], recording[\failed], wasRecording, frames, atOnce.asArray));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(path);
 };
 
@@ -605,7 +605,7 @@ var checkRefusedEnding = {
     check.(stopped and: { ending } and: { run[\failed] == true } and: { atOnce } and: { tempFilesOf.(engine, slot, count).isEmpty },
         "onsets: a slot whose take is ending is refused with a failed report (#966; mover held %, ending %, failed %, at once %)".format(
             stopped, ending, run !? { run[\failed] }, atOnce));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(path);
 };
 
@@ -656,7 +656,7 @@ var checkLong = {
     standardRun = analyze.(engine, slot, 10);
     check.((standardRun[\failed] == false) and: { onsetFrames.(readOnsets.(onsetsFile.(engine, slot))).size == engine.onsetCandidates },
         "onsets: a 16 s pass keeps 63 and reports in % s".format(standardRun[\seconds] !? { arg each; each.round(0.001) }));
-    command.(\clearBuffer, slot); server.sync;
+    command.(\clearBuffer, slot); h.awaitSync;
     File.delete(shortPath);
 
     highEngine = startHighEngine.value;
@@ -697,7 +697,7 @@ var checkLong = {
             "onsets: a 300 s slot's pass yields to commands after every chunk, read from its sends (#964; % s, % chunks; % messages, % sent during the chunks, % heard; the sends' cadence % (1 wanted), the most chunks a message waited % (at most %); the slowest handled in % ms)".format(
                 longRun[\seconds] !? { arg each; each.round(0.01) }, lastChunk - firstChunk, sent, during, heard,
                 cadence, most, chunkBackstop, (latency.copyRange(0, (sent - 1).max(0)).peak * 1000).round(0.01)));
-        h.commandTo(highEngine, \clearBuffer, slot); server.sync;
+        h.commandTo(highEngine, \clearBuffer, slot); h.awaitSync;
     } {
         h.freeEngine(highEngine);
         if (File.exists(longPath)) { File.delete(longPath) };

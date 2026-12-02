@@ -291,14 +291,14 @@ jobs:
   # groups are balanced from the per-area times the check prints ("area
   # <name>: <seconds> s"); every area is in exactly one shard
   # (test/unit/docs_test.lua checks it). Rebalance when an area grows.
-  # Area times on SuperCollider 3.13 (s, whole seconds, each engine shard's log of the tests run 46737592376 on main at e86763af, 2026-12-01, #1296):
+  # Area times on SuperCollider 3.13 (s, whole seconds, each engine shard's log of the tests run 46737592376 on main at e86763af, 2026-12-01, #1296; performance is that run's 9 s and 6 s of #1348's sync self-check, waits no runner shortens):
   # types 174, variation 136, effects 127, memory 126, record 123, lifecycle 120, reverb 103, loops 100,
   # buffers 95, modulation 92, notes 90, outrings 89, voices 77, freeze 73, mix 72, rings 69,
   # files 67, grains 49, shimmer 42, waveform 34, envelopes 33, delay 27, positions 24, structure 18,
-  # onsets 10, performance 9, tuning 9: 1988 s in all. The slowest shard is buffers, loops and types, about 369 s
+  # performance 15, onsets 10, tuning 9: 1994 s in all. The slowest shard is buffers, loops and types, about 369 s
   # of areas, under each shard's 570 s; modulation, freeze, envelopes, tuning and reverb take about
   # 310 s, lifecycle, files, positions and notes 301 s, effects, voices and outrings
-  # 293 s, mix, variation, grains, structure and performance 284 s, record, waveform, onsets, delay and shimmer
+  # 293 s, mix, variation, grains, structure and performance 290 s, record, waveform, onsets, delay and shimmer
   # 236 s, and memory and rings 195 s. In that run every shard passed.
   # memory runs first in its shard (areaOrder), so CI's memory figures are the area's alone.
   # Since #652 the areas no longer depend on each other's order, so the grouping is a

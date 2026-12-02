@@ -440,10 +440,10 @@ checkHeldDrift = {
     var buf = Buffer.alloc(server, frames, 2), condition = Condition(false), data, sine, held;
     var closeAt = 1, openAt = 2.5, depth = 0.0005, perBlock = engine.fdnDriftReturnRate / rate;
     var closeFrame, openFrame, before, closed, gaps, falls, met, steps, bound;
-    server.sync;
+    h.awaitSync;
     Synth(\strataCheckReverbDrift, [\buf, buf, \depth, depth, \closeAt, closeAt, \openAt, openAt], context.xg, \addAfter);
     // RecordBuf frees its node at the buffer's end (doneAction 2)
-    (seconds + 0.5).wait; server.sync;
+    (seconds + 0.5).wait; h.awaitSync;
     buf.loadToFloatArray(action: { arg array; data = array; condition.test = true; condition.signal });
     awaitReply.(condition, 10);
     buf.free;
@@ -473,7 +473,7 @@ checkToggledNode = { arg target, node;
     var silent = Bus.audio(server, 2), resultBus = Bus.control(server, numWindows * fields), seconds = 20;
     var input, analysis, ids = List.new, counts = List.new, values, kept;
     resultBus.setAll(0);
-    server.sync;
+    h.awaitSync;
     server.makeBundle(nil, {
         input = Synth(\strataCheckReverbInput, [\out, target.mixBus(\reverbSendPost), \rgen, 40, \seed, 5000], node, \addBefore);
         analysis = Synth(\strataCheckReverbWindows, [\in, target.reverbBus, \ref, silent, \out, resultBus, \seconds, seconds,
@@ -482,16 +482,16 @@ checkToggledNode = { arg target, node;
     1.wait;
     19.do({ arg index;
         h.commandTo(target, \setReverbFreeze, if (index.even) { 1 } { 0 });
-        server.sync;
+        h.awaitSync;
         ids.add(target.synths[\reverb] !? { arg synth; synth.nodeID });
         counts.add(h.synthNames(target.context.xg).count({ arg name; name == \strataReverbFDN }));
         0.1.wait;
     });
-    0.5.wait; server.sync;
+    0.5.wait; h.awaitSync;
     values = readBus.(resultBus);
     kept = target.areaState[\effects][\controls][\reverb][\frozen];
     h.commandTo(target, \setReverbFreeze, 0);
-    input.free; analysis.free; server.sync;
+    input.free; analysis.free; h.awaitSync;
     [silent, resultBus].do(_.free);
     check.((ids.size == 19) and: { ids.every({ arg id; id == node.nodeID }) } and: { counts.every({ arg count; count == 1 }) }
         and: { kept == 1 } and: { windowField.(values, 0, 2) > 0.01 } and: { windowField.(values, 0, 4) == 0 },
@@ -513,7 +513,7 @@ checkCommands = {
     var lineFrames, peaks, fresh, firstLineBuf;
     // the standard tier
     standardMessages = h.wireUnits({ command.(\setReverbFreeze, 1) }).flatten;
-    server.sync;
+    h.awaitSync;
     standard = [engine.areaState[\effects][\controls][\reverb][\frozen], getControl.(engine.synths[\reverb], \frozen),
         engine.areaState[\effects][\reverbLines], engine.reverbLineBuf];
     command.(\setReverbFreeze, 0);
@@ -522,7 +522,7 @@ checkCommands = {
             standard, standardMessages));
     // a high engine
     high = startHigh.value;
-    server.sync;
+    h.awaitSync;
     contextChannels = (high.context.in_b ++ [high.context.out_b]).sum({ arg bus; bus.numChannels });
     kept = { high.areaState[\effects][\controls][\reverb][\frozen] };
     node = high.synths[\reverb];
@@ -534,14 +534,14 @@ checkCommands = {
     check.(fresh == [0, 0], "reverb: a fresh high engine's reverb has frozen 0 (the node's and kept %)".format(fresh));
     checkToggledNode.(high, node);
     h.commandTo(high, \setReverbFreeze, 1);
-    server.sync;
+    h.awaitSync;
     set = [getControl.(node, \frozen), kept.value];
     h.commandTo(high, \setReverbFreeze, 0);
-    server.sync;
+    h.awaitSync;
     released = [getControl.(node, \frozen), kept.value];
     ignored = List.new;
     withIgnoredLines.(high, ignored, { [2, -1, 0.5].do({ arg value; h.commandTo(high, \setReverbFreeze, value) }) });
-    server.sync;
+    h.awaitSync;
     check.((set == [1, 1]) and: { released == [0, 0] } and: { ignored.size == 3 }
         and: { [getControl.(node, \frozen), kept.value] == [0, 0] },
         "reverb: setReverbFreeze sets the high node's frozen and keeps it; 2, -1 and a float are ignored with one line (1: %, 0: %, lines %)".format(
@@ -550,7 +550,7 @@ checkCommands = {
     h.commandTo(high, \setReverbFreeze, 1);
     h.commandTo(high, \setBypass, 1, 1);
     h.commandTo(high, \setBypass, 1, 0);
-    server.sync;
+    h.awaitSync;
     lifted = [high.synths[\reverb] === node, high.synths[\reverb] !? { arg synth; getControl.(synth, \frozen) }, kept.value];
     check.(lifted == [true, 1, 1],
         "reverb: frozen is kept through a bypass's fade and a lift inside it (same node, the node's and kept %)".format(lifted));
@@ -560,10 +560,10 @@ checkCommands = {
     h.commandTo(high, \setBypass, 1, 1);
     (lines ? []).do({ arg buffer; server.listSendMsg(buffer.fillMsg(0, buffer.numFrames, 1)) });
     // past the fade (bypassFadeTime, 51 ms): freed
-    0.2.wait; server.sync;
+    0.2.wait; h.awaitSync;
     again = [kept.value, high.synths[\reverb].isNil];
     h.commandTo(high, \setReverbFreeze, 1);
-    server.sync;
+    h.awaitSync;
     again = again ++ [kept.value];
     peaks = (lines ? []).collect({ arg buffer;
         var condition = Condition(false), peak;
@@ -572,7 +572,7 @@ checkCommands = {
         peak
     });
     h.commandTo(high, \setBypass, 1, 0);
-    server.sync;
+    h.awaitSync;
     again = again ++ [high.synths[\reverb] !? { arg synth; getControl.(synth, \frozen) }, kept.value];
     freed = [high.areaState[\effects][\reverbLines] !? { arg each; each.collect(_.bufnum) },
         high.synths[\reverb] !? { arg synth; getControl.(synth, \lineBuf) }];
@@ -599,7 +599,7 @@ guarded.("the command and the bypass", checkCommands);
 
 // the engine as the area found it: unfrozen
 try { command.(\setReverbFreeze, 0) } { };
-server.sync;
+h.awaitSync;
 
 check.(audioChannelsHeld.value == (audioChannelsAtStart + contextChannels),
     "reverb: the area leaves no audio bus allocated but the high engine's context (#807; % channels held at its start, % at its end, % the context's)".format(

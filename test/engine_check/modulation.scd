@@ -79,7 +79,7 @@ resetModulation = {
     6.do({ arg lfo; command.(\stopFastLfo, lfo) });
     command.(\setScatter, 0.0, 0.1, 0, 0);
     engine.numVoices.do({ arg voice; 5.do({ arg destination; command.(\setFastOffset, voice, 0, destination, 0.0) }) });
-    server.sync; 0.7.wait; server.sync;
+    h.awaitSync; 0.7.wait; h.awaitSync;
 };
 
 // body run with the offset node paused (it writes every channel first in
@@ -88,7 +88,7 @@ resetModulation = {
 withOffsetsPaused = { arg body;
     var node = offsetNode.value;
     if (node.notNil) { server.sendMsg('/n_run', node.nodeID, 0) };
-    server.sync;
+    h.awaitSync;
     body.protect({ if (node.notNil) { server.sendMsg('/n_run', node.nodeID, 1) } });
 };
 
@@ -263,7 +263,7 @@ addCheckDefs = {
         var ratio = A2K.kr(In.ar(a, 1)) / A2K.kr(In.ar(b, 1)).abs.max(1e-9);
         Out.kr(out, [ratio, Peak.kr((ratio - Delay1.kr(ratio)).abs, t_reset)]);
     }).add;
-    server.sync;
+    h.awaitSync;
 };
 
 // Reset a [difference, level] probe, wait, read it
@@ -281,7 +281,7 @@ loadNoiseSlot = { arg slot;
     };
     command.(\loadBuffer, slot, noisePath, 0);
     h.waitFor({ engine.bufferFrames[slot] == rate }, 3);
-    server.sync;
+    h.awaitSync;
 };
 
 // A check stage's controls: its ten outputs on outBus (dry, delay send,
@@ -357,20 +357,20 @@ checkOffsetNode = { arg label, firstID;
 checkOffsetWrites = {
     var others, values, sum, clamped;
     command.(\setFastOffset, 2, 0, 0, 0.5);
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     values = readAll.value;
     others = values.reject({ arg value, index; index == (engine.fastModChannel(2, 0, 0) - state[\fastModBus].index) });
     check.((values.size == 35) and: { (readChannel.(2, 0) - 0.5).abs < 0.001 } and: { others.every(_ == 0) },
         "modulation: setFastOffset(2, 0, 0, 0.5) reads 0.5 on its channel after the lag (got %, % other channels at 0)".format(
             readChannel.(2, 0), others.count(_ == 0)));
     command.(\setFastOffset, 3, 0, 4, 7.0);
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     clamped = readChannel.(3, 4);
     command.(\setFastOffset, 3, 0, 4, 0.0);
     // a sine LFO of depth 0.25 at phase 0.25 (its peak) on the same channel
     command.(\setFastLfo, 0, 2, 0, 0, 0.003, 0.25, 0.0);
     command.(\syncFastLfo, 0, 0.25);
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     sum = readChannel.(2, 0);
     check.(((sum - 0.75).abs < 0.01) and: { (clamped - 2).abs < 0.001 },
         "modulation: an offset and an engine LFO on one channel add (0.5 + 0.25: got %; an offset of 7 reads %)".format(sum, clamped));
@@ -405,7 +405,7 @@ checkCommands = {
         "modulation: the five commands exist with their signatures (got %)".format(signatures.collect({ arg pair; h.formatOf(pair[0]) })));
     calls.do({ arg call;
         command.(*call[0]);
-        server.sync;
+        h.awaitSync;
         counts.add(outside.value);
         recorded.add(state[\received][call[0][0]] == call[1]);
     });
@@ -445,7 +445,7 @@ checkIgnored = {
         lines.add(ignoredLines.size - count);
         unchanged.add(sameReceived.(state[\received], kept));
     });
-    server.sync;
+    h.awaitSync;
     state[\postIgnored] = nil;
     check.(unchanged.every(_ == true) and: { lines.every(_ == 1) } and: { nodeCounts.value == before }
         and: { ignoredLines.every({ arg line; line.beginsWith("strata: ") }) } and: { readAll.value.every(_ == 0) },
@@ -559,7 +559,7 @@ checkLfoSeries = {
     });
     span = times.last - times.first;
     6.do({ arg lfo; command.(\stopFastLfo, lfo) });
-    0.1.wait; server.sync;
+    0.1.wait; h.awaitSync;
     final = lfoNodes.value;
     places = state[\lfos] ? [0];
     check.(wrong.isEmpty and: { maxNodes <= 6 } and: { maxReleasing > 0 } and: { final.isEmpty } and: { places.every(_.isNil) }
@@ -593,7 +593,7 @@ checkRegateSplit = {
     // (square at phase 0, rate 0.003 Hz: the phase holds, u = 1, so the
     // channel reads depth + offset, at the start and after the restart)
     command.(\setFastLfo, lfo, voice, destination, shape, 0.003, depth, offset);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     before = readChannel.(voice, destination);
     old = placeSynth.(lfo);
     nodeCounts.value;
@@ -619,9 +619,9 @@ checkRegateSplit = {
     0.1.wait;
     value = readChannel.(voice, destination);
     command.(\stopFastLfo, lfo);
-    server.sync; 0.1.wait; server.sync;
+    h.awaitSync; 0.1.wait; h.awaitSync;
     ended = lfoNodes.value.isEmpty and: { placeSynth.(lfo).isNil } and: { readChannel.(voice, destination) == 0 };
-    server.sync;
+    h.awaitSync;
     responder.free;
     ok = (fails == 0) and: { (before - expected).abs < 0.005 } and: { back } and: { most == 1 } and: { nodes.size == 1 }
         and: { node.notNil } and: { node[\def] == lfoDefs[shape] } and: { node[\controls][\out] == engine.fastModChannel(voice, 0, destination) }
@@ -640,26 +640,26 @@ checkLfoSums = {
     command.(\setFastLfo, 1, 4, 1, 0, 0.003, 0.2, 0.0);
     command.(\setFastLfo, 2, 4, 1, 0, 0.003, 0.3, 0.0);
     [1, 2].do({ arg lfo; command.(\syncFastLfo, lfo, 0.25) });
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     both = readChannel.(4, 1);
     check.((both - 0.5).abs < 0.01, "modulation: two LFOs on one channel add (0.2 + 0.3: got %)".format(both));
     withOffsetsPaused.({
         command.(\stopFastLfo, 1);
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
         one = readChannel.(4, 1);
         command.(\stopFastLfo, 2);
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
         none = readChannel.(4, 1);
         check.(((one - 0.3).abs < 0.01) and: { none == 0 },
             "modulation: a stopped LFO's channel returns to 0 while another on it keeps writing (one left: %; none: %)".format(one, none));
         command.(\setFastLfo, 3, 3, 1, 0, 0.003, 0.4, 0.0);
         command.(\syncFastLfo, 3, 0.25);
-        server.sync; 0.2.wait;
+        h.awaitSync; 0.2.wait;
         command.(\setFastLfo, 3, 3, 2, 0, 0.003, 0.4, 0.0);
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
         moved = [readChannel.(3, 1), readChannel.(3, 2)];
         command.(\stopFastLfo, 3);
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
     });
     check.((moved[0] == 0) and: { (moved[1] - 0.4).abs < 0.01 },
         "modulation: an LFO moved to another destination zeroes its old channel (old %, new %)".format(*moved));
@@ -682,7 +682,7 @@ checkShapes = {
     var got = points.collect({ arg point;
         command.(\setFastLfo, 0, 1, 2, point[0], 0.003, 0.4, 0.1);
         command.(\syncFastLfo, 0, point[1]);
-        server.sync; 0.12.wait;
+        h.awaitSync; 0.12.wait;
         readChannel.(1, 2)
     });
     var bad = points.select({ arg point, index; (got[index] - point[2]).abs >= 0.005 });
@@ -691,19 +691,19 @@ checkShapes = {
         "modulation: the shapes: sine at phase 0.25 reads depth + offset, square at 0.75 -depth + offset, and tri, up and down at their phases (wrong: %)".format(
             bad.collect({ arg point; [shapeNames[point[0]], point[1], point[2], got[points.indexOf(point)].round(0.0001)] })));
     command.(\stopFastLfo, 0);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     track = Synth(\strataCheckKrTrack, [\in, channelBus.(1, 2).index, \out, trackBus.index, \seconds, 2.0], engine.processGroup, \addToTail);
     // s&h, smooth and drunk at 2 Hz, depth 1: synced to phase 0.5, then
     // tracked for 2 s from 50 ms later (wraps at 0.25, 0.75, 1.25, 1.75 s)
     [5, 6, 7].do({ arg shape;
         command.(\setFastLfo, 0, 1, 2, shape, rate, 1.0, 0.0);
-        server.sync; 0.6.wait;
+        h.awaitSync; 0.6.wait;
         server.makeBundle(0.1, { command.(\syncFastLfo, 0, 0.5) });
         server.makeBundle(0.15, { track.set(\t_reset, 1) });
-        2.4.wait; server.sync;
+        2.4.wait; h.awaitSync;
         results[shape] = h.readBus(trackBus);
         command.(\stopFastLfo, 0);
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
     });
     track.free;
     trackBus.free;
@@ -725,14 +725,14 @@ checkSync = {
     command.(\setFastLfo, 4, 0, 3, 0, 0.003, 0.4, 0.0);
     values = [0.25, 0.75, 0.0].collect({ arg phase;
         command.(\syncFastLfo, 4, phase);
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
         readChannel.(0, 3)
     });
     command.(\stopFastLfo, 4);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     before = nodeCounts.value;
     command.(\syncFastLfo, 4, 0.5);
-    server.sync;
+    h.awaitSync;
     check.(((values[0] - 0.4).abs < 0.005) and: { (values[1] + 0.4).abs < 0.005 } and: { values[2].abs < 0.005 }
         and: { nodeCounts.value == before } and: { placeSynth.(4).isNil },
         "modulation: syncFastLfo sets the phase (sine at 0.25, 0.75, 0: %), and without a node makes none".format(values.round(0.0001)));
@@ -745,7 +745,7 @@ checkScatter = {
     var reached, nodes, after, inMask;
     // destinations 0 and 2 on voices 1 and 2
     command.(\setScatter, 0.8, 1.0, 5, 6);
-    server.sync; 1.0.wait;
+    h.awaitSync; 1.0.wait;
     reached = readAll.value;
     nodes = groupNodes.value.count({ arg node; node[\def] == \strataScatter });
     inMask = { arg index; [1, 2].includes(index div: 5) and: { [0, 2].includes(index % 5) } };
@@ -754,11 +754,11 @@ checkScatter = {
         "modulation: setScatter writes only the masks' channels, at most about depth (% scatter nodes; nonzero channels %)".format(
             nodes, reached.selectIndices({ arg value; value != 0 })));
     command.(\setScatter, 1.0, 1.0, 31, 127);
-    server.sync; 0.6.wait;
+    h.awaitSync; 0.6.wait;
     withOffsetsPaused.({
         reached = readAll.value;
         command.(\setScatter, 0.0, 1.0, 31, 127);
-        server.sync; 0.8.wait;
+        h.awaitSync; 0.8.wait;
         after = readAll.value;
         nodes = groupNodes.value.count({ arg node; node[\def] == \strataScatter });
     });
@@ -788,16 +788,16 @@ checkScatterGlides = {
     change = { arg label, destinations, voices, moved, down;
         var before = readAll.value, step;
         track.set(\t_reset, 1);
-        server.sync; 0.02.wait;
+        h.awaitSync; 0.02.wait;
         command.(\setScatter, 1.0, 1.0, destinations, voices);
-        server.sync; if (down) { 0.3.wait } { 1.0.wait };
+        h.awaitSync; if (down) { 0.3.wait } { 1.0.wait };
         step = h.readBus(trackBus);
         results.add([label, step[0], if (down) { moved.(before).abs.maxItem } { moved.(readAll.value).abs.maxItem }]);
     };
     command.(\setScatter, 1.0, 1.0, 31, 127);
-    server.sync; 1.5.wait;
+    h.awaitSync; 1.5.wait;
     track = Synth(\strataCheckBusStep, [\in, state[\fastModBus].index, \out, trackBus.index], engine.processGroup, \addToTail);
-    server.sync; 0.05.wait;
+    h.awaitSync; 0.05.wait;
     // a lock of every voice but the first: their 30 channels go to 0
     change.("lock", 31, 1, lockedChannels, true);
     1.2.wait;
@@ -819,9 +819,9 @@ checkScatterGlides = {
     // released in the middle of a lock's glide: its end zeroes every channel
     withOffsetsPaused.({
         command.(\setScatter, 1.0, 1.0, 31, 1);
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
         command.(\setScatter, 0.0, 1.0, 31, 1);
-        server.sync; 0.8.wait;
+        h.awaitSync; 0.8.wait;
         after = readAll.value;
         nodes = groupNodes.value.count({ arg node; node[\def] == \strataScatter });
     });
@@ -844,7 +844,7 @@ checkScatterGlides = {
 checkRegateEnded = {
     var fails = 0, responder = OSCFunc({ fails = fails + 1 }, '/fail', server.addr), old, until, nodes, value, ended, ok;
     command.(\setFastLfo, 2, 3, 0, 0, 0.003, 0.4, 0.0);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     old = placeSynth.(2);
     command.(\stopFastLfo, 2);
     until = Main.elapsedTime + 0.06;
@@ -852,13 +852,13 @@ checkRegateEnded = {
     command.(\setFastLfo, 2, 3, 0, 0, 0.003, 0.4, 0.0);
     command.(\setFastLfo, 2, 3, 0, 2, 0.003, 0.4, 0.0);
     command.(\syncFastLfo, 2, 0.25);
-    server.sync; 0.2.wait; server.sync;
+    h.awaitSync; 0.2.wait; h.awaitSync;
     nodes = lfoNodes.value;
     value = readChannel.(3, 0);
     command.(\stopFastLfo, 2);
-    server.sync; 0.1.wait; server.sync;
+    h.awaitSync; 0.1.wait; h.awaitSync;
     ended = lfoNodes.value.isEmpty and: { placeSynth.(2).isNil };
-    server.sync;
+    h.awaitSync;
     responder.free;
     ok = (fails == 0) and: { nodes.size == 1 } and: { nodes[0][\def] == \strataFastLfoSquare }
         and: { old.notNil and: { nodes[0][\id] != old.nodeID } } and: { (value - 0.4).abs < 0.005 } and: { ended };
@@ -888,7 +888,7 @@ checkRestartPhase = {
     var rate = 0.5, hold = 0.2, tolerance = 0.05;
     command.(\setFastLfo, 3, 6, 2, 3, rate, 1.0, 0.0);
     command.(\setFastLfo, 4, 6, 1, 3, rate, 1.0, 0.0);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     old = placeSynth.(3);
     command.(\stopFastLfo, 3);
     until = Main.elapsedTime + 0.06;
@@ -899,11 +899,11 @@ checkRestartPhase = {
     // the /n_end waits until the interpreter is free again
     until = Main.elapsedTime + hold;
     while { Main.elapsedTime < until } { };
-    server.sync; 0.1.wait; server.sync;
+    h.awaitSync; 0.1.wait; h.awaitSync;
     nodes = lfoNodes.value;
     // [the reference (position), the restarted one (size)], in one read
     values = h.readBus(Bus.new(\control, engine.fastModChannel(6, 0, 1), 2, server));
-    server.sync;
+    h.awaitSync;
     responder.free;
     gap = if (values.size == 2) { values[1] - values[0] } { inf };
     ok = (fails == 0) and: { nodes.size == 2 } and: { nodes.every({ arg node; node[\def] == \strataFastLfoUp }) }
@@ -929,7 +929,7 @@ checkReleases = {
     var fails = 0, responder = OSCFunc({ fails = fails + 1 }, '/fail', server.addr), regated, restarted, changed, old, scatterOld, ok;
     6.do({ arg lfo; command.(\setFastLfo, lfo, lfo, lfo % 5, lfo, 5.0, 0.3, 0.0) });
     command.(\setScatter, 0.5, 0.5, 31, 127);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     scatterOld = state[\scatter] !? { arg place; place[\synth] };
     6.do({ arg lfo; command.(\stopFastLfo, lfo) });
     command.(\setScatter, 0.0, 0.5, 31, 127);
@@ -943,7 +943,7 @@ checkReleases = {
     [0, 1, 2].do({ arg lfo; command.(\setFastLfo, lfo, lfo, lfo % 5, lfo, 0.003, 0.3, 0.0) });
     0.25.wait;
     command.(\setScatter, 0.4, 0.2, 31, 127);   // inside scatter's 0.5 s release: re-gated
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     regated = [0, 1, 2].every({ arg lfo; placeSynth.(lfo).notNil and: { placeSynth.(lfo).isPlaying } })
         and: { [3, 4, 5].every({ arg lfo; placeSynth.(lfo).isNil }) } and: { lfoNodes.value.size == 3 }
         and: { (state[\scatter] !? { arg place; place[\synth] }) === scatterOld }
@@ -955,14 +955,14 @@ checkReleases = {
     old.do({ arg synth; synth !? { server.sendMsg('/n_free', synth.nodeID) } });
     command.(\setFastLfo, 0, 0, 0, 0, 0.003, 0.3, 0.0);
     command.(\setFastLfo, 1, 1, 1, 5, 0.003, 0.3, 0.0);
-    server.sync; 0.2.wait; server.sync;
+    h.awaitSync; 0.2.wait; h.awaitSync;
     restarted = placeSynth.(0);
     changed = placeSynth.(1);
     ok = [restarted, changed].every({ arg synth, index; synth.notNil and: { synth !== old[index] } and: { synth.isPlaying }
         and: { lfoNodes.value.collect(_[\id]).includes(synth.nodeID) } })
         and: { lfoNodes.value.size == 3 } and: { lfoNodes.value.detect({ arg node; node[\id] == changed.nodeID }) !? { arg node;
             node[\def] == \strataFastLfoSah } ? false };
-    server.sync;
+    h.awaitSync;
     responder.free;
     check.((fails == 0) and: { regated } and: { ok },
         "modulation: no failure while LFO and scatter nodes release (% /fail replies; re-gated in the release: %; a node that ended as it was re-gated starts again: %)".format(
@@ -989,17 +989,17 @@ checkPitch = {
     command.(\setVoiceParam, voice, \fold, 0.5);
     command.(\voiceOn, voice, 330.0, 0.5, 0.0, 0.1, 20.0, 1.0);
     command.(\setVoiceParam, voice, \fold, 0.5);
-    server.sync; 1.5.wait;
+    h.awaitSync; 1.5.wait;
     probe = Synth(\strataCheckPitch, [\in, engine.voicePathBus(voice, 0), \out, pitchBus], engine.processGroup, \addAfter);
-    server.sync; 0.5.wait;
+    h.awaitSync; 0.5.wait;
     base = pitchOf.value;
     command.(\setFastOffset, voice, 0, 0, 0.5);
-    server.sync; 0.5.wait;
+    h.awaitSync; 0.5.wait;
     offset = pitchOf.value;
     command.(\setFastOffset, voice, 0, 0, 0.0);
     command.(\setFastLfo, 0, voice, 0, 0, 0.003, 0.5, 0.0);
     command.(\syncFastLfo, 0, 0.25);
-    server.sync; 0.5.wait;
+    h.awaitSync; 0.5.wait;
     lfo = pitchOf.value;
     probe.free;
     pitchBus.free;
@@ -1032,7 +1032,7 @@ checkGrainTaps = {
     tap = Synth(\strataCheckFastTaps, [\out, tapBus.index, \fastModIn, engine.fastModBlock(voice, 0)], engine.processGroup, \addToTail);
     measured = cases.collect({ arg each;
         setOffsets.([each[0], each[0], each[0], 0, 0]);
-        server.sync; 0.3.wait;
+        h.awaitSync; 0.3.wait;
         h.readBus(tapBus)
     });
     tap.free;
@@ -1042,18 +1042,18 @@ checkGrainTaps = {
     // the real \strataGrainBuf and \strataGrainRing, in pairs started in one bundle
     loadNoiseSlot.(slot);
     command.(\voiceOn, 1, 180.0, 0.5, 0.0, 0.1, 20.0, 1.0);
-    server.sync; 0.5.wait;
+    h.awaitSync; 0.5.wait;
     setOffsets.([0.5, 0.5, 0.4, 0, 0]);
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     group = Group.after(engine.processGroup);
     diff = Synth(\strataCheckBusDiff, [\a, outA, \b, outB, \out, peaks], group, \addToTail);
     pair = { arg defName, argsA, argsB;
         var synths, result;
         server.makeBundle(nil, { synths = [Synth(defName, argsA, group, \addToHead), Synth(defName, argsB, group, \addToHead)] });
-        server.sync; 0.3.wait;
+        h.awaitSync; 0.3.wait;
         result = measureFor.(diff, peaks, 0.5);
         synths.do(_.free);
-        server.sync;
+        h.awaitSync;
         result
     };
     measured = [
@@ -1072,7 +1072,7 @@ checkGrainTaps = {
     // the cutoff and amp channels moved, the rest at 0: each def plays as
     // with no offset at all (they read the amp channel and use neither)
     setOffsets.([0, 0, 0, 1.0, 1.0]);
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     measured = [
         pair.(\strataGrainBuf, bufArgs.(outA, slot, [\fastModIn, engine.fastModBlock(voice, 0)]), bufArgs.(outB, slot)),
         pair.(\strataGrainRing, ringArgs.(outA, 1, [\fastModIn, engine.fastModBlock(voice, 0)]), ringArgs.(outB, 1))
@@ -1121,7 +1121,7 @@ checkStageTaps = {
     measured = cases.collect({ arg each;
         command.(\setFastOffset, voice, 0, 3, each[0]);
         command.(\setFastOffset, voice, 0, 4, each[1]);
-        server.sync; 0.3.wait;
+        h.awaitSync; 0.3.wait;
         h.readBus(tapBus)
     });
     tap.free; tapBus.free;
@@ -1138,14 +1138,14 @@ checkStageCutoff = {
     var outs = 2.collect({ Bus.audio(server, 10) }), peaks = Bus.control(server, 2), source, stages, diff, measured;
     var filter = [\filterType, 0, \filterRes, 0.5, \filterMix, 1, \amp, 1];
     command.(\setFastOffset, voice, 0, 3, 0.5);
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     source = Synth(\strataCheckSine, [\out, inBus, \freq, 3000], group, \addToHead);
     server.makeBundle(nil, { stages = [
         Synth(\strataVoiceMix, stageArgs.(outs[0], inBus.index, silentIn.index, filter ++ [\filterFreq, 1000, \fastModIn, engine.fastModBlock(voice, 0)]), group, \addToTail),
         Synth(\strataVoiceMix, stageArgs.(outs[1], inBus.index, silentIn.index, filter ++ [\filterFreq, 1000 * (31.62 ** 0.5)]), group, \addToTail)
     ] });
     diff = Synth(\strataCheckStageDiff, [\a, outs[0], \b, outs[1], \out, peaks], group, \addToTail);
-    server.sync; 0.4.wait;
+    h.awaitSync; 0.4.wait;
     measured = measureFor.(diff, peaks, 0.4);
     check.((measured[1] > 0.01) and: { measured[0] < (measured[1] * 1e-3) },
         "modulation: the stage filters at the moved cutoff (1000 Hz at m 0.5 against 5623 Hz: [difference, level] %)".format(measured.round(1e-7)));
@@ -1178,21 +1178,21 @@ checkStageAmp = {
     run = { arg offset, defB, argsA, argsB, scale, label, shift, accent = true;
         var stages, pairs, result;
         command.(\setFastOffset, voice, 0, 4, offset);
-        server.sync; 0.3.wait;
+        h.awaitSync; 0.3.wait;
         pairs = Synth(\strataCheckModPair, [\outA, modBuses.index, \outB, modBuses.index + 1, \shift, shift ? 0], group, \addToHead);
         server.makeBundle(nil, { stages = [Synth(\strataVoiceMix, argsA, diff, \addBefore), Synth(defB, argsB, diff, \addBefore)] });
         // (the scale well before the reset: a control into an audio-rate
         // multiply ramps across the block it changes in)
         diff.set(\scale, scale);
-        server.sync; 0.2.wait;
+        h.awaitSync; 0.2.wait;
         server.makeBundle(nil, {
             if (accent) { stages.do({ arg stage; stage.set(\velocity, 0.8, \t_trig, 1) }) };
             diff.set(\t_reset, 1)
         });
-        0.5.wait; server.sync;
+        0.5.wait; h.awaitSync;
         result = h.readBus(peaks);
         stages.do(_.free); pairs.free;
-        server.sync;
+        h.awaitSync;
         results.add([label, result]);
         result
     };
@@ -1225,16 +1225,16 @@ checkEqual33 = {
     var saved = engine.grainControls[voice].copy;
     loadNoiseSlot.(slot);
     command.(\voiceOn, voice, 180.0, 0.5, 0.0, 0.1, 20.0, 1.0);
-    server.sync; 0.5.wait;
+    h.awaitSync; 0.5.wait;
     group = Group.after(engine.processGroup);
     diff = Synth(\strataCheckBusDiff, [\a, outA, \b, outB, \out, peaks], group, \addToTail);
     pair = { arg defA, defB, argsA, argsB;
         var synths, result;
         server.makeBundle(nil, { synths = [Synth(defA, argsA, group, \addToHead), Synth(defB, argsB, group, \addToHead)] });
-        server.sync; 0.3.wait;
+        h.awaitSync; 0.3.wait;
         result = measureFor.(diff, peaks, 0.5);
         synths.do(_.free);
-        server.sync;
+        h.awaitSync;
         result
     };
     measured = [
@@ -1251,11 +1251,11 @@ checkEqual33 = {
         Synth(\strataCheckVoiceMix33, stageArgs.(outs[1], synthIn.index, otherIn.index, [\amp, 0.6, \modBus1, modBuses.index, \modAmpAmt1, 0.5,
             \filterType, 2, \filterFreq, 1500, \filterRes, 0.3, \filterMix, 0.6, \delaySend, 0.7, \reverbSend, 0.4]), stageDiff, \addBefore)
     ] });
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     server.makeBundle(nil, { stages.do({ arg stage; stage.set(\velocity, 0.8, \t_trig, 1) }); stageDiff.set(\t_reset, 1) });
     0.3.wait;
     server.makeBundle(nil, { stages.do({ arg stage; stage.set(\velocity, 0.4, \t_trig, 1) }) });
-    0.3.wait; server.sync;
+    0.3.wait; h.awaitSync;
     stageResult = h.readBus(stagePeaks);
     check.(measured.every({ arg peak; (peak[1] > 0.01) and: { peak[0] < 1e-6 } }) and: { (stageResult[1] > 0.01) and: { stageResult[0] < 1e-6 } },
         "modulation: with every bus at 0 each grain synth and stage equals 3.3's within 1e-6 ([difference, level]: ring %, buffer %, stage %)".format(
@@ -1287,7 +1287,7 @@ checkGates = {
             Synth(\strataVoiceMix, stageArgs.(outs[0], inputs[0], inputs[1], argsG), track, \addBefore),
             Synth(\strataVoiceMix, stageArgs.(outs[1], inputs[0], inputs[1]), track, \addBefore)
         ] });
-        server.sync; 0.3.wait;
+        h.awaitSync; 0.3.wait;
     };
     sources = [Synth(\strataCheckDC, [\out, synthIn, \level, 0.5], group, \addToHead),
         Synth(\strataCheckDC, [\out, otherIn, \level, 0.25], group, \addToHead)];
@@ -1302,13 +1302,13 @@ checkGates = {
     restart.([synthIn.index, silentIn.index], gateArgs);
     before = h.readBus(trackBus)[0];
     triggerAt.(0.1, 1, { track.set(\t_reset, 1) });
-    0.5.wait; server.sync;
+    0.5.wait; h.awaitSync;
     open = h.readBus(trackBus);
     // and a longer gateSeconds (0.3 s) holds it open past 0.25 s
     stages[0].set(\gateSeconds, 0.3);
-    server.sync;
+    h.awaitSync;
     triggerAt.(0.1, 1, { track.set(\t_reset, 1) });
-    0.5.wait; server.sync;
+    0.5.wait; h.awaitSync;
     longer = h.readBus(trackBus);
     check.((before.abs < 0.001) and: { (open[2] - 1).abs < 0.01 } and: { (open[3] - 0.5).abs < 0.06 } and: { open[4].abs < 0.01 }
         and: { (longer[4] - 1).abs < 0.01 },
@@ -1316,10 +1316,10 @@ checkGates = {
             before.round(0.0001), open[2].round(0.0001), open[3].round(0.0001), open[4].round(0.0001), longer[4].round(0.0001)));
     // a trigger in the release (at 0.13 s, half way down) reopens the gate from its level
     stages[0].set(\gateSeconds, 0.1);
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     triggerAt.(0.1, 1, { track.set(\t_reset, 1) });
     triggerAt.(0.23, 1, { track2.set(\t_reset, 1) });
-    0.6.wait; server.sync;
+    0.6.wait; h.awaitSync;
     open = h.readBus(trackBus);
     rerun = h.readBus(track2Bus);
     // The level just before the trigger (the tracker's last channel: the
@@ -1349,7 +1349,7 @@ checkGates = {
     // closed gate fully, and it closes again (the accent, which velocity
     // scales, is on both stages' other paths alike)
     triggerAt.(0.1, 0.25, { track.set(\t_reset, 1) });
-    0.4.wait; server.sync;
+    0.4.wait; h.awaitSync;
     velocity = h.readBus(trackBus);
     check.((tapPeak.abs < 0.001) and: { (velocity[2] - 1).abs < 0.01 } and: { velocity[4].abs < 0.01 },
         "modulation: velocity does not scale the gate (velocity 0.25: tap over the ungated tap % before, % at 0.05 s, % at 0.25 s)".format(
@@ -1375,13 +1375,13 @@ checkGateLag = {
         Synth(\strataVoiceMix, stageArgs.(outs[0], synthIn.index, silentIn.index, [\seqGate, 0, \gateSeconds, 0.1, \gateRelease, 0.05]), track, \addBefore),
         Synth(\strataVoiceMix, stageArgs.(outs[1], synthIn.index, silentIn.index), track, \addBefore)
     ] });
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     results = [1, 0].collect({ arg gate;
         var read;
         track.set(\t_reset, 1);
-        server.sync; 0.02.wait;
+        h.awaitSync; 0.02.wait;
         stages[0].set(\seqGate, gate);
-        server.sync; 0.15.wait;
+        h.awaitSync; 0.15.wait;
         read = h.readBus(trackBus);
         [gate, read[0], read[1]]
     });
@@ -1411,10 +1411,10 @@ checkGateFloor = {
             Synth(\strataVoiceMix, stageArgs.(outs[0], synthIn.index, silentIn.index, [\seqGate, 1, \gateFloor, floor, \gateSeconds, 0.1, \gateRelease, 0.05]), track, \addBefore),
             Synth(\strataVoiceMix, stageArgs.(outs[1], synthIn.index, silentIn.index), track, \addBefore)
         ] });
-        server.sync; 0.3.wait;
+        h.awaitSync; 0.3.wait;
         closed = h.readBus(trackBus)[0];
         server.makeBundle(0.1, { stages.do({ arg stage; stage.set(\velocity, 1, \t_trig, 1) }); track.set(\t_reset, 1) });
-        0.2.wait; server.sync;
+        0.2.wait; h.awaitSync;
         open = h.readBus(trackBus)[2];
         [floor, closed, open]
     });
@@ -1443,17 +1443,17 @@ checkMute = {
             Synth(\strataVoiceMix, stageArgs.(outs[0], synthIn.index, otherIn.index, argsM), track, \addBefore),
             Synth(\strataVoiceMix, stageArgs.(outs[1], synthIn.index, otherIn.index), track, \addBefore)
         ] });
-        server.sync; 0.3.wait;
+        h.awaitSync; 0.3.wait;
         // the mirrors are compared from the first case's stages to the end
         if (results.isEmpty) { diff.set(\t_reset, 1) };
-        if (triggerFirst) { stages.do({ arg stage; stage.set(\t_trig, 1) }); server.sync; 0.05.wait };
+        if (triggerFirst) { stages.do({ arg stage; stage.set(\t_trig, 1) }); h.awaitSync; 0.05.wait };
         server.makeBundle(0.1, { stages[0].set(\voiceMute, 1); track.set(\t_reset, 1) });
-        0.3.wait; server.sync;
+        0.3.wait; h.awaitSync;
         // [now, lowest, at 0.02, 0.05, 0.1, 0.2 s]: at 0.1 s
         muted = h.readBus(trackBus)[4];
         opened = if (triggerAfter) {
             stages.do({ arg stage; stage.set(\t_trig, 1) });
-            server.sync; 0.05.wait;
+            h.awaitSync; 0.05.wait;
             h.readBus(trackBus)[0]
         };
         results.add([label, muted, opened]);
@@ -1466,7 +1466,7 @@ checkMute = {
     runCase.("ungated", [], false, false);
     // voiceMute 0 brings it back within 0.1 s
     server.makeBundle(0.1, { stages[0].set(\voiceMute, 0); track.set(\t_reset, 1) });
-    0.3.wait; server.sync;
+    0.3.wait; h.awaitSync;
     back = h.readBus(trackBus)[4];
     runCase.("gated open", [\seqGate, 1, \gateSeconds, 2, \gateRelease, 0.05], true, false);
     runCase.("gated closed", [\seqGate, 1, \gateSeconds, 2, \gateRelease, 0.05], false, true);
@@ -1491,22 +1491,22 @@ checkGateEngine = {
     command.(\setGrainSource, voice, engine.inputSource);
     command.(\voiceOn, voice, 110.0, 0.5, 0.0, 0.1, 20.0, 1.0);
     [\seqGate, 1, \gateSeconds, 0.1, \gateRelease, 0.05].pairsDo({ arg name, value; command.(\setGrainParam, voice, name, value) });
-    server.sync;
+    h.awaitSync;
     probe = Synth(\strataCheckPeak, [\in, tap, \out, peakBus], engine.processGroup, \addAfter);
     1.0.wait;
     closed = measureFor.(probe, peakBus, 0.2)[0];
     server.makeBundle(nil, { command.(\retrigger, voice, 1.0); probe.set(\t_reset, 1) });
-    0.08.wait; server.sync;
+    0.08.wait; h.awaitSync;
     opened = h.readBus(peakBus)[0];
     0.3.wait;
     after = measureFor.(probe, peakBus, 0.2)[0];
     command.(\setGrainParam, voice, \seqGate, 0);
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     command.(\setGrainParam, voice, \voiceMute, 1);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     muted = measureFor.(probe, peakBus, 0.2)[0];
     command.(\setGrainParam, voice, \voiceMute, 0);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     back = measureFor.(probe, peakBus, 0.2)[0];
     check.((closed < 1e-4) and: { opened > 0.01 } and: { after < 1e-4 } and: { muted < 1e-4 } and: { back > 0.01 },
         "modulation: through the engine, a gated voice's tap opens on retrigger and closes after the gate, and voiceMute silences it (closed %, opened %, after %, muted %, back %)".format(
@@ -1516,7 +1516,7 @@ checkGateEngine = {
     probe.free; tone.free; peakBus.free;
     h.stopAllVoices;
     engine.grainControls[voice] = saved;
-    server.sync;
+    h.awaitSync;
 };
 
 // Lua sends gateSeconds (and gateRelease and the mute) to a voice only when
@@ -1538,37 +1538,37 @@ checkGateKept = {
     command.(\setGrainSource, voice, engine.inputSource);
     command.(\voiceOn, voice, 110.0, 0.5, 0.0, 0.1, 20.0, 1.0);
     [\gateSeconds, 0.3, \gateRelease, 0.05, \voiceMute, 1, \gateFloor, 0.25].pairsDo({ arg name, value; command.(\setGrainParam, voice, name, value) });
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     readStage.("set");
     probe = Synth(\strataCheckPeak, [\in, tap, \out, peakBus], engine.processGroup, \addAfter);
     oldId = stageOf.value.nodeID;
     stageOf.value.set(\filterMix, 0/0);    // a NaN: the stage is replaced in place from its kept controls
-    0.3.wait; server.sync;
+    0.3.wait; h.awaitSync;
     replaced = stageOf.value.nodeID != oldId;
     readStage.("replaced");
     muted = measureFor.(probe, peakBus, 0.2)[0];
     command.(\voiceOff, voice);
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     command.(\voiceOn, voice, 110.0, 0.5, 0.0, 0.1, 20.0, 1.0);
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     readStage.("restarted");
     command.(\setGrainSource, voice, 0);
-    server.sync; 0.2.wait;
+    h.awaitSync; 0.2.wait;
     command.(\setGrainSource, voice, engine.inputSource);
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     readStage.("switched and back");
     // the mute lifted, the floor back at 0 (a closed gate silent), the gate
     // on: gateSeconds and gateRelease are the kept ones
     command.(\setGrainParam, voice, \gateFloor, 0);
     command.(\setGrainParam, voice, \voiceMute, 0);
     command.(\setGrainParam, voice, \seqGate, 1);
-    server.sync; 0.3.wait;
+    h.awaitSync; 0.3.wait;
     server.makeBundle(0.1, { command.(\retrigger, voice, 1.0) });
     server.makeBundle(0.32, { probe.set(\t_reset, 1) });
-    0.38.wait; server.sync;
+    0.38.wait; h.awaitSync;
     opened = h.readBus(peakBus)[0];
     server.makeBundle(0.12, { probe.set(\t_reset, 1) });
-    0.25.wait; server.sync;
+    0.25.wait; h.awaitSync;
     closed = h.readBus(peakBus)[0];
     check.(replaced and: { reads.every({ arg each; (each.drop(1) - expected).abs.every({ arg error; error < 1e-6 }) }) }
         and: { muted < 1e-4 } and: { opened > 0.01 } and: { closed < 1e-4 },
@@ -1583,7 +1583,7 @@ checkGateKept = {
     probe.free; tone.free; peakBus.free;
     h.stopAllVoices;
     engine.grainControls[voice] = saved;
-    server.sync;
+    h.awaitSync;
 };
 
 // The stage's gate and mute controls (design §8.12, §8.14): declared with
@@ -1601,7 +1601,7 @@ checkGateControls = {
     voices.do({ arg voice; command.(\voiceOn, voice, 110.0, 0.5, 0.0, 0.1, 20.0, 1.0) });
     voices.do({ arg voice; [\seqGate, 1, \gateSeconds, 0.0625, \gateRelease, 0.5, \gateFloor, 0.25, \voiceMute, 1].pairsDo({ arg name, value;
         command.(\setGrainParam, voice, name, value) }) });
-    server.sync;
+    h.awaitSync;
     reached = voices.every({ arg voice;
         var stage = engine.synths[engine.voiceMixKey(voice)];
         [[\seqGate, 1], [\gateSeconds, 0.0625], [\gateRelease, 0.5], [\gateFloor, 0.25], [\voiceMute, 1]].every({ arg pair;
@@ -1621,7 +1621,7 @@ checkGateControls = {
     });
     h.stopAllVoices;
     voices.do({ arg voice, index; engine.grainControls[voice] = saved[index] });
-    server.sync;
+    h.awaitSync;
 };
 
 // A voice on each source kind, then each switched (a replacement grain
@@ -1639,10 +1639,10 @@ checkFastModIn = {
         command.(\setGrainSource, each[0], each[1]);
         command.(\voiceOn, each[0], 110.0, 0.2, 0.0, 0.1, 10.0, 1.0);
     });
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     first = read.value;
     plan.do({ arg each; command.(\setGrainSource, each[0], each[2]) });
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     second = read.value;
     stages = engine.numVoices.collect({ arg voice; getControl.(engine.synths[engine.voiceMixKey(voice)], \fastModIn) });
     kept = engine.grainControls[0][\fastModIn];
@@ -1652,7 +1652,7 @@ checkFastModIn = {
     // open the voice's gate at every rebuilt stage
     command.(\setGrainParam, 0, \t_gate, 1);
     command.(\setVoiceParam, 0, \t_gate, 1);
-    server.sync;
+    h.awaitSync;
     refused = (engine.grainControls[0][\fastModIn] == kept) and: { engine.voiceControls[0][\fastModIn].isNil }
         and: { getControl.(engine.synths[engine.grainKey(0)], \fastModIn) == blocks[0] }
         and: { engine.grainControls[0][\t_gate].isNil } and: { engine.voiceControls[0][\t_gate].isNil };
@@ -1666,7 +1666,7 @@ checkFastModIn = {
     plan.do({ arg each; command.(\voiceOff, each[0]) });
     h.stopAllVoices;
     plan.do({ arg each, index; engine.grainControls[each[0]] = saved[index] });
-    server.sync;
+    h.awaitSync;
 };
 
 // The grain defs and the stage default fastModIn to one silent fast bus,
@@ -1739,7 +1739,7 @@ checkStartStop = {
     nodes = group !? { h.synthTree(group) } ? [];
     h.commandTo(other, \setFastLfo, 0, 0, 0, 6, 5.0, 0.5, 0.0);
     h.commandTo(other, \setScatter, 0.5, 0.3, 31, 127);
-    server.sync; 0.1.wait;
+    h.awaitSync; 0.1.wait;
     running = group !? { h.synthNames(group) } ? [];
     h.freeEngine(other);
     h.teardownSync("free modulation engine"); 0.1.wait;
