@@ -184,10 +184,10 @@
             var selector = method.name.asString, area, name;
             if ((selector.size > 10) and: { selector.beginsWith("strataArea") } and: { selector[10].isUpper }) {
                 area = this.areaCall(method.name);
-                area[\allocState] !? { arg hook;
-                    area[\allocState] = this.areaCall(\drainingHook, hook, "the engine's start");
-                };
                 name = (selector[10].toLower.asString ++ selector.copyToEnd(11)).asSymbol;
+                area[\allocState] !? { arg hook;
+                    area[\allocState] = this.areaCall(\drainingHook, hook, "the engine's start", name);
+                };
                 if (orders[area[\order]].notNil) {
                     Error("Strata: the % and % areas share order %".format(orders[area[\order]], name, area[\order])).throw;
                 };
@@ -243,34 +243,77 @@
     // The stop phase first marks the engine past stop (pastStop), before
     // any area's stop runs. The replies the phases make are read as they
     // go (#1387): once after every area's stop (drainReplies: an /n_end per
-    // node freed), and after each area's free that freed buffers
-    // (drainAfter: a /done per buffer), so free returns with none left for
-    // sclang to read, and norns' deinit's own sync, whose wait has no
+    // node freed), after an area's free once drainBatch buffers were freed
+    // since the last drain (drainAfter: a /done per buffer), and once at
+    // the free pass's end if any is left, so free returns with none left
+    // for sclang to read, and norns' deinit's own sync, whose wait has no
     // bound, meets an empty socket.
     // Free's own passes (list is areas; alloc's rollback passes its own
     // lists) run once: free waits for the server between areas (#1387), so
     // a second free can come while the first waits (a second /engine/load
     // during norns' deinit), and it found areas still set and freed the
-    // half-freed engine again. The first free's thread owns both passes;
-    // any other call waits in the stop pass until the first has finished
-    // (at once outside a routine, where nothing can wait) and returns, and
-    // its free pass returns too.
+    // half-freed engine again. The first free's thread owns both passes
+    // (areaState[\freeing]); any other call, or a later one from the same
+    // thread, waits in the stop pass for the first to finish
+    // (awaitFirstFree) and returns, and its free pass returns too. The
+    // first is marked done at the end of its free pass, or as soon as
+    // either pass raises (an error outside every area's try: protect), and
+    // the record then drops its thread: on norns that is Crone's setEngine
+    // fork, whose function keeps its home frames (#211)
     runAreaPhases { arg list, phase;
-        var freeing = areaState !? { areaState[\freeing] };
+        var freeing = areaState !? { areaState[\freeing] }, owns = false;
         if ((list === areas) and: { areaState.notNil }) {
             if (freeing.notNil and: { freeing[\thread] !== thisThread }) {
-                // (a routine is every thread but the main one)
-                if ((phase == \stop) and: { thisThread !== thisProcess.mainThread }) { freeing[\done].wait };
+                if (phase == \stop) { this.awaitFirstFree(freeing) };
                 ^this
             };
-            if (phase == \stop) { areaState[\freeing] = freeing = (thread: thisThread, done: Condition(false)) };
+            if (phase == \stop) { areaState[\freeing] = freeing = (thread: thisThread, done: false) };
+            owns = freeing.notNil;
         };
-        this.runEachArea(list, phase);  // (each area's raise caught there)
-        if ((phase == \free) and: { freeing.notNil } and: { list === areas }) {
-            freeing[\done].test = true;
-            freeing[\done].signal;
+        protect { this.runEachArea(list, phase) } { arg error;  // (each area's raise caught there)
+            if (owns and: { (phase == \free) or: { error.notNil } }) {
+                freeing[\done] = true;
+                freeing[\thread] = nil;
+            };
         };
     }
+
+    // A second free's wait for the first (runAreaPhases): until the first
+    // is done, at most freeWaitSeconds (wall time), and not at all outside
+    // a routine (the main thread cannot wait) or once it is done. The first
+    // can die without finishing (its routine stopped while it waits for the
+    // server): norns' deinit waits on free with no bound, so an unbounded
+    // wait here would hang every later engine load until norns restarts.
+    // At the bound: one console line (count and line in
+    // areaState[\freeGivenUp]), and the second returns without freeing
+    // anything. What the dead free had not reached stays allocated until
+    // the server restarts; freeing it again from here could free what the
+    // first already had (a node twice, a buffer's number handed back to
+    // sclang's allocator twice, so two later buffers would share it), and
+    // the next engine allocates from the allocators as they are, so it
+    // loads and plays on the half-freed one's leftovers.
+    awaitFirstFree { arg freeing;
+        var start = Main.elapsedTime, bound, line;
+        if (freeing[\done] or: { thisThread === thisProcess.mainThread }) { ^this };
+        bound = this.freeWaitSeconds;
+        while { freeing[\done].not and: { (Main.elapsedTime - start) < bound } } { this.freeWaitStep.wait };
+        if (freeing[\done].not) {
+            line = "strata: the engine's free: the free begun before it has not finished within % s; going on without freeing (what that free had not reached stays allocated)".format(bound.round(0.01));
+            if (areaState[\freeGivenUp].isNil) { areaState[\freeGivenUp] = (count: 0, line: "") };
+            areaState[\freeGivenUp][\count] = areaState[\freeGivenUp][\count] + 1;
+            areaState[\freeGivenUp][\line] = line;
+            line.postln;
+        };
+    }
+
+    // The bound of awaitFirstFree: a free's worst case is its passes' work
+    // (under a second) and one drain given up in each pass (a give-up
+    // stops the pass's later drains), so three give-ups leave a give-up's
+    // room
+    freeWaitSeconds { ^3 * this.syncGiveUpSeconds }
+
+    // How often awaitFirstFree looks
+    freeWaitStep { ^0.05 }
 
     // One phase of runAreaPhases: every area's, in descending order
     runEachArea { arg list, phase;
@@ -284,7 +327,9 @@
             };
             if (phase == \free) { this.areaCall(\drainAfter, hook, "the engine's free") } { hook.value };
         });
-        if (phase == \stop) { this.areaCall(\drainReplies, "the engine's stop") };
+        // (the stop pass's /n_end, one a node; the free pass's /done left
+        // under a batch, so free returns with none unread)
+        if ((phase == \stop) or: { this.undrainedBuffers != 0 }) { this.areaCall(\drainReplies, "the engine's " ++ phase) };
     }
 
     // Wait until the server has answered everything sent before (one
@@ -293,16 +338,19 @@
     // reads its socket only between language calls, and alloc and free
     // each ran as one long stretch: the replies of an alloc (about 285
     // behind one stretch) or a free (about 285) overflow a Pi 4's socket
-    // (about 190), and a reply the kernel drops is lost for good. Paced by
-    // area (drainAfter: alloc's allocState through strataAreas, free's
-    // free here; free's stop once at its end), no stretch passes one
-    // area's replies (the window bank's 120 going in chunks of 40,
-    // allocWindowBank; free's stop pass's 83 the most). Only in a routine
+    // (about 190), and a reply the kernel drops is lost for good. Paced in
+    // batches of drainBatch buffers (drainAfter: alloc's allocState through
+    // strataAreas, free's free here; free's stop once at its end), no
+    // stretch passes a batch less one and one area's replies (the window
+    // bank's 120 going in chunks of 40, allocWindowBank; free's stop
+    // pass's 83 the most). Each drain also marks the buffer count it read
+    // (areaState[\drainedBuffers], which drainAfter's batches count from). Only in a routine
     // (nothing can wait outside one; alloc and norns' deinit run in one),
     // and not once a drain of the same phase was given up (the server not
     // answering: each would wait its bound), which posts its line and goes
     // on.
     drainReplies { arg what;
+        if (areaState.notNil) { areaState[\drainedBuffers] = this.cachedBufferCount };
         if (areaState.isNil or: { areaState[\drainLost] == true } or: { thisThread.isKindOf(Routine).not }) { ^this };
         if (this.areaCall(\strataSync, what, "going on").not) { areaState[\drainLost] = true };
     }
@@ -314,18 +362,35 @@
     // strataAreas straight from norns' fork function, whose frame sclang
     // frees as it returns (#211; the structure check walks every hook's
     // frames up to areaCall)
-    drainingHook { arg hook, what;
-        ^{ this.areaCall(\drainAfter, hook, what) }
+    drainingHook { arg hook, what, name;
+        ^{ this.areaCall(\drainAfter, hook, what, name) }
     }
 
-    // Run hook (an area's allocState or free), then drain if it allocated
-    // or freed a buffer (each one /done; an area with none costs no sync,
-    // a round trip and a block of the server's)
-    drainAfter { arg hook, what;
-        var before = this.cachedBufferCount;
+    // Run hook (an area's allocState or free), then drain once drainBatch
+    // buffers or more were allocated or freed since the last drain (each
+    // one /done), or, after the last area's allocState (name), if any
+    // were: the defs' 74 replies come next. A drain is a round trip and a
+    // block or two of the server's, so an area with few or no buffers
+    // waits for none of its own; no stretch passes drainBatch less one and
+    // one area's buffers (the window bank drains within itself)
+    drainAfter { arg hook, what, name;
+        var last;
+        if (areaState[\drainedBuffers].isNil) { areaState[\drainedBuffers] = this.cachedBufferCount };
         hook.value;
-        if (this.cachedBufferCount != before) { this.areaCall(\drainReplies, what) };
+        last = name.notNil and: { areas.reverse.detect({ arg area; area[\allocState].notNil }) !? { arg area; area[\name] == name } ? false };
+        if ((this.undrainedBuffers.abs >= this.drainBatch) or: { last and: { this.undrainedBuffers != 0 } }) {
+            this.areaCall(\drainReplies, what)
+        };
     }
+
+    // The buffers allocated (above 0) or freed (below) since the last
+    // drain, from sclang's cache (0 before the first)
+    undrainedBuffers {
+        ^areaState[\drainedBuffers] !? { arg count; this.cachedBufferCount - count } ? 0
+    }
+
+    // How many buffers' /done replies a drain may leave for the next
+    drainBatch { ^40 }
 
     // The buffers sclang holds on this server (Buffer's cache: every
     // allocation adds one, every free takes one away)
