@@ -856,6 +856,16 @@ return function(S)
     if whole_in(voice, 1, NUM_VOICES) then own_sent[voice] = {false, false} end
   end
   S.register_engine_resend({name = "own region", voice = true, fn = M.forget_own_region_sent})
+  -- #1391: an extra slot's region is sent at a note's start only when it
+  -- differs from the one the slot last had, and a lost noteRegion was
+  -- recorded as sent. A voice's repair releases the extras and forgets
+  -- every extra slot's region ({false, false}: a value no region equals,
+  -- where NO_REGION would match a note without one), so each slot's next
+  -- note sends its region, 0, 0 included
+  S.register_engine_resend({name = "extra slots' regions", voice = true, fn = function(voice)
+    if not whole_in(voice, 1, NUM_VOICES) then return end
+    for slot = 2, NOTE_SLOTS do regions_sent[voice][slot] = {false, false} end
+  end})
 
   -- #1391: after the engine gate's repair of a running voice: its voiceOn
   -- reset slot 0's expression in the engine, so sent records the neutral

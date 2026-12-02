@@ -647,6 +647,43 @@ test("a repaired running voice gets its own note's expression again after its vo
 end)
 
 -- minor 6: a command counts only once norns' func has sent it
+-- #1391's re-review: the window's arithmetic the notes state (engine-gate.md,
+-- engine-sync.md, the ENGINE_GATE comment in constants.lua), from the
+-- constants, and each place's figures, so neither can drift from the other
+test("a window's worst, from the constants: a step's 39 hits and the arpeggiator's 63 lists against the gate's 100 (#1391)", function()
+  local _, S = gate_state(false)
+  local C = S.constants
+  local hits = C.NUM_VOICES + C.NOTE_POOL.max + S.lib.notes.NOTES.sends_per_step
+  local lists = C.NUM_VOICES * (S.lib.arp.ARP.max_steps + 1)
+  local room = C.ENGINE_GATE.hit_room
+  assert_equal(room, C.ENGINE_GATE.commands_per_window - C.ENGINE_BUDGET.messages_per_window,
+    "hit_room is what the budget leaves of the gate's window")
+  assert_equal(hits, 39, "a step's hits: seven retrigger, the pool's noteOn, the flush's noteExpression")
+  assert_equal(lists, 63, "the arpeggiator's lists at one LFO step, all seven voices")
+  assert_equal(room - hits, 31, "the room a step's hits leave for hand edits")
+  assert_equal(C.ENGINE_GATE.commands_per_window, 100, "the gate's window")
+  assert_equal(hits + lists - C.ENGINE_GATE.commands_per_window, 2, "both in one window: 2 wait one window")
+  local function read(path)
+    local file = assert(io.open(path, "r"))
+    local text = file:read("*a")
+    file:close()
+    return text
+  end
+  for _, path in ipairs({"docs/notes/lua/engine-gate.md", "docs/notes/lua/engine-sync.md"}) do
+    local text = read(path)
+    for _, figure in ipairs({"at most " .. hits, "up to " .. lists, (hits + lists) .. " against the gate's "
+        .. C.ENGINE_GATE.commands_per_window, (hits + lists - C.ENGINE_GATE.commands_per_window) .. " commands wait one window",
+        "keeps " .. (room - hits) .. " of the " .. room}) do
+      assert_true(text:find(figure, 1, true) ~= nil, path .. " states: " .. figure)
+    end
+  end
+  local constants = read("lib/constants.lua")
+  for _, figure in ipairs({"noteExpression: " .. hits, "(up to\n  -- " .. lists, (hits + lists) .. ", so "
+      .. (hits + lists - C.ENGINE_GATE.commands_per_window) .. "\n  -- wait"}) do
+    assert_true(constants:find(figure, 1, true) ~= nil, "constants.lua states: " .. figure)
+  end
+end)
+
 -- #1391's re-review: every cache of what a module last sent to a voice
 -- (docs/notes/lua/engine-gate.md, the per-voice resends). Each test loses
 -- one command of that cache's, the check flags the voice, and the repair
@@ -738,6 +775,33 @@ test("a lost arpeggio list is sent again by its voice's repair (#1391)", functio
   assert_true(#counts >= 1, "the list (interval1..8, intervalCount) again")
   local ons = sent_after(context, "setGrainParam", function(args) return args[1] == 0 and args[2] == "arpOn" end)
   assert_true(#ons >= 1 and ons[#ons][3] == 1, "arpOn 1 again")
+end)
+
+-- An extra slot's region is sent at a note's start, and only when it differs
+-- from the one the slot last had: a lost noteRegion was recorded as sent,
+-- so the repair (which releases the extras) forgets the slots' regions and
+-- the next note in that slot with the same region sends it again
+test("a lost extra slot's noteRegion is sent again with that slot's next note after the repair (#1391)", function()
+  local context, S, gate = gate_state(true)
+  if not S.voices[1].active then S.lib.engine_sync.start_voice(1) end
+  params:set("v1_note_cap", 2)  -- one extra slot: each note below takes it
+  local function note(key, region)
+    return {owner = "midi", key = key, pitch = 64, velocity = 0.5, park = true, region = region,
+      set_own = function() end}
+  end
+  S.lib.notes.play(1, note(1))
+  context.clock.run_for(3)
+  local lost = lose_and_repair(context, S, gate, "noteRegion", function()
+    assert_equal(S.lib.notes.play(1, note(2, {0.25, 0.5})), 2, "the extra note takes slot 2")
+  end)
+  assert_equal(lost.args[2], 1, "slot 2's region was lost")
+  assert_equal(S.lib.notes.find(1, "midi", 2), nil, "the repair released the extra note")
+  context.clear_engine_calls()
+  assert_equal(S.lib.notes.play(1, note(3, {0.25, 0.5})), 2, "the next note takes slot 2 again")
+  local regions = sent_after(context, "noteRegion", function(args) return args[1] == 0 and args[2] == 1 end)
+  assert_equal(#regions, 1, "its noteRegion is sent, though equal to the one lost")
+  assert_equal(regions[1][3], 0.25, "the region's start")
+  assert_equal(regions[1][4], 0.5, "the region's length")
 end)
 
 test("a lost bend is sent again by its voice's repair (#1391)", function()
