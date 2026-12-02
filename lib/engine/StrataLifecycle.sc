@@ -97,6 +97,12 @@
         ^[\bufnumL, buffersL[slot].bufnum, \bufnumR, buffersR[slot].bufnum] ++ this.slotLengthPairs(slot)
     }
 
+    // Whether the voice's source is a buffer slot that reads 0 s (a load's
+    // gap, a clear, a replace take: bufferFrames 0, #1379)
+    voiceSlotReadsEmpty { arg voice;
+        ^grainSource[voice].inclusivelyBetween(1, numBuffers) and: { bufferFrames[grainSource[voice] - 1] == 0 }
+    }
+
     // A slot's valid length, record head bus and gain (3.7: the buffers
     // area's slotGain) as strataGrainBuf controls, with its rate scale only
     // when it holds audio: a slot that empties (clear, record) must not
@@ -128,8 +134,9 @@
     // get gate 1 (the ASR restarts its attack from the current level) and
     // the values with set; the ones already freed are started. A releasing
     // synth that no longer fits the source (it changed while the voice was
-    // stopped) is treated as replaceGrainSynth treats the synths it
-    // replaces, before anything new starts: a grain synth built for another
+    // stopped), or a releasing slot reader whose slot reads 0 s (#1379), is
+    // treated as replaceGrainSynth treats the synths it replaces, before
+    // anything new starts: a grain synth built for another
     // source finishes its release and a voice synth (the source is no
     // longer the synth) is given a forced release (release(grainRelease)),
     // both as the voice's fadingSynths (fadeSupersededSynths), so the next
@@ -154,7 +161,11 @@
             this.sendToSynth(releasing[voiceKey].releaseMsg(grainRelease));
             superseded.add(releasing.removeAt(voiceKey));
         };
-        if (synths[grainKey].isNil and: { stillReleasing.(grainKey) } and: { releasedGrainSource[voice] != grainSource[voice] }) {
+        // (#1379: so is a releasing slot reader while its slot reads 0 s: it
+        // holds the slot's last length, and re-gated it would scan on at it,
+        // silent; a new reader waits for the length, as Lua counts it)
+        if (synths[grainKey].isNil and: { stillReleasing.(grainKey) }
+            and: { (releasedGrainSource[voice] != grainSource[voice]) or: { this.voiceSlotReadsEmpty(voice) } }) {
             superseded.add(releasing.removeAt(grainKey));
         };
         this.fadeSupersededSynths(voice, superseded);
