@@ -1573,15 +1573,19 @@ local DESCENDER_CLEARANCE = 7
 -- above the baseline (rows y - 5 to y - 1, over the whole ink), and below
 -- them g, j, p, q and y on the baseline's row and the one under it, $, ,
 -- and Q on the baseline's row (measured from norns.ttf as
--- test/render_pages.py draws it), each under its own glyph's ink
+-- test/render_pages.py draws it), each under its own glyph's ink. With
+-- `any_text` (a header flash, which can say anything) every glyph may
+-- descend: rows y and y + 1 under the whole ink too
 local GLYPH_ASCENT = 5
 local GLYPH_DESCENT = { g = 2, j = 2, p = 2, q = 2, y = 2, ["$"] = 1, [","] = 1, Q = 1 }
-local function text_ink_pixels(entry)
+local MOST_DESCENT = 2
+local function text_ink_pixels(entry, any_text)
   local pixels = {}
   local left = stubs.text_left(entry)
   local right = left + stubs.ink_width(entry.text) - 1
+  local bottom = any_text and entry.y + MOST_DESCENT - 1 or entry.y - 1
   for x = left, right do
-    for y = entry.y - GLYPH_ASCENT, entry.y - 1 do pixels[x .. "," .. y] = true end
+    for y = entry.y - GLYPH_ASCENT, bottom do pixels[x .. "," .. y] = true end
   end
   for index = 1, #entry.text do
     local glyph = entry.text:sub(index, index)
@@ -1684,11 +1688,12 @@ local function assert_screen_layout(context, where)
   end
   assert_true(hint_found, "hint row at y " .. HINT_ROW_Y .. " (" .. where .. ")")
   -- no shape lights a pixel a header text's ink can reach (#1399): a
-  -- flash's descenders reach row 9, where SCENES' first cursor box began
+  -- flash's descenders reach row 9, where SCENES' first cursor box began,
+  -- and a flash can say anything, so rows 8 and 9 under its whole ink
   local lit = stubs.lit_pixels(context.screen)
   for _, entry in ipairs(context.screen.texts) do
     if entry.y == 8 then
-      for key in pairs(text_ink_pixels(entry)) do
+      for key in pairs(text_ink_pixels(entry, flash ~= nil and entry.x == HEADER_FLASH_X)) do
         assert_true(lit[key] == nil, string.format("a shape lights %s, under the ink of header text '%s' (%s)",
           key, entry.text, where))
       end

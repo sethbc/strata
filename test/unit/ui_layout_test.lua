@@ -285,6 +285,25 @@ test("every page's header, hints and text stay apart and inside 128x64 (M7)", fu
     "voice list's last row (y " .. last_row_y .. ") clears the hint row")
 end)
 
+-- #1399: a header flash can say anything, so the layout check treats rows
+-- 8 and 9 under its whole ink as reachable, not only under the descenders
+-- of the flash a test happens to show (the part files' generic flash has
+-- few)
+test("the layout check refuses a shape under a header flash's ink on rows 8 and 9, descenders or not (#1399)", function()
+  local context = load_strata(); finish_startup(context)
+  show_page("MAIN")
+  local S = local_value("S")
+  header_flash("abcdef hiklmno")  -- no descenders
+  redraw()
+  assert_screen_layout(context, "MAIN under a flash with no descenders")
+  local flash_left = h.stubs.text_left({ text = "abcdef hiklmno", x = S.constants.HEADER.flash_x, y = 8 })
+  screen.level(15); screen.rect(flash_left + 3, 9, 1, 1); screen.fill()
+  local ok, message = pcall(assert_screen_layout, context, "a pixel on row 9 under the flash")
+  assert_true(not ok, "a shape on row 9 under the flash's ink fails the check")
+  assert_true(tostring(message):find("under the ink of header text", 1, true) ~= nil, tostring(message))
+  S.lib.ui_flash.cancel_all()
+end)
+
 test("every page draws within 128x64 with a header and hint row", function()
   local context = load_strata(); finish_startup(context)
   for page = 1, #PAGE_TITLES do
