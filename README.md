@@ -56,7 +56,7 @@ After installing, restart norns from its own menu: SYSTEM > RESTART. Strata's en
 
 ## Quick Start
 
-1. The script starts with the Resonator and FM voices active, on the MAIN page
+1. On its very first start Strata plays the first-run factory set, `tide`, which tours its scenes by itself ([Factory Sets](docs/user/factory-sets.md)); after that, or on a copy without the set, the script starts with the Resonator and FM voices active, on the MAIN page
 2. Use E2 to select a voice, and E3 to adjust its main parameter (K2 moves to grain size and grain density)
 3. Press K3 to start or stop the selected voice. Hold K1 for ALT: ALT+K2 randomizes the voice (again within 5 s to undo) and ALT+K3 locks it
 4. Turn E1 to reach the other pages: VOICE for every parameter of the voice, SEQ for the patterns, FX for master density and the effects, LFO for the six LFOs, MOD for the macros, morph, scatter, recorders and matrix, BUFFER to record, load and see the buffers, and SCENES to save and recall scenes (a saved scene is written to disk at once)
@@ -71,6 +71,7 @@ After installing, restart norns from its own menu: SYSTEM > RESTART. Strata's en
 - [Modulators](docs/user/modulators.md) - the random sequences (four stepped modulation sources on a division of the tempo or a voice's hits) and an envelope per voice, fired by its hits
 - [Global Controls and Effects](docs/user/effects.md) - master density, drift, filter, delay, reverb, tempo
 - [Scenes and Automation](docs/user/scenes.md) - scenes, the scene sequencer and composing with scenes
+- [Factory Sets](docs/user/factory-sets.md) - the four sets that come with Strata, loading one, what a load changes and keeps, the first run, and what to try in each set
 - [Sequencer](docs/user/sequencer.md) - each voice's pattern length, division, swing and direction, step modes and values, lanes with their own lengths, four patterns per voice and their order, the loop and the roll, step conditions, probability, ratchets, step locks, notes, slices and gates, fill, Euclidean fill, chaining and following the clock's transport
 - [Screen Controls](docs/user/controls.md) - the ten screen pages (one file each under docs/user/pages/), E1, the header, ALT, fine adjustment and center detents
 - [MIDI Input](docs/user/midi.md) - playing voices from MIDI and mapping CCs
