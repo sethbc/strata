@@ -97,9 +97,10 @@ return function(S)
   -- #1368: the slot length the engine's live readers scan by. While a slot
   -- reads 0 s (a load's gap before its length, a clear, a replace take) the
   -- engine's slotGrainReader keeps the last valid length (validFrames, a
-  -- Gate on bufFrames > 0; bufferChanged sends them bufFrames 0 alone, so
-  -- their rate scale stays too) and scans on, silent, at the old speed: a
-  -- slot that held audio counts its last length here until a new one
+  -- Gate on bufFrames > 0; bufferChanged sends them bufFrames 0 without
+  -- bufRateScale, so their rate scale stays too) and scans on, silent, at
+  -- the old speed: a slot that held audio counts its last length here
+  -- until a new one
   local last_seconds = {}
   function M.scan_seconds(slot)
     local buffer = S.buffers[slot]

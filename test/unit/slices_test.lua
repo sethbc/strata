@@ -1249,9 +1249,9 @@ end)
 
 -- #1368: while a slot reads 0 s the engine's live readers scan on at the
 -- last valid length (slotGrainReader's validFrames, a Gate on bufFrames >
--- 0; bufferChanged sends them bufFrames 0 alone, so bufRateScale stays),
--- silent (the level is bufFrames > 0): so the pass and the playhead count
--- the gap at the old length. A one-shot pass over the whole 2 s slot at
+-- 0; bufferChanged sends them bufFrames 0 without bufRateScale, so they
+-- keep theirs), silent (the level is bufFrames > 0): so the pass and the
+-- playhead count the gap at the old length. A one-shot pass over the whole 2 s slot at
 -- scan 1; 0.2 s in, the slot reads 0 s: a load's zero report (its 2 s come
 -- back 0.5 s later), a clear, or a replace take (silent until it ends);
 -- the playhead moves through the gap and the note ends 2 s from its start
