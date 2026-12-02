@@ -10,7 +10,8 @@ Each <page>-<state>.json in <dir> becomes <page>-<state>.png beside it: the
 128x64 screen, black, with each text at its level and each rect and line
 at the level it was stroked or filled with (0-15 as grays; a path never
 stroked or filled is not drawn, as on norns), scaled 4x without smoothing. Texts are drawn at their baseline in
-the font given with --font at 8 px (norns' screen font, 04B_03, is
+the font given with --font at 8 px, from the column a norns starts each one's
+ink in (`left`: a right-aligned text ends its ink a pixel before x, #1377) (norns' screen font, 04B_03, is
 ~/src/norns/resources/norns.ttf in a norns checkout); without --font, that
 file when it exists, else Pillow's built-in font. Needs Pillow
 (`pip install pillow`).
@@ -65,7 +66,11 @@ def draw_state(state, font):
     truetype = isinstance(font, ImageFont.FreeTypeFont)
     for text in state.get("texts", []):
         position = (text["x"], text["y"])
-        if truetype:
+        if truetype and text.get("left") is not None:
+            # where norns' cairo puts it: text_right and text_center move by
+            # the ink's width, which ends a column before the advance (#1377)
+            draw.text((text["left"], text["y"]), text["text"], fill=gray(text["level"]), font=font, anchor="ls")
+        elif truetype:
             draw.text(position, text["text"], fill=gray(text["level"]), font=font,
                       anchor=anchors.get(text.get("align"), "ls"))
         else:

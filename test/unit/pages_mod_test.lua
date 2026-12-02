@@ -816,6 +816,13 @@ test("a source's list hint fits the hint row beside K3:edit", function()
   assert_equal(hint:sub(1, 8), "K3:edit ", "K3:edit comes first")
   assert_true(long:find(hint:sub(9), 1, true) == 1 and hint:sub(-1) ~= " ", "whole parts from the start: " .. hint)
   assert_equal(hint, "K3:edit E3:depth K2:something", "the last parts dropped")
+  -- #1377: K3:edit's trailing space counts, so a first part that fits only
+  -- without it is cut and the row's ink ends on the screen
+  for length = 1, 20 do
+    long = "E3:" .. string.rep("m", length) .. " K2:x"
+    hint = record.hints(false)
+    assert_true(screen.text_extents(hint) <= 128, "'" .. hint .. "' ends on the screen (" .. screen.text_extents(hint) .. " px)")
+  end
 end)
 
 -- Review 0b fix 1, Minor 3: a fields function that returns no row opens

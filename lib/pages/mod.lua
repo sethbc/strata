@@ -897,9 +897,11 @@ return function(S)
       local max_text = bound_text(row.max) .. "%"
       local min_text = bound_text(row.min)
       draw_text(right, y, max_text, level_of("max"), true)
-      right = right - screen.text_extents(max_text)
+      -- each piece a glyph gap before the next, as one string (#1377)
+      local glyph_gap = S.lib.ui_text.glyph_gap
+      right = right - screen.text_extents(max_text) - glyph_gap
       draw_text(right, y, ">", selected and L.part or L.dim, true)
-      right = right - screen.text_extents(">")
+      right = right - screen.text_extents(">") - glyph_gap
       draw_text(right, y, min_text, level_of("min"), true)
       right = right - screen.text_extents(min_text) - MOD_PAGE.gap
       label = S.lib.macros.target_label(row.id)
@@ -1019,7 +1021,8 @@ return function(S)
     -- K3 opens a source's settings when its row has no press of its own
     -- (3.7); the row's own hint then gives up its last parts until both fit
     if has_settings(row.source) and not (actions and actions.press) then
-      local room = MOD_PAGE.hint_width - screen.text_extents("K3:edit ")
+      -- K3:edit by its advance: its trailing space has no ink (#1377)
+      local room = MOD_PAGE.hint_width - S.lib.ui_text.advance("K3:edit ")
       while own ~= "" and screen.text_extents(own) > room do
         local shorter = own:match("^(.*%S)%s+%S+$")
         if not shorter then own = S.lib.ui_text.fit_text(own, room) break end

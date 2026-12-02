@@ -8,8 +8,9 @@
 -- The first command loads the script through the norns stubs (as the unit
 -- tests do), draws every page in each of its states and writes one
 -- <page>-<state>.json per state into the folder: the page and state names
--- and every text (x, y, text, align, level), rect (x, y, w, h, level,
--- filled) and line (x1, y1, x2, y2, level, filled) the draw made. The
+-- and every text (x, y, text, align, level, and left: the column a norns
+-- starts its ink in, #1377), rect (x, y, w, h, level, filled) and line
+-- (x1, y1, x2, y2, level, filled) the draw made. The
 -- second turns each JSON file into a 128x64 PNG, scaled 4x (see its own
 -- comment). The states are STATES below, then each page record's
 -- layout_states. As a module (test/unit/ui_layout_test.lua) it returns
@@ -111,7 +112,8 @@ local function drawing(context, page, state)
   local screen = context.screen
   local texts, rects, lines = {}, {}, {}
   for _, entry in ipairs(screen.texts) do
-    table.insert(texts, { x = entry.x, y = entry.y, text = entry.text, align = entry.align, level = entry.level })
+    table.insert(texts, { x = entry.x, y = entry.y, text = entry.text, align = entry.align, level = entry.level,
+      left = h.stubs.text_left(entry) })
   end
   for _, rect in ipairs(screen.rects) do
     table.insert(rects, { x = rect.x, y = rect.y, w = rect.w, h = rect.h, level = rect.level, filled = rect.filled })

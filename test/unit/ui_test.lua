@@ -457,6 +457,46 @@ test("fit_text stops when a pass removes nothing (#514)", function()
   assert_equal(fit_text("abcdef", 10), "ab", "a text that can fit is cut to fit, as before")
 end)
 
+-- #1377: a norns measures a text's ink (its advances less the last
+-- glyph's blank column, no trailing space), so fit_text keeps a text only
+-- while its ink ends a pixel before max_width: the gap the layout means,
+-- on a device and on the stubs alike (test/fixtures/device-screen.lua)
+test("fit_text leaves a pixel before max_width, as a norns measures (#1377)", function()
+  load_strata()
+  local fit_text = local_value("S").lib.ui_text.fit_text
+  local device = dofile(h.repo_root .. "/test/fixtures/device-screen.lua")
+  for _, measured in ipairs(device.texts) do
+    local text, ink = measured[1], measured[2]
+    if ink > 0 then
+      assert_equal(fit_text(text, ink + 1), text, "'" .. text .. "' fits with a pixel to spare")
+      assert_true(fit_text(text, ink) ~= text, "'" .. text .. "' is cut where its ink would reach max_width")
+    end
+  end
+  -- MAIN's resonator on its synth source (#1377): 38 px of room keep RESONATO, 37 cut it
+  assert_equal(fit_text("RESONATOR", 38), "RESONATO", "RESONATO's ink (37) ends a pixel before 38")
+  assert_equal(fit_text("RESONATOR", 37), "RESONAT", "and is cut at 37")
+  assert_equal(fit_text("ab ", screen.text_extents("ab") + 1), "ab ", "a trailing space adds no ink")
+end)
+
+-- #1377: text_extents leaves out a text's last blank column and its outer
+-- spaces, so a text drawn after another is placed by advance: where the
+-- next glyph starts, measured from the device's own widths
+test("advance is where the next glyph starts, spaces and the last blank column counted (#1377)", function()
+  load_strata()
+  local advance = local_value("S").lib.ui_text.advance
+  local device = dofile(h.repo_root .. "/test/fixtures/device-screen.lua")
+  local FIRST_GLYPH, BARS = 32, 3   -- "|" .. glyph .. "|": the first bar's advance (2) and the last's ink (1)
+  for index, measured in ipairs(device.glyphs) do
+    local character = string.char(FIRST_GLYPH + index - 1)
+    assert_equal(advance(character), measured[3] - BARS, "'" .. character .. "' advances as a norns draws it")
+  end
+  assert_equal(advance(""), 0, "nothing advances nothing")
+  assert_equal(advance("midi 1: "), h.text_width("midi 1: "), "a trailing space counts")
+  assert_equal(advance(" [L]"), h.text_width(" [L]"), "a leading space counts")
+  assert_equal(advance("ab") + screen.text_extents("cd"), screen.text_extents("abcd"),
+    "a text drawn advance px on reads as one string with it")
+end)
+
 -- #551: norns' font draws printable ASCII only (norns.ttf has no glyph for
 -- most accented letters), so a file name is drawn through printable
 test("printable keeps printable ASCII, writes accented letters plainly and anything else as ? (#551)", function()

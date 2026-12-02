@@ -132,6 +132,44 @@ test("the voice list follows a selection made without update_voice_list", functi
   assert_equal(rows[4].level, 15, "and bright")
 end)
 
+-- #1377: a norns measures the ink, so the name keeps a blank pixel after
+-- its ink and name_gap more before the source's ink, as a device draws them
+-- (the source right-aligned by its ink, stubs.text_left): every type, on
+-- every kind of source, with and without the modulation mark
+test("MAIN's name ends name_gap and a pixel before the source, as a norns draws them (#1377)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  local LAYOUT = S.lib.pages_main.LAYOUT
+  show_page("MAIN")
+  local sources = {S.constants.SOURCE_SYNTH, S.constants.SOURCE_SYNTH + 1,
+    S.constants.SOURCE_SYNTH + S.constants.NUM_BUFFERS + 1, S.constants.SOURCE_SYNTH + S.constants.NUM_BUFFERS + 2}
+  local checked = 0
+  for _, record in ipairs(S.lib.types.list()) do
+    params:set("v1_type", record.index)
+    for _, source_value in ipairs(sources) do
+      params:set("v1_source", source_value)
+      redraw()
+      local name, source, mark
+      for _, entry in ipairs(texts_on_row(context, LAYOUT.name_y)) do
+        if entry.x == LAYOUT.left then name = entry end
+        if entry.text == LAYOUT.modulated_mark then mark = entry end
+        if entry.x == LAYOUT.right and entry.align == "right" then source = entry end
+      end
+      local where = record.key .. " on " .. source.text
+      local last = mark or name
+      local ink_right = h.stubs.text_left(last) + h.stubs.ink_width(last.text) - 1
+      local source_ink_left = h.stubs.text_left(source)
+      assert_true(source_ink_left - ink_right - 1 >= LAYOUT.name_gap + 1,
+        where .. ": '" .. name.text .. "' ends " .. (source_ink_left - ink_right - 1) .. " px before '" .. source.text .. "'")
+      if mark then
+        assert_equal(mark.x, LAYOUT.left + h.stubs.ink_width(name.text) + LAYOUT.mark_gap, where .. ": the mark mark_gap px after the name")
+      end
+      checked = checked + 1
+    end
+  end
+  assert_true(checked >= 4 * 12, "every type on four sources: " .. checked)
+end)
+
 test("MAIN details show name, source, state and three fields", function()
   local context = load_strata(); finish_startup(context)
   params:set("v1_mod_source_1", 3)  -- MAIN no longer shows crossmod sources
@@ -816,9 +854,11 @@ test("MAIN marks a voice an engine LFO, scatter or a routing moves", function()
       for _, entry in ipairs(texts_on_row(context, 18)) do
         if entry.x == 127 and entry.align == "right" then source = entry end
       end
+      -- a box ends a blank column after its ink (#1377): two blank pixels
+      -- from the mark's ink to the source's
       local _, mark_right = text_span(mark)
       local source_left = text_span(source)
-      assert_true(mark_right + 2 <= source_left, where .. ": 2 px from the mark to the source (" .. mark_right
+      assert_true(source_left - (mark_right - 1) >= 2, where .. ": 2 px from the mark to the source (" .. mark_right
         .. " and " .. source_left .. ")")
       assert_screen_layout(context, where)
     end
@@ -1023,7 +1063,8 @@ test("a raising home destination leaves MAIN's other columns drawn", function()
   local ok, problem = pcall(function()
     context.printed = {}
     redraw()
-    assert_true(screen_shows(context, "RESONAT"), "the voice's name is drawn")
+    -- RESONATO without the mark (#1377: its ink ends a pixel before its room)
+    assert_true(screen_shows(context, "RESONAT") or screen_shows(context, "RESONATO"), "the voice's name is drawn")
     local label, value = field_texts(context, 1)
     assert_true(label ~= nil and value ~= nil, "the first field is drawn")
     assert_equal(#list_rows(context), 4, "the voice list is drawn")

@@ -1902,7 +1902,8 @@ test("SEQ names a step output that failed, until the next start", function()
   _G.print = real_print
   local one = status_text(context)
   assert_true(one:find("^%[a very long output") ~= nil and one:find(" off%]$") ~= nil, "named, cut to fit: " .. one)
-  assert_true(h.text_width(one) <= 128, "within the screen")
+  -- its ink, from x 0, ends on the screen (text_extents is the ink, #1377)
+  assert_true(screen.text_extents(one) <= 128, "within the screen")
   assert_screen_layout(context, "SEQ with a long output name")
   break_targets(S)
   _G.print = function() end
@@ -1911,7 +1912,7 @@ test("SEQ names a step output that failed, until the next start", function()
   local both = status_text(context)
   assert_true(both:find("^%[a very long output") ~= nil and both:find(" %+1 off%]$") ~= nil,
     "the first, cut to fit, and one more: " .. both)
-  assert_true(h.text_width(both) <= 128, "within the screen")
+  assert_true(screen.text_extents(both) <= 128, "within the screen")
   assert_screen_layout(context, "SEQ with two failed outputs")
   tap(2)
   assert_equal(status_text(context), both, "a stop keeps them shown")
@@ -1929,19 +1930,32 @@ end)
 test("a failed output's name is cut with no lone letter left", function()
   local context, S = started_on_seq()
   S.patterns[1][1] = 15
-  S.register_step_output({name = "an output with a very long name", play = function() error("boom") end})
+  -- "verry": a norns measures the ink (#1377), so the cut falls after the l
+  S.register_step_output({name = "an output with a verry long name", play = function() error("boom") end})
   local real_print = _G.print
   _G.print = function() end
   tap(2)
   context.clock.run_for(0.3)
   _G.print = real_print
-  assert_equal(status_text(context), "[an output with a very off]", "the cut 'l' of long dropped")
+  assert_equal(status_text(context), "[an output with a verry off]", "the cut 'l' of long dropped")
   assert_equal(S.lib.pages_seq.cut_name("abc defgh", h.text_width("abc d")), "abc", "a one-letter fragment goes")
   assert_equal(S.lib.pages_seq.cut_name("abc defgh", h.text_width("abc de")), "abc de", "two letters stay")
   assert_equal(S.lib.pages_seq.cut_name("abc a defgh", h.text_width("abc a ")), "abc a", "a whole one-letter word stays")
   assert_equal(S.lib.pages_seq.cut_name("abcdef", h.text_width("a")), "", "a name cut to one letter: nothing")
   assert_equal(S.lib.pages_seq.cut_name("abc", h.text_width("abc")), "abc", "a name that fits is whole")
   tap(2)
+  -- #1377: the line's ink ends on the screen at every cut, one failed
+  -- output or two (" +1" by its advance: its leading space has no ink)
+  local real_failed = S.lib.sequencer.failed_outputs
+  for length = 1, 40 do
+    local name = string.rep("W", math.floor(length / 4) + 12) .. ({"", "i", "(", "(i"})[length % 4 + 1]
+    for _, failed in ipairs({{name}, {name, "other"}}) do
+      S.lib.sequencer.failed_outputs = function() return failed end
+      local text = S.lib.pages_seq.status_text()
+      assert_true(screen.text_extents(text) <= 128, "'" .. text .. "' ends on the screen (" .. screen.text_extents(text) .. " px)")
+    end
+  end
+  S.lib.sequencer.failed_outputs = real_failed
 end)
 
 end

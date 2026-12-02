@@ -55,6 +55,17 @@ test("SETUP shows the MIDI device and status lines", function()
     "the name is cut")
   local _, right = h.text_span(midi_line)
   assert_true(right <= 124, "the row ends by x 124")
+  -- #1377: the prefix's trailing space counts, so every cut ends by x 124
+  -- whatever the name's length (W is 6 px, ( 3 and i 2, so the cut falls on each pixel)
+  for length = 1, 40 do
+    context.midi.plug(1, string.rep("W", math.floor(length / 4) + 10) .. ({"", "i", "(", "(i"})[length % 4 + 1])
+    next_frame(context)
+    for _, entry in ipairs(context.screen.texts) do
+      if entry.text:find("^midi 1: ") then midi_line = entry end
+    end
+    local _, cut_right = h.text_span(midi_line)
+    assert_true(cut_right <= 124, "a " .. length .. "-letter name ends by x 124: '" .. midi_line.text .. "' ends at " .. cut_right)
+  end
   enc(2, 60); redraw()  -- the status lines are below the fields
   assert_true(screen_shows(context, "grid: 0 connected"), "no grid")
   assert_true(not text_entry(context, "16x8"), "no sizes line without a grid")

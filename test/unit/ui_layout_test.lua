@@ -202,6 +202,7 @@ test("the render dump writes one file per page state", function()
     assert_true(well_formed_json(text), name .. " is well-formed JSON")
     assert_true(text:find('"page":"' .. page:upper() .. '"', 1, true), name .. " names its page")
     assert_true(text:find('"texts":[{', 1, true), name .. " holds the drawn texts")
+    assert_true(text:find('"left":', 1, true), name .. " gives its texts the column a norns starts them in (#1377)")
   end
   for page in pairs(pages) do assert_true(shown[page], "a render of " .. page) end
 end)

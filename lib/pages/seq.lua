@@ -261,10 +261,13 @@ return function(S)
         local before = #parts > 0 and (table.concat(parts, " ") .. " ") or ""
         local room = SEQ_PAGE.status_right - SEQ_PAGE.status_x - screen.text_extents(before .. "[ off]")
         local names = table.concat(failed, " ")
-        if short and screen.text_extents(names) > room then
-          -- the first name cut, and how many more there are
+        -- the names fit while their ink ends a pixel before room: "[" ..
+        -- names .. " off]" adds their blank column (#1377)
+        if short and screen.text_extents(names) >= room then
+          -- the first name cut, and how many more there are (by its
+          -- advance: its leading space has no ink)
           local more = #failed > 1 and (" +" .. (#failed - 1)) or ""
-          names = M.cut_name(failed[1], room - screen.text_extents(more)) .. more
+          names = M.cut_name(failed[1], room - S.lib.ui_text.advance(more)) .. more
         end
         parts[#parts + 1] = "[" .. names .. " off]"
       end

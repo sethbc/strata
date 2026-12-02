@@ -206,7 +206,8 @@ return function(S)
       else
         suffix, note = parsed and texts.not_moved or texts.unreadable, texts.left_note
       end
-      local room = SETUP_PAGE.value_right - screen.text_extents(suffix)
+      -- the suffix by its advance: its leading space has no ink (#1377)
+      local room = SETUP_PAGE.value_right - text.advance(suffix)
       local shown = text.fit_text(name, room):gsub("%s+$", "")  -- no space left at the cut
       table.insert(rows, {selectable = false, text = shown .. suffix})
       if note then
@@ -326,7 +327,8 @@ return function(S)
       local prefix = row.label .. " " .. port .. ": "
       local owner = S.lib.io_ports.owner(util.round(port))
       local name = owner and ("(" .. owner .. ")") or midi_device_name()
-      screen.text(prefix .. S.lib.ui_text.fit_text(name, value_right - screen.text_extents(prefix)))
+      -- the prefix by its advance: its trailing space has no ink (#1377)
+      screen.text(prefix .. S.lib.ui_text.fit_text(name, value_right - S.lib.ui_text.advance(prefix)))
     else
       screen.level(selected and 15 or 4)
       screen.text(row.label)
