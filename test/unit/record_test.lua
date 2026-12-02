@@ -801,6 +801,175 @@ test("a dub that runs to its length with no report settles after the fallback", 
   assert_equal(S.lib.buffers.status(3), "loaded"); assert_equal(buffers[3].name, "take 3")
 end)
 
+-- #1382: the engine starts a take only once a sync after the slot's
+-- zeroing answers (#1369), asking again with no overall limit, so on a
+-- server far behind a take with no delay can start after Lua's fallback
+-- (its length and fallback_seconds from the send) has settled the slot.
+-- Lua follows the late reports into the state the engine is in: the take
+-- records again, then settles on its audio. Each step checks what the slot
+-- holds, its clock, what BUFFER shows, the waveform and the record head
+local function late_take_state(context, slot)
+  local S = local_value("S")
+  redraw()
+  local state = S.lib.record.state(slot)
+  return {status = S.lib.buffers.status(slot), free = S.lib.buffers.is_free(slot),
+    phase = state and state.phase, clock = S.lib.record.clock_role(slot),
+    rec = h.screen_shows(context, "REC"), dub = h.screen_shows(context, "DUB"),
+    arm = h.screen_shows(context, "ARM"), head = S.lib.playheads.record_head(slot),
+    peaks = S.lib.waveforms.peaks(slot)}
+end
+
+test("a replace take that starts after its fallback is followed by its late reports (#1382)", function()
+  local context = load_strata(); finish_startup(context); h.show_page("BUFFER")
+  local S = local_value("S")
+  local buffers = S.buffers
+  local fallback = S.lib.buffers.BUFFER_SETTLE.fallback_seconds
+  local function report(slot, seconds)
+    context.polls.fire("bufferState", context.polls.buffer_state_value(slot, buffers[slot].loads_sent, seconds))
+  end
+  load_buffer(1, "/tmp/a.wav"); report(1, 4)
+  params:set("record_duration", 2)
+  record_buffer(1)
+  local number = buffers[1].records_sent
+  report(1, 0)                                      -- the engine emptied the slot; its sync waits
+  context.clock.run_for(2 + fallback + 0.1)         -- the take's timer, then its fallback
+  local state = late_take_state(context, 1)
+  assert_equal(state.status, "empty", "the fallback settled the slot from 0 s")
+  assert_equal(state.clock, nil); assert_equal(state.phase, nil)
+  -- the take starts now
+  context.polls.fire("recordState", record_state_value(number, 1, 1))
+  state = late_take_state(context, 1)
+  assert_equal(state.status, "recording", "Lua follows the engine: the slot records")
+  assert_true(not state.free, "and is not free")
+  assert_equal(state.phase, "recording"); assert_equal(state.clock, "take", "its timer runs again")
+  assert_true(state.rec, "BUFFER shows REC")
+  assert_equal(state.head, nil, "a replace take plays nothing: no record head")
+  assert_equal(state.peaks, nil, "and no waveform: the engine emptied the slot")
+  assert_true(not S.lib.samples.is_bound(1), "unbound while it records")
+  context.clock.run_for(2 + 0.05)
+  assert_equal(S.lib.buffers.status(1), "finishing", "its length later it finishes")
+  -- its length, then its ended report
+  report(1, 2)
+  context.polls.fire("recordState", record_state_value(number, 2, 1))
+  state = late_take_state(context, 1)
+  assert_equal(state.status, "loaded", "the slot shows the take's audio")
+  assert_equal(buffers[1].name, "take 1"); assert_equal(buffers[1].path, scratch_take_path(1))
+  assert_equal(buffers[1].seconds, 2)
+  assert_equal(state.clock, nil, "no clock left"); assert_equal(state.phase, nil, "no take left")
+  assert_true(not state.rec, "BUFFER no longer shows REC")
+  assert_true(S.lib.samples.is_bound(1), "bound to the take's settings")
+  assert_true(not S.lib.record.any_recording() and not S.lib.record.any_armed())
+  -- a later K3 records again
+  context.clear_engine_calls(); record_buffer(1)
+  assert_equal(#context.calls_named("recordBuffer"), 1, "K3 records again")
+end)
+
+test("a stopped take whose late start comes after its fallback finishes, then settles on its audio (#1382)", function()
+  local context = load_strata(); finish_startup(context); h.show_page("BUFFER")
+  local S = local_value("S")
+  local buffers = S.buffers
+  local fallback = S.lib.buffers.BUFFER_SETTLE.fallback_seconds
+  local function report(slot, seconds)
+    context.polls.fire("bufferState", context.polls.buffer_state_value(slot, buffers[slot].loads_sent, seconds))
+  end
+  params:set("record_duration", 4)
+  record_buffer(4); report(4, 0)
+  local number = buffers[4].records_sent
+  context.clock.run_for(1); record_buffer(4)        -- K3; no report comes
+  context.clock.run_for(fallback + 0.1)
+  assert_equal(S.lib.buffers.status(4), "empty", "the fallback settled it")
+  context.polls.fire("recordState", record_state_value(number, 1, 4))
+  local state = late_take_state(context, 4)
+  assert_equal(state.status, "finishing", "it was stopped: it finishes, with no new take timer")
+  assert_equal(state.clock, "fallback"); assert_true(state.rec, "BUFFER shows REC while it finishes")
+  report(4, 0.5)
+  context.polls.fire("recordState", record_state_value(number, 2, 4))
+  state = late_take_state(context, 4)
+  assert_equal(state.status, "loaded"); assert_equal(buffers[4].name, "take 4")
+  assert_equal(buffers[4].seconds, 0.5); assert_equal(state.clock, nil); assert_equal(state.phase, nil)
+end)
+
+test("a synced take that starts long after its send runs no fallback (#1382)", function()
+  local context = load_strata(); finish_startup(context); h.show_page("BUFFER")
+  local S = local_value("S")
+  local buffers = S.buffers
+  local fallback = S.lib.buffers.BUFFER_SETTLE.fallback_seconds
+  params:set("record_duration", 2); params:set("record_sync", 2)
+  record_buffer(2)
+  local number = buffers[2].records_sent
+  context.clock.run_for(2 + fallback + 30)          -- the engine's sync is still waiting
+  local state = late_take_state(context, 2)
+  assert_equal(state.status, "armed", "an armed take has no timer and no fallback")
+  assert_equal(state.clock, nil); assert_true(state.arm, "BUFFER shows ARM")
+  context.polls.fire("bufferState", context.polls.buffer_state_value(2, buffers[2].loads_sent, 0))
+  context.polls.fire("recordState", record_state_value(number, 1, 2))
+  state = late_take_state(context, 2)
+  assert_equal(state.status, "recording"); assert_equal(state.clock, "take"); assert_true(state.rec)
+  context.clock.run_for(2 + 0.05)
+  context.polls.fire("bufferState", context.polls.buffer_state_value(2, buffers[2].loads_sent, 2))
+  context.polls.fire("recordState", record_state_value(number, 2, 2))
+  state = late_take_state(context, 2)
+  assert_equal(state.status, "loaded"); assert_equal(buffers[2].name, "take 2")
+  assert_equal(buffers[2].path, scratch_take_path(2)); assert_equal(state.clock, nil)
+  assert_equal(state.phase, nil); assert_true(not state.rec)
+end)
+
+test("an overdub of an empty slot that starts after its fallback is followed by its late reports (#1382)", function()
+  local context = load_strata(); finish_startup(context); h.show_page("BUFFER")
+  local S = local_value("S")
+  local buffers = S.buffers
+  local fallback = S.lib.buffers.BUFFER_SETTLE.fallback_seconds
+  local function report(slot, seconds)
+    context.polls.fire("bufferState", context.polls.buffer_state_value(slot, buffers[slot].loads_sent, seconds))
+  end
+  params:set("record_feedback", 50); params:set("record_duration", 2)
+  record_buffer(3)                                  -- the engine zeroes the empty slot; its sync waits
+  local number = buffers[3].records_sent
+  context.clock.run_for(2 + fallback + 0.1)         -- the dub's length, then its fallback
+  local state = late_take_state(context, 3)
+  assert_true(not buffers[3].recording, "the fallback ended the dub")
+  assert_equal(state.clock, nil); assert_equal(state.phase, nil)
+  -- the dub starts now: its "recording" report, then its length (after its peaks file)
+  context.polls.fire("recordState", record_state_value(number, 1, 3))
+  state = late_take_state(context, 3)
+  assert_equal(state.status, "dub", "Lua follows the engine: the slot records")
+  assert_true(not state.free); assert_equal(state.phase, "recording")
+  assert_equal(state.clock, "take", "its length's timer runs again")
+  assert_true(state.dub, "BUFFER shows DUB")
+  assert_true(state.head ~= nil, "the record head moves")
+  report(3, 2)
+  assert_true(buffers[3].loaded, "loaded once it has a length")
+  context.polls.fire("recordState", record_state_value(number, 2, 3))
+  state = late_take_state(context, 3)
+  assert_equal(state.status, "loaded", "the slot shows the take's audio")
+  assert_equal(buffers[3].name, "take 3"); assert_equal(buffers[3].path, scratch_take_path(3))
+  assert_equal(buffers[3].seconds, 2)
+  assert_equal(state.clock, nil); assert_equal(state.phase, nil); assert_true(not state.dub)
+  assert_equal(state.head, nil, "no record head once it has ended")
+  assert_true(S.lib.samples.is_bound(3), "bound: it holds audio")
+end)
+
+test("a late report after a load, a clear or a new recording changes nothing (#1382)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  local buffers = S.buffers
+  local fallback = S.lib.buffers.BUFFER_SETTLE.fallback_seconds
+  params:set("record_duration", 2)
+  for slot = 1, 3 do
+    record_buffer(slot)
+    context.polls.fire("bufferState", context.polls.buffer_state_value(slot, buffers[slot].loads_sent, 0))
+  end
+  context.clock.run_for(2 + fallback + 0.1)
+  local numbers = {buffers[1].records_sent, buffers[2].records_sent, buffers[3].records_sent}
+  load_buffer(1, "/tmp/a.wav"); clear_buffer(2)
+  record_buffer(3); local newer = S.lib.record.state(3)
+  for slot = 1, 3 do context.polls.fire("recordState", record_state_value(numbers[slot], 1, slot)) end
+  assert_equal(S.lib.buffers.status(1), "loading", "the load stays the slot's")
+  assert_equal(S.lib.buffers.status(2), "empty", "the clear stays the slot's")
+  assert_equal(S.lib.record.state(3), newer, "the newer recording stays the slot's")
+  assert_equal(S.lib.record.state(1), nil); assert_equal(S.lib.record.state(2), nil)
+end)
+
 -- #870: the slot's one clock has a role, and a role's clock is not taken
 -- for another's: a take timer starts at the "recording" report whatever
 -- other clock the slot holds
