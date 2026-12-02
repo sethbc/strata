@@ -661,7 +661,10 @@ test("seven voices given an eight-key chord in one step send at most 7 x 9 list 
     "each counted in the budget's window")
   context.clear_engine_calls()
   before = S.lib.engine_sync.budget_state().sent
+  local window_seconds = S.constants.ENGINE_BUDGET.window_seconds
+  local window = math.floor(util.time() / window_seconds)
   lfo_step(context, S)
+  if math.floor(util.time() / window_seconds) ~= window then before = 0 end  -- the step's own window (#1391)
   sent = 0
   for voice = 1, NUM_VOICES do sent = sent + list_sends(context, voice) end
   assert_equal(sent, 0, "none at the next step")

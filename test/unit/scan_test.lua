@@ -37,6 +37,10 @@ local function lfo_step(context, count)
   for _ = 1, count or 1 do context.clock.advance_until(local_value("S").lfo_clock) end
 end
 
+-- One LFO step now, in the current budget window (#1391: the window is
+-- the gate's 0.02 s, shorter than a step)
+local function step_in_window() local_value("S").lib.lfos.step_now() end
+
 -- The values setGrainParam sent for name to engine voice engine_voice
 local function grain_values(context, engine_voice, name)
   local values = {}
@@ -223,7 +227,7 @@ test("a tempo move under a full budget waits for the next window", function()
   full_window(context, S)
   context.clear_engine_calls()
   params:set("clock_tempo", 90)
-  lfo_step(context)
+  step_in_window()
   assert_equal(#grain_values(context, 0, "bufScan"), 0, "the scan waits with the window full")
   assert_true(S.lib.engine_sync.budget_state().pending >= 1, "its value waits")
   assert_near(S.lib.engine_sync.engine_factor("v1_buf_scan"), 0.75, 1e-9, "the factor is set")
@@ -241,7 +245,7 @@ for _, disable in ipairs({false, true}) do
     full_window(context, S)
     context.clock.set_beat(clock.get_beats() + S.lib.scan.FOLLOW.bar_beats)
     context.clear_engine_calls()
-    lfo_step(context)
+    step_in_window()
     assert_true(S.lib.engine_sync.budget_state().pending > 0)
     assert_equal(#context.calls_named("syncScan"), 0)
     local phase = S.lib.playheads.phase(1)
@@ -265,7 +269,7 @@ test("a sync waiting for the budget is dropped when the voice restarts", functio
   full_window(context, S)
   context.clear_engine_calls()
   context.clock.set_beat(clock.get_beats() + S.lib.scan.FOLLOW.bar_beats)  -- the next step is a new bar
-  lfo_step(context)
+  step_in_window()
   assert_equal(#context.calls_named("syncScan"), 0, "the sync waits with the window full")
   assert_true(S.lib.engine_sync.budget_state().pending >= 1, "its value waits")
   toggle_voice(1); toggle_voice(1)

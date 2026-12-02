@@ -549,12 +549,13 @@ end
 test("a deferrable send past the window's budget waits with its newest value", function()
   local context, S = buffer_voice()
   local sync = S.lib.engine_sync
-  assert_equal(S.constants.ENGINE_BUDGET.messages_per_window, 150)
-  assert_equal(S.constants.ENGINE_BUDGET.window_seconds, 0.1)
+  -- since #1391 the gate's window, 30 of its 100 (1500 a second, as before)
+  assert_equal(S.constants.ENGINE_BUDGET.messages_per_window, 30)
+  assert_equal(S.constants.ENGINE_BUDGET.window_seconds, 0.02)
   mid_window(context)
   assert_equal(sync.budget_state().sent, 0, "a new window has spent nothing")
   spend_budget(S)
-  assert_equal(sync.budget_state().sent, 150, "every send counts")
+  assert_equal(sync.budget_state().sent, S.constants.ENGINE_BUDGET.messages_per_window, "every send counts")
   context.clear_engine_calls()
   sync.deferrable(function()
     send_param_to_engine("filter_freq", 1000)
@@ -636,7 +637,7 @@ test("a send outside deferrable is never deferred and drops the id's pending val
   assert_equal(#context.calls_named("setFilter"), 1, "past the budget a plain send still goes")
   assert_equal(context.calls_named("setFilter")[1].args[1], 500)
   assert_equal(sync.budget_state().pending, 0, "and the older waiting value is dropped")
-  assert_equal(sync.budget_state().sent, 151, "it counts")
+  assert_equal(sync.budget_state().sent, S.constants.ENGINE_BUDGET.messages_per_window + 1, "it counts")
   context.clock.run_for(0.2)
   assert_equal(#context.calls_named("setFilter"), 1, "the dropped value never goes")
   assert_equal(S.engine_budget_clock, nil, "and the flush clock ended at its own wake (#654)")
@@ -853,7 +854,10 @@ test("a Lua-run LFO on a stopped voice's param spends no budget; on a running vo
   params:set("strata_lfo1_phase", 50)
   context.clear_engine_calls()
   before = sync.budget_state().sent
+  local window = S.constants.ENGINE_BUDGET.window_seconds
+  local window_before = math.floor(util.time() / window)
   context.clock.advance_until(S.lfo_clock)
+  if math.floor(util.time() / window) ~= window_before then before = 0 end  -- the tick's own window
   assert_equal(sync.budget_state().sent, before + 1, "the running voice's LFO send counts one")
   density = grain_sends(context, 2, "grainDensity")
   assert_equal(#density, 1, "and reaches the engine")
@@ -880,7 +884,7 @@ test("a window full of a stopped voice's sends leaves room for a running voice's
   assert_equal(sync.budget_state().pending, 0, "nothing waits")
   assert_equal(S.engine_budget_clock, nil, "and no flush clock runs")
   assert_equal(#grain_sends(context, 2, "posSpread"), 0, "the stopped voice got nothing")
-  assert_near(sync.expected_value("v2_grain_spread"), 0.15, 1e-9, "its newest value is recorded")
+  assert_near(sync.expected_value("v2_grain_spread"), S.constants.ENGINE_BUDGET.messages_per_window / 1000, 1e-9, "its newest value is recorded")
 end)
 
 test("past the budget a stopped voice's send never waits, and its start plays the stored value (#642)", function()
@@ -894,7 +898,7 @@ test("past the budget a stopped voice's send never waits, and its start plays th
   sync.deferrable(function() send_param_to_engine("v2_grain_spread", 0.4) end)
   assert_equal(sync.budget_state().pending, 0, "it does not wait")
   assert_equal(S.engine_budget_clock, nil, "and starts no flush clock")
-  assert_equal(sync.budget_state().sent, 150, "nor counts")
+  assert_equal(sync.budget_state().sent, S.constants.ENGINE_BUDGET.messages_per_window, "nor counts")
   assert_equal(#context.engine_calls, 0, "nor reaches the engine")
   assert_equal(sync.expected_value("v2_grain_spread"), 0.4, "its value is recorded at once")
   toggle_voice(2)
@@ -971,21 +975,27 @@ test("an LFO on the master density at the budget's edge: seven running voices co
   params:set("strata_lfo1_rate", 0.003)
   params:set("strata_lfo1_phase", 0)
   params:set("strata_lfo1_depth", 50)
-  mid_window(context)
-  for _ = 1, 143 do send_param_to_engine("reverb_mix", 0.25) end
+  -- the fill made in the window the LFO's next tick falls in (ticks are
+  -- 1/48 s apart, longer than a window): from a tick, to that window's start
+  local size, window = S.constants.ENGINE_BUDGET.messages_per_window, S.constants.ENGINE_BUDGET.window_seconds
+  context.clock.advance_until(S.lfo_clock)
+  local next_tick = util.time() + 1 / 48
+  context.clock.run_for(math.floor(next_tick / window) * window - util.time() + 1e-4)
+  assert_true(util.time() < next_tick, "before the next tick")
+  for _ = 1, size - 7 do send_param_to_engine("reverb_mix", 0.25) end
   context.clear_engine_calls()
   params:set("strata_lfo1", 1)
   context.clock.advance_until(S.lfo_clock)
   assert_equal(density_sends(context), 7, "the LFO's send reaches all seven voices")
-  assert_equal(sync.budget_state().sent, 150, "and costs seven of the window")
+  assert_equal(sync.budget_state().sent, size, "and costs seven of the window")
   -- the next window: one fewer slot than voices, so a density send waits
-  context.set_time(util.time() + 0.1)
-  for _ = 1, 144 do send_param_to_engine("reverb_mix", 0.25) end
+  context.set_time(util.time() + window)
+  for _ = 1, size - 6 do send_param_to_engine("reverb_mix", 0.25) end
   context.clear_engine_calls()
   sync.deferrable(function() send_param_to_engine("master_density", 1.2) end)
   assert_equal(density_sends(context), 0, "six slots left for seven messages: it waits")
   assert_equal(sync.budget_state().pending, 1)
-  context.set_time(util.time() + 0.1)
+  context.set_time(util.time() + window)
   send_param_to_engine("reverb_mix", 0.3)
   assert_equal(density_sends(context), 7, "it goes first in the window after")
   assert_equal(sync.budget_state().sent, 8, "seven for the density, one for the reverb")
@@ -1001,6 +1011,7 @@ test("a send larger than the window goes at the next window's start; what waits 
   local sync = S.lib.engine_sync
   every_voice(S, true)
   local budget = S.constants.ENGINE_BUDGET
+  local size = budget.messages_per_window
   budget.messages_per_window = 5
   mid_window(context)
   for _ = 1, 5 do send_param_to_engine("reverb_mix", 0.25) end
@@ -1010,15 +1021,15 @@ test("a send larger than the window goes at the next window's start; what waits 
     send_param_to_engine("filter_freq", 1000)
   end)
   assert_equal(sync.budget_state().pending, 2, "both wait in a full window")
-  context.clock.run_for(0.1)
+  context.clock.run_for(budget.window_seconds)
   assert_equal(density_sends(context), 7, "the density goes at the next window's start")
   assert_equal(#context.calls_named("setFilter"), 0, "the filter waits behind it")
   assert_equal(sync.budget_state().sent, 7, "the density took the whole window")
-  context.clock.run_for(0.1)
+  context.clock.run_for(budget.window_seconds)
   assert_equal(#context.calls_named("setFilter"), 1, "and goes in the window after")
   assert_equal(sync.budget_state().pending, 0, "nothing waits")
   assert_equal(S.engine_budget_clock, nil, "and the flush clock has ended")
-  budget.messages_per_window = 150
+  budget.messages_per_window = size
 end)
 
 test("with no voice running a master density send counts nothing and never waits (#645)", function()
@@ -1032,7 +1043,7 @@ test("with no voice running a master density send counts nothing and never waits
   spend_budget(S)
   sync.deferrable(function() send_param_to_engine("master_density", 1.2) end)
   assert_equal(sync.budget_state().pending, 0, "past the budget it does not wait")
-  assert_equal(sync.budget_state().sent, 150)
+  assert_equal(sync.budget_state().sent, S.constants.ENGINE_BUDGET.messages_per_window)
   assert_equal(density_sends(context), 0, "and nothing reached the engine")
   assert_equal(engine_param_value("master_density"), 1.2, "its value is recorded, for the next start")
 end)
@@ -1055,7 +1066,7 @@ test("a param with no engine sender counts nothing and never waits (#646)", func
   sync.deferrable(function() send_param_to_engine(id, value) end)
   assert_equal(sync.budget_state().pending, 0, "past the budget it does not wait")
   assert_equal(S.engine_budget_clock, nil, "and starts no flush clock")
-  assert_equal(sync.budget_state().sent, 150, "nor counts")
+  assert_equal(sync.budget_state().sent, S.constants.ENGINE_BUDGET.messages_per_window, "nor counts")
   assert_equal(#context.engine_calls, 0, "nor calls the engine")
   assert_equal(sync.expected_value(id), value, "its value is recorded")
   assert_true(not sync.reaches_engine(id), "the round robin gives it no slot")
@@ -1074,8 +1085,9 @@ test("a sender that is not the engine's is delivered, counts nothing and takes n
   sync.deferrable(function()
     for index = 1, S.constants.ENGINE_BUDGET.messages_per_window do send_param_to_engine("not_engine_probe", index) end
   end)
-  assert_equal(#got, 150, "every send was delivered, none waited")
-  assert_equal(got[150], 150, "with its value")
+  local size = S.constants.ENGINE_BUDGET.messages_per_window
+  assert_equal(#got, size, "every send was delivered, none waited")
+  assert_equal(got[size], size, "with its value")
   assert_equal(sync.budget_state().sent, 0, "none counted")
   assert_equal(sync.budget_state().pending, 0)
   assert_true(not sync.reaches_engine("not_engine_probe"), "the round robin gives it no slot")
@@ -1084,7 +1096,7 @@ test("a sender that is not the engine's is delivered, counts nothing and takes n
   assert_equal(sync.budget_state().pending, 0, "an engine send after them is not deferred")
   assert_equal(sync.budget_state().sent, 1)
   assert_true(#context.engine_calls > 0, "and reached the engine")
-  assert_equal(sync.expected_value("not_engine_probe"), 150, "its value is recorded")
+  assert_equal(sync.expected_value("not_engine_probe"), size, "its value is recorded")
 end)
 
 -- #1302: every stored value that changed is told to the scan
@@ -1103,6 +1115,47 @@ test("a delivered send and record_as_sent each tell the scan of a stored value t
   assert_equal(table.concat(told, " "), "v1_buf_scan v1_loop_length", "each change told once")
 end)
 
+-- #1391's finding 4: the budget's window is the gate's, and a window's
+-- deferrable sends leave the gate's window room for a step's hits
+test("an LFO-sized deferrable burst leaves the gate's window room: a step's hits go at once, before and after the flush (#1391)", function()
+  local context = load_strata({paced_engine = true}); finish_startup(context)
+  local S = local_value("S")
+  S.drift_metro:stop()
+  local budget, gate = S.constants.ENGINE_BUDGET, S.constants.ENGINE_GATE
+  assert_equal(budget.window_seconds, gate.window_seconds, "the budget counts the gate's windows")
+  assert_true(gate.commands_per_window - budget.messages_per_window >= gate.hit_room,
+    "room left for a step's hits: " .. gate.hit_room)
+  for v = 1, S.constants.NUM_VOICES do if not S.voices[v].active then toggle_voice(v) end end
+  context.clock.run_for(0.5)
+  local ids = {}
+  for v = 1, S.constants.NUM_VOICES do
+    for _, key in ipairs({"grain_size", "grain_density", "grain_pitch", "amp"}) do
+      for _ = 1, 4 do ids[#ids + 1] = "v" .. v .. "_" .. key end
+    end
+  end
+  local function burst()
+    S.lib.engine_sync.deferrable(function()
+      for _, id in ipairs(ids) do
+        send_param_to_engine(id, params:get(id))
+      end
+    end)
+  end
+  local function hits_go_at_once(label)
+    context.clear_engine_calls()
+    for v = 1, S.constants.NUM_VOICES do S.lib.engine_sync.retrigger(v, 1, "step") end
+    assert_equal(S.lib.engine_gate.waiting(), 0, label .. ": nothing waits in the gate")
+    assert_equal(#context.calls_named("retrigger"), S.constants.NUM_VOICES, label .. ": every hit on the wire")
+  end
+  mid_window(context)
+  burst()
+  hits_go_at_once("after the burst")
+  -- the next window: the budget's flush, then the hits
+  local window = budget.window_seconds
+  context.clock.run_for((math.floor(util.time() / window) + 1) * window - util.time() + 0.001)
+  burst()
+  hits_go_at_once("after the flush")
+end)
+
 -- #649: the budget's exception, and #1391's gate. A discrete switch (a
 -- recall's, a transition's end, a morph crossing) is never counted or
 -- deferred by the budget, even inside deferrable with the window full; a
@@ -1110,8 +1163,8 @@ end)
 -- command goes through the engine gate: the switch waits there behind
 -- what was sent before it, whole and in recall order, and lands within
 -- the gate's bound: one window_seconds per commands_per_window commands
--- waiting ahead of it and in it (here the budget's 150 sends fill one gate
--- window and half the next, so the switch lands within a few windows)
+-- waiting ahead of it and in it (here 250 commands sent straight to the
+-- engine fill the gate's next windows)
 test("a morph crossing at a full window: its discrete switch goes through the gate in order, uncounted, within the bound; its continuous value waits (#649, #1391)", function()
   local context = load_strata({paced_engine = true}); finish_startup(context)
   local S = local_value("S")
@@ -1131,16 +1184,16 @@ test("a morph crossing at a full window: its discrete switch goes through the ga
   params:set("morph", 0.4); context.clock.run_for(0.5)   -- at scene 1's corner
   mid_window(context)
   spend_budget(S)
+  for _ = 1, 250 do engine.setMasterDrift(params:get("drift_amount")) end   -- the gate's next windows full
   context.clear_engine_calls()
   params:set("morph", 0.6)
-  context.clock.run_for(0.01)   -- the crossing's apply, in the same budget window
-  assert_equal(sync.budget_state().sent, 150, "none of it counted: the budget's window is where it was")
+  context.clock.run_for(0.005)   -- the crossing's apply, in the same budget window
+  assert_equal(sync.budget_state().sent, S.constants.ENGINE_BUDGET.messages_per_window, "none of it counted: the budget's window is where it was")
   assert_equal(sync.budget_state().pending, 1, "the crossing's continuous value waits in the budget")
   local gate = S.constants.ENGINE_GATE
   local behind = S.lib.engine_gate.waiting()
-  assert_true(behind > 0, "the switch waits in the gate behind the budget's sends")
+  assert_true(behind > 0, "the switch waits in the gate behind what was sent before it")
   local bound = math.ceil(behind / gate.commands_per_window + 1) * gate.window_seconds
-  assert_true(bound < 0.1, "a bound under the budget's window: " .. bound .. " s")
   context.clock.run_for(bound)
   assert_equal(S.lib.engine_gate.waiting(), 0, "all of it landed within the bound")
   local function index_of(name, second)
@@ -1584,23 +1637,24 @@ test("count_sends enters direct sends in the budget's window", function()
   mid_window(context)
   assert_equal(sync.budget_state().sent, 0, "a new window has spent nothing")
   context.clear_engine_calls()
-  sync.count_sends(149)
+  local size = S.constants.ENGINE_BUDGET.messages_per_window
+  sync.count_sends(size - 1)
   assert_equal(#context.engine_calls, 0, "counting sends nothing")
-  assert_equal(sync.budget_state().sent, 149, "the window holds them")
+  assert_equal(sync.budget_state().sent, size - 1, "the window holds them")
   sync.deferrable(function() send_param_to_engine("filter_freq", 1000) end)
   assert_equal(#context.calls_named("setFilter"), 1, "one deferrable send still fits the window")
-  assert_equal(sync.budget_state().sent, 150)
+  assert_equal(sync.budget_state().sent, size)
   sync.deferrable(function() send_param_to_engine("filter_freq", 2000) end)
   assert_equal(#context.calls_named("setFilter"), 1, "the next waits")
   assert_equal(sync.budget_state().pending, 1, "its value waits")
   sync.count_sends(0)
-  assert_equal(sync.budget_state().sent, 150, "count_sends(0) changes nothing")
+  assert_equal(sync.budget_state().sent, size, "count_sends(0) changes nothing")
   assert_equal(sync.budget_state().pending, 1)
   for _, bad in ipairs({ -1, 1.5, "2", math.huge, 0 / 0 }) do
     assert_true(not pcall(sync.count_sends, bad), "count_sends(" .. tostring(bad) .. ") raises")
   end
   assert_true(not pcall(sync.count_sends), "count_sends() raises")
-  assert_equal(sync.budget_state().sent, 150, "nothing refused counts")
+  assert_equal(sync.budget_state().sent, size, "nothing refused counts")
   -- the next window: the waiting value goes first, then a count starts from it
   context.clock.run_for(0.1)
   assert_equal(sync.budget_state().pending, 0, "the waiting value went")
@@ -1608,8 +1662,8 @@ test("count_sends enters direct sends in the budget's window", function()
   sync.count_sends(3)
   assert_equal(sync.budget_state().sent, 3, "a count in a new window starts from 0")
   -- a count past the window never defers: it goes over, and the deferrable sends wait
-  sync.count_sends(200)
-  assert_equal(sync.budget_state().sent, 203)
+  sync.count_sends(size + 50)
+  assert_equal(sync.budget_state().sent, size + 53)
   context.clear_engine_calls()
   sync.deferrable(function() send_param_to_engine("filter_freq", 3000) end)
   assert_equal(#context.calls_named("setFilter"), 0, "a full window defers the next deferrable send")

@@ -1413,7 +1413,8 @@ test("swept across the crossing on every apply, the morph switches at most once 
   assert_true(#context.calls_named("voiceOff") <= 3 * voices, "and 3 stops")
   local messages = #context.engine_calls
   assert_true(messages <= 4 * start_size + 3 * voices, "at most 4 starts and 3 stops' messages: " .. messages)
-  assert_true(messages / 2 < S.constants.ENGINE_BUDGET.messages_per_window * 10,
+  local budget = S.constants.ENGINE_BUDGET
+  assert_true(messages / 2 < budget.messages_per_window / budget.window_seconds,
     "under the budget's 1500 a second: " .. messages / 2)
 end)
 

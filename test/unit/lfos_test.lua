@@ -2185,9 +2185,10 @@ test("a Lua-run LFO is compared with the value waiting in the send budget, not t
   -- fill the window's budget with counted sends of another param
   for _ = 1, budget.messages_per_window do S.lib.engine_sync.send_engine_value("reverb_size", 0.5) end
   context.clear_engine_calls()
-  params:set(lfo_id(1, "phase"), 0); lfo_step(context)
+  -- each step now, in the window (#1391: the gate's 0.02 s, shorter than a step)
+  params:set(lfo_id(1, "phase"), 0); S.lib.lfos.step_now()
   assert_equal(S.lib.engine_sync.budget_state().pending, 1, "the high value waits")
-  params:set(lfo_id(1, "phase"), 50); lfo_step(context)   -- back to the delivered value
+  params:set(lfo_id(1, "phase"), 50); S.lib.lfos.step_now()   -- back to the delivered value
   context.clock.run_for(budget.window_seconds * 2)
   for _, call in ipairs(context.calls_named("setReverb")) do
     assert_true(math.abs(call.args[1] - high) > 0.01, "the engine never gets the stale high value (" .. call.args[1] .. ")")

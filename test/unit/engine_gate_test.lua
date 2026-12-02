@@ -510,6 +510,114 @@ test("a lost scale or note pool is resent (#1391)", function()
   assert_true(last_named(context, "setNotePool") ~= nil, "the pool with the rest")
 end)
 
+-- #1391's finding 3: a seven-voice recall and a transition's end, paced.
+-- The same scenes run twice: once with the gate open (the order Lua sends
+-- in) and once at the gate's own window; the wire's order must be the
+-- order sent, the burst must wait in the gate, and all of it must land
+-- within ceil(n / commands_per_window + 1) windows of n commands
+
+-- Scene 2: all seven voices running, voice v on buffer v; scene 1 (the
+-- state): all stopped on their synth. Returns context, S
+local function seven_voice_scenes(paced)
+  local context = load_strata(paced and {paced_engine = true} or nil); finish_startup(context)
+  local S = local_value("S")
+  S.drift_metro:stop()
+  local synth = S.constants.SOURCE_SYNTH
+  for v = 1, S.constants.NUM_VOICES do
+    params:set("v" .. v .. "_source", synth + v)
+    if not S.voices[v].active then toggle_voice(v) end
+  end
+  capture_scene(2)
+  for v = 1, S.constants.NUM_VOICES do
+    toggle_voice(v)
+    params:set("v" .. v .. "_source", synth)
+  end
+  capture_scene(1)
+  context.clock.run_for(2)
+  context.engine_answers_checks = true
+  context.clock.run_for(2)
+  return context, S
+end
+
+-- The calls since index first, checks left out, one line each
+local function call_lines(context, first)
+  local lines = {}
+  for index = first or 1, #context.engine_calls do
+    local call = context.engine_calls[index]
+    if call.name ~= "checkCommands" then
+      local parts = {}
+      for k, value in ipairs(call.args) do parts[k] = tostring(value) end
+      lines[#lines + 1] = call.name .. "(" .. table.concat(parts, ", ") .. ")"
+    end
+  end
+  return lines
+end
+
+local function same_order(sent, wire, label)
+  assert_true(#wire >= #sent, label .. ": every command on the wire (" .. #wire .. " of " .. #sent .. ")")
+  for index = 1, #sent do
+    if sent[index] ~= wire[index] then
+      h.fail(label .. ": command " .. index .. " was " .. tostring(wire[index]) .. ", sent as " .. sent[index])
+    end
+  end
+end
+
+test("a seven-voice recall, paced: in recall order, waiting in the gate, landed within its bound (#1391)", function()
+  local open_context = seven_voice_scenes(false)
+  open_context.clear_engine_calls()
+  recall_scene(2, 0)
+  local sent = call_lines(open_context)
+  local n = #sent
+  local context, S = seven_voice_scenes(true)
+  local gate = S.constants.ENGINE_GATE
+  assert_true(n > 2 * gate.commands_per_window, "a burst of several windows: " .. n .. " commands")
+  context.clear_engine_calls()
+  recall_scene(2, 0)
+  assert_true(S.lib.engine_gate.waiting() > 0, "the recall waits in the gate: " .. S.lib.engine_gate.waiting())
+  context.clock.run_for(math.ceil(n / gate.commands_per_window + 1) * gate.window_seconds)
+  assert_equal(S.lib.engine_gate.waiting(), 0, "all landed within ceil(n / 100 + 1) windows")
+  same_order(sent, call_lines(context), "the recall")
+  for v = 1, S.constants.NUM_VOICES do assert_true(S.voices[v].active, "voice " .. v .. " runs") end
+end)
+
+-- Run a transition from scene 1 to scene 2 (1 s) to the step its end
+-- lands in; returns the index of the first call that step made
+local function to_transition_end(context, S)
+  recall_scene(2, 1)
+  assert_true(S.scene_transition_active, "a transition runs")
+  local step, first = 0.005, nil
+  for _ = 1, 400 do
+    first = #context.engine_calls + 1
+    context.clock.run_for(step)
+    if not S.scene_transition_active then return first end
+  end
+  h.fail("the transition never ended")
+end
+
+test("a transition's end, paced: its switches in order, waiting in the gate, landed within their bound (#1391)", function()
+  local open_context, open_S = seven_voice_scenes(false)
+  local open_first = to_transition_end(open_context, open_S)
+  local sent = call_lines(open_context, open_first)
+  local n = #sent
+  local context, S = seven_voice_scenes(true)
+  local gate = S.constants.ENGINE_GATE
+  assert_true(n > gate.commands_per_window, "the end's switches are a burst: " .. n .. " commands")
+  local first = to_transition_end(context, S)
+  assert_true(S.lib.engine_gate.waiting() > 0, "the end waits in the gate: " .. S.lib.engine_gate.waiting())
+  context.clock.run_for(math.ceil(n / gate.commands_per_window + 1) * gate.window_seconds)
+  assert_equal(S.lib.engine_gate.waiting(), 0, "all landed within ceil(n / 100 + 1) windows")
+  local wire = call_lines(context, first)
+  -- the wire from the end's step on holds what waited before it too: find
+  -- the end's first command, then the rest in order
+  local start
+  for index = 1, #wire do if wire[index] == sent[1] then start = index; break end end
+  assert_true(start ~= nil, "the end's first command reached the wire")
+  local from_start = {}
+  for index = start, #wire do from_start[#from_start + 1] = wire[index] end
+  same_order(sent, from_start, "the transition's end")
+  for v = 1, S.constants.NUM_VOICES do assert_true(S.voices[v].active, "voice " .. v .. " runs") end
+end)
+
 test("cleanup drops what waits and stops the gate's clocks (#1391)", function()
   local context, S, gate = gate_state()
   mid_window(context, S)

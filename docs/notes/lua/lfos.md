@@ -144,6 +144,7 @@ A key is a param id (a Lua destination's, shared by the LFOs, the matrix and the
 - `SCENE_FIELDS` and `transition_stops`;
 - the modulation sources `lfo1`..`lfo6`;
 - the start step `lfo_clock`, the cleanup step `lfos` and the invariant `lfo clock`.
+- `step_now()`, for tests: one step of every LFO and the hooks now, as the clock's (#1391: the send budget's window is the engine gate's 0.02 s, shorter than a step, so a test that needs two steps in one window runs the second here).
 
 Elsewhere:
 - The LFO page is `lib/pages/lfo.lua` (`docs/notes/lua/pages/lfo.md`), the arc's LFO rings `lib/arc/lfo.lua` (`docs/notes/lua/arc-pages.md`).
