@@ -55,7 +55,7 @@ The engine's rows of a recording (`docs/notes/engine/record.md`, The state table
 | `empty, adoptable` | `load_buffer` | `loading` | `loadBuffer`; the overview forgotten |
 | `empty, adoptable` | `clear_buffer` | `empty` | `clearBuffer`; the tracked loads forgotten; unbound |
 | `empty, adoptable` | `record_buffer` | `recording` | a replace take, sent at once: unbound, its timer runs, the tracked loads forgotten |
-| `empty, adoptable` | `recordState recording` | `empty, adoptable` | ignored: the take has settled |
+| `empty, adoptable` | `recordState recording` | `recording` | a late start, followed (#1395) |
 | `empty, adoptable` | `recordState ended` | `empty, adoptable` | ignored: the take has settled |
 | `empty, adoptable` | `recordState canceled` | `empty, adoptable` | ignored: the take has settled (a K3 before its arming reply, settled by a 0 s report or its fallback before the cancel arrived) |
 | `empty, adoptable` | `bufferState audio` | `loaded` | the late take is adopted: `take <n>`, bound |
@@ -304,7 +304,7 @@ The engine's rows of a recording (`docs/notes/engine/record.md`, The state table
 | `finishing, recorded` | `load_buffer` | `loading` | the take and its fallback end; `loadBuffer` |
 | `finishing, recorded` | `clear_buffer` | `empty` | `clearBuffer`: the take ends (engine row 13); unbound |
 | `finishing, recorded` | `record_buffer` | `finishing, recorded` | ignored while it waits for the engine |
-| `finishing, recorded` | `recordState recording` | `finishing, recorded` | a late start report: nothing more runs |
+| `finishing, recorded` | `recordState recording` | `recording` | a late start: it records again (#1395) |
 | `finishing, recorded` | `recordState ended` | `finishing, recorded` | with no length known yet, nothing settles |
 | `finishing, recorded` | `recordState canceled` | `empty, kept state awaited` | the stop found it not yet started (engine rows 6, 7): empty, keeping what it replaced |
 | `finishing, recorded` | `bufferState audio` | `loaded` | the take's length: settled, `take <n>` on the scratch path, bound |

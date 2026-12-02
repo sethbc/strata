@@ -701,7 +701,7 @@ local ROWS = {
   {"finishing, recorded", "load_buffer", "loading"},
   {"finishing, recorded", "clear_buffer", "empty"},
   {"finishing, recorded", "record_buffer", "finishing, recorded"},
-  {"finishing, recorded", "recordState recording", "finishing, recorded"},
+  {"finishing, recorded", "recordState recording", "recording"},
   {"finishing, recorded", "recordState ended", "finishing, recorded"},
   {"finishing, recorded", "recordState canceled", "empty, kept state awaited", check = function()
     no_clock(); assert_equal(buffer().kept_state.name, "empty", "it keeps the empty slot it replaced")
@@ -772,7 +772,8 @@ for _, state in ipairs({"empty", "loading", "loading, no load tracked", "loading
     "loading, restoring, no load tracked, audio known", "loaded", "unsettled"}) do
   late_reports(ROWS, state)
 end
-late_reports(ROWS, "empty, adoptable", {"recordState recording", "recordState ended", "recordState canceled"})
+late_reports(ROWS, "empty, adoptable", {"recordState ended", "recordState canceled"})
+ROWS[#ROWS + 1] = {"empty, adoptable", "recordState recording", "recording"}
 
 -- The cells that cannot happen, each with its reason
 local IMPOSSIBLE = {}

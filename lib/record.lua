@@ -22,9 +22,11 @@ return function(S)
   local slot_clocks = {}
   -- per slot, while a take records: what S.lib.record.state reports
   local takes = {}
-  -- per slot: a take its fallback settled with no report from the engine,
-  -- kept until a load, a clear, a new recording or cleanup, so a late
-  -- "recording" report of it is followed (#1382, follow_late_start)
+  -- per slot: the take that last ended with no report of its start or end
+  -- from the engine (a replace take's end_take, a dub's fallback), kept
+  -- until a new recording or cleanup, so a late "recording" report of it
+  -- is followed while the slot still shows what that take left
+  -- (#1382, #1395, follow_late_start)
   local settled_takes = {}
   -- per slot: the clock's tempo at the start of its newest recording made
   -- with record_sync on (3.7: the take's tempo once it ends), else nil
@@ -59,8 +61,12 @@ return function(S)
   -- 3.9 a superseded take's stayed, hidden only by M.state's gate)
   function M.end_take(slot)
     M.cancel_timer(slot)
+    local take = takes[slot]
     takes[slot] = nil
-    settled_takes[slot] = nil
+    -- a replace take, whatever ended it: follow_late_start follows it
+    -- only while the slot is settled empty from it (a settle by the
+    -- fallback or a 0 s report, #1395), never after a load or a clear
+    settled_takes[slot] = (take and take.kind == "take") and take or nil
   end
 
   -- Run the slot's clock in `role`: the one it held ends first; `seconds`
@@ -117,9 +123,7 @@ return function(S)
         S.lib.scan.slot_length_changed(slot)  -- #1336
         S.lib.buffers.settle_kept_state(slot)
       else
-        settle_buffer_slot(slot)
-        -- (after the settle, whose end_take forgets any older one)
-        settled_takes[slot] = take
+        settle_buffer_slot(slot)  -- (its end_take keeps the take, #1395)
       end
       S.lib.buffers.display_changed()
     end)
@@ -295,11 +299,15 @@ return function(S)
     end)
   end
 
-  -- A "recording" report of a take its fallback settled (#1382): since
+  -- A "recording" report of a take that has settled (#1382, #1395): since
   -- #1369 the engine starts a take only once a sync after the slot's
   -- zeroing answers, with no overall limit, so on a server far behind a
-  -- take with no delay can start after its fallback (its length and
-  -- BUFFER_SETTLE.fallback_seconds from the send) has settled the slot.
+  -- take with no delay can start after Lua has settled the slot: a
+  -- replace take by its fallback (its length and
+  -- BUFFER_SETTLE.fallback_seconds from the send) or by a 0 s report once
+  -- its length has run out, a dub by its fallback. It is followed while
+  -- the slot shows what that take left (take_number; a replace take's
+  -- slot settled empty from it): a load or a clear since leaves it.
   -- The engine records real audio, so Lua follows it rather than refusing
   -- it: the take is the slot's again, recording (a replace take's slot
   -- empty, as the engine's is; a dub's with no path until its "ended"),
@@ -309,7 +317,9 @@ return function(S)
   local function follow_late_start(slot, number)
     local take = settled_takes[slot]
     local buffer = S.buffers[slot]
-    if not take or take.number ~= number or number ~= buffer.records_sent or buffer.recording then return nil end
+    if not take or take.number ~= number or number ~= buffer.records_sent or buffer.recording
+      or buffer.take_number ~= number then return nil end
+    if take.kind == "take" and buffer.settled_empty ~= "take" then return nil end
     settled_takes[slot] = nil
     takes[slot] = take
     buffer.recording = true
@@ -496,15 +506,19 @@ return function(S)
       take.phase = "recording"
       take.started_at = util.time()
       take_started(slot, take)
-      -- the timer of a take, or of a dub with a length (#904), unless one
-      -- runs or the recording has ended (finishing, or a dub's fallback):
-      -- whatever else the slot's clock is (#870)
+      -- the report is the take's start (#1395): the timer of a take, or of
+      -- a dub with a length (#904), runs its length from here, replacing
+      -- whatever the slot's clock was (#870: a notice, the timer from the
+      -- send, or the fallback that timer started), and a replace take
+      -- that had finished records again. A take K3 stopped keeps its
+      -- fallback, or gets one when its fallback had settled it (#1382)
       local role = M.clock_role(slot)
-      if take.stopped and role == nil then
-        -- a take K3 stopped that its fallback had settled (#1382)
-        if take.kind == "take" then finish_buffer_take(slot) else start_playable_fallback(slot, take) end
-      elseif (take.kind == "take" or not take.loop) and role ~= "take" and role ~= "fallback"
-        and not buffer.finishing then
+      if take.stopped then
+        if role == nil then
+          if take.kind == "take" then finish_buffer_take(slot) else start_playable_fallback(slot, take) end
+        end
+      elseif take.kind == "take" or not take.loop then
+        buffer.finishing, buffer.confirm_since = false, nil
         start_take_timer(slot, take.seconds)
       end
     elseif state_code == STATE_ENDED then
