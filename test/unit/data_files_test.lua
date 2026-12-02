@@ -644,6 +644,32 @@ test("a stop at any step of a give-way keeps the live file and every backup but 
   end
 end)
 
+-- #1385 fix round 1, finding 3: a read that fails is never a match, so a
+-- backup is never dropped as a copy when its bytes could not be read
+test("two backups whose reads fail are no copies (#1385)", function()
+  local context = load_strata()
+  local data_files = local_value("S").lib.data_files
+  local path = context.data_dir .. "reads.data"
+  fill_nine(path, { [4] = "abcd 4", [7] = "wxyz 7" })  -- the same size, other bytes
+  write_text(path, "live")
+  local real_open = io.open
+  io.open = function(name, mode)
+    local file, problem = real_open(name, mode)
+    if not file or (name ~= backup_of(path, 4) and name ~= backup_of(path, 7)) then return file, problem end
+    return setmetatable({
+      read = function(_, count)
+        if count == 1 then return file:read(1) end
+        return nil, "Input/output error", 5
+      end,
+    }, { __index = function(_, key) return function(_, ...) return file[key](file, ...) end end })
+  end
+  local ok, moved, _, gave_way = pcall(data_files.set_aside, path, ".bak", true)
+  io.open = real_open
+  assert_true(ok, tostring(moved))
+  assert_equal(gave_way.reason, "oldest", "no copy found"); assert_equal(gave_way.name, backup_of(path, 1))
+  assert_true(nine_texts(path):find("abcd 4", 1, true) ~= nil, "the backup whose read failed is kept")
+end)
+
 test("a give-way whose move of the file fails leaves all nine and the file as they were (#1385)", function()
   local context = load_strata()
   local data_files = local_value("S").lib.data_files

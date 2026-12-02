@@ -524,15 +524,26 @@ return function(S)
   end
 
   -- Whether two readable files hold the same bytes: the sizes first, then
-  -- the bytes in chunks, so no whole file is held
+  -- the bytes in chunks, so no whole file is held. A read that fails, or
+  -- bytes that do not add up to the size, is no match (fix round 1)
   local COMPARE_CHUNK_BYTES = 64 * 1024
   local function same_bytes(first_name, second_name)
     local first, second = io.open(first_name, "rb"), io.open(second_name, "rb")
-    local same = first ~= nil and second ~= nil and first:seek("end") == second:seek("end")
+    local size = first and first:seek("end")
+    local same = first ~= nil and second ~= nil and type(size) == "number" and size == second:seek("end")
       and first:seek("set", 0) == 0 and second:seek("set", 0) == 0
+    local counted = 0
     while same do
-      local a, b = first:read(COMPARE_CHUNK_BYTES), second:read(COMPARE_CHUNK_BYTES)
-      if a ~= b then same = false elseif a == nil then break end
+      local a, a_problem = first:read(COMPARE_CHUNK_BYTES)
+      local b, b_problem = second:read(COMPARE_CHUNK_BYTES)
+      if a_problem or b_problem or a ~= b then
+        same = false
+      elseif a == nil then
+        same = counted == size
+        break
+      else
+        counted = counted + #a
+      end
     end
     if first then first:close() end
     if second then second:close() end
