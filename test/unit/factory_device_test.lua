@@ -58,6 +58,7 @@ local function fake_device(opts)
   opts = opts or {}
   devices = devices + 1
   local root = data_root .. "device-" .. devices
+  local user = opts.user or "we"  -- the device user the fakes answer to ($STRATA_NORNS_USER, default we)
   local home, bin, log = root .. "/home", root .. "/bin", root .. "/log.txt"
   mkdir(home); mkdir(bin)
   write_text(log, "")
@@ -66,7 +67,7 @@ local function fake_device(opts)
   local ssh = { "#!/bin/sh", logged[1],
     "destination=''; command=''",
     "for a in \"$@\"; do destination=$command; command=$a; done",
-    "[ \"$destination\" = " .. shell_quote("we@" .. HOST) .. " ] || { echo 'fake ssh: not the test device' >&2; exit 97; }",
+    "[ \"$destination\" = " .. shell_quote(user .. "@" .. HOST) .. " ] || { echo 'fake ssh: not the test device' >&2; exit 97; }",
     "[ -f " .. shell_quote(root .. "/ssh-fails") .. " ] && { echo 'fake ssh: connection refused' >&2; exit 255; }",
     -- a connection that drops for the commands holding root/ssh-fails-on's text
     "[ -f " .. shell_quote(root .. "/ssh-fails-on") .. " ] && case $command in *\"$(cat " .. shell_quote(root .. "/ssh-fails-on")
@@ -84,7 +85,7 @@ local function fake_device(opts)
     "cd " .. shell_quote(home) .. " && exec /bin/sh -c \"$command\"" }
   write_executable(bin .. "/ssh", ssh)
   local rsync = { "#!/bin/sh", logged[1],
-    "prefix=" .. shell_quote("we@" .. HOST .. ":"),
+    "prefix=" .. shell_quote(user .. "@" .. HOST .. ":"),
     -- a copy that fails for the calls holding root/rsync-fails-on's text
     "[ -f " .. shell_quote(root .. "/rsync-fails-on") .. " ] && case \" $* \" in *\"$(cat "
       .. shell_quote(root .. "/rsync-fails-on") .. ")\"*) echo 'fake rsync: connection dropped' >&2; exit 23 ;; esac",
@@ -259,7 +260,7 @@ local function fake_device(opts)
   function device.run(args, env, script)
     local words = {}
     for i, word in ipairs(args) do words[i] = shell_quote(word) end
-    local output = command_output("cd " .. shell_quote(root) .. " && env -u STRATA_NORNS_HOST "
+    local output = command_output("cd " .. shell_quote(root) .. " && env -u STRATA_NORNS_HOST -u STRATA_NORNS_USER "
       .. "PATH=" .. shell_quote(bin .. ":/usr/bin:/bin") .. " TMPDIR=" .. shell_quote(root)
       .. " HOME=" .. shell_quote(device.workstation_home) .. " " .. (env or "")
       .. " /bin/sh " .. shell_quote(script or DEVICE) .. " " .. table.concat(words, " ") .. " 2>&1; echo \"exit=$?\"")
@@ -285,7 +286,7 @@ local function fake_device(opts)
   end
   function device.reached()
     for _, line in ipairs(device.calls()) do
-      if line:match("^ssh ") or line:find("we@", 1, true) then return true end
+      if line:match("^ssh ") or line:find(user .. "@", 1, true) then return true end
     end
     return false
   end
@@ -372,13 +373,33 @@ test("no host is read from a tracked file", function()
   assert_true(not device.reached(), "nothing reached a device")
   local _, from_environment = device.run({ "restart" }, "STRATA_NORNS_HOST=" .. HOST)
   assert_equal(from_environment, 0, "the host from STRATA_NORNS_HOST")
-  -- the helper's own files name no host: every ssh and rsync target is we@$host
+  -- the helper's own files name no host and no user: every ssh and rsync target is $user@$host
   for _, path in ipairs({ DEVICE, REPL }) do
     local text = file_text(path)
-    for target in text:gmatch("we@([^%s\"':/]+)") do
-      assert_true(target:sub(1, 1) == "$", path .. " names a host: we@" .. target)
+    for who, target in text:gmatch("([%w_$]*)@([^%s\"':/]+)") do
+      if target:sub(1, 1) == "$" or who ~= "" then
+        assert_true(who == "$user" and target == "$host", path .. " names a target other than $user@$host: "
+          .. who .. "@" .. target)
+      end
     end
   end
+end)
+
+test("the device's user is $STRATA_NORNS_USER, else we, and a user that is no plain name is refused", function()
+  local device = fake_device({ user = "pi" })
+  local output, status = device.run({ HOST, "restart" }, "STRATA_NORNS_USER=pi")
+  assert_equal(status, 0, "restart as pi: " .. output)
+  assert_true(device.first_call("[pi@" .. HOST .. "]") ~= nil, "ssh logged in as pi: " .. table.concat(device.calls(), "\n"))
+  local we = fake_device()
+  output, status = we.run({ HOST, "restart" })
+  assert_equal(status, 0, "restart as we by default: " .. output)
+  for _, user in ipairs({ "-oProxyCommand=x", "a;b", "$(id)", "Root", "a b", "a@b" }) do
+    output, status = we.run({ HOST, "restart" }, "STRATA_NORNS_USER=" .. shell_quote(user))
+    assert_true(status ~= 0 and output:find("not a user name", 1, true) ~= nil, "user " .. user .. ": " .. output)
+  end
+  -- an empty setting is the default
+  output, status = we.run({ HOST, "restart" }, "STRATA_NORNS_USER=")
+  assert_equal(status, 0, "an empty STRATA_NORNS_USER: " .. output)
 end)
 
 test("a host or commit that is no plain name is refused before ssh runs", function()

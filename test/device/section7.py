@@ -1,0 +1,410 @@
+"""Section 7 of the hardware check (#6), the factory norns (a CM3 on the
+standard tier), by technique 6: this Pi 4 on the standard tier, forced
+through Strata's own setting, with its cores limited to 600 MHz (the CM3
+proxy); and #1388's xrun probe around a buffer load on each tier and
+limit. Each step is a function of a Rig (rig.py), registered in
+sections.STEPS. The CPU limit is set inside each step and put back by the
+run's end (rig.end_run); the tier setting stays until `step tier` puts it
+back. See docs/notes/test-harness/device-rig.md (Technique 6).
+"""
+import json
+import os
+import re
+import time
+
+import judge
+import norns
+import section3
+import startup
+
+SECTION = "7"
+LIMIT_KHZ = startup.CM3_PROXY_KHZ
+VOICES = 7
+WINDOW_S = 20
+LISTEN_S = 10.0
+ALONE_S = 2.5
+ORIGINAL = "tier-original.json"
+# an awk loop that keeps one core busy for about a second at full speed:
+# its time at full speed and under the limit shows the limit bites
+BENCHMARK = ("s=$(date +%s.%N); awk 'BEGIN { for (i = 0; i < 3000000; i++) s += i * i }'; "
+             "e=$(date +%s.%N); echo $s $e")
+# fast source switches (7.3): each voice in turn every 150 ms through
+# synth, buffer 1, the input and voice 2's ring, ten times round; all back
+# on their synths at the end
+SWITCHES = ('rig.switches = clock.run(function() local sources = {1, 2, 10, 12} '
+            'for k = 0, 69 do local voice = (k %% %d) + 1 '
+            'params:set("v" .. voice .. "_source", sources[(k // %d) %% 4 + 1]) clock.sleep(0.15) end '
+            'for voice = 1, %d do params:set("v" .. voice .. "_source", 1) end print("rig: switches done") end)'
+            % (VOICES, VOICES, VOICES))
+
+
+def tier_running(status, tier, seconds):
+    """True when the running tier (rig.status) is `tier` with `seconds` slots."""
+    return status.get("tier") == tier and str(status.get("slot_seconds")) == str(seconds)
+
+
+def is_cm3(model):
+    return "Compute Module 3" in (model or "")
+
+
+def board_model(rig):
+    return rig.device.ssh("tr -d '\\0' < /proc/device-tree/model").strip()
+
+
+def benchmark_s(rig):
+    started, ended = (float(x) for x in rig.device.ssh(BENCHMARK, timeout=60).split()[-2:])
+    return round(ended - started, 3)
+
+
+def limit_cpus(rig):
+    """The CM3 proxy's limit set on every core; whether it holds."""
+    startup.set_cpu_limit(rig.device, LIMIT_KHZ)
+    return startup.cpu_limited(startup.parse_cpus(rig.device.ssh(startup.CPU_LISTING)), LIMIT_KHZ)
+
+
+def cpus_limited(rig):
+    return startup.cpu_limited(startup.parse_cpus(rig.device.ssh(startup.CPU_LISTING)), LIMIT_KHZ)
+
+
+def setting(rig):
+    reply = rig.device.lua('local s = rig.state().lib.performance.setting() '
+                           'print("rig-setting " .. s.performance .. " " .. s.buffer_seconds)', wait=3,
+                           until="rig-setting")
+    found = re.findall(r"rig-setting (\S+) (\d+)", reply)
+    return {"performance": found[-1][0], "buffer_seconds": int(found[-1][1])} if found else None
+
+
+def force_tier(rig, choice, seconds):
+    """Strata's own setting (SETUP's set_setting) written, then Strata
+    loaded again so the engine allocates on it; the setting as found kept
+    once (tier-original.json) for `step tier` to put back. Returns the
+    running tier (rig.status)."""
+    if rig.read_json(ORIGINAL, None) is None:
+        rig.write_json_atomic(ORIGINAL, setting(rig))
+    reply = rig.device.lua('local p = rig.state().lib.performance print("rig-set " .. tostring('
+                           'p.set_setting("performance", "%s")) .. " " .. tostring(p.set_setting("buffer_seconds", %d)))'
+                           % (choice, int(seconds)), wait=3, until="rig-set")
+    if "rig-set true true" not in reply:
+        raise norns.RigError("the setting %s %s was refused: %r" % (choice, seconds, reply[-200:]))
+    rig.load_script()
+    status = rig.status()
+    rig.log("tier forced: setting %s %s s, running %s with %s s slots" % (choice, seconds, status.get("tier"),
+                                                                          status.get("slot_seconds")))
+    return status
+
+
+def xrun_count(rig):
+    """The xruns since the last read (each read clears matron's count)."""
+    return int(float(rig.report("rig.audio()", "audio")["xruns"]))
+
+
+def window(rig, seconds=WINDOW_S):
+    """norns' CPU readout (the JACK load home shows) read every second
+    for `seconds`, and the xruns in that time (no recorder runs in it)."""
+    xrun_count(rig)
+    loads, xruns = [], 0
+    for _ in range(int(seconds)):
+        time.sleep(1)
+        audio = rig.report("rig.audio()", "audio")
+        loads.append(float(audio["cpu"]))
+        xruns += int(float(audio["xruns"]))
+    return {"jack_cpu_max": max(loads), "jack_cpu_mean": round(sum(loads) / len(loads), 1), "xruns": xruns,
+            "window_s": int(seconds), "jack_cpu": loads}
+
+
+def listen(rig, name):
+    _, summary = rig.record(LISTEN_S, name, SECTION)
+    channels = summary["channels"]
+    return {"silent": [c["silent"] for c in channels], "dropouts": [len(c["dropouts"]) for c in channels],
+            "zero_runs": [len(c.get("zero_runs") or []) for c in channels],
+            "rms_db": [c["rms_db"] for c in channels]}
+
+
+def voices_alone(rig, name):
+    """Each voice alone (the other six muted) for 2.5 s: its level, and
+    the voices silent alone."""
+    silent, levels = [], {}
+    for voice in range(1, VOICES + 1):
+        rig.report('rig.mute_all(true); params:set("v%d_mute", 0); rig.status()' % voice, "status")
+        time.sleep(0.5)
+        _, summary = rig.record(ALONE_S, "%s-v%d" % (name, voice), SECTION)
+        levels[voice] = [c["rms_db"] for c in summary["channels"]]
+        if all(c["silent"] for c in summary["channels"]):
+            silent.append(voice)
+    rig.report("rig.mute_all(false); rig.status()", "status")
+    return silent, levels
+
+
+def measure(rig, item, name, alone=False):
+    """One item's figures under the proxy: the tier and the limit, the
+    CPU window, a listen, each voice alone (7.3), the engine probe and the
+    console faults."""
+    status = rig.status()
+    out = {"tier": status.get("tier"), "slot_seconds": status.get("slot_seconds"), "cpu_limited": cpus_limited(rig)}
+    out.update(window(rig))
+    out["listen"] = listen(rig, name)
+    if alone:
+        out["voices_silent"], out["voice_db"] = voices_alone(rig, name)
+    out["probe"] = rig.probe_engine(SECTION)
+    return out
+
+
+def finish(rig, item, name, out):
+    """The item's evidence saved, then judged as `rig.sh rejudge` judges it
+    (with the proxy's idle background and clock sweep, rejudge.background)."""
+    import rejudge
+    out["consoles"], out["faults"] = rig.quiet()
+    rig.save_json(SECTION, name, out)
+    entry = next(e for e in rejudge.ENTRIES if e[0] == item)
+    rig.verdict(item, *entry[2](rig, out), evidence="%s/%s.json" % (SECTION, name))
+
+
+def proof(rig):
+    """Technique 6 shown failing first: on the tier as found, the
+    standard-tier check must fail; on the cores as found, the limit check
+    must fail; then the limit set (the busy loop slower by more than two)
+    and the standard tier forced (both checks pass). 7.1 is judged from
+    the board and auto's choice as found."""
+    out = {"model": board_model(rig)}
+    found = rig.status()
+    original = setting(rig)
+    out["as_found"] = {"setting": original, "tier": found.get("tier"), "slot_seconds": found.get("slot_seconds")}
+    out["tier_check_fails_unforced"] = not tier_running(found, "standard", 16)
+    out["limit_check_fails_unlimited"] = not cpus_limited(rig)
+    out["benchmark_full_s"] = benchmark_s(rig)
+    out["jack_cpu_full"] = window(rig, 10)
+    out["limit_holds"] = limit_cpus(rig)
+    out["benchmark_limited_s"] = benchmark_s(rig)
+    out["jack_cpu_limited"] = window(rig, 10)
+    out["slowdown"] = round(out["benchmark_limited_s"] / out["benchmark_full_s"], 2)
+    status = force_tier(rig, "standard", 16)
+    out["tier_check_passes_forced"] = tier_running(status, "standard", 16)
+    out["forced"] = {"tier": status.get("tier"), "slot_seconds": status.get("slot_seconds")}
+    out["proved"] = (out["tier_check_fails_unforced"] and out["limit_check_fails_unlimited"] and out["limit_holds"]
+                     and out["slowdown"] > 2.0 and out["tier_check_passes_forced"])
+    rig.save_json(SECTION, "technique6-proof", out)
+    auto = {"model": out["model"], "auto_tier": found.get("tier") if (original or {}).get("performance") == "auto"
+            else "not auto (%s)" % original, "slot_seconds": found.get("slot_seconds")}
+    rig.save_json(SECTION, "tier-auto", auto)
+    rig.verdict("7.1", *judge.tier_auto(auto), evidence="7/tier-auto.json")
+    rig.log("technique 6 proof: %s" % json.dumps({k: out[k] for k in out if k not in ("jack_cpu_full",
+                                                                                        "jack_cpu_limited")}))
+    return 0 if out["proved"] else 1
+
+
+def tier(rig, choice=None, seconds=None):
+    """The tier setting forced (`step tier standard 16`), or with no
+    arguments put back to tier-original.json's (then that file removed)."""
+    if choice is None:
+        original = rig.read_json(ORIGINAL, None)
+        if original is None:
+            rig.log("no tier-original.json: the setting was never forced")
+            return 0
+        force_tier(rig, original["performance"], original["buffer_seconds"])
+        os.remove(os.path.join(rig.out, ORIGINAL))
+        return 0 if setting(rig) == original else 1
+    force_tier(rig, choice, int(seconds))
+    return 0
+
+
+def cm3(rig):
+    """7.2 to 7.4 under the CM3 proxy (the standard tier forced first by
+    `step proof6` or `step tier standard 16`): seven voices on their
+    synths; then grain size at maximum on all seven and fast source
+    switches; then voice 1 on a buffer with reverse, pitch jitter and its
+    filter on, the other six still at maximum."""
+    if not limit_cpus(rig):
+        raise norns.RigError("the 600 MHz limit did not hold")
+    rig.listen(SECTION)
+    rig.report('rig.goto_page("MAIN"); rig.mute_all(false); for v = 1, %d do params:set("v" .. v .. "_source", 1) end; '
+               'rig.start_all(); rig.status()' % VOICES, "status")
+    time.sleep(5)
+    out = measure(rig, "7.2", "seven-synths")
+    out["types"] = rig.device.lua_value('(function() local t = {} for v = 1, %d do t[#t + 1] = params:string("v" .. v '
+                                        '.. "_type") end return table.concat(t, ",") end)()' % VOICES)
+    finish(rig, "7.2", "seven-synths", out)
+    # 7.3
+    rig.listen(SECTION)
+    rig.report('for v = 1, %d do params:set_raw("v" .. v .. "_grain_size", 1) end; rig.status()' % VOICES, "status")
+    reply = rig.device.lua(SWITCHES, wait=20, until="rig: switches done")
+    switched = "rig: switches done" in reply
+    time.sleep(3)
+    out = measure(rig, "7.3", "max-size-switches", alone=True)
+    out["switches_done"] = switched
+    out["grain_size"] = rig.device.lua_value('params:get("v7_grain_size")')
+    finish(rig, "7.3", "max-size-switches", out)
+    # 7.4
+    signals = section3.make_signals(rig)
+    rig.listen(SECTION)
+    rig.report('load_buffer(1, "%s"); rig.status()' % signals["long"], "status")
+    section3.wait_loaded(rig, 1, limit=120)
+    rig.report('params:set("v1_source", 2); params:set("v1_reverse", 50); params:set("v1_pitch_jitter", 6); '
+               'params:set("v1_filter_type", 3); params:set("v1_filter_freq", 800); params:set("v1_filter_res", 0.5); '
+               'params:set("v1_filter_mix", 1); rig.status()', "status")
+    time.sleep(5)
+    out = measure(rig, "7.4", "buffer-variation-filter")
+    out["voice_1"] = rig.device.lua_value('params:string("v1_source") .. " reverse " .. params:get("v1_reverse") .. '
+                                          '" jitter " .. params:get("v1_pitch_jitter") .. " " .. '
+                                          'params:string("v1_filter_type") .. " mix " .. params:get("v1_filter_mix")')
+    finish(rig, "7.4", "buffer-variation-filter", out)
+    rig.report('rig.stop_all(); params:set("v1_filter_mix", 0); params:set("v1_reverse", 0); '
+               'params:set("v1_pitch_jitter", 0); params:set("v1_source", 1); rig.status()', "status")
+    return 0
+
+
+def halo(rig):
+    """17.10 under the CM3 proxy: `mirror` loaded (inside a set-aside
+    window: a set load replaces the scenes), its first scene `halo`
+    recalled, norns' CPU readout read every second for a minute, then a
+    listen, the probe and the consoles."""
+    import section17
+    if not limit_cpus(rig):
+        raise norns.RigError("the 600 MHz limit did not hold")
+    rig.listen(SECTION)
+    out = {"load_s": section17.load_set(rig, "mirror")}
+    scene = rig.report("recall_scene(1, 0); rig.scene()", "scene")
+    out["scene"] = scene.get("name")
+    time.sleep(3)
+    status = rig.status()
+    out.update({"tier": status.get("tier"), "slot_seconds": status.get("slot_seconds"), "cpu_limited": cpus_limited(rig)})
+    out.update(window(rig, 60))
+    out["listen"] = listen(rig, "halo")
+    out["probe"] = rig.probe_engine(SECTION)
+    finish(rig, "17.10", "halo", out)
+    return 0
+
+
+def save_take(rig):
+    """7.5 under the CM3 proxy: the patterns playing (K2 on SEQ), a 16 s
+    take recorded into buffer 8 from the master before its effects (K3 on
+    BUFFER), then saved with ALT+K3 while E2 turns every 100 ms; matron's
+    longest clock wait and the hint row's flashes watched in matron."""
+    if not limit_cpus(rig):
+        raise norns.RigError("the 600 MHz limit did not hold")
+    status = rig.status()
+    out = {"tier": status.get("tier"), "cpu_limited": cpus_limited(rig)}
+    before = section3.saved_paths_before(rig)
+    rig.listen(SECTION)
+    rig.report('params:set("record_source", 2); params:set("record_duration", 16); params:set("record_feedback", 0); '
+               'params:set("record_loop", 1); params:set("record_threshold", 1); params:set("record_sync", 1); '
+               'rig.mute_all(false); rig.start_all(); rig.goto_page("SEQ"); '
+               'if not rig.state().pattern_playing then rig.press(2) end; rig.goto_page("BUFFER"); rig.buffer_goto(8); '
+               'rig.status()', "status")
+    out["patterns_on"] = rig.device.lua_value("rig.state().pattern_playing")
+    time.sleep(2)
+    rig.report("rig.press(3); rig.status()", "status")
+    for _ in range(120):
+        if (rig.device.lua_value("rig.state().lib.buffers.status(8)") == "loaded"
+                and float(rig.device.lua_value("rig.state().buffers[8].seconds")) > 15):
+            break
+        time.sleep(0.25)
+    out["take_seconds"] = rig.device.lua_value("rig.state().buffers[8].seconds")
+    time.sleep(1)
+    rig.device.lua("rig.watch_gaps(4); rig.watch_flash(4)", wait=0.3)
+    saved_at = time.time()
+    reply = rig.device.lua(section3.TURNS_DURING_SAVE % 8, wait=10, until="rig-turns")
+    turns = re.findall(r"rig-turns (.*)", reply)
+    out["e2_turns_during_save"] = turns[-1].split() if turns else None
+    for _ in range(240):
+        if rig.device.lua_value("#rig.state().buffers[8].pending_saves") == "0":
+            break
+        time.sleep(0.25)
+    out["save_polled_done_s"] = round(time.time() - saved_at, 2)
+    time.sleep(4)
+    out["cpus_limited_after"] = cpus_limited(rig)
+    out["consoles"], out["faults"] = rig.quiet()
+    out["flashes"] = section3.console_flashes(out["consoles"][0])
+    with open(out["consoles"][0], encoding="utf-8", errors="replace") as handle:
+        out["gaps"] = [line.split("rig: gaps", 1)[1].strip() for line in handle if "rig: gaps" in line]
+    out["saves"] = section3.remove_new_saves(rig, before)
+    rig.report('rig.goto_page("SEQ"); if rig.state().pattern_playing then rig.press(2) end; rig.stop_all(); '
+               'rig.goto_page("MAIN"); rig.status()', "status")
+    rig.save_json(SECTION, "save-take", out)
+    rig.verdict("7.5", *judge.cm3_save(out), evidence="7/save-take.json")
+    return 0
+
+
+def type_costs(rig, seconds="15"):
+    """#1392's figures (the standard tier forced first by `step tier
+    standard 16`): at 600 MHz, the xruns over `seconds` with voice 1 alone on
+    its synth as each type, then with all seven voices on the cheapest type;
+    every voice's type and source put back after."""
+    seconds = float(seconds)
+    if not limit_cpus(rig):
+        raise norns.RigError("the 600 MHz limit did not hold")
+    status = rig.status()
+    keys = rig.device.lua_value('(function() local t = {} for _, r in ipairs(rig.state().lib.types.list()) do '
+                                't[#t + 1] = r.key end return table.concat(t, ",") end)()').split(",")
+    saved = rig.device.lua_value('(function() local t = {} for v = 1, %d do t[#t + 1] = params:get("v" .. v .. '
+                                 '"_type") .. ":" .. params:get("v" .. v .. "_source") end return table.concat(t, ",") '
+                                 'end)()' % VOICES).split(",")
+    out = {"tier": status.get("tier"), "slot_seconds": status.get("slot_seconds"), "seconds": seconds,
+           "cpu_limited": cpus_limited(rig), "single": {}, "saved": saved}
+
+    def window_xruns():
+        time.sleep(3)
+        xrun_count(rig)
+        time.sleep(seconds)
+        return xrun_count(rig)
+    try:
+        rig.report('rig.stop_all(); rig.mute_all(false); params:set("v1_source", 1); rig.goto_page("MAIN"); '
+                   'rig.status()', "status")
+        for key in keys:
+            index = rig.device.lua_value('rig.state().lib.types.record("%s").index' % key)
+            rig.report('params:set("v1_type", %s); rig.status()' % index, "status")
+            rig.report("toggle_voice(1); rig.status()", "status")
+            out["single"][key] = window_xruns()
+            rig.report("rig.stop_all(); rig.status()", "status")
+            time.sleep(2.5)  # its release ends
+        cheapest = min(out["single"], key=lambda key: (out["single"][key], key))
+        index = rig.device.lua_value('rig.state().lib.types.record("%s").index' % cheapest)
+        rig.report('for v = 1, %d do params:set("v" .. v .. "_type", %s); params:set("v" .. v .. "_source", 1) end; '
+                   'rig.start_all(); rig.status()' % (VOICES, index), "status")
+        out["seven"] = {"key": cheapest, "xruns": window_xruns()}
+        out["cpu_limited"] = out["cpu_limited"] and cpus_limited(rig)
+    finally:
+        rig.report("rig.stop_all(); " + " ".join(
+            'params:set("v%d_type", %s); params:set("v%d_source", %s);' % (
+                v + 1, pair.split(":")[0], v + 1, pair.split(":")[1]) for v, pair in enumerate(saved))
+                   + " rig.status()", "status")
+    out["consoles"], out["faults"] = rig.quiet()
+    rig.save_json("1392", "type-costs", out)
+    rig.verdict("#1392", *judge.type_costs(out), evidence="1392/type-costs.json")
+    return 0
+
+
+def load_xruns(rig, limit="0", trials="3"):
+    """#1388's probe: all voices playing, the xruns of a quiet 30 s, then
+    of each of `trials` loads of the long file into buffer 8 (read 3 s
+    after it is loaded), on the running tier, with the cores limited to
+    600 MHz when `limit` is 600. Figures only; each load with xruns is a
+    recurrence of #1388."""
+    limited = limit_cpus(rig) if str(limit) == "600" else False
+    signals = section3.make_signals(rig)
+    status = rig.status()
+    name = "load-xruns-%s-%ss-%s" % (status.get("tier"), status.get("slot_seconds"), "600mhz" if limited else "full")
+    rig.report('rig.goto_page("MAIN"); rig.mute_all(false); rig.start_all(); rig.status()', "status")
+    time.sleep(8)
+    out = {"tier": status.get("tier"), "slot_seconds": status.get("slot_seconds"), "cpu_limited": cpus_limited(rig),
+           "trials": []}
+    xrun_count(rig)
+    time.sleep(30)
+    out["quiet_30s"] = xrun_count(rig)
+    for _ in range(int(trials)):
+        xrun_count(rig)
+        began = time.time()
+        rig.report('load_buffer(8, "%s"); rig.status()' % signals["long"], "status")
+        section3.wait_loaded(rig, 8, limit=120)
+        load_s = round(time.time() - began, 2)
+        time.sleep(3)
+        at_load = xrun_count(rig)
+        out["trials"].append({"load_s": load_s, "xruns_load": at_load})
+        if at_load:
+            rig.recurrence("#1388", "%d xruns at a load (%s, %s s slots, %s)" % (
+                at_load, out["tier"], out["slot_seconds"], "600 MHz" if limited else "full speed"),
+                "1388/%s.json" % name)
+        time.sleep(5)
+    rig.report("rig.stop_all(); rig.status()", "status")
+    rig.save_json("1388", name, out)
+    rig.log("%s: %s" % (name, json.dumps(out)))
+    return 0

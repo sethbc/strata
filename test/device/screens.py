@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""The device rig's eyes: a norns screenshot compared with the repository's
+render of the same page state (Python's standard library only).
+
+    python3 test/device/screens.py <device.png> <render.png> [<render.json>]
+
+A device screenshot (`screen.export_screenshot`) is the 128x64 screen
+scaled by 4 inside a 64 px border; a render (`test/render_pages.py`) is the
+screen scaled by an integer with no border. Each is read back to 128x64
+levels (0-15) by sampling every pixel block's center, as #1380's finding
+did, and the two are compared pixel by pixel. A differing pixel is
+explained when each image's value there appears in the other within one
+pixel: the two known device faults, #1380 (stroked lines and outlined
+rects one pixel up and left) and #1377 (text one pixel narrower, so
+right-aligned text lands one pixel right), move ink by one pixel and no
+more. The rest is grouped into regions; a region at the end of a text on
+the text's baseline is labeled #1377 (the device keeps a glyph the stubs
+cut), any other is flagged. See docs/notes/test-harness/device-rig.md.
+"""
+import argparse
+import json
+import struct
+import sys
+import zlib
+
+WIDTH, HEIGHT = 128, 64
+DEVICE_SCALE, DEVICE_BORDER = 4, 64
+LEVEL_STEP = 17  # gray = level * 17 on both
+
+
+def read_png(path):
+    """A PNG (8-bit gray, gray+alpha, RGB or RGBA, not interlaced) as rows
+    of gray values 0-255 (the first channel)."""
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG: " + path)
+    position, idat, header = 8, b"", None
+    while position < len(data):
+        length = struct.unpack(">I", data[position:position + 4])[0]
+        kind = data[position + 4:position + 8]
+        body = data[position + 8:position + 8 + length]
+        if kind == b"IHDR":
+            header = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            idat += body
+        elif kind == b"IEND":
+            break
+        position += 12 + length
+    width, height, depth, color, _, _, interlace = header
+    channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(color)
+    if depth != 8 or channels is None or interlace:
+        raise ValueError("unsupported PNG (depth %d, color %d, interlace %d): %s" % (depth, color, interlace, path))
+    raw = zlib.decompress(idat)
+    stride = width * channels
+    rows, previous, position = [], bytearray(stride), 0
+    for _ in range(height):
+        kind = raw[position]
+        line = bytearray(raw[position + 1:position + 1 + stride])
+        position += 1 + stride
+        for i in range(stride):
+            left = line[i - channels] if i >= channels else 0
+            up = previous[i]
+            corner = previous[i - channels] if i >= channels else 0
+            if kind == 1:
+                line[i] = (line[i] + left) & 255
+            elif kind == 2:
+                line[i] = (line[i] + up) & 255
+            elif kind == 3:
+                line[i] = (line[i] + (left + up) // 2) & 255
+            elif kind == 4:
+                p = left + up - corner
+                pa, pb, pc = abs(p - left), abs(p - up), abs(p - corner)
+                line[i] = (line[i] + (left if pa <= pb and pa <= pc else up if pb <= pc else corner)) & 255
+        rows.append(list(line[0::channels]))
+        previous = line
+    return rows
+
+
+def write_png(path, rows):
+    """Rows of levels 0-15 as an 8-bit gray PNG (level * 17)."""
+    height, width = len(rows), len(rows[0])
+    raw = b"".join(b"\x00" + bytes(min(255, v * LEVEL_STEP) for v in row) for row in rows)
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+    with open(path, "wb") as handle:
+        handle.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def scale(rows, factor):
+    return [[v for v in row for _ in range(factor)] for row in rows for _ in range(factor)]
+
+
+def sample(rows, factor, border):
+    return [[(rows[border + y * factor + factor // 2][border + x * factor + factor // 2] + LEVEL_STEP // 2) // LEVEL_STEP
+             for x in range(WIDTH)] for y in range(HEIGHT)]
+
+
+def from_device(rows):
+    """A device screenshot's 128x64 levels."""
+    return sample(rows, DEVICE_SCALE, DEVICE_BORDER)
+
+
+def from_render(rows):
+    """A render's 128x64 levels (its scale read from its width)."""
+    return sample(rows, len(rows[0]) // WIDTH, 0)
+
+
+GLYPH = 6  # the widest glyph of norns' font with its spacing: a text's extent and #1377's cap
+# Each primitive's known offset on the device against the render (dx, dy):
+# strokes (outlined rects, lines) a pixel up and left (#1380), right-aligned
+# text a pixel right (#1377); left-aligned and centered text and filled
+# rects none (a glyph the stubs cut is width_fault's, after the text)
+STROKE_SHIFTS = ((-1, -1), (-1, 0), (0, -1))
+RIGHT_TEXT_SHIFTS = ((1, 0),)
+
+
+def primitives(calls):
+    """Each drawing call's box (x0, y0, x1, y1, a pixel of margin) and the
+    shifts allowed inside it."""
+    boxes = []
+    for text in (calls or {}).get("texts", []):
+        x, baseline, width = text.get("x", 0), text.get("y", 0), GLYPH * len(str(text.get("text", "")))
+        align = text.get("align") or "left"
+        if align == "right":
+            boxes.append((x - width - 1, baseline - 7, x + 2, baseline + 2, RIGHT_TEXT_SHIFTS))
+    for rect in (calls or {}).get("rects", []):
+        if not rect.get("filled"):
+            x, y, w, h = rect.get("x", 0), rect.get("y", 0), rect.get("w", 0), rect.get("h", 0)
+            boxes.append((x - 1, y - 1, x + w, y + h, STROKE_SHIFTS))
+    for line in (calls or {}).get("lines", []):
+        xs, ys = (line.get("x1", 0), line.get("x2", 0)), (line.get("y1", 0), line.get("y2", 0))
+        boxes.append((min(xs) - 1, min(ys) - 1, max(xs) + 1, max(ys) + 1, STROKE_SHIFTS))
+    return boxes
+
+
+def level_at(image, x, y):
+    return image[y][x] if 0 <= x < WIDTH and 0 <= y < HEIGHT else 0
+
+
+def shift_explains(device, render, x, y, boxes):
+    """Whether a differing pixel is a covering primitive's known shift: the
+    device's pixel is the render's from before the shift, and the render's
+    is the device's after it."""
+    for x0, y0, x1, y1, shifts in boxes:
+        if not (x0 <= x <= x1 and y0 <= y <= y1):
+            continue
+        for dx, dy in shifts:
+            if level_at(render, x - dx, y - dy) == device[y][x] and level_at(device, x + dx, y + dy) == render[y][x]:
+                return True
+    return False
+
+
+def regions_of(points):
+    """Groups of points (8-connected, gaps of one pixel joined), each as a
+    box [x0, y0, x1, y1] and its point count."""
+    left, groups = set(points), []
+    while left:
+        start = left.pop()
+        stack, members = [start], [start]
+        while stack:
+            x, y = stack.pop()
+            for dy in range(-2, 3):
+                for dx in range(-2, 3):
+                    other = (x + dx, y + dy)
+                    if other in left:
+                        left.discard(other)
+                        stack.append(other)
+                        members.append(other)
+        xs, ys = [p[0] for p in members], [p[1] for p in members]
+        groups.append({"box": [min(xs), min(ys), max(xs), max(ys)], "pixels": len(members)})
+    return sorted(groups, key=lambda g: (g["box"][1], g["box"][0]))
+
+
+def width_fault(region, render, calls):
+    """Whether a region sits just after a left-aligned text's ink on its
+    baseline: the device kept a glyph the stubs cut (#1377)."""
+    x0, y0, x1, y1 = region["box"]
+    for text in (calls or {}).get("texts", []):
+        baseline, start = text.get("y", 0), text.get("x", 0)
+        if (text.get("align") or "left") != "left" or not (baseline - 6 <= y0 and y1 <= baseline + 1) or x0 <= start:
+            continue
+        ink = [x for x in range(start, x0) for y in range(baseline - 6, baseline + 2)
+               if 0 <= y < HEIGHT and render[y][x] > 0]
+        if ink and x0 - max(ink) <= 3 and x1 - x0 < GLYPH:
+            return True
+    return False
+
+
+def edge_fault(region, calls):
+    """Whether a region is the side of an outlined rect or a line drawn on
+    the screen's left or top edge, which the device strokes a pixel up and
+    left, off the screen (#1380)."""
+    x0, y0, x1, y1 = region["box"]
+    for rect in (calls or {}).get("rects", []):
+        if rect.get("filled"):
+            continue
+        x, y, w, h = rect.get("x", 0), rect.get("y", 0), rect.get("w", 0), rect.get("h", 0)
+        if x == 0 and x0 == x1 == 0 and y <= y0 and y1 <= y + h:
+            return True
+        if y == 0 and y0 == y1 == 0 and x <= x0 and x1 <= x + w:
+            return True
+    for line in (calls or {}).get("lines", []):
+        if (x0 == x1 == 0 and line.get("x1") == line.get("x2") == 0) or \
+           (y0 == y1 == 0 and line.get("y1") == line.get("y2") == 0):
+            return True
+    return False
+
+
+def compare(device, render, calls=None):
+    """The differences of two 128x64 level images: the count of differing
+    pixels a primitive's known shift explains (primitives: only the shift
+    each kind of call is known to take), and the regions it does not, each
+    labeled with the known fault it matches ("#1377", "#1380") or None."""
+    explained, unexplained = 0, []
+    boxes = primitives(calls)
+    for y in range(HEIGHT):
+        for x in range(WIDTH):
+            a, b = device[y][x], render[y][x]
+            if a == b:
+                continue
+            if shift_explains(device, render, x, y, boxes):
+                explained += 1
+            else:
+                unexplained.append((x, y))
+    regions = regions_of(unexplained)
+    for region in regions:
+        region["known"] = ("#1377" if width_fault(region, render, calls)
+                           else "#1380" if edge_fault(region, calls) else None)
+    return {"explained_pixels": explained, "unexplained": regions,
+            "flagged": [r for r in regions if r["known"] is None]}
+
+
+def lua_value(value):
+    """A number or string as Lua source (a string's bytes outside printable
+    ASCII as decimal escapes, so any text survives Lua 5.1 to 5.4)."""
+    if isinstance(value, bool) or value is None:
+        raise ValueError("a screen call takes numbers and strings, not %r" % (value,))
+    if isinstance(value, (int, float)):
+        return repr(value)
+    out = []
+    for byte in value.encode("utf-8"):
+        char = chr(byte)
+        if char in '"\\':
+            out.append("\\" + char)
+        elif 32 <= byte < 127:
+            out.append(char)
+        else:
+            out.append("\\%d" % byte)
+    return '"%s"' % "".join(out)
+
+
+def calls_lua(calls):
+    """The driver's call log ([[name, args...], ...]) as a Lua chunk
+    returning it, for test/device/replay.lua."""
+    return "return {\n" + "".join("{%s},\n" % ", ".join(lua_value(v) for v in call) for call in calls) + "}\n"
+
+
+def replay(calls, page="page", state="state", lua="lua"):
+    """The call log replayed on this tree's screen stub (replay.lua): the
+    drawing as test/render_pages.lua writes a page state."""
+    import os
+    import subprocess
+    import tempfile
+    here = os.path.dirname(os.path.abspath(__file__))
+    with tempfile.TemporaryDirectory() as folder:
+        source, out = os.path.join(folder, "calls.lua"), os.path.join(folder, "drawing.json")
+        with open(source, "w", encoding="utf-8") as handle:
+            handle.write(calls_lua(calls))
+        done = subprocess.run([lua, os.path.join(here, "replay.lua"), source, out, page, state],
+                              cwd=os.path.join(here, "..", ".."), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if done.returncode != 0:
+            raise RuntimeError("replay.lua failed: " + done.stdout.decode("utf-8", "replace")[-600:])
+        with open(out, encoding="utf-8") as handle:
+            return json.load(handle)
+
+
+def side_by_side(path, device, render):
+    """device | render | difference (15 where they differ), as one PNG scaled 4x."""
+    gap = [0] * 4
+    rows = [d + gap + r + gap + [15 if a != b else 0 for a, b in zip(d, r)] for d, r in zip(device, render)]
+    write_png(path, scale(rows, 4))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Compare a norns screenshot with a page render.")
+    parser.add_argument("device")
+    parser.add_argument("render")
+    parser.add_argument("calls", nargs="?")
+    parser.add_argument("--picture", help="write device | render | difference here")
+    args = parser.parse_args()
+    device = from_device(read_png(args.device))
+    render = from_render(read_png(args.render))
+    calls = None
+    if args.calls:
+        with open(args.calls) as handle:
+            calls = json.load(handle)
+    result = compare(device, render, calls)
+    if args.picture:
+        side_by_side(args.picture, device, render)
+    print(json.dumps(result))
+    return 1 if result["flagged"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,1301 @@
+"""Each step's verdict, computed from the evidence the step saved: every
+function takes the step's JSON (as saved) and returns (verdict, what), the
+text naming the figures the verdict rests on. A verdict the rig cannot
+compute is typed by hand only as an override (rig.sh verdict --override).
+See docs/notes/test-harness/device-rig.md (Verdicts).
+"""
+import re
+
+PASSED, FAILED, PROXY, NOT_YET, NOT_DONE = "PASSED", "FAILED", "PROXY", "NOT YET", "NOT DONE"
+
+# console faults of findings already filed: named with their issue, they do
+# not fail an item (the finding is counted, not reported again); any other
+# fault fails it
+FILED = [
+    ("#1384", re.compile(r"core/clock\.lua:62: bad argument #1 to 'resume'")),
+    ("#1384", re.compile(r"metro_stop\(\): pthread_cancel\(\) failed")),
+    # only when the run's engine probe saw a mix stage missing (rig.quiet
+    # marks the line): any other /s_new Group not found is another bug's
+    ("#1386", re.compile(r"FAILURE IN SERVER /s_new Group \d+ not found.*\[probe saw #1386\]")),
+    ("#1385", re.compile(r"not loaded: the scenes in no PSET could not be kept")),
+]
+PROBE_SAW_1386 = "[probe saw #1386]"
+# a Lua traceback's own lines only: its header, a [C] frame, a file:line
+# frame or the tail-call marker; any other indented line is a fault of its own
+TRACEBACK = re.compile(r"^(stack traceback:|\s*\[C\]: in |\s+\S+\.lua:\d+: in |\s+\(\.\.\.tail calls\.\.\.\))")
+
+PITCH_TOLERANCE = 0.015  # a quarter semitone (2 ** (1 / 48) - 1 = 1.45 %); a 44.1 kHz file at 48 kHz reads 8.8 % sharp
+SAVE_BOUND_S = 10.0  # "a few seconds"
+GAP_BOUND_MS = 100.0  # an encoder turn waiting longer than this is felt
+START_SPREAD_S = 0.5  # the first run's voices start together, not voices 1 and 2 first
+DWELL_S, FADE_S = (15.0, 30.0), (4.0, 9.0)  # "about 20 s each, a fade of about 6"
+NEAR_SILENT_DB = -50.0
+SOUND_BOUND_S = 6.0  # "within a few seconds" of the load
+CPU_BOUND = 85.0  # section 7: norns' CPU readout (the JACK load home shows) "below about 85%"
+# What the CM3 proxy is and what it leaves unproven (technique 6)
+CM3_PROXY = ("PROXY: this Pi 4 on the standard tier, its four cores limited to 600 MHz, stands in for the CM3 "
+             "(a Cortex-A72 at 600 MHz against the CM3's Cortex-A53 at 1.2 GHz: about the same work a second; "
+             "the CM3's slower memory and smaller cache are not reproduced)")
+
+
+def filed_faults(faults):
+    """Faults ((file, kind, line), as rig.quiet returns them) sorted into
+    the filed findings' ({issue: [lines]}) and the others (lines). A
+    traceback's lines go with the error before them."""
+    filed, unfiled, last = {}, [], None
+    for fault in faults or []:
+        line = fault[2] if isinstance(fault, (list, tuple)) else str(fault)
+        if TRACEBACK.match(line) and last is not None:
+            continue
+        issue = next((i for i, pattern in FILED if pattern.search(line)), None)
+        if issue:
+            filed.setdefault(issue, []).append(line.strip())
+        else:
+            unfiled.append(line.strip())
+        last = issue or "unfiled"
+    return filed, unfiled
+
+
+def faults_text(faults):
+    filed, unfiled = filed_faults(faults)
+    parts = ["%s x%d (filed: `%s`)" % (issue, len(lines), lines[0][:120]) for issue, lines in sorted(filed.items())]
+    parts += ["UNFILED: %s" % line[:160] for line in unfiled]
+    return "console faults: " + ("; ".join(parts) if parts else "none")
+
+
+def unfiled(faults):
+    return filed_faults(faults)[1]
+
+
+def flash_sequence(flashes):
+    """The flash watch's lines ('seen=t:slot:text|...') as (t, slot, text)."""
+    seen = []
+    for line in flashes or []:
+        body = line.split("seen=", 1)[-1]
+        for part in body.split("|"):
+            bits = part.split(":", 2)
+            if len(bits) == 3:
+                try:
+                    seen.append((float(bits[0]), bits[1], bits[2]))
+                except ValueError:
+                    pass
+    return seen
+
+
+def saving_then_saved(flashes, slot):
+    """The times the hint row showed `saving buf <slot>` and then `saved buf
+    <slot>`, or None for either not seen in that order."""
+    saving = saved = None
+    for t, _, text in flash_sequence(flashes):
+        if text == "saving_buf_%d" % slot and saving is None:
+            saving = t
+        if text == "saved_buf_%d" % slot and saving is not None and saved is None:
+            saved = t
+    return saving, saved
+
+
+def take_save(out, slot=8):
+    """3.1: a take recorded, then saved: `saving buf <n>`, then `saved buf <n>`."""
+    saving, saved = saving_then_saved(out.get("flashes"), slot)
+    problems = []
+    if out.get("take_status") != "loaded":
+        problems.append("the take did not land (status %s)" % out.get("take_status"))
+    if saving is None or saved is None:
+        problems.append("the hint row's flashes were not `saving buf %d` then `saved buf %d` (seen: %s)"
+                        % (slot, slot, out.get("flashes")))
+    if not out.get("saves"):
+        problems.append("no file was written")
+    problems += ["a console fault: " + line for line in unfiled(out.get("faults"))]
+    what = ("a take recorded into buffer %d (status %s, %s s), ALT+K3: the hint row showed `saving buf %d` at %s s, "
+            "then `saved buf %d` at %s s (watched in matron every 1/60 s); written: %s; %s" % (
+                slot, out.get("take_status"), out.get("take_seconds"), slot, saving, slot, saved,
+                ", ".join(out.get("saves") or []) or "nothing", faults_text(out.get("faults"))))
+    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+
+
+def pitch(out):
+    """3.2: the 44.1 kHz tone plays at 440 Hz (the 48 kHz file the reference)."""
+    heard = out["tone44"]["dominant_hz"]
+    reference = out.get("tone48", {}).get("dominant_hz")
+    off = heard / 440.0 - 1
+    what = ("the 440 Hz tone made at 44.1 kHz read %.2f Hz at Strata's output (%+.2f %%), the same tone at 48 kHz "
+            "%s Hz; within %.1f %% (a quarter semitone) passes: the measurement's own error is far smaller (2.9 Hz "
+            "bins refined by a parabola), and a 44.1 kHz file played at 48 kHz reads 8.8 %% sharp (479 Hz); %s" % (
+                heard, off * 100, reference, PITCH_TOLERANCE * 100, faults_text(out.get("faults"))))
+    ok = abs(off) <= PITCH_TOLERANCE and not unfiled(out.get("faults"))
+    return (PASSED if ok else FAILED), what
+
+
+def parse_turns(turns):
+    """E2's turns during the save ('pending:before>after') as tuples."""
+    out = []
+    for turn in turns or []:
+        match = re.match(r"(\d+):(\d+)>(\d+)", turn)
+        if match:
+            out.append(tuple(int(x) for x in match.groups()))
+    return out
+
+
+def long_save(out, slot=6):
+    """3.3: the long file's save finishes in a few seconds; encoders (and
+    MIDI) respond while it runs. The MIDI half is measured only when the
+    step has `midi_during_save`; without it the item stays NOT YET."""
+    problems = []
+    saving, saved = saving_then_saved(out.get("flashes"), slot)
+    done = out.get("save_polled_done_s")
+    if saving is None or saved is None:
+        problems.append("no `saving buf %d` then `saved buf %d` flash" % (slot, slot))
+    if done is None or done > SAVE_BOUND_S:
+        problems.append("the save took %s s (bound %.0f s)" % (done, SAVE_BOUND_S))
+    gaps = [float(m) for m in re.findall(r"max_ms=([\d.]+)", " ".join(out.get("gaps") or []))]
+    if not gaps or max(gaps) > GAP_BOUND_MS:
+        problems.append("matron's longest wait %s ms (bound %.0f ms)" % (max(gaps) if gaps else None, GAP_BOUND_MS))
+    turns = parse_turns(out.get("e2_turns_during_save"))
+    pending = [t for t in turns if t[0] > 0]
+    stuck = [t for t in pending if t[1] == t[2]]
+    if not pending or stuck:
+        problems.append("E2's turns while the save was pending: %d, %d did not move the cursor" % (len(pending), len(stuck)))
+    midi = out.get("midi_during_save")
+    if midi is not None and (not midi.get("sent") or midi.get("answered") != midi.get("sent")):
+        problems.append("MIDI during the save: %s of %s answered" % (midi.get("answered"), midi.get("sent")))
+    problems += ["a console fault: " + line for line in unfiled(out.get("faults"))]
+    what = ("the save: `saving buf %d` at %s s, `saved buf %d` at %s s, done (polled) %s s after ALT+K3 (bound %.0f s); "
+            "matron's longest wait during it %s ms (bound %.0f ms); E2 turned every 100 ms while pending: %d turns, "
+            "%d moved the cursor; %s; %s" % (
+                slot, saving, slot, saved, done, SAVE_BOUND_S, max(gaps) if gaps else None, GAP_BOUND_MS,
+                len(pending), len(pending) - len(stuck),
+                ("MIDI: %s of %s notes answered during the save" % (midi.get("answered"), midi.get("sent")))
+                if midi is not None else "MIDI during the save not measured",
+                faults_text(out.get("faults"))))
+    if problems:
+        return FAILED, "; ".join(problems) + ". " + what
+    return (PASSED if midi is not None else NOT_YET), what
+
+
+def restored(out):
+    """3.4: the buffers come back after a reload, and SETUP says how many."""
+    seconds = {str(s): v for s, v in (out.get("seconds_after") or {}).items()}
+    loaded_before = sorted(str(s) for s, v in out["before"].items() if v == "loaded")
+    loaded_after = sorted(str(s) for s, v in out["after"].items() if v == "loaded")
+    lines = [t for t in out.get("setup_texts") or [] if re.match(r"buffers: \d+ restored", t)]
+    said = int(re.match(r"buffers: (\d+)", lines[0]).group(1)) if lines else None
+    problems = []
+    if loaded_after != loaded_before:
+        problems.append("loaded before %s, after %s" % (loaded_before, loaded_after))
+    if said != len(loaded_before):
+        problems.append("SETUP said %s restored, %d were loaded" % (said, len(loaded_before)))
+    problems += ["a console fault: " + line for line in unfiled(out.get("faults"))]
+    filed, _ = filed_faults(out.get("faults"))
+    notes = []
+    if "#1386" in filed:
+        notes.append("its scan also found `%s` in sclang's console, where #1386 begins (a voice's mix stage missing "
+                     "after the engine load): the buffers came back; the missing stage is #1386's" % filed["#1386"][0])
+    if "#1384" in filed:
+        notes.append("the reload printed #1384's errors (the clock resume and metro lines)")
+    what = ("Strata reloaded with buffers %s holding audio: after the reload %s came back (lengths %s), and SETUP "
+            "showed `%s`; %s%s" % (
+                ", ".join(loaded_before), ", ".join(loaded_after),
+                ", ".join("%s: %s s" % (s, seconds.get(s)) for s in loaded_after),
+                lines[0] if lines else "no buffers line", faults_text(out.get("faults")),
+                ("; " + "; ".join(notes)) if notes else ""))
+    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+
+
+def is_tour(landings):
+    """Whether the landings begin with the six scenes in order and the first again."""
+    return list(landings[:7]) == [1, 2, 3, 4, 5, 6, 1]
+
+
+def change_faults(near):
+    """Clicks, dropouts and exact-zero runs found within a second of each
+    scene change, on Strata's output: [(t, kind, count)]."""
+    found = []
+    for change in near or []:
+        for kind in ("clicks", "dropouts", "zero_runs"):
+            count = sum(len(c) for c in change.get(kind) or [])
+            if count:
+                found.append((change.get("t"), kind, count))
+    return found
+
+
+def first_run(report):
+    """17.1: the first run. Measured: the start's time, the voice order
+    (`starts`: each voice's first voiceOn), the header, `seq` on, the
+    tour's scenes, dwell and fades, clicks, dropouts and zero runs at each
+    change, the consoles. Not measured: a voice drifting at a change, so a
+    pass of all the rest is PROXY."""
+    problems = []
+    if report.get("sound_s") is None or report["sound_s"] > SOUND_BOUND_S:
+        problems.append("sound %s s after the load (bound %.0f s)" % (report.get("sound_s"), SOUND_BOUND_S))
+    if "tide" not in (report.get("header_texts") or []):
+        problems.append("the header did not show tide")
+    texts = " ".join(report.get("scenes_texts") or [])
+    if "seq on" not in texts and not ("seq" in texts and "on" in (report.get("scenes_texts") or [])):
+        problems.append("SCENES did not show seq on")
+    if not is_tour(report.get("landings") or []):
+        problems.append("the tour landed on %s, not the six scenes and back to the first" % report.get("landings"))
+    dwell = (report.get("dwell_s") or [])[:6]
+    fades = (report.get("fades_s") or [])[:7]
+    if not dwell or any(not DWELL_S[0] <= d <= DWELL_S[1] for d in dwell):
+        problems.append("dwell %s s (about 20 expected)" % dwell)
+    if not fades or any(not FADE_S[0] <= f <= FADE_S[1] for f in fades):
+        problems.append("fades %s s (about 6 expected)" % fades)
+    near = change_faults(report.get("near_changes"))
+    if near:
+        problems.append("at the changes: %s" % ", ".join("%s at %s s (%d)" % (k, t, n) for t, k, n in near))
+    starts = report.get("starts")
+    if starts is not None and starts.get("spread_s", 0) > START_SPREAD_S:
+        problems.append("the voices' first starts spread over %.2f s: %s" % (starts["spread_s"], starts.get("order")))
+    problems += ["a console fault: " + line for line in unfiled(report.get("console_faults"))]
+    what = ("init %s s after the load, sound %s s; header tide, SCENES seq on; landings %s, dwell %s s, fades %s s; "
+            "no click, dropout or zero run within a second of any of %d changes; %s; %s; not measured: a voice "
+            "drifting at a change" % (
+                report.get("init_s"), report.get("sound_s"), report.get("landings"), dwell, fades,
+                len(report.get("near_changes") or []),
+                ("voices' first starts %s (spread %.2f s)" % (starts.get("order"), starts.get("spread_s", 0)))
+                if starts is not None else "voice order not measured",
+                faults_text(report.get("console_faults"))))
+    if problems:
+        return FAILED, "; ".join(problems) + ". " + what
+    return PROXY, what
+
+
+def tour_stop(out):
+    """17.2: seq turned off mid-dwell keeps the scene; cuts ends on its
+    first scene; a reload loads no set."""
+    problems = []
+    before, stopped = out.get("before") or {}, out.get("stopped") or {}
+    if before.get("fading") != "false" or stopped.get("fading") != "false":
+        problems.append("a fade was running at the turn (before %s, after %s): not a mid-dwell stop"
+                        % (before.get("fading"), stopped.get("fading")))
+    if before.get("scene") != stopped.get("scene"):
+        problems.append("the scene moved at the turn: %s to %s" % (before.get("scene"), stopped.get("scene")))
+    held = out.get("held_40s") or []
+    if not held or any(s != before.get("scene") for s in held):
+        problems.append("the scene did not hold: %s" % sorted(set(held)))
+    if str(out.get("seq_param")) not in ("0", "0.0"):
+        problems.append("seq param %s after the turn" % out.get("seq_param"))
+    after = out.get("after_load_scene") or {}
+    if after.get("scene") != "1":
+        problems.append("cuts ended on scene %s" % after.get("scene"))
+    if (out.get("reload_status") or {}).get("first_run") != "none" or out.get("reload_factory_lines"):
+        problems.append("the reload: first run %s, factory lines %s" % ((out.get("reload_status") or {}).get("first_run"),
+                                                                          out.get("reload_factory_lines")))
+    faults = (out.get("faults_load") or []) + (out.get("faults_reload") or [])
+    problems += ["a console fault: " + line for line in unfiled(faults)]
+    what = ("seq turned off on SCENES (E3 left) %s s into scene %s's dwell (fading false before and after): scene %s "
+            "held for %d polls a second; cuts loaded from SETUP's list ended on scene %s; a reload: first run %s, no "
+            "factory line; %s" % (
+                out.get("into_dwell_s"), before.get("scene"), stopped.get("scene"), len(held), after.get("scene"),
+                (out.get("reload_status") or {}).get("first_run"), faults_text(faults)))
+    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+
+
+def restore(out):
+    """17.3: restore puts the data folder back as it was before set-aside
+    (every file's checksum), removes the kept folder; Strata starts on it."""
+    problems = []
+    before, after = out.get("sums_set_aside"), out.get("sums_restored")
+    if not before:
+        problems.append("no checksums of the data folder from before set-aside: nothing to compare")
+        changed = []
+    else:
+        changed = sorted(k for k in set(before) | set(after or {}) if before.get(k) != (after or {}).get(k))
+        if changed:
+            problems.append("files differ from before set-aside: %s" % ", ".join(changed[:10]))
+    if out.get("kept_left"):
+        problems.append("kept folders left: %s" % out["kept_left"])
+    if (out.get("status") or {}).get("first_run") != "none":
+        problems.append("Strata ran a first run after the restore (%s)" % (out.get("status") or {}).get("first_run"))
+    what = ("restore accepted the folder and removed it (%s left); the data folder's %d files have the checksums they "
+            "had before set-aside%s; Strata then started with no first run (%s)" % (
+                "none" if not out.get("kept_left") else out["kept_left"], len(before or {}),
+                "" if not changed else " but for %d" % len(changed), (out.get("status") or {}).get("first_run")))
+    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+
+
+def recorder_window(reads):
+    """The recorder's own xruns (phase 1's edge xruns): reads of
+    (seconds from the start or the stop, xruns since the last read, phase:
+    idle before it, start (each second of its first 30 s), middle (every
+    10 s), stop (each second of the 30 s after it)). The edges are the last
+    read with xruns in the start and stop phases; edge_s the larger, the
+    window inside which consoles.attribute_xruns charges the recorder."""
+    def last(phase):
+        return max([t for t, xruns, p in reads if p == phase and xruns > 0] or [0])
+
+    def total(phase):
+        return sum(xruns for _, xruns, p in reads if p == phase)
+    out = {"start_edge_s": last("start"), "stop_edge_s": last("stop"), "start_xruns": total("start"),
+           "stop_xruns": total("stop"), "middle_xruns": total("middle"), "idle_xruns": total("idle"),
+           "middle_s": max([t for t, _, p in reads if p == "middle"] or [0]) - min(
+               [t for t, _, p in reads if p == "middle"] or [0]),
+           "idle_s": max([t for t, _, p in reads if p == "idle"] or [0])}
+    out["edge_s"] = max(out["start_edge_s"], out["stop_edge_s"])
+    return out
+
+
+def with_counts(what, counts):
+    """A verdict's text in a step that loads a set or switches sources,
+    with that step's in-band counts (#1391: commands lost under bursts),
+    whatever the verdict: a loss is #1391's, named without claiming the
+    verdict comes from it (the counts cannot say); none lost says so.
+    Returns (text, lost)."""
+    if not counts or counts.get("lua_sent") is None or counts.get("sclang_received") is None:
+        return "in-band counts unread (not known whether #1391); " + what, False
+    sent, received = counts["lua_sent"], counts["sclang_received"]
+    if received < sent:
+        return ("#1391: %d of %d engine commands lost in this step (whether this verdict comes from them is not "
+                "shown). %s" % (sent - received, sent, what)), True
+    return "%s. In-band counts: %d of %d engine commands received in this step: none lost (not #1391)" % (
+        what, received, sent), False
+
+
+# A failure measured only on the CM3's stand-in (technique 6) reads so, and
+# RESULTS.md counts it apart: never a failure of a real device
+UNDER_PROXY = "fails under the proxy"
+# What 17.6 and 17.7 ask that the rig does not measure yet
+EACH_SET_OWED = {
+    "17.6": "owed: #1350's listen (the Karplus voice beside a wave and an FM voice at the same amp, mirror's "
+            "loopback and trail, halo), which the meter stands in for only as #1350's figures",
+    "17.7": "owed: at each chord change the held notes moving with a fresh accent and no tail under them on both "
+            "tiers, and on the CM3 the patterns restarted within a few seconds cutting the old chord's tails",
+}
+PEAK_CEILING_DB = -0.4  # \strataMaster's Limiter at 0.95 (-0.45 dB), with the 16-bit file's rounding
+
+
+def scene_problems(sound):
+    out = []
+    if max(sound.get("peak_db") or [-200]) > PEAK_CEILING_DB:
+        out.append("a peak of %s dB, over the master limiter's 0.95 ceiling (not the music's)" % sound.get("peak_db"))
+    if sound.get("silent") or max(sound.get("rms_db") or [-200]) < NEAR_SILENT_DB:
+        out.append("near silent (%s dB)" % sound.get("rms_db"))
+    if any(sound.get("flat_tops") or []):
+        out.append("flat tops at the limiter %s" % sound.get("flat_tops"))
+    if any(sound.get("zero_runs") or []):
+        out.append("exact-zero runs %s" % sound.get("zero_runs"))
+    if any(sound.get("dropouts") or []):
+        out.append("dropouts %s" % sound.get("dropouts"))
+    return out
+
+
+def each_set(outs):
+    """17.4, 17.6 and 17.7 from each tier's each-set evidence ({tier: out};
+    the tiers 'Pi 4' and 'CM3 proxy'). One tier: NOT YET with its figures;
+    both: 17.4 PROXY (the CM3 by its proxy), 17.6 and 17.7 PROXY (the
+    meter for the ear); any fault measured: FAILED."""
+    items = {"17.4": [], "17.6": [], "17.7": []}
+    figures = {"17.4": [], "17.6": [], "17.7": []}
+    for tier, out in outs.items():
+        for key, entry in out.items():
+            faults = (entry.get("faults") or []) + (entry.get("second_faults") or [])
+            items["17.4"] += ["%s %s: a console fault: %s" % (tier, key, line) for line in unfiled(faults)]
+            if (entry.get("ends_on") or {}).get("scene") != "1":
+                items["17.4"].append("%s %s ended on scene %s" % (tier, key, (entry.get("ends_on") or {}).get("scene")))
+            if entry.get("patterns_on") != "true":
+                items["17.4"].append("%s %s: K2 on SEQ did not start the patterns" % (tier, key))
+            if key == "cuts" and not (entry.get("install") or {}).get("second_copied_nothing"):
+                items["17.4"].append("%s cuts: the second load copied samples again" % tier)
+            if "CM3" in tier and key == "mirror" and entry.get("freeze_modes_hold") is False:
+                items["17.4"].append("%s mirror: a spectral freeze mode did not hold as hold" % tier)
+            if "CM3" in tier and (entry.get("tier") != "standard" or not entry.get("cpu_limited")):
+                items["17.4"].append("%s %s: the proxy did not hold (tier %s, CPU limited %s)" % (
+                    tier, key, entry.get("tier"), entry.get("cpu_limited")))
+            if "CM3" in tier and entry.get("refused"):
+                items["17.4"].append("%s %s: refused %s" % (tier, key, entry["refused"]))
+            for slot, sound in (entry.get("still") or {}).items():
+                if sound.get("silent"):
+                    items["17.4"].append("%s %s scene %s silent when recalled" % (tier, key, slot))
+                items["17.6"] += ["%s %s scene %s: %s" % (tier, key, slot, p) for p in scene_problems(sound)]
+            for slot, sound in (entry.get("steps") or {}).items():
+                items["17.7"] += ["%s %s scene %s with steps: %s" % (tier, key, slot, p) for p in scene_problems(sound)]
+            still = list((entry.get("still") or {}).values())
+            steps = list((entry.get("steps") or {}).values())
+            figures["17.4"].append("%s %s: ends on %s, scenes %s, %s" % (
+                tier, key, (entry.get("ends_on") or {}).get("scene"), entry.get("scenes"), faults_text(faults)))
+            if still:
+                figures["17.6"].append("%s %s: RMS %.1f to %.1f dB, peak at most %.1f dB" % (
+                    tier, key, min(min(s["rms_db"]) for s in still), max(max(s["rms_db"]) for s in still),
+                    max(max(s["peak_db"]) for s in still)))
+            if steps:
+                figures["17.7"].append("%s %s with steps: peak at most %.1f dB, clicks %s" % (
+                    tier, key, max(max(s["peak_db"]) for s in steps), [sum(s.get("clicks") or []) for s in steps]))
+        if "CM3" in tier and "mirror" in out and "freeze_modes_hold" not in out["mirror"]:
+            items["17.4"].append("%s mirror: the spectral freeze modes not measured" % tier)
+    tiers = sorted(outs)
+    both = any("Pi 4" in t for t in tiers) and any("CM3" in t for t in tiers)
+    verdicts = {}
+    for item in items:
+        what = "%s; %s" % ("; ".join(figures[item]), "both tiers" if both else "tiers measured: %s (the CM3 half owed)"
+                           % ", ".join(tiers))
+        owed = EACH_SET_OWED.get(item)
+        if owed:
+            what += "; " + owed
+        device = [p for p in items[item] if not p.startswith("CM3")]
+        if device or (items[item] and not owed):
+            verdicts[item] = (FAILED, "; ".join(items[item]) + ". " + what)
+        elif items[item]:
+            # measured only on the stand-in: the 600 MHz proxy's xruns make full-scale samples and dropouts
+            verdicts[item] = (FAILED, "%s: %s. %s" % (UNDER_PROXY, "; ".join(items[item]), what))
+        else:
+            verdicts[item] = ((NOT_YET if owed or not both else PROXY), what)
+    return verdicts
+
+
+def event_text(event):
+    sent, received = event.get("lua_sent"), event.get("sclang_received")
+    text = "%s: DF20 +%s" % (event["event"], event.get("df20_rise"))
+    if sent is not None and received is not None:
+        text += ", engine commands %d of %d received" % (received, sent)
+        if received < sent:
+            text += " (%d lost)" % (sent - received)
+    return text
+
+
+def lost_replies(counts, synced_lines, norns_needed=("Pi 4", "factory norns"), events=None):
+    """17.8: each norns' dropped datagrams on sclang's (DF20) and scsynth's
+    (DF16) sockets; any DF20 drop fails it (#1387), with the no-/synced
+    lines and, when measured, each event's drops and the engine commands
+    Lua sent against those sclang received in it."""
+    text = "; ".join("%s: DF16 %s, DF20 %s" % (n, c.get("DF16"), c.get("DF20")) for n, c in counts.items())
+    lines = "; ".join(synced_lines[:6]) if synced_lines else "no `no /synced` line"
+    if events:
+        lines += "; by event: " + "; ".join(event_text(e) for e in events)
+    if any(c.get("DF20", 0) > 0 for c in counts.values()):
+        return FAILED, "#1387: sclang's socket dropped datagrams. %s; %s" % (text, lines)
+    missing = [n for n in norns_needed if n not in counts]
+    if missing:
+        return NOT_YET, "%s; %s; owed: %s" % (text, lines, ", ".join(missing))
+    return PASSED, "%s; %s" % (text, lines)
+
+
+def soak(summary):
+    """6.1: no crash or restart (one pid each), no unfiled console fault,
+    no listen silent or with a dropout or zero run, no xrun of Strata's
+    own (those in no rig event's window)."""
+    problems = []
+    restarted = [name for name, pids in (summary.get("pids") or {}).items() if len(set(pids)) != 1]
+    if restarted:
+        problems.append("a process restarted or crashed: %s" % restarted)
+    problems += ["a console fault: " + line for line in unfiled(summary.get("faults"))]
+    for index, listen in enumerate(summary.get("listens") or []):
+        for kind in ("silent", "dropouts", "zero_runs", "clicks"):
+            if any(listen.get(kind) or []):
+                problems.append("listen %d: %s %s" % (index + 1, kind, listen.get(kind)))
+    if not summary.get("listens"):
+        problems.append("no listen")
+    held = not problems  # #6's own requirement for the row: sclang never crashes or goes silent
+    xruns = summary.get("xruns") or {}
+    if xruns.get("strata", 0) > 0:
+        problems.append("%d xruns of Strata's own (the recorder's measured cost is none: "
+                        "xruns/recorder-cost*.json)" % xruns["strata"])
+    growth = (summary.get("rss_growth_kb") or {}).get("matron_lua")
+    what = ("%.0f min: one pid each (%s), %d listens clean, xruns %d of Strata's own and %d charged to the recorder, "
+            "matron's Lua heap grew %s KB; %s" % (
+                summary.get("minutes", 0), ", ".join("%s %s" % (k, v[0]) for k, v in (summary.get("pids") or {}).items()),
+                len(summary.get("listens") or []), xruns.get("strata", 0), xruns.get("rig", 0),
+                "%.0f" % growth if growth is not None else "not read", faults_text(summary.get("faults"))))
+    if problems and held:
+        # only xruns fail it: the item's own requirement held, and the row says so first
+        return FAILED, ("#6's own requirement for this row, that sclang never crashes, held (one pid each, no console "
+                        "fault, every listen sounding); the FAILED is #1388's xruns alone: %s. %s" % (
+                            "; ".join(problems), what))
+    if xruns.get("strata", 0) > 0:
+        problems[-1] = "#1388: " + problems[-1]
+    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+
+
+def tier_auto(out):
+    """7.1: auto picks standard (16 s slots) on a CM3. Only a CM3 can show
+    it: on any other board the item is NOT DONE, with auto's choice there."""
+    model = out.get("model") or ""
+    if "Compute Module 3" not in model:
+        return NOT_DONE, ("auto's choice on a CM3 needs a CM3: this is a %s, where auto chose %s; the standard tier "
+                          "was forced for the rest of section 7" % (model or "board not read", out.get("auto_tier")))
+    what = "a %s: auto chose %s with %s s slots" % (model, out.get("auto_tier"), out.get("slot_seconds"))
+    ok = out.get("auto_tier") == "standard" and str(out.get("slot_seconds")) == "16"
+    return (PASSED if ok else FAILED), what
+
+
+def karplus_level(out):
+    """#1350 (17.6's open question): voice 1 alone as karplus, wave and fm
+    at the same amp and pitch, three pitches; the karplus voice's RMS over
+    its loudest 300 ms (a pluck's first 300 ms) and its peak against each
+    other type's. The meter stands in for the ear (PROXY); a silent reading
+    fails."""
+    readings = out.get("readings") or {}
+    missing = ["%s at %s Hz" % (kind, pitch) for kind, by_pitch in readings.items()
+               for pitch, reading in by_pitch.items() if not reading.get("loudest")]
+    parts = []
+    for pitch in out.get("pitches_hz") or []:
+        key = str(pitch)
+        try:
+            pluck = readings["karplus"][key]
+            others = {kind: readings[kind][key] for kind in ("wave", "fm")}
+            rms = pluck["loudest"]["rms_db"]
+            many = (" (mean of %d plucks, %.1f to %.1f dB)" % ((pluck["plucks"],) + tuple(pluck["spread_db"]))
+                    if pluck.get("plucks") else "")
+            parts.append("%s Hz: karplus %.1f dB in its loudest 300 ms%s, %s; by peak %s" % (
+                pitch, rms, many, ", ".join("%.1f dB under %s" % (o["loudest"]["rms_db"] - rms, kind)
+                                      for kind, o in others.items()),
+                ", ".join("%.1f dB under %s" % (o["peak_db"] - pluck["peak_db"], kind) for kind, o in others.items())))
+        except (KeyError, TypeError):
+            continue
+    what = "; ".join(parts) + ". Voice 1 alone, the same amp, its sends at 0; the meter for the ear"
+    if missing:
+        return FAILED, "silent: %s. %s" % (", ".join(missing), what)
+    return PROXY, what
+
+
+LOAD_STEP_READ_AFTER_S = 3.0  # section1388 reads the xruns this long after a step ends
+COSTLY_EXCESS = 2  # a step costs when its trials' median excess is at least this
+
+
+def load_steps(outs):
+    """#1388's table: {condition: section1388's out} -> each step's xruns in
+    each condition, and their excess over its own trial's median count (the
+    steps and the 3 s read after each last about as long, and most cost
+    nothing: the median is the trial's background, which at 600 MHz swings
+    from trial to trial far more than one quiet reading before the trials
+    shows). A step costs in a condition when its median excess reaches
+    COSTLY_EXCESS and half the median of the trials' medians. Returns
+    {cells, costly, medians, text}."""
+    cells, costly, steps, medians = {}, {}, [], {}
+    for condition, out in outs.items():
+        for rows in out.get("trials") or []:
+            counts = sorted(row["xruns"] for row in rows)
+            median = counts[len(counts) // 2] if counts else 0
+            medians.setdefault(condition, []).append(median)
+            for row in rows:
+                if row["step"] not in steps:
+                    steps.append(row["step"])
+                cell = cells.setdefault(row["step"], {}).setdefault(condition, {"xruns": [], "excess": []})
+                cell["xruns"].append(row["xruns"])
+                cell["excess"].append(row["xruns"] - median)
+    for step in steps:
+        for condition in outs:
+            excess = sorted((cells[step].get(condition) or {}).get("excess") or [])
+            background = sorted(medians.get(condition) or [0])[len(medians.get(condition) or [0]) // 2]
+            if excess and excess[len(excess) // 2] >= max(COSTLY_EXCESS, background / 2.0):
+                costly.setdefault(step, []).append(condition)
+    lines = ["| Step | " + " | ".join(outs) + " |", "|---" * (len(outs) + 1) + "|",
+             "| trial medians | " + " | ".join(", ".join(str(m) for m in medians.get(c, [])) for c in outs) + " |"]
+    for step in steps:
+        row = []
+        for condition in outs:
+            cell = cells[step].get(condition)
+            row.append("%s (%s)" % (", ".join(str(x) for x in cell["xruns"]),
+                                    ", ".join("%+d" % x for x in cell["excess"])) if cell else "")
+        lines.append("| %s | %s |" % (step, " | ".join(row)))
+    return {"cells": cells, "costly": costly, "medians": medians, "text": "\n".join(lines)}
+
+
+INPUT_TONE_HZ = 440.0
+
+
+def technique3(readings):
+    """Technique 3's proof (an input with no cable): a voice on the input
+    source, Strata's output read with no cable (before), with softcut's
+    output connected to crone's input (cabled), and with it pulled again
+    (after). Proved when only the cabled reading sounds, at 440 Hz within
+    1.5 %. Returns (proved, text)."""
+    before, cabled, after = (readings.get(key) or {} for key in ("before", "cabled", "after"))
+    problems = []
+    for name, reading in (("with no cable", before), ("with the cable pulled again", after)):
+        if not reading.get("silent", False):
+            problems.append("the input voice sounded %s (%s dB)" % (name, reading.get("rms_db")))
+    freq = cabled.get("freq_hz")
+    if cabled.get("silent", True) or freq is None:
+        problems.append("the input voice was silent with the cable")
+    elif abs(freq - INPUT_TONE_HZ) > INPUT_TONE_HZ * 0.015:
+        problems.append("the cabled tone read %.1f Hz, not 440" % freq)
+    what = "no cable: %s dB; cabled: %s Hz at %s dB; pulled again: %s dB" % (
+        before.get("rms_db"), freq, cabled.get("rms_db"), after.get("rms_db"))
+    return (not problems), ("; ".join(problems) + ". " if problems else "") + what
+
+
+def type_costs(out):
+    """#1392's figures: xruns per window at 600 MHz on the standard tier with
+    one voice of each type running (cheapest first), and with seven voices
+    of the cheapest. PROXY (the stand-in's figures); FAILED when the proxy
+    did not hold."""
+    if out.get("tier") != "standard" or not out.get("cpu_limited"):
+        return FAILED, "the proxy did not hold (tier %s, CPU limited %s)" % (out.get("tier"), out.get("cpu_limited"))
+    single = out.get("single") or {}
+    ranked = sorted(single.items(), key=lambda pair: (pair[1], pair[0]))
+    seven = out.get("seven") or {}
+    return PROXY, "xruns per %s s, 600 MHz, standard tier; one voice: %s; seven voices of %s: %s. %s" % (
+        out.get("seconds"), ", ".join("%s %d" % pair for pair in ranked), seven.get("key"), seven.get("xruns"),
+        CM3_PROXY)
+
+
+TAKE_S = 16.0
+
+
+def cm3_save(out):
+    """7.5 under the CM3 proxy: a 16 s take recorded with the patterns
+    playing, then saved: `saving` then `saved`, matron answering and the
+    steps' clocks not stalling (long_save's rule); NOT YET until the MIDI
+    half is measured; FAILED when the proxy did not hold."""
+    problems = []
+    if out.get("tier") != "standard" or not out.get("cpu_limited"):
+        problems.append("the proxy did not hold (tier %s, CPU limited %s)" % (out.get("tier"), out.get("cpu_limited")))
+    if float(out.get("take_seconds") or 0) < TAKE_S - 0.5:
+        problems.append("the take holds %s s, not %.0f" % (out.get("take_seconds"), TAKE_S))
+    if out.get("patterns_on") != "true":
+        problems.append("the patterns were not playing")
+    verdict, what = long_save(out, slot=8)
+    what = "a %s s take with the patterns playing; %s. %s" % (out.get("take_seconds"), what, CM3_PROXY)
+    if problems or verdict == FAILED:
+        return FAILED, "; ".join(problems) + ("; " if problems else "") + what
+    return verdict, what
+
+
+BACKGROUND_SIGMAS = 3.0  # xruns over the idle background's count by more than 3 sigma (Poisson) and one fail
+
+
+def background_bound(out):
+    """The idle background's xruns scaled to the measured window, and the
+    count over which the window fails (expected + 3 sqrt(expected) + 1);
+    (None, 0) with no background measured (then any xrun fails)."""
+    background = out.get("background")
+    if not background or not out.get("window_s"):
+        return None, 0
+    expected = background["xruns"] * out["window_s"] / float(background["window_s"])
+    return expected, expected + BACKGROUND_SIGMAS * expected ** 0.5 + 1
+
+
+def cm3_load(out, item):
+    """7.2 to 7.4 (and 17.10) under the CM3 proxy: the standard tier and
+    the 600 MHz limit both holding, norns' CPU readout under 85 %, no xrun
+    over the proxy's own idle background at the same clock (the device-rig notes' Open
+    findings), a listen with no silence, dropout or zero run, no unfiled console
+    fault, the engine probe whole and, for 7.3, no voice silent alone that
+    is not #1391's (a voice that falls silent after the same switches at
+    full speed too, `full_speed_silent`, is #1391's, not the proxy's). A
+    failure reads `fails under the proxy`, with the clock sweep."""
+    problems, notes = [], []
+    if out.get("tier") != "standard":
+        problems.append("the standard tier was not running (%s)" % out.get("tier"))
+    if not out.get("cpu_limited"):
+        problems.append("the 600 MHz limit was not holding")
+    cpu = out.get("jack_cpu_max")
+    if cpu is None or cpu >= CPU_BOUND:
+        problems.append("norns' CPU readout reached %s %% (bound %.0f %%)" % (cpu, CPU_BOUND))
+    xruns = out.get("xruns", 0)
+    expected, bound = background_bound(out)
+    if xruns > bound:
+        if expected is None:
+            problems.append("%d xruns in the measured window (no idle background measured)" % xruns)
+        else:
+            background = out["background"]
+            problems.append("%d xruns in %s s against the idle background's %.1f (%d in %s s at %s MHz, Strata "
+                            "loaded and its voices stopped)" % (xruns, out["window_s"], expected, background["xruns"],
+                                                                background["window_s"], background.get("mhz", 600)))
+    listen = out.get("listen") or {}
+    for kind in ("silent", "dropouts", "zero_runs"):
+        if any(listen.get(kind) or []):
+            problems.append("the listen: %s %s" % (kind, listen.get(kind)))
+    if not listen:
+        problems.append("no listen")
+    silent = out.get("voices_silent") or []
+    if silent and out.get("full_speed_silent"):
+        switches = out.get("switches") or {}
+        lost = ("; the switches lost %d of %d engine commands" % (
+            switches["lua_sent"] - switches["sclang_received"], switches["lua_sent"])) if switches else ""
+        notes.append("voices silent alone %s: #1391's, not the proxy's (voices fall silent after the same switches "
+                     "at full speed too: %s%s)" % (silent, out["full_speed_silent"], lost))
+    elif silent:
+        problems.append("voices silent alone: %s" % silent)
+    probe = out.get("probe") or {}
+    if not probe.get("engine") or probe.get("missing"):
+        problems.append("the engine probe: engine %s, missing %s" % (probe.get("engine"), probe.get("missing")))
+    problems += ["a console fault: " + line for line in unfiled(out.get("faults"))]
+    sweep = out.get("sweep")
+    sweep_text = ("; seven synth voices' xruns in 15 s by clock: %s" % ", ".join(
+        "%s MHz %s" % (mhz, sweep[mhz]) for mhz in sorted(sweep, key=int))) if sweep else ""
+    what = ("%s: tier %s, CPU limited %s; norns' CPU readout at most %s %% (mean %s %%) over %s s, %s xruns in it; "
+            "the listen: silent %s, dropouts %s, zero runs %s%s%s; %s%s. %s" % (
+                item, out.get("tier"), out.get("cpu_limited"), cpu, out.get("jack_cpu_mean"), out.get("window_s"),
+                xruns, listen.get("silent"), listen.get("dropouts"), listen.get("zero_runs"),
+                ("; each voice alone: %s" % out["voice_db"]) if out.get("voice_db") else "",
+                ("; " + "; ".join(notes)) if notes else "", faults_text(out.get("faults")), sweep_text, CM3_PROXY))
+    return (FAILED, UNDER_PROXY + ": " + "; ".join(problems) + ". " + what) if problems else (PROXY, what)
+
+
+# ------------------------------------------- the device checks of #1377, #1380 and #1384 to #1389
+
+def engine_times(lines):
+    """Each engine change in a sclang console (the Listener's stamped
+    lines): the free (`free engine:` to the new `a CroneAudioContext`) and
+    the alloc (to Crone's `done loading engine`), seconds; None for a change
+    that never got there (done False)."""
+    out, free_at, context_at = [], None, None
+    for line in lines:
+        stamp, _, text = line.partition(" ")
+        try:
+            moment = float(stamp)
+        except ValueError:
+            continue
+        if text.startswith("free engine:"):
+            if free_at is not None:
+                out.append({"free_s": None, "alloc_s": None, "done": False})
+            free_at, context_at = moment, None
+        elif free_at is not None and text.startswith("a CroneAudioContext") and context_at is None:
+            context_at = moment
+        elif free_at is not None and "done loading engine" in text:
+            out.append({"free_s": round(context_at - free_at, 3) if context_at is not None else None,
+                        "alloc_s": round(moment - context_at, 3) if context_at is not None else None, "done": True})
+            free_at, context_at = None, None
+    if free_at is not None:
+        out.append({"free_s": None, "alloc_s": None, "done": False})
+    return out
+
+
+def spread(values):
+    values = sorted(v for v in values if v is not None)
+    if not values:
+        return "none"
+    return "median %.2f s (%.2f to %.2f, %d)" % (values[len(values) // 2], values[0], values[-1], len(values))
+
+
+def reloads(out):
+    """#1386/#1387: every reload's free reached `done loading engine`,
+    sclang's dropped datagrams (DF20) unchanged across each, the seven mix
+    stages and the persistent nodes on the server after each, no give-up
+    line of a second free. A `was missing after the engine's start` line
+    (the fix starting a node again) is counted, not failed."""
+    problems = []
+    rows = out.get("reloads") or []
+    if len(rows) < out.get("count", 0):
+        problems.append("%d of %d reloads ran" % (len(rows), out["count"]))
+    for index, row in enumerate(rows, 1):
+        if row["df20_after"] != row["df20_before"]:
+            problems.append("reload %d: DF20 %d to %d" % (index, row["df20_before"], row["df20_after"]))
+        for voice in row.get("missing") or []:
+            problems.append("reload %d: voice %d's mix stage not on the server" % (index, voice + 1))
+        if row.get("voices") != 7:
+            problems.append("reload %d: %s voices" % (index, row.get("voices")))
+        if row.get("nodes"):
+            problems.append("reload %d: persistent nodes missing: %s" % (index, row["nodes"]))
+    times = out.get("times") or []
+    undone = sum(1 for t in times if not t["done"])
+    # a first load with no engine running before it (no script loaded) frees nothing
+    frees = len(rows) - (0 if out.get("first_had_engine", True) else 1)
+    if undone or len(times) < frees:
+        problems.append("%d frees without `done loading engine` (%d frees seen for %d reloads)"
+                        % (undone + max(0, frees - len(times)), len(times), len(rows)))
+    for line in out.get("unfinished_lines") or []:
+        problems.append("a second free gave up: " + line[:160])
+    missing = len(out.get("missing_lines") or [])
+    what = ("%d reloads: DF20 %s throughout, seven stages after each, %d `was missing after the engine's start` "
+            "line%s; engine free %s, alloc %s, script load %s" % (
+                len(rows), "unchanged" if not any(r["df20_after"] != r["df20_before"] for r in rows) else "rose",
+                missing, "" if missing == 1 else "s", spread(t["free_s"] for t in times),
+                spread(t["alloc_s"] for t in times), spread(r.get("load_s") for r in rows)))
+    return (FAILED, "; ".join(problems[:8]) + ". " + what) if problems else (PASSED, what)
+
+
+def reproduced_1386(out, before_seen, before_count, after=()):
+    """#1386 (a mix stage missing after the engine's start): the reloads'
+    stages, against how often the fault showed before the fix. A stage
+    missing in the reloads, or recorded anywhere at or after the first
+    reloads run (`after`: recurrences.json's lines then, the fix being on
+    the device), fails. Seen before the fix (before_seen > 0), none after is
+    a pass; never seen before it, none after tells fixed from unfixed no
+    better than before: NOT DONE, the fix resting on the engine check (the
+    device-rig notes' Open findings); before_seen None (not known) is NOT
+    DONE too."""
+    rows = out.get("reloads") or []
+    missing = [(index, voice) for index, row in enumerate(rows, 1) for voice in row.get("missing") or []]
+    what = "%d reloads, a stage missing after %d; before the fix %s of %d reloads" % (
+        len(rows), len({i for i, _ in missing}), "not known" if before_seen is None else before_seen, before_count)
+    if missing:
+        return FAILED, "; ".join("reload %d: voice %d's mix stage not on the server" % (i, v + 1)
+                                 for i, v in missing[:6]) + ". " + what
+    if after:
+        return FAILED, ("a mix stage missing after the fix reached the device: %s. %s" % (
+            "; ".join("%s: %s (%s)" % (r.get("at"), r.get("what"), r.get("evidence") or "no evidence")
+                      for r in after[:4]), what))
+    if before_seen is None:
+        return NOT_DONE, ("how often it showed before the fix is not known (recurrences.json's #1386 lines cannot be "
+                          "placed before or after the first reloads run): " + what)
+    if before_seen:
+        return PASSED, what
+    return NOT_DONE, ("not reproduced, as before the fix (0 of %d reloads at the commit before it): %d reloads "
+                      "after it with seven stages each cannot tell fixed from unfixed, so the fix rests on the "
+                      "engine check (a stage withheld and recovered)" % (before_count, len(rows)))
+
+
+def reload_errors(faults, count):
+    """#1384: no error line in maiden's (matron's) stream over `count`
+    reloads (faults: consoles.scan's (kind, line) of matron's console)."""
+    if faults:
+        return FAILED, "%d error lines in matron's stream over %d reloads: %s" % (
+            len(faults), count, "; ".join(line[:120] for _, line in faults[:3]))
+    return PASSED, "no error line in matron's stream over %d reloads" % count
+
+
+def backup_number(name):
+    found = re.search(r"\.bak(?:\.(\d+))?$", name)
+    return int(found.group(1) or 1) if found else None
+
+
+def measured_gone(before, after, unreadable=None):
+    """The backup that gave way, read from the contents: the first name
+    (oldest first, the unreadable one left out) whose content changed;
+    then whether every later one moved down a name (its content now at the
+    name before), the earlier ones stayed, and a new backup took the last
+    name. Returns (name or None, problems)."""
+    names = sorted((n for n in before if n != unreadable), key=backup_number)
+    gone = next((n for n in names[:-1] if after.get(n) != before[n]), None)
+    problems = []
+    if gone is None:
+        return None, ["no backup's content changed"]
+    later = names[names.index(gone):]
+    stuck = [n for n, below in zip(later[1:], later) if after.get(below) != before[n]]
+    if stuck:
+        problems.append("%s did not move down a name" % ", ".join(stuck))
+    if after.get(names[-1]) in before.values():
+        problems.append("no new backup at %s" % names[-1])
+    return gone, problems
+
+
+def backups_gave_way(trials):
+    """#1385: with all nine backup names taken, a factory set loads; the
+    backup that gave way, measured from the contents (measured_gone), is
+    the one the console line names; the later ones moved down a name, the
+    live scenes landed at .bak.9, an unreadable backup stayed at its name,
+    and one flash said so."""
+    problems, parts = [], []
+    for index, trial in enumerate(trials, 1):
+        before, after = trial["before"], trial["after"]
+        if not trial.get("loaded"):
+            problems.append("trial %d: the set did not load" % index)
+        flashes = len(trial.get("flashes") or [])
+        if flashes != 1:
+            problems.append("trial %d: %d flashes of `old scenes backup removed`" % (index, flashes))
+        unreadable = trial.get("unreadable")
+        if unreadable and after.get(unreadable) != before.get(unreadable):
+            problems.append("trial %d: %s (unreadable) not kept" % (index, unreadable))
+        gone, shift = measured_gone(before, after, unreadable)
+        problems += ["trial %d: %s" % (index, p) for p in shift]
+        if gone != trial.get("gone"):
+            problems.append("trial %d: the line named %s, the contents show %s" % (index, trial.get("gone"), gone))
+        last = max(backup_number(n) for n in before)
+        moved = ("and bak.%d to bak.%d moved down a name" % (backup_number(gone) + 1, last)
+                 if gone and backup_number(gone) < last else "")
+        parts.append("trial %d: by content %s gave way %s%s, %d flash" % (
+            index, gone, moved, (", %s (unreadable) kept" % unreadable) if unreadable else "", flashes))
+    what = "; ".join(parts)
+    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+
+
+def restore_after_sets(out):
+    """#1389: device.sh restore, after a set-aside session that loaded four
+    sets, accepts the folder (the backups the loads made removed by name)
+    and puts the data folder back as it was."""
+    problems = []
+    if out.get("status") != 0:
+        problems.append("restore refused (%s): %s" % (out.get("status"), (out.get("text") or "")[-200:]))
+    if out.get("kept_left"):
+        problems.append("a kept folder left: %s" % out["kept_left"])
+    before, restored = out.get("sums_before") or {}, out.get("sums_restored") or {}
+    changed = sorted(k for k in set(before) | set(restored) if before.get(k) != restored.get(k))
+    if changed:
+        problems.append("files differ from before set-aside: %s" % ", ".join(
+            "%s: %s then %s" % (k, before.get(k), restored.get(k)) for k in changed[:6]))
+    what = "restore after %s: removed %s; the data folder %s" % (
+        ", ".join(out.get("sets") or []), ", ".join(out.get("removed") or []) or "nothing listed",
+        "as before set-aside (%d files)" % len(before) if not changed else "changed")
+    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+
+
+def soak_crash(summary):
+    """#1386/#1387's soak after a reload: no collector error or crash (one
+    pid each, no fault line, filed or not: a collector error is a fault
+    line); its xruns are #1388's, told, not judged."""
+    problems = ["%s restarted (%s)" % (name, ", ".join(sorted(set(pids))))
+                for name, pids in sorted((summary.get("pids") or {}).items()) if len(set(pids)) != 1]
+    problems += ["a console fault: %s" % fault[-1][:160] for fault in summary.get("faults") or []]
+    what = "%.0f min after a reload: %s; %s xruns of Strata's own (#1388, not judged here)" % (
+        summary.get("minutes", 0), "one pid each" if not problems else "see above",
+        (summary.get("xruns") or {}).get("strata", 0))
+    return (FAILED, "; ".join(problems[:6]) + ". " + what) if problems else (PASSED, what)
+
+
+PIXEL_COVERS = {
+    "#1377": ("covers: the stubs' drawing of the device's own calls equals the device's pixels, so right- and "
+              "center-aligned texts use the device's widths; the layout's own choices (fit_text's use of "
+              "text_extents) come from the device on both sides, so they are not compared",
+              "not covered: MAIN's type name ending with the gap the other rows have, and fit_text's gap: "
+              "the acceptance's device bullet"),
+    "#1380": ("covers bullets 2-3's device half: the tree's stroke model (screen stub, test/render_pages.py) "
+              "draws the device's own calls as the device does, pixel for pixel",
+              "not covered: SCENES' cursor box closed on four sides, and the tree's own stub render of each "
+              "state against the device's calls"),
+}
+
+
+def pixel_exact(results_by_state, proof=None, issue=None, checks=None):
+    """#1377/#1380: each screenshot equals the render of the same frame's
+    draw calls pixel for pixel: no allowance (screens.compare's explained
+    pixels count too). `proof`: a frame marked on purpose (a box the calls
+    lack), which must differ, or the comparison is blind. With `issue`, the
+    text says what the comparison covers and what not (the device-rig notes' Open findings),
+    and the issue is NOT YET until `checks` holds the rest: for #1380 SCENES'
+    cursor box closed and the tree's stub calls equal to the device's; for
+    #1377 MAIN's type-name gap and the stub calls."""
+
+    problems, parts = [], []
+    if proof is not None:
+        regions = proof.get("unexplained") or []
+        if not regions and not proof.get("explained_pixels"):
+            problems.append("a frame marked on purpose showed no difference: the comparison is blind")
+    for state, result in results_by_state.items():
+        regions = result.get("unexplained") or []
+        if result.get("explained_pixels") or regions:
+            problems.append("%s: %d pixels a known shift explains, %d region%s (%s)" % (
+                state, result.get("explained_pixels", 0), len(regions), "" if len(regions) == 1 else "s",
+                ", ".join(str(r.get("known")) for r in regions) or "none"))
+        else:
+            parts.append(state)
+    what = "pixel for pixel: %s" % (", ".join(parts) or "none")
+    if proof is not None and (proof.get("unexplained") or proof.get("explained_pixels")):
+        what += "; a frame marked on purpose differed (%d region%s)" % (
+            len(proof.get("unexplained") or []), "" if len(proof.get("unexplained") or []) == 1 else "s")
+    if issue in PIXEL_COVERS:
+        covers, uncovered = PIXEL_COVERS[issue]
+        wanted = {"#1377": ("type_name_gap", "stub_calls_equal"),
+                  "#1380": ("scenes_box_closed", "stub_calls_equal")}[issue]
+        checks = checks or {}
+        problems += ["%s: %s" % (key, checks[key]) for key in wanted if checks.get(key) is False]
+        what += "; " + covers
+        if any(key not in checks for key in wanted):
+            what += "; " + uncovered
+            if not problems:
+                return NOT_YET, what
+        else:
+            what += "; checked: " + ", ".join("%s %s" % (key, checks[key]) for key in wanted)
+    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+
+
+LATE_SILENT_DB = -70.0  # late.py's floor: a level under it is silence
+LATE_MATCH_DB = 6.0  # a late start this far under its mode's control (started once loaded) fails
+
+
+def late_load_start(out):
+    """#1379: a buffer voice started (in the same Lua chunk as the load)
+    while its slot reads empty plays once the length arrives, in each scan
+    mode tried. A trial whose slot already had its length at the start did
+    not force the timing: NOT DONE, never a pass."""
+    problems, unforced, parts = [], [], []
+    trials = out.get("trials") or []
+    controls = {trial["mode"]: trial for trial in trials if trial.get("control")}
+    for trial in trials:
+        if trial.get("before_db") is not None and trial["before_db"] >= LATE_SILENT_DB:
+            problems.append("%s%s: something sounded before the voice started (%.1f dB)" % (
+                trial["mode"], " (control)" if trial.get("control") else "", trial["before_db"]))
+        if trial.get("control"):
+            parts.append("%s started once loaded: %.1f dB" % (trial["mode"], trial["after_db"]))
+            continue
+        if trial.get("status_at_start") not in ("loading", "empty", "zeroed"):
+            unforced.append("%s: the slot read %s at the start" % (trial["mode"], trial.get("status_at_start")))
+            continue
+        if trial.get("silent"):
+            problems.append("%s: silent after the length arrived (%.1f dB)" % (trial["mode"], trial.get("after_db")))
+        control = controls.get(trial["mode"])
+        if control and not trial.get("silent") and control["after_db"] - trial["after_db"] > LATE_MATCH_DB:
+            problems.append("%s: %.1f dB under the same voice started once its slot had loaded" % (
+                trial["mode"], control["after_db"] - trial["after_db"]))
+        parts.append("%s: started while the slot read %s, %.1f dB after the length arrived" % (
+            trial["mode"], trial["status_at_start"], trial.get("after_db")))
+    what = "; ".join(parts) or "no trial"
+    proof = out.get("proof")
+    if proof is None or proof.get("after_db") is None or proof["after_db"] >= LATE_SILENT_DB:
+        problems.append("the measure is blind: a voice on a slot left empty measured %s dB" % (
+            proof and proof.get("after_db")))
+    else:
+        what += "; a voice on a slot left empty measured %.1f dB" % proof["after_db"]
+    if problems:
+        return FAILED, "; ".join(problems) + ". " + what
+    if unforced or not [trial for trial in trials if not trial.get("control")]:
+        return NOT_DONE, "the timing was not forced (%s). %s" % ("; ".join(unforced) or "no trial", what)
+    forced = [t for t in trials if not t.get("control") and t.get("window") == "zero report"]
+    if not forced or "scan_matches" not in out:
+        return NOT_YET, ("measured: a late start sounds: %s; not measured: the issue's window (the voice started in "
+                         "the load's own chunk, before the engine began the load, not from the zero report's "
+                         "handler), Lua's pass against the engine's scan, and a one shot running out (the notes' "
+                         "Open findings)" % what)
+    if not out["scan_matches"]:
+        return FAILED, "Lua's pass did not start with the engine's scan. " + what
+    return PASSED, what + "; started from the zero report's handler; Lua's pass started with the engine's scan"
+
+
+def late_take(out):
+    """#1382: a replace take the engine starts late (sclang held busy past
+    the take's length and its fallback): the slot settles, then the late
+    `recording` report shows it recording, and it ends loaded with audio.
+    A take shown recording again before any settle started in time: the
+    timing was not forced (NOT DONE)."""
+    timeline = out.get("timeline") or []
+    settled = next((row for row in timeline if not row["recording"]), None)
+    shown = next((row for row in timeline if settled and row["t"] > settled["t"] and row["recording"]), None)
+    last = timeline[-1] if timeline else None
+    if settled is None or (shown is None and settled["status"] == "loaded"):
+        return NOT_DONE, ("the take was never settled before its report (the engine started it in time): the timing "
+                          "was not forced; sclang held %.1f s, take %.1f s" % (out.get("blocked_s", 0),
+                                                                              out.get("duration_s", 0)))
+    if shown is None:
+        return FAILED, "settled at %.1f s (%s) and never shown recording after it" % (settled["t"], settled["status"])
+    if not last or last["recording"] or last["status"] != "loaded" or not last["seconds"]:
+        return FAILED, ("settled at %.1f s, shown recording at %.1f s, but it did not keep its audio (%s, %s s at "
+                        "%.1f s)" % (settled["t"], shown["t"], last and last["status"], last and last["seconds"],
+                                     last and last["t"]))
+    last = next(row for row in timeline if row["t"] > shown["t"] and not row["recording"])
+    what = ("sclang held %.1f s past a %.1f s replace take: settled at %.1f s, shown recording at %.1f s, "
+            "loaded %.1f s at %.1f s" % (out.get("blocked_s", 0), out.get("duration_s", 0), settled["t"],
+                                         shown["t"], last["seconds"], last["t"]))
+    control = out.get("control")
+    if not control or late_take(dict(control, control=None))[0] != NOT_DONE:
+        return FAILED, "the hold is not shown to be what made the take late (its control settled too). " + what
+    return PASSED, what + "; without the hold the same take was never settled before its report"
+
+
+# ---------------------------------------------------------------- section 4
+
+SERIES_MARGIN_DB = 15.0  # the held pitch's own partials over the retuned pitch's (section4.series_levels)
+HOLD_RATIO = 1.05  # a frozen buffer voice's window pitches within 5 % of each other
+MOVE_RATIO = 1.2  # its control (unfrozen, scanning a sweep) moves at least this much
+SPECTRAL_LEVEL_DB = 2.0  # a spectral hold's level held within this when the voice's amp falls 15.6 dB
+BUZZ_DB = -20.0  # an amplitude modulation line (wavmeasure.am_line, 15-80 Hz) above this is a buzz (10 % deep)
+
+
+FLOOR_BUZZ = -150.0
+
+
+def series_margin(levels):
+    return levels["f1_db"] - levels["f2_db"]
+
+
+SPECTRAL_ONLY_RATIO = 1.05  # a spectral freeze on a sweep: its window pitches within 5 % (it holds one spectrum)
+SPECTRAL_HOLD_MOVES = 1.2  # the same sweep frozen in hold mode replays its ring: its pitches move at least this
+
+
+def freeze_hold(out):
+    """4.1: a synth voice frozen at f1 and retuned to f2 still sounds f1:
+    the partials only f1 has stand SERIES_MARGIN_DB over those only f2 has
+    (its unfrozen control the other way); a buffer voice frozen on a sweep
+    holds its pitch (its unfrozen control moves); no clicks. On high, the
+    spectral half is judged only with the mode read back as spectral and a
+    test only spectral passes (`only_spectral`: on a sweep, spectral holds
+    one spectrum while hold mode replays its ring, which moves); without
+    them the row is NOT YET with the spectral figures told (the device-rig notes'
+    Open findings: a level that holds when the amp falls cannot tell spectral from hold,
+    the amp being applied before the ring)."""
+    problems, parts = [], []
+    f1, f2 = out["f1"], out["f2"]
+    synth = out["synth"]
+    held, moved = series_margin(synth["frozen"]), series_margin(synth["control"])
+    parts.append("synth voice frozen at %g Hz then retuned to %g Hz: %g Hz's own partials %.1f dB over %g Hz's "
+                 "(unfrozen: %.1f dB)" % (f1, f2, f1, held, f2, moved))
+    if held < SERIES_MARGIN_DB:
+        problems.append("the frozen synth voice did not hold")
+    if moved > -SERIES_MARGIN_DB:
+        problems.append("the measure is blind: the unfrozen control did not follow the retune")
+    buffer = out["buffer"]
+    parts.append("buffer voice frozen on a sweep: its 1 s pitches within x%.3f (unfrozen: x%.2f)" % (
+        buffer["frozen_ratio"], buffer["control_ratio"]))
+    if buffer["frozen_ratio"] > HOLD_RATIO:
+        problems.append("the frozen buffer voice did not hold")
+    if buffer["control_ratio"] < MOVE_RATIO:
+        problems.append("the measure is blind: the unfrozen buffer voice did not move")
+    clicks = sum((part or {}).get("clicks", 0) for part in (synth, buffer))
+    parts.append("%d click%s" % (clicks, "" if clicks == 1 else "s"))
+    if clicks:
+        problems.append("clicks in the holds")
+    spectral = out.get("spectral")
+    pending = None
+    if not spectral:
+        parts.append("no spectral freeze on %s" % out.get("tier", "this tier"))
+    elif "only_spectral" not in spectral:
+        told = ["its level moved %s dB when the voice's amp fell (unfrozen: %s dB)" % (
+            spectral.get("level_change_db"), spectral.get("control_change_db"))]
+        if spectral.get("buzz"):
+            told.append("its strongest amplitude modulation %s dB at %s Hz (the line %.0f dB unproven)" % (
+                spectral["buzz"][0], spectral["buzz"][1], BUZZ_DB))
+        if spectral.get("max_band_db") is not None:
+            told.append("its bands within %s dB (smoothness unjudged)" % spectral["max_band_db"])
+        pending = ("not yet: the spectral half: its rule cannot tell spectral from hold (the amp falls before "
+                   "the ring, so a frozen hold keeps its level too), the mode was not read back, and the buzz "
+                   "line has no proof that buzzes; told: " + "; ".join(told))
+    else:
+        mode, only = spectral.get("mode"), spectral["only_spectral"]
+        parts.append("spectral freeze (mode read back: %s) on a sweep: its 1 s pitches within x%.3f (frozen in hold "
+                     "mode: x%.2f)" % (mode, only["spectral_ratio"], only["hold_ratio"]))
+        if mode != "spectral":
+            problems.append("the mode read back %s, not spectral" % mode)
+        if only["spectral_ratio"] > SPECTRAL_ONLY_RATIO:
+            problems.append("the spectral freeze did not hold one spectrum")
+        if only["hold_ratio"] < SPECTRAL_HOLD_MOVES:
+            problems.append("the measure is blind: hold mode on the sweep did not move")
+        if spectral.get("clicks"):
+            problems.append("clicks in the spectral hold")
+    if unfiled(out.get("faults")):
+        problems.append("unfiled console faults")
+    what = "; ".join(parts) + "; " + faults_text(out.get("faults"))
+    if problems:
+        return FAILED, "; ".join(problems) + ". " + what
+    if pending:
+        return NOT_YET, "judged: " + what + "; " + pending
+    return PASSED, what
+
+
+LOOP_INSIDE, LOOP_ONSETS = 0.95, 20  # the share of grains that must begin on the region's tone, of at least this many
+
+
+def loop_region(out):
+    """4.2: a buffer of four tones (a quarter each), the loop on the
+    second: short separate grains (spread 1) begin on the region's tone,
+    forward and reversed (a reversed grain begins where it starts, reading
+    back); the proof, a region reaching into the third quarter, has grains
+    beginning on that tone. Long grains play on past the region's end (a
+    reversed one past its start), as designed (docs/design/3.2-design.md:
+    "A grain starts inside the loop. It may play past the loop's end"):
+    told, not judged."""
+    problems, parts = [], []
+    for name in ("forward", "reverse"):
+        result = out[name]
+        parts.append("%s: %d %% of %d grains began on the region's tone" % (name, round(result["inside"] * 100),
+                                                                             result["onsets"]))
+        if result["onsets"] < LOOP_ONSETS:
+            problems.append("%s: too few separate grains to judge (%d)" % (name, result["onsets"]))
+        elif result["inside"] < LOOP_INSIDE:
+            problems.append("%s grains began outside the region" % name)
+    proof = out["proof"]
+    parts.append("a region reaching into the next quarter: %d %% on the region's tone" % round(proof["inside"] * 100))
+    if proof["inside"] >= LOOP_INSIDE:
+        problems.append("the measure is blind: grains of a region past the quarter all read as inside")
+    spill = out.get("spill") or {}
+    if spill:
+        parts.append("0.5 s grains play on past the region's end as designed (%s)" % "; ".join(
+            "%s: %s" % (name, ", ".join("%s Hz %.1f dB" % kv for kv in sorted(levels.items())))
+            for name, levels in sorted(spill.items())))
+    short, escape = out.get("short"), out.get("escape")
+    if short is None or escape is None:
+        what = "; ".join(parts)
+        if problems:
+            return FAILED, "; ".join(problems) + ". " + what
+        return NOT_YET, ("not calibrated: the %d %% line is looser than the measure, and edge starts are a small "
+                         "share of a quarter's grains; owed: a short region and a few-percent escape proof (the notes' "
+                         "Open findings). Figures: %s" % (round(LOOP_INSIDE * 100), what))
+    parts.append("a short region: %d of %d grains began outside; a region %d %% too long: %d of %d" % (
+        short["outside"], short["onsets"], round(100 * (escape.get("over", 0.04))), escape["outside"],
+        escape["onsets"]))
+    if short["onsets"] < LOOP_ONSETS or short["outside"] > SHORT_OUTSIDE:
+        problems.append("grains of the short region began outside it")
+    if escape["outside"] <= SHORT_OUTSIDE:
+        problems.append("the measure is blind: a region a few percent too long read as inside")
+    what = "; ".join(parts)
+    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+
+
+SHORT_OUTSIDE = 1  # at most one of 50 or more grains of the short region may start outside it
+
+
+RISING_FORWARD, RISING_REVERSED = 0.6, 0.4  # rising_fraction of upward chirps forward, reversed (on its side)
+JITTER_HEARD_ST, JITTER_NONE_ST = 2.0, 0.5  # pitch_spread with the jitter at 12 st, and at 0
+IN_KEY, OFF_KEY = 0.9, 0.75  # in_scale_fraction quantized, and (the proof) not
+
+
+def variation(out):
+    """4.3: reverse 0 % reads upward chirps rising, 100 % falling; pitch
+    jitter 12 st spreads the grains' pitch, 0 does not; with the jitter,
+    scale quantize (C major) keeps the grains in key, while off it does not."""
+    rising, spread, in_scale = out["rising"], out["spread"], out["in_scale"]
+    problems = []
+    if rising["0"] < RISING_FORWARD or rising["100"] > RISING_REVERSED:
+        problems.append("reverse probability not heard as set")
+    if spread["12"] < JITTER_HEARD_ST or spread["0"] > JITTER_NONE_ST:
+        problems.append("pitch jitter not heard as set")
+    if in_scale["on"] < IN_KEY:
+        problems.append("quantized grains out of key")
+    if in_scale["off"] > OFF_KEY:
+        problems.append("the measure is blind: unquantized jittered grains read in key")
+    what = ("chirps rising at reverse 0 %%: %.2f, at 100 %%: %.2f; pitch spread at jitter 0: %.2f st, at 12: %.2f st; "
+            "frames in C major with quantize on: %.2f, off: %.2f" % (
+                rising["0"], rising["100"], spread["0"], spread["12"], in_scale["on"], in_scale["off"]))
+    if problems:
+        return FAILED, "; ".join(problems) + ". " + what
+    if "references" not in out:
+        return NOT_YET, ("not calibrated: the rising lines were set onto a failing run's figures and quantize was "
+                         "judged per frame in one run; owed: the chirps read straight and reversed by sox as "
+                         "references, quantize per grain over three runs (the notes' Open findings). Figures: " + what)
+    return PASSED, what
+
+
+FILTER_SLOPE_DB, BAND_PEAK_DB, FLAT_DB = 20.0, 10.0, 6.0  # per-Hz band levels of white noise through each type
+RINGING_DB = 15.0  # a tail's narrowest peak over its neighborhood: above it, metallic
+
+
+def filter_sends(out):
+    """4.4: white noise through each filter type (per-Hz levels below,
+    around and above the cutoff; off flat, the proof); each voice tried's
+    delay and reverb send sounding with its dry at 0, and silent with the
+    send at 0; no click at bypass toggles beyond the untoggled control; on
+    high, the FDN's tail free of narrow peaks (the proof: a steady tone
+    in front makes one)."""
+    problems, parts = [], []
+    filters = out["filters"]
+    low, high, band, off = (filters[k] for k in ("lowpass", "highpass", "bandpass", "off"))
+    if low["low"] - low["high"] < FILTER_SLOPE_DB:
+        problems.append("the lowpass does not cut")
+    if high["high"] - high["low"] < FILTER_SLOPE_DB:
+        problems.append("the highpass does not cut")
+    if band["mid"] - max(band["low"], band["high"]) < BAND_PEAK_DB:
+        problems.append("the bandpass does not pass a band")
+    if max(off.values()) - min(off.values()) > FLAT_DB:
+        problems.append("the measure is blind: unfiltered noise did not read flat")
+    parts.append("lowpass low-high %.1f dB, highpass high-low %.1f dB, bandpass over its sides %.1f dB, off within "
+                 "%.1f dB" % (low["low"] - low["high"], high["high"] - high["low"],
+                              band["mid"] - max(band["low"], band["high"]), max(off.values()) - min(off.values())))
+    for voice, sends in sorted(out["sends"].items()):
+        for name in ("delay", "reverb"):
+            if sends[name] < LATE_SILENT_DB or sends[name + "_off"] >= LATE_SILENT_DB:
+                problems.append("voice %s's %s send does not work (%.1f dB, %.1f dB at 0)" % (
+                    voice, name, sends[name], sends[name + "_off"]))
+        parts.append("voice %s: delay %.1f dB, reverb %.1f dB (each silent at 0)" % (voice, sends["delay"],
+                                                                                      sends["reverb"]))
+    judged = list(parts)
+    pending = []
+    fdn = out.get("fdn") or {}
+    if fdn.get("tier") == "high" and fdn.get("proof_kind") != "rings":
+        pending.append("the FDN's tail (its proof was a steady tone, not a tail that rings: the %.0f dB line has "
+                       "never read a ringing tail)" % RINGING_DB)
+        parts.append("the FDN's tail: narrowest peak %.1f dB over its neighborhood" % fdn["ringing_db"])
+    bypass = out["bypass"]
+    parts.append("%d bypass toggles: %d clicks (untoggled: %d)" % (bypass["toggles"], bypass["clicks"],
+                                                                  bypass["control_clicks"]))
+    if "acted" not in bypass:
+        pending.append("the bypass toggles (never shown to act: a no-op bypass would pass \"no click\")")
+    else:
+        if not bypass["acted"]:
+            problems.append("the bypass toggles did not silence and bring back the returns")
+        if bypass["clicks"] > bypass["control_clicks"]:
+            problems.append("a bypass toggle clicks")
+    if fdn.get("tier") == "high" and fdn.get("proof_kind") == "rings":
+        parts.append("the FDN's tail: narrowest peak %.1f dB over its neighborhood (its proof, a tail that rings: "
+                     "%.1f dB)" % (fdn["ringing_db"], fdn["proof_ringing_db"]))
+        if fdn["ringing_db"] >= RINGING_DB:
+            problems.append("the FDN's tail rings")
+        if fdn["proof_ringing_db"] < RINGING_DB:
+            problems.append("the measure is blind: a tail that rings did not read as ringing")
+    elif fdn.get("tier") != "high":
+        parts.append("no FDN on %s" % (fdn.get("tier") or "this tier"))
+    what = "; ".join(parts)
+    if problems:
+        return FAILED, "; ".join(problems) + ". " + what
+    if pending:
+        return NOT_YET, "judged: %s; not yet: %s; told: %s" % ("; ".join(judged), "; ".join(pending),
+                                                                "; ".join(parts[len(judged):]))
+    return PASSED, what

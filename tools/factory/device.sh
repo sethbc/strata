@@ -5,7 +5,8 @@
 #   tools/factory/device.sh [<host>] <command> ...
 #
 # The host is the first argument, else $STRATA_NORNS_HOST; it is never
-# written into the repository. The device's user is we, and every path on
+# written into the repository. The device's user is $STRATA_NORNS_USER,
+# else norns' own user we (a plain name, checked), and every path on
 # it is under one of three folders of its home: dust/code/strata,
 # dust/data/strata (with its kept copy dust/data/strata-kept-<date>) and
 # dust/audio/strata (its factory/ and save_latency.lua's save-latency/). A
@@ -137,6 +138,12 @@ fi
 case $host in
   -* | *[!A-Za-z0-9._-]*) die "not a host name: $host" ;;
 esac
+# The device's user: $STRATA_NORNS_USER, else we (every norns image runs
+# matron, sclang and JACK as we); a plain name, so it can be no ssh option
+user=${STRATA_NORNS_USER:-we}
+case $user in
+  [!a-z_]* | *[!a-z0-9_-]*) die "not a user name: $user" ;;
+esac
 command=$1
 shift
 
@@ -168,7 +175,7 @@ q() {
 
 # A command run on the device, from its home folder (built only from checked paths)
 remote() {
-  ssh -n -o BatchMode=yes "we@$host" "$1"
+  ssh -n -o BatchMode=yes "$user@$host" "$1"
 }
 
 # This run's scratch folders on the workstation: work, and empty (the
@@ -203,16 +210,16 @@ mirror() {
   case $source in '' | / | *:*) die "refusing to mirror from '$source'" ;; esac
   [ -d "$source" ] || die "refusing to mirror from $source: not a folder"
   case $target in
-    "we@$host:dust/code/strata" | "we@$host:dust/code/strata/factory") ;;
-    "we@$host:dust/audio/strata/factory/"*)
-      name=${target#"we@$host:dust/audio/strata/factory/"}
+    "$user@$host:dust/code/strata" | "$user@$host:dust/code/strata/factory") ;;
+    "$user@$host:dust/audio/strata/factory/"*)
+      name=${target#"$user@$host:dust/audio/strata/factory/"}
       case $name in '' | */* | . | ..) die "refusing to delete $target" ;; esac
       ;;
     *)
       [ -n "$work" ] && [ "$target" = "$work" ] || die "refusing to delete $target"
       ;;
   esac
-  case $target in "we@$host:"*) check_path "${target#"we@$host:"}" ;; esac
+  case $target in "$user@$host:"*) check_path "${target#"$user@$host:"}" ;; esac
   rsync -rlpt --delete "$@" -- "$source/" "$target/"
 }
 
@@ -289,7 +296,7 @@ end_script() {
 
 # A by-hand removal of one file of dust/data/strata, as the maintainer types it
 removal_line() {
-  printf '  ssh %s "rm -- %s"\n' "we@$host" "$(q "dust/data/strata/$1")"
+  printf '  ssh %s "rm -- %s"\n' "$user@$host" "$(q "dust/data/strata/$1")"
 }
 
 # norns' Script.clear frees the engine asynchronously (it sends
@@ -395,11 +402,11 @@ EOF
   git -C "$repo" archive --format=tar "$commit" > "$work/export.tar" || die "git archive $commit failed"
   tar -x -f "$work/export.tar" -C "$work/export"
   if [ -n "$drafts" ]; then
-    mirror "$work/export" "we@$host:dust/code/strata" --checksum --exclude=/.git --exclude=/factory
+    mirror "$work/export" "$user@$host:dust/code/strata" --checksum --exclude=/.git --exclude=/factory
     # a build's leftover .<key>.old or .<key>.new is no draft
-    mirror "$drafts" "we@$host:dust/code/strata/factory" --checksum --exclude='/.*'
+    mirror "$drafts" "$user@$host:dust/code/strata/factory" --checksum --exclude='/.*'
   else
-    mirror "$work/export" "we@$host:dust/code/strata" --checksum --exclude=/.git
+    mirror "$work/export" "$user@$host:dust/code/strata" --checksum --exclude=/.git
   fi
   echo "pushed $commit to dust/code/strata${drafts:+, with $drafts as its factory folder}"
   if [ -n "$sets" ]; then
@@ -407,7 +414,7 @@ EOF
       installed="dust/audio/strata/factory/$key-$version"
       there=$(remote_folder "$installed") || die "the installed copy $installed may be stale: remove it before loading the set"
       if [ "$there" = yes ]; then
-        mirror "$empty" "we@$host:$installed"
+        mirror "$empty" "$user@$host:$installed"
         remote "rmdir -- $(q "$installed")" || die "could not remove the emptied $installed"
         echo "removed the installed copy $installed"
       fi
@@ -550,7 +557,7 @@ pull() {
     esac
   done
   for file in $files; do
-    rsync -st -- "we@$host:$file" "$out/data/" || die "could not copy $file"
+    rsync -st -- "$user@$host:$file" "$out/data/" || die "could not copy $file"
   done
   # the audio the PSET's buffer lines name: every one checked before any is copied
   wanted=""
@@ -558,7 +565,7 @@ pull() {
   while IFS= read -r value <&3; do
     case $value in '' | - | */) continue ;; esac
     case $value in
-      /home/we/dust/audio/strata/factory/?*) relative=${value#/home/we/dust/audio/} ;;
+      "/home/$user/dust/audio/strata/factory/"?*) relative=${value#"/home/$user/dust/audio/"} ;;
       *) die "a buffer line names $value, outside dust/audio/strata/factory: no audio pulled" ;;
     esac
     check_path "dust/audio/$relative"
@@ -570,7 +577,7 @@ EOF
   while IFS= read -r relative <&3; do
     [ -n "$relative" ] || continue
     mkdir -p "$out/audio/$(dirname "$relative")"
-    rsync -st -- "we@$host:dust/audio/$relative" "$out/audio/$relative" || die "could not copy dust/audio/$relative"
+    rsync -st -- "$user@$host:dust/audio/$relative" "$out/audio/$relative" || die "could not copy dust/audio/$relative"
     echo "pulled dust/audio/$relative"
   done 3<< EOF
 $wanted
@@ -629,7 +636,7 @@ take_saves() {
           echo "device.sh: $SAVES_FOLDER holds $name, a save still written or left by one cut short; nothing was touched."
           echo "Wait for a running save to end; a crashed one's is never swept (the engine sweeps only audio/strata/ itself"
           echo "and its scratch folder): remove it by hand, then take again:"
-          printf '  ssh %s "rm -- %s"\n' "we@$host" "$(q "$SAVES_FOLDER/$name")"
+          printf '  ssh %s "rm -- %s"\n' "$user@$host" "$(q "$SAVES_FOLDER/$name")"
         } >&2
         exit 1
         ;;
@@ -640,7 +647,7 @@ $names
 EOF
   mkdir -- "$out" || die "could not make $out; nothing was touched"
   for name in $wavs; do
-    rsync -st -- "we@$host:$SAVES_FOLDER/$name" "$out/" || die "could not copy $SAVES_FOLDER/$name to $out, so nothing was removed"
+    rsync -st -- "$user@$host:$SAVES_FOLDER/$name" "$out/" || die "could not copy $SAVES_FOLDER/$name to $out, so nothing was removed"
   done
   # the copies' cksums, compared again on the device in the removal's own command
   # shellcheck disable=SC2086 # the names are checked words
@@ -730,7 +737,7 @@ data_contents() {
 # ends the script before anything is removed
 copy_data() {
   mkdir -- "$copy_dir" || die "could not make $copy_dir; nothing was removed, and $kept still holds the data set aside"
-  rsync -rlt -- "we@$host:dust/data/strata/" "$copy_dir/" ||
+  rsync -rlt -- "$user@$host:dust/data/strata/" "$copy_dir/" ||
     die "the copy of dust/data/strata to $copy_dir failed, so nothing was removed; $kept still holds the data set aside"
   copied=$(cd -- "$copy_dir" && sh -c "$CONTENT_LISTING") ||
     die "could not read the copy at $copy_dir, so nothing was removed; $kept still holds the data set aside"
@@ -824,7 +831,7 @@ EOF
         printf '%s' "$extra"
         if [ -n "$earlier" ]; then
           echo "These may be the player's own, written since $date: nothing here removes them. Copy dust/data/strata"
-          echo "off the device (rsync -rt we@$host:dust/data/strata/ <new dir>/) and settle them by hand before restoring."
+          echo "off the device (rsync -rt $user@$host:dust/data/strata/ <new dir>/) and settle them by hand before restoring."
         else
           if [ -n "$leftovers" ]; then
             echo "Left by this session (an interrupted preset_reload's PSET 97 to 99, an engine write's .part): remove each by hand, then run restore again:"
@@ -832,7 +839,7 @@ EOF
           fi
           if [ -n "$others" ]; then
             echo "Not left by anything this helper knows (a PSET saved during the session?): copy each off the device first"
-            echo "(rsync -t we@$host:dust/data/strata/<name> <dir>/), then remove it by hand and run restore again:"
+            echo "(rsync -t $user@$host:dust/data/strata/<name> <dir>/), then remove it by hand and run restore again:"
             printf '%s' "$others"
           fi
         fi
