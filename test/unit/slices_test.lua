@@ -1353,6 +1353,69 @@ for _, case in ipairs({
   end)
 end
 
+-- #1378: a held own slice follows its voice's scan mode, as #1367's extra
+-- notes do. Into one shot (t_scanReset restarts the own scan over its
+-- region, a quarter of the 2 s slot: 0.5 s) it gets a pass and ends where
+-- the engine's level does, with its hooks' end, as a slice started in one
+-- shot is; out of one shot its pass goes and it holds until its key lifts
+for _, mode in ipairs({1, 2}) do
+  test("a held own slice switched from " .. ({"wrap", "bounce"})[mode] .. " to one shot ends with the engine's pass (#1378)",
+    function()
+      local context, S = sliced(2, 4, 2)
+      local ended = {}
+      S.register_note_hook({name = "probe 1378", ended = function(voice, slot, note)
+        table.insert(ended, string.format("%d:%d:%s", voice, slot, tostring(note.key)))
+      end})
+      params:set("v1_scan_mode", mode)
+      params:set("v1_buf_scan", 1)
+      assert_equal(S.lib.slices.play(1, 1, note(1)), 1, "slice 1 is the own note")
+      context.clock.run_for(0.3)
+      params:set("v1_scan_mode", 3)
+      context.clock.run_for(0.48)
+      assert_true(not S.lib.playheads.finished(1), "the engine's restarted scan sounds")
+      assert_equal(S.lib.notes.find(1, "midi", 1), 1, "the own slice plays its pass")
+      context.clock.run_for(0.02 + 1 / 48 + 0.002)
+      assert_true(S.lib.playheads.finished(1), "the engine's level is 0")
+      assert_equal(S.lib.notes.find(1, "midi", 1), nil, "the own slice ended within a step of it")
+      assert_equal(table.concat(ended, " "), "1:1:1", "its end reported once")
+    end)
+end
+
+test("a held own slice switched out of one shot holds until its key lifts (#1378)", function()
+  local context, S = sliced(2, 4, 2)
+  params:set("v1_scan_mode", 3)
+  params:set("v1_buf_scan", 1)
+  assert_equal(S.lib.slices.play(1, 1, note(1)), 1, "slice 1 is the own note")
+  context.clock.run_for(0.2)
+  params:set("v1_scan_mode", 1)
+  context.clock.run_for(1)
+  assert_equal(S.lib.notes.find(1, "midi", 1), 1, "wrap: held past the pass's end")
+  -- back into one shot: a fresh pass from the switch
+  params:set("v1_scan_mode", 3)
+  context.clock.run_for(0.48)
+  assert_equal(S.lib.notes.find(1, "midi", 1), 1, "one shot again: the pass plays")
+  context.clock.run_for(0.02 + 1 / 48 + 0.002)
+  assert_equal(S.lib.notes.find(1, "midi", 1), nil, "one shot again: ended with the engine's pass")
+  assert_equal(S.lib.slices.play(1, 1, note(2)), 1, "a new hit")
+  params:set("v1_scan_mode", 2)
+  context.clock.run_for(1)
+  assert_equal(S.lib.notes.find(1, "midi", 2), 1, "bounce: held")
+  assert_true(S.lib.slices.note_off(1, "midi", 2), "its key's release releases it")
+  assert_equal(S.lib.notes.find(1, "midi", 2), nil, "gone at the key's release")
+end)
+
+test("a held own note that is not a slice has no pass after a switch to one shot (#1378)", function()
+  local context, S = sliced(2, 4, 2)
+  params:set("v1_scan_mode", 1)
+  params:set("v1_buf_scan", 1)
+  S.lib.notes.play(1, {owner = "midi", key = 1, pitch = 60, velocity = 0.5, set_own = function() end})
+  context.clock.run_for(0.3)
+  params:set("v1_scan_mode", 3)
+  context.clock.run_for(3)
+  assert_true(S.lib.playheads.finished(1), "the engine's pass is over")
+  assert_equal(S.lib.notes.find(1, "midi", 1), 1, "the own note holds: no pass by design")
+end)
+
 -- #1302 (fix round 1): a recall that changes only a running buffer voice's
 -- type clears the hold (no grain restarts): the stall before it counts as
 -- held. 0.1 s at 2 spans a second, the hold, a stall of 0.2 s, the recall:
