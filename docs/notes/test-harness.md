@@ -15,7 +15,7 @@ The test harness's notes, one file per part:
 
 ## Owns
 
-`test/run.lua` (the runner), `test/helpers.lua` (the shared harness), the unit files under test/unit/ (one per module; AGENTS.md's module table names each), `test/norns_stubs.lua`, `test/stub_midi.lua`, `test/notes_model.lua` (the engine's note slots, modeled: [run-and-helpers](test-harness/run-and-helpers.md)), `test/sync_check.lua`, `test/run_engine_check.sh`, `test/run_engine_check_313.sh` and its images (`test/docker/sc313/Dockerfile`, `test/docker/sc313/check.sh`, `test/docker/sc314/Dockerfile`), `test/engine_check.scd`, `test/StrataTestNoBoot.sc.in`, `test/StrataTestTempDir.sc.in`, `test/StrataTestNoBootOSX.sc.in`, and the on-demand `test/command_loss/` (`run.sh`, `capture.lua`, `send.py`, `engine.scd`, `rcvbuf.c`), and the device rig: `test/device/` (its runner, driver and analyzers) and `test/fixtures/device_rig/`.
+`test/run.lua` (the runner), `test/helpers.lua` (the shared harness), the unit files under test/unit/ (one per module; AGENTS.md's module table names each), `test/norns_stubs.lua`, `test/stub_midi.lua`, `test/notes_model.lua` (the engine's note slots, modeled: [run-and-helpers](test-harness/run-and-helpers.md)), `test/sync_check.lua`, `test/run_engine_check.sh`, `test/run_engine_check_313.sh` and its images (`test/docker/sc313/Dockerfile`, `test/docker/sc313/check.sh`, `test/docker/sc314/Dockerfile`), `test/engine_check.scd`, `test/StrataTestNoBoot.sc.in`, `test/StrataTestTempDir.sc.in`, `test/StrataTestNoBootOSX.sc.in`, and the on-demand `test/command_loss/` (`run.sh`, `capture.lua`, `live.lua`, `send.py`, `engine.scd`, `rcvbuf.c`), and the device rig: `test/device/` (its runner, driver and analyzers) and `test/fixtures/device_rig/`.
 
 ## On hardware
 
