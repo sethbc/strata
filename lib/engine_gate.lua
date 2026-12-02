@@ -14,11 +14,19 @@
 -- (engine.checkCommands) carries the counts and each slot's loads, and the
 -- engine answers on the commandCheck poll with the buckets whose counts
 -- differ and the slots whose load number it took from Lua. A differing
--- voice is sent its whole set again (S.lib.engine_sync.resend_voice, its
--- extra notes released first), the global bucket the effects, the scale
--- and the tuning, the buffers' bucket named on the console; a slot whose
--- last command was a load that never arrived is loaded once more. See
--- docs/notes/lua/engine-gate.md.
+-- voice gets its per-voice resends (S.register_engine_resend with voice)
+-- and its whole set again (S.lib.engine_sync.resend_voice, its extra notes
+-- released first); a differing global bucket runs every registered global
+-- resend (S.register_engine_resend without voice; today the effects, engine
+-- LFOs, tuning, scale, bypasses, slot gains, scatter, envelope routes,
+-- note pool, freezes, shimmer), naming a one-shot it never sends again; a
+-- differing buffers' bucket names the span's buffer commands on the
+-- console, settles each save of the span as failed
+-- (S.lib.buffers.save_lost) and each recording the engine has not reported as lost
+-- (S.lib.record.recording_lost; a late report of it revives it, #1414),
+-- and sends a slot's last clear or stop again. A slot whose last command
+-- was a load that never arrived is loaded once more. See
+-- docs/notes/lua/engine-gate.md (Repairs).
 
 return function(S)
   local M = {}
