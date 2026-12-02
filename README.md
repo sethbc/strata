@@ -71,7 +71,7 @@ After installing, restart norns from its own menu: SYSTEM > RESTART. Strata's en
 - [Modulators](docs/user/modulators.md) - the random sequences (four stepped modulation sources on a division of the tempo or a voice's hits) and an envelope per voice, fired by its hits
 - [Global Controls and Effects](docs/user/effects.md) - master density, drift, filter, delay, reverb, tempo
 - [Scenes and Automation](docs/user/scenes.md) - scenes, the scene sequencer and composing with scenes
-- [Factory Sets](docs/user/factory-sets.md) - the four sets that come with Strata, loading one, what a load changes and keeps, the first run, and what to try in each set
+- [Factory Sets](docs/user/factory-sets.md) - the factory sets (`tide`, `cuts`, `mirror` and `chime`, each in Strata once it has been tuned), loading one, what a load changes and keeps, the first run, and what to try in each set
 - [Sequencer](docs/user/sequencer.md) - each voice's pattern length, division, swing and direction, step modes and values, lanes with their own lengths, four patterns per voice and their order, the loop and the roll, step conditions, probability, ratchets, step locks, notes, slices and gates, fill, Euclidean fill, chaining and following the clock's transport
 - [Screen Controls](docs/user/controls.md) - the ten screen pages (one file each under docs/user/pages/), E1, the header, ALT, fine adjustment and center detents
 - [MIDI Input](docs/user/midi.md) - playing voices from MIDI and mapping CCs
