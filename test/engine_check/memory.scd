@@ -65,7 +65,7 @@ var floodStart = {
     bus.setAll(0);
     server.sendBundle(nil, *reserve.collect({ arg id; ['/s_new', \strataCheckReserveProbe, id, 1, engine.processGroup.nodeID,
         \out, reserveBus.index] }));
-    server.sync; 0.01.wait;
+    h.awaitSync("a flood's reserve probes"); 0.01.wait;
     server.sendBundle(nil, *([['/error', -1]] ++ ids.collect({ arg id, index;
         ['/s_new', \strataCheckPoolProbe, id, 1, engine.processGroup.nodeID, \out, bus.index + index]
     }) ++ reserve.collect({ arg id; ['/n_free', id] })));
@@ -75,16 +75,16 @@ var floodStart = {
 // ones that were not created do not exist)
 var floodResult = { arg flood;
     var values, count;
-    server.sync; 0.05.wait;
+    h.awaitSync("a flood of probes"); 0.05.wait;
     values = h.readBus(flood[0]);
     count = values.count({ arg value; value > 0.5 });
     server.sendBundle(nil, ['/error', -1], *flood[1].collect({ arg id; ['/n_free', id] }));
-    server.sync;
+    h.awaitSync("a flood's free");
     flood[0].free;
     count
 };
 // The number of small probes the pool holds now
-var floodFit = { var flood; server.sync; flood = floodStart.value; floodResult.(flood) };
+var floodFit = { var flood; h.awaitSync("before a flood"); flood = floodStart.value; floodResult.(flood) };
 var reserveKB = 2 * 65;   // the two 64 KB DelayN probes around each flood
 
 // A small probe's size (KB): how many fewer fit beside four 256 KB DelayN
@@ -96,7 +96,7 @@ var smallProbeKB = {
     without = floodFit.value;
     probes = 4.collect({ arg index; Synth(\strataCheckMemProbe, [\out, bus.index + index], engine.processGroup, \addToTail) });
     with = floodFit.value;
-    probes.do(_.free); server.sync; bus.free;
+    probes.do(_.free); h.awaitSync("the calibration probes' free"); bus.free;
     calibrationCount = (without - with).max(1);
     1028 / calibrationCount
 };
@@ -133,9 +133,9 @@ var checkGrainSynthSizes = {
         var before = floodFit.value, synths, after;
         synths = count.collect({ Synth(name, [\out, privateBus, \mirrorOut, privateBus, \grainSize, 0.5, \grainDensity, 200]
             ++ argsFor[name], group) });
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
         after = floodFit.value;
-        synths.do(_.free); server.sync;
+        synths.do(_.free); h.awaitSync;
         (before - after) * probeKB / count
     });
     // ... and check-only copies of 3.2's defs, measured the same way, for
@@ -147,9 +147,9 @@ var checkGrainSynthSizes = {
         var defName = grainDefs[index];
         synths = count.collect({ Synth(name, [\out, privateBus, \mirrorOut, privateBus, \grainSize, 0.5, \grainDensity, 200]
             ++ argsFor[defName] ++ engine.mixBusControls.asKeyValuePairs, group) });
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
         after = floodFit.value;
-        synths.do(_.free); server.sync;
+        synths.do(_.free); h.awaitSync;
         (before - after) * probeKB / count
     });
     // (94 KB since 3.8's 1c: its largest measure, \strataGrainBuf's 91.8 KB
@@ -171,9 +171,9 @@ var checkGrainSynthSizes = {
         synths = stages.collect({ Synth(\strataVoiceMix, [\synthIn, privateBus, \otherIn, privateBus, \out, privateBus,
             \mirrorOut, privateBus, \tapOut, privateBus, \delaySendOut, privateBus.index, \reverbSendOut, privateBus.index,
             \modBus1, engine.silentBus, \modBus2, engine.silentBus, \modBus3, engine.silentBus], group) });
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
         after = floodFit.value;
-        synths.do(_.free); server.sync;
+        synths.do(_.free); h.awaitSync;
         (before - after) * probeKB / stages
     };
     check.((stageKB > 0) and: { stageKB < 42 }, "memory: a voice's mix stage takes under 42 KB of the pool (% KB, % stages measured: steps of % KB)".format(
@@ -189,9 +189,9 @@ var checkGrainSynthSizes = {
 var sizeOf = { arg start, count = 20;
     var before = floodFit.value, synths, after;
     synths = count.collect({ arg index; start.value(index) });
-    server.sync; 0.1.wait;
+    h.awaitSync("% measured nodes started".format(count)); 0.1.wait;
     after = floodFit.value;
-    synths.do(_.free); server.sync;
+    synths.do(_.free); h.awaitSync("% measured nodes freed".format(count));
     (before - after) * probeKB / count
 };
 var checkRecordSizes = {
@@ -208,7 +208,7 @@ var checkRecordSizes = {
     SynthDef(\strataCheckGuardPlain, { arg frame = 1000, lowest = 0, highest = 1e7, rate = 1, durFrames = 2000, recHead;
         Out.kr(controlBus.index, A2K.kr(K2A.ar(frame) + (K2A.ar(lowest) + K2A.ar(highest) + K2A.ar(rate) + K2A.ar(durFrames) * 0)));
     }).add;
-    server.sync;
+    h.awaitSync;
     recordKB = sizeOf.({ arg index;
         Synth(\strataRecord, [\in, privateBus, \bufnumL, engine.buffersL[0].bufnum, \bufnumR, engine.buffersR[0].bufnum,
             \level, 0, \feedback, 1, \loop, 1, \frames, slotFrames, \peakFrames, slotFrames, \peakBuf, engine.slotPeakBuffer(0).bufnum,
@@ -347,7 +347,7 @@ var checkDelaySize = {
     line = 2.collect({ Buffer.alloc(server, engine.delayLineFrames, 1) });
     rings = 2.collect({ Buffer.alloc(server, engine.shimmerRingFrames, 1) });
     lines = engine.newReverbLines;
-    server.sync;
+    h.awaitSync;
     sizes = [\strataDelay, \strataReverb, \strataReverbFDN].collect({ arg name;
         sizeOf.({ Synth(name, [\in, privateBus, \delayIn, privateBus, \out, privateBus, \bufL, line[0], \bufR, line[1],
             \shiftL, rings[0], \shiftR, rings[1], \lineBuf, lines[0], \mix, 1], group) },
@@ -362,7 +362,7 @@ var checkDelaySize = {
     check.((delayDefLimitKB - sizes[0]) >= (2 * probeKB / delayCount),
         "memory: \\strataDelay's limit is at least two of its measurement's steps above its reading (% KB of % KB, % nodes, steps of % KB)".format(
             sizes[0].round(0.01), delayDefLimitKB, delayCount, (probeKB / delayCount).round(0.001)));
-    group.free; server.sync; (line ++ rings ++ lines).do(_.free); privateBus.free;
+    group.free; h.awaitSync; (line ++ rings ++ lines).do(_.free); privateBus.free;
 };
 
 // Every voice of an engine on one voice def (3.8, ruling 13: the worst
@@ -389,13 +389,13 @@ var checkGuardResumes = {
     try {
         guardedHold.value(groups, List.new, {
             server.sendBundle(nil, *groups.collect({ arg group; ['/n_run', group.nodeID, 0] }));
-            server.sync;
+            h.awaitSync;
             Error("memory check: a deliberate error while the groups are paused").throw
         })
     } { caught = true };
     {
         tick = Synth(\strataCheckTick, [\out, bus.index], engine.processGroup, \addToTail);
-        server.sync; 0.05.wait; first = h.readBus(bus)[0]; 0.1.wait; second = h.readBus(bus)[0];
+        h.awaitSync; 0.05.wait; first = h.readBus(bus)[0]; 0.1.wait; second = h.readBus(bus)[0];
     }.protect({ if (tick.notNil) { tick.free }; bus.free });
     check.(caught and: { second > (first + 0.05) },
         "memory: a scenario that errors while the groups are paused leaves them running (caught %, the clock read % then %)".format(caught, first, second));
@@ -500,7 +500,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
     var afterPeakRefresh = {
         var counters = target.areaState[\record][\peakWrites], count = counters[\refreshes];
         h.waitFor({ counters[\refreshes] > count }, 1);
-        0.1.wait; server.sync;
+        0.1.wait; h.awaitSync;
     };
     // Holding the cut synths (#209). On a loaded machine sclang can take
     // longer than the 50 ms kill fade to get from a scenario's last command
@@ -621,20 +621,20 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         pendingHolds.clear;
         probes.do(_.free);
         probeBus.setAll(0);
-        2.5.wait; server.sync;
+        2.5.wait; h.awaitSync;
     };
     // every voice on the costliest voice def through every scenario (3.8,
     // ruling 13), put back however the scenarios end
     castVoices.(target, costliestVoiceDef);
     // every scenario runs guarded: an error in one still resumes the groups and frees the holds (#218)
     { guardedHold.value(engineGroups, pendingHolds, {
-        probeBus.setAll(0); server.sync;
+        probeBus.setAll(0); h.awaitSync;
         startModulation.value;
-        server.sync; 0.1.wait;
+        h.awaitSync; 0.1.wait;
         startAll.value;
-        server.sync; 0.2.wait;
+        h.awaitSync; 0.2.wait;
         sourceSteps.do({ arg sourceOf, step;
-            if (step > 0) { 0.2.wait; server.sync };
+            if (step > 0) { 0.2.wait; h.awaitSync };
             // the last switch makes the cutting set the probes must meet
             if (step == (sourceSteps.size - 1)) { holdVoices.value };
             switchAll.(sourceOf);
@@ -659,9 +659,9 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         // synth, beside the new voice synth: each voice holds two voice
         // synths for the cut (14 in all) and three grain synths
         startAll.value;
-        server.sync; 0.2.wait;
+        h.awaitSync; 0.2.wait;
         switchAll.({ arg voice; voice + 1 });
-        0.2.wait; server.sync;
+        0.2.wait; h.awaitSync;
         holdVoices.value;
         switchAll.({ 0 });
         engage.value(command);
@@ -673,28 +673,28 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         h.waitFor({ target.bufferFrames.every({ arg frames; frames > 0 }) }, 3);
         target.numVoices.do({ arg voice; command.(\setGrainSource, voice, slotOf.(voice, 0)) });
         startAll.value;
-        server.sync; 0.2.wait;
+        h.awaitSync; 0.2.wait;
         2.do({ arg step;
             // the hold is only for step > 0: the first switch's cut synths are
             // gone in the 0.2 s before the second, so only the second switch
             // makes the cutting set the probes must meet (the scenarios above
             // hold at their last of three switches, `step == size - 1`)
-            if (step > 0) { 0.2.wait; server.sync; holdVoices.value };
+            if (step > 0) { 0.2.wait; h.awaitSync; holdVoices.value };
             target.numVoices.do({ arg voice; command.(\setGrainSource, voice, slotOf.(voice, step + 1)) });
         });
         engage.value(command);
         probeHeadroom.("seven voices at grain size 0.5, each switched between three slots 0.2 s apart", "all-buffer worst case");
         h.stopAllVoices(target);
         // the same two worst cases with one recording running
-        command.(\clearBuffer, recordSlot); server.sync;
+        command.(\clearBuffer, recordSlot); h.awaitSync;
         command.(\loadBuffer, recordSlot, rateFilePath, 0);
         h.waitFor({ target.bufferFrames[recordSlot] == (server.sampleRate.round.asInteger) }, 3);
         startRecording.value;
         recordingRunning.value;
         startAll.value;
-        server.sync; 0.2.wait;
+        h.awaitSync; 0.2.wait;
         sourceSteps.do({ arg sourceOf, step;
-            if (step > 0) { 0.2.wait; server.sync };
+            if (step > 0) { 0.2.wait; h.awaitSync };
             // the last switch makes the cutting set the probes must meet
             if (step == (sourceSteps.size - 1)) { afterPeakRefresh.value; holdVoices.value };
             switchAll.(sourceOf);
@@ -705,31 +705,31 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         probeHeadroom.("seven voices at grain size 0.5, switched 0.2 s apart and restarted, one recording", "worst case with a recording");
         stopRecording.value;
         h.stopAllVoices(target);
-        command.(\clearBuffer, recordSlot); server.sync;
+        command.(\clearBuffer, recordSlot); h.awaitSync;
         command.(\loadBuffer, recordSlot, rateFilePath, 0);
         h.waitFor({ target.bufferFrames[recordSlot] == (server.sampleRate.round.asInteger) }, 3);
         startRecording.value;
         recordingRunning.value;
         target.numVoices.do({ arg voice; command.(\setGrainSource, voice, slotOf.(voice, 0)) });
         startAll.value;
-        server.sync; 0.2.wait;
+        h.awaitSync; 0.2.wait;
         2.do({ arg step;
-            if (step > 0) { 0.2.wait; server.sync; afterPeakRefresh.value; holdVoices.value };
+            if (step > 0) { 0.2.wait; h.awaitSync; afterPeakRefresh.value; holdVoices.value };
             target.numVoices.do({ arg voice; command.(\setGrainSource, voice, slotOf.(voice, step + 1)) });
         });
         engage.value(command);
         probeHeadroom.("seven voices at grain size 0.5, each switched between three slots 0.2 s apart, one recording", "all-buffer worst case with a recording");
         stopRecording.value;
         h.stopAllVoices(target);
-        command.(\clearBuffer, recordSlot); server.sync;
+        command.(\clearBuffer, recordSlot); h.awaitSync;
         // eight recordings at the mixed worst case (spaced, as the first
         // scenario), one per source kind
         target.numBuffers.do({ arg slot; command.(\recordBuffer, slot, 8.0, 1.0, 0, recordingSources[slot], 0, 0, 0) });
         recordingsStarted = h.waitFor({ target.recordSynths.every({ arg synth; synth.notNil and: { synth.isPlaying } }) }, 3);
         startAll.value;
-        server.sync; 0.2.wait;
+        h.awaitSync; 0.2.wait;
         sourceSteps.do({ arg sourceOf, step;
-            if (step > 0) { 0.2.wait; server.sync };
+            if (step > 0) { 0.2.wait; h.awaitSync };
             // the last switch makes the cutting set the probes must meet
             if (step == (sourceSteps.size - 1)) { holdVoices.value };
             switchAll.(sourceOf);
@@ -756,9 +756,9 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         h.waitFor({ target.bufferFrames.every({ arg frames; frames > 0 }) }, 3);
         target.numVoices.do({ arg voice; command.(\setGrainSource, voice, slotOf.(voice, 0)) });
         startAll.value;
-        server.sync; 0.2.wait;
+        h.awaitSync; 0.2.wait;
         2.do({ arg step;
-            if (step > 0) { 0.2.wait; server.sync; holdVoices.value };
+            if (step > 0) { 0.2.wait; h.awaitSync; holdVoices.value };
             target.numVoices.do({ arg voice; command.(\setGrainSource, voice, slotOf.(voice, step + 1)) });
         });
         poolNotes.([3, 3, 2, 2, 2, 2, 2]).do({ arg pair; playPoolNote.(*pair) });
@@ -781,7 +781,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
             }, target.numVoices + target.notePoolMax);
         h.stopAllVoices(target);
         target.numBuffers.do({ arg slot; command.(\clearBuffer, slot) });
-        server.sync;
+        h.awaitSync;
         // synth -> buffer -> synth with the pool full of voice-synth notes,
         // every one of the costliest def (every voice is): the first switch
         // cuts them and restarts them as buffer notes, the second (held)
@@ -794,9 +794,9 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         // sends each voice's freeze: these voices' notes are voice synths)
         target.numVoices.do({ arg voice; command.(\setGrainParam, voice, \freeze, 0.0) });
         poolNotes.(poolSpread).do({ arg pair; playPoolNote.(*pair) });
-        server.sync; 0.2.wait;
+        h.awaitSync; 0.2.wait;
         switchAll.({ arg voice; voice + 1 });
-        0.2.wait; server.sync;
+        0.2.wait; h.awaitSync;
         holdVoices.value;
         switchAll.({ 0 });
         engage.value(command);
@@ -829,9 +829,9 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         startAll.value;
         target.numVoices.do({ arg voice; command.(\setGrainParam, voice, \freeze, 0.0) });
         poolNotes.(poolSpread).do({ arg pair; playPoolNote.(*pair) });
-        server.sync; 0.2.wait;
+        h.awaitSync; 0.2.wait;
         switchAll.({ arg voice; voice + 1 });
-        0.2.wait; server.sync;
+        0.2.wait; h.awaitSync;
         holdVoices.value;
         switchAll.({ 0 });
         poolNotes.(poolSpread).do({ arg pair; command.(\noteOff, pair[0], pair[1], 0) });
@@ -885,12 +885,12 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
                 }
             };
             target.numVoices.do({ arg voice; command.(\setGrainParam, voice, \freeze, 0.0) });
-            server.sync; 0.6.wait;
+            h.awaitSync; 0.6.wait;
             target.numVoices.do({ arg voice; command.(\setGrainSource, voice, ringOf.(voice, 0)) });
             startAll.value;
-            server.sync; 0.2.wait;
+            h.awaitSync; 0.2.wait;
             2.do({ arg step;
-                if (step > 0) { 0.2.wait; server.sync; holdVoices.value };
+                if (step > 0) { 0.2.wait; h.awaitSync; holdVoices.value };
                 target.numVoices.do({ arg voice; command.(\setGrainSource, voice, ringOf.(voice, step + 1)) });
             });
             engageRings.value;
@@ -898,12 +898,12 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
                 report.("V2, every voice switched between three other voices' rings", 3 * target.numVoices, floorLabel));
             h.stopAllVoices(target);
             target.numVoices.do({ arg voice; command.(\setGrainParam, voice, \freeze, 0.0) });
-            server.sync; 0.6.wait;
+            h.awaitSync; 0.6.wait;
             target.numVoices.do({ arg voice; command.(\setGrainSource, voice, ringOf.(voice, 0)) });
             startAll.value;
-            server.sync; 0.2.wait;
+            h.awaitSync; 0.2.wait;
             2.do({ arg step;
-                if (step > 0) { 0.2.wait; server.sync; holdVoices.value };
+                if (step > 0) { 0.2.wait; h.awaitSync; holdVoices.value };
                 target.numVoices.do({ arg voice; command.(\setGrainSource, voice, ringOf.(voice, step + 1)) });
             });
             poolNotes.([3, 3, 2, 2, 2, 2, 2]).do({ arg pair; playPoolNote.(*pair) });
@@ -916,11 +916,11 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
             h.stopAllVoices(target);
             target.numVoices.do({ arg voice; command.(\setGrainParam, voice, \freeze, 0.0) });
             target.numVoices.do({ arg voice; command.(\setGrainSource, voice, 0) });
-            server.sync;
+            h.awaitSync;
         }.value;
         command.(\setNotePool, 0);
         stopModulation.value;
-        server.sync; 0.6.wait;
+        h.awaitSync; 0.6.wait;
         probeBus.free;
     }) }.protect({ castVoices.(target, nil) });
     figures
@@ -981,7 +981,7 @@ SynthDef(\strataCheckCutHold, { arg node = -1, seconds = 0.01;
 SynthDef(\strataCheckTick, { arg out; Out.kr(out, Sweep.kr(0, 1)) }).add;
 // The flood's reserve: a 64 KB DelayN (16384 floats)
 SynthDef(\strataCheckReserveProbe, { arg out; Out.kr(out, A2K.kr(DelayN.ar(DC.ar(1), 0.25, 0.01))) }).add;
-server.sync;
+h.awaitSync;
 
 h.writeTestFile(rateFilePath, server.sampleRate.round.asInteger, server.sampleRate.round.asInteger, [0.3, 0.3]);
 probeKB = smallProbeKB.value;
