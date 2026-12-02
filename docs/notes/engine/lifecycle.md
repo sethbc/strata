@@ -13,6 +13,7 @@
 - **A voice's extra notes are the notes area's, never its own synths** (3.5, `docs/notes/engine/notes.md`): a note synth is in no set of `synths`, `releasingSynths`, `fadingSynths` or `cuttingSynths`, is watched by `watchNoteSynth` (nothing restarts it) and is bounded by its slot (one live and one cutting synth). `releaseVoice` releases the voice's live extra notes with it (`releaseNotes`); `voiceOn` resets the own note (`resetOwnNote`), and every own synth started or re-gated takes `ownNotePairs`.
 - **Every grain start restarts the scan.** `gateVoice`'s re-gate of a releasing `\strataGrainBuf` carries `\t_scanReset, 1`, as a new grain synth starts its scan at 0; a `voiceOn` on a voice already running sends no reset (`docs/notes/engine/positions.md`).
 - **No wait for a server reply without a bound** (#1352): every sync, peak read and bus read goes through `serverReply` (`docs/notes/engine/structure.md`); each site's give-up goes on or fails through its own report, never waits, as Bounded waits for a server reply (below) lists. The check withholds each kind of reply (the block at the end of `test/engine_check/lifecycle.scd`).
+- **alloc and free read the server's replies as they go** (#1387): an area's allocState or free that allocated or freed a buffer is followed by a drain (`drainAfter`, `drainReplies`: one bounded `strataSync`), and free's stop pass by one, so no stretch of either leaves more than one area's replies for sclang to read (the window bank's 120 the most), and free returns with none left: norns' deinit then syncs with no bound, and a reply dropped at sclang's full socket left no engine running. The structure area pins it (`structure: no stretch of an engine's alloc passes 140 replies to sclang`, its free's, and `free returns with every reply read`): What the start and the free send sclang, below. A phase's step that stops what could act on a reply (the files area's `retireWavWrites`, the waveform area's `stopPeaksMover`) is in its area's `stop`, which runs without a yield, never in its `free`, which a drain may precede.
 
 The files area retires WAV preparations and handed-off publications at engine free. A later engine can recover a failed retirement from the destination's receipt (files.md, File writes).
 
@@ -88,6 +89,31 @@ Every voice, grain and mod synth is created through `startVoiceSynth`/`startGrai
 - `watchStart(synth)` is what `watchVoiceSynth` and `watchNoteSynth` share: `register(true)`, the entry in `unconfirmedStarts` until the synth's `/n_go` (#497) and the timer that judges it at `startConfirmWait` (`startJudged`, #1019). `forgetGrainReader(synth)` is what their `onFree` share: out of `grainSlots`, `ringReaders` and the freeze area's `inputReaders`.
 - `releaseVoice` ends with `releaseNotes(voice)`: every live extra note of the voice gets `gate 0` (through `sendToSynth`) and its slot is releasing until the synth frees.
 - `replaceGrainSynth` runs its work (`switchGrainSynth`) inside one `makeBundle`, ending with `restartNotes(voice)`: every extra note of the voice is cut and each that was live restarts on the new source from its kept values (its kind by the voice's state after the unfreeze), keeping its order; a releasing one is not restarted. The own synths' crossfade is as before, so a slot holds a live and a cutting synth at most, and the own synths' bounds hold with a chord held (the lifecycle check's chord stress).
+
+## What the start and the free send sclang (#1387)
+
+The server answers sclang for every node it starts (`/n_go`) or ends (`/n_end`, a group's children each their own), every buffer it allocates or frees (`/done`), every SynthDef it receives (`/done`, and `/d_removed` for one it replaces: every reload), and every `/sync`. All of it comes to the one UDP socket sclang reads (norns' port 57120, matron's commands too), and sclang reads it only between language calls. A Pi 4's socket holds about 190 such replies (a first run, about 248 behind one stretch, lost about 60; the device rig's counter, `/proc/net/udp`'s last column); one more and the kernel drops it for good. Before #1387 an alloc ran its areas' allocState and addDefs as one stretch and a free its stops and frees as another: on a reload a free left about 285 replies behind it, and norns' `CroneEngine.deinit` syncs right after `free` with no bound, so a lost `/synced` there left no engine running (seen on the 12th of 12 reloads).
+
+Measured in the structure area (`checkReplyFlood`: an engine built, its seven voices with two extra notes each and the six engine LFOs running, then freed), the replies by kind, the same before and after:
+
+| Phase | Kind | Count | Why it stays |
+|-------|------|-------|--------------|
+| alloc | `/done /b_alloc` | 203 | one per buffer: the window bank's 120, the slots' 16, the rings' 30, the out rings' 14, the peak buffers' 8, the wave bank's 8, the shimmer rings and the delay's line, the scale table (the high tier adds the FDN's lines and the spectral buffers). scsynth answers each allocation; nothing asks it not to |
+| alloc | `/done /d_recv`, `/d_removed` | 37, 37 | one per SynthDef sent, and one per def it replaces (every reload: the names are the last engine's) |
+| alloc | `/done /b_gen` | 8 | the wave bank's tables |
+| alloc | `/n_go` | 53 (14 groups) | one per persistent node; norns' client keeps its notifications (norns relies on them) |
+| free | `/done /b_free` | 203 | one per buffer, as at alloc |
+| free | `/n_end` | 83 (11 groups) | one per node, a group's children each their own (a group's free saves messages to the server, not replies) |
+
+Polls, `/tr` and `SendReply` send nothing to sclang here: the polls go from sclang to matron, the stage's bad-value reply and the record synth's arming reply fire only on a bad value or a take. The requests Strata sends the server (its `/n_free`s and `/b_free`s) reach scsynth's socket, which dropped nothing on the device. So the count cannot fall to a tenth: what can is how many wait behind one stretch. Since #1387 the phases read the replies as they go: `strataAreas` wraps every allocState hook in `drainAfter` (`StrataUtil.sc`), which runs it and, if it allocated a buffer (sclang's cache of the server's buffers, `cachedBufferCount`, changed), syncs once (`drainReplies`: `strataSync`, bounded, going on at a give-up; inside a routine only, alloc's and norns' deinit's; no more drains in the phase once one is given up, as the server is not answering); `runAreaPhases` does the same after each area's free and syncs once after the whole stop pass. The largest stretch, before and after:
+
+| Phase | Before | After |
+|-------|--------|-------|
+| alloc | 285 (every buffer and def) | 128 (the window bank's 120 and what came before it), the defs' 74, the starts' 42 |
+| free | 286 (every node and buffer) | 120 (the window bank), the stop pass's 83 |
+| left when free returns | 286 | 0 |
+
+The check pins each: no stretch past 140 (`replyStretchCeiling`), the totals under 400 and 340 (`replyTotalCeilings`, so a change that adds a flood of nodes or buffers is seen), and none left after free. A drain costs a round trip and one of the server's blocks (its `/sync` waits for the asynchronous commands before it): a few milliseconds on norns, about 21 ms in the engine check, whose JACK runs 1024-frame periods, which is why an area that allocated or freed nothing is not drained. Free's drains run after every node is gone (pastStop), between areas' frees: what an engine routine does there (a reply's responder, a resend, a timer) meets the state partly freed, where before it met it wholly freed after free returned; every such site's guard is `pastStop` or the slot change (Bounded waits, below), true either way.
 
 ## Bounded waits for a server reply (#1352)
 

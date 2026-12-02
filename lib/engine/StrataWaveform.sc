@@ -10,10 +10,11 @@
         ^(
             order: 140,
             allocState: { this.areaCall(\allocWaveformState) },
-            free: {
-                this.areaCall(\stopPeaksMover);
-                areaState[\waveform][\peakBuffers].do({ arg buffer; buffer.free })
-            }
+            // the mover stops in stop, which runs without a yield: free reads
+            // the server's replies between areas (#1387), and a rename's
+            // result read there must find the engine freed
+            stop: { this.areaCall(\stopPeaksMover) },
+            free: { areaState[\waveform][\peakBuffers].do({ arg buffer; buffer.free }) }
         )
     }
 

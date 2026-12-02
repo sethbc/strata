@@ -1936,7 +1936,10 @@ local AREA_HOOKS = { "allocState", "addDefs", "addCommands", "start", "stop", "f
 -- the sixth line's two are the mix stage's replacement (the bad-values reply's
 -- replaceBadVoiceMix, and restartVoiceMix from its confirm timeout, #886);
 -- the seventh is recordBuffer's take, also started from a take's end (#966);
--- the last is the bounded sync every engine routine waits on (#1352)
+-- the eighth is the bounded sync every engine routine waits on (#1352);
+-- the last two are alloc's and free's paced reads of the server's replies
+-- (#1387: drainAfter from the allocState wrappers and runAreaPhases' area
+-- functions, drainReplies from those and from drainAfter)
 local AREA_CALL_METHODS = { "ringGrainReader", "slotGrainReader", "recordSynthFreed", "ringHeadFrame", "gateVoice",
   "replaceVoiceType", "switchVoiceType",
   "voiceSynthFreed", "prepareTake", "startFastLfo", "watchFastLfo", "watchFastEnv",
@@ -1944,7 +1947,8 @@ local AREA_CALL_METHODS = { "ringGrainReader", "slotGrainReader", "recordSynthFr
   "analyzeSlot", "runOnsetPass", "writeOnsetsFile",
   "replaceBadVoiceMix", "restartVoiceMix",
   "beginRecording",
-  "strataSync" }
+  "strataSync",
+  "drainAfter", "drainReplies" }
 -- the calls that hand a function to something that runs it later (the
 -- class library's and the engine's own): a method that makes one keeps its
 -- frame past its return

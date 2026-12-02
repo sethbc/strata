@@ -29,14 +29,16 @@ var freeDuringPendingFades = { arg engine, stereoPath;
     command.(\loadBuffer, 1, stereoPath, 0);
     command.(\recordBuffer, 2, 0.2, 1.0, 0, 0, 0, 0, 0);
     waiting = (0..2).every({ arg slot; engine.slotPlaying(slot) }) and: { engine.recordSynths[2].notNil };
-    // every message free sends, in order (free never yields, so only the
-    // engine's messages pass through the recording address meanwhile)
+    // every message free sends, in order (free yields only in its own
+    // syncs, drainReplies, #1387, so only the engine's messages pass
+    // through the recording address meanwhile; hasBundle: what the server's
+    // status watcher asks of the address while free waits)
     // (Server.addr_ reads addr and isLocal; Server.sendMsg, listSendMsg,
     // sendBundle and listSendBundle all go through sendMsg and sendBundle)
     sent = List.new; realAddr = server.addr;
     protect {
         server.addr = (
-            addr: realAddr.addr, port: realAddr.port, isLocal: realAddr.isLocal,
+            addr: realAddr.addr, port: realAddr.port, isLocal: realAddr.isLocal, hasBundle: false,
             sendMsg: { arg self ... msg; sent.add(msg); realAddr.sendMsg(*msg) },
             sendBundle: { arg self, time ... msgs; sent.addAll(msgs); realAddr.sendBundle(time, *msgs) }
         );
@@ -127,6 +129,71 @@ var checkFreeContained = {
         "structure: free reports each area phase that raised, by name (% lines)".format(lines.size));
     check.((pastStop[0] == false) and: { pastStop[1] == true },
         "structure: pastStop is false while the engine runs and true once free has begun the stop phase (#942; running, then in an area's stop: %)".format(pastStop));
+};
+
+// What an engine's alloc and free make the server send sclang (#1387):
+// every reply from the server's address, by kind, and by stretch: the
+// replies between two /synced, which are those of what was sent between
+// two of sclang's waits, so what can pile up at sclang's socket while it
+// runs on (sclang's own /status.reply left out). On a Pi 4 that socket
+// holds about 190 small replies (a first run, about 248 behind one
+// stretch, lost about 60): a reload once lost the /synced norns' own
+// unbounded sync waits for after free, and no engine loaded. So no
+// stretch of an alloc or a free may pass replyStretchCeiling, and free
+// returns with every reply read: none comes between its return and the
+// /synced of a sync sent then (norns' deinit's). The totals are pinned
+// too (replyTotalCeilings), so a change that adds a flood of nodes or
+// buffers is seen. The engine is a second one, its seven voices started
+// with two extra notes each and the six engine LFOs running, as a played
+// session leaves it.
+var replyStretchCeiling = 140, replyTotalCeilings = (alloc: 400, free: 340);
+var checkReplyFlood = {
+    var counts = Dictionary.new, stretches = List.new, stretch = 0, total = 0, counting = false, freed = false, left = 0;
+    var counter, target, alloc, free, nodes;
+    var take = { var taken = (counts: counts, stretches: stretches.add(stretch).asArray, total: total);
+        counts = Dictionary.new; stretches = List.new; stretch = 0; total = 0; taken };
+    counter = { arg msg, time, addr;
+        var key = msg[0].asString;
+        if (counting and: { addr == server.addr } and: { key != "/status.reply" }) {
+            if (key == "/done") { key = key ++ " " ++ msg[1].asString };
+            if ((key == "/n_end") or: { key == "/n_go" }) { key = key ++ if (msg[5] == 1) { " group" } { " synth" } };
+            counts[key] = (counts[key] ? 0) + 1;
+            total = total + 1;
+            if (key == "/synced") { stretches.add(stretch); stretch = 0; freed = false } {
+                stretch = stretch + 1;
+                if (freed) { left = left + 1 };
+            };
+        };
+    };
+    thisProcess.addOSCRecvFunc(counter);
+    protect {
+        counting = true;
+        target = h.startEngine;
+        alloc = take.value;
+        h.commandTo(target, \setNotePool, 14);
+        target.numVoices.do({ arg voice;
+            h.commandTo(target, \voiceOn, voice, 110.0 + voice, 0.2, 0.0, 0.1, 10.0, 1.0);
+            [1, 2].do({ arg slot; h.commandTo(target, \noteOn, voice, slot, 60.0 + slot, 261.6, 1.0, 0.8) });
+        });
+        6.do({ arg lfo; h.commandTo(target, \setFastLfo, lfo, lfo, 0, 0, 1.0, 0.1, 0.0) });
+        h.awaitSync("reply flood: voices, notes and LFOs started"); 0.3.wait;
+        nodes = h.synthNames(target.context.xg).size;
+        take.value;
+        h.freeEngine(target);
+        freed = true;
+        h.awaitSync("reply flood: after free");
+        free = take.value;
+    } { counting = false; thisProcess.removeOSCRecvFunc(counter) };
+    [[\alloc, alloc], [\free, free]].do({ arg pair;
+        var name = pair[0], taken = pair[1];
+        check.(taken[\stretches].maxItem <= replyStretchCeiling,
+            "structure: no stretch of an engine's % passes % replies to sclang (#1387; % in all, stretches %: %)".format(
+                name, replyStretchCeiling, taken[\total], taken[\stretches], taken[\counts].asSortedArray));
+        check.(taken[\total] <= replyTotalCeilings[name],
+            "structure: an engine's % makes the server send sclang at most % replies (#1387; %, % synths running)".format(
+                name, replyTotalCeilings[name], taken[\total], if (name == \free) { nodes } { 0 }));
+    });
+    check.(left == 0, "structure: free returns with every reply read: none before the /synced of a sync sent then (#1387; % came)".format(left));
 };
 
 // No frame the engine's SynthDef functions keep points at a freed frame
@@ -634,6 +701,7 @@ h.stopAllVoices;
 
 checkVoiceHit.value;
 checkFreeContained.value;
+checkReplyFlood.value;
 checkAllocRolledBack.value;
 checkFreeAfterPartialAlloc.value;
 checkRollbackPolls.value;
