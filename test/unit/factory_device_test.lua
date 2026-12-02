@@ -637,16 +637,54 @@ test("set-aside waits for the engine to free and for its writes to end before th
   assert_true(device.calls()[engine]:find("Crone.engine.isNil", 1, true) ~= nil, device.calls()[engine])
 end)
 
-test("set-aside refuses, touching nothing, while the engine is not freed", function()
-  for _, answer in ipairs({ "strata-device: engine=false\n", "" }) do
+test("set-aside refuses, touching nothing, while sclang answers that the engine is still there", function()
+  local device = fake_device()
+  device.file("dust/data/strata/strata-01.pset", "mine")
+  device.repl_sc("strata-device: engine=false\n-> strata-device: engine=false\n")
+  local output, status = device.run({ HOST, "set-aside" })
+  assert_true(status ~= 0 and output:find("still there", 1, true) ~= nil and output:find("nothing was touched", 1, true) ~= nil,
+    "refused: " .. output)
+  assert_true(device.first_call("mv --") == nil and device.has("dust/data/strata/strata-01.pset"), "no rename")
+  assert_true(device.first_call("sleep [1]") ~= nil, "it asked again a second apart")
+end)
+
+-- sclang's answer is read from source, never seen on a device: one that
+-- cannot be read (no reply, a refused connection, other text) is no
+-- refusal but a fixed wait, with a line showing what came (#1363)
+test("set-aside waits a fixed time when sclang's answer cannot be read, and shows what came", function()
+  local cases = { { "", '""' }, { "Traceback: ConnectionRefusedError\n", '"Traceback: ConnectionRefusedError' },
+    { "-> nil\nstrata-device: engine=maybe\n", "engine=maybe" } }
+  for _, case in ipairs(cases) do
     local device = fake_device()
     device.file("dust/data/strata/strata-01.pset", "mine")
+    device.repl_sc(case[1])
+    local output, status = device.run({ HOST, "set-aside" })
+    assert_equal(status, 0, output)
+    assert_true(output:find("could not be read", 1, true) ~= nil and output:find(case[2], 1, true) ~= nil,
+      "the line shows what came (" .. case[2] .. "): " .. output)
+    local waited, rename = device.first_call("sleep [5]"), device.first_call("mv --")
+    assert_true(waited ~= nil and rename ~= nil and waited < rename, "the fixed wait before the rename: "
+      .. table.concat(device.calls(), "\n"))
+    assert_true(device.first_call(".part") ~= nil and device.first_call(".part") < rename, "the .part check still runs")
+  end
+  -- a clean answer waits no fixed time
+  local device = fake_device()
+  device.file("dust/data/strata/strata-01.pset", "mine")
+  local output, status = device.run({ HOST, "set-aside" })
+  assert_equal(status, 0, output)
+  assert_true(device.first_call("sleep [5]") == nil and output:find("could not be read", 1, true) == nil, output)
+end)
+
+test("set-aside refuses a .part that stays whether sclang's answer was read or not", function()
+  for _, answer in ipairs({ "strata-device: engine=true\n", "" }) do
+    local device = fake_device()
+    device.file("dust/data/strata/strata-01.pset", "mine")
+    device.file("dust/data/strata/buf2.peaks.9-1.part", "left")
     device.repl_sc(answer)
     local output, status = device.run({ HOST, "set-aside" })
-    assert_true(status ~= 0 and output:find("engine", 1, true) ~= nil and output:find("nothing was touched", 1, true) ~= nil,
-      "refused: " .. output)
-    assert_true(device.first_call("mv --") == nil and device.has("dust/data/strata/strata-01.pset"), "no rename")
-    assert_true(device.first_call("sleep ") ~= nil, "it waited between the questions")
+    assert_true(status ~= 0 and output:find("rm -- 'dust/data/strata/buf2.peaks.9-1.part'", 1, true) ~= nil,
+      "refused with the removal (answer " .. answer .. "): " .. output)
+    assert_true(device.first_call("mv --") == nil, "no rename")
   end
 end)
 
