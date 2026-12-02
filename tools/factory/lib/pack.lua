@@ -172,9 +172,12 @@ local function read_lines(context, text)
   local S = context.S
   local strata = {}
   for _, id in ipairs(S.lib.params_setup.record_param_ids()) do strata[id] = true end
-  local lines, files, problems = {}, {}, {}
+  local lines, files, problems, unknown = {}, {}, {}, {}
   for line in text:gmatch("[^\n]+") do
     local id, value = S.lib.params_setup.pset_line(line)
+    -- an id the script does not know that is no rig id (#1358): a param
+    -- renamed since the device's commit, whose tuned value would be lost
+    if id and params.lookup[id] == nil and not S.lib.factory.is_rig(id) then unknown[#unknown + 1] = id end
     if id and kept(S, strata, id) then
       local slot = id:match(PACK.buffer_line)
       if not slot then
@@ -196,6 +199,11 @@ local function read_lines(context, text)
         end
       end
     end
+  end
+  if #unknown > 0 then
+    problems[#problems + 1] = "the PSET has lines for params the script does not know (" .. table.concat(unknown, ", ")
+      .. "): the device ran another commit (load this one there, set them again and save) or a mod added them"
+      .. " (remove their lines from the pulled PSET)"
   end
   return lines, files, problems
 end
