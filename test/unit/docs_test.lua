@@ -3551,6 +3551,19 @@ test("the engine check's default timeout is half as much again as a full run's a
   end
 end)
 
+-- #1372: every copy of the area times' whole states the sum the workflow's
+-- table states, so a package that lengthens an area moves them together
+-- (the voices area's 20 s of #1345 once reached the table's areas but none
+-- of the copies)
+test("every copy of the engine check's area times' whole states the workflow's sum (#1372)", function()
+  local _, stated = h.workflow_area_times(read_repo_file(".github/workflows/test.yml"))
+  assert_true(stated ~= nil, "the workflow's table states its sum")
+  for _, path in ipairs({ "docs/checks.md", "docs/notes/test-harness/engine-check-runner.md", "docs/notes/engine/structure.md",
+      "docs/status.md", "test/run_engine_check.sh" }) do
+    assert_true(read_repo_file(path):find("%f[%d]" .. stated .. " s") ~= nil, path .. " states the areas' whole, " .. stated .. " s")
+  end
+end)
+
 -- British spellings that must not creep back in (whole words, case-insensitive).
 -- Extend this table; the list lives here, so this file is the one file not scanned.
 -- ("analyses" is left out: it is also the US plural noun.)
