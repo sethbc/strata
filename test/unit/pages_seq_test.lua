@@ -16,16 +16,14 @@ local CELLS_X, CELL_SPACING, CELL_SIZE, ROWS_Y, ROW_SPACING = 10, 6, 4, 13, 5
 local function cell_x(step) return CELLS_X + (step - 1) * CELL_SPACING end
 local function row_y(voice_idx) return ROWS_Y + (voice_idx - 1) * ROW_SPACING end
 
--- The rect drawn at x, y with size w x h (nil if none): a filled one, or
--- an outline lit on its edges at one level (#1380: an outline is its
--- edges as filled one-pixel rects), as {level, filled = false}
+-- The box a norns lights at x, y with size w x h (nil if none), as {x, y,
+-- w, h, level, filled}: its edges lit at one level, filled when its inside
+-- is too (#1380: the pixels, as an outline is a box and its inside drawn
+-- the other way round in one fill with its level's other boxes); a box
+-- with no inside, all lit, is filled
 local function rect_at(context, x, y, w, h)
-  local harness = require("helpers")
-  for _, rect in ipairs(context.screen.rects) do
-    if rect.x == x and rect.y == y and rect.w == w and rect.h == h then return rect end
-  end
-  local box = harness.lit_box(context, x, y, w, h)
-  if box then return { x = x, y = y, w = w, h = h, level = box.level, filled = false } end
+  local box = require("helpers").lit_box(context, x, y, w, h)
+  if box then return { x = x, y = y, w = w, h = h, level = box.level, filled = box.filled or w <= 2 or h <= 2 } end
 end
 
 local function cell(context, voice_idx, step)
@@ -88,6 +86,28 @@ end)
 -- them (a norns strokes a rect's outline a pixel up and left and a pixel
 -- larger, so the rows' cells touched): a 4x4 cell keeps a clear row below
 -- it before the next voice's and two clear columns before the next step's
+-- #1380 review: every screen call is an event matron's screen thread runs.
+-- Outlines of four filled edges and a fill each made SEQ's frame 776
+-- calls (437 when the outlines were stroked); a level's boxes are now one
+-- path (two rects a box) and one fill, and a level is set once a run
+local SEQ_FRAME_CALLS_STROKED = 437
+test("SEQ's frame makes no more screen calls than its stroked outlines did (#1380)", function()
+  local context, S = started_on_seq()
+  local function calls(where)
+    redraw()
+    assert_true(context.screen.call_count <= SEQ_FRAME_CALLS_STROKED,
+      where .. ": " .. context.screen.call_count .. " calls, at most " .. SEQ_FRAME_CALLS_STROKED)
+  end
+  calls("every step empty")
+  for voice_idx = 1, S.constants.NUM_VOICES do
+    for step = 1, 16 do S.patterns[voice_idx][step] = (step % 2 == 0) and ((voice_idx + step) % 15 + 1) or 0 end
+  end
+  calls("half the steps set, at many levels")
+  tap(2); context.clock.run_for(0.3)
+  calls("playing")
+  tap(2)
+end)
+
 test("SEQ's empty cells and cursor outline the pixels the layout means (#1380)", function()
   local context, S = started_on_seq()
   S.patterns[3][5] = 0; S.patterns[4][5] = 0; S.patterns[3][6] = 0

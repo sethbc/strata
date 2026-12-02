@@ -194,24 +194,51 @@ return function(S)
     grid_redraw()
   end
 
+  -- The cells a view draws, gathered by level (#1380 review): every
+  -- screen call is an event for matron's screen thread, so each level's
+  -- filled cells, outlines and dots are one path, one screen.level and
+  -- one screen.fill. cells = {order = {level, ...}, [level] = {x, y, w,
+  -- h, outline, x, y, ...}}
+  local CELL_FIELDS = 5
+  local function add_cell(cells, level, x, y, w, h, outline)
+    local list = cells[level]
+    if not list then
+      list = {}
+      cells[level] = list
+      cells.order[#cells.order + 1] = level
+    end
+    local n = #list
+    list[n + 1], list[n + 2], list[n + 3], list[n + 4], list[n + 5] = x, y, w, h, outline
+  end
+  local function draw_cells(cells)
+    for _, level in ipairs(cells.order) do
+      local list = cells[level]
+      screen.level(level)
+      for n = 1, #list, CELL_FIELDS do
+        if list[n + 4] then
+          S.lib.ui_text.box_path(list[n], list[n + 1], list[n + 2], list[n + 3])
+        else
+          screen.rect(list[n], list[n + 1], list[n + 2], list[n + 3])
+        end
+      end
+      screen.fill()
+    end
+  end
+
   -- A cell size px square at x, y: filled at its level when set, an outline
   -- when empty; the playing column brighter
-  local function draw_cell(x, y, level, playing, size)
+  local function draw_cell(cells, x, y, level, playing, size)
     if level > 0 then
-      screen.level(playing and math.min(MAX_STEP_LEVEL, level + SEQ_PAGE.playing_boost) or level)
-      screen.rect(x, y, size, size)
-      screen.fill()
+      local shown = playing and math.min(MAX_STEP_LEVEL, level + SEQ_PAGE.playing_boost) or level
+      add_cell(cells, shown, x, y, size, size, false)
     else
-      screen.level(playing and SEQ_PAGE.playing_outline_level or SEQ_PAGE.empty_level)
-      S.lib.ui_text.box(x, y, size, size)
+      add_cell(cells, playing and SEQ_PAGE.playing_outline_level or SEQ_PAGE.empty_level, x, y, size, size, true)
     end
   end
 
   -- A step past the voice's length: a 1x1 dot in its cell
-  local function draw_dot(x, y)
-    screen.level(SEQ_PAGE.dot_level)
-    screen.rect(x + SEQ_PAGE.dot_offset, y + SEQ_PAGE.dot_offset, 1, 1)
-    screen.fill()
+  local function draw_dot(cells, x, y)
+    add_cell(cells, SEQ_PAGE.dot_level, x + SEQ_PAGE.dot_offset, y + SEQ_PAGE.dot_offset, 1, 1, false)
   end
 
   -- The chain's mark (#921): "[S<slot> <n> bars]" ("1 bar"; short
@@ -278,6 +305,7 @@ return function(S)
   end
 
   local function redraw_pattern_view()
+    local cells = {order = {}}
     for voice_idx = 1, NUM_VOICES do
       local y = SEQ_PAGE.rows_y + (voice_idx - 1) * SEQ_PAGE.row_spacing
       local selected = voice_idx == S.selected_voice
@@ -291,9 +319,9 @@ return function(S)
       for step = 1, PATTERN_LENGTH do
         local x = SEQ_PAGE.cells_x + (step - 1) * SEQ_PAGE.cell_spacing
         if step > length then
-          draw_dot(x, y)
+          draw_dot(cells, x, y)
         else
-          draw_cell(x, y, S.patterns[voice_idx][step], step == playing, SEQ_PAGE.cell_size)
+          draw_cell(cells, x, y, S.patterns[voice_idx][step], step == playing, SEQ_PAGE.cell_size)
         end
       end
       screen.level(SEQ_PAGE.label_level)
@@ -310,6 +338,7 @@ return function(S)
         screen.text(SEQ_PAGE.fill_mark)
       end
     end
+    draw_cells(cells)
 
     -- the cursor: a 6x6 outline around the selected voice's step
     local cursor_y = SEQ_PAGE.rows_y + (S.selected_voice - 1) * SEQ_PAGE.row_spacing
@@ -670,14 +699,16 @@ return function(S)
     screen.text("v" .. voice_idx .. " step " .. step)
     local length = voice_length(voice_idx)
     local playing = S.lib.sequencer.sounding_step(voice_idx)
+    local cells = {order = {}}
     for cell = 1, PATTERN_LENGTH do
       local x = SEQ_EDIT.strip_x + (cell - 1) * SEQ_EDIT.strip_spacing
       if cell > length then
-        draw_dot(x, SEQ_EDIT.strip_y)
+        draw_dot(cells, x, SEQ_EDIT.strip_y)
       else
-        draw_cell(x, SEQ_EDIT.strip_y, S.patterns[voice_idx][cell], cell == playing, SEQ_EDIT.strip_cell)
+        draw_cell(cells, x, SEQ_EDIT.strip_y, S.patterns[voice_idx][cell], cell == playing, SEQ_EDIT.strip_cell)
       end
     end
+    draw_cells(cells)
     screen.level(SEQ_PAGE.cursor_level)
     S.lib.ui_text.box(SEQ_EDIT.strip_x + (step - 1) * SEQ_EDIT.strip_spacing - 1, SEQ_EDIT.strip_y - 1,
       SEQ_EDIT.strip_cell + 2, SEQ_EDIT.strip_cell + 2)

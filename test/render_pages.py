@@ -20,6 +20,7 @@ file when it exists, else Pillow's built-in font. Needs Pillow
 import argparse
 import glob
 import json
+import math
 import os
 import sys
 
@@ -52,17 +53,35 @@ def draw_state(state, font):
     # (the stub records that level, #474), so a path never stroked or
     # filled ("filled" null) is not drawn. A stroke lights the pixels the
     # stub's model of cairo gives it ("strokes", #1380: a pixel up and left
-    # of a whole-pixel line), painted in the draw's order with the fills
+    # of a whole-pixel line), painted in the draw's order with the fills.
+    # A fill paints its path's rects (the ones sharing its "painted") by
+    # cairo's nonzero rule, as the stub's lit_pixels does: a rect drawn the
+    # other way round (a negative width or height) cuts a hole in one drawn
+    # the right way (S.lib.ui_text.box_path's outline)
     if "strokes" in state:
-        shapes = [r for r in state.get("rects", []) if r.get("filled")] + state["strokes"]
+        fills = {}
+        for rect in state.get("rects", []):
+            if rect.get("filled"):
+                key = rect.get("painted") or 0
+                fills.setdefault(key, {"painted": key, "level": rect["level"], "rects": []})["rects"].append(rect)
+        shapes = list(fills.values()) + state["strokes"]
         shapes.sort(key=lambda shape: shape.get("painted") or 0)
         for shape in shapes:
             if "pixels" in shape:
                 for x, y in shape["pixels"]:
                     draw.point((x, y), fill=gray(shape["level"]))
-            else:
-                draw.rectangle([shape["x"], shape["y"], shape["x"] + shape["w"] - 1, shape["y"] + shape["h"] - 1],
-                               fill=gray(shape["level"]))
+                continue
+            winding = {}
+            for rect in shape["rects"]:
+                direction = -1 if (rect["w"] < 0) != (rect["h"] < 0) else 1
+                left, right = sorted((rect["x"], rect["x"] + rect["w"]))
+                top, bottom = sorted((rect["y"], rect["y"] + rect["h"]))
+                for x in range(math.ceil(left - 0.5), math.ceil(right - 0.5)):
+                    for y in range(math.ceil(top - 0.5), math.ceil(bottom - 0.5)):
+                        winding[(x, y)] = winding.get((x, y), 0) + direction
+            for point, total in winding.items():
+                if total != 0:
+                    draw.point(point, fill=gray(shape["level"]))
     else:
         for rect in state.get("rects", []):
             if rect.get("filled") is None:

@@ -1,7 +1,7 @@
 -- lib/ui/text.lua
 -- Text and drawing helpers for the screen pages: fit_text, printable,
--- glyph_gap, advance and the line helpers (vline, hline, box, polyline)
--- are fields of this module's table (S.lib.ui_text).
+-- glyph_gap, advance and the line helpers (vline, hline, box, box_path,
+-- polyline) are fields of this module's table (S.lib.ui_text).
 
 return function(S)
   local M = {}
@@ -93,17 +93,21 @@ return function(S)
     screen.fill()
   end
 
-  -- The outline of the w by h box at x, y: the edges of the pixels a filled
-  -- screen.rect(x, y, w, h) covers, x to x + w - 1 by y to y + h - 1
+  -- Add the outline of the w by h box at x, y to the path, unfilled: the
+  -- edges of the pixels a filled screen.rect(x, y, w, h) covers, x to
+  -- x + w - 1 by y to y + h - 1. Two rects: the box, and its inside drawn
+  -- the other way round (a negative width), which cairo's fill leaves
+  -- dark by the nonzero rule (matron sets no other); a box too thin for an
+  -- inside is the one rect. A page draws a level's boxes with box_path
+  -- each and one screen.fill(), so many boxes cost few screen calls
+  function M.box_path(x, y, w, h)
+    screen.rect(x, y, w, h)
+    if w > 2 and h > 2 then screen.rect(x + w - 1, y + 1, -(w - 2), h - 2) end
+  end
+
+  -- The outline of one box, filled at the level in force (box_path)
   function M.box(x, y, w, h)
-    if w <= 2 or h <= 2 then
-      screen.rect(x, y, w, h)
-    else
-      screen.rect(x, y, w, 1)
-      screen.rect(x, y + h - 1, w, 1)
-      screen.rect(x, y + 1, 1, h - 2)
-      screen.rect(x + w - 1, y + 1, 1, h - 2)
-    end
+    M.box_path(x, y, w, h)
     screen.fill()
   end
 

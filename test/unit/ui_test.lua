@@ -534,6 +534,19 @@ test("the drawing helpers fill lines and boxes where the layout means them (#138
   pixels, count = lit()
   assert_equal(count, 12, "a SEQ cell: 4 by 4, its middle 2 by 2 dark")
   assert_true(pixels["10,13"] and pixels["13,16"] and not pixels["11,14"] and not pixels["14,13"], "x 10-13, y 13-16")
+  -- two rects and one fill: the box and its inside drawn the other way
+  -- round, which norns' cairo (the nonzero rule) leaves dark (#1380)
+  local calls = context.screen.calls
+  assert_equal(calls.rect, 2, "an outline is two rects"); assert_equal(calls.fill, 1, "and one fill")
+  -- box_path adds a box to the path for one fill of many (a level's boxes)
+  screen.clear()
+  screen.level(3)
+  ui_text.box_path(0, 0, 4, 4); ui_text.box_path(6, 0, 4, 4)
+  assert_equal(context.screen.calls.fill, nil, "box_path fills nothing")
+  screen.fill()
+  pixels, count = lit()
+  assert_equal(count, 24, "one fill lights both outlines")
+  assert_true(pixels["0,0"] == 3 and pixels["9,3"] == 3 and not pixels["1,1"] and not pixels["7,2"], "insides dark")
   -- a polyline strokes through the pixels it names
   screen.clear()
   ui_text.polyline({{20, 15}, {21, 14}, {22, 14}, {23, 18}})
