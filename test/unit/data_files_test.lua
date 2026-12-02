@@ -298,7 +298,7 @@ test("scenes.data and buffers.data that hold code run none of it at start and ar
   local context = load_strata({ data_subdir = "data_files_code" })
   assert_true(not util.file_exists(scenes_marker), "nothing in scenes.data ran")
   assert_true(not util.file_exists(buffers_marker), "nothing in buffers.data ran")
-  assert_equal(file_text(dir .. "scenes.data.bak"), scenes_text, "the scenes file is kept, byte for byte")
+  assert_equal(file_text(dir .. "scenes.data.kept"), scenes_text, "the scenes file is kept, byte for byte")
   assert_equal(file_text(dir .. "buffers.data.bak"), buffers_text, "the buffers file is kept, byte for byte")
   local said = { scenes = false, buffers = false }
   for _, line in ipairs(context.printed) do

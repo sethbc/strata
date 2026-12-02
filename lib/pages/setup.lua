@@ -608,12 +608,12 @@ return function(S)
         plug_grids(context); context.arc.plug(1); enc(2, 20)
       end},
       {name = "data files unreadable", setup = function()
-        S.scene_file.problem, S.scene_file.backup = "unreadable", "/x/scenes.data.bak.2"
+        S.scene_file.problem, S.scene_file.backup = "unreadable", "/x/scenes.data.kept.2"
         S.buffer_file.problem, S.buffer_file.backup = "unreadable", "/x/buffers.data.bak.9"
         enc(2, 60)
       end},
       {name = "scenes file older", setup = function()
-        S.scene_file.problem, S.scene_file.backup = "older", "/x/scenes.data.bak.2"
+        S.scene_file.problem, S.scene_file.backup = "older", "/x/scenes.data.kept.2"
         enc(2, 60)
       end},
       {name = "data files not saved", setup = function()
@@ -629,7 +629,7 @@ return function(S)
           reason = "high: setting"}
         S.performance_setting = {performance = "high", buffer_seconds = 300}
         S.performance_start_setting = {performance = "high", buffer_seconds = 300}
-        S.scene_file.problem, S.scene_file.backup = "unreadable", "/x/scenes.data.bak"
+        S.scene_file.problem, S.scene_file.backup = "unreadable", "/x/scenes.data.kept"
         S.buffer_file.problem = "not saved"
         enc(2, 60)
       end},

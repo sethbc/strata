@@ -667,13 +667,13 @@ test("SETUP lists a data file it could not read or write, and where an unreadabl
   local subdir = "setup-unreadable-" .. math.random(1, 1e9)
   local dir = data_root .. subdir .. "/strata/"
   os.execute("mkdir -p '" .. dir .. "'")
-  write_text(dir .. "scenes.data", "return {"); write_text(dir .. "scenes.data.bak", "an earlier backup")
+  write_text(dir .. "scenes.data", "return {"); write_text(dir .. "scenes.data.kept", "an earlier copy")
   write_text(dir .. "buffers.data", "return {")
   local context = load_strata({ data_subdir = subdir }); finish_startup(context)
-  assert_true(status_texts():find("scenes unreadable, kept|as scenes.data.bak.2|buffers unreadable, kept|"
+  assert_true(status_texts():find("scenes unreadable, kept|as scenes.data.kept.2|buffers unreadable, kept|"
     .. "as buffers.data.bak", 1, true) ~= nil, status_texts())
   show_page("SETUP"); enc(2, 60); redraw()
-  for _, text in ipairs({ "scenes unreadable, kept", "as scenes.data.bak.2", "buffers unreadable, kept",
+  for _, text in ipairs({ "scenes unreadable, kept", "as scenes.data.kept.2", "buffers unreadable, kept",
       "as buffers.data.bak" }) do
     assert_true(screen_shows(context, text), "drawn at the end of the list: " .. text)
   end
@@ -681,8 +681,8 @@ test("SETUP lists a data file it could not read or write, and where an unreadabl
   -- unreadable and not moved (every backup name taken): still in place, not saved over
   subdir = "setup-in-place-" .. math.random(1, 1e9)
   dir = data_root .. subdir .. "/strata/"
-  os.execute("mkdir -p '" .. dir .. "scenes.data.bak'")
-  for number = 2, 9 do os.execute("mkdir -p '" .. dir .. "scenes.data.bak." .. number .. "'") end
+  os.execute("mkdir -p '" .. dir .. "scenes.data.kept'")
+  for number = 2, 9 do os.execute("mkdir -p '" .. dir .. "scenes.data.kept." .. number .. "'") end
   write_text(dir .. "scenes.data", "return {")
   context = load_strata({ data_subdir = subdir }); finish_startup(context)
   local S = local_value("S")
@@ -714,14 +714,14 @@ end)
 -- facts (S.scene_file.load_problem and write_problem); SETUP reads the
 -- write's while it is set, else the load's, so a write that works after
 -- one that failed brings the set-aside file's row back
-test("a failed write after a set-aside, then a good one, keeps the row 'kept as scenes.data.bak'", function()
+test("a failed write after a set-aside, then a good one, keeps the row 'kept as scenes.data.kept'", function()
   local subdir = "setup-kept-after-a-write-" .. math.random(1, 1e9)
   local dir = h.data_root .. subdir .. "/strata/"
   os.execute("mkdir -p '" .. dir .. "'")
   write_text(dir .. "scenes.data", "return {")
   local context = load_strata({ data_subdir = subdir }); finish_startup(context)
   local S = local_value("S")
-  local kept = "scenes unreadable, kept|as scenes.data.bak"
+  local kept = "scenes unreadable, kept|as scenes.data.kept"
   assert_true(status_texts():find(kept, 1, true) ~= nil, "after the start: " .. status_texts())
   S.lib.scenes.save(1)
   assert_true(status_texts():find(kept, 1, true) ~= nil, "after a good save: " .. status_texts())
@@ -748,7 +748,7 @@ test("SETUP's scenes row says older for a file below the floor", function()
   local context = load_strata({ data_subdir = subdir }); finish_startup(context)
   local S = local_value("S")
   assert_equal(S.scene_file.problem, "older")
-  assert_true(status_texts():find("scenes older, kept|as scenes.data.bak|buffers unreadable, kept", 1, true) ~= nil,
+  assert_true(status_texts():find("scenes older, kept|as scenes.data.kept|buffers unreadable, kept", 1, true) ~= nil,
     status_texts())
   assert_true(not status_texts():find("scenes unreadable", 1, true), "the scenes row never says unreadable")
   show_page("SETUP"); enc(2, 60); redraw()
@@ -757,8 +757,8 @@ test("SETUP's scenes row says older for a file below the floor", function()
   -- one still in place (every backup name taken): older, not saved over
   subdir = "setup-older-in-place-" .. math.random(1, 1e9)
   dir = data_root .. subdir .. "/strata/"
-  os.execute("mkdir -p '" .. dir .. "scenes.data.bak'")
-  for number = 2, 9 do os.execute("mkdir -p '" .. dir .. "scenes.data.bak." .. number .. "'") end
+  os.execute("mkdir -p '" .. dir .. "scenes.data.kept'")
+  for number = 2, 9 do os.execute("mkdir -p '" .. dir .. "scenes.data.kept." .. number .. "'") end
   write_text(dir .. "scenes.data", h.tabutil_text({ version = 8, scenes = {} }))
   context = load_strata({ data_subdir = subdir }); finish_startup(context)
   assert_true(status_texts():find("scenes file older|not saved over", 1, true) ~= nil, status_texts())
@@ -866,7 +866,7 @@ test("every status row of SETUP can be scrolled into view, with notes, grids and
   S.performance = {tier = "high", buffer_seconds = 120, max_grains = 128, history_seconds = 60,
     reason = "high: setting; the active file could not be written"}
   S.performance_start_setting = {performance = "high", buffer_seconds = 300}
-  S.scene_file.problem, S.scene_file.backup = "unreadable", "/x/scenes.data.bak"
+  S.scene_file.problem, S.scene_file.backup = "unreadable", "/x/scenes.data.kept"
   S.buffer_file.problem, S.buffer_file.backup = "unreadable", "/x/buffers.data.bak"
   assert_every_row_reachable(context, "everything")
   redraw()
@@ -876,12 +876,12 @@ end)
 test("SETUP's data file problems follow buffers:, as the design places them (#301)", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
-  S.scene_file.problem, S.scene_file.backup = "unreadable", "/x/scenes.data.bak"
+  S.scene_file.problem, S.scene_file.backup = "unreadable", "/x/scenes.data.kept"
   S.buffer_file.problem = "not saved"
   local texts = {}
   for _, row in ipairs(S.lib.pages_setup.setup_rows()) do texts[#texts + 1] = row.text or row.label end
   local joined = table.concat(texts, "|")
-  assert_true(joined:find("buffers: 0 restored|scenes unreadable, kept|as scenes.data.bak|buffers file not saved",
+  assert_true(joined:find("buffers: 0 restored|scenes unreadable, kept|as scenes.data.kept|buffers file not saved",
     1, true), joined)
 end)
 
@@ -917,8 +917,10 @@ test("an unusable file has a row under each of the three rules", function()
   local subdir = "setup-three-rules-" .. math.random(1, 1e9)
   local dir = h.data_root .. subdir .. "/strata/"
   for _, file in ipairs({ "macros.data", "scenes.data", "grids.data" }) do
-    os.execute("mkdir -p '" .. dir .. file .. ".bak'")
-    for number = 2, 9 do os.execute("mkdir -p '" .. dir .. file .. ".bak." .. number .. "'") end
+    -- every name a copy could take is taken (the scenes' own, .kept, since #1385)
+    local suffix = file == "scenes.data" and ".kept" or ".bak"
+    os.execute("mkdir -p '" .. dir .. file .. suffix .. "'")
+    for number = 2, 9 do os.execute("mkdir -p '" .. dir .. file .. suffix .. "." .. number .. "'") end
     write_text(dir .. file, "return {")
   end
   local context = load_strata({ data_subdir = subdir }); finish_startup(context)
@@ -953,10 +955,10 @@ test("a scenes file below the floor and an unreadable buffers file leave problem
   write_text(dir .. "buffers.data", "return {")
   local context = load_strata({ data_subdir = subdir }); finish_startup(context)
   local S = local_value("S")
-  assert_true(util.file_exists(dir .. "scenes.data.bak"), "the scenes file was set aside")
+  assert_true(util.file_exists(dir .. "scenes.data.kept"), "the scenes file was set aside")
   assert_equal(#S.lib.data_files.problems(), 0, "no record of either file in data_files")
   local texts = status_texts()
-  assert_true(texts:find("scenes older, kept|as scenes.data.bak|buffers unreadable, kept", 1, true) ~= nil, texts)
+  assert_true(texts:find("scenes older, kept|as scenes.data.kept|buffers unreadable, kept", 1, true) ~= nil, texts)
   assert_true(not texts:find("set aside", 1, true), texts)
   -- a write of either is not kept there either
   S.lib.scenes.save(1)

@@ -205,8 +205,8 @@ test("a scenes file that fails to load survives cleanup (fix round 1)", function
     end
     capture_scene(3)  -- new work after the failed load
     cleanup()
-    local backup = io.open(data_dir .. "scenes.data.bak", "r")
-    assert_true(backup ~= nil, bad.name .. ": original kept as scenes.data.bak")
+    local backup = io.open(data_dir .. "scenes.data.kept", "r")
+    assert_true(backup ~= nil, bad.name .. ": original kept as scenes.data.kept")
     assert_equal(backup:read("*a"), bad.content, bad.name .. ": backup content unchanged")
     backup:close()
     -- the new save is a valid file again
@@ -217,8 +217,8 @@ test("a scenes file that fails to load survives cleanup (fix round 1)", function
   -- if the file cannot be moved aside, cleanup must not overwrite it
   local data_dir = data_root .. "survive_blocked/strata/"
   -- every backup name is taken (by a folder): the file cannot be moved aside
-  os.execute("mkdir -p '" .. data_dir .. "scenes.data.bak'")
-  for number = 2, 9 do os.execute("mkdir -p '" .. data_dir .. "scenes.data.bak." .. number .. "'") end
+  os.execute("mkdir -p '" .. data_dir .. "scenes.data.kept'")
+  for number = 2, 9 do os.execute("mkdir -p '" .. data_dir .. "scenes.data.kept." .. number .. "'") end
   local file = assert(io.open(data_dir .. "scenes.data", "w"))
   file:write(bad_files[1].content)
   file:close()
@@ -231,7 +231,7 @@ end)
 
 -- The reader reads inf, -inf and nan as numbers (lib/data_files.lua, #464),
 -- and tab.load read 1e999 as inf: validation refuses any of them as it
--- refuses any invalid value, so the file is kept as scenes.data.bak
+-- refuses any invalid value, so the file is kept as scenes.data.kept
 test("a scenes.data value that is not a finite number is refused as an invalid value (#464)", function()
   local context = load_strata({ data_subdir = "nonfinite_source" })
   capture_scene(1)
@@ -255,7 +255,7 @@ test("a scenes.data value that is not a finite number is refused as an invalid v
       assert_true(populated, case.name .. " loads (the file is otherwise valid)")
     else
       assert_true(not populated, case.name .. ": the scene is refused")
-      assert_true(util.file_exists(dir .. "scenes.data.bak"), case.name .. ": the file is kept as scenes.data.bak")
+      assert_true(util.file_exists(dir .. "scenes.data.kept"), case.name .. ": the file is kept as scenes.data.kept")
     end
   end
 end)
@@ -2030,11 +2030,11 @@ test("a scene archive that init cannot open survives the next save and cleanup (
   io.open = open
   assert_true(ok, tostring(problem))
   assert_equal(S.scene_file.start_outcome, "unreadable")
-  assert_equal(file_text(path .. ".bak"), original, "the original archive survived")
+  assert_equal(file_text(path .. ".kept"), original, "the original archive survived")
   load_strata(options)
   S = local_value("S")
   assert_true(S.scenes[2].populated, "new scenes can still be saved")
-  assert(os.rename(path .. ".bak", path))
+  assert(os.rename(path .. ".kept", path))
   assert_equal(load_scenes_from_disk(), "loaded")
   assert_true(S.scenes[1].populated, "the original scene loads again")
 end)
@@ -2125,15 +2125,15 @@ test("two unloadable scenes files leave two backups, each with its own bytes (#4
   local context = load_strata({ data_subdir = "scene_two_backups" })
   local S = local_value("S")
   assert_equal(S.scene_file.problem, "unreadable")
-  assert_equal(S.scene_file.backup, dir .. "scenes.data.bak", "the name it was kept under")
+  assert_equal(S.scene_file.backup, dir .. "scenes.data.kept", "the name it was kept under")
   cleanup()
   write_text(dir .. "scenes.data", "return {")
   context = load_strata({ data_subdir = "scene_two_backups" })
   S = local_value("S")
-  assert_equal(file_text(dir .. "scenes.data.bak"), newer, "the first backup is still the first file")
-  assert_equal(file_text(dir .. "scenes.data.bak.2"), "return {", "the second file has its own backup")
-  assert_equal(S.scene_file.backup, dir .. "scenes.data.bak.2")
-  assert_true(table.concat(context.printed, "\n"):find("kept as " .. dir .. "scenes.data.bak.2", 1, true) ~= nil,
+  assert_equal(file_text(dir .. "scenes.data.kept"), newer, "the first backup is still the first file")
+  assert_equal(file_text(dir .. "scenes.data.kept.2"), "return {", "the second file has its own backup")
+  assert_equal(S.scene_file.backup, dir .. "scenes.data.kept.2")
+  assert_true(table.concat(context.printed, "\n"):find("kept as " .. dir .. "scenes.data.kept.2", 1, true) ~= nil,
     "the console names the backup")
 end)
 
@@ -2486,8 +2486,8 @@ end)
 test("a good load after a blocked one lets the scenes save again (#411)", function()
   local data_dir = data_root .. "unblocked/strata/"
   -- every backup name is taken (by a folder): the bad file cannot be moved aside
-  os.execute("mkdir -p '" .. data_dir .. "scenes.data.bak'")
-  for number = 2, 9 do os.execute("mkdir -p '" .. data_dir .. "scenes.data.bak." .. number .. "'") end
+  os.execute("mkdir -p '" .. data_dir .. "scenes.data.kept'")
+  for number = 2, 9 do os.execute("mkdir -p '" .. data_dir .. "scenes.data.kept." .. number .. "'") end
   local file = assert(io.open(data_dir .. "scenes.data", "w"))
   file:write(tabutil_text({ version = 99, scenes = {} }))
   file:close()
@@ -3946,14 +3946,14 @@ test("a scenes file below format 10 is set aside whole, never converted", functi
       assert_true(S.scenes[slot].populated == false, case.name .. ": slot " .. slot .. " loads nothing")
     end
     assert_true(not util.file_exists(dir .. "scenes.data"), case.name .. ": the file is moved")
-    assert_equal(file_text(dir .. "scenes.data.bak"), text, case.name .. ": whole, as scenes.data.bak")
+    assert_equal(file_text(dir .. "scenes.data.kept"), text, case.name .. ": whole, as scenes.data.kept")
     assert_equal(S.scene_file.problem, "older", case.name .. ": SETUP names it as older")
-    assert_equal(S.scene_file.backup, dir .. "scenes.data.bak", case.name .. ": and its backup")
+    assert_equal(S.scene_file.backup, dir .. "scenes.data.kept", case.name .. ": and its backup")
     assert_equal(printed_count(context, "older than format " .. S.constants.SCENE_FORMAT_FLOOR), 1, case.name .. ": one console line names the floor")
     -- the next save writes this session's scenes beside the backup, which stays
     capture_scene(3)
     cleanup()
-    assert_equal(file_text(dir .. "scenes.data.bak"), text, case.name .. ": the backup is never overwritten")
+    assert_equal(file_text(dir .. "scenes.data.kept"), text, case.name .. ": the backup is never overwritten")
     assert_equal(S.lib.data_files.read(dir .. "scenes.data").version, S.constants.SCENE_DATA_VERSION,
       case.name .. ": the save writes the build's format")
   end
@@ -3980,7 +3980,7 @@ test("a file at the floor loads, and a field it lacks is its default", function(
   assert_equal(S.scenes[4].data.voices[2].values.slide_depth, 50, "a missing registered voice key is its default")
   assert_equal(S.scenes[4].data.voices[3].values.grain_mode, 1, "a missing voice field is its default")
   assert_equal(S.scenes[4].name, "", "a missing name is none")
-  assert_true(not util.file_exists(dir .. "scenes.data.bak"), "nothing is set aside")
+  assert_true(not util.file_exists(dir .. "scenes.data.kept"), "nothing is set aside")
   assert_equal(printed_count(context, "older than format"), 0, "and nothing is said of a floor")
   -- the generic fill, by its name: only what is missing, on a populated scene
   local filled = deep_copy(S.scenes[4]); filled.data.reverb_size = nil; filled.data.reverb_mix = 0.9
@@ -4028,7 +4028,7 @@ test("a 3.7 scenes file is set aside whole and reads as older", function()
   write_text(dir .. "scenes.data", text)
   context = load_strata({ data_subdir = "format_eight" })
   S = local_value("S")
-  assert_equal(file_text(dir .. "scenes.data.bak"), text, "scenes.data.bak holds the file's bytes")
+  assert_equal(file_text(dir .. "scenes.data.kept"), text, "scenes.data.kept holds the file's bytes")
   for slot = 1, S.constants.NUM_SCENES do
     assert_true(S.scenes[slot].populated == false, "slot " .. slot .. " loads nothing")
   end
@@ -4043,7 +4043,7 @@ test("a 3.7 scenes file is set aside whole and reads as older", function()
   assert_true(save_scenes_to_disk(), "saved")
   assert_equal(S.lib.data_files.read(dir .. "scenes.data").version, S.constants.SCENE_DATA_VERSION, "the next save writes the build's format")
   assert_equal(S.scene_file.problem, "older", "SETUP still names the set-aside file")
-  assert_equal(file_text(dir .. "scenes.data.bak"), text, "and the backup stays")
+  assert_equal(file_text(dir .. "scenes.data.kept"), text, "and the backup stays")
   cleanup()
 end)
 
@@ -4057,8 +4057,8 @@ test("an older file still in place is not autosaved over", function()
   os.execute("mkdir -p '" .. dir .. "'")
   local text = tabutil_text({ version = 8, scenes = deep_copy(S.scenes) })
   write_text(dir .. "scenes.data", text)
-  write_text(dir .. "scenes.data.bak", "kept")
-  for n = 2, 9 do write_text(dir .. "scenes.data.bak." .. n, "kept") end
+  write_text(dir .. "scenes.data.kept", "kept")
+  for n = 2, 9 do write_text(dir .. "scenes.data.kept." .. n, "kept") end
   context = load_strata({ data_subdir = "format_eight_in_place" })
   S = local_value("S")
   assert_equal(S.scene_file.problem, "older", "older")
@@ -4081,7 +4081,7 @@ test("a file newer than the build is set aside and its line names one format", f
   write_text(dir .. "scenes.data", text)
   context = load_strata({ data_subdir = "format_ten" })
   S = local_value("S")
-  assert_equal(file_text(dir .. "scenes.data.bak"), text, "set aside whole")
+  assert_equal(file_text(dir .. "scenes.data.kept"), text, "set aside whole")
   assert_equal(S.scene_file.problem, "unreadable", "a newer file is unreadable, not older")
   local version = S.constants.SCENE_DATA_VERSION
   assert_equal(printed_count(context, version .. " to " .. version), 0, "the line does not say " .. version .. " to " .. version)
@@ -4137,7 +4137,7 @@ test("a format 10 file loads with nothing changed", function()
     assert_true(difference == nil, "every scene equals itself: " .. tostring(difference))
   end
   assert_true(S.scenes[1].populated and S.scenes[5].populated, "the saved scenes load")
-  assert_true(not util.file_exists(dir .. "scenes.data.bak"), "nothing is set aside")
+  assert_true(not util.file_exists(dir .. "scenes.data.kept"), "nothing is set aside")
   assert_true(save_scenes_to_disk(), "saved")
   assert_equal(S.lib.data_files.read(dir .. "scenes.data").version, S.constants.SCENE_DATA_VERSION, "the save writes the build's format")
   cleanup()
@@ -4895,6 +4895,29 @@ test("a stop at any step of a PSET load's give-way, then a start, keeps the scen
   end
 end)
 
+-- #1385 fix round 1, finding 4 (the ruling): a scenes file set aside
+-- because it could not be read, or is of an older format, takes names of
+-- its own (scenes.data.kept, .kept.2 ...), so it never counts among a
+-- load's nine backups and never gives way to one
+test("an unreadable scenes file is kept as scenes.data.kept and never gives way to a load's backup (#1385)", function()
+  local subdir = "pset-kept-" .. fresh_name()
+  local dir = data_root .. subdir .. "/strata/"
+  os.execute("mkdir -p '" .. dir .. "'")
+  for number = 1, 9 do h.write_text(dir .. "scenes.data.bak" .. (number > 1 and ("." .. number) or ""), "older " .. number) end
+  h.write_text(dir .. "scenes.data", "return {")
+  local context, S = pset_session(subdir)
+  assert_equal(S.scene_file.backup, dir .. "scenes.data.kept", "kept under a name of its own")
+  assert_equal(h.file_text(dir .. "scenes.data.kept"), "return {")
+  local pset_1 = pset_files(context, 1)
+  scramble_state(17); S.lib.scenes.save(1)
+  params:write(pset_1)
+  scramble_state(18); S.lib.scenes.save(2)
+  params:read(pset_1)
+  assert_equal(h.file_text(dir .. "scenes.data.kept"), "return {", "the unreadable copy stays")
+  assert_equal(#lines_holding(context, "the oldest backup, " .. dir .. "scenes.data.bak, gave way"), 1,
+    "a load's own oldest backup gave way")
+end)
+
 test("a silent PSET read takes the PSET's scenes and prints no scenes loaded line", function()
   local context, S = pset_session()
   local pset_1, _, side_1 = pset_files(context, 1)
@@ -4914,8 +4937,8 @@ test("a PSET's scenes refused in a session whose live file is blocked say so on 
   local subdir = "pset-blocked-" .. fresh_name()
   local live_dir = data_root .. subdir .. "/strata/"
   -- every backup name is taken (by a folder): the newer file cannot be moved aside
-  os.execute("mkdir -p '" .. live_dir .. "scenes.data.bak'")
-  for number = 2, 9 do os.execute("mkdir -p '" .. live_dir .. "scenes.data.bak." .. number .. "'") end
+  os.execute("mkdir -p '" .. live_dir .. "scenes.data.kept'")
+  for number = 2, 9 do os.execute("mkdir -p '" .. live_dir .. "scenes.data.kept." .. number .. "'") end
   h.write_text(live_dir .. "scenes.data", tabutil_text({ version = 99, scenes = {} }))
   local context, S = pset_session(subdir)
   assert_equal(S.scene_autosave_blocked, true, "the live file blocks the autosave")
