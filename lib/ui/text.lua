@@ -99,7 +99,9 @@ return function(S)
   -- the other way round (a negative width), which cairo's fill leaves
   -- dark by the nonzero rule (matron sets no other); a box too thin for an
   -- inside is the one rect. A page draws a level's boxes with box_path
-  -- each and one screen.fill(), so many boxes cost few screen calls
+  -- each and one screen.fill(), so many boxes cost few screen calls. The
+  -- boxes of one fill must not overlap: there one's inside cancels
+  -- another's edge (the screen stub's fill refuses it)
   function M.box_path(x, y, w, h)
     screen.rect(x, y, w, h)
     if w > 2 and h > 2 then screen.rect(x + w - 1, y + 1, -(w - 2), h - 2) end

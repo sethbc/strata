@@ -51,6 +51,10 @@ If scsynth does not boot, check that JACK is running (`jack_lsp` fails when it i
 
 On demand, never in the suite or CI (they need Pillow): `lua test/render_pages.lua /tmp/strata-renders && python3 test/render_pages.py /tmp/strata-renders --font ~/src/norns/resources/norns.ttf` writes each page state's draw calls as `<page>-<state>.json` and draws them as 128×64 PNGs (scaled 4×, Pillow). The states are the script's own list plus each page record's `layout_states`. Look at them after a layout change; details in `docs/notes/lua/ui/layout-and-renders.md`. The layout tests catch overlaps on one baseline and text off-screen; the renders are the check for text over a line or box and for strings crowding on nearby baselines.
 
+## The cairo fixtures
+
+On demand, never in the suite or CI (it needs pycairo): `python3 test/cairo_fixtures.py polylines`, `python3 test/cairo_fixtures.py fill`, and `lua test/cairo_fixtures.lua > /tmp/strata-waves.txt && python3 test/cairo_fixtures.py lfo-waves /tmp/strata-waves.txt` print the screen stub's cairo fixtures as cairo draws them, to paste over the old entries after a change to the stroke model's cases or the LFO page's waves; details in `docs/notes/test-harness/stubs.md`.
+
 ## The factory sets' tests and tools
 
 The 4.0 factory sets have one unit file a concern, all in the Lua suites (both interpreters, CI included), and three tools that are development aids, run by hand and never by a norns. The tools' notes: `docs/notes/tools/factory.md`, `docs/notes/tools/factory-render.md`, `docs/notes/tools/factory-meter.md`, `docs/notes/tools/factory-device.md`.
