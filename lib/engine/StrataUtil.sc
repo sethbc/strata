@@ -185,7 +185,7 @@
             if ((selector.size > 10) and: { selector.beginsWith("strataArea") } and: { selector[10].isUpper }) {
                 area = this.areaCall(method.name);
                 area[\allocState] !? { arg hook;
-                    area[\allocState] = { this.areaCall(\drainAfter, hook, "the engine's start") };
+                    area[\allocState] = this.areaCall(\drainingHook, hook, "the engine's start");
                 };
                 name = (selector[10].toLower.asString ++ selector.copyToEnd(11)).asSymbol;
                 if (orders[area[\order]].notNil) {
@@ -278,6 +278,17 @@
     drainReplies { arg what;
         if (areaState.isNil or: { areaState[\drainLost] == true } or: { thisThread.isKindOf(Routine).not }) { ^this };
         if (this.areaCall(\strataSync, what, "going on").not) { areaState[\drainLost] = true };
+    }
+
+    // hook wrapped in drainAfter, as a function the engine keeps (an
+    // area's allocState, strataAreas). Made here, in a method called
+    // through areaCall, never in strataAreas itself: a kept function keeps
+    // the frame it was made in and that frame's callers, and alloc calls
+    // strataAreas straight from norns' fork function, whose frame sclang
+    // frees as it returns (#211; the structure check walks every hook's
+    // frames up to areaCall)
+    drainingHook { arg hook, what;
+        ^{ this.areaCall(\drainAfter, hook, what) }
     }
 
     // Run hook (an area's allocState or free), then drain if it allocated

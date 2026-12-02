@@ -345,6 +345,52 @@ var checkDefCallers = {
             walked, bad.asArray.sort));
 };
 
+// The same walk for every function an engine's areas keep for its life
+// (#211, #1387's review): each hook, each grainParamHandlers function and
+// each grainDefs predicate of h.engine's areas (the private areas, read by
+// name). A hook made inside a method alloc calls straight (strataAreas,
+// as #1387's first allocState wrapper was) keeps alloc's frame, whose
+// caller is norns' fork function frame, freed: the walk finds no areaCall
+var checkHookCallers = {
+    var areaCall = Engine_Strata.findMethod(\areaCall), walked = 0, bad = List.new;
+    var frameMethod = { arg frame; if (frame.isKindOf(Frame)) { try { frame.instVarAt(0) } } };
+    // the method names walked, ending with areaCall's when it was found
+    var chainOf = { arg func;
+        var frame = func.instVarAt(1), method, chain = List.new, steps = 0;
+        frame = if (frame.isKindOf(Frame)) { frame.instVarAt(3) };
+        method = frameMethod.(frame);
+        while { method.isKindOf(Method) and: { (chain.notEmpty and: { chain.last == \areaCall }).not } and: { steps < 16 } } {
+            chain.add(method.name);
+            if (method !== areaCall) { frame = frame.instVarAt(1); method = frameMethod.(frame) };
+            steps = steps + 1;
+        };
+        chain
+    };
+    (engine.instVarAt(\areas) ? []).do({ arg area;
+        var funcs = List.new;
+        area.keysValuesDo({ arg key, value;
+            case
+            { value.isKindOf(Function) } { funcs.add([key, value]) }
+            { key == \grainParamHandlers } { value.keysValuesDo({ arg name, each; funcs.add([name, each]) }) }
+            { key == \grainDefs } { value.do({ arg each; funcs.add([\grainDefs, each.key]) }) };
+        });
+        funcs.do({ arg pair;
+            var home = pair[1].instVarAt(1), chain;
+            home = frameMethod.(if (home.isKindOf(Frame)) { home.instVarAt(3) });
+            // (a closed function, keeping no frame of the engine's, is compiled
+            // in no Engine_Strata method: nothing to walk, as checkDefCallers)
+            if (home.isKindOf(Method) and: { home.ownerClass == Engine_Strata }) {
+                chain = chainOf.(pair[1]);
+                walked = walked + 1;
+                if (chain.last != \areaCall) { bad.add("%'s % (frames %)".format(area[\name], pair[0], chain.asArray)) };
+            };
+        });
+    });
+    check.((walked >= 40) and: { bad.isEmpty },
+        "structure: each function the engine's areas keep (hooks, grain param handlers, grain def predicates) has a home frame called through areaCall, so it keeps no freed caller (#211; walked %, not through areaCall: %)".format(
+            walked, bad.asArray.sort));
+};
+
 // alloc that raises frees what it built, then raises again (#499). The
 // engine's context reads as norns' does, but its output bus raises when the
 // effects area's start asks for it (the master's out): every area's
@@ -821,4 +867,5 @@ checkAllocRolledBack.value;
 checkFreeAfterPartialAlloc.value;
 checkRollbackPolls.value;
 checkDefCallers.value;
+checkHookCallers.value;
 }
