@@ -455,6 +455,38 @@ test.("record: a replace take without threshold or delay equals 3.2's except its
         "record: a replace take without threshold or delay equals 3.2's except its first and last 5 ms (offset %, difference %)".format(
             offset, comparison[0]));
 });
+// #1369: the sync after a replace take's zeroing (prepareTake) gives up
+// while the server's asynchronous queue is still behind it (three /b_gen
+// of a 25M-frame buffer queued ahead of the zeroing, the bound shortened
+// to 0.3 s). The /s_new of a record synth is not queued behind a /b_zero,
+// so the take must wait for the zeroing to be done: started at the
+// give-up, the queued zeroing wiped what it recorded, and the take was
+// kept with its length and silence
+test.("record: a take whose zeroing sync gives up while the server is behind holds what it recorded (#1369)", {
+    var big = Buffer.alloc(server, 25000000, 1), source, lostBefore, values, ended, lost;
+    var lostNow = { engine.areaState[\lostReplies] ? (count: 0, line: "") };
+    source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
+    h.awaitSync;
+    reset.(1);
+    lostBefore = lostNow.value[\count];
+    protect {
+        engine.syncGiveUpSeconds_(0.3);
+        3.do({ server.sendMsg('/b_gen', big.bufnum, "sine1", 0, 1, 1, 1, 1, 1, 1) });
+        record.(1, 0.5);
+        ended = waitDone.(1, 20);
+    } { engine.syncGiveUpSeconds_(nil) };
+    source.free;
+    big.free;
+    h.awaitSync;
+    lost = lostNow.value;
+    values = [0.05, 0.25, 0.45].collect({ arg time; h.bufferSample(engine.buffersL[1], (time * sampleRate).round.asInteger) });
+    check.(ended and: { lost[\count] > lostBefore } and: { lost[\line].beginsWith("strata: buffer 2's recording") }
+        and: { engine.bufferFrames[1] == (0.5 * sampleRate).round.asInteger }
+        and: { values.every({ arg each; (each - 0.5).abs < 1e-3 }) },
+        "record: a take whose zeroing sync gives up while the server is behind holds what it recorded (#1369; ended %, give-ups % -> %, % frames, samples at 0.05/0.25/0.45 s %, last line: %)".format(
+            ended, lostBefore, lost[\count], engine.bufferFrames[1], values, lost[\line]));
+    reset.(1);
+});
 
 // ---- arming -------------------------------------------------------------
 test.("record: the threshold arms at the crossing and the take starts 10 ms before it", {
