@@ -59,10 +59,19 @@ verify.RULE_NAMES = {
   "tour_cut",             -- a toured set's voice that changes type while it runs
   "index",                -- an index.data the loader refuses (#1357)
   "sounds",               -- a scene with no voice that sounds with nothing plugged in (#1360)
+  "scene_range",          -- a scene's value outside the standard tier's range (#1362)
 }
 
 local TIERS = {"standard", "high"}
-local SET_FILES = {params = "set.params", samples = "set.samples.data", scenes = "set.scenes.data", audio = "audio/"}
+
+-- A set's files as the loader names them (its FACTORY, #1362): its params,
+-- its samples file, its scenes side file (the side base and the scenes
+-- hook's name, as pack.write names it) and its audio folder
+local function files(S)
+  local FACTORY = S.lib.factory.FACTORY
+  return {params = FACTORY.params_file, samples = FACTORY.samples_file, scenes = FACTORY.side_base .. ".scenes.data",
+    audio = FACTORY.audio_folder}
+end
 
 local function shell_quote(text) return "'" .. tostring(text):gsub("'", "'\\''") .. "'" end
 local function succeeded(status, _, code) return status == true or status == 0 or code == 0 end
@@ -182,7 +191,7 @@ end
 local function install_set(s, dir, key, entry)
   local FACTORY = s.S.lib.factory.FACTORY
   local source = dir .. key .. "/"
-  if not read_bytes(source .. SET_FILES.params) then return "the set has no " .. source .. SET_FILES.params end
+  if not read_bytes(source .. files(s.S).params) then return "the set has no " .. source .. files(s.S).params end
   local target = s.context.script_dir .. FACTORY.folder .. key .. "/"
   if not succeeded(os.execute("mkdir -p " .. shell_quote(target) .. " && cp -R " .. shell_quote(source .. ".") .. " "
       .. shell_quote(target))) then
@@ -199,7 +208,7 @@ end
 -- The set's lowest-numbered populated scene in its own scenes file: the
 -- slot and the scene, or nil
 local function first_scene(S, dir, key)
-  local value = S.lib.data_files.read(dir .. key .. "/" .. SET_FILES.scenes)
+  local value = S.lib.data_files.read(dir .. key .. "/" .. files(S).scenes)
   local slots = type(value) == "table" and type(value.scenes) == "table" and value.scenes or {}
   for slot = 1, S.constants.NUM_SCENES do
     if type(slots[slot]) == "table" and slots[slot].populated then return slot, slots[slot] end
@@ -287,7 +296,7 @@ local function load_on(tier, dir, key, problems)
       problem("the load did not start (" .. tostring(refused) .. ")")
     else
       s:settle(function()
-        readback = readback_problem(S, read_bytes(dir .. key .. "/" .. SET_FILES.params) or "", tier, slot)
+        readback = readback_problem(S, read_bytes(dir .. key .. "/" .. files(S).params) or "", tier, slot)
       end)
       if S.lib.factory.loading() then problem("the load never ended") end
     end
@@ -397,9 +406,9 @@ end
 
 -- The set's scenes checked; returns the slots ({} when unreadable)
 local function check_scenes(S, set_dir, problem)
-  local value, why = S.lib.data_files.read(set_dir .. SET_FILES.scenes)
+  local value, why = S.lib.data_files.read(set_dir .. files(S).scenes)
   if type(value) ~= "table" or type(value.scenes) ~= "table" then
-    problem(SET_FILES.scenes .. " cannot be read (" .. tostring(why) .. ")")
+    problem(files(S).scenes .. " cannot be read (" .. tostring(why) .. ")")
     return {}
   end
   local count = 0
@@ -437,9 +446,9 @@ local function range_of(param)
 end
 
 local function check_params(S, set_dir, problem)
-  local text = read_bytes(set_dir .. SET_FILES.params)
+  local text = read_bytes(set_dir .. files(S).params)
   if not text then
-    problem(SET_FILES.params .. " cannot be read")
+    problem(files(S).params .. " cannot be read")
     return {}
   end
   local lines = S.lib.factory.parse_params(text)
@@ -462,19 +471,41 @@ local function check_params(S, set_dir, problem)
   return lines
 end
 
+-- Each populated scene's values inside the standard tier's ranges (#1362:
+-- set.params is only the first scene's state): every number entry the
+-- script lists for the scene (S.lib.scenes.scene_entries) whose param has
+-- a range, but those RULES.standard_exempt names; a problem each
+local function check_scene_ranges(S, scenes, problem)
+  for slot = 1, S.constants.NUM_SCENES do
+    local scene = scenes[slot]
+    if type(scene) == "table" and scene.populated and type(scene.data) == "table" then
+      local ran, entries = pcall(S.lib.scenes.scene_entries, scene.data)
+      for _, entry in ipairs(ran and entries or {}) do
+        local param = type(entry.id) == "string" and params.lookup[entry.id] and params:lookup_param(entry.id)
+        local low, high
+        if param and type(entry.value) == "number" and not exempt(entry.id) then low, high = range_of(param) end
+        if low and (entry.value < low or entry.value > high) then
+          problem("scene " .. slot .. "'s " .. entry.id .. " = " .. exact_text(entry.value) .. " is outside the standard"
+            .. " tier's range (" .. low .. " to " .. high .. ")")
+        end
+      end
+    end
+  end
+end
+
 local function check_audio(S, set_dir, problem)
-  local value, why = S.lib.data_files.read(set_dir .. SET_FILES.samples)
+  local value, why = S.lib.data_files.read(set_dir .. files(S).samples)
   if value == nil and why == "missing" then return {} end
   if type(value) ~= "table" or type(value.files) ~= "table" then
-    problem(SET_FILES.samples .. " cannot be read (" .. tostring(why) .. ")")
+    problem(files(S).samples .. " cannot be read (" .. tostring(why) .. ")")
     return {}
   end
   local names, bytes = {}, 0
   for name in pairs(value.files) do names[#names + 1] = name end
   table.sort(names)
   for _, name in ipairs(names) do
-    local path = set_dir .. SET_FILES.audio .. name
-    local where = SET_FILES.audio .. name
+    local path = set_dir .. files(S).audio .. name
+    local where = files(S).audio .. name
     local info, reason = wav.info(path)
     if not info then
       problem(where .. ": " .. tostring(reason))
@@ -612,13 +643,19 @@ function verify.rules(dir, key, index)
     if index_why then problem(index_why) end
     local scenes = check_scenes(S, set_dir, problem)
     local lines = check_params(S, set_dir, problem)
+    check_scene_ranges(S, scenes, problem)
     check_sounding(S, scenes, lines, problem)
     local audio = check_audio(S, set_dir, problem)
+    -- the sequencer's line as the loader takes it (a number: "1.0" turns it on too, #1362)
+    local toured = tonumber(lines.scene_sequencer_enabled) == 1
     if type(index) == "table" and index.first_run == key then
       if #audio > 0 then problem("the first-run set has audio") end
-      if lines.scene_sequencer_enabled ~= "1" then problem("the first-run set leaves the scene sequencer off") end
+      if not toured then problem("the first-run set leaves the scene sequencer off") end
     end
-    if lines.scene_sequencer_enabled == "1" then check_tour(s, dir, key, index, problem) end
+    if toured then check_tour(s, dir, key, index, problem) end
+    -- the errors the session claimed (the tour's load, settles and recalls
+    -- among them), which no other check reads (#1362)
+    for _, err in ipairs(s:take_errors()) do problem("the rules' session: " .. err) end
     return true
   end)
   if not ok then

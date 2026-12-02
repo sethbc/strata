@@ -29,17 +29,17 @@ local function tool(name)
   return loaded[name]
 end
 
+-- A shell command's result read the portable way (Lua 5.3 gives true,
+-- CI's LuaJIT a number, 0 for success)
+local function succeeded(status, _, code) return status == true or status == 0 or code == 0 end
+
 local folders = 0
 local function fresh_folder(name)
   folders = folders + 1
   local dir = data_root .. "factory-sets-" .. name .. "-" .. folders .. "/"
-  os.execute("mkdir -p " .. shell_quote(dir))
+  assert_true(succeeded(os.execute("mkdir -p " .. shell_quote(dir))), "made " .. dir)
   return dir
 end
-
--- A shell command's result read the portable way (Lua 5.3 gives true,
--- CI's LuaJIT a number, 0 for success)
-local function succeeded(status, _, code) return status == true or status == 0 or code == 0 end
 
 local function copy_folder(source, target, what)
   assert_true(succeeded(os.execute("cp -R " .. shell_quote(source .. ".") .. " " .. shell_quote(target))),
@@ -267,6 +267,15 @@ local BROKEN = {
     set_line(dir, "v1_freeze_mode", 2)  -- spectral: outside the standard tier's options, and exempt
   end, names = function() return {"the line v1_amp = 99 is outside the standard tier's range"} end,
   spares = function() return {"v1_freeze_mode"} end},
+  {name = "scene-range", rules = {"scene_range"}, change = function(dir)
+    -- scene 3 alone holds an amp past the standard tier's range, and
+    -- scene 2 a spectral freeze mode, which the rules exempt
+    change_scenes(dir, function(scenes)
+      scenes[3].data.voices[1].values.amp = 99
+      scenes[2].data.voices[1].values.freeze_mode = 2
+    end)
+  end, names = function() return {"scene 3's v1_amp = 99 is outside the standard tier's range"} end,
+  spares = function() return {"freeze_mode"} end},
   {name = "rate", rules = {"rate"}, change = function(dir, rules)
     write_sample(dir, {frames = 4800, peak = 0.5, rate = rules.rate - 3900})
   end, names = function(rules) return {"is " .. (rules.rate - 3900) .. " Hz, not " .. rules.rate} end},
