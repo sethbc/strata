@@ -45,6 +45,22 @@ local RULES = {
 }
 verify.RULES = RULES
 
+-- The rules verify.rules checks that have no value in RULES (#1362): a
+-- rule added without a value is named here, and the shipped-sets test
+-- needs a case that breaks each
+verify.RULE_NAMES = {
+  "rig_line",             -- a set.params line naming a rig param
+  "params_file",          -- set.params missing or unreadable
+  "scenes_file",          -- set.scenes.data missing or unreadable
+  "samples_file",         -- set.samples.data unreadable
+  "sample",               -- a file set.samples.data names, missing or no 16-bit PCM WAV
+  "first_run_audio",      -- the index's first-run set has audio
+  "first_run_sequencer",  -- the index's first-run set leaves the scene sequencer off
+  "tour_cut",             -- a toured set's voice that changes type while it runs
+  "index",                -- an index.data the loader refuses (#1357)
+  "sounds",               -- a scene with no voice that sounds with nothing plugged in (#1360)
+}
+
 local TIERS = {"standard", "high"}
 local SET_FILES = {params = "set.params", samples = "set.samples.data", scenes = "set.scenes.data", audio = "audio/"}
 
@@ -326,11 +342,65 @@ local function extra_notes(S, scene)
   return total
 end
 
+-- Whether a scene's voice sounds with nothing plugged in (#1360): active,
+-- unmuted, its amp above 0, and its source its synth, a buffer slot the
+-- set fills (filled[slot]) or a voice that sounds so (seen: the voices
+-- already followed, so voices reading one another count as none)
+local function sounds(constants, voices, voice, filled, seen)
+  local data = voices[voice]
+  if type(data) ~= "table" or not data.active then return false end
+  local values = type(data.values) == "table" and data.values or {}
+  local amp = tonumber(values.amp)
+  if tonumber(values.mute) == 1 or not amp or amp <= 0 then return false end
+  local source = data.source
+  if source == constants.SOURCE_SYNTH then return true end
+  if type(source) ~= "number" then return false end
+  if source > constants.SOURCE_SYNTH and source < constants.SOURCE_INPUT then
+    return filled[source - constants.SOURCE_SYNTH] == true
+  end
+  local read = source - constants.SOURCE_VOICE_FIRST + 1
+  if read < 1 or read > constants.NUM_VOICES or seen[read] then return false end  -- the input, or a loop
+  seen[read] = true
+  return sounds(constants, voices, read, filled, seen)
+end
+
+-- The buffer slots set.params fills: {[slot] = true} for each buf<n>_file
+-- line naming a file (not empty, "-" or a folder)
+local function filled_slots(S, lines)
+  local filled = {}
+  for slot = 1, S.constants.NUM_BUFFERS do
+    local value = lines["buf" .. slot .. "_file"]
+    if type(value) == "string" and value ~= "" and value ~= "-" and value:sub(-1) ~= "/" then filled[slot] = true end
+  end
+  return filled
+end
+
+-- Each populated scene sounds with nothing plugged in: one voice at least
+-- sounds (sounds, above), else a problem naming the scene
+local function check_sounding(S, scenes, lines, problem)
+  local filled = filled_slots(S, lines)
+  for slot = 1, S.constants.NUM_SCENES do
+    local scene = scenes[slot]
+    if type(scene) == "table" and scene.populated then
+      local voices = type(scene.data) == "table" and type(scene.data.voices) == "table" and scene.data.voices or {}
+      local any = false
+      for voice = 1, S.constants.NUM_VOICES do
+        any = any or sounds(S.constants, voices, voice, filled, {[voice] = true})
+      end
+      if not any then
+        problem("scene " .. slot .. " \"" .. tostring(scene.name) .. "\" can sound only with something plugged in: no"
+          .. " active, unmuted voice with an amp above 0 plays its synth, a buffer slot the set fills, or a voice that does")
+      end
+    end
+  end
+end
+
+-- The set's scenes checked; returns the slots ({} when unreadable)
 local function check_scenes(S, set_dir, problem)
   local value, why = S.lib.data_files.read(set_dir .. SET_FILES.scenes)
   if type(value) ~= "table" or type(value.scenes) ~= "table" then
     problem(SET_FILES.scenes .. " cannot be read (" .. tostring(why) .. ")")
-    return
+    return {}
   end
   local count = 0
   for slot = 1, S.constants.NUM_SCENES do
@@ -350,6 +420,7 @@ local function check_scenes(S, set_dir, problem)
   if count < RULES.min_scenes or count > RULES.max_scenes then
     problem(count .. " scenes, " .. RULES.min_scenes .. " to " .. RULES.max_scenes .. " allowed")
   end
+  return value.scenes
 end
 
 -- A param's range on this (the standard) tier: low, high; nil for a param
@@ -539,8 +610,9 @@ function verify.rules(dir, key, index)
     local S = s.S
     local _, index_why = read_index(s, dir)  -- the real file, as the loader reads it (#1357)
     if index_why then problem(index_why) end
-    check_scenes(S, set_dir, problem)
+    local scenes = check_scenes(S, set_dir, problem)
     local lines = check_params(S, set_dir, problem)
+    check_sounding(S, scenes, lines, problem)
     local audio = check_audio(S, set_dir, problem)
     if type(index) == "table" and index.first_run == key then
       if #audio > 0 then problem("the first-run set has audio") end

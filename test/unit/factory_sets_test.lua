@@ -8,9 +8,8 @@
 -- so these run over zero sets then and say so in one line; the last test
 -- proves the rule checker itself, on the tool's fixture set broken once a
 -- rule, each case breaking its own rule only. It takes the rules with a
--- value from verify.RULES and lists the rules without one by hand
--- (KEYLESS_RULES), since verify exports no list of those: a case must
--- break each, so a rule left untested fails it. Lines are written with
+-- value from verify.RULES and those without one from verify.RULE_NAMES: a
+-- case must break each, so a rule left untested fails it. Lines are written with
 -- io.write, never print (#1321).
 -- Run alone: lua test/run.lua factory_sets
 
@@ -211,24 +210,13 @@ local function name_samples(dir, extra)
   end)
 end
 
--- The rules verify.rules checks that have no value in verify.RULES, by
--- hand: verify exports no list of them, so a rule added there without a
--- value needs its name added here (and a case) for the coverage check to
--- see it
-local KEYLESS_RULES = {
-  "rig_line",             -- a set.params line naming a rig param
-  "params_file",          -- set.params missing or unreadable
-  "scenes_file",          -- set.scenes.data missing or unreadable
-  "samples_file",         -- set.samples.data unreadable
-  "sample",               -- a file set.samples.data names, missing or no 16-bit PCM WAV
-  "first_run_audio",      -- the index's first-run set has audio
-  "first_run_sequencer",  -- the index's first-run set leaves the scene sequencer off
-  "tour_cut",             -- a toured set's voice that changes type while it runs
-  "index",                -- an index.data the loader refuses or reads only in part
-}
+-- The rules verify.rules checks that have no value in verify.RULES, as
+-- verify lists them beside its rules (verify.RULE_NAMES, #1362): a case
+-- must break each
+local function keyless_rules() return tool("verify").RULE_NAMES end
 
 -- One case a rule: its name, the rules it breaks (rules: verify.RULES keys
--- and KEYLESS_RULES names), the change (it may return the index to check
+-- and verify.RULE_NAMES names), the change (it may return the index to check
 -- against), the texts the problems must name (every problem must hold one
 -- of them: a case breaks its own rules only) and those they must not
 -- (spares). passes: a case at a rule's edge, which must pass
@@ -326,6 +314,14 @@ local BROKEN = {
   {name = "unreadable-sample", rules = {"sample"}, change = function(dir)
     write_text(dir .. KEY .. "/audio/tone.wav", "this is no WAV file\n")
   end, names = function() return {"audio/tone.wav: not a RIFF WAVE file"} end},
+  {name = "silent-scene", rules = {"sounds"}, change = function(dir)
+    -- scene 2's voices: voice 1 reads the input, voice 2 reads voice 1 alone
+    change_scenes(dir, function(scenes, constants)
+      local voices = scenes[2].data.voices
+      voices[1].source = constants.SOURCE_INPUT
+      voices[2].source = constants.SOURCE_VOICE_FIRST
+    end)
+  end, names = function() return {'scene 2 "second" can sound only with something plugged in'} end},
   {name = "index-listed-twice", rules = {"index"}, change = function(dir)
     local entry = {key = KEY, name = KEY, version = 1}
     write_text(dir .. "index.data", h.tabutil_text({version = 1, sets = {entry, entry}}))
@@ -421,8 +417,15 @@ test("the rule checker fails a fixture that breaks each rule", function()
   for rule in pairs(verify.RULES) do
     assert_true(covered[rule], "a case breaks verify.RULES." .. rule)
   end
-  for _, rule in ipairs(KEYLESS_RULES) do
+  local keyless = keyless_rules()
+  assert_true(type(keyless) == "table" and #keyless > 0, "verify lists its rules that have no value")
+  for _, rule in ipairs(keyless) do
     assert_true(covered[rule], "a case breaks the rule " .. rule)
+  end
+  for rule in pairs(covered) do
+    local listed_rule = verify.RULES[rule] ~= nil
+    for _, name in ipairs(keyless) do listed_rule = listed_rule or name == rule end
+    assert_true(listed_rule, "a case names a rule verify lists: " .. rule)
   end
 end)
 
