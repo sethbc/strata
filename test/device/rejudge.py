@@ -103,11 +103,23 @@ def soak_group(rig):
     sections.rejudge_soak(rig)
 
 
+def load_gaps_group(rig):
+    import section1388
+    section1388.judge_load_gaps(rig)
+
+
+def gate_group(rig):
+    import section1391
+    section1391.judgment(rig)
+
+
 # (items, the files any one of which the judge reads, the judge)
 GROUPS = [
     (("17.4", "17.6", "17.7"), ("17/each-set-pi4.json", "17/each-set-cm3-proxy.json"), each_set_group),
     (("#1386", "#1387", "#1384"), ("L10/reloads.json",), reloads_group),
     (("6.1",), ("6/soak.json",), soak_group),
+    (("#1388", "#1404"), ("1388/load-gaps-high-16s-085a86bb.json",), load_gaps_group),
+    (("#1391",), ("1391/count-proof.json", "1391/gated.json", "1391/unpaced.json"), gate_group),
 ]
 
 # The verdicts a step writes that no saved file gives again

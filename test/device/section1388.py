@@ -20,22 +20,23 @@ SECTION = "1388"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = "dust/data/strata"
 RIG_AUDIO = norns.RIG_AUDIO
-SCRATCH = "dust/audio/strata/scratch"  # under the device user's home (norns.home())
 KEPT = ((DATA, "buf8.peaks"), (DATA, "buffers.data"))  # what the peaks step and the loads write, put back after
-# each trial in this order: the load as Lua sends it, the engine's load with
-# no Lua, then its steps (the reads need the snapshot the decode writes; mono
-# writes the files readMono reads, not measured)
+# each trial in this order: the load as Lua sends it, then its steps as the
+# engine runs them at the head (the decode writes the snapshot every later
+# step reads; split splits a staged one; readChannel, the form before
+# #1388's fix, reads the stage, which stays until unlink), then the
+# engine's load with no Lua
 # (engineLoad last: loadSlot with no load number counts a load Lua never sent,
 # so Lua's next load's report would carry a number Lua does not expect; a
 # script reload after it re-allocates the engine and both counts start again)
-ORDER = ["lua_load", "decode", "busy", "zero", "read", "readL", "zero", "readPieces",
-         "mono", "zero", "readMono", "peaks", "unlink", "engineLoad"]
-UNMEASURED = {"mono"}
+ORDER = ["lua_load", "decode", "busy", "split", "zero", "readChannel", "zero", "read", "readL", "peaks", "unlink",
+         "engineLoad"]
+UNMEASURED = set()
 
 
 def probe_text(long_path):
     with open(os.path.join(HERE, "load-steps.scd"), encoding="utf-8") as handle:
-        return handle.read().replace("RIG_LONG_FILE", long_path).replace("RIG_SCRATCH", norns.home() + "/" + SCRATCH)
+        return handle.read().replace("RIG_LONG_FILE", long_path)
 
 
 def run_one(rig, name, long_path):
@@ -86,7 +87,7 @@ def load_steps(rig, limit="0", trials="3"):
                 seconds, state = run_one(rig, step, long_path)
                 time.sleep(judge.LOAD_STEP_READ_AFTER_S)
                 after = section7.xrun_count(rig)
-                if state != "done":
+                if state not in ("done", "skipped"):
                     out["failed"].append([trial + 1, step, state])
                 if step not in UNMEASURED:
                     rows.append({"step": step, "seconds": seconds, "state": state, "xruns": after})
@@ -104,6 +105,102 @@ def load_steps(rig, limit="0", trials="3"):
         norns.put_back_files(rig, kept)
     out["consoles"], out["faults"] = rig.quiet()
     rig.save_json(SECTION, name, out)
+    return 0
+
+
+# sclang's largest gap between the wakes of a routine asking to wake every
+# millisecond (the engine check's own measure, test/engine_check/buffers.scd):
+# while sclang is held (a blocking call, a long handler) it serves no command
+SC_TICK_ON = ('~rigTicker !? { ~rigTicker.stop }; ~rigTickGap = 0; ~rigTickLast = Main.elapsedTime; '
+              '~rigTicker = Routine({ loop { var now = Main.elapsedTime; ~rigTickGap = ~rigTickGap.max(now - ~rigTickLast); '
+              '~rigTickLast = now; 0.001.wait } }).play(SystemClock); postln("rig-tick on")')
+SC_TICK_RESET = '~rigTickGap = 0; ~rigTickLast = Main.elapsedTime; postln("rig-tick reset")'
+SC_TICK_READ = 'postln("rig-tick " ++ ~rigTickGap.max(Main.elapsedTime - ~rigTickLast))'
+SC_TICK_OFF = '~rigTicker !? { ~rigTicker.stop }; ~rigTicker = nil; postln("rig-tick off")'
+# the ticker's proof: sclang held this long by a busy loop
+SC_STALL = 'var until = Main.elapsedTime + %s; while { Main.elapsedTime < until } { 100.do({ 1.0.sqrt }) }; postln("rig-stalled")'
+STALL_S = 0.5
+QUIET_S = 20
+LONG_300 = "long-300s.wav"
+
+
+def tick_read(rig):
+    found = re.findall(r"rig-tick ([\d.e-]+)", rig.device.sc(SC_TICK_READ, wait=3, until="rig-tick "))
+    if not found:
+        raise norns.RigError("no rig-tick line")
+    return round(float(found[-1]), 4)
+
+
+def long_300(rig):
+    """A 300 s file (the high tier's longest slot), made with sox once."""
+    rig.device.ssh("cd %s && ( [ -f %s ] || sox -n -r 48000 -c 2 -b 16 %s synth 300 sine 100:2000 pinknoise "
+                   "remix 1,2 1,2 gain -12 )" % (RIG_AUDIO, LONG_300, LONG_300), timeout=300)
+    return norns.home() + "/%s/%s" % (RIG_AUDIO, LONG_300)
+
+
+def load_gaps(rig, trials="3"):
+    """#1388 and #1404 after the fix, on the running tier and slot length:
+    seven voices playing, buffer 8 empty, `trials` loads of a 300 s file
+    into it (as much as the slot holds), each with JACK's xruns read 3 s
+    after it is loaded and sclang's largest gap (SC_TICK_*) from just
+    before the load_buffer to then; first the ticker's proof (an injected
+    STALL_S stall must read as one) and a quiet QUIET_S's xruns and gap."""
+    path = long_300(rig)
+    status = rig.status()
+    run = rig.this_run()
+    name = "load-gaps-%s-%ss-%s" % (status.get("tier"), status.get("slot_seconds"), (run.get("commit") or "unknown")[:8])
+    kept = norns.keep_files(rig, KEPT)
+    out = {"tier": status.get("tier"), "slot_seconds": int(status.get("slot_seconds")), "commit": run.get("commit"),
+           "cpu_limited": section7.cpus_limited(rig), "trials": []}
+    rig.listen(SECTION)
+    rig.device.sc(SC_TICK_ON, wait=3, until="rig-tick on")
+    try:
+        rig.report('clear_buffer(8); rig.goto_page("MAIN"); rig.mute_all(false); rig.start_all(); rig.status()', "status")
+        time.sleep(8)
+        rig.device.sc(SC_TICK_RESET, wait=3, until="rig-tick reset")
+        rig.device.sc(SC_STALL % STALL_S, wait=5, until="rig-stalled")
+        out["proof"] = {"stall_s": STALL_S, "gap_s": tick_read(rig)}
+        section7.xrun_count(rig)
+        rig.device.sc(SC_TICK_RESET, wait=3, until="rig-tick reset")
+        time.sleep(QUIET_S)
+        out["quiet"] = {"seconds": QUIET_S, "gap_s": tick_read(rig), "xruns": section7.xrun_count(rig)}
+        for _ in range(int(trials)):
+            section7.xrun_count(rig)
+            rig.device.sc(SC_TICK_RESET, wait=3, until="rig-tick reset")
+            began = time.time()
+            rig.report('load_buffer(8, "%s"); rig.status()' % path, "status")
+            section3.wait_loaded(rig, 8, limit=400)
+            load_s = round(time.time() - began, 2)
+            gap = tick_read(rig)
+            time.sleep(3)
+            trial = {"load_s": load_s, "gap_s": gap, "xruns": section7.xrun_count(rig)}
+            out["trials"].append(trial)
+            rig.log("%s: %s" % (name, trial))
+            if trial["xruns"]:
+                rig.recurrence("#1388", "%d xruns at a load (%s, %s s slots, %s)" % (
+                    trial["xruns"], out["tier"], out["slot_seconds"], (run.get("commit") or "")[:8]),
+                    "1388/%s.json" % name)
+            rig.report("clear_buffer(8); rig.status()", "status")
+            time.sleep(4)
+    finally:
+        rig.device.sc(SC_TICK_OFF, wait=3, until="rig-tick off")
+        rig.report("clear_buffer(8); rig.stop_all(); rig.status()", "status")
+        norns.put_back_files(rig, kept)
+        out["consoles"], out["faults"] = rig.quiet()
+    rig.save_json(SECTION, name, out)
+    return judge_load_gaps(rig)
+
+
+def judge_load_gaps(rig):
+    """#1388's and #1404's rows from every 1388/load-gaps-*.json."""
+    runs, files = [], []
+    for file in sorted(os.listdir(rig.folder(SECTION))):
+        if re.match(r"load-gaps-\w+-\d+s-\w+\.json$", file):
+            with open(os.path.join(rig.folder(SECTION), file), encoding="utf-8") as handle:
+                runs.append(json.load(handle))
+            files.append("%s/%s" % (SECTION, file))
+    rig.verdict("#1388", *judge.load_xruns_1388(runs), evidence=", ".join(files))
+    rig.verdict("#1404", *judge.load_gap_1404(runs), evidence=", ".join(files))
     return 0
 
 

@@ -146,27 +146,49 @@ def lost_replies(rig):
 # _norns.send_command matron makes (core/engine.lua calls it by name at each
 # command), and each /command/ message sclang receives (an OSC receive
 # function beside Crone's OSCdefs); both taken out by COUNT_OFF
-LUA_COUNT_ON = ('if not _norns.rig_send then _norns.rig_send = _norns.send_command; '
-                '_norns.send_command = function(...) _norns.rig_sent = (_norns.rig_sent or 0) + 1 '
-                'return _norns.rig_send(...) end end; _norns.rig_sent = 0; print("rig-count on")')
+LUA_COUNT_ON = ('if not _norns.rig_send then _norns.rig_send = _norns.send_command end; '
+                '_norns.send_command = function(id, ...) _norns.rig_sent = (_norns.rig_sent or 0) + 1; '
+                'local ids = _norns.rig_ids or {}; _norns.rig_ids = ids; local name = ids[id]; '
+                'if not name then for key, entry in pairs(engine.commands or {}) do ids[entry.id] = key end; '
+                'name = ids[id] or ("#" .. tostring(id)) end; '
+                'local names = _norns.rig_names or {}; _norns.rig_names = names; names[name] = (names[name] or 0) + 1; '
+                'return _norns.rig_send(id, ...) end; _norns.rig_sent = 0; _norns.rig_names = {}; print("rig-count on")')
 LUA_COUNT_OFF = ('if _norns.rig_send then _norns.send_command = _norns.rig_send; _norns.rig_send = nil end; '
-                 'print("rig-count off")')
+                 '_norns.rig_ids = nil; print("rig-count off")')
 # Zeroed and read in band: matron sends a marker to sclang through the
 # crone address its engine commands use, in the same chunk as its own zero
 # or read, and sclang's receive function handles it in arrival order with
 # the commands, so both counts cover one span (two separate zeroings, a
-# REPL round trip apart, read 10 commands apart with nothing lost)
-SC_COUNT_ON = ('~rigCommands = 0; ~rigResult = nil; ~rigCount = ~rigCount ?? { { arg msg; var path = msg[0].asString; '
-               'if (path.beginsWith("/command/")) { ~rigCommands = ~rigCommands + 1 }; '
-               'if (msg[0] == \'/rig/zero\') { ~rigCommands = 0; ~rigResult = nil }; '
-               'if (path.beginsWith("/rig/read/")) { ~rigResult = ~rigCommands.asString ++ " " ++ path.split($/).last } '
+# REPL round trip apart, read 10 commands apart with nothing lost). Each
+# side also counts by command name (#1391: what a burst holds, and which
+# commands were lost)
+# sclang's hook runs for every message it receives (the server's replies
+# too), so a path seen before costs one lookup and one store: it counts
+# every path, and only a path not seen yet (the zero, each read, a first
+# message) takes the slow way; the commands are summed from the paths at
+# the read (a string made per message lost more commands with the hooks
+# on: 1391/hook-cost.json)
+SC_COUNT_ON = ('~rigPaths = IdentityDictionary.new; ~rigResult = nil; ~rigNamesAt = nil; '
+               '~rigCommandsIn = { arg paths; var n = 0; paths.keysValuesDo({ arg key, count; '
+               'if (key.asString.beginsWith("/command/")) { n = n + count } }); n }; '
+               '~rigCount = ~rigCount ?? { { arg msg; var p = msg[0].asSymbol, c = ~rigPaths[p], s; '
+               'if (c.notNil) { ~rigPaths[p] = c + 1 } { s = p.asString; '
+               'if (p == \'/rig/zero\') { ~rigPaths = IdentityDictionary.new; ~rigResult = nil } { '
+               'if (s.beginsWith("/rig/read/")) { ~rigNamesAt = ~rigPaths.copy; '
+               '~rigResult = ~rigCommandsIn.(~rigNamesAt).asString ++ " " ++ s.split($/).last } { ~rigPaths[p] = 1 } } } '
                '} }; '
                'thisProcess.removeOSCRecvFunc(~rigCount); thisProcess.addOSCRecvFunc(~rigCount); postln("rig-count on")')
-SC_COUNT_OFF = 'thisProcess.removeOSCRecvFunc(~rigCount); ~rigCount = nil; postln("rig-count off")'
-LUA_ZERO = 'osc.send_crone("/rig/zero"); _norns.rig_sent = 0; print("rig-zeroed")'
+SC_COUNT_OFF = ('thisProcess.removeOSCRecvFunc(~rigCount); ~rigCount = nil; ~rigPaths = nil; ~rigNamesAt = nil; '
+                '~rigCommandsIn = nil; postln("rig-count off")')
+SC_NAMES = ('postln("rig-names-sc " ++ (~rigNamesAt ? ()).keys.asArray.select({ arg key; '
+            'key.asString.beginsWith("/command/") }).sort.collect({ arg key; '
+            'key.asString.copyToEnd(9) ++ "=" ++ ~rigNamesAt[key] }).join(" "))')
+LUA_ZERO = 'osc.send_crone("/rig/zero"); _norns.rig_sent = 0; _norns.rig_names = {}; print("rig-zeroed")'
 # the count rides in the path: osc.send_crone's arguments never reach the
 # message (core/osc.lua passes them second, matron's _osc_send_crone reads a third)
-LUA_READ = 'osc.send_crone("/rig/read/" .. math.floor(_norns.rig_sent or 0)); print("rig-read")'
+LUA_READ = ('osc.send_crone("/rig/read/" .. math.floor(_norns.rig_sent or 0)); local rig_list = {}; '
+            'for name, count in pairs(_norns.rig_names or {}) do rig_list[#rig_list + 1] = name .. "=" .. count end; '
+            'table.sort(rig_list); print("rig-names-lua " .. table.concat(rig_list, " ")); print("rig-read")')
 SETTLE_S = 8.0
 
 
@@ -176,13 +198,37 @@ def parse_counts(reply):
     return {"sclang_received": int(found[-1][0]), "lua_sent": int(found[-1][1])} if found else None
 
 
+def parse_names(reply, tag):
+    """One side's counts by command name (`<tag> name=count ...`), or None
+    when the line is not there."""
+    found = re.findall(r"^%s ?(.*)$" % re.escape(tag), reply, re.M)
+    if not found or found[-1].strip() == "nil":
+        return None
+    return {name: int(count) for name, count in (pair.split("=", 1) for pair in found[-1].split())}
+
+
+def names_lost(counts):
+    """Per command name, Lua's sent less sclang's received where they
+    differ (a name only sclang counted reads negative), or None when the
+    counts carry no names."""
+    if not counts or counts.get("lua_names") is None or counts.get("sclang_names") is None:
+        return None
+    lua, sc = counts["lua_names"], counts["sclang_names"]
+    differences = {name: lua.get(name, 0) - sc.get(name, 0) for name in set(lua) | set(sc)}
+    return {name: lost for name, lost in differences.items() if lost}
+
+
 def read_counts(rig):
     """The in-band counts since the last zero: Lua's sent, sclang's
-    received (parse_counts), or None when sclang's result never came."""
-    rig.device.lua(LUA_READ, wait=2, until="rig-read")
+    received (parse_counts), each side's counts by command name
+    (parse_names), or None when sclang's result never came."""
+    lua_names = parse_names(rig.device.lua(LUA_READ, wait=2, until="rig-read"), "rig-names-lua")
     for _ in range(10):
         counts = parse_counts(rig.device.sc('postln("rig-result " ++ ~rigResult)', wait=2, until="rig-result"))
         if counts:
+            counts["lua_names"] = lua_names
+            counts["sclang_names"] = parse_names(rig.device.sc(SC_NAMES, wait=2, until="rig-names-sc"),
+                                                 "rig-names-sc")
             return counts
         time.sleep(0.2)
     return None

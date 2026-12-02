@@ -21,7 +21,7 @@ if [ $# -ge 1 ] && [[ $commands != *" $1 "* ]]; then
 fi
 # results, rejudge and the steps that judge saved evidence again
 # (sections.OFFLINE) read only the evidence: no device, so no host needed
-offline_steps=" judge_each_set judge_reloads judge_backups judge_load_steps rejudge_soak "
+offline_steps=" judge_each_set judge_reloads judge_backups judge_load_steps rejudge_soak judge_load_gaps "
 if [ -z "$host" ] && [ $# -ge 1 ] && { [ "$1" = results ] || [ "$1" = rejudge ] ||
   { [ "$1" = step ] && [ $# -ge 2 ] && [[ $offline_steps == *" $2 "* ]]; }; }; then
   host=offline.invalid
