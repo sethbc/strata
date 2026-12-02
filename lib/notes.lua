@@ -253,14 +253,25 @@ return function(S)
   -- #1367: a held extra note with no pass (started in wrap or bounce) gets
   -- a fresh one over its region or the loop (set_note_end), so a restart
   -- that comes with a switch to one shot ends it where the engine's does;
-  -- out of one shot set_note_end makes none
+  -- out of one shot set_note_end makes none. #1378: so does a held own
+  -- slice (slot 1 with a region; an own note with none never has a pass),
+  -- over the own region the engine plays, and it becomes a one-shot
+  -- slice (hold_to_end), as one started in one shot is
+  local function give_pass(record, now)
+    if record.slot > 1 then
+      set_note_end(record, {region = record.region}, now)
+    elseif record.region and S.lib.scan.mode(record.voice) == S.lib.scan.MODE.one_shot then
+      set_note_end(record, {region = copy_region(own_regions[record.voice]), hold_to_end = true}, now)
+      if record.pass then record.hold_to_end = true end
+    end
+  end
   function M.restart_passes(voice)
     if not whole_in(voice, 1, NUM_VOICES) then return end
     local now = util.time()
     for slot = 1, NOTE_SLOTS do
       local record = slots[voice][slot]
-      if slot > 1 and record and record.held and not record.pass and not record.ends_at then
-        set_note_end(record, {region = record.region}, now)
+      if record and record.held and not record.pass and not record.ends_at then
+        give_pass(record, now)
       else
         restart_pass(record, now)
       end
