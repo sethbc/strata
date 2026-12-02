@@ -29,7 +29,8 @@ local folders = 0
 local function fresh_folder(name)
   folders = folders + 1
   local dir = data_root .. "factory-tool-" .. name .. "-" .. folders .. "/"
-  os.execute("mkdir -p " .. shell_quote(dir))
+  local status, _, code = os.execute("mkdir -p " .. shell_quote(dir))
+  assert_true(status == true or status == 0 or code == 0, "made " .. dir)
   return dir
 end
 
@@ -108,6 +109,18 @@ local function change_data(path, change)
     assert_true(s.S.lib.data_files.write(path, value), "written: " .. path)
   end)
 end
+
+test("wav.write_silence writes a silent 16-bit PCM WAV that wav.info reads back (#1362)", function()
+  local wav = tool("wav")
+  local path = fresh_folder("silence") .. "silence.wav"
+  assert_true(wav.write_silence(path, 4800, 2, 48000), "written")
+  local info = assert(wav.info(path))
+  assert_equal(info.frames, 4800, "frames")
+  assert_equal(info.channels, 2, "channels")
+  assert_equal(info.rate, 48000, "rate")
+  assert_equal(info.bits, 16, "bits")
+  assert_equal(info.peak, 0, "silent")
+end)
 
 test("a session opens the real script on the high tier and closes clean", function()
   local s = tool("session").open({tier = "high"})
@@ -561,6 +574,17 @@ test("pack refuses two files of one name with different settings, naming both sl
   assert_true(names(problems, "slots 1 and 2") and names(problems, "tone.wav"), "both slots and the name:\n" .. listed(problems))
 end)
 
+test("pack.set refuses a folder its cleanup could not remove, before writing anything (#1362)", function()
+  -- a write that failed halfway removes the set's folder through
+  -- remove_tree, which only takes a path inside the tool's temporary folder
+  local source = device_copy("outside-root")
+  for _, out in ipairs({"/nonexistent-factory-outside/", data_root .. "inside/../../outside/"}) do
+    local ok, problems = tool("pack").set(source, "probe", "probe", 1, out)
+    assert_true(not ok and names(problems, "outside the tool's temporary folder"), out .. ": refused:\n" .. listed(problems))
+    assert_true(not exists(out .. "probe/set.params"), out .. ": nothing written")
+  end
+end)
+
 test("two slots naming one file pack it once", function()
   local source = device_folder("two-slots", function(s)
     params:set("buf2_file", s:audio_path("tone.wav"))
@@ -665,6 +689,20 @@ test("amend refuses changed audio under an unchanged version when the set is in 
   write_text(dir .. "index.data", h.tabutil_text({version = 1, sets = {{key = "probe", name = "probe", version = 2}}}))
   ok, problems = tool("factory").amend(dir, "probe", amend_script("amp-raised", AMP_SCRIPT))
   assert_true(ok, "under version 2 the amend passes:\n" .. listed(problems))
+end)
+
+test("build refuses changed audio under an unchanged version when the set is in a release tag (#1362)", function()
+  local dir = tagged_factory("build-tagged")
+  local ok, problems = tool("factory").build(FIXTURE .. "recipe.lua", {out = dir, audio = FIXTURE .. "audio/"})
+  assert_true(ok, "the audio unchanged, the build passes under the tag:\n" .. listed(problems))
+  local rendered = fresh_folder("build-tagged-audio")
+  write_wav(rendered .. "tone.wav", 12000, 0.25)  -- a sample rendered again
+  local before = out_state(dir)
+  ok, problems = tool("factory").build(FIXTURE .. "recipe.lua", {out = dir, audio = rendered})
+  assert_true(not ok, "the build fails")
+  assert_true(names(problems, "v9.0.0") and names(problems, "tone.wav") and names(problems, "version 1"),
+    "the tag, the file and the version named:\n" .. listed(problems))
+  assert_equal(out_state(dir), before, "the factory folder is as it was")
 end)
 
 test("pack refuses changed audio under an unchanged version when the set is in a release tag", function()
@@ -798,6 +836,19 @@ test("when the index's move and taking the new set back both fail, the error say
   assert_true(not names(problems, ".probe.old"), "no old set to name:\n" .. listed(problems))
 end)
 
+test("a failed build that cannot take its new set back out of --out says it is left there (#1362)", function()
+  -- the index's copy fails, then moving the copied set back to staging fails
+  local out = seeded_out("left-new", "probe")
+  local ok, problems = build_with_failing_moves(out, {{to = ".index.data.new"}, {from = ".probe.new"}})
+  assert_true(not ok, "the build fails")
+  assert_true(names(problems, out .. ".probe.new could not be taken back out"), "the hidden set named:\n" .. listed(problems))
+  assert_true(exists(out .. ".probe.new/set.params"), "it is there")
+  assert_equal(file_text(out .. "probe/old.txt"), "the old set's own file\n", "the old set is in place")
+  ok, problems = tool("factory").build(FIXTURE .. "recipe.lua", {out = out, audio = FIXTURE .. "audio/"})
+  assert_true(ok, "the next build clears it and passes:\n" .. listed(problems))
+  assert_true(not exists(out .. ".probe.new"), "the hidden name is gone")
+end)
+
 test("a build whose old set cannot be cleared away passes, names the folder, and the next build says why it refuses", function()
   local out = seeded_out("clear", "probe")
   local ok, problems = build_with_failing_moves(out, {{from = ".probe.old"}})
@@ -829,6 +880,29 @@ test("the command line exits 0 only when every check passed, a problem a line", 
   passed, text = run(broken)
   assert_true(not passed, "a refused line exits non-zero")
   assert_true(text:find("no_such_param", 1, true) ~= nil, "the problem is written:\n" .. text)
+end)
+
+test("the command line removes its temporary folder when the command raises outside a build (#1362)", function()
+  -- verify's index check made to make the tool's temporary folder (its
+  -- helpers' data root), write its path down and raise
+  local root_file = fresh_folder("cli-raise") .. "root.txt"
+  local inject = "package.loaded['factory_tool.verify'] = {index = function()"
+    .. " local h = package.loaded['factory_tool.session'].helpers()"
+    .. " local file = io.open(os.getenv('FACTORY_ROOT_FILE'), 'w'); file:write(h.data_root); file:close()"
+    .. " error('raised on purpose', 0) end}"
+  local log = root_file .. ".log"
+  local status, _, code = os.execute("cd " .. shell_quote(h.repo_root) .. " && env -u STRATA_TEST_DATA_ROOT FACTORY_ROOT_FILE="
+    .. shell_quote(root_file) .. " lua -e " .. shell_quote(inject) .. " tools/factory/lib/factory.lua verify "
+    .. shell_quote(data_root) .. " > " .. shell_quote(log) .. " 2>&1")
+  if type(code) ~= "number" then code = (status == true and 0) or (type(status) == "number" and math.floor(status / 256)) or -1 end
+  local root = file_text(root_file)
+  assert_true(root ~= nil and root:match("^/tmp/lua_") ~= nil, "the tool made its temporary folder: " .. tostring(root))
+  assert_equal(code, 1, "it exits 1:\n" .. (file_text(log) or ""))
+  assert_true((file_text(log) or ""):find("raised on purpose", 1, true) ~= nil, "the error is written")
+  local probe = io.popen("test -e " .. shell_quote(root) .. " && echo there")
+  local there = probe:read("*a")
+  probe:close()
+  assert_equal(there, "", "the temporary folder is gone")
 end)
 
 -- The tool's command line as a user types it (the words shell-quoted),
@@ -1238,6 +1312,30 @@ test("rules: the tour's wrap from the last scene to the first alone carries a fa
   local found = tour_problems(out, key)
   assert_equal(#found, 1, "one fade:\n" .. listed(found))
   assert_true(names(found, 'S4 "s4" -> S1 "s1"') and names(found, "voice 2 runs only in S4"), "the wrap:\n" .. listed(found))
+end)
+
+test("rules: a set whose sequencer line is written 1.0 is toured, as the loader turns it on (#1362)", function()
+  local out, key = toured_set({types = {1, 2, 2, 1}})
+  set_line(out, key, "scene_sequencer_enabled", "1.0")
+  local found = tour_problems(out, key)
+  assert_equal(#found, 2, "the two cuts:\n" .. listed(found))
+end)
+
+test("rules report the errors their session claims, the tour's load and settles among them (#1362)", function()
+  local out, key = toured_set({runs = {true, false, true, false}, amps = {0.5, 0.5, 0.5, 0.5}})
+  tour_on(out, key)
+  local verify, session = tool("verify"), tool("session")
+  local index = verify.index(out)
+  local real_open = session.open
+  session.open = function(opts)  -- each session gets a clock that raises at its first wake
+    local s = real_open(opts)
+    clock.run(function() clock.sleep(0.01); error("a clock raised on purpose", 0) end)
+    return s
+  end
+  local ran, ok, problems = pcall(verify.rules, out, key, index)
+  session.open = real_open
+  assert_true(ran, "verify.rules returns: " .. tostring(ok))
+  assert_true(not ok and names(problems, "a clock raised on purpose"), "the error is a problem:\n" .. listed(problems))
 end)
 
 test("rules: a set whose scene sequencer is off is not checked for its tour", function()

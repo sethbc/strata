@@ -31,8 +31,9 @@ local pack = {}
 -- A norns' dust/audio/ (device.sh pull reads the same prefix)
 pack.DEVICE_AUDIO = "/home/we/dust/audio/"
 
+-- (the side files are asked of the script: side_names)
 local PACK = {
-  side_files = {"scenes", "macros", "matrix", "gestures", "sequences"},
+  side_probe = "factory-side-probe/",  -- under the session's data folder
   buffer_line = "^buf(%d+)_file$",
   active_file = "performance_active.data",
   samples_file = "samples.data",
@@ -84,6 +85,24 @@ local function name_problem(S, slot, name)
       .. " line as \"" .. tostring(read) .. "\": rename the sample so its name has no leading space or line break"
   end
   return nil
+end
+
+-- A PSET's side files, asked of the script (#1362): of the hooks the
+-- loader reads a set's side files through (FACTORY.pset_hooks), those
+-- whose file params:write makes beside a PSET (<base>.<name>.data), found
+-- by a probe PSET the session writes in a folder of its data folder,
+-- removed after (two of the hooks, morph and voice_presets, write none):
+-- the names, in the loader's order
+local function side_names(S)
+  local probe = norns.state.data .. PACK.side_probe
+  if not succeeded(os.execute("mkdir -p " .. shell_quote(probe))) then error("cannot make " .. probe, 0) end
+  params:write(probe .. "probe.pset")
+  local names = {}
+  for _, name in ipairs(S.lib.factory.FACTORY.pset_hooks) do
+    if exists(probe .. "probe." .. name .. ".data") then names[#names + 1] = name end
+  end
+  session.helpers().remove_tree(probe)
+  return names
 end
 
 -- The data folder's active tier, or nil and why
@@ -240,6 +259,16 @@ local function checked(source, key, name, version, out_dir, FACTORY)
   if type(name) ~= "string" or name == "" or name:find("[\r\n]") then return nil, "pack: the set's name is no name" end
   if type(version) ~= "number" or version < 1 or version % 1 ~= 0 then return nil, "pack: the version is no whole number from 1" end
   if type(out_dir) ~= "string" or out_dir == "" then return nil, "pack: no folder to write the set into" end
+  -- a write that fails halfway removes the set's folder (remove_tree, which
+  -- takes only an absolute path inside the tool's temporary folder, with
+  -- no . or .. segment): any other folder is refused before anything is
+  -- written (#1362; build, pack and amend write into one there, then move)
+  local root = session.helpers().data_root
+  local dotted = ("/" .. out_dir .. "/"):find("/%.%.?/") ~= nil
+  if dotted or out_dir:sub(1, #root) ~= root then
+    return nil, "pack: " .. out_dir .. " is outside the tool's temporary folder " .. root .. " (or names . or ..):"
+      .. " pack.write writes a set only there"
+  end
   return {pset = source.pset, data_dir = folder(source.data_dir), audio_root = folder(source.audio_root),
     audio_prefix = folder(source.audio_prefix or pack.DEVICE_AUDIO), rendered = folder(source.rendered)}
 end
@@ -265,7 +294,7 @@ function pack.write(S, source, key, name, version, out_dir)
   for _, problem in ipairs({samples_problem, buffers_problem}) do problems[#problems + 1] = problem end
   local base = source.pset:gsub("%.pset$", "")
   local side_paths = {}
-  for _, side in ipairs(PACK.side_files) do
+  for _, side in ipairs(side_names(S)) do
     side_paths[side] = base .. "." .. side .. ".data"
     if not exists(side_paths[side]) then problems[#problems + 1] = "the PSET has no " .. side_paths[side] end
   end
@@ -276,7 +305,7 @@ function pack.write(S, source, key, name, version, out_dir)
   table.insert(lines, 1, "-- " .. name)
   local written, failure = pcall(write_set, context, lines, files, side_paths)
   if not written then
-    session.helpers().remove_tree(set_dir)  -- no half a set
+    session.helpers().remove_tree(set_dir)  -- no half a set (checked: inside the tool's temporary folder)
     return false, {tostring(failure)}
   end
   return true, {}

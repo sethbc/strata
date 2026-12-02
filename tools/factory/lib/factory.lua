@@ -33,9 +33,10 @@ local verify = dofile(here .. "verify.lua")
 local pack = dofile(here .. "pack.lua")
 factory.session, factory.recipe, factory.verify_module, factory.pack_module = session, recipe, verify, pack
 
+-- (a key's pattern is the loader's, FACTORY.key_pattern, checked in each
+-- command's session)
 local PACK = {
   pset = "factory-build.pset",
-  key_pattern = "^[%w_%-]+$",
   pset_file = "strata-%02d.pset",  -- a norns' PSET n
   pset_max = 99,
   recipes = here .. "sets/",  -- a draft's recipe names a set no index lists yet
@@ -71,7 +72,7 @@ local function load_recipe(path)
   local ok, value = pcall(dofile, path)
   if not ok then error("the recipe " .. tostring(path) .. " cannot be read: " .. tostring(value), 0) end
   if type(value) ~= "table" then error("the recipe " .. path .. " returns no table", 0) end
-  if type(value.key) ~= "string" or not value.key:match(PACK.key_pattern) then error("the recipe's key is no key", 0) end
+  if type(value.key) ~= "string" then error("the recipe's key is no key", 0) end  -- its pattern: make's session
   if type(value.name) ~= "string" then error("the recipe's name is no string", 0) end
   if type(value.version) ~= "number" or value.version < 1 or value.version % 1 ~= 0 then
     error("the recipe's version is no whole number from 1", 0)
@@ -99,7 +100,7 @@ end
 -- read and written by the script's own data files, into staging
 local function write_index(S, out_dir, rec, first_run, staging)
   local version = S.lib.factory.FACTORY.index_version
-  local index, problem, detail = S.lib.data_files.read(out_dir .. "index.data")
+  local index, problem, detail = S.lib.data_files.read(out_dir .. S.lib.factory.FACTORY.index)
   if index == nil and problem ~= "missing" then
     error(out_dir .. "index.data cannot be read: " .. tostring(detail or problem), 0)
   end
@@ -116,7 +117,7 @@ local function write_index(S, out_dir, rec, first_run, staging)
   end
   if not placed then sets[#sets + 1] = {key = rec.key, name = rec.name, version = rec.version} end
   local written = {version = version, sets = sets, first_run = first_run and rec.key or index.first_run}
-  local done, why = S.lib.data_files.write(staging .. "index.data", written)
+  local done, why = S.lib.data_files.write(staging .. S.lib.factory.FACTORY.index, written)
   if not done then error("index.data not written: " .. tostring(why), 0) end
   return written
 end
@@ -146,17 +147,26 @@ local function pack_session(s, set, rendered, staging)
   if not ok then error(table.concat(problems, "\n"), 0) end
 end
 
+local release_problem  -- below: pack's and amend's release check, build's too (#1362)
+
 -- The recipe run in a high-tier session and packed into staging: the
--- index written there. The session is closed on every path
+-- release check over --out, then the index written there. The session is
+-- closed on every path
 local function make(rec, sources, opts, staging)
   local s = session.open({tier = "high", audio = sources, hold = true})
   local ok, result = pcall(function()
+    local FACTORY = s.S.lib.factory.FACTORY
+    if not rec.key:match(FACTORY.key_pattern) then error("the recipe's key " .. rec.key .. " is no key", 0) end
     rec.build(recipe.helpers(s))
     s:settle()
     if #s.errors > 0 then error("the recipe's session reported errors:\n" .. table.concat(s.errors, "\n"), 0) end
     -- the recipe's audio folder holds its rendered samples (with none, a
     -- slot naming a file is refused)
     pack_session(s, rec, opts.audio and folder(opts.audio) or (staging .. "no-audio/"), staging)
+    -- a rebuild writes the recipe's version: changed audio under a
+    -- version a release tag holds is refused, as pack and amend refuse it
+    local refusal = release_problem(s.S, folder(opts.out), rec.key, rec.version, staging .. rec.key .. "/" .. FACTORY.audio_folder)
+    if refusal then error(refusal, 0) end
     return write_index(s.S, folder(opts.out), rec, opts.first_run, staging)
   end)
   s:close()
@@ -198,7 +208,11 @@ local function move_into(staging, out, key)
   end
   local function fail(why)
     for position, path in ipairs({new_set, new_index}) do
-      if exists(path) then factory.mv(path, staging .. "left-" .. position) end
+      -- a hidden name that cannot be taken back out is said (#1362): the
+      -- next build clears it before its own moves
+      if exists(path) and not factory.mv(path, staging .. "left-" .. position) then
+        why = why .. "; " .. path .. " could not be taken back out (the next build clears it)"
+      end
     end
     if exists(old_set) then why = why .. "; the old set could not be put back: it is at " .. old_set end
     error(why, 0)
@@ -278,7 +292,7 @@ end
 -- The set's {key, name, version}: out's index entry for key, else (a draft
 -- no index lists yet) its recipe's under tools/factory/lib/sets/
 local function set_entry(S, out, key)
-  local index = S.lib.data_files.read(out .. "index.data")
+  local index = S.lib.data_files.read(out .. S.lib.factory.FACTORY.index)
   for _, entry in ipairs(type(index) == "table" and type(index.sets) == "table" and index.sets or {}) do
     if type(entry) == "table" and entry.key == key then return {key = key, name = entry.name, version = entry.version} end
   end
@@ -301,14 +315,14 @@ local function git(dir, args)
   return text
 end
 
--- Why pack or amend may not write the set's audio over dir/<key>/, or
--- nil (the one check of both, so an installed copy never keeps old audio
+-- Why build, pack or amend may not write the set's audio over dir/<key>/,
+-- or nil (the one check of the three, so an installed copy never keeps old audio
 -- under its version): when a release tag holds the commit that last
 -- changed dir/<key>/audio/ (git tag --contains), the audio packed
 -- (audio_dir) must be that commit's, file for file and byte for byte,
 -- unless the set's version is no longer that commit's index.data's (a
 -- raised version installs beside the old)
-local function release_problem(S, dir, key, version, audio_dir)
+function release_problem(S, dir, key, version, audio_dir)
   if git(dir, "rev-parse --is-inside-work-tree") ~= "true\n" then return nil end
   local audio_path = key .. "/audio"
   local sha = git(dir, "log -1 --format=%H -- " .. shell_quote(audio_path)):match("^(%x+)")
@@ -359,11 +373,12 @@ function factory.pack(data_dir, number, key, opts)
   if type(number) ~= "number" or number % 1 ~= 0 or number < 1 or number > PACK.pset_max then
     return false, {"pack: the PSET number is a whole number from 1 to " .. PACK.pset_max .. ", not " .. tostring(number)}
   end
-  if type(key) ~= "string" or not key:match(PACK.key_pattern) then return false, {"pack: " .. tostring(key) .. " is no key"} end
+  if type(key) ~= "string" then return false, {"pack: " .. tostring(key) .. " is no key"} end
   local out = folder(opts.out)
   return staged("pack", out, function(staging)
     local s = session.open({tier = "high"})
     local ok, result = pcall(function()
+      if not key:match(s.S.lib.factory.FACTORY.key_pattern) then error("pack: " .. key .. " is no key", 0) end
       local set = set_entry(s.S, out, key)
       local source = {pset = folder(data_dir) .. PACK.pset_file:format(number), data_dir = data_dir,
         audio_root = opts.audio_root, audio_prefix = opts.audio_prefix, rendered = opts.rendered}
@@ -393,25 +408,27 @@ end
 -- set's name and version in dir/index.data
 function factory.amend(dir, key, script_path)
   if type(dir) ~= "string" or dir == "" then return false, {"amend: give the factory folder"} end
-  if type(key) ~= "string" or not key:match(PACK.key_pattern) then return false, {"amend: " .. tostring(key) .. " is no key"} end
+  if type(key) ~= "string" then return false, {"amend: " .. tostring(key) .. " is no key"} end
   dir = folder(dir)
   local loaded, script = pcall(dofile, script_path)
   if not loaded or type(script) ~= "function" then
     return false, {"amend: the script " .. tostring(script_path) .. " returns no function(r, session): " .. tostring(script)}
   end
   local set_source = dir .. key .. "/"
-  if not exists(set_source .. "set.params") then return false, {"amend: no set " .. set_source} end
   return staged("amend", dir, function(staging)
-    local script_dir = staging .. "script/"
-    local copy = script_dir .. "factory/" .. key .. "/"
-    if not run("mkdir -p " .. shell_quote(copy) .. " && cp -R " .. shell_quote(set_source .. ".") .. " " .. shell_quote(copy)) then
-      error("amend: cannot copy " .. set_source .. " into the session", 0)
-    end
-    local s = session.open({tier = "high", script_dir = script_dir, hold = true})
+    local s = session.open({tier = "high", hold = true})
     local ok, result = pcall(function()
       local S = s.S
       local FACTORY = S.lib.factory.FACTORY
-      local index = S.lib.data_files.read(dir .. "index.data")
+      if not key:match(FACTORY.key_pattern) then error("amend: " .. key .. " is no key", 0) end
+      if not exists(set_source .. FACTORY.params_file) then error("amend: no set " .. set_source, 0) end
+      -- the set copied into the session's script folder, after its start-up
+      local script_dir = s.context.script_dir
+      local copy = script_dir .. FACTORY.folder .. key .. "/"
+      if not run("mkdir -p " .. shell_quote(copy) .. " && cp -R " .. shell_quote(set_source .. ".") .. " " .. shell_quote(copy)) then
+        error("amend: cannot copy " .. set_source .. " into the session", 0)
+      end
+      local index = S.lib.data_files.read(dir .. FACTORY.index)
       local set
       for _, entry in ipairs(type(index) == "table" and type(index.sets) == "table" and index.sets or {}) do
         if type(entry) == "table" and entry.key == key then set = {key = key, name = entry.name, version = entry.version} end
@@ -517,7 +534,13 @@ package.loaded[REGISTRY_KEY] = factory
 -- Run as the command line (not loaded with dofile): the tool's temporary
 -- root, made when it loaded test/helpers.lua, is removed at the end
 if arg and type(arg[0]) == "string" and arg[0]:match("tools/factory/lib/factory%.lua$") then
-  local status = factory.main(main_args)
+  -- main raising outside a build (which catches its own) still removes the
+  -- root: the error is written, exit status 1 (#1362)
+  local ran, status = pcall(factory.main, main_args)
+  if not ran then
+    io.stderr:write(tostring(status), "\n")
+    status = 1
+  end
   local h = package.loaded.helpers
   if h and (os.getenv("STRATA_TEST_DATA_ROOT") or "") == "" then h.remove_tree(h.data_root) end
   os.exit(status)
