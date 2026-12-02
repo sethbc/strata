@@ -11,3 +11,4 @@
 - The device rig counts norns' own documented clock resume line apart from other errors after a reload (#1410).
 - The device rig judges #1388 and #1404 over every run of a commit known to hold the fix, each xrun at a load named with the file that holds it, #1388 needing the CM3 proxy's figure; a judge given no evidence of its check reads NOT YET, never a pass or a crash.
 - The device rig reads evidence older than a field a rule reads as a check not made (NOT YET, naming the step to rerun), never as a failure (17.2, 17.3, 17.4).
+- The device rig's lateness step (#1391) puts back the tempo, the scene sequencer, each voice's source, pattern length, division and swing, every step's level and the patterns' transport it changes; a killed run's sclang ticker and hit receiver are removed at the next run's start.

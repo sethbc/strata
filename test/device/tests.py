@@ -1314,8 +1314,20 @@ class Bookkeeping(unittest.TestCase):
             r.strata_loaded = lambda: True
             r.probe_engine = lambda section="probe", wait=20.0: probed.append(section) or {
                 "engine": True, "voices": 7, "missing": [], "nodes": []}
+            sent = []
+
+            class Device:
+                def sc(self, text, wait=0, until=None):
+                    sent.append(text)
+                    return "rig-leftovers off"
+            r.device = Device()
             r.preflight()
             self.assertEqual(probed, ["startup"])
+            # a killed run's sclang routine and receive function (load_gaps' 1 ms ticker, the lateness step's
+            # hits) removed at the next run's start
+            self.assertEqual(len(sent), 1)
+            self.assertIn("~rigTicker.stop", sent[0])
+            self.assertIn("removeOSCRecvFunc(~rigHitFunc)", sent[0])
 
     def test_rig_sh_knows_every_command_of_rig_py(self):
         with open(os.path.join(HERE, "rig.py"), encoding="utf-8") as handle:
@@ -3225,6 +3237,76 @@ class Gate1391(unittest.TestCase):
         gaps = sorted(sleeps) + [sorted(sleeps)[0] + period]
         self.assertLessEqual(max(b - a for a, b in zip(gaps, gaps[1:])), period / 8 + 1e-4)  # sleeps rounded to 0.1 ms
         self.assertEqual(len(section1391.burst_phases(period, 1)), 1)
+
+    def run_lua(self, program):
+        lua = shutil.which("lua") or shutil.which("luajit")
+        if not lua:
+            self.skipTest("no lua on PATH")
+        import subprocess
+        done = subprocess.run([lua, "-"], input=program.encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              timeout=30)
+        return done.returncode, done.stdout.decode()
+
+    def test_the_lateness_step_keeps_everything_it_sets(self):
+        # every param the setup and the bursts set, and the steps' levels, are kept (and so put back)
+        texts = section1391.LATENESS_SETUP + section1391.BURST_AT_PHASE
+        globals_set = set(re.findall(r'params:set\("([a-z_]+)",', texts))
+        voice_keys_set = set(re.findall(r'params:set\("v" \.\. v \.\. "_([a-z_]+)"', texts))
+        self.assertTrue(globals_set and voice_keys_set)
+        self.assertLessEqual(globals_set, set(section1391.LATENESS_GLOBALS))
+        self.assertLessEqual(voice_keys_set, set(section1391.LATENESS_VOICE_KEYS))
+        self.assertIn("set_level", section1391.LATENESS_SETUP)
+        self.assertIn("set_level", section1391.LATENESS_PUT_BACK)
+        self.assertIn("for s = 1, %d" % section1391.LATENESS_STEPS, section1391.LATENESS_SETUP % (1, 1, 1))
+        self.assertIn("pattern_toggle", section1391.LATENESS_SETUP)
+        self.assertIn("pattern_toggle", section1391.LATENESS_PUT_BACK)
+
+    def test_the_lateness_step_s_keep_and_put_back_restore_the_script_on_the_stubs(self):
+        # the chunks the step sends matron, run in plain Lua against a script's params, patterns and transport
+        keep, put_back = section1391.lateness_keep(), section1391.LATENESS_PUT_BACK
+        setup = section1391.LATENESS_SETUP % (section1391.BPM, section1391.VOICES, section1391.DIVISION)
+        bursts = [section1391.BURST_AT_PHASE % (section1391.DIVISION_BEATS, sleep, section1391.VOICES, source)
+                  for sleep, source in ((0.0, 2), (0.1, 12))]
+        for playing in ("false", "true"):
+            program = """
+local values = {clock_tempo = 90, scene_sequencer_enabled = 1}
+for v = 1, 7 do
+  values["v" .. v .. "_source"] = v; values["v" .. v .. "_seq_length"] = 8 + v
+  values["v" .. v .. "_seq_division"] = 3; values["v" .. v .. "_seq_swing"] = 55
+end
+params = {get = function(_, id) assert(values[id] ~= nil, "no param " .. id); return values[id] end,
+          set = function(_, id, value) assert(values[id] ~= nil, "no param " .. id); values[id] = value end}
+local S = {pattern_playing = %s, patterns = {}, lib = {sequencer = {}}}
+for v = 1, 7 do S.patterns[v] = {}; for s = 1, 16 do S.patterns[v][s] = (v + s) %% 4 end end
+S.lib.sequencer.set_level = function(v, s, level) S.patterns[v][s] = level end
+function pattern_toggle() S.pattern_playing = not S.pattern_playing end
+rig = {state = function() return S end, status = function() end, stop_all = function() end}
+clock = {run = function(f) f() end, sync = function() end, sleep = function() end}
+osc = {send_crone = function() end}
+local function snapshot()
+  local ids, out = {}, {}
+  for id in pairs(values) do ids[#ids + 1] = id end
+  table.sort(ids)
+  for _, id in ipairs(ids) do out[#out + 1] = id .. "=" .. tostring(values[id]) end
+  for v = 1, 7 do out[#out + 1] = table.concat(S.patterns[v], ",") end
+  out[#out + 1] = tostring(S.pattern_playing)
+  return table.concat(out, " ")
+end
+local before = snapshot()
+local function run(text) assert(load(text))() end
+run(%r)
+run(%r)
+%s
+assert(snapshot() ~= before, "the setup changed nothing")
+run(%r)
+run(%r)
+print(snapshot() == before and "same" or ("differs: " .. snapshot() .. " / " .. before))
+print("kept left: " .. tostring(rig_kept1391))
+""" % (playing, keep, setup, "\n".join("run(%r)" % b for b in bursts), section1391.LATENESS_STOP, put_back)
+            code, output = self.run_lua(program)
+            self.assertEqual(code, 0, output)
+            self.assertIn("same", output)
+            self.assertIn("kept left: nil", output)
 
     def test_1391_fails_when_the_unpaced_run_s_loss_is_not_repaired_in_time(self):
         wrong = {"voice": 2, "field": "running", "lua": 1, "engine": 0}

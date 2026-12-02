@@ -364,11 +364,44 @@ SC_HITS_READ = ('~rigHits.clump(100).do({ arg part; postln("rig-hits " ++ part.c
                 'hit[0].asString.split($/).last ++ ":" ++ hit[1].round(0.0001) }).join(" ")) }); '
                 'postln("rig-hits-end " ++ ~rigHits.size)')
 BPM, DIVISION, DIVISION_BEATS = 120, 5, 0.5  # 1/8 (the sequencer's division 5): a period long enough to read a late hit
+LATENESS_STEPS = 16  # every step of each voice's pattern (PATTERN_LENGTH)
 LATENESS_SETUP = ('params:set("clock_tempo", %d); params:set("scene_sequencer_enabled", 0); '
                   'for v = 1, %d do params:set("v" .. v .. "_source", 1); params:set("v" .. v .. "_seq_length", 16); '
                   'params:set("v" .. v .. "_seq_division", %d); params:set("v" .. v .. "_seq_swing", 50); '
                   'for s = 1, 16 do rig.state().lib.sequencer.set_level(v, s, 10) end end; '
                   'if not rig.state().pattern_playing then pattern_toggle() end; rig.status()')
+LATENESS_STOP = 'if rig.state().pattern_playing then pattern_toggle() end; rig.stop_all(); rig.status()'
+# What the step changes, kept in matron's global rig_kept1391 before it and
+# put back after it on every exit path (as section 4's rig_kept4): the
+# globals and each voice's params the setup and the bursts set, every
+# step's level of all seven voices, and whether the patterns played
+LATENESS_GLOBALS = ("clock_tempo", "scene_sequencer_enabled")
+LATENESS_VOICE_KEYS = ("source", "seq_length", "seq_division", "seq_swing")
+LATENESS_KEEP = ('local S = rig.state(); rig_kept1391 = {params = {}, levels = {}, playing = S.pattern_playing and true '
+                 'or false}; local ids = {%s}; for v = 1, %d do for _, key in ipairs({%s}) do '
+                 'ids[#ids + 1] = "v" .. v .. "_" .. key end end; '
+                 'for _, id in ipairs(ids) do rig_kept1391.params[id] = params:get(id) end; '
+                 'for v = 1, %d do rig_kept1391.levels[v] = {}; for s = 1, %d do '
+                 'rig_kept1391.levels[v][s] = S.patterns[v][s] end end; print("rig-kept1391 " .. #ids)')
+# the patterns stopped if they were not playing, the levels, the sources
+# before the other params (sorted), then the patterns started again if
+# they were playing; rig_kept1391 cleared
+LATENESS_PUT_BACK = ('local k, n = rig_kept1391, 0; if k then local S = rig.state(); '
+                     'if S.pattern_playing and not k.playing then pattern_toggle() end; '
+                     'for v, levels in pairs(k.levels) do for s, level in pairs(levels) do '
+                     'S.lib.sequencer.set_level(v, s, level) end end; '
+                     'local ids = {}; for id in pairs(k.params) do ids[#ids + 1] = id end; '
+                     'table.sort(ids, function(a, b) local ra, rb = a:match("_source$") and 0 or 1, '
+                     'b:match("_source$") and 0 or 1; if ra ~= rb then return ra < rb end; return a < b end); '
+                     'for _, id in ipairs(ids) do params:set(id, k.params[id]) end; n = #ids; '
+                     'if k.playing and not S.pattern_playing then pattern_toggle() end end; '
+                     'rig_kept1391 = nil; print("rig-put1391 " .. n)')
+
+
+def lateness_keep():
+    """LATENESS_KEEP's chunk for this script's voices and steps."""
+    return LATENESS_KEEP % (", ".join('"%s"' % g for g in LATENESS_GLOBALS), VOICES,
+                            ", ".join('"%s"' % k for k in LATENESS_VOICE_KEYS), VOICES, LATENESS_STEPS)
 
 
 # a burst sent at a phase of the step period (a sync to the division,
@@ -399,19 +432,26 @@ def recall_lateness(rig, bursts="8"):
     out = {"bpm": BPM, "period_s": period, "bursts": []}
 
     def body(found):
-        rig.device.sc(SC_HITS_ON, wait=3, until="rig-hits on")
+        rig.device.lua(lateness_keep(), wait=5, until="rig-kept1391")
         try:
-            rig.report(LATENESS_SETUP % (BPM, VOICES, DIVISION), "status")
-            time.sleep(6)
-            for index, sleep in enumerate(burst_phases(period, int(bursts))):
-                rig.device.lua(BURST_AT_PHASE % (DIVISION_BEATS, sleep, VOICES, SOURCES_AT_ONCE[index % 2]),
-                               wait=5, until="rig-at-once")
-                time.sleep(5)
-            hits = parse_hits(rig.device.sc(SC_HITS_READ, wait=10, until="rig-hits-end"))
+            rig.device.sc(SC_HITS_ON, wait=3, until="rig-hits on")
+            try:
+                rig.report(LATENESS_SETUP % (BPM, VOICES, DIVISION), "status")
+                time.sleep(6)
+                for index, sleep in enumerate(burst_phases(period, int(bursts))):
+                    rig.device.lua(BURST_AT_PHASE % (DIVISION_BEATS, sleep, VOICES, SOURCES_AT_ONCE[index % 2]),
+                                   wait=5, until="rig-at-once")
+                    time.sleep(5)
+                hits = parse_hits(rig.device.sc(SC_HITS_READ, wait=10, until="rig-hits-end"))
+            finally:
+                try:
+                    rig.device.sc(SC_HITS_OFF, wait=3, until="rig-hits off")
+                finally:
+                    rig.report(LATENESS_STOP, "status")
         finally:
-            rig.device.sc(SC_HITS_OFF, wait=3, until="rig-hits off")
-            rig.report('if rig.state().pattern_playing then pattern_toggle() end; rig.stop_all(); rig.status()',
-                       "status")
+            # the script as found: tempo, the scene sequencer, each voice's source, length, division and swing,
+            # every step's level, the patterns playing or not (restore not yet run on a device)
+            rig.device.lua(LATENESS_PUT_BACK, wait=10, until="rig-put1391")
         marks = [t for name, t in hits if name == "mark"]
         times = [t for name, t in hits if name != "mark"]
         out["bursts"] = [dict(hit_lateness(times, mark, period) or {"grid": None}, mark=mark,
