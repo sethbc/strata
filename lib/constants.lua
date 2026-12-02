@@ -370,7 +370,9 @@ return {
   -- checks false sends none (the rig's way to measure a loss unrepaired).
   -- Counts are taken modulo count_modulus. voice_commands carry the voice
   -- (0-based) first and count in its bucket, buffer_commands in the
-  -- buffers' bucket, every other command in the global one: the engine's
+  -- buffers' bucket, uncounted_commands in none (the check itself, and the
+  -- two the buffers module sends again until answered: a lost one costs
+  -- nothing), every other command in the global one: the engine's
   -- commandBuckets lists the same (a docs test)
   ENGINE_GATE = {window_seconds = 0.02, commands_per_window = 100, checks = true, check_seconds = 1, reply_seconds = 0.5,
     check_retries = 2, repairs_per_check = 2, give_up = 3, count_modulus = 2 ^ 24,
@@ -378,7 +380,8 @@ return {
       "setVoiceType", "setModSource", "setModAmpAmt", "setModFreqAmt", "setModSpeed", "setFastOffset", "noteOn",
       "noteOff", "noteExpression", "noteRegion", "syncScan"},
     buffer_commands = {"loadBuffer", "recordBuffer", "clearBuffer", "stopRecord", "saveBuffer", "saveBufferRequest",
-      "bindSaveResults", "requestSaveResult", "analyzeBuffer"}},
+      "analyzeBuffer"},
+    uncounted_commands = {"checkCommands", "requestSaveResult", "bindSaveResults"}},
   -- 3.9 (design section 3, #870): the clock helper (lib/clocks.lua) cancels
   -- a stopped clock only while its wait's end is farther off than these:
   -- sleep_margin seconds before a sleep's wake (the learns' former

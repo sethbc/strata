@@ -3740,6 +3740,7 @@ function stubs.install(options)
   function context.lose_engine_calls(n) context.engine_losses = n end
   local function count_command(name, args)
     local kind, voice, bucket = command_spec.command_buckets[name], args[1], command_spec.num_voices
+    if kind == "none" then return end
     if kind == "voice" and is_integer(voice) and voice >= 0 and voice < command_spec.num_voices then
       bucket = voice
     elseif kind == "buffers" then

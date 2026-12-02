@@ -431,6 +431,22 @@ return function(S)
     S.lib.buffers.display_changed()
   end
 
+  -- #1391: the engine gate found a buffer command lost at sclang's socket
+  -- in a span that sent the slot a recordBuffer. The slot's newest take,
+  -- if the engine never reported it (no recordState of its number came),
+  -- never reached the engine: it ends as a canceled one does (its timer
+  -- canceled, a replace take's slot back to what the engine still holds),
+  -- with "buf <n> rec lost" in the header. True when it ended one
+  function M.recording_lost(slot)
+    local buffer, take = S.buffers[slot], takes[slot]
+    if not buffer or not take or take.heard or take.number ~= buffer.records_sent then return false end
+    if not buffer.recording and not buffer.finishing then return false end
+    cancel_recording(slot, take)
+    header_flash("buf " .. slot .. " rec lost")  -- a failure: on every page (#878)
+    S.lib.buffers.display_changed()
+    return true
+  end
+
   -- The clock's tempo at the start of the slot's newest recording when it
   -- was made with record_sync on, once: the take that settles takes it
   -- (lib/buffers.lua's confirm_buffer_audio, the "ended" report above)
@@ -501,6 +517,7 @@ return function(S)
     if not buffer or not take or not buffer.recording or number ~= buffer.records_sent or take.number ~= number then
       return
     end
+    take.heard = true  -- the engine has it (#1391: never taken as lost)
     if state_code == STATE_ARMED then
       if take.phase ~= "recording" then take.phase = "armed" end
     elseif state_code == STATE_RECORDING then
