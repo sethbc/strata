@@ -1576,6 +1576,32 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
         h.waitFor(takeOver, 5);
     });
 
+    // The same longer take, at level 0 and feedback 1 (the quarter second
+    // kept, silence after it), 1 s long: its peaks file shows the old audio
+    // in the first quarter of its bins and nothing after, whether the
+    // overview reads come or every one is withheld (#1370: a give-up of
+    // shrinkSlotPeaks' read put sclang's overview on the new length, never
+    // left the old one stretched over it, #313)
+    [\once, \all].do({ arg mode;
+        var points = engine.waveformPoints, values, old = (points * 0.25).asInteger;
+        load.value; h.waitFor(loaded, 5);
+        frames = engine.bufferFrames[slot];
+        lostBefore = lost.value[\count];
+        dropped = withholding.('/b_setn', peakBuffer, mode, {
+            command.(\recordBuffer, slot, 1.0, 0.0, 1.0, 0, 0, 0, 0);
+            ok = h.waitFor({ takeOver.value and: { engine.bufferFrames[slot] > frames } }, 1.0 + (3 * bound) + 3);
+        });
+        values = (fileText.(engine.peaksPath(slot).standardizePath) ? "").split($\n)
+            .detect({ arg line; line.beginsWith("peaks ") }) !? { arg line; line.split($ ).drop(1).collect(_.asFloat) };
+        check.(ok and: { dropped >= 1 } and: { values.size == points }
+            and: { values.copyRange(0, old - 1).maxItem > 0.25 } and: { values.copyRange(old, points - 1).maxItem == 0 },
+            "lifecycle: a longer playable take whose overview reads are withheld (%) publishes the old audio's peaks on the new length, nothing past them (#1370; ended %, % replies dropped, % frames from %, bins 0-% max %, bins %-% max %)"
+                .format(mode, ok, dropped, engine.bufferFrames[slot], frames, old - 1,
+                    values !? { values.copyRange(0, old - 1).maxItem }, old, points - 1,
+                    values !? { values.copyRange(old, points - 1).maxItem }));
+        h.waitFor(takeOver, 5);
+    });
+
     // A playable recording into an empty slot with every overview read
     // withheld: its refresh (every 0.5 s) is skipped while the last read
     // still waits, so at most one refresh read is open at once (the take's

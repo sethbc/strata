@@ -457,15 +457,17 @@
     // action, with the overview as it was (a FloatArray, which
     // storeSlotPeaks puts back). A reply that arrives after something
     // changed the slot stores nothing. The read is bounded (bufferValues,
-    // #1352): a give-up stores nothing, and action gets the overview sclang
-    // holds.
+    // #1352): a give-up puts sclang's own copy of the overview on the new
+    // length instead, stored the same way (#1370: left as it was, the old
+    // overview went out stretched over the new length, #313), and action
+    // gets that copy as the overview as it was.
     shrinkSlotPeaks { arg index, oldFrames, newFrames, action;
         var points = this.waveformPoints, change = slotChanges[index];
-        this.bufferValues("buffer %'s overview".format(index + 1), "keeping the one it has",
+        this.bufferValues("buffer %'s overview".format(index + 1), "putting the one it has on the new length",
             this.slotPeakBuffer(index), points, { arg values;
             var before = FloatArray.newFrom(values ?? { areaState[\waveform][\peaks][index] });
-            if (values.notNil and: { slotChanges[index] == change }) {
-                this.storeSlotPeaks(index, this.shrunkPeaks(values, oldFrames, newFrames))
+            if (slotChanges[index] == change) {
+                this.storeSlotPeaks(index, this.shrunkPeaks(before, oldFrames, newFrames))
             };
             action.value(before);
         });
