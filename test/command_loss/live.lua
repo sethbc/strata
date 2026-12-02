@@ -1,0 +1,199 @@
+-- test/command_loss/live.lua
+-- #1391's repair end to end, on demand (docs/notes/test-harness/command-loss.md):
+-- the script on the test stubs, run in real time against engine.scd's
+-- engine (sclang's socket as small as norns'), each command sent as it
+-- reaches the engine, one datagram a command, as matron sends it; the
+-- engine's commandCheck answers come back on STRATA_LOSS_REPLY_PORT and go
+-- to the gate's poll, so a lost command is found and repaired by the real
+-- engine's counts. GATE_WINDOW=0 (the default here) sends each burst at
+-- once, as before #1391, so the socket loses and the checks repair.
+-- Prints "== live <burst>: sent, received, lost, drops, repairs" and the
+-- engine's voices against Lua's. Needs Lua 5.3 and luasocket. Run from the
+-- repo root, after run.sh built the sets and started the engine:
+--   lua test/command_loss/live.lua <dir> <cuts|switches>
+local dir, burst = assert(arg[1], "usage: live.lua <dir> <cuts|switches>"), arg[2] or "cuts"
+local socket = require("socket")
+-- OSC's binary numbers need Lua 5.3's string.pack (LuaJIT has none)
+local pack = string.pack or error("live.lua needs Lua 5.3 (string.pack)")
+local unpack_binary = string.unpack or error("live.lua needs Lua 5.3 (string.unpack)")
+local reply_port = tonumber(os.getenv("STRATA_LOSS_REPLY_PORT") or "57813")
+local engine_port = tonumber(assert(io.open(dir .. "/ready.txt")):read("*l"))
+local out = assert(socket.udp())
+local answers = assert(socket.udp())
+assert(answers:setsockname("127.0.0.1", reply_port))
+answers:settimeout(0)
+
+local session = dofile("tools/factory/lib/session.lua")
+local s = session.open({tier = os.getenv("STRATA_LOSS_TIER") or "standard", script_dir = dir .. "/"})
+local S, context = s.S, s.context
+local clock_api = context.clock
+local window = tonumber(os.getenv("GATE_WINDOW") or "0")
+S.lib.engine_gate.settings.commands_per_window = window > 0 and window or math.huge
+S.lib.engine_gate.settings.checks = true
+
+-- OSC, as send.py writes it
+local function pad(text) return text .. string.rep("\0", 4 - #text % 4) end
+local function osc(path, signature, args)
+  local tags, data = {","}, {}
+  for index = 1, #signature do
+    local code, value = signature:sub(index, index), args[index]
+    if code == "i" then
+      tags[#tags + 1] = "i"; data[#data + 1] = pack(">i4", math.floor(tonumber(value)))
+    elseif code == "f" then
+      tags[#tags + 1] = "f"; data[#data + 1] = pack(">f", tonumber(value))
+    else
+      local text = tostring(value)
+      if path == "/command/loadBuffer" then text = dir .. "/audio/" .. text:match("[^/]+$") end
+      tags[#tags + 1] = "s"; data[#data + 1] = pad(text)
+    end
+  end
+  return pad(path) .. pad(table.concat(tags)) .. table.concat(data)
+end
+local sent = 0
+local function send(path, signature, args)
+  assert(out:sendto(osc(path, signature or "", args or {}), "127.0.0.1", engine_port))
+end
+local function send_call(call)
+  send("/command/" .. call.name, context.signatures[call.name], call.args)
+  sent = sent + 1
+end
+
+-- the state before: what the session sent at its start, paced (20 each 20 ms)
+for index, call in ipairs(context.engine_calls) do
+  send_call(call)
+  if index % 20 == 0 then socket.sleep(0.02) end
+end
+-- from here each command goes as it reaches the engine
+setmetatable(context.engine_calls, {__newindex = function(calls, index, call)
+  rawset(calls, index, call)
+  if type(call) == "table" then send_call(call) end
+end})
+-- the real engine answers the checks
+context.engine_answers_checks = false
+
+local function receive()
+  while true do
+    local data = answers:receive()
+    if not data then return end
+    local path_end = data:find("\0", 1, true)
+    local tags_at = math.floor((path_end + 3) / 4) * 4 + 1
+    if data:sub(1, path_end - 1) == "/poll/value" and data:sub(tags_at, tags_at + 2) == ",if" then
+      local _, value = unpack_binary(">i4>f", data, tags_at + 4)
+      context.polls.fire("commandCheck", value)
+    end
+  end
+end
+local function answer_loads()
+  for _, load in ipairs(s:unanswered_loads()) do s:answer_load(load.slot, load.path, load.start) end
+end
+-- the stub clock run in real time, 5 ms a step
+local real_start, stub_start = socket.gettime(), context.util.time()
+local function run(seconds)
+  local stop = context.util.time() + seconds
+  while context.util.time() < stop do
+    clock_api.run_for(0.005)
+    answer_loads()
+    receive()
+    local ahead = (context.util.time() - stub_start) - (socket.gettime() - real_start)
+    if ahead > 0 then socket.sleep(ahead) end
+  end
+end
+local function drops()
+  for line in io.lines("/proc/net/udp") do
+    local fields = {}
+    for field in line:gmatch("%S+") do fields[#fields + 1] = field end
+    if fields[2] and fields[2]:match(":" .. string.format("%04X", engine_port) .. "$") then return tonumber(fields[#fields]) end
+  end
+end
+
+run(4)
+local function load_set(key)
+  S.lib.factory.load(key)
+  local stop = context.util.time() + 60
+  while S.lib.factory.loading() and context.util.time() < stop do run(0.05) end
+end
+if burst == "cuts" then
+  load_set("tide")
+  run(3)
+else
+  for voice = 1, S.constants.NUM_VOICES do
+    if not S.voices[voice].active then toggle_voice(voice) end
+    params:set("v" .. voice .. "_source", 1)
+  end
+  run(1)
+  for voice = 1, S.constants.NUM_VOICES do
+    params:set("v" .. voice .. "_grain_size", params:lookup_param("v" .. voice .. "_grain_size").controlspec.maxval)
+  end
+  run(1)
+end
+run(4)  -- every check of the state before answered
+local drops_before, repairs_before = drops(), S.lib.engine_gate.repairs()
+send("/loss/zero")
+local sent_before = sent
+if burst == "cuts" then
+  load_set("cuts")
+  run(8)
+else
+  clock.run(function()
+    local sources = {1, 2, 10, 12}
+    for k = 0, 69 do
+      params:set("v" .. (k % S.constants.NUM_VOICES + 1) .. "_source", sources[math.floor(k / S.constants.NUM_VOICES) % 4 + 1])
+      clock.sleep(0.15)
+    end
+    for voice = 1, S.constants.NUM_VOICES do params:set("v" .. voice .. "_source", 1) end
+  end)
+  run(14)
+end
+-- the checks find what the engine missed and the gate repairs it: until
+-- a check finds nothing (two answered checks with no repair between), at most 20 s
+local quiet, last_repairs, stop = 0, S.lib.engine_gate.repairs(), context.util.time() + 20
+while context.util.time() < stop and quiet < 3 do
+  run(1)
+  local now = S.lib.engine_gate.repairs()
+  quiet = (now == last_repairs and S.lib.engine_gate.state().waiting == 0) and quiet + 1 or 0
+  last_repairs = now
+end
+run(2)
+local reads = 0
+for name in io.popen('ls "' .. dir .. '"'):lines() do if name:match("^read%-") then reads = reads + 1 end end
+send("/loss/read")
+local path = dir .. "/read-" .. (reads + 1) .. ".txt"
+for _ = 1, 100 do
+  local file = io.open(path)
+  if file then file:close(); break end
+  socket.sleep(0.1)
+end
+socket.sleep(0.2)
+local file = io.open(path)
+local text = file and file:read("*a") or "(no read)"
+if file then file:close() end
+local received = tonumber(text:match("count lua (%d+)")) or 0
+io.write(string.format("== live %s (gate %s): sent %d, received %d, lost %d, drops %s, repairs %d\n", burst,
+  window > 0 and tostring(window) or "off", sent - sent_before, received, sent - sent_before - received,
+  tostring((drops() or 0) - (drops_before or 0)), S.lib.engine_gate.repairs() - repairs_before))
+io.write(text)
+-- the engine's voices against Lua's (send.py's comparison)
+local wrong = {}
+for line in text:gmatch("[^\n]+") do
+  local voice, source, running, voice_synth, grain_synth =
+    line:match("^voice (%d+) source (%S+) running (%S+) voiceSynth (%S+) grainSynth (%S+)")
+  if voice then
+    local v = tonumber(voice) + 1
+    local want_source
+    for index = #context.engine_calls, 1, -1 do
+      local call = context.engine_calls[index]
+      if call.name == "setGrainSource" and call.args[1] == v - 1 then want_source = math.floor(call.args[2]); break end
+    end
+    if want_source and tonumber(source) ~= want_source then
+      wrong[#wrong + 1] = string.format("voice %d source %s, Lua's %d", v, source, want_source)
+    end
+    if (running == "true") ~= S.voices[v].active then
+      wrong[#wrong + 1] = string.format("voice %d running %s, Lua's %s", v, running, tostring(S.voices[v].active))
+    end
+    if S.voices[v].active and (grain_synth ~= "true" or (voice_synth == "true") ~= (source == "0")) then
+      wrong[#wrong + 1] = string.format("voice %d synths: voice %s grain %s on source %s", v, voice_synth, grain_synth, source)
+    end
+  end
+end
+io.write(#wrong == 0 and "voices: as Lua holds them\n" or ("voices: " .. table.concat(wrong, "; ") .. "\n"))
+s:close()

@@ -8,7 +8,9 @@ usage: python3 -I send.py <dir> <pre.tsv> <burst.tsv> [--label L] [--settle S]
        python3 -I send.py --audio <dir>
   The first sends pre.tsv paced (the state before the burst), then
   /loss/zero, the burst, S seconds of settling (8), /loss/read, and prints
-  one line "== L: sent, received, lost, drops" and the read. The second
+  one line "== L: sent, received, lost, drops", the read, and, when
+  <burst>-lua.txt is there (capture.lua's), one line "voices: ..." comparing
+  each voice's source and running state in the engine with Lua's. The second
   writes the three WAVs the factory sets tide and cuts name (noise, 48 kHz
   stereo 16-bit: beat 5 s, phrase 8 s, air 16 s) into <dir>."""
 import os, random, socket, struct, sys, time, wave
@@ -44,6 +46,33 @@ def drops(port):
         if len(fields) > 4 and fields[1].endswith(hexport):
             return int(fields[-1])
     return None
+
+def compare_voices(text, lua_path):
+    """The engine's per-voice source and running state (the read's voice
+    lines) against what Lua holds (capture.lua's <burst>-lua.txt), with each
+    running voice's synths: a synth-source voice has a voice synth and a
+    grain synth, any other source a grain synth only."""
+    if not os.path.exists(lua_path):
+        return None
+    lua = {}
+    for line in open(lua_path):
+        f = line.split()
+        lua[int(f[1])] = (f[3], f[5] == "1")
+    wrong = []
+    for line in text.splitlines():
+        f = line.split()
+        if len(f) < 12 or f[0] != "voice":
+            continue
+        voice, source, running = int(f[1]), f[3], f[5] == "true"
+        voice_synth, grain_synth = f[7] == "true", f[9] == "true"
+        want_source, want_running = lua.get(voice, ("none", False))
+        if want_source != "none" and source != str(int(float(want_source))):
+            wrong.append("voice %d source %s, Lua's %s" % (voice + 1, source, want_source))
+        if running != want_running:
+            wrong.append("voice %d running %s, Lua's %s" % (voice + 1, running, want_running))
+        if want_running and (not grain_synth or voice_synth != (source == "0")):
+            wrong.append("voice %d synths: voice %s grain %s on source %s" % (voice + 1, voice_synth, grain_synth, source))
+    return "voices: as Lua holds them" if not wrong else "voices: " + "; ".join(wrong)
 
 def write_audio(folder):
     os.makedirs(folder, exist_ok=True)
@@ -99,5 +128,8 @@ def main():
     print("== %s: sent %d, received %d, lost %d, drops %s" % (label, sent, received, sent - received,
                                                             None if before is None else after - before))
     print(text)
+    voices = compare_voices(text, burst[:-len(".tsv")] + "-lua.txt" if burst.endswith(".tsv") else burst + "-lua.txt")
+    if voices:
+        print(voices)
 
 main()

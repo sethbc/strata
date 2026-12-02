@@ -6,7 +6,9 @@
 // the shim's wrapper); STRATA_LOSS_DIR is the run's folder, where it writes
 // ready.txt (sclang's port) and, at each /loss/read, read-<n>.txt: the
 // commands that arrived since /loss/zero, each command's handler time and
-// each voice's state. send.py sends the commands.
+// each voice's state. send.py sends the commands, or live.lua (Lua live
+// against this engine): with STRATA_LOSS_REPLY_PORT set, the commandCheck
+// poll runs and answers there, as on norns it answers matron.
 (
 var server = Server.local;
 var dir = "STRATA_LOSS_DIR".getenv;
@@ -81,6 +83,12 @@ server.waitForBoot({
         }, ("/command/" ++ name).asSymbol);
     });
     engine.bufferStatePoll.start;
+    if (("STRATA_LOSS_REPLY_PORT".getenv ? "").size > 0) {
+        var answer = CronePollRegistry.getPollFromName(\commandCheck);
+        answer.oscAddr = NetAddr("127.0.0.1", "STRATA_LOSS_REPLY_PORT".getenv.asInteger);
+        answer.start;
+        ("command loss: commandCheck answers on " ++ answer.oscAddr.port).postln;
+    };
     thisProcess.addOSCRecvFunc(recv);
     File.use(dir +/+ "ready.txt", "w", { arg file; file.write(NetAddr.langPort.asString ++ "\n") });
     ("command loss ready on " ++ NetAddr.langPort).postln;
