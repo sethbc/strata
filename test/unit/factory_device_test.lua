@@ -75,32 +75,65 @@ local function fake_device(opts)
     -- a test's hook, run in the home folder with the command before it
     "[ -f " .. shell_quote(root .. "/before-remote.sh") .. " ] && ( cd " .. shell_quote(home) .. " && /bin/sh "
       .. shell_quote(root .. "/before-remote.sh") .. " \"$command\" )",
+    -- a reply lost for the commands holding root/ssh-reply-lost-on's text:
+    -- the command runs, then the connection drops
+    "if [ -f " .. shell_quote(root .. "/ssh-reply-lost-on") .. " ]; then case $command in *\"$(cat "
+      .. shell_quote(root .. "/ssh-reply-lost-on") .. ")\"*) ( cd " .. shell_quote(home)
+      .. " && /bin/sh -c \"$command\" ) > /dev/null 2>&1; echo 'fake ssh: connection dropped' >&2; exit 255 ;; esac; fi",
     "cd " .. shell_quote(home) .. " && exec /bin/sh -c \"$command\"" }
   write_executable(bin .. "/ssh", ssh)
   local rsync = { "#!/bin/sh", logged[1],
     "prefix=" .. shell_quote("we@" .. HOST .. ":"),
+    -- a copy that fails for the calls holding root/rsync-fails-on's text
+    "[ -f " .. shell_quote(root .. "/rsync-fails-on") .. " ] && case \" $* \" in *\"$(cat "
+      .. shell_quote(root .. "/rsync-fails-on") .. ")\"*) echo 'fake rsync: connection dropped' >&2; exit 23 ;; esac",
     "n=$#",
     "while [ $n -gt 0 ]; do",
     "  a=$1; shift; n=$((n - 1))",
     "  case $a in \"$prefix\"*) a=" .. shell_quote(home .. "/") .. "\"${a#\"$prefix\"}\" ;; -*) ;;"
       .. " *:*) echo \"fake rsync: a remote path left: $a\" >&2; exit 98 ;; esac",
     "  set -- \"$@\" \"$a\"",
+    "  last=$a",
     "done",
-    "exec " .. shell_quote(real_tool("rsync")) .. " \"$@\"" }
+    shell_quote(real_tool("rsync")) .. " \"$@\" || exit $?",
+    -- a test's hook after a copy, given its destination (a copy cut short)
+    "[ -f " .. shell_quote(root .. "/after-rsync.sh") .. " ] && /bin/sh " .. shell_quote(root .. "/after-rsync.sh")
+      .. " \"$last\"",
+    "exit 0" }
   write_executable(bin .. "/rsync", rsync)
   write_executable(bin .. "/git", { "#!/bin/sh", logged[1],
     "case \" $* \" in *' archive '*) exec cat " .. shell_quote(root .. "/export.tar") .. " ;; esac", "exit 1" })
-  -- repl.py's stand-in: prints root/repl-answer and exits with
-  -- root/repl-status (by default matron's answer to the clear: no script)
-  write_executable(bin .. "/python3", { "#!/bin/sh", logged[1], "cat " .. shell_quote(root .. "/repl-answer"),
+  -- repl.py's stand-in: prints root/repl-answer (sclang's port:
+  -- root/repl-answer-sc) and exits with root/repl-status (by default
+  -- matron's answer to the clear, no script, and sclang's, no engine)
+  write_executable(bin .. "/python3", { "#!/bin/sh", logged[1],
+    "case \" $* \" in *' 5556 '*) cat " .. shell_quote(root .. "/repl-answer-sc") .. ";; *) cat "
+      .. shell_quote(root .. "/repl-answer") .. ";; esac",
     "exit \"$(cat " .. shell_quote(root .. "/repl-status") .. ")\"" })
   write_text(root .. "/repl-answer", "# script clear\nstrata-device: script=none\n")
+  write_text(root .. "/repl-answer-sc", "strata-device: engine=true\n-> strata-device: engine=true\n")
   write_text(root .. "/repl-status", "0")
-  local device = { root = root, home = home, log = log }
+  -- the workstation's date (root/today, when a test writes it) and a sleep
+  -- that only logs
+  write_executable(bin .. "/date", { "#!/bin/sh",
+    "if [ \"$*\" = '+%Y-%m-%d' ] && [ -f " .. shell_quote(root .. "/today") .. " ]; then cat "
+      .. shell_quote(root .. "/today") .. "; exit 0; fi",
+    "exec " .. shell_quote(real_tool("date")) .. " \"$@\"" })
+  write_executable(bin .. "/sleep", { "#!/bin/sh", logged[1], "exit 0" })
+  mkdir(root .. "/workstation-home")
+  local device = { root = root, home = home, log = log, workstation_home = root .. "/workstation-home" }
+  -- both REPLs' answer (sclang's alone: repl_sc, after this)
   function device.repl(answer, status)
     write_text(root .. "/repl-answer", answer)
+    write_text(root .. "/repl-answer-sc", answer)
     write_text(root .. "/repl-status", tostring(status or 0))
   end
+  function device.repl_sc(answer) write_text(root .. "/repl-answer-sc", answer) end
+  -- the workstation's date from now on, YYYY-MM-DD
+  function device.today(date) write_text(root .. "/today", date .. "\n") end
+  function device.rsync_fails_on(text) write_text(root .. "/rsync-fails-on", text) end
+  function device.after_rsync(lines) write_text(root .. "/after-rsync.sh", table.concat(lines, "\n") .. "\n") end
+  function device.ssh_reply_lost_on(text) write_text(root .. "/ssh-reply-lost-on", text) end
   -- a shell script run in the home folder before each remote command,
   -- the command as $1
   function device.before_remote(lines) write_text(root .. "/before-remote.sh", table.concat(lines, "\n") .. "\n") end
@@ -115,13 +148,15 @@ local function fake_device(opts)
     return nil
   end
   -- device.sh with these arguments (each shell-quoted here), on the fake
-  -- PATH with no STRATA_NORNS_HOST unless env names one; returns its output
-  -- (stdout and stderr) and its exit status
+  -- PATH with no STRATA_NORNS_HOST unless env names one, and a home folder
+  -- of the fake workstation's own; returns its output (stdout and stderr)
+  -- and its exit status
   function device.run(args, env)
     local words = {}
     for i, word in ipairs(args) do words[i] = shell_quote(word) end
     local output = command_output("cd " .. shell_quote(root) .. " && env -u STRATA_NORNS_HOST "
-      .. "PATH=" .. shell_quote(bin .. ":/usr/bin:/bin") .. " TMPDIR=" .. shell_quote(root) .. " " .. (env or "")
+      .. "PATH=" .. shell_quote(bin .. ":/usr/bin:/bin") .. " TMPDIR=" .. shell_quote(root)
+      .. " HOME=" .. shell_quote(device.workstation_home) .. " " .. (env or "")
       .. " /bin/sh " .. shell_quote(DEVICE) .. " " .. table.concat(words, " ") .. " 2>&1; echo \"exit=$?\"")
     local status = tonumber(output:match("exit=(%d+)%s*$"))
     return output:gsub("exit=%d+%s*$", ""), status
@@ -602,25 +637,184 @@ test("restore's refusal of an earlier day's folder names both steps (#1323)", fu
   local output, status = device.run({ HOST, "restore" })
   assert_true(status ~= 0, output)
   assert_true(output:find("restore --kept 2026-11-30", 1, true) ~= nil, "names --kept <that date>: " .. output)
-  assert_true(output:find("--yes", 1, true) ~= nil, "names --yes: " .. output)
+  assert_true(output:find("--confirm", 1, true) ~= nil, "names --confirm: " .. output)
 end)
 
-test("restore --kept an earlier day lists the current files with their dates and needs --yes", function()
+-- An earlier day's kept folder (#1359): the listing-only run prints the
+-- value the restoring run must be given, and the restoring run copies
+-- dust/data/strata to the workstation, checked, before it removes anything
+
+-- The value a listing-only run printed, or nil
+local function confirm_value(output) return output:match("%-%-confirm (%d+)") end
+
+-- A device whose data was set aside on 2026-11-30, with a first run's
+-- folder holding these files {[name] = text}
+local function earlier_day(files)
   local device = fake_device()
-  local kept = "dust/data/strata-kept-2026-11-30"
-  device.file(kept .. "/strata-01.pset", "older")
-  device.file("dust/data/strata/scenes.data", "first run")
+  device.file("dust/data/strata-kept-2026-11-30/strata-01.pset", "older")
+  for name, text in pairs(files or { ["scenes.data"] = "first run" }) do device.file("dust/data/strata/" .. name, text) end
+  return device
+end
+
+test("restore --yes, the one-call form, deletes nothing and names the two steps (#1359)", function()
+  local device = earlier_day()
+  for _, args in ipairs({ { "restore", "--kept", "2026-11-30", "--yes" }, { "restore", "--yes", "--kept", "2026-11-30" },
+      { "restore", "--yes" } }) do
+    local words = { HOST }
+    for _, word in ipairs(args) do words[#words + 1] = word end
+    local output, status = device.run(words)
+    local shown = table.concat(args, " ")
+    assert_true(status ~= 0, shown .. " refused: " .. output)
+    assert_true(output:find("restore --kept <YYYY-MM-DD> --confirm <value>", 1, true) ~= nil
+      and output:find("prints", 1, true) ~= nil, shown .. " names the two steps: " .. output)
+    assert_true(output:find("nothing was touched", 1, true) ~= nil, shown .. ": " .. output)
+  end
+  assert_true(not device.reached(), "refused before ssh: " .. table.concat(device.calls(), "\n"))
+  assert_equal(device.text("dust/data/strata/scenes.data"), "first run", "nothing removed")
+end)
+
+test("restore --kept an earlier day lists the files with their dates and prints the value it needs (#1359)", function()
+  local device = earlier_day()
   local output, status = device.run({ HOST, "restore", "--kept", "2026-11-30" })
-  assert_true(status ~= 0 and output:find("--yes", 1, true) ~= nil, "refused without --yes: " .. output)
+  assert_true(status ~= 0, "the listing restores nothing: " .. output)
   assert_true(output:find("scenes.data", 1, true) ~= nil and output:find(today(), 1, true) ~= nil,
     "the current files with their dates: " .. output)
-  assert_equal(device.text("dust/data/strata/scenes.data"), "first run", "nothing removed")
-  output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--yes" })
-  assert_equal(status, 0, output)
-  assert_equal(device.text("dust/data/strata/strata-01.pset"), "older", "the named kept folder is back")
-  assert_true(not device.has(kept))
-  output, status = device.run({ HOST, "restore", "--kept", "2026-13-99", "--yes" })
+  assert_true(confirm_value(output) ~= nil and output:find("restore --kept 2026-11-30 --confirm", 1, true) ~= nil,
+    "the command and value to restore: " .. output)
+  assert_true(device.first_call(CLEAR) ~= nil, "the script ended before the listing, so its cleanup cannot change it later")
+  assert_true(device.first_call("rm -f") == nil and device.first_call("mv --") == nil, "nothing removed or renamed")
+  for _, line in ipairs(device.calls()) do
+    assert_true(not line:match("^rsync "), "nothing copied: " .. line)
+  end
+  assert_equal(device.text("dust/data/strata/scenes.data"), "first run")
+  output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--confirm", "x1" })
+  assert_true(status ~= 0 and output:find("not a value", 1, true) ~= nil, "a value of digits only: " .. output)
+  output, status = device.run({ HOST, "restore", "--confirm", "123" })
+  assert_true(status ~= 0 and output:find("usage", 1, true) ~= nil, "--confirm needs --kept: " .. output)
+  output, status = device.run({ HOST, "restore", "--kept", "2026-13-99" })
   assert_true(status ~= 0, "a date that is no date is refused: " .. output)
+end)
+
+test("restore refuses a value the listing no longer gives, touching nothing (#1359)", function()
+  local device = earlier_day()
+  local output = device.run({ HOST, "restore", "--kept", "2026-11-30" })
+  local value = confirm_value(output)
+  assert_true(value ~= nil, output)
+  device.file("dust/data/strata/scenes.data", "the player saved again")
+  local status
+  output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value,
+    "--copy-to", device.root .. "/copy" })
+  assert_true(status ~= 0 and output:find("changed since", 1, true) ~= nil, "a stale value refused: " .. output)
+  assert_true(output:find("restore --kept 2026-11-30", 1, true) ~= nil, "says to list it again: " .. output)
+  assert_true(not exists(device.root .. "/copy"), "no copy made")
+  assert_true(device.first_call("rm -f") == nil and device.first_call("mv --") == nil, "nothing removed or renamed")
+  assert_equal(device.text("dust/data/strata/scenes.data"), "the player saved again")
+  assert_equal(device.text("dust/data/strata-kept-2026-11-30/strata-01.pset"), "older")
+end)
+
+test("restore removes nothing when the copy to the workstation fails or differs (#1359)", function()
+  local device = earlier_day({ ["scenes.data"] = "a week of scenes", ["macros.data"] = "macros" })
+  local value = confirm_value((device.run({ HOST, "restore", "--kept", "2026-11-30" })))
+  assert_true(value ~= nil)
+  device.rsync_fails_on("dust/data/strata/")
+  local copy = device.root .. "/copy-failed"
+  local output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value, "--copy-to", copy })
+  assert_true(status ~= 0 and output:find("copy", 1, true) ~= nil and output:find(copy, 1, true) ~= nil,
+    "a failed copy refused, naming the copy: " .. output)
+  assert_true(device.first_call("rm -f") == nil and device.first_call("mv --") == nil, "nothing removed or renamed")
+  os.remove(device.root .. "/rsync-fails-on")
+  -- a copy that ends without error but short of a file
+  device.after_rsync({ 'rm -f -- "$1/macros.data"' })
+  copy = device.root .. "/copy-short"
+  output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value, "--copy-to", copy })
+  assert_true(status ~= 0 and output:find("differs", 1, true) ~= nil and output:find(copy, 1, true) ~= nil,
+    "a copy short of a file refused: " .. output)
+  assert_true(device.first_call("rm -f") == nil and device.first_call("mv --") == nil, "nothing removed or renamed")
+  assert_equal(device.text("dust/data/strata/scenes.data"), "a week of scenes")
+  assert_equal(device.text("dust/data/strata/macros.data"), "macros")
+  assert_equal(device.text("dust/data/strata-kept-2026-11-30/strata-01.pset"), "older")
+end)
+
+test("restore removes nothing when the folder changes after its copy (#1359)", function()
+  local device = earlier_day({ ["scenes.data"] = "a week of scenes" })
+  local value = confirm_value((device.run({ HOST, "restore", "--kept", "2026-11-30" })))
+  -- written between the copy and the removal
+  device.before_remote({ 'case $1 in *"rm -f"*) echo late > dust/data/strata/scenes.data ;; esac' })
+  local output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value,
+    "--copy-to", device.root .. "/copy" })
+  assert_true(status ~= 0 and output:find("changed after", 1, true) ~= nil, "refused: " .. output)
+  assert_true(output:find("strata-kept-2026-11-30", 1, true) ~= nil, "names the kept folder: " .. output)
+  assert_equal(device.text("dust/data/strata/scenes.data"), "late\n", "nothing removed")
+  assert_equal(device.text("dust/data/strata-kept-2026-11-30/strata-01.pset"), "older")
+end)
+
+test("restore's copy holds every file it removed, at a new folder outside the repository (#1359)", function()
+  local files = { ["scenes.data"] = "a week of scenes", ["macros.data"] = "macros", ["buf1.peaks"] = "peaks" }
+  local device = earlier_day(files)
+  mkdir(device.home .. "/dust/data/strata/tunings")
+  local value = confirm_value((device.run({ HOST, "restore", "--kept", "2026-11-30" })))
+  -- refused before ssh: a copy folder in the repository, one already there, one with no parent
+  mkdir(device.root .. "/taken")
+  for _, case in ipairs({ { repo .. "/strata-copy", "repository" }, { device.root .. "/taken", "already there" },
+      { device.root .. "/no/such/parent", "no folder" } }) do
+    write_text(device.log, "")
+    local output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value, "--copy-to", case[1] })
+    assert_true(status ~= 0 and output:find(case[2], 1, true) ~= nil, case[1] .. " refused: " .. output)
+    assert_true(not device.reached(), case[1] .. ": before ssh")
+  end
+  assert_true(not exists(repo .. "/strata-copy"), "nothing made in the repository")
+  -- the default: a new folder under the workstation's home, its path printed
+  local output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value })
+  assert_equal(status, 0, output)
+  local copy = output:match("copied dust/data/strata to (%S+)")
+  assert_true(copy ~= nil and copy:sub(1, #device.workstation_home + 1) == device.workstation_home .. "/",
+    "the copy's path, under the workstation's home: " .. output)
+  for name, text in pairs(files) do
+    assert_equal(file_text(copy .. "/" .. name), text, name .. " copied byte for byte")
+  end
+  assert_true(exists(copy .. "/tunings"), "the folder too")
+  assert_equal(device.text("dust/data/strata/strata-01.pset"), "older", "the kept folder is back")
+  assert_equal(table.concat(device.listing("dust/data/strata"), " "), "strata-01.pset", "and only it")
+  assert_true(not device.has("dust/data/strata-kept-2026-11-30"))
+end)
+
+-- The case the guard is for: a session ended with the data set aside, and
+-- the player used the norns for a week
+test("an earlier day's restore, the player's week between: every file of the week is in the copy (#1359)", function()
+  local device = fake_device()
+  device.today("2026-11-30")
+  device.file("dust/data/strata/strata-01.pset", "the player's PSET")
+  device.file("dust/data/strata/scenes.data", "the player's scenes before the session")
+  local output, status = device.run({ HOST, "set-aside" })
+  assert_equal(status, 0, output)
+  assert_true(device.has("dust/data/strata-kept-2026-11-30/strata-01.pset"), output)
+  -- the session ends without restore; a week of the player's own files,
+  -- every one a name a first run writes
+  local week = {}
+  for _, name in ipairs({ "scenes.data", "macros.data", "sequences.data", "gestures.data", "samples.data",
+      "buffers.data", "notes.data", "factory.data", "pset-last.txt", "buf3.peaks" }) do
+    week[name] = "the player's " .. name .. " of the week\n" .. string.rep(name, 50)
+    device.file("dust/data/strata/" .. name, week[name])
+  end
+  mkdir(device.home .. "/dust/data/strata/tunings")
+  os.execute("touch -d '2026-12-06 18:00' " .. shell_quote(device.home .. "/dust/data/strata/scenes.data"))
+  device.today("2026-12-07")
+  output, status = device.run({ HOST, "restore" })
+  assert_true(status ~= 0 and output:find("--kept 2026-11-30", 1, true) ~= nil, "restore alone refused: " .. output)
+  output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--yes" })
+  assert_true(status ~= 0, "the old way refused: " .. output)
+  for name, text in pairs(week) do assert_equal(device.text("dust/data/strata/" .. name), text, name .. " untouched") end
+  output, status = device.run({ HOST, "restore", "--kept", "2026-11-30" })
+  assert_true(output:find("2026-12-06", 1, true) ~= nil, "the listing shows the week's dates: " .. output)
+  local value = confirm_value(output)
+  assert_true(value ~= nil, output)
+  local copy = device.root .. "/the-week"
+  output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value, "--copy-to", copy })
+  assert_equal(status, 0, output)
+  assert_true(output:find(copy, 1, true) ~= nil, "the copy's path printed: " .. output)
+  for name, text in pairs(week) do assert_equal(file_text(copy .. "/" .. name), text, name .. " in the copy, byte for byte") end
+  assert_equal(device.text("dust/data/strata/strata-01.pset"), "the player's PSET", "the kept folder is back")
+  assert_equal(device.text("dust/data/strata/scenes.data"), "the player's scenes before the session")
 end)
 
 test("restore accepts the engine's peaks files, buf1.peaks to buf8.peaks", function()
