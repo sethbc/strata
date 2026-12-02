@@ -21,12 +21,13 @@
 --   chord, then freeze voices 1 and 2 to hold the cloud.
 -- 4 `loopback`: a plucked string read by voice 2, which voice 3 reads in
 --   turn, each a pitch apart, and by voice 5 an octave down; voice 4 reads
---   itself, ringing out whatever it played last. Switch any voice that is sounding to read itself (BUFFER,
---   its source: its own number) and its tail rings out and dies away. Turn
---   that voice's level up for a longer tail: with this scene's grains even
---   full level keeps the loop dying. Leave its grain size and density as
---   they are, and FX's density at 1 or below: raising any of them can hold
---   a loop at full scale, where it never dies.
+--   itself, ringing out whatever it played last. Switch any voice that is
+--   sounding to read itself (BUFFER, its source: its own number) and its
+--   tail rings out and dies away. Turn that voice's level up for a longer
+--   tail: with this scene's grains even full level keeps the loop dying.
+--   Leave its grain size and density as they are, and FX's density at 1
+--   or below: raising any of them can hold a loop at full scale, where it
+--   never dies.
 -- 5 `trail`: the input in short grains into a long ping-pong delay, with a
 --   string plucking itself. Play a phrase, then freeze the delay (FX,
 --   ALT+K3 on a delay row) and play over the loop; K2 on SEQ chops the
@@ -99,8 +100,8 @@ local SYNTH_BASE = {
   {"v5_type", TYPE.sub}, {"v5_freq", 55},
 }
 
--- The effects every scene sets (stored in scenes); FX's density stays 1.
--- The master filter is off but in the karplus scenes (DC_CUT)
+-- The effects every scene sets (stored in scenes); FX's density stays 1
+-- and the master filter off
 local FX_BASE = {
   {"master_density", 1},
   {"filter_type", 1}, {"filter_freq", 5000}, {"filter_res", 0.5}, {"filter_mix", 0},
@@ -109,16 +110,6 @@ local FX_BASE = {
   {"delay_to_reverb", 1},
   {"shimmer_interval", 3}, {"shimmer_reverb", 0}, {"shimmer_delay", 0},
 }
-
--- The master filter as a 40 Hz highpass, for the scenes with a karplus
--- string: its Pluck lines keep the DC and sub-bass of each noise burst
--- for the whole decay, which no one hears but which fills the reverb's
--- combs and the limiter (the meter read halo at -11 dBFS RMS, limited, on
--- the standard tier, its eight bands all under -48). The filter sits on
--- the dry bus and both sends, before the effects, never on a voice's
--- output ring, so it changes no loop; its highpass is the input less its
--- lowpass and bandpass, which takes DC out exactly
-local DC_CUT = {{"filter_type", 2}, {"filter_freq", 40}, {"filter_res", 0}, {"filter_mix", 1}}
 
 local function set_all(r, list)
   for _, pair in ipairs(list) do r.set(pair[1], pair[2]) end
@@ -177,7 +168,6 @@ return {
     -- a soft octave shimmer make the halo; a ping-pong delay widens it.
     -- No voice here reads itself, so the clouds' gain closes no loop.
     baseline(r)
-    set_all(r, DC_CUT)
     r.set("v1_freq", 147)  -- D3
     r.set("v1_decay", 10)
     r.set("v1_damping", 0.15)
@@ -254,14 +244,13 @@ return {
     -- each shifting the pitch and smearing the time. Voice 4 reads itself:
     -- the loop. Recalled, it holds whatever voice 4 last played (the bed
     -- of `listen` or `smear` when the player comes from there, silence
-    -- after `halo` or a cold recall), which rings out and dies away. Every voice here has size x density at most
-    -- LOOPBACK_OVERLAP (loop_voice refuses more): voice 4 at level 0.55
-    -- gains at most 0.41 a pass, and any voice the player switches to read
-    -- itself at most 0.75 at full level. Voice 4's grains reach up to
-    -- 0.5 s back (spread 1), so its tail is a cloud of a few seconds, not a
-    -- comb.
+    -- after `halo` or a cold recall), which rings out and dies away. Every
+    -- voice here has size x density at most LOOPBACK_OVERLAP (loop_voice
+    -- refuses more): voice 4 at level 0.55 gains at most 0.41 a pass, and
+    -- any voice the player switches to read itself at most 0.75 at full
+    -- level. Voice 4's grains reach up to 0.5 s back (spread 1), so its
+    -- tail is a cloud of a few seconds, not a comb.
     baseline(r)
-    set_all(r, DC_CUT)
     r.set("v1_freq", 98)  -- G2
     r.set("v1_decay", 10)
     r.set("v1_damping", 0.15)
@@ -296,7 +285,6 @@ return {
     voice(r, 1, {source = SOURCE.input, amp = 0.5, pan = -0.3, grain_size = 0.08, grain_density = 12,
       grain_spread = 0.2, dry = 0.35})
     r.pattern(1, {12, 0, 0, 12, 0, 0, 12, 0, 0, 0, 12, 0, 0, 12, 0, 0})
-    set_all(r, DC_CUT)
     r.set("v3_decay", 10)
     r.set("v3_damping", 0.15)
     r.set("v3_excite", 1.5)
