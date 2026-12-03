@@ -10,6 +10,7 @@ may touch on a device.
 """
 import os
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -32,34 +33,29 @@ class RigError(Exception):
     pass
 
 
+def kept_file(rig, entry, action, retain=False):
+    folder, name = entry
+    with open(os.path.join(HERE, "kept_file.py"), encoding="utf-8") as handle:
+        program = handle.read()
+    args = ["python3", "-c", program, action, os.path.join(folder, name),
+            os.path.join(RIG_AUDIO, "kept-" + name), "retain" if retain else "release"]
+    reply = rig.device.ssh(" ".join(shlex.quote(arg) for arg in args)).strip()
+    if reply not in ("present", "absent") or (action != "keep" and reply != action):
+        raise RigError("no confirmed %s receipt for %s: %r" % (action, name, reply))
+    return reply == "present"
+
+
 def keep_files(rig, entries):
-    """Each (folder, name) a step writes, copied to RIG_AUDIO/kept-<name>
-    before it changes them (a file that is not there noted as absent, to be
-    removed by name after). A kept-<name> copy a killed run left is that
-    run's original: put back first, so a new copy never keeps the killed
-    run's changes. Returns what put_back_files needs."""
-    import shlex
-    for folder, name in entries:
-        kept, live = shlex.quote("%s/kept-%s" % (RIG_AUDIO, name)), shlex.quote("%s/%s" % (folder, name))
-        rig.device.ssh("if [ -f %s ]; then cp -p -- %s %s && rm -f -- %s; fi" % (kept, kept, live, kept))
-    present = {}
-    for folder, name in entries:
-        status, _ = rig.device.ssh("cp -p -- %s %s" % (shlex.quote("%s/%s" % (folder, name)),
-                                                       shlex.quote("%s/kept-%s" % (RIG_AUDIO, name))), check=False)
-        present[(folder, name)] = status == 0
-    return present
+    """A confirmed original or absence marker per file. A failed copy, inspection
+    or acknowledgement aborts before a caller can mutate the workload. A retry
+    recovers each complete original already published by an interrupted run."""
+    return {entry: kept_file(rig, entry, "keep") for entry in entries}
 
 
 def put_back_files(rig, kept, retain_original=False):
-    """keep_files' copies put back, and the files that were absent removed by name."""
-    import shlex
-    for (folder, name), present in kept.items():
-        live, copy = shlex.quote("%s/%s" % (folder, name)), shlex.quote("%s/kept-%s" % (RIG_AUDIO, name))
-        if present:
-            remove = "" if retain_original else " && rm -f -- %s" % copy
-            rig.device.ssh("cp -p -- %s %s%s" % (copy, live, remove))
-        else:
-            rig.device.ssh("rm -f -- %s" % live)
+    """Restore each live file from its matching receipt; retain originals when cleanup is uncertain."""
+    for entry, present in kept.items():
+        kept_file(rig, entry, "present" if present else "absent", retain_original)
 
 
 # The user the rig logs in as on the device: $STRATA_NORNS_USER, else

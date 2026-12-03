@@ -3,3 +3,4 @@
 
 ### Fixed
 - The file-start check protects saved sample settings and reports each cleanup result. The SETUP check verifies the visible memory or pending note and restores the original scroll position (#1453, #1455, #1456, #1457).
+- Device checks stop on an unreadable backup or missing acknowledgement and recover a confirmed original or absence before retrying (#1480).

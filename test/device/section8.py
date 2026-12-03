@@ -247,11 +247,11 @@ def file_start(rig):
             if free.isdigit() and 1 <= int(free) <= 8:
                 slot = out["slot"] = int(free)
                 out["path"] = path
-                out["source"] = json.loads(rig.device.ssh(source_command(path, int(out["server_rate"] * out["lua_seconds"])),
-                                                           timeout=300))
                 kept = norns.keep_files(rig, [(section1388.DATA, "buf%d.peaks" % slot), (section1388.DATA, "buffers.data")])
                 out["prior_files"] = {name: present for (_, name), present in kept.items()}
                 try:
+                    out["source"] = json.loads(rig.device.ssh(source_command(path, int(out["server_rate"] * out["lua_seconds"])),
+                                                               timeout=300))
                     measure_offsets(rig, out)
                 finally:
                     file_start_cleanup(rig, out, kept)
@@ -293,10 +293,10 @@ def file_start_cleanup(rig, out, kept):
         cleanup["slot"] = str(error)
     for entry, present in kept.items():
         try:
-            retain = cleanup["slot"] != "restored" and present
+            retain = cleanup["slot"] != "restored"
             norns.put_back_files(rig, {entry: present}, retain_original=retain)
             if retain:
-                out.setdefault("retained_originals", []).append(norns.RIG_AUDIO + "/kept-" + entry[1])
+                out.setdefault("retained_originals", []).append(norns.RIG_AUDIO + "/kept-" + entry[1] + ("" if present else ".absent"))
             cleanup[entry[1]] = "restored"
         except Exception as error:
             cleanup[entry[1]] = str(error)
