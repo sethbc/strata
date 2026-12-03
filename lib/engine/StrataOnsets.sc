@@ -86,7 +86,7 @@
     // valid region to temporary float files and run the pass on them in a
     // routine (runOnsetPass), as a save's first stage does (writeSlot)
     analyzeSlot { arg index;
-        var state = areaState[\onsets], count, frames, change, tempPaths, tempBytes, tempDir;
+        var state = areaState[\onsets], count, frames, change, tempPaths, tempBytes, tempDir, sent;
         if (this.validBuffer(index).not) { ^this };
         count = state[\analyses][index] + 1;
         state[\analyses][index] = count;
@@ -106,9 +106,12 @@
             (tempDir ? Platform.defaultTempDir) +/+ "strata-buf%-%-%-onsets%-%.wav".format(index + 1, thisProcess.pid, instanceTag, count, side)
         });
         if (tempDir.isNil) { tempBytes = 0 } { this.rememberMemoryFiles(tempPaths[0], tempBytes, tempPaths) };
-        buffersL[index].write(tempPaths[0], "wav", "float", frames, 0);
-        buffersR[index].write(tempPaths[1], "wav", "float", frames, 0);
-        fork({ this.areaCall(\runOnsetPass, index, count, change, frames, tempPaths, tempBytes) }, SystemClock);
+        sent = try {
+            buffersL[index].write(tempPaths[0], "wav", "float", frames, 0);
+            buffersR[index].write(tempPaths[1], "wav", "float", frames, 0);
+            true
+        } { false };
+        fork({ this.areaCall(\runOnsetPass, index, count, change, frames, tempPaths, tempBytes, sent) }, SystemClock);
     }
 
     // Inside a routine. Every step runs only while nothing changed the slot
@@ -120,7 +123,7 @@
     // reports.
     // claimed: the bytes its temporary files hold of the memory folder's
     // room (#1404; 0 for files in the system temp dir), released at its end
-    runOnsetPass { arg index, count, change, frames, tempPaths, claimed = 0;
+    runOnsetPass { arg index, count, change, frames, tempPaths, claimed = 0, sent = true;
         var rate = bufferSampleRates[index], strengths, picks, handedOff = false, synced;
         var current = { this.onsetPassCurrent(index, count, change) };
         var deleteTemporary = { tempPaths.do({ arg path; try { if (File.exists(path)) { File.delete(path) } } }) };
@@ -129,11 +132,13 @@
             // analysis (#1352): its temporaries may still be half written
             synced = this.areaCall(\strataSync, "buffer %'s analysis".format(index + 1), "the analysis fails",
                 this.fileSyncSeconds(frames, rate));
-            if (synced and: { current.value }) { strengths = this.onsetStrengths(tempPaths, frames, current) };
-            deleteTemporary.value;
+            if (sent and: { synced } and: { current.value }) { strengths = this.onsetStrengths(tempPaths, frames, current) };
             // a give-up: a queued /b_write may still make them, so they
             // stay known and their room held (#1404: memoryScratchOrphan)
-            if (synced == false) { this.memoryScratchOrphan(tempPaths, claimed); claimed = 0 };
+            if (synced == false) {
+                this.memoryScratchOrphan(tempPaths, claimed);
+                this.reapMemoryOrphans;
+            } { deleteTemporary.value };
             if (strengths.notNil and: { current.value }) {
                 picks = this.pickOnsets(strengths, ((this.onsetGapSeconds * rate) / this.onsetHopFrames).ceil.asInteger);
                 handedOff = this.areaCall(\writeOnsetsFile, index, count, frames, rate, picks, change);
@@ -141,9 +146,11 @@
         } { arg error;
             postln("strata: cannot analyze buffer % (%)".format(index + 1, error.class.name));
         };
-        deleteTemporary.value;
-        if (synced != false) { this.releaseTempWrite };
-        if (claimed > 0) { this.memoryScratchRelease(claimed, tempPaths[0]) };
+        if (synced != false) {
+            deleteTemporary.value;
+            this.releaseTempWrite;
+            if (claimed > 0) { this.memoryScratchRelease(claimed, tempPaths[0]) };
+        };
         if (handedOff.not) { this.reportOnsets(index, count, true) };
     }
 
