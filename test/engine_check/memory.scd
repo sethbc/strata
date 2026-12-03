@@ -140,13 +140,49 @@ var checkGrainMemorySizes = {
     });
 };
 
+// The measured nodes have their own group. Read IDs without controls so
+// the 256-node guard comparison fits in one tree reply.
+var requireNodes = { arg group, expected, stage;
+    var found = IdentitySet.new(expected.size), missing, extra;
+    h.synthNames(group, stage, { arg id; if (id != group.nodeID) { found.add(id) } });
+    missing = expected.difference(found); extra = found.difference(expected);
+    if (missing.notEmpty or: { extra.notEmpty }) {
+        Error("%: missing %; unexpected %".format(stage, missing.asArray.sort, extra.asArray.sort)).throw;
+    };
+};
 var sizeOf = { arg start, count = 20;
-    var before = floodFit.value, synths, after;
+    var before = floodFit.value, synths, after, group, stage;
     h.syncCommands("% measured nodes started".format(count), { synths = count.collect(start) });
-    0.1.wait;
-    after = floodFit.value;
-    h.syncCommands("% measured nodes freed".format(count), { synths.do(_.free) });
+    group = synths.first.group;
+    stage = "% measured % nodes".format(count, synths.first.defName);
+    protect {
+        0.1.wait;
+        after = floodFit.value;
+        requireNodes.(group, synths.collect(_.nodeID).as(IdentitySet), stage);
+    } {
+        group.freeAll;
+        h.teardownSync(stage ++ " cleared");
+        requireNodes.(group, IdentitySet.new, stage ++ " after cleanup");
+    };
     (before - after) * probeKB / count
+};
+
+// A missing /s_new for a persistent graph leaves the client with its ID
+// but no synth on the server. Delay cleanup and check the actual cohort.
+var checkMissingMeasuredNode = {
+    var group = Group.tail(engine.processGroup), bus = Bus.control(server, 1), missing, failure;
+    try {
+        sizeOf.({ arg index;
+            if (index == 0) { Synth(\strataCheckTick, [\out, bus.index], group) } {
+                missing = Synth.basicNew(\strataCheckTick, server); missing.group = group; missing
+            }
+        }, 2);
+    } { arg error; failure = error.errorString };
+    check.(failure.notNil and: { failure.contains("missing") } and: { failure.contains(missing.nodeID.asString) }
+        and: { h.synthNames(group, "missing node fixture cleanup").isEmpty },
+        "memory: an uncreated measured node is identified before the size is reported (#1402; %)".format(failure));
+    h.freeCheckedGroup(group, "missing measured node fixture cleanup");
+    bus.free;
 };
 
 // What one grain synth of each def takes of the pool: the small probes
@@ -994,6 +1030,7 @@ h.awaitSync;
 h.writeTestFile(rateFilePath, server.sampleRate.round.asInteger, server.sampleRate.round.asInteger, [0.3, 0.3]);
 checkFloodReceipt.value;
 probeKB = smallProbeKB.value;
+checkMissingMeasuredNode.value;
 idleProbes = floodFit.value;
 idleFreeKB = (idleProbes * probeKB) + reserveKB;
 checkGrainMemorySizes.value;

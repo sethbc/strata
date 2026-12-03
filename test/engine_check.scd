@@ -1487,7 +1487,7 @@ runChecks = {
             // kept with its length set, or canceled; or a FAIL line naming
             // the area (#718); then a sync
             awaitTake: { arg self, slot, target, timeout = 5; awaitTake.(slot, target, timeout, running) },
-            synthNames: { arg self, group; synthNames.(group) },
+            synthNames: { arg self, group, stage, visit; synthNames.(group, stage, visit) },
             synthTree: { arg self, group; synthNodes.(group) },
             voiceSynths: { arg self, voice; voiceTrio.(voice) },
             // the voice's live extra note synths (3.5: the notes area's noteSynths)
