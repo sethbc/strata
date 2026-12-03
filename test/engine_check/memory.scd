@@ -403,12 +403,59 @@ var recordingFits = List.new;
 // and run (#218), so a failed scenario never leaves the engine paused for
 // the areas that follow. holdPairs: the [hold, cut synth] node pairs made so
 // far (errors off in the bundle: a synth that finished its fade is gone)
+var releaseHolds = { arg groups, pairs;
+    var ids = pairs.collect(_.first).as(IdentitySet);
+    var liveHolds = {
+        var live = IdentitySet.new(ids.size);
+        if (ids.notEmpty) {
+            h.synthNames(RootNode(server), "inspect cut holds", { arg id; if (ids.includes(id)) { live.add(id) } });
+        };
+        live
+    };
+    // After a lost receipt, the guard may be cleaning up a release
+    // that actually ran. Free only the holds that still exist. A cut
+    // synth may already have finished its fade; scope /error to its resume.
+    h.checkedBundle("cut-hold release", groups.collect({ arg group; ['/n_run', group.nodeID, 1] })
+        ++ liveHolds.value.asArray.collect({ arg id; ['/n_free', id] })
+        ++ [['/error', -1]] ++ pairs.collect({ arg pair; ['/n_run', pair[1], 1] }) ++ [['/error', -2]]);
+    if (liveHolds.value.notEmpty) { Error("cut-hold release left a hold on the server").throw };
+    pairs.clear;
+};
 var guardedHold = { arg groups, holdPairs, body;
-    body.protect({
-        server.sendBundle(nil, ['/error', -1], *(groups.collect({ arg group; ['/n_run', group.nodeID, 1] })
-            ++ holdPairs.collect({ arg pair; ['/n_free', pair[0]] })
-            ++ holdPairs.collect({ arg pair; ['/n_run', pair[1], 1] })));
-        holdPairs.clear;
+    body.protect({ arg cause;
+        try { releaseHolds.(groups, holdPairs) } { arg cleanup;
+            if (cause.notNil) { Error("%; cleanup: %".format(cause.errorString, cleanup.errorString)).throw };
+            cleanup.throw;
+        };
+    });
+};
+var checkLostHoldRelease = {
+    [false, true].do({ arg exceptional;
+        var group = Group.tail(engine.processGroup), bus = Bus.control(server, 1), tick, hold, pairs;
+        var failure, dropped, retained, before, after;
+        tick = Synth(\strataCheckTick, [\out, bus.index], group);
+        hold = Synth(\strataCheckCutHold, [\node, tick.nodeID], RootNode(server), \addToTail);
+        pairs = List[[hold.nodeID, tick.nodeID]];
+        h.awaitSync; 0.05.wait;
+        dropped = h.dropPacket({ arg msgs;
+            msgs.any({ arg msg; (msg[0] == '/n_free') and: { msg[1] == hold.nodeID } })
+        }, {
+            try {
+                if (exceptional) { guardedHold.([group], pairs, { Error("deliberate scenario failure").throw }) }
+                { releaseHolds.([group], pairs) };
+            } { arg error; failure = error.errorString };
+        });
+        retained = pairs.size == 1;
+        if (pairs.isEmpty) { pairs.add([hold.nodeID, tick.nodeID]) };
+        releaseHolds.([group], pairs);
+        0.05.wait; before = h.readBus(bus)[0]; 0.1.wait; after = h.readBus(bus)[0];
+        check.(dropped and: { retained } and: { failure.notNil } and: { failure.contains("cut-hold") }
+            and: { exceptional.not or: { failure.contains("deliberate scenario failure") } }
+            and: { pairs.isEmpty } and: { after > (before + 0.05) },
+            "memory: a lost cut-hold release keeps its IDs until cleanup resumes the paused synth (#1513; exception %, pending IDs retained %)"
+                .format(exceptional, retained));
+        h.freeCheckedGroup(group, "cut-hold fixture cleanup");
+        bus.free;
     });
 };
 var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
@@ -578,9 +625,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         };
         // the holds go and the cut synths finish their fade (errors off: one
         // the check found gone has been reported already)
-        server.sendBundle(nil, ['/error', -1], *(holds.collect({ arg id; ['/n_free', id] })
-            ++ cutting.collect({ arg id; ['/n_run', id, 1] })));
-        pendingHolds.clear;
+        releaseHolds.(engineGroups, pendingHolds);
         h.syncCommands("floor probes freed", { probes.do(_.free) });
         2.5.wait; h.awaitSync;
     };
@@ -955,6 +1000,7 @@ check.(engine.tier == \standard and: { probeKB > 4 } and: { probeKB < 64 },
     "memory: the default engine runs tier standard (idle, about % KB of the pool free, % small probes; a small probe % KB, % fewer beside 1 MB)".format(
         idleFreeKB.round(10), idleProbes, probeKB.round(0.1), calibrationCount));
 checkGuardResumes.value;
+checkLostHoldRelease.value;
 checkMemoryWorstCase.(engine, 12, "3 MB");
 checkHighWorstCase.value;
 // (13 probes a tier since 3.8's 1d: its V2 and V4)
