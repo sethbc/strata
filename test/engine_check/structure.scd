@@ -845,7 +845,7 @@ var checkVoiceHit = {
 // the stub engine's copy). Ends with areaState[\commands], the slots' load
 // counts and voice 2's grain controls as it found them
 var checkCommandCounts = {
-    var voices = engine.numVoices, buckets = voices + 2, failed = List.new, taken, loads, answers, steps;
+    var voices = engine.numVoices, buckets = voices + 2, failed = List.new, taken, loads, answers, steps, running;
     var state = engine.areaState[\commands], modulus = engine.commandCountModulus;
     // areaState[\commands] as found: put back at the end, so a later area's
     // counts start where this one found them
@@ -887,7 +887,13 @@ var checkCommandCounts = {
     taken = engine.commandsTaken;
     command.(\setGrainParam, 2, \grainProb, 0.5);
     expect.(\counted, engine.commandsTaken[2], (taken[2] + 1) % modulus);
-    // the vectors, from the counts and loads as they are now
+    // the vectors, from the counts and loads as they are now, every voice
+    // stopped first (the steps' running bits, #1420, are Lua's view against
+    // engine voices stopped, as the Lua reader stops its own); the voices
+    // running are started again after
+    running = (0..(voices - 1)).select({ arg voice; engine.voiceRunning(voice) });
+    running.do({ arg voice; command.(\voiceOff, voice) });
+    expect.(\voicesStopped, (0..(voices - 1)).every({ arg voice; engine.voiceRunning(voice).not }), true);
     steps = readVectors.value;
     expect.(\vectors, steps.size >= 8, true);
     taken = engine.commandsTaken; loads = engine.bufferLoads.copy;
@@ -899,6 +905,7 @@ var checkCommandCounts = {
         expect.(\checkUncounted, engine.commandsTaken, taken);
     });
     expect.(\loadsBack, engine.bufferLoads, foundLoads);
+    running.do({ arg voice; command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0) });
     command.(\setGrainParam, 2, \grainProb, foundControls[\grainProb] ? 1.0);  // the def's default
     engine.grainControls[2] = foundControls;
     expect.(\grainControlsBack, engine.grainControls[2], foundControls);

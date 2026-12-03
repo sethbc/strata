@@ -371,15 +371,14 @@
     }
 
     // Room in the pool for one more extra note: when live and releasing
-    // notes already number it (failed starts forgotten first), the oldest
-    // releasing one anywhere is cut.
+    // notes already number it, the oldest releasing one anywhere is cut.
     // false when none is releasing (a full pool of live notes: Lua never
     // sends that)
     makeNoteRoom {
         var releasing;
         // (a start the server never ran holds room until its judgment,
-        // startJudged, frees its slot: within a round trip of
-        // startConfirmWait, #1420)
+        // startJudged, frees its slot: a round trip after startConfirmWait,
+        // or, with the server silent, the next query that answers, #1420)
         if (this.heldNoteCount < areaState[\notes][\pool]) { ^true };
         releasing = this.extraNoteRecords.select({ arg record; record[\state] == \releasing });
         if (releasing.isEmpty) { ^false };
