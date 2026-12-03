@@ -694,11 +694,16 @@ def setup_slot_length(out):
         return FAILED, "the allocated slot exceeds the length requested at startup. " + figures
     if values != ["%d s" % setting] or "running: high, %d s" % running not in lines:
         return FAILED, "SETUP's field or running length disagrees with the measured settings. " + figures
+    required_note = None
     if setting == start and running < setting:
-        if not any("%d s -> %d s (%s)" % (setting, running, cause) in lines for cause in ("memory", "meminfo")):
+        required_note = next((t for t in texts if t.get("text") in
+                              ["%d s -> %d s (%s)" % (setting, running, cause) for cause in ("memory", "meminfo")]), None)
+        if not required_note:
             return FAILED, "the visible settings omit the memory step-down. " + figures
-    if setting != start and not any("(next start)" in line for line in lines):
-        return FAILED, "the pending setting was not marked for the next start. " + figures
+    if setting != start:
+        required_note = next((t for t in texts if t.get("text", "").startswith("(next start)")), None)
+        if not required_note:
+            return FAILED, "the pending setting was not marked for the next start. " + figures
     pixels = out.get("pixels") or {}
     if not pixels.get("visible") or pixels.get("different") is None:
         return NOT_YET, "need lit pixels from the device and the rendered SETUP rows. " + figures
@@ -708,10 +713,25 @@ def setup_slot_length(out):
         return NOT_YET, "the capture has no ink for the running length. " + figures
     if not pixels.get("blanked_value_diff"):
         return NOT_YET, "the capture comparison did not detect an erased buffer-length value. " + figures
+    if required_note:
+        note = (pixels.get("notes") or {}).get(required_note["text"])
+        if not note or not note.get("glyph_pixels") or note.get("missing") is None:
+            return NOT_YET, "need the isolated glyph comparison for the required SETUP note. " + figures
+        running_y = next(t["y"] for t in texts if t.get("text") == "running: high, %d s" % running)
+        if (required_note.get("level", 0) <= 0 or required_note.get("align") != "left" or required_note.get("x") != 8
+                or not labels[0] < required_note["y"] < running_y or note["missing"]):
+            return FAILED, "the required SETUP note is not visible at its place between the field and running length. " + figures
+    if out.get("position_restored") is not True:
+        return NOT_YET, "the prior SETUP field and scroll were not confirmed restored. " + figures
     return PASSED, figures
 
 
 def file_start(out):
+    errors = ["%s: %s" % (name, value) for name, value in (out.get("cleanup") or {}).items() if value != "restored"]
+    if errors:
+        return NOT_YET, "file-start cleanup needs recovery: " + "; ".join(errors)
+    if out.get("measurement_error") or out.get("precondition"):
+        return NOT_YET, out.get("measurement_error") or out["precondition"]
     status, capacity = high_slot_capacity(out)
     if status != PASSED:
         return status, capacity

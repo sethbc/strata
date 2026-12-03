@@ -11,20 +11,18 @@
 
 local rig = {}
 
--- The script's state table: redraw's upvalue S, looked up at each call
--- (a reload of the script makes a new one), and kept as rig.S
-function rig.state()
-  rig.S = nil
-  local index = 1
-  while redraw do
-    local name, value = debug.getupvalue(redraw, index)
-    if not name then break end
-    if name == "S" then
-      rig.S = value
-      break
-    end
-    index = index + 1
+-- The rig reads private state by name; an unrecognized script leaves it unread.
+local function upvalue(fn, wanted)
+  if type(fn) ~= "function" then return nil end
+  for index = 1, math.huge do
+    local name, value = debug.getupvalue(fn, index)
+    if not name or name == wanted then return value end
   end
+end
+
+-- Look up S at each call since a reload makes a new one.
+function rig.state()
+  rig.S = upvalue(redraw, "S")
   return rig.S
 end
 
@@ -159,6 +157,59 @@ function rig.setup_goto(label)
     enc(2, 1)
   end
   return rows()[S.setup_cursor].label == label
+end
+
+-- The selected field and the scroll over the read-only rows are independent.
+function rig.setup_position()
+  local S = rig.state()
+  local view = upvalue(redraw_setup, "setup_view")
+  if not view then return nil end
+  return {page = rig.page(), label = S.lib.pages_setup.setup_rows()[S.setup_cursor].label, tail = view.tail}
+end
+
+function rig.restore_setup_position(page, label, tail)
+  if not rig.goto_page("SETUP") or not rig.setup_goto(label) then return false end
+  if tail > 0 then enc(2, tail) end
+  if not rig.goto_page(page) then return false end
+  local position = rig.setup_position()
+  return position and position.page == page and position.label == label and position.tail == tail
+end
+
+-- A normal load binds samples and prunes its live registry. Both offsets
+-- need room without evicting any user entry, and a stored fixture path or
+-- a take's private record must never be touched. Read all before loading.
+function rig.file_start_slot(path)
+  local S = rig.state()
+  local samples = S.lib.samples
+  local entries = upvalue(samples.bind, "entries")
+  local own = upvalue(samples.bind, "own")
+  if not entries or not own then return nil, "sample registry unread" end
+  if #entries + 2 > samples.SAMPLES.max_files then return nil, "sample registry lacks room for both offsets" end
+  for _, entry in ipairs(entries) do
+    if entry.path == path then return nil, "fixture path already has a sample entry" end
+  end
+  for slot = #S.buffers, 1, -1 do
+    if S.lib.buffers.status(slot) == "empty" and #S.buffers[slot].pending_saves == 0
+      and not samples.is_bound(slot) and not own[slot] then return slot end
+  end
+  return nil, "no empty slot free of sample settings and pending saves"
+end
+
+-- Only entries introduced by this step are eligible. A user edit or a
+-- remaining binding keeps its record and is reported for recovery.
+function rig.release_file_start_samples(path)
+  local samples = rig.state().lib.samples
+  local entries, prune = upvalue(samples.bind, "entries"), upvalue(samples.bind, "prune")
+  local is_default, bound = upvalue(prune, "is_default"), upvalue(prune, "bound_anywhere")
+  if not entries or not is_default or not bound then return false end
+  for i = #entries, 1, -1 do
+    local entry = entries[i]
+    if entry.path == path then
+      if bound(entry) or not is_default(entry.settings) then return false end
+      table.remove(entries, i)
+    end
+  end
+  return true
 end
 
 -- SCENES' cursor to place n (slots 1-16, then the fields), with E2

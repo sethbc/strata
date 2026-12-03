@@ -4137,6 +4137,57 @@ class Section8(unittest.TestCase):
         self.assertIsNone(rig.save_json.call_args.args[2]["lua_seconds"])
         self.assertEqual(rig.verdict.call_args.args[:2], ("8.6", judge.NOT_YET))
 
+    def test_hidden_reduction_and_pending_glyphs_never_pass_on_matching_black_frames(self):
+        for pending in (False, True):
+            out = self.setup_evidence()
+            expected = "(next start)" if pending else "300 s -> 120 s (memory)"
+            if pending:
+                out["start_setting"] = 120
+            note = {"text": expected, "level": 4, "align": "left", "x": 8, "y": 32}
+            texts = [dict(t, x=124 if t.get("align") == "right" else 0) for t in out["texts"]]
+            texts[2] = note
+            frame = [[0] * 128 for _ in range(64)]
+            frame[24][113] = frame[38][7] = 15
+            frame[31][126] = 4  # scroll marker, outside the note
+            mask = [[0] * 128 for _ in range(64)]
+            mask[31][8], mask[31][20] = 15, 15
+            for visible in (2, 1, 0):
+                frame[31][8] = 4 if visible >= 1 else 0
+                frame[31][20] = 4 if visible == 2 else 0
+                note["level"] = 4 if visible else 0
+                out.update(texts=texts, pixels=section8.setup_pixels(texts, frame, frame, {expected: mask}))
+                status, reason = judge.setup_slot_length(out)
+                self.assertEqual(status, judge.PASSED if visible == 2 else judge.FAILED, (expected, visible, reason))
+            note.update(x=80, level=4)
+            frame[31][8] = frame[31][20] = 4
+            out.update(pixels=section8.setup_pixels(texts, frame, frame, {expected: mask}))
+            self.assertEqual(judge.setup_slot_length(out)[0], judge.FAILED)
+
+    def test_missing_cleanup_status_still_restores_each_file_and_saves_evidence(self):
+        from unittest.mock import Mock, patch
+        rig = Mock()
+        rig.device.lua_value.return_value = "8"
+        rig.device.ssh.return_value = json.dumps(self.move_evidence()["source"])
+        rig.report.side_effect = norns.RigError("status timeout")
+        kept = {("folder", "buf8.peaks"): True, ("folder", "buffers.data"): False}
+        with patch.object(section8, "capacity", return_value=self.move_evidence()), \
+                patch.object(section8, "measure_offsets"), patch.object(norns, "keep_files", return_value=kept), \
+                patch.object(norns, "put_back_files") as restore:
+            try:
+                result = section8.file_start(rig)
+            except norns.RigError:
+                result = 1
+        self.assertEqual([list(call.args[1]) for call in restore.call_args_list], [[key] for key in kept])
+        self.assertEqual([call.kwargs["retain_original"] for call in restore.call_args_list], [True, False])
+        self.assertNotEqual(result, 0)
+        out = rig.save_json.call_args.args[2]
+        self.assertIn("status timeout", out["cleanup"]["slot"])
+        self.assertEqual(out["cleanup"]["buf8.peaks"], "restored")
+        self.assertEqual(out["cleanup"]["buffers.data"], "restored")
+        self.assertEqual(out["retained_originals"], [norns.RIG_AUDIO + "/kept-buf8.peaks"])
+        self.assertEqual(rig.verdict.call_args.args[1], judge.NOT_YET)
+        self.assertIn("cleanup", rig.verdict.call_args.args[2])
+
     def setup_evidence(self):
         return {"model": "Raspberry Pi 4 Model B Rev 1.5", "run": {"commit": "a" * 40, "date": "2026-12-03"},
                 "lua_tier": "high", "engine_tier": "high", "lua_seconds": 120, "server_rate": 48000,
@@ -4144,9 +4195,11 @@ class Section8(unittest.TestCase):
                 "setting": 300, "start_setting": 300,
                 "texts": [{"text": "buffer length", "y": 25, "align": "left"},
                           {"text": "300 s", "y": 25, "align": "right"},
-                          {"text": "300 s -> 120 s (memory)", "y": 32},
+                          {"text": "300 s -> 120 s (memory)", "x": 8, "y": 32, "align": "left", "level": 4},
                           {"text": "running: high, 120 s", "y": 39}],
-                "pixels": {"visible": 120, "different": 0, "blanked_value_diff": 12, "running_ink": 55}, "page": "SETUP"}
+                "pixels": {"visible": 120, "different": 0, "blanked_value_diff": 12, "running_ink": 55,
+                           "notes": {"300 s -> 120 s (memory)": {"glyph_pixels": 148, "missing": 0}}},
+                "page": "SETUP", "position_restored": True}
 
     def test_setup_compares_the_rendered_row_with_the_server_allocation(self):
         out = self.setup_evidence()

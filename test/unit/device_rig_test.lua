@@ -165,6 +165,82 @@ test("device rig: the driver's status line names the tier, the page, the running
   assert_true(line:find("tier=", 1, true) ~= nil and line:find("page=MAIN", 1, true) ~= nil, line)
 end)
 
+test("device rig: a full sample registry cannot lose a file to the file-start step (#1453)", function()
+  local context = load_strata()
+  finish_startup(context)
+  local rig = load_driver()
+  local S = rig.state()
+  local source = context.audio_dir .. "s8-offset-96k.wav"
+  for i = 1, S.lib.samples.SAMPLES.max_files do
+    assert_true(S.lib.samples.store_file(context.audio_dir .. i .. ".wav", {tempo = 80}))
+  end
+  context.clock.run_for(0.12)
+  local path = S.lib.scenes.scene_data_dir .. "samples.data"
+  local before = h.file_text(path)
+  local slot = rig.file_start_slot(source)
+  if slot then
+    load_buffer(slot, source)
+    context.polls.fire("bufferState", context.polls.buffer_state_value(slot, S.buffers[slot].loads_sent, 150))
+    clear_buffer(slot)
+  end
+  context.clock.run_for(0.12)
+  assert_true(h.file_text(path) == before, "all 256 saved records, including the oldest, survive byte for byte")
+  assert_equal(slot, nil, "a full registry is left alone")
+  load_buffer(8, context.audio_dir .. "1.wav")
+  context.polls.fire("bufferState", context.polls.buffer_state_value(8, S.buffers[8].loads_sent, 4))
+  assert_equal(S.lib.samples.tempo(8), 80, "the oldest tempo is still in memory")
+end)
+
+test("device rig: the file-start slot can be reused after either offset without changing saved settings (#1453)", function()
+  local context = load_strata()
+  finish_startup(context)
+  local rig = load_driver()
+  local S = rig.state()
+  local fixture = context.audio_dir .. "s8-offset-96k.wav"
+  local saved = context.audio_dir .. "kept.wav"
+  assert_true(S.lib.samples.store_file(saved, {tempo = 97}))
+  context.clock.run_for(0.12)
+  local disk = S.lib.scenes.scene_data_dir .. "samples.data"
+  local before = h.file_text(disk)
+  for _, offsets in ipairs({{0}, {0, 75}}) do
+    local slot = rig.file_start_slot(fixture)
+    assert_true(slot ~= nil)
+    for _, offset in ipairs(offsets) do
+      load_buffer(slot, fixture, offset)
+      local function report(seconds)
+        context.polls.fire("bufferState", context.polls.buffer_state_value(slot, S.buffers[slot].loads_sent, seconds))
+      end
+      if S.buffers[slot].awaiting_zero then report(0) end
+      report(150)
+      assert_true(S.lib.samples.is_bound(slot))
+    end
+    clear_buffer(slot)
+    assert_true(rig.release_file_start_samples(fixture))
+    assert_equal(rig.file_start_slot(fixture), slot)
+    context.clock.run_for(0.12)
+    assert_true(h.file_text(disk) == before, "stored samples remain byte-identical")
+  end
+end)
+
+test("device rig: restoring the SETUP field also restores its status-area scroll (#1457)", function()
+  local context = load_strata()
+  finish_startup(context)
+  local rig = load_driver()
+  local S = rig.state()
+  S.performance.tier = "high"
+  assert_true(rig.goto_page("SETUP"))
+  assert_true(rig.setup_goto("buffer length"))
+  enc(2, 100)
+  local before = rig.encode_json(rig.drawing("SETUP", "restore").texts)
+  local cursor = S.setup_cursor
+  local view = rig.setup_position()
+  assert_true(rig.setup_goto("buffer length"))
+  assert_true(before ~= rig.encode_json(rig.drawing("SETUP", "restore").texts))
+  assert_true(rig.restore_setup_position(view.page, view.label, view.tail))
+  assert_equal(rig.encode_json(rig.drawing("SETUP", "restore").texts), before, "exact status rows and page hints")
+  assert_equal(S.setup_cursor, cursor, "exact selected field")
+end)
+
 test("device rig: the driver presses keys with K1 held for ALT and turns encoders through the script's handlers", function()
   local context = load_strata()
   finish_startup(context)
