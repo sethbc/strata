@@ -216,10 +216,35 @@ return function(S)
     end
   end
 
-  -- Whether the window has room for a send of messages more. An empty
-  -- window takes any send, so one larger than a whole window costs that
-  -- window and never blocks the flush
+  -- What the engine gate lets a continuous send take now (X22, fix round
+  -- 2): nothing while its queue holds anything, never the allowance below
+  -- its hit floor (S.lib.engine_gate.continuous_room)
+  local function gate_room()
+    local gate = S.lib.engine_gate
+    return gate and gate.continuous_room() or math.huge
+  end
+
+  -- The senders that never wait (the notes' flush, the arpeggiator's
+  -- lists) that left work at their last LFO step for lack of room: by name
+  -- (X22, fix round 2). While one did, the deferrable sends leave them
+  -- ENGINE_BUDGET.step_room of the gate's room
+  local step_short = {}
+
+  -- A sender that never waits says, at the end of its LFO step, whether it
+  -- left work for lack of room (short true) or not
+  function M.step_short(name, short)
+    assert(type(name) == "string", "step_short: a sender's name")
+    step_short[name] = short and true or nil
+  end
+
+  -- Whether the window has room for a deferrable send of messages more:
+  -- the gate's room first, less ENGINE_BUDGET.step_room while a sender that
+  -- never waits is short of room (step_short), then the budget's. An empty
+  -- window takes any send the gate has room for, so one larger than a whole
+  -- window costs that window and never blocks the flush
   local function window_has_room(messages)
+    local kept = next(step_short) ~= nil and ENGINE_BUDGET.step_room or 0
+    if gate_room() - kept < messages then return false end
     return budget.sent == 0 or budget.sent + messages <= ENGINE_BUDGET.messages_per_window
   end
 
@@ -364,15 +389,18 @@ return function(S)
 
   -- The room a continuous sender that never waits has now (X22: the notes'
   -- flush, the arpeggiator's lists at an LFO step): this window's budget
-  -- and the next one's, less what the window has counted. What it sends
-  -- past this window's budget (count_continuous) is carried into the next
-  -- window, whose deferrable sends wait for it, so every continuous send
-  -- together stays within messages_per_window a window, sustained, and an
-  -- expression or a list the room leaves out goes at a later step with its
-  -- newest values (superseded, never queued)
+  -- and the next one's, less what the window has counted, and never more
+  -- than the engine gate lets continuous sends take (fix round 2: none
+  -- while its queue holds anything, never its allowance below the hit
+  -- floor). What it sends past this window's budget (count_continuous) is
+  -- carried into the next window, whose deferrable sends wait for it, so
+  -- every continuous send together stays within messages_per_window a
+  -- window, sustained, and backs off whenever hits need more; an expression
+  -- or a list the room leaves out is due at a later step with its newest
+  -- values, never queued
   function M.continuous_room()
     enter_window(current_window())
-    return math.max(0, 2 * ENGINE_BUDGET.messages_per_window - budget.sent)
+    return math.min(math.max(0, 2 * ENGINE_BUDGET.messages_per_window - budget.sent), gate_room())
   end
 
   -- Count n messages (a whole number, at least 0) a continuous sender sent

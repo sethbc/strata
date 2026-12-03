@@ -364,12 +364,17 @@ return {
   -- sends what the room holds (this window's budget and the next one's, the
   -- excess carried) and the rest go at a later step with their newest
   -- values. X22: the gate's refill less the hits' reserve
-  -- (ENGINE_GATE.refill_per_window - ENGINE_GATE.hit_reserve, 40 - 13), so
-  -- however long the continuous load lasts the gate's allowance climbs back
-  -- by the reserve every window and stays at its burst between steps
+  -- (ENGINE_GATE.refill_per_window - ENGINE_GATE.hit_reserve, 40 - 13), the
+  -- fixed share; beside it they yield to the gate (ENGINE_GATE.hit_floor):
+  -- none while its queue holds anything or below the floor
   -- (docs/notes/lua/engine-gate.md, The send budget and the gate). 1350 a
-  -- second
-  ENGINE_BUDGET = {messages_per_window = 27, window_seconds = 0.02},
+  -- second. step_room: what the deferrable sends leave above the hit floor
+  -- while a sender that never waits left work at its last LFO step for
+  -- lack of room (engine_sync.step_short), so saturating LFOs or a morph
+  -- never starve them: the notes' flush (NOTES.sends_per_step, 16) and one
+  -- arpeggiator list (ARP.max_steps + 1, 9), 25. Only then: kept always,
+  -- it would leave a deferrable burst 100 - 62 - 25 = 13 a window
+  ENGINE_BUDGET = {messages_per_window = 27, window_seconds = 0.02, step_room = 25},
   -- #1391: the engine gate (lib/engine_gate.lua). At most
   -- commands_per_window engine commands go out per window_seconds (the
   -- rest wait, in order: the one value the device rig varies); a check of
@@ -384,12 +389,12 @@ return {
   -- two the buffers module sends again until answered: a lost one costs
   -- nothing), every other command in the global one: the engine's
   -- commandBuckets lists the same (a docs test)
-  -- hit_room: the commands a gate window keeps past the continuous sends'
-  -- most in one window (commands_per_window - 2 x
-  -- ENGINE_BUDGET.messages_per_window: a continuous sender may borrow the
-  -- next window's budget, engine_sync_test): a step's hits (seven
-  -- retriggers, the whole note pool's 16 noteOn, the notes flush's 16
-  -- noteExpression: 39) with room for hand edits
+  -- hit_floor (X22, fix round 2): the allowance no continuous send draws
+  -- below (nor sends while anything waits in the gate), kept for hits: the
+  -- worst step, 102 commands, less one window's refill (102 - 40), so a
+  -- worst step that finds the allowance at the floor sends 62 at once and
+  -- the other 40 at the next window, within a window as from the burst
+  -- (100, then 2), and an ordinary step of 40 goes at once with 22 to spare
   -- window_tolerance: a window is floor(time / window_seconds +
   -- window_tolerance), the gate's and the budget's alike, so a clock that
   -- wakes at a window's start (a float hair before it) is in it
@@ -405,9 +410,11 @@ return {
   -- the budget the allowance climbs back by it every window, so a step of
   -- 40 commands (seven voices' retrigger and four locks each, 35, and the
   -- gate's few) every thirty-second at 120 BPM (3.125 windows) finds it at
-  -- the burst: 40 / 3.125 = 12.8, so 13
+  -- the burst: 40 / 3.125 = 12.8, so 13. A share sized so has no headroom
+  -- (0.2 a window), which hit_floor supplies: continuous sends back off
+  -- whenever hits need more
   ENGINE_GATE = {window_seconds = 0.02, commands_per_window = 100, refill_per_window = 40, hit_reserve = 13,
-    hit_room = 46, window_tolerance = 1e-6, checks = true, check_seconds = 1, reply_seconds = 0.5,
+    hit_floor = 62, window_tolerance = 1e-6, checks = true, check_seconds = 1, reply_seconds = 0.5,
     check_retries = 2, repairs_per_check = 2, give_up = 3, count_modulus = 2 ^ 24,
     -- a check's number runs 1..check_numbers (the engine's
     -- commandCheckNumbers, a docs test): it fits the answer's float32

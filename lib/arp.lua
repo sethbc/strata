@@ -119,6 +119,8 @@ return function(S)
   -- start's and a sync's included), and whether the held chord changed
   -- since (pending: the list goes at the next LFO step, if it differs)
   local remembered, pending = {}, {}
+  -- the LFO step's: whether a list was left for lack of room (X22)
+  local step = {short = false}
 
   function M.sent(voice, list)
     if not valid_voice(voice) then return end
@@ -152,6 +154,7 @@ return function(S)
     if same_list(remembered[voice], wanted) then return end
     if continuous and S.lib.engine_sync.continuous_room() < ARP.max_steps + 1 then
       pending[voice] = true
+      step.short = true
       return
     end
     S.lib.variation.send_intervals(voice)
@@ -323,6 +326,7 @@ return function(S)
   S.register_voice_hit({name = ARP.name, hit = function(voice) marked[voice] = true end})
   local function shuffle_step()
     local now = util.time()
+    step.short = false
     for voice = 1, NUM_VOICES do
       local due = marked[voice] or now - (shuffled_at[voice] or -math.huge) >= ARP.shuffle_seconds
       marked[voice] = nil
@@ -343,6 +347,9 @@ return function(S)
       -- a held chord's change (or a reshuffle): its list, once, if it differs
       if pending[voice] then send_if_changed(voice, true) end
     end
+    -- a list left for lack of room: the deferrable sends leave the lists
+    -- their room (X22, fix round 2)
+    S.lib.engine_sync.step_short(ARP.name, step.short)
   end
 
   -- Only a running arpeggiating voice holds notes in its list, at most

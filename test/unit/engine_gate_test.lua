@@ -752,23 +752,24 @@ end)
 -- #1391's re-review: the window's arithmetic the notes state (engine-gate.md,
 -- engine-sync.md, the ENGINE_GATE comment in constants.lua), from the
 -- constants, and each place's figures, so neither can drift from the other
-test("a window's worst, from the constants: a step's 39 hits and the continuous sends' 54 against the gate's 100 (#1391, X22)", function()
+test("the hit floor, from the constants: the worst step within a window from it, an ordinary step at once (#1391, X22 round 2)", function()
   local _, S = gate_state(false)
-  local C = S.constants
-  local hits = C.NUM_VOICES + C.NOTE_POOL.max + S.lib.notes.NOTES.sends_per_step
+  local C, gate = S.constants, S.constants.ENGINE_GATE
+  local worst, ordinary = 102, 40
   local list = S.lib.arp.ARP.max_steps + 1
-  -- a continuous sender may borrow the next window's budget, so one window
-  -- holds at most twice the budget of continuous sends (X22)
-  local continuous = 2 * C.ENGINE_BUDGET.messages_per_window
-  local room = C.ENGINE_GATE.hit_room
-  assert_equal(room, C.ENGINE_GATE.commands_per_window - continuous,
-    "hit_room is what the continuous sends leave of the gate's window")
-  assert_equal(hits, 39, "a step's hits: seven retrigger, the pool's noteOn, the flush's noteExpression")
-  assert_equal(continuous, 54, "the continuous sends' most in one window")
-  assert_equal(math.floor(continuous / list), 6, "the arpeggiator's lists at one LFO step: six voices', the seventh's at the next")
-  assert_equal(room - hits, 7, "the room a step's hits leave for hand edits")
-  assert_equal(C.ENGINE_GATE.commands_per_window, 100, "the gate's window")
-  assert_true(hits + continuous <= C.ENGINE_GATE.commands_per_window, "both in one window: nothing waits")
+  assert_equal(gate.hit_floor, worst - gate.refill_per_window, "the floor: the worst step less one window's refill")
+  assert_equal(gate.hit_floor, 62)
+  -- a worst step that finds the allowance at the floor: 62 at once, the
+  -- other 40 at the next window, as from the burst (100, then 2)
+  assert_true(worst - gate.hit_floor <= gate.refill_per_window, "the rest of the worst step goes at the next window")
+  assert_true(worst - gate.commands_per_window <= gate.refill_per_window, "and from the burst as before")
+  assert_equal(gate.hit_floor - ordinary, 22, "an ordinary step goes at once from the floor, 22 to spare")
+  -- continuous sends take at most the burst above the floor at once: the
+  -- arpeggiator's lists at one LFO step with the allowance at the burst
+  local above = gate.commands_per_window - gate.hit_floor
+  assert_equal(above, 38, "the burst above the floor")
+  local room = math.min(2 * C.ENGINE_BUDGET.messages_per_window, above)
+  assert_equal(math.floor(room / list), 4, "four voices' lists at one LFO step, the rest at the next steps")
   local function read(path)
     local file = assert(io.open(path, "r"))
     local text = file:read("*a")
@@ -777,13 +778,13 @@ test("a window's worst, from the constants: a step's 39 hits and the continuous 
   end
   for _, path in ipairs({"docs/notes/lua/engine-gate.md", "docs/notes/lua/engine-sync.md"}) do
     local text = read(path)
-    for _, figure in ipairs({"at most " .. hits, (hits + continuous) .. " against the gate's "
-        .. C.ENGINE_GATE.commands_per_window, "keeps " .. (room - hits) .. " of the " .. room}) do
+    for _, figure in ipairs({"hit_floor` (" .. gate.hit_floor .. ")", worst .. " - " .. gate.refill_per_window,
+        gate.hit_floor .. " at once", "22 to spare"}) do
       assert_true(text:find(figure, 1, true) ~= nil, path .. " states: " .. figure)
     end
   end
   local constants = read("lib/constants.lua")
-  for _, figure in ipairs({"noteExpression: " .. hits, "40 - 13"}) do
+  for _, figure in ipairs({"(102 - 40)", "40 - 13", "22 to spare"}) do
     assert_true(constants:find(figure, 1, true) ~= nil, "constants.lua states: " .. figure)
   end
 end)
@@ -1465,6 +1466,217 @@ test("the plain loads keep their hits at once: LFOs alone, a morph sweep, a tran
       "transition, " .. size .. " hits", "main: 2 ms")
     cleanup()
   end
+end)
+
+-------------------------------------------------------------------------------
+-- X22, fix round 2: continuous sends yield to the gate. Sized against a
+-- typical step alone, the continuous sends ran 54 then 27 every window, so
+-- with 40-command steps every 3.125 windows the bucket regained 0.2 a window
+-- and any burst took seconds to drain (the re-review's probe: 16 real MPE
+-- notes, LFOs and a 2 s transition at thirty-seconds, 120 BPM, the queue at
+-- 78 and a hit 40 ms late; everything at once, the queue growing without
+-- bound, 58 ms; at 180 BPM, 1.36 s after 10 s and growing). Now nothing
+-- continuous goes while the gate's queue holds anything, nor draws the
+-- bucket below ENGINE_GATE.hit_floor: hits wait only when hits alone pass
+-- the refill
+-------------------------------------------------------------------------------
+
+local YIELD = {seconds = 10, thirty_second_120 = 60 / 120 / 8, thirty_second_180 = 60 / 180 / 8,
+  sixteenth_300 = 60 / 300 / 4}
+
+local function option_index(param_id, name)
+  for index, option in ipairs(params:lookup_param(param_id).options) do if option == name then return index end end
+  error("no option " .. name)
+end
+
+-- opts: lfo (deferrable values a 48 Hz tick), mpe (held extra notes, their
+-- expression moving every tick, through the notes' own flush), arp
+-- (voices 4-7, or every voice without mpe, shuffling a held four-note
+-- chord, each hit by every step), morph (swept every tick)
+local function yield_background(S, opts)
+  local ids, held = {}, {}
+  for v = 1, S.constants.NUM_VOICES do
+    for _, key in ipairs({"grain_size", "grain_density", "grain_pitch", "amp", "filter_freq", "pan"}) do
+      if params.lookup["v" .. v .. "_" .. key] then ids[#ids + 1] = "v" .. v .. "_" .. key end
+    end
+  end
+  local arp_voices = opts.arp and (opts.mpe and 4 or 1) or S.constants.NUM_VOICES + 1
+  for v = arp_voices, S.constants.NUM_VOICES do
+    params:set("v" .. v .. "_arp", option_index("v1_arp", "shuffle"))
+    for key = 0, 3 do
+      S.lib.notes.play(v, {owner = "midi", key = key, pitch = 60 + key, velocity = 0.5, park = true, set_own = function() end})
+    end
+  end
+  if opts.mpe then
+    S.lib.notes.set_pool(S.constants.NOTE_POOL.max)
+    for k = 1, opts.mpe do
+      local voice = (k - 1) % (arp_voices - 1) + 1
+      S.lib.notes.play(voice, {owner = "midi", key = 100 + k, pitch = 48 + k, velocity = 0.5, extra_only = true,
+        set_own = function() end})
+      held[#held + 1] = {voice = voice, slot = S.lib.notes.find(voice, "midi", 100 + k)}
+    end
+  end
+  local next_tick, phase, x, direction = 0, 0, 0, 1
+  return function(t)
+    if opts.morph then
+      x = x + direction * 0.004
+      if x >= 1 then x, direction = 1, -1 elseif x <= 0 then x, direction = 0, 1 end
+      params:set("morph", x)
+    end
+    while t >= next_tick do
+      next_tick = next_tick + 1 / LOAD.lfo_hz
+      phase = phase + 0.05
+      for index, note in ipairs(held) do
+        if note.slot then S.lib.notes.set_expression(note.voice, note.slot, {bend = 1 + 0.1 * math.sin(phase + index)}) end
+      end
+      if opts.lfo then
+        S.lib.engine_sync.deferrable(function()
+          for index, id in ipairs(ids) do
+            if index > opts.lfo then break end
+            local p = params:lookup_param(id)
+            local raw = 0.5 + 0.4 * math.sin(phase + index)
+            send_param_to_engine(id, p.controlspec and p.controlspec:map(raw) or raw)
+          end
+        end)
+      end
+    end
+  end, #held
+end
+
+local function arp_hook(S)
+  for _, record in ipairs(S.registry.voice_hit) do if record.name == "arp" then return record end end
+end
+
+-- Like run_load, every voice's arp hook hit at each step when arp, and per
+-- second the gate's longest queue, the slowest step's last hit (ms), the
+-- noteExpression sent and the arpeggiator's lists sent (intervalCount):
+-- {most, steps, queue, seconds = {{queue, wait, expression, lists}, ...}}
+local function yield_run(context, S, background, size, interval, seconds, on_start, arp)
+  local sent_at, lasts, per_second = {}, {}, {}
+  local most, steps, queue = 0, 0, 0
+  local scan_from = #context.engine_calls + 1
+  local t, next_step = 0, 0.3
+  local hook = arp and arp_hook(S)
+  if on_start then on_start() end
+  while t < seconds - 1e-9 do
+    if background then background(t) end
+    if t >= next_step then
+      next_step = next_step + interval
+      local last
+      for k = 1, size do
+        LOAD.marker = LOAD.marker + 1
+        last = LOAD.marker / 1e7
+        sent_at[last] = t
+        engine.retrigger((k - 1) % S.constants.NUM_VOICES, last)
+      end
+      lasts[last] = true
+      if hook then for v = 1, S.constants.NUM_VOICES do hook.hit(v) end end
+    end
+    context.clock.run_for(LOAD.tick); t = t + LOAD.tick
+    local second = math.min(math.floor(t - 1e-9) + 1, math.ceil(seconds))
+    local bucket = per_second[second] or {queue = 0, wait = 0, expression = 0, lists = 0}
+    per_second[second] = bucket
+    local waiting = S.lib.engine_gate.waiting()
+    bucket.queue, queue = math.max(bucket.queue, waiting), math.max(queue, waiting)
+    for index = scan_from, #context.engine_calls do
+      local call = context.engine_calls[index]
+      if call.name == "noteExpression" then bucket.expression = bucket.expression + 1 end
+      if call.name == "setGrainParam" and call.args[2] == "intervalCount" then bucket.lists = bucket.lists + 1 end
+      if call.name == "retrigger" and lasts[call.args[2]] then
+        local wait = (t - sent_at[call.args[2]]) * 1000
+        most, steps = math.max(most, wait), steps + 1
+        bucket.wait = math.max(bucket.wait, wait)
+        lasts[call.args[2]] = nil
+      end
+    end
+    scan_from = #context.engine_calls + 1
+  end
+  return {most = most, steps = steps, queue = queue, seconds = per_second}
+end
+
+-- Hits within one window and a tick, the gate's queue never past a
+-- window's refill, every second of the run
+local function assert_yields(S, result, label, before)
+  local gate = S.constants.ENGINE_GATE
+  local bound = gate.window_seconds * 1000 + 2
+  assert_true(result.steps >= 50, label .. ": steps measured: " .. result.steps)
+  for second, measured in ipairs(result.seconds) do
+    assert_true(measured.wait <= bound + 1e-6, string.format("%s: second %d: a step's last hit within %d ms: %.1f ms (%s)",
+      label, second, bound, measured.wait, before))
+    assert_true(measured.queue <= gate.refill_per_window, string.format(
+      "%s: second %d: the gate's queue within a window's refill (%d): %d (%s)", label, second, gate.refill_per_window,
+      measured.queue, before))
+  end
+end
+
+test("16 real MPE notes, LFOs and a 2 s transition, 40-hit steps at thirty-seconds, 120 BPM: hits within a window, the queue small, for 10 s (X22 round 2)", function()
+  local context, S = load_state(true)
+  local background, held = yield_background(S, {mpe = 16, lfo = 12})
+  assert_equal(held, 16, "16 notes held")
+  local result = yield_run(context, S, background, 40, YIELD.thirty_second_120, YIELD.seconds,
+    function() recall_scene(2, 2) end)
+  assert_yields(S, result, "MPE 16 + LFOs + 2 s transition", "before: the queue at 78, 40 ms, 7 s to recover")
+  cleanup()
+end)
+
+test("everything at once for 10 s: a 0.5 s transition, morph, 16 MPE notes, arp on voices 4-7, LFOs, 40-hit steps at thirty-seconds, 120 BPM (X22 round 2)", function()
+  local context, S = load_state(true)
+  local background = yield_background(S, {lfo = 42, mpe = 16, arp = true, morph = true})
+  local result = yield_run(context, S, background, 40, YIELD.thirty_second_120, YIELD.seconds,
+    function() recall_scene(2, 0.5) end, true)
+  assert_yields(S, result, "everything at 120 BPM", "before: the queue 17 to 107 in 10 s, 58 ms")
+  cleanup()
+end)
+
+test("everything at once at thirty-seconds, 180 BPM: hits (19.2 a window) under the refill go within a window (X22 round 2)", function()
+  local context, S = load_state(true)
+  local background = yield_background(S, {lfo = 42, mpe = 16, arp = true, morph = true})
+  local result = yield_run(context, S, background, 40, YIELD.thirty_second_180, YIELD.seconds,
+    function() recall_scene(2, 0.5) end, true)
+  assert_yields(S, result, "everything at 180 BPM", "before: 1.36 s after 10 s and growing")
+  cleanup()
+end)
+
+-- Who yields to whom among the continuous sends: the deferrable values
+-- (which wait in the budget, the newest winning) leave the senders that
+-- never wait at an LFO step (the notes' flush, the arpeggiator's lists)
+-- their room above the hit floor, ENGINE_BUDGET.step_room, so saturating
+-- LFOs never starve them (before: no list at all, the expression at half)
+-- (no scene recall here: a recalled scene's arp keys would switch the
+-- arpeggiators off at its end)
+test("saturating LFOs leave the notes' flush and the arpeggiator's lists their room: both arrive every second (X22 round 2)", function()
+  local context, S = load_state(false)
+  local background = yield_background(S, {lfo = 42, mpe = 16, arp = true})
+  local result = yield_run(context, S, background, 40, YIELD.thirty_second_120, YIELD.seconds, nil, true)
+  assert_yields(S, result, "saturating LFOs, MPE 16, arp", "hits")
+  local flush = S.lib.notes.NOTES.sends_per_step * LOAD.lfo_hz
+  for second = 2, #result.seconds do
+    local measured = result.seconds[second]
+    assert_true(measured.lists >= LOAD.lfo_hz / 4, string.format(
+      "second %d: the arpeggiator's lists arrive: %d", second, measured.lists))
+    assert_true(measured.expression >= flush / 4, string.format(
+      "second %d: the flush's expression arrives (a share of its 16 a step): %d of %d", second, measured.expression, flush))
+  end
+  cleanup()
+end)
+
+-- The true limit, pinned as what it is: hits alone above the refill
+-- (102 commands every sixteenth at 300 BPM, 2.5 windows: 40.8 a window
+-- against sclang's 40) wait, and the wait grows for as long as they last,
+-- with no continuous traffic at all. No budget can fix it; a change that
+-- claims to must change this test
+test("the documented limit: 102-command steps at sixteenths, 300 BPM, nothing continuous: hits above the refill wait and the wait grows (X22 round 2)", function()
+  local context, S = load_state(false)
+  local gate = S.constants.ENGINE_GATE
+  local per_window = 102 / (YIELD.sixteenth_300 / gate.window_seconds)
+  assert_true(per_window > gate.refill_per_window, "the hits alone pass the refill: " .. per_window .. " a window")
+  local result = yield_run(context, S, nil, 102, YIELD.sixteenth_300, YIELD.seconds)
+  local first, last = result.seconds[2].wait, result.seconds[#result.seconds].wait
+  assert_true(last > first + 100, string.format("the wait grows: %.1f ms in second 2, %.1f ms in the last", first, last))
+  -- 0.8 a window over: about 20 ms more each second (about 200 ms after
+  -- 10 s from an empty queue; the re-review's 484 ms began behind a recall)
+  assert_true(last > 150, string.format("the limit as documented (about 200 ms after 10 s): %.1f ms", last))
+  cleanup()
 end)
 
 end

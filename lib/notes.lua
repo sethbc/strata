@@ -1082,6 +1082,9 @@ return function(S)
     end
     flush.queue = waiting
     if messages > 0 then S.lib.engine_sync.count_continuous(messages) end
+    -- notes left due for lack of room (not for the step's 16): the
+    -- deferrable sends leave the flush its room (X22, fix round 2)
+    S.lib.engine_sync.step_short("notes", #waiting > 0 and room < NOTES.sends_per_step)
   end
 
   -- The flush ends (cleanup): nothing is due, nothing is sent after it

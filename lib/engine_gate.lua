@@ -263,6 +263,17 @@ return function(S)
   end
 
   function M.waiting() return waiting() end
+
+  -- What a continuous send may take of the allowance now (X22, fix round
+  -- 2: S.lib.engine_sync's budget asks before each continuous send): none
+  -- while anything waits, else what lies above ENGINE_GATE.hit_floor, kept
+  -- for hits; math.huge while the commands go unpaced (no gate, or the
+  -- harness's open burst)
+  function M.continuous_room()
+    if not gate.paced then return math.huge end
+    if waiting() > 0 then return 0 end
+    return math.max(0, room() - GATE.hit_floor)
+  end
   function M.repairs() return repairs end
   function M.paced() return gate.paced end
 
