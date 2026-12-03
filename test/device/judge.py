@@ -735,7 +735,8 @@ def setup_slot_length(out):
 
 def file_start(out):
     status, what = file_start_measurements(out)
-    issues = []
+    issues = ["%s %s: %s" % (key, probe, error) for key in ("initial", "moved")
+              for probe, error in ((out.get(key) or {}).get("errors") or {}).items()]
     for name, value in (out.get("cleanup") or {}).items():
         if value != "restored":
             issues.append("cleanup %s: %s" % (name, value))
