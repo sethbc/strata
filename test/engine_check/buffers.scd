@@ -425,7 +425,7 @@ var checkLoadSnapshotCleanup = { arg freeAtEnd;
 // /b_read are among the command's own messages.
 var checkMemoryScratch = {
     var tmpfs = "[ \"$(stat -f -c %T /dev/shm 2>/dev/null)\" = tmpfs ]".systemCmd == 0;
-    var uid = "id -u".unixCmdGetStdOut.stripWhiteSpace, other, folder, reads, mode, memory, snapshot, left;
+    var uid = "id -u".unixCmdGetStdOut.stripWhiteSpace, other, folder, reads, mode, memory, snapshot, left, measured;
     var readsOf = { arg target, slot, path;
         var bufnums = [target.buffersL[slot].bufnum, target.buffersR[slot].bufnum];
         h.wireUnits({ h.commandTo(target, \loadBuffer, slot, path, 0) }).flatten(1)
@@ -448,10 +448,26 @@ var checkMemoryScratch = {
         check.((folder == ("/dev/shm/strata-" ++ uid ++ "/")) and: { File.type(folder.withoutTrailingSlash) == \directory }
             and: { mode == "700" },
             "buffers: the engine's memory folder is /dev/shm/strata-<uid>/, a directory of its own, mode 700 (#1404; % mode %)".format(folder, mode));
+        // The 3.13 container's /dev/shm (64 MB) holds the JACK dummy
+        // server's segment (about 47 MB in use) and scsynth's 8 MB, so its
+        // measured room is under the 16 MB reserve: 0, and every load there
+        // takes the fallback. These checks' loads take under 200 KB, so
+        // there the folder gets a 1 MB budget for them (as much free space
+        // stays on the file system), and the next check's line says so
+        measured = other.areaState[\files][\memory] !? { arg state; state[\room] };
+        other.areaState[\files][\memory] !? { arg state;
+            if (folder.notNil and: { state[\room] < 1048576 }) {
+                measured = "% B measured, a 1 MB budget for these checks; /dev/shm: %".format(
+                    state[\room], "df -Pk /dev/shm | tail -n 1".unixCmdGetStdOut.stripWhiteSpace);
+                state[\room] = 1048576.0;
+                state[\budget] = 1048576.0;
+            };
+        };
         reads = readsOf.(other, 0, monoPath);
         check.(h.awaitLoad(0, other) and: { other.bufferFrames[0] == 4410 } and: { reads.size == 2 } and: { folder.notNil }
             and: { reads.every({ arg each; each.beginsWith(folder ? "") }) },
-            "buffers: a load's snapshot is staged in the memory folder while it has room (#1404; reads %)".format(reads));
+            "buffers: a load's snapshot is staged in the memory folder while it has room (#1404; reads %, room % (%), held %)".format(reads,
+                other.areaState[\files][\memory][\room], measured, other.areaState[\files][\memory][\held]));
         memory = other.areaState[\files][\memory];
         check.(waitFor.({ memory[\held] == 0 }) and: { snapshotFilesOf.(other).isEmpty },
             "buffers: a memory snapshot's files and room are released once its reads are done (#1404; held %, left %)".format(
