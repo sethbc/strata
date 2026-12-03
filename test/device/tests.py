@@ -2102,19 +2102,7 @@ class RecordingTiming(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             rig = rigmod.Rig("offline", folder)
             rig.write_json_atomic("expected.json", {"commit": "123"})
-            data = {"commit": "123", "model": "Raspberry Pi 4 Model B", "files": {}, "kind": "drums",
-                    "restored": True, "block_frames": 64,
-                    "trials": {"free": [1, 1, 1], "threshold": [1, 1, 8], "erased": [1, 1, 8]}}
-
-            def wav(name, samples):
-                path = rig.evidence_path("8/timing-" + "a"*32, name + ".wav")
-                timing.wavmeasure.write_wav(path, timing.RATE, [samples, samples])
-                data["files"][name] = {"path": os.path.relpath(path, folder), "sha256": timing.digest(path)}
-
-            rig.save_json("8", "record-drums-pi4", data)
-            for name, samples in (("source", source), ("free", source), ("threshold", source[cut:]),
-                                  ("erased", omitted[cut:])):
-                wav(name, samples)
+            data, _, _, wav = self.captured(rig, "8.5")
             self.assertEqual(timing.assess(rig, data, "8.5")[0], judge.PASSED)
             wav("threshold", omitted[cut:])
             self.assertEqual(timing.assess(rig, data, "8.5")[0], judge.FAILED)
@@ -2124,24 +2112,212 @@ class RecordingTiming(unittest.TestCase):
             wav("erased", source[cut:])
             self.assertEqual(timing.assess(rig, data, "8.5")[0], judge.NOT_YET)
 
-            data.update(kind="sync", trials={})
-            rig.save_json("8", "record-sync-pi4", data)
+            data, _, _, wav = self.captured(rig, "8.3")
             def pair(name, shift):
                 samples = [0.] * timing.RATE
                 for marker in timing.MARKERS:
                     samples[round((marker + shift) * timing.RATE)] = .5
                 wav(name, samples)
-
-            for name, q, shift in (("wrong", 1, timing.DISPLACE), ("beat", 1, 0), ("bar", 4, 0)):
-                data["trials"][name] = {"clock": "internal", "sync": 2 if q == 1 else 3,
-                                        "target": q, "arm_beat": .25, "beat_seconds": .5,
-                                        "shift": shift, "server_lead": .3, "source": 2, "threshold": 1}
-                pair(name, shift)
             self.assertIn("Link", timing.assess(rig, data, "8.3")[1])
             pair("bar", -.03)
             self.assertEqual(timing.assess(rig, data, "8.3")[0], judge.FAILED)
             pair("wrong", 0)
             self.assertEqual(timing.assess(rig, data, "8.3")[0], judge.NOT_YET)
+
+
+    def captured(self, rig, item, model="Raspberry Pi 4 Model B"):
+        """Independent saved files and ledger entries on an identified board."""
+        import uuid
+        timing = self.timing()
+        run_id = uuid.uuid4().hex
+        context = dict(capture=run_id, model=model, hardware=timing.hashlib.sha256(model.encode()).hexdigest(),
+                       engine_broken=None)
+        run = dict(context, commit="123", date="2026-12-03 12:00")
+        meta = dict(run, kind=timing.ITEMS[item], trials={}, files={}, restored=True, block_frames=64)
+        def save():
+            rig.save_json("8", "record-%s-%s" % (meta["kind"], timing.board(model)), meta, run=run)
+        def wav(name, data, right=None):
+            path = rig.evidence_path("8/timing-" + run_id, name + ".wav", run=run)
+            wm.write_wav(path, timing.RATE, [data, right if right is not None else data])
+            meta["files"][name] = {"path": os.path.relpath(path, rig.out), "sha256": timing.digest(path)}
+        if item == "8.3":
+            for name, q, shift in (("wrong", 1, timing.DISPLACE), ("beat", 1, 0), ("bar", 4, 0)):
+                duration = (q - .25) * .5
+                meta["trials"][name] = dict(clock="internal", sync=2 if q == 1 else 3, target=q,
+                    arm_beat=.25, beat_seconds=.5, arm_wall=10., target_beat=q, target_wall=10.+duration,
+                    target_beat_seconds=.5, shift=shift, server_lead=.12, source=2, threshold=1)
+                samples = [0.] * timing.RATE
+                for mark in timing.MARKERS:
+                    samples[round((mark+shift)*timing.RATE)] = .5
+                wav(name, samples)
+        else:
+            source = timing.drum_signal()
+            start = round(timing.HITS[0] * timing.RATE)
+            cut = start - 220
+            erased = source[:]
+            erased[start:start+timing.ATTACK] = [0] * timing.ATTACK
+            meta["trials"] = {"free": [1, 1, 1], "threshold": [1, 1, 8], "erased": [1, 1, 8]}
+            meta["input_xruns"] = dict.fromkeys(meta["trials"], 0)
+            for name, samples in (("source",source),("erased-source",erased),("free",source),("threshold",source[cut:]),("erased",erased[cut:])):
+                wav(name, samples)
+        save()
+        return meta, run, save, wav
+
+    def test_timing_checks_the_observed_boundary_even_when_both_arm_estimates_agree(self):
+        import rig as rigmod
+        timing = self.timing()
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline",folder)
+            meta, _, _, _ = self.captured(rig,"8.3")
+            meta["trials"]["bar"]["target_wall"] += .12
+            actual = timing.assess(rig,meta,"8.3")
+            self.assertEqual(actual[0], judge.NOT_YET)
+            self.assertIn("phase", actual[1])
+
+    def test_all_clock_fields_are_typed_and_finite(self):
+        import rig as rigmod
+        timing = self.timing()
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline",folder)
+            meta, _, _, _ = self.captured(rig,"8.3")
+            trial = meta["trials"]["bar"]
+            for field in ("beat_seconds","arm_beat","arm_wall","target_beat","target_wall","target_beat_seconds",
+                          "server_lead","target","shift","sync","threshold","source"):
+                value = trial[field]
+                for invalid in (True, float("inf"), float("nan"), "0", 10**400):
+                    with self.subTest(field=field, invalid=invalid):
+                        trial[field] = invalid
+                        self.assertNotIn("internal aligned", timing.assess(rig,meta,"8.3")[1])
+                trial[field] = value
+
+    def test_a_playback_xrun_cannot_be_charged_to_the_input_recorder(self):
+        import rig as rigmod
+        timing = self.timing()
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline", folder)
+            meta, _, _, _ = self.captured(rig, "8.5")
+            for key in ("free", "threshold", "erased"):
+                for value in (None,1):
+                    meta["input_xruns"][key] = value
+                    self.assertEqual(timing.assess(rig, meta, "8.5")[0], judge.NOT_YET)
+                meta["input_xruns"][key] = 0
+
+    def test_one_free_hit_cannot_excuse_damage_to_another_or_an_unresolved_channel(self):
+        import rig as rigmod
+        timing = self.timing()
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline",folder)
+            meta, _, _, wav = self.captured(rig,"8.5")
+            source = timing.drum_signal()
+            first, fourth = [round(timing.HITS[i]*timing.RATE) for i in (0,3)]
+            cut = first - 220
+            baseline, damaged = source[:], source[cut:]
+            baseline[fourth:fourth+21] = [0.]*21
+            damaged[220:240] = [0.]*20
+            wav("free",baseline)
+            wav("threshold",damaged)
+            self.assertNotEqual(timing.assess(rig,meta,"8.5")[0],judge.PASSED)
+            wav("free",source,[value/16000 for value in source])
+            wav("threshold",source[cut:],[value/16000 for value in source[cut:]])
+            self.assertNotEqual(timing.assess(rig,meta,"8.5")[0],judge.PASSED)
+
+    def test_a_capture_cannot_count_as_two_boards_or_lose_a_broken_graph(self):
+        import rig as rigmod
+        import rejudge
+        timing = self.timing()
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline",folder)
+            a, run, save, wav = self.captured(rig,"8.5")
+            def verdict():
+                rejudge.rejudge(rigmod.Rig("offline",folder), only=["8.5"])
+                return rig.read_json("verdicts.json",{})["8.5"]
+            rig.save_json("8","record-drums-cm3",dict(a, model="Compute Module 3"),run=run)
+            self.assertEqual(verdict()["verdict"],judge.NOT_YET)
+            b, _, _, _ = self.captured(rig,"8.5","Compute Module 3")
+            self.assertEqual(verdict()["verdict"],judge.NOT_YET)  # copied WAV bytes even with new paths
+            b["engine_broken"] = ["missing mix stage","startup/probe.json"]
+            broken = dict(rig.read_json("runs.json",{})["8/record-drums-cm3.json"],engine_broken=b["engine_broken"])
+            for record in b["files"].values():
+                ledger = rig.read_json("runs.json",{})
+                ledger[record["path"]].update(engine_broken=b["engine_broken"])
+                rig.write_json_atomic("runs.json",ledger)
+            rig.save_json("8","record-drums-cm3",b,run=broken)
+            v = verdict()
+            self.assertEqual(v["verdict"],judge.FAILED)
+            self.assertIn("missing mix stage",v["what"])
+
+    def test_a_late_engine_probe_survives_rejudge_only_for_the_captures_it_examined(self):
+        import rig as rigmod
+        import rejudge
+        timing = self.timing()
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline", folder)
+            self.captured(rig, "8.5")
+            def another_cm3(gain):
+                meta, _, save, wav = self.captured(rig, "8.5", "Compute Module 3")
+                signal = timing.drum_signal()
+                first = round(timing.HITS[0] * timing.RATE)
+                cut = first - 220
+                erased = signal[:]
+                erased[first:first+timing.ATTACK] = [0.] * timing.ATTACK
+                for name, wave in (("free",signal),("threshold",signal[cut:]),("erased",erased[cut:])):
+                    wav(name,[x*gain for x in wave])
+                save()
+            another_cm3(.8)
+            timing.judgments(rig,"8.5")
+            self.assertEqual(rig.read_json("verdicts.json",{})["8.5"]["verdict"], judge.PASSED)
+            rig.engine_broken = ("missing mix stage","startup/probe.json")
+            timing.judgments(rig,"8.5")
+            def fresh():
+                rejudge.rejudge(rigmod.Rig("offline",folder), only=["8.5"])
+                return rig.read_json("verdicts.json",{})["8.5"]
+            self.assertEqual(fresh()["verdict"], judge.FAILED)
+            self.assertIn("missing mix stage",fresh()["what"])
+            another_cm3(.7)
+            self.assertEqual(fresh()["verdict"], judge.PASSED)
+
+    def test_canceling_the_clock_prevents_a_delayed_recording_and_restores_the_slot(self):
+        import subprocess
+        timing = self.timing()
+        self.assertTrue(hasattr(timing,"SYNC_ARM") and hasattr(timing,"CANCEL_CLOCK"))
+        code = '''calls=0; beats=0.25; clock={get_beats=function() return beats end,get_beat_sec=function() return .5 end,
+        sync=function() coroutine.yield() end,run=function(f) task=coroutine.create(f); coroutine.resume(task); return 7 end,
+        cancel=function(id) assert(id==7) end}; util={time=function() return 0 end}; params={set=function() end};
+        function record_buffer() calls=calls+1 end; osc={send=function() end};
+        ''' + timing.SYNC_ARM % (2,1,timing.MARKERS[0],0) + '\n' + timing.CANCEL_CLOCK + '''
+        assert(coroutine.resume(task)); assert(calls==0)
+        '''
+        answer = subprocess.run(["lua","-"],input=code,text=True,capture_output=True,timeout=10)
+        self.assertEqual(answer.returncode,0,answer.stderr)
+
+    def test_marker_uses_the_clock_that_actually_woke_at_the_bar(self):
+        import subprocess
+        timing = self.timing()
+        chunk = timing.SYNC_ARM % (3, 4, timing.MARKERS[0], 0)
+        # The observation at the bar moves 120 ms from the arm-time prediction.
+        script = '''local b,w=0.25,10; local started,mark; params={set=function() end,string=function() return "internal" end,
+        get=function() return 1 end}; function record_buffer() started=w end; util={time=function() return w end}
+        clock={get_beats=function() return b end,get_beat_sec=function() return .5 end,sync=coroutine.yield,
+        run=function(f) task=coroutine.create(f); assert(coroutine.resume(task));return 1 end};
+        osc={send=function(_,_,args) mark=args[1] end}
+        ''' + chunk + '''
+        assert(coroutine.resume(task)); assert(started==10 and mark==nil)
+        b,w=4,11.995; assert(coroutine.resume(task)); assert(math.abs(mark-(w+.125))<1e-8)
+        '''
+        run = subprocess.run(["lua","-"],input=script,text=True,capture_output=True,timeout=10)
+        self.assertEqual(run.returncode,0,run.stderr)
+
+    def test_drums_leave_out_of_range_softcut_samples_alone_even_on_interrupt(self):
+        import inspect
+        import ast
+        timing = self.timing()
+        # The entire device path must leave the unrelated float sample storage alone.
+        # Catch the old lossy writer as well as future backup/restore mutations.
+        source = inspect.getsource(timing)
+        lua = "\n".join(n.value for n in ast.walk(ast.parse(source)) if isinstance(n,ast.Constant)
+                        and isinstance(n.value,str))
+        self.assertNotRegex(lua, r"softcut\.(buffer_|position|play|enable)")
+        self.assertTrue(hasattr(timing,"start_input"))
 
 
 class Technique6(unittest.TestCase):
