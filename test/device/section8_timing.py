@@ -7,15 +7,13 @@ import re
 import time
 import struct
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import judge
 import late
 import norns
 import section7
-import startup
-import technique3
 import wavmeasure
 
 RATE = 48000
@@ -56,7 +54,7 @@ def drum_signal():
     return samples
 
 
-def drum_errors(source, take, rate):
+def drum_errors(source, take, rate, gains=None):
     """Align each loud body, normalize its gain and compare the quiet attack
     sample for sample. 0 is an exact match, 1 a completely missing attack."""
     if rate != RATE or len(source) != LENGTH * rate or not take:
@@ -82,6 +80,8 @@ def drum_errors(source, take, rate):
         gain = take[actual] / source[expected]
         if gain <= 0:
             return None
+        if gains is not None:
+            gains.append(gain)
         a = expected - BODY_DELAY
         start = actual - BODY_DELAY
         residual = sum(((take[start + k] / gain if start + k >= 0 else 0) - source[a + k]) ** 2
@@ -119,18 +119,23 @@ def assess(rig, data, item):
         commit, unit = data["commit"], board(data["model"])
         if not commit or not unit or data["restored"] is not True or data["kind"] != ITEMS[item]:
             return judge.NOT_YET, data.get("error") or "missing device, run or restoration evidence"
-        if rig.run_of(manifest(item, unit))["commit"] != commit:
+        context = run_context(data)
+        if not re.fullmatch("[a-f0-9]{32}", data["capture"]) or not re.fullmatch("[a-f0-9]{64}", data["hardware"]):
+            raise ValueError("capture or hardware identity unavailable")
+        ledger = rig.read_json("runs.json", {})
+        if context != ledger.get(manifest(item, unit)):
             return judge.NOT_YET, "manifest and run ledger disagree"
 
-        folders = set()
+        broken = data["engine_broken"]
+        if broken is not None:
+            if not isinstance(broken, list) or len(broken) != 2 or not all(isinstance(x,str) and x for x in broken):
+                raise ValueError("incomplete engine probe")
+            return judge.FAILED, "engine broken during capture: %s (%s)" % tuple(broken)
 
         def channels(name):
             record = data["files"][name]
             relative = record["path"]
-            folders.add(os.path.dirname(relative))
-            if (len(folders) != 1 or os.path.basename(relative) != name + ".wav"
-                    or not re.fullmatch(r"8/timing-[a-f0-9]{32}/[a-z-]+\.wav", relative)
-                    or rig.run_of(relative)["commit"] != commit):
+            if relative != "8/timing-%s/%s.wav" % (data["capture"], name) or ledger.get(relative) != context:
                 raise ValueError("WAV provenance missing")
             path = os.path.join(rig.out, relative)
             if digest(path) != record["sha256"]:
@@ -148,13 +153,27 @@ def assess(rig, data, item):
                 raise ValueError("unread server block size")
             for name, quantum, shift in (("wrong", 1, DISPLACE), ("beat", 1, 0), ("bar", 4, 0)):
                 trial = data["trials"][name]
+                fields = ("sync", "threshold", "source", "beat_seconds", "arm_beat", "target", "shift",
+                          "server_lead", "arm_wall", "target_beat", "target_wall", "target_beat_seconds")
+                if any(type(trial[key]) not in (int, float) or not math.isfinite(trial[key]) for key in fields):
+                    raise ValueError("nonfinite or untyped clock reading for " + name)
                 if (trial["clock"] != "internal" or trial["sync"] != (2 if quantum == 1 else 3)
                         or not 0 < trial["beat_seconds"] or trial["shift"] != shift
                         or not 0.1 < trial["arm_beat"] % 4 < 0.5
                         or trial["target"] != (math.floor(trial["arm_beat"] / quantum) + 1) * quantum
                         or trial["server_lead"] <= 0 or trial["server_lead"] >= 4
+                        or any(type(trial[key]) is not int for key in ("source", "threshold", "sync"))
                         or trial["source"] != 2 or trial["threshold"] != 1):
                     raise ValueError("clock, source or marker schedule unread for " + name)
+                if (not 0 <= trial["arm_wall"] < 1000 or not 0 <= trial["target_wall"] < 1000
+                        or not 0 < trial["target_beat_seconds"] or not 0 < trial["beat_seconds"]):
+                    raise ValueError("clock readings outside their range")
+                elapsed = (trial["target_wall"] - trial["arm_wall"]) % 1000
+                predicted = (trial["target"] - trial["arm_beat"]) * trial["beat_seconds"]
+                wake_late = (trial["target_beat"] - trial["target"]) * trial["target_beat_seconds"]
+                if abs(wake_late) > period / RATE or abs(elapsed - wake_late - predicted) > period / RATE:
+                    return judge.NOT_YET, "%s phase moved or boundary wake was late: expected %.6f s, observed %.6f s" % (
+                        name, predicted, elapsed - wake_late)
                 values = [marker_offset(c, RATE) for c in channels(name)]
                 if None in values or values[0] != values[1]:
                     raise ValueError("no unique stereo marker pair in " + name)
@@ -167,12 +186,20 @@ def assess(rig, data, item):
                 return judge.FAILED, text
             return judge.NOT_YET, text + "; internal aligned within one scheduling block; Link needs a second peer"
 
-        source, free, triggered, erased = [channels(name) for name in ("source", "free", "threshold", "erased")]
+        xruns = data["input_xruns"]
+        if any(type(xruns.get(key)) is not int or xruns[key] != 0 for key in ("free", "threshold", "erased")):
+            raise ValueError("JACK input generator xruns during playback: %s" % xruns)
+        source, free, triggered, erased, erased_source = [channels(name) for name in
+                                                          ("source", "free", "threshold", "erased", "erased-source")]
         if data["trials"] != {"free": [1, 1, 1], "threshold": [1, 1, 8], "erased": [1, 1, 8]}:
             raise ValueError("input, sync or -12 dB threshold readback unavailable")
         template = drum_signal()
         all_errors = []
-        for raw, baseline, armed, broken in zip(source, free, triggered, erased):
+        for raw, baseline, armed, broken, negative_raw in zip(source, free, triggered, erased, erased_source):
+            start = round(HITS[0] * RATE)
+            if (negative_raw[:start] != raw[:start] or negative_raw[start+ATTACK:] != raw[start+ATTACK:]
+                    or len(negative_raw) != len(raw) or any(negative_raw[start:start+ATTACK])):
+                raise ValueError("negative source differs outside the removed attack")
             # The loud body that opens the threshold gate must be within
             # the 10 ms pre-roll plus the 4 ms body delay and a server block.
             block = data["block_frames"]
@@ -184,31 +211,40 @@ def assess(rig, data, item):
                     raise ValueError("no threshold-triggered start at the first body")
             if max(abs(x - y) for x, y in zip(template, raw)) > 2/32768 or len(raw) != len(template):
                 raise ValueError("drum source differs from the proof signal")
-            reference = drum_errors(raw, baseline, RATE)
-            actual = drum_errors(raw, armed, RATE)
-            negative = drum_errors(raw, broken, RATE)
+            baseline_gains, armed_gains, broken_gains = [], [], []
+            reference = drum_errors(raw, baseline, RATE, baseline_gains)
+            actual = drum_errors(raw, armed, RATE, armed_gains)
+            negative = drum_errors(raw, broken, RATE, broken_gains)
             if reference is None or actual is None or negative is None:
                 raise ValueError("cannot match all four drum bodies")
-            # The rig's free take sets the error floor for this path. A full
-            # erasure has unit error. Refuse a reference unable to distinguish it.
-            floor = max(reference) + 2 / (32768 * max(raw[:round(HITS[0] * RATE) + ATTACK]))
-            if floor >= .5:
-                raise ValueError("free take cannot distinguish an intact attack from an erased one")
-            if abs(negative[0] - 1) > floor or any(error > floor for error in negative[1:]):
+            # At each hit, quantizing the original and the scaled copy adds
+            # at most one PCM16 step each. Scale the bound by the observed
+            # body gain and the RMS of that hit's relatively quiet attack.
+            floors = []
+            for i, hit in enumerate(HITS):
+                start = round(hit * RATE)
+                rms = math.sqrt(sum(v*v for v in raw[start:start+ATTACK]) / ATTACK)
+                min_gain = min(baseline_gains[i], armed_gains[i], broken_gains[i])
+                quantization = (1 + 1/min_gain) * 2 / (32768 * rms)
+                if quantization + reference[i] >= .5 or reference[i] > quantization:
+                    raise ValueError("free hit %d has insufficient fidelity on channel %d" % (i+1, len(all_errors)+1))
+                floors.append(reference[i] + quantization)
+            if abs(negative[0] - 1) > floors[0] or any(err > limit for err, limit in zip(negative[1:], floors[1:])):
                 raise ValueError("erased control did not isolate the first attack")
-            all_errors.append((actual, floor))
-        text = "four gain-normalized attack errors (1 = omitted), and free-take bounds: %s" % all_errors
-        if any(abs(error - 1) <= floor for errors, floor in all_errors for error in errors):
+            all_errors.append((actual, floors))
+        text = "four gain-normalized attack errors (1 for omission), and per-hit free-take bounds: %s" % all_errors
+        if any(abs(error-1) <= limit for errors, bounds in all_errors for error, limit in zip(errors, bounds)):
             return judge.FAILED, text
-        if any(error > floor for errors, floor in all_errors for error in errors):
-            return judge.NOT_YET, text + "; the difference exceeds the measured path error"
+        if any(error > limit for errors, bounds in all_errors for error, limit in zip(errors, bounds)):
+            return judge.NOT_YET, text + "; the difference exceeds the corresponding control"
         return judge.PASSED, text
-    except (KeyError, OSError, ValueError, IndexError, TypeError, ZeroDivisionError, struct.error) as error:
+    except (KeyError, OSError, ValueError, IndexError, TypeError, ArithmeticError, struct.error) as error:
         return judge.NOT_YET, "measurement incomplete: %s" % error
 
 
 def judgments(rig, item):
     parts, files, commits = [], [], set()
+    measured = []
     for unit in BOARDS:
         path = manifest(item, unit)
         data = rig.read_json(path, None)
@@ -219,14 +255,36 @@ def judgments(rig, item):
         commits.add(rig.run_of(path)["commit"])
         verdict, text = assess(rig, data, item) if isinstance(data, dict) and board(data.get("model")) == unit else (
             judge.NOT_YET, "model does not match the board")
+        if isinstance(data, dict) and isinstance(data.get("files"), dict):
+            for record in data["files"].values():
+                relative = record.get("path") if isinstance(record, dict) else None
+                if isinstance(relative, str) and re.fullmatch(r"8/timing-[a-f0-9]{32}/[a-z-]+\.wav", relative):
+                    files.append(relative)
+        if verdict == judge.PASSED:
+            measured.append(data)
         parts.append((verdict, unit + " " + text))
     verdicts = [verdict for verdict, _ in parts]
     verdict = (judge.FAILED if judge.FAILED in verdicts else
                judge.PASSED if verdicts == [judge.PASSED] * 2 and len(commits) == 1 else judge.NOT_YET)
     text = "; ".join(text for _, text in parts)
+    if len(measured) == 2:
+        a, b = measured
+        def captured_wavs(data):
+            return {record["sha256"] for name, record in data["files"].items() if name in ("free", "threshold", "erased")}
+        if a["capture"] == b["capture"] or a["hardware"] == b["hardware"] or captured_wavs(a) & captured_wavs(b):
+            verdict = judge.NOT_YET
+            text += "; board measurements share a capture, hardware identity or measured WAV"
     if len(commits) > 1:
         text += "; board readings come from different builds"
-    rig.verdict(item, verdict, text, evidence=", ".join(files), judged_from=files)
+    evidence = ", ".join(sorted(files))
+    previous = rig.read_json("verdicts.json", {}).get(item, {})
+    kept = {}
+    # A graph probe can arrive after the WAVs. Its verdict names all the
+    # unique captures it examined; a replacement capture gets its own probe.
+    if any(path.endswith(".wav") for path in files) and previous.get("evidence") == evidence:
+        if previous.get("engine_broken"):
+            kept["engine_broken"] = previous["engine_broken"]
+    rig.verdict(item, verdict, text, evidence=evidence, judged_from=files, kept=kept)
 
 
 # The marker is an independent, timestamped synth, placed just after the
@@ -253,13 +311,17 @@ def run_lua(rig, text, marker):
     return lines[-1][len(marker):].strip()
 
 
-def fetch_take(rig, folder, name):
+def run_context(data):
+    return {key: data[key] for key in ("commit", "date", "capture", "model", "hardware", "engine_broken")}
+
+
+def fetch_take(rig, out, folder, name):
     # The replace take writes its scratch WAV atomically. The old path was
     # removed before arming, so a timeout can never fetch the preceding take.
     for _ in range(60):
         if (rig.device.ssh("test -s " + SCRATCH_WAV, check=False)[0] == 0 and
                 rig.device.lua_value(late.STATE).startswith("false loaded ")):
-            dest = rig.evidence_path(folder, name + ".wav")
+            dest = rig.evidence_path(folder, name + ".wav", run=run_context(out))
             rig.device.fetch(SCRATCH_WAV, dest)
             return {"path": os.path.relpath(dest, rig.out), "sha256": digest(dest)}
         time.sleep(.25)
@@ -278,103 +340,92 @@ def sync_capture(rig, out, folder, stack):
     stack.callback(rig.device.sc, MARK_OFF, wait=3, until="rig-marker-off")
     if "rig-marker-ready" not in rig.device.sc(MARK_ON, wait=5, until="rig-marker-ready"):
         raise norns.RigError("marker setup unread")
-    if rig.device.lua_value('params:string("clock_source"):lower()') != "internal":
-        raise norns.RigError("internal clock required")
+    stack.callback(run_lua, rig, CANCEL_CLOCK, "rig-sync-canceled")
+    run_lua(rig, CANCEL_CLOCK, "rig-sync-canceled")
     for name, quantum, shift in (("wrong", 1, DISPLACE), ("beat", 1, 0), ("bar", 4, 0)):
         clear_slot(rig)
         rig.device.sc('~rig8lead=nil; "rig-lead-clear".postln', wait=3, until="rig-lead-clear")
-        # At beat .25 of the bar, next beat and next bar are distinct.
-        # The physical clock observation and marker precede record_buffer.
-        chunk = '''params:set("record_source",2); params:set("record_beats",2); params:set("record_sync",%d);
-          params:set("record_threshold",1); clock.run(function() clock.sync(4,0.25);
-          local b=clock.get_beats(); local w=util.time() %% 1000; local s=clock.get_beat_sec();
-          local q=%d; local target=(math.floor(b/q)+1)*q;
-          osc.send({"127.0.0.1",57120},"/rig/8/marker",{(w+(target-b)*s+%f+%f) %% 1000});
-          record_buffer(8); print("rig-sync8 "..table.concat({params:string("clock_source"):lower(),
-          params:get("record_sync"),b,s,target,params:get("record_source"),params:get("record_threshold")}," ")) end)'''
-        fields = run_lua(rig, chunk % (2 if quantum == 1 else 3, quantum, MARKERS[0], shift), "rig-sync8").split()
-        out["files"][name] = fetch_take(rig, folder, name)
+        fields = run_lua(rig, SYNC_ARM % (2 if quantum == 1 else 3, quantum, MARKERS[0], shift), "rig-sync8").split()
+        out["files"][name] = fetch_take(rig, out, folder, name)
         out["trials"][name] = dict(clock=fields[0], sync=int(fields[1]), arm_beat=float(fields[2]),
                                    beat_seconds=float(fields[3]), target=float(fields[4]), source=int(fields[5]),
-                                   threshold=int(fields[6]), shift=shift, server_lead=float(rig.device.sc_value("~rig8lead")))
+                                   threshold=int(fields[6]), arm_wall=float(fields[7]), target_beat=float(fields[8]),
+                                   target_wall=float(fields[9]), target_beat_seconds=float(fields[10]),
+                                   shift=shift, server_lead=float(rig.device.sc_value("~rig8lead")))
 
 
-def softcut_snapshot(rig, remote):
-    """Wait until softcut's asynchronous writer closes this two-second WAV."""
-    run_lua(rig, 'softcut.buffer_write_stereo("%s/%s",90,2); print("rig-softcut-snapshot")'
-            % (norns.home(), remote), "rig-softcut-snapshot")
-    for _ in range(40):
-        status, frames = rig.device.ssh("soxi -s " + remote, check=False)
-        if status == 0 and frames.strip() == str(RATE * LENGTH):
-            # A lossless sample hash: the WAV header may carry different dates.
-            return rig.device.ssh("sox -D %s -t raw -e signed-integer -b 24 - | sha256sum" % remote).split()[0]
-        time.sleep(.25)
-    raise norns.RigError("softcut region backup incomplete: " + remote)
+CANCEL_CLOCK = '''local t=rig8_clock; rig8_clock=nil;
+if t and t.id then clock.cancel(t.id) end; print("rig-sync-canceled")'''
+SYNC_ARM = '''params:set("record_source",2); params:set("record_beats",2); params:set("record_sync",%d);
+params:set("record_threshold",1); local t={}; rig8_clock=t; t.id=clock.run(function()
+  clock.sync(4,0.25); if rig8_clock~=t then return end
+  local b=clock.get_beats(); local w=util.time() %% 1000; local s=clock.get_beat_sec(); local q=%d;
+  local target=(math.floor(b/q)+1)*q; record_buffer(8)
+  clock.sync(q); if rig8_clock~=t then return end
+  local now=clock.get_beats(); local wall=util.time() %% 1000; local sec=clock.get_beat_sec()
+  osc.send({"127.0.0.1",57120},"/rig/8/marker",{(wall+(target-now)*sec+%f+%f) %% 1000});
+  rig8_clock=nil; print("rig-sync8 "..table.concat({params:string("clock_source"):lower(),
+  params:get("record_sync"),b,s,target,params:get("record_source"),params:get("record_threshold"),
+  w,now,wall,sec}," ")) end)'''
 
 
-def restore_softcut(rig, backup, expected, level):
-    stopped = ("softcut.play(5,0); softcut.play(6,0); softcut.enable(5,0); softcut.enable(6,0); "
-               "params:set(\"softcut_level\",%s); " % technique3.lua_level(level))
-    run_lua(rig, stopped + 'softcut.buffer_read_stereo("%s/%s",0,90,2); print("rig-drum-off")'
-            % (norns.home(), backup), "rig-drum-off")
-    check = backup.replace(".wav", "-check.wav")
+@contextmanager
+def start_input(rig, source):
+    """A finite JACK client owns its input ports and samples. Cancellation
+    closes its ports even if the host disappears. No shared buffer is used."""
+    name = "strata8-" + uuid.uuid4().hex[:16]
+    remote = norns.RIG_AUDIO + "/" + name
+    rig.device.ssh("mkdir " + remote)
     try:
-        if softcut_snapshot(rig, check) != expected:
-            raise norns.RigError("softcut region did not restore; original kept at " + backup)
+        rig.device.send(str(Path(__file__).with_name("record_timing_input.py")), remote + "/play.py")
+        rig.device.send(source, remote + "/source.wav")
+        rig.device.ssh("(cd %s && timeout 16 python3 -u play.py source.wav %s . >port 2>log; echo $? >done) "
+                       "</dev/null >/dev/null 2>&1 &" % (remote, name))
+        result = rig.device.ssh("cd %s && for i in $(seq 1 60); do test -s port && break; "
+                                "test -f done && break; sleep .1; done; cat port || cat log" % remote)
+        if not result.strip().isdigit():
+            raise norns.RigError("JACK input did not start: " + result)
+        playback = {"port": int(result)}
+        yield playback
+        result = rig.device.ssh("cd %s && for i in $(seq 1 40); do test -s done && break; sleep .1; done; "
+                                "cat done; cat log" % remote)
+        if result.splitlines()[:1] != ["0"]:
+            raise norns.RigError("JACK input playback incomplete: " + result)
+        counts = re.findall(r"^rig-input-xruns (\d+)$", result, re.M)
+        if len(counts) != 1:
+            raise norns.RigError("JACK playback xrun count missing")
+        playback["xruns"] = int(counts[0])
     finally:
-        rig.device.ssh("rm -f -- " + check)
-    rig.device.ssh("rm -f -- " + backup)
+        # A canceled or expired process cannot modify a shared buffer. Keep
+        # its cancellation file until its bounded process has closed its ports.
+        rig.device.ssh("cd %s || exit 1; touch cancel && for i in $(seq 1 170); do test -s done && break; sleep .1; done; "
+                       "rm -f -- source.wav play.py port log done cancel; cd .. && rmdir %s" % (remote, name))
 
 
 def drums_capture(rig, out, folder, stack):
-    # Use seconds 90-92 of each softcut buffer. Strata's tape owns at most
-    # the first 60 seconds. Avoid technique3.play/stop's whole-buffer clear.
-    path = rig.evidence_path(folder, "source.wav")
     samples = drum_signal()
+    path = rig.evidence_path(folder, "source.wav", run=run_context(out))
     wavmeasure.write_wav(path, RATE, [samples, samples])
     out["files"]["source"] = {"path": os.path.relpath(path, rig.out), "sha256": digest(path)}
-    remote = norns.RIG_AUDIO + "/record-timing-drums.wav"
-    rig.device.send(path, remote)
-    stack.callback(rig.device.ssh, "rm -f -- " + remote)
-    level = rig.device.lua_value('params:get("softcut_level")')
-    stop = "softcut.play(5,0); softcut.play(6,0);"
-    backup = "%s/%s-softcut.wav" % (norns.RIG_AUDIO, os.path.basename(folder))
-    previous = softcut_snapshot(rig, backup)
-    stack.callback(restore_softcut, rig, backup, previous, level)
-    connections = startup.jack_connections(rig.device.ssh("jack_lsp -c"))
-    for a, b in technique3.PORTS:
-        if (a, b) not in connections and (b, a) not in connections:
-            rig.device.ssh("jack_connect %s %s" % (a, b))
-            stack.callback(rig.device.ssh, "jack_disconnect %s %s" % (a, b))
-    setup = ['params:set("softcut_level",-math.huge);']
-    for ch, voice in enumerate(technique3.VOICES, 1):
-        for op, value in (("enable", 1), ("play", 0), ("rec", 0), ("buffer", ch), ("pan", -1 if ch == 1 else 1),
-                          ("level", 1), ("rate", 1), ("fade_time", .005), ("loop", 0), ("loop_start", 90),
-                          ("loop_end", 92), ("position", 90)):
-            setup.append("softcut.%s(%d,%s);" % (op, voice, value))
-    run_lua(rig, "".join(setup) + 'print("rig-drum-ready")', "rig-drum-ready")
     out["block_frames"] = int(rig.device.sc_value("Crone.server.options.blockSize"))
+    out["input_xruns"] = {}
     for name, threshold in (("free", 1), ("threshold", 8), ("erased", 8)):
         clear_slot(rig)
         if name == "erased":
             start = round(HITS[0] * RATE)
             samples[start:start + ATTACK] = [0.] * ATTACK
-            negative = rig.evidence_path(folder, "erased-source.wav")
-            wavmeasure.write_wav(negative, RATE, [samples, samples])
-            rig.device.send(negative, remote)
-        run_lua(rig, stop + 'softcut.buffer_read_stereo("%s/%s",0,90,2); print("rig-drum-load")'
-                % (norns.home(), remote), "rig-drum-load")
-        time.sleep(1)
-        # Start playback and arm together; the file has 650 ms of silence.
-        fields = run_lua(rig, stop + '''params:set("record_duration",2); params:set("record_source",1);
-          params:set("record_threshold",%d); params:set("record_sync",1);
-          softcut.position(5,90); softcut.position(6,90); record_buffer(8);
-          softcut.play(5,1); softcut.play(6,1); clock.run(function() clock.sleep(2);
-          softcut.play(5,0); softcut.play(6,0) end); print("rig-drum-take "..table.concat({
-          params:get("record_source"), params:get("record_sync"), params:get("record_threshold")}," "))''' % threshold,
-                         "rig-drum-take")
-        out["trials"][name] = list(map(int, fields.split()))
-        out["files"][name] = fetch_take(rig, folder, name)
+            path = rig.evidence_path(folder, "erased-source.wav", run=run_context(out))
+            wavmeasure.write_wav(path, RATE, [samples, samples])
+            out["files"]["erased-source"] = {"path": os.path.relpath(path, rig.out), "sha256": digest(path)}
+        with start_input(rig, path) as playback:
+            fields = run_lua(rig, '''params:set("record_duration",2); params:set("record_source",1);
+              params:set("record_threshold",%d); params:set("record_sync",1); record_buffer(8);
+              osc.send({"127.0.0.1",%d},"/rig/8/play",{}); print("rig-drum-take "..table.concat({
+              params:get("record_source"),params:get("record_sync"),params:get("record_threshold")}," "))'''
+                             % (threshold, playback["port"]), "rig-drum-take")
+            out["trials"][name] = list(map(int, fields.split()))
+            out["files"][name] = fetch_take(rig, out, folder, name)
+        out["input_xruns"][name] = playback["xruns"]
 
 
 def record_timing(rig, which="all"):
@@ -388,9 +439,14 @@ def record_timing(rig, which="all"):
     for item, kind in ITEMS.items():
         if which not in ("all", kind):
             continue
-        out = {"model": model, "kind": kind, "commit": rig.this_run()["commit"], "files": {}, "trials": {},
-               "restored": False}
-        folder = "8/timing-" + uuid.uuid4().hex
+        run = rig.this_run()
+        serial = rig.device.ssh("tr -d '\\0' </proc/device-tree/serial-number").strip()
+        if not re.fullmatch(r"[0-9a-fA-F]{8,32}", serial) or not int(serial, 16):
+            raise norns.RigError("hardware serial unavailable")
+        out = dict(run, model=model, kind=kind, files={}, trials={}, restored=False, capture=uuid.uuid4().hex,
+                   hardware=hashlib.sha256(serial.lower().encode()).hexdigest(),
+                   engine_broken=list(rig.engine_broken) if rig.engine_broken else None)
+        folder = "8/timing-" + out["capture"]
         try:
             if kind == "sync" and rig.device.lua_value('params:string("clock_source"):lower()') != "internal":
                 raise norns.RigError("8.3 needs the internal clock; Link has no measured second peer")
@@ -411,7 +467,7 @@ def record_timing(rig, which="all"):
             out["error"] = str(error)
             incomplete.append("%s %s" % (item, error))
         finally:
-            rig.save_json("8", Path(manifest(item, unit)).stem, out)
+            rig.save_json("8", Path(manifest(item, unit)).stem, out, run=run_context(out))
             judgments(rig, item)
     if incomplete:
         raise norns.RigError("; ".join(incomplete))
