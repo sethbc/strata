@@ -1588,6 +1588,7 @@ LATE_MODES = ("wrap", "one shot")
 # Multiples of the grain cadence keep the held reader's tone identifiable.
 LATE_TONES_HZ = (400, 700, 1100, 1500)
 LATE_TONE_SLACK_HZ = 25
+LATE_HELD_WINDOW_MS = 50  # five grains at the 100 Hz control cadence
 
 
 def late_number(value):
@@ -1663,6 +1664,18 @@ def late_reader_measure(trial):
         problems.append("Lua's pass had moved before it could scan")
     if audio["before_db"] >= LATE_SILENT_DB:
         problems.append("the pre-roll was audible")
+    if held:
+        rate, windows = audio.get("sample_rate_hz"), audio.get("window_levels_db")
+        if type(rate) is not int or rate < 44100 or not isinstance(windows, list):
+            return "missing held-reader audio window coverage", None
+        width = int(rate * LATE_HELD_WINDOW_MS / 1000)
+        span = round(marks[-1] * rate) + rate // 10 - round(marks[1] * rate)
+        expected_windows = (span + width - 1) // width
+        if expected_windows < 1 or len(windows) != expected_windows or not all(late_number(db) for db in windows):
+            return "incomplete held-reader audio window coverage", None
+        quietest = min(windows)
+        if quietest < LATE_SILENT_DB:
+            problems.append("the held reader had a quiet %d ms window (%.1f dB)" % (LATE_HELD_WINDOW_MS, quietest))
     observations = zip(LATE_SAMPLE_S, lua["samples"], engine["samples"], audio["samples"], frequencies)
     for i, (target, lrow, erow, arow, hz) in enumerate(observations, 1):
         li, lt, phase, finished, seconds = lrow
