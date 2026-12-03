@@ -387,13 +387,23 @@ return {
   -- window_tolerance: a window is floor(time / window_seconds +
   -- window_tolerance), the gate's and the budget's alike, so a clock that
   -- wakes at a window's start (a float hair before it) is in it
-  ENGINE_GATE = {window_seconds = 0.02, commands_per_window = 100, hit_room = 70, window_tolerance = 1e-6, checks = true, check_seconds = 1, reply_seconds = 0.5,
+  -- refill_per_window (#1391's device run): the gate is a token bucket. A
+  -- burst of commands_per_window goes at once, then refill_per_window a
+  -- window: 2000 a second, under the 2200 to 2900 sclang served on the
+  -- device (a tenth below the slowest), where the fixed 100 a window passed
+  -- 5000 a second. While sclang serves at least the refill, the socket
+  -- never holds more than the burst and a window's refill (140 datagrams
+  -- and the server's few replies) against its 210. refill_hit_room: what
+  -- the refill keeps past the budget's sends a window, sustained
+  -- (refill_per_window - ENGINE_BUDGET.messages_per_window)
+  ENGINE_GATE = {window_seconds = 0.02, commands_per_window = 100, refill_per_window = 40, refill_hit_room = 10,
+    hit_room = 70, window_tolerance = 1e-6, checks = true, check_seconds = 1, reply_seconds = 0.5,
     check_retries = 2, repairs_per_check = 2, give_up = 3, count_modulus = 2 ^ 24,
     -- a check's number runs 1..check_numbers (the engine's
     -- commandCheckNumbers, a docs test): it fits the answer's float32
     check_numbers = 127,
     -- one console line when this many commands wait: the newest then lands
-    -- queue_warning / commands_per_window windows late (200 ms at 1000)
+    -- queue_warning / refill_per_window windows late (500 ms at 1000)
     queue_warning = 1000,
     voice_commands = {"voiceOn", "voiceOff", "retrigger", "setVoiceParam", "setGrainParam", "setGrainSource",
       "setVoiceType", "setModSource", "setModAmpAmt", "setModFreqAmt", "setModSpeed", "setFastOffset", "noteOn",

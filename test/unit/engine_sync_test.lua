@@ -1209,9 +1209,11 @@ end)
 -- continuous value written beside it waits in the budget. Since #1391 every
 -- command goes through the engine gate: the switch waits there behind
 -- what was sent before it, whole and in recall order, and lands within
--- the gate's bound: one window_seconds per commands_per_window commands
+-- the gate's bound: one window_seconds per refill_per_window commands
 -- waiting ahead of it and in it (here 250 commands sent straight to the
--- engine fill the gate's next windows)
+-- engine fill the gate's next windows). Re-pinned for the token bucket
+-- (#1391's device run): what waits drains at the refill, 40 a window,
+-- where it drained at commands_per_window
 test("a morph crossing at a full window: its discrete switch goes through the gate in order, uncounted, within the bound; its continuous value waits (#649, #1391)", function()
   local context = load_strata({paced_engine = true}); finish_startup(context)
   local S = local_value("S")
@@ -1240,7 +1242,7 @@ test("a morph crossing at a full window: its discrete switch goes through the ga
   local gate = S.constants.ENGINE_GATE
   local behind = S.lib.engine_gate.waiting()
   assert_true(behind > 0, "the switch waits in the gate behind what was sent before it")
-  local bound = math.ceil(behind / gate.commands_per_window + 1) * gate.window_seconds
+  local bound = math.ceil(behind / gate.refill_per_window + 1) * gate.window_seconds
   context.clock.run_for(bound)
   assert_equal(S.lib.engine_gate.waiting(), 0, "all of it landed within the bound")
   local function index_of(name, second)
