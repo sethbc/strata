@@ -398,6 +398,27 @@ var checkBadStage = {
         and: { bad.every({ arg each; each == 0 }) } and: { level > 0.02 },
         "mix: a stage whose filter goes bad is replaced in place, plays again and lets nothing bad out (node % -> %, bad seen %, level after %)".format(
             oldId, stageOf.(voice).nodeID, bad, level));
+    // A bad bank can stay bad for every sample. Drop the first edge at
+    // sclang, then leave the node and controls alone until sound returns.
+    {
+        var dispatcher = OSCFunc.defaultDispatcher, dropped = 0, repeats = 0, filter, restored;
+        oldId = stageOf.(voice).nodeID;
+        filter = { arg msg, time, addr, port;
+            if ((addr == server.addr) and: { msg[0] == '/strataVoiceMixBad' and: { msg[1] == oldId } }) {
+                if (dropped == 0) { dropped = 1 } { repeats = repeats + 1; dispatcher.value(msg, time, addr, port) };
+            } { dispatcher.value(msg, time, addr, port) };
+        };
+        thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+        protect {
+            stageOf.(voice).set(\filterMix, 0/0);
+            restored = h.waitFor({ stageOf.(voice).nodeID != oldId }, 2);
+        } { thisProcess.replaceOSCRecvFunc(filter, dispatcher) };
+        level = h.measure(peakProbe, peakBus, 0.4)[0];
+        check.(restored and: { dropped == 1 } and: { repeats == 1 } and: { level > 0.02 }
+            and: { h.synthTree(mixGroup).count({ arg node; node.def == \strataVoiceMix }) == 1 },
+            "mix: after the first bad-bank reply is lost the same sustained fault reports again and the one replacement plays (#1493; dropped %, repeats %, peak %)".format(dropped, repeats, level));
+        if (restored.not) { engine.areaCall(\replaceBadVoiceMix, oldId, voice); h.awaitSync };
+    }.value;
     // a denormal alone never replaces it (input and, by the graph, the raw filter outputs)
     oldId = stageOf.(voice).nodeID;
     denormal = Synth(\strataCheckDenormal, [\out, engine.voicePathBus(voice, 0)], engine.processGroup, \addToHead);

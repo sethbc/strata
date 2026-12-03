@@ -163,12 +163,16 @@
             // voiceGate 1 fold both lines to 3.3's)
             var other = filtered.drop(2) * this.voiceLevel(c[\amp], modSig + c[\ampOffset], accent);
             var sig = ((filtered.keep(2) * this.voiceLevel(1, c[\ampOffset], 0)) + other) * c[\voiceGate];
-            SendReply.ar(bad, '/strataVoiceMixBad', voice);
+            // Report the first bad sample and retry once a second while it
+            // persists, even when the first notification was lost (#1493).
+            SendReply.ar(Trig1.ar(bad, SampleDur.ir) + (bad * Impulse.ar(this.mixBadRetryHz)), '/strataVoiceMixBad', voice);
             this.voiceOutput(sig, c[\out], c[\dry], c[\delaySend], c[\reverbSend]);
             Out.ar(c[\mirrorOut], other);
             Out.ar(c[\tapOut], sig);
         }).add;
     }
+
+    mixBadRetryHz { ^1 }
 
     // The seven mix groups, at the tail of processGroup in voice order (the
     // first mod synth moves its group next to it), a stage at each group's
