@@ -480,6 +480,21 @@ var checkMemoryScratch = {
         reads = readsOf.(other, 2, monoPath);
         check.(h.awaitLoad(2, other) and: { reads.notEmpty } and: { reads.every({ arg each; each.beginsWith(folder ? "") }) },
             "buffers: the next load the memory folder has room for stages there again (#1404; reads %)".format(reads));
+        // half of MemAvailable caps every claim, read at the claim (the
+        // start's read came while scsynth still zeroed the slots): a
+        // meminfo with 1 kB available stages the next load (25 KB) on storage
+        {
+            var meminfo = scratchRoot +/+ "meminfo-low", saved = Engine_Strata.meminfoPath;
+            File.use(meminfo, "w", { arg f; f.write("MemTotal:        1000000 kB\nMemFree:            1 kB\nMemAvailable:       1 kB\n") });
+            protect {
+                Engine_Strata.meminfoPath = meminfo;
+                reads = readsOf.(other, 4, monoPath);
+                h.awaitLoad(4, other);
+            } { Engine_Strata.meminfoPath = saved };
+            check.(reads.notEmpty and: { reads.every({ arg each; each.beginsWith(other.scratchDir) }) } and: { memory[\held] == 0 },
+                "buffers: a claim over half of MemAvailable read at the claim stages on storage (#1404; reads %, held %)".format(reads, memory[\held]));
+            File.delete(meminfo);
+        }.value;
         // engine free removes a live snapshot at once
         snapshot = other.openLoadSnapshot(3, 99, 2, server.sampleRate, true, 4800);
         left = snapshot !? { (snapshot[\paths] ++ [snapshot[\stagePath]]).select({ arg each; File.exists(each) }) };
