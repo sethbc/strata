@@ -13,6 +13,7 @@ import re
 import time
 
 import judge
+import late
 import norns
 import section3
 import startup
@@ -114,6 +115,41 @@ def window(rig, seconds=WINDOW_S):
             "window_s": int(seconds), "jack_cpu": loads}
 
 
+# Live voices and their outstanding release and cut tails; persistent
+# stages, ring writers and effects remain part of Strata's idle load.
+VOICE_NODES = ("{ var e = Crone.engine; (0..(e.numVoices - 1)).sum { arg v; "
+               "e.synths[e.voiceKey(v)].notNil.binaryValue + e.synths[e.grainKey(v)].notNil.binaryValue "
+               "+ e.releasingSynths[v].size + e.fadingSynths[v].size + e.cuttingSynths[v].size } }.value")
+
+
+def idle_state(rig):
+    state = rig.status()
+    state.update(rig.scene())
+    state["core_limits_khz"] = [limit for _, limit in startup.parse_cpus(rig.device.ssh(startup.CPU_LISTING))]
+    state["server_voice_nodes"] = rig.device.sc_value(VOICE_NODES)
+    return state
+
+
+def idle_control(rig):
+    """The same step's 30 s at standard/600 with Strata loaded and idle.
+    Wait for a voice's release before starting the xrun count."""
+    kept = late.quiet_strata(rig)
+    try:
+        deadline = time.monotonic() + 60
+        before = idle_state(rig)
+        while before["server_voice_nodes"] != "0" and time.monotonic() < deadline:
+            time.sleep(0.5)
+            before = idle_state(rig)
+        control = {"before": before}
+        if judge.proxy_idle(before):
+            xrun_count(rig)
+            time.sleep(judge.PROXY_IDLE_SECONDS)
+            control.update(xruns=xrun_count(rig), window_s=judge.PROXY_IDLE_SECONDS, after=idle_state(rig))
+        return control
+    finally:
+        late.unquiet_strata(rig, kept)
+
+
 def listen(rig, name):
     _, summary = rig.record(LISTEN_S, name, SECTION)
     channels = summary["channels"]
@@ -151,10 +187,11 @@ def measure(rig, item, name, alone=False):
     return out
 
 
-def finish(rig, item, name, out):
+def finish(rig, item, name, out, control):
     """The item's evidence saved, then judged as `rig.sh rejudge` judges it
     (with the proxy's idle background and clock sweep, rejudge.background)."""
     import rejudge
+    out["idle_control"] = control
     out["consoles"], out["faults"] = rig.quiet()
     rig.save_json(SECTION, name, out)
     entry = next(e for e in rejudge.ENTRIES if e[0] == item)
@@ -217,6 +254,7 @@ def cm3(rig):
     filter on, the other six still at maximum."""
     if not limit_cpus(rig):
         raise norns.RigError("the 600 MHz limit did not hold")
+    control = idle_control(rig)
     rig.listen(SECTION)
     rig.report('rig.goto_page("MAIN"); rig.mute_all(false); for v = 1, %d do params:set("v" .. v .. "_source", 1) end; '
                'rig.start_all(); rig.status()' % VOICES, "status")
@@ -224,7 +262,7 @@ def cm3(rig):
     out = measure(rig, "7.2", "seven-synths")
     out["types"] = rig.device.lua_value('(function() local t = {} for v = 1, %d do t[#t + 1] = params:string("v" .. v '
                                         '.. "_type") end return table.concat(t, ",") end)()' % VOICES)
-    finish(rig, "7.2", "seven-synths", out)
+    finish(rig, "7.2", "seven-synths", out, control)
     # 7.3
     rig.listen(SECTION)
     rig.report(MAX_GRAINS + "rig.status()", "status")
@@ -234,7 +272,7 @@ def cm3(rig):
     out = measure(rig, "7.3", "max-size-switches", alone=True)
     out["switches_done"] = switched
     out["grain_size"] = rig.device.lua_value('params:get("v7_grain_size")')
-    finish(rig, "7.3", "max-size-switches", out)
+    finish(rig, "7.3", "max-size-switches", out, control)
     # 7.4
     signals = section3.make_signals(rig)
     rig.listen(SECTION)
@@ -248,7 +286,7 @@ def cm3(rig):
     out["voice_1"] = rig.device.lua_value('params:string("v1_source") .. " reverse " .. params:get("v1_reverse") .. '
                                           '" jitter " .. params:get("v1_pitch_jitter") .. " " .. '
                                           'params:string("v1_filter_type") .. " mix " .. params:get("v1_filter_mix")')
-    finish(rig, "7.4", "buffer-variation-filter", out)
+    finish(rig, "7.4", "buffer-variation-filter", out, control)
     rig.report('rig.stop_all(); params:set("v1_filter_mix", 0); params:set("v1_reverse", 0); '
                'params:set("v1_pitch_jitter", 0); params:set("v1_source", 1); rig.status()', "status")
     return 0
@@ -262,6 +300,7 @@ def halo(rig):
     import section17
     if not limit_cpus(rig):
         raise norns.RigError("the 600 MHz limit did not hold")
+    control = idle_control(rig)
     rig.listen(SECTION)
     out = {"load_s": section17.load_set(rig, "mirror")}
     scene = rig.report("recall_scene(1, 0); rig.scene()", "scene")
@@ -272,7 +311,7 @@ def halo(rig):
     out.update(window(rig, 60))
     out["listen"] = listen(rig, "halo")
     out["probe"] = rig.probe_engine(SECTION)
-    finish(rig, "17.10", "halo", out)
+    finish(rig, "17.10", "halo", out, control)
     return 0
 
 

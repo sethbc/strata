@@ -1192,6 +1192,17 @@ def cm3_save(out):
 BACKGROUND_SIGMAS = 3.0  # xruns over the idle background's count by more than 3 sigma (Poisson) and one fail
 
 
+PROXY_IDLE_SECONDS = 30
+
+
+def proxy_idle(state):
+    """Readbacks bracketing a stopped-voices window on the four-core Pi 4."""
+    return (isinstance(state, dict) and state.get("tier") == "standard" and str(state.get("slot_seconds")) == "16"
+            and state.get("core_limits_khz") == [600000] * 4 and state.get("server_voice_nodes") == "0"
+            and state.get("running") == "0000000"
+            and all(state.get(key) == "false" for key in ("tour", "patterns", "fading")))
+
+
 def background_bound(out):
     """The idle background's xruns scaled to the measured window, and the
     count over which the window fails (expected + 3 sqrt(expected) + 1);
@@ -1468,10 +1479,20 @@ def cm3_load(out, item):
     if cpu is not None and cpu >= CPU_BOUND:
         problems.append("norns' CPU readout reached %s %% (bound %.0f %%)" % (cpu, CPU_BOUND))
     xruns = out.get("xruns")
+    if "idle_control" in out:
+        control = out["idle_control"] or {}
+        out = dict(out, background=None)
+        if (proxy_idle(control.get("before")) and proxy_idle(control.get("after"))
+                and control.get("window_s") == PROXY_IDLE_SECONDS and type(control.get("xruns")) is int
+                and control["xruns"] >= 0):
+            out["background"] = dict(control, mhz=600)
+            notes.append("same-run idle control: %d xruns in %d s" % (control["xruns"], control["window_s"]))
+        else:
+            unread.append("a matched idle control")
     expected, bound = background_bound(out)
     if xruns is None:
         notes.append("its xruns not read")
-    elif xruns > bound:
+    elif xruns > bound and ("idle_control" not in out or out.get("background")):
         if expected is None:
             problems.append("%d xruns in the measured window (no idle background measured)" % xruns)
         else:

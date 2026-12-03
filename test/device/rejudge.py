@@ -35,7 +35,10 @@ def background(rig):
 
 def cm3(item, name):
     def run(rig, out):
-        return judge.cm3_load(dict(out, **background(rig)), item)
+        if "idle_control" in out:
+            return judge.cm3_load(out, item)
+        verdict, what = judge.cm3_load(dict(out, **background(rig)), item)
+        return verdict, what + " Legacy record: the historical comparison was separate from this run."
     return item, "7/%s.json" % name, run
 
 
@@ -218,7 +221,8 @@ def rejudge(rig, only=None):
         if not rests_on(rig, item, evidence):
             rig.log("rejudge %s: its verdict rests on other evidence than %s: left as it is" % (item, evidence))
             continue
-        say_missing(rig, [item])
+        if item not in ("7.2", "7.3", "7.4", "17.10") or "idle_control" not in out:
+            say_missing(rig, [item])
         verdict, what = run(rig, out)
         before = rig.read_json("verdicts.json", {}).get(item) or {}
         rig.verdict(item, verdict, what, evidence=before.get("evidence") or evidence, judged_from=evidence,
