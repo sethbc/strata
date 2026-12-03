@@ -1654,7 +1654,10 @@ def freeze_hold(out):
 HOLD_SECONDS = 55.0  # 16.1's "for a minute": the frozen span judged (from the stop to just before the release)
 HOLD_LEVEL_DB = 1.0  # a frozen reverb's level trend over a minute (least squares): beyond it, it fades (or grows)
 HOLD_TILT_DB = 1.5  # its tilt's trend over a minute (wavmeasure.TILT_*): beyond it, it brightens or dulls
+HOLD_LEVEL_RANGE_DB = 1.0  # peak-to-peak level in the two-second windows of the held minute
+HOLD_TILT_RANGE_DB = 4.0  # window tilt varies as the frozen modes beat
 TAIL_RATIO = 1.5  # a released tail's seconds to -40 dB within this ratio of an unfrozen tail's at the same size
+TAIL_STEP_DB = 10.0  # a quarter of the 40 dB decay lost in one 10 ms window is an abrupt step
 LIVE_BACK_S = 3.0  # released with sound playing, back to the live reverb within "about 3 s" (#6)
 LIVE_CLOSE_DB = 6.0  # a window whose bands are within this of the live reverb's (wavmeasure.band_change_db) is it
 SAME_DB = 1.0  # a frozen tail's level or tilt that moves less than this across a change has not changed
@@ -1664,6 +1667,46 @@ DAMP_MOVE_DB = 2.0  # damp at 0.9 and at 0.1 moves a frozen tail's tilt at least
 
 def missing(out, keys):
     return [key for key in keys if out.get(key) in (None, {}, [])]
+
+
+def judge_live(live, label, problems, short):
+    """Require a command-timed take before interpreting the entry or the live windows."""
+    import sections
+    import wavmeasure
+    pair = live.get("clock_pair_s") or []
+    closing = live.get("closing_pair_s") or []
+    error = live.get("clock_error_s")
+    b, release = live.get("b_s"), live.get("release_s")
+    if (any(len(p) != 2 or abs(p[1] - p[0] - sections.PAIR_INTERVAL_S) > sections.PLACE_TOLERANCE_S
+            for p in (pair, closing))
+            or error is None or not 0 <= error <= wavmeasure.RISE_WINDOW_MS / 1000
+            or b is None or release is None or not 0 <= pair[0] < pair[1] < b < release < closing[0]):
+        short.append(label + ": no recorded clock for the new sound and release commands")
+        return
+    frozen, released = live.get("frozen_rise_db"), live.get("live_rise_db")
+    if frozen is None or released is None:
+        short.append(label + ": the new sound's band before or after release was not read")
+    if frozen is not None and frozen > SAME_BAND_DB:
+        problems.append(label + ": the new sound was heard in the frozen tail")
+    if released is not None and released <= SAME_BAND_DB:
+        problems.append(label + ": the new sound measure is blind: released, its band did not rise")
+    entered, window = live.get("entered_s"), live.get("entry_window_s")
+    if entered is None or window is None or live.get("frozen_distance_db") is None:
+        short.append(label + ": new sound's entry not found or its return to the live reverb unread")
+        return
+    if entered + window < release - error:
+        problems.append(label + ": the new sound entered before the release command")
+    if live["frozen_distance_db"] <= LIVE_CLOSE_DB:
+        problems.append(label + ": the live measure is blind: the frozen tail read as the live reverb")
+    if live.get("live_spread_db") is None:
+        short.append(label + ": the live reference spread was not read")
+    elif live["live_spread_db"] > LIVE_CLOSE_DB:
+        problems.append(label + ": the live reference varies beyond its own limit")
+    back = live.get("back_s")
+    if back is None or back - error > LIVE_BACK_S or entered - release - error > LIVE_BACK_S:
+        problems.append(label + ": not back to the live reverb within %g s of the release command" % LIVE_BACK_S)
+    elif back + error > LIVE_BACK_S or entered - release + error > LIVE_BACK_S:
+        short.append(label + ": clock uncertainty crosses the live return deadline")
 
 
 def reverb_hold(out):
@@ -1683,14 +1726,19 @@ def reverb_hold(out):
                                                         ([] if out.get("click_proof") else ["the click proof"]))
     problems, parts, short = [], [], []
     proof = out["click_proof"]
+    import sections
+    clicks = proof.get("clicks")
+    found = sections.pair_found(clicks or [])
     parts.append("a %g-scale click pair injected over a frozen tail %s" % (
-        proof.get("amplitude", 0), "found 1 s apart" if proof.get("pair") else "not found"))
-    if not proof.get("pair"):
+        proof.get("amplitude", 0), "found 1 s apart" if found else "not found"))
+    if clicks is None:
+        short.append("the click proof lacks its observed times")
+    elif not found:
         problems.append("the click measure is blind: the injected pair was not found")
     for key in ("0", "1"):
         trial, label = shimmers[key], "shimmer %s" % key
         hold, control, live = trial.get("hold") or {}, trial.get("control") or {}, trial.get("live") or {}
-        lacking = missing(trial, ("hold", "control", "live")) + [k for k in ("release_tail_s", "clicks")
+        lacking = missing(trial, ("hold", "control", "live")) + [k for k in ("release_tail_s", "release_cut", "clicks")
                                                                  if trial.get(k) is None]
         lacking += [] if control.get("tail_s") is not None else ["the unfrozen tail"]
         if lacking or hold.get("seconds", 0) < HOLD_SECONDS:
@@ -1699,31 +1747,33 @@ def reverb_hold(out):
             continue
         chold = control.get("hold") or {}
         parts.append("%s: %.0f s frozen, level %+.2f dB and tilt %+.2f dB a minute (unfrozen tail: %+.0f and %+.0f); "
-                     "%d click%s; released tail %.2f s to -40 dB (unfrozen %.2f s); back to the live reverb in %s" % (
+                     "%d click%s; released tail %.2f s to -40 dB (unfrozen %.2f s); return to the live reverb: %s" % (
                          label, hold["seconds"], hold["level_per_min"], hold["tilt_per_min"],
                          chold.get("level_per_min", 0), chold.get("tilt_per_min", 0), trial["clicks"],
                          "" if trial["clicks"] == 1 else "s", trial["release_tail_s"], control.get("tail_s", 0),
-                         "%.2f s" % live["back_s"] if live.get("back_s") is not None else "never"))
+                         "%.2f s" % live["back_s"] if live.get("back_s") is not None else "unmeasured or unreached"))
         if abs(hold["level_per_min"]) > HOLD_LEVEL_DB:
             problems.append("%s: the frozen tail fades (or grows)" % label)
         if abs(hold["tilt_per_min"]) > HOLD_TILT_DB:
             problems.append("%s: the frozen tail brightens or dulls" % label)
         if abs(chold.get("level_per_min", 0)) <= HOLD_LEVEL_DB:
             problems.append("%s: the hold measure is blind: the unfrozen tail did not fade" % label)
+        if live.get("clicks") is None:
+            short.append("%s: live take's clicks were not read" % label)
         if trial["clicks"] or live.get("clicks"):
             problems.append("%s: a click at the freeze, in the hold or at a release" % label)
         tail_s, normal = trial["release_tail_s"], control.get("tail_s") or 0
         if trial.get("release_cut") or not normal or not (normal / TAIL_RATIO <= tail_s <= normal * TAIL_RATIO):
             problems.append("%s: released with nothing playing, not a normal tail" % label)
-        if live.get("frozen_distance_db") is None:
-            short.append("%s: the new sound's entry not found at the release, so its return to the live reverb "
-                         "was not read" % label)
-            continue
-        if live.get("back_s") is None or live["back_s"] > LIVE_BACK_S:
-            problems.append("%s: released with sound playing, not back to the live reverb within %g s" % (
-                label, LIVE_BACK_S))
-        if live["frozen_distance_db"] <= LIVE_CLOSE_DB:
-            problems.append("%s: the live measure is blind: the frozen tail read as the live reverb" % label)
+        for feature, limit in (("level", HOLD_LEVEL_RANGE_DB), ("tilt", HOLD_TILT_RANGE_DB)):
+            span = hold.get(feature + "_range_db")
+            if span is None:
+                short.append("%s: the held %s range was not read" % (label, feature))
+            else:
+                parts.append("%s: frozen %s range %.2f dB" % (label, feature, span))
+                if span > limit:
+                    problems.append("%s: frozen %s moved more than %g dB during the hold" % (label, feature, limit))
+        judge_live(live, label, problems, short)
     if unfiled(out.get("faults")):
         problems.append("unfiled console faults")
     what = "; ".join(parts) + "; " + faults_text(out.get("faults"))
@@ -1745,28 +1795,43 @@ def reverb_moves(out):
     absent = missing(out, ("size", "held", "damp", "shimmer", "new_sound"))
     if absent:
         return NOT_YET, "not measured: " + ", ".join(absent)
-    problems, parts = [], []
+    problems, parts, short = [], [], []
     size = out["size"]
     frozen, control = size["frozen_change"], size["control_change"]
-    parts.append("size 0.8 to 0.3 frozen: level %+.2f dB, tilt %+.2f dB (unfrozen: %+.2f, %+.2f); released: tail "
-                 "%.2f s to -40 dB (%.2f s at 0.8), %d click%s" % (
-                     frozen["level_db"], frozen["tilt_db"], control["level_db"], control["tilt_db"],
-                     size["release_tail_s"], size["tail_at_size_s"], size["clicks"], "" if size["clicks"] == 1 else "s"))
+    parts.append("size 0.8 to 0.3 frozen: level %+.2f dB, tilt %+.2f dB (unfrozen: %+.2f, %+.2f)" % (
+        frozen["level_db"], frozen["tilt_db"], control["level_db"], control["tilt_db"]))
     if abs(frozen["level_db"]) > SAME_DB or abs(frozen["tilt_db"]) > SAME_DB:
         problems.append("the size turned while frozen changed the tail")
     if abs(control["level_db"]) <= SAME_DB and abs(control["tilt_db"]) <= SAME_DB:
         problems.append("the size measure is blind: the unfrozen reverb did not change")
-    if size["release_tail_s"] >= size["tail_at_size_s"]:
-        problems.append("the size turned while frozen did not take effect at the release")
+    released, big, small = (size.get(k) for k in ("release_tail_s", "tail_at_size_s", "tail_at_small_s"))
+    if size.get("release_cut") or released is not None and released <= 0:
+        problems.append("the release after the size turn cut the tail")
+    if any(size.get(k) is None for k in ("release_tail_s", "release_cut", "tail_at_size_s", "reference_cut",
+                                        "tail_at_small_s", "small_cut", "release_drop_db", "small_drop_db")):
+        short.append("the released tail or its unfrozen size references were not read")
+    else:
+        parts.append("released tail %.2f s to -40 dB (unfrozen %.2f s at 0.8, %.2f s at 0.3)" % (
+            released, big, small))
+        if size["small_cut"] or size["reference_cut"] or not 0 < small < big:
+            problems.append("the size references did not show two normal tails, shorter at 0.3")
+        parts.append("largest 10 ms level drop %.2f dB (unfrozen at 0.3, %.2f dB)" % (
+            size["release_drop_db"], size["small_drop_db"]))
+        if max(size["release_drop_db"], size["small_drop_db"]) >= TAIL_STEP_DB:
+            problems.append("the size turn or its reference had an abrupt step during the decay")
+        if abs(released - small) >= abs(released - big) or not small / TAIL_RATIO <= released <= small * TAIL_RATIO:
+            problems.append("the size turned while frozen did not give a normal tail at the new size")
     if size["clicks"]:
         problems.append("a click at the release after the size turn")
-    held = out["held"]
-    parts.append("FX's size row %s frozen, %s unfrozen" % ("shows held" if held.get("frozen") else "lacks held",
-                                                           "shows held" if held.get("unfrozen") else "lacks held"))
-    if not held.get("frozen"):
-        problems.append("FX's size row does not show held while frozen")
-    if held.get("unfrozen"):
-        problems.append("the held check is blind: held shown unfrozen")
+    for state in ("frozen", "unfrozen"):
+        row = out["held"].get(state + "_row") or []
+        if "size" not in row:
+            short.append("FX's %s size row was unread" % state)
+        elif ("held" in row) != (state == "frozen"):
+            problems.append("FX's size row lacks held while frozen" if state == "frozen" else
+                            "the held check is blind: held shown unfrozen")
+        else:
+            parts.append("FX %s: %s" % (state, " ".join(row)))
     tilt, level = out["damp"]["tilt"], out["damp"]["level"]
     parts.append("damp frozen: tilt %.2f dB at 0.5, %.2f at 0.9, %.2f at 0.1, %.2f back at 0.5 (level %+.2f dB)" % (
         tilt["0.5"], tilt["0.9"], tilt["0.1"], tilt["back"], level["back"] - level["0.5"]))
@@ -1781,17 +1846,18 @@ def reverb_moves(out):
         problems.append("shimmer added to the frozen tail")
     if shimmer["control_change"]["band_db"] <= SAME_BAND_DB:
         problems.append("the shimmer measure is blind: shimmer did not change the unfrozen reverb")
-    new = out["new_sound"]
-    parts.append("a new sound's band frozen %+.2f dB (released: %+.2f dB)" % (new["frozen_rise_db"], new["live_rise_db"]))
-    if new["frozen_rise_db"] > SAME_BAND_DB:
-        problems.append("the new sound was heard in the frozen tail")
-    if new["live_rise_db"] <= SAME_BAND_DB:
-        problems.append("the new sound measure is blind: released, its band did not rise")
+    live = out["new_sound"].get("take") or {}
+    judge_live(live, "new sound", problems, short)
+    if live.get("frozen_rise_db") is not None and live.get("live_rise_db") is not None:
+        parts.append("a new sound's band frozen %+.2f dB (released: %+.2f dB)" %
+                     (live["frozen_rise_db"], live["live_rise_db"]))
     if unfiled(out.get("faults")):
         problems.append("unfiled console faults")
     what = "; ".join(parts) + "; " + faults_text(out.get("faults"))
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
+    if short:
+        return NOT_YET, "not yet: " + "; ".join(short) + ". " + what
     return PASSED, what
 
 
