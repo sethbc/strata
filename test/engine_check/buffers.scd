@@ -186,6 +186,8 @@ var checkFilePitch = {
         h.stereoOf(sine, sine) }.value);
     file.close;
     command.(\loadBuffer, 3, sinePath, 0); h.awaitLoad(3);
+    check.([engine.buffersL[3], engine.buffersR[3]].every({ arg buffer; buffer.sampleRate == 44100 }),
+        "buffers: each confirmed read updates its Buffer object's file rate");
     [[\bufPos, 0.25], [\bufScan, 0], [\posSpread, 0], [\bufRate, 1], [\pitchShift, 1],
         [\grainSize, 0.2], [\grainDensity, 20], [\grainMode, 0]].do({ arg pair;
         command.(\setGrainParam, 6, pair[0], pair[1]);
@@ -375,7 +377,7 @@ var checkLoadSnapshotBudget = {
         "buffers: eight pending reads own eight stages limited to the selected stereo samples, staged interleaved by the commands (bytes %, %)".format(bytes, seen.keep(6)));
     other.buffersL[0] = (numFrames: left.numFrames, bufnum: left.bufnum,
         zero: { zeroes = zeroes + 1; left.zero },
-        read: { arg self ... args; left.performList(\read, args) });
+        readNoUpdate: { arg self ... args; left.performList(\readNoUpdate, args) });
 
     other.numBuffers.do({ arg i; h.commandTo(other, \loadBuffer, i, monoPath, 0) });
     h.commandTo(other, \clearBuffer, 1);
@@ -726,6 +728,39 @@ var checkVanishedFileLoad = { arg stereoPath, monoPath;
     check.(engine.areaState[\buffers][\snapshots].isEmpty and: { snapshotFilesOf.(engine).isEmpty } and: { memoryHeld.(engine) == 0 },
         "buffers: a load canceled by a newer one inside its fade, and the newer load, leave none of their snapshot files and no room held (#1388, #1404; left %, held %)".format(
             snapshotFilesOf.(engine).collect(_.basename), memoryHeld.(engine)));
+    // Remove only the right channel's checked snapshot during the fade,
+    // and drop the actual /fail emitted by scsynth. The left read succeeds.
+    {
+        var dispatcher = OSCFunc.defaultDispatcher, dropped = 0, real = server.addr;
+        var filter = { arg msg, time, addr, port;
+            if ((addr == real) and: { msg[0] == '/fail' } and: { msg[1].asSymbol == '/b_read' }
+                and: { msg[3] == engine.buffersR[2].bufnum }) {
+                dropped = dropped + 1
+            } { dispatcher.value(msg, time, addr, port) };
+        };
+        before = loadFailures.value.size;
+        thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+        protect {
+            server.addr = (addr: real.addr, port: real.port, hostname: real.hostname, socket: real.socket, isLocal: real.isLocal,
+                hasBundle: false, sendMsg: { arg self ... msg;
+                    if ((msg[0].asSymbol == '/b_read') and: { msg[1] == engine.buffersR[2].bufnum }) {
+                        File.delete(msg[2])
+                    };
+                    real.sendMsg(*msg)
+                },
+                sendBundle: { arg self, time ... msgs; real.sendBundle(time, *msgs) },
+                sendClumpedBundles: { arg self, time ... msgs; real.sendClumpedBundles(time, *msgs) },
+                sendRaw: { arg self, raw; real.sendRaw(raw) });
+            command.(\loadBuffer, 2, stereoPath, 0);
+            expected = engine.bufferLoadFailedValue(2, engine.bufferLoads[2], true);
+            waitFor.({ loadFailures.value.size > before or: { engine.bufferFrames[2] > 0 } });
+        } { server.addr = real; thisProcess.replaceOSCRecvFunc(filter, dispatcher) };
+        check.((dropped == 1) and: { loadFailures.value.drop(before) == [expected] }
+            and: { engine.bufferFrames[2] == 0 } and: { snapshotFilesOf.(engine).isEmpty }
+            and: { waitFor.({ bufferSample.(engine.buffersL[2], 100) == 0 }) },
+            "buffers: a missing right read with its /fail withheld reports this load failed and leaves the slot empty (#1364; dropped %, reports %, frames %)"
+                .format(dropped, loadFailures.value.drop(before), engine.bufferFrames[2]));
+    }.value;
     // a stereo load whose stage is gone before its split (#1388): the load
     // was taken, so it fails with the slot emptied, and leaves no file
     before = loadFailures.value.size;

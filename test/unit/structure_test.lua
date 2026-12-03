@@ -2814,7 +2814,7 @@ test("no engine file reads a sound file with a channel list (#1388)", function()
     apply = apply or sc_method_body(file.text, "applyLoad")
   end
   assert_true(apply ~= nil, "the engine defines applyLoad")
-  for _ in (apply or ""):gmatch("buffers[LR]%[index%]%.read%(") do reads = reads + 1 end
+  for _ in (apply or ""):gmatch("buffers[LR]%[index%]%.readNoUpdate%(") do reads = reads + 1 end
   assert_equal(reads, 2, "applyLoad reads each buffer of the slot with one plain /b_read")
 end)
 
