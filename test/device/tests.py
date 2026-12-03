@@ -4823,7 +4823,7 @@ def decaying(seconds, start_s, rt60_s, freq=300.0, amp=0.2):
 class Section12(unittest.TestCase):
     def capture(self, seconds=16):
         period = 1 / 24
-        times = [10 + i * period for i in range(75)]
+        times = [10.010 + i * period for i in range(75)]
         return dict(
             model="Raspberry Pi 4 Model B Rev 1.5",
             tier="high",
@@ -4846,9 +4846,9 @@ class Section12(unittest.TestCase):
             console_faults=[],
             marks=[10.5, 11.5, 11.75, 12.75],
             sent=[105, 106, 106.25, 107.25],
-            bridges=[[104.49, 10, 104.51], [107.99, 13.5, 108.01]],
+            bridges=[[104.499, 10, 104.501], [107.999, 13.5, 108.001]],
             hits=times,
-            updates=[[10 + i / 48, (i % 37) / 37] for i in range(150)],
+            updates=[[10.010 + i / 48, (i % 37) / 37] for i in range(150)],
             restored=True,
         )
 
@@ -5021,6 +5021,44 @@ class Section12(unittest.TestCase):
             with self.subTest(changes=changes):
                 run = dict(self.capture(), **changes)
                 self.assertNotEqual(section12.inspect_trial(run, 16)["state"], "measured")
+
+    def test_wide_clock_bridge_cannot_credit_a_late_marker_on_a_short_pass(self):
+        import section12
+
+        base = dict(
+            self.capture(),
+            began=105,
+            ended=105.1,
+            sent=[105, 105.1, 105.2, 105.3],
+            bridges=[[104.38, 10, 104.62], [107.88, 13.5, 108.12]],
+        )
+        for marks in ([10.599, 10.600, 10.7, 10.8], [10.5, 10.6, 10.799, 10.8], [10.55, 10.65, 10.75, 10.85]):
+            with self.subTest(marks=marks):
+                trial = dict(base, marks=marks, reference_xruns=2)
+                result = section12.inspect_trial(trial, 16)
+                self.assertEqual(result["state"], "incomplete")
+                self.assertAlmostEqual(result["elapsed_s"], 0.1)
+                verdict, text = section12.row({16: trial})
+                self.assertEqual(verdict, judge.NOT_YET)
+                for term in ("editor elapsed 0.1000 s", "analysis xruns 0", "reference xruns 2"):
+                    self.assertIn(term, text)
+                self.assertNotIn("missed periods", text)
+                self.assertEqual(section12.row({16: dict(trial, xruns=1)})[0], judge.FAILED)
+
+    def test_truncated_subtick_span_cannot_borrow_an_adjacent_full_period(self):
+        import section12
+
+        # Both versions lie between the same two updates. Even the same
+        # flanking events cannot turn a 0.1 ms stamp pair into 6 ms of coverage.
+        trial = dict(
+            self.capture(),
+            began=105.002,
+            ended=105.008,
+            sent=[105.002, 105.008, 106.002, 106.008],
+            marks=[10.5079, 10.508, 11.502, 11.508],
+            bridges=[[104.493, 10, 104.501], [107.993, 13.5, 108.001]],
+        )
+        self.assertEqual(section12.inspect_trial(trial, 16)["state"], "incomplete")
 
     def test_proved_elapsed_time_is_reported_alongside_device_failure(self):
         import section12
