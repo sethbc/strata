@@ -112,7 +112,8 @@ GROUPS = [
     (("#1386", "#1387", "#1384"), ("L10/reloads.json",), reloads_group),
     (("6.1",), ("6/soak.json",), soak_group),
     (("#1388", "#1404"), ("1388/load-gaps-*.json",), load_gaps_group),
-    (("#1391",), ("1391/count-proof.json", "1391/gated.json", "1391/unpaced.json"), gate_group),
+    (("#1391",), ("1391/count-proof.json", "1391/gated.json", "1391/unpaced.json",
+                  "1391/count-proof-[0-9]*.json", "1391/gated-[0-9]*.json", "1391/unpaced-[0-9]*.json"), gate_group),
 ]
 
 # The other files a row's judge reads beside its own (globs under the output
