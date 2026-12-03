@@ -32,5 +32,6 @@ Last updated 2026-12-02, after round 5 of 4.0's final review: its documentation 
 - **Rules and the map of the docs:** AGENTS.md.
 - **Running the checks, and CI:** `docs/checks.md`.
 - **How a session runs work through agents:** `docs/workflow.md`.
+- **Where the 4.0 work stood at the last change of controller**, and what comes next: `docs/handover.md`.
 - **The order and scope of the coming releases:** `ROADMAP.md`.
 - **Decisions taken during development**, each with what it costs if wrong: docs/decisions/, one file per release line (`docs/decisions/README.md`).
