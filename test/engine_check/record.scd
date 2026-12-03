@@ -730,33 +730,45 @@ test.("record: synced takes sent with waits across the server's period all start
 // Leave the delayed node genuinely paused, as when the server ignores a
 // too-early run, and lose its /n_go. Only the frame-bus check can run it.
 test.("record: a delayed take whose start notification is lost", {
-    var slot = 3, real = server.addr, dispatcher = OSCFunc.defaultDispatcher, dropped = 0, runs = 0;
-    var start, take, ended, filter = { arg msg, time, addr, port;
+    var slot = 3, real = server.addr, dispatcher = OSCFunc.defaultDispatcher, dropped, scheduled, retries, take;
+    var filter = { arg msg, time, addr, port;
         if ((addr == real) and: { msg[0] == '/n_go' } and: { take.notNil } and: { msg[1] == take[\synth].nodeID }) {
             dropped = dropped + 1
         } { dispatcher.value(msg, time, addr, port) };
     };
     var send = { arg self, time ... msgs;
-        if (time.notNil and: { msgs.any({ arg m; (m[0] == 12) and: { m[2] == 1 } }) }) {
-            runs = runs + 1
-        } { real.sendBundle(time, *msgs) };
+        var run = msgs.detect({ arg m; (m[0] == 12) and: { m[2] == 1 } }); // Node.runMsg
+        if (time.notNil and: { run.notNil }) { scheduled = scheduled + 1 } {
+            if (run.notNil and: { take.notNil } and: { run[1] == take[\synth].nodeID }) { retries = retries + 1 };
+            real.sendBundle(time, *msgs)
+        };
     };
-    h.command(\loadBuffer, slot, writeLevelFile.("lost-take-start.wav", 0.5, 0.5), 0);
-    h.awaitLoad(slot);
-    start = nowReports.value;
+    var path = writeLevelFile.("lost-take-start.wav", 0.5, 0.5);
     thisProcess.replaceOSCRecvFunc(dispatcher, filter);
     protect {
-        server.addr = (addr: real.addr, port: real.port, hostname: real.hostname, socket: real.socket, isLocal: real.isLocal,
-            hasBundle: false, sendMsg: { arg self ... msg; real.sendMsg(*msg) },
-            sendBundle: send, sendClumpedBundles: send, sendRaw: { arg self, raw; real.sendRaw(raw) });
-        record.(slot, 0.05, 1, 1, 0, 0, 0, 0.1);
-        take = state[\takes][slot];
-        server.addr = real;
-        ended = waitReported.(slot, start, 2, 2);
+        [false, true].do({ arg replace;
+            var start, ended, states;
+            h.command(\loadBuffer, slot, path, 0); h.awaitLoad(slot);
+            start = nowReports.value; take = nil; dropped = 0; scheduled = 0; retries = 0;
+            server.addr = (addr: real.addr, port: real.port, hostname: real.hostname, socket: real.socket, isLocal: real.isLocal,
+                hasBundle: false, sendMsg: { arg self ... msg; real.sendMsg(*msg) },
+                sendBundle: send, sendClumpedBundles: send, sendRaw: { arg self, raw; real.sendRaw(raw) });
+            record.(slot, 0.05, 1, 1, 0, 0, 0, 0.1);
+            take = state[\takes][slot];
+            if (replace) {
+                h.waitFor({ dropped == 1 });
+                record.(slot, 0.05, 0, 1);
+            };
+            ended = waitReported.(slot, start, 2, 2);
+            if (replace) { (engine.recordCheckWait + 0.15).wait }; // past the replaced take's retry
+            server.addr = real;
+            states = reportsFor.(slot, start).select({ arg row; row[1] == take[\number] }).collect(_[2]);
+            check.(ended and: { scheduled == 1 } and: { dropped == 1 } and: { retries == if (replace) { 0 } { 1 } }
+                and: { states == if (replace) { [0, 3] } { [0, 1, 2] } },
+                "record: with /n_go withheld the paused take % (#1504; timestamped runs %, lost starts %, retries %, states %)"
+                    .format(if (replace) { "receives no retry after replacement" } { "receives one corrective run" }, scheduled, dropped, retries, states));
+        });
     } { server.addr = real; thisProcess.replaceOSCRecvFunc(filter, dispatcher) };
-    check.(ended and: { runs == 1 } and: { dropped == 1 } and: { reportsFor.(slot, start).collect(_[2]) == [0, 1, 2] },
-        "record: the paused take runs after its /n_go is withheld (#1364; ignored timestamped runs %, lost starts %, ended %)"
-            .format(runs, dropped, ended));
 });
 // ... and the run sent again at /n_go is sent only while the slot and the
 // take are what sendTake left: a stop between the take's send and its
