@@ -1889,14 +1889,14 @@ end)
 -- reply), which their "Must not break" rule points to, names every engine
 -- method that waits on the server through strataSync, serverReply,
 -- bufferValues, busValue or a drain (drainReplies), or on a Condition it
--- builds itself (engineNodeIDs, ringHeadFrame), in a row of
+-- builds itself (engineTree, ringHeadFrame), in a row of
 -- its table, so a new wait cannot go unlisted (#1397: alloc's and free's
 -- drains, the start's check and the three with Conditions of their own
 -- were missing), and the second free's wait (awaitFirstFree, a poll of
 -- its own); the rule admits the recording's repeated sync and names no
 -- one wait of another kind. Since #1420 the starts' judgments wait through
--- serverReply (engineNodeIDs) where serverAnswers and writerNodeIDs had
--- Conditions and bounds of their own
+-- serverReply (engineTree's query: runTreeQuery, askTreeNodes) where
+-- serverAnswers and writerNodeIDs had Conditions and bounds of their own
 test("the lifecycle notes list every engine method that waits on the server, with the second free's wait (#1352, #1397)", function()
   local file = assert(io.open(repo_root .. "/docs/notes/engine/lifecycle.md", "r"))
   local notes = file:read("*a")
@@ -1922,9 +1922,9 @@ test("the lifecycle notes list every engine method that waits on the server, wit
       end
     end
   end
-  assert_true(seen.drainAfter and seen.confirmPersistentNodes and seen.prepareTake and seen.engineNodeIDs
-    and seen.ringHeadFrame,
-    "the scan finds the waits (drainAfter, confirmPersistentNodes, prepareTake, engineNodeIDs, ringHeadFrame)")
+  assert_true(seen.drainAfter and seen.confirmPersistentNodes and seen.prepareTake and seen.engineTree
+    and seen.runTreeQuery and seen.askTreeNodes and seen.ringHeadFrame,
+    "the scan finds the waits (drainAfter, confirmPersistentNodes, prepareTake, engineTree, runTreeQuery, askTreeNodes, ringHeadFrame)")
   assert_true(not seen.serverAnswers and not seen.writerNodeIDs,
     "no start judgment waits on a sync or a tree of its own, outside serverReply (#1420)")
   assert_equal(#missing, 0, "waiting methods the Bounded waits list does not name: " .. table.concat(missing, ", "))
@@ -2016,9 +2016,11 @@ local AREA_HOOKS = { "allocState", "addDefs", "addCommands", "start", "stop", "f
 -- replies (#1387: drainAfter from the allocState wrappers and
 -- runAreaPhases' area functions, drainReplies from those and from
 -- drainAfter; drainingHook, which makes the allocState wrapper strataAreas
--- keeps); the last two are the start's persistent nodes (#1386:
+-- keeps); the next two are the start's persistent nodes (#1386:
 -- startPersistent from the starts' loops, restartMissingNodes from the
--- start's check's reply)
+-- start's check's reply); the last three are the starts' tree query's
+-- steps (#1420's review: beginTreeQuery from the gathering's sched,
+-- askTreeNodes from its /synced's reply, treeAnswered from either reply)
 local AREA_CALL_METHODS = { "ringGrainReader", "slotGrainReader", "recordSynthFreed", "ringHeadFrame", "gateVoice",
   "replaceVoiceType", "switchVoiceType",
   "voiceSynthFreed", "prepareTake", "startFastLfo", "watchFastLfo", "watchFastEnv",
@@ -2028,7 +2030,8 @@ local AREA_CALL_METHODS = { "ringGrainReader", "slotGrainReader", "recordSynthFr
   "beginRecording",
   "strataSync",
   "drainAfter", "drainReplies", "drainingHook",
-  "startPersistent", "restartMissingNodes" }
+  "startPersistent", "restartMissingNodes",
+  "beginTreeQuery", "askTreeNodes", "treeAnswered" }
 -- the calls that hand a function to something that runs it later (the
 -- class library's and the engine's own): a method that makes one keeps its
 -- frame past its return

@@ -704,6 +704,72 @@ var checkLostStartReplies = { arg voice, before;
         (made: made, states: states, trees: trees, lines: lost.value[\count] - lostBefore, line: lost.value[\line], running: engine.voiceRunning(voice))
     };
     var keptAll = { arg result; result[\states].every({ arg each; each == [true, true, false] }) and: { result[\running] } };
+    // A judgment's tree reply held back by the server (#1420's review):
+    // scsynth takes a /g_queryTree's snapshot when the query arrives but
+    // sends the reply as a sequenced command (SendReplyCmd, SC_MiscCmds.cpp
+    // in 3.13.0), so it waits behind a queued /b_read or /b_write, and so
+    // does every /synced the server answers after it. Here the first tree
+    // reply of xg and every engine /synced after it (an ID above the one
+    // taken at the filter's start) are held in sclang and let go in order
+    // at +1.35 s, as the server's queue would. Start A (the voice to voice
+    // 2's output ring, its /n_go lost) opens a judgment whose query goes out
+    // at about +0.5 s and is held; at +0.7 s starts B and C (back to the
+    // synth source: a voice and a grain synth, their /n_go lost too, or with
+    // held, those defs' /s_new held back: a start that really failed) are
+    // made after that query, so its snapshot predates them; their judgment
+    // at about +1.2 s must wait for a tree taken after them. lostSynced: the
+    // first engine /synced after the release is dropped as well. Answers
+    // B's and C's [held by the engine, on the server, unconfirmed], the
+    // replies held, the /synced dropped
+    var heldTreeTrial = { arg lostSynced = false, held;
+        var dispatcher = OSCFunc.defaultDispatcher, holding = List.new(8), state = \waiting, dropped = 0;
+        var base, filter, keeper, made, heldCount = 0, start, switchBack;
+        if (engine.voiceRunning(voice).not) { command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0) };
+        command.(\setGrainSource, voice, 0);
+        h.awaitSync; 0.6.wait; h.awaitSync;
+        base = UniqueID.id;
+        keeper = OSCFunc({}, '/strataCheckHeldTree', server.addr);
+        filter = { arg msg, time, addr, port;
+            var fromServer = addr == server.addr;
+            var tree = fromServer and: { msg[0] == '/g_queryTree.reply' } and: { msg[1] == 0 } and: { msg[2] == xg };
+            var synced = fromServer and: { msg[0] == '/synced' } and: { msg[1].isNumber } and: { msg[1] > base };
+            case
+            { (state == \waiting) and: { tree } } { state = \holding; holding.add([msg, time, addr, port]) }
+            { (state == \holding) and: { tree or: { synced } } } { holding.add([msg, time, addr, port]) }
+            { (state == \released) and: { synced } and: { lostSynced } and: { dropped == 0 } } { dropped = 1 }
+            { dispatcher.value(msg, time, addr, port) };
+        };
+        switchBack = { command.(\setGrainSource, voice, 0) };
+        thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+        protect {
+            start = Main.elapsedTime;
+            ngo.disable;
+            protect { command.(\setGrainSource, voice, 11); 0.1.wait } { ngo.enable };   // start A
+            0.6.wait;
+            ngo.disable;
+            protect {
+                if (held.notNil) { failing.(held, switchBack) } { switchBack.value };        // starts B, C
+                made = keys.collect({ arg key; engine.synths[key] });
+                0.1.wait;
+            } { ngo.enable };
+            (1.35 - (Main.elapsedTime - start)).max(0).wait;
+            heldCount = holding.size;
+            state = \released;
+            holding.do({ arg each; dispatcher.value(*each) });
+            holding.clear;
+            // past the judgment that follows (a round trip, or a resend's)
+            (0.55 + if (lostSynced) { engine.syncRetrySeconds } { 0 }).wait;
+        } {
+            state = \released;
+            holding.do({ arg each; dispatcher.value(*each) });
+            thisProcess.replaceOSCRecvFunc(filter, dispatcher);
+            keeper.free;
+        };
+        h.awaitSync;
+        (states: made.collect({ arg synth;
+            [engine.synths.values.includes(synth), onServer.(synth), engine.unconfirmedStarts[synth].notNil]
+        }), held: heldCount, dropped: dropped, made: made, running: engine.voiceRunning(voice))
+    };
     var result;
     engine.tryPerform(\syncGiveUpSeconds_, bound);
     command.(\setNotePool, 1);
@@ -725,6 +791,20 @@ var checkLostStartReplies = { arg voice, before;
         check.((result[\states][0] == [true, true, false]) and: { result[\states][1] == [false, false, false] }
             and: { result[\lines] == 0 } and: { engine.ringReaders[result[\made][1]].isNil },
             "lifecycle: a start that really failed while its /n_go handling was off is still forgotten, and the start beside it whose /n_go was lost kept (#1420; voice synth %, grain synth % as [held, on the server, unconfirmed])"
+                .format(result[\states][0], result[\states][1]));
+        command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0);  // what the failed start left out
+        result = heldTreeTrial.();
+        check.(keptAll.(result) and: { result[\held] >= 1 },
+            "lifecycle: starts made after a judgment's tree query was sent are kept when that query's reply comes late without them: they wait for a tree taken after them (#1420's review; B and C as [held, on the server, unconfirmed] %, replies held %, running %)"
+                .format(result[\states], result[\held], result[\running]));
+        result = heldTreeTrial.(true);
+        check.(keptAll.(result) and: { result[\held] >= 1 } and: { result[\dropped] == 1 },
+            "lifecycle: ... and with the next judgment's first /synced lost too, its resend's tree keeps them (#1420's review; each %, replies held %, /synced dropped %, running %)"
+                .format(result[\states], result[\held], result[\dropped], result[\running]));
+        result = heldTreeTrial.(false, [\strataGrainRing]);
+        check.((result[\states][0] == [true, true, false]) and: { result[\states][1] == [false, false, false] }
+            and: { engine.ringReaders[result[\made][1]].isNil },
+            "lifecycle: ... and a start that really failed behind the late reply is forgotten by a tree taken after it, the voice synth beside it kept (#1420's review; voice synth %, grain synth % as [held, on the server, unconfirmed])"
                 .format(result[\states][0], result[\states][1]));
         command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0);  // what the failed start left out
         result = trial.(\none, nil, true);
