@@ -2102,7 +2102,7 @@ check.(h.waitFor({ engine.ringReaders.isEmpty }, 3), "lifecycle: ringReaders emp
                 loadOn.value(['/command/loadBuffer', 0, path, 0]);
                 pending = h.waitFor({ responders.('/synced') > respondersBefore[0] }, 3);
                 (built.numBuffers - 1).do({ arg each;
-                    built.areaState[\buffers][\snapshots].add(h.tempDir +/+ "sync-bound-stand-in-%.part".format(each))
+                    built.areaState[\buffers][\snapshots][h.tempDir +/+ "sync-bound-stand-in-%.part".format(each)] = []
                 });
                 loadOn.value(['/command/loadBuffer', 1, path, 0]);
                 deferred = h.waitFor({ built.areaState[\buffers][\deferredLoads][1].notNil }, 3);
