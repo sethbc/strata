@@ -570,7 +570,7 @@ class Rig:
         self.device.ssh("rm -f -- %s" % remote)
         return local
 
-    def capture(self, name, section, state=None, mark=False):
+    def capture(self, name, section, state=None, mark=False, matched=False):
         """One frame: the device's screenshot and the script's draw calls of
         it, fetched (and removed from the data folder by name), the calls
         drawn by test/render_pages.py and compared with the screenshot.
@@ -581,7 +581,8 @@ class Rig:
             raise norns.RigError("the pixel comparison needs norns' screen font, %s, and it is not there: set "
                                  "$STRATA_NORNS_FONT to norns.ttf (resources/norns.ttf in a norns checkout)" % font)
         safe = "rig-" + "".join(c if c.isalnum() or c in "-_" else "-" for c in name)
-        self.report('rig.capture("%s", "%s", %s)' % (safe, state or name, "true" if mark else "false"), "capture")
+        self.report('rig.capture("%s", "%s", %s, %s)' % (
+            safe, state or name, "true" if mark else "false", "true" if matched else "false"), "capture")
         folder = self.evidence_path(section, safe)
         os.makedirs(folder, exist_ok=True)
         for suffix in (".png", ".json"):
@@ -610,9 +611,19 @@ class Rig:
                        check=True, stdout=subprocess.DEVNULL)
         device = screens.from_device(screens.read_png(os.path.join(folder, "device.png")))
         render = screens.from_render(screens.read_png(os.path.join(render_dir, "calls.png")))
-        with open(os.path.join(folder, "calls.json"), encoding="utf-8") as handle:
-            calls = json.load(handle)
-        result = screens.compare(device, render, calls)
+        result = screens.compare(device, render, recorded)
+        if matched:
+            result["type_name_gap"] = screens.main_gap(device, recorded)
+            result["scenes_box_closed"] = screens.scenes_box(device, recorded)
+            try:
+                stub = screens.stub_frame(recorded)
+            except RuntimeError as error:
+                result["stub_error"] = str(error)
+            else:
+                if stub is not None:
+                    with open(os.path.join(folder, "stub-calls.json"), "w", encoding="utf-8") as handle:
+                        json.dump(stub, handle, indent=1)
+                    result["stub_calls"] = screens.compare_calls(recorded, stub)
         screens.side_by_side(os.path.join(folder, "compare.png"), device, render)
         result["folder"] = folder
         with open(os.path.join(folder, "compare.json"), "w", encoding="utf-8") as handle:

@@ -18,6 +18,7 @@ the text's baseline is labeled #1377 (the device keeps a glyph the stubs
 cut), any other is flagged. See docs/notes/test-harness/device-rig.md.
 """
 import argparse
+from itertools import zip_longest
 import json
 import struct
 import sys
@@ -26,6 +27,7 @@ import zlib
 WIDTH, HEIGHT = 128, 64
 DEVICE_SCALE, DEVICE_BORDER = 4, 64
 LEVEL_STEP = 17  # gray = level * 17 on both
+SCENES_CURSOR = (0, 9, 17, 17)  # inclusive slot 1 cursor box on SCENES
 
 
 def read_png(path):
@@ -234,6 +236,87 @@ def compare(device, render, calls=None):
             "flagged": [r for r in regions if r["known"] is None]}
 
 
+
+def main_gap(device, frame):
+    """Read the right edge of RESONATOR's ink and the left edge of synth."""
+    inputs = frame.get("inputs") or {}
+    state = inputs.get("state") or {}
+    voices = state.get("voices") or []
+    if (frame.get("page") != "MAIN" or frame.get("state") != "MAIN synth" or state.get("selected_voice") != 1
+            or not voices or voices[0].get("name") != "resonator" or (inputs.get("params") or {}).get("v1_source") != 1):
+        return None
+    texts = frame.get("texts") or []
+    sources = [text for text in texts if text.get("align") == "right" and text.get("text") == "synth"]
+    if len(sources) != 1:
+        return None
+    source = sources[0]
+    names = [text for text in texts if text.get("align") == "left" and text.get("y") == source["y"]
+             and text.get("text") and "RESONATOR".startswith(text["text"])]
+    if len(names) != 1 or names[0]["level"] == source["level"]:
+        return None
+    name = names[0]
+    # Include descenders, while staying on the type and source text row.
+    rows = device[name["y"] - GLYPH:name["y"] + 2]
+
+    def columns(level):
+        return [x for x in range(name["x"], min(source["x"] + 1, WIDTH)) if any(row[x] == level for row in rows)]
+
+    name_ink, source_ink = columns(name["level"]), columns(source["level"])
+    if not name_ink or not source_ink:
+        return None
+    return {"state": frame["state"], "name_right": max(name_ink), "source_left": min(source_ink)}
+
+
+def scenes_box(device, frame):
+    """Read every slot 1 cursor edge on the device, at the cursor's level."""
+    if frame.get("page") != "SCENES" or frame.get("state") != "SCENES bank 1":
+        return None
+    inputs = frame.get("inputs") or {}
+    if inputs and (inputs.get("state") or {}).get("cursors", {}).get("scene") != 1:
+        return None
+    x0, y0, x1, y1 = SCENES_CURSOR
+    rects = frame.get("rects") or []
+    if not inputs and not any((r.get("x"), r.get("y"), r.get("w"), r.get("h"), r.get("level"))
+                              == (x0, y0, x1 - x0 + 1, y1 - y0 + 1, 15) for r in rects):
+        return None  # older captures have only their calls to identify the cursor
+    edges = (device[y0][x0:x1 + 1], device[y1][x0:x1 + 1],
+             [device[y][x0] for y in range(y0, y1 + 1)], [device[y][x1] for y in range(y0, y1 + 1)])
+    return {"state": frame["state"], "bounds": list(SCENES_CURSOR), "lit": [edge.count(15) for edge in edges],
+            "clear_inside": sum(device[y][x1 - 1] == 0 for y in range(y0 + 1, y1))}
+
+
+def frame_has_state(frame):
+    """A captured page actually shows the state its evidence names."""
+    label, page = frame.get("state"), frame.get("page")
+    inputs = frame.get("inputs")
+    if (not isinstance(label, str) or label.partition(" ")[0] != page or not isinstance(inputs, dict)
+            or inputs.get("version") != 1 or inputs.get("page") != page):
+        return False
+    values = inputs.get("state") or {}
+    if label == "MAIN synth":
+        return values.get("selected_voice") == 1 and (inputs.get("params") or {}).get("v1_source") == 1
+    if label == "SCENES bank 1":
+        return (values.get("cursors") or {}).get("scene") == 1
+    if label == "SEQ cleared":
+        patterns = values.get("patterns")
+        return isinstance(patterns, list) and bool(patterns) and all(
+            isinstance(row, list) and bool(row) and all(level == 0 for level in row) for row in patterns)
+    return True
+
+
+def compare_calls(device, stub):
+    """Compare independently collected ordered calls for the same raw input."""
+    if (not frame_has_state(device) or device.get("inputs") != stub.get("inputs")
+            or (device.get("page"), device.get("state")) != (stub.get("page"), stub.get("state"))):
+        return None
+    left, right = device.get("calls"), stub.get("calls")
+    draw_error = any(text.get("text") == "draw error" for frame in (device, stub) for text in frame.get("texts", []))
+    if not left or not right or draw_error:
+        return None
+    first = next((i for i, (a, b) in enumerate(zip_longest(left, right), 1) if a != b), None)
+    return {"state": device["state"], "device": len(left), "stub": len(right), "first_difference": first}
+
+
 def lua_value(value):
     """A number or string as Lua source (a string's bytes outside printable
     ASCII as decimal escapes, so any text survives Lua 5.1 to 5.4)."""
@@ -249,8 +332,29 @@ def lua_value(value):
         elif 32 <= byte < 127:
             out.append(char)
         else:
-            out.append("\\%d" % byte)
+            out.append("\\%03d" % byte)
     return '"%s"' % "".join(out)
+
+
+def input_lua(value):
+    """Plain captured inputs as Lua table data."""
+    if isinstance(value, list):
+        return "{" + ",".join(input_lua(item) for item in value) + "}"
+    if isinstance(value, dict):
+        return "{" + ",".join("[%s]=%s" % (lua_value(int(k) if k.isdecimal() else k), input_lua(item))
+                              for k, item in value.items()) + "}"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return "nil"
+    return lua_value(value)
+
+
+def stub_frame(frame, lua="lua"):
+    """Render raw model inputs on this tree's own Strata and screen stub."""
+    if not frame_has_state(frame):
+        return None
+    return lua_screen_output(lua, "stub_frame.lua", "return " + input_lua(frame["inputs"]) + "\n", frame["state"])
 
 
 def calls_lua(calls):
@@ -259,23 +363,27 @@ def calls_lua(calls):
     return "return {\n" + "".join("{%s},\n" % ", ".join(lua_value(v) for v in call) for call in calls) + "}\n"
 
 
-def replay(calls, page="page", state="state", lua="lua"):
-    """The call log replayed on this tree's screen stub (replay.lua): the
-    drawing as test/render_pages.lua writes a page state."""
+def lua_screen_output(lua, script, text, *arguments):
+    """Draw with the Lua runner and read its JSON from temporary storage."""
     import os
     import subprocess
     import tempfile
     here = os.path.dirname(os.path.abspath(__file__))
     with tempfile.TemporaryDirectory() as folder:
-        source, out = os.path.join(folder, "calls.lua"), os.path.join(folder, "drawing.json")
+        source, out = os.path.join(folder, "input.lua"), os.path.join(folder, "drawing.json")
         with open(source, "w", encoding="utf-8") as handle:
-            handle.write(calls_lua(calls))
-        done = subprocess.run([lua, os.path.join(here, "replay.lua"), source, out, page, state],
+            handle.write(text)
+        done = subprocess.run([lua, os.path.join(here, script), source, out, *arguments],
                               cwd=os.path.join(here, "..", ".."), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if done.returncode != 0:
-            raise RuntimeError("replay.lua failed: " + done.stdout.decode("utf-8", "replace")[-600:])
+            raise RuntimeError("%s failed: %s" % (script, done.stdout.decode("utf-8", "replace")[-600:]))
         with open(out, encoding="utf-8") as handle:
             return json.load(handle)
+
+
+def replay(calls, page="page", state="state", lua="lua"):
+    """Replay device calls on the screen stub for the pixel comparison."""
+    return lua_screen_output(lua, "replay.lua", calls_lua(calls), page, state)
 
 
 def side_by_side(path, device, render):

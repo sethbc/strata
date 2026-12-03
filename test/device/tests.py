@@ -2806,35 +2806,161 @@ class Landing10(unittest.TestCase):
         self.assertEqual(drawing["texts"][0]["align"], "right")
         self.assertLess(drawing["texts"][0]["left"], 50)
 
-    def test_1377_and_1380_need_every_pixel_equal(self):
-        exact = {"explained_pixels": 0, "unexplained": [], "flagged": []}
-        self.assertEqual(judge.pixel_exact({"SEQ cleared": exact})[0], "PASSED")
-        # by issue: what the comparison covers and what it does not (review finding 5)
-        verdict, what = judge.pixel_exact({"SEQ cleared": exact}, issue="#1377")
-        self.assertEqual(verdict, "NOT YET")
-        self.assertIn("covers: the stubs' drawing of the device's own calls", what)
-        self.assertIn("not covered: MAIN's type name", what)
-        verdict, what = judge.pixel_exact({"SEQ cleared": exact}, issue="#1380")
-        self.assertEqual(verdict, "NOT YET")
-        self.assertIn("bullets 2-3", what)
-        self.assertIn("SCENES' cursor box", what)
-        boxed = judge.pixel_exact({"SEQ cleared": exact}, issue="#1380", checks={"scenes_box_closed": True,
-                                                                              "stub_calls_equal": True})
-        self.assertEqual(boxed[0], "PASSED", boxed[1])
-        self.assertEqual(judge.pixel_exact({"SEQ cleared": exact}, issue="#1380",
-                                           checks={"scenes_box_closed": False, "stub_calls_equal": True})[0], "FAILED")
-        shifted = {"explained_pixels": 12, "unexplained": [{"known": "#1380"}], "flagged": []}
-        verdict, what = judge.pixel_exact({"SEQ cleared": exact, "SCENES bank 1": shifted})
-        self.assertEqual(verdict, "FAILED")
+    def screen_evidence(self):
+        states = {name: {"explained_pixels": 0, "unexplained": [], "flagged": []}
+                  for name in ("MAIN synth", "SCENES bank 1", "SEQ cleared", "BUFFER")}
+        marked = {"box": [100, 52, 105, 55], "pixels": 24, "known": None}
+        proof = {"explained_pixels": 0, "unexplained": [marked], "flagged": [marked]}
+        checks = {
+            "type_name_gap": {"state": "MAIN synth", "name_right": 97, "source_left": 104},
+            "scenes_box_closed": {"state": "SCENES bank 1", "bounds": [0, 9, 17, 17],
+                                  "lit": [18, 18, 9, 9], "clear_inside": 7},
+            "stub_calls_equal": {name: {"state": name, "device": 42, "stub": 42, "first_difference": None}
+                                 for name in states},
+        }
+        return states, proof, checks
+
+    def test_main_resonator_gap_is_read_from_device_ink(self):
+        texts = [{"text": "RESONAT", "x": 65, "y": 18, "level": 15, "align": "left"},
+                 {"text": "synth", "x": 127, "y": 18, "level": 4, "align": "right"}]
+        frame = {"page": "MAIN", "state": "MAIN synth", "texts": texts,
+                 "inputs": {"state": {"selected_voice": 1, "voices": [{"name": "resonator"}]},
+                            "params": {"v1_source": 1}}}
+        device = [[0] * 128 for _ in range(64)]
+        device[12][65:99] = [15] * 34
+        device[19][105:127] = [4] * 22
+        self.assertEqual(screens.main_gap(device, frame),
+                         {"state": "MAIN synth", "name_right": 98, "source_left": 105})
+        device[17][104] = 15  # a type glyph touches the source label
+        self.assertEqual(screens.main_gap(device, frame)["name_right"], 104)
+        frame["inputs"]["state"]["voices"][0]["name"] = "sub"
+        self.assertIsNone(screens.main_gap(device, frame))
+
+    def test_scene_cursor_checks_every_pixel_on_all_four_sides(self):
+        rect = {"x": 0, "y": 9, "w": 18, "h": 9, "level": 15, "filled": True}
+        frame = {"page": "SCENES", "state": "SCENES bank 1", "rects": [rect],
+                 "inputs": {"state": {"cursors": {"scene": 1}}}}
+        device = [[0] * 128 for _ in range(64)]
+        device[9][:18] = device[17][:18] = [15] * 18
+        for y in range(10, 17):
+            device[y][0] = device[y][17] = 15
+        self.assertEqual(screens.scenes_box(device, frame),
+                         {"state": "SCENES bank 1", "bounds": [0, 9, 17, 17], "lit": [18, 18, 9, 9],
+                          "clear_inside": 7})
+        device[11][0] = 2  # other dim ink cannot mask a missing cursor pixel
+        self.assertEqual(screens.scenes_box(device, frame)["lit"], [18, 18, 8, 9])
+        frame["inputs"]["state"]["cursors"]["scene"] = 2
+        self.assertIsNone(screens.scenes_box(device, frame))
+
+    @unittest.skipUnless(shutil.which("lua"), "the independent renderer needs lua")
+    def test_independent_stub_draw_uses_the_captured_input_instead_of_the_device_calls(self):
+        import subprocess
+        program = """
+arg[0] = "test/pixel_test.lua"
+package.path = "test/?.lua;" .. package.path
+local h = require("helpers")
+local context = h.load_strata()
+h.finish_startup(context)
+local rig = dofile("test/device/driver.lua")
+local S = rig.state()
+assert(S.lib.types.set(1, "resonator"))
+params:set("v1_source", 1)
+params:set("v1_grain_density", 7)
+capture_scene(1)
+capture_scene(3)
+params:set("v2_seq_length", 12)
+for _, frame in ipairs({{"MAIN", "MAIN synth"}, {"SCENES", "SCENES bank 1"},
+                        {"SEQ", "SEQ cleared"}, {"BUFFER", "BUFFER"}}) do
+  assert(rig.goto_page(frame[1]))
+  h.real_print(rig.encode_json(rig.pixel_drawing(frame[1], frame[2])))
+end
+h.remove_tree(h.data_root)
+"""
+        repo = os.path.join(HERE, "..", "..")
+        run = subprocess.run(["lua", "-"], cwd=repo, input=program, text=True, capture_output=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        frames = [json.loads(line) for line in run.stdout.splitlines()]
+        self.assertEqual(len(frames), 4)
+        for frame in frames:
+            with self.subTest(page=frame["page"]):
+                stub = screens.stub_frame(frame)
+                self.assertIsNone(screens.compare_calls(frame, stub)["first_difference"])
+                broken = dict(frame, calls=[["clear"], ["move", 65, 18], ["text", "bogus"]])
+                self.assertIsNotNone(screens.compare_calls(broken, stub)["first_difference"])
+                other = dict(stub, inputs=dict(stub["inputs"], params={"v1_source": 10}))
+                self.assertIsNone(screens.compare_calls(frame, other))
+                if frame["page"] == "MAIN":
+                    self.assertIn(["text", "RESONAT"], stub["calls"])
+                    self.assertIn(["text_right", "7 /s"], stub["calls"])
+
+    def test_an_independent_redraw_of_the_wrong_page_or_an_uncleared_seq_is_unread(self):
+        logs = [["clear"], ["text", "SEQ"]]
+        inputs = {"version": 1, "page": "SEQ", "state": {"patterns": [[1] * 16 for _ in range(7)]}}
+        uncleared = {"state": "SEQ cleared", "page": "SEQ", "inputs": inputs, "calls": logs}
+        self.assertIsNone(screens.compare_calls(uncleared, uncleared))
+        mislabeled = dict(uncleared, state="BUFFER")
+        self.assertIsNone(screens.compare_calls(mislabeled, mislabeled))
+
+    def test_1446_requires_the_marked_frame_control_to_be_read(self):
+        states, proof, checks = self.screen_evidence()
+        for issue in ("#1377", "#1380"):
+            for unread in (None, {}, {"unexplained": [], "flagged": []}):
+                with self.subTest(issue=issue, unread=unread):
+                    self.assertEqual(judge.pixel_exact(states, unread, issue, checks)[0], judge.NOT_YET)
+            verdict, what = judge.pixel_exact(states, states["MAIN synth"], issue, checks)
+            self.assertEqual(verdict, judge.FAILED)
+            self.assertIn("blind", what)
+            self.assertEqual(judge.pixel_exact(states, proof, issue, checks)[0], judge.PASSED)
+
+    def test_1447_distinguishes_exact_screen_comparisons_from_missing_readings(self):
+        states, proof, checks = self.screen_evidence()
+        for unread in ({}, None, {"explained_pixels": "0", "unexplained": [], "flagged": []}):
+            with self.subTest(unread=unread):
+                self.assertEqual(judge.pixel_exact(dict(states, **{"MAIN synth": unread}), proof,
+                                                  "#1377", checks)[0], judge.NOT_YET)
+        self.assertEqual(judge.pixel_exact(states, proof, "#1377", checks)[0], judge.PASSED)
+
+    def test_1448_needs_the_states_named_by_each_screen_issue(self):
+        states, proof, checks = self.screen_evidence()
+        for issue, required in (("#1377", ("MAIN synth",)), ("#1380", tuple(states))):
+            for state in required:
+                with self.subTest(issue=issue, state=state):
+                    incomplete = {name: frame for name, frame in states.items() if name != state}
+                    verdict, what = judge.pixel_exact(incomplete, proof, issue, checks)
+                    self.assertEqual(verdict, judge.NOT_YET, what)
+                    self.assertIn(state, what)
+
+    def test_1449_rejects_missing_or_unassociated_screen_measurements(self):
+        states, proof, checks = self.screen_evidence()
+        for edits in ({"type_name_gap": None}, {"type_name_gap": True}, {"stub_calls_equal": "yes"},
+                      {"type_name_gap": dict(checks["type_name_gap"], state="SEQ cleared")},
+                      {"stub_calls_equal": {"MAIN synth": {"state": "MAIN synth", "device": 42, "stub": 42}}},
+                      {"stub_calls_equal": {"MAIN synth": checks["stub_calls_equal"]["SEQ cleared"]}}):
+            with self.subTest(edits=edits):
+                verdict, what = judge.pixel_exact(states, proof, "#1377", dict(checks, **edits))
+                self.assertEqual(verdict, judge.NOT_YET, what)
+        verdict, what = judge.pixel_exact(states, proof, "#1377",
+                                          dict(checks, type_name_gap=dict(checks["type_name_gap"], name_right=103)))
+        self.assertEqual(verdict, judge.FAILED, what)
+        scene = dict(checks["scenes_box_closed"], lit=[18, 18, 8, 9])
+        verdict, what = judge.pixel_exact(states, proof, "#1380", dict(checks, scenes_box_closed=scene))
+        self.assertEqual(verdict, judge.FAILED, what)
+        solid = dict(checks["scenes_box_closed"], clear_inside=0)
+        self.assertEqual(judge.pixel_exact(states, proof, "#1380", dict(checks, scenes_box_closed=solid))[0],
+                         judge.FAILED)
+        calls = dict(checks["stub_calls_equal"],
+                     BUFFER={"state": "BUFFER", "device": 42, "stub": 42, "first_difference": 12})
+        self.assertEqual(judge.pixel_exact(states, proof, "#1380", dict(checks, stub_calls_equal=calls))[0],
+                         judge.FAILED)
+
+    def test_1377_and_1380_need_every_pixel_equal_including_known_shifts(self):
+        states, proof, checks = self.screen_evidence()
+        state = "SCENES bank 1"
+        shifted = {"box": [0, 9, 0, 17], "pixels": 9, "known": "#1380"}
+        states[state] = {"explained_pixels": 12, "unexplained": [shifted], "flagged": []}
+        verdict, what = judge.pixel_exact(states, proof, "#1380", checks)
+        self.assertEqual(verdict, judge.FAILED)
         self.assertIn("SCENES bank 1: 12 pixels a known shift explains, 1 region (#1380)", what)
-        # the proof: a frame marked on purpose must differ, or the comparison is blind
-        marked = {"explained_pixels": 0, "unexplained": [{"known": None}], "flagged": [{"known": None}]}
-        verdict, what = judge.pixel_exact({"SEQ cleared": exact}, proof=marked)
-        self.assertEqual(verdict, "PASSED")
-        self.assertIn("a frame marked on purpose differed (1 region)", what)
-        verdict, what = judge.pixel_exact({"SEQ cleared": exact}, proof=exact)
-        self.assertEqual(verdict, "FAILED")
-        self.assertIn("blind", what)
 
 
 class LateStarts(unittest.TestCase):
@@ -5083,7 +5209,7 @@ VERDICTS_BY_VARIABLE = {
 EVIDENCE_WRITERS_ALLOWED = {
     "rig.py": {"Rig.log", "Rig.write_json_atomic", "Rig.write_results", "Rig.publish", "new_evidence",
                "keep_earlier", "Rig.write_evidence"},
-    "screens.py": {"write_png", "side_by_side", "replay", "main"},
+    "screens.py": {"write_png", "side_by_side", "lua_screen_output", "main"},
     "wavmeasure.py": {"write_wav", "main"},
     "consoles.py": {"Listener.run"},
     "results.py": {"main"},
