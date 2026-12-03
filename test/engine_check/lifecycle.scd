@@ -797,10 +797,13 @@ var checkNodeBookkeeping = { arg voice;
     };
 };
 
-// Recreate every missing voice writer on the same judgment.
-var checkWriterOrder = {
-    var target = h.startEngine, expected, group = target.voiceGroup;
+// Recreate every missing voice writer on the same judgment. Teardown of
+// this engine must also forget uncreated nodes in its next writer chain.
+var checkWriterOrderAndFree = {
+    var target = h.startEngine, expected, group = target.voiceGroup, ids = IdentitySet.new;
     var writers = { h.synthTree(group).select({ arg node; node.def == \strataRingWrite }).collect(_.id) };
+    var registered = { ids.count({ arg id; NodeWatcher.all[server.name].nodes[id].notNil }) };
+    var foreign = engine.ringWriterFor(0), before;
     target.numVoices.do({ arg voice; server.sendMsg('/n_free', target.ringWriterFor(voice).nodeID) });
     h.awaitSync;
     server.makeBundle(false, {
@@ -809,8 +812,18 @@ var checkWriterOrder = {
     h.waitFor({ writers.value.size == (target.numVoices + 1) }, 2);
     expected = target.ringWriterKeys.collect({ arg key; target.synths[key] !? _.nodeID });
     check.(writers.value == expected, "lifecycle: a common missing-writer snapshot restores every writer in voice order (#1519)");
+    server.makeBundle(false, {
+        32.do({
+            target.replaceRingWriter(0, \strataRingWrite, target.granBuses[0]);
+            ids.add(target.ringWriterFor(0).nodeID);
+        });
+    });
+    before = registered.value;
     h.freeEngine(target);
-    h.teardownSync("free engine after writer ordering");
+    h.teardownSync("free engine with pending writer starts");
+    check.(before == ids.size and: { before > 0 } and: { registered.value == 0 }
+        and: { NodeWatcher.all[server.name].nodes[foreign.nodeID] === foreign },
+        "lifecycle: teardown unregisters a full chain of uncreated writers and leaves the other engine's writer registered (#1520)");
 };
 
 // A start whose /n_go never reaches sclang (#1420): sclang's full socket
@@ -1540,7 +1553,7 @@ checkFailedStarts.(5, before);
 checkFailedStartSwitches.(5, before);
 checkFailedStartJudged.([4, 5, 6], before);
 checkNodeBookkeeping.(4);
-checkWriterOrder.value;
+checkWriterOrderAndFree.value;
 checkLostStartReplies.(4, before);
 checkRunsCompared.(4);
 checkRegateReportsStarts.(2);
