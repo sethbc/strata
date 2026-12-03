@@ -47,6 +47,9 @@ var snapshotFilesOf = { arg target;
 };
 // target's memory folder made unusable for body (no room: every snapshot
 // goes to the scratch folder, as with no memory folder at all), then put back
+// What a target's memory folder holds of its room (#1404): 0 once every
+// claim's files are gone
+var memoryHeld = { arg target; target.areaState[\files][\memory] !? { arg memory; memory[\held] } ? 0 };
 var withoutMemoryScratch = { arg target, body;
     var memory = target.areaState[\files][\memory], room = memory !? { memory[\room] };
     memory !? { memory[\room] = 0 };
@@ -436,6 +439,13 @@ var checkMemoryScratch = {
     var root = "/dev/shm" +/+ (scratchRoot.withoutTrailingSlash.basename ++ "-shm"), planted, target;
     // past any pid_max (4194304 at most): never a live process
     var deadPid = 999999999;
+    // a folder whose measured room is under these checks' loads (the 3.13
+    // container's, below) gets a 1 MB budget for them
+    var budget = { arg engineToBudget;
+        engineToBudget.areaState[\files][\memory] !? { arg state;
+            if (state[\folder].notNil and: { state[\room] < 1048576 }) { state[\room] = 1048576.0; state[\budget] = 1048576.0 };
+        };
+    };
     var restart = { arg engineToStart, memoryRoot;
         engineToStart.areaState[\files][\memoryRoot] = memoryRoot;
         engineToStart.startMemoryScratch;
@@ -561,7 +571,26 @@ var checkMemoryScratch = {
             "buffers: the stale sweep leaves another live engine's old snapshot, float file and room file alone (#1404; left %)".format(
                 planted.copyRange(5, 7).select({ arg each; File.exists(each) }).collect(_.basename)));
         planted.do({ arg path; File.delete(path) });
+        // the folder gone mid-run (logind's RemoveIPC at a logout removes
+        // a user's /dev/shm files): the next claim finds it gone, takes the
+        // fallback and asks the start's shell again, which makes it anew
+        budget.(other);
+        PathName(target).files.do({ arg each; File.delete(each.fullPath) });
+        File.delete(target);
+        reads = readsOf.(other, 5, monoPath);
+        check.(h.awaitLoad(5, other) and: { reads.notEmpty } and: { reads.every({ arg each; each.beginsWith(other.scratchDir) }) }
+            and: { waitFor.({ memoryHeld.(other) == 0 }) },
+            "buffers: a load after the memory folder vanished stages in the scratch folder (#1404; reads %, held %)".format(reads, memoryHeld.(other)));
+        check.(waitFor.({ other.memoryScratchFolder == (target ++ "/") }) and: { File.type(target) == \directory } and: { modeOf.(target) == "700" },
+            "buffers: a vanished memory folder is made again and accepted by the start's shell (#1404; folder %, mode %)".format(
+                other.memoryScratchFolder, modeOf.(target)));
+        budget.(other);
+        reads = readsOf.(other, 6, monoPath);
+        check.(h.awaitLoad(6, other) and: { reads.notEmpty } and: { reads.every({ arg each; each.beginsWith(target) }) }
+            and: { waitFor.({ memoryHeld.(other) == 0 }) },
+            "buffers: the next load stages in the folder made again, and its room returns to 0 (#1404; reads %, held %)".format(reads, memoryHeld.(other)));
         h.freeEngine(other);
+        PathName(target).files.do({ arg each; File.delete(each.fullPath) });
         File.delete(target); File.delete(root); File.delete(scratchRoot +/+ "elsewhere");
     };
 };
@@ -586,9 +615,9 @@ var checkVanishedFileLoad = { arg stereoPath, monoPath;
         "as that load's failure with the slot emptied (expected %, got %)".format(expected, loadFailures.value.drop(before)));
     check.(engine.bufferFrames[2] == 0 and: { getControl.(engine.synths[\grain1], \bufFrames) == 0 }
         and: { bufferSample.(engine.buffersL[2], 100) == 0 }, "the slot stays empty (zeroed, 0 frames)");
-    check.(engine.areaState[\buffers][\snapshots].isEmpty and: { snapshotFilesOf.(engine).isEmpty },
-        "buffers: a load whose server read failed leaves none of its snapshot files (#1388; left %)".format(
-            snapshotFilesOf.(engine).collect(_.basename)));
+    check.(engine.areaState[\buffers][\snapshots].isEmpty and: { snapshotFilesOf.(engine).isEmpty } and: { memoryHeld.(engine) == 0 },
+        "buffers: a load whose server read failed leaves none of its snapshot files and none of the memory folder's room held (#1388, #1404; left %, held %)".format(
+            snapshotFilesOf.(engine).collect(_.basename), memoryHeld.(engine)));
     // a later load inside the wait wins: the vanished file is never read and nothing is reported
     command.(\loadBuffer, 2, stereoPath, 0); h.awaitLoad(2);
     File.copy(stereoPath, path);
@@ -601,9 +630,9 @@ var checkVanishedFileLoad = { arg stereoPath, monoPath;
     check.(engine.bufferFrames[2] == 4410 and: { loadFailures.value.size == before },
         "a load inside the fade wait wins over a vanished file's load (% frames, % reports)".format(
             engine.bufferFrames[2], loadFailures.value.size - before));
-    check.(engine.areaState[\buffers][\snapshots].isEmpty and: { snapshotFilesOf.(engine).isEmpty },
-        "buffers: a load canceled by a newer one inside its fade, and the newer load, leave none of their snapshot files (#1388; left %)".format(
-            snapshotFilesOf.(engine).collect(_.basename)));
+    check.(engine.areaState[\buffers][\snapshots].isEmpty and: { snapshotFilesOf.(engine).isEmpty } and: { memoryHeld.(engine) == 0 },
+        "buffers: a load canceled by a newer one inside its fade, and the newer load, leave none of their snapshot files and no room held (#1388, #1404; left %, held %)".format(
+            snapshotFilesOf.(engine).collect(_.basename), memoryHeld.(engine)));
     // a stereo load whose stage is gone before its split (#1388): the load
     // was taken, so it fails with the slot emptied, and leaves no file
     before = loadFailures.value.size;
@@ -613,9 +642,9 @@ var checkVanishedFileLoad = { arg stereoPath, monoPath;
     // (zeroed after the lengthened fade wait, 0.5 s here)
     check.(waitFor.({ loadFailures.value.size > before }) and: { waitFor.({ bufferSample.(engine.buffersL[2], 100) == 0 }) }
         and: { h.awaitSync; loadFailures.value.drop(before) == [expected] } and: { engine.bufferFrames[2] == 0 }
-        and: { engine.areaState[\buffers][\snapshots].isEmpty } and: { snapshotFilesOf.(engine).isEmpty },
-        "buffers: a stereo load whose stage is gone before its split fails with the slot emptied and leaves no snapshot file (#1388; failures % expected %, % frames, left %)".format(
-            loadFailures.value.drop(before), expected, engine.bufferFrames[2], snapshotFilesOf.(engine).collect(_.basename)));
+        and: { engine.areaState[\buffers][\snapshots].isEmpty } and: { snapshotFilesOf.(engine).isEmpty } and: { memoryHeld.(engine) == 0 },
+        "buffers: a stereo load whose stage is gone before its split fails with the slot emptied and leaves no snapshot file and no room held (#1388, #1404; failures % expected %, % frames, left %, held %)".format(
+            loadFailures.value.drop(before), expected, engine.bufferFrames[2], snapshotFilesOf.(engine).collect(_.basename), memoryHeld.(engine)));
     command.(\loadBuffer, 2, monoPath, 0); h.awaitLoad(2);
 };
 
@@ -882,8 +911,8 @@ var checkBufferFades = { arg stereoPath, monoPath, longPath;
     checkFadeRates.(stereoPath);
     checkFadeWaitInterleavings.(longPath);
     checkVanishedFileLoad.(stereoPath, monoPath);
-    check.(engine.areaState[\buffers][\snapshots].isEmpty and: { snapshotFilesOf.(engine).isEmpty },
-        "buffers: successful, missing and superseded sources release their snapshot files and credits");
+    check.(engine.areaState[\buffers][\snapshots].isEmpty and: { snapshotFilesOf.(engine).isEmpty } and: { memoryHeld.(engine) == 0 },
+        "buffers: successful, missing and superseded sources release their snapshot files, credits and memory room (#1404; held %)".format(memoryHeld.(engine)));
     engine.bufferFadeWait = defaultFadeWait;
 };
 
@@ -1333,6 +1362,10 @@ var checkLongSlots = {
         and: { (other.buffersL ++ other.buffersR).every({ arg buffer; buffer.numFrames == (60 * server.sampleRate) }) },
         "buffers: the high engine has 60 s slots (tier %, % s)".format(other.tier, other.bufferSeconds));
     checkLoadTimes.(other, path60, 60, 0);
+    // and once on storage, the fallback (#1404): CI's /dev/shm has room, so
+    // the run above stages in memory there, and only this one guards the
+    // storage path's timing on a real disk (ext4 in CI and Docker)
+    withoutMemoryScratch.(other, { checkLoadTimes.(other, path60, 60, 0) });
     checkLongSlotCommands.(other, path60);
     checkAsyncDecodeOrder.(other, path60, path20, damaged);
     checkAsyncLoadNumbers.(other, path60);

@@ -31,7 +31,7 @@
             // retire finds nothing left), for an alloc that raises before
             // this area's start, whose rollback runs no stop here
             stop: { this.areaCall(\retireWavWrites) },
-            free: { this.areaCall(\retireWavWrites) }
+            free: { this.areaCall(\retireWavWrites); this.areaCall(\freeMemoryScratch) }
         )
     }
 
@@ -133,30 +133,37 @@
     // The one shell (unixCmd: asynchronous, never a blocking systemCmd) that
     // decides whether the folder is used: the root a directory that is
     // sticky (/dev/shm, so no other user can rename or replace an entry of
-    // ours) or this user's; nothing but a directory of this user's at the
-    // folder's name (a symlink or a file another user put there is refused
-    // and left alone; one missing is made 0700); the folder made 0700; on
-    // tmpfs; and the room it has (df), written to a file of its own in the
-    // folder for finishMemoryMeasure. wait: in a routine (alloc), wait for
-    // the answer up to memoryScratchWait
+    // ours) or this user's; at the folder's name nothing but a directory of
+    // this user's, decided by one lstat (stat without -L: owner and type
+    // together, so a symlink, a file or another user's folder put there is
+    // refused and left alone; one missing is made 0700), the same lstat
+    // again after the chmod (mode 700 too: under a sticky root no other user
+    // can swap the entry between the two); on tmpfs; an empty marker of a
+    // name only this engine knows (its random wavTag: memoryScratchClaim
+    // finds a folder another user made after ours vanished has none); and
+    // the room it has (df), written to a file of its own in the folder for
+    // finishMemoryMeasure. wait: in a routine (alloc), wait for the answer
+    // up to memoryScratchWait
     measureMemoryScratch { arg wait = false;
-        var memory = areaState[\files][\memory], folder = memory !? { memory[\candidate] }, number, roomPath, started, answered = false;
-        var script = "umask 077; r=$0; d=$1; o=$2; "
+        var memory = areaState[\files][\memory], folder = memory !? { memory[\candidate] }, number, roomPath, markerPath, started, answered = false;
+        var script = "umask 077; r=$0; d=$1; o=$2; m=$3; u=$(id -u); "
             ++ "[ -d \"$r\" ] && { [ -k \"$r\" ] || [ -O \"$r\" ]; } || exit 2; "
-            ++ "[ -L \"$d\" ] && exit 3; "
-            ++ "[ -e \"$d\" ] || mkdir -m 700 -- \"$d\" 2>/dev/null; "
-            ++ "[ -d \"$d\" ] && [ ! -L \"$d\" ] && [ -O \"$d\" ] || exit 4; "
+            ++ "[ -e \"$d\" ] || [ -L \"$d\" ] || mkdir -m 700 -- \"$d\" 2>/dev/null; "
+            ++ "[ \"$(stat -c %u:%F -- \"$d\" 2>/dev/null)\" = \"$u:directory\" ] || exit 4; "
             ++ "chmod 700 -- \"$d\" || exit 5; "
+            ++ "[ \"$(stat -c %u:%F:%a -- \"$d\" 2>/dev/null)\" = \"$u:directory:700\" ] || exit 4; "
             ++ "[ \"$(stat -f -c %T -- \"$d\" 2>/dev/null)\" = tmpfs ] || exit 6; "
+            ++ ": > \"$m\" || exit 8; "
             ++ "df -Pk -- \"$d\" 2>/dev/null | { read -r _ && read -r _ _ _ a _ && echo \"$a\"; } > \"$o\" || exit 7";
         if (folder.isNil) { ^this };
         memory[\measures] = memory[\measures] + 1;
         number = memory[\measures];
         roomPath = folder +/+ "strata-room-%-%-%.part".format(thisProcess.pid, instanceTag, number);
+        markerPath = folder +/+ "strata-mark-%-%-%".format(thisProcess.pid, areaState[\files][\wavTag], number);
         ("exec sh -c " ++ script.shellQuote ++ " " ++ memory[\root].shellQuote ++ " " ++ folder.shellQuote ++ " "
-            ++ roomPath.shellQuote).unixCmd({ arg code;
+            ++ roomPath.shellQuote ++ " " ++ markerPath.shellQuote).unixCmd({ arg code;
             answered = true;
-            this.areaCall(\finishMemoryMeasure, number, code, roomPath);
+            this.areaCall(\finishMemoryMeasure, number, code, roomPath, markerPath);
         }, false);
         if (wait and: { thisThread.isKindOf(Routine) }) {
             started = Main.elapsedTime;
@@ -170,18 +177,18 @@
     // folder gives none (every file stages on storage). A later measure's
     // answer wins. The first answer that finds the folder sweeps it of what
     // a crash left (deleteStaleParts' rules)
-    finishMemoryMeasure { arg number, code, roomPath;
+    finishMemoryMeasure { arg number, code, roomPath, markerPath;
         var memory = areaState[\files][\memory], text, kb, room;
         if (code == 0) { text = try { File.use(roomPath, "r", { arg file; file.getLine(64) }) } };
         try { File.delete(roomPath) };
-        if (number != memory[\measures]) { ^this };
+        if (number != memory[\measures]) { markerPath !? { try { File.delete(markerPath) } }; ^this };
         text = (text ? "").stripWhiteSpace;
         if (text.notEmpty and: { text.every(_.isDecDigit) }) { kb = text.asFloat };
         if (kb.isNil) {
             memory[\folder] = nil;
             memory[\room] = 0.0;
             memory[\budget] = nil;
-            if ((code == 3) or: { code == 4 }) {
+            if (code == 4) {
                 postln("strata: " ++ memory[\candidate] ++ " is not a folder of this user's own; load snapshots and temporary files stay on storage");
             };
             ^this
@@ -190,7 +197,11 @@
         memory[\room] = room.max(0) + memory[\held];
         memory[\budget] = memory[\room];
         memory[\folder] = memory[\candidate].withTrailingSlash;
-        if (memory[\swept].not) {
+        memory[\marker] !? { arg old; if (old != markerPath) { try { File.delete(old) } } };
+        memory[\marker] = markerPath;
+        // the first sweep globs the folder (pathMatch follows a symlink):
+        // an lstat first, so it never sweeps what replaced the folder since
+        if (memory[\swept].not and: { try { File.type(memory[\candidate]) } == \directory }) {
             memory[\swept] = true;
             this.deleteStaleFiles(this.memoryStalePatterns);
         };
@@ -208,14 +219,82 @@
     // for (922 MB at 300 s), so a restore of eight long files at the high
     // tier's edge never takes the RAM the slots leave. Else nil, and the
     // file stages where it did before #1404
+    // The folder is still the one the shell accepted while it is a directory
+    // and holds the shell's marker (a name only this engine knows, in a
+    // folder only this user can list: one another user made after ours
+    // vanished has none); else the folder is lost (memoryScratchLost) and
+    // the file stages on storage while the shell is asked again. A give-up's
+    // temporaries the server has written since are deleted first
+    // (reapMemoryOrphans)
     memoryScratchClaim { arg bytes;
         var memory = areaState[\files][\memory], folder = memory !? { memory[\folder] }, available;
+        this.reapMemoryOrphans;
         if (folder.isNil or: { (memory[\held] + bytes) > memory[\room] }) { ^nil };
-        if (try { File.type(folder.withoutTrailingSlash) } != \directory) { ^nil };
+        if ((try { File.type(folder.withoutTrailingSlash) } != \directory)
+            or: { memory[\marker].isNil } or: { try { File.exists(memory[\marker]) } != true }) {
+            this.memoryScratchLost;
+            ^nil
+        };
         available = this.readMemAvailableKB;
         if (available.notNil and: { (memory[\held] + bytes) > (((available * 1024.0) + memory[\held]) * 0.5) }) { ^nil };
         memory[\held] = memory[\held] + bytes;
         ^folder
+    }
+
+    // The folder vanished or is no longer the one the shell accepted
+    // (logind's RemoveIPC removes a user's /dev/shm files when the user's
+    // last login session ends on a norns that does not linger): switched off
+    // at once, every file stages on storage, and the start's shell is asked
+    // again (asynchronous: it makes the folder anew when it can, and its
+    // answer switches it back on). Live claims stay held until their files
+    // are gone
+    memoryScratchLost {
+        var memory = areaState[\files][\memory];
+        if (memory.isNil or: { memory[\folder].isNil }) { ^this };
+        postln("strata: the memory folder " ++ memory[\folder] ++ " is gone or not the one accepted; staging on storage while it is checked again");
+        memory[\folder] = nil;
+        memory[\room] = 0.0;
+        memory[\budget] = nil;
+        this.areaCall(\measureMemoryScratch);
+    }
+
+    // A save's or an onset pass's temporaries whose sync gave up (#1352): a
+    // /b_write still queued on the server may create them after the routine
+    // deleted what was there. Their names stay known and their claim held
+    // (bytes; 0 on storage) until each claim's reapMemoryOrphans finds both
+    // written and deletes them, or stalePartAge passes; one written later
+    // still is the next start's stale sweep's (its pid gone then). At most
+    // one entry a give-up, each at most a region's two float files (115 MB
+    // at 300 s), for at most stalePartAge
+    memoryScratchOrphan { arg paths, bytes;
+        // (an assignment answers the dictionary, not the List: two steps)
+        if (areaState[\files][\orphans].isNil) { areaState[\files][\orphans] = List.new(16) };
+        areaState[\files][\orphans].add((paths: paths, bytes: bytes, since: Main.elapsedTime, seen: Set.new));
+    }
+
+    // Delete a give-up's temporaries that exist now; let an entry go (its
+    // claim released) once both were deleted, after stalePartAge, or with
+    // all (engine free)
+    reapMemoryOrphans { arg all = false;
+        var orphans = areaState[\files][\orphans];
+        if (orphans.isNil or: { orphans.isEmpty }) { ^this };
+        orphans.copy.do({ arg orphan;
+            orphan[\paths].do({ arg path;
+                if (try { File.exists(path) } == true) { try { File.delete(path) }; orphan[\seen].add(path) };
+            });
+            if (all or: { orphan[\seen].size >= orphan[\paths].size } or: { (Main.elapsedTime - orphan[\since]) > stalePartAge }) {
+                orphans.remove(orphan);
+                if (orphan[\bytes] > 0) { this.memoryScratchRelease(orphan[\bytes]) };
+            };
+        });
+    }
+
+    // At engine free: a give-up's temporaries that exist, and the shell's
+    // marker (the folder itself stays, empty, for the next start)
+    freeMemoryScratch {
+        var memory = areaState[\files][\memory];
+        this.reapMemoryOrphans(true);
+        memory !? { memory[\marker] !? { arg marker; try { File.delete(marker) } } };
     }
 
     // A claim's files are gone: its bytes are free again. Once none is
@@ -876,7 +955,7 @@
             // which reports; never deleted or reported here after that.
             // newest: it passed the newest-write check, so it reports even
             // after its writeGenerations entry has gone
-            var written, folder, handedOff = false, record, newest = false, waitStart, synced;
+            var written, folder, handedOff = false, record, newest = false, waitStart, synced, orphaned = false;
             try {
                 // the server's temporary writes done; a give-up fails the
                 // write (#1352): its temporaries may still be half written
@@ -886,6 +965,11 @@
                     this.interleaveFiles(tempPaths, partPath, sampleRate, current, frames, openFiles)
                 };
                 tempPaths.do({ arg tempPath; File.delete(tempPath) });
+                // a give-up: a queued /b_write may still make them (#1404)
+                if (sent and: { synced == false }) {
+                    orphaned = true;
+                    this.memoryScratchOrphan(tempPaths, if (tempDir.notNil) { tempBytes } { 0 });
+                };
                 // an older write's rename to this path still under way (the
                 // mover's, or a subprocess's): wait for it, so renames land in
                 // write order whatever carries them (a newer one by subprocess
@@ -948,7 +1032,8 @@
             };
             wavPreparations = wavPreparations - 1;
             // its temporary files are deleted by now, whichever way it ended
-            if (tempDir.notNil) { this.memoryScratchRelease(tempBytes) };
+            // (a give-up's stay held: memoryScratchOrphan)
+            if (tempDir.notNil and: { orphaned.not }) { this.memoryScratchRelease(tempBytes) };
             // The successor invalidated this generation before handoff.
             // Its own WAV and publication record belong to it exclusively.
             if (reportSuperseded and: { newest.not }) { finish.(false) };

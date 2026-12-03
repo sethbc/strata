@@ -2905,6 +2905,38 @@ test("temporary float files carry the pid and the stale sweep spares live engine
     "staleFileOwnerLives tests /proc/<pid> with a file test, no shell")
 end)
 
+-- #1404 review, the minors: the start's shell decides ownership with one
+-- lstat (stat without -L); a claim that finds the folder gone or not the
+-- one the shell accepted (its marker) switches it off and asks the shell
+-- again, asynchronously; a give-up's temporaries stay known and held
+test("the memory folder is decided by one lstat, re-accepted when lost, and keeps a give-up's files (#1404)", function()
+  local bodies = {}
+  local names = { "measureMemoryScratch", "finishMemoryMeasure", "memoryScratchClaim", "memoryScratchLost",
+    "writeSlot", "runOnsetPass", "memoryScratchOrphan", "reapMemoryOrphans" }
+  for _, file in ipairs(engine_files()) do
+    for _, name in ipairs(names) do bodies[name] = bodies[name] or sc_method_body(file.text, name) end
+  end
+  for _, name in ipairs(names) do assert_true(bodies[name] ~= nil, "the engine defines " .. name) end
+  local measure = bodies.measureMemoryScratch or ""
+  assert_true(measure:find("stat %-c %%u:%%F") ~= nil and not measure:find("%[ %-O \\\"%$d"),
+    "the shell decides the folder's owner and type with one lstat (stat -c %u:%F), not -d, -L and -O apart")
+  local finish = stubs.strip_sc_comments(bodies.finishMemoryMeasure or "")
+  local typed, swept = finish:find("File%.type%("), finish:find("deleteStaleFiles")
+  assert_true(typed ~= nil and swept ~= nil and typed < swept, "the first sweep lstats the folder before it globs it")
+  local claim = stubs.strip_sc_comments(bodies.memoryScratchClaim or "")
+  assert_true(claim:find("memoryScratchLost") ~= nil and claim:find("%[\\marker%]") ~= nil,
+    "a claim checks the shell's marker and switches a lost folder off")
+  local lost = stubs.strip_sc_comments(bodies.memoryScratchLost or "")
+  assert_true(lost:find("areaCall%(\\measureMemoryScratch") ~= nil and not lost:find("systemCmd"),
+    "a lost folder is asked of the asynchronous shell again, never a blocking one")
+  for _, name in ipairs({ "writeSlot", "runOnsetPass" }) do
+    assert_true(stubs.strip_sc_comments(bodies[name] or ""):find("this%.memoryScratchOrphan%(") ~= nil,
+      name .. " keeps a sync give-up's temporaries known and held")
+  end
+  assert_true(stubs.strip_sc_comments(claim):find("this%.reapMemoryOrphans") ~= nil,
+    "each claim removes a give-up's temporaries the server wrote late")
+end)
+
 -- 3.8's tuning table (design §6.2): every frame is worked out by Signal
 -- primitives, the one sclang loop a while over the tones' boundaries
 test("the tuning table is built with Signal primitives (#131)", function()
