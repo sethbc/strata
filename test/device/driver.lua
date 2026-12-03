@@ -339,13 +339,113 @@ function rig.drawing(page, state)
     calls = calls}
 end
 
+-- UI model inputs for an independent redraw under the stubs. Clocked
+-- observations are read as the real frame consumes them. No screen metric,
+-- calls, or pixels are inputs to the second draw.
+local PIXEL_FIELDS = {"selected_voice", "main_field", "voices", "locked", "alt_held", "cursors",
+  "current_scene", "scene_sequencer_enabled", "scene_sequencer_position", "scenes_page", "patterns", "pattern_playing",
+  "seq_euclid", "buffers", "buffer_page", "fx_row", "selected_lfo", "lfo_field", "setup_cursor", "arc_connected",
+  "performance_setting", "performance_start_setting", "scene_file", "buffer_file", "buffers_restored", "matrix"}
+
+local PIXEL_READS = {
+  ui_flash = {"text"}, scenes = {"shows_current"}, sequencer = {"sounding_step", "play_state"},
+  conditions = {"fill"}, lfos = {"label", "phase", "value", "effective_depth", "has_stepped", "is_engine_run"},
+  matrix = {"affects"}, input_level = {"levels"}, waveforms = {"peaks"}, slices = {"markers"},
+  playheads = {"position", "spread", "record_head"}, record = {"state"}, buffers = {"saving"},
+}
+
+local function pixel_copy(value, active)
+  if type(value) ~= "table" then
+    local kind = type(value)
+    if kind == "number" then
+      if value == value and math.abs(value) < math.huge then return value end
+    elseif kind == "boolean" or kind == "string" then
+      return value
+    end
+    return nil
+  end
+  active = active or {}
+  if active[value] then return nil end
+  active[value] = true
+  local copy = {}
+  for key, item in pairs(value) do
+    if type(key) == "number" or type(key) == "string" then copy[key] = pixel_copy(item, active) end
+  end
+  active[value] = nil
+  return copy
+end
+
+function rig.pixel_params(prefix)
+  local values = {}
+  for _, param in ipairs(params.params) do
+    if param.id and (not prefix or param.id:sub(1, #prefix) == prefix)
+      and param.t ~= params.tSEPARATOR and param.t ~= params.tGROUP and param.t ~= params.tTRIGGER then
+      values[param.id] = pixel_copy(params:get(param.id))
+    end
+  end
+  return values
+end
+
+local function pixel_inputs(page)
+  local S = rig.state()
+  local values = {}
+  for _, field in ipairs(PIXEL_FIELDS) do values[field] = pixel_copy(S[field]) end
+  values.scenes = {}
+  for slot, scene in ipairs(S.scenes) do values.scenes[slot] = {name = scene.name, populated = scene.populated} end
+  local meter = S.lib.pages_buffer.meter
+  return {version = 1, page = page, params = rig.pixel_params(), state = values, model = {},
+    performance = pixel_copy(S.performance), meter = {peak = meter.peak, age = util.time() - meter.peak_at}}
+end
+
+local pixel_unpack = table.unpack or unpack
+
+local function pixel_reads(readings, observing)
+  local S, undo = rig.state(), {}
+  local function wrap(api, name, observed)
+    local original = api[name]
+    undo[#undo + 1] = function() api[name] = original end
+    api[name] = function(...)
+      local arguments = rig.encode_json({...})
+      if observing then
+        local a, b = original(...)
+        observed[arguments] = {pixel_copy(a), pixel_copy(b)}
+        return a, b
+      end
+      local result = assert(observed[arguments], "missing pixel input for " .. name .. arguments)
+      return pixel_unpack(result)
+    end
+  end
+  for module, names in pairs(PIXEL_READS) do
+    for _, name in ipairs(names) do
+      local key = module .. "." .. name
+      if observing then readings[key] = {} end
+      wrap(S.lib[module], name, readings[key] or {})
+    end
+  end
+  return function()
+    for _, restore in ipairs(undo) do restore() end
+  end
+end
+
+function rig.pixel_drawing(page, state, inputs)
+  local observing = inputs == nil
+  inputs = inputs or pixel_inputs(page)
+  local restore = pixel_reads(inputs.model, observing)
+  local ok, drawing = pcall(rig.drawing, page, state)
+  restore()
+  if not ok then error(drawing, 0) end
+  drawing.inputs = inputs
+  return drawing
+end
+
 -- One frame captured: its draw calls as <name>.json and the device's
 -- screenshot of the same frame as <name>.png, both in the data folder
 -- (the runner fetches and removes each by name). With mark, a filled box
 -- the calls do not hold is painted over the frame before the screenshot:
 -- the comparison's own proof that it flags what the script did not draw
-function rig.capture(name, state, mark)
-  local drawing = rig.drawing(rig.page(), state or name)
+function rig.capture(name, state, mark, matched)
+  local draw = matched and rig.pixel_drawing or rig.drawing
+  local drawing = draw(rig.page(), state or name)
   if mark then
     screen.level(15)
     screen.rect(100, 52, 6, 4)

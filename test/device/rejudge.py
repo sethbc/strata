@@ -39,7 +39,7 @@ def cm3(item, name):
 
 
 def pixels(issue):
-    return issue, "L10/pixels.json", lambda rig, out: judge.pixel_exact(out["states"], proof=out.get("proof"),
+    return issue, "L10/pixels.json", lambda rig, out: judge.pixel_exact(out.get("states"), proof=out.get("proof"),
                                                                         issue=issue, checks=out.get("checks"))
 
 

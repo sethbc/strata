@@ -6,6 +6,7 @@ See docs/notes/test-harness/device-rig.md (Verdicts).
 """
 import re
 
+import screens
 import wavmeasure
 
 PASSED, FAILED, PROXY, NOT_YET, NOT_DONE = "PASSED", "FAILED", "PROXY", "NOT YET", "NOT DONE"
@@ -1373,62 +1374,140 @@ def soak_crash(summary):
     return PASSED, what
 
 
-PIXEL_COVERS = {
-    "#1377": ("covers: the stubs' drawing of the device's own calls equals the device's pixels, so right- and "
-              "center-aligned texts use the device's widths; the layout's own choices (fit_text's use of "
-              "text_extents) come from the device on both sides, so they are not compared",
-              "not covered: MAIN's type name ending with the gap the other rows have, and fit_text's gap: "
-              "the acceptance's device bullet"),
-    "#1380": ("covers bullets 2-3's device half: the tree's stroke model (screen stub, test/render_pages.py) "
-              "draws the device's own calls as the device does, pixel for pixel",
-              "not covered: SCENES' cursor box closed on four sides, and the tree's own stub render of each "
-              "state against the device's calls"),
+PIXEL_STATES = {
+    "#1377": ("MAIN synth",),
+    "#1380": ("MAIN synth", "SCENES bank 1", "SEQ cleared", "BUFFER"),
 }
+PIXEL_MAIN_GAP = 4  # MAIN's intended type-to-source gap (pages/main.lua)
+
+
+def pixel_bounds(box):
+    if not isinstance(box, list) or len(box) != 4 or any(type(value) is not int for value in box):
+        return False
+    x0, y0, x1, y1 = box
+    return 0 <= x0 <= x1 < screens.WIDTH and 0 <= y0 <= y1 < screens.HEIGHT
+
+
+def pixel_counts(result):
+    """Read the measured differences, or None for incomplete evidence."""
+    if not isinstance(result, dict):
+        return None
+    count, regions, flagged = (result.get(key) for key in ("explained_pixels", "unexplained", "flagged"))
+    if type(count) is not int or not 0 <= count <= screens.WIDTH * screens.HEIGHT:
+        return None
+    if not isinstance(regions, list) or not isinstance(flagged, list):
+        return None
+    for region in regions:
+        if (not isinstance(region, dict) or not pixel_bounds(region.get("box"))
+                or type(region.get("pixels")) is not int or region["pixels"] <= 0 or "known" not in region):
+            return None
+    if flagged != [region for region in regions if region["known"] is None]:
+        return None
+    if count + sum(region["pixels"] for region in regions) > screens.WIDTH * screens.HEIGHT:
+        return None
+    return count, regions
+
+
+def pixel_layout_check(issue, checks):
+    """One issue's direct reading from the frame, with its expected state."""
+    if issue == "#1377":
+        gap = checks.get("type_name_gap")
+        if not isinstance(gap, dict) or gap.get("state") != "MAIN synth":
+            return None, "MAIN resonator type-to-source gap unread"
+        name, source = gap.get("name_right"), gap.get("source_left")
+        if any(type(x) is not int or not 0 <= x < screens.WIDTH for x in (name, source)):
+            return None, "MAIN resonator type-to-source gap unread"
+        columns = source - name - 1
+        return columns >= PIXEL_MAIN_GAP, "MAIN type-to-source gap %d columns (%d needed)" % (columns, PIXEL_MAIN_GAP)
+    box = checks.get("scenes_box_closed")
+    if not isinstance(box, dict) or box.get("state") != "SCENES bank 1" or not pixel_bounds(box.get("bounds")):
+        return None, "SCENES cursor edges unread"
+    x0, y0, x1, y1 = box["bounds"]
+    if box["bounds"] != list(screens.SCENES_CURSOR):
+        return None, "SCENES cursor bounds do not identify slot 1"
+    lit = box.get("lit")
+    lengths = [x1 - x0 + 1, x1 - x0 + 1, y1 - y0 + 1, y1 - y0 + 1]
+    if (not isinstance(lit, list) or len(lit) != len(lengths)
+            or any(type(value) is not int or not 0 <= value <= size for value, size in zip(lit, lengths))):
+        return None, "SCENES cursor edges unread"
+    clear = box.get("clear_inside")
+    expected_clear = y1 - y0 - 1
+    if type(clear) is not int or not 0 <= clear <= expected_clear:
+        return None, "SCENES cursor interior unread"
+    return lit == lengths and clear == expected_clear, (
+        "SCENES cursor edge pixels (top, bottom, left, right) %s of %s, clear inside %d of %d"
+        % (lit, lengths, clear, expected_clear))
+
+
+def pixel_call_check(state, reading):
+    """An independent draw's comparison, or None when a call log is unread."""
+    if not isinstance(reading, dict) or reading.get("state") != state or "first_difference" not in reading:
+        return None
+    device, stub, difference = (reading.get(key) for key in ("device", "stub", "first_difference"))
+    if any(type(count) is not int or count <= 0 for count in (device, stub)):
+        return None
+    if difference is None:
+        return True if device == stub else None
+    if type(difference) is int and 1 <= difference <= max(device, stub):
+        return False
+    return None
 
 
 def pixel_exact(results_by_state, proof=None, issue=None, checks=None):
-    """#1377/#1380: each screenshot equals the render of the same frame's
-    draw calls pixel for pixel: no allowance (screens.compare's explained
-    pixels count too). `proof`: a frame marked on purpose (a box the calls
-    lack), which must differ, or the comparison is blind. With `issue`, the
-    text says what the comparison covers and what not (the device-rig notes' Open findings),
-    and the issue is NOT YET until `checks` holds the rest: for #1380 SCENES'
-    cursor box closed and the tree's stub calls equal to the device's; for
-    #1377 MAIN's type-name gap and the stub calls."""
-
-    problems, parts = [], []
-    if proof is not None:
-        regions = proof.get("unexplained") or []
-        if not regions and not proof.get("explained_pixels"):
-            problems.append("a frame marked on purpose showed no difference: the comparison is blind")
-    for state, result in results_by_state.items():
-        regions = result.get("unexplained") or []
-        if result.get("explained_pixels") or regions:
+    """Judge only measured frames, the marked control, and independent
+    drawing and geometry evidence for the named issue's required states."""
+    problems, owed, parts, measured = [], [], [], []
+    proof_counts = pixel_counts(proof)
+    if proof_counts is None:
+        owed.append("marked frame unread")
+    elif not any(proof_counts):
+        problems.append("a frame marked on purpose showed no difference: the comparison is blind")
+    else:
+        measured.append("a frame marked on purpose differed")
+    results = results_by_state if isinstance(results_by_state, dict) else {}
+    required = PIXEL_STATES.get(issue, tuple(results))
+    for state in required:
+        counts = pixel_counts(results.get(state))
+        if counts is None:
+            owed.append(state + " comparison unread")
+            continue
+        explained, regions = counts
+        if explained or regions:
             problems.append("%s: %d pixels a known shift explains, %d region%s (%s)" % (
-                state, result.get("explained_pixels", 0), len(regions), "" if len(regions) == 1 else "s",
-                ", ".join(str(r.get("known")) for r in regions) or "none"))
+                state, explained, len(regions), "" if len(regions) == 1 else "s",
+                ", ".join(str(r["known"]) for r in regions) or "none"))
         else:
             parts.append(state)
-    what = "pixel for pixel: %s" % (", ".join(parts) or "none")
-    if not results_by_state and not problems:
-        return NOT_YET, "no page state compared. " + what
-    if proof is not None and (proof.get("unexplained") or proof.get("explained_pixels")):
-        what += "; a frame marked on purpose differed (%d region%s)" % (
-            len(proof.get("unexplained") or []), "" if len(proof.get("unexplained") or []) == 1 else "s")
-    if issue in PIXEL_COVERS:
-        covers, uncovered = PIXEL_COVERS[issue]
-        wanted = {"#1377": ("type_name_gap", "stub_calls_equal"),
-                  "#1380": ("scenes_box_closed", "stub_calls_equal")}[issue]
-        checks = checks or {}
-        problems += ["%s: %s" % (key, checks[key]) for key in wanted if checks.get(key) is False]
-        what += "; " + covers
-        if any(key not in checks for key in wanted):
-            what += "; " + uncovered
-            if not problems:
-                return NOT_YET, what
+    if not required:
+        owed.append("no page state compared")
+    if issue in PIXEL_STATES:
+        checks = checks if isinstance(checks, dict) else {}
+        layout, detail = pixel_layout_check(issue, checks)
+        if layout is None:
+            owed.append(detail)
+        elif layout:
+            measured.append(detail)
         else:
-            what += "; checked: " + ", ".join("%s %s" % (key, checks[key]) for key in wanted)
-    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+            problems.append(detail)
+        call_checks = checks.get("stub_calls_equal")
+        call_checks = call_checks if isinstance(call_checks, dict) else {}
+        matched = []
+        for state in required:
+            equal = pixel_call_check(state, call_checks.get(state))
+            if equal is None:
+                owed.append(state + " independent stub calls unread")
+            elif equal:
+                matched.append(state)
+            else:
+                problems.append(state + " independent stub calls differ")
+        if matched:
+            measured.append("independent stub calls match: " + ", ".join(matched))
+    what = "; ".join(["pixel for pixel: " + (", ".join(parts) or "none"), *measured])
+    if owed:
+        what += "; owed: " + ", ".join(owed)
+    if problems:
+        return FAILED, "; ".join(problems) + ". " + what
+    return (NOT_YET if owed else PASSED), what
 
 
 LATE_SILENT_DB = -70.0  # late.py's floor: a level under it is silence

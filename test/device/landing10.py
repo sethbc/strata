@@ -335,27 +335,43 @@ PIXEL_STATES = [
 ]
 
 
+PIXEL_MAIN = ('local S = rig.state(); rig.pixel_kept = {params = rig.pixel_params("v1_"), voice = S.selected_voice}; '
+              'rig.stop_all(); S.lib.ui_keys.select_voice_by(1 - S.selected_voice); params:set("v1_source", 1); '
+              'S.lib.types.set(1, "resonator"); rig.status()')
+PIXEL_PUT_BACK = ('local S, kept = rig.state(), rig.pixel_kept; '
+                  'if rig.kept_patterns then for v, steps in ipairs(rig.kept_patterns) do '
+                  'for s, level in ipairs(steps) do S.patterns[v][s] = level end end rig.kept_patterns = nil end; '
+                  'if kept then params:set("v1_type", kept.params.v1_type); params:set("v1_source", kept.params.v1_source); '
+                  'for id, value in pairs(kept.params) do if params:get(id) ~= value then params:set(id, value) end end; '
+                  'S.lib.ui_keys.select_voice_by(kept.voice - S.selected_voice); rig.pixel_kept = nil end; '
+                  'rig.goto_page("MAIN"); rig.status()')
+
+
 def pixels(rig):
-    """#1377/#1380: each state's screenshot against the render of the same
-    frame's draw calls, pixel for pixel (judge.pixel_exact)."""
-    rig.report('rig.stop_all(); params:set("v1_source", 1); rig.status()', "status")
-    # the proof first: MAIN with a box painted over it that the calls lack
-    rig.lua('rig.goto_page("MAIN")', wait=1.0)
-    time.sleep(0.5)
-    marked = rig.capture("l10-marked", SECTION, "marked", mark=True)
-    proof = {k: marked[k] for k in ("explained_pixels", "unexplained", "flagged", "folder")}
-    results = {}
-    for state, setup in PIXEL_STATES:
-        rig.lua(setup, wait=1.0)
+    """#1377/#1380: the real frame, a replay of its calls, an independent
+    stub redraw from captured inputs, and the two direct geometry checks."""
+    results, checks = {}, {"stub_calls_equal": {}}
+    try:
+        rig.report(PIXEL_MAIN, "status")
+        rig.lua('rig.goto_page("MAIN")', wait=1.0)
         time.sleep(0.5)
-        result = rig.capture("l10-" + state.lower().replace(" ", "-"), SECTION)
-        results[state] = {k: result[k] for k in ("explained_pixels", "unexplained", "flagged", "folder")}
-    # the patterns put back as they were
-    rig.report('local S = rig.state(); if rig.kept_patterns then for v, steps in ipairs(rig.kept_patterns) do '
-               'for s, level in ipairs(steps) do S.patterns[v][s] = level end end rig.kept_patterns = nil end; '
-               'rig.goto_page("MAIN"); rig.status()', "status")
-    rig.save_json(SECTION, "pixels", {"states": results, "proof": proof})
+        marked = rig.capture("l10-marked", SECTION, "marked", mark=True)
+        proof = {k: marked[k] for k in ("explained_pixels", "unexplained", "flagged", "folder")}
+        for state, setup in PIXEL_STATES:
+            rig.lua(setup, wait=1.0)
+            time.sleep(0.5)
+            result = rig.capture("l10-" + state.lower().replace(" ", "-"), SECTION, state, matched=True)
+            results[state] = {k: result[k] for k in ("explained_pixels", "unexplained", "flagged", "folder")}
+            checks["stub_calls_equal"][state] = result.get("stub_calls")
+            if result.get("stub_error"):
+                results[state]["stub_error"] = result["stub_error"]
+            for check in ("type_name_gap", "scenes_box_closed"):
+                if result.get(check) is not None:
+                    checks[check] = result[check]
+    finally:
+        rig.report(PIXEL_PUT_BACK, "status")
+    rig.save_json(SECTION, "pixels", {"states": results, "proof": proof, "checks": checks})
     for issue in ("#1377", "#1380"):
-        rig.verdict(issue, *judge.pixel_exact(results, proof=proof, issue=issue),
+        rig.verdict(issue, *judge.pixel_exact(results, proof=proof, issue=issue, checks=checks),
                     evidence="L10/pixels.json, L10/rig-l10-*/compare.png")
     return 0
