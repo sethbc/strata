@@ -4178,13 +4178,14 @@ class Section8(unittest.TestCase):
             except norns.RigError:
                 result = 1
         self.assertEqual([list(call.args[1]) for call in restore.call_args_list], [[key] for key in kept])
-        self.assertEqual([call.kwargs["retain_original"] for call in restore.call_args_list], [True, False])
+        self.assertEqual([call.kwargs["retain_original"] for call in restore.call_args_list], [True, True])
         self.assertNotEqual(result, 0)
         out = rig.save_json.call_args.args[2]
         self.assertIn("status timeout", out["cleanup"]["slot"])
         self.assertEqual(out["cleanup"]["buf8.peaks"], "restored")
         self.assertEqual(out["cleanup"]["buffers.data"], "restored")
-        self.assertEqual(out["retained_originals"], [norns.RIG_AUDIO + "/kept-buf8.peaks"])
+        self.assertEqual(out["retained_originals"], [norns.RIG_AUDIO + "/kept-buf8.peaks",
+                                                    norns.RIG_AUDIO + "/kept-buffers.data.absent"])
         self.assertEqual(rig.verdict.call_args.args[1], judge.NOT_YET)
         self.assertIn("cleanup", rig.verdict.call_args.args[2])
 
@@ -6418,6 +6419,114 @@ class DeviceFiles(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(data, "buf8.peaks")))  # absent before: removed by name
             self.assertEqual(os.listdir(audio), [])
 
+    def test_file_backup_errors_do_not_allow_a_workload_or_delete_the_original(self):
+        from pathlib import Path
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        for after_copy in (False, True):
+            with self.subTest(after_copy=after_copy), tempfile.TemporaryDirectory() as home:
+                audio = Path(home, norns.RIG_AUDIO)
+                audio.mkdir(parents=True)
+                data = Path(home, "data")
+                data.mkdir()
+                files = [("data", "a.data"), ("data", "b.data")]
+                for _, name in files:
+                    (data / name).write_text("original " + name)
+                shell = self.shell_device(home)
+                def interrupted(cmd, timeout=60, check=True):
+                    # The old first pass recovers previous copies without making a new one.
+                    if "b.data" not in cmd or cmd.startswith("if [ -f"):
+                        return shell.ssh(cmd, timeout, check)
+                    if after_copy:
+                        shell.ssh(cmd, timeout, check)
+                    if check:
+                        raise norns.RigError("transport lost")
+                    return 255, "transport lost"
+                rig = SimpleNamespace(device=SimpleNamespace(ssh=interrupted))
+                workload = Mock()
+                with self.assertRaises(norns.RigError):
+                    kept = norns.keep_files(rig, files)
+                    workload()
+                    norns.put_back_files(rig, kept)
+                workload.assert_not_called()
+                self.assertEqual([(data / name).read_text() for _, name in files], ["original a.data", "original b.data"])
+                rig.device = shell
+                kept = norns.keep_files(rig, files)
+                self.assertEqual(kept, dict.fromkeys(files, True))
+                for _, name in files:
+                    (data / name).write_text("run")
+                norns.put_back_files(rig, kept)
+                self.assertEqual([(data / name).read_text() for _, name in files], ["original a.data", "original b.data"])
+                self.assertEqual(list(audio.iterdir()), [])
+
+    def test_backup_distinguishes_absent_from_uninspectable_and_recovers_an_absent_original(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as home:
+            audio = Path(home, norns.RIG_AUDIO)
+            audio.mkdir(parents=True)
+            data = Path(home, "data")
+            data.mkdir()
+            rig = SimpleNamespace(device=self.shell_device(home))
+            (data / "not-a-folder").write_text("unchanged")
+            with self.assertRaises(norns.RigError):
+                norns.keep_files(rig, [("data/not-a-folder", "user.data")])
+            (data / "link").symlink_to(data / "missing")
+            with self.assertRaises(norns.RigError):
+                norns.keep_files(rig, [("data", "link")])
+            entry = ("data", "empty.data")
+            self.assertEqual(norns.keep_files(rig, [entry]), {entry: False})
+            (data / entry[1]).write_text("made by interrupted run")
+            again = norns.keep_files(rig, [entry])
+            self.assertEqual(again, {entry: False})
+            self.assertFalse((data / entry[1]).exists())
+            norns.put_back_files(rig, again)
+            self.assertEqual(list(audio.iterdir()), [])
+
+    def test_a_partial_copy_is_never_published_as_an_original(self):
+        import kept_file
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            live, copy = Path(folder, "live"), Path(folder, "kept-live")
+            live.write_bytes(b"original")
+            def short_write(source, temporary):
+                Path(temporary).write_bytes(b"or")
+                raise OSError("no space")
+            with patch.object(kept_file.shutil, "copy2", side_effect=short_write):
+                with self.assertRaisesRegex(OSError, "no space"):
+                    kept_file.preserve("keep", live, copy, False)
+            self.assertEqual(list(Path(folder).iterdir()), [live])
+            self.assertEqual(kept_file.preserve("keep", live, copy, False), "present")
+            live.write_bytes(b"workload")
+            with patch.object(kept_file.shutil, "copy2", side_effect=short_write):
+                with self.assertRaisesRegex(OSError, "no space"):
+                    kept_file.preserve("present", live, copy, False)
+            self.assertEqual(live.read_bytes(), b"workload")
+            self.assertEqual(copy.read_bytes(), b"original")
+            kept_file.preserve("present", live, copy, False)
+            self.assertEqual(live.read_bytes(), b"original")
+
+    def test_callers_do_not_begin_workloads_or_apply_cpu_limits_after_an_unconfirmed_backup(self):
+        from unittest.mock import Mock, patch
+        rig = Mock()
+        rig.device.lua.return_value = "rig-kept"
+        rig.device.ssh.side_effect = norns.RigError("unconfirmed backup")
+        rig.this_run.return_value = {"commit": "a" * 40}
+        rig.status.return_value = {"tier": "high", "slot_seconds": 300}
+        with patch.object(section1388.section7, "limit_cpus") as limit, patch.object(section1388, "long_300"), \
+                patch.object(section1388.section3, "make_signals", return_value={"long": "long.wav"}), \
+                patch.object(late, "saved_params"):
+            for action, args in ((section4.begin, ()), (late.late_take, ()), (section1388.load_steps, ("600",)),
+                                 (section1388.load_gaps, ("3", "600")), (section1388.load_steps_proof, ())):
+                with self.subTest(action=action.__name__), self.assertRaisesRegex(norns.RigError, "unconfirmed backup"):
+                    action(rig, *args)
+            limit.assert_not_called()
+        rig.report.assert_not_called()
+        rig.listen.assert_not_called()
+        rig.load_script.assert_not_called()
+        rig.device.sc.assert_not_called()
+
     def test_the_steps_keep_and_put_back_through_the_one_helper_and_one_rig_audio(self):
         for name in sorted(os.listdir(HERE)):
             if not name.endswith(".py") or name in ("tests.py", "norns.py"):
@@ -6673,6 +6782,7 @@ VERDICTS_BY_VARIABLE = {
     "section7.py": [("item", ("7.2", "7.3", "7.4", "17.10"))],           # finish: cm3's and halo's items
 }
 EVIDENCE_WRITERS_ALLOWED = {
+    "kept_file.py": {"publish"},  # originals and their receipts on the device, never host evidence
     "rig.py": {"Rig.log", "Rig.write_json_atomic", "Rig.write_results", "Rig.publish", "new_evidence",
                "keep_earlier", "Rig.write_evidence"},
     "screens.py": {"write_png", "side_by_side", "lua_screen_output", "main"},

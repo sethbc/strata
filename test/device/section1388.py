@@ -96,11 +96,11 @@ def load_steps_proof(rig):
 def load_steps(rig, limit="0", trials="3"):
     """The steps' xruns at the running tier and slot length, with the cores
     at 600 MHz when `limit` is 600 (the rig's put-back restores them)."""
+    kept = norns.keep_files(rig, KEPT)
     limited = section7.limit_cpus(rig) if str(limit) == "600" else False
     long_path = section3.make_signals(rig)["long"]
     status = rig.status()
     name = "load-steps-%s-%ss-%s" % (status.get("tier"), status.get("slot_seconds"), "600mhz" if limited else "full")
-    kept = norns.keep_files(rig, KEPT)
     out = {"tier": status.get("tier"), "slot_seconds": status.get("slot_seconds"), "cpu_limited": limited,
            "trials": [], "failed": []}
     def fresh():
@@ -193,13 +193,13 @@ def load_gaps(rig, trials="3", limit="0"):
     gap. With `limit` 600 the cores run at 600 MHz (the CM3 proxy, after
     `step tier standard 16`; the rig's put-back restores them): the figure
     #1388's acceptance asks to be given."""
+    kept = norns.keep_files(rig, KEPT)
     limited = section7.limit_cpus(rig) if str(limit) == "600" else False
     path = long_300(rig)
     status = rig.status()
     run = rig.this_run()
     name = "load-gaps-%s-%ss-%s%s" % (status.get("tier"), status.get("slot_seconds"), "600mhz-" if limited else "",
                                       (run.get("commit") or "unknown")[:8])
-    kept = norns.keep_files(rig, KEPT)
     out = {"tier": status.get("tier"), "slot_seconds": int(status.get("slot_seconds")), "commit": run.get("commit"),
            "cpu_limited": section7.cpus_limited(rig), "trials": [], "shams": []}
     rig.listen(SECTION)
