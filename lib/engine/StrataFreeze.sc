@@ -387,7 +387,7 @@
         if (writer.isNil) { ^this };
         case
         { waiting.isNil } { writer.run(run) }
-        { waiting[\run] != run } { this.replaceRingWriter(voice, \strataRingWrite, granBuses[voice], run) };
+        { (waiting[\run] != run) or: { waiting[\wanted].notNil } } { this.replaceRingWriter(voice, \strataRingWrite, granBuses[voice], run) };
     }
 
     // Replace the voice's ring writer with one of defName reading the bus
@@ -402,8 +402,15 @@
     replaceRingWriter { arg voice, defName, in, run = true, absentOn;
         var key = this.ringWriterKeys[voice], old = synths[key], ring = this.ringBuffersFor(voice, 0);
         var args = [\in, in, \bufL, ring[0], \bufR, ring[1], \phaseOut, ring[2], \resume, 1], fft, server = context.server, replace;
-        var next;
+        var waiting = areaState[\freeze][\writerStarts][voice], next;
         if (old.isNil or: { this.pastStop }) { ^this };
+        // The pending chain includes every node that might still own this
+        // ring. Stop extending it once its judgment starts or its room is
+        // used. Apply the latest request when the survivor is known.
+        if (waiting.notNil and: { waiting[\judging] or: { waiting[\depth] >= this.writerHistoryRoom } }) {
+            waiting[\wanted] = [defName, in, run];
+            ^this
+        };
         if (absentOn.notNil) {
             next = this.ringWriterKeys.copyToEnd(voice + 1).collect({ arg k; synths[k] }).detect({ arg node;
                 node.notNil and: { absentOn.includes(node.nodeID) }
@@ -425,6 +432,10 @@
         this.areaCall(\watchWriterStart, voice, synths[key], run, if (absentOn.isNil) { old }, absentOn.notNil);
     }
 
+    // Room for ordinary same-bundle toggles before the first notification.
+    // Past this, one desired [def, input, run] replaces any earlier one.
+    writerHistoryRoom { ^32 }
+
     // The voice's new ring writer (a replace's, or the first, made by the
     // rings area's start, #1018) has had its first block once its /n_go
     // has come: the server performs what it receives at the start of a
@@ -442,10 +453,12 @@
     // old is the writer it replaces (nil for a first writer). The chain
     // lets the judgment identify which writer survived a failed start.
     watchWriterStart { arg voice, writer, run, old, onCheck = false;
-        var starts = areaState[\freeze][\writerStarts], entry = (run: run, writer: writer, old: old, before: starts[voice], onCheck: onCheck);
+        var starts = areaState[\freeze][\writerStarts], before = starts[voice];
+        var entry = (run: run, writer: writer, old: old, before: before, depth: ((before !? { before[\depth] }) ? 0) + 1,
+            judging: false, onCheck: onCheck);
         this.forgetWriterStart(voice);
         NodeWatcher.register(writer, false);
-        entry[\watch] = OSCFunc({ if (starts[voice] === entry) { this.forgetWriterStart(voice) } },
+        entry[\watch] = OSCFunc({ this.areaCall(\writerConfirmed, voice, entry) },
             '/n_go', context.server.addr, argTemplate: [writer.nodeID]).oneShot;
         entry[\judge] = Routine({
             this.startConfirmWait.wait;
@@ -456,6 +469,26 @@
         });
         starts[voice] = entry;
         entry[\judge].play(SystemClock);
+    }
+
+    // A replacement's /n_go proves it replaced every predecessor in its
+    // chain. Retire their NodeWatcher registrations even if /n_end was lost.
+    writerConfirmed { arg voice, entry;
+        var each = entry;
+        if (this.pastStop or: { areaState[\freeze][\writerStarts][voice] !== entry }) { ^this };
+        this.forgetWriterStart(voice);
+        while { each.notNil } {
+            each[\old] !? { arg old; old.unregister; old.isPlaying = false; old.isRunning = false };
+            each = each[\before];
+        };
+        this.applyWantedWriter(voice, entry[\writer], entry[\wanted]);
+    }
+
+    applyWantedWriter { arg voice, live, wanted;
+        if (wanted.isNil) { ^this };
+        if (live.defName.asSymbol == wanted[0].asSymbol) { live.run(wanted[2]) } {
+            this.replaceRingWriter(voice, *wanted)
+        };
     }
 
     // The voice's writer's /n_go responder freed and its timer stopped, if
@@ -476,6 +509,7 @@
     // stale (#1282). The ordered tree judges the role, keeping the chain
     // available for a later answered query if the first gives up (#1421).
     judgeWriterStart { arg voice, entry;
+        entry[\judging] = true;
         this.judgeRoleStart(this.ringWriterKeys[voice], { arg ids;
             this.areaCall(\writerTreeAnswered, voice, entry, ids);
         }, entry[\onCheck]);
@@ -501,16 +535,18 @@
             each = each !? { each[\before] };
         };
         if (live.isNil) {
+            var wanted = entry[\wanted] ? [writer.defName.asSymbol, granBuses[voice], entry[\run]];
             // No candidate owns the ring. Recreate it in writer order from
             // its current head, watched as usual. If this creation fails too,
             // wait for the next check before trying again.
-            ^this.replaceRingWriter(voice, writer.defName.asSymbol, granBuses[voice], entry[\run], ids)
+            ^this.replaceRingWriter(voice, wanted[0], wanted[1], wanted[2], ids)
         };
         synths[key] = live;
         NodeWatcher.register(live);
         live.isPlaying = true;
         // The new writer was created in the requested state. A surviving
         // predecessor must adopt it (a failed spectral start holds the ring).
+        if (entry[\wanted].notNil) { ^this.applyWantedWriter(voice, live, entry[\wanted]) };
         if (live === writer) { live.isRunning = entry[\run] } {
             live.run(entry[\run] and: { live.defName.asSymbol == writer.defName.asSymbol });
         };
