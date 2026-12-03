@@ -310,16 +310,6 @@
         ^synth
     }
 
-    // A slot's synths whose start the server never confirmed past
-    // startConfirmWait are forgotten as an /n_end would have them forgotten
-    // (endFailedStart runs their onFree, which empties the slot), so the
-    // slot's command meets it as it is: a failed start frees its slot
-    forgetFailedNoteStarts { arg record;
-        [record[\synth], record[\cutting]].do({ arg synth;
-            if (synth.notNil and: { this.startFailed(synth) }) { this.endFailedStart(synth) };
-        });
-    }
-
     // Free a slot's cutting synth at once (endNoteSynth)
     freeNoteCutting { arg record;
         var synth = record[\cutting];
@@ -387,9 +377,9 @@
     // sends that)
     makeNoteRoom {
         var releasing;
-        // a start the server never confirmed past startConfirmWait holds no
-        // room: forgotten first, whatever slot it is in (review item 7)
-        this.extraNoteRecords.do({ arg record; this.forgetFailedNoteStarts(record) });
+        // (a start the server never ran holds room until its judgment,
+        // startJudged, frees its slot: within a round trip of
+        // startConfirmWait, #1420)
         if (this.heldNoteCount < areaState[\notes][\pool]) { ^true };
         releasing = this.extraNoteRecords.select({ arg record; record[\state] == \releasing });
         if (releasing.isEmpty) { ^false };
@@ -433,7 +423,6 @@
     // message)
     extraNoteOn { arg voice, slot, note, freq, rate, velocity;
         var record = this.noteRecord(voice, slot);
-        this.forgetFailedNoteStarts(record);
         if (this.voiceRunning(voice).not) {
             ^this.postFastModIgnored(\noteOn, "voice % is stopped".format(voice))
         };
@@ -472,7 +461,6 @@
     // or releasing one; an empty slot does nothing
     extraNoteOff { arg voice, slot, cut;
         var record = this.noteRecord(voice, slot);
-        this.forgetFailedNoteStarts(record);
         if (record[\synth].isNil) { ^this };
         if (cut == 1) { this.cutNote(voice, slot) } { this.releaseNote(voice, slot) };
     }

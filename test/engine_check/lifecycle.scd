@@ -604,6 +604,144 @@ var checkFailedStartJudged = { arg voices, before;
         "lifecycle: the three voices are back as they were after the failed starts (#1019; % nodes, % before; % s in all)".format(synthNames.(context.xg).size, before, (Main.elapsedTime - start).round(0.01)));
 };
 
+// A start whose /n_go never reaches sclang (#1420): sclang's full socket
+// drops it (#1391) though the server runs the synth. The start's judgment
+// asks the server for the engine's tree (one /g_queryTree of xg through
+// serverReply, sent again while no answer came) and forgets only a node the
+// tree lacks; before, its judgment synced, took the start for failed and
+// freed both running synths of a voice switched back to its synth source,
+// the voice left with its mod synth alone (the device's 11 of 11 lost
+// /n_go, and lost-ngo-offdevice.scd). The /n_go is lost here as there: the
+// NodeWatcher's /n_go responder disabled for 100 ms around the start. Five
+// trials on one voice, each from the voice running on voice 2's output ring
+// (source 11) and switched back to the synth source: the /n_go lost; the
+// /n_go and the judgment's first tree reply lost (the resend's answers);
+// every tree reply lost (given up at the bound: the starts kept, one line);
+// the grain synth's /s_new held back as well (a start that really failed:
+// its node is forgotten, the voice synth kept); an extra note's /n_go lost.
+// Then the voice and the pool as they were
+var checkLostStartReplies = { arg voice, before;
+    var ngo = NodeWatcher.newFrom(server).responders.detect({ arg each; each.path == '/n_go' });
+    var realAddr = server.addr, xg = context.xg.nodeID, bound = 2;
+    var wasRunning = engine.voiceRunning(voice), source = engine.grainSource[voice], pool = engine.areaState[\notes][\pool];
+    var lost = { engine.areaState[\lostReplies] ? (count: 0, line: "") };
+    var keys = [engine.voiceKey(voice), engine.grainKey(voice)];
+    var onServer = { arg synth; synth.notNil and: { synthNodes.(context.xg).any({ arg node; node[\id] == synth.nodeID }) } };
+    // Run body with the judgment's tree replies (/g_queryTree.reply of xg,
+    // no controls) withheld: \none, the first (\once) or every one (\all);
+    // answers [withheld, passed]
+    var withholdTrees = { arg mode, body;
+        var dispatcher = OSCFunc.defaultDispatcher, dropped = 0, passed = 0, filter, keeper;
+        keeper = OSCFunc({}, '/strataCheckLostStart', server.addr);
+        filter = { arg msg, time, addr, port;
+            var tree = (addr == server.addr) and: { msg[0] == '/g_queryTree.reply' } and: { msg[1] == 0 } and: { msg[2] == xg };
+            if (tree and: { (mode == \all) or: { (mode == \once) and: { dropped == 0 } } }) {
+                dropped = dropped + 1;
+            } {
+                if (tree) { passed = passed + 1 };
+                dispatcher.value(msg, time, addr, port);
+            }
+        };
+        thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+        protect { body.value } { thisProcess.replaceOSCRecvFunc(filter, dispatcher); keeper.free };
+        [dropped, passed]
+    };
+    // what function sends, but every /s_new of one of defs (and any later
+    // message to that node), as checkFailedStartJudged holds them back
+    var failing = { arg defs, function;
+        var heldBack = List.new(4);
+        var keep = { arg msgs;
+            msgs.reject({ arg msg;
+                var name = msg[0].asString;
+                if (["9", "/s_new", "s_new"].includesEqual(name)) {
+                    if (defs.includes(msg[1].asSymbol)) { heldBack.add(msg[2]); true } { heldBack.includes(msg[4]) }
+                } { (name.beginsWith("/n_") or: { msg[0].isNumber and: { msg[0].inclusivelyBetween(10, 19) } }) and: { heldBack.includes(msg[1]) } }
+            })
+        };
+        protect {
+            server.addr = (
+                addr: realAddr.addr, port: realAddr.port, isLocal: realAddr.isLocal, hostname: realAddr.hostname,
+                socket: realAddr.socket, hasBundle: false,
+                sendMsg: { arg self ... msg; var kept = keep.([msg]); if (kept.notEmpty) { realAddr.sendMsg(*kept[0]) } },
+                sendBundle: { arg self, time ... msgs; var kept = keep.(msgs); if (kept.notEmpty) { realAddr.sendBundle(time, *kept) } },
+                sendClumpedBundles: { arg self, time ... msgs; var kept = keep.(msgs); if (kept.notEmpty) { realAddr.sendClumpedBundles(time, *kept) } }
+            );
+            function.value;
+        } { server.addr = realAddr };
+    };
+    // One trial: the starts made with their /n_go lost, then past their
+    // judgment (or its give-up), where each made synth is: [held by the
+    // engine, on the server, still unconfirmed]
+    var trial = { arg mode, held, note = false;
+        var made, trees, lostBefore, states;
+        if (engine.voiceRunning(voice).not) { command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0) };
+        command.(\setGrainSource, voice, if (note) { 0 } { 11 });
+        h.awaitSync; 0.3.wait; h.awaitSync;
+        lostBefore = lost.value[\count];
+        trees = withholdTrees.(mode, {
+            ngo.disable;
+            protect {
+                case
+                { note } {
+                    command.(\noteOn, voice, 1, 64.0, 329.63, 1.0, 0.8);
+                    made = [engine.noteRecord(voice, 1)[\synth]];
+                }
+                { held.notNil } { failing.(held, { command.(\setGrainSource, voice, 0) }) }
+                { command.(\setGrainSource, voice, 0) };
+                made = made ?? { keys.collect({ arg key; engine.synths[key] }) };
+                0.1.wait;
+            } { ngo.enable };
+            // past the judgment (startConfirmWait and its round trip), its
+            // resend's answer or its give-up
+            ((2 * engine.startConfirmWait) + 0.25 + (case { mode == \all } { bound } { mode == \once } { engine.syncRetrySeconds } { 0 })).wait;
+        });
+        h.awaitSync;
+        states = made.collect({ arg synth;
+            var heldNow = if (note) { engine.noteRecord(voice, 1)[\synth] === synth } { engine.synths.values.includes(synth) };
+            [heldNow, onServer.(synth), engine.unconfirmedStarts[synth].notNil]
+        });
+        if (note) { command.(\noteOff, voice, 1, 1) };
+        (made: made, states: states, trees: trees, lines: lost.value[\count] - lostBefore, line: lost.value[\line], running: engine.voiceRunning(voice))
+    };
+    var keptAll = { arg result; result[\states].every({ arg each; each == [true, true, false] }) and: { result[\running] } };
+    var result;
+    engine.tryPerform(\syncGiveUpSeconds_, bound);
+    command.(\setNotePool, 1);
+    protect {
+        result = trial.(\none);
+        check.(keptAll.(result) and: { result[\trees][1] >= 1 } and: { result[\lines] == 0 },
+            "lifecycle: a start whose /n_go is lost is kept: a voice switched back to its synth source keeps both synths, on the server (#1420; [held, on the server, unconfirmed] each %, tree replies %, give-ups %, running %)"
+                .format(result[\states], result[\trees], result[\lines], result[\running]));
+        result = trial.(\once);
+        check.(keptAll.(result) and: { result[\trees][0] == 1 } and: { result[\trees][1] >= 1 } and: { result[\lines] == 0 },
+            "lifecycle: ... and with its first tree reply lost too, the resend's answer keeps it (#1420; each %, tree replies withheld and passed %, give-ups %, running %)"
+                .format(result[\states], result[\trees], result[\lines], result[\running]));
+        result = trial.(\all);
+        check.(keptAll.(result) and: { result[\trees][0] >= 2 } and: { result[\lines] == 1 }
+            and: { result[\line].beginsWith("strata: a start's judgment: no /g_queryTree.reply from the server") },
+            "lifecycle: ... and with every tree reply lost, the judgment gives up at its bound and keeps the start, with one line (#1420; each %, tree replies withheld and passed %, give-ups % (%), running %)"
+                .format(result[\states], result[\trees], result[\lines], result[\line], result[\running]));
+        result = trial.(\none, [\strataGrainRing]);
+        check.((result[\states][0] == [true, true, false]) and: { result[\states][1] == [false, false, false] }
+            and: { result[\lines] == 0 } and: { engine.ringReaders[result[\made][1]].isNil },
+            "lifecycle: a start that really failed while its /n_go handling was off is still forgotten, and the start beside it whose /n_go was lost kept (#1420; voice synth %, grain synth % as [held, on the server, unconfirmed])"
+                .format(result[\states][0], result[\states][1]));
+        command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0);  // what the failed start left out
+        result = trial.(\none, nil, true);
+        check.(keptAll.(result) and: { result[\lines] == 0 },
+            "lifecycle: an extra note whose /n_go is lost is kept in its slot, on the server (#1420; % as [held, on the server, unconfirmed], running %)"
+                .format(result[\states], result[\running]));
+    } {
+        ngo.enable;
+        engine.tryPerform(\syncGiveUpSeconds_, nil);
+        command.(\setNotePool, pool);
+        command.(\setGrainSource, voice, source);
+        if (wasRunning) { command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0) } { command.(\voiceOff, voice) };
+    };
+    check.(h.waitFor({ synthNames.(context.xg).size == before }, 4),
+        "lifecycle: the voice is back as it was after the lost /n_go trials (#1420; % nodes, % before)".format(synthNames.(context.xg).size, before));
+};
+
 // A voiceOn that re-gates a releasing synth (sendToSynth: a bundle quiet
 // for its own messages) still has the server report the starts that follow
 // in the same bundle (#498): /error -1 turns reports off until the end of
@@ -986,6 +1124,7 @@ checkQuietNodeSends.(3, before);
 checkFailedStarts.(5, before);
 checkFailedStartSwitches.(5, before);
 checkFailedStartJudged.([4, 5, 6], before);
+checkLostStartReplies.(4, before);
 checkRegateReportsStarts.(2);
 
 // A re-gated synth whose release ends just as the gate arrives frees

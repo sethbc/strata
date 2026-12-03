@@ -77,7 +77,7 @@ Lua keeps its own record of each voice (`S.voices`, the params) and hears from t
 |---|---|
 | a voice releasing (its tail, up to `releaseTimeRange`'s 30 s; `docs/notes/engine/lifecycle.md`) | nothing: Lua's `active` is false from the `voiceOff` on, and a `voiceOn` re-gates what still releases |
 | fading and cutting synths (a switch's, a type change's) | nothing, and nothing is needed: they end within `grainRelease` or `switchCutTime` |
-| a failed start: a voice, grain or mod synth whose `/s_new` the server refused, the voice silent while Lua shows it running | nothing; it ends at the voice's next `voiceOn` (`forgetFailedStarts`), which Lua sends only from a stop and a start, or at a source or type switch's `freeCuttingSynths`, which forgets it and starts what that switch starts (`docs/notes/engine/lifecycle.md`, the confirm-timeout row; checked on a device, #6 §14) |
+| a failed start: a voice, grain or mod synth whose `/s_new` the server refused, the voice silent while Lua shows it running | nothing; its judgment forgets it once the server's tree lacks it (`startJudged`, #1420), and the voice's next `voiceOn` starts what it is missing (`docs/notes/engine/lifecycle.md`, the confirm-timeout row; checked on a device, #6 §14) |
 | a synth that freed itself while the voice used it (a late gate), started again; past `restartLimit` restarts in `restartWindow` between two `voiceOn`s, refused, the voice left without that synth (#940) | nothing for a restart (harmless); a refusal posts one `Strata invariant broken` line and ends at the voice's next `voiceOn` |
 | a freeze's copy pending, or late (`docs/notes/engine/freeze.md`, State by event) | a console line only, once the copy is late twice (`copyLateLineAttempt`); `[F]` already shows the freeze |
 | a freeze the engine abandoned (its copy never in, or its span refused) | `freezeEnded` (#858), the only freeze report: Lua sets `v<i>_freeze` 0 with no unfreeze sent back |
@@ -85,7 +85,7 @@ Lua keeps its own record of each voice (`S.voices`, the params) and hears from t
 | a type switch waiting under a spectral freeze | nothing; derived on both sides (`docs/notes/engine/types.md`), and the user pages say so |
 | an extra note's slot releasing (its tail still counts in the pool) | nothing; Lua counts its held notes on its own |
 | an extra note refused, the pool full of live notes | a console line (`noteOn ignored: the pool of n is full of live notes`); Lua's count never sends one |
-| a failed extra note start | nothing; it heals at the slot's next note and before any count of the pool (`forgetFailedNoteStarts`, `makeNoteRoom`) |
+| a failed extra note start | nothing; its judgment empties the slot once the server's tree lacks it (`startJudged`, #1420) |
 | a voice's mix stage replaced after bad values, and a replacement that never started, started again (#886) | a console line for each (`mix stage reset (bad values)`, `mix stage started again`); `docs/notes/engine/mix.md` |
 | a one-shot scan ended (the voice's level 0 until its next hit) | nothing; Lua's playhead estimates it (`docs/notes/lua/playheads.md`) |
 | a guarded command ignored | one console line naming the command |

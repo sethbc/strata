@@ -145,8 +145,8 @@
     // voice synth of another type (3.8) is cut instead (below). New grain
     // synths are placed by startPlacedGrainSynth; the mix group is already
     // before a re-gated mod synth. A synth whose start the server never
-    // confirmed is forgotten first (forgetFailedStarts), so it is started
-    // again, never re-gated.
+    // ran is forgotten by its start's judgment (startJudged), so a voiceOn
+    // after it starts it again, never re-gates it.
     gateVoice { arg voice;
         var releasing = releasingSynths[voice];
         var voiceKey = this.voiceKey(voice), grainKey = this.grainKey(voice), modKey = this.modKey(voice);
@@ -155,7 +155,6 @@
 
         // a voiceOn starts the count of restarts again (restartAllowed, #940)
         areaState[\voices][\restarts][voice].clear;
-        this.forgetFailedStarts(voice);
 
         if ((grainSource[voice] != 0) and: { stillReleasing.(voiceKey) }) {
             this.sendToSynth(releasing[voiceKey].releaseMsg(grainRelease));
@@ -222,7 +221,7 @@
     // (restartAllowed, #940). Nothing restarts once the engine is past stop
     // (pastStop: free's stop phase has begun, #942). Until the server's
     // /n_go confirms that it runs, the synth is kept in unconfirmedStarts with its start time: one
-    // whose /s_new failed never sends /n_go or /n_end (startFailed, #497).
+    // whose /s_new failed never sends /n_go or /n_end (startJudged, #497).
     // (the onFree goes through areaCall: a synth it starts again is watched
     // by a frame its own onFree keeps, whose caller must not be this
     // function's frame, freed as it returns, #211)
@@ -292,8 +291,9 @@
     // (judge, a Routine), with no command needed (#1019: until then only
     // the voice's next voiceOn or cut judged it, and every record kept the
     // dead node meanwhile): the timer is stopped at the synth's /n_go or
-    // /n_end, whichever path brings it (endFailedStart's included), so a
-    // confirmed start leaves none waiting (startJudged)
+    // /n_end, whichever path brings it (endFailedStart's and
+    // startConfirmed's included), so a confirmed start leaves none waiting
+    // (startJudged)
     watchStart { arg synth;
         var unconfirmed = this.unconfirmedStarts, confirm, judge;
         synth.register(true);
@@ -317,25 +317,36 @@
         };
     }
 
-    // A start still unconfirmed at its timer (watchStart): a sync first
-    // (serverAnswers), so a /n_go the server sent before it (sclang busy at
-    // the timer, a loaded server) is handled before the judgment (the server
-    // answers a /sync after every reply it sent before it), and nothing is
-    // judged if the server does not answer; then, still unconfirmed and the
-    // engine not past stop (pastStop), it failed and every record forgets it
-    // now, as forgetFailedStarts does at a command: out of
-    // synths under any key first, so its onFree starts nothing again, then
-    // endFailedStart (freed quietly, out of the NodeWatcher, its onFree run:
-    // the voice's releasing, fading and cutting sets, ringReaders,
-    // grainSlots and inputReaders, or its note slot). The voice is then
-    // without that synth until its next voiceOn, which starts what it is
-    // missing (gateVoice)
+    // A start still unconfirmed at its timer (watchStart) is judged on the
+    // server's word alone (#1420): one tree query of the engine's nodes
+    // (engineNodeIDs, bounded by serverReply). A start the tree holds ran,
+    // and only its /n_go was lost (sclang's full socket drops replies too,
+    // #1391): it is confirmed as its /n_go would have it (startConfirmed).
+    // A start the tree lacks never ran (its /s_new failed: no room in the
+    // real-time pool, a missing def) or has ended: every record forgets it
+    // now, out of synths under any key first, so its onFree starts nothing
+    // again, then endFailedStart (freed quietly, out of the NodeWatcher, its
+    // onFree run: the voice's releasing, fading and cutting sets,
+    // ringReaders, grainSlots and inputReaders, or its note slot). The voice
+    // is then without that synth until its next voiceOn, which starts what
+    // it is missing (gateVoice). No answer at all (the query given up, with
+    // serverReply's one line) keeps the start: silence frees nothing
     startJudged { arg synth;
+        var ids;
         if (this.pastStop or: { this.unconfirmedStarts[synth].isNil }) { ^this };
-        if (this.serverAnswers.not) { ^this };
+        ids = this.engineNodeIDs;
         if (this.pastStop or: { this.unconfirmedStarts[synth].isNil }) { ^this };
+        if (ids.isNil or: { ids.includes(synth.nodeID) }) { ^this.startConfirmed(synth) };
         synths.keys.asArray.do({ arg key; if (synths[key] === synth) { synths.removeAt(key) } });
         this.endFailedStart(synth);
+    }
+
+    // What NodeWatcher does at a synth's /n_go, for one whose /n_go was
+    // lost: running, and its watchers told (watchStart's confirm takes it
+    // out of unconfirmedStarts)
+    startConfirmed { arg synth;
+        synth.isRunning = true;
+        synth.changed(\n_go);
     }
 
     // A grain synth that frees reads nothing: it leaves grainSlots,
@@ -350,48 +361,43 @@
     // control block or two) before it counts as never started
     startConfirmWait { ^0.5 }
 
-    // Whether the server answers a /sync within judgeSyncSeconds (inside a
-    // routine): the replies it sent before the /sync are handled by then. Its
-    // /synced responder and its timer are freed on both paths, so a server
-    // that never answers leaves neither behind (a start's judgment, #1019)
-    serverAnswers {
-        var condition = Condition(false), server = context.server, id = UniqueID.next, answered = false, reply, timer;
-        reply = OSCFunc({ answered = true; condition.test = true; condition.signal }, '/synced', server.addr, argTemplate: [id]).oneShot;
-        timer = Routine({ this.judgeSyncSeconds.wait; condition.test = true; condition.signal });
-        server.sendMsg('/sync', id);
-        timer.play(SystemClock);
+    // The ids of every node under the engine's group (context.xg), from one
+    // /g_queryTree through serverReply (inside a routine): sent again every
+    // syncRetrySeconds while no answer comes, given up at syncGiveUpSeconds
+    // with one line, then nil. A tree is a positive statement of what runs,
+    // with no FAILURE line (an /n_query of a missing node prints one). The
+    // judgments waiting at once share one query (areaState[\voices]
+    // [\treeWaiters]): a seven-voice switch's starts ask once (#1420)
+    engineNodeIDs {
+        var state = areaState[\voices], condition = Condition(false), ids, group = context.xg.nodeID;
+        var waiter = { arg found; ids = found; condition.test = true; condition.signal };
+        if (state[\treeWaiters].notNil) { state[\treeWaiters].add(waiter) } {
+            state[\treeWaiters] = List.new(this.treeWaiterRoom).add(waiter);
+            this.serverReply("a start's judgment", "the start is kept", '/g_queryTree.reply', [0, group],
+                ['/g_queryTree', group, 0], { arg reply;
+                    var waiters = state[\treeWaiters], found = reply !? { this.treeNodeIDs(reply) };
+                    state[\treeWaiters] = nil;
+                    waiters.do({ arg each; each.value(found) });
+                });
+        };
         condition.wait;
-        timer.stop;
-        reply.free;
-        ^answered
+        ^ids
     }
 
-    // How long a start's judgment waits for the server's /synced (s)
-    judgeSyncSeconds { ^1 }
+    // Room for the judgments that share one tree query: every voice's three
+    // synths and every note slot's
+    treeWaiterRoom { ^(numVoices * 3) + (numVoices * 8) }
 
-    // A synth the voice started whose /n_go has not come within
-    // startConfirmWait: its /s_new failed on the server (no room in the
-    // real-time pool, a missing def), so it never ran and never will
-    startFailed { arg synth;
-        var since = this.unconfirmedStarts[synth];
-        ^since.notNil and: { (Main.elapsedTime - since) > this.startConfirmWait }
-    }
-
-    // The voice's synths that never started (startFailed), wherever the
-    // engine keeps them (live, releasing, fading or cutting), are forgotten
-    // as their /n_end would have them forgotten (#497): no /n_end ever comes
-    // for them, so the engine would re-gate them at every voiceOn and the
-    // voice would stay without them. A live one leaves synths first, so its
-    // onFree does not start it again: the start that follows (gateVoice)
-    // builds what the voice is missing.
-    forgetFailedStarts { arg voice;
-        var keys = [this.voiceKey(voice), this.grainKey(voice), this.modKey(voice)];
-        var failed = (keys.collect({ arg key; synths[key] }) ++ releasingSynths[voice].values.asArray
-            ++ fadingSynths[voice].asArray ++ cuttingSynths[voice].asArray).select({ arg synth;
-            synth.notNil and: { this.startFailed(synth) }
-        }).as(IdentitySet);
-        keys.do({ arg key; if (synths[key].notNil and: { failed.includes(synths[key]) }) { synths.removeAt(key) } });
-        failed.do({ arg synth; this.endFailedStart(synth) });
+    // The node ids of a /g_queryTree.reply without controls: the root's id
+    // and child count precede the depth-first records, each an id and a
+    // child count, a synth's (-1) followed by its def
+    treeNodeIDs { arg tree;
+        var ids = IdentitySet.new, i = 4;
+        while { i < tree.size } {
+            ids.add(tree[i]);
+            i = i + if (tree[i + 1] == -1) { 3 } { 2 };
+        };
+        ^ids
     }
 
     // What NodeWatcher does at a synth's /n_end, for one that never started:
@@ -549,11 +555,9 @@
     // have ended its fade on the server already (its /n_end not yet in
     // sclang): sendToSynth keeps that /n_free from being reported. onFree
     // forgets them; they are never in synths or releasingSynths. A synth
-    // that never started is forgotten first (forgetFailedStarts): once out
-    // of the cutting set nothing would find it again, and it would stay a
-    // ring reader and an unconfirmed start for good (#497).
+    // in the set whose start is unjudged keeps its judgment (startJudged,
+    // its timer's own), which frees it if the server never ran it.
     freeCuttingSynths { arg voice;
-        this.forgetFailedStarts(voice);
         cuttingSynths[voice].do({ arg synth;
             if (synth.isPlaying) { this.sendToSynth(synth.freeMsg) };
         });
