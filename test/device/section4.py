@@ -53,10 +53,12 @@ def signals(rig):
         "rm -f -- s4-t300.wav s4-t600.wav s4-t1200.wav s4-t2400.wav ) ) && "
         "( [ -f s4-chirps.wav ] || sox -n -r 48000 -c 2 -b 16 s4-chirps.wav synth 0.1 sine 500-4000 gain -12 "
         "repeat 159 ) && "
+        "( [ -f s4-chirps-rev.wav ] || sox s4-chirps.wav s4-chirps-rev.wav reverse ) && "
         "( [ -f s4-c4.wav ] || sox -n -r 48000 -c 2 -b 16 s4-c4.wav synth 16 sine 261.63 gain -12 ) && "
         "( [ -f s4-noise.wav ] || sox -n -r 48000 -c 2 -b 16 s4-noise.wav synth 16 whitenoise gain -18 )".format(
             d=RIG_AUDIO), timeout=120)
-    return {name: norns.home() + "/%s/s4-%s.wav" % (RIG_AUDIO, name) for name in ("sweep", "tones", "chirps", "c4", "noise")}
+    return {name: norns.home() + "/%s/s4-%s.wav" % (RIG_AUDIO, name)
+            for name in ("sweep", "tones", "chirps", "chirps-rev", "c4", "noise")}
 
 
 def begin(rig):
@@ -127,9 +129,97 @@ def series(samples, rate, skip=1.5):
     return wavmeasure.series_levels(samples[int(skip * rate):], rate, F1, F2)
 
 
+def line(samples, rate, skip=1.5):
+    stands, hz = wavmeasure.am_prominence(samples[int(skip * rate):], rate)
+    return [round(stands, 2), round(hz, 2)]
+
+
 def buzz(samples, rate, skip=1.5):
     depth, hz = wavmeasure.am_line(samples[int(skip * rate):], rate)
     return [round(depth, 2), round(hz, 2)]
+
+
+SPECTRAL_TRIALS = 3  # the spectral freeze on a sweep this many times (the worst judged, each kept)
+SWEEP = (300.0, 700.0, 80, 0.05)  # 4.1's sweep in the voice ring: from, to (Hz, no octave apart), steps, s a step
+RING_SCAN = 0.25  # the frozen read point moved back through the ring (ring lengths a second): hold mode replays it
+# the spectral writer goes on from the write head (docs/notes/engine/freeze.md), so the 4 s ring holds the
+# sweep until it has written round it once: the scanning grains read that older audio until then
+SPECTRAL_FILL_S = 5.0
+SWEEP_LUA = ('clock.run(function() for i = 0, %d do params:set("v1_freq", %g * (%g / %g) ^ (i / %d)); '
+             'clock.sleep(%g) end; print("rig-swept") end)')
+MODE_LINE = 'postln("rig-mode " ++ Crone.engine.areaState[\\freeze][\\mode][0])'
+# 4.1's buzz proof: what Strata plays, modulated 10 % deep at 40 Hz for
+# 6 s (a buzz as BUZZ_DB defines one), at the root
+# node's tail (after the master), freed by its own envelope
+BUZZ = ("{ var e = Line.kr(1, 1, 6, doneAction: 2); "
+        "ReplaceOut.ar(0, In.ar(0, 2) * (1 + (0.1 * SinOsc.ar(%g)))); Silent.ar }"
+        ".play(RootNode(Crone.server), 0, nil, \\addToTail); postln(\"rig: injected buzz\")" % judge.BUZZ_PROOF_HZ)
+
+
+def sweep_then_freeze(rig, mode):
+    """Voice 1 (a running synth voice) unfrozen, its freeze mode set, a
+    sweep played into its ring, then frozen; the mode the engine holds."""
+    sets(rig, v1_freeze=0)
+    sets(rig, v1_freeze_mode=mode, v1_freq=SWEEP[0])
+    time.sleep(0.5)
+    low, high, steps, step_s = SWEEP
+    rig.device.lua(SWEEP_LUA % (steps, low, high, low, steps, step_s), wait=steps * step_s + 5, until="rig-swept")
+    sets(rig, v1_freeze=1)
+    time.sleep(0.5)
+    reply = rig.device.sc(MODE_LINE, wait=5, until="rig-mode")
+    found = [line.split("rig-mode ", 1)[1].strip() for line in reply.splitlines() if "rig-mode " in line]
+    return found[-1] if found else None
+
+
+def spectral_sweeps(rig):
+    """4.1's spectral half (see judge.freeze_hold): grains spread over the
+    whole voice ring (spread 1) holding a 200-800 Hz sweep; frozen
+    spectral, each 1 s window's pitch stays (one spectrum written over the
+    ring), frozen hold the ring's sweep is replayed. The buzz rule read on
+    each spectral hold, and once with a buzz injected over it."""
+    sets(rig, v1_grain_spread=1, v1_buf_scan=RING_SCAN)
+    trials = []
+    for trial in range(SPECTRAL_TRIALS):
+        mode = sweep_then_freeze(rig, MODE_SPECTRAL)
+        time.sleep(SPECTRAL_FILL_S)
+        rate, channels, summary = take(rig, 6, "freeze-spectral-%d" % (trial + 1))
+        pitches = window_dominants(channels[0], rate)
+        held = channels[0][int(1.5 * rate):]
+        trials.append({"mode": mode, "hz": [round(f, 1) for f in pitches],
+                       "ratio": round(wavmeasure.harmonic_ratio(pitches), 3), "clicks": clicks_of(summary),
+                       "buzz": buzz(channels[0], rate), "line": line(channels[0], rate),
+                       "max_band_db": round(wavmeasure.spectral_drift(held, rate, span_db=10)["max_band_db"], 2)})
+    handle = rig.record_start(6, "freeze-spectral-buzz-proof")
+    time.sleep(0.5)
+    rig.device.sc(BUZZ, wait=1)
+    local, _ = rig.record_finish(handle, SECTION, keep=True)
+    rate, channels = wavmeasure.read_wav(local)
+    if not os.environ.get("RIG_KEEP_WAVS"):
+        os.remove(local)
+    proof = line(channels[0][int(2.5 * rate):int(5.5 * rate)], rate, skip=0)  # inside the injected 6 s
+    hold_mode = sweep_then_freeze(rig, MODE_HOLD)
+    rate, channels, _ = take(rig, 6, "freeze-spectral-hold-mode")
+    pitches = window_dominants(channels[0], rate)
+    # the hold as a player leaves it (no scan): its clicks are the item's; the scanned holds' are told (their read
+    # point crosses the spectral writer's head once a ring length of travel)
+    sets(rig, v1_buf_scan=0)
+    unscanned_mode = sweep_then_freeze(rig, MODE_SPECTRAL)
+    time.sleep(1)
+    rate, channels, summary = take(rig, 6, "freeze-spectral-unscanned")
+    unscanned = {"mode": unscanned_mode, "clicks": clicks_of(summary), "line": line(channels[0], rate)}
+    sets(rig, v1_freeze=0, v1_freeze_mode=MODE_HOLD, v1_grain_spread=0, v1_buf_scan=0)
+    trials.append(dict(unscanned, scanned=False))
+    modes = sorted(set(t["mode"] for t in trials), key=str)
+    worst_buzz = max((t["buzz"] for t in trials if "buzz" in t), key=lambda b: b[0])
+    worst_line = max((t["line"] for t in trials), key=lambda b: b[0])
+    scanned = [t for t in trials if t.get("scanned", True)]
+    return {"trials": trials, "mode": modes[0] if len(modes) == 1 else "/".join(str(m) for m in modes),
+            "scan_clicks": sum(t["clicks"] for t in scanned), "unscanned": unscanned,
+            "only_spectral": {"spectral_ratio": max(t["ratio"] for t in scanned),
+                              "hold_ratio": round(wavmeasure.harmonic_ratio(pitches), 3),
+                              "hold_hz": [round(f, 1) for f in pitches], "hold_mode_read": hold_mode},
+            "clicks": unscanned["clicks"], "buzz": worst_buzz, "line": worst_line, "line_proof": proof,
+            "max_band_db": [t["max_band_db"] for t in scanned]}
 
 
 def freeze_hold(rig):
@@ -162,31 +252,7 @@ def freeze_hold(rig):
         sets(rig, v1_freeze=0, v1_freq=F1)
         out["spectral"] = None
         if tier == "high":
-            # the spectral freeze holds the voice's spectrum: its level stays when the amp falls 15.6 dB, while the
-            # unfrozen control's falls with it (a retune is no test here: the magnitudes hold, the phases are the
-            # running voice's)
-            time.sleep(4.5)
-            sets(rig, v1_freeze_mode=MODE_SPECTRAL)
-            sets(rig, v1_freeze=1)
-            time.sleep(1)
-            rate, channels, _ = take(rig, 4.5, "freeze-spectral-before")
-            before = level_db(channels, rate)
-            sets(rig, v1_amp=AMP_LOW)
-            time.sleep(0.5)
-            rate, channels, summary = take(rig, 6, "freeze-spectral")
-            held = channels[0][int(1.5 * rate):]
-            out["spectral"] = {"level_change_db": round(level_db(channels, rate) - before, 2),
-                               "clicks": clicks_of(summary), "buzz": buzz(channels[0], rate),
-                               "max_band_db": round(wavmeasure.spectral_drift(held, rate, span_db=10)["max_band_db"], 2)}
-            sets(rig, v1_freeze=0, v1_freeze_mode=MODE_HOLD, v1_amp=AMP_PLAIN)
-            time.sleep(4.5)
-            rate, channels, _ = take(rig, 4.5, "freeze-spectral-control-before")
-            before = level_db(channels, rate)
-            sets(rig, v1_amp=AMP_LOW)
-            time.sleep(4.5)  # the ring holds only the quieter voice
-            rate, channels, _ = take(rig, 4.5, "freeze-spectral-control")
-            out["spectral"]["control_change_db"] = round(level_db(channels, rate) - before, 2)
-            sets(rig, v1_amp=AMP_PLAIN)
+            out["spectral"] = spectral_sweeps(rig)
         rig.report("rig.stop_all(); rig.status()", "status")
         out["buffer_seconds"] = load(rig, files["sweep"])
         voice_plain(rig, source=BUFFER_SOURCE, grain_spread=0, buf_scan=1)
@@ -231,6 +297,10 @@ def onset_tones(samples, rate):
     return {"onsets": len(onsets), "tones": counts, "inside": round(counts.get("600", 0) / max(1, len(onsets)), 3)}
 
 
+SHORT_S = 0.15  # 4.2's short region (s)
+ESCAPE_OVER, ESCAPE_TAKES = 0.04, 6  # the escape proof's region this much too long, read over these takes
+
+
 def loop_region(rig):
     """4.2 (see judge.loop_region)."""
     files = signals(rig)
@@ -248,8 +318,37 @@ def loop_region(rig):
             time.sleep(1)
             rate, channels, _ = take(rig, 7.5, "loop-" + name)
             out[name] = onset_tones(channels[0][int(1.5 * rate):], rate)
+        # a short region (SHORT_S) at a tone's edge, every grain an edge grain: forward from the 300|600 Hz
+        # boundary (a start before it begins on 300 Hz), reversed up to the 600|1200 Hz boundary (a start past
+        # it begins on 1200 Hz)
+        short_length = SHORT_S / out["buffer_seconds"][0]
+        out["short"] = {"onsets": 0, "outside": 0}
+        for name, start, reverse in (("forward", 0.25, 0), ("reverse", 0.5 - short_length, 100)):
+            sets(rig, v1_reverse=reverse, v1_loop_length=short_length)
+            sets(rig, v1_loop_start=start)
+            time.sleep(1)
+            region = [rig.device.lua_value('params:get("v1_loop_%s")' % key) for key in ("start", "length")]
+            rate, channels, _ = take(rig, 7.5, "loop-short-" + name)
+            result = onset_tones(channels[0][int(1.5 * rate):], rate)
+            result.update(region=region, outside=result["onsets"] - result["tones"].get("600", 0))
+            out["short"][name] = result
+            out["short"]["onsets"] += result["onsets"]
+            out["short"]["outside"] += result["outside"]
+        # the escape proof: the region 4 % too long (into the 1200 Hz quarter), forward, over ESCAPE_TAKES takes
+        sets(rig, v1_reverse=0, v1_loop_length=0.25)
+        sets(rig, v1_loop_start=0.25, v1_loop_length=0.25 * (1 + ESCAPE_OVER))
+        time.sleep(1)
+        out["escape"] = {"over": ESCAPE_OVER, "onsets": 0, "outside": 0, "takes": [],
+                         "region": [rig.device.lua_value('params:get("v1_loop_%s")' % key) for key in ("start", "length")]}
+        for trial in range(ESCAPE_TAKES):
+            rate, channels, _ = take(rig, 7.5, "loop-escape-%d" % (trial + 1))
+            result = onset_tones(channels[0][int(1.5 * rate):], rate)
+            out["escape"]["takes"].append(result)
+            out["escape"]["onsets"] += result["onsets"]
+            out["escape"]["outside"] += result["onsets"] - result["tones"].get("600", 0)
         # long grains, told: they play on past the region (as designed)
-        sets(rig, v1_loop_length=0.25, v1_grain_size=0.5, v1_grain_density=20)
+        sets(rig, v1_loop_length=0.25)
+        sets(rig, v1_loop_start=0.25, v1_grain_size=0.5, v1_grain_density=20)
         for name, reverse in (("forward", 0), ("reverse", 100)):
             sets(rig, v1_reverse=reverse)
             time.sleep(1)
@@ -261,6 +360,26 @@ def loop_region(rig):
     rig.save_json(SECTION, "loop-region", out)
     rig.verdict("4.2", *judge.loop_region(out), evidence="4/loop-region.json")
     return 0
+
+
+QUANT_GRAIN = (0.08, 4)  # 4.3's separate grains: size (s), density (a second): 170 ms of silence between
+QUANT_SETTLE = 9  # hops after a grain's first voiced frame: the 2048-sample frame read inside the grain
+
+
+def grain_pitches(samples, rate):
+    """Each separate grain's pitch, read by a frame inside it."""
+    peaks = wavmeasure.frame_peaks(samples, rate, size=2048, hop_ms=5, floor_db=-50)
+    return [f for _, f in wavmeasure.grain_onsets(peaks, hop_ms=5, settle=QUANT_SETTLE)]
+
+
+def file_rising(rig, path, name):
+    """rising_fraction of a sox file itself (4 s of its first channel)."""
+    local = rig.evidence_path(SECTION, "reference-%s.wav" % name)
+    rig.device.fetch(path, local)
+    rate, channels = wavmeasure.read_wav(local)
+    os.remove(local)
+    peaks = wavmeasure.frame_peaks(channels[0][:int(4 * rate)], rate, size=1024, hop_ms=5, floor_db=-60)
+    return round(wavmeasure.rising_fraction(peaks), 3)
 
 
 def variation(rig):
@@ -280,9 +399,36 @@ def variation(rig):
             peaks = wavmeasure.frame_peaks(channels[0][int(1.5 * rate):], rate, size=1024, hop_ms=5, floor_db=-60)
             out["rising"][reverse] = round(wavmeasure.rising_fraction(peaks), 3)
         rig.report("rig.stop_all(); rig.status()", "status")
+        # the references: sox's chirps read as files, and its reversed chirps through Strata at reverse 0
+        out["references"] = {"straight_file": file_rising(rig, files["chirps"], "chirps"),
+                             "reversed_file": file_rising(rig, files["chirps-rev"], "chirps-rev")}
+        load(rig, files["chirps-rev"])
+        voice_plain(rig, source=BUFFER_SOURCE, grain_size=0.05, grain_density=10, grain_spread=1)
+        rig.report("toggle_voice(1); rig.status()", "status")
+        time.sleep(1)
+        rate, channels, _ = take(rig, 5.5, "reverse-reference")
+        peaks = wavmeasure.frame_peaks(channels[0][int(1.5 * rate):], rate, size=1024, hop_ms=5, floor_db=-60)
+        out["references"]["reversed_through"] = round(wavmeasure.rising_fraction(peaks), 3)
+        rig.report("rig.stop_all(); rig.status()", "status")
         load(rig, files["c4"])
-        voice_plain(rig, source=BUFFER_SOURCE, grain_size=0.2, grain_density=5, grain_spread=0)
+        # quantize per grain: short separate grains, each one's pitch read inside it, over several takes
+        voice_plain(rig, source=BUFFER_SOURCE, grain_size=QUANT_GRAIN[0], grain_density=QUANT_GRAIN[1],
+                    grain_spread=0, pitch_jitter=12)
         sets(rig, scale=SCALE_MAJOR, root=ROOT_C)
+        rig.report("toggle_voice(1); rig.status()", "status")
+        out["quantize"], out["grain_hz"] = {}, {}
+        for name, quantize in (("on", 1), ("off", 0)):
+            sets(rig, v1_quantize=quantize)
+            time.sleep(1)
+            pitches = []
+            for trial in range(judge.MIN_QUANTIZE_TAKES):
+                rate, channels, _ = take(rig, 7.5, "quantize-%s-%d" % (name, trial + 1))
+                pitches += grain_pitches(channels[0][int(1.5 * rate):], rate)
+            in_key = round(wavmeasure.in_scale_fraction([(0, f, 0) for f in pitches], 0, MAJOR) * len(pitches))
+            out["quantize"][name] = {"in_key": in_key, "grains": len(pitches), "takes": judge.MIN_QUANTIZE_TAKES}
+            out["grain_hz"][name] = [round(f, 1) for f in pitches]
+        rig.report("rig.stop_all(); rig.status()", "status")
+        voice_plain(rig, source=BUFFER_SOURCE, grain_size=0.2, grain_density=5, grain_spread=0)
         rig.report("toggle_voice(1); rig.status()", "status")
         for name, values in (("0", {"v1_pitch_jitter": 0, "v1_quantize": 0}),
                              ("12", {"v1_pitch_jitter": 12, "v1_quantize": 0}),
@@ -327,6 +473,58 @@ def burst_tail(samples, rate):
     last = max(i for i, level in enumerate(levels) if level >= loudest - 3)
     start = (last + 1) * size + int(0.3 * rate)
     return samples[start:start + int(1.7 * rate)]
+
+
+FDN_TRIALS = 3  # the FDN's tail read this many times, the worst kept (its run-to-run spread in ringing_trials)
+# 4.4's proof of the ringing measure: 1.2 s of noise, then a 1 kHz resonance
+# ringing out over 1.5 s (60 dB down at its end), written to the reverb's
+# send bus from a synth at the root's head (before the master filter and
+# the FDN), freed by its own line after 4 s
+RING_TAIL = ("{ var b = EnvGen.ar(Env([0, 1, 1, 0], [0.002, 1.2, 0.002])); "
+             "var r = EnvGen.ar(Env([0, 0, 1, 0.001], [1.202, 0.002, 1.5], [0, 0, \\exp])); "
+             "Line.kr(0, 1, 4, doneAction: 2); "
+             "Out.ar(Crone.engine.mixBus(\\reverbSend).index, ((WhiteNoise.ar(0.2) * b) + (SinOsc.ar(1000) * 0.03 * r)) ! 2); "
+             "Silent.ar }.play(RootNode(Crone.server), 0, nil, \\addToHead); postln(\"rig: injected ringing tail\")")
+
+
+def fdn_tail(rig, name, start, stop):
+    """A burst into the reverb (start() and, 1.5 s later, stop()) recorded
+    and its tail's narrowest peak over its neighborhood (tail_ringing)."""
+    handle = rig.record_start(6, name)
+    time.sleep(1)
+    start()
+    time.sleep(1.5)
+    stop()
+    local, _ = rig.record_finish(handle, SECTION, keep=True)
+    rate, channels = wavmeasure.read_wav(local)
+    if not os.environ.get("RIG_KEEP_WAVS"):
+        os.remove(local)
+    return round(wavmeasure.tail_ringing(burst_tail(channels[0], rate), rate), 2)
+
+
+def bypass_returns(rig):
+    """Each effect's return alone (voice 1's dry at 0, only that send):
+    its level before the bypass, bypassed (after its fade) and lifted
+    again; the C4 tone in buffer 8."""
+    result = {}
+    for name in judge.BYPASS_EFFECTS:
+        other = "reverb" if name == "delay" else "delay"
+        rig.report("rig.stop_all(); rig.status()", "status")
+        time.sleep(4)  # the other effect's tail has gone
+        voice_plain(rig, source=BUFFER_SOURCE, dry=0, **{name + "_send": 1, other + "_send": 0})
+        sets(rig, **{name + "_mix": 1, other + "_mix": 0, name + "_bypass": 0})
+        rig.report("toggle_voice(1); rig.status()", "status")
+        time.sleep(2)
+        levels = {}
+        for phase, bypassed in (("before", 1), ("bypassed", 0), ("after", None)):
+            rate, channels, _ = take(rig, 4, "bypass-%s-%s" % (name, phase))
+            levels[phase] = level_db(channels, rate)
+            if bypassed is not None:
+                sets(rig, **{name + "_bypass": bypassed})
+                time.sleep(2)  # its fade and, lifted, the node made again and filled
+        result[name] = levels
+    sets(rig, delay_mix=0.5, reverb_mix=0.5)
+    return result
 
 
 def filter_sends(rig):
@@ -379,24 +577,27 @@ def filter_sends(rig):
                 sets(rig, **{bypass: value})
                 time.sleep(1)
         _, summary = rig.record_finish(handle, SECTION)
-        out["bypass"] = {"clicks": clicks_of(summary), "control_clicks": control, "toggles": 4}
+        out["bypass"] = {"clicks": clicks_of(summary), "control_clicks": control, "toggles": 4,
+                         "returns": bypass_returns(rig)}
         rig.report("rig.stop_all(); rig.status()", "status")
         if tier == "high":
-            # the proof: a steady tone's tail, a narrow line the measure must find
-            for name, path in (("ringing_db", files["noise"]), ("proof_ringing_db", files["c4"])):
-                load(rig, path)
-                time.sleep(5)
+            load(rig, files["noise"])
+            trials = []
+            for trial in range(FDN_TRIALS):
+                time.sleep(5)  # the tail before has gone
                 voice_plain(rig, source=BUFFER_SOURCE, dry=0, delay_send=0, reverb_send=1)
                 sets(rig, delay_mix=0, reverb_mix=1)
-                handle = rig.record_start(6, "fdn-" + name)
-                time.sleep(1)
-                rig.report("toggle_voice(1); rig.status()", "status")
-                time.sleep(1.5)
-                rig.report("rig.stop_all(); rig.status()", "status")
-                local, _ = rig.record_finish(handle, SECTION, keep=True)
-                rate, channels = wavmeasure.read_wav(local)
-                os.remove(local)
-                out["fdn"][name] = round(wavmeasure.tail_ringing(burst_tail(channels[0], rate), rate), 2)
+                trials.append(fdn_tail(rig, "fdn-ringing_db-%d" % (trial + 1),
+                                       lambda: rig.report("toggle_voice(1); rig.status()", "status"),
+                                       lambda: rig.report("rig.stop_all(); rig.status()", "status")))
+            out["fdn"]["ringing_trials"] = trials
+            out["fdn"]["ringing_db"] = max(trials)
+            # the proof, a tail that rings: a noise burst whose end leaves a 1 kHz resonance ringing out over
+            # 1.5 s, sent into the reverb's own send bus (through its master filter and the FDN, as a voice's send)
+            time.sleep(5)
+            out["fdn"]["proof_ringing_db"] = fdn_tail(rig, "fdn-proof_ringing_db",
+                                                      lambda: rig.device.sc(RING_TAIL, wait=1), lambda: None)
+            out["fdn"]["proof_kind"] = "rings"
     finally:
         end(rig, kept)
     out["consoles"], out["faults"] = rig.quiet()

@@ -30,6 +30,8 @@ TRACEBACK = re.compile(r"^(stack traceback:|\s*\[C\]: in |\s+\S+\.lua:\d+: in |\
 PITCH_TOLERANCE = 0.015  # a quarter semitone (2 ** (1 / 48) - 1 = 1.45 %); a 44.1 kHz file at 48 kHz reads 8.8 % sharp
 SAVE_BOUND_S = 10.0  # "a few seconds"
 GAP_BOUND_MS = 100.0  # an encoder turn waiting longer than this is felt
+LONG_FILE_S = 60.0  # #6's setup: "one long (60 s or more) stereo file": 3.3 saves a slot holding that much
+MIN_SAVE_TURNS = 5  # E2's turns (one every 100 ms) while the save is pending: at least half a second of turning
 START_SPREAD_S = 0.5  # the first run's voices start together, not voices 1 and 2 first
 DWELL_S, FADE_S = (15.0, 30.0), (4.0, 9.0)  # "about 20 s each, a fade of about 6"
 NEAR_SILENT_DB = -50.0
@@ -162,6 +164,14 @@ def long_save(out, slot=6):
     if midi is not None and (not midi.get("sent") or midi.get("answered") != midi.get("sent")):
         problems.append("MIDI during the save: %s of %s answered" % (midi.get("answered"), midi.get("sent")))
     problems += ["a console fault: " + line for line in unfiled(out.get("faults"))]
+    owed = []
+    held = (out.get("loaded") or [None])[0]
+    if held is None:
+        owed.append("the slot's length not read")
+    elif float(held) < LONG_FILE_S:
+        owed.append("the slot held %g s of the long file (%g s or more needed)" % (float(held), LONG_FILE_S))
+    if pending and len(pending) < MIN_SAVE_TURNS:
+        owed.append("%d turns while the save ran (%d needed)" % (len(pending), MIN_SAVE_TURNS))
     what = ("the save: `saving buf %d` at %s s, `saved buf %d` at %s s, done (polled) %s s after ALT+K3 (bound %.0f s); "
             "matron's longest wait during it %s ms (bound %.0f ms); E2 turned every 100 ms while pending: %d turns, "
             "%d moved the cursor; %s; %s" % (
@@ -172,6 +182,8 @@ def long_save(out, slot=6):
                 faults_text(out.get("faults"))))
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
+    if owed:
+        return NOT_YET, "not yet: " + "; ".join(owed) + ". " + what
     return (PASSED if midi is not None else NOT_YET), what
 
 
@@ -1486,6 +1498,8 @@ HOLD_RATIO = 1.05  # a frozen buffer voice's window pitches within 5 % of each o
 MOVE_RATIO = 1.2  # its control (unfrozen, scanning a sweep) moves at least this much
 SPECTRAL_LEVEL_DB = 2.0  # a spectral hold's level held within this when the voice's amp falls 15.6 dB
 BUZZ_DB = -20.0  # an amplitude modulation line (wavmeasure.am_line, 15-80 Hz) above this is a buzz (10 % deep)
+BUZZ_PROOF_HZ = 40.0  # section4.BUZZ: the 10 % buzz injected on the spectral hold
+BUZZ_LINE_DB = 15.0  # a modulation line standing this far over the spectrum around it (am_prominence) is a buzz
 
 
 FLOOR_BUZZ = -150.0
@@ -1558,6 +1572,25 @@ def freeze_hold(out):
             problems.append("the measure is blind: hold mode on the sweep did not move")
         if spectral.get("clicks"):
             problems.append("clicks in the spectral hold")
+        if spectral.get("scan_clicks") is not None:
+            parts.append("%d clicks in the scanned holds (told, not judged: the unscanned hold is the player's)"
+                         % spectral["scan_clicks"])
+        line, proof = spectral.get("line"), spectral.get("line_proof")
+        if spectral.get("buzz"):
+            parts.append("its amplitude modulation's band maximum %.1f dB at %g Hz (told)" % tuple(spectral["buzz"]))
+        if not line:
+            pending = "not yet: the spectral hold's buzz (no modulation line read)"
+        else:
+            parts.append("its strongest modulation line stands %.1f dB at %g Hz (the line %.0f dB)" % (
+                line[0], line[1], BUZZ_LINE_DB))
+            if line[0] >= BUZZ_LINE_DB:
+                problems.append("the spectral hold buzzes")
+            if not proof:
+                pending = "not yet: the buzz line (never shown failing on an injected buzz)"
+            else:
+                parts.append("an injected 10 %% buzz at %g Hz stands %.1f dB" % (BUZZ_PROOF_HZ, proof[0]))
+                if proof[0] < BUZZ_LINE_DB:
+                    problems.append("the measure is blind: an injected buzz did not stand over the line")
     if unfiled(out.get("faults")):
         problems.append("unfiled console faults")
     what = "; ".join(parts) + "; " + faults_text(out.get("faults"))
@@ -1609,20 +1642,28 @@ def loop_region(out):
     parts.append("a short region: %d of %d grains began outside; a region %d %% too long: %d of %d" % (
         short["outside"], short["onsets"], round(100 * (escape.get("over", 0.04))), escape["outside"],
         escape["onsets"]))
-    if short["onsets"] < LOOP_ONSETS or short["outside"] > SHORT_OUTSIDE:
+    if short["outside"] > SHORT_OUTSIDE:
         problems.append("grains of the short region began outside it")
-    if escape["outside"] <= SHORT_OUTSIDE:
+    if escape["onsets"] >= SHORT_MIN_ONSETS and escape["outside"] <= SHORT_OUTSIDE:
         problems.append("the measure is blind: a region a few percent too long read as inside")
     what = "; ".join(parts)
-    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+    if problems:
+        return FAILED, "; ".join(problems) + ". " + what
+    few = [name for name, part in (("the short region", short), ("the escape proof", escape))
+           if part["onsets"] < SHORT_MIN_ONSETS]
+    if few:
+        return NOT_YET, "not yet: under %d grains of %s; %s" % (SHORT_MIN_ONSETS, " and ".join(few), what)
+    return PASSED, what
 
 
 SHORT_OUTSIDE = 1  # at most one of 50 or more grains of the short region may start outside it
+SHORT_MIN_ONSETS = 50  # the short region and the escape proof each judged on at least this many grains
 
 
 RISING_FORWARD, RISING_REVERSED = 0.6, 0.4  # rising_fraction of upward chirps forward, reversed (on its side)
 JITTER_HEARD_ST, JITTER_NONE_ST = 2.0, 0.5  # pitch_spread with the jitter at 12 st, and at 0
 IN_KEY, OFF_KEY = 0.9, 0.75  # in_scale_fraction quantized, and (the proof) not
+MIN_QUANTIZE_GRAINS, MIN_QUANTIZE_TAKES = 30, 3  # quantize judged per grain on at least this many, over these takes
 
 
 def variation(out):
@@ -1635,24 +1676,53 @@ def variation(out):
         problems.append("reverse probability not heard as set")
     if spread["12"] < JITTER_HEARD_ST or spread["0"] > JITTER_NONE_ST:
         problems.append("pitch jitter not heard as set")
-    if in_scale["on"] < IN_KEY:
+    if "quantize" not in out and in_scale["on"] < IN_KEY:  # per frame: told once quantize is read per grain
         problems.append("quantized grains out of key")
-    if in_scale["off"] > OFF_KEY:
+    if "quantize" not in out and in_scale["off"] > OFF_KEY:
         problems.append("the measure is blind: unquantized jittered grains read in key")
     what = ("chirps rising at reverse 0 %%: %.2f, at 100 %%: %.2f; pitch spread at jitter 0: %.2f st, at 12: %.2f st; "
             "frames in C major with quantize on: %.2f, off: %.2f" % (
                 rising["0"], rising["100"], spread["0"], spread["12"], in_scale["on"], in_scale["off"]))
+    references, quantize = out.get("references"), out.get("quantize")
+    pending = []
+    if references:
+        what += ("; references: sox's upward chirps %.2f, reversed %.2f, the reversed file through Strata at "
+                 "reverse 0: %.2f" % (references["straight_file"], references["reversed_file"],
+                                       references["reversed_through"]))
+        if references["straight_file"] < RISING_FORWARD:
+            problems.append("the measure is blind: sox's upward chirps did not read rising")
+        if references["reversed_file"] > RISING_REVERSED or references["reversed_through"] > RISING_REVERSED:
+            problems.append("the measure is blind: sox's reversed chirps did not read falling")
+    else:
+        pending.append("the rising lines (no reference chirps read)")
+    if quantize:
+        on, off = quantize["on"], quantize["off"]
+        what += "; grains in C major with quantize on: %d of %d (%d takes), off: %d of %d (%d takes)" % (
+            on["in_key"], on["grains"], on["takes"], off["in_key"], off["grains"], off["takes"])
+        short = [name for name, part in (("on", on), ("off", off))
+                 if part["grains"] < MIN_QUANTIZE_GRAINS or part["takes"] < MIN_QUANTIZE_TAKES]
+        if short:
+            pending.append("quantize per grain (%s: under %d grains or %d takes)" % (
+                ", ".join(short), MIN_QUANTIZE_GRAINS, MIN_QUANTIZE_TAKES))
+        if on["grains"] and on["in_key"] / on["grains"] < IN_KEY:
+            problems.append("quantized grains out of key")
+        if off["grains"] and off["in_key"] / off["grains"] > OFF_KEY:
+            problems.append("the measure is blind: unquantized jittered grains read in key")
+    else:
+        pending.append("quantize per grain over %d takes (judged per frame in one run)" % MIN_QUANTIZE_TAKES)
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
-    if "references" not in out:
+    if pending:
         return NOT_YET, ("not calibrated: the rising lines were set onto a failing run's figures and quantize was "
-                         "judged per frame in one run; owed: the chirps read straight and reversed by sox as "
-                         "references, quantize per grain over three runs (the notes' Open findings). Figures: " + what)
+                         "judged per frame in one run; owed: %s (the notes' Open findings). Figures: %s" % (
+                             "; ".join(pending), what))
     return PASSED, what
 
 
 FILTER_SLOPE_DB, BAND_PEAK_DB, FLAT_DB = 20.0, 10.0, 6.0  # per-Hz band levels of white noise through each type
 RINGING_DB = 15.0  # a tail's narrowest peak over its neighborhood: above it, metallic
+BYPASS_EFFECTS = ("delay", "reverb")  # each return measured alone (dry 0) before, during and after its bypass
+BYPASS_BACK_DB = 6.0  # a lifted bypass brings its return back within this of its level before
 
 
 def filter_sends(out):
@@ -1701,13 +1771,22 @@ def filter_sends(out):
     else:
         parts.append("%d bypass toggles: %d clicks (untoggled: %d)" % (bypass["toggles"], bypass["clicks"],
                                                                       bypass["control_clicks"]))
+    returns = (bypass or {}).get("returns") or {}
     if bypass is None:
         pass
-    elif "acted" not in bypass:
+    elif not all(name in returns for name in BYPASS_EFFECTS):
         pending.append("the bypass toggles (never shown to act: a no-op bypass would pass \"no click\")")
     else:
-        if not bypass["acted"]:
-            problems.append("the bypass toggles did not silence and bring back the returns")
+        failed = []
+        for name in BYPASS_EFFECTS:
+            levels = returns[name]
+            parts.append("%s's return %.1f dB, bypassed %.1f dB, lifted %.1f dB" % (
+                name, levels["before"], levels["bypassed"], levels["after"]))
+            if (levels["bypassed"] >= LATE_SILENT_DB or levels["before"] < LATE_SILENT_DB
+                    or abs(levels["after"] - levels["before"]) > BYPASS_BACK_DB):
+                failed.append(name)
+        if failed:
+            problems.append("the bypass toggles did not silence and bring back the returns (%s)" % ", ".join(failed))
         if bypass["clicks"] > bypass["control_clicks"]:
             problems.append("a bypass toggle clicks")
     if fdn.get("tier") == "high" and fdn.get("proof_kind") == "rings":

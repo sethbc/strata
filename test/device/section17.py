@@ -273,7 +273,7 @@ def counted(rig, label, action):
     return event
 
 
-EVENTS = ("reload", "first_run", "save", "switches")
+EVENTS = ("reload", "first_run", "save", "switches", "restart", "load", "take", "freeze", "scenes")
 
 
 def event_labels(events):
@@ -282,6 +282,8 @@ def event_labels(events):
     unknown = [label for label in labels if label not in EVENTS and not label.startswith("set:")]
     if unknown:
         raise ValueError("no event %s (events: %s, set:<key>)" % (", ".join(unknown), ", ".join(EVENTS)))
+    if "restart" in labels[1:]:
+        raise ValueError("restart only first: the counting hooks do not survive it")
     return labels
 
 
@@ -305,6 +307,13 @@ def drops_by_event(rig, events="reload,reload,reload,save,save"):
     import section3
     labels = event_labels(events)
     out = rig.read_json(os.path.join(SECTION, "drops-by-event.json"), [])
+    if labels and labels[0] == "restart":
+        # 17.8's session: sclang restarted, so its socket's counters start again; this file holds it alone
+        rig.restart()
+        rig.load_script()
+        out = [{"event": "restart and script load", "df20_rise": drops(rig).get("DF20"),
+                "at": time.strftime("%H:%M:%S"), "lua_sent": None, "sclang_received": None}]
+        labels = labels[1:]
     before = section3.saved_paths_before(rig)
     rig.device.lua(LUA_COUNT_ON, wait=2, until="rig-count on")
     rig.device.sc(SC_COUNT_ON, wait=3, until="rig-count on")
@@ -323,12 +332,68 @@ def drops_by_event(rig, events="reload,reload,reload,save,save"):
             elif label.startswith("set:"):
                 key = label.split(":", 1)[1]
                 out.append(counted(rig, "set load (%s)" % key, lambda: load_set(rig, key)))
+            elif label == "load":
+                path = section3.make_signals(rig)["long"]
+                out.append(counted(rig, "buffer load", lambda: (
+                    rig.report('load_buffer(8, "%s"); rig.status()' % path, "status"), section3.wait_loaded(rig, 8))))
+            elif label == "take":
+                out.append(counted(rig, "recording", lambda: session_take(rig)))
+            elif label == "freeze":
+                out.append(counted(rig, "freezes", lambda: session_freezes(rig)))
+            elif label == "scenes":
+                out.append(counted(rig, "scene changes", lambda: session_scenes(rig)))
             rig.save_json(SECTION, "drops-by-event", out)
     finally:
         rig.device.sc(SC_COUNT_OFF, wait=3, until="rig-count off")
         rig.device.lua(LUA_COUNT_OFF, wait=2, until="rig-count off")
         section3.remove_new_saves(rig, before)
     return 0
+
+
+RECORD_PARAMS = ("record_source", "record_duration", "record_feedback", "record_loop", "record_threshold",
+                 "record_sync")  # 17.8's take sets these as 3.1's does (PSET-only), each put back after
+
+
+def session_take(rig):
+    """A 4 s take of the master into buffer 8 (K3 on BUFFER), waited until
+    the slot reads loaded; the record params put back."""
+    kept = {name: rig.device.lua_value('params:get("%s")' % name) for name in RECORD_PARAMS}
+    try:
+        rig.report('params:set("record_source", 2); params:set("record_duration", 4); params:set("record_feedback", 0); '
+                   'params:set("record_loop", 1); params:set("record_threshold", 1); params:set("record_sync", 1); '
+                   'rig.goto_page("BUFFER"); rig.buffer_goto(8); rig.press(3); rig.status()', "status")
+        time.sleep(1)
+        for _ in range(60):
+            if rig.device.lua_value("rig.state().lib.buffers.status(8)") == "loaded":
+                break
+            time.sleep(0.25)
+    finally:
+        rig.report("".join('params:set("%s", %s); ' % (k, v) for k, v in kept.items()) + 'rig.goto_page("MAIN"); '
+                   'rig.status()', "status")
+
+
+def session_freezes(rig):
+    """Voice 1 started and frozen, then released; the reverb frozen, then
+    released; the voice stopped."""
+    rig.report("toggle_voice(1); rig.status()", "status")
+    for name in ("v1_freeze", "reverb_freeze"):
+        time.sleep(2)
+        rig.report('params:set("%s", 1); rig.status()' % name, "status")
+        time.sleep(2)
+        rig.report('params:set("%s", 0); rig.status()' % name, "status")
+    rig.report("rig.stop_all(); rig.status()", "status")
+
+
+SESSION_SCENES = (2, 3, 1)  # 17.8's scene changes, each recalled SESSION_SCENE_S after the last
+
+
+def session_scenes(rig):
+    for scene in SESSION_SCENES:
+        rig.report("recall_scene(%d); rig.status()" % scene, "status")
+        time.sleep(SESSION_SCENE_S)
+
+
+SESSION_SCENE_S = 4.0
 
 
 def drops(rig):
