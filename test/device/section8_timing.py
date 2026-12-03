@@ -41,7 +41,10 @@ def marker_offset(samples, rate):
     return offsets[0] if offsets[0] == offsets[1] else None
 
 
-def drum_signal():
+STAMP_FRAME, STAMP_BIT = round(1.75 * RATE), 8
+
+
+def drum_signal(capture=None):
     """Four identical attacks at nonperiodic times. The 2 ms leading
     transient is below the -12 dB trigger. The body alone can arm the take."""
     samples = [0.] * (LENGTH * RATE)
@@ -51,7 +54,26 @@ def drum_signal():
             samples[start + i] = 0.06 * math.sin(2 * math.pi * 1000 * i / RATE)
         for i in range(960):
             samples[start + BODY_DELAY + i] = 0.8 * math.exp(-i / 270) * math.cos(2 * math.pi * 260 * i / RATE)
+    # A quiet 21 ms bipolar code after the last drum identifies the actual
+    # capture even when independently recorded drum waveforms are identical.
+    if capture is not None:
+        code = int(capture, 16)
+        for i in range(128):
+            value = .12 if code >> i & 1 else -.12
+            start = STAMP_FRAME + i * STAMP_BIT
+            samples[start:start + STAMP_BIT] = [value] * STAMP_BIT
     return samples
+
+
+def stamp_matches(raw, take, first_body):
+    # The body aligns this take to the source, independently of its gain.
+    start = first_body + STAMP_FRAME - round(HITS[0] * RATE) - BODY_DELAY
+    if start < 0 or start + 128 * STAMP_BIT > len(take):
+        return False
+    for i in range(0, 128 * STAMP_BIT, STAMP_BIT):
+        if raw[STAMP_FRAME + i] * sum(take[start+i:start+i+STAMP_BIT]) <= 0:
+            return False
+    return True
 
 
 def drum_errors(source, take, rate, gains=None):
@@ -187,13 +209,15 @@ def assess(rig, data, item):
             return judge.NOT_YET, text + "; internal aligned within one scheduling block; Link needs a second peer"
 
         xruns = data["input_xruns"]
-        if any(type(xruns.get(key)) is not int or xruns[key] != 0 for key in ("free", "threshold", "erased")):
+        if not isinstance(xruns, dict) or any(type(xruns.get(key)) is not int or xruns[key] != 0
+                                              for key in ("free", "threshold", "erased")):
             raise ValueError("JACK input generator xruns during playback: %s" % xruns)
         source, free, triggered, erased, erased_source = [channels(name) for name in
                                                           ("source", "free", "threshold", "erased", "erased-source")]
-        if data["trials"] != {"free": [1, 1, 1], "threshold": [1, 1, 8], "erased": [1, 1, 8]}:
+        if (data["trials"] != {"free": [1, 1, 1], "threshold": [1, 1, 8], "erased": [1, 1, 8]}
+                or any(type(x) is not int for values in data["trials"].values() for x in values)):
             raise ValueError("input, sync or -12 dB threshold readback unavailable")
-        template = drum_signal()
+        template = drum_signal(data["capture"])
         all_errors = []
         for raw, baseline, armed, broken, negative_raw in zip(source, free, triggered, erased, erased_source):
             start = round(HITS[0] * RATE)
@@ -205,6 +229,10 @@ def assess(rig, data, item):
             block = data["block_frames"]
             if type(block) is not int or not 0 < block <= BODY_DELAY:
                 raise ValueError("server block size unread")
+            for trial in (baseline, armed, broken):
+                first = body_frame(trial)
+                if first is None or not stamp_matches(raw, trial, first):
+                    raise ValueError("recorded capture ID missing or different")
             for trial in (armed, broken):
                 frame = body_frame(trial)
                 if frame is None or frame > round(.010 * RATE) + BODY_DELAY + block:
@@ -220,16 +248,19 @@ def assess(rig, data, item):
             # At each hit, quantizing the original and the scaled copy adds
             # at most one PCM16 step each. Scale the bound by the observed
             # body gain and the RMS of that hit's relatively quiet attack.
-            floors = []
+            floors, negative_floors = [], []
             for i, hit in enumerate(HITS):
                 start = round(hit * RATE)
                 rms = math.sqrt(sum(v*v for v in raw[start:start+ATTACK]) / ATTACK)
-                min_gain = min(baseline_gains[i], armed_gains[i], broken_gains[i])
-                quantization = (1 + 1/min_gain) * 2 / (32768 * rms)
-                if quantization + reference[i] >= .5 or reference[i] > quantization:
-                    raise ValueError("free hit %d has insufficient fidelity on channel %d" % (i+1, len(all_errors)+1))
-                floors.append(reference[i] + quantization)
-            if abs(negative[0] - 1) > floors[0] or any(err > limit for err, limit in zip(negative[1:], floors[1:])):
+                scale = 2 / (32768 * rms)
+                free_step, armed_step, erased_step = [
+                    scale * (1 + 1/gains[i]) for gains in (baseline_gains, armed_gains, broken_gains)]
+                if reference[i] > free_step or reference[i] + max(free_step, armed_step, erased_step) >= .5:
+                    raise ValueError("hit %d has insufficient fidelity on channel %d" % (i+1, len(all_errors)+1))
+                floors.append(reference[i] + armed_step)
+                negative_floors.append(reference[i] + erased_step)
+            if (abs(negative[0] - 1) > negative_floors[0]
+                    or any(err > limit for err, limit in zip(negative[1:], negative_floors[1:]))):
                 raise ValueError("erased control did not isolate the first attack")
             all_errors.append((actual, floors))
         text = "four gain-normalized attack errors (1 for omission), and per-hit free-take bounds: %s" % all_errors
@@ -242,7 +273,33 @@ def assess(rig, data, item):
         return judge.NOT_YET, "measurement incomplete: %s" % error
 
 
-def judgments(rig, item):
+def capture_graph(rig, path, capture, fault, attributed):
+    """Keep the first graph fault observed against this capture. Older
+    aggregate verdicts did not identify which contributing board was probed."""
+    folder = "8/timing-" + capture
+    probe = folder + "/engine-probe.json"
+    ledger = rig.read_json("runs.json", {})
+    context = ledger.get(path)
+    if fault and probe not in ledger and context and context.get("capture") == capture:
+        record = dict(capture=capture, broken=list(fault), attributed=attributed)
+        rig.save_json(folder, "engine-probe", record, run=context)
+        ledger[probe] = context
+    if probe not in ledger and not os.path.isfile(os.path.join(rig.out, probe)):
+        return None
+    record = rig.read_json(probe, {})
+    broken = record.get("broken") if isinstance(record, dict) else None
+    if (not context or context != ledger.get(probe) or context.get("capture") != capture
+            or not isinstance(broken, list) or len(broken) != 2 or not all(isinstance(v, str) and v for v in broken)
+            or record.get("capture") != capture or type(record.get("attributed")) is not bool):
+        return judge.NOT_YET, "incomplete graph probe for " + capture, probe
+    label = ("engine broken during capture" if record["attributed"]
+             else "retained aggregate graph fault (affected capture unrecorded)")
+    return judge.FAILED, label + ": %s (%s)" % tuple(broken), probe
+
+
+def judgments(rig, item, probe_capture=None):
+    previous = rig.read_json("verdicts.json", {}).get(item, {})
+    prior_captures = set(re.findall(r"8/timing-([a-f0-9]{32})/", previous.get("evidence", "")))
     parts, files, commits = [], [], set()
     measured = []
     for unit in BOARDS:
@@ -260,6 +317,19 @@ def judgments(rig, item):
                 relative = record.get("path") if isinstance(record, dict) else None
                 if isinstance(relative, str) and re.fullmatch(r"8/timing-[a-f0-9]{32}/[a-z-]+\.wav", relative):
                     files.append(relative)
+        capture = data.get("capture") if isinstance(data, dict) else None
+        if isinstance(capture, str) and re.fullmatch("[a-f0-9]{32}", capture):
+            fault, attributed = None, False
+            if rig.engine_broken and probe_capture in (None, capture):
+                fault, attributed = rig.engine_broken, probe_capture == capture
+            elif capture in prior_captures and previous.get("engine_broken"):
+                fault, attributed = previous["engine_broken"], len(prior_captures) == 1
+            graph = capture_graph(rig, path, capture, fault, attributed)
+            if graph:
+                graph_verdict, graph_text, probe = graph
+                files.append(probe)
+                if graph_verdict == judge.FAILED or verdict != judge.FAILED:
+                    verdict, text = graph_verdict, graph_text
         if verdict == judge.PASSED:
             measured.append(data)
         parts.append((verdict, unit + " " + text))
@@ -269,22 +339,14 @@ def judgments(rig, item):
     text = "; ".join(text for _, text in parts)
     if len(measured) == 2:
         a, b = measured
-        def captured_wavs(data):
-            return {record["sha256"] for name, record in data["files"].items() if name in ("free", "threshold", "erased")}
-        if a["capture"] == b["capture"] or a["hardware"] == b["hardware"] or captured_wavs(a) & captured_wavs(b):
+        if a["capture"] == b["capture"] or a["hardware"] == b["hardware"]:
             verdict = judge.NOT_YET
-            text += "; board measurements share a capture, hardware identity or measured WAV"
+            text += "; board measurements share a capture or hardware identity"
     if len(commits) > 1:
         text += "; board readings come from different builds"
     evidence = ", ".join(sorted(files))
-    previous = rig.read_json("verdicts.json", {}).get(item, {})
-    kept = {}
-    # A graph probe can arrive after the WAVs. Its verdict names all the
-    # unique captures it examined; a replacement capture gets its own probe.
-    if any(path.endswith(".wav") for path in files) and previous.get("evidence") == evidence:
-        if previous.get("engine_broken"):
-            kept["engine_broken"] = previous["engine_broken"]
-    rig.verdict(item, verdict, text, evidence=evidence, judged_from=files, kept=kept)
+    rig.verdict(item, verdict, text, evidence=evidence, judged_from=files)
+
 
 
 # The marker is an independent, timestamped synth, placed just after the
@@ -354,8 +416,8 @@ def sync_capture(rig, out, folder, stack):
                                    shift=shift, server_lead=float(rig.device.sc_value("~rig8lead")))
 
 
-CANCEL_CLOCK = '''local t=rig8_clock; rig8_clock=nil;
-if t and t.id then clock.cancel(t.id) end; print("rig-sync-canceled")'''
+CANCEL_CLOCK = ('do local t=rig8_clock; rig8_clock=nil; if t and t.id then clock.cancel(t.id) end; '
+                'print("rig-sync-canceled") end')
 SYNC_ARM = '''params:set("record_source",2); params:set("record_beats",2); params:set("record_sync",%d);
 params:set("record_threshold",1); local t={}; rig8_clock=t; t.id=clock.run(function()
   clock.sync(4,0.25); if rig8_clock~=t then return end
@@ -382,9 +444,10 @@ def start_input(rig, source):
         rig.device.ssh("(cd %s && timeout 16 python3 -u play.py source.wav %s . >port 2>log; echo $? >done) "
                        "</dev/null >/dev/null 2>&1 &" % (remote, name))
         result = rig.device.ssh("cd %s && for i in $(seq 1 60); do test -s port && break; "
-                                "test -f done && break; sleep .1; done; cat port || cat log" % remote)
-        if not result.strip().isdigit():
-            raise norns.RigError("JACK input did not start: " + result)
+                                "test -f done && break; sleep .1; done; test ! -s port || cat port" % remote)
+        if not re.fullmatch(r"[0-9]{1,5}", result.strip()) or not 0 < int(result) < 65536:
+            diagnostic = rig.device.ssh("cat " + remote + "/log")
+            raise norns.RigError("JACK input did not start: " + (diagnostic.strip() or "no valid port published"))
         playback = {"port": int(result)}
         yield playback
         result = rig.device.ssh("cd %s && for i in $(seq 1 40); do test -s done && break; sleep .1; done; "
@@ -403,7 +466,7 @@ def start_input(rig, source):
 
 
 def drums_capture(rig, out, folder, stack):
-    samples = drum_signal()
+    samples = drum_signal(out["capture"])
     path = rig.evidence_path(folder, "source.wav", run=run_context(out))
     wavmeasure.write_wav(path, RATE, [samples, samples])
     out["files"]["source"] = {"path": os.path.relpath(path, rig.out), "sha256": digest(path)}
@@ -468,7 +531,7 @@ def record_timing(rig, which="all"):
             incomplete.append("%s %s" % (item, error))
         finally:
             rig.save_json("8", Path(manifest(item, unit)).stem, out, run=run_context(out))
-            judgments(rig, item)
+            judgments(rig, item, probe_capture=out["capture"])
     if incomplete:
         raise norns.RigError("; ".join(incomplete))
     return 0

@@ -2094,15 +2094,15 @@ class RecordingTiming(unittest.TestCase):
     def test_rejudge_recomputes_threshold_and_displaced_marker_controls(self):
         import rig as rigmod
         timing = self.timing()
-        source = timing.drum_signal()
-        omitted = source[:]
-        head = round(timing.HITS[0] * timing.RATE)
-        omitted[head:head + timing.ATTACK] = [0] * timing.ATTACK
-        cut = head - 220
         with tempfile.TemporaryDirectory() as folder:
             rig = rigmod.Rig("offline", folder)
             rig.write_json_atomic("expected.json", {"commit": "123"})
             data, _, _, wav = self.captured(rig, "8.5")
+            source = timing.drum_signal(data["capture"])
+            omitted = source[:]
+            head = round(timing.HITS[0] * timing.RATE)
+            omitted[head:head + timing.ATTACK] = [0] * timing.ATTACK
+            cut = head - 220
             self.assertEqual(timing.assess(rig, data, "8.5")[0], judge.PASSED)
             wav("threshold", omitted[cut:])
             self.assertEqual(timing.assess(rig, data, "8.5")[0], judge.FAILED)
@@ -2151,7 +2151,7 @@ class RecordingTiming(unittest.TestCase):
                     samples[round((mark+shift)*timing.RATE)] = .5
                 wav(name, samples)
         else:
-            source = timing.drum_signal()
+            source = timing.drum_signal(run_id)
             start = round(timing.HITS[0] * timing.RATE)
             cut = start - 220
             erased = source[:]
@@ -2208,7 +2208,7 @@ class RecordingTiming(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             rig = rigmod.Rig("offline",folder)
             meta, _, _, wav = self.captured(rig,"8.5")
-            source = timing.drum_signal()
+            source = timing.drum_signal(meta["capture"])
             first, fourth = [round(timing.HITS[i]*timing.RATE) for i in (0,3)]
             cut = first - 220
             baseline, damaged = source[:], source[cut:]
@@ -2234,7 +2234,7 @@ class RecordingTiming(unittest.TestCase):
             rig.save_json("8","record-drums-cm3",dict(a, model="Compute Module 3"),run=run)
             self.assertEqual(verdict()["verdict"],judge.NOT_YET)
             b, _, _, _ = self.captured(rig,"8.5","Compute Module 3")
-            self.assertEqual(verdict()["verdict"],judge.NOT_YET)  # copied WAV bytes even with new paths
+            self.assertEqual(verdict()["verdict"],judge.PASSED)  # separate hardware and recorded capture codes
             b["engine_broken"] = ["missing mix stage","startup/probe.json"]
             broken = dict(rig.read_json("runs.json",{})["8/record-drums-cm3.json"],engine_broken=b["engine_broken"])
             for record in b["files"].values():
@@ -2255,7 +2255,7 @@ class RecordingTiming(unittest.TestCase):
             self.captured(rig, "8.5")
             def another_cm3(gain):
                 meta, _, save, wav = self.captured(rig, "8.5", "Compute Module 3")
-                signal = timing.drum_signal()
+                signal = timing.drum_signal(meta["capture"])
                 first = round(timing.HITS[0] * timing.RATE)
                 cut = first - 220
                 erased = signal[:]
@@ -2263,11 +2263,12 @@ class RecordingTiming(unittest.TestCase):
                 for name, wave in (("free",signal),("threshold",signal[cut:]),("erased",erased[cut:])):
                     wav(name,[x*gain for x in wave])
                 save()
-            another_cm3(.8)
+                return meta["capture"]
+            capture = another_cm3(.8)
             timing.judgments(rig,"8.5")
             self.assertEqual(rig.read_json("verdicts.json",{})["8.5"]["verdict"], judge.PASSED)
             rig.engine_broken = ("missing mix stage","startup/probe.json")
-            timing.judgments(rig,"8.5")
+            timing.judgments(rig,"8.5", probe_capture=capture)
             def fresh():
                 rejudge.rejudge(rigmod.Rig("offline",folder), only=["8.5"])
                 return rig.read_json("verdicts.json",{})["8.5"]
@@ -2289,6 +2290,111 @@ class RecordingTiming(unittest.TestCase):
         '''
         answer = subprocess.run(["lua","-"],input=code,text=True,capture_output=True,timeout=10)
         self.assertEqual(answer.returncode,0,answer.stderr)
+
+    def test_weak_negative_input_does_not_raise_the_positive_error_bound(self):
+        import rig as rigmod
+        timing = self.timing()
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline", folder)
+            data, _, _, wav = self.captured(rig, "8.5")
+            def original(name):
+                return wm.read_wav(os.path.join(folder, data["files"][name]["path"]))[1][0]
+            erased = original("erased")
+            wav("erased", [x / 100 for x in erased])
+            actual = original("threshold")
+            actual[220:220+timing.ATTACK] = [0.90*x for x in actual[220:220+timing.ATTACK]]
+            wav("threshold", actual)
+            self.assertEqual(timing.assess(rig, data, "8.5")[0], judge.NOT_YET)
+
+    def test_cancel_runs_as_matron_chunks_even_with_an_unrelated_global_task(self):
+        import subprocess
+        timing = self.timing()
+        script = """t={id=88}; rig8_clock={id=7}; canceled={}
+        clock={cancel=function(id) table.insert(canceled,id) end}
+        """
+        for line in timing.CANCEL_CLOCK.splitlines():
+            script += "assert(load(" + json.dumps(line) + "))()\n"
+        script += "assert(#canceled==1 and canceled[1]==7 and t.id==88 and rig8_clock==nil)"
+        result = subprocess.run(["lua","-"],input=script,text=True,capture_output=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_the_jack_client_startup_error_survives_an_empty_redirected_port_file(self):
+        import subprocess
+        from unittest.mock import patch
+        from pathlib import Path
+        timing = self.timing()
+        class LocalDevice:
+            def ssh(self, command):
+                return subprocess.check_output(["sh","-c",command],text=True)
+            def send(self, source, dest):
+                Path(dest).write_text("raise RuntimeError('synthetic JACK startup failure')\n" if dest.endswith(".py") else "")
+        with tempfile.TemporaryDirectory() as directory, patch.object(norns, "RIG_AUDIO", directory):
+            rig = type("LocalRig",(),{"device": LocalDevice()})()
+            with self.assertRaisesRegex(norns.RigError,"synthetic JACK startup failure"):
+                with timing.start_input(rig, "unused"):
+                    self.fail("broken client published a port")
+
+    def test_a_board_replacement_does_not_release_the_other_capture_graph_fault(self):
+        import rig as rigmod
+        timing = self.timing()
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline",folder)
+            self.captured(rig, "8.5")
+            b, _, _, _ = self.captured(rig, "8.5", "Compute Module 3")
+            rig.engine_broken = ("missing mix stage", "startup/probe.json")
+            timing.judgments(rig, "8.5", probe_capture=b["capture"])
+            self.captured(rig, "8.5")
+            fresh = rigmod.Rig("offline",folder)
+            timing.judgments(fresh, "8.5")
+            v = fresh.read_json("verdicts.json",{})["8.5"]
+            self.assertEqual(v["verdict"], judge.FAILED)
+            self.assertIn("cm3", v["what"])
+            self.assertIn("missing mix stage", v["what"])
+            self.captured(rig, "8.5", "Compute Module 3")
+            timing.judgments(fresh, "8.5")
+            self.assertEqual(fresh.read_json("verdicts.json",{})["8.5"]["verdict"],judge.PASSED)
+
+    def test_a_legacy_unattributed_graph_verdict_keeps_its_original_capture_set(self):
+        import rig as rigmod
+        timing = self.timing()
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline", folder)
+            self.captured(rig, "8.5")
+            self.captured(rig, "8.5", "Compute Module 3")
+            timing.judgments(rig, "8.5")
+            row = rig.read_json("verdicts.json", {})["8.5"]
+            # The previous schema attached the late probe only to the aggregate.
+            rig.engine_broken = ("missing mix stage", "startup/probe.json")
+            rig.verdict("8.5", judge.PASSED, row["what"], evidence=row["evidence"])
+            self.captured(rig, "8.5")
+            fresh = rigmod.Rig("offline", folder)
+            timing.judgments(fresh, "8.5")
+            row = fresh.read_json("verdicts.json", {})["8.5"]
+            self.assertEqual(row["verdict"], judge.FAILED)
+            self.assertIn("affected capture unrecorded", row["what"])
+            self.captured(rig, "8.5", "Compute Module 3")
+            timing.judgments(fresh, "8.5")
+            self.assertEqual(fresh.read_json("verdicts.json", {})["8.5"]["verdict"], judge.PASSED)
+
+    def test_independent_runs_of_the_same_drums_pass_but_transplanting_a_take_does_not(self):
+        import rig as rigmod
+        timing = self.timing()
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline", folder)
+            a, _, _, _ = self.captured(rig, "8.5")
+            b, _, save, wav = self.captured(rig, "8.5", "Compute Module 3")
+            def result():
+                timing.judgments(rig, "8.5")
+                return rig.read_json("verdicts.json", {})["8.5"]["verdict"]
+            self.assertEqual(result(), judge.PASSED)
+            for name in ("free", "threshold", "erased"):
+                source = wm.read_wav(os.path.join(folder, a["files"][name]["path"]))[1][0]
+                orig = wm.read_wav(os.path.join(folder, b["files"][name]["path"]))[1][0]
+                wav(name, source)
+                save()
+                self.assertEqual(result(), judge.NOT_YET, name)
+                wav(name, orig)
+                save()
 
     def test_marker_uses_the_clock_that_actually_woke_at_the_bar(self):
         import subprocess
