@@ -558,6 +558,44 @@ test.("record: missing record notifications", {
         source !? { source.free };
     };
 });
+// The node has actually ended, but its arm was lost and the frame reply
+// has not arrived. An overdub queued here must see the replace take's
+// samples. A later stop cancels just the queued overdub.
+test.("record: a finished take awaiting its frame count owns the slot", {
+    var slot = 0, node, held, armed, source, dispatcher = OSCFunc.defaultDispatcher;
+    var filter = { arg msg, time, addr, port;
+        case
+        { (addr == server.addr) and: { msg[0] == '/strataRecord' } and: { msg[1] == node } } { armed = armed + 1 }
+        { (addr == server.addr) and: { msg[0] == '/c_set' } and: { msg[1] == engine.recordFrameBuses[slot].index }
+            and: { held.isNil } } { held = [msg, time, addr, port] }
+        { dispatcher.value(msg, time, addr, port) };
+    };
+    thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+    protect {
+        [false, true].do({ arg cancelQueued;
+            var first, next, before = nowReports.value, sample, done, queued, states;
+            source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
+            h.awaitSync;
+            held = nil; armed = 0;
+            record.(slot, 0.08);
+            first = state[\takes][slot]; node = first[\synth].nodeID;
+            h.waitFor({ first[\synth].isPlaying.not and: { held.notNil } }, 2);
+            record.(slot, 0.04, 0, 1);
+            next = state[\recordCounts][slot];
+            queued = first[\queued].notNil;
+            if (cancelQueued) { h.command(\stopRecord, slot) };
+            held !? { dispatcher.value(*held) };
+            done = h.waitFor({ state[\takes][slot].isNil }, 3);
+            sample = h.bufferSample(engine.buffersL[slot], 1000);
+            states = reportsFor.(slot, before).select({ arg row; row[1] == next }).collect(_[2]);
+            check.(queued and: { done } and: { armed == 1 } and: { held.notNil } and: { (sample - 0.5).abs < 0.001 }
+                and: { engine.bufferFrames[slot] == first[\frames] } and: { states == if (cancelQueued) { [3] } { [1, 2] } },
+                "record: a queued overdub % while end confirmation waits preserves the finished audio (#1503; queued %, states %, sample %)"
+                    .format(if (cancelQueued) { "canceled" } { "kept" }, queued, states, sample));
+            source.free; source = nil; reset.(slot);
+        });
+    } { thisProcess.replaceOSCRecvFunc(filter, dispatcher); source !? { source.free } };
+});
 test.("record: a source below the threshold never starts", {
     var source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.1], inputSynth, \addBefore);
     var start = nowReports.value, head, states;

@@ -611,7 +611,7 @@
         take[\check] = Routine({
             (delay + this.recordCheckWait).wait;
             take[\check] = nil;
-            if ((recordSynths[index] === take[\synth]) and: { take[\freed] != true }) {
+            if (recordSynths[index] === take[\synth]) {
                 if (take[\started]) {
                     this.areaCall(\checkTakeEnd, index, take);
                 } {
@@ -626,8 +626,8 @@
     // to match when the answer arrives (a stop changes the generation).
     readTakeProgress { arg index, take, ended = false;
         var change = take[\change], started = take[\started], current = {
-            (recordSynths[index] === take[\synth]) and: { slotChanges[index] == change }
-            and: { ended or: { started == take[\started] } } and: { ended == (take[\freed] == true) }
+            (areaState[\record][\takes][index] === take) and: { slotChanges[index] == change }
+            and: { ended or: { started == take[\started] } } and: { ended == this.takeEnding(index) }
         };
         fork({
             var what = if (take[\stopping]) { "the stop of buffer %'s recording" } { "buffer %'s record head" };
@@ -688,7 +688,7 @@
     checkTakeEnd { arg index, take;
         var change = take[\change], synth = take[\synth];
         this.askTree({ arg ids;
-            if ((recordSynths[index] === synth) and: { slotChanges[index] == change } and: { take[\freed] != true }) {
+            if ((recordSynths[index] === synth) and: { slotChanges[index] == change }) {
                 if (ids.notNil and: { ids.includes(synth.nodeID) } and: { take[\stopping].not }) {
                     this.areaCall(\readTakeProgress, index, take);
                 } {
@@ -750,7 +750,7 @@
         if (take[\started]) { ^this };
         take[\started] = true;
         this.clearTakeCheck(take);
-        if (take[\freed] != true and: { take[\stopping] or: { take[\loop] == 0 } }) {
+        if (this.takeEnding(index).not and: { take[\stopping] or: { take[\loop] == 0 } }) {
             this.scheduleTakeCheck(index, take, if (take[\stopping]) { this.recordFadeSeconds } {
                 (take[\frames] - recorded).max(0) / context.server.sampleRate
             });
@@ -831,7 +831,11 @@
             if (recordSynths[index].isNil and: { this.pastStop.not }) { this.slotHeadBus(index).setn([-1, 0]) };
             ^this
         };
-        take[\freed] = true;
+        // An ended node leaves its slot immediately, including while its
+        // last frame count is being checked. takeEnding then queues an
+        // overdub behind this take instead of zeroing its recorded audio.
+        recordSynths[index] = nil;
+        this.slotHeadBus(index).setn([-1, 0]);
         if (take[\started]) { this.finishRecordSynth(index, take) } {
             this.readTakeProgress(index, take, true);
         };
@@ -839,8 +843,6 @@
 
     finishRecordSynth { arg index, take;
         var change = take[\change];
-        recordSynths[index] = nil;
-        this.slotHeadBus(index).setn([-1, 0]);
         // (never armed: canceled, nothing kept; stopRecordSlot frees such
         // a synth, so this is only a safety net)
         if (take[\started].not) {
@@ -850,6 +852,7 @@
                 if (take[\peaksBefore].notNil) { this.storeSlotPeaks(index, take[\peaksBefore]) };
                 this.reportRecordState(index, take[\number], 3);
                 this.bufferChanged(index);  // after "canceled": what the slot holds
+                take[\queued] !? { arg queued; queued[\start].value };
             };
             ^this
         };
@@ -929,7 +932,7 @@
             ^this
         };
         if (take.isNil or: { recordSynths[index].isNil }) { ^this };
-        if (take[\stopping] or: { take[\freed] == true }) { ^this };
+        if (take[\stopping]) { ^this };
         // not started as far as sclang knows and not sent yet (waiting for
         // its preparation, or still preparing): canceled here, and the slot
         // change drops the waiting preparation. One sent (running, or paused
