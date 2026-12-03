@@ -4189,6 +4189,39 @@ class Section8(unittest.TestCase):
         self.assertEqual(rig.verdict.call_args.args[1], judge.NOT_YET)
         self.assertIn("cleanup", rig.verdict.call_args.args[2])
 
+    def test_interrupt_during_cleanup_restores_every_original_before_reraising(self):
+        from unittest.mock import Mock, patch
+        rig = Mock()
+        rig.device.lua_value.return_value = "8"
+        rig.device.ssh.return_value = json.dumps(self.move_evidence()["source"])
+        rig.device.sc.return_value = "rig-tick off"
+        rig.report.side_effect = KeyboardInterrupt()
+        snapshots = []
+        rig.save_json.side_effect = lambda section, name, out: snapshots.append((name, dict(out.get("cleanup") or {})))
+        kept = {}
+        def prepare(rig, entries):
+            kept.update(dict.fromkeys(entries, False))
+            return kept
+        with patch.object(section8, "capacity", return_value=self.move_evidence()), \
+                patch.object(section8, "measure_offsets"), patch.object(norns, "keep_files", side_effect=prepare), \
+                patch.object(norns, "put_back_files") as restore, self.assertRaises(KeyboardInterrupt):
+            section8.file_start(rig)
+        self.assertCountEqual([entry[1] for entry in kept], ["buf8.peaks", "buffers.data", "samples.data"])
+        self.assertEqual([list(call.args[1]) for call in restore.call_args_list], [[key] for key in kept])
+        self.assertTrue(any(name == "file-start-recovery" for name, _ in snapshots))
+        self.assertIn("KeyboardInterrupt", snapshots[-1][1]["slot"])
+        self.assertTrue(all(snapshots[-1][1][name] == "restored" for _, name in kept))
+
+    def test_independent_cleanup_and_measurement_errors_keep_a_proved_wrong_offset_failed(self):
+        out = self.move_evidence()
+        out["moved"]["pcm"] = out["initial"]["pcm"]
+        for error in ({"cleanup": {"ticker": "lost receipt"}}, {"measurement_error": "lost final report"},
+                      {"decodes": [], "cleanup": {"ticker": "lost receipt"}}):
+            status, what = judge.file_start(dict(out, **error))
+            self.assertEqual(status, judge.FAILED, what)
+            self.assertIn("stereo samples", what)
+            self.assertIn("lost", what)
+
     def setup_evidence(self):
         return {"model": "Raspberry Pi 4 Model B Rev 1.5", "run": {"commit": "a" * 40, "date": "2026-12-03"},
                 "lua_tier": "high", "engine_tier": "high", "lua_seconds": 120, "server_rate": 48000,

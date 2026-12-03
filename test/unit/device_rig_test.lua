@@ -222,6 +222,34 @@ test("device rig: the file-start slot can be reused after either offset without 
   end
 end)
 
+test("device rig: the sample file stays absent past the debounce after file-start restoration (#1453)", function()
+  local context = load_strata()
+  finish_startup(context)
+  local rig = load_driver()
+  local S = rig.state()
+  local fixture = context.audio_dir .. "s8-offset-96k.wav"
+  local slot = rig.file_start_slot(fixture)
+  local original = S.lib.scenes.scene_data_dir .. "samples.data"
+  assert_true(io.open(original, "r") == nil)
+  load_buffer(slot, fixture)
+  context.polls.fire("bufferState", context.polls.buffer_state_value(slot, S.buffers[slot].loads_sent, 150))
+  local acknowledged = false
+  local function restore_after_receipt()
+    os.remove(original) -- the host puts the confirmed absent file back on receipt
+    acknowledged = true
+  end
+  rig.say = function(_, state)
+    assert_equal(state.slot, "empty"); assert_equal(state.samples, "true")
+    restore_after_receipt()
+  end
+  rig.finish_file_start(slot, fixture)
+  context.clock.run_for(0.6)
+  assert_true(acknowledged)
+  local later = io.open(original, "r")
+  if later then later:close() end
+  assert_true(later == nil, "a late sample writer recreated the absent original")
+end)
+
 test("device rig: restoring the SETUP field also restores its status-area scroll (#1457)", function()
   local context = load_strata()
   finish_startup(context)
