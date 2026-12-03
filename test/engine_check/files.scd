@@ -32,11 +32,18 @@ var saveReportsAfter = { arg count; saveResults.value.copyToEnd(count) };
 var savesSent = { arg index; engine.tryPerform(\bufferSaves) !? { arg saves; saves[index] } };
 
 // The engine's temporary float files (strata-buf*) in the shared system
-// temp dir. Checks compare sets taken before and after their own writes, so
+// temp dir and in the memory folder (#1404: they are staged there while it
+// has room). Checks compare sets taken before and after their own writes, so
 // files a killed earlier run left behind never count.
 var tempFloatFiles = {
-    PathName(Platform.defaultTempDir).files.select({ arg each; each.fileName.beginsWith("strata-buf") })
-        .collect(_.fullPath).asSet
+    ([Platform.defaultTempDir] ++ (engine.memoryScratchFolder !? { arg dir; [dir] } ? [])).collect({ arg dir;
+        PathName(dir).files.select({ arg each; each.fileName.beginsWith("strata-buf") }).collect(_.fullPath)
+    }).flatten.asSet
+};
+// A pattern's matches in the system temp dir and the memory folder (#1404)
+var tempMatches = { arg target, name;
+    ([Platform.defaultTempDir] ++ (target.memoryScratchFolder !? { arg dir; [dir] } ? [])).collect({ arg dir;
+        (dir +/+ name).pathMatch }).flatten
 };
 
 // A take recorded above level 1 holds samples beyond ±1 (the buffers are
@@ -1029,8 +1036,8 @@ checkLongSave.value;
         } { e.buffersR[0] = right };
         h.awaitSync;
         waitFor.({ saveReportsAfter.(n).notEmpty });
-        probe = Platform.defaultTempDir +/+ ("strata-buf1-" ++ e.instanceTag ++ "-*-" ++ e.areaState[\files][\wavTag] ++ "-L.wav");
-        left = probe.pathMatch;
+        probe = "strata-buf1-" ++ e.instanceTag ++ "-*-" ++ e.areaState[\files][\wavTag] ++ "-L.wav";
+        left = tempMatches.(e, probe);
         check.(generation.notNil and: { left.isEmpty } and: { saveReportsAfter.(n) == [[0, save, true]] }
             and: { File.exists(target).not }, "files: a second send throwing drains the accepted first write before releasing its preparation (left %)".format(left));
         left.do({ arg name; File.delete(name) }); // a failing regression run owns these files
@@ -1058,8 +1065,8 @@ checkLongSave.value;
             protect { h.commandTo(e, \saveBuffer, 0, dir +/+ "free-during-send.wav", 0, 1) } { e.buffersR[0] = right };
             h.freeEngine(e);
             h.teardownSync("free engine during a save's preparation");
-            probe = Platform.defaultTempDir +/+ ("strata-buf1-" ++ e.instanceTag ++ "-*-" ++ e.areaState[\files][\wavTag] ++ "-L.wav");
-            check.(waitFor.({ probe.pathMatch.isEmpty }) and: { saveReportsAfter.(n).isEmpty },
+            probe = "strata-buf1-" ++ e.instanceTag ++ "-*-" ++ e.areaState[\files][\wavTag] ++ "-L.wav";
+            check.(waitFor.({ tempMatches.(e, probe).isEmpty }) and: { saveReportsAfter.(n).isEmpty },
                 "files: free drains a partially sent preparation without a retired result or float file");
             // The shell's exit action also waits for its child's output
             // descriptor. End both while the result directory is inaccessible.
@@ -1169,7 +1176,9 @@ checkLongSave.value;
         oldDir = delayed.scratchDir; delayed.scratchDir = dir;
         delayed.deleteStaleParts; delayed.scratchDir = oldDir;
         check.(File.exists(source) and: { File.exists(decoy).not }, "files: the receipt protects its exact token and cleans another stale part of the same destination");
-        [source, ack, delayed.moverFailPath(source), temp, delayed.wavReceipt(path).dirname +/+ "private/child.wav"].do({ arg internal;
+        // (#1404: a float file's name in the memory folder too)
+        ([source, ack, delayed.moverFailPath(source), temp, delayed.wavReceipt(path).dirname +/+ "private/child.wav"]
+            ++ (delayed.memoryScratchFolder !? { arg folder; [folder +/+ ("strata-buf1-" ++ token ++ "-R.wav")] } ? [])).do({ arg internal;
             h.commandTo(delayed, \saveBuffer, 0, internal, 0, 0.5);
             rejected = delayed.bufferSaves[0];
             check.(waitFor.({ saveReportsAfter.(n).includesEqual([0, rejected, true]) }, 0.7),

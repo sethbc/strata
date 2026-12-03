@@ -42,8 +42,11 @@ var onsetStrengths = { arg fields; (fields !? { fields[\strengths] } ? []).colle
 
 // What an analysis left behind: its temporary float files and the .part
 // files of the slot's onsets file
+// (in the system temp dir, or the memory folder while it has room: #1404)
+var tempDirsOf = { arg target; [Platform.defaultTempDir] ++ (target.memoryScratchFolder !? { arg dir; [dir] } ? []) };
 var tempFilesOf = { arg target, slot, count;
-    (Platform.defaultTempDir +/+ "strata-buf%-%-onsets%-*.wav".format(slot + 1, target.instanceTag, count)).pathMatch
+    tempDirsOf.(target).collect({ arg dir;
+        (dir +/+ "strata-buf%-%-onsets%-*.wav".format(slot + 1, target.instanceTag, count)).pathMatch }).flatten
 };
 var partFilesOf = { arg target, slot; (onsetsFile.(target, slot) ++ ".*.part").pathMatch };
 
@@ -341,7 +344,8 @@ var waitFine = { arg condition, timeout = 5;
 };
 // Every temporary float file of a slot's analyses on target
 var allTempFilesOf = { arg target, slot;
-    (Platform.defaultTempDir +/+ "strata-buf%-%-onsets*-*.wav".format(slot + 1, target.instanceTag)).pathMatch
+    tempDirsOf.(target).collect({ arg dir;
+        (dir +/+ "strata-buf%-%-onsets*-*.wav".format(slot + 1, target.instanceTag)).pathMatch }).flatten
 };
 
 // A second analyzeBuffer of a slot ends the pass under way at its next

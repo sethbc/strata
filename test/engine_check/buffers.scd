@@ -36,6 +36,22 @@ var bufferStateSeen = { arg slot, seconds, target; h.pollValueNear(\bufferState,
 var bufferStateValues = { h.pollValues(\bufferState) };
 // bufferLoadFailed poll values received so far
 var loadFailures = { h.pollValues(\bufferLoadFailed) };
+// Every file of target's load snapshots still there (#1404): in its scratch
+// folder and in its memory folder (/dev/shm/strata-<uid>/, when it has
+// one), named for this sclang and that engine only (strata-load-<pid>-<instance
+// tag>.*), so another run's snapshots in the shared memory folder never count
+var snapshotFilesOf = { arg target;
+    ([target.scratchDir] ++ (target.memoryScratchFolder !? { arg dir; [dir] } ? [])).collect({ arg dir;
+        (dir +/+ "strata-load-%-%.*".format(thisProcess.pid, target.instanceTag)).pathMatch
+    }).flatten
+};
+// target's memory folder made unusable for body (no room: every snapshot
+// goes to the scratch folder, as with no memory folder at all), then put back
+var withoutMemoryScratch = { arg target, body;
+    var memory = target.areaState[\files][\memory], room = memory !? { memory[\room] };
+    memory !? { memory[\room] = 0 };
+    body.protect({ memory !? { memory[\room] = room } });
+};
 
 // Buffer and file checks in functions of their own, called from the check
 // routine: its function is near sclang's per-function selector table limit
@@ -271,7 +287,9 @@ var checkLoadStagingFailure = {
     var left = bufferSample.(engine.buffersL[slot], 100), right = bufferSample.(engine.buffersR[slot], 100);
     protect {
         engine.scratchDir = stereoPath; // an existing file cannot hold a snapshot
-        command.(\loadBuffer, slot, monoPath, 0);
+        // (#1404: the scratch folder is the one a load stages in when the
+        // memory folder has no room or there is none)
+        withoutMemoryScratch.(engine, { command.(\loadBuffer, slot, monoPath, 0) });
         expected = engine.bufferLoads[slot] * 2 * engine.numBuffers + slot;
     } { engine.scratchDir = original };
     check.(waitFor.({ loadFailures.value.drop(failures) == [expected] }) and: { engine.bufferFrames[slot] == frames }
@@ -331,7 +349,7 @@ var checkLoadSnapshotBudget = {
         and: { (bufferSample.(left, 100) - 0.4).abs < 0.001 }
         and: { (bufferSample.(other.buffersR[0], 100) - 0.4).abs < 0.001 }
         and: { (bufferSample.(other.buffersR[2], 100) + 0.25).abs < 0.001 }
-        and: { (other.scratchDir +/+ "strata-load-*.part").pathMatch.isEmpty },
+        and: { snapshotFilesOf.(other).isEmpty },
         "buffers: two full-slot restores keep eight stages, clear cancels, a later replacement wins and a bad later load preserves the queued load (frames %, failures %)".format(other.bufferFrames, loadFailures.value.drop(n)));
     check.(zeroes == 1, "buffers: the deferred load zeroes its buffer once after fading (% zeroes)".format(zeroes));
     other.buffersL[0] = left;
@@ -372,7 +390,8 @@ var checkLoadSnapshotCleanup = { arg freeAtEnd;
     var other = h.startEngine, dir = other.scratchDir, denied, files;
     var probe = dir +/+ "unlink-probe", live = other.areaState[\buffers][\snapshots];
     File.mkdir(dir); File.use(probe, "w", { arg f; f.write("probe") });
-    h.commandTo(other, \loadBuffer, 0, stereoPath, 0);
+    // (#1404: staged in the scratch folder, as with no room in the memory folder)
+    withoutMemoryScratch.(other, { h.commandTo(other, \loadBuffer, 0, stereoPath, 0) });
     protect {
         ("chmod 555 " ++ dir.shellQuote).systemCmd;
         denied = try { File.delete(probe).not } { true };
@@ -393,6 +412,116 @@ var checkLoadSnapshotCleanup = { arg freeAtEnd;
     check.(live.isEmpty and: { (dir +/+ "strata-load-*.part").pathMatch.isEmpty },
         "buffers: recovered directory permits snapshot cleanup at %".format(if (freeAtEnd) { "engine free" } { "next load" }));
     File.delete(probe); if (freeAtEnd.not) { h.freeEngine(other) };
+};
+// #1404: a load's snapshot is staged in the memory folder, a folder of the
+// engine's own on /dev/shm (tmpfs: never written to an SD card, so its
+// delete never waits for a write-out), while that folder has room, and in
+// the scratch folder otherwise: with no room (the arithmetic budget the
+// start measured), and on an engine whose memory folder cannot be made.
+// The folder is Strata's only when it is a directory this user owns (never
+// a symlink or a file someone else put at its name), made 0700. A stale
+// sweep there deletes only Strata's own old files, and engine free removes
+// every live snapshot. Mono loads into slots no voice plays, so the two
+// /b_read are among the command's own messages.
+var checkMemoryScratch = {
+    var tmpfs = "[ \"$(stat -f -c %T /dev/shm 2>/dev/null)\" = tmpfs ]".systemCmd == 0;
+    var uid = "id -u".unixCmdGetStdOut.stripWhiteSpace, other, folder, reads, mode, memory, snapshot, left;
+    var readsOf = { arg target, slot, path;
+        var bufnums = [target.buffersL[slot].bufnum, target.buffersR[slot].bufnum];
+        h.wireUnits({ h.commandTo(target, \loadBuffer, slot, path, 0) }).flatten(1)
+            .select({ arg msg; (msg[0].asString == "/b_read") and: { bufnums.includes(msg[1]) } })
+            .collect({ arg msg; msg[2].asString })
+    };
+    var modeOf = { arg path; ("stat -c %a " ++ path.shellQuote).unixCmdGetStdOut.stripWhiteSpace };
+    var root = "/dev/shm" +/+ (scratchRoot.withoutTrailingSlash.basename ++ "-shm"), planted, target;
+    var restart = { arg engineToStart, memoryRoot;
+        engineToStart.areaState[\files][\memoryRoot] = memoryRoot;
+        engineToStart.startMemoryScratch;
+        engineToStart.memoryScratchFolder
+    };
+    if (tmpfs.not) {
+        h.notMeasured("buffers: a load's snapshot is staged in the memory folder (#1404): /dev/shm is not tmpfs here");
+    } {
+        other = h.startEngine;
+        folder = other.memoryScratchFolder;
+        mode = folder !? { modeOf.(folder.withoutTrailingSlash) };
+        check.((folder == ("/dev/shm/strata-" ++ uid ++ "/")) and: { File.type(folder.withoutTrailingSlash) == \directory }
+            and: { mode == "700" },
+            "buffers: the engine's memory folder is /dev/shm/strata-<uid>/, a directory of its own, mode 700 (#1404; % mode %)".format(folder, mode));
+        reads = readsOf.(other, 0, monoPath);
+        check.(h.awaitLoad(0, other) and: { other.bufferFrames[0] == 4410 } and: { reads.size == 2 } and: { folder.notNil }
+            and: { reads.every({ arg each; each.beginsWith(folder ? "") }) },
+            "buffers: a load's snapshot is staged in the memory folder while it has room (#1404; reads %)".format(reads));
+        memory = other.areaState[\files][\memory];
+        check.(waitFor.({ memory[\held] == 0 }) and: { snapshotFilesOf.(other).isEmpty },
+            "buffers: a memory snapshot's files and room are released once its reads are done (#1404; held %, left %)".format(
+                memory[\held], snapshotFilesOf.(other).collect(_.basename)));
+        // not enough room: the snapshot goes to the scratch folder, for this load only
+        withoutMemoryScratch.(other, { reads = readsOf.(other, 1, monoPath) });
+        check.(h.awaitLoad(1, other) and: { other.bufferFrames[1] == 4410 } and: { reads.size == 2 }
+            and: { reads.every({ arg each; each.beginsWith(other.scratchDir) }) } and: { snapshotFilesOf.(other).isEmpty },
+            "buffers: a load the memory folder has no room for stages in the scratch folder and leaves nothing (#1404; reads %)".format(reads));
+        reads = readsOf.(other, 2, monoPath);
+        check.(h.awaitLoad(2, other) and: { reads.notEmpty } and: { reads.every({ arg each; each.beginsWith(folder ? "") }) },
+            "buffers: the next load the memory folder has room for stages there again (#1404; reads %)".format(reads));
+        // engine free removes a live snapshot at once
+        snapshot = other.openLoadSnapshot(3, 99, 2, server.sampleRate, true, 4800);
+        left = snapshot !? { (snapshot[\paths] ++ [snapshot[\stagePath]]).select({ arg each; File.exists(each) }) };
+        snapshot !? { other.closeLoadSnapshot(snapshot) };
+        h.freeEngine(other);
+        check.(left.notNil and: { left.size == 3 } and: { left.every({ arg each; each.beginsWith(folder ? "") }) }
+            and: { left.every({ arg each; File.exists(each).not }) } and: { memory[\held] == 0 },
+            "buffers: engine free removes a live memory snapshot's files and releases its room (#1404; % held %)".format(
+                left !? { left.collect(_.basename) }, memory[\held]));
+
+        // an engine whose memory folder cannot be made: one load, staged
+        // in the scratch folder, and its stale sweep there
+        other = h.startEngine;
+        check.(restart.(other, scratchRoot +/+ "no-such-root").isNil, "buffers: a memory root that is not there gives no memory folder (#1404)");
+        reads = readsOf.(other, 0, monoPath);
+        check.(h.awaitLoad(0, other) and: { other.bufferFrames[0] == 4410 } and: { reads.size == 2 }
+            and: { reads.every({ arg each; each.beginsWith(other.scratchDir) }) } and: { snapshotFilesOf.(other).isEmpty },
+            "buffers: with no memory folder a load stages in the scratch folder and leaves nothing (#1404; reads %)".format(reads));
+        planted = ["strata-load-1-2.0-1-L.part", "strata-load-1-2.0-2-L.part"].collect({ arg name; other.scratchDir +/+ name });
+        planted.do({ arg path; File.use(path, "w", { arg f; f.write("snapshot") }) });
+        ("touch -t 202001010000 " ++ planted[0].shellQuote).systemCmd;
+        other.deleteStaleParts;
+        check.(File.exists(planted[0]).not and: { File.exists(planted[1]) },
+            "buffers: with no memory folder the stale sweep deletes an old snapshot in the scratch folder and keeps a fresh one (#1404)");
+        planted.do({ arg path; File.delete(path) });
+
+        // a root of the check's own on /dev/shm: what is at the folder's
+        // name decides whether it is used
+        ("mkdir -m 700 " ++ root.shellQuote).systemCmd;
+        target = root +/+ ("strata-" ++ uid);
+        File.mkdir(scratchRoot +/+ "elsewhere");
+        ("ln -s " ++ (scratchRoot +/+ "elsewhere").shellQuote ++ " " ++ target.shellQuote).systemCmd;
+        check.(restart.(other, root).isNil and: { File.type(target) == \symlink }
+            and: { PathName(scratchRoot +/+ "elsewhere").files.isEmpty },
+            "buffers: a symlink at the memory folder's name is refused and left alone (#1404)");
+        File.delete(target);
+        File.use(target, "w", { arg f; f.write("planted") });
+        check.(restart.(other, root).isNil and: { File.readAllString(target) == "planted" },
+            "buffers: a file at the memory folder's name is refused and left alone (#1404)");
+        File.delete(target);
+        ("mkdir -m 755 " ++ target.shellQuote).systemCmd;
+        folder = restart.(other, root);
+        check.((folder == (target ++ "/")) and: { modeOf.(target) == "700" },
+            "buffers: a folder of this user's at the name is used, made mode 700 (#1404; %, mode %)".format(folder, modeOf.(target)));
+        h.notMeasured("buffers: a folder another user owns at the memory folder's name is refused (#1404): making one needs another user");
+        // the stale sweep in the memory folder: Strata's old files only
+        planted = ["strata-load-1-2.0-1-L.part", "strata-buf9-1-1-1-L.wav", "strata-load-1-2.0-2-L.part", "notes.part", "notes.txt"].collect({ arg name; target +/+ name });
+        planted.do({ arg path; File.use(path, "w", { arg f; f.write("stale") }) });
+        ("touch -t 202001010000 " ++ [0, 1, 3, 4].collect({ arg i; planted[i].shellQuote }).join(" ")).systemCmd;
+        other.deleteStaleParts;
+        check.(File.exists(planted[0]).not and: { File.exists(planted[1]).not } and: { File.exists(planted[2]) }
+            and: { File.exists(planted[3]) } and: { File.exists(planted[4]) },
+            "buffers: the stale sweep deletes Strata's old snapshots and float files in the memory folder and nothing else (#1404; left %)".format(
+                planted.select({ arg each; File.exists(each) }).collect(_.basename)));
+        planted.do({ arg path; File.delete(path) });
+        h.freeEngine(other);
+        File.delete(target); File.delete(root); File.delete(scratchRoot +/+ "elsewhere");
+    };
 };
 // A file that passes loadSlot's checks but is gone when the server reads it
 // (after the fade wait; a drive unplugged, say) is the one way to make the
@@ -415,9 +544,9 @@ var checkVanishedFileLoad = { arg stereoPath, monoPath;
         "as that load's failure with the slot emptied (expected %, got %)".format(expected, loadFailures.value.drop(before)));
     check.(engine.bufferFrames[2] == 0 and: { getControl.(engine.synths[\grain1], \bufFrames) == 0 }
         and: { bufferSample.(engine.buffersL[2], 100) == 0 }, "the slot stays empty (zeroed, 0 frames)");
-    check.(engine.areaState[\buffers][\snapshots].isEmpty and: { (engine.scratchDir +/+ "strata-load-*").pathMatch.isEmpty },
+    check.(engine.areaState[\buffers][\snapshots].isEmpty and: { snapshotFilesOf.(engine).isEmpty },
         "buffers: a load whose server read failed leaves none of its snapshot files (#1388; left %)".format(
-            (engine.scratchDir +/+ "strata-load-*").pathMatch.collect(_.basename)));
+            snapshotFilesOf.(engine).collect(_.basename)));
     // a later load inside the wait wins: the vanished file is never read and nothing is reported
     command.(\loadBuffer, 2, stereoPath, 0); h.awaitLoad(2);
     File.copy(stereoPath, path);
@@ -430,9 +559,9 @@ var checkVanishedFileLoad = { arg stereoPath, monoPath;
     check.(engine.bufferFrames[2] == 4410 and: { loadFailures.value.size == before },
         "a load inside the fade wait wins over a vanished file's load (% frames, % reports)".format(
             engine.bufferFrames[2], loadFailures.value.size - before));
-    check.(engine.areaState[\buffers][\snapshots].isEmpty and: { (engine.scratchDir +/+ "strata-load-*").pathMatch.isEmpty },
+    check.(engine.areaState[\buffers][\snapshots].isEmpty and: { snapshotFilesOf.(engine).isEmpty },
         "buffers: a load canceled by a newer one inside its fade, and the newer load, leave none of their snapshot files (#1388; left %)".format(
-            (engine.scratchDir +/+ "strata-load-*").pathMatch.collect(_.basename)));
+            snapshotFilesOf.(engine).collect(_.basename)));
     // a stereo load whose stage is gone before its split (#1388): the load
     // was taken, so it fails with the slot emptied, and leaves no file
     before = loadFailures.value.size;
@@ -442,9 +571,9 @@ var checkVanishedFileLoad = { arg stereoPath, monoPath;
     // (zeroed after the lengthened fade wait, 0.5 s here)
     check.(waitFor.({ loadFailures.value.size > before }) and: { waitFor.({ bufferSample.(engine.buffersL[2], 100) == 0 }) }
         and: { h.awaitSync; loadFailures.value.drop(before) == [expected] } and: { engine.bufferFrames[2] == 0 }
-        and: { engine.areaState[\buffers][\snapshots].isEmpty } and: { (engine.scratchDir +/+ "strata-load-*").pathMatch.isEmpty },
+        and: { engine.areaState[\buffers][\snapshots].isEmpty } and: { snapshotFilesOf.(engine).isEmpty },
         "buffers: a stereo load whose stage is gone before its split fails with the slot emptied and leaves no snapshot file (#1388; failures % expected %, % frames, left %)".format(
-            loadFailures.value.drop(before), expected, engine.bufferFrames[2], (engine.scratchDir +/+ "strata-load-*").pathMatch.collect(_.basename)));
+            loadFailures.value.drop(before), expected, engine.bufferFrames[2], snapshotFilesOf.(engine).collect(_.basename)));
     command.(\loadBuffer, 2, monoPath, 0); h.awaitLoad(2);
 };
 
@@ -711,7 +840,7 @@ var checkBufferFades = { arg stereoPath, monoPath, longPath;
     checkFadeRates.(stereoPath);
     checkFadeWaitInterleavings.(longPath);
     checkVanishedFileLoad.(stereoPath, monoPath);
-    check.(engine.areaState[\buffers][\snapshots].isEmpty and: { (engine.scratchDir +/+ "strata-load-*").pathMatch.isEmpty },
+    check.(engine.areaState[\buffers][\snapshots].isEmpty and: { snapshotFilesOf.(engine).isEmpty },
         "buffers: successful, missing and superseded sources release their snapshot files and credits");
     engine.bufferFadeWait = defaultFadeWait;
 };
@@ -783,6 +912,11 @@ var checkLoadTimes = { arg target, path, seconds, slot;
     var gaps = List.new(3), decodes = List.new(3), decodeFrames = frames.min(target.loadCheckAtOnceFrames);
     var real = server.addr, units = List.new(64), reads, channelReads, readPaths, samples, wanted, median;
     var file = SoundFile.openRead(path), expected = Signal.newClear(6), probeFrames = [0, frames div: 2, frames - 1];
+    // (#1404) where the snapshot is staged: the memory folder when it has
+    // room for it, else the scratch folder
+    var memory = target.areaState[\files][\memory], stagedIn = target.scratchDir;
+    if (target.memoryScratchFolder.notNil and: { (memory[\room] - memory[\held])
+        >= target.loadSnapshotBytes(frames, 2, frames <= target.loadCheckAtOnceFrames) }) { stagedIn = target.memoryScratchFolder };
     // the file's own samples at the probed frames, read in a fresh array a frame at a time
     probeFrames.do({ arg frame, i;
         var pair = Signal.newClear(2);
@@ -834,12 +968,13 @@ var checkLoadTimes = { arg target, path, seconds, slot;
     median = { arg list; list.copy.sort[1] };
     check.((target.bufferFrames[slot] == frames) and: { reads.size == 2 } and: { channelReads == 0 }
         and: { readPaths.asSet.size == 2 } and: { readPaths.every({ arg each; each.endsWith(".part") }) }
+        and: { readPaths.every({ arg each; each.beginsWith(stagedIn) }) }
         and: { samples.every({ arg value, i; value == expected[i] }) }
-        and: { (target.scratchDir +/+ "strata-load-*").pathMatch.isEmpty },
+        and: { snapshotFilesOf.(target).isEmpty },
         ("buffers: a % s slot's load reads its two mono snapshot files with two plain /b_read and holds the file sample for sample "
-            ++ "(#1388; % s to the length in place, % s in the command, medians of %, %; reads %, /b_readChannel %, samples % of %)").format(
+            ++ "(#1388; % s to the length in place, % s in the command, medians of %, %; reads % in %, /b_readChannel %, samples % of %)").format(
             seconds, median.(totals).round(0.001), median.(commands).round(0.001), totals.collect(_.round(0.001)),
-            commands.collect(_.round(0.001)), readPaths.collect(_.basename), channelReads, samples, expected.asArray));
+            commands.collect(_.round(0.001)), readPaths.collect(_.basename), stagedIn, channelReads, samples, expected.asArray));
     check.(median.(commands) < ((10 * median.(decodes)) + 0.005),
         "buffers: a % s slot's load command takes under 10 times the check's decode alone and 5 ms (#1388; command % s, decode % s, medians of %, %)".format(
             seconds, median.(commands).round(0.0001), median.(decodes).round(0.0001),
@@ -1286,6 +1421,7 @@ checkLoadFailureReports.(textPath, stereoPath);
 checkReadFailureMatching.(stereoPath, monoPath);
 checkBadLoadsDuringRecording.(textPath, stereoPath);
 checkLoadRateWithLength.value;
+checkMemoryScratch.value;
 command.(\loadBuffer, 5, monoPath, 0); h.awaitLoad(5);
 check.((bufferSample.(engine.buffersL[5], 10) - 0.4).abs < 0.001
     and: { (bufferSample.(engine.buffersR[5], 10) - 0.4).abs < 0.001 }, "a mono file fills both channels");

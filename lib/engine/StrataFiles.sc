@@ -20,6 +20,8 @@
                 areaState[\files][\wavTag] = File.use("/dev/urandom", "rb", { arg entropy;
                     Array.fill(4, { entropy.getInt32.asHexString }).join
                 });
+                // the memory folder (#1404), before the stale sweep that covers it
+                this.areaCall(\startMemoryScratch);
                 this.areaCall(\deleteStaleParts)
             },
             addCommands: { this.areaCall(\addFileCommands) },
@@ -65,6 +67,184 @@
 
     bufferSaveResultPoll { ^areaState[\files][\saveResultPoll] }
 
+    // The memory folder (#1404). A load's snapshot and a save's or an onset
+    // pass's temporary float files live seconds, and a long one on norns' SD
+    // card passes the kernel's dirty-memory threshold (52.6 MB on a Pi 4's
+    // 32-bit kernel; 115 MB for a 300 s load's snapshot): the card starts
+    // writing it out, and sclang's delete of it then waits in the kernel for
+    // the pages in flight (0.6-0.8 s at a 300 s load, up to 1.5 s when a
+    // first load's decode reads queue behind the write-out). On tmpfs nothing
+    // is written out, so such a file is staged in a folder of the engine's
+    // own there, <memoryScratchRoot>/strata-<uid>/, while it has room, and
+    // where it went before otherwise (a snapshot in scratchDir, the float
+    // files in Platform.defaultTempDir). Whether the folder is this user's
+    // own and how much room it has is asked once, at the engine's start, of
+    // an asynchronous shell (measureMemoryScratch); a load or a save only
+    // does arithmetic against that room (memoryScratchClaim) and an lstat.
+    // areaState[\files][\memory]: root, candidate (the folder's path),
+    // folder (the path with a trailing slash once the shell found it this
+    // user's own, else nil), room and held (bytes, Floats: the budget the
+    // start measured and what live files hold of it), measures, swept
+    memoryScratchRoot { ^areaState[\files][\memoryRoot] ? "/dev/shm" }
+
+    // Left free on the memory file system for others (JACK's segments, Lua's
+    // save receipts)
+    memoryScratchReserveBytes { ^16777216.0 }
+
+    // How long the start waits for the shell's answer (s); a later answer
+    // still takes effect, and loads stage on storage until it comes
+    memoryScratchWait { ^1 }
+
+    // The folder while it is this user's own (a trailing slash), else nil
+    memoryScratchFolder { ^areaState[\files][\memory] !? { arg memory; memory[\folder] } }
+
+    // The effective uid, from /proc/self/status (no shell); nil without one
+    processUid {
+        ^try {
+            File.use("/proc/self/status", "r", { arg file;
+                var line, uid;
+                while { uid.isNil and: { (line = file.getLine(256)).notNil } } {
+                    if (line.beginsWith("Uid:")) {
+                        uid = line.drop(4).split($\t).collect(_.stripWhiteSpace).reject(_.isEmpty)[1];
+                        if (uid.isNil or: { uid.every(_.isDecDigit).not }) { uid = false };
+                    };
+                };
+                if (uid == false) { nil } { uid }
+            })
+        } { nil }
+    }
+
+    // At alloc (and again when the check points memoryRoot elsewhere): the
+    // folder is <root>/strata-<uid>, used only once the shell has found it
+    // a directory of this user's own (measureMemoryScratch)
+    startMemoryScratch {
+        var memory = areaState[\files][\memory] ?? { (held: 0.0, measures: 0) };
+        var uid = this.processUid, root = this.memoryScratchRoot.asString.withoutTrailingSlash;
+        areaState[\files][\memory] = memory;
+        memory[\root] = root;
+        memory[\folder] = nil;
+        memory[\room] = 0.0;
+        memory[\budget] = nil;
+        memory[\swept] = false;
+        memory[\candidate] = if (uid.notNil and: { root.beginsWith("/") } and: { root.size > 1 }) { root +/+ ("strata-" ++ uid) };
+        this.measureMemoryScratch(true);
+    }
+
+    // The one shell (unixCmd: asynchronous, never a blocking systemCmd) that
+    // decides whether the folder is used: the root a directory that is
+    // sticky (/dev/shm, so no other user can rename or replace an entry of
+    // ours) or this user's; nothing but a directory of this user's at the
+    // folder's name (a symlink or a file another user put there is refused
+    // and left alone; one missing is made 0700); the folder made 0700; on
+    // tmpfs; and the room it has (df), written to a file of its own in the
+    // folder for finishMemoryMeasure. wait: in a routine (alloc), wait for
+    // the answer up to memoryScratchWait
+    measureMemoryScratch { arg wait = false;
+        var memory = areaState[\files][\memory], folder = memory !? { memory[\candidate] }, number, roomPath, started, answered = false;
+        var script = "umask 077; r=$0; d=$1; o=$2; "
+            ++ "[ -d \"$r\" ] && { [ -k \"$r\" ] || [ -O \"$r\" ]; } || exit 2; "
+            ++ "[ -L \"$d\" ] && exit 3; "
+            ++ "[ -e \"$d\" ] || mkdir -m 700 -- \"$d\" 2>/dev/null; "
+            ++ "[ -d \"$d\" ] && [ ! -L \"$d\" ] && [ -O \"$d\" ] || exit 4; "
+            ++ "chmod 700 -- \"$d\" || exit 5; "
+            ++ "[ \"$(stat -f -c %T -- \"$d\" 2>/dev/null)\" = tmpfs ] || exit 6; "
+            ++ "df -Pk -- \"$d\" 2>/dev/null | { read -r _ && read -r _ _ _ a _ && echo \"$a\"; } > \"$o\" || exit 7";
+        if (folder.isNil) { ^this };
+        memory[\measures] = memory[\measures] + 1;
+        number = memory[\measures];
+        roomPath = folder +/+ "strata-room-%-%-%.part".format(thisProcess.pid, instanceTag, number);
+        ("exec sh -c " ++ script.shellQuote ++ " " ++ memory[\root].shellQuote ++ " " ++ folder.shellQuote ++ " "
+            ++ roomPath.shellQuote).unixCmd({ arg code;
+            answered = true;
+            this.areaCall(\finishMemoryMeasure, number, code, roomPath);
+        }, false);
+        if (wait and: { thisThread.isKindOf(Routine) }) {
+            started = Main.elapsedTime;
+            while { answered.not and: { (Main.elapsedTime - started) < this.memoryScratchWait } } { 0.002.wait };
+        };
+    }
+
+    // The shell's answer: the folder's room is what its file system has
+    // free less memoryScratchReserveBytes, and at most half of MemAvailable
+    // (tmpfs pages are RAM), plus what live files already hold. A refused
+    // folder gives none (every file stages on storage). A later measure's
+    // answer wins. The first answer that finds the folder sweeps it of what
+    // a crash left (deleteStaleParts' rules)
+    finishMemoryMeasure { arg number, code, roomPath;
+        var memory = areaState[\files][\memory], text, kb, available, room;
+        if (code == 0) { text = try { File.use(roomPath, "r", { arg file; file.getLine(64) }) } };
+        try { File.delete(roomPath) };
+        if (number != memory[\measures]) { ^this };
+        text = (text ? "").stripWhiteSpace;
+        if (text.notEmpty and: { text.every(_.isDecDigit) }) { kb = text.asFloat };
+        if (kb.isNil) {
+            memory[\folder] = nil;
+            memory[\room] = 0.0;
+            memory[\budget] = nil;
+            if ((code == 3) or: { code == 4 }) {
+                postln("strata: " ++ memory[\candidate] ++ " is not a folder of this user's own; load snapshots and temporary files stay on storage");
+            };
+            ^this
+        };
+        available = this.readMemAvailableKB;
+        room = (kb * 1024) - this.memoryScratchReserveBytes;
+        if (available.notNil) { room = room.min(available * 512.0) };
+        memory[\room] = room.max(0) + memory[\held];
+        memory[\budget] = memory[\room];
+        memory[\folder] = memory[\candidate].withTrailingSlash;
+        if (memory[\swept].not) {
+            memory[\swept] = true;
+            this.deleteStaleFiles(this.memoryStalePatterns);
+        };
+    }
+
+    // Room for a file of `bytes` in the memory folder: the folder (and the
+    // bytes counted held) when it is there, a directory (an lstat: logind
+    // removes a user's /dev/shm files at the end of the user's last login
+    // session on a norns that does not linger), and the bytes fit the room;
+    // else nil, and the file stages where it did before #1404
+    memoryScratchClaim { arg bytes;
+        var memory = areaState[\files][\memory], folder = memory !? { memory[\folder] };
+        if (folder.isNil or: { (memory[\held] + bytes) > memory[\room] }) { ^nil };
+        if (try { File.type(folder.withoutTrailingSlash) } != \directory) { ^nil };
+        memory[\held] = memory[\held] + bytes;
+        ^folder
+    }
+
+    // A claim's files are gone: its bytes are free again. Once none is
+    // held, a room memoryScratchShort shrank is the measured one again
+    memoryScratchRelease { arg bytes;
+        var memory = areaState[\files][\memory];
+        if (memory.notNil) {
+            memory[\held] = (memory[\held] - bytes).max(0);
+            if ((memory[\held] == 0) and: { memory[\budget].notNil }) { memory[\room] = memory[\budget] };
+        };
+    }
+
+    // A claim of `bytes` (still held) came out short or could not be made:
+    // the memory file system has less room than the start measured (another
+    // program filled it). The room shrinks to what the other live files
+    // hold, so the next files stage on storage until every one of them is
+    // gone (memoryScratchRelease puts the measured room back then). The
+    // short file itself fails its load or save as on storage
+    memoryScratchShort { arg bytes;
+        var memory = areaState[\files][\memory];
+        if (memory.notNil and: { memory[\folder].notNil }) {
+            memory[\room] = memory[\room].min((memory[\held] - bytes).max(0));
+            postln("strata: the memory folder " ++ memory[\folder] ++ " has less room than measured; staging on storage meanwhile");
+        };
+    }
+
+    // The bytes a save's or an onset pass's two temporary float files of
+    // `frames` take (a header each, rounded up)
+    tempFloatBytes { arg frames; ^(frames.asFloat * 8) + 16384 }
+
+    // Where a crash's leftovers in the memory folder are swept (only
+    // Strata's names: its snapshots, the shell's room files, the float files)
+    memoryStalePatterns {
+        ^this.memoryScratchFolder !? { arg folder; [folder +/+ "strata-*.part", folder +/+ "strata-buf*-*.wav"] } ? []
+    }
+
     // Per slot: the save commands received, counted from 1 (this
     // includes both Lua requests and direct callers), named in bufferSaveResult
     bufferSaves { ^areaState[\files][\saves] }
@@ -98,10 +278,13 @@
             and: { File.realpath(path.dirname) == this.saveReceiptRoot }) { ^true };
         if (path.toLower.split($/).includesEqual(".strata-wav-writers")) { ^true };
         if ("(\\.[0-9]+-[0-9]+(-[0-9A-Fa-f]{32})?(\\.(ack|fail))?|(^|/)strata-peaks-mover\\.[0-9]+)\\.part(/|$)".matchRegexp(path)) { ^true };
-        temp = File.realpath(Platform.defaultTempDir).withTrailingSlash;
-        ^path.beginsWith(temp) and: {
-            "^strata-buf[0-9]+-[0-9]+-(onsets[0-9]+|[0-9]+(-[0-9A-Fa-f]{32})?)-[LR]\\.wav(/|$)".matchRegexp(path.drop(temp.size))
-        }
+        // the system temp dir and the memory folder (#1404) hold them
+        ^[Platform.defaultTempDir, this.memoryScratchFolder].any({ arg dir;
+            temp = dir !? { try { File.realpath(dir) } } !? { arg real; real.withTrailingSlash };
+            temp.notNil and: { path.beginsWith(temp) } and: {
+                "^strata-buf[0-9]+-[0-9]+-(onsets[0-9]+|[0-9]+(-[0-9A-Fa-f]{32})?)-[LR]\\.wav(/|$)".matchRegexp(path.drop(temp.size))
+            }
+        })
     }
 
     // Walk before mkdir: a missing directory followed by .. may lead
@@ -517,10 +700,17 @@
     // and deleting an open file does not stop it being read). A file whose
     // age cannot be read is left, with a line in maiden (one gone since
     // pathMatch is skipped silently). Returns those files' paths.
+    // The memory folder (#1404) is swept too, of Strata's names alone
+    // (memoryStalePatterns): a crash leaves its snapshots there until a
+    // reboot otherwise.
     deleteStaleParts {
+        ^this.deleteStaleFiles(this.stalePartDirs.collect({ arg dir; dir +/+ "*.part" })
+            ++ [Platform.defaultTempDir +/+ "strata-buf*-*.wav"] ++ this.memoryStalePatterns)
+    }
+
+    // deleteStaleParts' rules over the files the patterns match
+    deleteStaleFiles { arg patterns;
         var oldest = Date.getDate.rawSeconds - stalePartAge, unreadable = List.new;
-        var patterns = this.stalePartDirs.collect({ arg dir; dir +/+ "*.part" })
-            ++ [Platform.defaultTempDir +/+ "strata-buf*-*.wav"];
         patterns.do({ arg pattern;
             pattern.pathMatch.do({ arg path;
                 var modified = try { File.mtime(path) } {
@@ -604,7 +794,7 @@
     writeSlot { arg index, path, done, start = 0, length = 1, reportSuperseded = false;
         var valid = bufferFrames[index];
         var sampleRate = bufferSampleRates[index];
-        var firstFrame, frames, generation, token, tempPaths, partPath, parent, sent;
+        var firstFrame, frames, generation, token, tempPaths, partPath, parent, sent, tempBytes, tempDir;
         if (valid < 1) {
             postln("strata: buffer " ++ (index + 1) ++ " is empty; nothing written to " ++ path);
             done.value(false);
@@ -628,8 +818,14 @@
         generation = writeCount;
         writeGenerations[path] = generation;
         token = this.wavPartToken(generation);
+        // in the memory folder while it has room (#1404): the server writes
+        // them, the interleave reads them and they are deleted within
+        // seconds, so on an SD card a long save's (115 MB at 300 s) would be
+        // written out and its delete wait for it. Released when the routine ends
+        tempBytes = this.tempFloatBytes(frames);
+        tempDir = this.memoryScratchClaim(tempBytes);
         tempPaths = ["L", "R"].collect({ arg side;
-            Platform.defaultTempDir +/+ "strata-buf%-%-%.wav".format(index + 1, token, side)
+            (tempDir ? Platform.defaultTempDir) +/+ "strata-buf%-%-%.wav".format(index + 1, token, side)
         });
         partPath = path ++ "." ++ token ++ ".part";
         sent = try {
@@ -721,6 +917,8 @@
                 };
             };
             wavPreparations = wavPreparations - 1;
+            // its temporary files are deleted by now, whichever way it ended
+            if (tempDir.notNil) { this.memoryScratchRelease(tempBytes) };
             // The successor invalidated this generation before handoff.
             // Its own WAV and publication record belong to it exclusively.
             if (reportSuperseded and: { newest.not }) { finish.(false) };
@@ -755,6 +953,10 @@
         if (sources.includes(nil).not and: { sources.any({ arg source; source.numFrames < frames }) }) {
             postln("strata: cannot write " ++ path ++ " (a temporary file holds % of % frames: is the disk full?)".format(
                 sources.collect(_.numFrames).minItem, frames));
+            // in the memory folder (#1404): it has less room than measured
+            if (this.memoryScratchFolder.notNil and: { sourcePaths.every({ arg each; each.beginsWith(this.memoryScratchFolder) }) }) {
+                this.memoryScratchShort(this.tempFloatBytes(frames));
+            };
             sources.do({ arg source; source.close });
             ^false
         };
