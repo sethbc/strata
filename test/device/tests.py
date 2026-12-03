@@ -2479,6 +2479,61 @@ class RecordingLoad(unittest.TestCase):
                 "mute_levels": [[0 if i == v else 0.1 for i in range(7)] for v in range(7)],
                 "cases": {str(n): self.case(n) for n in (0, 1, 8)}}
 
+    def test_matron_whole_float_counts_and_invalid_counts_preserve_independent_cpu(self):
+        import section8_load as load
+        parse = load.parse_cpu_rows
+        fmt = "1796331299.646 rig: audio at=1796331299.645 cpu=83.4 switch=1 xruns="
+        for token, expected in (("0.0", 0), ("14.0", 14), ("7", 7), ("7.00", 7), ("1.4e1", 14), ("+14", 14), ("0e200", 0)):
+            self.assertEqual(parse([fmt + token]), [{"switch": 1, "at": 1796331299.645, "cpu": 83.4, "xruns": expected}])
+        for token in ("2.5", "14e-1", "-1.0", "NaN", "inf", "1e1000000000"):
+            self.assertEqual(parse([fmt + token]), [{"switch": 1, "at": 1796331299.645, "cpu": 83.4}])
+        self.assertEqual(parse(["rig: audio cpu=42.0 xruns=0.0", "console echo " + fmt + "0.0"]), [])
+
+    def test_archive_rejudge_reads_the_recorded_case_console_without_changing_the_first_result(self):
+        import rejudge
+        import rig as rigmod
+        import section8_load as load
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder:
+            r = rigmod.Rig("offline", folder)
+            out = self.run_data()
+            name = "8/record-load-" + "a"*32
+            out.update(folder=name, result_file=name + "/result.json")
+            raw = Path(folder, name)
+            raw.mkdir(parents=True)
+            count = len(load.switch_plan())
+            for n, case in out["cases"].items():
+                capture = name + "/matron-12000" + n + ".txt"
+                case.update(cpu_during=[], consoles=[capture, capture.replace("matron", "sclang")])
+                start = 10000 * (1+int(n))
+                case["samples"] = [{"t": start}, {"t": start+count+3}]
+                lines = ["%.3f rig: audio at=%d cpu=%d switch=%d xruns=%d.0" %
+                         (start+k+1, k+1, 99 if k in (0, count+1) else 42+int(n), k,
+                          100 if k in (0, count+1) else int(n)) for k in range(count+2)]
+                Path(folder, capture).write_text("\n".join(lines))
+                for row in case["rows"]:
+                    row["t"] *= 5
+            r.save_json(name, "result", out)
+            first = (raw/"result.json").read_bytes()
+            run = next(entry[2] for entry in rejudge.ENTRIES if entry[0] == "8.1")
+            verdict, detail = run(r, out)
+            self.assertEqual(verdict, judge.NOT_YET, detail)
+            self.assertIn("fast applied switches", detail)
+            self.assertIn("50.0% peak JACK, 1824 xruns", detail)
+            self.assertIn("42.0% peak JACK, 0 xruns", detail)
+            self.assertFalse(out["cases"]["8"]["cpu_during"])
+            self.assertEqual((raw/"result.json").read_bytes(), first)
+            # Even with the immutable index untouched, a redirected console's
+            # contents must match the independent soak clock for this phase.
+            eight = Path(folder, out["cases"]["8"]["consoles"][0])
+            eight.write_bytes(Path(folder, out["cases"]["0"]["consoles"][0]).read_bytes())
+            mixed = run(r, out)[1]
+            self.assertNotIn("8 writer(s), fast applied switches on the meter clock (observed", mixed)
+            self.assertIn("42.0% peak JACK, 0 xruns", mixed)
+            # A pointer swapped to the one-writer console cannot supply eight-writer data.
+            out["cases"]["8"]["consoles"] = out["cases"]["1"]["consoles"]
+            self.assertNotIn("50.0% peak JACK, 1824 xruns", run(r, out)[1])
+
     def test_recording_load_is_registered_and_a_clean_pi4_retains_the_cm3_obligation(self):
         self.assertIn("record_load", sections.STEPS)
         for item in ("8.1", "8.2"):

@@ -76,6 +76,11 @@ def plain(item, evidence, rule):
     return item, evidence, lambda rig, out: rule(out)
 
 
+def recording_load(rig, out, item):
+    import section8_load
+    return judge.record_load(section8_load.archived_cpu(rig, out), item)
+
+
 ENTRIES = [
     plain("3.1", "3/take-save.json", judge.take_save),
     plain("3.2", "3/pitch-44k.json", judge.pitch),
@@ -96,8 +101,8 @@ ENTRIES = [
     cm3("7.2", "seven-synths"),
     cm3("7.3", "max-size-switches"),
     cm3("7.4", "buffer-variation-filter"),
-    ("8.1", "8/record-load.json", lambda rig, out: judge.record_load(out, "8.1")),
-    ("8.2", "8/record-load.json", lambda rig, out: judge.record_load(out, "8.2")),
+    ("8.1", "8/record-load.json", lambda rig, out: recording_load(rig, out, "8.1")),
+    ("8.2", "8/record-load.json", lambda rig, out: recording_load(rig, out, "8.2")),
     plain("7.5", "7/save-take.json", judge.cm3_save),
     plain("17.1", "17/first-run.json", judge.first_run),
     plain("17.2", "17/tour-stop.json", judge.tour_stop),

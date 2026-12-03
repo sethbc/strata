@@ -2,8 +2,11 @@
 heads together while the same source switches run with zero, one and eight
 pre-master loops. A separate first-run data folder holds the test session.
 """
+from decimal import Decimal, InvalidOperation
 import math
 import os
+from pathlib import Path
+import re
 import time
 import uuid
 
@@ -104,6 +107,85 @@ def read_lines(path):
         return handle.read().splitlines()
 
 
+def parse_cpu_rows(lines, host_window=None):
+    """Read tagged dwell samples. For archive recovery the listener's host
+    timestamps must fall inside the independent phase's soak samples."""
+    rows = []
+    for line in lines:
+        stamp = consoles.STAMP.match(line)
+        if stamp:
+            line = line[stamp.end():]
+        if not line.startswith("rig: audio "):
+            continue
+        fields = rig_module.parse_report(line)
+        try:
+            row = {"switch": int(fields["switch"]), "at": float(fields["at"])}
+        except (KeyError, ValueError):
+            continue
+        if host_window is not None:
+            if not stamp or not host_window[0] <= float(stamp[0]) <= host_window[1]:
+                return []
+        if not math.isfinite(row["at"]):
+            continue
+        try:
+            cpu = float(fields.get("cpu", "nan"))
+        except ValueError:
+            cpu = math.nan
+        if math.isfinite(cpu) and cpu >= 0:
+            row["cpu"] = cpu
+        try:
+            count = Decimal(fields.get("xruns", "NaN"))
+        except InvalidOperation:
+            count = Decimal("NaN")
+        if (count.is_finite() and math.isfinite(float(count)) and count >= 0 and
+                count == count.to_integral_value()):
+            row["xruns"] = int(count)
+        rows.append(row)
+    return rows
+
+
+def archived_cpu(rig, out):
+    """Recover missing reads from the same phase of the immutable run.
+    Keep its original JSON and any already captured observations intact."""
+    folder = out.get("folder")
+    if not isinstance(folder, str) or not re.fullmatch(r"8/record-load-[0-9a-f]{32}", folder):
+        return out
+    root = Path(rig.out).resolve()
+    directory = root / folder
+    result = directory / "result.json"
+    if out.get("result_file") != folder + "/result.json" or result.resolve() != result:
+        return out
+    try:
+        snapshot = rig.read_json(out["result_file"], None)
+    except (OSError, ValueError):
+        return out
+    if not snapshot or snapshot != out:
+        return out
+    cases = dict(out.get("cases") or {})
+    names = [case["consoles"][0] for case in cases.values() if case.get("consoles")]
+    for n, case in cases.items():
+        paths = case.get("consoles") or []
+        if len(paths) != 2 or not isinstance(paths[0], str) or names.count(paths[0]) != 1:
+            continue
+        path = root / paths[0]
+        if path.parent != directory or not re.fullmatch(r"matron-[0-9]{6}\.txt", path.name) or path.resolve() != path:
+            continue
+        times = [sample.get("t") for sample in case.get("samples") or []]
+        if (len(times) < 2 or not all(type(t) in (float, int) and math.isfinite(t) for t in times) or
+                not all(a < b for a, b in zip(times, times[1:]))):
+            continue
+        try:
+            reads = parse_cpu_rows(read_lines(path), host_window=(times[0], times[-1]))
+        except OSError:
+            continue
+        # Older firmware can mix plain and decimal-form counts. Retain all
+        # existing readings unless every one agrees with the raw console.
+        previous = case.get("cpu_during") or []
+        if len(reads) > len(previous) and all(row in reads for row in previous):
+            cases[n] = dict(case, cpu_during=reads)
+    return dict(out, cases=cases)
+
+
 def file_size(rig, handle):
     status, reply = rig.device.ssh("stat -c %s -- " + handle["remote"], check=False)
     return int(reply) if status == 0 and reply.strip().isdigit() else 0
@@ -162,17 +244,9 @@ def phase(rig, folder, writers, case):
             logs = [read_lines(p) for p in paths]
             case["consoles"] = [os.path.join(folder, os.path.basename(p)) for p in paths]
             case["rows"] = parse_rows(logs[1])
-            case["cpu_during"] = []
+            case["cpu_during"] = parse_cpu_rows(logs[0])
             for line in logs[0]:
                 line = consoles.STAMP.sub("", line)
-                if line.startswith("rig: audio "):
-                    fields = rig_module.parse_report(line)
-                    if "switch" in fields:
-                        try:
-                            case["cpu_during"].append(dict(switch=int(fields["switch"]), at=float(fields["at"]),
-                                                           cpu=float(fields["cpu"]), xruns=int(fields["xruns"])))
-                        except (ValueError, KeyError):
-                            pass
                 if line.startswith("rig: gaps "):
                     case["matron_gap"] = rig_module.parse_report(line)
             case["console_marks"] = [any(consoles.STAMP.sub("", line).strip() == marker for line in log)
