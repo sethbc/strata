@@ -391,6 +391,10 @@ import technique3  # noqa: E402
 
 STEPS["proof3"] = technique3.proof
 
+import section8_timing  # noqa: E402
+
+STEPS["record_timing"] = section8_timing.record_timing
+
 import section1388  # noqa: E402
 
 STEPS.update({"load_steps": section1388.load_steps, "judge_load_steps": section1388.judge_load_steps,
@@ -442,7 +446,7 @@ COUNTED = frozenset(("first_run", "tour_stop", "each_set", "cm3", "halo", "prese
 # put back after (late.quiet_strata). Every other step is named in
 # LEAVE_PLAYING: it plays a set its own way, reloads the script or measures
 # no sound. A new step must be in one of the two (a test checks)
-QUIET = frozenset(("pitch_44k", "karplus_level", "type_costs", "late_load_start", "late_take", "freeze_hold",
+QUIET = frozenset(("record_timing", "pitch_44k", "karplus_level", "type_costs", "late_load_start", "late_take", "freeze_hold",
                    "loop_region", "variation", "filter_sends", "reverb_hold", "reverb_moves"))
 LEAVE_PLAYING = frozenset(("proof", "rejudge_soak", "take_save", "long_save", "restored", "save_latency",
                            "first_run", "each_set", "judge_each_set", "tour_stop", "cm3", "halo", "preset_reload",
