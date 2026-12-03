@@ -32,8 +32,48 @@ def publish(target, source):
             os.unlink(temporary)
 
 
+def directory_name(value):
+    return (isinstance(value, str) and bool(value) and "\0" not in value
+            and value not in (".", "..") and ".." not in Path(value).parts
+            and os.path.normpath(value) == value)
+
+
+def validate_record(record):
+    if not isinstance(record, dict) or not isinstance(record.get("token"), str) or not re.fullmatch(
+            r"[0-9a-f]{32}", record["token"]):
+        raise ValueError("invalid transaction token")
+    owner = record.get("owner")
+    if (not isinstance(owner, list) or len(owner) != 2 or not isinstance(owner[0], str)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+", owner[0])
+            or not directory_name(owner[1]) or not os.path.isabs(owner[1])):
+        raise ValueError("invalid owner hostname or evidence directory")
+    files = record.get("files")
+    if not isinstance(files, list):
+        raise ValueError("invalid file list")
+    seen = set()
+    for row in files:
+        if not isinstance(row, list) or len(row) != 3:
+            raise ValueError("invalid transaction member")
+        folder, name, present = row
+        if (not directory_name(folder) or not directory_name(name) or Path(name).name != name
+                or type(present) is not bool or (folder, name) in seen):
+            raise ValueError("invalid or duplicate transaction member")
+        seen.add((folder, name))
+
+
+def read_record(path):
+    if not regular(path):
+        raise OSError("missing transaction record at %s" % path)
+    try:
+        record = json.loads(path.read_text())
+        validate_record(record)
+    except (ValueError, TypeError) as error:
+        raise OSError("invalid transaction record at %s: %s" % (path, error)) from error
+    return record
+
+
 def manifest(folder):
-    return json.loads((folder / "manifest.json").read_text())
+    return read_record(folder / "manifest.json")
 
 
 def signature(path):
@@ -109,34 +149,52 @@ def restore(active, record, requested, retain):
         raise OSError("; ".join(failures))
 
 
-TRANSACTION_FILE = re.compile(
-    r"manifest\.json|[0-9]+|done-[0-9]+|intent-[0-9]+\.(?:json|part)|"
-    r"\.strata-rig-copy-[a-z0-9_]{8}\.part"
-)
-
-
-def transaction_files(folder):
+def transaction_files(folder, token=None):
     if not stat.S_ISDIR(folder.lstat().st_mode):
         raise OSError("expected a transaction directory at %s" % folder)
-    entries = list(folder.iterdir())
-    for entry in entries:
-        if not TRANSACTION_FILE.fullmatch(entry.name) or not regular(entry):
-            raise OSError("unexpected transaction entry: %s" % entry)
-    return entries
+    entries = {path.name: path for path in folder.iterdir()}
+    if not entries:
+        return []
+    for path in entries.values():
+        regular(path)
+    authority = entries.get("plan.json") or entries.get("manifest.json")
+    if authority is None:
+        raise OSError("missing cleanup authority; inspect %s" % folder)
+    record = read_record(authority)
+    files = record["files"]
+    if token is not None and record["token"] != token:
+        raise OSError("transaction token mismatch at %s" % authority)
+    completed = "manifest.json" in entries
+    if completed and authority.name == "plan.json" and not authority.samefile(entries["manifest.json"]):
+        raise OSError("manifest does not match its preparation plan: %s" % folder)
+    owned = {authority.name}
+    for i, (_, _, present) in enumerate(files):
+        if present:
+            owned.add(str(i))
+        if completed:
+            owned.update(("intent-%d.json" % i, "intent-%d.part" % i, "done-%d" % i))
+    if completed:
+        owned.add("manifest.json")
+    unexpected = entries.keys() - owned
+    if unexpected:
+        raise OSError("unexpected transaction entries in %s: %s" % (folder, sorted(unexpected)))
+    # Keep the authority until all receipts it describes have been removed.
+    return sorted(entries.values(), key=lambda path: (path == authority, path.name == "manifest.json", path.name))
+
+
+def clear_retired(root, token=None):
+    retired = root / "kept-files.retired"
+    if os.path.lexists(retired):
+        for path in transaction_files(retired, token):
+            path.unlink()
+        retired.rmdir()
 
 
 def discard(root, folder):
-    # Retire atomically, then unlink only the flat files this helper creates.
-    entries = transaction_files(folder)
-    retired = root / "kept-files.retired"
-    if os.path.lexists(retired):
-        for entry in transaction_files(retired):
-            entry.unlink()
-        retired.rmdir()
-    folder.rename(retired)
-    for entry in entries:
-        (retired / entry.name).unlink()
-    retired.rmdir()
+    transaction_files(folder)  # refuse unexpected data before moving or unlinking anything
+    clear_retired(root)
+    folder.rename(root / "kept-files.retired")
+    clear_retired(root)
 
 
 def command(root, action, args):
@@ -148,12 +206,13 @@ def command(root, action, args):
     if action == "prepare":
         if active.exists():
             raise OSError("an earlier backup still needs recovery")
+        clear_retired(root)
         if pending.exists():
             discard(root, pending)  # no caller had permission to begin this workload
         pending.mkdir()
         try:
             files = []
-            for index, (folder, name) in enumerate(args["entries"]):
+            for folder, name in args["entries"]:
                 live, legacy = Path(folder, name), root / ("kept-" + name)
                 if regular(root / ("kept-" + name + ".absent")):
                     raise OSError("old uncommitted absence receipt needs inspection: %s" % live)
@@ -164,11 +223,18 @@ def command(root, action, args):
                     if signature(legacy) != signature(live):
                         raise OSError("divergent legacy original; inspect both %s and %s" % (legacy, live))
                     legacy.unlink()
-                if exists:
-                    publish(pending / str(index), live)
                 files.append([folder, name, exists])
             record = {"token": token, "owner": args["owner"], "files": files}
-            (pending / "manifest.json").write_text(json.dumps(record))
+            # An interrupted copy is confined to the unpublished group. Its
+            # exact indexed name is already in the cleanup plan. Only the
+            # final hard link makes this group eligible for activation.
+            validate_record(record)
+            plan = pending / "plan.json"
+            plan.write_text(json.dumps(record))
+            for index, (folder, name, exists) in enumerate(files):
+                if exists:
+                    shutil.copy2(Path(folder, name), pending / str(index))
+            os.link(plan, pending / "manifest.json")
             return record
         except BaseException:
             discard(root, pending)
@@ -179,7 +245,8 @@ def command(root, action, args):
         pending.rename(active)
         return token
     if not active.exists() and action == "finish":
-        return token  # the acknowledgement of an already completed finish was lost
+        clear_retired(root, token)  # a kill may have interrupted the final unlinks
+        return token
     record = manifest(active)
     if record["token"] != token:
         raise OSError("refusing to change another backup transaction")
@@ -187,6 +254,7 @@ def command(root, action, args):
     if action == "restore":
         restore(active, record, args["indices"], args["retain"])
     elif action == "finish":
+        transaction_files(active, token)
         if not all(regular(active / ("done-%d" % i)) for i in range(len(files))):
             return "outstanding"
         for i, (folder, name, _) in enumerate(files):

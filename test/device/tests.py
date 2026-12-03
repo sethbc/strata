@@ -6623,6 +6623,116 @@ class DeviceFiles(unittest.TestCase):
             norns.put_back_files(rig, again)
             self.assertEqual(list(audio.iterdir()), [])
 
+    def test_cleaning_a_transaction_preserves_names_outside_its_exact_members(self):
+        from pathlib import Path
+        import kept_file
+        foreign_names = ("000", "99", "1", "done-099", "intent-0002.json", ".strata-rig-copy-abcdefgh.part")
+        for phase in ("active", "pending", "retired"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                live = root / "user"
+                live.write_bytes(b"original")
+                args = dict(token="a"*32, owner=["host", directory], entries=[[directory, "user"], [directory, "absent"]])
+                kept_file.command(root, "prepare", args)
+                folder = root / ("kept-files." + phase)
+                if phase != "pending":
+                    kept_file.command(root, "activate", args)
+                    live.write_bytes(b"workload")
+                    kept_file.command(root, "restore", dict(args, indices=[0, 1], retain=False))
+                    if phase == "retired":
+                        (root / "kept-files.active").rename(folder)
+                for name in foreign_names:
+                    (folder / name).write_bytes(b"user")
+                receipt_bytes = {p.name: p.read_bytes() for p in folder.iterdir()}
+                with self.assertRaises(OSError):
+                    kept_file.command(root, "finish" if phase == "active" else "prepare", args)
+                self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, receipt_bytes)
+                self.assertEqual(live.read_bytes(), b"original")
+                for name in foreign_names:
+                    (folder / name).unlink()
+                kept_file.command(root, "finish" if phase == "active" else "prepare", args)
+                if phase == "retired":
+                    self.assertFalse(folder.exists())
+
+    def test_unproven_plans_and_manifests_cannot_authorize_unlinking_numbers(self):
+        from pathlib import Path
+        import kept_file
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base = dict(token="a"*32, owner=["host", directory], files=[[directory, "a", True]])
+            malformed = [
+                {"files": [[None, None, True]]},
+                dict(base, token=None), dict(base, token="next"),
+                dict(base, owner=[]), dict(base, owner=["", directory]), dict(base, owner=["host", "rel"]),
+                dict(base, files=[[None, "a", True]]), dict(base, files=[["", "a", True]]),
+                dict(base, files=[["../outside", "a", True]]), dict(base, files=[[directory, None, True]]),
+                dict(base, files=[[directory, "../a", True]]), dict(base, files=base["files"] * 2),
+            ]
+            next_run = dict(token="b"*32, owner=["host", directory], entries=[])
+            for phase in ("pending", "retired", "active"):
+                folder = root / ("kept-files." + phase)
+                folder.mkdir()
+                receipt = folder / ("manifest.json" if phase == "active" else "plan.json")
+                original = folder / "0"
+                original.write_bytes(b"unrecognized data")
+                for record in malformed:
+                    with self.subTest(phase=phase, record=record):
+                        serialized = json.dumps(record)
+                        receipt.write_text(serialized)
+                        with self.assertRaises(OSError):
+                            if phase == "active":
+                                kept_file.command(root, "discard", {"token": record.get("token")})
+                            else:
+                                kept_file.command(root, "prepare", next_run)
+                        self.assertEqual(original.read_bytes(), b"unrecognized data")
+                        self.assertEqual(receipt.read_text(), serialized)
+                original.unlink()
+                receipt.unlink()
+                folder.rmdir()
+
+    def test_partial_prepare_and_retirement_keep_the_exact_cleanup_authority(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        import kept_file
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            live = root / "user"
+            live.write_bytes(b"original")
+            args = dict(token="a"*32, owner=["host", directory], entries=[[directory, "user"]])
+            def cut_copy(source, target):
+                Path(target).write_bytes(b"part")
+                raise OSError("interrupted copy")
+            pending = root / "kept-files.pending"
+            with patch.object(kept_file.shutil, "copy2", cut_copy), \
+                    patch.object(kept_file, "discard", side_effect=OSError("killed before cleanup")), \
+                    self.assertRaises(OSError):
+                kept_file.command(root, "prepare", args)
+            self.assertFalse((pending / "manifest.json").exists())
+            (pending / "99").write_bytes(b"user")
+            with self.assertRaises(OSError):
+                kept_file.command(root, "prepare", args)
+            self.assertEqual((pending / "99").read_bytes(), b"user")
+            (pending / "99").unlink()
+            kept_file.command(root, "prepare", args)
+            kept_file.command(root, "activate", args)
+            kept_file.command(root, "restore", dict(args, indices=[0], retain=False))
+            unlink = Path.unlink
+            def cut_unlink(path, *options, **kwargs):
+                if path.parent.name == "kept-files.retired" and path.name == "done-0":
+                    raise OSError("cut during retire")
+                return unlink(path, *options, **kwargs)
+            with patch.object(Path, "unlink", cut_unlink), self.assertRaisesRegex(OSError, "cut during retire"):
+                kept_file.command(root, "finish", args)
+            retired = root / "kept-files.retired"
+            (retired / "99").write_bytes(b"user")
+            with self.assertRaises(OSError):
+                kept_file.command(root, "finish", args)
+            self.assertEqual((retired / "99").read_bytes(), b"user")
+            (retired / "99").unlink()
+            kept_file.command(root, "finish", args)
+            self.assertFalse(retired.exists())
+            self.assertEqual(live.read_bytes(), b"original")
+
     def test_recovery_leaves_unknown_children_and_symlinks_intact(self):
         from pathlib import Path
         import kept_file
@@ -6651,7 +6761,7 @@ class DeviceFiles(unittest.TestCase):
                     if role == "retired":
                         pending.mkdir()
                     with self.assertRaises(OSError):
-                        kept_file.command(root, "prepare", {"token": "test", "owner": home, "entries": []})
+                        kept_file.command(root, "prepare", {"token": "a"*32, "owner": ["host", home], "entries": []})
                     self.assertEqual(precious.read_bytes(), b"user file")
                     if kind == "folder symlink":
                         self.assertTrue(folder.is_symlink())
