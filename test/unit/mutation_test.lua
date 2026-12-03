@@ -38,6 +38,36 @@ test("grain pitch drift wanders subtly around the user-set pitch (C4)", function
   assert_equal(params:get("v1_grain_pitch"), locked_pitch, "locked voice pitch unchanged")
 end)
 
+-- X22, fix round 2: the drift tick is a continuous source (10 Hz, a grain
+-- pitch a running voice and a buffer voice's position: up to 140 sends a
+-- second), so its writes are deferrable: with the budget's window full
+-- they wait there, the newest value winning, never straight to the gate
+test("the drift tick's sends are deferrable: with the window full they wait in the budget (X22 round 2)", function()
+  local context = load_strata()
+  finish_startup(context)
+  local S = local_value("S")
+  S.drift_metro:stop()
+  local sync = S.lib.engine_sync
+  assert_true(S.voices[1].active, "voice 1 runs")
+  params:set("v1_grain_pitch", 1.5)
+  local window = S.constants.ENGINE_BUDGET.window_seconds
+  context.clock.run_for(window - util.time() % window + window / 2)
+  sync.count_sends(S.constants.ENGINE_BUDGET.messages_per_window)
+  context.clear_engine_calls()
+  drift_update()
+  local function pitches()
+    local sent = 0
+    for _, call in ipairs(context.engine_calls) do
+      if call.args[1] == 0 and (call.args[2] == "grainPitch" or call.args[2] == "pitchShift") then sent = sent + 1 end
+    end
+    return sent
+  end
+  assert_equal(pitches(), 0, "the drifted pitch waits in the budget")
+  assert_true(sync.budget_state().pending >= 1, "pending: " .. sync.budget_state().pending)
+  context.clock.run_for(4 * window)
+  assert_equal(pitches(), 1, "and goes at a later window")
+end)
+
 -- drift_writing tells the param actions a write is the drift's: left set
 -- after an error, every later edit would stop re-centering the walk
 test("drift_update clears drift_writing when a param action raises (#48)", function()

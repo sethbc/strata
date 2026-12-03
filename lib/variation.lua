@@ -117,10 +117,22 @@ return function(S)
     return S.lib.samples.scale_reference(voice_idx) or M.root() + V.reference_octave
   end
 
-  -- Send scaleNote to a running voice (freq: the value about to be stored)
+  -- Send scaleNote to a running voice (freq: the value about to be stored),
+  -- through the send budget (X22, fix round 2): counted, and under
+  -- deferrable writes (a morph, a macro, a gesture, a transition: the freq
+  -- filter runs in their sets) a continuous send that waits in the budget
+  -- with the newest note when the window or the gate has no room. Its key,
+  -- "scale note <voice>", is no param id and never starts v<i>_, so a voice
+  -- sync's forgetting leaves it (the sync sends scaleNote itself)
+  local function scale_key(voice_idx) return "scale note " .. voice_idx end
+  for voice_idx = 1, NUM_VOICES do
+    S.lib.engine_sync.add_voice_sender(voice_idx, scale_key(voice_idx), function(note)
+      engine.setGrainParam(voice_idx - 1, "scaleNote", note)
+    end)
+  end
   function M.send_scale_note(voice_idx, freq)
     if voice_idx < 1 or voice_idx > NUM_VOICES or not S.voices[voice_idx].active then return end
-    engine.setGrainParam(voice_idx - 1, "scaleNote", M.scale_note(voice_idx, freq))
+    S.lib.engine_sync.send_engine_value(scale_key(voice_idx), M.scale_note(voice_idx, freq))
   end
 
   -- Send rootNote to a running voice: the note that plays rate 1 on it
