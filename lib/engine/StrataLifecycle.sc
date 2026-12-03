@@ -440,10 +440,10 @@
     // One outstanding judgment per persistent role. A newer replacement
     // supersedes its predecessor. Keep the entry on a give-up, until a tree
     // whose query began after the entry was made can judge it.
-    judgeRoleStart { arg key, action;
+    judgeRoleStart { arg key, action, onCheck = false;
         var tree = this.treeState;
-        tree[\roles][key] = (query: tree[\queries], action: action);
-        if (tree[\running].not and: { tree[\gathering].isNil }) { this.askTree({}) };
+        tree[\roles][key] = (query: tree[\queries], action: action, onCheck: onCheck);
+        if (onCheck.not and: { tree[\running].not } and: { tree[\gathering].isNil }) { this.askTree({}) };
     }
 
     // A judgment's tree (#1420; its review's race): (ids: the node ids, or
@@ -574,7 +574,7 @@
         if (this.pastStop.not) {
             case
             { next.notEmpty or: { tree[\checkDue] } } { this.runTreeQuery(next) }
-            { ids.notNil and: { this.unjudgedStarts.values.includes(query) or: { tree[\roles].notEmpty } } } { this.runTreeQuery([]) };
+            { ids.notNil and: { this.unjudgedStarts.values.includes(query) or: { tree[\roles].any({ arg entry; entry[\onCheck].not }) } } } { this.runTreeQuery([]) };
         };
         error !? { error.throw };
     }
