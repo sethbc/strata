@@ -102,13 +102,22 @@
         // slotHeadGuard), its frames so far to framesOut (read by stopRecord),
         // and the slot's peak bins into peakBuf.
         SynthDef(\strataRecord, {
-            arg in, bufnumL, bufnumR, level=1, feedback=0, threshold=0, loop=0, frames=1, peakFrames=1, peakBuf=0,
+            arg in, bufnumL, bufnumR, level=1, feedback=0, loop=0, frames=1, peakFrames=1, peakBuf=0,
             framesOut=0, headOut=0, gate=1, replyID=0;
+            // The threshold is fixed at creation. A scalar zero delay makes
+            // DelayN pass its input through on the same sample.
+            var threshold = \threshold.ir(0);
             var source = In.ar(in, 2) * level;
             var loudest = source[0].abs.max(source[1].abs);
             // (a threshold of 0 arms at once: the follower plus a tiny offset is always over it)
-            var armed = SetResetFF.kr((Amplitude.kr(loudest, 0.001, 0.05) + 1e-6 > threshold) * (gate > 0), 0);
-            var sig = Select.ar(threshold > 0, [source, DelayN.ar(source, preroll, preroll)]);
+            var envelopeGate = this.openedGate(gate);
+            // 3.13 retains the latch set by the constructor of a paused
+            // node. Cancel that crossing if its first running block is
+            // gated off. openedGate differs from the 0/1 gate only there.
+            // Reuse the envelope's gate so the recorder stays within 24 KB.
+            var armed = SetResetFF.kr((Amplitude.kr(loudest, 0.001, 0.05) + 1e-6 > threshold) * gate,
+                envelopeGate - gate);
+            var sig = DelayN.ar(source, preroll, (threshold > 0) * preroll);
             // Runs only once armed, from 0 (so it reads 0 until then), over
             // [0, frames)
             var phase = Phasor.ar(0, armed, 0, frames);
@@ -118,7 +127,11 @@
             // it ends on its length (and frees: the last frames write
             // nothing, the head wrapping under an env of 0)
             var hold = (phase < (frames - fadeFrames)).max(loop);
-            var rec = EnvGen.ar(Env.asr(fade, 1, fade, \lin), this.openedGate(gate) * armed * hold, doneAction: 2);
+            // The envelope can initialize before a paused node receives
+            // gate 0. Until a running block actually arms, its write gain
+            // stays zero even if the envelope has a residual first value.
+            var envelope = EnvGen.ar(Env.asr(fade, 1, fade, \lin), envelopeGate * armed * hold, doneAction: 2);
+            var rec = Select.ar(armed, [DC.ar(0), envelope]);
             var keep = 1 - (rec * (1 - feedback));
             var fresh = sig * rec;
             // One bin per waveformPoints of peakFrames; while the head is in
