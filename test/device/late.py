@@ -88,6 +88,14 @@ PROBE_YIELD_S = 6.0  # lets jack_rec acquire its ports before the first audio ma
 PROBE_RECORD_S = 17
 MARK_LEVEL = 0.5  # the marked right channel peaks at 0.8; the voice uses the left channel
 PROBE_SOURCE = "late-reader-signal"
+PROBE_CONTROLS = {"master_density": 1, "scatter": 0}
+PROBE_CONTROLS.update(("strata_lfo%d" % n, 0) for n in range(1, 7))
+PROBE_CONTROLS.update(("matrix_%d" % n, 0) for n in range(1, 17))
+
+
+def apply_probe_controls(rig, controls, locked):
+    text = " ".join('params:set("%s", %s);' % pair for pair in controls.items())
+    rig.report('%s rig.state().lib.engine_sync.set_locked(1, %s); rig.status()' % (text, locked), "status")
 
 
 def probe_signal(path):
@@ -229,7 +237,6 @@ def late_load_start(rig, modes="wrap,one shot"):
     selected = modes.split(",")
     if not selected or len(set(selected)) != len(selected) or any(mode not in judge.LATE_MODES for mode in selected):
         raise norns.RigError("modes must be wrap, one shot, or wrap,one shot")
-    density = saved_params(rig, ["master_density"])
     source_name = PROBE_SOURCE + "-" + uuid.uuid4().hex + ".wav"
     out = {"schema": 2, "run": rig.this_run(), "trials": [], "source_wav": "late/" + source_name}
     remote = RIG_AUDIO + "/" + PROBE_SOURCE + ".wav"
@@ -248,8 +255,19 @@ def late_load_start(rig, modes="wrap,one shot"):
             rig.device.ssh("mkdir -p " + RIG_AUDIO)
             cleanup.callback(rig.device.ssh, "rm -f -- " + remote)
             rig.device.send(signal, remote)
-            cleanup.callback(restore_params, rig, density)
-            rig.report('params:set("master_density", 1); rig.status()', "status")
+            try:
+                controls = {name: float(value) for name, value in saved_params(rig, PROBE_CONTROLS).items()}
+            except (TypeError, ValueError) as error:
+                raise norns.RigError("the late reader's original controls are unread") from error
+            if not all(math.isfinite(value) for value in controls.values()):
+                raise norns.RigError("the late reader's original controls are not finite")
+            locked = rig.device.lua_value("rig.state().locked[1] == true")
+            if locked not in ("true", "false"):
+                raise norns.RigError("the late reader's original voice lock is unread")
+            rig.save_json(SECTION, "late-control-originals", {"locked": locked == "true", "parameters": controls},
+                          run=out["run"])
+            cleanup.callback(apply_probe_controls, rig, controls, locked)
+            apply_probe_controls(rig, PROBE_CONTROLS, "true")
             section4.voice_plain(rig, source=BUFFER_SOURCE, buf_pos=0, buf_scan=1, loop_start=0, loop_length=1,
                                  grain_spread=0, grain_size=0.025, grain_density=judge.LATE_GRAIN_DENSITY, grain_pitch=1)
             path = norns.home() + "/" + remote
