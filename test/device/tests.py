@@ -3541,6 +3541,59 @@ print("kept left: " .. tostring(rig_kept1391))
             self.assertIn("same", output, (playing, bool(killed)))
             self.assertIn("kept left: nil", output)
 
+    def test_a_set_s_first_scene_name_with_a_space_matches_the_driver_s_report_of_it(self):
+        # the driver's report line writes a space as "_" (rig.report_line); the file's name is read as it is
+        problems, _ = judge.set_shown_loaded("tide", ["tide"], {"scene": "1", "name": "low_tide"}, "low tide")
+        self.assertEqual(problems, [])
+        problems, _ = judge.set_shown_loaded("tide", ["tide"], {"scene": "1", "name": "glass"}, "low tide")
+        self.assertEqual(problems, ["ended on scene 'glass', not its first scene 'low tide'"])
+        problems, _ = judge.set_shown_loaded("tide", ["tide"], {"scene": "1", "name": "low_tides"}, "low tide")
+        self.assertEqual(len(problems), 1)
+
+    def test_the_lateness_step_reads_the_script_before_and_after_and_names_what_differs(self):
+        # LATENESS_STATE run on the stubs before the keep, after the setup and after the put-back: the put-back's
+        # reading equals the first (no difference), the setup's differs and each difference is named
+        keep, put_back = section1391.lateness_keep(), section1391.LATENESS_PUT_BACK
+        setup = section1391.LATENESS_SETUP % (section1391.BPM, section1391.VOICES, section1391.DIVISION)
+        state = section1391.lateness_state()
+        program = """
+local values = {clock_tempo = 90, scene_sequencer_enabled = 1}
+for v = 1, 7 do
+  values["v" .. v .. "_source"] = v; values["v" .. v .. "_seq_length"] = 8 + v
+  values["v" .. v .. "_seq_division"] = 3; values["v" .. v .. "_seq_swing"] = 55
+end
+params = {get = function(_, id) assert(values[id] ~= nil, "no param " .. id); return values[id] end,
+          set = function(_, id, value) assert(values[id] ~= nil, "no param " .. id); values[id] = value end}
+local S = {pattern_playing = false, patterns = {}, lib = {sequencer = {}}}
+for v = 1, 7 do S.patterns[v] = {}; for s = 1, 16 do S.patterns[v][s] = (v + s) %% 4 end end
+S.lib.sequencer.set_level = function(v, s, level) S.patterns[v][s] = level end
+function pattern_toggle() S.pattern_playing = not S.pattern_playing end
+rig = {state = function() return S end, status = function() end, stop_all = function() end}
+local function run(text) assert(load(text))() end
+run(%r)
+run(%r)
+run(%r)
+run(%r)
+run(%r)
+run(%r)
+""" % (state, keep, setup, state, put_back, state)
+        code, output = self.run_lua(program)
+        self.assertEqual(code, 0, output)
+        readings = [section1391.parse_state(line) for line in output.splitlines() if line.startswith("rig-state1391 ")]
+        self.assertEqual(len(readings), 3, output)
+        before, during, after = readings
+        self.assertEqual(before["clock_tempo"], "90")
+        self.assertEqual(before["v3_levels"], ",".join(str((3 + s) % 4) for s in range(1, 17)))
+        self.assertEqual(before["playing"], "false")
+        self.assertEqual(len(before), 3 + 7 * 5)
+        self.assertEqual(section1391.state_differences(before, after), [])
+        differences = section1391.state_differences(before, during)
+        self.assertIn("clock_tempo: 90 before, %d after" % section1391.BPM, differences)
+        self.assertIn("playing: false before, true after", differences)
+        self.assertTrue(any(d.startswith("v1_levels: ") for d in differences))
+        self.assertEqual(section1391.state_differences(before, {}), ["%s: %s before, not read after" % (key, before[key])
+                                                                     for key in sorted(before)])
+
     def test_1391_fails_when_the_unpaced_run_s_loss_is_not_repaired_in_time(self):
         wrong = {"voice": 2, "field": "running", "lua": 1, "engine": 0}
         self.assertEqual(judge.gate_1391(self.proof(), self.gated(), self.unpaced(repairs=0))[0], judge.FAILED)
