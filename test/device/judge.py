@@ -2181,6 +2181,44 @@ class ReverbObservations:
                 "; ".join(self.failed + self.pending + self.told))
 
 
+def check_toggle_tails(r, toggles):
+    previous = len(r.pending) + len(r.failed)
+    pair = {}
+    for name in ("released", "reference"):
+        channels = toggles.get(name + "_channels")
+        if not isinstance(channels, list) or len(channels) != 2:
+            r.pending.append("stereo %s tail unread" % name)
+        pair[name] = channels if isinstance(channels, list) else []
+        for n, trace in enumerate(pair[name][:2], 1):
+            trace = trace or {}
+            label = "%s channel %d" % (name, n)
+            level = trace.get("early_db")
+            if (trace.get("seconds") or 0) < 9.5 or level is None or level < LATE_SILENT_DB:
+                r.pending.append(label + " needs a complete sounding take")
+                continue
+            r.check(label + " end level", [trace.get("end_db")], lambda db: db <= level - 40 + TAIL_REBOUND_DB)
+            if trace.get("fall_s") is None or trace.get("tail_s") is None:
+                r.pending.append(label + " decay to -40 dB unread")
+            r.check(label + " cut", [trace.get("cut")], lambda cut: cut is False)
+            after = trace.get("after") or {}
+            r.check(label + " rebound", [after.get("peak_db")], lambda db: db <= -40 + TAIL_REBOUND_DB)
+            if (after.get("seconds") or 0) < TAIL_WATCH_S:
+                r.pending.append(label + " post-crossing watch too short")
+    for n, (actual, control) in enumerate(zip(pair["released"], pair["reference"]), 1):
+        r.check("matched channel %d decay" % n, [(actual or {}).get("tail_s"), (control or {}).get("tail_s")],
+                lambda t,c: c > 0 and c / TAIL_RATIO <= t <= c * TAIL_RATIO)
+    if len(r.pending) + len(r.failed) == previous:
+        r.told.append("stereo decay verified")
+    # A legacy left-channel record can still prove a cut or rebound.
+    for name in ("cut", "control_cut"):
+        if toggles.get(name) is True:
+            r.failed.append(name + " on recorded channel")
+    for name in ("after", "control_after"):
+        peak = (toggles.get(name) or {}).get("peak_db")
+        if peak is not None and peak > -40 + TAIL_REBOUND_DB:
+            r.failed.append(name + " recorded tail rebounded")
+
+
 def reverb_transitions(out):
     """16.3: a bypass and two ordinary PSET reads, followed by ten script toggles."""
     r = ReverbObservations()
@@ -2215,14 +2253,12 @@ def reverb_transitions(out):
             r.told.append("ten %s toggles in %.3f s" % (label, events[-1][0]-events[0][0]))
     r.state("last release", toggles.get("end"), 0, 0)
     r.check("toggle clicks", [toggles.get("clicks")], lambda n: n == 0)
-    r.check("normal final tail", [toggles.get(k) for k in ("tail_s", "control_s", "cut", "control_cut")],
-            lambda tail, control, cut, ccut: not cut and not ccut and control > 0 and
-            control / TAIL_RATIO <= tail <= control * TAIL_RATIO)
-    for side in ("after", "control_after"):
-        trace = toggles.get(side) or {}
-        r.check(side + " tail rebound", [trace.get("peak_db")], lambda level: level <= -40 + TAIL_REBOUND_DB)
-        if trace.get("seconds", 0) < TAIL_WATCH_S:
-            r.pending.append(side + " tail watch too short")
+    check_toggle_tails(r, toggles)
+    console = toggles.get("console") or {}
+    if console.get("complete") is not True or console.get("unexpected_count") is None:
+        r.pending.append("marked maiden output incomplete")
+    if console.get("unexpected_count",0) > 0:
+        r.failed.append("unexpected maiden output during toggles: %s" % console.get("unexpected"))
     r.feedback(out)
     r.pending.append("physical controller toggles and mapped LED feedback unmeasured")
     return r.finish(out)
@@ -2241,6 +2277,10 @@ def reverb_cost(out):
     windows = out.get("windows") or []
     paired, process_ids, graphs = [], set(), []
     for index, case in enumerate(windows):
+        samples = case.get("samples") or []
+        xruns = sum(sample["xruns"] for sample in samples if isinstance(sample.get("xruns"), int) and sample["xruns"] > 0)
+        if xruns:
+            r.failed.append("%d xruns in CPU window %d" % (xruns,index+1))
         state = case.get("frozen")
         if state not in (0, 1):
             r.pending.append("CPU freeze state unread")
@@ -2254,7 +2294,6 @@ def reverb_cost(out):
             else:
                 for name, count in (("strataKarplus", 7), ("strataGrainRing", 7), ("strataVoiceMix", 7), ("strataReverbFDN", 1)):
                     r.check("CPU graph " + name, [tree.get(name, 0)], lambda n: n == count)
-        samples = case.get("samples") or []
         if len(samples) != 20 or any(any(s.get(k) is None for k in ("elapsed", "jack_cpu", "scsynth_cpu", "scsynth_pid", "xruns")) for s in samples):
             r.pending.append("20 paired CPU samples absent in window %d" % (index+1))
             continue
@@ -2262,8 +2301,6 @@ def reverb_cost(out):
                 or not all(i+0.5 <= s["elapsed"] < i+1.5 for i, s in enumerate(samples))):
             r.pending.append("CPU sample timing or process identity changed")
             continue
-        if any(s["xruns"] for s in samples):
-            r.failed.append("audio xrun in CPU window %d" % (index+1))
         process_ids.add(samples[0]["scsynth_pid"])
         paired.append((state, median(s["jack_cpu"] for s in samples), median(s["scsynth_cpu"] for s in samples)))
     if len(process_ids) > 1:
@@ -2324,9 +2361,27 @@ def reverb_standard(out):
     else:
         r.check("unavailable FX freeze row", [out["row"]], lambda row: "--" in row)
         r.told.append("FX row: " + " ".join(out["row"]))
+    levels = out.get("return_db") or {}
+    for name in ("off", "before", "param", "alt"):
+        pair = levels.get(name)
+        if not isinstance(pair, list) or len(pair) != 2:
+            r.pending.append("stereo standard return %s unread" % name)
+            continue
+        for n, level in enumerate(pair):
+            if name == "off":
+                r.check("muted return channel %d" % (n+1), [level], lambda db: db < LATE_SILENT_DB)
+            else:
+                r.check("sounding return %s channel %d" % (name,n+1), [level], lambda db: db >= LATE_SILENT_DB)
+                before = levels.get("before") or []
+                if name != "before" and len(before) == 2:
+                    r.check("matched return %s channel %d" % (name,n+1), [level,before[n]],
+                            lambda db,ref: abs(db-ref) <= SAME_DB)
     r.feedback(out)
     r.pending.append("mapped controller request/returned zero and matched 3.8 sound comparison unmeasured")
-    return r.finish(out)
+    verdict, what = r.finish(out)
+    if verdict == FAILED and "Compute Module 3" not in board:
+        what = "%s: %s" % (UNDER_PROXY, what)
+    return verdict, what
 
 
 LOOP_INSIDE, LOOP_ONSETS = 0.95, 20  # the share of grains that must begin on the region's tone, of at least this many

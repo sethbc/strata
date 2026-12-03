@@ -4483,6 +4483,99 @@ class Section16Remaining(unittest.TestCase):
         out["faults"] = [["sclang", "server failure", "FAILURE IN SERVER /s_new Group [probe saw #1386]"]]
         self.assertEqual(judge.reverb_cost(out)[0], judge.FAILED)
 
+    def test_xruns_survive_incomplete_cpu_samples(self):
+        out = {"tier":"high", "board":"Raspberry Pi 4", "restored":True, "faults":[],
+               "windows":[self.cpu_case(i) for i in (0,1,1,0,0,1)]}
+        out["windows"][1]["samples"][4]["xruns"] = 5
+        del out["windows"][1]["samples"][-1]["jack_cpu"]
+        verdict, what = judge.reverb_cost(out)
+        self.assertEqual(verdict, judge.FAILED)
+        self.assertIn("5 xruns", what)
+        self.assertIn("samples", what)
+
+    def test_zero_or_changed_standard_audio_fails_on_the_measured_board(self):
+        def result(board, audio):
+            out = {"board":board, "tier":"standard", "return_db":audio, "restored":True, "faults":[]}
+            return judge.reverb_standard(out)
+        full = {"off":[-100,-100], "before":[-25,-26], "param":[-25,-26], "alt":[-25,-26]}
+        for board in ("Raspberry Pi Compute Module 3 Plus","Raspberry Pi 4 Model B"):
+            self.assertEqual(result(board, full)[0], judge.NOT_YET)
+            self.assertIn("return", result(board,{})[1])
+            for target in ("before","param","alt"):
+                v, what = result(board, dict(full, **{target:[-25,-100]}))
+                self.assertEqual(v, judge.FAILED)
+                self.assertEqual(what.startswith(judge.UNDER_PROXY), "Pi 4" in board)
+            self.assertEqual(result(board, dict(full,off=[-25,-100]))[0], judge.FAILED)
+
+    def test_standard_records_one_uninterrupted_source_around_both_real_requests(self):
+        from unittest.mock import Mock, patch
+        rig, order = Mock(), []
+        rig.device.lua_value.return_value = '{"selected":["reverb","freeze"],"row":["freeze","--"]}'
+        def audio(_rig,name):
+            order.append(name)
+            return [-25,-25]
+        with patch.object(section16, "start_case_audio"), patch.object(section16, "sets"), \
+                patch.object(section16.time, "sleep"), patch.object(section16, "play") as play, \
+                patch.object(section16, "case_levels", side_effect=audio), \
+                patch.object(section16, "freeze_reading",return_value=self.reading(0)), \
+                patch.object(section16, "feedback_action",side_effect=lambda *_: order.append("request")), \
+                patch.object(section16, "lua_action",side_effect=lambda _,script: order.append("ALT") if "alt_press" in script else None):
+            out = {}
+            section16.measure_standard(rig, "/private", out)
+            play.assert_called_once_with(rig, 1)
+            self.assertEqual(order, ["rs-off","rs-before","request","rs-param","ALT","rs-alt"])
+            self.assertEqual(set(out["return_db"]), {"off","before","param","alt"})
+
+    def test_proxy_failure_uses_results_classifier(self):
+        out = {"tier":"standard", "board":"Raspberry Pi 4 Model B", "param": self.reading(1)}
+        v, what = judge.reverb_standard(out)
+        self.assertEqual(v, judge.FAILED)
+        self.assertTrue(what.startswith(judge.UNDER_PROXY))
+        self.assertFalse(judge.reverb_standard(dict(out,board="Raspberry Pi Compute Module 3"))[1].startswith(judge.UNDER_PROXY))
+
+    def test_marked_console_chatter_and_gaps_are_independent(self):
+        token = "9421ace"
+        lua = ["1 rig16-begin "+token,"1.01 <ok>","1.02 ","3 rig16-end "+token]
+        sc = ["0.9 rig16-watch "+token, "3.1 rig16-done "+token]
+        def observe(matron, sclang):
+            return section16.toggle_console(matron,sclang,token)
+        clean = observe(lua,sc)
+        self.assertTrue(clean["complete"])
+        self.assertEqual(clean["unexpected"], [])
+        for matron,sclang in ((lua[:2]+["2 reverb freeze toggled"]+lua[2:],sc),
+                              (lua,sc[:1]+["2 reverb freeze toggled"]+sc[1:])):
+            observed = observe(matron,sclang)
+            self.assertIn("reverb freeze toggled", str(observed["unexpected"]))
+            out = self.transitions()
+            out["toggles"]["console"] = observed
+            self.assertEqual(judge.reverb_transitions(out)[0], judge.FAILED)
+        for matron,sclang in ((lua[1:],sc),(lua,sc[1:]),(lua[:2]+["2 rig-console: lost connection"]+lua[2:],sc),
+                              (lua,sc[:1]+["2 rig-console: listening to port"]+sc[1:])):
+            self.assertFalse(observe(matron,sclang)["complete"])
+
+    def test_a_stuck_right_return_is_detected_in_stereo_wav_and_legacy_summaries_are_partial(self):
+        import math
+        sr = 2000
+        tone = [0.2*math.sin(2*math.pi*200*i/sr) for i in range(10*sr)]
+        decays = [v * 10 ** (-max(i/sr-3,0) * 2) for i,v in enumerate(tone)]
+        import tempfile
+        def recorded(right):
+            with tempfile.NamedTemporaryFile(suffix=".wav") as take:
+                wm.write_wav(take.name, sr, [decays,right])
+                rate,channels = wm.read_wav(take.name)
+            return section16.stereo_tails(channels,rate)
+        clean, actual = recorded(decays), recorded(tone)
+        self.assertGreater(clean[1]["tail_s"],0)
+        out = self.transitions()
+        out["toggles"].update(released_channels=actual, reference_channels=clean)
+        self.assertEqual(judge.reverb_transitions(out)[0], judge.FAILED)
+        out["toggles"].update(released_channels=clean, reference_channels=actual)
+        self.assertNotIn("stereo decay verified",judge.reverb_transitions(out)[1])
+        out["toggles"].update(released_channels=clean, reference_channels=clean)
+        self.assertIn("stereo decay verified",judge.reverb_transitions(out)[1])
+        del out["toggles"]["released_channels"]
+        self.assertIn("stereo",judge.reverb_transitions(out)[1])
+
     def test_snapshot_checks_transient_state_before_the_pset_writes(self):
         from unittest.mock import Mock, patch
         rig = Mock()
