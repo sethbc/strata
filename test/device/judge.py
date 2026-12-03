@@ -2116,12 +2116,12 @@ def filter_sends(out):
 GATE_EVENTS = ("set load (cuts)", "set load (tide)", "fast source switches", "all seven at once")
 
 
-# The gate's settings each #1391 run must have recorded (docs/notes/lua/engine-gate.md, On a device): its
-# own (ENGINE_GATE: 100 commands a window, the checks on), and opened with the checks off (the lossy burst)
-GATE_WINDOW, OPEN_GATE_WINDOW = 100, 100000
-GATE_SETTINGS = {"window": GATE_WINDOW, "checks": True}
-OPEN_GATE_SETTINGS = {"window": OPEN_GATE_WINDOW, "checks": False}
-UNPACED_SETTINGS = {"window": OPEN_GATE_WINDOW, "checks": True}  # the unpaced run: the checks make the repairs
+# Run-time readbacks for the confirmed bucket (ENGINE_GATE) and the
+# positive controls. The controls open both capacity and refill.
+GATE_WINDOW, GATE_REFILL, OPEN_GATE_WINDOW = 100, 40, 100000
+GATE_SETTINGS = {"window": GATE_WINDOW, "refill": GATE_REFILL, "checks": True}
+OPEN_GATE_SETTINGS = {"window": OPEN_GATE_WINDOW, "refill": OPEN_GATE_WINDOW, "checks": False}
+UNPACED_SETTINGS = dict(OPEN_GATE_SETTINGS, checks=True)
 
 
 def settings_problems(label, settings, wanted):
@@ -2129,8 +2129,11 @@ def settings_problems(label, settings, wanted):
     (none recorded included): [] when they are."""
     if not settings:
         return ["%s's gate settings not recorded" % label]
-    if any(settings.get(key) != value for key, value in wanted.items()):
-        return ["%s ran at the gate's settings %s, not %s" % (label, settings, wanted)]
+    missing = [key for key in wanted if settings.get(key) is None]
+    if missing:
+        return ["%s's gate settings missing %s" % (label, ", ".join(missing))]
+    if any(settings[key] != value for key, value in wanted.items()):
+        return ["%s ran at the gate's settings %s, expected %s" % (label, settings, wanted)]
     return []
 
 
@@ -2153,14 +2156,17 @@ def count_proof(proof):
     paced, unpaced = proof["paced"], proof["unpaced"]
     for name, burst, wanted in (("paced", paced, GATE_SETTINGS), ("unpaced", unpaced, OPEN_GATE_SETTINGS)):
         problems += settings_problems("the %s burst" % name, burst.get("settings"), wanted)
-    counts, name = paced["counts"] or {}, paced["command"]
+    if (any(burst.get(field) is None for burst in (paced, unpaced) for field in ("command", "n", "counts"))
+            or any(unpaced.get(field) is None for field in ("gate_lost", "df20_rise"))):
+        return False, "; ".join(problems + ["the count proof has unread burst measurements"])
+    counts, name = paced["counts"], paced["command"]
     sent = (counts.get("lua_names") or {}).get(name)
     heard = (counts.get("sclang_names") or {}).get(name)
     if not (sent == heard == paced["n"]) or counts_lost(counts) != 0:
         problems.append("a paced burst of %d %s counted %s sent, %s received (%s and %s in all)" % (
             paced["n"], name, sent, heard, counts.get("lua_sent"), counts.get("sclang_received")))
     lost = counts_lost(unpaced["counts"])
-    if not lost:
+    if lost is None or lost <= 0:
         problems.append("the unpaced burst lost %s: the counts were not shown seeing a loss" % lost)
     elif lost != unpaced["gate_lost"] or unpaced["df20_rise"] < lost:
         problems.append("the unpaced burst's loss %d against the gate's counts less the engine's %s and the "
@@ -2172,6 +2178,10 @@ def count_proof(proof):
         text += ("; its %d commands counted exactly rule out a miscount at more than %.1f %% of commands at %.0f %% "
                  "(one burst)" % (paced["n"], ruled_out_rate(paced["n"]) * 100, RULE_OUT_CONFIDENCE * 100))
     return not problems, ("; ".join(problems) + ". " + text) if problems else text
+
+
+def gate_voices_read(mismatches):
+    return mismatches is not None and all(m.get("voice") is not None for m in mismatches)
 
 
 def gate_event_text(event):
@@ -2208,7 +2218,7 @@ def set_load_times(gated, unpaced):
     return "a set load's time: " + "; ".join(parts)
 
 
-def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks=None):
+def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks=None, evidence_commits=None):
     """#1391 on the device: with the counts proven (count_proof, each burst
     at the settings it was to run at), each of GATE_EVENTS with the gate
     at its own settings (GATE_SETTINGS, recorded) loses nothing by the
@@ -2217,24 +2227,26 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
     checks repair them (repairs above 0) and the engine's voices are Lua's
     3 s after; and no trial of `silent` (section1391.silent_voices) leaves
     a voice differing after its settle (those that lost none of their own
-    commands, which the check cannot see, named apart). Told, not judged:
-    the raw loss with the checks off (`raw`, one trial a window, beside the
-    run-to-run spread hook_cost measured), a hit's lateness behind a recall
+    commands are named apart). Told, not judged:
+    the raw loss with the checks off (`raw`, one trial per setting, beside
+    the spread hook_cost measured), a hit's lateness behind a recall
     (`lateness`), the rig's hooks' cost (`hooks`, hook-cost.json) and a set
     load's time against the window opened; every part is told whatever the
-    verdict."""
+    verdict. Saved confirmation evidence must come from one known commit."""
     proved, proof_text = count_proof(proof)
     told = []
     spread, hooked = hook_losses(hooks, False), hook_losses(hooks, True)
     if (raw or {}).get("windows"):
-        told.append("checks off, one trial each window (the switches about %s commands): %s; %s" % (
+        told.append("checks off, one trial each window and refill (the switches about %s commands): %s; %s" % (
             max([e.get("lua_sent") or 0 for row in raw["windows"] for e in row["events"]] or [0]),
-            "; ".join("at %s a window: %s" % (row["window"], ", ".join(
-                "%s %s of %s lost in %.2f s" % (e["event"], counts_lost(e), e.get("lua_sent"), e.get("seconds") or 0)
-                for e in row["events"])) for row in raw["windows"]),
-            ("a run's loss varies run to run, and these are counted with the rig's hooks on, so the spread that "
-             "applies is with them: %d to %d lost by the engine's own count in 7.3's switches over %d runs with "
-             "the hooks (%d to %d without; hook-cost.json), so one trial's figure is no result" % (
+            "; ".join("at %s a window, refill %s: %s" % (row["window"],
+                (row.get("settings") or {}).get("refill", "unrecorded"), ", ".join(
+                    "%s %s of %s lost in %.2f s" % (e["event"], counts_lost(e), e.get("lua_sent"),
+                                                   e.get("seconds") or 0)
+                    for e in row["events"])) for row in raw["windows"]),
+            ("the raw trials include the rig's counting hooks; the separate hook-cost trials measured "
+             "%d to %d lost by the engine's own count in 7.3's switches over %d runs with the hooks "
+             "(%d to %d without; hook-cost.json)" % (
                  min(hooked), max(hooked), len(hooked), min(spread or [0]), max(spread or [0])))
             if hooked else "the run-to-run spread not measured"))
     if lateness:
@@ -2251,54 +2263,82 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
     if unpaced:
         unset += settings_problems("the unpaced run", unpaced.get("settings"), UNPACED_SETTINGS)
     if unset:
-        return NOT_YET, "; ".join(unset) + ": not the run #1391 asks for. " + "; ".join(told)
+        return NOT_YET, "; ".join(unset) + ". " + "; ".join(told)
+    if evidence_commits is not None and len(evidence_commits) == 3:
+        commits = set(evidence_commits.values())
+        if len(commits) != 1 or None in commits:
+            return NOT_YET, "the confirmation needs one recorded device commit: %s. %s" % (
+                ", ".join("%s %s" % (name, value or "unrecorded") for name, value in evidence_commits.items()),
+                "; ".join(told))
     events = {e["event"]: e for e in (gated or {}).get("events", [])}
     missing = [name for name in GATE_EVENTS if name not in events]
     if missing:
         return NOT_YET, "not run with the gate on: %s; %s" % (", ".join(missing), "; ".join(
             gate_event_text(events[name]) for name in GATE_EVENTS if name in events))
-    problems = []
+    problems, pending = [], []
     for name in GATE_EVENTS:
         event = events[name]
-        if counts_lost(event) is None:
-            problems.append("%s: counts unread" % name)
+        if counts_lost(event) is None or not event.get("lua_sent"):
+            pending.append("%s: counts unread" % name)
         elif counts_lost(event):
             problems.append("%s: %d commands lost" % (name, counts_lost(event)))
-        if event.get("repairs"):
+        if event.get("repairs") is None:
+            pending.append("%s: repairs unread" % name)
+        elif event["repairs"]:
             problems.append("%s: %d repairs" % (name, event["repairs"]))
-        if event.get("mismatches"):
-            problems.append("%s: the engine's voices differ from Lua's: %s" % (name, event["mismatches"]))
+        wrong = event.get("mismatches")
+        if not gate_voices_read(wrong):
+            pending.append("%s: voices unread" % name)
+        elif wrong:
+            problems.append("%s: the engine's voices differ from Lua's: %s" % (name, wrong))
     texts = ["with the gate on: " + "; ".join(gate_event_text(events[name]) for name in GATE_EVENTS)]
     sent = sum(events[name].get("lua_sent") or 0 for name in GATE_EVENTS)
-    if not problems:
+    if not problems and not pending:
         texts.append("one trial of each event: %d commands with none lost rule out a loss at more than %.2f %% of "
                      "commands at %.0f %% (commands lost one by one; a loss bunched in one moment is not ruled out "
                      "by one trial)" % (sent, ruled_out_rate(sent) * 100, RULE_OUT_CONFIDENCE * 100))
-    unpaced_lost = unpaced_repairs = 0
-    if unpaced and unpaced.get("events"):
-        unpaced_lost = sum(counts_lost(e) or 0 for e in unpaced["events"])
-        unpaced_repairs = sum(e.get("repairs") or 0 for e in unpaced["events"])
-        unpaced_wrong = [m for e in unpaced["events"] for m in e.get("mismatches_3s") or []]
-        texts.append("unpaced: %d commands lost, %d repairs, %d voices differing 3 s after%s" % (
-            unpaced_lost, unpaced_repairs, len(unpaced_wrong), " %s" % unpaced_wrong if unpaced_wrong else ""))
-        if unpaced_lost and (not unpaced_repairs or unpaced_wrong):
-            problems.append("the checks did not repair the unpaced run's loss in 3 s")
+    events_open = (unpaced or {}).get("events")
+    if not events_open:
+        pending.append("the unpaced run (the repairs) not made")
+    else:
+        unread = [e["event"] for e in events_open if counts_lost(e) is None or not e.get("lua_sent")
+                  or e.get("repairs") is None or not gate_voices_read(e.get("mismatches_3s"))]
+        if unread:
+            pending.append("unpaced: counts, repairs or voices unread for %s" % ", ".join(unread))
+        else:
+            unpaced_lost = sum(counts_lost(e) for e in events_open)
+            unpaced_repairs = sum(e["repairs"] for e in events_open)
+            unpaced_wrong = [m for e in events_open for m in e["mismatches_3s"]]
+            texts.append("unpaced: %d commands lost, %d repairs, %d voices differing 3 s after%s" % (
+                unpaced_lost, unpaced_repairs, len(unpaced_wrong), " %s" % unpaced_wrong if unpaced_wrong else ""))
+            if unpaced_lost <= 0:
+                pending.append("the unpaced run lost nothing, so no repair was shown")
+            elif not unpaced_repairs or unpaced_wrong:
+                problems.append("the checks did not repair the unpaced run's loss in 3 s")
     if silent and silent.get("trials"):
-        differing = [sorted({m["voice"] for m in t["mismatches"]}) for t in silent["trials"]]
+        window = silent.get("window")
+        wanted = dict(GATE_SETTINGS, window=window)
+        if window == OPEN_GATE_WINDOW:
+            wanted = UNPACED_SETTINGS
+        silent_unset = settings_problems("the silent-voice run", silent.get("settings"), wanted)
+        if silent_unset:
+            pending.extend(silent_unset)
+            silent = None
+    if silent and silent.get("trials"):
+        differing = [sorted({m["voice"] for m in t["mismatches"]}) if gate_voices_read(t.get("mismatches"))
+                     else None for t in silent["trials"]]
         texts.append("window %s, all seven at once %d times: voices differing after the settle %s, of them with "
                      "none of their own commands lost %s (the buckets' losses %s, repairs %s)" % (
                          silent["window"], len(differing), differing, [t["unseen"] for t in silent["trials"]],
                          [t["gaps"][:7] for t in silent["trials"]], [t["repairs"] for t in silent["trials"]]))
         for index, (voices, trial) in enumerate(zip(differing, silent["trials"])):
-            if voices:
+            if voices is None:
+                pending.append("trial %d of all seven at once: voices unread" % (index + 1))
+            elif voices:
                 problems.append("trial %d of all seven at once: %s held otherwise by the engine after the settle%s" % (
                     index + 1, ", ".join("voice %d" % v for v in voices),
-                    " (%s lost none of its own commands, which the check cannot see)" % ", ".join(
+                    " (%s lost none of its own commands)" % ", ".join(
                         "voice %d" % v for v in trial["unseen"]) if trial["unseen"] else ""))
-    if problems:
-        return FAILED, "; ".join(problems) + ". " + "; ".join(texts + [proof_text] + told)
-    if not unpaced or not unpaced.get("events"):
-        return NOT_YET, "the unpaced run (the repairs) not made; " + "; ".join(texts)
-    if not unpaced_lost:
-        return NOT_YET, "the unpaced run lost nothing, so no repair was shown; " + "; ".join(texts)
+    if problems or pending:
+        return (FAILED if problems else NOT_YET), "; ".join(problems + pending + texts + [proof_text] + told)
     return PASSED, "; ".join(texts + [proof_text] + told)

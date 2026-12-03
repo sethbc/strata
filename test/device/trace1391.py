@@ -496,15 +496,16 @@ def summary_text(record):
                 [(m["voice"], m["field"]) for m in record["mismatches"]]))
 
 
-def traced_event(rig, event, window, checks):
-    """One event traced at the gate's `window`, its checks on or off: the
+def traced_event(rig, event, window, checks, refill=None):
+    """One event traced at the gate's burst and refill, its checks on or off: the
     capture, the sampler and sclang's trace, then (once the gate drained
     and the capture's SETTLE_S ran out) the engine's state, the node tree
     and both sides' voices. The files are kept; the record is returned."""
     import section1391
     import section17
-    tag = "%s-w%d-%s-%s" % (event, window, "checks" if checks else "nochecks", time.strftime("%H%M%S"))
-    section1391.gate_settings(rig, window=window, checks=checks)
+    settings = section1391.gate_settings(rig, window=window, refill=refill, checks=checks)
+    tag = "%s-w%d-r%d-%s-%s" % (event, settings["window"], settings["refill"],
+                                "checks" if settings["checks"] else "nochecks", time.strftime("%H%M%S"))
     rig.device.sc(SC_ZERO, wait=3, until="rig-trace zero")
     df20, repairs = section17.drops(rig).get("DF20"), section1391.repairs(rig)
     process, names = capture_start(rig, tag, EVENT_SECONDS[event] + SETTLE_S)
@@ -516,7 +517,8 @@ def traced_event(rig, event, window, checks):
     state = rig.device.sc(SC_STATE, wait=5, until="rig-state-end")
     tree = rig.device.sc(SC_TREE, wait=5, until="rig-tree")
     reads = section1391.read_voices(rig)
-    record = {"event": event, "window": window, "checks": checks, "tag": tag, "began": began,
+    record = {"event": event, "settings": settings, "window": settings["window"], "checks": settings["checks"],
+              "tag": tag, "began": began,
               "df20_rise": section17.drops(rig).get("DF20") - df20, "repairs": section1391.repairs(rig) - repairs,
               "state": parse_state(state), "tree": [line for line in tree.splitlines() if line.startswith("rig-tree")],
               "mismatches": section1391.voice_mismatches(reads), "reads": [list(r) for r in reads],
@@ -534,12 +536,12 @@ def with_trace(rig, body):
     found = section1391.gate_settings(rig)
     rig.device.send(os.path.join(os.path.dirname(os.path.abspath(__file__)), SAMPLER),
                     "%s/%s" % (norns.RIG_AUDIO, SAMPLER))
-    rig.device.sc(SC_TRACE_ON, wait=5, until="rig-trace on")
     try:
+        rig.device.sc(SC_TRACE_ON, wait=5, until="rig-trace on")
         return body(found)
     finally:
         try:
-            section1391.gate_settings(rig, window=found["window"], checks=found["checks"])
+            section1391.restore_gate_settings(rig, found)
         finally:
             try:
                 rig.device.sc(SC_TRACE_OFF, wait=5, until="rig-trace off")
@@ -547,17 +549,18 @@ def with_trace(rig, body):
                 rig.device.ssh("rm -f -- %s/%s" % (norns.RIG_AUDIO, SAMPLER))
 
 
-def socket_trace(rig, events="cuts,switches,at_once", windows="100", checks="off"):
-    """Each of `events` traced at each of `windows` (commands a window),
-    the gate's checks off or on: the trace-<tag>.* files and
-    socket-trace.json in 1391/, both consoles beside them."""
+def socket_trace(rig, events="cuts,switches,at_once", windows="100", checks="off", refills=None):
+    """Trace the events at every burst and refill combination, with the
+    checks off or on. With no refill list, keep the running refill.
+    The trace files and socket-trace.json live in 1391/."""
+    import section1391
     out = {"traces": []}
 
     def body(found):
         out["settings_found"] = found
-        for window in [int(w) for w in windows.split(",") if w]:
+        for window, refill in section1391.gate_trials(windows, refills, found["refill"]):
             for event in [e for e in events.split(",") if e]:
-                out["traces"].append(traced_event(rig, event, window, checks == "on"))
+                out["traces"].append(traced_event(rig, event, window, checks == "on", refill))
                 rig.report("rig.stop_all(); rig.status()", "status")
                 time.sleep(2)
         return out

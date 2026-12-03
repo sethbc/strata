@@ -3783,15 +3783,132 @@ class Gate1391(unittest.TestCase):
         self.assertEqual(section1391.voice_mismatches([]), [{"voice": None, "field": "no read", "lua": None,
                                                               "engine": None}])
 
+    def gate_device(self, clamp_refill=False):
+        from unittest.mock import Mock
+
+        # Run the actual matron chunks in Lua behind a stand-in REPL.
+        program = ["""
+local values = {commands_per_window = 85, refill_per_window = 47, checks = true}
+local settings = setmetatable({}, {__index = values, __newindex = function(_, key, value)
+  if %s and key == "refill_per_window" and value == 50 then value = 45 end
+  values[key] = value
+end})
+rig = {state = function() return {lib = {engine_gate = {settings = settings}}} end}
+""" % ("true" if clamp_refill else "false")]
+
+        def lua(chunk, wait, until):
+            if until != "rig-gate":
+                return until
+            program.append(chunk)
+            code, output = self.run_lua("\n".join(program))
+            self.assertEqual(code, 0, output)
+            return output
+
+        rig = Mock()
+        rig.device.lua.side_effect = lua
+        return rig
+
+    def test_the_refill_is_read_back_and_both_cleanups_restore_all_settings_on_failure(self):
+        from unittest.mock import patch
+
+        for scope in (section1391.with_counting, trace1391.with_trace):
+            with self.subTest(scope=scope.__name__):
+                rig = self.gate_device()
+
+                def interrupted(found):
+                    self.assertEqual(found, {"window": 85, "refill": 47, "checks": True})
+                    read = section1391.gate_settings(rig, window=100, refill=30, checks=False)
+                    self.assertEqual(read, {"window": 100, "refill": 30, "checks": False})
+                    raise RuntimeError("the trial failed")
+
+                with patch.object(section1391, "repairs", return_value=0), patch.object(time, "sleep"):
+                    with self.assertRaisesRegex(RuntimeError, "the trial failed"):
+                        scope(rig, interrupted)
+                self.assertEqual(section1391.gate_settings(rig), {"window": 85, "refill": 47, "checks": True})
+
+    def test_the_open_control_sends_6000_commands_in_one_window_on_the_token_bucket(self):
+        from unittest.mock import Mock, patch
+
+        program = """
+local sent, now = 0, 1
+util = {time = function() return now end}
+local S = {constants = dofile("lib/constants.lua"), lib = {clocks = {run = function() return {} end}},
+           register_start = function() end, register_cleanup = function() end}
+local gate = dofile("lib/engine_gate.lua")(S)
+S.lib.engine_gate = gate
+rig = {state = function() return S end}
+engine = {commands = {setMasterDrift = {func = function() sent = sent + 1 end}}}
+gate.install()
+engine.commands.setMasterDrift.func(0) -- initialize the balance at the paced setting
+%s
+now = now + 0.02
+for i = 1, 6000 do engine.commands.setMasterDrift.func(0) end
+print("sent " .. sent .. ", waiting " .. gate.waiting())
+"""
+        rig = Mock()
+        programs = []
+
+        def lua(chunk, wait, until):
+            code, output = self.run_lua(program % chunk)
+            self.assertEqual(code, 0, output)
+            programs.append(output)
+            return output
+
+        rig.device.lua.side_effect = lua
+        with patch.object(time, "sleep"):
+            section1391.gate_settings(rig, window=100000, checks=False)
+        self.assertIn("sent 6001, waiting 0", programs[0])
+
+    def test_raw_loss_varies_refill_at_a_fixed_burst_and_keeps_explicit_window_sweeps(self):
+        from unittest.mock import patch
+
+        rig = self.gate_device()
+        with patch.object(section1391, "events_run", return_value=[]), \
+                patch.object(section1391, "repairs", return_value=0), patch.object(section1391, "judgment"), \
+                patch.object(time, "sleep"):
+            for arguments, values in (((), [(100, 30), (100, 40), (100, 50)]),
+                                      (("100", "30,40,50"), [(100, 30), (100, 40), (100, 50)]),
+                                      (("100,50,25",), [(100, 47), (50, 47), (25, 47)])):
+                with self.subTest(arguments=arguments):
+                    section1391.raw_loss(rig, *arguments)
+                    section, name, out = rig.save_json.call_args.args
+                    self.assertEqual((section, name), ("1391", "raw-loss"))
+                    self.assertEqual([row["settings"] for row in out["windows"]],
+                                     [{"window": window, "refill": refill, "checks": False}
+                                      for window, refill in values])
+
+    def test_socket_trace_records_actual_settings_including_the_open_control(self):
+        from unittest.mock import patch
+
+        for arguments, values in ((("switches", "100", "off", "30,40,50"), [(100, 30), (100, 40), (100, 45)]),
+                                  (("proof", "100000", "off"), [(100000, 100000)]),
+                                  (("switches", "100000,100", "off"), [(100000, 100000), (100, 47)])):
+            rig = self.gate_device(clamp_refill=True)
+            rig.out = "/evidence"
+            rig.device.sc.return_value = ""
+            rig.device.lua_value.return_value = "0"
+            with patch.object(trace1391, "capture_start", return_value=(None, {})), \
+                    patch.object(trace1391, "capture_finish", return_value={}), \
+                    patch.object(trace1391, "sc_dump", return_value="/evidence/trace.txt"), \
+                    patch.object(trace1391, "summary_text", return_value="trace"), \
+                    patch.object(trace1391, "summarize", return_value={}), \
+                    patch.object(trace1391, "run_event"), patch.object(section17, "drops", return_value={"DF20": 0}), \
+                    patch.object(time, "sleep"):
+                trace1391.socket_trace(rig, *arguments)
+            out = rig.save_json.call_args.args[2]
+            self.assertEqual([row["settings"] for row in out["traces"]],
+                             [{"window": window, "refill": refill, "checks": False} for window, refill in values])
+            self.assertEqual(section1391.gate_settings(rig), {"window": 85, "refill": 47, "checks": True})
+
     def proof(self, paced_sc=600, unpaced_sc=3301, gate_lost=2699, df20=2699,
               paced_settings=None, unpaced_settings=None):
         return {"paced": {"command": "setMasterDrift", "n": 600,
-                          "settings": paced_settings or {"window": 100, "checks": True},
+                          "settings": paced_settings or {"window": 100, "refill": 40, "checks": True},
                           "counts": {"lua_sent": 601, "sclang_received": 600 + (paced_sc == 600),
                                      "lua_names": {"setMasterDrift": 600, "checkCommands": 1},
                                      "sclang_names": {"setMasterDrift": paced_sc, "checkCommands": 1}}},
                 "unpaced": {"command": "setMasterDrift", "n": 6000,
-                            "settings": unpaced_settings or {"window": 100000, "checks": False},
+                            "settings": unpaced_settings or {"window": 100000, "refill": 100000, "checks": False},
                             "counts": {"lua_sent": 6000, "sclang_received": unpaced_sc,
                                        "lua_names": {"setMasterDrift": 6000},
                                        "sclang_names": {"setMasterDrift": unpaced_sc}},
@@ -3803,6 +3920,7 @@ class Gate1391(unittest.TestCase):
         self.assertIn("2699", text)
         self.assertFalse(judge.count_proof(self.proof(paced_sc=599))[0])  # a paced burst miscounted
         self.assertFalse(judge.count_proof(self.proof(unpaced_sc=6000, gate_lost=0, df20=0))[0])  # nothing lost: no proof
+        self.assertFalse(judge.count_proof(self.proof(unpaced_sc=6001, gate_lost=-1, df20=0))[0])
         self.assertFalse(judge.count_proof(self.proof(gate_lost=2650))[0])  # the engine's own count disagrees
         self.assertFalse(judge.count_proof(self.proof(df20=10))[0])  # the socket dropped fewer than were lost
         self.assertFalse(judge.count_proof(None)[0])
@@ -3816,10 +3934,10 @@ class Gate1391(unittest.TestCase):
         events = [self.event(name) for name in judge.GATE_EVENTS]
         for name, change in changes.items():
             events = [self.event(e["event"], **change) if e["event"] == name else e for e in events]
-        return {"settings": {"window": 100, "checks": True}, "events": events}
+        return {"settings": {"window": 100, "refill": 40, "checks": True}, "events": events}
 
     def unpaced(self, lost=300, repairs=4, mismatches_3s=()):
-        return {"settings": {"window": 100000, "checks": True},
+        return {"settings": {"window": 100000, "refill": 100000, "checks": True},
                 "events": [dict(self.event("set load (cuts)", lost=lost, repairs=repairs),
                                 mismatches_3s=list(mismatches_3s))]}
 
@@ -3835,7 +3953,8 @@ class Gate1391(unittest.TestCase):
 
     def silent(self, unseen=(), differing=()):
         wrong = [{"voice": v, "field": "running", "lua": 1, "engine": 0} for v in sorted(set(unseen) | set(differing))]
-        return {"window": 100000, "trials": [{"gaps": [0, 0, 0, 20, 30, 40, 50, 0, 0], "repairs": 2,
+        return {"window": 100000, "settings": {"window": 100000, "refill": 100000, "checks": True},
+                "trials": [{"gaps": [0, 0, 0, 20, 30, 40, 50, 0, 0], "repairs": 2,
                                               "mismatches": wrong, "unseen": list(unseen)}]}
 
     def test_1391_fails_on_a_voice_the_check_cannot_see_and_tells_every_part_when_it_fails(self):
@@ -3870,7 +3989,7 @@ class Gate1391(unittest.TestCase):
             self.assertEqual(verdict, judge.NOT_YET, (settings, what))
             self.assertIn("settings", what)
         # the unpaced run with the window opened and the checks on (they make the repairs)
-        for settings in (None, {"window": 100, "checks": True}, {"window": 100000, "checks": False}):
+        for settings in (None, {"window": 100, "refill": 40, "checks": True}, {"window": 100000, "refill": 100000, "checks": False}):
             unpaced = self.unpaced()
             if settings is None:
                 del unpaced["settings"]
@@ -3879,14 +3998,67 @@ class Gate1391(unittest.TestCase):
             verdict, what = judge.gate_1391(self.proof(), self.gated(), unpaced)
             self.assertEqual(verdict, judge.NOT_YET, (settings, what))
             self.assertIn("the unpaced run", what)
-        for change in ({"paced_settings": {"window": 100000, "checks": True}},
-                       {"unpaced_settings": {"window": 100000, "checks": True}}):
+        for change in ({"paced_settings": {"window": 100000, "refill": 100000, "checks": True}},
+                       {"unpaced_settings": {"window": 100000, "refill": 100000, "checks": True}}):
             self.assertFalse(judge.count_proof(self.proof(**change))[0], change)
         bare = self.proof()
         del bare["paced"]["settings"]
         ok, text = judge.count_proof(bare)
         self.assertFalse(ok)
         self.assertIn("settings not recorded", text)
+
+    def test_a_missing_or_wrong_refill_withholds_the_new_gate_verdict(self):
+        for target, refills in (("gated", (None, 30, 50)), ("paced", (None, 50)),
+                                ("lossy", (None, 40)), ("unpaced", (None, 40))):
+            for refill in refills:
+                with self.subTest(target=target, refill=refill):
+                    proof, gated, unpaced = self.proof(), self.gated(), self.unpaced()
+                    settings = {"gated": gated, "paced": proof["paced"], "lossy": proof["unpaced"],
+                                "unpaced": unpaced}[target]["settings"]
+                    if refill is None:
+                        del settings["refill"]
+                    else:
+                        settings["refill"] = refill
+                    verdict, what = judge.gate_1391(proof, gated, unpaced)
+                    self.assertEqual(verdict, judge.NOT_YET, what)
+                    self.assertIn("refill", what)
+
+    def test_missing_event_measurements_withhold_the_new_gate_verdict(self):
+        for target, field in (("gated", "repairs"), ("gated", "mismatches"), ("gated", "sclang_received"),
+                              ("unpaced", "mismatches_3s"), ("unpaced", "repairs")):
+            with self.subTest(target=target, field=field):
+                gated, unpaced = self.gated(), self.unpaced()
+                del (gated if target == "gated" else unpaced)["events"][0][field]
+                self.assertEqual(judge.gate_1391(self.proof(), gated, unpaced)[0], judge.NOT_YET)
+
+    def test_an_unread_silent_voice_trial_cannot_confirm_or_fail_the_gate(self):
+        silent = self.silent()
+        silent["trials"][0]["mismatches"] = section1391.voice_mismatches([])
+        verdict, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced(), silent=silent)
+        self.assertEqual(verdict, judge.NOT_YET, what)
+
+    def test_1391_does_not_confirm_a_new_gate_on_evidence_from_another_commit(self):
+        import rig as rigmod
+
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("device.invalid", folder)
+            old, new = {"commit": "78f4c3a5", "date": "2026-12-02 01:00"}, {
+                "commit": "10e05e08", "date": "2026-12-03 02:00"}
+            rig.save_json("1391", "count-proof", self.proof(), run=old)
+            rig.save_json("1391", "gated", self.gated(), run=new)
+            rig.save_json("1391", "unpaced", self.unpaced(), run=new)
+            section1391.judgment(rig)
+            verdict = rig.read_json("verdicts.json", {})["#1391"]
+            self.assertEqual(verdict["verdict"], judge.NOT_YET, verdict["what"])
+            self.assertEqual(verdict["commit"], "10e05e08, 78f4c3a5")
+            rig.save_json("1391", "count-proof", self.proof(), run=new)
+            rig.save_json("1391", "silent-voices", self.silent(differing=[2]), run=old)
+            section1391.judgment(rig)
+            verdict = rig.read_json("verdicts.json", {})["#1391"]
+            self.assertEqual(verdict["verdict"], judge.PASSED, verdict["what"])
+            self.assertEqual(verdict["commit"], "10e05e08")
+            runs = rig.read_json("runs.json", {})
+            self.assertEqual([v["commit"] for k, v in runs.items() if k.startswith("1391/count-proof-")], ["78f4c3a5"])
 
     def hooks(self):
         runs = []
@@ -3928,8 +4100,8 @@ class Gate1391(unittest.TestCase):
                            for w, lost in ((100, 54), (50, 0), (25, 0))]}
         _, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced(), raw=raw, hooks=self.hooks())
         self.assertIn("one trial each window", what)
-        # raw_loss runs with the counting hooks on: the spread that applies is hook_cost's with them
-        self.assertIn("counted with the rig's hooks on, so the spread that applies is with them: 0 to 34", what)
+        self.assertIn("at 100 a window, refill unrecorded", what)  # old evidence has no refill
+        self.assertIn("separate hook-cost trials measured 0 to 34", what)
         self.assertIn("0 to 43 without", what)
         _, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced(), raw=raw)
         self.assertIn("one trial each window", what)
@@ -3997,7 +4169,7 @@ class Gate1391(unittest.TestCase):
             self.skipTest("no lua on PATH")
         import subprocess
         done = subprocess.run([lua, "-"], input=program.encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              timeout=30)
+                              cwd=os.path.join(HERE, "..", ".."), timeout=30)
         return done.returncode, done.stdout.decode()
 
     def test_the_lateness_step_keeps_everything_it_sets(self):

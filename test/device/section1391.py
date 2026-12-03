@@ -2,7 +2,7 @@
 engine command, counts it and repairs a loss. These steps check it on a
 norns: the rig's own in-band counts proven under the gate first
 (count_proof), then the set loads and source switches with the gate on
-(gated), the raw loss with its checks off at several windows (raw_loss),
+(gated), the raw loss with its checks off at several refills (raw_loss),
 the repairs with the window opened (unpaced) and a step's hit behind a
 seven-voice recall (recall_lateness). Each step is a function of a Rig
 (rig.py), registered in sections.STEPS. See
@@ -41,9 +41,8 @@ def bucket_gaps(before, after):
 
 def unseen_voices(gaps, mismatches):
     """The voices (1-7) the engine holds otherwise than Lua although none
-    of their own commands was lost: the check, which compares counts,
-    cannot see them."""
-    return sorted({m["voice"] for m in mismatches if not gaps[m["voice"] - 1]})
+    of their own commands was lost. Counts alone miss these differences."""
+    return sorted({m["voice"] for m in mismatches if m["voice"] is not None and not gaps[m["voice"] - 1]})
 
 
 def hit_lateness(times, mark, period, baseline_s=BASELINE_S, after_s=AFTER_S, early_s=EARLY_S):
@@ -114,25 +113,55 @@ SC_VOICES = ('var e = Crone.engine; postln("rig-voices-sc " ++ (0..%d).collect({
              'e.synths[e.voiceKey(v)].notNil.binaryValue].join(",") }).join(" "))' % (VOICES - 1))
 SETTLE_S = 8.0  # as section17's: the check (1 s after) answered and any repair sent
 REPAIR_S = 3.0  # "the engine's voices equal to Lua's 3 s after" (the issue's last comment)
-UNPACED_WINDOW = 100000  # commands a window: no pacing in practice
+UNPACED_WINDOW = judge.OPEN_GATE_WINDOW  # bucket capacity and refill for the open controls
+GATE_WINDOW_S = 0.02  # ENGINE_GATE.window_seconds
 SOURCES_AT_ONCE = (2, 12, 1)  # all seven voices' source in one chunk, each in turn (buffer 1, voice 2's ring, synth)
-WINDOWS = "100,50,25"
+REFILLS = "30,40,50"
 
 
-def gate_settings(rig, window=None, checks=None):
-    """The gate's run-time settings (docs/notes/lua/engine-gate.md, On a
-    device) set, when given, and read back: {window, checks}."""
-    text = ""
+def gate_settings(rig, window=None, checks=None, refill=None):
+    """Apply the supplied settings and read back the burst, refill and
+    checks. The legacy open-window argument opens both bucket limits."""
+    if window == UNPACED_WINDOW and refill is None:
+        refill = UNPACED_WINDOW
+    text = ('local settings = %s.settings; assert(type(settings.refill_per_window) == "number", '
+            '"gate refill unavailable"); ' % GATE)
     if window is not None:
-        text += "%s.settings.commands_per_window = %d; " % (GATE, int(window))
+        text += "settings.commands_per_window = %d; " % int(window)
+    if refill is not None:
+        text += "settings.refill_per_window = %d; " % int(refill)
     if checks is not None:
-        text += "%s.settings.checks = %s; " % (GATE, "true" if checks else "false")
-    reply = rig.device.lua(text + 'print("rig-gate " .. %s.settings.commands_per_window .. " " .. tostring(%s.settings.'
-                           'checks))' % (GATE, GATE), wait=3, until="rig-gate")
-    found = re.findall(r"rig-gate (\d+) (\w+)", reply)
+        text += "settings.checks = %s; " % ("true" if checks else "false")
+    reply = rig.device.lua(text + 'print("rig-gate " .. settings.commands_per_window .. " " .. '
+                           'settings.refill_per_window .. " " .. tostring(settings.checks))',
+                           wait=3, until="rig-gate")
+    found = re.findall(r"^rig-gate (\d+) (\d+) (true|false)\s*$", reply, re.M)
     if not found:
-        raise norns.RigError("no rig-gate line: %r" % reply[-200:])
-    return {"window": int(found[-1][0]), "checks": found[-1][1] == "true"}
+        raise norns.RigError("no rig-gate line with burst, refill and checks: %r" % reply[-200:])
+    window_found, refill_found, checks_found = found[-1]
+    if window == refill == UNPACED_WINDOW:
+        # A larger capacity alone leaves the old token balance in place.
+        # The next window replenishes it before the control sends its burst.
+        time.sleep(GATE_WINDOW_S)
+    return {"window": int(window_found), "refill": int(refill_found), "checks": checks_found == "true"}
+
+
+def restore_gate_settings(rig, found):
+    restored = gate_settings(rig, **found)
+    if restored != found:
+        raise norns.RigError("gate settings after put-back: %s, expected %s" % (restored, found))
+
+
+def gate_trials(windows, refills, found_refill):
+    """Requested burst/refill pairs. An omitted refill uses the one found
+    before the sweep, except for the legacy open-window argument."""
+    bursts = [int(value) for value in windows.split(",") if value]
+    rates = [int(value) for value in refills.split(",") if value] if refills else []
+    if not bursts or any(window <= 0 for window in bursts) or any(rate <= 0 for rate in rates):
+        raise norns.RigError("give positive gate burst and refill settings")
+    if not rates:
+        return [(window, UNPACED_WINDOW if window == UNPACED_WINDOW else found_refill) for window in bursts]
+    return [(window, refill) for window in bursts for refill in rates]
 
 
 def repairs(rig):
@@ -235,13 +264,13 @@ def with_counting(rig, body):
     gate's settings put back as found after, whatever happens."""
     import section17
     found = gate_settings(rig)
-    rig.device.lua(section17.LUA_COUNT_ON, wait=2, until="rig-count on")
-    rig.device.sc(section17.SC_COUNT_ON, wait=3, until="rig-count on")
     try:
+        rig.device.lua(section17.LUA_COUNT_ON, wait=2, until="rig-count on")
+        rig.device.sc(section17.SC_COUNT_ON, wait=3, until="rig-count on")
         return body(found)
     finally:
         try:
-            gate_settings(rig, window=found["window"], checks=found["checks"])
+            restore_gate_settings(rig, found)
             # a loss with the checks off is repaired at the next check (one
             # counted command starts one): here, not in the next step's events
             before = repairs(rig)
@@ -317,15 +346,18 @@ def gated(rig, events=",".join(judge.GATE_EVENTS)):
     return judgment(rig)
 
 
-def raw_loss(rig, windows=WINDOWS):
-    """The raw loss with the gate's checks off at each window size: the
-    cuts load and the 70 switches, each counted and timed."""
+def raw_loss(rig, windows=None, refills=None):
+    """The cuts load and the 70 switches counted with checks off. By
+    default, sweep refills at a fixed burst. A burst list alone still
+    sweeps that list at the device's existing refill."""
+    if windows is None:
+        windows, refills = str(judge.GATE_WINDOW), REFILLS if refills is None else refills
     out = {"windows": []}
 
     def body(found):
-        for window in [int(w) for w in windows.split(",") if w]:
-            settings = gate_settings(rig, window=window, checks=False)
-            out["windows"].append({"window": window, "settings": settings,
+        for window, refill in gate_trials(windows, refills, found["refill"]):
+            settings = gate_settings(rig, window=window, refill=refill, checks=False)
+            out["windows"].append({"window": settings["window"], "settings": settings,
                                    "events": events_run(rig, ["set load (cuts)", "fast source switches"])})
         return out
     with_counting(rig, body)
@@ -625,7 +657,7 @@ def bucket_counts(rig):
 
 
 def silent_voices(rig, trials="5", window=str(UNPACED_WINDOW)):
-    """#1391: what the check cannot see. `trials` times, with the checks
+    """Probe silent voices after `trials` source switches, with the checks
     on and the gate's window at `window` (the window opened by default):
     every voice stopped, then all_at_once, the queue drained, SETTLE_S;
     then each bucket's commands the gate counted less those the engine
@@ -634,7 +666,7 @@ def silent_voices(rig, trials="5", window=str(UNPACED_WINDOW)):
     out = {"window": int(window), "trials": []}
 
     def body(found):
-        gate_settings(rig, window=int(window), checks=True)
+        out["settings"] = gate_settings(rig, window=int(window), checks=True)
         for _ in range(int(trials)):
             rig.report("rig.stop_all(); rig.status()", "status")
             time.sleep(1)
@@ -657,12 +689,25 @@ def silent_voices(rig, trials="5", window=str(UNPACED_WINDOW)):
 
 
 def judgment(rig):
-    """#1391's row from this section's files (judge.gate_1391)."""
-    def read(name):
-        return rig.read_json(os.path.join(SECTION, name + ".json"), None)
-    files = ["%s/%s.json" % (SECTION, name) for name in ("count-proof", "gated", "unpaced", "raw-loss", "lateness",
-                                                         "silent-voices", "hook-cost") if read(name) is not None]
-    verdict, what = judge.gate_1391(read("count-proof"), read("gated"), read("unpaced"), raw=read("raw-loss"),
-                                    lateness=read("lateness"), silent=read("silent-voices"), hooks=read("hook-cost"))
-    rig.verdict("#1391", verdict, what, evidence=", ".join(files))
+    """#1391's row from the saved files and their device commits."""
+    core = ("count-proof", "gated", "unpaced")
+    diagnostic = ("raw-loss", "lateness", "silent-voices", "hook-cost")
+    paths = {name: os.path.join(SECTION, name + ".json") for name in core + diagnostic}
+    data = {name: rig.read_json(path, None) for name, path in paths.items()}
+    commits = {name: rig.run_of(paths[name])["commit"] for name in core if data[name] is not None}
+    judged_from = [paths[name] for name in commits]
+    silent = data["silent-voices"]
+    if silent is not None:
+        silent_commit = rig.run_of(paths["silent-voices"])["commit"]
+        if silent_commit and set(commits.values()) == {silent_commit}:
+            judged_from.append(paths["silent-voices"])
+        else:
+            silent = None
+    verdict, what = judge.gate_1391(data["count-proof"], data["gated"], data["unpaced"], raw=data["raw-loss"],
+                                    lateness=data["lateness"], silent=silent, hooks=data["hook-cost"],
+                                    evidence_commits=commits)
+    if silent is None and data["silent-voices"] is not None:
+        what += ". The silent-voice trials lack a matching commit."
+    files = [path for name, path in paths.items() if data[name] is not None]
+    rig.verdict("#1391", verdict, what, evidence=", ".join(files), judged_from=judged_from)
     return 0
