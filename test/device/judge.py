@@ -308,7 +308,7 @@ def set_shown_loaded(key, loaded, ends_on, first_scene_name):
     name = (ends_on or {}).get("name")
     if not first_scene_name:
         unmeasured.append("its own first scene's name not read")
-    elif name != first_scene_name:
+    elif re.sub(r"\s", "_", name or "") != re.sub(r"\s", "_", first_scene_name):  # the report writes a space as "_"
         problems.append("ended on scene %r, not its first scene %r" % (name, first_scene_name))
     return problems, unmeasured
 

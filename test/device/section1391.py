@@ -408,6 +408,43 @@ def lateness_keep():
                             ", ".join('"%s"' % k for k in LATENESS_VOICE_KEYS), VOICES, LATENESS_STEPS)
 
 
+# One reading of everything the step changes, as one line: the globals,
+# whether the patterns play, each voice's kept params and its steps' levels
+# (key=value, the levels joined by commas); read before the keep and after
+# the put-back, so the evidence shows the script put back as found
+LATENESS_STATE = ('local S, parts = rig.state(), {}; for _, id in ipairs({%s}) do '
+                  'parts[#parts + 1] = id .. "=" .. tostring(params:get(id)) end; '
+                  'parts[#parts + 1] = "playing=" .. tostring(S.pattern_playing and true or false); '
+                  'for v = 1, %d do for _, key in ipairs({%s}) do local id = "v" .. v .. "_" .. key; '
+                  'parts[#parts + 1] = id .. "=" .. tostring(params:get(id)) end; local levels = {}; '
+                  'for s = 1, %d do levels[s] = tostring(S.patterns[v][s]) end; '
+                  'parts[#parts + 1] = "v" .. v .. "_levels=" .. table.concat(levels, ",") end; '
+                  'print("rig-state1391 " .. table.concat(parts, " "))')
+
+
+def lateness_state():
+    """LATENESS_STATE's chunk for this script's globals, voices and steps."""
+    return LATENESS_STATE % (", ".join('"%s"' % g for g in LATENESS_GLOBALS), VOICES,
+                             ", ".join('"%s"' % k for k in LATENESS_VOICE_KEYS), LATENESS_STEPS)
+
+
+def parse_state(line):
+    """A rig-state1391 line as {key: value text}."""
+    return dict(part.split("=", 1) for part in line.split("rig-state1391 ", 1)[1].split() if "=" in part)
+
+
+def state_differences(before, after):
+    """Each key whose value after differs from before, named with both."""
+    return ["%s: %s before, %s after" % (key, before[key], after[key] if key in after else "not read")
+            for key in sorted(before) if after.get(key) != before[key]]
+
+
+def read_state(rig):
+    found = [line for line in rig.device.lua(lateness_state(), wait=5, until="rig-state1391").splitlines()
+             if line.startswith("rig-state1391 ")]
+    return parse_state(found[-1]) if found else {}
+
+
 # a burst sent at a phase of the step period (a sync to the division,
 # then a sleep): the sequencer's steps keep their own anchor, so no sync
 # lands a burst just before a step, and the bursts' phases cover the period
@@ -436,6 +473,10 @@ def recall_lateness(rig, bursts="8"):
     out = {"bpm": BPM, "period_s": period, "bursts": []}
 
     def body(found):
+        # a killed run's leftover put back first (nothing without one), then the script as found read, to be
+        # compared with its reading after this run's own put-back
+        rig.device.lua(LATENESS_PUT_BACK, wait=10, until="rig-put1391")
+        before = read_state(rig)
         rig.device.lua(lateness_keep(), wait=5, until="rig-kept1391")
         try:
             rig.device.sc(SC_HITS_ON, wait=3, until="rig-hits on")
@@ -454,8 +495,12 @@ def recall_lateness(rig, bursts="8"):
                     rig.report(LATENESS_STOP, "status")
         finally:
             # the script as found: tempo, the scene sequencer, each voice's source, length, division and swing,
-            # every step's level, the patterns playing or not (restore not yet run on a device)
+            # every step's level, the patterns playing or not; then read again against the reading before
             rig.device.lua(LATENESS_PUT_BACK, wait=10, until="rig-put1391")
+            after = read_state(rig)
+            out["put_back"] = {"before": before, "after": after, "differences": state_differences(before, after)}
+            rig.log("#1391 lateness put-back: %s" % ("; ".join(out["put_back"]["differences"]) or
+                                                     "the script as found (%d values)" % len(before)))
         marks = [t for name, t in hits if name == "mark"]
         times = [t for name, t in hits if name != "mark"]
         out["bursts"] = [dict(hit_lateness(times, mark, period) or {"grid": None}, mark=mark,
