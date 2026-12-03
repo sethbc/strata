@@ -3542,11 +3542,68 @@ class EngineProbe(unittest.TestCase):
 
 
 class Connection(unittest.TestCase):
+    def device_with_line_reader(self):
+        # Matron tries each CR/LF-delimited line as an expression first, even
+        # while it holds an incomplete statement (input.cc and lua_eval.cc).
+        import subprocess
+        device = norns.Device("example.invalid")
+        def submit(port, language, wire, wait, until):
+            for line in wire.replace("\r", "\n").split("\n"):
+                self.assertLess(len(line.encode()), 4096)
+            reader = """
+local pending = ""
+for line in io.lines() do
+  local f = load("return "..line..";")
+  if not f then
+    local source = pending..line
+    local err
+    f,err = load(source)
+    if not f and err:match("<eof>$") then pending=source.."\\n" else pending="" end
+  end
+  if f then local ok,v=pcall(f); if not ok then print(v) end end
+end"""
+            return subprocess.run(["lua", "-e", reader], input=wire.replace("\r","\n")+"\n",
+                                  text=True, capture_output=True, check=True, timeout=10).stdout
+        device.repl = submit
+        return device
+
+    def test_matron_keeps_the_restore_action_in_one_lexical_scope(self):
+        from types import SimpleNamespace
+        device = self.device_with_line_reader()
+        setup = """local s={scene_file={}, locked={}, lib={data_files={},voice_presets={}}}
+local voices={}; for i=1,7 do voices[i]={locked=i==7} end
+s.lib.data_files.read=function(path) assert(path=="/private/state.data")
+  return {page="FX",fx_row=4,scene=0,voices=voices} end
+local names,draws=0,0
+s.lib.voice_presets.restore_name=function() names=names+1 end
+rig={state=function() return s end,goto_page=function(page) assert(page=="FX") end}
+redraw=function() assert(s.current_scene==0 and s.fx_row==4 and s.locked[7]); draws=draws+1 end
+local folder="/private"
+"""
+        section16.lua_action(SimpleNamespace(device=device), setup + section16.CASE_META_RESTORE +
+                             "assert(names==7 and draws==1);")
+
+    def test_matron_keeps_long_sources_comments_literal_bytes_and_errors(self):
+        device = self.device_with_line_reader()
+        for count in (1, 3000):
+            payload = '☃"\\9' * count
+            expression = '(function() -- a line comment\r\nlocal value=[=[' + payload + '\nline]=]\nreturn #value end)()'
+            self.assertEqual(device.lua_value(expression), str(len(payload.encode())+5))
+        with self.assertRaises(norns.RigError):
+            device.lua_value('(function()\nerror("restore refused")\nreturn true end)()')
+
+    def test_a_failed_driver_load_never_prints_its_completion(self):
+        device = self.device_with_line_reader()
+        with tempfile.NamedTemporaryFile("w", suffix=".lua") as handle:
+            handle.write('error("broken driver")\n'); handle.flush()
+            with self.assertRaisesRegex(norns.RigError, "broken driver"):
+                device.lua_file(handle.name)
+
     def test_a_lua_file_ends_on_its_own_last_line_never_on_the_wait(self):
         import norns
         sent = []
         device = norns.Device("example.invalid")
-        device.repl = lambda port, language, text, wait, until: sent.append((text, wait, until)) or ""
+        device.repl = lambda port, language, text, wait, until: sent.append((text, wait, until)) or until + "\n"
         with tempfile.NamedTemporaryFile("w", suffix=".lua", delete=False) as handle:
             handle.write("return {}\n")
         try:
@@ -6055,13 +6112,25 @@ class Section16Remaining(unittest.TestCase):
         rig.device.ssh.return_value = "/private"
         def reject_active_recording(_rig, body):
             if "S.lib.record.state" in body and "S.lib.notes.slots" in body:
+                self.assertLess(body.index("S.lib.record.state"), body.index("params:write"))
                 raise RuntimeError("in-flight capture")
         with patch.object(section16, "case_files"), patch.object(section16, "remove_case_files"), \
-                patch.object(section16, "lua_action", side_effect=reject_active_recording), \
-                patch.object(section16, "write_case_pset") as write:
+                patch.object(section16, "lua_action", side_effect=reject_active_recording):
             with self.assertRaisesRegex(RuntimeError, "in-flight capture"):
                 section16.save_case_state(rig)
-            write.assert_not_called()
+
+    def test_drift_cannot_tick_between_snapshot_and_pset_or_between_restore_and_readback(self):
+        from unittest.mock import Mock, patch
+        rig = Mock()
+        rig.device.ssh.return_value = "/private"
+        actions = []
+        with patch.object(section16, "lua_action", side_effect=lambda _,body: actions.append(body)), \
+                patch.object(section16, "case_files"), patch.object(time, "sleep"):
+            section16.save_case_state(rig)
+            self.assertTrue(any('write(folder.."/state.data",m)' in a and 'params:write' in a for a in actions))
+            actions.clear()
+            section16.restore_case_state(rig, "/private")
+            self.assertTrue(any('params:read' in a and 'params:write' in a and 'script state changed' in a for a in actions))
 
     def test_partial_restoration_keeps_the_disk_backup_independent(self):
         from unittest.mock import patch
