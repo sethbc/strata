@@ -434,6 +434,8 @@ var checkMemoryScratch = {
     };
     var modeOf = { arg path; ("stat -c %a " ++ path.shellQuote).unixCmdGetStdOut.stripWhiteSpace };
     var root = "/dev/shm" +/+ (scratchRoot.withoutTrailingSlash.basename ++ "-shm"), planted, target;
+    // past any pid_max (4194304 at most): never a live process
+    var deadPid = 999999999;
     var restart = { arg engineToStart, memoryRoot;
         engineToStart.areaState[\files][\memoryRoot] = memoryRoot;
         engineToStart.startMemoryScratch;
@@ -513,7 +515,8 @@ var checkMemoryScratch = {
         check.(h.awaitLoad(0, other) and: { other.bufferFrames[0] == 4410 } and: { reads.size == 2 }
             and: { reads.every({ arg each; each.beginsWith(other.scratchDir) }) } and: { snapshotFilesOf.(other).isEmpty },
             "buffers: with no memory folder a load stages in the scratch folder and leaves nothing (#1404; reads %)".format(reads));
-        planted = ["strata-load-1-2.0-1-L.part", "strata-load-1-2.0-2-L.part"].collect({ arg name; other.scratchDir +/+ name });
+        // (a pid no process can have, past pid_max: an ended engine's)
+        planted = ["strata-load-%-2.0-1-L.part".format(deadPid), "strata-load-%-2.0-2-L.part".format(deadPid)].collect({ arg name; other.scratchDir +/+ name });
         planted.do({ arg path; File.use(path, "w", { arg f; f.write("snapshot") }) });
         ("touch -t 202001010000 " ++ planted[0].shellQuote).systemCmd;
         other.deleteStaleParts;
@@ -540,15 +543,23 @@ var checkMemoryScratch = {
         check.((folder == (target ++ "/")) and: { modeOf.(target) == "700" },
             "buffers: a folder of this user's at the name is used, made mode 700 (#1404; %, mode %)".format(folder, modeOf.(target)));
         h.notMeasured("buffers: a folder another user owns at the memory folder's name is refused (#1404): making one needs another user");
-        // the stale sweep in the memory folder: Strata's old files only
-        planted = ["strata-load-1-2.0-1-L.part", "strata-buf9-1-1-1-L.wav", "strata-load-1-2.0-2-L.part", "notes.part", "notes.txt"].collect({ arg name; target +/+ name });
+        // the stale sweep in the memory folder: Strata's old files of ended
+        // engines only. Another live engine's (pid 1 stands in: a live
+        // process not this one) are left however old: two engine checks on
+        // one machine share the folder, and a 300 s save outlives the age
+        planted = ["strata-load-%-2.0-1-L.part".format(deadPid), "strata-buf9-%-1-1-1-L.wav".format(deadPid),
+            "strata-load-%-2.0-2-L.part".format(deadPid), "notes.part", "notes.txt",
+            "strata-load-1-2.0-3-L.part", "strata-buf9-1-1-1-1-L.wav", "strata-room-1-1-1.part"].collect({ arg name; target +/+ name });
         planted.do({ arg path; File.use(path, "w", { arg f; f.write("stale") }) });
-        ("touch -t 202001010000 " ++ [0, 1, 3, 4].collect({ arg i; planted[i].shellQuote }).join(" ")).systemCmd;
+        ("touch -t 202001010000 " ++ [0, 1, 3, 4, 5, 6, 7].collect({ arg i; planted[i].shellQuote }).join(" ")).systemCmd;
         other.deleteStaleParts;
         check.(File.exists(planted[0]).not and: { File.exists(planted[1]).not } and: { File.exists(planted[2]) }
             and: { File.exists(planted[3]) } and: { File.exists(planted[4]) },
             "buffers: the stale sweep deletes Strata's old snapshots and float files in the memory folder and nothing else (#1404; left %)".format(
                 planted.select({ arg each; File.exists(each) }).collect(_.basename)));
+        check.(planted.copyRange(5, 7).every({ arg each; File.exists(each) }),
+            "buffers: the stale sweep leaves another live engine's old snapshot, float file and room file alone (#1404; left %)".format(
+                planted.copyRange(5, 7).select({ arg each; File.exists(each) }).collect(_.basename)));
         planted.do({ arg path; File.delete(path) });
         h.freeEngine(other);
         File.delete(target); File.delete(root); File.delete(scratchRoot +/+ "elsewhere");

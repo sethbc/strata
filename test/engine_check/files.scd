@@ -35,9 +35,12 @@ var savesSent = { arg index; engine.tryPerform(\bufferSaves) !? { arg saves; sav
 // temp dir and in the memory folder (#1404: they are staged there while it
 // has room). Checks compare sets taken before and after their own writes, so
 // files a killed earlier run left behind never count.
+// Only this sclang's (the pid in the name): the memory folder is shared by
+// every engine check of this user on the machine.
 var tempFloatFiles = {
     ([Platform.defaultTempDir] ++ (engine.memoryScratchFolder !? { arg dir; [dir] } ? [])).collect({ arg dir;
-        PathName(dir).files.select({ arg each; each.fileName.beginsWith("strata-buf") }).collect(_.fullPath)
+        PathName(dir).files.select({ arg each; ("^strata-buf[0-9]+-" ++ thisProcess.pid ++ "-").matchRegexp(each.fileName) })
+            .collect(_.fullPath)
     }).flatten.asSet
 };
 // A pattern's matches in the system temp dir and the memory folder (#1404)
@@ -1036,7 +1039,7 @@ checkLongSave.value;
         } { e.buffersR[0] = right };
         h.awaitSync;
         waitFor.({ saveReportsAfter.(n).notEmpty });
-        probe = "strata-buf1-" ++ e.instanceTag ++ "-*-" ++ e.areaState[\files][\wavTag] ++ "-L.wav";
+        probe = "strata-buf1-" ++ thisProcess.pid ++ "-" ++ e.instanceTag ++ "-*-" ++ e.areaState[\files][\wavTag] ++ "-L.wav";
         left = tempMatches.(e, probe);
         check.(generation.notNil and: { left.isEmpty } and: { saveReportsAfter.(n) == [[0, save, true]] }
             and: { File.exists(target).not }, "files: a second send throwing drains the accepted first write before releasing its preparation (left %)".format(left));
@@ -1065,7 +1068,7 @@ checkLongSave.value;
             protect { h.commandTo(e, \saveBuffer, 0, dir +/+ "free-during-send.wav", 0, 1) } { e.buffersR[0] = right };
             h.freeEngine(e);
             h.teardownSync("free engine during a save's preparation");
-            probe = "strata-buf1-" ++ e.instanceTag ++ "-*-" ++ e.areaState[\files][\wavTag] ++ "-L.wav";
+            probe = "strata-buf1-" ++ thisProcess.pid ++ "-" ++ e.instanceTag ++ "-*-" ++ e.areaState[\files][\wavTag] ++ "-L.wav";
             check.(waitFor.({ tempMatches.(e, probe).isEmpty }) and: { saveReportsAfter.(n).isEmpty },
                 "files: free drains a partially sent preparation without a retired result or float file");
             // The shell's exit action also waits for its child's output
@@ -1169,7 +1172,7 @@ checkLongSave.value;
         source = File.readAllString(path ++ ".barrier/source").stripWhiteSpace;
         ack = delayed.peaksAckPath(source);
         token = source.drop(-5).basename.split($.).last;
-        temp = Platform.defaultTempDir +/+ ("strata-buf1-" ++ token ++ "-L.wav");
+        temp = Platform.defaultTempDir +/+ ("strata-buf1-" ++ thisProcess.pid ++ "-" ++ token ++ "-L.wav");
         decoy = path ++ ".1000-2-00000000000000000000000000000000.part";
         File.use(decoy, "w", { arg f; f.write("stale") });
         ("touch -t 202001010000 " ++ source.shellQuote ++ " " ++ decoy.shellQuote).systemCmd;
@@ -1178,7 +1181,7 @@ checkLongSave.value;
         check.(File.exists(source) and: { File.exists(decoy).not }, "files: the receipt protects its exact token and cleans another stale part of the same destination");
         // (#1404: a float file's name in the memory folder too)
         ([source, ack, delayed.moverFailPath(source), temp, delayed.wavReceipt(path).dirname +/+ "private/child.wav"]
-            ++ (delayed.memoryScratchFolder !? { arg folder; [folder +/+ ("strata-buf1-" ++ token ++ "-R.wav")] } ? [])).do({ arg internal;
+            ++ (delayed.memoryScratchFolder !? { arg folder; [folder +/+ ("strata-buf1-" ++ thisProcess.pid ++ "-" ++ token ++ "-R.wav")] } ? [])).do({ arg internal;
             h.commandTo(delayed, \saveBuffer, 0, internal, 0, 0.5);
             rejected = delayed.bufferSaves[0];
             check.(waitFor.({ saveReportsAfter.(n).includesEqual([0, rejected, true]) }, 0.7),

@@ -2882,6 +2882,29 @@ test("the memory folder's MemAvailable cap is read at each claim, not at the sta
     "finishMemoryMeasure takes no MemAvailable figure (read during alloc, before the slots are counted)")
 end)
 
+-- #1404 review: the memory folder is one per user, shared by every engine
+-- of that user (two worktrees' engine checks), and instanceTag counts the
+-- same in every sclang: the float files carry the pid as snapshots do, and
+-- the stale sweep leaves a live process's files alone (a /proc test)
+test("temporary float files carry the pid and the stale sweep spares live engines' files (#1404)", function()
+  local bodies = {}
+  for _, file in ipairs(engine_files()) do
+    for _, name in ipairs({ "writeSlot", "analyzeSlot", "deleteStaleFiles", "staleFileOwnerLives" }) do
+      bodies[name] = bodies[name] or sc_method_body(file.text, name)
+    end
+  end
+  for _, name in ipairs({ "writeSlot", "analyzeSlot" }) do
+    local body = stubs.strip_sc_comments(bodies[name] or "")
+    assert_true(body:find('"strata%-buf%%%-%%%-') ~= nil and body:find("thisProcess%.pid") ~= nil,
+      name .. " names its temporary files strata-buf<n>-<pid>-...")
+  end
+  assert_true((bodies.deleteStaleFiles or ""):find("this%.staleFileOwnerLives%(") ~= nil,
+    "deleteStaleFiles asks whether a file's engine still runs")
+  local owner = stubs.strip_sc_comments(bodies.staleFileOwnerLives or "")
+  assert_true(owner:find('"/proc/"') ~= nil and not owner:find("systemCmd") and not owner:find("unixCmd"),
+    "staleFileOwnerLives tests /proc/<pid> with a file test, no shell")
+end)
+
 -- 3.8's tuning table (design §6.2): every frame is worked out by Signal
 -- primitives, the one sclang loop a while over the tones' boundaries
 test("the tuning table is built with Signal primitives (#131)", function()
