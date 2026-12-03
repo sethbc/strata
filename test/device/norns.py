@@ -8,13 +8,16 @@ $STRATA_NORNS_USER, else we (user(), below). See
 docs/notes/test-harness/device-rig.md (Must not break) for what the rig
 may touch on a device.
 """
+import json
 import os
+from pathlib import Path
 import re
 import shlex
 import socket
 import subprocess
 import sys
 import time
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -33,29 +36,107 @@ class RigError(Exception):
     pass
 
 
-def kept_file(rig, entry, action, retain=False):
-    folder, name = entry
+def file_transaction(rig, action, **arguments):
     with open(os.path.join(HERE, "kept_file.py"), encoding="utf-8") as handle:
         program = handle.read()
-    args = ["python3", "-c", program, action, os.path.join(folder, name),
-            os.path.join(RIG_AUDIO, "kept-" + name), "retain" if retain else "release"]
-    reply = rig.device.ssh(" ".join(shlex.quote(arg) for arg in args)).strip()
-    if reply not in ("present", "absent") or (action != "keep" and reply != action):
-        raise RigError("no confirmed %s receipt for %s: %r" % (action, name, reply))
-    return reply == "present"
+    args = ["python3", "-c", program, RIG_AUDIO, action, json.dumps(arguments)]
+    reply = rig.device.ssh(" ".join(shlex.quote(arg) for arg in args))
+    try:
+        return json.loads(reply)
+    except ValueError as error:
+        raise RigError("unconfirmed file backup %s: %r" % (action, reply)) from error
+
+
+class KeptFiles(dict):
+    """The confirmed transaction for this file set, usable again after a partial restore."""
+    def __init__(self, record):
+        super().__init__(((folder, name), present) for folder, name, present in record["files"])
+        self.record = record
+        self.finished = False
+        self.finishing = False
+
+    def original(self, entry):
+        index = list(self).index(entry)
+        path = RIG_AUDIO + "/kept-files.active/"
+        return path + str(index) if self[entry] else path + "manifest.json (absence of " + entry[1] + ")"
+
+
+def owner_journal(record):
+    # The workstation records whether keep_files actually released the workload.
+    # If the log of an earlier run is unavailable, automatic recovery cannot
+    # distinguish a lost activation reply from an interrupted authorized workload.
+    host, folder = record["owner"]
+    if host != socket.gethostname() or not re.fullmatch(r"[0-9a-f]{32}", record["token"]):
+        raise RigError("backup owner unavailable: inspect the previous run before continuing")
+    return Path(folder) / (".kept-files-" + record["token"])
+
+
+def recover_files(rig, previous):
+    journal = owner_journal(previous)
+    try:
+        phase = journal.read_text()
+    except OSError as error:
+        raise RigError("backup owner receipt unread at %s; originals left in place" % journal) from error
+    token = previous["token"]
+    if phase == "prepared":
+        if file_transaction(rig, "discard", token=token) != token:
+            raise RigError("discard of an unstarted backup was not confirmed")
+    elif phase == "started":
+        put_back_files(rig, KeptFiles(previous))
+    else:
+        raise RigError("backup owner receipt is ambiguous at %s" % journal)
+    journal.unlink(missing_ok=True)
 
 
 def keep_files(rig, entries):
-    """A confirmed original or absence marker per file. A failed copy, inspection
-    or acknowledgement aborts before a caller can mutate the workload. A retry
-    recovers each complete original already published by an interrupted run."""
-    return {entry: kept_file(rig, entry, "keep") for entry in entries}
+    """Only a complete manifest whose activation the host confirmed can authorize later restore."""
+    entries = list(entries)
+    if len(set(entries)) != len(entries):
+        raise RigError("a file appears twice in the backup set")
+    previous = file_transaction(rig, "inspect")
+    if previous is not None:
+        recover_files(rig, previous)
+    token = uuid.uuid4().hex
+    owner = [socket.gethostname(), os.path.abspath(rig.out)]
+    record = file_transaction(rig, "prepare", token=token, owner=owner, entries=entries)
+    if (not isinstance(record, dict) or record.get("token") != token or record.get("owner") != owner
+            or not isinstance(record.get("files"), list) or len(record["files"]) != len(entries)
+            or any(not isinstance(row, list) or len(row) != 3 or tuple(row[:2]) != entry or type(row[2]) is not bool
+                   for row, entry in zip(record["files"], entries))):
+        raise RigError("no complete device file backup receipt")
+    journal = owner_journal(record)
+    journal.write_text("prepared")
+    if file_transaction(rig, "activate", token=token) != token:
+        raise RigError("file backup activation was not confirmed")
+    staged = journal.with_suffix(".part")
+    staged.write_text("started")
+    os.replace(staged, journal)
+    return KeptFiles(record)
 
 
-def put_back_files(rig, kept, retain_original=False):
-    """Restore each live file from its matching receipt; retain originals when cleanup is uncertain."""
-    for entry, present in kept.items():
-        kept_file(rig, entry, "present" if present else "absent", retain_original)
+def put_back_files(rig, kept, retain_original=False, entries=None):
+    """Restore every requested member; the device remembers each success for the next retry."""
+    if kept.finished:
+        return
+    token = kept.record["token"]
+    def finish():
+        result = file_transaction(rig, "finish", token=token)
+        if result == token:
+            kept.finished = True
+            owner_journal(kept.record).unlink(missing_ok=True)
+        elif result != "outstanding":
+            raise RigError("file restoration completion not acknowledged")
+        kept.finishing = False
+
+    if kept.finishing:
+        finish()  # the last attempt might already have retired the whole manifest
+    if not kept.finished:
+        indices = [list(kept).index(entry) for entry in entries] if entries is not None else list(range(len(kept)))
+        if file_transaction(rig, "restore", token=token, indices=indices, retain=retain_original) != token:
+            raise RigError("file restoration not acknowledged")
+        if not retain_original:
+            kept.finishing = True
+            finish()
 
 
 # The user the rig logs in as on the device: $STRATA_NORNS_USER, else

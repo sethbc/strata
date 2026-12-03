@@ -4169,7 +4169,7 @@ class Section8(unittest.TestCase):
         rig.device.lua_value.return_value = "8"
         rig.device.ssh.return_value = json.dumps(self.move_evidence()["source"])
         rig.report.side_effect = norns.RigError("status timeout")
-        kept = {("folder", "buf8.peaks"): True, ("folder", "buffers.data"): False}
+        kept = norns.KeptFiles({"files": [["folder", "buf8.peaks", True], ["folder", "buffers.data", False]]})
         with patch.object(section8, "capacity", return_value=self.move_evidence()), \
                 patch.object(section8, "measure_offsets"), patch.object(norns, "keep_files", return_value=kept), \
                 patch.object(norns, "put_back_files") as restore:
@@ -4177,15 +4177,14 @@ class Section8(unittest.TestCase):
                 result = section8.file_start(rig)
             except norns.RigError:
                 result = 1
-        self.assertEqual([list(call.args[1]) for call in restore.call_args_list], [[key] for key in kept])
+        self.assertEqual([call.kwargs["entries"] for call in restore.call_args_list], [[key] for key in kept])
         self.assertEqual([call.kwargs["retain_original"] for call in restore.call_args_list], [True, True])
         self.assertNotEqual(result, 0)
         out = rig.save_json.call_args.args[2]
         self.assertIn("status timeout", out["cleanup"]["slot"])
         self.assertEqual(out["cleanup"]["buf8.peaks"], "restored")
         self.assertEqual(out["cleanup"]["buffers.data"], "restored")
-        self.assertEqual(out["retained_originals"], [norns.RIG_AUDIO + "/kept-buf8.peaks",
-                                                    norns.RIG_AUDIO + "/kept-buffers.data.absent"])
+        self.assertEqual(out["retained_originals"], [kept.original(entry) for entry in kept])
         self.assertEqual(rig.verdict.call_args.args[1], judge.NOT_YET)
         self.assertIn("cleanup", rig.verdict.call_args.args[2])
 
@@ -4201,13 +4200,13 @@ class Section8(unittest.TestCase):
         kept = {}
         def prepare(rig, entries):
             kept.update(dict.fromkeys(entries, False))
-            return kept
+            return norns.KeptFiles({"files": [[*entry, present] for entry, present in kept.items()]})
         with patch.object(section8, "capacity", return_value=self.move_evidence()), \
                 patch.object(section8, "measure_offsets"), patch.object(norns, "keep_files", side_effect=prepare), \
                 patch.object(norns, "put_back_files") as restore, self.assertRaises(KeyboardInterrupt):
             section8.file_start(rig)
         self.assertCountEqual([entry[1] for entry in kept], ["buf8.peaks", "buffers.data", "samples.data"])
-        self.assertEqual([list(call.args[1]) for call in restore.call_args_list], [[key] for key in kept])
+        self.assertEqual([call.kwargs["entries"] for call in restore.call_args_list], [[key] for key in kept])
         self.assertTrue(any(name == "file-start-recovery" for name, _ in snapshots))
         self.assertIn("KeyboardInterrupt", snapshots[-1][1]["slot"])
         self.assertTrue(all(snapshots[-1][1][name] == "restored" for _, name in kept))
@@ -6426,18 +6425,18 @@ class DeviceFiles(unittest.TestCase):
                 return out if check else (done.returncode, out)
         return Shell()
 
-    def test_a_killed_run_s_kept_original_is_put_back_before_a_new_copy_is_kept(self):
+    def test_an_identical_legacy_kept_original_can_be_adopted_without_changing_the_live_file(self):
         with tempfile.TemporaryDirectory() as home:
             data, audio = os.path.join(home, "dust/data/strata"), os.path.join(home, norns.RIG_AUDIO)
             os.makedirs(data)
             os.makedirs(audio)
             with open(os.path.join(data, "buffers.data"), "w") as handle:
-                handle.write("changed by the killed run")
-            with open(os.path.join(audio, "kept-buffers.data"), "w") as handle:
                 handle.write("the original")
+            shutil.copy2(os.path.join(data, "buffers.data"), os.path.join(audio, "kept-buffers.data"))
 
             class Rig:
                 device = self.shell_device(home)
+                out = home
             entries = [("dust/data/strata", "buffers.data"), ("dust/data/strata", "buf8.peaks")]
             kept = norns.keep_files(Rig, entries)
             with open(os.path.join(data, "buffers.data")) as handle:
@@ -6475,7 +6474,7 @@ class DeviceFiles(unittest.TestCase):
                     if check:
                         raise norns.RigError("transport lost")
                     return 255, "transport lost"
-                rig = SimpleNamespace(device=SimpleNamespace(ssh=interrupted))
+                rig = SimpleNamespace(device=SimpleNamespace(ssh=interrupted), out=home)
                 workload = Mock()
                 with self.assertRaises(norns.RigError):
                     kept = norns.keep_files(rig, files)
@@ -6500,7 +6499,7 @@ class DeviceFiles(unittest.TestCase):
             audio.mkdir(parents=True)
             data = Path(home, "data")
             data.mkdir()
-            rig = SimpleNamespace(device=self.shell_device(home))
+            rig = SimpleNamespace(device=self.shell_device(home), out=home)
             (data / "not-a-folder").write_text("unchanged")
             with self.assertRaises(norns.RigError):
                 norns.keep_files(rig, [("data/not-a-folder", "user.data")])
@@ -6516,28 +6515,271 @@ class DeviceFiles(unittest.TestCase):
             norns.put_back_files(rig, again)
             self.assertEqual(list(audio.iterdir()), [])
 
+    def test_recovery_leaves_unknown_children_and_symlinks_intact(self):
+        from pathlib import Path
+        import kept_file
+        for role in ("pending", "retired"):
+            for kind in ("unrecognized file", "directory", "symlink", "folder symlink"):
+                with self.subTest(role=role, kind=kind), tempfile.TemporaryDirectory() as home:
+                    root = Path(home)
+                    folder = root / ("kept-files." + role)
+                    outside = root / "outside"
+                    outside.mkdir()
+                    precious = outside / "0"
+                    precious.write_bytes(b"user file")
+                    if kind == "folder symlink":
+                        folder.symlink_to(outside, target_is_directory=True)
+                    else:
+                        folder.mkdir()
+                        (folder / "0").write_bytes(b"receipt")
+                        if kind == "unrecognized file":
+                            (folder / "user.data").write_bytes(b"keep")
+                        elif kind == "directory":
+                            (folder / "1").mkdir()
+                            (folder / "1" / "user").write_bytes(b"keep")
+                        else:
+                            (folder / "1").symlink_to(precious)
+                    pending = root / "kept-files.pending"
+                    if role == "retired":
+                        pending.mkdir()
+                    with self.assertRaises(OSError):
+                        kept_file.command(root, "prepare", {"token": "test", "owner": home, "entries": []})
+                    self.assertEqual(precious.read_bytes(), b"user file")
+                    if kind == "folder symlink":
+                        self.assertTrue(folder.is_symlink())
+                    else:
+                        self.assertEqual((folder / "0").read_bytes(), b"receipt")
+                        if kind == "unrecognized file":
+                            self.assertEqual((folder / "user.data").read_bytes(), b"keep")
+                        elif kind == "directory":
+                            self.assertEqual((folder / "1" / "user").read_bytes(), b"keep")
+                        else:
+                            self.assertTrue((folder / "1").is_symlink())
+
+    def test_failed_group_preflight_never_authorizes_removing_a_later_user_file(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as home:
+            audio = Path(home, norns.RIG_AUDIO)
+            audio.mkdir(parents=True)
+            data = Path(home, "data")
+            data.mkdir()
+            (data / "blocked").write_bytes(b"not a folder")
+            entries = [("data", "a"), ("data/blocked", "b")]
+            rig = SimpleNamespace(device=self.shell_device(home), out=home)
+            with self.assertRaises(norns.RigError):
+                norns.keep_files(rig, entries)
+            (data / "a").write_bytes(b"legitimate new file")
+            (data / "blocked").unlink()
+            (data / "blocked").mkdir()
+            self.assertTrue(norns.keep_files(rig, entries)[entries[0]])
+            self.assertEqual((data / "a").read_bytes(), b"legitimate new file")
+
+    def test_partial_put_back_is_retryable_and_reaches_every_unrestored_file(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as home:
+            audio = Path(home, norns.RIG_AUDIO)
+            audio.mkdir(parents=True)
+            data = Path(home, "data")
+            data.mkdir()
+            entries = [("data", name) for name in ("a", "b", "c")]
+            rig = SimpleNamespace(device=self.shell_device(home), out=home)
+            for _, name in entries:
+                (data / name).write_text("original " + name)
+            kept = norns.keep_files(rig, entries)
+            for _, name in entries:
+                (data / name).write_text("workload")
+            (data / "b").unlink()
+            (data / "b").mkdir()
+            with self.assertRaises(norns.RigError):
+                norns.put_back_files(rig, kept)
+            self.assertEqual((data / "c").read_text(), "original c")
+            (data / "a").write_text("user edit after first restoration")
+            (data / "b").rmdir()
+            norns.put_back_files(rig, kept)
+            self.assertEqual((data / "a").read_text(), "user edit after first restoration")
+            self.assertEqual((data / "b").read_text(), "original b")
+            self.assertEqual(list(audio.iterdir()), [])
+
+    def test_lost_prepare_or_activation_ack_never_rolls_back_an_unstarted_workload(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        import shlex
+        for action in ("prepare", "activate"):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as home:
+                root = Path(home)
+                (root / norns.RIG_AUDIO).mkdir(parents=True)
+                (root / "data").mkdir()
+                first, second = root / "run-a", root / "run-b"
+                first.mkdir()
+                second.mkdir()
+                shell = self.shell_device(home)
+                def lose_reply(command, **kwargs):
+                    reply = shell.ssh(command, **kwargs)
+                    if shlex.split(command)[-2] == action:
+                        raise norns.RigError("lost " + action)
+                    return reply
+                entries = [("data", "a")]
+                with self.assertRaisesRegex(norns.RigError, "lost " + action):
+                    norns.keep_files(SimpleNamespace(device=SimpleNamespace(ssh=lose_reply), out=str(first)), entries)
+                live = root / "data/a"
+                live.write_text("new user file")
+                retry = SimpleNamespace(device=shell, out=str(second))
+                kept = norns.keep_files(retry, entries)
+                self.assertEqual(kept, {entries[0]: True})
+                self.assertEqual(live.read_text(), "new user file")
+                norns.put_back_files(retry, kept)
+
+    def test_retry_after_a_lost_restore_or_finish_ack_preserves_later_user_edits(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        import shlex
+        for action in ("restore", "finish"):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as home:
+                root = Path(home)
+                (root / norns.RIG_AUDIO).mkdir(parents=True)
+                (root / "data").mkdir()
+                live = root / "data/a"
+                live.write_text("original")
+                shell = self.shell_device(home)
+                rig = SimpleNamespace(device=shell, out=home)
+                kept = norns.keep_files(rig, [("data", "a")])
+                live.write_text("workload")
+                def lose_reply(command, **kwargs):
+                    result = shell.ssh(command, **kwargs)
+                    if shlex.split(command)[-2] == action:
+                        raise norns.RigError("lost " + action)
+                    return result
+                rig.device = SimpleNamespace(ssh=lose_reply)
+                with self.assertRaisesRegex(norns.RigError, "lost " + action):
+                    norns.put_back_files(rig, kept)
+                self.assertEqual(live.read_text(), "original")
+                live.write_text("user edit")
+                rig.device = shell
+                norns.put_back_files(rig, kept)
+                norns.put_back_files(rig, kept)
+                self.assertEqual(live.read_text(), "user edit")
+                self.assertEqual(list((root / norns.RIG_AUDIO).iterdir()), [])
+
+    def test_an_unavailable_owner_journal_blocks_destructive_recovery(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            (root / norns.RIG_AUDIO).mkdir(parents=True)
+            (root / "data").mkdir()
+            rig = SimpleNamespace(device=self.shell_device(home), out=home)
+            kept = norns.keep_files(rig, [("data", "a")])
+            norns.owner_journal(kept.record).unlink()
+            live = root / "data/a"
+            live.write_text("unknown origin")
+            with self.assertRaisesRegex(norns.RigError, "owner receipt unread"):
+                norns.keep_files(rig, [("data", "a")])
+            self.assertEqual(live.read_text(), "unknown origin")
+
+    def test_a_divergent_legacy_backup_cannot_overwrite_a_user_file(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            audio = root / norns.RIG_AUDIO
+            audio.mkdir(parents=True)
+            data = root / "data"
+            data.mkdir()
+            live, copy = data / "a", audio / "kept-a"
+            copy.write_bytes(b"legacy original")
+            live.write_bytes(b"legitimate newer file")
+            (data / "not-a-directory").write_bytes(b"blocked")
+            rig = SimpleNamespace(device=self.shell_device(home), out=home)
+            for entries in ([("data", "a"), ("data/not-a-directory", "b")], [("data", "a")]):
+                with self.assertRaises(norns.RigError):
+                    norns.keep_files(rig, entries)
+                self.assertEqual(live.read_bytes(), b"legitimate newer file")
+                self.assertEqual(copy.read_bytes(), b"legacy original")
+
+    def test_a_lost_completion_marker_after_atomic_restore_preserves_the_next_user_edit(self):
+        import kept_file
+        from pathlib import Path
+        from unittest.mock import patch
+        for present in (True, False):
+            with self.subTest(present=present), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                live = root / "user"
+                if present:
+                    live.write_bytes(b"original")
+                args = dict(token="a" * 32, owner=["host", folder], entries=[[folder, "user"]])
+                kept_file.command(root, "prepare", args)
+                kept_file.command(root, "activate", args)
+                live.write_bytes(b"changed by workload")
+                original_touch = Path.touch
+                def fail_done(path, *args, **kwargs):
+                    if path.name == "done-0":
+                        raise OSError("failed completion record")
+                    return original_touch(path, *args, **kwargs)
+                request = dict(args, indices=[0], retain=False)
+                with patch.object(Path, "touch", fail_done), self.assertRaisesRegex(OSError, "failed completion"):
+                    kept_file.command(root, "restore", request)
+                self.assertEqual(live.read_bytes() if live.exists() else None, b"original" if present else None)
+                live.write_bytes(b"new user edit")
+                kept_file.command(root, "restore", request)
+                self.assertEqual(live.read_bytes(), b"new user edit")
+                kept_file.command(root, "finish", args)
+
+    def test_changed_live_file_after_a_failed_restore_rename_is_left_for_recovery(self):
+        import kept_file
+        from pathlib import Path
+        from unittest.mock import patch
+        for present in (True, False):
+            with self.subTest(present=present), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                live = root / "user"
+                if present:
+                    live.write_bytes(b"original")
+                args = dict(token="b" * 32, owner=["host", folder], entries=[[folder, "user"]])
+                kept_file.command(root, "prepare", args)
+                kept_file.command(root, "activate", args)
+                live.write_bytes(b"workload")
+                rename = os.replace
+                def before_rename(source, target):
+                    if Path(source) == live or Path(target) == live:
+                        raise OSError("before rename")
+                    return rename(source, target)
+                request = dict(args, indices=[0], retain=False)
+                with patch.object(os, "replace", before_rename), self.assertRaisesRegex(OSError, "before rename"):
+                    kept_file.command(root, "restore", request)
+                self.assertEqual(live.read_bytes(), b"workload")
+                live.write_bytes(b"newer contents")
+                with self.assertRaisesRegex(OSError, "changed after restore preparation"):
+                    kept_file.command(root, "restore", request)
+                self.assertEqual(live.read_bytes(), b"newer contents")
+                self.assertTrue((root / "kept-files.active/manifest.json").is_file())
+
     def test_a_partial_copy_is_never_published_as_an_original(self):
         import kept_file
         from pathlib import Path
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as folder:
-            live, copy = Path(folder, "live"), Path(folder, "kept-live")
+            root = Path(folder)
+            live, active = root / "live", root / "kept-files.active"
+            args = dict(token="a"*32, owner=["test", folder], entries=[[folder, "live"]])
             live.write_bytes(b"original")
             def short_write(source, temporary):
                 Path(temporary).write_bytes(b"or")
                 raise OSError("no space")
             with patch.object(kept_file.shutil, "copy2", side_effect=short_write):
                 with self.assertRaisesRegex(OSError, "no space"):
-                    kept_file.preserve("keep", live, copy, False)
-            self.assertEqual(list(Path(folder).iterdir()), [live])
-            self.assertEqual(kept_file.preserve("keep", live, copy, False), "present")
+                    kept_file.command(root, "prepare", args)
+            self.assertEqual(list(root.iterdir()), [live])
+            kept_file.command(root, "prepare", args)
+            kept_file.command(root, "activate", args)
             live.write_bytes(b"workload")
             with patch.object(kept_file.shutil, "copy2", side_effect=short_write):
                 with self.assertRaisesRegex(OSError, "no space"):
-                    kept_file.preserve("present", live, copy, False)
+                    kept_file.command(root, "restore", dict(args, indices=[0], retain=False))
             self.assertEqual(live.read_bytes(), b"workload")
-            self.assertEqual(copy.read_bytes(), b"original")
-            kept_file.preserve("present", live, copy, False)
+            self.assertEqual((active / "0").read_bytes(), b"original")
+            kept_file.command(root, "restore", dict(args, indices=[0], retain=False))
             self.assertEqual(live.read_bytes(), b"original")
 
     def test_callers_do_not_begin_workloads_or_apply_cpu_limits_after_an_unconfirmed_backup(self):
@@ -6815,7 +7057,8 @@ VERDICTS_BY_VARIABLE = {
     "section7.py": [("item", ("7.2", "7.3", "7.4", "17.10"))],           # finish: cm3's and halo's items
 }
 EVIDENCE_WRITERS_ALLOWED = {
-    "kept_file.py": {"publish"},  # originals and their receipts on the device, never host evidence
+    "kept_file.py": {"publish", "command", "restore_one"},  # remote originals and their transaction manifest
+    "norns.py": {"keep_files"},  # the host journal for an acknowledged file backup before its workload begins
     "rig.py": {"Rig.log", "Rig.write_json_atomic", "Rig.write_results", "Rig.publish", "new_evidence",
                "keep_earlier", "Rig.write_evidence"},
     "screens.py": {"write_png", "side_by_side", "lua_screen_output", "main"},
