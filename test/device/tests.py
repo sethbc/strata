@@ -5387,9 +5387,150 @@ class Section16(unittest.TestCase):
                "shimmer": {"frozen_change": {"level_db": 0.1, "band_db": 0.8}, "control_change": {"band_db": 9.0}},
                "new_sound": {"take": self.live()},
                "faults": []}
+        out["stage_clocks"] = {kind: self.stage_clock(kind) for kind in
+                               ("size", "damp", "size_control", "shimmer_control")}
         for key, value in change.items():
             out[key] = dict(out[key], **value) if isinstance(value, dict) else value
         return out
+
+    def test_16_2_collector_separates_applied_shimmer_from_late_decay(self):
+        from unittest.mock import patch
+
+        class Clock:
+            now = 80.0
+
+            def monotonic(self):
+                return self.now
+
+            def monotonic_ns(self):
+                return round(self.now * 1e9)
+
+            time = monotonic
+
+            def sleep(self, seconds):
+                self.now += seconds
+
+        class Rig:
+            def __init__(self, leaks):
+                self.device, self.clock = self, Clock()
+                self.state = dict(section16.STAGE_BASELINE, playing=0)
+                self.leaks, self.marks, self.commands = leaks, [], []
+
+            def record_start(self, duration, name):
+                self.sample_zero = self.clock.now + 1.35  # recorder starts late
+                return duration
+
+            def report(self, code, *_):
+                if "toggle_voice" in code:
+                    self.played = self.clock.now - self.sample_zero
+                    self.state["playing"] = 1
+                elif "rig.stop_all()" in code:
+                    self.stopped = self.clock.now - self.sample_zero
+                    self.state["playing"] = 0
+                else:
+                    param, value = re.search(r'params:set\("([^"]+)", ([\d.]+)\)', code).groups()
+                    name = next(k for k, v in section16.STAGE_PARAMS.items() if v == param)
+                    self.clock.sleep(0.12)
+                    self.state[name] = float(value)
+                    self.commands.append((self.clock.now - self.sample_zero, name, float(value)))
+
+            def sc(self, code, wait, until):
+                if until == "rig-clock-ended":
+                    self.clock.sleep(0.15)
+                    t = self.clock.now - self.sample_zero
+                    self.marks.extend([(t, 0.05), (t + 1, 0.05)])
+                    self.clock.sleep(1.05)
+                    return until
+                if "voiceRunning" in code:
+                    value = self.state["playing"]
+                    if ".not" in code:
+                        value = 1 - value
+                else:
+                    value = self.state[code.split("get(\\")[1].split(",")[0]]
+                self.clock.sleep(0.04)
+                return until + str(value) + "\n"
+
+            def finish(self, _, seconds):
+                rate = 8192
+                enable = next(t for t, k, v in self.commands if k == "shimmer" and v == 1)
+                release = next((t for t, k, v in self.commands if k == "frozen" and v == 0), None)
+                # Post-release sound changes immediately, but its level falls 1.5 s later.
+                enters = enable if self.leaks or release is None else release
+                signal = []
+                for i in range(seconds * rate):
+                    t = i / rate
+                    decay = 1 if release is None or t < release + 1.5 else 0.1
+                    tone = math.sin(2 * math.pi * 256 * t)
+                    if t >= enters:
+                        tone += math.sin(2 * math.pi * 2048 * t)
+                    end = release + 4 if release is not None else self.stopped + 2
+                    signal.append(0.1 * tone * decay if self.played <= t <= end else 0)
+                for t, amp in self.marks:
+                    signal[round(t * rate)] += amp
+                return rate, signal, {"channels": [{"clicks": wm.clicks(signal, rate)} for _ in range(2)]}
+
+        def collect(kind, leaks=False):
+            rig = Rig(leaks)
+            with patch.object(section16, "time", rig.clock), patch.object(section16, "finish", rig.finish):
+                take = section16.frozen_events(rig, "fixture", kind)
+            self.assertTrue(section16.stage_spans(take["clock"], kind), take["clock"])
+            return section16.stage_change(take["figures"][-2:])
+
+        control = collect("shimmer_control")
+        self.assertGreater(control["band_db"], judge.SAME_BAND_DB)
+        for leaks, expected in [(False, judge.PASSED), (True, judge.FAILED)]:
+            change = collect("damp", leaks)
+            out = self.moves(shimmer={"frozen_change": change, "control_change": control})
+            self.assertEqual(judge.reverb_moves(out)[0], expected, change)
+
+    def test_stage_windows_use_recorded_clock_and_completed_commands(self):
+        # host zero maps to WAV time -1.00 to -1.20 s. A level fall
+        # at 24.5 would put the last span past the actual release at 23 s.
+        clock = self.stage_clock("damp")
+        clock["opening"] = [[1, 2], [2, 2.20]]
+        clock["closing"] = [[30, 31], [31, 31.20]]
+        spans = section16.stage_spans(clock, "damp")
+        self.assertEqual(len(spans), 5)
+        for i, (start, end) in enumerate(spans):
+            self.assertAlmostEqual(start, clock["events"][i + 1][2][1] - 1 + .7)
+            self.assertAlmostEqual(end, clock["events"][i + 2][2][0] - 1.2 - .3)
+        for key in ("opening", "closing"):
+            self.assertIsNone(section16.stage_spans(dict(clock, **{key: None}), "damp"))
+        invalid = self.stage_clock("damp")
+        invalid["events"][2][1] = .1  # the server had not applied dark yet
+        self.assertIsNone(section16.stage_spans(invalid, "damp"))
+        self.assertIsNone(section16.stage_spans(dict(clock, duration_s=22), "damp"))
+        self.assertIsNone(section16.stage_spans(dict(clock, closing=[[30, 31], [32, 32.1]]), "damp"))
+        invalid = self.stage_clock("shimmer_control")
+        invalid["baseline"]["frozen"] = 1
+        self.assertIsNone(section16.stage_spans(invalid, "shimmer_control"))
+        invalid = self.stage_clock("damp")
+        invalid["events"][-2][2][1] = invalid["events"][-1][2][0] - 2.5
+        self.assertIsNone(section16.stage_spans(invalid, "damp"))
+
+    @staticmethod
+    def stage_clock(kind):
+        settings = {"size": [("frozen", 1), ("stopped", 1), ("size", .3), ("frozen", 0)],
+                    "damp": [("frozen", 1), ("stopped", 1), ("damp", .9), ("damp", .1), ("damp", .5),
+                             ("shimmer", 1), ("frozen", 0)],
+                    "size_control": [("size", .8), ("size", .3), ("stopped", 1)],
+                    "shimmer_control": [("shimmer", 0), ("shimmer", 1), ("stopped", 1)]}
+        times = [4, 8, 12] if kind.endswith("_control") else [4, 4.5, 8, 12, 16, 20, 24]
+        return {"opening": [[1, 2], [2, 2.05]], "closing": [[30, 31], [31, 31.05]],
+                "duration_s": 32, "rate": 48000, "baseline": {"playing": 1, "frozen": 0, "size": .8,
+                                                               "damp": .5, "shimmer": 0},
+                "events": [[key, val, [t, t + .10]] for (key, val), t in zip(settings[kind], times)]}
+
+    def test_16_2_uncalibrated_stages_are_pending_and_independent_tail_faults_still_fail(self):
+        out = self.moves()
+        out["stage_clocks"] = {}
+        out["shimmer"]["frozen_change"]["band_db"] = 52.27
+        verdict, what = judge.reverb_moves(out)
+        self.assertEqual(verdict, judge.NOT_YET, what)
+        self.assertIn("unplaced", what)
+        out["size"]["released_after"] = {"seconds": 5, "peak_db": -30}
+        del out["held"]
+        self.assertEqual(judge.reverb_moves(out)[0], judge.FAILED)
 
     def test_16_2_nothing_moves_a_frozen_tail_but_damp_and_the_release(self):
         verdict, what = judge.reverb_moves(self.moves())

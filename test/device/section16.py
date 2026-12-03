@@ -3,8 +3,9 @@ reverb_hold`, 16.1, and `reverb_moves`, 16.2): voice 1 a saw at 220 Hz
 (sound A) and voice 7 a saw at 990 Hz (sound B, between A's harmonics),
 each with its dry level at 0 and only its reverb send, so Strata's output
 is the reverb's return alone; the other voices muted, the scene tour and
-the patterns stopped. A recorded click pair places the live take's commands
-on the audio clock. Silent releases are located by their level falling. Voices 1
+the patterns stopped. Recorded stereo click pairs bracket the live take's
+commands and the frozen parameter changes and their controls. A silent
+release's acoustic fall measures its decay. Voices 1
 and 7's params, every mute and the globals set are kept in `rig_kept4`
 (section4's keep) and put back, the freeze released first. The bypass, CPU and standard-tier cases use a
 private checked PSET snapshot and keep independent evidence for each observation."""
@@ -28,6 +29,9 @@ CLICK_PROOF_AMP = 0.05  # the injected pair's scale: about 7 dB over the frozen 
 LIVE_STEP_S = 0.5  # the windows read for the return to the live reverb
 LIVE_REF_S = (5.0, 8.0)  # the live reverb's reference: this long after the commanded release
 STOP_GUARD_S = 2.0  # the hold judged from this long after the freeze (the sound stops 0.5 s after it)
+STAGE_SETTLE_S = 0.7  # keep the existing settling time after each 16.2 command
+STAGE_MIN_S = 2.0  # the shorter of the original live control's two comparison windows
+STAGE_FFT_SIZE = 4096  # one complete spectrum must fit inside each guarded interval
 RELEASE_GUARD_S = 0.3  # and up to this long before the release's fall is found
 
 
@@ -105,7 +109,7 @@ def finish(rig, handle):
 
 
 def figures(samples, rate, start_s, end_s):
-    return wavmeasure.span_figures(samples, rate, start_s, end_s, extra=B_BAND)
+    return wavmeasure.span_figures(samples, rate, start_s, end_s, extra=B_BAND, size=STAGE_FFT_SIZE)
 
 
 def rounded(value, digits=2):
@@ -390,97 +394,211 @@ def held_shown(rig):
         rig.device.lua('rig.goto_page("%s")' % page, wait=3)
 
 
-def unfrozen_change(rig, name, **values):
-    """A playing into the live reverb, `values` set 5 s into a 10 s take:
-    the first 2 s against the last 2.5 s (the take starts 1-2 s late)."""
-    play(rig, 1)
-    time.sleep(3)
-    handle = rig.record_start(10, name)
-    time.sleep(5)
-    sets(rig, **values)
-    rate, samples, _ = finish(rig, handle)
-    stop(rig)
-    first, last = figures(samples, rate, 0.5, 2.5), figures(samples, rate, 7.0, 9.5)
-    return {"level_db": round(last["level_db"] - first["level_db"], 2),
-            "tilt_db": round(last["tilt_db"] - first["tilt_db"], 2),
-            "band_db": round(wavmeasure.band_change_db(first, last), 2)}
+# The offsets only schedule the commands. Analysis uses the observed readbacks.
+STAGES = {
+    "size": [(0, "frozen", 1), (0.5, "stopped", 1), (6, "size", SMALL_SIZE), (12, "frozen", 0)],
+    "damp": [(0, "frozen", 1), (0.5, "stopped", 1), (4, "damp", 0.9), (8, "damp", 0.1),
+             (12, "damp", DAMP), (16, "shimmer", 1), (20, "frozen", 0)],
+    "size_control": [(0, "size", SIZE), (4, "size", SMALL_SIZE), (8, "stopped", 1)],
+    "shimmer_control": [(0, "shimmer", 0), (4, "shimmer", 1), (8, "stopped", 1)],
+}
+STAGE_BASELINE = {"playing": 1, "frozen": 0, "size": SIZE, "damp": DAMP, "shimmer": 0}
+STAGE_PARAMS = {"frozen": "reverb_freeze", "size": "reverb_size", "damp": "reverb_damp", "shimmer": "shimmer_reverb"}
 
 
-def frozen_events(rig, name, events, after_s=8.0):
-    """A frozen and stopped, then each (offset s from the freeze, params)
-    set, then released at the last offset with nothing playing. Returns
-    each span between events placed by the release ((start, end) s in the
-    take), the rate, samples, the clicks and the release's tail."""
-    play(rig, 1)
-    time.sleep(3)
-    handle = rig.record_start(events[-1][0] + after_s + 6, name)
-    time.sleep(3)
-    frozen_at = sets(rig, reverb_freeze=1)
-    time.sleep(0.5)
-    stop(rig)
-    moments = []
-    for offset, values in events:
-        wait_until(frozen_at + offset)
-        moments.append(sets(rig, **values))
-    time.sleep(after_s)
-    rate, samples, summary = finish(rig, handle)
-    fall = wavmeasure.fall_start(samples, rate)
-    if fall is None:
+def number(value):
+    return type(value) in (float, int) and math.isfinite(value)
+
+
+def ordered(pair):
+    return (isinstance(pair, (list, tuple)) and len(pair) == 2 and all(number(t) for t in pair)
+            and 0 <= pair[0] <= pair[1])
+
+
+def matches(value, expected):
+    return number(value) and abs(value - expected) <= 1e-6  # OSC float versus the requested setting
+
+
+def stage_spans(clock, kind):
+    """WAV intervals guaranteed inside each applied stage for every admissible clock origin."""
+    import sections
+    if not isinstance(clock, dict) or not number(clock.get("rate")) or clock["rate"] <= 0:
         return None
-    places = [fall - (moments[-1] - m) for m in [frozen_at + 0.5] + moments]
-    spans = [(a + 0.7, b - RELEASE_GUARD_S) for a, b in zip(places, places[1:])]
-    tail = wavmeasure.tail(samples, rate, fall)
-    return {"spans": spans, "rate": rate, "samples": samples, "clicks": section4.clicks_of(summary),
-            "tail_s": tail_seconds(tail), "cut": tail["cut"], "drop_db": round(tail["max_drop_db"], 2),
-            "after": tail["after_crossing"], "fall_s": fall}
+    baseline = clock.get("baseline")
+    if not isinstance(baseline, dict) or not all(matches(baseline.get(k), v) for k, v in STAGE_BASELINE.items()):
+        return None
+    if not number(clock.get("duration_s")):
+        return None
+    for key in ("opening", "closing"):
+        mark = clock.get(key)
+        if not isinstance(mark, (list, tuple)) or len(mark) != 2 or not all(ordered(pair) for pair in mark):
+            return None
+        first, second = mark[0]
+        if abs(second - first - 1) > sections.PLACE_TOLERANCE_S or second > clock["duration_s"]:
+            return None
+    first, opening = clock["opening"]
+    last, closing = clock["closing"]
+    origin = clock_origin(first, opening, last, closing)
+    events = clock.get("events")
+    if not origin or first[1] >= last[0] or not isinstance(events, list) or len(events) != len(STAGES[kind]):
+        return None
+    bounds = []
+    previous = opening[1] + 1
+    for event, (_, name, expected) in zip(events, STAGES[kind]):
+        if not isinstance(event, (tuple, list)) or len(event) != 3:
+            return None
+        control, observed, bracket = event
+        if (control != name or not matches(observed, expected) or not ordered(bracket)
+                or not previous <= bracket[0] <= bracket[1] <= closing[0]):
+            return None
+        previous = bracket[1]
+        bounds.append((bracket[0] - origin[1], bracket[1] - origin[0]))
+    if bounds[0][0] <= first[1] or bounds[-1][1] >= last[0]:
+        return None
+    if kind in ("size", "damp"):
+        bounds = bounds[1:]  # the quiet hold begins after the sound is stopped
+    spans = [(end + STAGE_SETTLE_S, start - RELEASE_GUARD_S) for (_, end), (start, _) in zip(bounds, bounds[1:])]
+    required = max(STAGE_FFT_SIZE, math.ceil(STAGE_MIN_S * clock["rate"]))
+    if all(int(b * clock["rate"]) - math.ceil(a * clock["rate"]) >= required for a, b in spans):
+        return spans
+
+
+def read_stage(rig, name, value):
+    """Read the live reverb node or the engine's current playing state."""
+    mark = "rig-stage-%s-%d " % (name, time.monotonic_ns())
+    if name in ("playing", "stopped"):
+        invert = ".not" if name == "stopped" else ""
+        read = 'postln("%s" ++ Crone.engine.voiceRunning(0)%s.binaryValue)' % (mark, invert)
+    else:
+        read = ('Crone.engine.synths[\\reverb].do({ |node| '
+                'node.get(\\%s, { |v| ("%s" ++ v).postln }) })' % (name, mark))
+    # The OSC from matron can reach the engine after the first query.
+    deadline = time.monotonic() + 2
+    observed = None
+    while time.monotonic() < deadline:
+        reply = rig.device.sc(read, wait=max(0.01, deadline - time.monotonic()), until=mark)
+        for line in reply.splitlines():
+            if line.startswith(mark):
+                try:
+                    observed = float(line[len(mark):])
+                except ValueError:
+                    observed = None
+        if matches(observed, value):
+            return observed
+        time.sleep(0.05)
+    return observed if number(observed) else None
+
+
+def frozen_events(rig, name, kind):
+    """Use two stereo marker pairs and verified commands for frozen and live size/shimmer comparisons."""
+    import sections
+    stages = STAGES[kind]
+    started = time.monotonic()
+    # The archived size take observed another 10.74 s after its -40 dB crossing.
+    tail_watch = 14 if kind == "size" else 8
+    handle = rig.record_start(stages[-1][0] + tail_watch + 22, name)
+    time.sleep(3)
+    opening = time_marker(rig)
+    pre_roll = time.monotonic() - started
+    time.sleep(3)  # leave the musical attack outside the marker search even with a late recorder
+    play(rig, 1)
+    time.sleep(3)
+    baseline = {key: read_stage(rig, key, value) for key, value in STAGE_BASELINE.items()}
+    start = time.monotonic()
+    events = []
+    for offset, control, value in stages:
+        time.sleep(max(0, start + offset - time.monotonic()))
+        before = time.monotonic() - started
+        if control == "stopped":
+            stop(rig)
+        else:
+            sets(rig, **{STAGE_PARAMS[control]: value})
+        observed = read_stage(rig, control, value)
+        events.append([control, observed, [before, time.monotonic() - started]])
+    time.sleep(tail_watch)
+    closing = time_marker(rig)
+    rate, samples, summary = finish(rig, handle)
+    first, last = clock_pair(summary, pre_roll), None
+    if first and opening and closing:
+        expected = closing[0] - opening[0] + first[0]
+        last = clock_pair(summary, expected + 2, start=expected - 1)
+    clock = {"opening": [first, [t - started for t in opening] if opening else None],
+             "closing": [last, [t - started for t in closing] if closing else None],
+             "rate": rate, "duration_s": len(samples) / rate, "baseline": baseline, "events": events}
+    spans = stage_spans(clock, kind)
+    clock["windows_s"] = spans
+    out = {"clock": clock, "figures": [], "clicks": None}
+    if spans:
+        for a, b in spans:
+            stage = samples[math.ceil(a * rate):int(b * rate)]
+            out["figures"].append(figures(stage, rate, 0, len(stage) / rate))
+    if first and last:
+        marks = first + last
+        out["clicks"] = max(sum(all(abs(t - mark) > sections.PLACE_TOLERANCE_S for mark in marks)
+                                for t, _ in channel["clicks"]) for channel in summary["channels"][:2])
+        if kind == "size":
+            # Acoustic fall measures decay only. Exclude the calibration impulses.
+            music = samples[math.ceil((first[1] + RELEASE_GUARD_S) * rate):int((last[0] - RELEASE_GUARD_S) * rate)]
+            fall = wavmeasure.fall_start(music, rate)
+            if fall is not None:
+                tail = wavmeasure.tail(music, rate, fall)
+                out.update(tail_s=tail_seconds(tail), cut=tail["cut"], drop_db=round(tail["max_drop_db"], 2),
+                           after=tail["after_crossing"])
+    return out
+
+
+def stage_change(spans):
+    if spans:
+        first, second = spans
+        return {"level_db": round(second["level_db"] - first["level_db"], 2),
+                "tilt_db": round(second["tilt_db"] - first["tilt_db"], 2),
+                "band_db": round(wavmeasure.band_change_db(first, second), 2)}
 
 
 def reverb_moves(rig):
     """16.2 (see judge.reverb_moves)."""
     rig.listen(SECTION)
-    out = {}
+    out = {"stage_clocks": {}}
     try:
         out.update(begin(rig))
         time.sleep(2)
         tail_at_size = unfrozen_tail(rig, "rm-tail")
         time.sleep(4)
-        control = unfrozen_change(rig, "rm-size-control", reverb_size=SMALL_SIZE)
+        control = frozen_events(rig, "rm-size-control", "size_control")
+        out["stage_clocks"]["size_control"] = control["clock"]
         time.sleep(4)
         tail_at_small = unfrozen_tail(rig, "rm-tail-small")
         sets(rig, reverb_size=SIZE)
         time.sleep(6)
-        taken = frozen_events(rig, "rm-size", [(6.0, {"reverb_size": SMALL_SIZE}), (12.0, {"reverb_freeze": 0})])
-        if taken:
-            first, second = [figures(taken["samples"], taken["rate"], a, b) for a, b in taken["spans"]]
-            out["size"] = {"frozen_change": {"level_db": round(second["level_db"] - first["level_db"], 2),
-                                             "tilt_db": round(second["tilt_db"] - first["tilt_db"], 2)},
-                           "control_change": control, "release_tail_s": taken["tail_s"],
-                           "release_cut": taken["cut"], "tail_at_size_s": tail_at_size.get("tail_s"),
-                           "release_drop_db": taken["drop_db"], "small_drop_db": tail_at_small.get("drop_db"),
-                           "released_after": taken["after"], "small_after": tail_at_small.get("after"),
-                           "large_after": tail_at_size.get("after"),
-                           "tail_at_small_s": tail_at_small.get("tail_s"), "small_cut": tail_at_small.get("cut"),
-                           "reference_cut": tail_at_size.get("cut"), "clicks": taken["clicks"]}
+        taken = frozen_events(rig, "rm-size", "size")
+        out["stage_clocks"]["size"] = taken["clock"]
+        out["size"] = {"frozen_change": stage_change(taken["figures"]), "control_change": stage_change(control["figures"]),
+                       "release_tail_s": taken.get("tail_s"), "release_cut": taken.get("cut"),
+                       "release_drop_db": taken.get("drop_db"), "released_after": taken.get("after"),
+                       "tail_at_size_s": tail_at_size.get("tail_s"), "reference_cut": tail_at_size.get("cut"),
+                       "large_after": tail_at_size.get("after"), "small_after": tail_at_small.get("after"),
+                       "tail_at_small_s": tail_at_small.get("tail_s"), "small_cut": tail_at_small.get("cut"),
+                       "small_drop_db": tail_at_small.get("drop_db"), "clicks": taken["clicks"]}
         sets(rig, reverb_size=SIZE)
         time.sleep(6)
         out["held"] = held_shown(rig)
-        out["shimmer_control"] = unfrozen_change(rig, "rm-shimmer-control", shimmer_reverb=1)
+        control = frozen_events(rig, "rm-shimmer-control", "shimmer_control")
+        out["stage_clocks"]["shimmer_control"] = control["clock"]
+        out["shimmer_control"] = stage_change(control["figures"])
         sets(rig, shimmer_reverb=0)
         time.sleep(6)
-        taken = frozen_events(rig, "rm-damp", [(4.0, {"reverb_damp": 0.9}), (8.0, {"reverb_damp": 0.1}),
-                                               (12.0, {"reverb_damp": DAMP}), (16.0, {"shimmer_reverb": 1}),
-                                               (20.0, {"reverb_freeze": 0})])
+        taken = frozen_events(rig, "rm-damp", "damp")
+        out["stage_clocks"]["damp"] = taken["clock"]
         sets(rig, shimmer_reverb=0, reverb_damp=DAMP)
-        if taken:
-            spans = [figures(taken["samples"], taken["rate"], a, b) for a, b in taken["spans"]]
-            base, dark, bright, back, shimmer = spans
+        out["damp"] = {"clicks": taken["clicks"]}
+        out["shimmer"] = {"control_change": out["shimmer_control"], "frozen_change": None}
+        if taken["figures"]:
+            base, dark, bright, back, shimmer = taken["figures"]
             out["damp"] = {"tilt": {"0.5": round(base["tilt_db"], 2), "0.9": round(dark["tilt_db"], 2),
                                     "0.1": round(bright["tilt_db"], 2), "back": round(back["tilt_db"], 2)},
                            "level": {"0.5": round(base["level_db"], 2), "back": round(back["level_db"], 2)},
                            "clicks": taken["clicks"]}
-            out["shimmer"] = {"frozen_change": {"level_db": round(shimmer["level_db"] - back["level_db"], 2),
-                                                "band_db": round(wavmeasure.band_change_db(back, shimmer), 2)},
-                              "control_change": {"band_db": out["shimmer_control"]["band_db"]}}
+            out["shimmer"]["frozen_change"] = stage_change([back, shimmer])
         time.sleep(6)
         live = released_live(rig, "rm-new-sound")
         out["new_sound"] = {"take": live}
