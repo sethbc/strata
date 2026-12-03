@@ -136,9 +136,38 @@ var checkMemoryOrphans = {
     if (folder.isNil) {
         h.notMeasured("files: a give-up's temporaries stay held until written and deleted (#1404): no memory folder here");
     } {
+        {
+            var path = scratchRoot +/+ "exhausted.wav", units, n, limit = 2 * (engine.wavWorkLimit + engine.numBuffers);
+            var accepted = 0, normal = limit div: 2, staged, resumed, beforeCount = engine.areaState[\onsets][\analyses][4], onsetResult;
+            // One ordinary workload is still live; one preceding it gave up.
+            limit.do({ arg i;
+                if (engine.reserveTempWrite) { accepted = accepted + 1 };
+                if (i < normal) { engine.memoryScratchOrphan([path ++ i ++ "-L", path ++ i ++ "-R"], 0) }
+            });
+            n = saveResults.value.size;
+            units = h.wireUnits({
+                command.(\saveBuffer, 4, path, 0, 1);
+                command.(\analyzeBuffer, 4);
+            }).flatten(1);
+            onsetResult = engine.bufferOnsetsValue(4, beforeCount + 1, true);
+            staged = engine.openLoadSnapshot(0, 230, 1, 48000, false, 16);
+            check.((accepted == limit) and: { units.any({ arg msg; msg[0].asString == "/b_write" }).not }
+                and: { waitFor.({ saveReportsAfter.(n).includesEqual([4, savesSent.(4), true]) }) }
+                and: { engine.bufferOnsetsPoll.value == onsetResult } and: { staged.notNil }
+                and: { engine.areaState[\files][\orphans].size == normal },
+                "files: exhausting late-write cleanup credits refuses a save and analysis before either server write, reports both, and admits a load (#1422)");
+            staged !? { engine.closeLoadSnapshot(staged); engine.removeLoadSnapshot(staged[\path]) };
+            normal.do({ engine.releaseTempWrite });
+            engine.reapMemoryOrphans(true);
+            resumed = engine.reserveTempWrite;
+            check.(resumed, "files: retiring an exhausted set of cleanup credits permits the next write (#1422)");
+            if (resumed) { engine.releaseTempWrite };
+            File.delete(path);
+        }.value;
         held = memory[\held];
         paths = ["L", "R"].collect({ arg side; folder +/+ "strata-buf9-%-%-orphan-%.wav".format(thisProcess.pid, engine.instanceTag, side) });
         memory[\held] = held + 1000;   // the give-up's claim
+        engine.reserveTempWrite;
         engine.memoryScratchOrphan(paths, 1000);
         reap.value;
         check.(memory[\held] == (held + 1000) and: { engine.areaState[\files][\orphans].size == 1 },
@@ -149,6 +178,7 @@ var checkMemoryOrphans = {
             and: { engine.areaState[\files][\orphans].isEmpty },
             "files: the next claim deletes a give-up's late temporaries and releases their room (#1404; held %)".format(memory[\held] - held));
         memory[\held] = held + 1000;
+        engine.reserveTempWrite;
         engine.memoryScratchOrphan(paths, 1000);
         engine.areaState[\files][\orphans].last[\since] = Main.elapsedTime - engine.stalePartAge - 1;
         reap.value;

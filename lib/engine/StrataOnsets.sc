@@ -92,6 +92,7 @@
         state[\analyses][index] = count;
         frames = bufferFrames[index];
         if ((frames < 1) or: { this.slotRecording(index) } or: { this.takeEnding(index) }) { ^this.reportOnsets(index, count, true) };
+        if (this.reserveTempWrite.not) { ^this.reportOnsets(index, count, true) };
         change = slotChanges[index];
         // deleteStaleParts' pattern (strata-buf*-*.wav) matches these names;
         // in the memory folder while it has room (#1404: written, read and
@@ -104,7 +105,7 @@
             // engine of the user shares the memory folder (#1404's review)
             (tempDir ? Platform.defaultTempDir) +/+ "strata-buf%-%-%-onsets%-%.wav".format(index + 1, thisProcess.pid, instanceTag, count, side)
         });
-        if (tempDir.isNil) { tempBytes = 0 };
+        if (tempDir.isNil) { tempBytes = 0 } { this.rememberMemoryFiles(tempPaths[0], tempBytes, tempPaths) };
         buffersL[index].write(tempPaths[0], "wav", "float", frames, 0);
         buffersR[index].write(tempPaths[1], "wav", "float", frames, 0);
         fork({ this.areaCall(\runOnsetPass, index, count, change, frames, tempPaths, tempBytes) }, SystemClock);
@@ -141,7 +142,8 @@
             postln("strata: cannot analyze buffer % (%)".format(index + 1, error.class.name));
         };
         deleteTemporary.value;
-        if (claimed > 0) { this.memoryScratchRelease(claimed) };
+        if (synced != false) { this.releaseTempWrite };
+        if (claimed > 0) { this.memoryScratchRelease(claimed, tempPaths[0]) };
         if (handedOff.not) { this.reportOnsets(index, count, true) };
     }
 

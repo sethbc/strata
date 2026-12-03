@@ -358,6 +358,7 @@
                 };
             } { opened = false };
             if (opened) {
+                if (dir.notNil) { this.rememberMemoryFiles(key, bytes, if (stagePath.isNil) { paths } { paths ++ [stagePath] }) };
                 result = (path: key, paths: paths, files: files.asArray, stage: stage, stagePath: stagePath,
                     memory: dir.notNil, bytes: bytes);
             } {
@@ -412,7 +413,7 @@
             retry.remove(path);
             live.removeAt(path);
             // its bytes of the memory folder's room are free again (#1404)
-            areaState[\buffers][\snapshotBytes].removeAt(path) !? { arg held; this.memoryScratchRelease(held) };
+            areaState[\buffers][\snapshotBytes].removeAt(path) !? { arg held; this.memoryScratchRelease(held, path) };
         } {
             live[path] = remaining;
             retry.add(path);

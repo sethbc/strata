@@ -542,6 +542,49 @@ var checkMemoryScratch = {
                 "buffers: a claim over half of MemAvailable read at the claim stages on storage (#1404; reads %, held %)".format(reads, memory[\held]));
             File.delete(meminfo);
         }.value;
+        {
+            var meminfo = scratchRoot +/+ "meminfo-claims", saved = Engine_Strata.meminfoPath, room = memory[\room];
+            var available = { arg kb; File.use(meminfo, "w", { arg f; f.write("MemAvailable: % kB\n".format(kb)) }) };
+            var snapshots, extra = 0, bytes = other.tempFloatBytes(14400000), one, admitted, writes;
+            var out = scratchRoot +/+ "claimed-save.wav", measuredRoom = scratchRoot +/+ "claims-room";
+            var budgetBefore = memory[\budget];
+            protect {
+                Engine_Strata.meminfoPath = meminfo;
+                memory[\room] = 3000000000.0;
+                available.(1904297); // 1.95 GB, before any of the eight 300 s loads has written samples
+                snapshots = Array.fill(other.numBuffers, { arg i; other.openLoadSnapshot(i, 100, 2, 48000, false, 14400000) });
+                7.do({ if (other.memoryScratchClaim(bytes).notNil) { extra = extra + 1 } });
+                check.(snapshots.every({ arg snap; snap[\memory] }) and: { extra == 0 },
+                    "buffers: eight unwritten 300 s load claims leave RAM for the board; further 300 s saves and onset passes use storage (#1422; extra %)".format(extra));
+                extra.do({ other.memoryScratchRelease(bytes) });
+                // Tighten the same budget to the eight pending reservations.
+                // Valid, small real operations on loaded slot 4 still succeed on storage.
+                available.((bytes * snapshots.size / 512).asInteger);
+                writes = h.wireUnits({
+                    h.commandTo(other, \saveBuffer, 4, out, 0, 1);
+                    h.commandTo(other, \analyzeBuffer, 4);
+                }).flatten(1).select({ arg msg; msg[0].asString == "/b_write" });
+                check.((writes.size == 4) and: { writes.every({ arg msg; msg[2].asString.beginsWith(Platform.defaultTempDir) }) }
+                    and: { waitFor.({ File.exists(out) and: { other.bufferOnsetsPoll.value ==
+                        other.bufferOnsetsValue(4, other.areaState[\onsets][\analyses][4], false) } }) },
+                    "buffers: an overlapping real save and analysis both finish on storage while eight loads hold the RAM (#1422)");
+                File.delete(out);
+                File.use(measuredRoom, "w", { arg f; f.write("20480\n") }); // 20 MiB free, 16 MiB reserve
+                other.finishMemoryMeasure(memory[\measures], 0, measuredRoom, memory[\marker]);
+                check.(memory[\room] == 4194304, "buffers: a fresh filesystem measurement cannot add unwritten reservations to free space (#1422)");
+                memory[\room] = room; memory[\budget] = budgetBefore;
+                snapshots.do({ arg snap; other.closeLoadSnapshot(snap); other.removeLoadSnapshot(snap[\path]) });
+                available.(1024);
+                one = other.openLoadSnapshot(0, 101, 1, 48000, false, 102400);
+                one[\files][0].writeData(Signal.newClear(102400));
+                other.closeLoadSnapshot(one);
+                available.(624); // these 400 KiB now occupy tmpfs
+                admitted = other.memoryScratchClaim(100000);
+                check.(one[\memory] and: { admitted.notNil }, "buffers: materialized snapshot bytes leave the remaining half-RAM budget usable (#1422)");
+                admitted !? { other.memoryScratchRelease(100000) };
+                other.removeLoadSnapshot(one[\path]);
+            } { Engine_Strata.meminfoPath = saved; memory[\room] = room; memory[\budget] = budgetBefore; File.delete(meminfo) };
+        }.value;
         // engine free removes a live snapshot at once
         snapshot = other.openLoadSnapshot(3, 99, 2, server.sampleRate, true, 4800);
         left = snapshot !? { (snapshot[\paths] ++ [snapshot[\stagePath]]).select({ arg each; File.exists(each) }) };
@@ -592,9 +635,9 @@ var checkMemoryScratch = {
         // engines only. Another live engine's (pid 1 stands in: a live
         // process not this one) are left however old: two engine checks on
         // one machine share the folder, and a 300 s save outlives the age
-        planted = ["strata-load-%-2.0-1-L.part".format(deadPid), "strata-buf9-%-1-1-1-L.wav".format(deadPid),
+        planted = ["strata-load-%-2.0-1-L.part".format(deadPid), "strata-buf9-%-1-1-0123456789abcdef0123456789abcdef-L.wav".format(deadPid),
             "strata-load-%-2.0-2-L.part".format(deadPid), "notes.part", "notes.txt",
-            "strata-load-1-2.0-3-L.part", "strata-buf9-1-1-1-1-L.wav", "strata-room-1-1-1.part"].collect({ arg name; target +/+ name });
+            "strata-load-1-2.0-3-L.part", "strata-buf9-1-1-1-0123456789abcdef0123456789abcdef-L.wav", "strata-room-1-1-1.part"].collect({ arg name; target +/+ name });
         planted.do({ arg path; File.use(path, "w", { arg f; f.write("stale") }) });
         ("touch -t 202001010000 " ++ [0, 1, 3, 4, 5, 6, 7].collect({ arg i; planted[i].shellQuote }).join(" ")).systemCmd;
         other.deleteStaleParts;
@@ -605,6 +648,21 @@ var checkMemoryScratch = {
         check.(planted.copyRange(5, 7).every({ arg each; File.exists(each) }),
             "buffers: the stale sweep leaves another live engine's old snapshot, float file and room file alone (#1404; left %)".format(
                 planted.copyRange(5, 7).select({ arg each; File.exists(each) }).collect(_.basename)));
+        {
+            var tag = "0123456789abcdef0123456789abcdef";
+            var removed = ["strata-mark-%-%-1".format(deadPid, tag), "strata-buf1-1-2-%-L.wav".format(tag),
+                "strata-buf1-1-onsets12-R.wav", "strata-buf1-1-2-L.wav"];
+            var kept = ["strata-mark-1-%-1".format(tag), "strata-mark-%-%-2".format(thisProcess.pid, tag),
+                "strata-mark-unrelated", "strata-buf1-1-2-onsets12-L.wav", "strata-buf1-1-2-3-%-R.wav".format(tag)];
+            var fixtures = (removed ++ kept).collect({ arg name; target +/+ name });
+            fixtures.do({ arg path; File.use(path, "w", { arg f; f.write("old") }) });
+            ("touch -t 202001010000 " ++ fixtures.collect(_.shellQuote).join(" ")).systemCmd;
+            other.deleteStaleParts;
+            check.(removed.every({ arg name; File.exists(target +/+ name).not }) and: { kept.every({ arg name; File.exists(target +/+ name) }) },
+                "buffers: the stale sweep removes dead markers and PID-less float names, and preserves live files (#1422; left %)"
+                    .format(fixtures.select({ arg path; File.exists(path) }).collect(_.basename)));
+            fixtures.do({ arg path; File.delete(path) });
+        }.value;
         planted.do({ arg path; File.delete(path) });
         // the folder gone mid-run (logind's RemoveIPC at a logout removes
         // a user's /dev/shm files): the next claim finds it gone, takes the

@@ -1,5 +1,7 @@
 ## Must not break
 
+- A pass reserves cleanup capacity for both temporary files before submitting either server write. At capacity, report the numbered failure. A sync timeout retains the reservation for delayed writes (`docs/notes/engine/files.md`, The memory folder).
+
 - **No sclang function per sample** (#131, [files.md](files.md)): the chunk loop of `onsetStrengths` and every method of `StrataOnsets.sc` it calls (`hopEnergies`, `onsetChunkStrengths`) hold no `do`, `collect`, `fill`, `inject`, `.sum(`, function literal with arguments, `maxItem` or `minItem`; each hop's energy and strength are C primitives over a chunk (`squared`, `copySeries`, Signal arithmetic, `thresh`, `max`, `min`, `overWrite`). A source scan in `test/unit/structure_test.lua` enforces it (`"the onsets pass runs no sclang function per sample (#131)"`).
 - **Every `readData` reads into a fresh array** (`freshReadArray`), and **the chunk loop waits through `yieldToCommands`** after each chunk, never a plain `wait` ([files.md](files.md)). A 300 s pass yields after every chunk, read from the check's sends, never timed (`"onsets: a 300 s slot's pass yields to commands"`, #964, The check below).
 - **Nothing grows**: the kept candidates are in two arrays made once with room for `onsetCandidates` (63); the hops' strengths are one `Signal` made once with room for every hop of the slot; a chunk's arrays are its own.
