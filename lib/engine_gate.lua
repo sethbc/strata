@@ -81,6 +81,31 @@ return function(S)
   local wheel_queued, wheel_window = {}, {}
   local counts = {}
   for bucket = 1, NUM_BUCKETS do counts[bucket] = 0 end
+  -- Source replacements take these absolute controls from grainControls
+  -- and voiceControls (StrataLifecycle.sc). Keep special handlers and
+  -- refreshes of the persistent mix and modulation nodes on the wire.
+  local inherited_params = {
+    setGrainParam = {
+      grainSize = true, grainDensity = true, pitchShift = true, posSpread = true, grainMode = true,
+      bufPos = true, bufScan = true, windowShape = true, windowSkew = true, grainProb = true,
+      overlapOn = true, grainOverlap = true, panSpread = true, loopLength = true, loopStart = true,
+      intervalProb = true, panJitter = true, pitchJitter = true, quantize = true, reverseProb = true,
+      sizeJitter = true, interval1 = true, interval2 = true, interval3 = true, interval4 = true,
+      interval5 = true, interval6 = true, interval7 = true, interval8 = true, intervalCount = true,
+      scanMode = true, followRate = true, arpOn = true, arpFold = true,
+    },
+    setVoiceParam = {
+      attackTime = true, releaseTime = true, freq = true, pan = true, bend = true, mod1 = true, mod2 = true,
+      noise = true, rq = true, index = true, modFreq = true, ratio = true, fold = true, mod = true,
+      drift = true, cutoff = true, res = true, width = true, damping = true, decay = true, excite = true,
+      brightness = true,
+    },
+    setModFreqAmt = {[1] = true, [2] = true, [3] = true},
+  }
+  local inherited = {}
+  for voice = 1, NUM_VOICES do inherited[voice] = {} end
+  local confirmed_through = {}
+  local syncing_source
   local check = {
     number = 0,           -- the last check's number
     outstanding = nil,    -- the check waiting for its answer: {number, sent_at, total, span_end, retries}
@@ -145,6 +170,7 @@ return function(S)
     if item.bucket then
       counts[item.bucket] = (counts[item.bucket] + 1) % GATE.count_modulus
       check.total = check.total + 1
+      if item.inherited then item.wired_at = check.total end
       if item.bucket == BUFFER_BUCKET then note_buffer_command(item) end
       if item.bucket == GLOBAL_BUCKET and one_shots[item.name] then one_shot_span[#one_shot_span + 1] = item.name end
       if M.settings.checks and check.due == nil and check.outstanding == nil then
@@ -214,6 +240,62 @@ return function(S)
     end
   end
 
+  local function covered(voice, item)
+    local confirmed = confirmed_through[voice]
+    return M.settings.checks and confirmed ~= nil and item ~= nil and item.wired_at ~= nil
+      and item.wired_at <= confirmed
+  end
+
+  -- Keep a newer value even while it waits, so it can disqualify the
+  -- preceding one. An equal resend preserves the earlier receipt.
+  local function reuse_source_control(item)
+    local voice, name = item.bucket, item.name
+    local values = inherited[voice]
+    if not values then return false end
+    if name == "setGrainSource" then
+      item.inherited = true
+      values.source = item
+    elseif name == "voiceOff" then
+      values.source = nil
+    elseif name == "voiceOn" then
+      -- voiceOn replaces voiceControls and carries these three grain values
+      values.setVoiceParam, values.setModFreqAmt = nil, nil
+      local grain = values.setGrainParam
+      if grain then grain.grainSize, grain.grainDensity, grain.pitchShift = nil, nil, nil end
+    else
+      local eligible, key = inherited_params[name], item.args[2]
+      if eligible and eligible[key] then
+        local setters = values[name]
+        if not setters then
+          setters = {}
+          values[name] = setters
+        end
+        local previous = setters[key]
+        if covered(voice, previous) and previous.args[3] == item.args[3] then
+          return syncing_source == voice
+        end
+        item.inherited = true
+        setters[key] = item
+      end
+    end
+    return false
+  end
+
+  function M.source_confirmed(voice, source)
+    local latest = inherited[voice].source
+    return covered(voice, latest) and latest.args[2] == source
+  end
+
+  -- The built-in parts of an ordinary active source sync opt in for one
+  -- voice. Their functions send synchronously, and a failure clears the scope.
+  function M.source_sync(voice, send)
+    local previous = syncing_source
+    syncing_source = voice
+    local ok, problem = xpcall(send, debug.traceback)
+    syncing_source = previous
+    if not ok then error(problem, 0) end
+  end
+
   -- norns' table, when it has the shape lua/core/engine.lua gives it
   local function norns_commands()
     local commands = engine.commands
@@ -246,7 +328,8 @@ return function(S)
       local original = entry.func
       local function wrapper(...)
         local first = ...
-        submit({name = name, original = original, args = {...}, n = select("#", ...), bucket = bucket_of(name, first)})
+        local item = {name = name, original = original, args = {...}, n = select("#", ...), bucket = bucket_of(name, first)}
+        if not reuse_source_control(item) then submit(item) end
       end
       entry.func = wrapper
       gate.wrapped[name] = {entry = entry, original = original, wrapper = wrapper}
@@ -260,6 +343,8 @@ return function(S)
       if wrapped.entry.func == wrapped.wrapper then wrapped.entry.func = wrapped.original end
       gate.wrapped[name] = nil
     end
+    for voice = 1, NUM_VOICES do inherited[voice] = {} end
+    confirmed_through = {}
     gate.installed, gate.paced = false, false
   end
 
@@ -460,6 +545,14 @@ return function(S)
     local outstanding = check.outstanding
     if not outstanding or number ~= outstanding.number then return end
     check.outstanding = nil
+    for voice = 1, NUM_VOICES do
+      if bit(differ, voice) then
+        inherited[voice] = {}
+        confirmed_through[voice] = nil
+      else
+        confirmed_through[voice] = outstanding.total
+      end
+    end
     local ack, done, left = 0, 0, false
     for bucket = 1, NUM_BUCKETS do
       if not bit(differ, bucket) then
