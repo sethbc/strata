@@ -66,7 +66,7 @@ Also to say in the notes, as the accepted cost against `main`: under 40-command 
 - One norns (a Pi 4 shield, high tier) is given over to the rig with full access; no other device. Its host name is in the review ledger's last lines, not in any tracked file: the rig reads it from `STRATA_NORNS_HOST`, set in the shell only. One worker at a time connects to it.
 - It holds Strata at `3f896039` with the factory drafts, loaded, all voices stopped, the tier setting auto 16, the CPU at 1500 MHz, lingering on for its user (without it logind removes JACK's shared memory at a logout, #1381), tcpdump installed, nothing kept or set aside by the rig. It was shut down and booted from outside once on 2026-12-02; the rig's start-up checks passed after.
 - The rig is `test/device/` (`docs/notes/test-harness/device-rig.md`): every verdict comes from `judge.py`; a missing field is NOT YET; each technique is first shown to fail on a broken target.
-- Evidence so far is untracked, under `.superpowers/sdd/2026-12-01-4.0-plan/device-rig/out2/` (`RESULTS.md`, `verdicts.json`, a folder a section). Set `STRATA_RIG_OUT` to it and add to it; never overwrite evidence.
+- Evidence so far is untracked, under `.superpowers/sdd/2026-12-01-4.0-plan/device-rig/out2/` (the result file, `verdicts.json`, a folder a section). Set `STRATA_RIG_OUT` to it and add to it; never overwrite evidence.
 
 Verdicts at `3f896039` (before the two fixes):
 
