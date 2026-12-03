@@ -96,6 +96,17 @@ class Levels(unittest.TestCase):
 
 
 class Pitch(unittest.TestCase):
+    def test_a_pitch_ratio_folds_a_harmonic_of_the_lowest_but_not_a_moving_pitch(self):
+        # 4.1's spectral hold read on a rich tone: its loudest partial can be the second or third (out2,
+        # 4/freeze-hold.json: 2104, 2092, 697, 2103 Hz in one hold; 1380 and 696 in another)
+        self.assertAlmostEqual(wm.harmonic_ratio([2104.4, 2092.2, 697.0, 2103.3]), 1.0064, places=3)
+        self.assertAlmostEqual(wm.harmonic_ratio([1380.0, 1383.7, 1375.9, 695.7]), 1.0114, places=3)
+        self.assertAlmostEqual(wm.harmonic_ratio([400.0, 800.0, 1600.0]), 1.0, places=6)
+        # a sweep's ring replayed: pitches that are no harmonic of the lowest still read moving
+        self.assertAlmostEqual(wm.harmonic_ratio([375.0, 310.1, 445.0, 436.3]), 445.0 / 310.1, places=4)
+        self.assertGreater(wm.harmonic_ratio([690.0, 560.0, 420.0, 330.0]), 2.0)
+        self.assertEqual(wm.harmonic_ratio([]), 0.0)
+
     def test_the_dominant_frequency_of_a_tone_is_found_within_a_hertz(self):
         self.assertAlmostEqual(wm.dominant_frequency(sine(440, 1.0), RATE), 440, delta=1.0)
         self.assertAlmostEqual(wm.dominant_frequency(sine(479.0, 1.0), RATE), 479, delta=1.0)
@@ -164,6 +175,27 @@ class Pitch(unittest.TestCase):
         depth, hz = wm.am_line(buzzing, rate)
         self.assertAlmostEqual(hz, 20, delta=1.0)
         self.assertAlmostEqual(depth, 20 * math.log10(0.2), delta=2.0)
+
+    def test_a_buzz_is_a_line_inside_the_band_not_slow_movement_leaking_into_its_edge(self):
+        # 4.1's spectral hold read -20.7 dB at the band's low edge (15.5 Hz) in every trial: a level moving
+        # slower than the band leaks into its edge, and a buzz is a line, a peak inside the band
+        # (a level that wanders, louder the slower, has no line: its strongest point stands little over the
+        # modulation spectrum around it; a 10 % buzz at 40 Hz stands well over it)
+        import random
+        rate, rng, level, wander = 8000, random.Random(7), 0.0, []
+        for _ in range(int(2.0 * rate)):
+            level += (rng.uniform(-1, 1) - level * 0.002) * 0.02
+            wander.append(1 + 0.3 * max(-1.0, min(1.0, level)))
+        steady = sine(440, 2.0, rate=rate)
+        moving = [x * w for x, w in zip(steady, wander)]
+        self.assertLessEqual(wm.am_line(moving, rate)[1], 17.0)  # the band's maximum: at its low edge
+        quiet, _ = wm.am_prominence(moving, rate)
+        self.assertLess(quiet, 10.0)
+        buzzing = [x * (1 + 0.1 * math.sin(2 * math.pi * 40 * n / rate)) for n, x in enumerate(moving)]
+        prominence, hz = wm.am_prominence(buzzing, rate)
+        self.assertAlmostEqual(hz, 40, delta=1.0)
+        self.assertGreater(prominence, quiet + 10)
+        self.assertEqual(wm.am_prominence([0.0] * 100, rate)[0], 0.0)
 
     def test_a_tone_played_at_the_wrong_rate_reads_wrong(self):
         # a 44.1 kHz file's 440 Hz read as 48 kHz plays at 479 Hz
@@ -1285,6 +1317,12 @@ class Bookkeeping(unittest.TestCase):
                          ["first_run", "set:tide", "switches", "save", "reload"])
         with self.assertRaises(ValueError):
             section17.event_labels("first_run,sweitches")
+        # 17.8's session: a restart first (sclang's counters start again), then loads, a take, saves, freezes
+        # and scene changes; a restart anywhere but first is refused (the counting hooks would not survive it)
+        self.assertEqual(section17.event_labels("restart,set:tide,load,take,save,freeze,scenes"),
+                         ["restart", "set:tide", "load", "take", "save", "freeze", "scenes"])
+        with self.assertRaises(ValueError):
+            section17.event_labels("save,restart")
 
     def test_the_recorder_s_edges_are_the_last_reads_with_xruns_near_its_start_and_stop(self):
         # (seconds from the start or the stop, xruns since the last read, phase)
@@ -1426,6 +1464,18 @@ class Judges(unittest.TestCase):
         self.assertIn("MIDI", what)
         self.assertEqual(judge.long_save(dict(out, save_polled_done_s=30.0))[0], "FAILED")
         self.assertEqual(judge.long_save(dict(out, e2_turns_during_save=["1:6>6"]))[0], "FAILED")
+        # the long file (#6: 60 s or more) must be what was saved, and the encoder turned enough times while it ran
+        turns = ["1:%d>%d" % (n, n + 1) for n in range(6)] + ["0:6>7"]
+        midi = {"sent": 10, "answered": 10}
+        whole = dict(out, loaded=[60.0, "loaded"], e2_turns_during_save=turns, midi_during_save=midi)
+        self.assertEqual(judge.long_save(whole)[0], "PASSED", judge.long_save(whole)[1])
+        verdict, what = judge.long_save(dict(whole, loaded=[16.0, "loaded"]))
+        self.assertEqual(verdict, "NOT YET", what)
+        self.assertIn("the slot held 16 s of the long file (60 s or more needed)", what)
+        self.assertEqual(judge.long_save({k: v for k, v in whole.items() if k != "loaded"})[0], "NOT YET")
+        verdict, what = judge.long_save(dict(whole, e2_turns_during_save=turns[:2] + ["0:6>7"]))
+        self.assertEqual(verdict, "NOT YET", what)
+        self.assertIn("2 turns while the save ran (5 needed)", what)
 
     def test_3_4_names_every_fault_its_scan_holds(self):
         out = {"before": {"6": "loaded", "7": "loaded", "1": "empty"},
@@ -2841,9 +2891,25 @@ class Section4(unittest.TestCase):
         self.assertEqual(verdict, "PASSED")
         self.assertIn("no spectral freeze on standard", what)
         # the spectral half judged only with its mode read back and a test only spectral passes
-        spectral = {"mode": "spectral", "only_spectral": {"spectral_ratio": 1.01, "hold_ratio": 1.6}}
+        spectral = {"mode": "spectral", "only_spectral": {"spectral_ratio": 1.01, "hold_ratio": 1.6},
+                    "buzz": [-20.7, 15.5], "line": [7.0, 22.0], "line_proof": [25.0, 40.0]}
         verdict, what = judge.freeze_hold(self.freeze(spectral=spectral))
         self.assertEqual(verdict, "PASSED", what)
+        self.assertIn("an injected 10 % buzz at 40 Hz stands 25.0 dB", what)
+        # the buzz line must be shown failing on an injected buzz, and the hold must not buzz; am_line's band
+        # maximum is told, not judged (a wandering level puts it at the band's edge)
+        unproven = {k: v for k, v in spectral.items() if k != "line_proof"}
+        verdict, what = judge.freeze_hold(self.freeze(spectral=unproven))
+        self.assertEqual(verdict, "NOT YET", what)
+        self.assertIn("buzz", what)
+        self.assertEqual(judge.freeze_hold(self.freeze(spectral=dict(spectral, line=[18.0, 30.0])))[0], "FAILED")
+        self.assertIn("blind", judge.freeze_hold(self.freeze(spectral=dict(spectral, line_proof=[9.0, 40.0])))[1])
+        self.assertEqual(judge.freeze_hold(self.freeze(spectral=dict(spectral, buzz=[-15.0, 16.0])))[0], "PASSED")
+        # the clicks judged are the unscanned hold's; the scanned holds' are told
+        verdict, what = judge.freeze_hold(self.freeze(spectral=dict(spectral, clicks=0, scan_clicks=3)))
+        self.assertEqual(verdict, "PASSED", what)
+        self.assertIn("3 clicks in the scanned holds (told", what)
+        self.assertEqual(judge.freeze_hold(self.freeze(spectral=dict(spectral, clicks=1, scan_clicks=0)))[0], "FAILED")
         self.assertEqual(judge.freeze_hold(self.freeze(spectral=dict(spectral, mode="hold")))[0], "FAILED")
         failed = dict(spectral, only_spectral={"spectral_ratio": 1.5, "hold_ratio": 1.6})
         self.assertEqual(judge.freeze_hold(self.freeze(spectral=failed))[0], "FAILED")
@@ -2862,6 +2928,10 @@ class Section4(unittest.TestCase):
         out = dict(out, short={"onsets": 60, "outside": 0}, escape={"onsets": 60, "outside": 4})
         self.assertEqual(judge.loop_region(out)[0], "PASSED")
         self.assertEqual(judge.loop_region(dict(out, short={"onsets": 60, "outside": 2}))[0], "FAILED")
+        # under 50 grains of the short region: a check not made, NOT YET (two outside still fail)
+        self.assertEqual(judge.loop_region(dict(out, short={"onsets": 30, "outside": 0}))[0], "NOT YET")
+        self.assertEqual(judge.loop_region(dict(out, short={"onsets": 30, "outside": 2}))[0], "FAILED")
+        self.assertEqual(judge.loop_region(dict(out, escape={"onsets": 30, "outside": 4}))[0], "NOT YET")
         self.assertIn("blind", judge.loop_region(dict(out, escape={"onsets": 60, "outside": 0}))[1])
         self.assertIn("as designed", what)
         self.assertEqual(judge.loop_region(dict(out, reverse={"onsets": 60, "inside": 0.7}))[0], "FAILED")
@@ -2882,6 +2952,27 @@ class Section4(unittest.TestCase):
             self.assertEqual(judge.variation(dict(out, **broken))[0], "FAILED", broken)
         # quantize off already in key: the measure cannot tell
         self.assertIn("blind", judge.variation(dict(out, in_scale={"off": 0.95, "on": 0.97}))[1])
+        # calibrated: sox's straight and reversed chirps read on their sides of the lines (the files themselves,
+        # and the reversed file through Strata at reverse 0), and quantize judged per grain over three takes
+        calibrated = dict(out, references={"straight_file": 0.9, "reversed_file": 0.1, "reversed_through": 0.3},
+                          quantize={"on": {"in_key": 58, "grains": 60, "takes": 3},
+                                    "off": {"in_key": 25, "grains": 60, "takes": 3}})
+        verdict, what = judge.variation(calibrated)
+        self.assertEqual(verdict, "PASSED", what)
+        self.assertIn("grains in C major with quantize on: 58 of 60 (3 takes), off: 25 of 60", what)
+        self.assertIn("the reversed file through Strata at reverse 0: 0.30", what)
+        for broken in ({"reversed_through": 0.5}, {"straight_file": 0.5}, {"reversed_file": 0.5}):
+            refs = dict(calibrated["references"], **broken)
+            self.assertIn("blind", judge.variation(dict(calibrated, references=refs))[1], broken)
+        out_of_key = dict(calibrated, quantize=dict(calibrated["quantize"], on={"in_key": 50, "grains": 60, "takes": 3}))
+        self.assertEqual(judge.variation(out_of_key)[0], "FAILED")
+        in_key_off = dict(calibrated, quantize=dict(calibrated["quantize"], off={"in_key": 55, "grains": 60, "takes": 3}))
+        self.assertIn("blind", judge.variation(in_key_off)[1])
+        # too few grains or takes: not yet, never a pass
+        for short in ({"in_key": 20, "grains": 20, "takes": 3}, {"in_key": 60, "grains": 60, "takes": 1}):
+            verdict, what = judge.variation(dict(calibrated, quantize=dict(calibrated["quantize"], on=short)))
+            self.assertEqual(verdict, "NOT YET", (short, what))
+        self.assertEqual(judge.variation({k: v for k, v in calibrated.items() if k != "quantize"})[0], "NOT YET")
 
     def test_4_4_filters_sends_bypass_and_the_fdn(self):
         out = {"filters": {"lowpass": {"low": -40.0, "mid": -50.0, "high": -80.0},
@@ -2900,12 +2991,28 @@ class Section4(unittest.TestCase):
         self.assertIn("not yet: the FDN's tail", what)
         self.assertIn("the bypass toggles", what)
         self.assertIn("voice 7: delay -31.0 dB, reverb -34.0 dB", what)
-        proven = dict(out, fdn=dict(out["fdn"], proof_kind="rings"), bypass=dict(out["bypass"], acted=True))
+        # each return's level with the dry at 0: before the bypass, bypassed (after its fade) and lifted again
+        returns = {"delay": {"before": -40.0, "bypassed": -150.0, "after": -41.0},
+                   "reverb": {"before": -45.0, "bypassed": -150.0, "after": -44.0}}
+        proven = dict(out, fdn=dict(out["fdn"], proof_kind="rings"), bypass=dict(out["bypass"], returns=returns))
         self.assertEqual(judge.filter_sends(proven)[0], "PASSED", judge.filter_sends(proven)[1])
-        self.assertEqual(judge.filter_sends(dict(proven, bypass=dict(proven["bypass"], acted=False)))[0], "FAILED")
+        self.assertIn("delay's return -40.0 dB, bypassed -150.0 dB, lifted -41.0 dB", judge.filter_sends(proven)[1])
+        # a step's own "acted" is no evidence: the levels decide
+        told = dict(out, fdn=dict(out["fdn"], proof_kind="rings"), bypass=dict(out["bypass"], acted=True))
+        self.assertEqual(judge.filter_sends(told)[0], "NOT YET")
+        for name, broken in (("a bypass that leaves its return sounding", {"bypassed": -60.0}),
+                             ("a return that does not come back", {"after": -150.0}),
+                             ("a return that comes back 7 dB down", {"after": -52.0}),
+                             ("a return silent before the bypass", {"before": -150.0})):
+            bad = dict(returns, reverb=dict(returns["reverb"], **broken))
+            verdict, what = judge.filter_sends(dict(proven, bypass=dict(proven["bypass"], returns=bad)))
+            self.assertEqual(verdict, "FAILED", name)
+            self.assertIn("did not silence and bring back", what, name)
+        missing = dict(proven, bypass=dict(proven["bypass"], returns={"delay": returns["delay"]}))
+        self.assertEqual(judge.filter_sends(missing)[0], "NOT YET")
         for key, value in (("filters", dict(out["filters"], lowpass={"low": -50.0, "mid": -50.0, "high": -50.0})),
                            ("sends", dict(out["sends"], **{"7": dict(out["sends"]["7"], reverb=-140.0)})),
-                           ("bypass", {"clicks": 2, "control_clicks": 0, "toggles": 4, "acted": True}),
+                           ("bypass", {"clicks": 2, "control_clicks": 0, "toggles": 4, "returns": returns}),
                            ("fdn", {"tier": "high", "ringing_db": 22.0, "proof_ringing_db": 25.0,
                                     "proof_kind": "rings"})):
             self.assertEqual(judge.filter_sends(dict(proven, **{key: value}))[0], "FAILED", key)

@@ -255,6 +255,24 @@ def grain_onsets(peaks, hop_ms=5.0, settle=2):
     return out
 
 
+HARMONIC_TOLERANCE = 0.03  # a frequency within 3 % of a whole multiple of the lowest is read as that harmonic
+
+
+def harmonic_ratio(freqs, tolerance=HARMONIC_TOLERANCE):
+    """The largest over the smallest of freqs once each that lies within
+    `tolerance` of a whole multiple (2 or more) of the lowest is divided by
+    it: a rich tone whose loudest partial is its second or third reads as
+    its pitch, a pitch that moves still moves; 0 with none."""
+    if not freqs:
+        return 0.0
+    lowest = min(freqs)
+    folded = []
+    for f in freqs:
+        k = round(f / lowest)
+        folded.append(f / k if k >= 2 and abs(f / (k * lowest) - 1) <= tolerance else f)
+    return max(folded) / min(folded)
+
+
 def semitones_of(peaks):
     return [12 * math.log2(f / 440.0) for _, f, _ in peaks if f > 0]
 
@@ -339,6 +357,41 @@ def am_line(samples, rate, window_ms=10.0, hop_ms=2.0, low=15.0, high=80.0, step
             best, best_hz = value, hz
         hz += step_hz
     return db(best / mean), best_hz
+
+
+def am_prominence(samples, rate, window_ms=10.0, hop_ms=2.0, low=15.0, high=80.0, step_hz=0.25, reach_hz=5.0,
+                  guard_hz=1.0):
+    """How far (dB) the strongest line of the amplitude modulation between
+    low and high Hz stands over the median of the modulation spectrum
+    within reach_hz of it (beyond guard_hz), and its rate: a buzz is a
+    line; a level that wanders has no line, however strong (am_line reads
+    the band's maximum, which a wandering level puts at the band's low
+    edge). (0.0, 0.0) with no envelope."""
+    size, hop = max(1, int(rate * window_ms / 1000)), max(1, int(rate * hop_ms / 1000))
+    envelope = [math.sqrt(sum(x * x for x in samples[i:i + size]) / size)
+                for i in range(0, len(samples) - size + 1, hop)]
+    count = len(envelope)
+    mean = sum(envelope) / count if count else 0.0
+    if count < 16 or mean <= 0:
+        return 0.0, 0.0
+    env_rate = rate / hop
+    window = [0.5 - 0.5 * math.cos(2 * math.pi * n / (count - 1)) for n in range(count)]
+    weighted = [(e - mean) * w for e, w in zip(envelope, window)]
+    steps = int(round((high - low + 2 * reach_hz) / step_hz))
+    spectrum = []
+    for k in range(steps + 1):
+        hz = low - reach_hz + k * step_hz
+        omega = 2 * math.pi * hz / env_rate
+        spectrum.append((hz, abs(sum(v * cmath.exp(-1j * omega * n) for n, v in enumerate(weighted))) + 1e-12))
+    best, best_hz = 0.0, 0.0
+    for hz, value in spectrum:
+        if hz < low - 1e-9 or hz > high + 1e-9:
+            continue
+        around = sorted(v for h, v in spectrum if guard_hz < abs(h - hz) <= reach_hz)
+        stands = db(value / around[len(around) // 2])
+        if stands > best:
+            best, best_hz = stands, hz
+    return best, best_hz
 
 
 THIRD_OCTAVES =[(50 * 2 ** (i / 3), 50 * 2 ** ((i + 1) / 3)) for i in range(25)]  # 50 Hz to 16 kHz
