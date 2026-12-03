@@ -682,7 +682,12 @@ def tail(samples, rate, end_s, window_ms=10.0, reference_ms=100.0):
         value = max(value, level - 40)
         drop = max(drop, previous - value)
         previous = value
+    after = None
+    if reached is not None:
+        remaining = levels[reached:]
+        after = {"seconds": len(remaining) * size / rate, "peak_db": max(remaining) - level}
     return {"reference_db": level, "seconds_to_minus_40_db": seconds, "reached": reached is not None,
+            "after_crossing": after,
             "max_drop_db": drop,
             "cut": reached is not None and reached * size / rate <= 0.02}
 

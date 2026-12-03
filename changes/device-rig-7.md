@@ -1,3 +1,3 @@
 ### Changed
 - The device rig measures section 16 of the hardware check's reverb freeze: a minute's hold at shimmer 0 and 1 (its level and brightness trends against an unfrozen tail, its clicks against a small injected pair, the released tail against an unfrozen one) and, built but not yet run on a device, what moves while frozen (size, damp, shimmer, FX's `held`, a new sound).
-- The reverb-freeze checks place the release command against a recorded clock, verify the click pair from its times, judge excursions during the held minute, and check the released size decay and both displayed size rows.
+- The reverb-freeze checks place the release command against a recorded clock, check for brief leaks and interruptions, verify and exclude the timing marks on each channel, judge excursions during the held minute, and check the released size decay through the end of the recording and both displayed size rows.
