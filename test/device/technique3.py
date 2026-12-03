@@ -53,9 +53,15 @@ def softcut_setup(seconds):
     return " ".join(parts)
 
 
+def lua_level(level):
+    """A saved softcut level in a matron REPL command. tostring(-math.huge)
+    returns "-inf", which Lua reads as a negated global named inf."""
+    return "-math.huge" if level == "-inf" else level
+
+
 def stop(rig, level):
     rig.device.lua(" ".join("softcut.play(%d, 0); softcut.enable(%d, 0);" % (v, v) for v in VOICES)
-                   + ' softcut.buffer_clear(); params:set("softcut_level", %s); print("rig-softcut off")' % level,
+                   + ' softcut.buffer_clear(); params:set("softcut_level", %s); print("rig-softcut off")' % lua_level(level),
                    wait=5, until="rig-softcut off")
 
 

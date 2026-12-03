@@ -314,7 +314,7 @@ def softcut_snapshot(rig, remote):
 
 def restore_softcut(rig, backup, expected, level):
     stopped = ("softcut.play(5,0); softcut.play(6,0); softcut.enable(5,0); softcut.enable(6,0); "
-               "params:set(\"softcut_level\",%s); " % level)
+               "params:set(\"softcut_level\",%s); " % technique3.lua_level(level))
     run_lua(rig, stopped + 'softcut.buffer_read_stereo("%s/%s",0,90,2); print("rig-drum-off")'
             % (norns.home(), backup), "rig-drum-off")
     check = backup.replace(".wav", "-check.wav")
@@ -337,8 +337,6 @@ def drums_capture(rig, out, folder, stack):
     rig.device.send(path, remote)
     stack.callback(rig.device.ssh, "rm -f -- " + remote)
     level = rig.device.lua_value('params:get("softcut_level")')
-    if level == "-inf":
-        level = "-math.huge"
     stop = "softcut.play(5,0); softcut.play(6,0);"
     backup = "%s/%s-softcut.wav" % (norns.RIG_AUDIO, os.path.basename(folder))
     previous = softcut_snapshot(rig, backup)
