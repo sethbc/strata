@@ -3547,7 +3547,7 @@ class Connection(unittest.TestCase):
         # while it holds an incomplete statement (input.cc and lua_eval.cc).
         import subprocess
         device = norns.Device("example.invalid")
-        def submit(port, language, wire, wait, until):
+        def submit(port, language, wire, wait, until, **kwargs):
             for line in wire.replace("\r", "\n").split("\n"):
                 self.assertLess(len(line.encode()), 4096)
             reader = """
@@ -3595,15 +3595,45 @@ local folder="/private"
     def test_a_failed_driver_load_never_prints_its_completion(self):
         device = self.device_with_line_reader()
         with tempfile.NamedTemporaryFile("w", suffix=".lua") as handle:
-            handle.write('error("broken driver")\n'); handle.flush()
+            handle.write('print("rig-file-done preparing driver"); error("broken driver")\n'); handle.flush()
             with self.assertRaisesRegex(norns.RigError, "broken driver"):
                 device.lua_file(handle.name)
+
+    def test_lost_save_acknowledgement_cannot_authorize_removing_a_failed_recovery(self):
+        from unittest.mock import Mock, patch
+        device = norns.Device("example.invalid")
+        device.ssh = lambda *args: "/private"
+        marks = []
+        def confused(_port, _language, _text, _wait, until):
+            marks.append(until)
+            return "" if len(marks) == 1 else marks[0] + "true\nlua: restore failed\n"
+        device.repl = confused
+        rig = Mock(device=device)
+        with patch.object(section16, "case_files") as files, patch.object(section16, "remove_case_files") as remove:
+            with self.assertRaises(norns.RigError):
+                section16.save_case_state(rig)
+            self.assertEqual(files.call_args.args[-1], "restore")
+            remove.assert_not_called()
+
+    def test_a_late_or_prefix_only_file_ack_cannot_finish_the_next_load(self):
+        device = norns.Device("example.invalid")
+        marks = []
+        def confused(_port, _language, _text, _wait, until, **kwargs):
+            marks.append(until)
+            if len(marks) == 1:
+                return "ready\n" + until + "\n"
+            return marks[0] + "\n" + until + " still preparing\n"
+        device.repl = confused
+        with tempfile.NamedTemporaryFile("w", suffix=".lua") as handle:
+            self.assertIn("ready\n", device.lua_file(handle.name, until="ready"))
+            with self.assertRaises(norns.RigError):
+                device.lua_file(handle.name, until="ready")
 
     def test_a_lua_file_ends_on_its_own_last_line_never_on_the_wait(self):
         import norns
         sent = []
         device = norns.Device("example.invalid")
-        device.repl = lambda port, language, text, wait, until: sent.append((text, wait, until)) or until + "\n"
+        device.repl = lambda port, language, text, wait, until, **kwargs: sent.append((text, wait, until)) or until + "\n"
         with tempfile.NamedTemporaryFile("w", suffix=".lua", delete=False) as handle:
             handle.write("return {}\n")
         try:
