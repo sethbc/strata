@@ -2048,6 +2048,102 @@ class ProofPlaces(unittest.TestCase):
         self.assertIsNone(sections.gap_after_mark([], [(2.301, 0.03)]))
 
 
+class RecordingTiming(unittest.TestCase):
+    def timing(self):
+        self.assertIn("record_timing", sections.STEPS)
+        import section8_timing
+        return section8_timing
+
+    def test_beat_and_bar_click_pair_reads_start_offset_in_samples(self):
+        timing = self.timing()
+        rate = 48000
+        for shift in (0, 1152, -768):
+            samples = [0.0] * rate
+            for seconds in timing.MARKERS:
+                samples[round(rate * seconds) + shift] = 0.5
+            self.assertEqual(timing.marker_offset(samples, rate), shift)
+        samples[100] = 0.5
+        self.assertIsNone(timing.marker_offset(samples, rate))
+        self.assertIsNone(timing.marker_offset([0] * rate, rate))
+
+    def test_the_triggering_attack_and_every_following_attack_are_compared_to_the_source(self):
+        timing = self.timing()
+        source = timing.drum_signal()
+        captured = [value * 0.7 for value in source[timing.RATE // 2:]]
+        clean = timing.drum_errors(source, captured, timing.RATE)
+        self.assertEqual(len(clean), 4)
+        self.assertLess(max(clean), 0.001)
+        for index in range(4):
+            broken = list(captured)
+            at = round((timing.HITS[index] - 0.5) * timing.RATE)
+            broken[at:at + timing.ATTACK] = [0] * timing.ATTACK
+            errors = timing.drum_errors(source, broken, timing.RATE)
+            self.assertAlmostEqual(errors[index], 1)
+        self.assertIsNone(timing.drum_errors(source, captured[:timing.RATE // 4], timing.RATE))
+
+    def test_rejudge_requires_the_evidence_wavs_and_their_run(self):
+        timing = self.timing()
+        import rig as rigmod
+        with tempfile.TemporaryDirectory() as folder:
+            r = rigmod.Rig("device.invalid", folder)
+            for item in ("8.3", "8.5"):
+                self.assertEqual(timing.assess(r, {"commit": "123", "model": "Pi", "passed": True}, item)[0],
+                                 judge.NOT_YET)
+
+
+    def test_rejudge_recomputes_threshold_and_displaced_marker_controls(self):
+        import rig as rigmod
+        timing = self.timing()
+        source = timing.drum_signal()
+        omitted = source[:]
+        head = round(timing.HITS[0] * timing.RATE)
+        omitted[head:head + timing.ATTACK] = [0] * timing.ATTACK
+        cut = head - 220
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline", folder)
+            rig.write_json_atomic("expected.json", {"commit": "123"})
+            data = {"commit": "123", "model": "Raspberry Pi 4 Model B", "files": {}, "kind": "drums",
+                    "restored": True, "block_frames": 64,
+                    "trials": {"free": [1, 1, 1], "threshold": [1, 1, 8], "erased": [1, 1, 8]}}
+
+            def wav(name, samples):
+                path = rig.evidence_path("8/timing-" + "a"*32, name + ".wav")
+                timing.wavmeasure.write_wav(path, timing.RATE, [samples, samples])
+                data["files"][name] = {"path": os.path.relpath(path, folder), "sha256": timing.digest(path)}
+
+            rig.save_json("8", "record-drums-pi4", data)
+            for name, samples in (("source", source), ("free", source), ("threshold", source[cut:]),
+                                  ("erased", omitted[cut:])):
+                wav(name, samples)
+            self.assertEqual(timing.assess(rig, data, "8.5")[0], judge.PASSED)
+            wav("threshold", omitted[cut:])
+            self.assertEqual(timing.assess(rig, data, "8.5")[0], judge.FAILED)
+            wav("threshold", source)
+            self.assertEqual(timing.assess(rig, data, "8.5")[0], judge.NOT_YET)
+            wav("threshold", source[cut:])
+            wav("erased", source[cut:])
+            self.assertEqual(timing.assess(rig, data, "8.5")[0], judge.NOT_YET)
+
+            data.update(kind="sync", trials={})
+            rig.save_json("8", "record-sync-pi4", data)
+            def pair(name, shift):
+                samples = [0.] * timing.RATE
+                for marker in timing.MARKERS:
+                    samples[round((marker + shift) * timing.RATE)] = .5
+                wav(name, samples)
+
+            for name, q, shift in (("wrong", 1, timing.DISPLACE), ("beat", 1, 0), ("bar", 4, 0)):
+                data["trials"][name] = {"clock": "internal", "sync": 2 if q == 1 else 3,
+                                        "target": q, "arm_beat": .25, "beat_seconds": .5,
+                                        "shift": shift, "server_lead": .3, "source": 2, "threshold": 1}
+                pair(name, shift)
+            self.assertIn("Link", timing.assess(rig, data, "8.3")[1])
+            pair("bar", -.03)
+            self.assertEqual(timing.assess(rig, data, "8.3")[0], judge.FAILED)
+            pair("wrong", 0)
+            self.assertEqual(timing.assess(rig, data, "8.3")[0], judge.NOT_YET)
+
+
 class Technique6(unittest.TestCase):
     """The standard tier forced and the CM3 proxy (section7.py)."""
 
@@ -5295,6 +5391,7 @@ def rule_log_problems(current, pinned, log):
 # whose callers give the path (their calls are checked as writes instead)
 # The rig.verdict calls whose item is a variable, by file: (the variable, the items it takes)
 VERDICTS_BY_VARIABLE = {
+    "section8_timing.py": [("item", ("8.3", "8.5"))],
     "landing10.py": [("issue", ("#1377", "#1380"))],                     # pixels: for issue in (...)
     "section17.py": [("item", ("17.4", "17.6", "17.7"))],                # judge_each_set: judge.each_set's items
     "section7.py": [("item", ("7.2", "7.3", "7.4", "17.10"))],           # finish: cm3's and halo's items

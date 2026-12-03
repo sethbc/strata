@@ -16,6 +16,7 @@ import os
 import re
 
 import judge
+import section8_timing
 
 
 def background(rig):
@@ -108,6 +109,10 @@ def gate_group(rig):
 
 # (items, the files any one of which the judge reads, the judge)
 GROUPS = [
+    (("8.3",), tuple(section8_timing.manifest("8.3", board) for board in section8_timing.BOARDS),
+     lambda rig: section8_timing.judgments(rig, "8.3")),
+    (("8.5",), tuple(section8_timing.manifest("8.5", board) for board in section8_timing.BOARDS),
+     lambda rig: section8_timing.judgments(rig, "8.5")),
     (("17.4", "17.6", "17.7"), ("17/each-set-pi4.json", "17/each-set-cm3-proxy.json"), each_set_group),
     (("#1386", "#1387", "#1384"), ("L10/reloads.json",), reloads_group),
     (("6.1",), ("6/soak.json",), soak_group),
