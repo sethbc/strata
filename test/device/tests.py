@@ -5068,6 +5068,24 @@ class Section16Remaining(unittest.TestCase):
         out["toggles"]["console"] = {"complete":True,"start":1,"end":2.8,"unexpected_count":0}
         self.assertIn("marked maiden output incomplete",judge.reverb_transitions(out)[1])
 
+    def test_sclang_chatter_starts_at_matron_action_and_ends_at_engine_release(self):
+        token = "t"
+        matron = ["1 rig16-begin t","2.800 rig16-end t"]
+        for instant, count in ((.950,0),(1.010,1),(2.801,1),(2.901,0)):
+            events = sorted(["0.900 rig16-watch t","2.900 rig16-engine-released t",
+                             "%.3f unsolicited message" % instant])
+            result = section16.toggle_console(matron,events,token)
+            self.assertTrue(result["complete"])
+            self.assertEqual(result["unexpected_count"], count, instant)
+            # Earlier captures counted the sclang arming period too. Their
+            # individually timestamped lines can be judged again offline.
+            result.update(unexpected_count=1, unexpected=[["sclang",instant,"unsolicited message"]])
+            out = self.transitions()
+            out["toggles"]["console"] = result
+            self.assertEqual(judge.reverb_transitions(out)[0], judge.FAILED if count else judge.NOT_YET)
+        out["toggles"]["console"].update(unexpected_count=40)
+        self.assertIn("omitted",judge.reverb_transitions(out)[1])
+
     def test_xruns_survive_incomplete_cpu_samples(self):
         out = {"tier":"high", "board":"Raspberry Pi 4", "restored":True, "faults":[],
                "windows":[self.cpu_case(i) for i in (0,1,1,0,0,1)]}

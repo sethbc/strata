@@ -2623,6 +2623,31 @@ def check_toggle_tails(r, toggles):
             r.failed.append(name + " recorded tail rebounded")
 
 
+def check_toggle_output(r, console):
+    start, end, engine_end = (console.get(k) for k in ("start", "end", "engine_end"))
+    count = console.get("unexpected_count")
+    if (console.get("complete") is not True or count is None or start is None or end is None
+            or engine_end is None or not start <= end <= engine_end):
+        r.pending.append("marked maiden output incomplete")
+    lines = console.get("unexpected") or []
+    if count is not None and count > len(lines):
+        r.pending.append("older or truncated capture omitted some timestamped output")
+    for entry in lines:
+        if not isinstance(entry, (list,tuple)) or len(entry) != 3:
+            r.pending.append("console output lacks its source and timestamp")
+            continue
+        source, stamp, line = entry
+        if source not in ("matron","sclang") or not isinstance(stamp,(int,float)):
+            r.pending.append("console output lacks its source and timestamp")
+            continue
+        # Old captures may contain setup noise between the sclang listener
+        # arming and matron starting the first toggle. A capture without the
+        # engine acknowledgement can still prove chatter during Lua's work.
+        until = engine_end if source == "sclang" and engine_end is not None else end
+        if start is not None and until is not None and start <= stamp <= until:
+            r.failed.append("unexpected %s output during toggles: %s" % (source,line))
+
+
 def reverb_transitions(out):
     """16.3: a bypass and two ordinary PSET reads, followed by ten script toggles."""
     r = ReverbObservations()
@@ -2658,13 +2683,7 @@ def reverb_transitions(out):
     r.state("last release", toggles.get("end"), 0, 0)
     r.check("toggle clicks", [toggles.get("clicks")], lambda n: n == 0)
     check_toggle_tails(r, toggles)
-    console = toggles.get("console") or {}
-    if (console.get("complete") is not True or console.get("unexpected_count") is None
-            or console.get("engine_end") is None or console.get("end") is None
-            or console["engine_end"] < console["end"]):
-        r.pending.append("marked maiden output incomplete")
-    if console.get("unexpected_count",0) > 0:
-        r.failed.append("unexpected maiden output during toggles: %s" % console.get("unexpected"))
+    check_toggle_output(r, toggles.get("console") or {})
     r.feedback(out)
     r.pending.append("physical controller toggles and mapped LED feedback unmeasured")
     return r.finish(out)
