@@ -1224,14 +1224,20 @@ def record_load(out, item):
     if not vector(clocks, 4) or min(clocks) <= 0 or clocks != out.get("hardware_khz"):
         return owed("full speed on all four cores")
     cases = out.get("cases") or {}
+    def allocation(case):
+        return next((f[-1] for f in case.get("faults") or []
+                     if isinstance(f, (list, tuple)) and len(f) >= 3 and f[1] == "alloc failed" and isinstance(f[-1], str)), None)
+
     if item == "8.2":
         for n, first in ((1, 1), (8, 2)):
             case = cases.get(str(n)) or {}
-            for fault in case.get("faults") or []:
-                if (len(fault) >= 3 and fault[1] == "alloc failed" and
-                        case.get("requested_slots") == list(range(first, n+1))):
-                    return FAILED, "Pi 4, %d writers requested: %s. Actual CM3 owed." % (n, fault[-1])
+            fault = allocation(case)
+            if fault and case.get("requested_slots") == list(range(first, n+1)):
+                return FAILED, "Pi 4, %d writers requested: %s. Actual CM3 owed." % (n, fault)
     incomplete, notes, errors = [], [], []
+    baseline_fault = allocation(cases.get("0") or {})
+    if baseline_fault:
+        incomplete.append("zero-writer allocation control: " + baseline_fault)
     proof = out.get("stall_proof") or {}
     if (proof.get("stall_s") != load.section1388.STALL_S or not number(proof.get("gap_s")) or
             proof["gap_s"] < STALL_SEEN * proof["stall_s"]):
@@ -1302,6 +1308,9 @@ def record_load(out, item):
         interval = load.section7.SWITCH_INTERVAL_S
         if any(abs(b - a - interval) > 2 / load.METER_HZ for a, b in zip(changes[1:], changes[2:])):
             return missing("fast applied switches on the meter clock")
+        fault = allocation(case)
+        if n and item == "8.2" and fault:
+            errors.append("%s verified active: %s" % (label, fault))
         capture = case.get("capture") or {}
         before, after = case.get("bytes_before"), case.get("bytes_after")
         channels = capture.get("channels") or []
@@ -1338,69 +1347,100 @@ def record_load(out, item):
                    all(number(s.get("cpu")) and s["cpu"] >= 0 and number(s.get("at")) and
                        type(s.get("xruns")) is int and s["xruns"] >= 0 for s in during) and
                    all(b["at"] > a["at"] for a,b in zip(during[:-2], during[1:-1])))
+        # Each tagged read is made by the switch clock itself. A missing
+        # read elsewhere prevents full coverage but cannot unmeasure a fault.
+        tagged = [s for s in during if type(s.get("switch")) is int and 1 <= s["switch"] <= len(plan)
+                  and number(s.get("at"))]
+        loads = [s["cpu"] for s in tagged if number(s.get("cpu")) and s["cpu"] >= 0]
+        xruns = sum(s["xruns"] for s in tagged if type(s.get("xruns")) is int and s["xruns"] >= 0)
+        cpu = max(loads, default=None)
         if not covered:
             missing("CPU coverage from inside the switches")
-        else:
-            cpu = max(s["cpu"] for s in during[1:-1])
-            # The pre-switch read clears older xruns. No other reader drains matron during the clock.
-            xruns = sum(s["xruns"] for s in during[1:-1])
+        if cpu is not None:
             notes.append("%s: %.1f%% peak JACK, %d xruns; sclang gap %s s, matron %s ms" %
                          (label, cpu, xruns, case.get("gap_s"), matron_ms))
-            if item == "8.1" and (cpu >= PI4_CPU_BOUND or xruns):
-                (errors if n else incomplete).append(notes[-1])
+        if item == "8.1" and ((cpu is not None and cpu >= PI4_CPU_BOUND) or xruns):
+            (errors if n else incomplete).append("%s: observed CPU %s%%, %d xruns" % (label, cpu, xruns))
+        if baseline_fault:
+            return  # the zero-writer audio is unusable as a voice-level reference
         groups = []
         for row in rows:
-            if not vector(row.get("levels"), 7) or min(row["levels"]) < 0:
-                return missing("seven voice amplitudes")
-            if not vector(row.get("tails"), 7) or min(row["tails"]) < 0:
-                return missing("fading and cutting synth readback")
             if not groups or groups[-1][0]["sources"] != row["sources"]:
                 groups.append([])
             groups[-1].append(row)
-        if any(len(group) < 2 for group in groups):
-            return missing("repeated voice tap reads per dwell")
-        medians = [[median(r["levels"][v] for r in g) for v in range(7)] for g in groups]
-        if n == 0:
-            references.extend(medians)
-        if len(references) != len(medians):
-            return missing("zero-writer tap control")
+        def voice_read(row, key, voice):
+            values = row.get(key)
+            if isinstance(values, list) and voice < len(values):
+                value = values[voice]
+                if number(value) and value >= 0:
+                    return value
+            return None
+
+        medians, absent = [], set()
+        for group in groups:
+            levels = []
+            for v in range(7):
+                reads = [voice_read(r, "levels", v) for r in group]
+                if len(reads) < 2 or None in reads:
+                    absent.add(v+1)
+                    levels.append(None)
+                else:
+                    levels.append(median(reads))
+            medians.append(levels)
+        if absent:
+            missing("repeated tap levels for voices %s" % sorted(absent))
         ratio = 10 ** (-wavmeasure.RELATIVE_FLOOR_DB / 20)
-        silent = {v+1 for j, levels in enumerate(medians) for v in range(7)
-                  if levels[v] < max(floor, ratio * references[j][v])}
+        if n == 0:
+            silent = {v+1 for levels in medians for v, value in enumerate(levels)
+                      if value is not None and value < floor}
+            references.extend([[value if value is not None and value >= floor else None for value in levels]
+                               for levels in medians])
+        else:
+            if len(references) != len(medians):
+                return missing("zero-writer tap control")
+            silent = {v+1 for j, levels in enumerate(medians) for v in range(7)
+                      if levels[v] is not None and references[j][v] is not None and
+                      levels[v] < max(floor, ratio * references[j][v])}
         # During each block one replacement remains in place for the old
         # synths' release. Other voices still switch every 150 ms. Listen
         # again using only samples taken after the old nodes have freed.
         start = 1
         for held, block in load.switch_blocks():
             settled = []
-            for group in groups[start:start+len(block)]:
+            block_start = start
+            start += len(block)
+            for group in groups[block_start:start]:
                 for row in group:
-                    if row["tails"][held]:
+                    level = voice_read(row, "levels", held)
+                    if voice_read(row, "tails", held) != 0 or level is None:
                         settled.clear()
                     else:
-                        settled.append(row)
-            if len(settled) < 3 or settled[-1]["t"] - settled[0]["t"] < interval - 1/load.METER_HZ:
-                return missing("sustained post-fade reads for voice %d" % (held+1))
-            settled_level = median(r["levels"][held] for r in settled)
+                        settled.append((row["t"], level))
+            if len(settled) < 3 or settled[-1][0] - settled[0][0] < interval - 1/load.METER_HZ:
+                missing("sustained post-fade reads for voice %d" % (held+1))
+                continue
+            settled_level = median(value for _, value in settled)
             if n == 0:
-                settled_refs[start] = settled_level
-            if start not in settled_refs:
-                return missing("zero-writer post-fade control")
-            if settled_level < max(floor, ratio * settled_refs[start]):
+                if settled_level < floor:
+                    silent.add(held+1)
+                else:
+                    settled_refs[block_start] = settled_level
+            elif block_start not in settled_refs:
+                missing("zero-writer post-fade control for voice %d" % (held+1))
+            elif settled_level < max(floor, ratio * settled_refs[block_start]):
                 silent.add(held+1)
-            start += len(block)
         if silent:
             msg = "%s: silent taps %s" % (label, sorted(silent))
             if n == 0:
                 incomplete.append(msg)
-                references.clear()
             elif item == "8.2":
                 errors.append(msg)
 
     for n in (0, 1, 8):
         check(n)
     if errors:
-        return FAILED, "Pi 4: " + "; ".join(errors) + ". Actual CM3 owed."
+        detail = (" Also unverified: " + "; ".join(incomplete) + ".") if incomplete else ""
+        return FAILED, "Pi 4: " + "; ".join(errors) + "." + detail + " Actual CM3 owed."
     if incomplete:
         return owed("; ".join(incomplete))
     return NOT_YET, "Pi 4 measured. " + "; ".join(notes) + ". Actual CM3 owed."

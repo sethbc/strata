@@ -2650,6 +2650,61 @@ class RecordingLoad(unittest.TestCase):
         out["cases"]["8"]["cpu_during"][0]["xruns"] = 7
         self.assertIn("Pi 4 measured", judge.record_load(out, "8.1")[1])
 
+    def test_missing_cpu_read_preserves_separate_verified_in_dwell_failures(self):
+        for field, value in (("cpu", 95), ("xruns", 3)):
+            out = self.run_data()
+            during = out["cases"]["8"]["cpu_during"]
+            during[10][field] = value
+            del during[27]
+            self.assertEqual(judge.record_load(out, "8.1")[0], "FAILED")
+
+    def test_absent_voice4_reads_do_not_erase_sustained_silence_on_voice1(self):
+        for missing in ("levels", "postfade"):
+            out = self.run_data()
+            for row in out["cases"]["8"]["rows"]:
+                row["levels"][0] = 0
+                if missing == "levels":
+                    row["levels"][3] = None
+                else:
+                    row["tails"][3] = 1
+            verdict, detail = judge.record_load(out, "8.2")
+            self.assertEqual(verdict, "FAILED")
+            self.assertIn("silent taps [1]", detail)
+
+    def test_allocation_fault_invalidates_control_and_verified_writers_identify_the_phase(self):
+        fault = [["sclang.txt", "alloc failed", "alloc failed"]]
+        out = self.run_data()
+        out["cases"]["0"]["faults"] = fault
+        for item in ("8.1", "8.2"):
+            verdict, detail = judge.record_load(out, item)
+            self.assertEqual(verdict, "NOT YET")
+            self.assertIn("unverified", detail)
+            self.assertIn("alloc", detail)
+        out = self.run_data()
+        out["cases"]["8"]["faults"] = fault
+        del out["cases"]["8"]["requested_slots"]
+        self.assertEqual(judge.record_load(out, "8.2")[0], "FAILED")
+        del out["cases"]["8"]["rows"]
+        self.assertIn("unverified", judge.record_load(out, "8.2")[1])
+
+    def test_mixed_zero_missing_and_audible_baseline_taps_are_independent(self):
+        out = self.run_data()
+        for row in out["cases"]["0"]["rows"]:
+            row["levels"][2] = None
+            row["levels"][3] = 0.0
+        for row in out["cases"]["8"]["rows"]:
+            row["levels"][0] = row["levels"][2] = row["levels"][3] = 0.0
+        verdict, text = judge.record_load(out, "8.2")
+        self.assertEqual(verdict, "FAILED")
+        self.assertIn("8 writer(s): silent taps [1]", text)
+        self.assertIn("0 writer(s): silent taps [4]", text)
+        self.assertIn("tap levels for voices [3]", text)
+        for row in out["cases"]["8"]["rows"]:
+            row["levels"][0] = 0.1
+        verdict, text = judge.record_load(out, "8.2")
+        self.assertEqual(verdict, "NOT YET")
+        self.assertIn("unverified", text)
+
     def test_a_ticker_that_missed_the_known_stall_cannot_credit_the_real_windows(self):
         out = self.run_data()
         out["stall_proof"]["gap_s"] = 0.001
