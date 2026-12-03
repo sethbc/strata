@@ -466,9 +466,11 @@ end
 -- The JACK DSP load (norns' menu readout) and xruns since the last read
 -- (the counter is cleared by each read: the home screen reads it too, so
 -- the rig stays on a script page)
-function rig.audio()
-  return rig.say("audio", {cpu = string.format("%.1f", _norns.audio_get_cpu_load()),
-    xruns = _norns.audio_get_xrun_count()})
+function rig.audio(fields)
+  fields = fields or {}
+  fields.cpu = string.format("%.1f", _norns.audio_get_cpu_load())
+  fields.xruns = _norns.audio_get_xrun_count()
+  return rig.say("audio", fields)
 end
 
 _G.rig = rig

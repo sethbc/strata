@@ -694,7 +694,7 @@ class Rig:
                 self.recurrence(issue, line[:200], os.path.relpath(path, self.out))
         return paths, found
 
-    def sample(self, previous=None):
+    def sample(self, previous=None, read_audio=True):
         """One soak sample: the JACK load and xruns (matron's), each
         process's CPU (from /proc, against the previous sample) and
         resident size, the temperature and the dropped datagrams."""
@@ -723,9 +723,10 @@ class Rig:
                     sample[key + "_cpu"] = round((sample[key + "_ticks"] - previous[key + "_ticks"]) / 100.0
                                                  / elapsed * 100, 1)
         try:
-            audio = self.report("rig.audio()", "audio")
-            sample["jack_cpu"] = float(audio["cpu"])
-            sample["xruns"] = int(float(audio["xruns"]))
+            if read_audio:  # another in-band reader may own the clear-on-read xrun counter
+                audio = self.report("rig.audio()", "audio")
+                sample["jack_cpu"] = float(audio["cpu"])
+                sample["xruns"] = int(float(audio["xruns"]))
             sample["matron_lua_kb"] = round(float(self.device.lua_value('collectgarbage("count")')), 1)
         except Exception as problem:  # noqa: BLE001 - a sample without the script still counts
             sample["audio_error"] = str(problem)[:200]

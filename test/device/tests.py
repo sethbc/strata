@@ -2455,17 +2455,25 @@ class RecordingLoad(unittest.TestCase):
         rows = []
         for index, (voice, source) in enumerate([(0, 1)] + load.switch_plan()):
             route[voice] = source
-            rows.append({"t": index * 0.15, "sources": list(route), "sizes": [0.5] * 7, "running": [1] * 7,
-                         "heads": [index] * writers + [-1] * (8 - writers),
-                         "loops": [1] * writers + [0] * (8 - writers), "levels": [0.1] * 7})
+            for sample in range(3):
+                tick = 3 * index + sample
+                rows.append({"t": tick / 20, "sources": list(route), "sizes": [0.5] * 7, "running": [1] * 7,
+                             "heads": [tick % 128] * writers + [-1] * (8 - writers),
+                             "tails": [0]*7, "loops": [1] * writers + [0] * (8 - writers), "levels": [0.1] * 7})
         channels = [{"silent": False, "dropouts_measurable": True, "dropouts": [], "zero_runs": []} for _ in range(2)]
-        return {"rows": rows, "capture": {"seconds": 20, "channels": channels}, "bytes_before": 4096,
-                "bytes_after": 1500000, "live_after": True, "done": True, "samples": [{"jack_cpu": 50, "xruns": 0}] * 3,
+        return {"requested_slots": list(range(1 if writers == 1 else 2, writers+1)), "rows": rows, "capture": {"seconds": 40, "channels": channels}, "bytes_before": 4096,
+                "bytes_after": 1500000, "live_after": True, "done": True, "samples": [{"t": t} for t in (1, 2, 3)],
                 "counts": {name: {"setGrainSource": len(load.switch_plan())} for name in ("lua_names", "sclang_names")},
+                "cpu_during": [{"switch": k, "at": 130+k*0.15, "cpu": 50, "xruns": 0}
+                               for k in range(len(load.switch_plan())+2)],
                 "gap_s": 0.003, "matron_gap": {"wakes": "950", "max_ms": "15.3"}, "faults": [], "console_marks": [True, True]}
 
     def run_data(self):
         return {"model": "Raspberry Pi 4 Model B", "tier": "high", "max_khz": [1500000]*4, "hardware_khz": [1500000]*4,
+                "replacement_control": [{"source": 0, "tails": 0, "level": 0.1},
+                                        {"source": 8, "tails": 1, "level": .05},
+                                        {"source": 8, "tails": 0, "level": 0},
+                                        {"source": 8, "tails": 0, "level": 0}],
                 "stall_proof": {"stall_s": 0.5, "gap_s": 0.501}, "quiet_levels": [[0] * 7] * 3,
                 "mute_levels": [[0 if i == v else 0.1 for i in range(7)] for v in range(7)],
                 "cases": {str(n): self.case(n) for n in (0, 1, 8)}}
@@ -2508,9 +2516,138 @@ class RecordingLoad(unittest.TestCase):
 
     def test_measured_failure_with_one_writer_survives_missing_eight_writer_evidence(self):
         out = self.run_data()
-        out["cases"]["1"]["samples"][0] = {"jack_cpu": 80, "xruns": 0}
+        out["cases"]["1"]["cpu_during"][1]["cpu"] = 80
         del out["cases"]["8"]
         self.assertEqual(judge.record_load(out, "8.1")[0], "FAILED")
+
+    def test_writer_stopping_partway_through_the_switches_is_unverified(self):
+        out = self.run_data()
+        for row in out["cases"]["8"]["rows"][2:]:
+            row["heads"][7] = 1
+        self.assertIn("unverified", judge.record_load(out, "8.1")[1])
+        self.assertIn("head", judge.record_load(out, "8.1")[1])
+
+    def test_cpu_requires_reads_inside_the_switch_loop(self):
+        out = self.run_data()
+        reads = out["cases"]["8"]["cpu_during"]
+        out["cases"]["8"]["cpu_during"] = [reads[0], reads[-1]]
+        self.assertIn("unverified", judge.record_load(out, "8.1")[1])
+
+    def test_a_fading_source_and_one_faint_peak_do_not_credit_its_replacement(self):
+        out = self.run_data()
+        first_switch = None
+        for k, row in enumerate(out["cases"]["8"]["rows"]):
+            if row["sources"][1] != 0:
+                if first_switch is None:
+                    first_switch = row["t"]
+                if row["t"] - first_switch < 2:
+                    row["tails"][1] = 1
+                else:
+                    row["levels"][1] = 0.00032 if k % 3 == 1 else 0.0
+        self.assertEqual(judge.record_load(out, "8.2")[0], "FAILED")
+        out = self.run_data()
+        for row in out["cases"]["8"]["rows"]:
+            if row["sources"][1] != 0:
+                row["tails"][1] = 1
+        self.assertIn("unverified", judge.record_load(out, "8.2")[1])
+
+    def test_missing_settled_silence_control_cannot_credit_taps(self):
+        out = self.run_data()
+        out["replacement_control"] = out["replacement_control"][:2]
+        self.assertIn("unverified", judge.record_load(out, "8.2")[1])
+
+    def test_allocation_failure_survives_a_missing_writer_and_silent_channel_survives_missing_cpu(self):
+        out = self.run_data()
+        eight = out["cases"]["8"]
+        for row in eight["rows"]:
+            row["heads"][7], row["loops"][7] = -1, 0
+        eight["faults"] = [["sclang.txt", "alloc failed", "alloc failed"]]
+        self.assertEqual(judge.record_load(out, "8.2")[0], "FAILED")
+        out = self.run_data()
+        eight = out["cases"]["8"]
+        eight["capture"]["channels"][1].update(silent=True, dropouts_measurable=False)
+        del eight["samples"]
+        del out["cases"]["1"]
+        self.assertEqual(judge.record_load(out, "8.1")[0], "FAILED")
+
+    def test_lost_set_aside_reply_restores_only_the_directory_this_run_started_with(self):
+        import subprocess
+        import section8_load as load
+        from pathlib import Path
+        for earlier in (False, True):
+            for raised in (False, True):
+                with tempfile.TemporaryDirectory() as folder:
+                    root = Path(folder)
+                    data = root / "dust/data/strata"
+                    data.mkdir(parents=True)
+                    (data / "player").write_text("saved")
+                    original_inode = data.stat().st_ino
+                    kept = data.with_name("strata-kept-2026-12-03")
+                    if earlier:
+                        kept.mkdir()
+                        (kept / "other").write_text("older")
+                    calls = []
+                    class Rig:
+                        @property
+                        def device(self): return self
+                        def ssh(self, command, check=True):
+                            done = subprocess.run(["sh", "-ec", command], cwd=root, capture_output=True, text=True)
+                            if check: done.check_returncode()
+                            return done.stdout if check else (done.returncode, done.stdout)
+                        def device_sh(self, command, **kw):
+                            calls.append(command)
+                            if command == "set-aside":
+                                data.rename(kept)
+                                if raised: raise OSError("reply lost after rename")
+                                return 1, "connection lost"
+                            kept.rename(data)
+                            return 0, "restored"
+                        def set_aside_window(self, kept): pass
+                        def write_evidence(self, *args): pass
+                        def load_script(self): calls.append("load")
+                        def save_json(self, *args): pass
+                        def verdict(self, *args, **kwargs): pass
+                    try:
+                        load.record_load(Rig())
+                    except (norns.RigError, OSError):
+                        pass
+                    self.assertEqual(calls, [] if earlier else ["set-aside", "restore", "load"])
+                    self.assertEqual(data.stat().st_ino, original_inode)
+                    self.assertEqual((data / "player").read_text(), "saved")
+                    if earlier: self.assertEqual((kept / "other").read_text(), "older")
+
+    def test_two_runs_keep_independently_resolvable_results_and_audio(self):
+        import rig as rigmod
+        from pathlib import Path
+        from unittest.mock import patch
+        import section8_load as load
+        with tempfile.TemporaryDirectory() as folder:
+            r = rigmod.Rig("device.invalid", folder)
+            r.device.ssh = lambda *a, **kw: (0, "") if kw.get("check") is False else ""
+            r.device_sh = lambda *a, **kw: (0, "dust/data/strata-kept-2026-12-03")
+            r.load_script = lambda: None
+            r.verdict = lambda *a, **kw: None
+            def measured(rig, out):
+                section = out.get("folder", "8")
+                path = Path(rig.evidence_path(section, "record-load-8.wav"))
+                path.write_bytes(bytes([len(records)]))
+                out["cases"]["8"] = {"wav": str(path.relative_to(folder))}
+            records = []
+            with patch.object(load, "data_folders", return_value={"dust/data/strata":"1:2"}), \
+                    patch.object(load, "owned_data", return_value="strata-kept-2026-12-03"), \
+                    patch.object(load, "measure", side_effect=measured):
+                for _ in range(2):
+                    load.record_load(r)
+                    records.append(r.read_json("8/record-load.json", {}))
+            for index, result in enumerate(records):
+                self.assertEqual((Path(folder) / result["cases"]["8"]["wav"]).read_bytes(), bytes([index]))
+                self.assertEqual(r.read_json(result["result_file"], None), result)
+
+    def test_prerun_xruns_do_not_fail_the_switch_window(self):
+        out = self.run_data()
+        out["cases"]["8"]["samples"][0] = {"jack_cpu": 20, "xruns": 5, "t": 10}
+        out["cases"]["8"]["cpu_during"][0]["xruns"] = 7
+        self.assertIn("Pi 4 measured", judge.record_load(out, "8.1")[1])
 
     def test_a_ticker_that_missed_the_known_stall_cannot_credit_the_real_windows(self):
         out = self.run_data()
@@ -2536,10 +2673,10 @@ class RecordingLoad(unittest.TestCase):
 
     def test_raw_server_rows_keep_each_array_in_its_own_order(self):
         import section8_load as load
-        rows = load.parse_rows(["1525.300 rig8row 12.5 1,0 0.5,0.5 1,1 1,0 999,-1 0.05,0",
+        rows = load.parse_rows(["1525.300 rig8row 12.5 1,0 0.5,0.5 1,1 1,0 999,-1 0.05,0 0,1",
                                 "1525.302 rig8row wrong data"])
         self.assertEqual(rows, [{"t": 12.5, "sources": [1, 0], "sizes": [.5, .5], "running": [1, 1],
-                                 "loops": [1, 0], "heads": [999, -1], "levels": [.05, 0]}])
+                                 "loops": [1, 0], "heads": [999, -1], "levels": [.05, 0], "tails": [0, 1]}])
 
     def test_each_item_fails_on_its_own_observed_fault(self):
         self.assertTrue(hasattr(judge, "record_load"))
@@ -2547,8 +2684,8 @@ class RecordingLoad(unittest.TestCase):
                               ("silent tap", "8.2"), ("allocation", "8.2")):
             out = self.run_data()
             case = out["cases"]["8"]
-            if failure == "xrun": case["samples"][1] = {"jack_cpu": 30, "xruns": 1}
-            if failure == "cpu": case["samples"][1] = {"jack_cpu": 99, "xruns": 0}
+            if failure == "xrun": case["cpu_during"][1]["xruns"] = 1
+            if failure == "cpu": case["cpu_during"][1]["cpu"] = 99
             if failure == "dropout": case["capture"]["channels"][0]["dropouts"] = [[2, 0.1]]
             if failure == "silent tap":
                 for row in case["rows"]: row["levels"][3] = 0

@@ -2,9 +2,10 @@
 heads together while the same source switches run with zero, one and eight
 pre-master loops. A separate first-run data folder holds the test session.
 """
+import math
 import os
-import re
 import time
+import uuid
 
 import consoles
 import judge
@@ -28,18 +29,29 @@ SCRATCH = "dust/audio/strata/scratch"
 KEPT = norns.RIG_AUDIO + "/record-load-scratch"
 
 
+def switch_blocks():
+    """One voice holds its new source long enough for the old synths to
+    free. The other five keep switching throughout that observation."""
+    for held in range(1, 7):
+        others = [v for v in range(1, 7) if v != held]
+        for source in (1 if held % 2 else 10, 0):
+            block = [(held, source)]
+            for k in range(9):
+                v = others[k % len(others)]
+                block.extend(((v, 1 if v % 2 else 10), (v, 0)))
+            yield held, block
+
+
 def switch_plan():
-    # Voice 1 stays on slot 1. Five other synth voices keep feeding the
-    # pre-master when a sixth switches onto the slot or voice 1's ring.
-    return [(voice, source) for alternate in (1, 10, 1, 10, 1)
-            for voice in range(1, section7.VOICES) for source in (alternate, 0)]
+    return [change for _, block in switch_blocks() for change in block]
 
 
 def switches():
     pairs = ",".join("{%d,%d}" % (v + 1, s + 1) for v, s in switch_plan())
     return ('rig.record_load_done = false; rig.switches = clock.run(function() '
-            'for _, pair in ipairs({%s}) do params:set("v" .. pair[1] .. "_source", pair[2]); '
-            'clock.sleep(%s) end rig.record_load_done = true end); print("rig8 switching")'
+            'local function read(k) rig.audio({switch=k, at=util.time()}) end; local plan={%s}; read(0); '
+            'for k, pair in ipairs(plan) do params:set("v" .. pair[1] .. "_source", pair[2]); '
+            'clock.sleep(%s); read(k) end read(#plan+1); rig.record_load_done = true end); print("rig8 switching")'
             % (pairs, section7.SWITCH_INTERVAL_S))
 
 
@@ -54,8 +66,9 @@ OSCdef(\rig8levels, { arg msg;
     });
     var cols = [e.grainSource, e.grainControls.collect({ arg c; c[\grainSize] ? -1 }),
         (0..6).collect({ arg v; e.synths[e.grainKey(v)].notNil.binaryValue }),
-        loops, msg.copyRange(10,17), msg.copyRange(3,9)];
-    ~rig8last = cols.last;
+        loops, msg.copyRange(10,17), msg.copyRange(3,9),
+        (0..6).collect({ arg v; e.fadingSynths[v].size + e.cuttingSynths[v].size })];
+    ~rig8last = cols[5];
     postln("rig8row " ++ Main.elapsedTime ++ " " ++ cols.collect({ arg col; col.join($,) }).join(" "));
 }, '/rig8levels', Crone.server.addr);
 ~rig8meter = {
@@ -76,11 +89,11 @@ def parse_rows(lines):
     rows = []
     for line in lines:
         fields = consoles.STAMP.sub("", line).strip().split()
-        if fields[:1] != ["rig8row"] or len(fields) != 8:
+        if fields[:1] != ["rig8row"] or len(fields) != 9:
             continue
         try:
             vals = [[float(v) for v in col.split(",")] for col in fields[2:]]
-            rows.append(dict(zip(("sources", "sizes", "running", "loops", "heads", "levels"), vals), t=float(fields[1])))
+            rows.append(dict(zip(("sources", "sizes", "running", "loops", "heads", "levels", "tails"), vals), t=float(fields[1])))
         except ValueError:
             continue
     return rows
@@ -96,13 +109,14 @@ def file_size(rig, handle):
     return int(reply) if status == 0 and reply.strip().isdigit() else 0
 
 
-def phase(rig, writers, case):
-    paths = rig.listen(SECTION)
+def phase(rig, folder, writers, case):
+    paths = rig.listen(folder)
     handle = None
     try:
         if writers:
             first = 1 if writers == 1 else 2
             rig.report('for slot = %d, %d do record_buffer(slot) end; rig.status()' % (first, writers), "status")
+            case["requested_slots"] = list(range(first, writers+1))
         # Wait for preparations (including large initial zeroes) to finish
         # before the switch workload. The meter checks every writer again.
         time_end = time.monotonic() + 60
@@ -111,20 +125,20 @@ def phase(rig, writers, case):
                 break
             time.sleep(0.3)
         rig.device.sc(SC_METER, wait=3, until="rig8 meter on")
-        handle = rig.record_start(section7.WINDOW_S, "record-load-%d" % writers)
+        duration = math.ceil(len(switch_plan()) * section7.SWITCH_INTERVAL_S)
+        handle = rig.record_start(duration + section7.WINDOW_S, "record-load-%d" % writers)
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline and file_size(rig, handle) <= WAV_HEADER_BYTES:
             time.sleep(0.3)
         rig.device.lua(section17.LUA_ZERO, wait=2, until="rig-zeroed")
         rig.device.sc(section1388.SC_TICK_RESET, wait=2, until="rig-tick reset")
-        section7.xrun_count(rig)
-        case["samples"] = [rig.sample()]
+        case["samples"] = [rig.sample(read_audio=False)]
         case["bytes_before"] = file_size(rig, handle)
         rig.device.lua("rig.watch_gaps(%s); " % (len(switch_plan()) * section7.SWITCH_INTERVAL_S + 1) + switches(), wait=2, until="rig8 switching")
-        deadline = time.monotonic() + section7.WINDOW_S
+        deadline = time.monotonic() + duration + section7.WINDOW_S
         while time.monotonic() < deadline:
             time.sleep(0.5)
-            case["samples"].append(rig.sample(case["samples"][-1]))
+            case["samples"].append(rig.sample(case["samples"][-1], read_audio=False))
             if rig.device.lua_value("rig.record_load_done") == "true":
                 case["done"] = True
                 break
@@ -138,18 +152,27 @@ def phase(rig, writers, case):
         try:
             rig.device.sc(SC_OFF, wait=2, until="rig8 meter off")
             if handle is not None:
-                path, _ = rig.record_finish(handle, SECTION, keep=True, analyze=False)
-                case["wav"] = os.path.basename(path)
+                path, _ = rig.record_finish(handle, folder, keep=True, analyze=False)
+                case["wav"] = os.path.join(folder, os.path.basename(path))
                 if "bytes_before" in case and "bytes_after" in case:
                     rate, channels = wavmeasure.read_wav(path, byte_window=(case["bytes_before"], case["bytes_after"]))
                     case["capture"] = wavmeasure.analyze(channels, rate)
         finally:
             _, case["faults"] = rig.quiet()
             logs = [read_lines(p) for p in paths]
-            case["consoles"] = [os.path.basename(p) for p in paths]
+            case["consoles"] = [os.path.join(folder, os.path.basename(p)) for p in paths]
             case["rows"] = parse_rows(logs[1])
+            case["cpu_during"] = []
             for line in logs[0]:
                 line = consoles.STAMP.sub("", line)
+                if line.startswith("rig: audio "):
+                    fields = rig_module.parse_report(line)
+                    if "switch" in fields:
+                        try:
+                            case["cpu_during"].append(dict(switch=int(fields["switch"]), at=float(fields["at"]),
+                                                           cpu=float(fields["cpu"]), xruns=int(fields["xruns"])))
+                        except (ValueError, KeyError):
+                            pass
                 if line.startswith("rig: gaps "):
                     case["matron_gap"] = rig_module.parse_report(line)
             case["console_marks"] = [any(consoles.STAMP.sub("", line).strip() == marker for line in log)
@@ -158,23 +181,25 @@ def phase(rig, writers, case):
 
 
 def measure(rig, out):
+    folder = out["folder"]
     out["tier"] = rig.status().get("tier")
     out["model"] = section7.board_model(rig)
     out["max_khz"] = [c[1] for c in startup.parse_cpus(rig.device.ssh(startup.CPU_LISTING))]
     out["hardware_khz"] = startup.parse_boot(rig.device.ssh(startup.BOOT_LISTING))["cpuinfo_max"]
     late.quiet_strata(rig)
     tone = section3.make_signals(rig)["tone48"]
-    for slot in range(1, 9):
+    rig.report("clear_buffer(8); rig.status()", "status")
+    for slot in range(1, 8):
         rig.report('load_buffer(%d, "%s"); rig.status()' % (slot, tone), "status")
         section3.wait_loaded(rig, slot)
-    rig.listen(SECTION)
+    rig.listen(folder)
     try:
         rig.device.sc(SC_METER, wait=3, until="rig8 meter on")
         time.sleep(1)
     finally:
         rig.device.sc(SC_OFF, wait=2, until="rig8 meter off")
         paths, faults = rig.quiet()
-    out["quiet_console"] = [os.path.basename(p) for p in paths]
+    out["quiet_console"] = [os.path.join(folder, os.path.basename(p)) for p in paths]
     out["quiet_levels"] = [r["levels"] for r in parse_rows(read_lines(paths[1]))]
     out["quiet_faults"] = faults
     rig.report(section7.MAX_GRAINS + 'rig.mute_all(false); for v = 1, 7 do '
@@ -185,7 +210,7 @@ def measure(rig, out):
     # Check the identity of each server tap before the load. The same meter
     # must go quiet on just the muted voice, with its six neighbors audible.
     out["mute_levels"] = []
-    rig.listen(SECTION)
+    rig.listen(folder)
     try:
         rig.device.sc(SC_METER, wait=3, until="rig8 meter on")
         for voice in range(1, 8):
@@ -196,7 +221,24 @@ def measure(rig, out):
             rig.report('params:set("v%d_mute", 0); rig.status()' % voice, "status")
     finally:
         rig.device.sc(SC_OFF, wait=2, until="rig8 meter off")
-        out["mute_console"] = [os.path.basename(p) for p in rig.quiet()[0]]
+        out["mute_console"] = [os.path.join(folder, os.path.basename(p)) for p in rig.quiet()[0]]
+    # An empty slot deliberately supplies a silent replacement for voice 2.
+    # The old synth is audible while fading. Require silence after /n_end.
+    rig.listen(folder)
+    try:
+        rig.device.sc(SC_METER, wait=3, until="rig8 meter on")
+        time.sleep(0.3)
+        rig.report('params:set("v2_source", 9); rig.status()', "status")
+        time.sleep(float(rig.device.sc_value("Crone.engine.grainRelease")) + 1)
+    finally:
+        rig.device.sc(SC_OFF, wait=2, until="rig8 meter off")
+        paths, _ = rig.quiet()
+        out["replacement_console"] = [os.path.join(folder, os.path.basename(p)) for p in paths]
+        out["replacement_control"] = [{"source": r["sources"][1], "tails": r["tails"][1], "level": r["levels"][1]}
+                                      for r in parse_rows(read_lines(paths[1]))]
+        rig.report('params:set("v2_source", 1); rig.status()', "status")
+    rig.report('load_buffer(8, "%s"); rig.status()' % tone, "status")
+    section3.wait_loaded(rig, 8)
     try:
         section17.counting_on(rig)
         rig.device.sc(section1388.SC_TICK_ON, wait=3, until="rig-tick on")
@@ -205,7 +247,7 @@ def measure(rig, out):
         out["stall_proof"] = {"stall_s": section1388.STALL_S, "gap_s": section1388.tick_read(rig)}
         for writers in (0, 1, 8):
             case = out["cases"][str(writers)] = {}
-            phase(rig, writers, case)
+            phase(rig, folder, writers, case)
     finally:
         try:
             rig.device.sc(section1388.SC_TICK_OFF, wait=2, until="rig-tick off")
@@ -213,19 +255,52 @@ def measure(rig, out):
             section17.counting_off(rig)
 
 
+def data_folders(rig):
+    """The original directory retains its filesystem and inode across mv."""
+    command = ('for d in dust/data/strata dust/data/strata-kept-*; do '
+               '[ ! -e "$d" ] || stat -c "%n %d:%i" -- "$d" || exit 1; done')
+    for attempt in range(3):
+        try:
+            return dict(line.split() for line in rig.device.ssh(command).splitlines())
+        except (OSError, norns.RigError):
+            if attempt == 2:
+                raise
+            time.sleep(0.3)
+
+
+def owned_data(rig, original):
+    folders = data_folders(rig)
+    kept = [path for path in folders if path != "dust/data/strata"]
+    if len(kept) == 1 and folders[kept[0]] == original:
+        return os.path.basename(kept[0])
+    if not kept and folders.get("dust/data/strata") == original:
+        return None
+    raise norns.RigError("cannot identify the original data directory %s among %r; inspect the set-aside" %
+                         (original, folders))
+
+
 def record_load(rig):
-    out = {"cases": {}}
+    folder = os.path.join(SECTION, NAME + "-" + uuid.uuid4().hex)
+    out = {"cases": {}, "folder": folder, "result_file": os.path.join(folder, "result.json")}
     # The factory helper drains old engine writes before changing the data
     # folder. Keep the entire scratch directory by rename on the same disk:
     # a full disk cannot turn a failed backup copy into an "absent" file.
     if rig.device.ssh("test ! -e " + KEPT, check=False)[0]:
         raise norns.RigError("restore the earlier recording load's scratch backup before running again: " + KEPT)
-    status, message = rig.device_sh("set-aside", timeout=180)
-    if status:
-        raise norns.RigError(message)
+    folders = data_folders(rig)
+    if set(folders) != {"dust/data/strata"}:
+        raise norns.RigError("set-aside requires the live data directory alone; found %r" % folders)
+    original = out["original_data_id"] = folders["dust/data/strata"]
+    rig.save_json(folder, "identity", {"original_data_id": original})
     try:
-        rig.write_evidence(SECTION, "record-load-set-aside.txt", message)
-        rig.set_aside_window(re.search(r"strata-kept-\d{4}-\d{2}-\d{2}", message).group())
+        status, message = rig.device_sh("set-aside", timeout=180)
+        rig.write_evidence(folder, "set-aside.txt", message)
+        if status:
+            raise norns.RigError(message)
+        kept = owned_data(rig, original)
+        if kept is None:
+            raise norns.RigError("the original data directory did not move")
+        rig.set_aside_window(kept)
         rig.device.ssh("mkdir -p " + norns.RIG_AUDIO + " && mkdir " + KEPT +
                        " && if [ -e " + SCRATCH + " ]; then mv -- " + SCRATCH + " " + KEPT + "/original; "
                        "else touch " + KEPT + "/absent; fi")
@@ -235,15 +310,21 @@ def record_load(rig):
         out["error"] = str(error)
     finally:
         try:
+            rig.save_json(folder, "result", out)
             rig.save_json(SECTION, NAME, out)
         finally:
-            restore_original(rig)
+            # Even a timeout or a negative reply may follow a successful
+            # rename. Restore only the inode observed before this call.
+            if owned_data(rig, original):
+                restore_original(rig, folder)
+            elif rig.device.lua_value("norns.state.name") == "none":
+                rig.load_script()
     rig.verdict("8.1", *judge.record_load(out, "8.1"), evidence="8/record-load.json")
     rig.verdict("8.2", *judge.record_load(out, "8.2"), evidence="8/record-load.json")
     return 0
 
 
-def restore_original(rig):
+def restore_original(rig, folder):
     status, message = rig.device_sh("restore", timeout=300)
     if status:
         raise norns.RigError(message)
@@ -257,4 +338,4 @@ def restore_original(rig):
                    "; else rm -- " + KEPT + "/absent; fi; fi && if [ -d " + KEPT + " ]; then rmdir " + KEPT + "; fi")
     rig.set_aside_window(None)
     rig.load_script()
-    rig.write_evidence(SECTION, "record-load-restore.txt", message)
+    rig.write_evidence(folder, "restore.txt", message)
