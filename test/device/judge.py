@@ -1457,6 +1457,20 @@ def record_load(out, item):
     return NOT_YET, "Pi 4 measured. " + "; ".join(notes) + ". Actual CM3 owed."
 
 
+def halo_playing(state):
+    """Mirror's first scene: a synth voice and its two output-ring readers."""
+    if not state or (state.get("name"), str(state.get("scene")), state.get("running"),
+                     state.get("tour"), state.get("fading")) != ("halo", "1", "1110000", "false", "false"):
+        return False
+    voices = state.get("engine_voices") or []
+    if len(voices) != 7:
+        return False
+    # The source encoding here is the engine's: 0 synth, 10 voice 1's ring.
+    return (all((v.get("source"), v.get("running"), v.get("voice_synth")) == want
+                for v, want in zip(voices, [(0, 1, 1), (10, 1, 0), (10, 1, 0)]))
+            and all(v.get("running") == 0 and v.get("voice_synth") == 0 for v in voices[3:]))
+
+
 def cm3_load(out, item):
     """7.2 to 7.4 (and 17.10) under the CM3 proxy: the standard tier and
     the 600 MHz limit both holding, norns' CPU readout under 85 %, no xrun
@@ -1535,6 +1549,18 @@ def cm3_load(out, item):
                 xruns, listen.get("silent"), listen.get("dropouts"), listen.get("zero_runs"),
                 ("; each voice alone: %s" % out["voice_db"]) if out.get("voice_db") else "",
                 ("; " + "; ".join(notes)) if notes else "", faults_text(out.get("faults")), sweep_text, CM3_PROXY))
+    if item == "17.10":
+        if out.get("scene") != "halo" or out.get("window_s") != 60:
+            return NOT_YET, "The requested minute of halo was not observed (scene %r). %s" % (out.get("scene"), what)
+        # The historical failing record names halo and the entire minute,
+        # but has no set or voice readbacks. Preserve its measured failure.
+        if "idle_control" in out or any(key in out for key in ("loaded_sets", "halo_before", "halo_after")):
+            loaded = out.get("loaded_sets") or []
+            if not (loaded and loaded[-1] == "mirror" and halo_playing(out.get("halo_before"))
+                    and halo_playing(out.get("halo_after"))):
+                return NOT_YET, "Mirror's halo and both active ring readers were not confirmed across the minute. " + what
+        else:
+            unread.append("mirror and halo's running reader voices")
     if problems:
         return FAILED, UNDER_PROXY + ": " + "; ".join(problems) + ". " + what
     if unread:
