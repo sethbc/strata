@@ -417,7 +417,7 @@ var checkStartCheckRaises = {
     thisProcess.replaceOSCRecvFunc(dispatcher, filter);
     protect {
         fork({ target.areaCall(\confirmPersistentNodes); returned = true }, SystemClock);
-        (2 * target.startConfirmWait + target.judgeSyncSeconds).wait;
+        (2 * target.startConfirmWait + target.syncRetrySeconds).wait;
     } { thisProcess.replaceOSCRecvFunc(filter, dispatcher) };
     check.((caught.size == 1) and: { returned } and: { target.startCheckPending.not } and: { starts[voice].isNil },
         "structure: the start's check that raises as it starts its nodes again stops being pending, so its waiter goes on and a writer's start judgment runs (#1396; raised %, returned %, pending %, the writer's start judged %)".format(

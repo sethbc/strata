@@ -1889,12 +1889,14 @@ end)
 -- reply), which their "Must not break" rule points to, names every engine
 -- method that waits on the server through strataSync, serverReply,
 -- bufferValues, busValue or a drain (drainReplies), or on a Condition it
--- builds itself (serverAnswers, writerNodeIDs, ringHeadFrame), in a row of
+-- builds itself (engineNodeIDs, ringHeadFrame), in a row of
 -- its table, so a new wait cannot go unlisted (#1397: alloc's and free's
 -- drains, the start's check and the three with Conditions of their own
 -- were missing), and the second free's wait (awaitFirstFree, a poll of
 -- its own); the rule admits the recording's repeated sync and names no
--- one wait of another kind
+-- one wait of another kind. Since #1420 the starts' judgments wait through
+-- serverReply (engineNodeIDs) where serverAnswers and writerNodeIDs had
+-- Conditions and bounds of their own
 test("the lifecycle notes list every engine method that waits on the server, with the second free's wait (#1352, #1397)", function()
   local file = assert(io.open(repo_root .. "/docs/notes/engine/lifecycle.md", "r"))
   local notes = file:read("*a")
@@ -1920,16 +1922,18 @@ test("the lifecycle notes list every engine method that waits on the server, wit
       end
     end
   end
-  assert_true(seen.drainAfter and seen.confirmPersistentNodes and seen.prepareTake and seen.serverAnswers
-    and seen.writerNodeIDs and seen.ringHeadFrame,
-    "the scan finds the waits (drainAfter, confirmPersistentNodes, prepareTake, serverAnswers, writerNodeIDs, ringHeadFrame)")
+  assert_true(seen.drainAfter and seen.confirmPersistentNodes and seen.prepareTake and seen.engineNodeIDs
+    and seen.ringHeadFrame,
+    "the scan finds the waits (drainAfter, confirmPersistentNodes, prepareTake, engineNodeIDs, ringHeadFrame)")
+  assert_true(not seen.serverAnswers and not seen.writerNodeIDs,
+    "no start judgment waits on a sync or a tree of its own, outside serverReply (#1420)")
   assert_equal(#missing, 0, "waiting methods the Bounded waits list does not name: " .. table.concat(missing, ", "))
   assert_true(section:find("`awaitFirstFree`", 1, true) ~= nil, "the list names the second free's wait (awaitFirstFree)")
   local rule = notes:match("%- %*%*No wait for a server reply without a bound%*%*[^\n]*")
   assert_true(rule ~= nil and not rule:find("never waits", 1, true) and rule:find("syncs again", 1, true) ~= nil,
     "the rule admits the recording's repeated sync (no \"never waits\")")
   assert_true(not rule:find("the one wait of another kind", 1, true),
-    "the rule names no one wait of another kind (serverAnswers, writerNodeIDs and ringHeadFrame wait on their own Conditions)")
+    "the rule names no one wait of another kind (ringHeadFrame waits on its own Condition)")
 end)
 
 -- Reusing a FloatArray across SoundFile readData calls makes sclang 3.13

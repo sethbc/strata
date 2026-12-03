@@ -394,6 +394,6 @@
     voiceLevelGrainControls { ^#[\pan, \bend] }
 
     // Every voice, grain and mod synth not yet confirmed by its /n_go ->
-    // when it was started (watchVoiceSynth, startFailed)
+    // when it was started (watchVoiceSynth; judged by startJudged)
     unconfirmedStarts { ^areaState[\voices][\unconfirmed] }
 }

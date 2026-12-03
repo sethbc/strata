@@ -462,34 +462,15 @@
         starts[voice] = nil;
     }
 
-    // /synced orders preceding replies but cannot recover a dropped /n_go
-    // or /n_end. On a start timeout, ask for one snapshot of voiceGroup.
-    // A missing snapshot leaves the claim pending for a later retry.
-    writerNodeIDs {
-        var server = context.server, condition = Condition(false), tree, ids, i = 4, reply, timer;
-        reply = OSCFunc({ arg msg; tree = msg; condition.test = true; condition.signal },
-            '/g_queryTree.reply', server.addr, argTemplate: [0, voiceGroup.nodeID]).oneShot;
-        timer = Routine({ this.judgeSyncSeconds.wait; condition.test = true; condition.signal });
-        server.sendMsg('/g_queryTree', voiceGroup.nodeID, 0);
-        timer.play(SystemClock);
-        condition.wait;
-        timer.stop;
-        reply.free;
-        if (tree.isNil) { ^nil };
-        // The root's id and child count precede the depth-first records.
-        // Each record is id, child count; a synth (-1) also has its def.
-        ids = Set.new;
-        while { i < tree.size } {
-            ids.add(tree[i]);
-            i = i + if (tree[i + 1] == -1) { 3 } { 2 };
-        };
-        ^ids
-    }
-
     // A replacement's missing notification can also mean the previous
     // writer survived a failed /s_new (#1019). Reconcile the whole chain
     // against what scsynth actually has, even if NodeWatcher's flags are
-    // stale (#1282). No command is sent to an unconfirmed or dead node.
+    // stale (#1282): one tree of the engine's nodes (engineNodeIDs, the
+    // starts' judgment's, bounded by serverReply; a /synced orders replies
+    // but cannot recover a dropped /n_go or /n_end). No answer at all (the
+    // query given up, with its one line) keeps the newest writer, as a
+    // start's judgment keeps its start (#1420). No command is sent to an
+    // unconfirmed or dead node.
     judgeWriterStart { arg voice, entry;
         var starts = areaState[\freeze][\writerStarts], key = this.ringWriterKeys[voice];
         var writer = entry[\writer], live, each, candidate, ids;
@@ -498,12 +479,16 @@
         // has answered (#1396): it starts the writer again under its own id,
         // so a judgment now would forget the writer the check revives
         if (this.startCheckPending) { ^this };
-        if (this.serverAnswers.not) { ^this };
+        ids = this.engineNodeIDs;
         if (this.pastStop or: { starts[voice] !== entry }) { ^this };
-        ids = this.writerNodeIDs;
-        if (ids.isNil or: { this.pastStop } or: { starts[voice] !== entry }) { ^this };
         this.forgetWriterStart(voice);
         if (synths[key] !== writer) { NodeWatcher.unregister(writer); ^this };
+        if (ids.isNil) {
+            NodeWatcher.register(writer);
+            writer.isPlaying = true;
+            writer.isRunning = entry[\run];
+            ^this
+        };
         candidate = writer;
         each = entry;
         while { candidate.notNil } {
