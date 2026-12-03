@@ -701,6 +701,25 @@ var checkNodeBookkeeping = { arg voice;
             and: { engine.areaState[\mix][\replacing][voice].not },
             "lifecycle: the next answered check confirms the same live stage and recovers the surviving ring writer (#1421)");
 
+        // If both writers are gone, the ordered tree proves this ring has
+        // room for exactly one writer. Recover it paused, with its normal
+        // neighbors; an ordinary resume must advance its head.
+        server.sendMsg('/n_free', writer.nodeID); h.awaitSync;
+        server.makeBundle(false, { engine.replaceRingWriter(voice, \strataRingWrite, engine.granBuses[voice], false) });
+        failed = engine.ringWriterFor(voice);
+        (engine.startConfirmWait + 0.25).wait;
+        {
+            var writers = h.synthTree(engine.voiceGroup).select({ arg node; node.def == \strataRingWrite }).collect(_.id);
+            var current = engine.ringWriterFor(voice), phase = engine.areaState[\rings][\phaseBuses][voice], head, paused;
+            head = h.readBusValue(phase); 0.05.wait; paused = head == h.readBusValue(phase);
+            engine.runRingWriter(voice, true);
+            0.1.wait;
+            check.(current.notNil and: { current !== failed } and: { current !== writer }
+                and: { writers == engine.ringWriterKeys.collect({ arg k; engine.synths[k] !? _.nodeID }) }
+                and: { paused and: { h.readBusValue(phase) != head } },
+                "lifecycle: with both writer IDs absent one new writer regains its place and requested run state (#1511)");
+        }.value;
+
         // The check following a lost end can arrive behind an older tree.
         // All such checks owe just one newer query even when dozens arrive.
         held = nil; trees = 0; holdTrees = true;

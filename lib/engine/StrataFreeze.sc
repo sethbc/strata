@@ -399,21 +399,30 @@
     // caller's bundle, or one of its own). A replace is safe whatever the
     // old writer's state: one never calculated is freed without its
     // destructors, as scsynth frees a node that never constructed its units
-    replaceRingWriter { arg voice, defName, in, run = true;
+    replaceRingWriter { arg voice, defName, in, run = true, absentOn;
         var key = this.ringWriterKeys[voice], old = synths[key], ring = this.ringBuffersFor(voice, 0);
         var args = [\in, in, \bufL, ring[0], \bufR, ring[1], \phaseOut, ring[2], \resume, 1], fft, server = context.server, replace;
+        var next;
         if (old.isNil or: { this.pastStop }) { ^this };
+        if (absentOn.notNil) {
+            next = this.ringWriterKeys.copyToEnd(voice + 1).collect({ arg k; synths[k] }).detect({ arg node;
+                node.notNil and: { absentOn.includes(node.nodeID) }
+            });
+        };
         if (defName == \strataRingWriteSpectral) {
             fft = areaState[\freeze][\spectralBuffers][voice];
             if (fft.isNil) { ^this };
             args = args ++ [\fftL, fft[0], \fftR, fft[1]];
         };
         replace = {
-            synths[key] = Synth.replace(old, defName, args);
+            synths[key] = case
+            { absentOn.isNil } { Synth.replace(old, defName, args) }
+            { next.notNil } { Synth.before(next, defName, args) }
+            { Synth.tail(voiceGroup, defName, args) };
             if (run.not) { synths[key].run(false) };
         };
         if (run or: { server.addr.hasBundle }) { replace.value } { server.makeBundle(nil, replace) };
-        this.areaCall(\watchWriterStart, voice, synths[key], run, old);
+        this.areaCall(\watchWriterStart, voice, synths[key], run, if (absentOn.isNil) { old }, absentOn.notNil);
     }
 
     // The voice's new ring writer (a replace's, or the first, made by the
@@ -432,8 +441,8 @@
     // its timer judges it at startConfirmWait (judgeWriterStart, #1019).
     // old is the writer it replaces (nil for a first writer). The chain
     // lets the judgment identify which writer survived a failed start.
-    watchWriterStart { arg voice, writer, run, old;
-        var starts = areaState[\freeze][\writerStarts], entry = (run: run, writer: writer, old: old, before: starts[voice]);
+    watchWriterStart { arg voice, writer, run, old, onCheck = false;
+        var starts = areaState[\freeze][\writerStarts], entry = (run: run, writer: writer, old: old, before: starts[voice], onCheck: onCheck);
         this.forgetWriterStart(voice);
         NodeWatcher.register(writer, false);
         entry[\watch] = OSCFunc({ if (starts[voice] === entry) { this.forgetWriterStart(voice) } },
@@ -454,6 +463,7 @@
     forgetWriterStart { arg voice;
         var starts = areaState[\freeze][\writerStarts];
         starts[voice] !? { arg entry;
+            this.treeState[\roles].removeAt(this.ringWriterKeys[voice]);
             entry[\watch].free;
             entry[\judge] !? { arg judge; judge.stop; entry[\judge] = nil };
         };
@@ -468,7 +478,7 @@
     judgeWriterStart { arg voice, entry;
         this.judgeRoleStart(this.ringWriterKeys[voice], { arg ids;
             this.areaCall(\writerTreeAnswered, voice, entry, ids);
-        });
+        }, entry[\onCheck]);
     }
 
     writerTreeAnswered { arg voice, entry, ids;
@@ -490,7 +500,12 @@
             candidate = each !? { each[\old] };
             each = each !? { each[\before] };
         };
-        if (live.isNil) { synths.removeAt(key); ^this };
+        if (live.isNil) {
+            // No candidate owns the ring. Recreate it in writer order from
+            // its current head, watched as usual. If this creation fails too,
+            // wait for the next check before trying again.
+            ^this.replaceRingWriter(voice, writer.defName.asSymbol, granBuses[voice], entry[\run], ids)
+        };
         synths[key] = live;
         NodeWatcher.register(live);
         live.isPlaying = true;
