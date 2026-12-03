@@ -560,7 +560,7 @@
                 var entry = tree[\roles][key];
                 if (entry.notNil and: { entry[\query] < query }) {
                     tree[\roles].removeAt(key);
-                    entry[\action].value(ids);
+                    entry[\action].value(ids, query);
                 };
             });
         };

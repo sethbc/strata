@@ -91,6 +91,7 @@
         state[\inputReaders] = IdentityDictionary.new;
         state[\ended] = Array.fill(numVoices, 0);
         state[\writerStarts] = Array.newClear(numVoices);
+        state[\writerQueries] = Array.fill(numVoices, 0);
         state[\headTimers] = IdentitySet.new;
         // Inside a frozen input copy history is 0: a history change is kept
         // (it applies again on unfreeze) but not sent while the voice is
@@ -399,10 +400,10 @@
     // caller's bundle, or one of its own). A replace is safe whatever the
     // old writer's state: one never calculated is freed without its
     // destructors, as scsynth frees a node that never constructed its units
-    replaceRingWriter { arg voice, defName, in, run = true, absentOn;
+    replaceRingWriter { arg voice, defName, in, run = true, place;
         var key = this.ringWriterKeys[voice], old = synths[key], ring = this.ringBuffersFor(voice, 0);
         var args = [\in, in, \bufL, ring[0], \bufR, ring[1], \phaseOut, ring[2], \resume, 1], fft, server = context.server, replace;
-        var waiting = areaState[\freeze][\writerStarts][voice], next;
+        var waiting = areaState[\freeze][\writerStarts][voice];
         if (old.isNil or: { this.pastStop }) { ^this };
         // The pending chain includes every node that might still own this
         // ring. Stop extending it once its judgment starts or its room is
@@ -411,11 +412,6 @@
             waiting[\wanted] = [defName, in, run];
             ^this
         };
-        if (absentOn.notNil) {
-            next = this.ringWriterKeys.copyToEnd(voice + 1).collect({ arg k; synths[k] }).detect({ arg node;
-                node.notNil and: { absentOn.includes(node.nodeID) }
-            });
-        };
         if (defName == \strataRingWriteSpectral) {
             fft = areaState[\freeze][\spectralBuffers][voice];
             if (fft.isNil) { ^this };
@@ -423,13 +419,13 @@
         };
         replace = {
             synths[key] = case
-            { absentOn.isNil } { Synth.replace(old, defName, args) }
-            { next.notNil } { Synth.before(next, defName, args) }
-            { Synth.tail(voiceGroup, defName, args) };
+            { place.isNil } { Synth.replace(old, defName, args) }
+            { place === voiceGroup } { Synth.tail(voiceGroup, defName, args) }
+            { Synth.before(place, defName, args) };
             if (run.not) { synths[key].run(false) };
         };
         if (run or: { server.addr.hasBundle }) { replace.value } { server.makeBundle(nil, replace) };
-        this.areaCall(\watchWriterStart, voice, synths[key], run, if (absentOn.isNil) { old }, absentOn.notNil);
+        this.areaCall(\watchWriterStart, voice, synths[key], run, if (place.isNil) { old }, place.notNil);
     }
 
     // Room for ordinary same-bundle toggles before the first notification.
@@ -457,6 +453,7 @@
         var entry = (run: run, writer: writer, old: old, before: before, depth: ((before !? { before[\depth] }) ? 0) + 1,
             judging: false, onCheck: onCheck);
         this.forgetWriterStart(voice);
+        areaState[\freeze][\writerQueries][voice] = this.treeState[\queries];
         NodeWatcher.register(writer, false);
         entry[\watch] = OSCFunc({ this.areaCall(\writerConfirmed, voice, entry) },
             '/n_go', context.server.addr, argTemplate: [writer.nodeID]).oneShot;
@@ -508,19 +505,35 @@
     // against what scsynth actually has, even if NodeWatcher's flags are
     // stale (#1282). The ordered tree judges the role, keeping the chain
     // available for a later answered query if the first gives up (#1421).
-    judgeWriterStart { arg voice, entry;
+    judgeWriterStart { arg voice, entry, fresh = false;
         entry[\judging] = true;
-        this.judgeRoleStart(this.ringWriterKeys[voice], { arg ids;
-            this.areaCall(\writerTreeAnswered, voice, entry, ids);
-        }, entry[\onCheck]);
+        this.judgeRoleStart(this.ringWriterKeys[voice], { arg ids, query;
+            this.areaCall(\writerTreeAnswered, voice, entry, ids, query);
+        }, entry[\onCheck] and: { fresh.not });
     }
 
-    writerTreeAnswered { arg voice, entry, ids;
+    // Place a missing writer before the first surviving later voice's
+    // writer (then the input writer), else at the group tail. If a nearer
+    // neighbor started since this query, only the next tree can place us
+    // relative to it. This also orders neighbors recreated on this reply.
+    missingWriterPlace { arg voice, ids, query;
+        var keys = this.ringWriterKeys, born = areaState[\freeze][\writerQueries], index = voice + 1, node;
+        while { index < keys.size } {
+            node = synths[keys[index]];
+            if (node.notNil) {
+                if ((index < numVoices) and: { born[index] >= query }) { ^nil };
+                if (ids.includes(node.nodeID)) { ^node };
+            };
+            index = index + 1;
+        };
+        ^voiceGroup
+    }
+
+    writerTreeAnswered { arg voice, entry, ids, query;
         var starts = areaState[\freeze][\writerStarts], key = this.ringWriterKeys[voice];
         var writer = entry[\writer], live, each, candidate;
         if (this.pastStop or: { starts[voice] !== entry }) { ^this };
-        this.forgetWriterStart(voice);
-        if (synths[key] !== writer) { NodeWatcher.unregister(writer); ^this };
+        if (synths[key] !== writer) { this.forgetWriterStart(voice); NodeWatcher.unregister(writer); ^this };
         candidate = writer;
         each = entry;
         while { candidate.notNil } {
@@ -536,11 +549,15 @@
         };
         if (live.isNil) {
             var wanted = entry[\wanted] ? [writer.defName.asSymbol, granBuses[voice], entry[\run]];
+            var place = this.missingWriterPlace(voice, ids, query);
+            if (place.isNil) { ^this.areaCall(\judgeWriterStart, voice, entry, true) };
+            this.forgetWriterStart(voice);
             // No candidate owns the ring. Recreate it in writer order from
             // its current head, watched as usual. If this creation fails too,
             // wait for the next check before trying again.
-            ^this.replaceRingWriter(voice, wanted[0], wanted[1], wanted[2], ids)
+            ^this.replaceRingWriter(voice, wanted[0], wanted[1], wanted[2], place)
         };
+        this.forgetWriterStart(voice);
         synths[key] = live;
         NodeWatcher.register(live);
         live.isPlaying = true;
