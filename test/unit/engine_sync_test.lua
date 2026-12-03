@@ -1171,8 +1171,7 @@ test("an LFO-sized deferrable burst leaves the gate's window room: a step's hits
   S.drift_metro:stop()
   local budget, gate = S.constants.ENGINE_BUDGET, S.constants.ENGINE_GATE
   assert_equal(budget.window_seconds, gate.window_seconds, "the budget counts the gate's windows")
-  assert_true(gate.commands_per_window - 2 * budget.messages_per_window >= gate.hit_room,
-    "room left for a step's hits beside the continuous sends' most in a window: " .. gate.hit_room)
+  assert_true(gate.hit_floor >= S.constants.NUM_VOICES, "the gate keeps a step's hits below what continuous sends may take: " .. gate.hit_floor)
   for v = 1, S.constants.NUM_VOICES do if not S.voices[v].active then toggle_voice(v) end end
   context.clock.run_for(0.5)
   local ids = {}
@@ -1761,6 +1760,48 @@ test("count_continuous borrows the next window's budget, and the next window's d
   sync.count_sends(3 * size)
   context.clock.run_for(window)
   assert_equal(sync.budget_state().sent, 0, "count_sends carries nothing")
+end)
+
+-- X22, fix round 2: continuous sends yield to the gate. While anything
+-- waits in it, or when the allowance is at or below its hit floor, a
+-- deferrable value waits in the budget and the continuous room is 0; the
+-- value goes, newest, once the gate has room above the floor again
+test("continuous sends yield to the gate: none while its queue holds anything or below its hit floor (X22 round 2)", function()
+  local context = load_strata({paced_engine = true}); finish_startup(context)
+  local S = local_value("S")
+  S.drift_metro:stop()
+  local sync, gate = S.lib.engine_sync, S.constants.ENGINE_GATE
+  for v = 1, S.constants.NUM_VOICES do if not S.voices[v].active then toggle_voice(v) end end
+  context.clock.run_for(1)
+  mid_window(context)
+  assert_true(sync.continuous_room() > 0, "an idle gate: room")
+  -- the allowance drawn to the floor by commands sent at once (hits)
+  local above = gate.commands_per_window - gate.hit_floor
+  for _ = 1, above do engine.retrigger(0, 0.5) end
+  assert_equal(S.lib.engine_gate.waiting(), 0, "nothing waits: the commands went")
+  assert_equal(sync.continuous_room(), 0, "at the floor: no continuous room")
+  context.clear_engine_calls()
+  sync.deferrable(function() send_param_to_engine("v1_amp", 0.3) end)
+  sync.deferrable(function() send_param_to_engine("v1_amp", 0.4) end)
+  assert_equal(#context.calls_named("setVoiceParam"), 0, "a deferrable value waits at the floor")
+  assert_equal(sync.budget_state().pending, 1, "its newest value waits in the budget")
+  -- a queue in the gate: past the burst
+  for _ = 1, 2 * gate.commands_per_window do engine.retrigger(0, 0.5) end
+  assert_true(S.lib.engine_gate.waiting() > 0, "commands wait in the gate")
+  context.clock.run_for(gate.window_seconds)
+  assert_true(S.lib.engine_gate.waiting() > 0, "still waiting a window later")
+  assert_equal(sync.continuous_room(), 0, "a queue: no continuous room")
+  assert_equal(#context.calls_named("setVoiceParam"), 0, "the value still waits")
+  -- the queue drains and the allowance climbs past the floor: the value goes
+  context.clock.run_for(0.3)
+  assert_equal(S.lib.engine_gate.waiting(), 0, "the queue drained")
+  local amps = {}
+  for _, call in ipairs(context.calls_named("setVoiceParam")) do
+    if call.args[1] == 0 and call.args[2] == "amp" then amps[#amps + 1] = call.args[3] end
+  end
+  assert_equal(#amps, 1, "the waiting value went once")
+  h.assert_near(amps[1], 0.4, 1e-9, "the newest")
+  assert_true(sync.continuous_room() > 0, "room again")
 end)
 
 -- 3.7's seams (design §0.2, §0.3; plan rulings 12 and 13): one door for a

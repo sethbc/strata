@@ -527,10 +527,10 @@ test("a 0.5 s transition between scenes differing everywhere holds to the send b
   local gate, budget = S.constants.ENGINE_GATE, S.constants.ENGINE_BUDGET
   local seconds = 0.5
   local result = measure_transition(context, S, seconds, seconds / 2)
-  -- the continuous sends never pass the budget's 27 a window, so the gate
-  -- never holds the hits' share
-  assert_true(result.most_waiting <= gate.hit_room,
-    "the gate holds less than the hits' share at once: " .. result.most_waiting .. " (before: 3028)")
+  -- the continuous sends never pass the budget's 27 a window and yield to
+  -- the gate (X22), so nothing waits in it
+  assert_true(result.most_waiting == 0,
+    "nothing waits in the gate: " .. result.most_waiting .. " (before: 3028)")
   -- a hit sent halfway goes at once, or at most one window later
   assert_true(result.hit_wait <= gate.window_seconds + 1e-9,
     "the mid-fade hit lands within one window: " .. string.format("%.3f s", result.hit_wait) .. " (before: 0.33 s)")
@@ -549,8 +549,8 @@ test("a 2 s transition (the default) between scenes differing everywhere: hits o
   local gate = S.constants.ENGINE_GATE
   local seconds = 2
   local result = measure_transition(context, S, seconds, seconds / 2)
-  assert_true(result.most_waiting <= gate.hit_room,
-    "the gate holds less than the hits' share at once: " .. result.most_waiting .. " (before: 178)")
+  assert_true(result.most_waiting == 0,
+    "nothing waits in the gate: " .. result.most_waiting .. " (before: 178)")
   assert_true(result.hit_wait <= gate.window_seconds + 1e-9,
     "the mid-fade hit lands within one window: " .. string.format("%.3f s", result.hit_wait) .. " (before: 0.04 s)")
   assert_true(result.quiet_at <= seconds + 0.25,
