@@ -132,6 +132,10 @@ var checkStaleTempFiles = {
 // next claim finds them written and deletes them, or stalePartAge passes
 var checkMemoryOrphans = {
     var memory = engine.areaState[\files][\memory], folder = engine.memoryScratchFolder, paths, held, reap;
+    var expire = {
+        memory[\orphans].do({ arg entry; entry[\since] = Main.elapsedTime - engine.stalePartAge - 1 });
+        engine.reapMemoryOrphans
+    };
     reap = { engine.memoryScratchClaim(0) !? { engine.memoryScratchRelease(0) } };
     if (folder.isNil) {
         h.notMeasured("files: a give-up's temporaries stay held until written and deleted (#1404): no memory folder here");
@@ -154,11 +158,11 @@ var checkMemoryOrphans = {
             check.((accepted == limit) and: { units.any({ arg msg; msg[0].asString == "/b_write" }).not }
                 and: { waitFor.({ saveReportsAfter.(n).includesEqual([4, savesSent.(4), true]) }) }
                 and: { engine.bufferOnsetsPoll.value == onsetResult } and: { staged.notNil }
-                and: { engine.areaState[\files][\orphans].size == normal },
+                and: { engine.areaState[\files][\memory][\orphans].size == normal },
                 "files: exhausting late-write cleanup credits refuses a save and analysis before either server write, reports both, and admits a load (#1422)");
             staged !? { engine.closeLoadSnapshot(staged); engine.removeLoadSnapshot(staged[\path]) };
             normal.do({ engine.releaseTempWrite });
-            engine.reapMemoryOrphans(true);
+            expire.value;
             resumed = engine.reserveTempWrite;
             check.(resumed, "files: retiring an exhausted set of cleanup credits permits the next write (#1422)");
             if (resumed) { engine.releaseTempWrite };
@@ -203,29 +207,104 @@ var checkMemoryOrphans = {
                 thisProcess.replaceOSCRecvFunc(filter, dispatcher); keeper.free;
                 engine.buffersL[4] = left; engine.buffersR[4] = right;
                 engine.syncGiveUpSeconds = nil;
-                engine.reapMemoryOrphans(true);
+                expire.value;
                 late !? { File.delete(late) }; memory[\room] = room; memory[\budget] = budget;
             };
         });
+        {
+            var count, attempted = false, escaped = false;
+            var left = engine.buffersL[4], right = engine.buffersR[4], beforeHeld = memory[\held];
+            engine.buffersL[4] = nil;
+            engine.buffersR[4] = (write: { attempted = true });
+            protect { try { command.(\analyzeBuffer, 4) } { escaped = true } } {
+                engine.buffersL[4] = left; engine.buffersR[4] = right
+            };
+            count = engine.areaState[\onsets][\analyses][4];
+            check.(escaped.not and: { attempted.not }
+                and: { waitFor.({ engine.bufferOnsetsPoll.value == engine.bufferOnsetsValue(4, count, true) }) }
+                and: { memory[\held] == beforeHeld } and: { engine.areaState[\files][\memory][\writes] == 0 },
+                "files: a first onset send throwing skips the right channel, reports failure and restores both credits (#1489)");
+        }.value;
+        {
+            var retired = h.startEngine, oldMemory = retired.areaState[\files][\memory], priorRoom = memory[\room];
+            var token = "0123456789abcdef0123456789abcdef", base = "strata-buf1-%-%-3-%-".format(thisProcess.pid, retired.instanceTag, token);
+            var oldPaths = ["L.wav","R.wav"].collect({ arg side; folder +/+ (base ++ side) });
+            var sibling = folder +/+ "strata-buf1-%-%-4-%-L.wav".format(thisProcess.pid, engine.instanceTag, token);
+            var admitted, since = Main.elapsedTime;
+            oldMemory[\held] = 100000; retired.reserveTempWrite; retired.memoryScratchOrphan(oldPaths, 100000);
+            h.freeEngine(retired);
+            // A server can create these after the retired engine's free.
+            File.use(oldPaths[0], "w", { arg f; f.write("late") });
+            File.use(sibling, "w", { arg f; f.write("active") });
+            ("touch -t 202001010000 " ++ sibling.shellQuote ++ " " ++ oldPaths[0].shellQuote).systemCmd;
+            memory[\room] = 100100;
+            admitted = engine.memoryScratchClaim(250);
+            check.(admitted.isNil and: { oldMemory[\held] == 100000 }, "files: a new instance charges a retired instance's deferred writes until their bound (#1506)");
+            admitted !? { engine.memoryScratchRelease(250) }; memory[\room] = priorRoom;
+            engine.deleteStaleParts;
+            check.(File.exists(oldPaths[0]).not and: { File.exists(sibling) }, "files: the same sclang reaps a retired engine's late write while preserving a live sibling's aged file (#1506)");
+            retired.areaState[\files][\memory][\orphans].do({ arg entry; entry[\since] = since - engine.stalePartAge - 1 });
+            engine.reapMemoryOrphans;
+            check.(oldMemory[\held] == 0, "files: cleanup after the deadline returns the retired owner's credit (#1506)");
+            // Even a file first created after the fallback is collectible.
+            File.use(oldPaths[1], "w", { arg f; f.write("very late") });
+            ("touch -t 202001010000 " ++ oldPaths[1].shellQuote).systemCmd;
+            engine.deleteStaleParts;
+            check.(File.exists(oldPaths[1]).not and: { File.exists(sibling) },
+                "files: a later sweep distinguishes retired and live instances of the same PID (#1506)");
+            (oldPaths ++ [sibling]).do({ arg file; File.delete(file) });
+        }.value;
         held = memory[\held];
         paths = ["L", "R"].collect({ arg side; folder +/+ "strata-buf9-%-%-orphan-%.wav".format(thisProcess.pid, engine.instanceTag, side) });
         memory[\held] = held + 1000;   // the give-up's claim
         engine.reserveTempWrite;
         engine.memoryScratchOrphan(paths, 1000);
         reap.value;
-        check.(memory[\held] == (held + 1000) and: { engine.areaState[\files][\orphans].size == 1 },
+        check.(memory[\held] == (held + 1000) and: { engine.areaState[\files][\memory][\orphans].size == 1 },
             "files: a give-up's temporaries stay known and their room held while a queued write may still make them (#1404; held %)".format(memory[\held] - held));
-        paths.do({ arg path; File.use(path, "w", { arg f; f.write("late") }) });   // the server's late /b_write
-        reap.value;
-        check.(paths.every({ arg path; File.exists(path).not }) and: { memory[\held] == held }
-            and: { engine.areaState[\files][\orphans].isEmpty },
-            "files: the next claim deletes a give-up's late temporaries and releases their room (#1404; held %)".format(memory[\held] - held));
+        {
+            var writer;
+            File.use(paths[0], "w", { arg f; f.write("done") });
+            writer = File(paths[1], "w"); writer.write("header"); writer.flush;
+            reap.value;
+            writer.write(".".dup(2500).join); writer.flush;
+            check.(paths.every({ arg path; File.exists(path).not }) and: { writer.pos > 2500 }
+                and: { memory[\held] == (held + 1000) } and: { engine.areaState[\files][\memory][\orphans].size == 1 },
+                "files: unlinking an open server file does not return its reservation while the writer can still allocate (#1507)");
+            writer.close;
+            engine.areaState[\files][\memory][\orphans].do({ arg entry; entry[\since] = Main.elapsedTime - engine.stalePartAge - 1 });
+            reap.value;
+            check.(memory[\held] == held and: { engine.areaState[\files][\memory][\orphans].isEmpty },
+                "files: the bounded fallback returns an unlinked write's reservation (#1507)");
+        }.value;
+        {
+            var count;
+            memory[\held] = held + 1000; engine.reserveTempWrite; engine.memoryScratchOrphan(paths, 1000);
+            command.(\analyzeBuffer, 4);
+            count = engine.areaState[\onsets][\analyses][4];
+            check.(waitFor.({ engine.bufferOnsetsPoll.value == engine.bufferOnsetsValue(4, count, false) })
+                and: { memory[\held] == held } and: { memory[\orphans].isEmpty },
+                "files: a later successful server fence ends an older give-up before its deadline (#1507)");
+        }.value;
+        {
+            var obstacle = paths[0] +/+ "contents";
+            memory[\held] = held + 1000; engine.reserveTempWrite; engine.memoryScratchOrphan(paths, 1000);
+            File.mkdir(paths[0]); File.use(obstacle, "w", { arg f; f.write("block an unlink") });
+            File.use(paths[1], "w", { arg f; f.write("right") });
+            engine.areaState[\files][\memory][\orphans].last[\since] = Main.elapsedTime - engine.stalePartAge - 1;
+            reap.value;
+            check.(File.exists(obstacle) and: { memory[\held] == (held + 1000) },
+                "files: a failed unlink keeps its cleanup credit even at the fallback deadline (#1505)");
+            File.delete(obstacle); reap.value;
+            check.(File.exists(paths[0]).not and: { memory[\held] == held },
+                "files: retrying the failed unlink restores its credit only once the path is gone (#1505)");
+        }.value;
         memory[\held] = held + 1000;
         engine.reserveTempWrite;
         engine.memoryScratchOrphan(paths, 1000);
-        engine.areaState[\files][\orphans].last[\since] = Main.elapsedTime - engine.stalePartAge - 1;
+        engine.areaState[\files][\memory][\orphans].last[\since] = Main.elapsedTime - engine.stalePartAge - 1;
         reap.value;
-        check.(memory[\held] == held and: { engine.areaState[\files][\orphans].isEmpty },
+        check.(memory[\held] == held and: { engine.areaState[\files][\memory][\orphans].isEmpty },
             "files: a give-up's temporaries that never come are let go after stalePartAge (#1404; held %)".format(memory[\held] - held));
     };
 };

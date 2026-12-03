@@ -16,8 +16,6 @@
                 areaState[\files][\saveResults] = Array.fill(numBuffers, { Array.newClear(4) });
                 // the chunks fileDecodes has read since alloc (the check counts them)
                 areaState[\files][\decodeChunks] = 0;
-                areaState[\files][\tempWrites] = 0;
-                areaState[\files][\orphans] = List.new(this.areaCall(\tempWriteLimit));
                 areaState[\files][\renames] = Dictionary.new;
                 areaState[\files][\wavTag] = File.use("/dev/urandom", "rb", { arg entropy;
                     Array.fill(4, { entropy.getInt32.asHexString }).join
@@ -120,8 +118,13 @@
     // folder is <root>/strata-<uid>, used only once the shell has found it
     // a directory of this user's own (measureMemoryScratch)
     startMemoryScratch {
-        var memory = areaState[\files][\memory] ?? { (held: 0.0, measures: 0, claims: Dictionary.new) };
+        var memory = areaState[\files][\memory] ?? {
+            (held: 0.0, measures: 0, claims: Dictionary.new, writes: 0, orphans: List.new(this.tempWriteLimit),
+                instance: instanceTag, tag: areaState[\files][\wavTag], retired: false)
+        };
         var uid = this.processUid, root = this.memoryScratchRoot.asString.withoutTrailingSlash;
+        if (scratchWork.isNil) { scratchWork = (owners: Dictionary.new, reaping: false) };
+        scratchWork[\owners][instanceTag] = memory;
         areaState[\files][\memory] = memory;
         memory[\root] = root;
         memory[\folder] = nil;
@@ -183,7 +186,7 @@
         var memory = areaState[\files][\memory], text, kb, room;
         if (code == 0) { text = try { File.use(roomPath, "r", { arg file; file.getLine(64) }) } };
         try { File.delete(roomPath) };
-        if (number != memory[\measures]) { markerPath !? { try { File.delete(markerPath) } }; ^this };
+        if ((number != memory[\measures]) or: { memory[\retired] }) { markerPath !? { try { File.delete(markerPath) } }; ^this };
         text = (text ? "").stripWhiteSpace;
         if (text.notEmpty and: { text.every(_.isDecDigit) }) { kb = text.asFloat };
         if (kb.isNil) {
@@ -229,9 +232,11 @@
     // temporaries the server has written since are deleted first
     // (reapMemoryOrphans)
     memoryScratchClaim { arg bytes;
-        var memory = areaState[\files][\memory], folder = memory !? { memory[\folder] }, available, needed, written;
+        var memory = areaState[\files][\memory], folder = memory !? { memory[\folder] }, available, needed, written, requested;
         this.reapMemoryOrphans;
-        if (folder.isNil or: { (memory[\held] + bytes) > memory[\room] }) { ^nil };
+        if (folder.isNil) { ^nil };
+        requested = bytes + scratchWork[\owners].sum({ arg owner; owner[\held] });
+        if (requested > memory[\room]) { ^nil };
         if ((try { File.type(folder.withoutTrailingSlash) } != \directory)
             or: { memory[\marker].isNil } or: { try { File.exists(memory[\marker]) } != true }) {
             this.memoryScratchLost;
@@ -239,14 +244,14 @@
         };
         available = this.readMemAvailableKB;
         if (available.notNil) {
-            needed = ((memory[\held] + bytes) * 2) - (available * 1024.0);
+            needed = (requested * 2) - (available * 1024.0);
             if (needed > 0) {
                 written = this.memoryScratchWritten(needed);
                 if (written < needed) { ^nil };
                 // scsynth may have grown a file since the first sample.
                 // Only add its observed size to a subsequent RAM reading.
                 available = this.readMemAvailableKB;
-                if (available.isNil or: { ((memory[\held] + bytes) * 2) > ((available * 1024.0) + written) }) { ^nil };
+                if (available.isNil or: { (requested * 2) > ((available * 1024.0) + written) }) { ^nil };
             };
         };
         memory[\held] = memory[\held] + bytes;
@@ -254,18 +259,23 @@
     }
 
     // Only a borderline admission needs file sizes. At most numBuffers
-    // snapshots and tempWriteLimit server pairs have claims. Count only the
+    // snapshots and tempWriteLimit server pairs are probed even across multiple
+    // live engines; further files earn no credit for this admission. Count only the
     // bytes currently in each claim's files, up to its reservation. Stop as
     // soon as enough are accounted for; missing and unreadable files earn 0.
     memoryScratchWritten { arg needed;
-        var total = 0.0;
-        areaState[\files][\memory][\claims].do({ arg claim;
-            var onDisk = 0.0;
-            claim[1].do({ arg path;
-                onDisk = onDisk + (try { File.fileSize(path) } ? 0).max(0);
+        var total = 0.0, remaining = (3 * numBuffers) + (2 * this.tempWriteLimit);
+        scratchWork[\owners].do({ arg owner;
+            owner[\claims].do({ arg claim;
+                var onDisk = 0.0;
+                claim[1].do({ arg path;
+                    if (remaining == 0) { ^total + onDisk.min(claim[0]) };
+                    remaining = remaining - 1;
+                    onDisk = onDisk + (try { File.fileSize(path) } ? 0).max(0);
+                });
+                total = total + onDisk.min(claim[0]);
+                if (total >= needed) { ^total };
             });
-            total = total + onDisk.min(claim[0]);
-            if (total >= needed) { ^total };
         });
         ^total
     }
@@ -296,63 +306,110 @@
     // owns a credit before either /b_write, through cleanup or its give-up.
     tempWriteLimit { ^2 * (this.wavWorkLimit + numBuffers) }
 
+    tempWritesInUse {
+        ^scratchWork[\owners].sum({ arg owner; owner[\writes] + owner[\orphans].size })
+    }
+
     reserveTempWrite {
-        var files = areaState[\files], limit = this.tempWriteLimit;
-        if ((files[\tempWrites] + files[\orphans].size) >= limit) {
+        var memory = areaState[\files][\memory];
+        if (this.tempWritesInUse >= this.tempWriteLimit) {
             this.reapMemoryOrphans;
-            if ((files[\tempWrites] + files[\orphans].size) >= limit) { ^false };
+            if (this.tempWritesInUse >= this.tempWriteLimit) { ^false };
         };
-        files[\tempWrites] = files[\tempWrites] + 1;
+        memory[\writes] = memory[\writes] + 1;
         ^true
     }
 
     releaseTempWrite {
-        var files = areaState[\files];
-        files[\tempWrites] = files[\tempWrites] - 1;
+        var memory = areaState[\files][\memory];
+        memory[\writes] = memory[\writes] - 1;
+        this.forgetRetiredScratch(memory);
     }
 
-    // A save's or an onset pass's temporaries whose sync gave up (#1352): a
-    // /b_write still queued on the server may create them after the routine
-    // deleted what was there. Their names stay known and their claim held
-    // (bytes; 0 on storage) until each claim's reapMemoryOrphans finds both
-    // written and deletes them, or stalePartAge passes; one written later
-    // still is the next start's stale sweep's (its pid gone then). At most
-    // one entry a give-up, each at most a region's two float files (115 MB
-    // at 300 s), for at most stalePartAge
+    forgetRetiredScratch { arg owner;
+        if (owner[\retired] and: { owner[\writes] == 0 } and: { owner[\orphans].isEmpty }) {
+            scratchWork[\owners].removeAt(owner[\instance])
+        };
+    }
+
+    // A server write may still be queued, or open and growing even after
+    // unlink. Transfer its credit to the same owner across script reloads.
     memoryScratchOrphan { arg paths, bytes;
+        var memory = areaState[\files][\memory];
+        memory[\orphans].add((paths: paths, bytes: bytes, since: Main.elapsedTime, server: context.server));
         this.releaseTempWrite;
-        areaState[\files][\orphans].add((paths: paths, bytes: bytes, since: Main.elapsedTime, seen: Set.new));
+        this.areaCall(\scheduleOrphanCleanup);
     }
 
-    // Delete a give-up's temporaries that exist now; let an entry go (its
-    // claim released) once both were deleted, after stalePartAge, or with
-    // all (engine free)
-    reapMemoryOrphans { arg all = false;
-        var orphans = areaState[\files][\orphans];
-        if (orphans.isNil or: { orphans.isEmpty }) { ^this };
-        orphans.copy.do({ arg orphan;
-            orphan[\paths].do({ arg path;
-                if (try { File.exists(path) } == true and: { try { File.delete(path) } == true }) { orphan[\seen].add(path) };
-            });
-            if (all or: { orphan[\seen].size >= orphan[\paths].size } or: { (Main.elapsedTime - orphan[\since]) > stalePartAge }) {
-                orphans.remove(orphan);
-                if (orphan[\bytes] > 0) { this.memoryScratchRelease(orphan[\bytes], orphan[\paths][0]) };
-            };
+    // No OSC polling. One timer per sclang collects late files even after
+    // teardown and even when no more commands arrive.
+    scheduleOrphanCleanup {
+        if (scratchWork[\reaping]) { ^this };
+        scratchWork[\reaping] = true;
+        SystemClock.sched(1, {
+            this.reapMemoryOrphans;
+            if (scratchWork[\owners].any({ arg owner; owner[\orphans].notEmpty })) { 1 } {
+                scratchWork[\reaping] = false; nil
+            }
         });
     }
 
-    // At engine free: a give-up's temporaries that exist, and the shell's
-    // marker (the folder itself stays, empty, for the next start)
+    // Only the writes already pending before this server's next /sync can
+    // be confirmed when that fence returns. A late timeout never confirms.
+    pendingTempWrites {
+        var pending;
+        if (scratchWork[\reaping].not) { ^nil };
+        scratchWork[\owners].do({ arg owner;
+            owner[\orphans].do({ arg orphan;
+                if (orphan[\server] === context.server) {
+                    if (pending.isNil) { pending = List.new(this.tempWriteLimit) };
+                    pending.add(orphan);
+                };
+            });
+        });
+        ^pending
+    }
+
+    confirmTempWrites { arg pending;
+        if (pending.notNil) {
+            pending.do({ arg orphan; orphan[\confirmed] = true });
+            this.reapMemoryOrphans;
+        };
+    }
+
+    // Unlink whatever is present, but retain the charge until a later
+    // server fence confirms completion or stalePartAge elapses. Failed
+    // unlinks remain charged and retryable even past that deadline.
+    reapMemoryOrphans {
+        if (scratchWork.isNil) { ^this };
+        scratchWork[\owners].values.do({ arg owner;
+            owner[\orphans].copy.do({ arg orphan;
+                var gone = true;
+                orphan[\paths].do({ arg path;
+                    if (try { (File.type(path) == \not_found) or: { File.delete(path) } } != true) { gone = false };
+                });
+                if (gone and: { (orphan[\confirmed] == true) or: { (Main.elapsedTime - orphan[\since]) >= stalePartAge } }) {
+                    owner[\orphans].remove(orphan);
+                    if (orphan[\bytes] > 0) { this.memoryScratchRelease(orphan[\bytes], orphan[\paths][0], owner) };
+                };
+            });
+            this.forgetRetiredScratch(owner);
+        });
+    }
+
     freeMemoryScratch {
         var memory = areaState[\files][\memory];
-        this.reapMemoryOrphans(true);
-        memory !? { memory[\marker] !? { arg marker; try { File.delete(marker) } } };
+        if (memory.notNil) {
+            memory[\retired] = true;
+            memory[\marker] !? { arg marker; try { File.delete(marker) } };
+            this.reapMemoryOrphans;
+        };
     }
 
     // A claim's files are gone: its bytes are free again. Once none is
     // held, a room memoryScratchShort shrank is the measured one again
-    memoryScratchRelease { arg bytes, key;
-        var memory = areaState[\files][\memory];
+    memoryScratchRelease { arg bytes, key, owner;
+        var memory = owner ? areaState[\files][\memory];
         if (memory.notNil) {
             key !? { memory[\claims].removeAt(key) };
             memory[\held] = (memory[\held] - bytes).max(0);
@@ -886,7 +943,13 @@
             pid = parts[2];
         };
         if (pid.isNil or: { pid.isEmpty } or: { pid.every(_.isDecDigit).not } or: { pid.size > 9 }) { ^false };
-        ^(pid.asInteger == thisProcess.pid) or: { try { File.exists("/proc/" ++ pid) } { false } }
+        if (pid.asInteger == thisProcess.pid) {
+            if (this.isMemoryMarker(name)) {
+                ^scratchWork[\owners].any({ arg owner; owner[\retired].not and: { owner[\tag] == parts[3] } })
+            };
+            ^scratchWork[\owners][parts[3].split($.)[0].asInteger] !? { arg owner; owner[\retired].not } ? false
+        };
+        ^try { File.exists("/proc/" ++ pid) } { false }
     }
 
     // An OS carrier may have been suspended longer than stalePartAge.
@@ -1010,12 +1073,13 @@
             // which reports; never deleted or reported here after that.
             // newest: it passed the newest-write check, so it reports even
             // after its writeGenerations entry has gone
-            var written, folder, handedOff = false, record, newest = false, waitStart, synced, orphaned = false;
+            var pending = this.pendingTempWrites, written, folder, handedOff = false, record, newest = false, waitStart, synced, orphaned = false;
             try {
                 // the server's temporary writes done; a give-up fails the
                 // write (#1352): its temporaries may still be half written
                 synced = this.areaCall(\strataSync, "the save of buffer % to %".format(index + 1, path), "the save fails",
                     this.fileSyncSeconds(frames, sampleRate));
+                if (synced) { this.confirmTempWrites(pending) };
                 written = sent and: { synced } and: { current.value } and: {
                     this.interleaveFiles(tempPaths, partPath, sampleRate, current, frames, openFiles)
                 };

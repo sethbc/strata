@@ -652,7 +652,7 @@ var checkMemoryScratch = {
             var tag = "0123456789abcdef0123456789abcdef";
             var removed = ["strata-mark-%-%-1".format(deadPid, tag), "strata-buf1-1-2-%-L.wav".format(tag),
                 "strata-buf1-1-onsets12-R.wav", "strata-buf1-1-2-L.wav"];
-            var kept = ["strata-mark-1-%-1".format(tag), "strata-mark-%-%-2".format(thisProcess.pid, tag),
+            var kept = ["strata-mark-1-%-1".format(tag), "strata-mark-%-%-2".format(thisProcess.pid, other.areaState[\files][\wavTag]),
                 "strata-mark-unrelated", "strata-buf1-1-2-onsets12-L.wav", "strata-buf1-1-2-3-%-R.wav".format(tag)];
             var fixtures = (removed ++ kept).collect({ arg name; target +/+ name });
             fixtures.do({ arg path; File.use(path, "w", { arg f; f.write("old") }) });
