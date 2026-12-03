@@ -797,6 +797,22 @@ var checkNodeBookkeeping = { arg voice;
     };
 };
 
+// Recreate every missing voice writer on the same judgment.
+var checkWriterOrder = {
+    var target = h.startEngine, expected, group = target.voiceGroup;
+    var writers = { h.synthTree(group).select({ arg node; node.def == \strataRingWrite }).collect(_.id) };
+    target.numVoices.do({ arg voice; server.sendMsg('/n_free', target.ringWriterFor(voice).nodeID) });
+    h.awaitSync;
+    server.makeBundle(false, {
+        target.numVoices.do({ arg voice; target.replaceRingWriter(voice, \strataRingWrite, target.granBuses[voice]) });
+    });
+    h.waitFor({ writers.value.size == (target.numVoices + 1) }, 2);
+    expected = target.ringWriterKeys.collect({ arg key; target.synths[key] !? _.nodeID });
+    check.(writers.value == expected, "lifecycle: a common missing-writer snapshot restores every writer in voice order (#1519)");
+    h.freeEngine(target);
+    h.teardownSync("free engine after writer ordering");
+};
+
 // A start whose /n_go never reaches sclang (#1420): sclang's full socket
 // drops it (#1391) though the server runs the synth. The start's judgment
 // asks the server for the engine's tree (one /g_queryTree of xg through
@@ -1524,6 +1540,7 @@ checkFailedStarts.(5, before);
 checkFailedStartSwitches.(5, before);
 checkFailedStartJudged.([4, 5, 6], before);
 checkNodeBookkeeping.(4);
+checkWriterOrder.value;
 checkLostStartReplies.(4, before);
 checkRunsCompared.(4);
 checkRegateReportsStarts.(2);
