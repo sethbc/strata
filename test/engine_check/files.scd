@@ -164,6 +164,49 @@ var checkMemoryOrphans = {
             if (resumed) { engine.releaseTempWrite };
             File.delete(path);
         }.value;
+        [\saveBuffer].do({ arg cmd;
+            var right = engine.buffersR[4], left = engine.buffersL[4], late, escaped = false, result;
+            var dispatcher = OSCFunc.defaultDispatcher, path = scratchRoot +/+ "partial-failed.wav";
+            var keeper = OSCFunc({}, '/strataCheckPartialWrite', server.addr), previousId = UniqueID.id, heldId;
+            var filter = { arg msg, time, addr, port;
+                if ((msg[0] == '/synced') and: { addr == server.addr } and: { msg[1] > previousId }
+                    and: { heldId.isNil or: { msg[1] == heldId } }) { heldId = msg[1] } {
+                    dispatcher.value(msg, time, addr, port)
+                }
+            };
+            var beforeHeld = memory[\held], room = memory[\room], n = saveResults.value.size;
+            var budget = memory[\budget];
+            var placeholder = (write: { arg self, filename; late = filename });
+            protect {
+                memory[\room] = 1000000;
+                engine.syncGiveUpSeconds = 0.05;
+                engine.buffersL[4] = placeholder; engine.buffersR[4] = nil;
+                thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+                // Delay the first accepted write and make the second throw.
+                try { if (cmd == \saveBuffer) { command.(cmd, 4, path, 0, 0.001) } { command.(cmd, 4) } } { escaped = true };
+                result = if (cmd == \saveBuffer) {
+                    { saveReportsAfter.(n).includesEqual([4, savesSent.(4), true]) }
+                } {
+                    { engine.bufferOnsetsPoll.value == engine.bufferOnsetsValue(4, engine.areaState[\onsets][\analyses][4], true) }
+                };
+                check.(escaped.not and: { waitFor.(result, 3) } and: { late.notNil }
+                    and: { late.beginsWith(folder) } and: { memory[\held] > beforeHeld },
+                    "files: a partial % submission followed by sync timeout reports failure and keeps its claim (#%)"
+                        .format(cmd, if (cmd == \saveBuffer) { 1488 } { 1489 }));
+                late !? {
+                    File.use(late, "w", { arg f; f.write("late") });
+                    engine.reapMemoryOrphans;
+                    check.(File.exists(late).not, "files: the late first-channel file of a partial % is deleted (#%)"
+                        .format(cmd, if (cmd == \saveBuffer) { 1488 } { 1489 }));
+                };
+            } {
+                thisProcess.replaceOSCRecvFunc(filter, dispatcher); keeper.free;
+                engine.buffersL[4] = left; engine.buffersR[4] = right;
+                engine.syncGiveUpSeconds = nil;
+                engine.reapMemoryOrphans(true);
+                late !? { File.delete(late) }; memory[\room] = room; memory[\budget] = budget;
+            };
+        });
         held = memory[\held];
         paths = ["L", "R"].collect({ arg side; folder +/+ "strata-buf9-%-%-orphan-%.wav".format(thisProcess.pid, engine.instanceTag, side) });
         memory[\held] = held + 1000;   // the give-up's claim

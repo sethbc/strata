@@ -1019,11 +1019,14 @@
                 written = sent and: { synced } and: { current.value } and: {
                     this.interleaveFiles(tempPaths, partPath, sampleRate, current, frames, openFiles)
                 };
-                tempPaths.do({ arg tempPath; File.delete(tempPath) });
-                // a give-up: a queued /b_write may still make them (#1404)
-                if (sent and: { synced == false }) {
-                    orphaned = true;
+                // Even when the second send threw, the server can still
+                // create the first channel after a sync timeout (#1488).
+                if (synced == false) {
                     this.memoryScratchOrphan(tempPaths, if (tempDir.notNil) { tempBytes } { 0 });
+                    orphaned = true;
+                    this.reapMemoryOrphans;
+                } {
+                    tempPaths.do(deleteIfThere);
                 };
                 // an older write's rename to this path still under way (the
                 // mover's, or a subprocess's): wait for it, so renames land in
