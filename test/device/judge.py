@@ -2257,13 +2257,18 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
     told = []
     spread, hooked = hook_losses(hooks, False), hook_losses(hooks, True)
     if (raw or {}).get("windows"):
-        told.append("checks off, one trial each window and refill (the switches about %s commands): %s; %s" % (
+        trials = []
+        for row in raw["windows"]:
+            settings = row.get("settings") or {}
+            checks = {False: "off", True: "on"}.get(settings.get("checks"), "unrecorded")
+            events = ", ".join("%s %s of %s lost in %.2f s" % (e["event"], counts_lost(e), e.get("lua_sent"),
+                                                              e.get("seconds") or 0) for e in row["events"])
+            trials.append("at %s a window, refill %s, checks %s: %s" % (
+                settings.get("window") or row.get("window") or "unrecorded",
+                settings.get("refill") or "unrecorded", checks, events))
+        told.append("raw loss, one trial each window and refill (the switches about %s commands): %s; %s" % (
             max([e.get("lua_sent") or 0 for row in raw["windows"] for e in row["events"]] or [0]),
-            "; ".join("at %s a window, refill %s: %s" % (row["window"],
-                (row.get("settings") or {}).get("refill", "unrecorded"), ", ".join(
-                    "%s %s of %s lost in %.2f s" % (e["event"], counts_lost(e), e.get("lua_sent"),
-                                                   e.get("seconds") or 0)
-                    for e in row["events"])) for row in raw["windows"]),
+            "; ".join(trials),
             ("the raw trials include the rig's counting hooks; the separate hook-cost trials measured "
              "%d to %d lost by the engine's own count in 7.3's switches over %d runs with the hooks "
              "(%d to %d without; hook-cost.json)" % (
@@ -2345,20 +2350,23 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
             pending.extend(silent_unset)
             silent = None
     if silent and silent.get("trials"):
-        differing = [sorted({m["voice"] for m in t["mismatches"]}) if gate_voices_read(t.get("mismatches"))
-                     else None for t in silent["trials"]]
-        texts.append("window %s, all seven at once %d times: voices differing after the settle %s, of them with "
-                     "none of their own commands lost %s (the buckets' losses %s, repairs %s)" % (
-                         silent["window"], len(differing), differing, [t["unseen"] for t in silent["trials"]],
-                         [t["gaps"][:7] for t in silent["trials"]], [t["repairs"] for t in silent["trials"]]))
-        for index, (voices, trial) in enumerate(zip(differing, silent["trials"])):
+        texts.append("window %s, all seven at once %d times" % (silent["window"], len(silent["trials"])))
+        for index, trial in enumerate(silent["trials"], 1):
+            wrong = trial.get("mismatches")
+            gaps, repairs, unseen = trial.get("gaps"), trial.get("repairs"), trial.get("unseen")
+            readings = {"gaps": gaps, "repairs": repairs, "unseen": unseen}
+            missing = [name for name, value in readings.items() if value is None]
+            voices = sorted({m["voice"] for m in wrong}) if gate_voices_read(wrong) else None
             if voices is None:
-                pending.append("trial %d of all seven at once: voices unread" % (index + 1))
-            elif voices:
-                problems.append("trial %d of all seven at once: %s held otherwise by the engine after the settle%s" % (
-                    index + 1, ", ".join("voice %d" % v for v in voices),
-                    " (%s lost none of its own commands)" % ", ".join(
-                        "voice %d" % v for v in trial["unseen"]) if trial["unseen"] else ""))
+                missing.append("voices")
+            if missing:
+                pending.append("trial %d of all seven at once: unread %s" % (index, ", ".join(missing)))
+            texts.append("trial %d: voices differing after the settle %s, none of their commands lost %s "
+                         "(voice bucket losses %s, repairs %s)" % (
+                             index, voices, unseen, gaps[:7] if gaps is not None else None, repairs))
+            if voices:
+                problems.append("trial %d of all seven at once: %s held otherwise by the engine after the settle" % (
+                    index, ", ".join("voice %d" % v for v in voices)))
     if problems or pending:
         return (FAILED if problems else NOT_YET), "; ".join(problems + pending + texts + [proof_text] + told)
     return PASSED, "; ".join(texts + [proof_text] + told)

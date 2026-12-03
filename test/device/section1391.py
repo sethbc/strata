@@ -688,26 +688,67 @@ def silent_voices(rig, trials="5", window=str(UNPACED_WINDOW)):
     return judgment(rig)
 
 
+def gate_evidence(rig, names, runs):
+    """Latest file for each step overall and at each recorded device commit.
+    The current file comes first and keep_earlier's files retain their run."""
+    from rig import kept_versions
+
+    latest, by_commit = {}, {}
+    for name in names:
+        path = os.path.join(SECTION, name + ".json")
+        archives = [archived for _, archived in kept_versions(rig.out, path)]
+        archives.sort(key=lambda archived: os.stat(os.path.join(rig.out, archived)).st_mtime_ns, reverse=True)
+        for relative in [path] + archives:
+            if not os.path.isfile(os.path.join(rig.out, relative)):
+                continue
+            latest.setdefault(name, relative)
+            commit = runs.get(relative, {}).get("commit")
+            if commit:
+                by_commit.setdefault(commit, {}).setdefault(name, relative)
+    return latest, by_commit
+
+
 def judgment(rig):
-    """#1391's row from the saved files and their device commits."""
+    """Read the newest complete measurement, keeping an earlier verdict
+    and its own proof when a later commit has pending trials."""
     core = ("count-proof", "gated", "unpaced")
     diagnostic = ("raw-loss", "lateness", "silent-voices", "hook-cost")
-    paths = {name: os.path.join(SECTION, name + ".json") for name in core + diagnostic}
-    data = {name: rig.read_json(path, None) for name, path in paths.items()}
-    commits = {name: rig.run_of(paths[name])["commit"] for name in core if data[name] is not None}
-    judged_from = [paths[name] for name in commits]
-    silent = data["silent-voices"]
-    if silent is not None:
-        silent_commit = rig.run_of(paths["silent-voices"])["commit"]
-        if silent_commit and set(commits.values()) == {silent_commit}:
-            judged_from.append(paths["silent-voices"])
-        else:
-            silent = None
-    verdict, what = judge.gate_1391(data["count-proof"], data["gated"], data["unpaced"], raw=data["raw-loss"],
-                                    lateness=data["lateness"], silent=silent, hooks=data["hook-cost"],
-                                    evidence_commits=commits)
-    if silent is None and data["silent-voices"] is not None:
-        what += ". The silent-voice trials lack a matching commit."
-    files = [path for name, path in paths.items() if data[name] is not None]
+    runs = rig.read_json("runs.json", {})
+    latest, by_commit = gate_evidence(rig, core + diagnostic, runs)
+
+    def judge_saved(paths):
+        data = {name: rig.read_json(path, None) for name, path in paths.items()}
+        commits = {name: runs.get(paths[name], {}).get("commit") for name in core if name in paths}
+        return judge.gate_1391(data.get("count-proof"), data.get("gated"), data.get("unpaced"),
+                               raw=data.get("raw-loss"), lateness=data.get("lateness"),
+                               silent=data.get("silent-voices"), hooks=data.get("hook-cost"),
+                               evidence_commits=commits)
+
+    def last_core_trial(paths):
+        return max((runs[paths[name]].get("date") or "", os.stat(os.path.join(rig.out, paths[name])).st_mtime_ns)
+                   for name in core)
+
+    complete = [paths for paths in by_commit.values() if all(name in paths for name in core)]
+    selected = None
+    for paths in sorted(complete, key=last_core_trial, reverse=True):
+        verdict, what = judge_saved(paths)
+        if verdict != judge.NOT_YET:
+            selected = paths, verdict, what
+            break
+        if selected is None:
+            selected = paths, verdict, what
+    if selected is None:
+        # No same-commit set is complete. Report which primary evidence
+        # is missing or mixed, and keep other commits' figures out of it.
+        paths = {name: latest[name] for name in core if name in latest}
+        commits = {runs.get(path, {}).get("commit") for path in paths.values()}
+        if len(commits) == 1:
+            paths.update({name: path for name, path in by_commit.get(next(iter(commits)), {}).items()
+                          if name in diagnostic})
+        selected = paths, *judge_saved(paths)
+
+    paths, verdict, what = selected
+    files = [paths[name] for name in core + diagnostic if name in paths]
+    judged_from = [paths[name] for name in core + ("silent-voices",) if name in paths]
     rig.verdict("#1391", verdict, what, evidence=", ".join(files), judged_from=judged_from)
     return 0

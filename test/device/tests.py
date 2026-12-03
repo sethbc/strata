@@ -4156,6 +4156,103 @@ print("sent " .. sent .. ", waiting " .. gate.waiting())
             runs = rig.read_json("runs.json", {})
             self.assertEqual([v["commit"] for k, v in runs.items() if k.startswith("1391/count-proof-")], ["78f4c3a5"])
 
+    def test_another_commit_cannot_erase_an_archived_silent_voice_failure(self):
+        import rejudge
+        import rig as rigmod
+
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("device.invalid", folder)
+            rig.device = None
+            first = {"commit": "78f4c3a5", "date": "2026-12-02 01:00"}
+            second = {"commit": "10e05e08", "date": "2026-12-03 02:00"}
+
+            def read_verdict():
+                self.assertIn("#1391", rejudge.rejudge(rig, only=["#1391"]))
+                return rig.read_json("verdicts.json", {})["#1391"]
+
+            rig.save_json("1391", "count-proof", self.proof(), run=first)
+            rig.save_json("1391", "gated", self.gated(), run=first)
+            rig.save_json("1391", "unpaced", self.unpaced(), run=first)
+            rig.save_json("1391", "silent-voices", self.silent(differing=[2]), run=first)
+            self.assertEqual(read_verdict()["verdict"], judge.FAILED)
+
+            rig.save_json("1391", "silent-voices", self.silent(), run=second)
+            archived = read_verdict()
+            self.assertEqual(archived["verdict"], judge.FAILED, archived["what"])
+            self.assertEqual(archived["commit"], "78f4c3a5")
+            self.assertIn("voice 2", archived["what"])
+            self.assertRegex(archived["evidence"], r"1391/silent-voices-\d{8}-\d{6}\.json")
+
+            rig.save_json("1391", "count-proof", self.proof(), run=second)
+            rig.save_json("1391", "gated", self.gated(), run=second)
+            incomplete = self.unpaced()
+            del incomplete["settings"]["refill"]
+            rig.save_json("1391", "unpaced", incomplete, run=second)
+            archived = read_verdict()
+            self.assertEqual(archived["verdict"], judge.FAILED, archived["what"])
+            self.assertEqual(archived["commit"], "78f4c3a5")
+            for name in ("count-proof", "gated", "unpaced", "silent-voices"):
+                self.assertRegex(archived["evidence"], r"1391/" + name + r"-\d{8}-\d{6}\.json")
+
+            rig.save_json("1391", "unpaced", self.unpaced(), run=second)
+            observed = read_verdict()
+            self.assertEqual(observed["verdict"], judge.PASSED, observed["what"])
+            self.assertEqual(observed["commit"], "10e05e08")
+
+    def test_raw_lateness_and_hook_cost_use_the_governing_commit_s_archived_readings(self):
+        import rejudge
+        import rig as rigmod
+
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("device.invalid", folder)
+            rig.device = None
+            first = {"commit": "78f4c3a5", "date": "2026-12-02 01:00"}
+            second = {"commit": "10e05e08", "date": "2026-12-03 02:00"}
+            original_raw = {"windows": [{"window": 100, "settings": {"window": 100, "refill": 30, "checks": False},
+                                         "events": [self.event("fast source switches", lost=3)]}]}
+            another_raw = {"windows": [{"window": 100, "settings": {"window": 100, "refill": 50, "checks": True},
+                                        "events": [self.event("fast source switches", lost=15)]}]}
+            for name, original, replacement in (
+                    ("raw-loss", original_raw, another_raw),
+                    ("lateness", {"text": "the latest hit 108 ms"}, {"text": "the latest hit 25 ms"}),
+                    ("hook-cost", self.hooks(), {"runs": [{"hooks": False, "engine_lost": 20}]})):
+                rig.save_json("1391", name, original, run=first)
+                rig.save_json("1391", name, replacement, run=second)
+            rig.save_json("1391", "count-proof", self.proof(), run=first)
+            rig.save_json("1391", "gated", self.gated(), run=first)
+            rig.save_json("1391", "unpaced", self.unpaced(), run=first)
+            self.assertIn("#1391", rejudge.rejudge(rig, only=["#1391"]))
+            observed = rig.read_json("verdicts.json", {})["#1391"]
+            self.assertEqual(observed["commit"], "78f4c3a5")
+            for text in ("108 ms", "refill 30", "[43, 0, 25, 1, 36, 25] without the hooks"):
+                self.assertIn(text, observed["what"])
+            for text in ("25 ms", "refill 50", "[20] without the hooks"):
+                self.assertNotIn(text, observed["what"])
+            for name in ("raw-loss", "lateness", "hook-cost"):
+                self.assertRegex(observed["evidence"], r"1391/" + name + r"-\d{8}-\d{6}\.json")
+
+    def test_silent_voice_trials_with_partial_readings_remain_pending(self):
+        for field in ("unseen", "gaps", "repairs"):
+            with self.subTest(field=field):
+                silent = self.silent()
+                del silent["trials"][0][field]
+                verdict, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced(), silent=silent)
+                self.assertEqual(verdict, judge.NOT_YET, what)
+                self.assertIn(field, what)
+
+    def test_raw_loss_reports_the_actual_checks_readback_per_trial(self):
+        raw = {"windows": [
+            {"window": 100, "settings": {"window": 100, "refill": 30, "checks": False},
+             "events": [self.event("set load (cuts)", lost=0)]},
+            {"window": 100, "settings": {"window": 100, "refill": 50, "checks": True},
+             "events": [self.event("fast source switches", lost=8)]},
+            {"window": 25, "events": [self.event("fast source switches", lost=0)]},
+        ]}
+        _, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced(), raw=raw)
+        self.assertIn("at 100 a window, refill 30, checks off", what)
+        self.assertIn("at 100 a window, refill 50, checks on", what)
+        self.assertIn("refill unrecorded, checks unrecorded", what)
+
     def hooks(self):
         runs = []
         for without, with_hooks in ((43, 4), (0, 29), (25, 20), (1, 34), (36, 25), (25, 0)):
@@ -4182,10 +4279,11 @@ print("sent " .. sent .. ", waiting " .. gate.waiting())
         import rig as rigmod
         with tempfile.TemporaryDirectory() as folder:
             r = rigmod.Rig("device.invalid", folder, results_path=os.path.join(folder, "R.md"))
-            r.save_json("1391", "count-proof", self.proof())
-            r.save_json("1391", "gated", self.gated())
-            r.save_json("1391", "unpaced", self.unpaced())
-            r.save_json("1391", "hook-cost", self.hooks())
+            run = {"commit": "10e05e08", "date": "2026-12-03 02:00"}
+            r.save_json("1391", "count-proof", self.proof(), run=run)
+            r.save_json("1391", "gated", self.gated(), run=run)
+            r.save_json("1391", "unpaced", self.unpaced(), run=run)
+            r.save_json("1391", "hook-cost", self.hooks(), run=run)
             section1391.judgment(r)
             entry = r.read_json("verdicts.json", {})["#1391"]
             self.assertIn("[43, 0, 25, 1, 36, 25] without the hooks", entry["what"])
