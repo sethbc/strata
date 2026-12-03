@@ -1376,6 +1376,11 @@ runChecks = {
         // (256 KB) taken from the real-time pool; it passes 1 through, or
         // reads 0 if the allocation failed
         SynthDef(\strataCheckMemProbe, { arg out; Out.kr(out, A2K.kr(DelayN.ar(DC.ar(1), 1.0, 0.01))) }).add;
+        // The small allocation probes report which graphs fit in the pool.
+        SynthDef(\strataCheckPoolProbe, { arg out;
+            var padding = NamedControl.kr(\padding, 0 ! 240);
+            Out.kr(out, DC.kr(1) + (padding[0] * 0));
+        }).add;
         // ... the peak of each channel of a stereo bus since the last
         // t_reset; 1 once a NaN or inf (CheckBadValues codes 1 and 2; 3 is a
         // denormal) has reached a stereo bus since the last t_reset; and 50
@@ -1473,6 +1478,8 @@ runChecks = {
             // line unless given; onLost takes the line instead of a FAIL)
             awaitSync: { arg self, stage, onLost; awaitSync.(stage, onLost) },
             syncCommands: { arg self, stage, body; syncCommands.(stage, body) },
+            poolProbes: { arg self, parent, reserveDef;
+                (testDir +/+ "engine_check/helpers/pool.scd").load.value(self, parent, reserveDef) },
             freeCheckedGroup: { arg self, group, stage; freeCheckedGroup.(group, stage) },
             measureWindows: { arg self, seconds, count, group, prepare, launch, release;
                 measureWindows.(running, seconds, count, group, prepare, launch, release) },
