@@ -164,7 +164,7 @@ var checkMemoryOrphans = {
             if (resumed) { engine.releaseTempWrite };
             File.delete(path);
         }.value;
-        [\saveBuffer].do({ arg cmd;
+        [\saveBuffer, \analyzeBuffer].do({ arg cmd;
             var right = engine.buffersR[4], left = engine.buffersL[4], late, escaped = false, result;
             var dispatcher = OSCFunc.defaultDispatcher, path = scratchRoot +/+ "partial-failed.wav";
             var keeper = OSCFunc({}, '/strataCheckPartialWrite', server.addr), previousId = UniqueID.id, heldId;
