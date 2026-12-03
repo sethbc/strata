@@ -63,6 +63,8 @@ ENTRIES = [
     plain("4.2", "4/loop-region.json", judge.loop_region),
     plain("4.3", "4/variation.json", judge.variation),
     plain("4.4", "4/filter-sends.json", judge.filter_sends),
+    plain("8.6", "8/file-start.json", judge.file_start),
+    plain("8.11", "8/setup-slot-length.json", judge.setup_slot_length),
     plain("7.1", "7/tier-auto.json", judge.tier_auto),
     cm3("7.2", "seven-synths"),
     cm3("7.3", "max-size-switches"),

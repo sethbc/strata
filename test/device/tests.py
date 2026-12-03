@@ -39,6 +39,7 @@ import section4  # noqa: E402
 import section16  # noqa: E402
 import section17  # noqa: E402
 import section7  # noqa: E402
+import section8  # noqa: E402
 import sections  # noqa: E402
 import startup  # noqa: E402
 import trace1391  # noqa: E402
@@ -4083,6 +4084,123 @@ class LateStarts(unittest.TestCase):
         # the engine started in time (no settle before the report): the timing was not forced
         early = dict(late, timeline=self.timeline((0.2, True, "recording", 0.0), (2.0, False, "loaded", 1.0)))
         self.assertEqual(judge.late_take(early)[0], "NOT DONE")
+
+
+class Section8(unittest.TestCase):
+    def test_both_pi4_steps_are_registered_for_collection_and_offline_rejudgment(self):
+        import rejudge
+        for key, item, evidence in (("setup_slot_length", "8.11", "8/setup-slot-length.json"),
+                                    ("file_start", "8.6", "8/file-start.json")):
+            self.assertIs(sections.STEPS.get(key), getattr(section8, key))
+            self.assertIn((item, evidence), [(i, path) for i, path, _ in rejudge.ENTRIES])
+
+    def test_pixels_come_from_the_displayed_rows_even_if_another_row_is_lit(self):
+        texts = [{"text": "running: high, 120 s", "y": 39}, {"text": "buffer length", "y": 25}]
+        frame = [[0] * 128 for _ in range(64)]
+        frame[24][111], frame[38][8], frame[54][0] = 12, 9, 8
+        texts.append({"text": "120 s", "x": 118, "y": 25, "align": "right"})
+        self.assertEqual(section8.setup_pixels(texts, frame, frame), {"visible": 2, "different": 0, "blanked_value_diff": 1, "running_ink": 1})
+        blank_rows = [[0] * 128 for _ in range(64)]
+        blank_rows[54][0] = 8
+        self.assertEqual(section8.setup_pixels(texts, blank_rows, frame), {"visible": 2, "different": 2, "blanked_value_diff": 2, "running_ink": 0})
+
+    def test_setup_accepts_the_calibrated_right_text_shift_only_for_the_value(self):
+        texts = [{"text": "buffer length", "y": 25, "x": 1}, {"text": "120 s", "x": 118, "y": 25, "align": "right"}]
+        render = [[0] * 128 for _ in range(64)]
+        render[24][7] = render[24][111] = 12
+        device = [row[:] for row in render]
+        device[24][111], device[24][112] = 0, 12
+        pixels = section8.setup_pixels(texts, device, render)
+        self.assertEqual(pixels["different"], 0)
+        self.assertGreater(pixels["blanked_value_diff"], 0)
+        device[24][7], device[24][8] = 0, 12
+        self.assertGreater(section8.setup_pixels(texts, device, render)["different"], 0)
+
+    def test_setup_observes_all_the_copy_rings_and_requires_dated_evidence(self):
+        out = self.setup_evidence()
+        self.assertEqual(judge.setup_slot_length(dict(out, copies=[]))[0], judge.NOT_YET)
+        self.assertEqual(judge.setup_slot_length(dict(out, run={}))[0], judge.NOT_YET)
+        for changed in ({"copies": [[i, 48000, 1] for i in range(16, 30)]},
+                        {"setting": 60, "start_setting": 60, "texts": [dict(t, text="60 s") if t.get("align") == "right"
+                                                                      else t for t in out["texts"]]}):
+            self.assertEqual(judge.setup_slot_length(dict(out, **changed))[0], judge.FAILED)
+
+    def test_unread_slot_length_is_archived_instead_of_raising(self):
+        from unittest.mock import Mock
+        rig = Mock()
+        rig.status.return_value = {"tier": "high", "slot_seconds": "none"}
+        rig.device.ssh.return_value = "Raspberry Pi 4 Model B Rev 1.5"
+        rig.this_run.return_value = self.setup_evidence()["run"]
+        rig.device.sc_value.side_effect = ["high", "48000.0"]
+        rig.device.sc.return_value = ""
+        section8.file_start(rig)
+        self.assertIsNone(rig.save_json.call_args.args[2]["lua_seconds"])
+        self.assertEqual(rig.verdict.call_args.args[:2], ("8.6", judge.NOT_YET))
+
+    def setup_evidence(self):
+        return {"model": "Raspberry Pi 4 Model B Rev 1.5", "run": {"commit": "a" * 40, "date": "2026-12-03"},
+                "lua_tier": "high", "engine_tier": "high", "lua_seconds": 120, "server_rate": 48000,
+                "slots": [[i, 5760000, 1] for i in range(16)], "copies": [[i, 192000, 1] for i in range(16, 30)],
+                "setting": 300, "start_setting": 300,
+                "texts": [{"text": "buffer length", "y": 25, "align": "left"},
+                          {"text": "300 s", "y": 25, "align": "right"},
+                          {"text": "300 s -> 120 s (memory)", "y": 32},
+                          {"text": "running: high, 120 s", "y": 39}],
+                "pixels": {"visible": 120, "different": 0, "blanked_value_diff": 12, "running_ink": 55}, "page": "SETUP"}
+
+    def test_setup_compares_the_rendered_row_with_the_server_allocation(self):
+        out = self.setup_evidence()
+        self.assertEqual(judge.setup_slot_length(out)[0], judge.PASSED)
+        for changed in ({"slots": []}, {"slots": [out["slots"][0]] * 16}, {"model": "Compute Module 3"},
+                        {"texts": []}, {"pixels": {}}, {"pixels": {"visible": 0, "different": 0}},
+                        {"page": "BUFFER"}):
+            self.assertEqual(judge.setup_slot_length(dict(out, **changed))[0], judge.NOT_YET, changed)
+        for changed in ({"lua_seconds": 60}, {"slots": [[i, 2880000, 1] for i in range(16)]},
+                        {"texts": out["texts"][:-1] + [{"text": "running: high, 60 s", "y": 39}]},
+                        {"texts": out["texts"][:2] + out["texts"][3:]},
+                        {"pixels": {"visible": 120, "different": 4, "blanked_value_diff": 12}}):
+            self.assertEqual(judge.setup_slot_length(dict(out, **changed))[0], judge.FAILED, changed)
+        wrong_row = out["texts"][:1] + [dict(out["texts"][1], y=18)] + out["texts"][2:]
+        self.assertNotEqual(judge.setup_slot_length(dict(out, texts=wrong_row))[0], judge.PASSED)
+
+    def test_an_unlit_running_row_cannot_pass_with_a_lit_value(self):
+        out = self.setup_evidence()
+        self.assertEqual(judge.setup_slot_length(dict(out, pixels=dict(out["pixels"], running_ink=0)))[0], judge.NOT_YET)
+
+    def test_setup_requires_the_image_comparison_to_detect_a_blanked_length_value(self):
+        out = self.setup_evidence()
+        self.assertEqual(judge.setup_slot_length(dict(out, pixels=dict(out["pixels"], blanked_value_diff=0)))[0],
+                         judge.NOT_YET)
+
+    def move_evidence(self):
+        out = self.setup_evidence()
+        out.update(lua_seconds=300, slots=[[i, 14400000, 1] for i in range(16)], slot=8,
+                   source={"rate": 96000, "frames": 28800000, "channels": 2, "width": 2, "sha256": "c" * 64,
+                           "indexes": [0, 7200000, 14399999], "pcm": {"0": [1, -2, 3, -4, 5, -6],
+                                                                     "75": [7, -8, 9, -10, 11, -12]}},
+                   stall_s=0.5, proof_gap_s=0.495, decodes=[0.04, 0.045, 0.04], quiet_gap_s=0.005)
+        for number, (key, offset) in enumerate((("initial", 0), ("moved", 75)), 8):
+            out[key] = {"before": number - 1, "sent": number, "received": number, "start": offset, "state": "loaded",
+                        "frames": 14400000, "rate": 96000, "seconds": 150, "elapsed": 4.3,
+                        "matron_gap_s": .023, "wakes": 400, "engine_gap_s": .011,
+                        "pcm": list(out["source"]["pcm"][str(offset)])}
+        return out
+
+    def test_file_start_matches_the_reloaded_audio_and_measures_responsiveness(self):
+        out = self.move_evidence()
+        status, what = judge.file_start(out)
+        self.assertEqual(status, judge.NOT_YET, what)
+        self.assertIn("acceptable", what)
+        self.assertIn("4.30 s", what)
+        for changed in ({"pcm": out["initial"]["pcm"]}, {"engine_gap_s": .5}, {"frames": 14399999}):
+            status, what = judge.file_start(dict(out, moved=dict(out["moved"], **changed)))
+            self.assertEqual(status, judge.FAILED, (changed, what))
+        for change in ({"source": dict(out["source"], pcm={"0": [1] * 6, "75": [1] * 6})},
+                       {"moved": dict(out["moved"], received=8)}, {"moved": dict(out["moved"], wakes=0)},
+                       {"moved": dict(out["moved"], pcm=None)}, {"proof_gap_s": 0.01}, {"decodes": []}):
+            status, what = judge.file_start(dict(out, **change))
+            self.assertEqual(status, judge.NOT_YET, (change, what))
+            self.assertNotIn("acceptable", what, change)
 
 
 class Section4(unittest.TestCase):

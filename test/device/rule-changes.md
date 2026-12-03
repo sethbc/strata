@@ -16,6 +16,8 @@ rows of 2026-12-02 below make those verdicts NOT YET until each is calibrated ag
 
 | Date | Rule | Old | New | Reason | Proof rerun |
 |---|---|---|---|---|---|
+| 2026-12-03 | `setup_slot_length` | unmeasured | compare SETUP's length value, running text, pending/step-down note and their pixels to the settings and the physical slots with all seven stereo copy rings | 8.11 requires the displayed length on a real Pi 4 high | offline controls detect an incorrect running row, a misplaced value, a blank row and a wrong allocation. Device proof owed. |
+| 2026-12-03 | `file_start` | unmeasured | compare the three stereo frame pairs at both source offsets, prove the gap probe with an injected stall, and use the load check's measured decode bound | 8.6 requires a real start change and continued engine responsiveness | stale PCM fails, unread receipts stay NOT YET and a 0.5 s gap fails in the fixture. Total time awaits the player's judgment. Device proof owed. |
 | 2026-12-02 | `freeze_hold` | the spectral half judged by its level holding when the amp falls | judged only with the mode read back and a test only spectral passes; else NOT YET | review finding 2: the amp falls before the ring, so a frozen hold keeps its level too | owed on the device: hold mode frozen on a sweep must move (`SPECTRAL_HOLD_MOVES`) |
 | 2026-12-02 | `SPECTRAL_ONLY_RATIO` | none | 1.05 | the spectral freeze on a sweep holds one spectrum: the same bound as `HOLD_RATIO` | owed with the spectral rerun |
 | 2026-12-02 | `SPECTRAL_HOLD_MOVES` | none | 1.2 | hold mode frozen on a sweep replays its ring: the same bound as `MOVE_RATIO` | owed with the spectral rerun |

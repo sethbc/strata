@@ -649,6 +649,114 @@ def soak(summary):
     return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
 
 
+# Section 8, the high-tier Pi 4 checks. Each physical buffer reply is
+# [bufnum, frames, channels] from /b_info, in slot order (eight L then eight R).
+def high_slot_capacity(out):
+    run = out.get("run") or {}
+    if not run.get("date") or not run.get("commit"):
+        return NOT_YET, "the run needs its device commit and date"
+    if not (out.get("model") or "").startswith("Raspberry Pi 4 Model B"):
+        return NOT_YET, "requires a Raspberry Pi 4 Model B"
+    if out.get("engine_tier") != "high" or out.get("lua_tier") != "high":
+        return NOT_YET, "the running high tier must be observed in both Lua and the engine"
+    rate, slots = out.get("server_rate"), out.get("slots") or []
+    if not rate or len(slots) != 16 or any(len(row) != 3 for row in slots) or len({r[0] for r in slots}) != 16:
+        return NOT_YET, "need the server rate and all sixteen distinct server buffer replies"
+    seconds = out.get("lua_seconds")
+    if seconds not in (16, 60, 120, 300):
+        return NOT_YET, "the high tier's running slot length was unread"
+    if any(channels != 1 or frames != rate * seconds for _, frames, channels in slots):
+        return FAILED, "scsynth's allocated slot buffers disagree with Lua's %s s at %s Hz: %s" % (seconds, rate, slots)
+    return PASSED, "%s s in Lua and all sixteen mono buffers at %s Hz" % (seconds, rate)
+
+
+def setup_slot_length(out):
+    status, capacity = high_slot_capacity(out)
+    if status != PASSED:
+        return status, capacity
+    copies = out.get("copies") or []
+    if (len(copies) != 14 or any(len(row) != 3 for row in copies)
+            or len({row[0] for row in copies + out["slots"]}) != 30):
+        return NOT_YET, "need the fourteen distinct mono buffers of the seven copy rings"
+    if any(frames != 4 * out["server_rate"] or channels != 1 for _, frames, channels in copies):
+        return FAILED, "the seven voices do not each have two four-second copy buffers"
+    texts = out.get("texts") or []
+    setting, start, running = out.get("setting"), out.get("start_setting"), out["lua_seconds"]
+    if out.get("page") != "SETUP" or not texts or not setting or not start:
+        return NOT_YET, "need the SETUP frame and both the current and startup buffer-length settings"
+    labels = [t["y"] for t in texts if t.get("text") == "buffer length"]
+    if len(labels) != 1:
+        return NOT_YET, "the buffer length field was outside the capture"
+    values = [t["text"] for t in texts if t.get("y") == labels[0] and t.get("align") == "right"]
+    lines = [t.get("text", "") for t in texts]
+    figures = "%s; SETUP setting %s; %s" % (capacity, values, ", ".join(t for t in lines if t.startswith("running:")))
+    if running > start:
+        return FAILED, "the allocated slot exceeds the length requested at startup. " + figures
+    if values != ["%d s" % setting] or "running: high, %d s" % running not in lines:
+        return FAILED, "SETUP's field or running length disagrees with the measured settings. " + figures
+    if setting == start and running < setting:
+        if not any("%d s -> %d s (%s)" % (setting, running, cause) in lines for cause in ("memory", "meminfo")):
+            return FAILED, "the visible settings omit the memory step-down. " + figures
+    if setting != start and not any("(next start)" in line for line in lines):
+        return FAILED, "the pending setting was not marked for the next start. " + figures
+    pixels = out.get("pixels") or {}
+    if not pixels.get("visible") or pixels.get("different") is None:
+        return NOT_YET, "need lit pixels from the device and the rendered SETUP rows. " + figures
+    if pixels["different"]:
+        return FAILED, "%d pixels differ from the rendered SETUP rows. %s" % (pixels["different"], figures)
+    if not pixels.get("running_ink"):
+        return NOT_YET, "the capture has no ink for the running length. " + figures
+    if not pixels.get("blanked_value_diff"):
+        return NOT_YET, "the capture comparison did not detect an erased buffer-length value. " + figures
+    return PASSED, figures
+
+
+def file_start(out):
+    status, capacity = high_slot_capacity(out)
+    if status != PASSED:
+        return status, capacity
+    if out["lua_seconds"] != 300 or out["server_rate"] != 48000:
+        return NOT_YET, "the full 300 s slot at the norns server rate is required. " + capacity
+    if out.get("slot") not in range(1, 9):
+        return NOT_YET, "no empty slot available for the file-start check"
+    source = out.get("source") or {}
+    frames = 300 * out["server_rate"]
+    if (source.get("rate"), source.get("channels"), source.get("width"), source.get("frames")) != (96000, 2, 2, 28800000):
+        return NOT_YET, "need the 300 s stereo 96 kHz PCM source"
+    refs = source.get("pcm") or {}
+    if (not re.fullmatch(r"[0-9a-f]{64}", source.get("sha256") or "")
+            or source.get("indexes") != [0, frames // 2, frames - 1]
+            or any(len(refs.get(key) or []) != 6 for key in ("0", "75"))
+            or any(refs["0"][i] == refs["75"][i] for i in range(6))):
+        return NOT_YET, "the first, middle and last stereo sample references must distinguish both offsets"
+    decodes = out.get("decodes") or []
+    if len(decodes) != 3 or any(d <= 0 for d in decodes):
+        return NOT_YET, "the three decode controls were unread"
+    bound = LOAD_GAP_DECODES * sorted(decodes)[1] + LOAD_GAP_SLACK_S
+    stall, seen, quiet = out.get("stall_s"), out.get("proof_gap_s"), out.get("quiet_gap_s")
+    if not stall or seen is None or seen < STALL_SEEN * stall or seen <= bound or quiet is None or quiet >= bound:
+        return NOT_YET, "the sclang ticker needs a quiet control below its bound and an injected stall above it"
+    parts = []
+    for key, start in (("initial", 0), ("moved", 75)):
+        trial = out.get(key) or {}
+        before, sent = trial.get("before"), trial.get("sent")
+        if (before is None or sent != before + 1 or trial.get("received") != sent or trial.get("state") != "loaded"
+                or (key == "moved" and before != out["initial"]["sent"])):
+            return NOT_YET, "%s load: need a fresh matching Lua and engine load number and a terminal loaded state" % key
+        required = ("start", "frames", "rate", "seconds", "pcm", "elapsed", "wakes", "matron_gap_s", "engine_gap_s")
+        if any(trial.get(k) is None for k in required) or len(trial["pcm"]) != 6 or not trial["wakes"] or trial["elapsed"] <= 0:
+            return NOT_YET, "%s load: audio, valid span or timed observations were incomplete" % key
+        if (trial["start"] != start or trial["frames"] != frames or trial["rate"] != source["rate"]
+                or trial["seconds"] != frames / source["rate"] or trial["pcm"] != refs[str(start)]):
+            return FAILED, "%s load at %s s: slot length, sample rate, start or stereo samples differ from the source" % (key, start)
+        parts.append("%s at %d s took %.2f s; largest sclang gap %.1f ms, matron %.1f ms" % (
+            key, start, trial["elapsed"], 1000 * trial["engine_gap_s"], 1000 * trial["matron_gap_s"]))
+        if trial["engine_gap_s"] >= bound:
+            return FAILED, "the engine exceeded the same-run %.1f ms responsiveness bound. %s" % (1000 * bound, "; ".join(parts))
+    return NOT_YET, "%s. The engine responded within %.1f ms; the acceptable total reload time needs a player's judgment." % (
+        "; ".join(parts), 1000 * bound)
+
+
 def tier_auto(out):
     """7.1: auto picks standard (16 s slots) on a CM3. Only a CM3 can show
     it: on any other board the item is NOT DONE, with auto's choice there."""
