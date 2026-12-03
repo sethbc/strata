@@ -1461,6 +1461,79 @@ test("the budget saturated alone: 40-hit steps at thirty-seconds go at once, and
   cleanup()
 end)
 
+test("a wheel send that crosses a gate boundary belongs to its delivery window (#1423)", function()
+  local context, S = gate_state(true)
+  mid_window(context, S)
+  context.clear_engine_calls()
+  local time = util.time
+  -- The check begins in the preceding window. By the gate's token check,
+  -- the new window has started. The second event is in that same window.
+  util.time = function()
+    util.time = time
+    return time() - S.constants.ENGINE_GATE.window_seconds
+  end
+  midi_pitchbend(1, 0)
+  midi_pitchbend(1, 12288)
+  assert_equal(#named(context, "setVoiceParam"), 1, "the second sample waits")
+  context.clock.run_for(S.constants.ENGINE_GATE.window_seconds)
+  assert_equal(#named(context, "setVoiceParam"), 2, "it arrives in the following window")
+  cleanup()
+end)
+
+test("a wheel at rest gets its turn even while hand edits keep the gate queue full (#1423)", function()
+  local context, S, gate = gate_state(true)
+  mid_window(context, S)
+  local settings = gate.settings
+  local window = S.constants.ENGINE_GATE.window_seconds
+  for _ = 1, settings.commands_per_window + 2 * settings.refill_per_window do engine.retrigger(0, 0.5) end
+  context.clear_engine_calls()
+  local function wheel(value) context.midi.send(1, {type = "pitchbend", ch = 1, val = value}) end
+  wheel(0); wheel(10000); wheel(8192)
+  for _ = 1, 10 do
+    for _ = 1, settings.refill_per_window do engine.retrigger(0, 0.5) end
+    context.clock.run_for(window)
+    assert_true(gate.waiting() >= settings.refill_per_window, "ordinary traffic still queued")
+  end
+  local bends = named(context, "setVoiceParam")
+  assert_equal(#bends, 2, "first and final bends both got their turn despite the backlog")
+  assert_equal(bends[2][3], 1, "wheel came to rest at center")
+  cleanup()
+end)
+
+test("one and seven 300 Hz MIDI pitch wheels leave 40-hit steps on time (#1423)", function()
+  for _, wheels in ipairs({1, 7}) do
+    local context, S = load_state(false)
+    local last = 0
+    local function move_wheels(t)
+      local sample = math.floor(t * 300) + 1
+      if sample == last then return end
+      last = sample
+      for voice = 1, wheels do
+        context.midi.send(1, {type = "pitchbend", ch = voice, val = (sample * 31 + voice) % 16384})
+      end
+    end
+    context.clear_engine_calls()
+    local result = run_load(context, S, move_wheels, 40, 60 / 120 / 8, 5)
+    assert_on_time(S, result, wheels .. " wheels", "seven wheels before: 1262 ms")
+    assert_equal(result.steps, 76, "every step arrived")
+    context.clock.run_for(S.constants.ENGINE_GATE.window_seconds)
+    local counts, final = {}, {}
+    for _, call in ipairs(context.calls_named("setVoiceParam")) do
+      if call.args[2] == "bend" then
+        local voice = call.args[1] + 1
+        counts[voice] = (counts[voice] or 0) + 1
+        final[voice] = call.args[3]
+      end
+    end
+    for voice = 1, wheels do
+      assert_true(counts[voice] <= math.ceil(5 / S.constants.ENGINE_GATE.window_seconds) + 2,
+        "at most one bend per voice and window, including the final wake: " .. counts[voice])
+      assert_equal(final[voice], S.midi_state.bend[voice], "last sample arrives on voice " .. voice)
+    end
+    cleanup()
+  end
+end)
+
 test("the plain loads keep their hits at once: LFOs alone, a morph sweep, a transition without MPE (X22)", function()
   for _, size in ipairs({7, 40}) do
     local context, S = load_state(false)

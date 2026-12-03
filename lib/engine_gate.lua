@@ -76,6 +76,9 @@ return function(S)
   local queue = {first = 1, last = 0}
   -- the allowance (a token bucket): tokens left, as of window index
   local window = {index = nil, tokens = 0}
+  -- Each plain MIDI wheel can have one bend in the FIFO. Start its next
+  -- window from delivery, including when earlier traffic delayed it.
+  local wheel_queued, wheel_window = {}, {}
   local counts = {}
   for bucket = 1, NUM_BUCKETS do counts[bucket] = 0 end
   local check = {
@@ -161,6 +164,10 @@ return function(S)
       queue[queue.first] = nil
       queue.first = queue.first + 1
       local ok, problem = xpcall(function() wire(item) end, debug.traceback)
+      if item.wheel then
+        wheel_queued[item.wheel] = nil
+        wheel_window[item.wheel] = window.index
+      end
       if not ok then
         local message = tostring(problem):match("^[^\n]*")
         local key = item.name .. ": " .. message
@@ -180,7 +187,7 @@ return function(S)
     if clocks.flush then return end
     clocks.flush = S.lib.clocks.run(function(handle)
       while true do
-        local next_start = (window_index(util.time()) + 1) * GATE.window_seconds
+        local next_start = M.next_window_start(util.time())
         if not handle.sleep(math.max(next_start - util.time(), 0)) then return end
         if waiting() == 0 then break end
         drain()
@@ -263,6 +270,27 @@ return function(S)
   end
 
   function M.waiting() return waiting() end
+
+  -- Take the wheel's ordinary FIFO turn even behind a burst of hand edits.
+  -- Until that command reaches the wire and a new window opens, the MIDI
+  -- input keeps the newest sample for its next attempt.
+  function M.try_wheel_bend(voice, ratio)
+    local index = window_index(util.time())
+    if wheel_queued[voice] or (wheel_window[voice] and index <= wheel_window[voice]) then return false end
+    local paced = M.wraps("setVoiceParam")
+    engine.setVoiceParam(voice - 1, "bend", ratio)
+    if paced and waiting() > 0 then
+      queue[queue.last].wheel = voice
+      wheel_queued[voice] = true
+    else
+      wheel_window[voice] = paced and window.index or window_index(util.time())
+    end
+    return true
+  end
+
+  function M.next_window_start(now)
+    return (window_index(now) + 1) * GATE.window_seconds
+  end
 
   -- What a continuous send may take of the allowance now (X22, fix round
   -- 2: S.lib.engine_sync's budget asks before each continuous send): none
@@ -482,6 +510,7 @@ return function(S)
   -- engine, and a reload's next engine must not get this one's commands
   local function stop()
     queue = {first = 1, last = 0}
+    wheel_queued, wheel_window = {}, {}
     check.outstanding, check.due = nil, nil
     for key, handle in pairs(clocks) do
       S.lib.clocks.cancel(handle)

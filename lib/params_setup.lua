@@ -1268,11 +1268,6 @@ return function(S)
   -- a caller may change what it gets. A type-only sync passes "type"
   -- to each record's sync so the slices record can preserve the scan.
 
-  -- the MIDI pitchbend wheel's current position (voiceOn resets the engine's to 1)
-  local function send_bend(voice_idx)
-    engine.setVoiceParam(voice_idx - 1, "bend", S.midi_state.bend[voice_idx])
-  end
-
   -- A record's keys of one kind ({key = entry}) in its send_order, or sorted
   local function in_send_order(record, keys)
     local ordered = {}
@@ -1313,7 +1308,9 @@ return function(S)
         if reaches(key) then voice_level[#voice_level + 1] = part_entry("voice", key, voice_keys[key]) end
       end
       parts[#parts + 1] = {name = record.name, kept = kept, voice_level = voice_level}
-      if record.name == "crossmod" then parts[#parts + 1] = {name = "bend", kept = {}, voice_level = {{send = send_bend}}} end
+      if record.name == "crossmod" then
+        parts[#parts + 1] = {name = "bend", kept = {}, voice_level = {{send = S.lib.midi_in.send_bend}}}
+      end
     end
     return parts
   end
