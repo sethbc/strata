@@ -2812,7 +2812,8 @@ class Landing10(unittest.TestCase):
         marked = {"box": [100, 52, 105, 55], "pixels": 24, "known": None}
         proof = {"explained_pixels": 0, "unexplained": [marked], "flagged": [marked]}
         checks = {
-            "type_name_gap": {"state": "MAIN synth", "name_right": 97, "source_left": 104},
+            "type_name_gap": {"state": "MAIN synth", "name_right": 97, "source_left": 104,
+                              "intervening_levels": [0] * 6},
             "scenes_box_closed": {"state": "SCENES bank 1", "bounds": [0, 9, 17, 17],
                                   "lit": [18, 18, 9, 9], "clear_inside": 7},
             "stub_calls_equal": {name: {"state": name, "device": 42, "stub": 42, "first_difference": None}
@@ -2830,7 +2831,7 @@ class Landing10(unittest.TestCase):
         device[12][65:99] = [15] * 34
         device[19][105:127] = [4] * 22
         self.assertEqual(screens.main_gap(device, frame),
-                         {"state": "MAIN synth", "name_right": 98, "source_left": 105})
+                         {"state": "MAIN synth", "name_right": 98, "source_left": 105, "intervening_levels": [0] * 6})
         device[17][104] = 15  # a type glyph touches the source label
         self.assertEqual(screens.main_gap(device, frame)["name_right"], 104)
         frame["inputs"]["state"]["voices"][0]["name"] = "sub"
@@ -2851,6 +2852,22 @@ class Landing10(unittest.TestCase):
         self.assertEqual(screens.scenes_box(device, frame)["lit"], [18, 18, 8, 9])
         frame["inputs"]["state"]["cursors"]["scene"] = 2
         self.assertIsNone(screens.scenes_box(device, frame))
+
+    @unittest.skipUnless(shutil.which("lua"), "the replay needs lua")
+    def test_1476_screen_child_preserves_the_parent_workers_fixture(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            workers = Path(folder) / "workers"
+            fake_parent = workers / "parent"
+            fake_parent.mkdir(parents=True)
+            (workers / "worker.sh").touch()
+            fixture = fake_parent / "parent-fixture.txt"
+            fixture.write_text("keep parent test data", encoding="utf-8")
+            with patch.dict(os.environ, {"STRATA_TEST_DATA_ROOT": str(fake_parent) + "/"}):
+                screens.replay([["clear"], ["level", 15], ["rect", 1, 2, 3, 4], ["fill"]])
+                self.assertTrue(fixture.is_file(), "the replay deleted the parent worker's fixture")
+                self.assertEqual(fixture.read_text(encoding="utf-8"), "keep parent test data")
 
     @unittest.skipUnless(shutil.which("lua"), "the independent renderer needs lua")
     def test_independent_stub_draw_uses_the_captured_input_instead_of_the_device_calls(self):
@@ -2877,7 +2894,8 @@ end
 h.remove_tree(h.data_root)
 """
         repo = os.path.join(HERE, "..", "..")
-        run = subprocess.run(["lua", "-"], cwd=repo, input=program, text=True, capture_output=True, timeout=30)
+        run = subprocess.run(["lua", "-"], cwd=repo, input=program, text=True, capture_output=True, timeout=30,
+                             env=screens.lua_environment())
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         frames = [json.loads(line) for line in run.stdout.splitlines()]
         self.assertEqual(len(frames), 4)
@@ -2892,6 +2910,80 @@ h.remove_tree(h.data_root)
                 if frame["page"] == "MAIN":
                     self.assertIn(["text", "RESONAT"], stub["calls"])
                     self.assertIn(["text_right", "7 /s"], stub["calls"])
+
+    @unittest.skipUnless(shutil.which("lua"), "the independent renderer needs lua")
+    def test_1475_cleared_seq_still_redraws_chain_reset_and_failed_output_status(self):
+        import subprocess
+        program = """
+arg[0] = "test/pixel_chain_test.lua"
+package.path = "test/?.lua;" .. package.path
+local h = require("helpers")
+local context = h.load_strata()
+h.finish_startup(context)
+local rig = dofile("test/device/driver.lua")
+local S = rig.state()
+assert(rig.goto_page("SEQ"))
+S.patterns[1][1] = 15
+capture_scene(1)
+params:set("seq_chain_from", 1)
+params:set("seq_chain_scenes", 1)
+params:set("seq_chain_bars", 4)
+params:set("seq_chain", 1)
+S.register_step_output({name = "broken", play = function() error("broken on purpose") end})
+pattern_clock_start()
+context.clock.run_for(0.3)
+params:set("seq_division_reset", 1)
+assert(S.lib.sequencer.chain_place() == 1)
+assert(S.lib.sequencer.reset_armed() and S.lib.sequencer.failed_outputs()[1] == "broken")
+for _, steps in ipairs(S.patterns) do
+  for step=1,#steps do steps[step]=0 end
+end
+h.real_print(rig.encode_json(rig.pixel_drawing("SEQ", "SEQ cleared")))
+pattern_clock_stop()
+params:set("seq_chain", 0)
+pattern_clock_start()
+context.clock.run_for(0.3)
+params:set("seq_chain", 1)
+local slot, bars = S.lib.sequencer.chain_place()
+assert(slot == nil and bars == 1)
+h.real_print(rig.encode_json(rig.pixel_drawing("SEQ", "SEQ cleared")))
+h.remove_tree(h.data_root)
+"""
+        repo = os.path.join(HERE, "..", "..")
+        done = subprocess.run(["lua", "-"], cwd=repo, input=program, text=True, capture_output=True, timeout=30,
+                              env=screens.lua_environment())
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        running, waiting = map(json.loads, done.stdout.splitlines())
+        text = " ".join(row["text"] for row in running["texts"])
+        self.assertIn("S1", text)
+        self.assertIn("reset", text)
+        self.assertIn("broken", text)
+        self.assertIn("[chain 1 bar]", " ".join(row["text"] for row in waiting["texts"]))
+        for frame in (running, waiting):
+            match = screens.compare_calls(frame, screens.stub_frame(frame))
+            self.assertIsNone(match["first_difference"], match)
+
+    def test_1477_another_ink_level_cannot_count_as_the_main_gap(self):
+        frame = {"page": "MAIN", "state": "MAIN synth",
+                 "texts": [{"text": "RESONAT", "x": 65, "y": 18, "level": 15, "align": "left"},
+                           {"text": "synth", "x": 127, "y": 18, "level": 4, "align": "right"}],
+                 "inputs": {"state": {"selected_voice": 1, "voices": [{"name": "resonator"}]},
+                            "params": {"v1_source": 1}}}
+        device = [[0] * 128 for _ in range(64)]
+        device[12][65:97] = [15] * 32
+        device[18][104:127] = [4] * 23
+        clear = screens.main_gap(device, frame)
+        self.assertTrue(judge.pixel_layout_check("#1377", {"type_name_gap": clear})[0])
+        device[13][97:104] = [8] * 7
+        occupied = screens.main_gap(device, frame)
+        self.assertIs(judge.pixel_layout_check("#1377", {"type_name_gap": occupied})[0], False)
+
+    def test_1478_marked_frame_regions_cannot_exceed_their_bounds(self):
+        states, proof, checks = self.screen_evidence()
+        impossible = {"box": [0, 0, 0, 0], "pixels": 8192, "known": None}
+        bad = dict(proof, unexplained=[impossible], flagged=[impossible])
+        self.assertEqual(judge.pixel_exact(states, bad, "#1377", checks)[0], judge.NOT_YET)
+        self.assertEqual(judge.pixel_exact(states, proof, "#1377", checks)[0], judge.PASSED)
 
     def test_an_independent_redraw_of_the_wrong_page_or_an_uncleared_seq_is_unread(self):
         logs = [["clear"], ["text", "SEQ"]]
@@ -2940,7 +3032,8 @@ h.remove_tree(h.data_root)
                 verdict, what = judge.pixel_exact(states, proof, "#1377", dict(checks, **edits))
                 self.assertEqual(verdict, judge.NOT_YET, what)
         verdict, what = judge.pixel_exact(states, proof, "#1377",
-                                          dict(checks, type_name_gap=dict(checks["type_name_gap"], name_right=103)))
+                                          dict(checks, type_name_gap=dict(checks["type_name_gap"], name_right=103,
+                                                                          intervening_levels=[])))
         self.assertEqual(verdict, judge.FAILED, what)
         scene = dict(checks["scenes_box_closed"], lit=[18, 18, 8, 9])
         verdict, what = judge.pixel_exact(states, proof, "#1380", dict(checks, scenes_box_closed=scene))

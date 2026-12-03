@@ -18,6 +18,7 @@ the text's baseline is labeled #1377 (the device keeps a glyph the stubs
 cut), any other is flagged. See docs/notes/test-harness/device-rig.md.
 """
 import argparse
+import os
 from itertools import zip_longest
 import json
 import struct
@@ -264,7 +265,9 @@ def main_gap(device, frame):
     name_ink, source_ink = columns(name["level"]), columns(source["level"])
     if not name_ink or not source_ink:
         return None
-    return {"state": frame["state"], "name_right": max(name_ink), "source_left": min(source_ink)}
+    last, first = max(name_ink), min(source_ink)
+    between = [max(row[x] for row in rows) for x in range(last + 1, first)]
+    return {"state": frame["state"], "name_right": last, "source_left": first, "intervening_levels": between}
 
 
 def scenes_box(device, frame):
@@ -363,9 +366,15 @@ def calls_lua(calls):
     return "return {\n" + "".join("{%s},\n" % ", ".join(lua_value(v) for v in call) for call in calls) + "}\n"
 
 
+def lua_environment():
+    """Let each Lua screen child create and clean its own harness root."""
+    environment = os.environ.copy()
+    environment.pop("STRATA_TEST_DATA_ROOT", None)
+    return environment
+
+
 def lua_screen_output(lua, script, text, *arguments):
     """Draw with the Lua runner and read its JSON from temporary storage."""
-    import os
     import subprocess
     import tempfile
     here = os.path.dirname(os.path.abspath(__file__))
@@ -374,7 +383,8 @@ def lua_screen_output(lua, script, text, *arguments):
         with open(source, "w", encoding="utf-8") as handle:
             handle.write(text)
         done = subprocess.run([lua, os.path.join(here, script), source, out, *arguments],
-                              cwd=os.path.join(here, "..", ".."), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                              cwd=os.path.join(here, "..", ".."), env=lua_environment(),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if done.returncode != 0:
             raise RuntimeError("%s failed: %s" % (script, done.stdout.decode("utf-8", "replace")[-600:]))
         with open(out, encoding="utf-8") as handle:
