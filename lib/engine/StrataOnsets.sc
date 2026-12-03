@@ -86,20 +86,26 @@
     // valid region to temporary float files and run the pass on them in a
     // routine (runOnsetPass), as a save's first stage does (writeSlot)
     analyzeSlot { arg index;
-        var state = areaState[\onsets], count, frames, change, tempPaths;
+        var state = areaState[\onsets], count, frames, change, tempPaths, tempBytes, tempDir;
         if (this.validBuffer(index).not) { ^this };
         count = state[\analyses][index] + 1;
         state[\analyses][index] = count;
         frames = bufferFrames[index];
         if ((frames < 1) or: { this.slotRecording(index) } or: { this.takeEnding(index) }) { ^this.reportOnsets(index, count, true) };
         change = slotChanges[index];
-        // deleteStaleParts' pattern (strata-buf*-*.wav) matches these names
+        // deleteStaleParts' pattern (strata-buf*-*.wav) matches these names;
+        // in the memory folder while it has room (#1404: written, read and
+        // deleted within seconds, so never asked of the SD card), released
+        // when the pass ends (runOnsetPass)
+        tempBytes = this.tempFloatBytes(frames);
+        tempDir = this.memoryScratchClaim(tempBytes);
         tempPaths = ["L", "R"].collect({ arg side;
-            Platform.defaultTempDir +/+ "strata-buf%-%-onsets%-%.wav".format(index + 1, instanceTag, count, side)
+            (tempDir ? Platform.defaultTempDir) +/+ "strata-buf%-%-onsets%-%.wav".format(index + 1, instanceTag, count, side)
         });
+        if (tempDir.isNil) { tempBytes = 0 };
         buffersL[index].write(tempPaths[0], "wav", "float", frames, 0);
         buffersR[index].write(tempPaths[1], "wav", "float", frames, 0);
-        fork({ this.areaCall(\runOnsetPass, index, count, change, frames, tempPaths) }, SystemClock);
+        fork({ this.areaCall(\runOnsetPass, index, count, change, frames, tempPaths, tempBytes) }, SystemClock);
     }
 
     // Inside a routine. Every step runs only while nothing changed the slot
@@ -109,7 +115,9 @@
     // the analysis reports failed. An sclang error ends it the same way.
     // Once the file's rename is under way (writeOnsetsFile), the rename
     // reports.
-    runOnsetPass { arg index, count, change, frames, tempPaths;
+    // claimed: the bytes its temporary files hold of the memory folder's
+    // room (#1404; 0 for files in the system temp dir), released at its end
+    runOnsetPass { arg index, count, change, frames, tempPaths, claimed = 0;
         var rate = bufferSampleRates[index], strengths, picks, handedOff = false, synced;
         var current = { this.onsetPassCurrent(index, count, change) };
         var deleteTemporary = { tempPaths.do({ arg path; try { if (File.exists(path)) { File.delete(path) } } }) };
@@ -128,6 +136,7 @@
             postln("strata: cannot analyze buffer % (%)".format(index + 1, error.class.name));
         };
         deleteTemporary.value;
+        if (claimed > 0) { this.memoryScratchRelease(claimed) };
         if (handedOff.not) { this.reportOnsets(index, count, true) };
     }
 

@@ -40,6 +40,9 @@
         bufferLoads = Array.fill(numBuffers, 0);
         areaState[\buffers][\snapshots] = Set.new;
         areaState[\buffers][\unremovedSnapshots] = Set.new;
+        // a memory snapshot's name -> the bytes it holds of the memory
+        // folder's room (#1404: memoryScratchClaim), until its files are gone
+        areaState[\buffers][\snapshotBytes] = Dictionary.new;
         areaState[\buffers][\deferredLoads] = IdentityDictionary.new;
         // Per slot: the newest load number that can no longer take effect (loadsSuperseded)
         areaState[\buffers][\loadsSuperseded] = Array.fill(numBuffers, 0);
@@ -142,9 +145,13 @@
         inputSynth.free;
     }
 
-    // The slots and buses (every area's nodes are gone by now)
+    // The slots and buses (every area's nodes are gone by now). Every live
+    // snapshot is removed at once (#1404: one in the memory folder holds RAM
+    // until a reboot otherwise); a routine that still holds one finds its
+    // files gone, removes nothing more and reports nothing past the stop
     freeBuffers {
         this.retryLoadSnapshotCleanup;
+        areaState[\buffers][\snapshots].asArray.do({ arg key; this.areaCall(\removeLoadSnapshot, key) });
         buffersL.do({ arg buffer; buffer.free });
         buffersR.do({ arg buffer; buffer.free });
         inputBus.free;
@@ -284,8 +291,13 @@
         ^readers
     }
 
-    // Stage the selected region on audio storage during its existing
-    // decode pass, as one mono float file a played channel (#1388: the
+    // Stage the selected region during its existing decode pass, in the
+    // memory folder while it has room for the snapshot's bytes
+    // (loadSnapshotBytes, #1404: tmpfs, so the SD card never writes out a
+    // file that lives seconds and its delete never waits for a write-out),
+    // else in scratchDir; a snapshot the memory folder could not make (full,
+    // or gone) is made in scratchDir instead, for that load. As one mono
+    // float file a played channel (#1388: the
     // server reads each into its buffer with a plain /b_read, straight into
     // the buffer; a /b_readChannel of a stereo file allocates and frees a
     // temporary of the whole region times its channels in the server, which
@@ -311,8 +323,9 @@
     // writeback, holding sclang (#1388: 51-78 ms at a 60 s load on CI, 0.5 s
     // at 40 MB/s; an SD card writes slower). Created fresh, a snapshot
     // deleted within seconds is never written out at all
-    openLoadSnapshot { arg index, load, channels, rate, interleaved = false;
-        var live = areaState[\buffers][\snapshots], key, paths, files = List.new(2), created = false, opened = true, stage, stagePath;
+    openLoadSnapshot { arg index, load, channels, rate, interleaved = false, frames = 0;
+        var live = areaState[\buffers][\snapshots], key, paths, files, created, opened, stage, stagePath, dir, result;
+        var bytes = this.loadSnapshotBytes(frames, channels, interleaved);
         var open = { arg path, count;
             var file;
             if (opened) {
@@ -328,23 +341,45 @@
         if (live.size >= numBuffers) {
             ^if (live.size > areaState[\buffers][\unremovedSnapshots].size) { \busy }
         };
-        key = scratchDir +/+ "strata-load-%-%.%-%".format(thisProcess.pid, instanceTag, index, load);
-        paths = this.loadSnapshotPaths(key, channels);
-        try {
-            File.mkdir(scratchDir);
-            paths.do({ arg path; open.(path, 1) !? { arg file; files.add(file) } });
-            if (interleaved and: { channels > 1 }) {
-                stagePath = this.loadSnapshotStagePath(key);
-                stage = open.(stagePath, 2);
+        dir = this.memoryScratchClaim(bytes);
+        // the memory folder first when it has room, then scratchDir
+        while { result.isNil } {
+            key = (dir ? scratchDir) +/+ "strata-load-%-%.%-%".format(thisProcess.pid, instanceTag, index, load);
+            paths = this.loadSnapshotPaths(key, channels);
+            files = List.new(2); created = false; opened = true; stage = nil; stagePath = nil;
+            if (dir.notNil) { areaState[\buffers][\snapshotBytes][key] = bytes };
+            try {
+                if (dir.isNil) { File.mkdir(scratchDir) };
+                paths.do({ arg path; open.(path, 1) !? { arg file; files.add(file) } });
+                if (interleaved and: { channels > 1 }) {
+                    stagePath = this.loadSnapshotStagePath(key);
+                    stage = open.(stagePath, 2);
+                };
+            } { opened = false };
+            if (opened) {
+                result = (path: key, paths: paths, files: files.asArray, stage: stage, stagePath: stagePath,
+                    memory: dir.notNil, bytes: bytes);
+            } {
+                files.do({ arg file; try { file.close } });
+                stage !? { try { stage.close } };
+                if (dir.notNil) { this.memoryScratchShort(bytes) };
+                if (created) { this.removeLoadSnapshot(key) } {
+                    areaState[\buffers][\snapshotBytes].removeAt(key) !? { arg held; this.memoryScratchRelease(held) };
+                };
+                result = if (dir.isNil) { false };
+                dir = nil;
             };
-        } { opened = false };
-        if (opened.not) {
-            files.do({ arg file; try { file.close } });
-            stage !? { try { stage.close } };
-            if (created) { this.removeLoadSnapshot(key) };
-            ^nil
         };
-        ^(path: key, paths: paths, files: files.asArray, stage: stage, stagePath: stagePath)
+        ^if (result == false) { nil } { result }
+    }
+
+    // The bytes a snapshot of `frames` takes in the memory folder (#1404):
+    // one float file a played channel (two at most), and a stereo load
+    // checked in its command's interleaved stage, a header each, rounded up
+    loadSnapshotBytes { arg frames, channels, interleaved = false;
+        var count = channels.clip(1, 2), bytes = (frames.asFloat * 4 * count) + (8192 * count);
+        if (interleaved and: { channels > 1 }) { bytes = bytes + (frames.asFloat * 8) + 8192 };
+        ^bytes
     }
 
     // A snapshot's files: its name and -L.part, then -R.part for a stereo
@@ -377,6 +412,8 @@
         if (gone.every(_ == true)) {
             retry.remove(path);
             areaState[\buffers][\snapshots].remove(path);
+            // its bytes of the memory folder's room are free again (#1404)
+            areaState[\buffers][\snapshotBytes].removeAt(path) !? { arg held; this.memoryScratchRelease(held) };
         } {
             retry.add(path);
         };
@@ -421,21 +458,25 @@
 
     // Every file of a snapshot, closed and read back, holds the frames: an
     // interleaved one's stage, until it is split (splitLoadSnapshot), else
-    // its mono files
+    // its mono files. One in the memory folder that is short tells the
+    // folder it has less room than measured (memoryScratchShort, #1404); the
+    // load fails as a short snapshot on storage does
     checkedLoadSnapshot { arg snapshot, frames, split = false;
         var stage = snapshot[\stage];
+        var short = { if (snapshot[\memory] == true) { this.memoryScratchShort(snapshot[\bytes]) } };
         if (stage.notNil and: { split.not }) {
             if (stage.isOpen) { stage.close };
-            ^this.checkedLoadFiles([snapshot[\stagePath]], frames)
+            ^this.checkedLoadFiles([snapshot[\stagePath]], frames, short)
         };
         snapshot[\files].do({ arg file; if (file.isOpen) { file.close } });
-        ^this.checkedLoadFiles(snapshot[\paths], frames)
+        ^this.checkedLoadFiles(snapshot[\paths], frames, short)
     }
 
-    checkedLoadFiles { arg paths, frames;
+    checkedLoadFiles { arg paths, frames, short;
         paths.do({ arg path;
             var info = SoundFile.openRead(path);
             if (info.isNil or: { protect { info.numFrames != frames } { info.close } }) {
+                short.value;
                 Error("load snapshot is missing or short").throw;
             };
         });
@@ -528,7 +569,7 @@
         if (frames < 1) { file.close; ^failedLoad.("sound file " ++ path ++ " is empty") };
         // a file checked at once stages its played pair interleaved, so the
         // command writes what it checked and splits nothing (#1388)
-        snapshot = this.openLoadSnapshot(index, load, file.numChannels, sampleRate, frames <= this.loadCheckAtOnceFrames);
+        snapshot = this.openLoadSnapshot(index, load, file.numChannels, sampleRate, frames <= this.loadCheckAtOnceFrames, frames);
         if (snapshot.isNil) { file.close; ^failedLoad.("cannot stage sound file " ++ path) };
         if (snapshot == \busy) { snapshot = nil };
         file.seek(startFrame, 0);

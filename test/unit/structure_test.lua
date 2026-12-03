@@ -2835,6 +2835,37 @@ test("a load's snapshot files are created fresh, never reserved and truncated (#
   assert_true(open:find("SoundFile%.openWrite%(") ~= nil, "openLoadSnapshot opens its files with SoundFile.openWrite")
 end)
 
+-- #1404: a load's snapshot (and a save's or an onset pass's temporary float
+-- files) is staged in the memory folder when it has room, so the SD card is
+-- never asked to write a file that lives seconds. Whether the folder is
+-- Strata's own and how much room it has is asked once, at the engine's
+-- start, of an asynchronous shell (unixCmd with an action); a load, a save
+-- and a removal only do arithmetic and an lstat, never a shell
+test("a load's snapshot is staged in the memory folder with no shell in the load (#1404)", function()
+  local bodies = {}
+  local names = { "openLoadSnapshot", "removeLoadSnapshot", "memoryScratchClaim", "memoryScratchRelease",
+    "memoryScratchShort", "loadSnapshotBytes", "writeSlot", "analyzeSlot", "measureMemoryScratch" }
+  for _, file in ipairs(engine_files()) do
+    for _, name in ipairs(names) do bodies[name] = bodies[name] or sc_method_body(file.text, name) end
+  end
+  for _, name in ipairs(names) do assert_true(bodies[name] ~= nil, "the engine defines " .. name) end
+  for _, name in ipairs({ "openLoadSnapshot", "removeLoadSnapshot", "memoryScratchClaim", "memoryScratchRelease",
+    "memoryScratchShort", "loadSnapshotBytes", "writeSlot", "analyzeSlot" }) do
+    local body = stubs.strip_sc_comments(bodies[name] or "")
+    assert_true(not body:find("systemCmd") and not body:find("unixCmd") and not body:find("Pipe"),
+      name .. " runs no shell")
+  end
+  assert_true((bodies.openLoadSnapshot or ""):find("this%.memoryScratchClaim%(") ~= nil,
+    "openLoadSnapshot asks the memory folder for room first")
+  assert_true((bodies.writeSlot or ""):find("this%.memoryScratchClaim%(") ~= nil,
+    "writeSlot stages its temporary float files in the memory folder when it has room")
+  assert_true((bodies.analyzeSlot or ""):find("this%.memoryScratchClaim%(") ~= nil,
+    "analyzeSlot stages its temporary float files in the memory folder when it has room")
+  local measure = stubs.strip_sc_comments(bodies.measureMemoryScratch or "")
+  assert_true(measure:find("%.unixCmd%(") ~= nil and not measure:find("systemCmd"),
+    "the memory folder is checked by an asynchronous shell (unixCmd), never a blocking systemCmd")
+end)
+
 -- 3.8's tuning table (design §6.2): every frame is worked out by Signal
 -- primitives, the one sclang loop a while over the tones' boundaries
 test("the tuning table is built with Signal primitives (#131)", function()
