@@ -6,6 +6,7 @@ See docs/notes/test-harness/device-rig.md (Verdicts).
 """
 import math
 import re
+import struct
 
 import screens
 import wavmeasure
@@ -1198,7 +1199,8 @@ PROXY_IDLE_SECONDS = 30
 def proxy_idle(state):
     """Readbacks bracketing a stopped-voices window on the four-core Pi 4."""
     return (isinstance(state, dict) and state.get("tier") == "standard" and str(state.get("slot_seconds")) == "16"
-            and state.get("core_limits_khz") == [600000] * 4 and state.get("server_voice_nodes") == "0"
+            and state.get("core_limits_khz") == [600000] * 4 and all(state.get(key) == 0 for key in (
+                "server_voice_nodes", "record_nodes", "held_notes", "cutting_notes"))
             and state.get("running") == "0000000"
             and all(state.get(key) == "false" for key in ("tour", "patterns", "fading")))
 
@@ -1457,13 +1459,134 @@ def record_load(out, item):
     return NOT_YET, "Pi 4 measured. " + "; ".join(notes) + ". Actual CM3 owed."
 
 
+def by_voice(records, voice):
+    """Live observations may have integer keys; JSON uses their string form."""
+    return records.get(str(voice), records.get(voice)) if isinstance(records, dict) else None
+
+
+def applied_stagger(changes):
+    """Every change of the nine nontrivial rounds in global order. Each
+    pair of observer ticks brackets the engine change on the same clock.
+    The seven initial synth requests are no-ops and the final return is
+    deliberately simultaneous; only the 63 staggered edges are paced."""
+    sources = (0, 1, 9, 11, 0, 1, 9, 11, 0, 1, 0)
+    events = []
+    for voice in range(1, 8):
+        history = by_voice(changes, voice)
+        if not isinstance(history, list) or len(history) != len(sources):
+            return False
+        for round_idx, (entry, source) in enumerate(zip(history, sources)):
+            if not (isinstance(entry, list) and len(entry) == 4 and entry[:2] == [source, 0.5]
+                    and all(type(bound) is int for bound in entry[2:]) and entry[2] <= entry[3]):
+                return False
+            if round_idx and history[round_idx - 1][3] > entry[2]:
+                return False
+            if round_idx not in (0, len(sources) - 1):
+                events.append((round_idx, voice, entry[2], entry[3]))
+    events.sort()
+    if any(earlier[3] > later[2] for earlier, later in zip(events, events[1:])):
+        return False  # shared or out-of-order observation: the changes did not establish a stagger
+    # The first edge must have a time compatible with *every* later
+    # bracket. Pairwise checks alone let a 100 or 200 ms clock drift by
+    # another 50 ms on each of the 62 intervals and still qualify.
+    earliest = max(lower - 150 * i for i, (_, _, lower, _) in enumerate(events))
+    latest = min(upper - 150 * i for i, (_, _, _, upper) in enumerate(events))
+    return earliest <= latest
+
+
+def stress_observations(out, problems, unread):
+    if out.get("switches_done") is not True:
+        unread.append("completion of the fast source switches")
+    if out.get("grain_size_raw") != [1] * 7:
+        unread.append("maximum grain size on all seven voices")
+    changes = out.get("source_changes") or {}
+    levels = out.get("voice_db") or {}
+    solos = out.get("solo_channels") or {}
+    if not applied_stagger(changes):
+        unread.append("the applied 150 ms source stagger at maximum grain size on all seven voices")
+    for voice in range(1, 8):
+        channels = by_voice(solos, voice)
+        if (isinstance(channels, list) and len(channels) == 2
+                and all(isinstance(c, dict) and all(isinstance(c.get(key), (int, float)) and math.isfinite(c[key])
+                        for key in ("rms_db", "peak_db")) for c in channels)):
+            if by_voice(levels, voice) != [c["rms_db"] for c in channels]:
+                unread.append("consistent solo levels on voice %d" % voice)
+            if all(wavmeasure.silent_levels(c["rms_db"], c["peak_db"]) for c in channels):
+                problems.append("voice %d silent on both recorded channels" % voice)
+        else:
+            unread.append("voice %d's stereo solo peaks and RMS" % voice)
+        pair = by_voice(levels, voice)
+        if not (isinstance(pair, list) and len(pair) == 2
+                and all(isinstance(v, (int, float)) and math.isfinite(v) for v in pair)):
+            unread.append("voice %d's stereo solo levels" % voice)
+    if not isinstance(out.get("voices_silent"), list):
+        unread.append("the solo silence readings")
+
+
+def halo_audio_bounds(capture):
+    """Frame spans covering, and wholly inside, the CPU window for every
+    possible recorder start from launch (0) to confirmed audio on disk."""
+    capture = capture or {}
+    try:
+        ready = capture["ready_s"]
+        begin, end = capture["cpu_s"]
+        first, second = capture["ready_bytes"]
+        last, growing = capture["end_bytes"]
+        left, right = capture["frames"]
+        rate = capture["rate"]
+        if not (0 <= ready <= begin and end - begin >= 60 and rate > 0 and left == right
+                and 0 < first < second < last < growing <= capture["file_bytes"]):
+            return None
+        outside = (math.floor((begin - ready) * rate), math.ceil(end * rate))
+        inside = (math.ceil(begin * rate), math.floor((end - ready) * rate))
+        if 0 <= outside[0] <= inside[0] < inside[1] <= outside[1] <= left:
+            return outside, inside
+    except (KeyError, ValueError, TypeError, OverflowError):
+        pass
+
+
+def halo_listen(out, unread):
+    """Keep each independently readable fault in the sure interval. A
+    missing channel or a passage below the dropout detector's floor
+    cannot establish a clean minute."""
+    if not halo_audio_bounds(out.get("audio_capture")):
+        unread.append("stereo audio covering the CPU minute")
+        return {}
+    outside, inside = out.get("listen"), out.get("inner_listen")
+    measured = {}
+    for kind in ("silent", "dropouts", "zero_runs", "dropouts_measurable"):
+        flag = kind in ("silent", "dropouts_measurable")
+        rows = []
+        for observation in (outside, inside):
+            values = observation.get(kind) if isinstance(observation, dict) else None
+            values = values if isinstance(values, list) and len(values) == 2 else [None, None]
+            rows.append([value if (type(value) is bool if flag else type(value) is int and value >= 0)
+                         else None for value in values])
+        outer, inner = rows
+        if None in outer or None in inner or (kind == "dropouts_measurable" and not all(outer + inner)):
+            unread.append("both channels' " + kind + " in the CPU minute")
+        if kind != "dropouts_measurable":
+            if any(edge and not sure for edge, sure in zip(outer, inner)):
+                unread.append("the time of an audio fault near the minute's edge")
+            measured[kind] = inner
+    return measured
+
+
 def halo_playing(state):
     """Mirror's first scene: a synth voice and its two output-ring readers."""
     if not state or (state.get("name"), str(state.get("scene")), state.get("running"),
                      state.get("tour"), state.get("fading")) != ("halo", "1", "1110000", "false", "false"):
         return False
     voices = state.get("engine_voices") or []
-    if len(voices) != 7:
+    if len(voices) != 7 or [voice.get("type") for voice in voices[:3]] != [5, 1, 5]:
+        return False
+    try:
+        # OSC sends these controls as float32. A printed server readback
+        # may expose the representation of 0.4 as 0.40000000596046.
+        readers = [struct.pack(">ff", *row) for row in state["reader_grains"]]
+        if readers != [struct.pack(">ff", 0.4, 64), struct.pack(">ff", 0.5, 52)]:
+            return False
+    except (KeyError, TypeError, ValueError, OverflowError, struct.error):
         return False
     # The source encoding here is the engine's: 0 synth, 10 voice 1's ring.
     return (all((v.get("source"), v.get("running"), v.get("voice_synth")) == want
@@ -1494,7 +1617,7 @@ def cm3_load(out, item):
         problems.append("norns' CPU readout reached %s %% (bound %.0f %%)" % (cpu, CPU_BOUND))
     xruns = out.get("xruns")
     if "idle_control" in out:
-        control = out["idle_control"] or {}
+        control = out["idle_control"] if isinstance(out["idle_control"], dict) else {}
         out = dict(out, background=None)
         if (proxy_idle(control.get("before")) and proxy_idle(control.get("after"))
                 and control.get("window_s") == PROXY_IDLE_SECONDS and type(control.get("xruns")) is int
@@ -1515,24 +1638,15 @@ def cm3_load(out, item):
                             "loaded and its voices stopped)" % (xruns, out["window_s"], expected, background["xruns"],
                                                                 background["window_s"], background.get("mhz", 600)))
     listen = out.get("listen") or {}
+    if item == "17.10" and ("idle_control" in out or "halo_before" in out):
+        listen = halo_listen(out, unread)
     for kind in ("silent", "dropouts", "zero_runs"):
         if any(listen.get(kind) or []):
             problems.append("the listen: %s %s" % (kind, listen.get(kind)))
-    if out.get("listen") is not None and not listen:
+    if out.get("listen") is not None and not listen and item != "17.10":
         problems.append("no listen")
     if item == "7.3":
-        if out.get("switches_done") is not True:
-            unread.append("completion of the fast source switches")
-        if out.get("grain_size_raw") != [1] * 7:
-            unread.append("maximum grain size on all seven voices")
-        levels = out.get("voice_db") or {}
-        for voice in range(1, 8):
-            pair = levels.get(str(voice), levels.get(voice))
-            if not (isinstance(pair, list) and len(pair) == 2
-                    and all(isinstance(v, (int, float)) and math.isfinite(v) for v in pair)):
-                unread.append("voice %d's stereo solo levels" % voice)
-        if not isinstance(out.get("voices_silent"), list):
-            unread.append("the solo silence readings")
+        stress_observations(out, problems, unread)
     silent = out.get("voices_silent") or []
     if silent:  # never excused by another run's figure (#1406); the step's own counts tell #1391's part
         problems.append("voices silent alone: %s" % silent)
@@ -1562,6 +1676,8 @@ def cm3_load(out, item):
         else:
             unread.append("mirror and halo's running reader voices")
     if problems:
+        if unread:
+            what += " Also unmeasured: " + ", ".join(unread) + "."
         return FAILED, UNDER_PROXY + ": " + "; ".join(problems) + ". " + what
     if unread:
         return NOT_YET, "%s not read (rerun the step). %s" % (", ".join(unread), what)

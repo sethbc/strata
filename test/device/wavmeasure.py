@@ -131,11 +131,15 @@ def stats(samples):
     return {"peak": peak, "peak_db": db(peak), "rms": rms, "rms_db": db(rms), "dc": total / count}
 
 
+def silent_levels(rms_db, peak_db, floor_db=-60.0):
+    return rms_db < floor_db and peak_db < floor_db + 10
+
+
 def is_silent(samples, floor_db=-60.0):
     """Whether a channel reads silent: its RMS under the floor and its peak
     under the floor plus 10 dB (a muted voice; the input's own noise passes)."""
     measured = stats(samples)
-    return measured["rms_db"] < floor_db and measured["peak_db"] < floor_db + 10
+    return silent_levels(measured["rms_db"], measured["peak_db"], floor_db)
 
 
 def fft(values):
