@@ -605,6 +605,127 @@ var checkFailedStartJudged = { arg voices, before;
         "lifecycle: the three voices are back as they were after the failed starts (#1019; % nodes, % before; % s in all)".format(synthNames.(context.xg).size, before, (Main.elapsedTime - start).round(0.01)));
 };
 
+// A check from Lua, as the gate sends it, with the engine's own counts
+// (so no count differs) and Lua's running voices as the engine has
+// them; areaState[\commands] is put back
+var luaCheck = {
+    var state = engine.areaState[\commands], count = engine.numVoices + 2, modulus = engine.commandCountModulus;
+    var found = (baseline: state[\baseline].copy, lastNumber: state[\lastNumber], lastDiff: state[\lastDiff].copy, answer: state[\answer]);
+    var taken = engine.commandsTaken, runs = 0, counts, loads;
+    engine.numVoices.do({ arg each; if (engine.voiceRunning(each)) { runs = runs | (1 << (count + each)) } });
+    counts = Array.fill(count, { arg bucket; (taken[bucket] + state[\baseline][bucket]) % modulus });
+    loads = engine.bufferLoads.collect({ arg each; each % modulus });
+    engine.checkCommands([\checkCommands, 1, 0, runs] ++ counts ++ loads);
+    state[\baseline] = found[\baseline]; state[\lastNumber] = found[\lastNumber];
+    state[\lastDiff] = found[\lastDiff]; state[\answer] = found[\answer];
+};
+
+// Lost node notifications on the device left old readers in sclang while
+// all the live voice trios were on the server. Drop only the named replies.
+var checkNodeBookkeeping = { arg voice;
+    var dispatcher = OSCFunc.defaultDispatcher, keeper = OSCFunc({}, '/strataCheckNodeEnd', server.addr), filter;
+    var ends = IdentitySet.new, droppedEnds = IdentitySet.new, stage, trees = 0, holdTrees = false, held;
+    var oldReader, liveReader, replacement, writer, failed, oldSource = engine.grainSource[voice];
+    var key = engine.grainKey(voice), stageKey = engine.voiceMixKey(voice), state = engine.areaState[\persistent];
+    var wasRunning = engine.voiceRunning(voice), startupDone = false, firstDone = false, beforeRelease;
+    var notePool = engine.areaState[\notes][\pool], mod = engine.areaState[\modulation], env = engine.areaState[\envelopes];
+    var onServer = { arg group, node; h.synthTree(group).any({ arg each; each.id == node.nodeID }) };
+    filter = { arg msg, time, addr, port;
+        case
+        { (addr == server.addr) and: { msg[0] == '/n_end' } and: { ends.includes(msg[1]) } } { droppedEnds.add(msg[1]) }
+        { (addr == server.addr) and: { msg[0] == '/n_go' } and: { stage.notNil and: { msg[1] == stage.nodeID } } } {}
+        { (addr == server.addr) and: { msg[0] == '/g_queryTree.reply' } and: { msg[1] == 0 and: { msg[2] == context.xg.nodeID } } and: { holdTrees } } {
+            trees = trees + 1;
+            held = [msg, time, addr, port];
+        }
+        { dispatcher.value(msg, time, addr, port) };
+    };
+    thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+    protect {
+        engine.syncGiveUpSeconds_(1.25);
+        command.(\setGrainSource, voice, 0);
+        command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0);
+        h.awaitSync;
+        oldReader = engine.synths[key]; ends.add(oldReader.nodeID);
+        command.(\setGrainSource, voice, 11); h.awaitSync;
+        liveReader = engine.synths[key]; ends.add(liveReader.nodeID);
+        server.sendMsg('/n_free', liveReader.nodeID);
+        h.waitFor({ droppedEnds.size == 2 }, 3);
+        luaCheck.value;
+        check.(h.waitFor({ engine.ringReaders[oldReader].isNil and: { engine.synths[key] !== liveReader } }, 1)
+            and: { droppedEnds.size == 2 } and: { engine.ringReaders[liveReader].isNil }
+            and: { engine.synths[key].notNil and: { onServer.(context.xg, engine.synths[key]) } },
+            "lifecycle: a check forgets a retired reader and restores a current reader after both /n_end notifications were lost (#1421)");
+        // A second check and late duplicate /n_end cannot restart it twice.
+        replacement = engine.synths[key];
+        luaCheck.value;
+        ends.clear;
+        dispatcher.value(['/n_end', liveReader.nodeID], Main.elapsedTime, server.addr, NetAddr.langPort);
+        0.1.wait;
+        check.(engine.synths[key] === replacement, "lifecycle: a replayed /n_end keeps the same new reader (#1421)");
+
+        // The same notification releases slots and modulation channels.
+        command.(\setNotePool, 1);
+        command.(\noteOn, voice, 1, 64.0, 330.0, 1.0, 0.8);
+        command.(\setFastLfo, 0, voice, 1, 0, 1.0, 0.1, 0.0);
+        command.(\setFastEnv, 0, voice, voice, 1, 0.5, 0.1, 0.1, 1.0, 0.1, 0.0, 0);
+        command.(\setScatter, 0.1, 0.1, 1, 1);
+        h.awaitSync;
+        [engine.noteRecord(voice, 1)[\synth], mod[\lfos][0][\synth], env[\routes][0][\synth], mod[\scatter][\synth]].do({ arg node; ends.add(node.nodeID) });
+        command.(\noteOff, voice, 1, 1);
+        command.(\stopFastLfo, 0);
+        command.(\stopFastEnv, 0);
+        command.(\setScatter, 0.0, 0.1, 1, 1);
+        h.waitFor({ ends.every({ arg id; droppedEnds.includes(id) }) }, 2);
+        luaCheck.value;
+        check.(h.waitFor({ mod[\lfos][0].isNil and: { env[\routes][0].isNil } and: { mod[\scatter].isNil }
+            and: { engine.noteRecord(voice, 1)[\cutting].isNil } }, 1)
+            and: { ends.every({ arg id; droppedEnds.includes(id) }) },
+            "lifecycle: one check retires an extra note, LFO, envelope and scatter whose end notifications were lost (#1421)");
+        ends.clear;
+        command.(\setNotePool, notePool);
+        holdTrees = true;
+        writer = engine.ringWriterFor(voice);
+        server.makeBundle(false, { engine.replaceRingWriter(voice, \strataRingWrite, engine.granBuses[voice].index) });
+        failed = engine.ringWriterFor(voice);
+        engine.areaCall(\replaceBadVoiceMix, engine.synths[stageKey].nodeID, voice);
+        stage = engine.synths[stageKey];
+        (engine.startConfirmWait + 1.55).wait;
+        check.(engine.synths[stageKey] === stage and: { onServer.(engine.voiceMixGroup(voice), stage) }
+            and: { engine.ringWriterFor(voice) === failed },
+            "lifecycle: without a tree answer a stage missing /n_go and a writer missing /s_new keep their roles (#1421)");
+        holdTrees = false;
+        luaCheck.value;
+        check.(h.waitFor({ engine.ringWriterFor(voice) === writer }, 1)
+            and: { onServer.(engine.voiceGroup, writer) } and: { engine.synths[stageKey] === stage }
+            and: { engine.areaState[\mix][\replacing][voice].not },
+            "lifecycle: the next answered check confirms the same live stage and recovers the surviving ring writer (#1421)");
+
+        // A startup check asking after an outstanding query must wait for
+        // its own snapshot even though both replies have the same address.
+        held = nil; trees = 0; holdTrees = true;
+        engine.askTree({ firstDone = true });
+        h.waitFor({ held.notNil }, 1);
+        state[\made] = []; state[\holders] = IdentityDictionary.new; state[\checkPending] = true;
+        fork({ engine.areaCall(\confirmPersistentNodes); startupDone = true }, SystemClock);
+        0.12.wait;
+        beforeRelease = trees;
+        holdTrees = false;
+        held !? { dispatcher.value(*held) };
+        check.(h.waitFor({ firstDone and: { startupDone } }, 2) and: { beforeRelease == 1 },
+            "lifecycle: the startup check waits behind the outstanding judgment before asking for its tree (#1421; % replies before release)".format(beforeRelease));
+    } {
+        thisProcess.replaceOSCRecvFunc(filter, dispatcher); keeper.free;
+        engine.syncGiveUpSeconds_(nil);
+        if (oldReader.notNil and: { oldReader.isPlaying }) { engine.endFailedStart(oldReader) };
+        if (liveReader.notNil and: { liveReader.isPlaying }) { engine.endFailedStart(liveReader) };
+        if (writer.notNil and: { engine.ringWriterFor(voice) === failed }) { engine.synths[engine.ringWriterKeys[voice]] = writer };
+        command.(\setGrainSource, voice, oldSource);
+        if (wasRunning.not) { command.(\voiceOff, voice) };
+        (engine.grainRelease + 0.2).wait; h.awaitSync;
+    };
+};
+
 // A start whose /n_go never reaches sclang (#1420): sclang's full socket
 // drops it (#1391) though the server runs the synth. The start's judgment
 // asks the server for the engine's tree (one /g_queryTree of xg through
@@ -708,20 +829,6 @@ var checkLostStartReplies = { arg voice, before;
     // The starts a judgment gave up on, kept unjudged (#1420's review):
     // engine.unjudgedStarts, an empty one before the engine has it
     var unjudged = { engine.tryPerform(\unjudgedStarts) ?? { IdentityDictionary.new } };
-    // A check from Lua, as the gate sends it, with the engine's own counts
-    // (so no count differs) and Lua's running voices as the engine has
-    // them; areaState[\commands] is put back
-    var luaCheck = {
-        var state = engine.areaState[\commands], count = engine.numVoices + 2, modulus = engine.commandCountModulus;
-        var found = (baseline: state[\baseline].copy, lastNumber: state[\lastNumber], lastDiff: state[\lastDiff].copy, answer: state[\answer]);
-        var taken = engine.commandsTaken, runs = 0, counts, loads;
-        engine.numVoices.do({ arg each; if (engine.voiceRunning(each)) { runs = runs | (1 << (count + each)) } });
-        counts = Array.fill(count, { arg bucket; (taken[bucket] + state[\baseline][bucket]) % modulus });
-        loads = engine.bufferLoads.collect({ arg each; each % modulus });
-        engine.checkCommands([\checkCommands, 1, 0, runs] ++ counts ++ loads);
-        state[\baseline] = found[\baseline]; state[\lastNumber] = found[\lastNumber];
-        state[\lastDiff] = found[\lastDiff]; state[\answer] = found[\answer];
-    };
     // A judgment's tree reply held back by the server (#1420's review):
     // scsynth takes a /g_queryTree's snapshot when the query arrives but
     // sends the reply as a sequenced command (SendReplyCmd, SC_MiscCmds.cpp
@@ -802,7 +909,7 @@ var checkLostStartReplies = { arg voice, before;
                 .format(result[\states], result[\trees], result[\lines], result[\running]));
         result = trial.(\all);
         check.(keptAll.(result) and: { result[\trees][0] >= 2 } and: { result[\lines] == 1 }
-            and: { result[\line].beginsWith("strata: a start's judgment: no /g_queryTree.reply from the server") }
+            and: { result[\line].beginsWith("strata: the engine's node check: no /g_queryTree.reply from the server") }
             and: { result[\made].every({ arg synth; unjudged.value[synth].notNil }) },
             "lifecycle: ... and with every tree reply lost, the judgment gives up at its bound and keeps the start unjudged, with one line (#1420; each %, unjudged %, tree replies withheld and passed %, give-ups % (%), running %)"
                 .format(result[\states], result[\made].collect({ arg synth; unjudged.value[synth].notNil }), result[\trees], result[\lines], result[\line], result[\running]));
@@ -1345,6 +1452,7 @@ checkQuietNodeSends.(3, before);
 checkFailedStarts.(5, before);
 checkFailedStartSwitches.(5, before);
 checkFailedStartJudged.([4, 5, 6], before);
+checkNodeBookkeeping.(4);
 checkLostStartReplies.(4, before);
 checkRunsCompared.(4);
 checkRegateReportsStarts.(2);

@@ -73,32 +73,30 @@
         ^switch (this.persistentCommand(msg), \s_new, { [msg[3], msg[4]] }, \g_new, { [msg[2], msg[3]] }, { nil })
     }
 
-    // The start's check (#1386): one query of the engine's tree through
-    // serverReply, bounded (a give-up posts its line and goes on, the
+    // The start's check (#1386): a fresh shared query (askTree, #1421),
+    // bounded (a give-up posts its line and goes on, the
     // nodes unchecked), then every persistent node the starts made and the
     // server lacks started again (restartMissingNodes). Inside a routine
     // (alloc's, norns' setEngine's) alloc waits for it, so the engine
     // reports itself ready with its nodes in place.
     confirmPersistentNodes {
         var state = areaState[\persistent], made = state[\made], holders = state[\holders], condition = Condition(false);
-        var xg = context.xg.nodeID;
         state[\made] = nil;
         state[\unsynced] = nil;
         state[\holders] = nil;
         if (made.isNil) { state[\checkPending] = false; ^this };
-        this.serverReply("the start's check of its nodes", "going on unchecked", '/g_queryTree.reply', [0, xg],
-            ['/g_queryTree', xg, 0], { arg reply;
-                // (cleared and signaled whatever the restarts do: left
-                // pending, every first writer's judgment would wait for good,
-                // and alloc with it)
-                protect {
-                    if (reply.notNil and: { this.pastStop.not }) { this.areaCall(\restartMissingNodes, made, reply, holders) };
-                } {
-                    state[\checkPending] = false;
-                    condition.test = true;
-                    condition.signal;
-                };
-            });
+        this.askTree({ arg ids;
+            // (cleared and signaled whatever the restarts do: left
+            // pending, every first writer's judgment would wait for good,
+            // and alloc with it)
+            protect {
+                if (ids.notNil and: { this.pastStop.not }) { this.areaCall(\restartMissingNodes, made, ids.copy, holders) };
+            } {
+                state[\checkPending] = false;
+                condition.test = true;
+                condition.signal;
+            };
+        });
         if (thisThread.isKindOf(Routine)) { condition.wait };
     }
 
@@ -117,14 +115,8 @@
     // an effect's bypass) and is left alone, with a line of its own, counted
     // in [\skipped] (#1396): started again, the server would run a node
     // the engine does not hold.
-    restartMissingNodes { arg made, reply, holders;
-        var present = IdentitySet.new, state = areaState[\persistent], i = 4, again = List.new;
-        // the root's id and child count precede the depth-first records:
-        // each record is an id and a child count, a synth's (-1) its def
-        while { i < reply.size } {
-            present.add(reply[i]);
-            i = i + if (reply[i + 1] == -1) { 3 } { 2 };
-        };
+    restartMissingNodes { arg made, present, holders;
+        var state = areaState[\persistent], again = List.new(made.size);
         made.do({ arg msg, index;
             var id = this.persistentNodeID(msg), place = this.persistentPlace(msg), resend = msg.copy, later, line;
             var holder = holders !? { holders[id] };

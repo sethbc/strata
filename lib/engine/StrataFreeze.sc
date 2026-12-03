@@ -442,10 +442,8 @@
             this.startConfirmWait.wait;
             // (out of reach of forgetWriterStart before the judging: a Routine never stops itself)
             entry[\judge] = nil;
-            while { starts[voice] === entry and: { this.pastStop.not } } {
-                this.areaCall(\judgeWriterStart, voice, entry);
-                if (starts[voice] === entry) { this.startConfirmWait.wait };
-            };
+            while { this.startCheckPending and: { starts[voice] === entry } and: { this.pastStop.not } } { this.startConfirmWait.wait };
+            if (starts[voice] === entry and: { this.pastStop.not }) { this.areaCall(\judgeWriterStart, voice, entry) };
         });
         starts[voice] = entry;
         entry[\judge].play(SystemClock);
@@ -465,30 +463,20 @@
     // A replacement's missing notification can also mean the previous
     // writer survived a failed /s_new (#1019). Reconcile the whole chain
     // against what scsynth actually has, even if NodeWatcher's flags are
-    // stale (#1282): one tree of the engine's nodes (engineNodeIDs, the
-    // starts' judgment's, bounded by serverReply; a /synced orders replies
-    // but cannot recover a dropped /n_go or /n_end). No answer at all (the
-    // query given up, with its one line) keeps the newest writer, as a
-    // start's judgment keeps its start (#1420). No command is sent to an
-    // unconfirmed or dead node.
+    // stale (#1282). The ordered tree judges the role, keeping the chain
+    // available for a later answered query if the first gives up (#1421).
     judgeWriterStart { arg voice, entry;
+        this.judgeRoleStart(this.ringWriterKeys[voice], { arg ids;
+            this.areaCall(\writerTreeAnswered, voice, entry, ids);
+        });
+    }
+
+    writerTreeAnswered { arg voice, entry, ids;
         var starts = areaState[\freeze][\writerStarts], key = this.ringWriterKeys[voice];
-        var writer = entry[\writer], live, each, candidate, ids;
-        if (this.pastStop or: { starts[voice] !== entry }) { ^this };
-        // a first writer lost at the start is the start's check's until it
-        // has answered (#1396): it starts the writer again under its own id,
-        // so a judgment now would forget the writer the check revives
-        if (this.startCheckPending) { ^this };
-        ids = this.engineNodeIDs;
+        var writer = entry[\writer], live, each, candidate;
         if (this.pastStop or: { starts[voice] !== entry }) { ^this };
         this.forgetWriterStart(voice);
         if (synths[key] !== writer) { NodeWatcher.unregister(writer); ^this };
-        if (ids.isNil) {
-            NodeWatcher.register(writer);
-            writer.isPlaying = true;
-            writer.isRunning = entry[\run];
-            ^this
-        };
         candidate = writer;
         each = entry;
         while { candidate.notNil } {

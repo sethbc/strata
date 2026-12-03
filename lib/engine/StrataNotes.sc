@@ -301,7 +301,7 @@
     // nothing restarts it (never watchVoiceSynth's restart rule)
     watchNoteSynth { arg voice, slot, synth;
         this.watchStart(synth);
-        synth.onFree({
+        this.watchSynthEnd(synth, {
             var record = this.noteRecord(voice, slot);
             this.forgetGrainReader(synth);
             if (record[\synth] === synth) { record[\synth] = nil; record[\state] = \empty };
