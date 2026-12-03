@@ -1805,17 +1805,18 @@ end
 
 -- Run test/run.lua with `arguments` (a list, each quoted) under
 -- options.interpreter (default: this run's), options.env (shell
--- assignments, such as "STRATA_TEST_JOBS=2 ") and options.prelude (Lua run
--- before the runner, in its process only). Returns the output (stdout and
--- stderr) without the prelude's lines, the exit status and the run's
--- temporary folder (the one os.tmpname gave helpers.lua, or nil)
+-- assignments after clearing the caller's STRATA_TEST_JOBS) and
+-- options.prelude (Lua run before the runner, in its process only).
+-- Returns stdout and stderr without the prelude's lines, the exit status
+-- and the run's temporary folder (the one os.tmpname gave helpers.lua, or nil).
 function RUNNER.run(arguments, options)
   options = options or {}
   local quoted = {}
   for i, argument in ipairs(arguments) do quoted[i] = h.shell_quote(argument) end
   local report_tmpname = 'local tmpname = os.tmpname; os.tmpname = function() local name = tmpname();'
     .. ' io.stderr:write("tmpname " .. name .. "\\n"); return name end; '
-  local command = "cd " .. h.shell_quote(repo_root) .. " && " .. (options.nested and "" or "unset STRATA_TEST_INSIDE_RUN; ")
+  local command = "cd " .. h.shell_quote(repo_root) .. " && unset STRATA_TEST_JOBS"
+    .. (options.nested and "" or " STRATA_TEST_INSIDE_RUN") .. " && "
     .. (options.env or "") .. h.shell_quote(options.interpreter or RUNNER.interpreter()) .. " -e "
     .. h.shell_quote(report_tmpname .. (options.prelude or "")) .. " test/run.lua " .. table.concat(quoted, " ")
     .. " 2>&1; echo \"exit $?\""
@@ -2168,8 +2169,13 @@ test("a run started inside a run is single-process, and STRATA_TEST_JOBS sets th
   assert_true(output:find("\n3 unit files in 3 processes, %d+ s\n") ~= nil, "the option wins over the variable:\n" .. output)
   -- with neither, the machine's cores (h.default_jobs), never more than the files
   local jobs = math.min(h.default_jobs(), 3)
-  output, status, folder = RUNNER.run({ "--dir", dir })
+  local caller_jobs = os.getenv("STRATA_TEST_JOBS")
+  output, status, folder = RUNNER.run({ "--dir", dir }, {
+    prelude = 'local jobs = os.getenv("STRATA_TEST_JOBS");'
+      .. ' assert(jobs == nil, "default fixture inherited STRATA_TEST_JOBS=" .. tostring(jobs));',
+  })
   RUNNER.check(output, status, folder, 0, "the default")
+  assert_equal(os.getenv("STRATA_TEST_JOBS"), caller_jobs, "the fixture preserves the caller's job setting")
   if jobs == 1 then
     assert_equal(output, RUNNER.three_files_output(), "one core: a single-process run")
   else
