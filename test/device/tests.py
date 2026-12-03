@@ -2470,6 +2470,31 @@ class Technique6(unittest.TestCase):
         self.assertEqual(section1388.socket_buffer(text), {"rb": 212992, "drops": 3102})
         self.assertIsNone(section1388.socket_buffer("nothing"))
 
+    def test_input_proof_restores_a_finite_or_muted_softcut_level(self):
+        import subprocess
+        import technique3
+        from unittest.mock import Mock
+
+        for level, expected in (("-12.5", "-12.5"), ("-inf", "-math.huge")):
+            with self.subTest(level=level):
+                rig = Mock()
+                technique3.stop(rig, level)
+                command = rig.device.lua.call_args.args[0]
+                program = (
+                    'softcut = {play=function(v,x) io.write("play",v,"=",x," ") end, '
+                    'enable=function(v,x) io.write("enable",v,"=",x," ") end, '
+                    'buffer_clear=function() io.write("clear ") end}; '
+                    'params = {set=function(self,id,x) assert(id=="softcut_level" and x==%s) end}; ' % expected
+                ) + command
+                lua = shutil.which("lua") or shutil.which("luajit")
+                if not lua:
+                    self.skipTest("no lua on PATH")
+                run = subprocess.run([lua, "-"], input=program, text=True, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, timeout=10)
+                self.assertEqual(run.returncode, 0, run.stdout)
+                self.assertEqual(run.stdout.strip(), "play5=0 enable5=0 play6=0 enable6=0 clear rig-softcut off")
+                self.assertEqual(rig.device.lua.call_args.kwargs["until"], "rig-softcut off")
+
     def test_technique_3_s_softcut_setup_loops_voices_5_and_6_panned_apart(self):
         import technique3
         text = technique3.softcut_setup(20)
