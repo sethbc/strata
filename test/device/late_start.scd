@@ -60,7 +60,7 @@
         });
         OSCdef(\strataRigLateSample, { arg msg;
             var index = msg[2], synth = e.synths[key];
-            if ((msg[1].asString == token) and: { index == (samples.size + 1) }
+            if ((msg.size == 3) and: { msg[1].asString == token } and: { index == (samples.size + 1) }
                 and: { samples.size < 6 } and: { start.notNil }) {
                 samples.add([index, Main.elapsedTime, e.bufferFrames[slot],
                     e.bufferSampleRates[slot], synth !? { synth.nodeID } ?? { -1 }]);

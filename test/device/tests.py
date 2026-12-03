@@ -4141,6 +4141,45 @@ h.remove_tree(h.data_root)
 
 
 class LateStarts(unittest.TestCase):
+    def test_1535_the_sample_payload_reaches_the_sclang_osc_port(self):
+        import subprocess
+
+        program = '''
+local now, packets = 100, {}
+local S = {buffer_polls = {state = {callback = function() end}},
+  buffers = {[8] = {seconds = 0, loads_sent = 0}}, voices = {{active = false}},
+  lib = {scan = {waiting = function() return true end},
+    playheads = {phase = function() return 0 end, finished = function() return false end}}}
+rig = {state = function() return S end}
+util = {time = function() return now end}
+clock = {run = function(f) f() end, sleep = function(t) now = now + t end}
+params = {get = function(_, key) return key == "v1_source" and 9 or 1 end}
+function toggle_voice(v) S.voices[v].active = true end
+local function native_send_crone(path, ignored, args)
+  packets[#packets + 1] = {path, args} -- matron's binding uses its third argument
+end
+osc = {
+  send_crone = function(path, args) native_send_crone(path, args) end,
+  send = function(to, path, args)
+    assert(to[1] == "127.0.0.1" and to[2] == 57120, "sclang loopback destination")
+    packets[#packets + 1] = {path, args}
+  end,
+}
+assert(loadfile("test/device/late_start.lua"))("this-trial", "empty", "unused", {0.25, 0.75, 1.25, 1.75, 2.35, 2.8})
+assert(#packets == 6 and #rig.late_reader.result.samples == 6, "six samples and messages")
+for i, packet in ipairs(packets) do
+  local path, args = packet[1], packet[2]
+  assert(path == "/strataRigLateSample" and args and args[1] == "this-trial" and args[2] == i,
+    "missing or mismatched OSC sample payload " .. i)
+end
+'''
+        executable = shutil.which("lua") or shutil.which("luajit")
+        if not executable:
+            self.skipTest("Lua is not available")
+        run = subprocess.run([executable, "-"], input=program, text=True, capture_output=True,
+                             cwd=os.path.join(HERE, "..", ".."), timeout=10)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
     """#1379 and #1382 (late.py): a voice started on a loading slot, and a take the engine starts late."""
 
     def trial(self, **change):
