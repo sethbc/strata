@@ -471,14 +471,17 @@
     // A replacement's /n_go proves it replaced every predecessor in its
     // chain. Retire their NodeWatcher registrations even if /n_end was lost.
     writerConfirmed { arg voice, entry;
-        var each = entry;
         if (this.pastStop or: { areaState[\freeze][\writerStarts][voice] !== entry }) { ^this };
         this.forgetWriterStart(voice);
-        while { each.notNil } {
-            each[\old] !? { arg old; old.unregister; old.isPlaying = false; old.isRunning = false };
-            each = each[\before];
-        };
+        this.unregisterWriterHistory(entry);
         this.applyWantedWriter(voice, entry[\writer], entry[\wanted]);
+    }
+
+    unregisterWriterHistory { arg entry;
+        while { entry.notNil } {
+            entry[\old] !? { arg old; old.unregister; old.isPlaying = false; old.isRunning = false };
+            entry = entry[\before];
+        };
     }
 
     applyWantedWriter { arg voice, live, wanted;
@@ -570,7 +573,17 @@
     }
 
     forgetWriterStarts {
-        numVoices.do({ arg voice; this.forgetWriterStart(voice) });
+        var starts = areaState[\freeze][\writerStarts];
+        if (starts.isNil) { ^this };
+        numVoices.do({ arg voice;
+            var entry = starts[voice];
+            this.ringWriterFor(voice) !? { arg node; node.unregister };
+            entry !? {
+                entry[\writer].unregister;
+                this.unregisterWriterHistory(entry);
+                this.forgetWriterStart(voice);
+            };
+        });
     }
 
     freeSpectralBuffers {
