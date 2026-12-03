@@ -4424,10 +4424,159 @@ class Section8(unittest.TestCase):
             out.update(pixels=section8.setup_pixels(texts, frame, frame, {expected: mask}))
             self.assertEqual(judge.setup_slot_length(out)[0], judge.FAILED)
 
+    # pid, engine instance, received loads, slot changes, superseded loads,
+    # valid frames, active checks, deferred load, live snapshots, peaks writer, take.
+    empty_slot = "91,7,2,5,2,0,0,0,0,0,0"
+
+    def test_a_divergent_or_busy_engine_slot_is_never_used(self):
+        from unittest.mock import Mock, patch
+        for field in (5, 6, 7, 8, 9, 10):
+            rig = Mock()
+            values = self.empty_slot.split(",")
+            values[field] = "1"
+            rig.device.lua_value.return_value = "8"
+            rig.device.sc_value.return_value = ",".join(values)
+            with patch.object(section8, "capacity", return_value=self.move_evidence()), \
+                    patch.object(norns, "keep_files") as backup:
+                section8.file_start(rig)
+            backup.assert_not_called()
+            rig.device.ssh.assert_not_called()
+            self.assertEqual(rig.verdict.call_args.args[1], judge.NOT_YET)
+
+    def test_file_start_keeps_independent_readbacks_when_matron_returns_null_or_engine_fails(self):
+        from unittest.mock import Mock, patch
+        for bad_reply in ("rig-offset null", "null", "[]", "{", "old", "engine", "stop"):
+            with self.subTest(bad_reply=bad_reply):
+                rig = Mock()
+                out = self.move_evidence()
+                out.update(path="/fixture.wav", slot=8)
+                out.pop("initial", None)
+                out.pop("moved", None)
+                def read_lua(command, wait, until):
+                    self.assertNotIn("\n", command, "matron accepts a complete command on one line")
+                    if bad_reply == "rig-offset null":
+                        return "<incomplete>\nlua: attempt to yield from outside a coroutine\nrig-offset null\n"
+                    if bad_reply == "old":
+                        return "rig-offset-stale {}"
+                    if bad_reply in ("engine", "stop"):
+                        reading = dict(before=2, sent=3, start=0, seconds=150, state="loaded",
+                                       elapsed=1.5, wakes=11, matron_gap_s=0.02)
+                        return until + json.dumps(reading)
+                    return until + bad_reply
+                rig.device.lua.side_effect = read_lua
+                def read_sc(command, wait, until):
+                    if until.startswith("rig-pcm-"):
+                        if bad_reply == "stop":
+                            raise KeyboardInterrupt()
+                        return until + ",".join(str(n) for n in out["source"]["pcm"]["0"])
+                    if until == "rig-decodes ":
+                        return "rig-decodes 0.04,0.04,0.04"
+                    return until.strip()
+                rig.device.sc.side_effect = read_sc
+                if bad_reply == "engine":
+                    rig.device.sc_value.side_effect = [self.empty_slot, norns.RigError("engine metadata lost")]
+                else:
+                    rig.device.sc_value.side_effect = [self.empty_slot, "3,14400000,96000"]
+                with patch.object(section8.time, "sleep"), patch.object(section1388, "tick_read", return_value=0.01):
+                    if bad_reply == "stop":
+                        with self.assertRaises(KeyboardInterrupt):
+                            section8.measure_offsets(rig, out)
+                    else:
+                        section8.measure_offsets(rig, out)
+                self.assertEqual(rig.device.lua.call_count, 1)
+                self.assertNotIn("moved", out)
+                trial = out["initial"]
+                self.assertEqual(trial["engine_gap_s"], 0.01)
+                if bad_reply != "stop":
+                    self.assertEqual(trial["pcm"], out["source"]["pcm"]["0"])
+                    self.assertTrue(trial["errors"])
+                if bad_reply != "engine":
+                    self.assertEqual(trial["received"], 3)
+                self.assertIn("matron", trial["raw"])
+                if bad_reply == "rig-offset null":
+                    self.assertIn("yield from outside", trial["raw"]["matron"])
+                self.assertEqual(judge.file_start(out)[0], judge.NOT_YET)
+
+    def test_file_start_moves_only_after_the_initial_load_is_matched_to_engine_and_audio(self):
+        from unittest.mock import Mock, patch
+        for metadata, seconds, valid in (("3,14400000,96000", 150, True), ("2,14400000,96000", 150, False),
+                                         ("3,0,48000", 150, False), ("3,14400000,96000", 1, False)):
+            with self.subTest(metadata=metadata, seconds=seconds):
+                rig = Mock()
+                out = self.move_evidence()
+                out.update(path="/fixture.wav", slot=8)
+                out.pop("initial")
+                out.pop("moved")
+                markers = []
+                def read_lua(command, wait, until):
+                    self.assertNotIn("\n", command)
+                    start, expected = (0, 2) if not markers else (75, 3)
+                    self.assertIn(', %d, %d, "' % (start, expected), command)
+                    markers.append(until)
+                    return until + json.dumps(dict(before=2 + (start > 0), sent=3 + (start > 0), start=start,
+                                                   seconds=seconds, state="loaded", elapsed=1.5, wakes=11, matron_gap_s=0.02))
+                def read_sc(command, wait, until):
+                    if until.startswith("rig-pcm-"):
+                        self.assertIn(until, command)
+                        values = out["source"]["pcm"]["0" if len(markers) == 1 else "75"]
+                        return until + ",".join(map(str, values))
+                    if until == "rig-decodes ":
+                        return "rig-decodes 0.04,0.04,0.04"
+                    return until.strip()
+                rig.device.lua.side_effect = read_lua
+                rig.device.sc.side_effect = read_sc
+                rig.device.sc_value.side_effect = [self.empty_slot, metadata, "4,14400000,96000"]
+                with patch.object(section8.time, "sleep"), patch.object(section1388, "tick_read", return_value=0.01):
+                    section8.measure_offsets(rig, out)
+                self.assertEqual(len(set(markers)), 2 if valid else 1)
+                self.assertEqual("moved" in out, valid)
+                if valid:
+                    self.assertEqual(out["moved"]["pcm"], out["source"]["pcm"]["75"])
+                    self.assertFalse(out["moved"]["errors"])
+
+    def test_file_start_retains_originals_until_lua_and_engine_confirm_the_slot_is_empty(self):
+        from unittest.mock import Mock, patch
+        for matron, final, retain in (
+                (True, "91,7,3,7,3,0,0,0,0,0,0", False),
+                (True, "91,7,3,6,3,0,0,0,0,0,0", True),  # load itself changed the slot; clear was lost
+                (True, "91,7,3,7,3,0,1,0,0,0,0", True),  # a pending decoder still has zero frames
+                (True, "91,7,3,7,3,0,0,0,1,0,0", True),  # a server read still owns its snapshot
+                (True, "91,7,2,6,2,0,0,0,0,0,0", True),  # issued load never received
+                (True, "91,8,3,7,3,0,0,0,0,0,0", True),  # a replacement engine
+                (True, "91,7,3,7,3,14400000,0,0,0,0,0", True),
+                (False, "91,7,3,7,3,0,0,0,0,0,0", True), (True, None, True)):
+            with self.subTest(matron=matron, final=final):
+                rig = Mock()
+                rig.device.sc.return_value = "rig-tick off"
+                if matron:
+                    rig.report.return_value = {"slot": "empty", "samples": "true", "cleared": "true", "loads": "3"}
+                else:
+                    rig.report.side_effect = norns.RigError("matron unreachable")
+                rig.device.sc_value.return_value = final
+                out = {"slot": 8, "path": "/fixture.wav", "initial": {"token": "trial"},
+                       "slot_baseline": {"pid": 91, "instance": 7, "loads": 2, "changes": 5, "superseded": 2}}
+                kept = norns.KeptFiles({"files": [["data", "samples.data", True]]})
+                with patch.object(section8, "SLOT_SETTLE_S", 0), patch.object(norns, "put_back_files") as restore:
+                    section8.file_start_cleanup(rig, out, kept)
+                self.assertEqual(restore.call_args.kwargs["retain_original"], retain)
+                self.assertEqual(out["recovery_readbacks"]["engine"]["raw"], final)
+                self.assertTrue(rig.save_json.called)
+
+    def test_file_start_saves_final_evidence_when_initial_matron_status_fails(self):
+        from unittest.mock import Mock, patch
+        rig = Mock()
+        rig.this_run.return_value = {"date": "before", "commit": "tree"}
+        with patch.object(section8, "capacity", side_effect=norns.RigError("matron unreachable")):
+            self.assertEqual(section8.file_start(rig), 1)
+        self.assertIn("matron unreachable", rig.save_json.call_args.args[2]["measurement_error"])
+        self.assertEqual(rig.save_json.call_args.args[2]["run"], rig.this_run.return_value)
+        self.assertEqual(rig.verdict.call_args.args[1], judge.NOT_YET)
+
     def test_missing_cleanup_status_still_restores_each_file_and_saves_evidence(self):
         from unittest.mock import Mock, patch
         rig = Mock()
         rig.device.lua_value.return_value = "8"
+        rig.device.sc_value.return_value = self.empty_slot
         rig.device.ssh.return_value = json.dumps(self.move_evidence()["source"])
         rig.report.side_effect = norns.RigError("status timeout")
         kept = norns.KeptFiles({"files": [["folder", "buf8.peaks", True], ["folder", "buffers.data", False]]})
@@ -4453,6 +4602,7 @@ class Section8(unittest.TestCase):
         from unittest.mock import Mock, patch
         rig = Mock()
         rig.device.lua_value.return_value = "8"
+        rig.device.sc_value.return_value = self.empty_slot
         rig.device.ssh.return_value = json.dumps(self.move_evidence()["source"])
         rig.device.sc.return_value = "rig-tick off"
         rig.report.side_effect = KeyboardInterrupt()

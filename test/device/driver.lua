@@ -201,6 +201,42 @@ function rig.file_start_slot(path)
   return nil, "no empty slot free of sample settings and pending saves"
 end
 
+-- Matron evaluates one REPL line at a time. Only the call crosses that
+-- boundary; the request, yields and terminal receipt share this coroutine.
+local offset_observer
+function rig.file_offset(slot, path, start, expected, token, timeout)
+  local function reply(reading)
+    print("rig-offset-" .. token .. " " .. rig.encode_json(reading))
+  end
+  if offset_observer then reply({error = "another offset trial is running"}); return end
+  local observer = {slot = slot, path = path}
+  offset_observer = observer
+  observer.clock = clock.run(function()
+    local S = rig.state()
+    local b = S.buffers[slot]
+    local before = b.loads_sent
+    local began = util.time()
+    local last, gap, wakes = began, 0, 0
+    if start == 0 and before == expected and rig.file_start_slot(path) == slot then
+      load_buffer(slot, path)
+    elseif start > 0 and b.path == path and before == expected and S.lib.buffers.status(slot) == "loaded" then
+      S.lib.buffers.set_start(slot, start)
+    else
+      offset_observer = nil
+      reply({error = "slot changed before the offset action"})
+      return
+    end
+    repeat
+      clock.sleep(0.01)
+      local now = util.time()
+      gap, last, wakes = math.max(gap, now - last), now, wakes + 1
+    until (b.loads_sent > before and S.lib.buffers.status(slot) == "loaded") or last - began >= timeout
+    offset_observer = nil
+    reply({before = before, sent = b.loads_sent, start = b.sent_start, seconds = b.seconds,
+      state = S.lib.buffers.status(slot), elapsed = last - began, wakes = wakes, matron_gap_s = gap})
+  end)
+end
+
 -- Only entries introduced by this step are eligible. A user edit or a
 -- remaining binding keeps its record and is reported for recovery.
 function rig.release_file_start_samples(path)
@@ -221,18 +257,25 @@ end
 -- The host puts back the original side files after this receipt. Both
 -- writers may still hold a debounced write, including the first bind on
 -- a fresh device where no samples.data existed (#1453).
-function rig.finish_file_start(slot, path)
+function rig.finish_file_start(slot, path, token, allow_clear)
+  if offset_observer and offset_observer.slot == slot and offset_observer.path == path then
+    if offset_observer.clock then clock.cancel(offset_observer.clock) end
+    offset_observer = nil
+  end
   clock.run(function()
     local S = rig.state()
     local writer = sample_writer(S.lib.samples)
-    if S.buffers[slot].path == path then clear_buffer(slot) end
-    local released = rig.release_file_start_samples(path)
+    local cleared = allow_clear ~= false and S.buffers[slot].path == path
+    if cleared then clear_buffer(slot) end
+    local released = allow_clear == false or rig.release_file_start_samples(path)
     local deadline = util.time() + 8  -- finish before the host's 10 s report deadline
     while writer and (S.buffer_file.save_clock or writer.save_clock) and util.time() < deadline do
       clock.sleep(0.05)
     end
     local settled = writer and not writer.save_clock and not S.buffer_file.save_clock
-    rig.say("offset-cleanup", {slot = S.lib.buffers.status(slot), samples = tostring(settled and released)})
+    rig.say(token and ("offset-cleanup-" .. token) or "offset-cleanup",
+      {slot = S.lib.buffers.status(slot), samples = tostring(settled and released),
+       loads = S.buffers[slot].loads_sent, cleared = tostring(cleared)})
   end)
 end
 

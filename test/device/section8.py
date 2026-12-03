@@ -1,11 +1,13 @@
 """The Pi 4 high-tier slot length and long-file start checks in section 8 of #6."""
 import json
+import math
 import os
 import re
 import shlex
 import subprocess
 import sys
 import time
+import uuid
 
 import judge
 import norns
@@ -194,7 +196,7 @@ responder = OSCFunc({ |msg|
         sides[msg[1]] = pairs.collect({ |pair| (pair[1] * 32768).round.asInteger });
         if(sides.size == 2) {
             responder.free;
-            postln("rig-pcm " ++ indexes.size.collect({ |i| ids.collect({ |id| sides[id][i] }) }).flat.join(","));
+            postln("%s" ++ indexes.size.collect({ |i| ids.collect({ |id| sides[id][i] }) }).flat.join(","));
         };
     };
 }, '/b_set', server.addr);
@@ -202,62 +204,135 @@ SystemClock.sched(5, { responder.free; nil });
 ids.do({ |id| server.sendMsg('/b_get', id, *indexes) });
 )"""
 
-# The action, elapsed time, matron gaps and terminal state share matron's
-# clock. A previous load's "loaded" cannot end a new acquisition.
-LOAD = """clock.run(function()
-local S = rig.state(); local slot = %d; local b = S.buffers[slot]; local before = b.loads_sent
-local began = util.time(); local last, gap, wakes = began, 0, 0
-%s
-repeat
-  clock.sleep(0.01)
-  local now = util.time(); gap = math.max(gap, now - last); last = now; wakes = wakes + 1
-until (b.loads_sent > before and S.lib.buffers.status(slot) == "loaded") or last - began >= %d
-local reading = {before=before, sent=b.loads_sent, start=b.sent_start, seconds=b.seconds, state=S.lib.buffers.status(slot),
-  elapsed=last-began, wakes=wakes, matron_gap_s=gap}
-print("rig-offset " .. rig.encode_json(reading))
-end)"""
+SLOT_SETTLE_S = 5  # acquisition deadline for outstanding reads and peaks-file writes
+SLOT_FIELDS = ("pid", "instance", "loads", "changes", "superseded", "frames",
+               "checks", "deferred", "snapshots", "peaks", "take")
+SLOT_STATE = r"""{ var e=Crone.engine, i=%d, b=e.areaState[\buffers];
+    var snapshots=b[\snapshots].count({ |path| path.split($.).last.split($-).first == i.asString });
+    [thisProcess.pid, e.instanceTag, e.bufferLoads[i], e.slotChanges[i], e.loadsSuperseded(i), e.bufferFrames[i],
+     b[\checks][i].size, b[\deferredLoads][i].notNil.binaryValue, snapshots,
+     e.areaState[\waveform][\pendingActions][i].notNil.binaryValue,
+     (e.slotRecording(i) or: { e.takeEnding(i) }).binaryValue].join(",") }.value"""
 
 
-def offset_trial(rig, slot, action, indexes):
-    rig.device.sc(section1388.SC_TICK_RESET, wait=3, until="rig-tick reset")
-    reply = rig.device.lua(LOAD % (slot, action, LOAD_TIMEOUT_S), wait=LOAD_TIMEOUT_S + 3, until="rig-offset ")
-    found = [line[len("rig-offset "):] for line in reply.splitlines() if line.startswith("rig-offset ")]
-    trial = json.loads(found[-1]) if found else {}
-    trial["engine_gap_s"] = section1388.tick_read(rig)
+def read_slot(rig, slot, state):
+    state["raw"] = rig.device.sc_value(SLOT_STATE % (slot - 1), mark="rig-slot-" + uuid.uuid4().hex + " ")
+    fields = (state["raw"] or "").split(",")
+    if len(fields) != len(SLOT_FIELDS) or any(not re.fullmatch(r"[0-9]+", value) for value in fields):
+        raise norns.RigError("incomplete engine slot state: %r" % state["raw"])
+    state.update(zip(SLOT_FIELDS, map(int, fields)))
+
+
+def empty_engine_slot(state):
+    return not any(state[name] for name in ("frames", "checks", "deferred", "snapshots", "peaks", "take"))
+
+
+def offset_trial(rig, out, key, start):
+    slot = out["slot"]
+    token = uuid.uuid4().hex
+    mark = "rig-offset-" + token + " "
+    trial = out[key] = {"token": token, "raw": {}, "errors": {}}
+    raw, errors = trial["raw"], trial["errors"]
+    # Keep the in-progress dict attached to the evidence. Interrupts can
+    # arrive after any one of these independent reads and still need cleanup.
+    def observe(name, read):
+        try:
+            read()
+        except Exception as error:
+            errors[name] = "%s: %s" % (type(error).__name__, error)
+
+    def reset():
+        raw["reset"] = rig.device.sc(section1388.SC_TICK_RESET, wait=3, until="rig-tick reset")
+        if "rig-tick reset" not in (raw["reset"] or "").splitlines():
+            raise norns.RigError("ticker reset was not acknowledged")
+
+    def matron():
+        expected = out["initial"]["sent"] if start else out["slot_baseline"]["loads"]
+        command = "rig.file_offset(%d, %s, %d, %d, %s, %d)" % (
+            slot, norns.lua_quote(out["path"]), start, expected, norns.lua_quote(token), LOAD_TIMEOUT_S)
+        raw["matron"] = rig.device.lua(command, wait=LOAD_TIMEOUT_S + 3, until=mark)
+        receipts = [line[len(mark):] for line in (raw["matron"] or "").splitlines() if line.startswith(mark)]
+        if len(receipts) != 1:
+            raise norns.RigError("expected one terminal receipt for this offset trial")
+        reading = json.loads(receipts[0])
+        if not isinstance(reading, dict) or not isinstance(reading.get("state"), str):
+            raise norns.RigError("invalid terminal offset receipt: %r" % reading)
+        for field in ("before", "sent", "wakes"):
+            if type(reading.get(field)) is not int or reading[field] < 0:
+                raise norns.RigError("invalid offset receipt field " + field)
+        for field in ("start", "seconds", "elapsed", "matron_gap_s"):
+            value = reading.get(field)
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                raise norns.RigError("invalid offset receipt field " + field)
+        for field in ("before", "sent", "wakes", "start", "seconds", "elapsed", "matron_gap_s", "state"):
+            trial[field] = reading[field]
+
+    def tick():
+        gap = section1388.tick_read(rig)
+        if "reset" not in errors:
+            trial["engine_gap_s"] = gap
+
     index = slot - 1
-    info = rig.device.sc_value("[Crone.engine.bufferLoads[%d],Crone.engine.bufferFrames[%d],"
-                               "Crone.engine.bufferSampleRates[%d]].join(\",\")" % (index, index, index))
-    if len(info.split(",")) == 3:
-        received, frames, rate = (numeric(value, float) for value in info.split(","))
-        trial.update(received=received, frames=frames, rate=rate)
-    reply = rig.device.sc(PCM % (index, index, ",".join(map(str, indexes))), wait=6, until="rig-pcm ")
-    for line in reply.splitlines():
-        if re.fullmatch(r"rig-pcm [-0-9,]+", line):
-            trial["pcm"] = list(map(int, line.split()[1].split(",")))
-    return trial
+    def metadata():
+        raw["engine"] = rig.device.sc_value("[Crone.engine.bufferLoads[%d],Crone.engine.bufferFrames[%d],"
+                                            "Crone.engine.bufferSampleRates[%d]].join(\",\")" % (index, index, index),
+                                            mark="rig-engine-" + token + " ")
+        fields = (raw["engine"] or "").split(",")
+        if len(fields) != 3:
+            raise norns.RigError("expected the engine load count, frame count and rate")
+        values = [float(value) for value in fields]
+        if any(not math.isfinite(value) or value < 0 for value in values):
+            raise norns.RigError("invalid engine load count, frame count or rate")
+        trial.update(zip(("received", "frames", "rate"), values))
+
+    def pcm():
+        indexes = ",".join(map(str, out["source"]["indexes"]))
+        marker = "rig-pcm-" + token + " "
+        raw["pcm"] = rig.device.sc(PCM % (index, index, indexes, marker), wait=6, until=marker)
+        readings = [line[len(marker):] for line in (raw["pcm"] or "").splitlines() if line.startswith(marker)]
+        if len(readings) != 1 or not re.fullmatch(r"-?\d+(,-?\d+){5}", readings[0]):
+            raise norns.RigError("expected one reading of six stereo samples for this offset trial")
+        trial["pcm"] = list(map(int, readings[0].split(",")))
+
+    for name, read in (("reset", reset), ("matron", matron), ("ticker", tick), ("engine", metadata), ("pcm", pcm)):
+        if name == "matron":
+            rig.save_json(SECTION, "file-start-progress", out)  # leave the request token before dispatch
+        observe(name, read)
+        if name in ("matron", "pcm"):
+            rig.save_json(SECTION, "file-start-progress", out)
 
 
 def file_start(rig):
-    out = capacity(rig)
+    out = {"run": rig.this_run()}
     try:
+        out.update(capacity(rig))
         if judge.high_slot_capacity(out)[0] == judge.PASSED and out["lua_seconds"] == 300 and out["server_rate"] == 48000:
             path = norns.home() + "/" + norns.RIG_AUDIO + "/" + SOURCE
             free = rig.device.lua_value("(function() local slot, why = rig.file_start_slot(%s); return slot or why end)()"
                                         % norns.lua_quote(path))
-            if free.isdigit() and 1 <= int(free) <= 8:
+            if isinstance(free, str) and free.isdigit() and 1 <= int(free) <= 8:
                 slot = out["slot"] = int(free)
                 out["path"] = path
+                preflight = out["slot_preflight"] = {}
+                read_slot(rig, slot, preflight)
+                if not empty_engine_slot(preflight):
+                    raise norns.RigError("the selected Lua slot is occupied or busy in the engine")
                 names = ("buf%d.peaks" % slot, "buffers.data", "samples.data")
                 kept = norns.keep_files(rig, [(section1388.DATA, name) for name in names])
                 out["prior_files"] = {name: present for (_, name), present in kept.items()}
+                out["file_transaction"] = kept.record.get("token")
                 try:
-                    out["source"] = json.loads(rig.device.ssh(source_command(path, int(out["server_rate"] * out["lua_seconds"])),
-                                                               timeout=300))
+                    out["source_reply"] = rig.device.ssh(source_command(path, int(out["server_rate"] * out["lua_seconds"])),
+                                                         timeout=300)
+                    source = json.loads(out["source_reply"])
+                    if not isinstance(source, dict):
+                        raise norns.RigError("invalid source reference: %r" % source)
+                    out["source"] = source
                     measure_offsets(rig, out)
                 finally:
                     file_start_cleanup(rig, out, kept)
             else:
-                out["precondition"] = free
+                out["precondition"] = free or "the empty-slot precondition was unread"
     except (Exception, KeyboardInterrupt, SystemExit) as error:
         out["measurement_error"] = "%s: %s" % (type(error).__name__, error)
         if not isinstance(error, Exception):
@@ -265,12 +340,14 @@ def file_start(rig):
     finally:
         rig.save_json(SECTION, "file-start", out)
         rig.verdict("8.6", *judge.file_start(out), evidence="8/file-start.json")
-    return int(bool(out.get("measurement_error")) or any(value != "restored" for value in out.get("cleanup", {}).values()))
+    return int(bool(out.get("measurement_error")) or any(out.get(key, {}).get("errors") for key in ("initial", "moved"))
+               or any(value != "restored" for value in out.get("cleanup", {}).values()))
 
 
 def file_start_cleanup(rig, out, kept):
     """Attempt every restoration even when a different service has stopped."""
     cleanup = out["cleanup"] = {}
+    readbacks = out["recovery_readbacks"] = {}
     stop = None
 
     def failed(step, error):
@@ -295,16 +372,50 @@ def file_start_cleanup(rig, out, kept):
 
     def stop_ticker():
         reply = rig.device.sc(section1388.SC_TICK_OFF, wait=3, until="rig-tick off")
-        if "rig-tick off" not in reply.splitlines():
+        readbacks["ticker"] = reply
+        if "rig-tick off" not in (reply or "").splitlines():
             raise norns.RigError("ticker stop was not acknowledged")
 
     def clear_slot():
-        state = rig.report("rig.finish_file_start(%d, %s)" % (out["slot"], norns.lua_quote(out["path"])), "offset-cleanup")
+        token = uuid.uuid4().hex
+        state = rig.report("rig.finish_file_start(%d, %s, %s, %s)" % (
+            out["slot"], norns.lua_quote(out["path"]), norns.lua_quote(token),
+            "true" if "initial" in out else "false"), "offset-cleanup-" + token)
+        readbacks["matron"] = state
         if state.get("slot") != "empty" or state.get("samples") != "true":
             raise norns.RigError("slot or sample settings still need recovery: %s" % state)
 
-    def restore_file(entry, present):
-        retain = cleanup["slot"] != "restored"
+    def engine_slot():
+        state = readbacks["engine"] = {}
+        read_slot(rig, out["slot"], state)  # independent even if matron never replied
+        baseline = out.get("slot_baseline") if "initial" in out else out.get("slot_preflight")
+        lua = readbacks.get("matron") or {}
+        sent = numeric(lua.get("loads"), int)
+        if not baseline or sent is None or lua.get("cleared") not in ("true", "false"):
+            raise norns.RigError("missing baseline or Lua clear/load receipt")
+        issued = sent - baseline["loads"]
+        cleared = lua["cleared"] == "true"
+        if not 0 <= issued <= sum(key in out for key in ("initial", "moved")) or cleared != (issued > 0):
+            raise norns.RigError("the Lua clear and issued loads do not match this trial")
+        # Each accepted fixture load advances slotChanges once, even while
+        # its frames are still zero. Require the additional clear generation.
+        # A load canceled before being accepted can leave fewer changes; keep
+        # its originals when the distinct clear cannot be proved.
+        expected = (baseline["pid"], baseline["instance"], sent,
+                    baseline["changes"] + issued + int(cleared), sent if cleared else baseline["superseded"])
+        deadline = time.monotonic() + SLOT_SETTLE_S
+        while True:
+            observed = tuple(state[name] for name in ("pid", "instance", "loads", "changes", "superseded"))
+            if observed == expected and empty_engine_slot(state):
+                return
+            if time.monotonic() >= deadline or observed[:2] != expected[:2]:
+                raise norns.RigError("no settled engine confirmation of the fixture loads and clear: %s" % state["raw"])
+            readbacks.setdefault("earlier_engine_reads", []).append(state["raw"])
+            time.sleep(0.1)
+            read_slot(rig, out["slot"], state)
+
+    def restore_file(entry):
+        retain = cleanup["slot"] != "restored" or cleanup["engine slot"] != "restored"
         if retain:
             original = kept.original(entry)
             out.setdefault("retained_originals", []).append(original)
@@ -313,14 +424,15 @@ def file_start_cleanup(rig, out, kept):
     checkpoint()  # preserve the measurement even if the first cleanup stage is interrupted
     attempt("ticker", stop_ticker)
     attempt("slot", clear_slot)
-    for entry, present in kept.items():
-        attempt(entry[1], lambda: restore_file(entry, present))
+    attempt("engine slot", engine_slot)
+    for entry in kept:
+        attempt(entry[1], lambda: restore_file(entry))
     if stop is not None:
         raise stop
 
 
 def measure_offsets(rig, out):
-    slot, path = out["slot"], out["path"]
+    path = out["path"]
     rig.device.sc(section1388.SC_TICK_ON, wait=3, until="rig-tick on")
     rig.device.sc(section1388.SC_TICK_RESET, wait=3, until="rig-tick reset")
     out["stall_s"] = section1388.STALL_S
@@ -332,11 +444,18 @@ def measure_offsets(rig, out):
     rig.device.sc(section1388.SC_TICK_RESET, wait=3, until="rig-tick reset")
     time.sleep(section1388.QUIET_S)
     out["quiet_gap_s"] = section1388.tick_read(rig)
-    indexes = out["source"]["indexes"]
-    # The controls above take time. Recheck immediately before the initial load in its own Lua turn.
-    quoted = norns.lua_quote(path)
-    action = ("if rig.file_start_slot(%s) ~= slot then print('rig-offset {}'); return end; "
-              "load_buffer(slot, %s)") % (quoted, quoted)
-    out["initial"] = offset_trial(rig, slot, action, indexes)
-    if out["initial"].get("pcm") == out["source"]["pcm"]["0"]:
-        out["moved"] = offset_trial(rig, slot, "S.lib.buffers.set_start(slot, %d)" % START_S, indexes)
+    baseline = out["slot_baseline"] = {}
+    read_slot(rig, out["slot"], baseline)
+    if (not empty_engine_slot(baseline) or
+            ("slot_preflight" in out and any(baseline[k] != out["slot_preflight"][k] for k in SLOT_FIELDS))):
+        raise norns.RigError("engine slot changed before the initial load")
+    offset_trial(rig, out, "initial", 0)
+    initial = out["initial"]
+    # A matching PCM measurement alone can belong to an earlier, still loaded slot.
+    if (initial.get("state") == "loaded" and initial["sent"] == initial["before"] + 1
+            and initial.get("received") == initial["sent"] and initial.get("start") == 0
+            and initial.get("frames") == out["lua_seconds"] * out["server_rate"]
+            and initial.get("rate") == out["source"]["rate"]
+            and initial.get("seconds") == initial["frames"] / initial["rate"]
+            and initial.get("pcm") == out["source"]["pcm"]["0"]):
+        offset_trial(rig, out, "moved", START_S)

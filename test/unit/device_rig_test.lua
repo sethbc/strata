@@ -165,6 +165,31 @@ test("device rig: the driver's status line names the tier, the page, the running
   assert_true(line:find("tier=", 1, true) ~= nil and line:find("page=MAIN", 1, true) ~= nil, line)
 end)
 
+test("device rig: the file offset action yields in its clock and returns the requested load (#1532)", function()
+  local context = load_strata()
+  finish_startup(context)
+  local rig = load_driver()
+  local fixture = context.audio_dir .. "s8-offset-96k.wav"
+  local slot = rig.file_start_slot(fixture)
+  local b = rig.state().buffers[slot]
+  local before = b.loads_sent
+  local reports = {}
+  print = function(line) reports[#reports + 1] = tostring(line) end
+  rig.file_offset(slot, fixture, 0, before, "test", 2)
+  assert_equal(b.loads_sent, before + 1)
+  assert_equal(#reports, 0, "a sent command cannot finish a trial")
+  context.clock.run_for(0.03)
+  if b.awaiting_zero then context.polls.fire("bufferState", context.polls.buffer_state_value(slot, b.loads_sent, 0)) end
+  context.polls.fire("bufferState", context.polls.buffer_state_value(slot, b.loads_sent, 150))
+  context.clock.run_for(0.05)
+  assert_true(reports[#reports]:find("rig-offset-test ", 1, true) == 1)
+  assert_true(reports[#reports]:find('"state":"loaded"', 1, true) ~= nil)
+  rig.file_offset(slot, fixture, 75, before, "stale", 2)
+  assert_true(reports[#reports]:find("rig-offset-stale ", 1, true) == 1)
+  assert_true(reports[#reports]:find('"error"', 1, true) ~= nil)
+  assert_equal(b.loads_sent, before + 1, "a changed slot cannot receive the second load")
+end)
+
 test("device rig: a full sample registry cannot lose a file to the file-start step (#1453)", function()
   local context = load_strata()
   finish_startup(context)
