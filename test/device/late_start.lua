@@ -39,7 +39,8 @@ local function sample_from(at)
       local now = util.time()
       result.samples[i] = {i, now, S.lib.playheads.phase(voice),
         S.lib.playheads.finished(voice), S.buffers[slot].seconds}
-      osc.send_crone("/strataRigLateSample", {token, i})
+      -- send_crone's Lua wrapper passes the table in the wrong argument position.
+      osc.send({"127.0.0.1", 57120}, "/strataRigLateSample", {token, i})
     end
     sampler = nil
   end)
