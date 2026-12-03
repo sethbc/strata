@@ -215,6 +215,115 @@ test("a hit behind a long burst waits what the bucket's arithmetic says (#1391)"
   assert_equal(#named(context, "retrigger"), 1, "out at window 16")
 end)
 
+-- Seven already running synth voices, with their settings accepted by an
+-- actual stub-engine command check and a prepared buffer source.
+local function switch_hit_fixture()
+  local context, S, gate = gate_state(true)
+  S.drift_metro:stop()
+  local synth = S.constants.SOURCE_SYNTH
+  for voice = 1, S.constants.NUM_VOICES do
+    params:set("v" .. voice .. "_source", synth)
+    if not S.voices[voice].active then toggle_voice(voice) end
+  end
+  load_buffer(1, h.test_dir .. "/fixtures/factory_tool/audio/tone.wav")
+  context.polls.fire("bufferState", context.polls.buffer_state_value(1, S.buffers[1].loads_sent, 1))
+  assert_equal(S.lib.buffers.status(1), "loaded")
+  context.clock.run_for(3)
+  mid_window(context, S)
+  local state = gate.state()
+  assert_equal(state.waiting, 0)
+  assert_equal(state.due, nil)
+  assert_equal(state.outstanding, nil)
+  assert_equal(gate.repairs(), 0)
+  context.clear_engine_calls()
+  return context, S, gate
+end
+
+local function grain_writes(context, voice, param)
+  local values = {}
+  for _, args in ipairs(named(context, "setGrainParam")) do
+    if args[1] == voice - 1 and args[2] == param then values[#values + 1] = args[3] end
+  end
+  return values
+end
+
+test("a real seven-voice source switch leaves one step hit within four refills (#1527)", function()
+  local context, S, gate = switch_hit_fixture()
+  local burst, refill, window = gate.settings.commands_per_window, gate.settings.refill_per_window,
+    S.constants.ENGINE_GATE.window_seconds
+  local buf = S.constants.SOURCE_SYNTH + 1
+  for voice = 1, S.constants.NUM_VOICES do params:set("v" .. voice .. "_source", buf) end
+  S.lib.engine_sync.retrigger(1, 0.625, "step")
+  for windows = 0, 4 do
+    assert_true(#context.engine_calls <= burst + refill * windows, "the existing gate ceiling holds")
+    if windows < 4 then context.clock.run_for(window) end
+  end
+  assert_equal(#named(context, "retrigger"), 1, "the hit reaches the engine within 80 ms")
+  local hit = context.engine_calls[#context.engine_calls]
+  assert_equal(hit.name, "retrigger", "FIFO puts the hit after all switch work")
+  assert_equal(hit.args[1], 0, "voice 1")
+  assert_equal(hit.args[2], 0.625, "the identified hit")
+  local switches = named(context, "setGrainSource")
+  assert_equal(#switches, S.constants.NUM_VOICES)
+  for voice, args in ipairs(switches) do
+    assert_equal(args[1], voice - 1, "each source in original order")
+    assert_equal(args[2], 1, "slot 1 reached the engine")
+    assert_equal(#grain_writes(context, voice, "grainProb"), 0, "the confirmed inherited value need not be set")
+    assert_equal(#grain_writes(context, voice, "filterFreq"), 1, "the persistent stage is refreshed")
+  end
+  assert_equal(gate.waiting(), 0)
+  context.clock.run_for(1.5)
+  assert_equal(gate.repairs(), 0)
+  assert_equal(#context.lost_engine_calls, 0)
+end)
+
+test("a switch whose prior source is unconfirmed keeps the full sync (#1527)", function()
+  local context, S = switch_hit_fixture()
+  local synth = S.constants.SOURCE_SYNTH
+  context.lose_engine_call("setGrainSource")
+  params:set("v1_source", synth + 1)
+  assert_equal(#grain_writes(context, 1, "grainProb"), 0, "the initial source and setter were confirmed")
+  context.clear_engine_calls()
+  params:set("v1_source", synth)
+  assert_equal(#context.lost_engine_calls, 1, "the prior source never reached the engine")
+  assert_equal(#grain_writes(context, 1, "grainProb"), 1, "the return may keep the existing synth")
+end)
+
+test("a newer queued write blocks reuse of the old confirmed value (#1527)", function()
+  local context, S, gate = switch_hit_fixture()
+  for _ = 1, gate.settings.commands_per_window do engine.setMasterDrift(0.1) end
+  engine.setGrainParam(0, "grainProb", 0.33)
+  assert_equal(gate.waiting(), 1, "the conflicting write has not gone out")
+  params:set("v1_source", S.constants.SOURCE_SYNTH + 1)
+  context.clock.run_for(0.2)
+  local writes = grain_writes(context, 1, "grainProb")
+  assert_equal(#writes, 2, "the source sync restores the stored value")
+  assert_equal(writes[1], 0.33, "the queued write goes first")
+  assert_equal(writes[2], params:get("v1_grain_prob") / 100, "FIFO keeps the latest intended value")
+end)
+
+test("a lost source-sync value still sends, is repaired and can be reused after a clean check (#1527)", function()
+  local context, S, gate = switch_hit_fixture()
+  local synth = S.constants.SOURCE_SYNTH
+  context.lose_engine_call("setGrainParam")
+  params:set("v1_grain_prob", 42)
+  assert_equal(#context.lost_engine_calls, 1, "the new setter was lost")
+  params:set("v1_source", synth + 1)
+  context.clock.run_for(0.3)
+  local writes = grain_writes(context, 1, "grainProb")
+  assert_equal(#writes, 1, "an equal unconfirmed write is still sent")
+  assert_equal(writes[1], 0.42, "the intended value reaches sclang")
+  context.clear_engine_calls()
+  context.clock.run_for(3)
+  assert_equal(gate.repairs(), 1, "the in-band mismatch caused a full repair")
+  assert_equal(#named(context, "voiceOn"), 1, "repair re-gates the active voice")
+  assert_equal(grain_writes(context, 1, "grainProb")[1], 0.42, "the repair sends the whole voice")
+  context.clear_engine_calls()
+  params:set("v1_source", synth)
+  context.clock.run_for(0.3)
+  assert_equal(#grain_writes(context, 1, "grainProb"), 0, "a clean check confirms retained setters again")
+end)
+
 test("an idle gate refills to the burst and never past it (#1391)", function()
   local context, S, gate = gate_state()
   local burst = S.constants.ENGINE_GATE.commands_per_window

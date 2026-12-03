@@ -876,14 +876,24 @@ return function(S)
   -- sends the source itself, and a scene recall): per part, in the parts'
   -- order (synth, grain, crossmod, bend, then each registered record), its
   -- voice-level entries, then its kept ones, then the modulated params
-  -- again. A start sends the same messages in its own order (M.start_voice)
-  function sync_voice_values_to_engine(voice_idx, reason)
+  -- again. An ordinary source sync can reuse confirmed inherited values
+  -- in these built-in parts. The registered hooks and the modulated sends
+  -- still run. A start sends the full state in its own order (M.start_voice).
+  local source_sync_parts = {
+    synth = true, grain = true, grain_controls = true, variation = true,
+    notes = true, scan = true, loops = true, arp = true, crossmod = true, bend = true,
+  }
+
+  function sync_voice_values_to_engine(voice_idx, reason, inherit)
     -- the engine now gets this voice's stored values (LFOs re-apply theirs
     -- on their next step)
     forget_sent_voice_values(voice_idx)
     for _, part in ipairs(S.lib.params_setup.voice_engine_parts(voice_idx, reason)) do
-      for _, entry in ipairs(part.voice_level) do send_part_entry(voice_idx, entry) end
-      for _, entry in ipairs(part.kept) do send_part_entry(voice_idx, entry) end
+      local function send()
+        for _, entry in ipairs(part.voice_level) do send_part_entry(voice_idx, entry) end
+        for _, entry in ipairs(part.kept) do send_part_entry(voice_idx, entry) end
+      end
+      if inherit and source_sync_parts[part.name] then S.lib.engine_gate.source_sync(voice_idx, send) else send() end
     end
     resend_modulated_voice_params(voice_idx)
   end
