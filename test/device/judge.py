@@ -1601,6 +1601,150 @@ def freeze_hold(out):
     return PASSED, what
 
 
+HOLD_SECONDS = 55.0  # 16.1's "for a minute": the frozen span judged (from the stop to just before the release)
+HOLD_LEVEL_DB = 1.0  # a frozen reverb's level trend over a minute (least squares): beyond it, it fades (or grows)
+HOLD_TILT_DB = 1.5  # its tilt's trend over a minute (wavmeasure.TILT_*): beyond it, it brightens or dulls
+TAIL_RATIO = 1.5  # a released tail's seconds to -40 dB within this ratio of an unfrozen tail's at the same size
+LIVE_BACK_S = 3.0  # released with sound playing, back to the live reverb within "about 3 s" (#6)
+LIVE_CLOSE_DB = 6.0  # a window whose bands are within this of the live reverb's (wavmeasure.band_change_db) is it
+SAME_DB = 1.0  # a frozen tail's level or tilt that moves less than this across a change has not changed
+SAME_BAND_DB = 3.0  # nor a band (band_change_db, or 16.2's new sound's band) moving less than this
+DAMP_MOVE_DB = 2.0  # damp at 0.9 and at 0.1 moves a frozen tail's tilt at least this each way from 0.5
+
+
+def missing(out, keys):
+    return [key for key in keys if out.get(key) in (None, {}, [])]
+
+
+def reverb_hold(out):
+    """16.1: the reverb (size 0.8, damp 0.5) frozen on a sound, the sound
+    stopped: over the minute its level and tilt trend under HOLD_LEVEL_DB
+    and HOLD_TILT_DB (an unfrozen tail, the proof, far beyond); no click in
+    the take (the freeze, the hold, the release; a small injected pair
+    found in a frozen tail, the proof); released with nothing playing its
+    tail to -40 dB within TAIL_RATIO of an unfrozen tail's; released with
+    a new sound playing, its bands within LIVE_CLOSE_DB of that sound's
+    live reverb by LIVE_BACK_S (the frozen tail beyond it, the proof);
+    each at shimmer 0 and 1."""
+    shimmers = out.get("shimmers") or {}
+    absent = [s for s in ("0", "1") if not shimmers.get(s)]
+    if absent or not out.get("click_proof"):
+        return NOT_YET, "not measured: %s" % ", ".join(["shimmer %s" % s for s in absent] +
+                                                        ([] if out.get("click_proof") else ["the click proof"]))
+    problems, parts, short = [], [], []
+    proof = out["click_proof"]
+    parts.append("a %g-scale click pair injected over a frozen tail %s" % (
+        proof.get("amplitude", 0), "found 1 s apart" if proof.get("pair") else "not found"))
+    if not proof.get("pair"):
+        problems.append("the click measure is blind: the injected pair was not found")
+    for key in ("0", "1"):
+        trial, label = shimmers[key], "shimmer %s" % key
+        hold, control, live = trial.get("hold") or {}, trial.get("control") or {}, trial.get("live") or {}
+        lacking = missing(trial, ("hold", "control", "live")) + [k for k in ("release_tail_s", "clicks")
+                                                                 if trial.get(k) is None]
+        lacking += [] if control.get("tail_s") is not None else ["the unfrozen tail"]
+        if lacking or hold.get("seconds", 0) < HOLD_SECONDS:
+            short.append("%s: %s" % (label, "lacks " + ", ".join(lacking) if lacking else
+                                     "held %.0f s of the %.0f judged" % (hold.get("seconds", 0), HOLD_SECONDS)))
+            continue
+        chold = control.get("hold") or {}
+        parts.append("%s: %.0f s frozen, level %+.2f dB and tilt %+.2f dB a minute (unfrozen tail: %+.0f and %+.0f); "
+                     "%d click%s; released tail %.2f s to -40 dB (unfrozen %.2f s); back to the live reverb in %s" % (
+                         label, hold["seconds"], hold["level_per_min"], hold["tilt_per_min"],
+                         chold.get("level_per_min", 0), chold.get("tilt_per_min", 0), trial["clicks"],
+                         "" if trial["clicks"] == 1 else "s", trial["release_tail_s"], control.get("tail_s", 0),
+                         "%.2f s" % live["back_s"] if live.get("back_s") is not None else "never"))
+        if abs(hold["level_per_min"]) > HOLD_LEVEL_DB:
+            problems.append("%s: the frozen tail fades (or grows)" % label)
+        if abs(hold["tilt_per_min"]) > HOLD_TILT_DB:
+            problems.append("%s: the frozen tail brightens or dulls" % label)
+        if abs(chold.get("level_per_min", 0)) <= HOLD_LEVEL_DB:
+            problems.append("%s: the hold measure is blind: the unfrozen tail did not fade" % label)
+        if trial["clicks"] or live.get("clicks"):
+            problems.append("%s: a click at the freeze, in the hold or at a release" % label)
+        tail_s, normal = trial["release_tail_s"], control.get("tail_s") or 0
+        if trial.get("release_cut") or not normal or not (normal / TAIL_RATIO <= tail_s <= normal * TAIL_RATIO):
+            problems.append("%s: released with nothing playing, not a normal tail" % label)
+        if live.get("frozen_distance_db") is None:
+            short.append("%s: the new sound's entry not found at the release, so its return to the live reverb "
+                         "was not read" % label)
+            continue
+        if live.get("back_s") is None or live["back_s"] > LIVE_BACK_S:
+            problems.append("%s: released with sound playing, not back to the live reverb within %g s" % (
+                label, LIVE_BACK_S))
+        if live["frozen_distance_db"] <= LIVE_CLOSE_DB:
+            problems.append("%s: the live measure is blind: the frozen tail read as the live reverb" % label)
+    if unfiled(out.get("faults")):
+        problems.append("unfiled console faults")
+    what = "; ".join(parts) + "; " + faults_text(out.get("faults"))
+    if problems:
+        return FAILED, "; ".join(problems) + ". " + what
+    if short:
+        return NOT_YET, "not yet: " + "; ".join(short) + ". " + what
+    return PASSED, what
+
+
+def reverb_moves(out):
+    """16.2, frozen: a size turned changes neither level nor tilt beyond
+    SAME_DB (unfrozen, the same turn does: the proof) and takes effect at
+    the release with no click (a shorter tail than at 0.8); FX's size row
+    shows `held` frozen and not unfrozen; damp 0.9 and 0.1 move the tilt
+    DAMP_MOVE_DB each way and back at 0.5 it is as before (SAME_DB);
+    shimmer 1 moves no band beyond SAME_BAND_DB (unfrozen it does); a new
+    sound's band rises less than SAME_BAND_DB (released, it rises)."""
+    absent = missing(out, ("size", "held", "damp", "shimmer", "new_sound"))
+    if absent:
+        return NOT_YET, "not measured: " + ", ".join(absent)
+    problems, parts = [], []
+    size = out["size"]
+    frozen, control = size["frozen_change"], size["control_change"]
+    parts.append("size 0.8 to 0.3 frozen: level %+.2f dB, tilt %+.2f dB (unfrozen: %+.2f, %+.2f); released: tail "
+                 "%.2f s to -40 dB (%.2f s at 0.8), %d click%s" % (
+                     frozen["level_db"], frozen["tilt_db"], control["level_db"], control["tilt_db"],
+                     size["release_tail_s"], size["tail_at_size_s"], size["clicks"], "" if size["clicks"] == 1 else "s"))
+    if abs(frozen["level_db"]) > SAME_DB or abs(frozen["tilt_db"]) > SAME_DB:
+        problems.append("the size turned while frozen changed the tail")
+    if abs(control["level_db"]) <= SAME_DB and abs(control["tilt_db"]) <= SAME_DB:
+        problems.append("the size measure is blind: the unfrozen reverb did not change")
+    if size["release_tail_s"] >= size["tail_at_size_s"]:
+        problems.append("the size turned while frozen did not take effect at the release")
+    if size["clicks"]:
+        problems.append("a click at the release after the size turn")
+    held = out["held"]
+    parts.append("FX's size row %s frozen, %s unfrozen" % ("shows held" if held.get("frozen") else "lacks held",
+                                                           "shows held" if held.get("unfrozen") else "lacks held"))
+    if not held.get("frozen"):
+        problems.append("FX's size row does not show held while frozen")
+    if held.get("unfrozen"):
+        problems.append("the held check is blind: held shown unfrozen")
+    tilt, level = out["damp"]["tilt"], out["damp"]["level"]
+    parts.append("damp frozen: tilt %.2f dB at 0.5, %.2f at 0.9, %.2f at 0.1, %.2f back at 0.5 (level %+.2f dB)" % (
+        tilt["0.5"], tilt["0.9"], tilt["0.1"], tilt["back"], level["back"] - level["0.5"]))
+    if tilt["0.9"] > tilt["0.5"] - DAMP_MOVE_DB or tilt["0.1"] < tilt["0.5"] + DAMP_MOVE_DB:
+        problems.append("damp did not darken and brighten the frozen tail")
+    if abs(tilt["back"] - tilt["0.5"]) > SAME_DB or abs(level["back"] - level["0.5"]) > SAME_DB:
+        problems.append("back at its damp, the frozen tail is not as before")
+    shimmer = out["shimmer"]
+    parts.append("shimmer 1 frozen: level %+.2f dB, bands %.2f dB (unfrozen: bands %.2f dB)" % (
+        shimmer["frozen_change"]["level_db"], shimmer["frozen_change"]["band_db"], shimmer["control_change"]["band_db"]))
+    if abs(shimmer["frozen_change"]["level_db"]) > SAME_DB or shimmer["frozen_change"]["band_db"] > SAME_BAND_DB:
+        problems.append("shimmer added to the frozen tail")
+    if shimmer["control_change"]["band_db"] <= SAME_BAND_DB:
+        problems.append("the shimmer measure is blind: shimmer did not change the unfrozen reverb")
+    new = out["new_sound"]
+    parts.append("a new sound's band frozen %+.2f dB (released: %+.2f dB)" % (new["frozen_rise_db"], new["live_rise_db"]))
+    if new["frozen_rise_db"] > SAME_BAND_DB:
+        problems.append("the new sound was heard in the frozen tail")
+    if new["live_rise_db"] <= SAME_BAND_DB:
+        problems.append("the new sound measure is blind: released, its band did not rise")
+    if unfiled(out.get("faults")):
+        problems.append("unfiled console faults")
+    what = "; ".join(parts) + "; " + faults_text(out.get("faults"))
+    if problems:
+        return FAILED, "; ".join(problems) + ". " + what
+    return PASSED, what
+
+
 LOOP_INSIDE, LOOP_ONSETS = 0.95, 20  # the share of grains that must begin on the region's tone, of at least this many
 
 

@@ -424,11 +424,16 @@ import trace1391  # noqa: E402
 
 STEPS.update({"socket_trace": trace1391.socket_trace})
 
+import section16  # noqa: E402
+
+STEPS.update({"reverb_hold": section16.reverb_hold, "reverb_moves": section16.reverb_moves})
+
 
 # The steps that load a set or switch sources (#1391): run with the in-band
 # counts on, so a FAILED verdict says whether commands were lost in it
 COUNTED = frozenset(("first_run", "tour_stop", "each_set", "cm3", "halo", "preset_reload", "late_load_start",
-                     "late_take", "freeze_hold", "loop_region", "variation", "filter_sends"))
+                     "late_take", "freeze_hold", "loop_region", "variation", "filter_sends", "reverb_hold",
+                     "reverb_moves"))
 
 
 # The steps that measure sound: run with the scene tour and the patterns
@@ -438,7 +443,7 @@ COUNTED = frozenset(("first_run", "tour_stop", "each_set", "cm3", "halo", "prese
 # LEAVE_PLAYING: it plays a set its own way, reloads the script or measures
 # no sound. A new step must be in one of the two (a test checks)
 QUIET = frozenset(("pitch_44k", "karplus_level", "type_costs", "late_load_start", "late_take", "freeze_hold",
-                   "loop_region", "variation", "filter_sends"))
+                   "loop_region", "variation", "filter_sends", "reverb_hold", "reverb_moves"))
 LEAVE_PLAYING = frozenset(("proof", "rejudge_soak", "take_save", "long_save", "restored", "save_latency",
                            "first_run", "each_set", "judge_each_set", "tour_stop", "cm3", "halo", "preset_reload",
                            "drops_by_event", "load_xruns", "lost_replies", "recorder_cost", "proof3", "proof6",

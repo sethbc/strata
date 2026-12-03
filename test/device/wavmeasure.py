@@ -650,6 +650,105 @@ def tail(samples, rate, end_s, window_ms=10.0, reference_ms=100.0):
             "cut": reached is not None and reached * size / rate <= 0.02}
 
 
+TILT_LOW, TILT_HIGH = (100.0, 1000.0), (1000.0, 8000.0)  # a span's tilt: the high band's level less the low's
+SPAN_FRAMES = 11  # a span's spectrum averaged over this many frames spread across it (a frozen reverb's modes beat)
+BAND_SPAN_DB = 30.0  # band_change_db reads the third-octave bands within this of either span's loudest
+
+
+def span_figures(samples, rate, start_s, end_s, extra=None, size=4096):
+    """One span's level (dB RMS), tilt (dB, TILT_HIGH less TILT_LOW: the
+    sound's brightness) and third-octave band levels; `extra`: one more
+    (low, high) band, its level (bands_of's dB) as `extra_db`."""
+    start, end = int(start_s * rate), min(len(samples), int(end_s * rate))
+    part = samples[start:end]
+    level = db(math.sqrt(sum(x * x for x in part) / max(1, len(part))))
+    spectrum = averaged_spectrum(samples, rate, start, end, size, frames=SPAN_FRAMES)
+    bands = [TILT_LOW, TILT_HIGH] + ([tuple(extra)] if extra else [])
+    levels = bands_of(spectrum, rate, bands, size)
+    out = {"level_db": level, "tilt_db": levels[1] - levels[0],
+           "bands_db": bands_of(spectrum, rate, THIRD_OCTAVES, size)}
+    if extra:
+        out["extra_db"] = levels[2]
+    return out
+
+
+def band_change_db(first, second, span_db=BAND_SPAN_DB, keep_level=False):
+    """The largest change of a third-octave band between two span_figures
+    (within span_db of either's loudest), the level change taken out
+    unless keep_level."""
+    shift = 0.0 if keep_level else second["level_db"] - first["level_db"]
+    loud = max(max(first["bands_db"]), max(second["bands_db"]))
+    changes = [abs((b - a) - shift) for a, b in zip(first["bands_db"], second["bands_db"]) if max(a, b) >= loud - span_db]
+    return max(changes) if changes else 0.0
+
+
+def slope_per_minute(values, step_s):
+    """The least-squares slope of values taken every step_s, in units a minute."""
+    n = len(values)
+    if n < 2:
+        return 0.0
+    mean_t, mean_v = (n - 1) / 2.0, sum(values) / n
+    num = sum((i - mean_t) * (v - mean_v) for i, v in enumerate(values))
+    den = sum((i - mean_t) ** 2 for i in range(n))
+    return num / den / step_s * 60.0
+
+
+def hold_trend(samples, rate, window_s=2.0):
+    """A hold's trend: each window's level and tilt (span_figures) and
+    their least-squares slopes a minute (fading; brightening or dulling)
+    and ranges."""
+    step = int(window_s * rate)
+    figures = [span_figures(samples, rate, i / rate, (i + step) / rate)
+               for i in range(0, len(samples) - step + 1, step)]
+    levels, tilts = [f["level_db"] for f in figures], [f["tilt_db"] for f in figures]
+    if not figures:
+        return {"windows": 0, "seconds": 0.0}
+    return {"windows": len(figures), "seconds": len(figures) * window_s,
+            "level_per_min": slope_per_minute(levels, window_s), "tilt_per_min": slope_per_minute(tilts, window_s),
+            "level_range_db": max(levels) - min(levels), "tilt_range_db": max(tilts) - min(tilts)}
+
+
+FALL_DB = 3.0  # a release's fall: the level stays this far under the held level from there on
+FALL_WINDOW_MS = 50.0
+
+
+def fall_start(samples, rate, fall_db=FALL_DB, window_ms=FALL_WINDOW_MS):
+    """Where a held sound's last fall begins (s): the first window from
+    which every later one is fall_db under the median level of the
+    windows before it; None when the file ends without such a fall."""
+    levels, size = window_levels(samples, rate, window_ms)
+    index = len(levels) - 1
+    while index > 0:
+        before = sorted(levels[:index])
+        if levels[index] >= before[len(before) // 2] - fall_db:
+            break
+        index -= 1
+    index += 1
+    if index >= len(levels) - 1 or index <= 1:
+        return None
+    return index * size / rate
+
+
+RISE_DB = 10.0  # a band's rise: it stays this far over its median before from there on
+RISE_WINDOW_MS = 100.0
+
+
+def band_rise(samples, rate, band, rise_db=RISE_DB, window_ms=RISE_WINDOW_MS):
+    """Where a band (low, high Hz) rises and stays risen (s): the first
+    window from which every later one stands rise_db over the median of
+    the windows before; None without such a rise."""
+    size = int(rate * window_ms / 1000)
+    fft_size = 1 << max(10, (size - 1).bit_length())
+    levels = [bands_of(power_spectrum(samples, start, fft_size), rate, [band], fft_size)[0]
+              for start in range(0, len(samples) - size + 1, size)]
+    for index in range(1, len(levels)):
+        before = sorted(levels[:index])
+        median = before[len(before) // 2]
+        if all(level >= median + rise_db for level in levels[index:]):
+            return index * size / rate if index < len(levels) - 1 else None
+    return None
+
+
 LATE_PORT_FRAMES = 256  # jack_rec can join a port a period (128 frames) or two after the first
 
 
