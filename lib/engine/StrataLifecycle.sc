@@ -308,6 +308,7 @@
             confirm = { arg node, what;
                 if ((what == \n_go) or: { what == \n_end }) {
                     unconfirmed.removeAt(node);
+                    this.unjudgedStarts.removeAt(node);
                     node.removeDependant(confirm);
                     judge !? { judge.stop; judge = nil };
                 };
@@ -318,27 +319,78 @@
     }
 
     // A start still unconfirmed at its timer (watchStart) is judged on the
-    // server's word alone (#1420): one tree query of the engine's nodes
-    // (engineNodeIDs, bounded by serverReply). A start the tree holds ran,
-    // and only its /n_go was lost (sclang's full socket drops replies too,
-    // #1391): it is confirmed as its /n_go would have it (startConfirmed).
-    // A start the tree lacks never ran (its /s_new failed: no room in the
-    // real-time pool, a missing def) or has ended: every record forgets it
-    // now, out of synths under any key first, so its onFree starts nothing
-    // again, then endFailedStart (freed quietly, out of the NodeWatcher, its
-    // onFree run: the voice's releasing, fading and cutting sets,
-    // ringReaders, grainSlots and inputReaders, or its note slot). The voice
-    // is then without that synth until its next voiceOn, which starts what
-    // it is missing (gateVoice). No answer at all (the query given up, with
-    // serverReply's one line) keeps the start: silence frees nothing
+    // server's word alone (#1420): a tree of the engine's nodes taken after
+    // the judgment asked (engineTree). A start the tree holds ran, and only
+    // its /n_go was lost (sclang's full socket drops replies too, #1391): it
+    // is confirmed as its /n_go would have it (startConfirmed). A start the
+    // tree lacks never ran (its /s_new failed: no room in the real-time
+    // pool, a missing def) or has ended: judgeStart forgets it. No answer at
+    // all (the query given up, with serverReply's one line, or the waiting
+    // room full) judges nothing: the start is kept unjudged (keepUnjudged)
+    // and judged by the next query that answers (#1420's review: a give-up
+    // that confirmed it kept a start that really failed for good)
     startJudged { arg synth;
-        var ids;
+        var tree;
         if (this.pastStop or: { this.unconfirmedStarts[synth].isNil }) { ^this };
-        ids = this.engineNodeIDs;
+        tree = this.engineTree;
         if (this.pastStop or: { this.unconfirmedStarts[synth].isNil }) { ^this };
-        if (ids.isNil or: { ids.includes(synth.nodeID) }) { ^this.startConfirmed(synth) };
+        if (tree[\ids].isNil) { ^this.keepUnjudged(synth, tree[\query]) };
+        this.judgeStart(synth, tree[\ids]);
+    }
+
+    // A start judged on a tree (ids) taken after it: confirmed if the tree
+    // holds it; else every record forgets it now, out of synths under any
+    // key first, so its onFree starts nothing again, then endFailedStart
+    // (freed quietly, out of the NodeWatcher, its onFree run: the voice's
+    // releasing, fading and cutting sets, ringReaders, grainSlots and
+    // inputReaders, or its note slot). The voice is then without that synth
+    // until its next voiceOn, which starts what it is missing (gateVoice)
+    judgeStart { arg synth, ids;
+        if (ids.includes(synth.nodeID)) { ^this.startConfirmed(synth) };
         synths.keys.asArray.do({ arg key; if (synths[key] === synth) { synths.removeAt(key) } });
         this.endFailedStart(synth);
+    }
+
+    // The starts no tree answered for (#1420's review): synth -> the number
+    // of the query that gave up (or was under way when the waiting room was
+    // full). Out of unconfirmedStarts, kept in every record, judged by the
+    // first answered query that began after that one (rejudgeStarts): the
+    // next start's judgment, or a check from Lua (checkCommands:
+    // rejudgeOnCheck); an /n_go or /n_end that comes meanwhile confirms it
+    // as ever (watchStart). No timer: a server that never answers again
+    // keeps them until the engine's free
+    unjudgedStarts {
+        var voices = areaState[\voices];
+        if (voices[\unjudged].isNil) { voices[\unjudged] = IdentityDictionary.new };
+        ^voices[\unjudged]
+    }
+
+    keepUnjudged { arg synth, query;
+        this.unconfirmedStarts.removeAt(synth);
+        this.unjudgedStarts[synth] = query;
+    }
+
+    // The unjudged starts a query's tree (ids) may judge: those kept before
+    // query began (their number below its)
+    rejudgeStarts { arg ids, query;
+        var unjudged = this.unjudgedStarts;
+        unjudged.keys.asArray.do({ arg synth;
+            if (this.pastStop.not and: { unjudged[synth].notNil } and: { unjudged[synth] < query }) {
+                unjudged.removeAt(synth);
+                this.judgeStart(synth, ids);
+            };
+        });
+    }
+
+    // A check from Lua (checkCommands) judges the unjudged starts again: a
+    // query of its own when none is under way or gathering (one under way
+    // judges those kept before it began, and a query that answers is
+    // followed by one for those kept while it ran: treeAnswered)
+    rejudgeOnCheck {
+        var tree;
+        if (this.pastStop or: { this.unjudgedStarts.isEmpty }) { ^this };
+        tree = this.treeState;
+        if (tree[\running].not and: { tree[\gathering].isNil }) { this.runTreeQuery([]) };
     }
 
     // What NodeWatcher does at a synth's /n_go, for one whose /n_go was
@@ -406,8 +458,16 @@
     askTree { arg waiter;
         var tree = this.treeState;
         case
-        { tree[\gathering].notNil } { tree[\gathering].add(waiter) }
-        { tree[\running] } { tree[\next].add(waiter) }
+        { tree[\gathering].notNil } {
+            if (tree[\gathering].size < this.treeWaiterRoom) { tree[\gathering].add(waiter) } {
+                waiter.value(nil, tree[\queries]);
+            };
+        }
+        { tree[\running] } {
+            if (tree[\next].size < this.treeWaiterRoom) { tree[\next].add(waiter) } {
+                waiter.value(nil, tree[\queries]);
+            };
+        }
         {
             tree[\gathering] = List.new(this.treeWaiterRoom).add(waiter);
             SystemClock.sched(this.treeGatherSeconds, { this.areaCall(\beginTreeQuery); nil });
@@ -453,19 +513,35 @@
             });
     }
 
-    // A query's answer (ids, nil without one) to its waiters; then the
-    // next query, for the judgments that asked meanwhile
+    // A query's answer (ids, nil without one) to its waiters, and to the
+    // unjudged starts kept before it began (rejudgeStarts); then the next
+    // query, for the judgments that asked meanwhile, or, after an answer,
+    // one for the starts kept unjudged while this one ran (the waiting room
+    // full): bounded, since a query that gets no answer is followed by none
     treeAnswered { arg waiters, ids, query;
         var tree = this.treeState, next = tree[\next];
         tree[\running] = false;
         tree[\next] = List.new(this.treeWaiterRoom);
+        if (ids.notNil) { this.rejudgeStarts(ids, query) };
         waiters.do({ arg each; each.value(ids, query) });
-        if (next.notEmpty) { this.runTreeQuery(next) };
+        if (this.pastStop) { ^this };
+        case
+        { next.notEmpty } { this.runTreeQuery(next) }
+        { ids.notNil and: { this.unjudgedStarts.values.includes(query) } } { this.runTreeQuery([]) };
     }
 
-    // Room for the judgments waiting for the next query: every voice's three
-    // synths and every note slot's
-    treeWaiterRoom { ^(numVoices * 3) + (numVoices * 8) }
+    // Room for the judgments gathering for a query or waiting for the next
+    // one (each list): the starts that can be unconfirmed at once, a judgment
+    // waiting only for a start still unconfirmed. A voice's own synths: its
+    // three live (or releasing), one fading and one cutting set (at most
+    // three voice and three grain synths in all with the live ones, lifecycle
+    // Stopping), so 7; its ring writer, 1; its seven extra note slots, a
+    // live and a cutting synth each, 14: 22 a voice, 154 for seven. A switch
+    // storm within one query's wait can start more (each switch's starts
+    // replace the last's): a judgment past the room is answered at once with
+    // no tree (kept unjudged, judged by the next answered query), so the
+    // lists never grow past it
+    treeWaiterRoom { ^numVoices * (7 + 1 + 14) }
 
     // The node ids of a /g_queryTree.reply without controls: the root's id
     // and child count precede the depth-first records, each an id and a

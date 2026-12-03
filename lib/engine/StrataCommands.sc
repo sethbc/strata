@@ -147,6 +147,8 @@
         state[\lastDiff] = diff;
         state[\answer] = (((number % (this.commandCheckNumbers + 1)) << (count + numBuffers)) | (slots << count) | differ).asFloat;
         state[\poll] !? { arg poll; poll.update(state[\answer]) };
+        // the starts a judgment gave up on are judged again (#1420's review)
+        this.rejudgeOnCheck;
     }
 
     // Whether the engine's voice runs otherwise than Lua holds (#1420).

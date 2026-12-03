@@ -191,10 +191,11 @@ var checkOwnSynths = { arg target, voice, running, source;
 // (the own note and three extra slots), sent without a yield, so no /n_end
 // or /n_go is handled meanwhile and the sets move by the commands' rows
 // alone; checkOwnSynths after every command. But for one thing: a start the
-// server has not confirmed within startConfirmWait counts as failed at the
-// voice's next voiceOn or cut (forgetFailedStarts), and with no yield no
-// /n_go comes in, so a walk that ran longer than that would forget the
-// starts it made itself. So it syncs with the server (a yield: the /n_go
+// server has not confirmed within startConfirmWait is judged then, by its
+// own timer, against the server's tree (startJudged), and with no yield no
+// /n_go comes in, so a walk that ran longer than that would have its own
+// starts judged under it (before #1420 forgotten as failed at the voice's
+// next voiceOn or cut). So it syncs with the server (a yield: the /n_go
 // and /n_end so far are handled) once half of startConfirmWait has passed
 // since the walk began or last synced. The walk keeps its own record of
 // what its commands made of each voice (the model: running or stopped, its
@@ -704,6 +705,23 @@ var checkLostStartReplies = { arg voice, before;
         (made: made, states: states, trees: trees, lines: lost.value[\count] - lostBefore, line: lost.value[\line], running: engine.voiceRunning(voice))
     };
     var keptAll = { arg result; result[\states].every({ arg each; each == [true, true, false] }) and: { result[\running] } };
+    // The starts a judgment gave up on, kept unjudged (#1420's review):
+    // engine.unjudgedStarts, an empty one before the engine has it
+    var unjudged = { engine.tryPerform(\unjudgedStarts) ?? { IdentityDictionary.new } };
+    // A check from Lua, as the gate sends it, with the engine's own counts
+    // (so no count differs) and Lua's running voices as the engine has
+    // them; areaState[\commands] is put back
+    var luaCheck = {
+        var state = engine.areaState[\commands], count = engine.numVoices + 2, modulus = engine.commandCountModulus;
+        var found = (baseline: state[\baseline].copy, lastNumber: state[\lastNumber], lastDiff: state[\lastDiff].copy, answer: state[\answer]);
+        var taken = engine.commandsTaken, runs = 0, counts, loads;
+        engine.numVoices.do({ arg each; if (engine.voiceRunning(each)) { runs = runs | (1 << (count + each)) } });
+        counts = Array.fill(count, { arg bucket; (taken[bucket] + state[\baseline][bucket]) % modulus });
+        loads = engine.bufferLoads.collect({ arg each; each % modulus });
+        engine.checkCommands([\checkCommands, 1, 0, runs] ++ counts ++ loads);
+        state[\baseline] = found[\baseline]; state[\lastNumber] = found[\lastNumber];
+        state[\lastDiff] = found[\lastDiff]; state[\answer] = found[\answer];
+    };
     // A judgment's tree reply held back by the server (#1420's review):
     // scsynth takes a /g_queryTree's snapshot when the query arrives but
     // sends the reply as a sequenced command (SendReplyCmd, SC_MiscCmds.cpp
@@ -784,9 +802,42 @@ var checkLostStartReplies = { arg voice, before;
                 .format(result[\states], result[\trees], result[\lines], result[\running]));
         result = trial.(\all);
         check.(keptAll.(result) and: { result[\trees][0] >= 2 } and: { result[\lines] == 1 }
-            and: { result[\line].beginsWith("strata: a start's judgment: no /g_queryTree.reply from the server") },
-            "lifecycle: ... and with every tree reply lost, the judgment gives up at its bound and keeps the start, with one line (#1420; each %, tree replies withheld and passed %, give-ups % (%), running %)"
-                .format(result[\states], result[\trees], result[\lines], result[\line], result[\running]));
+            and: { result[\line].beginsWith("strata: a start's judgment: no /g_queryTree.reply from the server") }
+            and: { result[\made].every({ arg synth; unjudged.value[synth].notNil }) },
+            "lifecycle: ... and with every tree reply lost, the judgment gives up at its bound and keeps the start unjudged, with one line (#1420; each %, unjudged %, tree replies withheld and passed %, give-ups % (%), running %)"
+                .format(result[\states], result[\made].collect({ arg synth; unjudged.value[synth].notNil }), result[\trees], result[\lines], result[\line], result[\running]));
+        luaCheck.value;
+        check.(h.waitFor({ unjudged.value.isEmpty }, 2) and: { result[\made].every({ arg synth; engine.synths.values.includes(synth) and: { onServer.(synth) } }) },
+            "lifecycle: ... and a check from Lua judges them again on a tree taken after it: kept (#1420's review; still unjudged %)"
+                .format(unjudged.value.size));
+        // a start that really failed while every tree reply was lost stays
+        // unjudged, holding its records, until a check from Lua judges it
+        result = trial.(\all, [\strataGrainRing]);
+        check.((result[\states][0] == [true, true, false]) and: { result[\states][1] == [true, false, false] }
+            and: { result[\made].every({ arg synth; unjudged.value[synth].notNil }) },
+            "lifecycle: a start that really failed with every tree reply lost is kept unjudged, never confirmed (#1420's review; voice synth %, grain synth % as [held, on the server, unconfirmed], unjudged %)"
+                .format(result[\states][0], result[\states][1], result[\made].collect({ arg synth; unjudged.value[synth].notNil })));
+        luaCheck.value;
+        check.(h.waitFor({ unjudged.value.isEmpty }, 2) and: { engine.synths.values.includes(result[\made][0]) }
+            and: { engine.synths.values.includes(result[\made][1]).not } and: { engine.ringReaders[result[\made][1]].isNil },
+            "lifecycle: ... and the next check from Lua forgets it on a tree taken after it, the voice synth beside it kept (#1420's review; still unjudged %, voice synth held %, grain synth held %, a ring reader %)"
+                .format(unjudged.value.size, engine.synths.values.includes(result[\made][0]),
+                    engine.synths.values.includes(result[\made][1]), engine.ringReaders[result[\made][1]].notNil));
+        command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0);  // what the failed start left out
+        // the waiting room is bounded (#1420's review): a judgment that
+        // finds it full while a query runs is answered at once with no tree
+        // (kept unjudged, judged by a later query)
+        engine.tryPerform(\treeState) !? { arg tree;
+            var answered, room = engine.treeWaiterRoom, wasRunning = tree[\running], wasNext = tree[\next];
+            tree[\running] = true;
+            tree[\next] = List.new(room);
+            room.do({ engine.askTree({}) });
+            engine.askTree({ arg ids, query; answered = [ids, query] });
+            check.((tree[\next].size == room) and: { answered == [nil, tree[\queries]] },
+                "lifecycle: a judgment past the waiting room's % is answered at once with no tree, the room never grown (#1420's review; waiting %, answered %)"
+                    .format(room, tree[\next].size, answered));
+            tree[\running] = wasRunning; tree[\next] = wasNext;
+        };
         result = trial.(\none, [\strataGrainRing]);
         check.((result[\states][0] == [true, true, false]) and: { result[\states][1] == [false, false, false] }
             and: { result[\lines] == 0 } and: { engine.ringReaders[result[\made][1]].isNil },

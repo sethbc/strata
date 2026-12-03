@@ -10,8 +10,10 @@
 # engine's at the start, per slot 1-8 (the engine takes Lua's on a
 # difference, so a later step's offset is still from the start). buckets and
 # slots: the answer's two masks (bit 0 the first). The mask carries Lua's
-# running voices in bits 9 to 15 (#1420): the readers stop every voice
-# first, so a running bit is a voice whose running state differs. The answer is
+# running voices in bits 9 to 15 (#1420): both readers stop every voice
+# first (the engine check's structure area by voiceOff, the Lua test by
+# toggle_voice), so a running bit is a voice whose running state differs.
+# The answer is
 # number % (check_numbers + 1) * 2^17 + slots * 2^9 + buckets.
 1 0 0 | 0 0 0 0 0 0 0 0 0 | 0 0 0 0 0 0 0 0 | 0 0
 # Lua sent one more to voice 3 than the engine took: voice 3 differs
