@@ -1415,7 +1415,7 @@ test("swept across the crossing on every apply, the morph switches at most once 
   assert_true(messages <= 4 * start_size + 3 * voices, "at most 4 starts and 3 stops' messages: " .. messages)
   local budget = S.constants.ENGINE_BUDGET
   assert_true(messages / 2 < budget.messages_per_window / budget.window_seconds,
-    "under the budget's 1500 a second: " .. messages / 2)
+    "under the budget's " .. budget.messages_per_window / budget.window_seconds .. " a second: " .. messages / 2)
 end)
 
 -- 3.8 (package 0d): a voice's type among the corners. A, B resonator (rq 0.2

@@ -527,7 +527,7 @@ test("a 0.5 s transition between scenes differing everywhere holds to the send b
   local gate, budget = S.constants.ENGINE_GATE, S.constants.ENGINE_BUDGET
   local seconds = 0.5
   local result = measure_transition(context, S, seconds, seconds / 2)
-  -- the continuous sends never pass the budget's 30 a window, so the gate
+  -- the continuous sends never pass the budget's 27 a window, so the gate
   -- never holds the hits' share
   assert_true(result.most_waiting <= gate.hit_room,
     "the gate holds less than the hits' share at once: " .. result.most_waiting .. " (before: 3028)")

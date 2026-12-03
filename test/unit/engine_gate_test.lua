@@ -134,9 +134,12 @@ test("the gate's allowance: a burst of 100 at once, then 40 a window, 2000 a sec
   assert_equal(gate.refill_per_window, 40, "the refill a window")
   assert_equal(gate.refill_per_window / gate.window_seconds, 2000, "2000 a second")
   assert_true(gate.refill_per_window / gate.window_seconds < 2200, "below the slowest service rate measured")
-  assert_equal(gate.refill_per_window - S.constants.ENGINE_BUDGET.messages_per_window, gate.refill_hit_room,
-    "the sustained room past the budget's sends")
-  assert_equal(gate.refill_hit_room, 10, "10 a window for hits, sustained")
+  assert_equal(gate.refill_per_window - S.constants.ENGINE_BUDGET.messages_per_window, gate.hit_reserve,
+    "the hits' reserve: the refill past the continuous sends' budget (X22)")
+  assert_equal(gate.hit_reserve, 13, "13 a window for hits, sustained")
+  -- a step of 40 commands every thirty-second at 120 BPM (3.125 windows)
+  -- finds the allowance at its burst: the reserve refills it between steps
+  assert_true(gate.hit_reserve * (60 / 120 / 8) / gate.window_seconds >= 40, "the reserve refills a 40-command step between thirty-seconds")
   -- the notes' figures, from the constants
   local function read(path)
     local file = assert(io.open(path, "r"))
@@ -147,12 +150,12 @@ test("the gate's allowance: a burst of 100 at once, then 40 a window, 2000 a sec
   local notes = read("docs/notes/lua/engine-gate.md")
   for _, figure in ipairs({"`refill_per_window` (" .. gate.refill_per_window .. ")",
       (gate.commands_per_window + gate.refill_per_window) .. " datagrams",
-      "`refill_hit_room` (" .. gate.refill_hit_room .. ")",
+      "`hit_reserve` (" .. gate.hit_reserve .. ")",
       "about " .. math.floor(gate.queue_warning / gate.refill_per_window * gate.window_seconds * 1000 + 0.5) .. " ms late"}) do
     assert_true(notes:find(figure, 1, true) ~= nil, "engine-gate.md states: " .. figure)
   end
-  assert_true(read("docs/notes/lua/engine-sync.md"):find("`refill_hit_room` (" .. gate.refill_hit_room .. ")", 1, true) ~= nil,
-    "engine-sync.md states the sustained room")
+  assert_true(read("docs/notes/lua/engine-sync.md"):find("`hit_reserve` (" .. gate.hit_reserve .. ")", 1, true) ~= nil,
+    "engine-sync.md states the hits' reserve")
 end)
 
 test("a burst of 100 goes in one window, and 700 never pass the burst and the refill by any window's end (#1391)", function()
@@ -749,19 +752,23 @@ end)
 -- #1391's re-review: the window's arithmetic the notes state (engine-gate.md,
 -- engine-sync.md, the ENGINE_GATE comment in constants.lua), from the
 -- constants, and each place's figures, so neither can drift from the other
-test("a window's worst, from the constants: a step's 39 hits and the arpeggiator's 63 lists against the gate's 100 (#1391)", function()
+test("a window's worst, from the constants: a step's 39 hits and the continuous sends' 54 against the gate's 100 (#1391, X22)", function()
   local _, S = gate_state(false)
   local C = S.constants
   local hits = C.NUM_VOICES + C.NOTE_POOL.max + S.lib.notes.NOTES.sends_per_step
-  local lists = C.NUM_VOICES * (S.lib.arp.ARP.max_steps + 1)
+  local list = S.lib.arp.ARP.max_steps + 1
+  -- a continuous sender may borrow the next window's budget, so one window
+  -- holds at most twice the budget of continuous sends (X22)
+  local continuous = 2 * C.ENGINE_BUDGET.messages_per_window
   local room = C.ENGINE_GATE.hit_room
-  assert_equal(room, C.ENGINE_GATE.commands_per_window - C.ENGINE_BUDGET.messages_per_window,
-    "hit_room is what the budget leaves of the gate's window")
+  assert_equal(room, C.ENGINE_GATE.commands_per_window - continuous,
+    "hit_room is what the continuous sends leave of the gate's window")
   assert_equal(hits, 39, "a step's hits: seven retrigger, the pool's noteOn, the flush's noteExpression")
-  assert_equal(lists, 63, "the arpeggiator's lists at one LFO step, all seven voices")
-  assert_equal(room - hits, 31, "the room a step's hits leave for hand edits")
+  assert_equal(continuous, 54, "the continuous sends' most in one window")
+  assert_equal(math.floor(continuous / list), 6, "the arpeggiator's lists at one LFO step: six voices', the seventh's at the next")
+  assert_equal(room - hits, 7, "the room a step's hits leave for hand edits")
   assert_equal(C.ENGINE_GATE.commands_per_window, 100, "the gate's window")
-  assert_equal(hits + lists - C.ENGINE_GATE.commands_per_window, 2, "both in one window: 2 wait one window")
+  assert_true(hits + continuous <= C.ENGINE_GATE.commands_per_window, "both in one window: nothing waits")
   local function read(path)
     local file = assert(io.open(path, "r"))
     local text = file:read("*a")
@@ -770,15 +777,13 @@ test("a window's worst, from the constants: a step's 39 hits and the arpeggiator
   end
   for _, path in ipairs({"docs/notes/lua/engine-gate.md", "docs/notes/lua/engine-sync.md"}) do
     local text = read(path)
-    for _, figure in ipairs({"at most " .. hits, "up to " .. lists, (hits + lists) .. " against the gate's "
-        .. C.ENGINE_GATE.commands_per_window, (hits + lists - C.ENGINE_GATE.commands_per_window) .. " commands wait one window",
-        "keeps " .. (room - hits) .. " of the " .. room}) do
+    for _, figure in ipairs({"at most " .. hits, (hits + continuous) .. " against the gate's "
+        .. C.ENGINE_GATE.commands_per_window, "keeps " .. (room - hits) .. " of the " .. room}) do
       assert_true(text:find(figure, 1, true) ~= nil, path .. " states: " .. figure)
     end
   end
   local constants = read("lib/constants.lua")
-  for _, figure in ipairs({"noteExpression: " .. hits, "(up to\n  -- " .. lists, (hits + lists) .. ", so "
-      .. (hits + lists - C.ENGINE_GATE.commands_per_window) .. "\n  -- wait"}) do
+  for _, figure in ipairs({"noteExpression: " .. hits, "40 - 13"}) do
     assert_true(constants:find(figure, 1, true) ~= nil, "constants.lua states: " .. figure)
   end
 end)
@@ -1283,6 +1288,182 @@ test("the gate's buckets, modulus and check are the engine's commands area's (#1
     if spec.command_buckets[name] == "voice" then
       assert_equal(h.signatures[name]:sub(1, 1), "i", name .. " carries its voice first, a whole number")
     end
+  end
+end)
+
+-------------------------------------------------------------------------------
+-- Hits under continuous load (#1391's review, X22): every continuous send
+-- (the budget's deferrable values, the notes' flush, the arpeggiator's
+-- lists) shares what the refill leaves after the hits' reserve, so the
+-- bucket stays full and a step's hits go at once however long the load
+-- lasts. Each case runs the gate at its own window with every voice
+-- running, a step's hits (retrigger, each marked by its velocity) every
+-- interval from 0.3 s, and measures when each step's last hit reaches the
+-- wire; before, the queue grew for as long as the load lasted
+-------------------------------------------------------------------------------
+
+local LOAD = {tick = 0.002, lfo_hz = 48, marker = 0}
+
+local function load_state(differing)
+  local context = load_strata({paced_engine = true}); finish_startup(context)
+  context.clock.run_for(1)
+  context.engine_answers_checks = true
+  local S = local_value("S")
+  S.drift_metro:stop()
+  for v = 1, S.constants.NUM_VOICES do if not S.voices[v].active then toggle_voice(v) end end
+  context.clock.run_for(1)
+  if differing then
+    capture_scene(1)
+    math.randomseed(7)
+    for _, p in ipairs(params.params) do
+      if p.t == params.tCONTROL and p.id and p.id:match("^v%d_") then params:set_raw(p.id, math.random()) end
+    end
+    capture_scene(2)
+    recall_scene(1, 0)
+    context.clock.run_for(3)
+  end
+  return context, S
+end
+
+-- LFO-like traffic: per_tick deferrable values a 48 Hz tick, and with mpe
+-- that many held notes (extra notes, the pool at its most) whose expression
+-- moves every tick, sent by the notes' own flush at the LFO step
+local function load_background(S, per_tick, mpe)
+  local ids, held = {}, {}
+  for v = 1, S.constants.NUM_VOICES do
+    for _, key in ipairs({"grain_size", "grain_density", "grain_pitch", "amp", "filter_freq", "pan"}) do
+      if params.lookup["v" .. v .. "_" .. key] then ids[#ids + 1] = "v" .. v .. "_" .. key end
+    end
+  end
+  if mpe then
+    local notes = S.lib.notes
+    notes.set_pool(S.constants.NOTE_POOL.max)
+    for k = 1, mpe do
+      local voice = (k - 1) % S.constants.NUM_VOICES + 1
+      local key = 100 + k
+      notes.play(voice, {owner = "midi", key = key, pitch = 48 + k, velocity = 0.5, extra_only = true, set_own = function() end})
+      held[#held + 1] = {voice = voice, slot = notes.find(voice, "midi", key)}
+    end
+  end
+  local next_tick, phase = 0, 0
+  return function(t)
+    while t >= next_tick do
+      next_tick = next_tick + 1 / LOAD.lfo_hz
+      phase = phase + 0.05
+      for index, note in ipairs(held) do
+        if note.slot then S.lib.notes.set_expression(note.voice, note.slot, {bend = 1 + 0.1 * math.sin(phase + index)}) end
+      end
+      S.lib.engine_sync.deferrable(function()
+        for index, id in ipairs(ids) do
+          if index > per_tick then break end
+          local p = params:lookup_param(id)
+          local raw = 0.5 + 0.4 * math.sin(phase + index)
+          send_param_to_engine(id, p.controlspec and p.controlspec:map(raw) or raw)
+        end
+      end)
+    end
+  end
+end
+
+-- Run for seconds with background(t) every tick and a step of size hits
+-- every interval from 0.3 s: {most (the slowest step's last hit, ms),
+-- steps, waiting (the most the gate held at once), busy (the longest the
+-- gate's queue stayed non-empty, ms: the gate's check waits for an empty
+-- queue, engine_gate.lua's loop)}
+local function run_load(context, S, background, size, interval, seconds, on_start)
+  local sent_at, lasts, most, steps, waiting = {}, {}, 0, 0, 0
+  local busy, busy_since = 0, nil
+  local scan_from = #context.engine_calls + 1
+  local t, next_step = 0, 0.3
+  if on_start then on_start() end
+  while t < seconds do
+    if background then background(t) end
+    if t >= next_step then
+      next_step = next_step + interval
+      local last
+      for k = 1, size do
+        LOAD.marker = LOAD.marker + 1
+        last = LOAD.marker / 1e7
+        sent_at[last] = t
+        engine.retrigger((k - 1) % S.constants.NUM_VOICES, last)
+      end
+      lasts[last] = true
+    end
+    context.clock.run_for(LOAD.tick); t = t + LOAD.tick
+    waiting = math.max(waiting, S.lib.engine_gate.waiting())
+    if S.lib.engine_gate.waiting() > 0 then
+      busy_since = busy_since or t - LOAD.tick
+      busy = math.max(busy, (t - busy_since) * 1000)
+    else
+      busy_since = nil
+    end
+    for index = scan_from, #context.engine_calls do
+      local call = context.engine_calls[index]
+      if call.name == "retrigger" and lasts[call.args[2]] then
+        most = math.max(most, (t - sent_at[call.args[2]]) * 1000)
+        steps = steps + 1
+        lasts[call.args[2]] = nil
+      end
+    end
+    scan_from = #context.engine_calls + 1
+  end
+  return {most = most, steps = steps, waiting = waiting, busy = busy}
+end
+
+-- One window and a tick past main's 2 ms: a hit at once
+local function assert_on_time(S, result, label, before)
+  local bound = S.constants.ENGINE_GATE.window_seconds * 1000 + 2
+  assert_true(result.most <= bound + 1e-6, string.format("%s: a step's last hit within %d ms: %.1f ms (%s)",
+    label, bound, result.most, before))
+  assert_true(result.waiting <= S.constants.ENGINE_GATE.refill_per_window,
+    label .. ": the gate's queue stays within a window's refill: " .. result.waiting)
+  assert_true(result.busy <= bound + 1e-6, string.format(
+    "%s: the gate's queue empties within a window, so its check never waits longer: non-empty %.1f ms at most", label, result.busy))
+  assert_true(result.steps >= 10, label .. ": steps measured: " .. result.steps)
+end
+
+test("a 2 s transition with 8-note MPE and LFOs: 40-hit steps at sixteenths go at once (X22)", function()
+  local context, S = load_state(true)
+  local background = load_background(S, 12, 8)
+  local result = run_load(context, S, background, 40, 0.125, 3, function() recall_scene(2, 2) end)
+  assert_on_time(S, result, "transition + MPE 8 + LFOs", "before: 228 ms")
+  cleanup()
+end)
+
+test("a 2 s transition with 16-note MPE and LFOs: seven-hit steps go at once (X22)", function()
+  local context, S = load_state(true)
+  local background = load_background(S, 12, 16)
+  local result = run_load(context, S, background, 7, 0.125, 3, function() recall_scene(2, 2) end)
+  assert_on_time(S, result, "transition + MPE 16 + LFOs", "before: 368 ms")
+  cleanup()
+end)
+
+test("the budget saturated alone: 40-hit steps at thirty-seconds go at once, and the queue never grows (X22)", function()
+  local context, S = load_state(false)
+  local background = load_background(S, 42)
+  local result = run_load(context, S, background, 40, 0.0625, 3)
+  assert_on_time(S, result, "budget saturated", "before: 158 ms and growing")
+  cleanup()
+end)
+
+test("the plain loads keep their hits at once: LFOs alone, a morph sweep, a transition without MPE (X22)", function()
+  for _, size in ipairs({7, 40}) do
+    local context, S = load_state(false)
+    assert_on_time(S, run_load(context, S, load_background(S, 12), size, 0.125, 2), "LFOs, " .. size .. " hits", "main: 2 ms")
+    cleanup()
+    context, S = load_state(true)
+    local x, direction = 0, 1
+    local morph = function()
+      x = x + direction * 0.004
+      if x >= 1 then x, direction = 1, -1 elseif x <= 0 then x, direction = 0, 1 end
+      params:set("morph", x)
+    end
+    assert_on_time(S, run_load(context, S, morph, size, 0.125, 2), "morph sweep, " .. size .. " hits", "main: 2 ms")
+    cleanup()
+    context, S = load_state(true)
+    assert_on_time(S, run_load(context, S, nil, size, 0.125, 3, function() recall_scene(2, 2) end),
+      "transition, " .. size .. " hits", "main: 2 ms")
+    cleanup()
   end
 end)
 

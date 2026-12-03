@@ -356,13 +356,20 @@ return {
   NUM_GESTURES = 4,       -- Gesture recorders (lib/gestures.lua)
   SCENE_BANK_SIZE = 8,    -- Scene slots a bank shows
   SCENE_NAME_MAX = 12,    -- Characters in a scene name
-  -- The deferrable sends' budget (lib/engine_sync.lua): at most
-  -- messages_per_window sends per window_seconds; a deferrable send past it
-  -- waits for the next window. Since #1391 its window is the engine gate's
-  -- (ENGINE_GATE.window_seconds), so one window's deferrable sends (an LFO
-  -- tick, a flush) never pass 30 of the gate's 100: ENGINE_GATE.hit_room
-  -- are left for what goes at once. 1500 a second, as 150 a 0.1 s was
-  ENGINE_BUDGET = {messages_per_window = 30, window_seconds = 0.02},
+  -- The continuous sends' budget (lib/engine_sync.lua): at most
+  -- messages_per_window a window_seconds window (the engine gate's), the
+  -- deferrable sends and the continuous senders that never wait (the notes'
+  -- flush, the arpeggiator's lists at an LFO step: continuous_room) together;
+  -- a deferrable send past it waits for the next window, a continuous one
+  -- sends what the room holds (this window's budget and the next one's, the
+  -- excess carried) and the rest go at a later step with their newest
+  -- values. X22: the gate's refill less the hits' reserve
+  -- (ENGINE_GATE.refill_per_window - ENGINE_GATE.hit_reserve, 40 - 13), so
+  -- however long the continuous load lasts the gate's allowance climbs back
+  -- by the reserve every window and stays at its burst between steps
+  -- (docs/notes/lua/engine-gate.md, The send budget and the gate). 1350 a
+  -- second
+  ENGINE_BUDGET = {messages_per_window = 27, window_seconds = 0.02},
   -- #1391: the engine gate (lib/engine_gate.lua). At most
   -- commands_per_window engine commands go out per window_seconds (the
   -- rest wait, in order: the one value the device rig varies); a check of
@@ -377,13 +384,12 @@ return {
   -- two the buffers module sends again until answered: a lost one costs
   -- nothing), every other command in the global one: the engine's
   -- commandBuckets lists the same (a docs test)
-  -- hit_room: the commands a gate window keeps past the budget's
-  -- (commands_per_window - ENGINE_BUDGET.messages_per_window, engine_sync_test):
-  -- a step's hits (seven retriggers, the whole note pool's 16 noteOn, the
-  -- notes flush's 16 noteExpression: 39) with room for hand edits. The
-  -- arpeggiator's lists count in the budget's window but never wait (up to
-  -- 63 at one LFO step): with a step's hits in the same window, 102, so 2
-  -- wait one window (docs/notes/lua/engine-gate.md)
+  -- hit_room: the commands a gate window keeps past the continuous sends'
+  -- most in one window (commands_per_window - 2 x
+  -- ENGINE_BUDGET.messages_per_window: a continuous sender may borrow the
+  -- next window's budget, engine_sync_test): a step's hits (seven
+  -- retriggers, the whole note pool's 16 noteOn, the notes flush's 16
+  -- noteExpression: 39) with room for hand edits
   -- window_tolerance: a window is floor(time / window_seconds +
   -- window_tolerance), the gate's and the budget's alike, so a clock that
   -- wakes at a window's start (a float hair before it) is in it
@@ -393,11 +399,15 @@ return {
   -- device (a tenth below the slowest), where the fixed 100 a window passed
   -- 5000 a second. While sclang serves at least the refill, the socket
   -- never holds more than the burst and a window's refill (140 datagrams
-  -- and the server's few replies) against its 210. refill_hit_room: what
-  -- the refill keeps past the budget's sends a window, sustained
-  -- (refill_per_window - ENGINE_BUDGET.messages_per_window)
-  ENGINE_GATE = {window_seconds = 0.02, commands_per_window = 100, refill_per_window = 40, refill_hit_room = 10,
-    hit_room = 70, window_tolerance = 1e-6, checks = true, check_seconds = 1, reply_seconds = 0.5,
+  -- and the server's few replies) against its 210. hit_reserve (X22): the
+  -- refill a window only hits may use (refill_per_window -
+  -- ENGINE_BUDGET.messages_per_window): with every continuous send within
+  -- the budget the allowance climbs back by it every window, so a step of
+  -- 40 commands (seven voices' retrigger and four locks each, 35, and the
+  -- gate's few) every thirty-second at 120 BPM (3.125 windows) finds it at
+  -- the burst: 40 / 3.125 = 12.8, so 13
+  ENGINE_GATE = {window_seconds = 0.02, commands_per_window = 100, refill_per_window = 40, hit_reserve = 13,
+    hit_room = 46, window_tolerance = 1e-6, checks = true, check_seconds = 1, reply_seconds = 0.5,
     check_retries = 2, repairs_per_check = 2, give_up = 3, count_modulus = 2 ^ 24,
     -- a check's number runs 1..check_numbers (the engine's
     -- commandCheckNumbers, a docs test): it fits the answer's float32
