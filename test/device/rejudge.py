@@ -12,11 +12,31 @@ older file's. NOT_REJUDGED names each verdict a step writes that no saved
 file can give again, and why (a test holds every verdict to one of the
 three)."""
 import glob
+import hashlib
+import json
 import os
 import re
 
 import judge
 import section8_timing
+
+
+# These four raw records and their reference files predate run IDs. A
+# content fingerprint survives a copy or JSON reformatting. A missing new
+# field in another file is never evidence that it was one of these runs.
+LEGACY_PROXY_DIGESTS = {
+    "7.2": "0bd70858a4d015817c8da64e4f83ac22be6a30cb5dbd2214cd52bf62bf05adc1",
+    "7.3": "b949614991c05ad35e9691527e29fd330d850e492af519c8cad28ecd31bcb388",
+    "7.4": "f38b31d23111e8ad01ceba3f466fc8fabe63d38a1bb964000ddc9a7fbee00639",
+    "17.10": "c175c9dab945748d66ecb62c376965ad2fb4106e65c829c2b508ef878541b53c",
+    "idle": "7fd3a69bb5bb2494df8f1d353ae747dce3ebffb1d062ddf6abf0ec33f6f04f01",
+    "sweep": "8c43224fe09d08d43735941a2989c919e5f9602bd7695545241d91ba37fbb611",
+}
+
+
+def legacy_proxy(key, record):
+    encoded = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest() == LEGACY_PROXY_DIGESTS.get(key)
 
 
 def background(rig):
@@ -25,10 +45,10 @@ def background(rig):
     voices (xruns/xr-sweep.json), when measured."""
     out = {}
     idle = rig.read_json(os.path.join("xruns", "xr600.json"), None)
-    if idle and "600_stopped" in idle:
+    if legacy_proxy("idle", idle):
         out["background"] = {"xruns": idle["600_stopped"], "window_s": idle.get("window_s", 30), "mhz": 600}
     sweep = rig.read_json(os.path.join("xruns", "xr-sweep.json"), None)
-    if sweep:
+    if legacy_proxy("sweep", sweep):
         out["sweep"] = sweep.get("sweep")
     return out
 
@@ -37,8 +57,12 @@ def cm3(item, name):
     def run(rig, out):
         if "idle_control" in out:
             return judge.cm3_load(out, item)
-        verdict, what = judge.cm3_load(dict(out, **background(rig)), item)
-        return verdict, what + " Legacy record: the historical comparison was separate from this run."
+        if legacy_proxy(item, out):
+            reference = background(rig)
+            if "background" in reference:
+                verdict, what = judge.cm3_load(dict(out, **reference), item)
+                return verdict, what + " Legacy record: the historical comparison was separate from this run."
+        return judge.cm3_load(dict(out, idle_control=None), item)
     return item, "7/%s.json" % name, run
 
 
@@ -221,7 +245,7 @@ def rejudge(rig, only=None):
         if not rests_on(rig, item, evidence):
             rig.log("rejudge %s: its verdict rests on other evidence than %s: left as it is" % (item, evidence))
             continue
-        if item not in ("7.2", "7.3", "7.4", "17.10") or "idle_control" not in out:
+        if item not in ("7.2", "7.3", "7.4", "17.10") or legacy_proxy(item, out):
             say_missing(rig, [item])
         verdict, what = run(rig, out)
         before = rig.read_json("verdicts.json", {}).get(item) or {}

@@ -10,14 +10,17 @@ back. See docs/notes/test-harness/device-rig.md (Technique 6).
 import json
 import os
 import re
+import subprocess
 import time
 
+import consoles
 import judge
 import late
 import norns
 import section3
 import section1391
 import startup
+import wavmeasure
 
 SECTION = "7"
 LIMIT_KHZ = startup.CM3_PROXY_KHZ
@@ -40,6 +43,48 @@ SWITCHES = ('rig.switches = clock.run(function() local sources = {1, 2, 10, 12} 
             'params:set("v" .. voice .. "_source", sources[(k // %d) %% 4 + 1]) clock.sleep(%s) end '
             'for voice = 1, %d do params:set("v" .. voice .. "_source", 1) end print("rig: switches done") end)'
             % (VOICES, VOICES, SWITCH_INTERVAL_S, VOICES))
+
+# Observe the applied engine state during the unchanged Lua switch clock.
+# The requested ten rounds plus the return to synth fit in eleven samples
+# per voice; a twelfth distinct state is enough to disqualify the run.
+SOURCE_WATCH = r"""(
+~rigSourceWatch.tryPerform(\stop);
+~rigSourceHistory = Array.fill(7, { List.new(12) });
+~rigSourceWatch = Routine({
+    var previous = Main.elapsedTime;
+    loop {
+        var e = Crone.engine, now = Main.elapsedTime;
+        ~rigSourceHistory.do { arg history, v;
+            var source = e.grainSource[v], size = e.grainControls[v][\grainSize];
+            if ((history.size < 12) and: { history.isEmpty or: {
+                (history.last[0] != source) or: { history.last[1] != size }
+            } }) { history.add([source, size, (previous * 1000).floor.asInteger, (now * 1000).ceil.asInteger]) };
+        };
+        previous = now;
+        0.05.wait
+    }
+}).play(SystemClock);
+"rig-source-watch-on".postln;
+)"""
+SOURCE_READ = r"""(
+~rigSourceHistory.do { arg history, v;
+    ("rig-source-row " ++ (v+1) ++ " " ++ history.collect({ arg entry; entry.join(":") }).join(",")).postln;
+};
+"rig-source-history-end".postln;
+)"""
+SOURCE_OFF = '~rigSourceWatch.tryPerform(\\stop); ~rigSourceWatch = nil; ~rigSourceHistory = nil; "rig-source-off".postln;'
+
+
+def source_changes(text):
+    changes = {}
+    for voice, history in re.findall(r"^rig-source-row (\d+) (.*)$", text, re.M):
+        try:
+            changes[voice] = [[int(source), float(size), int(lower), int(upper)] for source, size, lower, upper in
+                              (entry.split(":") for entry in history.strip().split(","))]
+        except ValueError:
+            changes[voice] = []
+    return changes
+
 
 
 def tier_running(status, tier, seconds):
@@ -118,16 +163,23 @@ def window(rig, seconds=WINDOW_S):
 
 # Live voices and their outstanding release and cut tails; persistent
 # stages, ring writers and effects remain part of Strata's idle load.
-VOICE_NODES = ("{ var e = Crone.engine; (0..(e.numVoices - 1)).sum { arg v; "
+VOICE_NODES = ("{ var e = Crone.engine; var primary = (0..(e.numVoices - 1)).sum { arg v; "
                "e.synths[e.voiceKey(v)].notNil.binaryValue + e.synths[e.grainKey(v)].notNil.binaryValue "
-               "+ e.releasingSynths[v].size + e.fadingSynths[v].size + e.cuttingSynths[v].size } }.value")
+               "+ e.releasingSynths[v].size + e.fadingSynths[v].size + e.cuttingSynths[v].size }; "
+               "[primary, e.recordSynths.count(_.notNil), e.heldNoteCount, e.cuttingNoteRecords.size].join(\",\") }.value")
 
 
 def idle_state(rig):
-    state = rig.status()
-    state.update(rig.scene())
-    state["core_limits_khz"] = [limit for _, limit in startup.parse_cpus(rig.device.ssh(startup.CPU_LISTING))]
-    state["server_voice_nodes"] = rig.device.sc_value(VOICE_NODES)
+    state = {}
+    try:
+        state.update(rig.status())
+        state.update(rig.scene())
+        state["core_limits_khz"] = [limit for _, limit in startup.parse_cpus(rig.device.ssh(startup.CPU_LISTING))]
+        values = [int(value) for value in rig.device.sc_value(VOICE_NODES).split(",")]
+        if len(values) == 4:
+            state.update(zip(("server_voice_nodes", "record_nodes", "held_notes", "cutting_notes"), values))
+    except (norns.RigError, ValueError) as error:
+        state["read_error"] = str(error)
     return state
 
 
@@ -138,7 +190,8 @@ def idle_control(rig):
     try:
         deadline = time.monotonic() + 60
         before = idle_state(rig)
-        while before["server_voice_nodes"] != "0" and time.monotonic() < deadline:
+        while (before.get("server_voice_nodes", 0) or before.get("held_notes", 0)
+               or before.get("cutting_notes", 0)) and time.monotonic() < deadline:
             time.sleep(0.5)
             before = idle_state(rig)
         control = {"before": before}
@@ -162,16 +215,17 @@ def listen(rig, name):
 def voices_alone(rig, name):
     """Each voice alone (the other six muted) for 2.5 s: its level, and
     the voices silent alone."""
-    silent, levels = [], {}
+    silent, levels, channels = [], {}, {}
     for voice in range(1, VOICES + 1):
         rig.report('rig.mute_all(true); params:set("v%d_mute", 0); rig.status()' % voice, "status")
         time.sleep(0.5)
-        _, summary = rig.record(ALONE_S, "%s-v%d" % (name, voice), SECTION)
+        _, summary = rig.record(ALONE_S, "%s-v%d" % (name, voice), SECTION, keep=True)
         levels[voice] = [c["rms_db"] for c in summary["channels"]]
+        channels[voice] = [{key: c[key] for key in ("peak_db", "rms_db")} for c in summary["channels"]]
         if all(c["silent"] for c in summary["channels"]):
             silent.append(voice)
     rig.report("rig.mute_all(false); rig.status()", "status")
-    return silent, levels
+    return silent, levels, channels
 
 
 def measure(rig, item, name, alone=False):
@@ -183,7 +237,7 @@ def measure(rig, item, name, alone=False):
     out.update(window(rig))
     out["listen"] = listen(rig, name)
     if alone:
-        out["voices_silent"], out["voice_db"] = voices_alone(rig, name)
+        out["voices_silent"], out["voice_db"], out["solo_channels"] = voices_alone(rig, name)
     out["probe"] = rig.probe_engine(SECTION)
     return out
 
@@ -275,11 +329,17 @@ def cm3(rig):
     sizes = rig.device.lua_value('(function() local t = {} for v = 1, %d do '
                                  't[v] = params:get_raw("v" .. v .. "_grain_size") end '
                                  'return table.concat(t, ",") end)()' % VOICES)
-    reply = rig.device.lua(SWITCHES, wait=20, until="rig: switches done")
-    switched = "rig: switches done" in reply
-    time.sleep(3)
+    try:
+        rig.device.sc(SOURCE_WATCH, wait=3, until="rig-source-watch-on")
+        reply = rig.device.lua(SWITCHES, wait=20, until="rig: switches done")
+        switched = "rig: switches done" in reply
+        time.sleep(3)
+        history = source_changes(rig.device.sc(SOURCE_READ, wait=3, until="rig-source-history-end"))
+    finally:
+        rig.device.sc(SOURCE_OFF, wait=3, until="rig-source-off")
     out = measure(rig, "7.3", "max-size-switches", alone=True)
     out["switches_done"] = switched
+    out["source_changes"] = history
     out["grain_size_raw"] = [float(value) for value in sizes.split(",")]
     finish(rig, "7.3", "max-size-switches", out, control)
     # 7.4
@@ -306,7 +366,34 @@ def halo_state(rig):
     state = rig.scene()
     reply = rig.device.sc(section1391.SC_VOICES, wait=3, until="rig-voices-sc")
     state["engine_voices"] = section1391.parse_voices(reply, "rig-voices-sc")
+    reply = rig.device.sc_value(r"(1..2).collect { arg v; var g = Crone.engine.grainControls[v]; "
+                                r'[g[\grainSize], g[\grainDensity]].join(":") }.join(",")')
+    try:
+        state["reader_grains"] = [[float(x) for x in row.split(":")] for row in reply.split(",")]
+    except ValueError:
+        state["reader_grains"] = None
     return state
+
+
+def growing_recording(rig, handle, timeout=10):
+    """Two reads of the new recorder's file with actual growth between.
+    A recording of this name is unique to this invocation."""
+    deadline = time.monotonic() + timeout
+    previous = 0
+    while time.monotonic() < deadline:
+        text = rig.device.ssh("stat -c %s -- " + handle["remote"] + " 2>/dev/null || true").strip()
+        size = int(text) if text.isdigit() else 0
+        if 0 < previous < size:
+            return [previous, size]
+        previous = size
+        time.sleep(0.1)
+
+
+def listen_frames(channels, rate, span):
+    section = wavmeasure.analyze([c[span[0]:span[1]] for c in channels], rate)["channels"]
+    return {"silent": [c["silent"] for c in section], "dropouts_measurable": [c["dropouts_measurable"] for c in section],
+            "dropouts": [len(c["dropouts"]) for c in section],
+            "zero_runs": [len(c["zero_runs"]) for c in section], "rms_db": [c["rms_db"] for c in section]}
 
 
 def halo(rig):
@@ -319,16 +406,45 @@ def halo(rig):
         raise norns.RigError("the 600 MHz limit did not hold")
     rig.listen(SECTION)
     out = {"load_s": section17.load_set(rig, "mirror")}
-    control = idle_control(rig)  # the loaded set's effects also run in the stopped reference
-    scene = rig.report("recall_scene(1, 0); rig.scene()", "scene")
-    out["scene"] = scene.get("name")
-    time.sleep(3)
-    status = rig.status()
-    out.update({"tier": status.get("tier"), "slot_seconds": status.get("slot_seconds"), "cpu_limited": cpus_limited(rig)})
-    out["halo_before"] = halo_state(rig)
-    out.update(window(rig, 60))
-    out["listen"] = listen(rig, "halo")
-    out["halo_after"] = halo_state(rig)
+    # The same JACK recorder runs in the idle control and throughout the
+    # workload. Reset its launch/connection xruns before either window.
+    launched = time.monotonic()
+    handle = rig.record_start(150, "halo-minute-%d" % time.time_ns())
+    capture = {"wav": handle["name"] + ".wav"}
+    try:
+        capture["ready_bytes"] = growing_recording(rig, handle)
+        capture["ready_s"] = time.monotonic() - launched
+        time.sleep(consoles.RECORDER_EDGE_S)
+        control = idle_control(rig)
+        scene = rig.report("recall_scene(1, 0); rig.scene()", "scene")
+        out["scene"] = scene.get("name")
+        time.sleep(3)
+        status = rig.status()
+        out.update({"tier": status.get("tier"), "slot_seconds": status.get("slot_seconds"),
+                    "cpu_limited": cpus_limited(rig)})
+        out["halo_before"] = halo_state(rig)
+        begin = time.monotonic() - launched
+        out.update(window(rig, 60))
+        capture["cpu_s"] = [begin, time.monotonic() - launched]
+        capture["end_bytes"] = growing_recording(rig, handle)
+        out["halo_after"] = halo_state(rig)
+    finally:
+        try:
+            path, _ = rig.record_finish(handle, SECTION, keep=True, analyze=False)
+        except (OSError, norns.RigError, subprocess.TimeoutExpired) as error:
+            path = None
+            capture["error"] = str(error)
+    out["audio_capture"] = capture
+    if path:
+        try:
+            rate, channels = wavmeasure.read_wav(path)
+            capture.update(rate=rate, frames=[len(c) for c in channels], file_bytes=os.path.getsize(path))
+            spans = judge.halo_audio_bounds(capture)
+            if spans:
+                out["listen"] = listen_frames(channels, rate, spans[0])
+                out["inner_listen"] = listen_frames(channels, rate, spans[1])
+        except (OSError, ValueError) as error:
+            capture["error"] = str(error)
     out["probe"] = rig.probe_engine(SECTION)
     finish(rig, "17.10", "halo", out, control)
     return 0

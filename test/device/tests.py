@@ -2802,7 +2802,7 @@ class Technique6(unittest.TestCase):
 
         idle = {"tier": "standard", "slot_seconds": "16", "running": "0000000",
                 "tour": "false", "patterns": "false", "fading": "false",
-                "core_limits_khz": [600000] * 4, "server_voice_nodes": "0"}
+                "core_limits_khz": [600000] * 4, "server_voice_nodes": 0, "record_nodes": 0, "held_notes": 0, "cutting_notes": 0}
         control = {"before": idle, "after": idle, "window_s": 30, "xruns": 0}
         workload = dict(self.proxy_out(), xruns=3, window_s=20, idle_control=control)
         run = rejudge.cm3("7.2", "seven-synths")[2]
@@ -2820,8 +2820,8 @@ class Technique6(unittest.TestCase):
         legacy = dict(workload)
         del legacy["idle_control"]
         verdict, reason = run(OlderRun(), legacy)
-        self.assertEqual(verdict, judge.PROXY)
-        self.assertIn("historical", reason)
+        self.assertEqual(verdict, judge.NOT_YET)
+        self.assertIn("idle control", reason)
 
     def test_section_7_fails_under_the_proxy_against_its_idle_background_with_the_sweep(self):
         background = {"xruns": 2, "window_s": 30, "mhz": 600}
@@ -2835,9 +2835,47 @@ class Technique6(unittest.TestCase):
         self.assertEqual(judge.cm3_load(dict(out, xruns=4), "7.2")[0], "PROXY")
         self.assertEqual(judge.cm3_load(dict(out, xruns=6), "7.2")[0], "FAILED")
 
+    def applied_switches(self):
+        sources = (0, 1, 9, 11, 0, 1, 9, 11, 0, 1, 0)
+        changes = {}
+        for voice in range(1, 8):
+            entries = []
+            for r, src in enumerate(sources):
+                tick = r * 1050 + ((voice - 1) * 150 if r not in (0, 10) else 0)
+                entries.append([src, 0.5, tick, tick + 50])
+            changes[str(voice)] = entries
+        return {"source_changes": changes,
+                "solo_channels": {str(v): [{"rms_db": -20, "peak_db": -10},
+                                            {"rms_db": -21, "peak_db": -11}] for v in range(1, 8)}}
+
+    def test_7_3_batched_engine_changes_cannot_qualify_as_the_fast_stagger(self):
+        good = dict(self.proxy_out(), switches_done=True, grain_size_raw=[1] * 7,
+                    voice_db={str(v): [-20, -21] for v in range(1, 8)}, **self.applied_switches())
+        for batched in (True, False):
+            rows = {}
+            for v in range(1, 8):
+                entries = []
+                for i, source in enumerate((0, 1, 9, 11, 0, 1, 9, 11, 0, 1, 0)):
+                    offset = 0 if batched or i in (0, 10) else (v - 1) * 150
+                    tick = i * 1050 + offset
+                    entries.append([source, 0.5, tick, tick + 50])
+                rows[str(v)] = entries
+            verdict, what = judge.cm3_load(dict(good, source_changes=rows), "7.3")
+            self.assertEqual(verdict, judge.NOT_YET if batched else judge.PROXY, what)
+
+    def test_all_63_staggered_changes_share_a_possible_150_ms_schedule(self):
+        for pace, qualifies in ((100, False), (150, True), (200, False)):
+            trace = self.applied_switches()["source_changes"]
+            for voice in range(1, 8):
+                for r, entry in enumerate(trace[str(voice)]):
+                    edge = r * 7 + (voice - 1 if r not in (0, 10) else 0)
+                    when = edge * pace
+                    entry[2:] = [when - 25, when + 25]
+            self.assertEqual(judge.applied_stagger(trace), qualifies, pace)
+
     def test_7_3_needs_the_switches_seven_max_sizes_and_seven_stereo_solos(self):
         complete = dict(self.proxy_out(), switches_done=True, grain_size_raw=[1] * 7,
-                        voice_db={str(v): [-20, -21] for v in range(1, 8)})
+                        voice_db={str(v): [-20, -21] for v in range(1, 8)}, **self.applied_switches())
         self.assertEqual(judge.cm3_load(complete, "7.3")[0], judge.PROXY)
         for change in ({"switches_done": False}, {"switches_done": None}, {"grain_size_raw": [1] * 6},
                        {"grain_size_raw": [1] * 6 + [0.75]}, {"grain_size_raw": None, "grain_size": "0.5"},
@@ -2859,7 +2897,7 @@ class Technique6(unittest.TestCase):
 
     def test_7_3_fails_on_a_silent_voice_or_an_alloc_failure(self):
         complete = dict(self.proxy_out(), switches_done=True, grain_size_raw=[1] * 7,
-                        voice_db={str(v): [-20, -21] for v in range(1, 8)})
+                        voice_db={str(v): [-20, -21] for v in range(1, 8)}, **self.applied_switches())
         self.assertEqual(judge.cm3_load(complete, "7.3")[0], "PROXY")
         self.assertEqual(judge.cm3_load(dict(self.proxy_out(), voices_silent=[4]), "7.3")[0], "FAILED")
         faults = [["sclang-1.txt", "alloc failed", "alloc failed, increase server's memory allocation"]]
@@ -2868,10 +2906,29 @@ class Technique6(unittest.TestCase):
     def test_17_10_requires_mirror_halo_playing_its_readers_for_the_minute(self):
         voices = [{"source": s, "running": int(i < 3), "voice_synth": int(i == 0)}
                   for i, s in enumerate([0, 10, 10, 0, 0, 0, 0])]
+        for voice, kind in zip(voices, (5, 1, 5)):
+            voice["type"] = kind
         state = {"name": "halo", "scene": "1", "fading": "false", "tour": "false", "running": "1110000",
-                 "engine_voices": voices}
+                 "engine_voices": voices, "reader_grains": [[0.4, 64], [0.5, 52]]}
         complete = dict(self.proxy_out(), scene="halo", loaded_sets=["mirror"], window_s=60,
                         halo_before=state, halo_after=state)
+        capture = {"ready_s": 1, "ready_bytes": [1000, 2000], "cpu_s": [5, 65],
+                   "end_bytes": [220000, 230000], "file_bytes": 280044, "frames": [70000, 70000], "rate": 1000}
+        complete["listen"]["dropouts_measurable"] = [True, True]
+        complete.update(audio_capture=capture, inner_listen=complete["listen"])
+        for broken in ({}, dict(capture, frames=[10000, 10000])):
+            self.assertEqual(judge.cm3_load(dict(complete, audio_capture=broken), "17.10")[0], judge.NOT_YET)
+        for key in ("silent", "zero_runs", "dropouts"):
+            missing = dict(complete["listen"], **{key: [None, None]})
+            self.assertEqual(judge.cm3_load(dict(complete, inner_listen=missing), "17.10")[0], judge.NOT_YET)
+        for value in (None, [False, True], [True, False], [True, None]):
+            quiet = dict(complete["listen"], dropouts_measurable=value)
+            self.assertEqual(judge.cm3_load(dict(complete, inner_listen=quiet), "17.10")[0], judge.NOT_YET)
+            self.assertEqual(judge.cm3_load(dict(complete, inner_listen=dict(quiet, silent=[True, False])),
+                                            "17.10")[0], judge.FAILED)
+        gap = dict(complete["listen"], zero_runs=[0, 1])
+        self.assertEqual(judge.cm3_load(dict(complete, listen=gap, inner_listen=gap), "17.10")[0], judge.FAILED)
+        self.assertEqual(judge.cm3_load(dict(complete, listen=gap), "17.10")[0], judge.NOT_YET)
         self.assertEqual(judge.cm3_load(complete, "17.10")[0], judge.PROXY)
         for change in ({"scene": "wrong-scene"}, {"loaded_sets": ["cuts"]}, {"window_s": 10},
                        {"halo_after": dict(state, name="loopback")}, {"halo_after": dict(state, tour="true")},
@@ -2885,6 +2942,90 @@ class Technique6(unittest.TestCase):
         legacy = dict(self.proxy_out(), scene="halo", window_s=60)
         self.assertEqual(judge.cm3_load(legacy, "17.10")[0], judge.NOT_YET)
         self.assertEqual(judge.cm3_load(dict(legacy, xruns=618), "17.10")[0], judge.FAILED)
+
+    def test_missing_modern_control_never_borrows_old_idle_xruns(self):
+        import rejudge
+        class Other:
+            def read_json(self, name, default):
+                return {"600_stopped": 100} if name.endswith("xr600.json") else default
+        for row, file in (("7.2", "seven-synths"), ("7.4", "buffer-variation-filter")):
+            for tagged in ({}, {"proxy_evidence_version": 2}):
+                verdict, what = rejudge.cm3(row, file)[2](Other(), dict(self.proxy_out(), xruns=9, window_s=20,
+                                                                        **tagged))
+                self.assertEqual(verdict, judge.NOT_YET)
+                self.assertIn("idle control", what)
+
+    def test_idle_verifies_active_recorders_and_live_releasing_and_cutting_extra_notes(self):
+        idle = {"tier": "standard", "slot_seconds": "16", "core_limits_khz": [600000] * 4,
+                "running": "0000000", "server_voice_nodes": 0, "record_nodes": 0, "held_notes": 0, "cutting_notes": 0, "tour": "false", "patterns": "false",
+                "fading": "false"}
+        control = {"before": idle, "after": idle, "window_s": 30, "xruns": 2}
+        self.assertEqual(judge.cm3_load(dict(self.proxy_out(), idle_control=control, window_s=20), "7.2")[0],
+                         judge.PROXY)
+        for broken in ([1], "invalid", 1, True):
+            observed = dict(self.proxy_out(), idle_control=broken, window_s=20)
+            self.assertEqual(judge.cm3_load(observed, "7.2")[0], judge.NOT_YET)
+            self.assertEqual(judge.cm3_load(dict(observed, jack_cpu_max=99), "7.2")[0], judge.FAILED)
+        for edge in ("before", "after"):
+            for key in ("record_nodes", "held_notes", "cutting_notes"):
+                for value in (None, 1):
+                    broken = dict(control, **{edge: dict(idle, **{key: value})})
+                    verdict, what = judge.cm3_load(dict(self.proxy_out(), idle_control=broken, window_s=20), "7.2")
+                    self.assertEqual(verdict, judge.NOT_YET, (edge, key, value, what))
+
+    def test_7_3_validates_applied_sources_and_both_measured_channels(self):
+        sizes = [1] * 7
+        transitions = [[source, 0.5] for source in (0, 1, 9, 11, 0, 1, 9, 11, 0, 1, 0)]
+        levels = {str(v): [{"rms_db": -20, "peak_db": -10}, {"rms_db": -21, "peak_db": -11}]
+                  for v in range(1, 8)}
+        good = dict(self.proxy_out(), switches_done=True, grain_size_raw=sizes,
+                    voice_db={str(v): [-20, -21] for v in range(1, 8)}, solo_channels=levels,
+                    source_changes=self.applied_switches()["source_changes"])
+        self.assertEqual(judge.cm3_load(good, "7.3")[0], judge.PROXY)
+        for changes in (None, [[0, 0.5]], transitions[:-1], [[0, 0.2]] + transitions[1:]):
+            bad = dict(good["source_changes"], **{"2": changes})
+            self.assertEqual(judge.cm3_load(dict(good, source_changes=bad), "7.3")[0], judge.NOT_YET)
+        self.assertEqual(judge.cm3_load(dict(good, solo_channels={}), "7.3")[0], judge.NOT_YET)
+        discordant = dict(good["voice_db"], **{"3": [-150, -150]})
+        self.assertEqual(judge.cm3_load(dict(good, voice_db=discordant), "7.3")[0], judge.NOT_YET)
+        muted = [{"rms_db": -150, "peak_db": -150}] * 2
+        self.assertEqual(judge.cm3_load(dict(good, solo_channels=dict(levels, **{"3": muted})), "7.3")[0],
+                         judge.FAILED)
+
+    def test_halo_audio_brackets_the_entire_minute_on_both_channels(self):
+        # Seconds are relative to starting this recording. Two increasing file
+        # sizes bound its start; during/after reads show it still writing.
+        capture = {"ready_s": 1, "ready_bytes": [1000, 2000], "cpu_s": [5, 65],
+                   "end_bytes": [220000, 230000], "file_bytes": 280044, "frames": [70000, 70000], "rate": 1000}
+        self.assertEqual(judge.halo_audio_bounds(capture), ((4000, 65000), (5000, 64000)))
+        for broken in (dict(capture, frames=[70000, 64000]), dict(capture, cpu_s=[5, 64]),
+                       dict(capture, ready_s=6), dict(capture, end_bytes=[220000, 220000]),
+                       dict(capture, ready_bytes=[2000, 2000]), dict(capture, frames=[70000])):
+            self.assertIsNone(judge.halo_audio_bounds(broken))
+
+    def test_halo_compares_the_recorded_minute_with_an_interruption_in_its_middle(self):
+        capture = {"ready_s": 1, "ready_bytes": [1000, 2000], "cpu_s": [5, 65],
+                   "end_bytes": [220000, 230000], "file_bytes": 280044, "frames": [70000, 70000], "rate": 1000}
+        signal = sine(75, 70, rate=1000)
+        right = signal.copy()
+        right[30000:30080] = [0.0] * 80
+        for span in judge.halo_audio_bounds(capture):
+            heard = section7.listen_frames([signal, right], 1000, span)
+            self.assertEqual(heard["zero_runs"], [0, 1])
+        self.assertIsNone(judge.halo_audio_bounds(dict(capture, file_bytes=160000)))
+
+    def test_halo_verifies_factory_types_and_both_engine_reader_settings(self):
+        voices = [{"source": s, "running": int(i < 3), "voice_synth": int(i == 0), "type": t}
+                  for i, (s, t) in enumerate(zip([0, 10, 10, 0, 0, 0, 0], [5, 1, 5, 7, 3, 5, 6]))]
+        state = {"name": "halo", "scene": "1", "running": "1110000", "fading": "false", "tour": "false",
+                 "engine_voices": voices, "reader_grains": [[0.4, 64], [0.5, 52]]}
+        self.assertTrue(judge.halo_playing(state))
+        self.assertTrue(judge.halo_playing(dict(state, reader_grains=[[0.40000000596046, 64], [0.5, 52]])))
+        for voice in range(3):
+            wrong = [dict(v, type=0) if i == voice else v for i, v in enumerate(voices)]
+            self.assertFalse(judge.halo_playing(dict(state, engine_voices=wrong)))
+        for grains in (None, [[0.4, 1], [0.5, 52]], [[0.4, 64], [0.1, 52]]):
+            self.assertFalse(judge.halo_playing(dict(state, reader_grains=grains)))
 
     def test_7_5_is_not_yet_without_the_midi_half_and_fails_when_the_proxy_did_not_hold(self):
         out = {"tier": "standard", "cpu_limited": True, "take_seconds": "16.0", "patterns_on": "true",
@@ -5448,9 +5589,9 @@ class Honesty(unittest.TestCase):
             rejudge.rejudge(r, only=["7.2", "#1391"])
             with open(os.path.join(folder, "rig.log"), encoding="utf-8") as handle:
                 log = handle.read()
-            for name in ("xruns/xr600.json", "xruns/xr-sweep.json", "1391/raw-loss.json", "1391/lateness.json",
-                         "1391/silent-voices.json"):
+            for name in ("1391/raw-loss.json", "1391/lateness.json", "1391/silent-voices.json"):
                 self.assertIn("no %s" % name, log)
+            self.assertNotIn("no xruns/xr600.json", log)
             self.assertNotIn("no 1391/hook-cost.json", log)
             self.assertIn("[!L]*/sclang-*.txt", " ".join(rejudge.AUXILIARY["#1386"]))
 
