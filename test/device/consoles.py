@@ -144,7 +144,8 @@ class Listener:
 
     def stop(self):
         self.stopped.set()
-        self.thread.join(timeout=5)
+        if self.thread.ident is not None:
+            self.thread.join(timeout=5)
 
     def write(self, handle, text):
         stamp = "%.3f " % time.time()
