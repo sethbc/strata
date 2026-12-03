@@ -74,6 +74,8 @@ test("device rig: temporary reverb PSET retains live values, routing, and the cu
   params:set("v1_freq",330); params:read(folder.."/original.pset")
   assert(compile(prefix..reverb_chunk("CASE_META_RESTORE")..
     'for i,voice in ipairs(m.voices) do if voice.active~=S.voices[i].active then toggle_voice(i) end end'))()
+  assert_equal(S.current_scene,0,"the fresh scene index remains valid")
+  redraw()
   local original=assert(S.lib.data_files.read(folder.."/state.data"))
   h.assert_near(params:get("v1_freq"),original.saved.v1_freq,1e-8)
   assert_equal(S.lib.matrix.home(1),"v1_grain_size")

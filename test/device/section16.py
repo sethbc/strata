@@ -87,12 +87,19 @@ def wait_until(moment):
     time.sleep(max(0.0, moment - time.time()))
 
 
+def finish_channels(rig, handle):
+    path, summary = rig.record_finish(handle, SECTION, keep=True)
+    try:
+        rate, channels = wavmeasure.read_wav(path)
+        return rate, channels, summary
+    finally:
+        if not os.environ.get("RIG_KEEP_WAVS"):
+            os.remove(path)
+
+
 def finish(rig, handle):
     """A take fetched, read and summarized: (rate, first channel, summary)."""
-    local, summary = rig.record_finish(handle, SECTION, keep=True)
-    rate, channels = wavmeasure.read_wav(local)
-    if not os.environ.get("RIG_KEEP_WAVS"):
-        os.remove(local)
+    rate, channels, summary = finish_channels(rig, handle)
     return rate, channels[0], summary
 
 
@@ -112,7 +119,7 @@ def tail_seconds(measure):
     return round(measure["seconds_to_minus_40_db"], 3) if measure["reached"] else None
 
 
-def unfrozen_tail(rig, name):
+def unfrozen_tail(rig, name, stereo=False):
     """A plays into the reverb, then stops: the tail's seconds to -40 dB
     and its trend over its first 1.5 s (the hold measure's proof)."""
     play(rig, 1)
@@ -120,6 +127,9 @@ def unfrozen_tail(rig, name):
     handle = rig.record_start(10, name)
     time.sleep(4)
     stop(rig)
+    if stereo:
+        rate, channels, _ = finish_channels(rig, handle)
+        return stereo_tails(channels, rate)
     rate, samples, _ = finish(rig, handle)
     fall = wavmeasure.fall_start(samples, rate)
     if fall is None:
@@ -493,7 +503,7 @@ def lua_action(rig, body, wait=15):
 
 # These two files describe the active script beyond what params:write saves.
 # The recovery folder stays available if matron dies or the restore readback fails.
-CASE_STATE = """local S = rig.state(); local m = {page=rig.page(), fx_row=S.fx_row, scene=S.current_scene or 0,
+CASE_STATE = """local S = rig.state(); local m = {page=rig.page(), fx_row=S.fx_row, scene=S.current_scene,
   scene_mark=S.scene_file.pset or false, unsaved=S.scene_file.unsaved or false, patterns=S.pattern_playing==true, voices={}, saved={}}
 for i=1,7 do m.voices[i]={active=S.voices[i].active, name=S.lib.voice_presets.loaded_name(i) or false,
   locked=S.locked[i] or false} end
@@ -516,11 +526,12 @@ for i=1,#S.buffers do assert(S.lib.record.state(i)==nil,"an existing take needs 
 """
 
 CASE_META_RESTORE = """local S=rig.state(); local m=assert(S.lib.data_files.read(folder.."/state.data"))
-rig.goto_page(m.page); S.fx_row=m.fx_row; S.current_scene=m.scene~=0 and m.scene or nil
+rig.goto_page(m.page); S.fx_row=m.fx_row; S.current_scene=m.scene
 S.scene_file.pset=m.scene_mark or nil; S.scene_file.unsaved=m.unsaved
 for i=1,7 do S.locked[i]=m.voices[i].locked
   S.lib.voice_presets.restore_name(i,m.voices[i].name or nil)
 end
+redraw()
 """
 
 # Save/restore the live side files and adjacent backups that PSET hooks or
@@ -665,6 +676,7 @@ def run_case(rig, item, name, tier, measure, judge_case):
     except Exception as error:
         out["error"] = str(error)
     out["consoles"], out["faults"] = rig.quiet()
+    read_toggle_console(out)
     rig.save_json(SECTION, name, out)
     rig.verdict(item, *judge_case(out), evidence="16/" + name + ".json")
     return 0
@@ -710,18 +722,32 @@ def freeze_reading(rig):
             "engine": float(rig.device.sc_value(r"Crone.engine.areaState[\effects][\controls][\reverb][\frozen]"))}
 
 
+def case_levels(rig, name):
+    """AC levels from both physical return channels after the initial 0.5 s."""
+    rate, channels, _ = finish_channels(rig, rig.record_start(2.5, name))
+    if len(channels) != 2 or min(map(len, channels)) < rate:
+        raise RuntimeError("short or mono return " + name)
+    return [round(wavmeasure.passage_db(channel[rate//2:]), 2) for channel in channels]
+
+
 def case_level(rig, name):
-    """Both channels of a settled return, after the source stopped."""
-    handle = rig.record_start(2.5, name)
-    path, _ = rig.record_finish(handle, SECTION, keep=True)
-    try:
-        rate, channels = wavmeasure.read_wav(path)
-        if len(channels) != 2 or min(map(len, channels)) < rate:
-            raise RuntimeError("short or mono return " + name)
-        return round(max(wavmeasure.passage_db(channel[rate//2:]) for channel in channels), 2)
-    finally:
-        if not os.environ.get("RIG_KEEP_WAVS"):
-            os.remove(path)
+    return max(case_levels(rig, name))
+
+
+def stereo_tails(channels, rate):
+    """Measure each channel against its own sounding source. Retain a
+    complete recording's still-loud ending even when there is no fall."""
+    readings = []
+    for samples in channels:
+        fall = wavmeasure.fall_start(samples, rate)
+        reading = {"seconds": len(samples) / rate,
+                   "early_db": wavmeasure.passage_db(samples[rate:2*rate]),
+                   "end_db": wavmeasure.passage_db(samples[-rate:]), "fall_s": fall}
+        if fall is not None:
+            tail = wavmeasure.tail(samples, rate, fall)
+            reading.update(tail_s=tail_seconds(tail), cut=tail["cut"], after=tail["after_crossing"])
+        readings.append(reading)
+    return readings
 
 
 def start_case_audio(rig):
@@ -751,35 +777,41 @@ TOGGLE_WATCH = r"""(
         var f = Crone.engine.areaState[\effects][\controls][\reverb][\frozen].asInteger;
         if (f != last) { ~strataRig16Watch.add([Main.elapsedTime, f]); last = f }; 0.025.wait
     }
-}; "rig16-watching".postln;
+}; "rig16-watch %s".postln;
 )"""
 TOGGLES = """clock.run(function()
   local events={}; local started=util.time()
+  print("rig16-begin TOKEN")
   for i=1,10 do
     params:set("reverb_freeze",i%2); events[i]={util.time()-started,params:get("reverb_freeze")}
     if i==9 then rig.stop_all() end
     if i<10 then clock.sleep(0.2) end
   end
-  print("rig16-toggles "..rig.encode_json(events))
+  print("rig16-end TOKEN"); print("rig16-toggles "..rig.encode_json(events))
 end)"""
 
 
 def toggle_case(rig):
-    control = unfrozen_tail(rig, "rt-normal")
+    import secrets
+    token = secrets.token_hex(8)
+    control = unfrozen_tail(rig, "rt-normal", stereo=True)
     time.sleep(4)
     play(rig, 1)
     time.sleep(3)
     handle = rig.record_start(12, "rt-toggles")
-    out = {"control_s": control.get("tail_s"), "control_cut": control.get("cut"), "control_after": control.get("after")}
+    out = {"reference_channels": control, "console_token": token}
     try:
         time.sleep(3)
-        ready = rig.device.sc(TOGGLE_WATCH, wait=4, until="rig16-watching")
-        if not any(line.strip() == "rig16-watching" for line in ready.splitlines()):
+        start_marker = "rig16-watch " + token
+        ready = rig.device.sc(TOGGLE_WATCH % token, wait=4, until=start_marker)
+        if not any(line.strip() == start_marker for line in ready.splitlines()):
             raise RuntimeError("engine toggle watcher did not start")
-        reply = rig.device.lua(TOGGLES, wait=6, until="rig16-toggles ")
+        reply = rig.device.lua(TOGGLES.replace("TOKEN",token), wait=6, until="rig16-toggles ")
         for line in reply.splitlines():
             if line.startswith("rig16-toggles "):
                 out["events"] = json.loads(line[len("rig16-toggles "):])
+        end_marker = "rig16-done " + token
+        rig.device.sc(json.dumps(end_marker) + ".postln", wait=4, until=end_marker)
         time.sleep(.25)
         raw = rig.device.sc_value('~strataRig16Watch.collect({ |p| p.join(",") }).asArray.join(";")')
         out["engine_events"] = [[float(t), int(f)] for t, f in (entry.split(",") for entry in raw.split(";") if entry)]
@@ -790,11 +822,8 @@ def toggle_case(rig):
                           '~strataRig16Routine=nil; ~strataRig16Watch=nil; "rig16-removed".postln',
                           wait=4, until="rig16-removed")
         finally:
-            rate, samples, summary = finish(rig, handle)
-    fall = wavmeasure.fall_start(samples, rate)
-    if fall is not None:
-        tail = wavmeasure.tail(samples, rate, fall)
-        out.update(tail_s=tail_seconds(tail), cut=tail["cut"], after=tail["after_crossing"])
+            rate, channels, summary = finish_channels(rig, handle)
+    out["released_channels"] = stereo_tails(channels, rate)
     out["clicks"] = section4.clicks_of(summary)
     return out
 
@@ -823,6 +852,64 @@ end)()"""
 
 def feedback_action(rig, action):
     return json.loads(rig.device.lua_value(FEEDBACK % action))
+
+
+def toggle_console(matron, sclang, token):
+    """The matron markers enclose only the ten changes. Check the
+    independent sclang listener covers the same host-clock interval."""
+    def interval(lines, start, stop):
+        events, begin, end = [], None, None
+        complete = True
+        for line in lines:
+            stamp, _, body = line.rstrip("\r\n").partition(" ")
+            try:
+                ts = float(stamp)
+            except ValueError:
+                if begin is not None and end is None:
+                    complete = False
+                continue
+            body = body.strip()
+            if body == start:
+                if begin is not None:
+                    complete = False
+                begin = ts
+            elif body == stop:
+                if begin is None or end is not None or ts < begin:
+                    complete = False
+                end = ts
+            elif begin is not None and end is None:
+                if body.startswith("rig-console:"):
+                    complete = False
+                elif body and body != "<ok>":
+                    events.append((ts, body))
+        return begin, end, events, complete and begin is not None and end is not None
+
+    begin,end,lua,has_lua = interval(matron, "rig16-begin " + token, "rig16-end " + token)
+    first,last,sc,has_sc = interval(sclang, "rig16-watch " + token, "rig16-done " + token)
+    events = []
+    if begin is not None and end is not None:
+        events.extend(("matron", ts, line) for ts,line in lua)
+        events.extend(("sclang", ts, line) for ts,line in sc if begin <= ts <= end)
+    covered = bool(has_lua and has_sc and first <= begin <= end <= last)
+    return {"complete":covered, "start":begin, "end":end, "unexpected_count":len(events),
+            "unexpected":events[:20]}
+
+
+def read_toggle_console(out):
+    toggles = out.get("toggles") or {}
+    token = toggles.get("console_token")
+    if not token:
+        return
+    streams = {}
+    for path in out["consoles"]:
+        name = os.path.basename(path).split("-", 1)[0]
+        if name in ("matron", "sclang"):
+            try:
+                with open(path, encoding="utf-8", errors="replace") as stream:
+                    streams[name] = stream.readlines()
+            except OSError:
+                streams[name] = []
+    toggles["console"] = toggle_console(streams.get("matron", ()), streams.get("sclang", ()), token)
 
 
 def measure_transitions(rig, folder, out):
@@ -884,11 +971,19 @@ end)()"""
 
 
 def measure_standard(rig, folder, out):
-    sets(rig, reverb_bypass=0)
+    start_case_audio(rig)
+    sets(rig, reverb_mix=0)
+    play(rig, 1)
+    time.sleep(2)
+    levels = out["return_db"] = {"off": case_levels(rig, "rs-off")}
+    sets(rig, reverb_mix=1)
+    time.sleep(3)
+    levels["before"] = case_levels(rig, "rs-before")
     out["before"] = freeze_reading(rig)
     out["feedback"] = feedback_action(rig, 'params:set("reverb_freeze",1)')
     time.sleep(.3)
     out["param"] = freeze_reading(rig)
+    levels["param"] = case_levels(rig, "rs-param")
     # Start the walk at the top; FX's encoder clamps at its last row.
     lua_action(rig, 'rig.goto_page("FX"); for i=1,#rig.state().FX_PAGE.rows do enc(2,-1) end;')
     out.update(json.loads(rig.device.lua_value(STANDARD_ROW)))
@@ -896,6 +991,7 @@ def measure_standard(rig, folder, out):
         lua_action(rig, "rig.alt_press(3);")
         time.sleep(.3)
         out["after_alt"] = freeze_reading(rig)
+        levels["alt"] = case_levels(rig, "rs-alt")
 
 
 def reverb_standard(rig):
