@@ -2144,6 +2144,191 @@ def reverb_moves(out):
     return PASSED, what
 
 
+class ReverbObservations:
+    """Collect known failures even when another observation is missing."""
+    def __init__(self):
+        self.failed, self.pending, self.told = [], [], []
+
+    def check(self, label, values, predicate):
+        if any(v is None for v in values):
+            self.pending.append(label + " unread")
+        elif not predicate(*values):
+            self.failed.append(label + " failed (%s)" % ", ".join(map(str, values)))
+
+    def state(self, label, reading, frozen, bypass):
+        reading = reading or {}
+        values = [reading.get(k) for k in ("lua", "engine", "bypass")]
+        self.check(label, values, lambda a, b, c: (a, b, c) == (frozen, frozen, bypass))
+
+    def feedback(self, out):
+        route = out.get("feedback") or {}
+        if route.get("observed") is True:
+            self.check("mapped MIDI output returned zero", [route.get("values")],
+                       lambda values: bool(values) and values[-1] == 0)
+            self.told.append("mapped port CC values %s" % route.get("values"))
+        else:
+            self.pending.append("no observed echo-enabled zero-based mapped port")
+
+    def finish(self, out):
+        self.check("script state restored", [out.get("restored")], lambda ok: ok is True)
+        if out.get("error"):
+            self.pending.append(out["error"])
+        if out.get("faults") is None:
+            self.pending.append("consoles unread")
+        elif out["faults"]:
+            self.failed.append(faults_text(out["faults"]))
+        return (FAILED if self.failed else NOT_YET if self.pending else PASSED,
+                "; ".join(self.failed + self.pending + self.told))
+
+
+def reverb_transitions(out):
+    """16.3: a bypass and two ordinary PSET reads, followed by ten script toggles."""
+    r = ReverbObservations()
+    if out.get("tier") != "high":
+        return NOT_YET, "16.3 needs the high-tier FDN"
+    lift = out.get("lift") or {}
+    for key, frozen, bypass in (("before", 1, 0), ("bypassed", 0, 1), ("after", 0, 0)):
+        r.state("bypass " + key, lift.get(key), frozen, bypass)
+    r.check("sounding hold then empty lifted return", [lift.get("held_db"), lift.get("lifted_db")],
+            lambda before, after: before >= LATE_SILENT_DB > after)
+    r.check("lifted reverb accepts new sound", [lift.get("recovered_db")], lambda db: db >= LATE_SILENT_DB)
+    reads = out.get("psets") or []
+    for b in (0, 1):
+        read = next((item for item in reads if item.get("bypass") == b), {})
+        r.state("before PSET %d" % b, read.get("before"), 1, 0)
+        r.state("after PSET %d" % b, read.get("after"), 1-b, b)
+        r.check("PSET %d audio" % b, [read.get("before_db"), read.get("after_db")],
+                lambda before, after: before >= LATE_SILENT_DB and
+                (after < LATE_SILENT_DB if b else after >= LATE_SILENT_DB and abs(after - before) <= SAME_DB))
+    toggles = out.get("toggles") or {}
+    for field, label in (("events", "param"), ("engine_events", "engine")):
+        events = toggles.get(field)
+        if events is None:
+            r.pending.append("timed %s transitions unread" % label)
+        elif (len(events) != 10 or any(not isinstance(e, (list, tuple)) or len(e) != 2
+                                       or not isinstance(e[0], (int, float)) or e[1] != (i+1) % 2
+                                       for i, e in enumerate(events))):
+            r.failed.append("did not observe ten alternating %s readbacks" % label)
+        elif any(b[0] <= a[0] for a,b in zip(events, events[1:])) or events[-1][0]-events[0][0] > 2:
+            r.failed.append("%s toggles did not span ten changes within two seconds" % label)
+        else:
+            r.told.append("ten %s toggles in %.3f s" % (label, events[-1][0]-events[0][0]))
+    r.state("last release", toggles.get("end"), 0, 0)
+    r.check("toggle clicks", [toggles.get("clicks")], lambda n: n == 0)
+    r.check("normal final tail", [toggles.get(k) for k in ("tail_s", "control_s", "cut", "control_cut")],
+            lambda tail, control, cut, ccut: not cut and not ccut and control > 0 and
+            control / TAIL_RATIO <= tail <= control * TAIL_RATIO)
+    for side in ("after", "control_after"):
+        trace = toggles.get(side) or {}
+        r.check(side + " tail rebound", [trace.get("peak_db")], lambda level: level <= -40 + TAIL_REBOUND_DB)
+        if trace.get("seconds", 0) < TAIL_WATCH_S:
+            r.pending.append(side + " tail watch too short")
+    r.feedback(out)
+    r.pending.append("physical controller toggles and mapped LED feedback unmeasured")
+    return r.finish(out)
+
+
+def reverb_cost(out):
+    """16.4: paired physical CPU readings and the actual allocation graph."""
+    from statistics import median
+    r = ReverbObservations()
+    if out.get("tier") != "high" or "Raspberry Pi 4" not in (out.get("board") or ""):
+        return NOT_YET, "16.4 needs a Pi 4 on high"
+    for fault in out.get("faults") or []:
+        line = fault[2] if isinstance(fault,(list,tuple)) else str(fault)
+        if "alloc failed" in line.lower() or ("/s_new" in line and "FAILURE" in line):
+            r.failed.append("server allocation failure: " + line)
+    windows = out.get("windows") or []
+    paired, process_ids, graphs = [], set(), []
+    for index, case in enumerate(windows):
+        state = case.get("frozen")
+        if state not in (0, 1):
+            r.pending.append("CPU freeze state unread")
+            continue
+        for when in ("before", "after"):
+            r.state("CPU window %d %s" % (index+1, when), case.get(when), state, 0)
+            tree = case.get("tree_" + when)
+            graphs.append(tree)
+            if tree is None:
+                r.pending.append("seven-voice server tree unread")
+            else:
+                for name, count in (("strataKarplus", 7), ("strataGrainRing", 7), ("strataVoiceMix", 7), ("strataReverbFDN", 1)):
+                    r.check("CPU graph " + name, [tree.get(name, 0)], lambda n: n == count)
+        samples = case.get("samples") or []
+        if len(samples) != 20 or any(any(s.get(k) is None for k in ("elapsed", "jack_cpu", "scsynth_cpu", "scsynth_pid", "xruns")) for s in samples):
+            r.pending.append("20 paired CPU samples absent in window %d" % (index+1))
+            continue
+        if (len({s["scsynth_pid"] for s in samples}) != 1 or samples[0]["scsynth_pid"] == "none"
+                or not all(i+0.5 <= s["elapsed"] < i+1.5 for i, s in enumerate(samples))):
+            r.pending.append("CPU sample timing or process identity changed")
+            continue
+        if any(s["xruns"] for s in samples):
+            r.failed.append("audio xrun in CPU window %d" % (index+1))
+        process_ids.add(samples[0]["scsynth_pid"])
+        paired.append((state, median(s["jack_cpu"] for s in samples), median(s["scsynth_cpu"] for s in samples)))
+    if len(process_ids) > 1:
+        r.failed.append("scsynth process changed between CPU windows")
+    matched = len(graphs) == 12 and graphs[0] and all(tree == graphs[0] for tree in graphs)
+    if graphs and not matched:
+        r.pending.append("CPU workload differed or was unread across windows")
+    if len(paired) == len(windows) == 6 and matched and len(process_ids) == 1 and all({paired[i][0], paired[i+1][0]} == {0, 1} for i in (0, 2, 4)):
+        for field, name in ((1, "JACK"), (2, "scsynth")):
+            ordinary = [p[field] for p in paired if p[0] == 0]
+            changes = []
+            for i in (0, 2, 4):
+                off, on = sorted(paired[i:i+2])
+                changes.append(on[field] - off[field])
+            r.told.append("%s paired changes %s percentage points, median %+.2f, unfrozen spread %.2f" %
+                          (name, [round(d, 2) for d in changes], median(changes), max(ordinary)-min(ordinary)))
+        r.pending.append("CPU margin awaits device calibration")
+    else:
+        r.pending.append("three matched frozen/unfrozen pairs unmeasured")
+    r.check("configured RT pool (KB)", [out.get("rt_pool_kb")], lambda n: n == 8192)
+    r.state("pool freeze", out.get("pool_state"), 1, 0)
+    r.check("both shimmer loops enabled", [out.get("shimmers")], lambda x: x == [1, 1])
+    r.check("scatter on all voices and destinations", [out.get("scatter_channels")], lambda n: n == 35)
+    for when in ("before", "after"):
+        memory = out.get("memory_" + when + "_switch")
+        if memory:
+            r.told.append("RT memory %s source switch: %s free bytes, largest chunk %s" %
+                          (when, memory.get("free_bytes"), memory.get("largest_chunk_bytes")))
+    required = {"strataKarplus": 14, "strataGrainBuf": 7, "strataGrainRing": 14, "strataRingWriteSpectral": 7,
+                "strataEnvelope": 16, "strataScatter": 1, "strataVoiceMix": 7, "strataReverbFDN": 1,
+                "strataFastLfo": 6, "strataDelay": 1, "strataOutRingWrite": 7}
+    trees = out.get("pool_trees") or []
+    if not trees:
+        r.pending.append("pool allocation graph unread")
+    elif any(all(tree.get(k, 0) >= n for k, n in required.items()) for tree in trees):
+        r.told.append("simultaneous allocation graph observed in configured %s KB" % out.get("rt_pool_kb"))
+    else:
+        def present(tree):
+            return sum(min(tree.get(k, 0), n) for k,n in required.items())
+        best = max(trees, key=present)
+        r.pending.append("pool overlap incomplete: " + ", ".join("%s %d/%d" % (k,best.get(k,0),n)
+                         for k,n in required.items() if best.get(k,0) < n))
+    return r.finish(out)
+
+
+def reverb_standard(out):
+    """16.5: refuse a freeze with the standard reverb in use."""
+    r = ReverbObservations()
+    if out.get("tier") != "standard":
+        return NOT_YET, "standard tier required"
+    board = out.get("board") or ""
+    if "Compute Module 3" not in board:
+        r.pending.append("board %s is only a proxy for the CM3" % (board or "unread"))
+    for name in ("before", "param", "after_alt"):
+        r.state("standard " + name, out.get(name), 0, 0)
+    if out.get("selected") != ["reverb", "freeze"] or "freeze" not in (out.get("row") or []):
+        r.pending.append("selected FX reverb freeze row unread")
+    else:
+        r.check("unavailable FX freeze row", [out["row"]], lambda row: "--" in row)
+        r.told.append("FX row: " + " ".join(out["row"]))
+    r.feedback(out)
+    r.pending.append("mapped controller request/returned zero and matched 3.8 sound comparison unmeasured")
+    return r.finish(out)
+
+
 LOOP_INSIDE, LOOP_ONSETS = 0.95, 20  # the share of grains that must begin on the region's tone, of at least this many
 
 

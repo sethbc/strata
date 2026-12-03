@@ -34,6 +34,89 @@ local function load_driver()
   return chunk()
 end
 
+-- Exercise the actual chunks the section 16 collectors send to matron.
+local function reverb_chunk(name)
+  local command = "cd " .. shell_quote(repo .. "/test/device") .. " && python3 -B -c "
+  return command_output(command .. shell_quote("import section16; print(section16." .. name .. ")"))
+end
+
+test("device rig: the reverb cost case uses real params and matrix destinations", function()
+  local context = load_strata()
+  finish_startup(context)
+  local rig = load_driver()
+  local compile = loadstring or load
+  assert(compile(reverb_chunk("CPU_SETUP")))()
+  assert(compile(reverb_chunk("POOL_SETUP")))()
+  for v=1,h.voice_count() do
+    assert_equal(params:string("v"..v.."_type"), "karplus")
+    assert_equal(params:get("v"..v.."_grain_size"), 0.5)
+  end
+  assert_equal(rig.state().lib.matrix.home(6), "v6_grain_pitch")
+  assert_equal(rig.state().matrix[16].source, "env2")
+end)
+
+test("device rig: temporary reverb PSET retains live values, routing, and the current voice identity", function()
+  local context=load_strata()
+  finish_startup(context)
+  local rig=load_driver()
+  local compile=loadstring or load
+  local S=rig.state()
+  local folder=context.data_dir.."strata"
+  local prefix="local folder="..string.format("%q",folder).."; "
+  rig.stop_all(); params:set("v1_freq",220); toggle_voice(1)
+  S.lib.matrix.set_home(1,"v1_grain_size")
+  S.lib.voice_presets.restore_name(1,"original")
+  local state=reverb_chunk("CASE_STATE")
+  assert(compile(prefix..state..'assert(S.lib.data_files.write(folder.."/state.data",m))'))()
+  params:write(folder.."/original.pset")
+  assert(compile(reverb_chunk("CPU_SETUP")))()
+  assert(compile(reverb_chunk("POOL_SETUP")))()
+  params:set("v1_freq",330); params:read(folder.."/original.pset")
+  assert(compile(prefix..reverb_chunk("CASE_META_RESTORE")..
+    'for i,voice in ipairs(m.voices) do if voice.active~=S.voices[i].active then toggle_voice(i) end end'))()
+  local original=assert(S.lib.data_files.read(folder.."/state.data"))
+  h.assert_near(params:get("v1_freq"),original.saved.v1_freq,1e-8)
+  assert_equal(S.lib.matrix.home(1),"v1_grain_size")
+  assert_equal(S.lib.voice_presets.loaded_name(1),"original")
+  assert_equal(rig.running(),"1000000")
+end)
+
+test("device rig: starts preserve an active buffer take and its input", function()
+  local context=load_strata()
+  finish_startup(context)
+  local rig=load_driver()
+  local compile=loadstring or load
+  local safe=assert(compile("local S=rig.state(); "..reverb_chunk("CASE_CAN_SAVE")))
+  safe()
+  record_buffer(1)
+  assert_true(not pcall(safe), "a snapshot cannot recreate an interrupted recording")
+  assert_equal(rig.state().lib.record.state(1).phase,"recording")
+end)
+
+test("device rig: standard refusal draws the selected FX row and forwards the actual mapped CC", function()
+  local context = load_strata()
+  finish_startup(context)
+  local rig = load_driver()
+  local compile = loadstring or load
+  rig.state().performance.tier = "standard"
+  local row = assert(compile("return " .. reverb_chunk("STANDARD_ROW")))()
+  assert_true(row:find('"row":["freeze","--"]',1,true) ~= nil, row)
+  norns.pmap.new("reverb_freeze")
+  local map=norns.pmap.data.reverb_freeze
+  map.echo=true
+  local port=midi.vports[map.dev]
+  local original=port.cc
+  local chunk=string.format(reverb_chunk("FEEDBACK"), 'params:set("reverb_freeze",1)')
+  local evidence=assert(compile("return " .. chunk))()
+  assert_equal(params:get("reverb_freeze"),0)
+  assert_true(evidence:find('"observed":true',1,true) ~= nil, evidence)
+  assert_true(evidence:find('0]',1,true) ~= nil, evidence)
+  assert_equal(port.cc,original)
+  chunk=string.format(reverb_chunk("FEEDBACK"), 'error("interrupted")')
+  assert_true(not pcall(assert(compile("return " .. chunk))))
+  assert_equal(port.cc,original)
+end)
+
 test("device rig: the driver finds the script's state through redraw's upvalue", function()
   local context = load_strata()
   finish_startup(context)
