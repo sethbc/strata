@@ -50,13 +50,14 @@ def keep_files(rig, entries):
     return present
 
 
-def put_back_files(rig, kept):
+def put_back_files(rig, kept, retain_original=False):
     """keep_files' copies put back, and the files that were absent removed by name."""
     import shlex
     for (folder, name), present in kept.items():
         live, copy = shlex.quote("%s/%s" % (folder, name)), shlex.quote("%s/kept-%s" % (RIG_AUDIO, name))
         if present:
-            rig.device.ssh("cp -p -- %s %s && rm -f -- %s" % (copy, live, copy))
+            remove = "" if retain_original else " && rm -f -- %s" % copy
+            rig.device.ssh("cp -p -- %s %s%s" % (copy, live, remove))
         else:
             rig.device.ssh("rm -f -- %s" % live)
 

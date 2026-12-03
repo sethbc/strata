@@ -3,6 +3,8 @@ import json
 import os
 import re
 import shlex
+import subprocess
+import sys
 import time
 
 import judge
@@ -59,8 +61,13 @@ def capacity(rig):
 def setup_slot_length(rig):
     out = capacity(rig)
     if judge.high_slot_capacity(out)[0] == judge.PASSED:
-        old_page = rig.device.lua_value("rig.page()")
-        old_label = rig.device.lua_value("rig.state().lib.pages_setup.setup_rows()[rig.state().setup_cursor].label")
+        position = json.loads(rig.device.lua_value("rig.encode_json(rig.setup_position())"))
+        if not position:
+            out["measurement_error"] = "the prior SETUP position was unread"
+    else:
+        position = None
+    if position:
+        out["prior_position"] = position
         try:
             out["setting"] = numeric(rig.device.lua_value("rig.state().lib.performance.setting().buffer_seconds"), int)
             out["start_setting"] = numeric(rig.device.lua_value("rig.state().performance_start_setting.buffer_seconds"), int)
@@ -73,15 +80,38 @@ def setup_slot_length(rig):
                 out.update(texts=frame["texts"], page=frame["page"], capture=os.path.relpath(folder, rig.out))
                 device = screens.from_device(screens.read_png(os.path.join(folder, "device.png")))
                 render = screens.from_render(screens.read_png(os.path.join(folder, "render", "calls.png")))
-                out["pixels"] = setup_pixels(frame["texts"], device, render)
+                masks = setup_note_masks(rig, frame["texts"], folder)
+                out["pixels"] = setup_pixels(frame["texts"], device, render, masks)
+        except Exception as error:
+            out["measurement_error"] = str(error)
         finally:
-            rig.device.lua('rig.setup_goto(%s); rig.goto_page(%s)' % (norns.lua_quote(old_label), norns.lua_quote(old_page)))
+            try:
+                out["position_restored"] = rig.device.lua_value("rig.restore_setup_position(%s, %s, %d)" % (
+                    norns.lua_quote(position["page"]), norns.lua_quote(position["label"]), position["tail"])) == "true"
+            except Exception as error:
+                out["position_restored"] = False
+                out["restore_error"] = str(error)
     rig.save_json(SECTION, "setup-slot-length", out)
     rig.verdict("8.11", *judge.setup_slot_length(out), evidence="8/setup-slot-length.json")
-    return 0
+    return int(bool(out.get("measurement_error")) or (bool(out.get("prior_position")) and out.get("position_restored") is not True))
 
 
-def setup_pixels(texts, device, render):
+def setup_note_masks(rig, texts, folder):
+    """Render only the note glyphs, lit even when the script painted them black."""
+    from rig import norns_font
+    notes = [t for t in texts if " -> " in t["text"] or "(next start)" in t["text"]]
+    if not notes:
+        return {}
+    target = os.path.join(folder, "note-glyphs")
+    for i, note in enumerate(notes):
+        rig.save_json(os.path.relpath(target, rig.out), str(i), {"texts": [dict(note, level=15, align="left", x=8)]})
+    renderer = os.path.join(os.path.dirname(__file__), "..", "render_pages.py")
+    subprocess.run([sys.executable, renderer, target, "--font", norns_font()], check=True, stdout=subprocess.DEVNULL)
+    return {note["text"]: screens.from_render(screens.read_png(os.path.join(target, "%d.png" % i)))
+            for i, note in enumerate(notes)}
+
+
+def setup_pixels(texts, device, render, note_masks=None):
     # SETUP's rows are seven pixels apart. Include both the label and right-aligned value on the field row.
     ys = {t["y"] for t in texts if t["text"] == "buffer length" or t["text"].startswith("running:")
           or " -> " in t["text"] or "(next start)" in t["text"]}
@@ -109,8 +139,14 @@ def setup_pixels(texts, device, render):
             right = min(screens.WIDTH, left + screens.GLYPH * len(text["text"]))
             running_ink += sum(p > 0 for y in range(max(0, text["y"] - 6), min(screens.HEIGHT, text["y"] + 1))
                                for p in device[y][left:right])
-    return {"visible": sum(p > 0 for y in scanlines for p in render[y]), "running_ink": running_ink,
-            "different": differences(device), "blanked_value_diff": differences(blanked)}
+    result = {"visible": sum(p > 0 for y in scanlines for p in render[y]), "running_ink": running_ink,
+              "different": differences(device), "blanked_value_diff": differences(blanked)}
+    if note_masks is not None:
+        result["notes"] = {}
+        for note, mask in note_masks.items():
+            glyphs = [(x, y) for y, row in enumerate(mask) for x, pixel in enumerate(row) if pixel]
+            result["notes"][note] = {"glyph_pixels": len(glyphs), "missing": sum(device[y][x] == 0 for x, y in glyphs)}
+    return result
 
 
 # A deterministic signed stereo pattern whose phase identifies the frame
@@ -203,32 +239,67 @@ def offset_trial(rig, slot, action, indexes):
 
 def file_start(rig):
     out = capacity(rig)
-    if judge.high_slot_capacity(out)[0] == judge.PASSED and out["lua_seconds"] == 300 and out["server_rate"] == 48000:
-        # An empty slot lets the run restore the previous live audio exactly, including unsaved takes in other slots.
-        free = rig.device.lua_value('(function() local S=rig.state(); for i=8,1,-1 do if S.lib.buffers.status(i)=="empty" '
-                                    'and #S.buffers[i].pending_saves==0 then return i end end end)()')
-        if free.isdigit() and 1 <= int(free) <= 8:
-            slot = out["slot"] = int(free)
+    try:
+        if judge.high_slot_capacity(out)[0] == judge.PASSED and out["lua_seconds"] == 300 and out["server_rate"] == 48000:
             path = norns.home() + "/" + norns.RIG_AUDIO + "/" + SOURCE
-            out["source"] = json.loads(rig.device.ssh(source_command(path, int(out["server_rate"] * out["lua_seconds"])),
-                                                       timeout=300))
-            out["path"] = path
-            kept = norns.keep_files(rig, [(section1388.DATA, "buf%d.peaks" % slot), (section1388.DATA, "buffers.data")])
-            try:
-                measure_offsets(rig, out)
-            except norns.RigError as error:
-                out["measurement_error"] = str(error)
-            finally:
+            free = rig.device.lua_value("(function() local slot, why = rig.file_start_slot(%s); return slot or why end)()"
+                                        % norns.lua_quote(path))
+            if free.isdigit() and 1 <= int(free) <= 8:
+                slot = out["slot"] = int(free)
+                out["path"] = path
+                out["source"] = json.loads(rig.device.ssh(source_command(path, int(out["server_rate"] * out["lua_seconds"])),
+                                                           timeout=300))
+                kept = norns.keep_files(rig, [(section1388.DATA, "buf%d.peaks" % slot), (section1388.DATA, "buffers.data")])
+                out["prior_files"] = {name: present for (_, name), present in kept.items()}
                 try:
-                    rig.device.sc(section1388.SC_TICK_OFF, wait=3, until="rig-tick off")
+                    measure_offsets(rig, out)
                 finally:
-                    # Let the slot's queued buffers.data write finish before restoring its original.
-                    rig.report("clear_buffer(%d); clock.run(function() while rig.state().buffer_file.save_clock do "
-                               "clock.sleep(0.05) end; rig.status() end)" % slot, "status")
-                    norns.put_back_files(rig, kept)
-    rig.save_json(SECTION, "file-start", out)
-    rig.verdict("8.6", *judge.file_start(out), evidence="8/file-start.json")
-    return 0
+                    file_start_cleanup(rig, out, kept)
+            else:
+                out["precondition"] = free
+    except (Exception, KeyboardInterrupt, SystemExit) as error:
+        out["measurement_error"] = "%s: %s" % (type(error).__name__, error)
+        if not isinstance(error, Exception):
+            raise
+    finally:
+        rig.save_json(SECTION, "file-start", out)
+        rig.verdict("8.6", *judge.file_start(out), evidence="8/file-start.json")
+    return int(bool(out.get("measurement_error")) or any(value != "restored" for value in out.get("cleanup", {}).values()))
+
+
+def file_start_cleanup(rig, out, kept):
+    """Attempt every restoration even when a different service has stopped."""
+    cleanup = out["cleanup"] = {}
+    try:
+        reply = rig.device.sc(section1388.SC_TICK_OFF, wait=3, until="rig-tick off")
+        if "rig-tick off" not in reply.splitlines():
+            raise norns.RigError("ticker stop was not acknowledged")
+        cleanup["ticker"] = "restored"
+    except Exception as error:
+        cleanup["ticker"] = str(error)
+    try:
+        slot, path = out["slot"], norns.lua_quote(out["path"])
+        # The returned state verifies the clear and waits out any scheduled buffers.data write.
+        state = rig.report("clock.run(function() local S=rig.state(); local slot=%d; "
+                           "if S.buffers[slot].path == %s then clear_buffer(slot) end; "
+                           "while S.buffer_file.save_clock do clock.sleep(0.05) end; "
+                           "rig.say('offset-cleanup', {slot=S.lib.buffers.status(slot), "
+                           "samples=tostring(rig.release_file_start_samples(%s))}) end)" % (slot, path, path),
+                           "offset-cleanup")
+        if state.get("slot") != "empty" or state.get("samples") != "true":
+            raise norns.RigError("slot or sample settings still need recovery: %s" % state)
+        cleanup["slot"] = "restored"
+    except Exception as error:
+        cleanup["slot"] = str(error)
+    for entry, present in kept.items():
+        try:
+            retain = cleanup["slot"] != "restored" and present
+            norns.put_back_files(rig, {entry: present}, retain_original=retain)
+            if retain:
+                out.setdefault("retained_originals", []).append(norns.RIG_AUDIO + "/kept-" + entry[1])
+            cleanup[entry[1]] = "restored"
+        except Exception as error:
+            cleanup[entry[1]] = str(error)
 
 
 def measure_offsets(rig, out):
@@ -245,6 +316,10 @@ def measure_offsets(rig, out):
     time.sleep(section1388.QUIET_S)
     out["quiet_gap_s"] = section1388.tick_read(rig)
     indexes = out["source"]["indexes"]
-    out["initial"] = offset_trial(rig, slot, "load_buffer(slot, %s)" % norns.lua_quote(path), indexes)
+    # The controls above take time. Recheck immediately before the initial load in its own Lua turn.
+    quoted = norns.lua_quote(path)
+    action = ("if rig.file_start_slot(%s) ~= slot then print('rig-offset {}'); return end; "
+              "load_buffer(slot, %s)") % (quoted, quoted)
+    out["initial"] = offset_trial(rig, slot, action, indexes)
     if out["initial"].get("pcm") == out["source"]["pcm"]["0"]:
         out["moved"] = offset_trial(rig, slot, "S.lib.buffers.set_start(slot, %d)" % START_S, indexes)
