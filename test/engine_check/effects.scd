@@ -29,7 +29,7 @@ var checkFilterCrossfade, checkEffectsGuard, checkEffectSendsReported, checkRout
 var checkDefaultBalance, checkEchoesWithoutReverb;
 var checkBypassFrees, checkBypassToggling, checkMixThroughZero, checkSetWhileBypassed;
 var allocLine, freeLine, lineMax, checkDelayLine, checkLiftStartsEmpty, checkLineAsDelayC;
-var checkReverbBypass, checkFdn, chainTail, delayNodes;
+var releaseReverbGroup, checkReverbBypass, checkFdn, chainTail, delayNodes;
 var checkFreshDefaults, checkFilterTypes, checkCutoffStep, checkFilterAsBefore, checkMasterSteady, checkLiftStartsSmoothly;
 var checkBypassFreeTiming, echoPeaks, checkPingPong, checkPingPongKept, checkLongDelay;
 var sentBy, setsControl, setsNoBus;
@@ -47,16 +47,11 @@ delayNodes = { h.synthNames(context.xg).count({ arg name; name == \strataDelay }
 // Drop exactly the allocation packet. The server still answers its bus
 // read and every sync. The FDN comparison must reject that zero reading.
 {
-    var real = server.addr, dropped = false, failure;
-    server.addr = (addr: real.addr, port: real.port, hostname: real.hostname, socket: real.socket, isLocal: real.isLocal,
-        hasBundle: false, sendMsg: { arg self ... msg; real.sendMsg(*msg) },
-        sendBundle: { arg self, time ... msgs;
-            if ((msgs.first[0] == '/error') and: { msgs[1][0] == '/s_new' }) { dropped = true } { real.sendBundle(time, *msgs) } },
-        sendClumpedBundles: { arg self, time ... msgs; real.sendClumpedBundles(time, *msgs) },
-        sendRaw: { arg self, raw; real.sendRaw(raw) });
-    protect {
+    var failure, dropped = h.dropPacket({ arg msgs;
+        (msgs.first[0] == '/error') and: { msgs[1][0] == '/s_new' }
+    }, {
         try { pool[\floodFit].value } { arg error; failure = error.errorString };
-    } { server.addr = real };
+    });
     check.(dropped and: { failure.notNil } and: { failure.contains("missing receipt") },
         "effects: a lost allocation flood cannot report a size for the FDN (#1498; %)".format(failure));
 }.value;
@@ -1205,6 +1200,42 @@ checkReverbBypass = {
     h.awaitSync;
 };
 
+releaseReverbGroup = { arg group, buffers, buses, stage;
+    h.freeCheckedGroup(group, stage ++ " group freed");
+    h.freeCheckedBuffers(buffers, stage ++ " buffers freed");
+    buses.do(_.free);
+};
+// Drop the group free before an idle pool measurement. The live group
+// must keep ownership of its buffer and bus until its free is confirmed.
+{
+    var group = Group.after(context.xg), buffer = Buffer.alloc(server, 64), bus = Bus.audio(server, 2);
+    var id = group.nodeID, failure, dropped;
+    h.awaitSync;
+    dropped = h.dropPacket({ arg msgs; msgs.any({ arg msg; (msg[0] == 11) and: { msg[1] == id } }) }, {
+        try { releaseReverbGroup.(group, [buffer], [bus], "RT60 lost group fixture") }
+        { arg error; failure = error.errorString };
+    });
+    check.(dropped and: { failure.notNil } and: { failure.contains("still present") }
+        and: { buffer.bufnum.notNil } and: { bus.index.notNil },
+        "effects: losing RT60's group free stops before its buffers and buses are recycled (#1514; %)".format(failure));
+    if (failure.notNil) { releaseReverbGroup.(group, [buffer], [bus], "RT60 fixture cleanup") } {
+        server.sendMsg('/n_free', id); h.teardownSync("RT60 fixture cleanup");
+    };
+}.value;
+
+// If the group free arrives but the buffer packet is lost, only the
+// buffer operations are resent. The readback must confirm the freed ID.
+{
+    var group = Group.after(context.xg), buffer = Buffer.alloc(server, 64), bus = Bus.audio(server, 2);
+    var number = buffer.bufnum, dropped;
+    h.awaitSync;
+    dropped = h.dropPacket({ arg msgs; msgs.any({ arg msg; (msg[0] == '/b_free') and: { msg[1] == number } }) }, {
+        releaseReverbGroup.(group, [buffer], [bus], "RT60 lost buffer fixture")
+    });
+    check.(dropped and: { buffer.bufnum.isNil } and: { bus.index.isNil },
+        "effects: RT60 cleanup recovers a lost buffer free before returning its resources (#1514)");
+}.value;
+
 // The FDN (the high tier's reverb) against FreeVerb2, both fully wet at
 // size 0.8 and damp 0.5: the RT60 of the impulse response's energy envelope
 // (T30: twice the time from -5 to -35 dB, as the blocks the envelope spends
@@ -1244,8 +1275,7 @@ checkFdn = {
         });
         awaitReply.(condition, seconds * 10);
         values = readBus.(resultBus);
-        group.free; h.awaitSync;
-        ([inBus, nothing, resultBus] ++ outBuses ++ rings.flatten ++ lines.flatten).do(_.free);
+        releaseReverbGroup.(group, rings.flatten ++ lines.flatten, [inBus, nothing, resultBus] ++ outBuses, "RT60");
         defNames.collect({ arg defName, index;
             var above5, above35, reached, peak;
             #above5, above35, reached, peak = values.copyRange(index * 4, (index * 4) + 3);
@@ -1267,9 +1297,7 @@ checkFdn = {
                     \lineBuf, lines[0]], group, \addToTail)
             }, 1, 0.05);
         } {
-            h.freeCheckedGroup(group, "FDN memory comparison group freed");
-            h.syncCommands("FDN memory comparison buffers freed", { (rings ++ lines).do(_.free) });
-            inBus.free; outBus.free;
+            releaseReverbGroup.(group, rings ++ lines, [inBus, outBus], "FDN memory comparison");
         };
         size
     };

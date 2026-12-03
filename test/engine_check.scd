@@ -719,16 +719,34 @@ var pacedGroup = { arg stage, messages, onLost;
 var freeCheckedGroup = { arg group, stage;
     var parent = group.group, id = group.nodeID, present = false;
     server.sendBundle(nil, group.freeMsg);
-    group.free(false);
     teardownSync.(stage);
     synthNames.(parent, stage, { arg node; if (node == id) { present = true } });
     if (present) { Error("%: group % still present after free".format(stage, id)).throw };
+    group.free(false);
+};
+var checkedBundle = { arg stage, messages;
+    pacedGroup.(stage, messages, { arg line; Error(line).throw });
+};
+// Keep the client handles reserved until the server has completed each
+// /b_free and reported zero frames for every requested buffer number.
+var freeCheckedBuffers = { arg buffers, stage;
+    buffers.clump(32).do({ arg batch;
+        var ids = batch.collect(_.bufnum), reply, info;
+        checkedBundle.(stage, ids.collect({ arg id; ['/b_free', id] }));
+        reply = teardownReply.(stage, '/b_info', [ids.first], { server.sendMsg('/b_query', *ids) });
+        info = reply.drop(1).clump(4);
+        if ((info.collect(_.first) != ids) or: { info.any({ arg row; row[1] != 0 }) }) {
+            Error("%: expected freed buffers %, got %".format(stage, ids, info)).throw;
+        };
+    });
+    // freeMsg uncaches the handle and returns its number to SC's allocator.
+    // The /b_free represented by that message was already sent above.
+    buffers.do(_.freeMsg);
 };
 var syncCommands = { arg stage, body;
     var groups = server.makeBundle(false, body).clump(32);
     groups.do({ arg messages, index;
-        pacedGroup.("%, paced group %/%".format(stage, index + 1, groups.size), messages,
-            { arg line; Error(line).throw });
+        checkedBundle.("%, paced group %/%".format(stage, index + 1, groups.size), messages);
     });
 };
 // Both effects run all their window probes in one server bundle. One lost
@@ -914,6 +932,23 @@ var wireUnits = { arg body;
     server.addr = standIn;
     body.protect({ server.addr = real });
     units.asArray
+};
+
+// Withhold one matching datagram while its other commands and replies
+// keep using the private server. A fixture can inspect the real aftermath.
+var dropPacket = { arg matches, body;
+    var real = server.addr, dropped = false, send;
+    send = { arg msgs, forward;
+        if (dropped.not and: { matches.value(msgs) }) { dropped = true } { forward.value };
+    };
+    server.addr = (addr: real.addr, port: real.port, hostname: real.hostname, socket: real.socket, isLocal: real.isLocal,
+        hasBundle: false,
+        sendMsg: { arg self ... msg; send.([msg], { real.sendMsg(*msg) }) },
+        sendBundle: { arg self, time ... msgs; send.(msgs, { real.sendBundle(time, *msgs) }) },
+        sendClumpedBundles: { arg self, time ... msgs; send.(msgs, { real.sendClumpedBundles(time, *msgs) }) },
+        sendRaw: { arg self, raw; real.sendRaw(raw) });
+    body.protect({ server.addr = real });
+    dropped
 };
 
 // Whether the note synths an engine's server runs (every voice and grain
@@ -1477,6 +1512,8 @@ runChecks = {
             // naming the area and the stage (#1348; stage: the last check's
             // line unless given; onLost takes the line instead of a FAIL)
             awaitSync: { arg self, stage, onLost; awaitSync.(stage, onLost) },
+            checkedBundle: { arg self, stage, messages; checkedBundle.(stage, messages) },
+            freeCheckedBuffers: { arg self, buffers, stage; freeCheckedBuffers.(buffers, stage) },
             syncCommands: { arg self, stage, body; syncCommands.(stage, body) },
             poolProbes: { arg self, parent, reserveDef;
                 (testDir +/+ "engine_check/helpers/pool.scd").load.value(self, parent, reserveDef) },
@@ -1500,6 +1537,7 @@ runChecks = {
             // the voice's live extra note synths (3.5: the notes area's noteSynths)
             noteSynths: { arg self, voice; engine.tryPerform(\noteSynths, voice) ? [] },
             // what reaches the server's NetAddr while body runs, call by call (3.5)
+            dropPacket: { arg self, matches, body; dropPacket.(matches, body) },
             wireUnits: { arg self, body; wireUnits.(body) },
             // whether the server's note synths are the slots' (3.5)
             noteNodesAgree: { arg self, target; noteNodesAgree.(target) },
