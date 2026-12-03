@@ -94,15 +94,19 @@
 
     addCheckCommands {
         areaState[\commands][\poll] = this.addPoll(\commandCheck, { areaState[\commands][\answer] ? 0.0 }, false);
-        // number, ack, ack mask, the counts by bucket (numVoices voices,
-        // global, buffers), each slot's loads (numBuffers)
+        // number, ack, ack mask (Lua's running voices above its buckets,
+        // #1420), the counts by bucket (numVoices voices, global, buffers),
+        // each slot's loads (numBuffers)
         this.addCommand(\checkCommands, "iiiiiiiiiiiiiiiiiiii", { arg msg; this.areaCall(\checkCommands, msg) });
     }
 
     // A check: number, the answer Lua acted on and the buckets it repaired
-    // then, Lua's counts and each slot's loadBuffer count. A repaired
-    // bucket's difference at that answer becomes its baseline; a bucket
-    // whose difference is not its baseline differs. A slot whose load count
+    // then (the mask's low numVoices + 2 bits) with Lua's running voices
+    // above them (bit numVoices + 2 + v for voice v, #1420), Lua's counts
+    // and each slot's loadBuffer count. A repaired bucket's difference at
+    // that answer becomes its baseline; a bucket whose difference is not
+    // its baseline differs, and so does a voice whose running state is not
+    // Lua's (voiceRunDiffers), so Lua's repair restores it. A slot whose load count
     // is not Lua's takes Lua's: every load Lua counted reached the socket
     // before the check, so from here on both count the same loads (Lua
     // loads that slot again when its last command was a load). Answered on
@@ -110,7 +114,7 @@
     // 2^(numVoices + 2) + buckets, one float32 (at most 2^24)
     checkCommands { arg msg;
         var state = areaState[\commands], count = numVoices + 2, modulus = this.commandCountModulus;
-        var number, ack, ackMask, diff, differ = 0, slots = 0;
+        var number, ack, ackMask, luaRuns, diff, differ = 0, slots = 0;
         if (msg.size < (4 + count + numBuffers)) {
             "Strata: checkCommands needs % values, got %".format(3 + count + numBuffers, msg.size - 1).postln;
             ^this
@@ -119,7 +123,7 @@
             "Strata: checkCommands takes whole numbers only".postln;
             ^this
         };
-        number = msg[1]; ack = msg[2]; ackMask = msg[3];
+        number = msg[1]; ack = msg[2]; ackMask = msg[3] & ((1 << count) - 1); luaRuns = msg[3] >> count;
         diff = Array.fill(count, { arg bucket; (msg[4 + bucket] - state[\taken][bucket]) % modulus });
         if (state[\lastNumber].notNil and: { ack == state[\lastNumber] }) {
             count.do({ arg bucket;
@@ -128,6 +132,9 @@
         };
         count.do({ arg bucket;
             if (diff[bucket] != state[\baseline][bucket]) { differ = differ | (1 << bucket) };
+        });
+        numVoices.do({ arg voice;
+            if (this.voiceRunDiffers(voice, ((luaRuns >> voice) & 1) == 1)) { differ = differ | (1 << voice) };
         });
         numBuffers.do({ arg slot;
             var loads = msg[4 + count + slot];
@@ -140,5 +147,23 @@
         state[\lastDiff] = diff;
         state[\answer] = (((number % (this.commandCheckNumbers + 1)) << (count + numBuffers)) | (slots << count) | differ).asFloat;
         state[\poll] !? { arg poll; poll.update(state[\answer]) };
+    }
+
+    // Whether the engine's voice runs otherwise than Lua holds (#1420).
+    // Lua running it: the engine lacks a live grain synth, its mod synth or,
+    // on the synth source, its voice synth (a start the server never ran,
+    // judged and forgotten; a restart refused, #940). Lua stopped: the
+    // engine still holds any of them live. Live is what synths holds, so
+    // what a legitimate change leaves reads as no difference: a release in
+    // progress (releasingSynths, Lua stopped), a start pending its judgment
+    // (in synths from its /s_new on), a switch's or a type change's fade
+    // (the new synths live, the old ones fading), a freeze (the voice's
+    // synths kept or replaced in place), a buffer, input or voice-source
+    // voice (no voice synth)
+    voiceRunDiffers { arg voice, luaRuns;
+        var voiceSynth = synths[this.voiceKey(voice)].notNil, grainSynth = synths[this.grainKey(voice)].notNil;
+        var modSynth = synths[this.modKey(voice)].notNil;
+        if (luaRuns.not) { ^voiceSynth or: { grainSynth } or: { modSynth } };
+        ^(grainSynth and: { modSynth } and: { voiceSynth or: { grainSource[voice] != 0 } }).not
     }
 }

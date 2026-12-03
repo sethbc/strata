@@ -9,7 +9,9 @@
 # (voices 1-7, the global one, the buffers'); loads: Lua's loads ahead of the
 # engine's at the start, per slot 1-8 (the engine takes Lua's on a
 # difference, so a later step's offset is still from the start). buckets and
-# slots: the answer's two masks (bit 0 the first). The answer is
+# slots: the answer's two masks (bit 0 the first). The mask carries Lua's
+# running voices in bits 9 to 15 (#1420): the readers stop every voice
+# first, so a running bit is a voice whose running state differs. The answer is
 # number % (check_numbers + 1) * 2^17 + slots * 2^9 + buckets.
 1 0 0 | 0 0 0 0 0 0 0 0 0 | 0 0 0 0 0 0 0 0 | 0 0
 # Lua sent one more to voice 3 than the engine took: voice 3 differs
@@ -32,3 +34,12 @@
 11 10 0 | -1 0 2 0 0 0 0 1 1 | 0 0 0 0 0 0 0 0 | 1 0
 # the last number
 127 11 1 | -1 0 2 0 0 0 0 1 1 | 0 0 0 0 0 0 0 0 | 0 0
+# Lua's running voices ride the mask's bits 9 to 15 (#1420), and the
+# engine's voices are all stopped: Lua runs voices 1 and 7 (512 + 32768),
+# so both differ, whatever their counts
+1 127 33280 | -1 0 2 0 0 0 0 1 1 | 0 0 0 0 0 0 0 0 | 65 0
+# Lua's view stopped: nothing differs
+2 1 0 | -1 0 2 0 0 0 0 1 1 | 0 0 0 0 0 0 0 0 | 0 0
+# an acknowledgment (bit 0) beside a running bit (voice 1): the ack moves
+# voice 1's baseline (the same difference), the running bit still differs
+3 2 513 | -1 0 2 0 0 0 0 1 1 | 0 0 0 0 0 0 0 0 | 1 0

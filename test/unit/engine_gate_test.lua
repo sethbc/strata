@@ -307,7 +307,9 @@ test("a voice whose count differs is sent a start's whole set again, once, with 
   context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
   local checks = named(context, "checkCommands")
   assert_equal(checks[#checks][2], number, "the next check names the answer it acts on")
-  assert_equal(checks[#checks][3], 1, "and the bucket it repaired")
+  -- (re-pinned for #1420: the ack's mask is the argument's low nine bits,
+  -- Lua's running voices ride above it)
+  assert_equal(checks[#checks][3] % 512, 1, "and the bucket it repaired")
 end)
 
 test("a stopped voice whose count differs gets voiceOff and its kept values (#1391)", function()
@@ -368,7 +370,7 @@ test("at most two repairs a check; the rest wait for the next check, with one co
   assert_equal(printed_with(context, "the rest at the next check"), 1, "one console line for the rest")
   context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
   local checks = named(context, "checkCommands")
-  assert_equal(checks[#checks][3], 3, "the next check acknowledges voices 1 and 2 only")
+  assert_equal(checks[#checks][3] % 512, 3, "the next check acknowledges voices 1 and 2 only (the low nine bits, #1420)")
 end)
 
 test("a bucket repaired at give_up checks in a row is left, with one console line (#1391)", function()
@@ -1010,6 +1012,9 @@ end)
 test("the stub's checkCommands answers the shared check vectors as the engine does (#1391)", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
+  -- every voice stopped, as the engine check stops them before its steps
+  -- (the steps' running bits are Lua's view against engine voices stopped)
+  for v = 1, S.constants.NUM_VOICES do if S.voices[v].active then toggle_voice(v) end end
   local area = context.engine_commands_area
   local modulus = S.constants.ENGINE_GATE.count_modulus
   local taken, loads = {}, {}
@@ -1025,6 +1030,61 @@ test("the stub's checkCommands answers the shared check vectors as the engine do
     local wanted = step.number % (S.constants.ENGINE_GATE.check_numbers + 1) * 2 ^ 17 + step.slots * 2 ^ 9 + step.buckets
     assert_equal(area.answer, wanted, "step " .. index .. " (" .. step.text .. ")")
   end
+end)
+
+-- #1420: the check compares whether each voice runs, too. Lua's view (each
+-- voice's active) rides the mask argument's bits 9 to 15 (above the nine
+-- buckets' ack bits), so checkCommands keeps its signature and its answer
+-- its 24 bits; the engine sets a voice's differ bit when the voice runs
+-- there otherwise (lib/engine/StrataCommands.sc, voiceRunDiffers)
+test("a check carries Lua's running voices in its mask's bits 9 to 15 (#1420)", function()
+  local context, S, gate = gate_state()
+  settle_checks(context, S)
+  for v = 1, S.constants.NUM_VOICES do
+    local wanted = v == 1 or v == 3 or v == 7
+    if S.voices[v].active ~= wanted then toggle_voice(v) end
+  end
+  engine.setGrainParam(1, "grainProb", 0.5)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local mask = last_check(context)[3]
+  assert_equal(math.floor(mask / 512), 1 + 4 + 64, "voices 1, 3 and 7 run")
+  assert_equal(mask % 512, 0, "the ack's mask below them, untouched")
+end)
+
+test("a voice the engine holds dead while Lua runs it differs, and its repair's voiceOn restores it (#1420)", function()
+  local context, S, gate = gate_state(true)
+  if not S.voices[1].active then S.lib.engine_sync.start_voice(1) end
+  context.clock.run_for(3)
+  local repairs = gate.repairs()
+  context.engine_voice_dies(0)  -- the engine forgot voice 1's synths (#1420's device run)
+  context.clear_engine_calls()
+  engine.setGrainParam(1, "grainProb", 0.5)  -- any counted command: a check follows
+  context.clock.run_for(5)
+  assert_equal(gate.repairs(), repairs + 1, "one repair")
+  local voice_on
+  for _, call in ipairs(context.engine_calls) do
+    if call.name == "voiceOn" and call.args[1] == 0 then voice_on = true end
+  end
+  assert_true(voice_on, "the repair sent voice 1 its voiceOn")
+  assert_true(context.engine_commands_area.running[0], "the engine runs voice 1 again")
+  assert_equal(printed_with(context, "strata: engine check: voice 1"), 1, "one console line")
+  engine.setGrainParam(1, "grainProb", 0.25)
+  context.clock.run_for(5)
+  assert_equal(gate.repairs(), repairs + 1, "the next check finds nothing")
+end)
+
+test("a voice the engine runs while Lua stopped it differs, and its repair's voiceOff stops it (#1420)", function()
+  local context, S, gate = gate_state(true)
+  if S.voices[3].active then toggle_voice(3) end
+  context.clock.run_for(3)
+  local repairs = gate.repairs()
+  context.engine_commands_area.running[2] = true
+  context.clear_engine_calls()
+  engine.setGrainParam(0, "grainProb", 0.5)
+  context.clock.run_for(5)
+  assert_equal(gate.repairs(), repairs + 1, "one repair")
+  assert_equal(#named(context, "voiceOff"), 1, "voice 3's voiceOff")
+  assert_true(not context.engine_commands_area.running[2], "the engine's voice 3 stopped")
 end)
 
 test("cleanup drops what waits and stops the gate's clocks (#1391)", function()

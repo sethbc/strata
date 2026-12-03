@@ -742,6 +742,96 @@ var checkLostStartReplies = { arg voice, before;
         "lifecycle: the voice is back as it was after the lost /n_go trials (#1420; % nodes, % before)".format(synthNames.(context.xg).size, before));
 };
 
+// The gate's check compares whether each voice runs (#1420): Lua's running
+// voices ride checkCommands' mask above its nine ack bits, and a voice the
+// engine runs otherwise differs (voiceRunDiffers). Each ordinary change,
+// checked in the same moment as its command (no yield between: the worst
+// moment, its new synths unconfirmed and its old ones fading or
+// releasing), reads as no difference: a start, a stop, a restart of a
+// releasing voice, switches to a buffer, to a voice's output ring and
+// back, a type change, a hold freeze and its release, a spectral freeze
+// on the high tier, and a start whose /n_go is lost. A voice the engine
+// forgot (its grain synth judged gone, as #1420's device run left voices)
+// differs, and the voiceOn a repair sends restores it, on the server.
+// Each check acks nothing and carries the engine's own counts plus its
+// baselines, so no count differs; areaState[\commands] is put back
+var checkRunsCompared = { arg voice;
+    var state = engine.areaState[\commands], count = engine.numVoices + 2, modulus = engine.commandCountModulus;
+    var found = (baseline: state[\baseline].copy, lastNumber: state[\lastNumber], lastDiff: state[\lastDiff].copy, answer: state[\answer]);
+    var ngo = NodeWatcher.newFrom(server).responders.detect({ arg each; each.path == '/n_go' });
+    var source = engine.grainSource[voice], type = engine.voiceType(voice), wasRunning = engine.voiceRunning(voice);
+    var otherType = (type + 1) % engine.numVoiceTypes, number = 0, misread = List.new, answer, dead, restored;
+    // the check's differ bit for voice, Lua holding it running or not
+    var differs = { arg luaRuns;
+        var taken = engine.commandsTaken, counts, loads;
+        counts = Array.fill(count, { arg bucket; (taken[bucket] + state[\baseline][bucket]) % modulus });
+        loads = engine.bufferLoads.collect({ arg each; each % modulus });
+        number = number % 127 + 1;
+        engine.checkCommands([\checkCommands, number, 0, if (luaRuns) { 1 << (count + voice) } { 0 }] ++ counts ++ loads);
+        ((state[\answer].asInteger >> voice) & 1) == 1
+    };
+    var moment = { arg what, luaRuns, function;
+        function.value;
+        if (differs.(luaRuns)) { misread.add(what) };
+    };
+    protect {
+        command.(\voiceOff, voice); h.awaitSync; 0.2.wait;
+        command.(\setGrainSource, voice, 0);
+        moment.(\start, true, { command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0) });
+        moment.(\stop, false, { command.(\voiceOff, voice) });
+        moment.(\restartReleasing, true, { command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0) });
+        moment.(\switchToBuffer, true, { command.(\setGrainSource, voice, 1) });
+        moment.(\switchToVoiceRing, true, { command.(\setGrainSource, voice, 11) });
+        moment.(\switchBack, true, { command.(\setGrainSource, voice, 0) });
+        moment.(\typeChange, true, { command.(\setVoiceType, voice, otherType) });
+        moment.(\typeBack, true, { command.(\setVoiceType, voice, type) });
+        h.awaitSync; 0.6.wait;
+        moment.(\holdFreeze, true, { command.(\setGrainParam, voice, \freezeMode, 0); command.(\setGrainParam, voice, \freeze, 1) });
+        moment.(\holdRelease, true, { command.(\setGrainParam, voice, \freeze, 0) });
+        if (engine.tier == \high) {
+            h.awaitSync; 0.6.wait;
+            moment.(\spectralFreeze, true, { command.(\setGrainParam, voice, \freezeMode, 1); command.(\setGrainParam, voice, \freeze, 1) });
+            h.awaitSync; 0.3.wait;
+            moment.(\spectralRelease, true, { command.(\setGrainParam, voice, \freeze, 0); command.(\setGrainParam, voice, \freezeMode, 0) });
+        };
+        h.awaitSync; 0.6.wait;
+        ngo.disable;
+        protect {
+            moment.(\lostStart, true, { command.(\voiceOff, voice); command.(\setGrainSource, voice, 11); command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0) });
+            0.1.wait;
+        } { ngo.enable };
+        // past the starts' judgment: kept, and still no difference
+        ((2 * engine.startConfirmWait) + 0.25).wait;
+        moment.(\lostStartJudged, true, {});
+        command.(\setGrainSource, voice, 0);
+        h.awaitSync; 0.6.wait;
+        // the engine forgets the voice's grain synth, as a judgment of a
+        // start the server lacks does (out of synths, then endFailedStart)
+        dead = engine.synths[engine.grainKey(voice)];
+        engine.synths.removeAt(engine.grainKey(voice));
+        engine.endFailedStart(dead);
+        h.awaitSync;
+        answer = [differs.(true), differs.(false)];
+        command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0);  // the repair's voiceOn
+        h.awaitSync; 0.6.wait; h.awaitSync;
+        restored = engine.synths[engine.grainKey(voice)];
+        check.(misread.isEmpty,
+            "lifecycle: no ordinary change reads as a running difference at its worst moment (#1420; misread: %; the tier %)".format(misread, engine.tier));
+        check.((answer == [true, true]) and: { differs.(true).not } and: { restored.notNil } and: { restored !== dead }
+            and: { synthNodes.(context.xg).any({ arg node; node[\id] == restored.nodeID }) },
+            "lifecycle: a voice whose grain synth the engine forgot differs whether Lua runs it or not, and the repair's voiceOn restores it, on the server (#1420; differs running and stopped %, after the voiceOn %, a new grain synth %)"
+                .format(answer, differs.(true), restored.notNil and: { restored !== dead }));
+    } {
+        ngo.enable;
+        state[\baseline] = found[\baseline]; state[\lastNumber] = found[\lastNumber];
+        state[\lastDiff] = found[\lastDiff]; state[\answer] = found[\answer];
+        command.(\setGrainSource, voice, source);
+        command.(\setVoiceType, voice, type);
+        if (wasRunning) { command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0) } { command.(\voiceOff, voice) };
+        h.awaitSync;
+    };
+};
+
 // A voiceOn that re-gates a releasing synth (sendToSynth: a bundle quiet
 // for its own messages) still has the server report the starts that follow
 // in the same bundle (#498): /error -1 turns reports off until the end of
@@ -1125,6 +1215,7 @@ checkFailedStarts.(5, before);
 checkFailedStartSwitches.(5, before);
 checkFailedStartJudged.([4, 5, 6], before);
 checkLostStartReplies.(4, before);
+checkRunsCompared.(4);
 checkRegateReportsStarts.(2);
 
 // A re-gated synth whose release ends just as the gate arrives frees
