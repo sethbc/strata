@@ -54,6 +54,8 @@ ENTRIES = [
     plain("3.3", "3/long-save.json", judge.long_save),
     plain("3.4", "3/restored.json", judge.restored),
     plain("4.1", "4/freeze-hold.json", judge.freeze_hold),
+    plain("16.1", "16/reverb-hold.json", judge.reverb_hold),
+    plain("16.2", "16/reverb-moves.json", judge.reverb_moves),
     plain("4.2", "4/loop-region.json", judge.loop_region),
     plain("4.3", "4/variation.json", judge.variation),
     plain("4.4", "4/filter-sends.json", judge.filter_sends),
