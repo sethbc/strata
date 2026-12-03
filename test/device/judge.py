@@ -1398,8 +1398,11 @@ def pixel_counts(result):
     if not isinstance(regions, list) or not isinstance(flagged, list):
         return None
     for region in regions:
-        if (not isinstance(region, dict) or not pixel_bounds(region.get("box"))
-                or type(region.get("pixels")) is not int or region["pixels"] <= 0 or "known" not in region):
+        if not isinstance(region, dict) or not pixel_bounds(region.get("box")) or "known" not in region:
+            return None
+        x0, y0, x1, y1 = region["box"]
+        pixels = region.get("pixels")
+        if type(pixels) is not int or not 0 < pixels <= (x1 - x0 + 1) * (y1 - y0 + 1):
             return None
     if flagged != [region for region in regions if region["known"] is None]:
         return None
@@ -1418,7 +1421,14 @@ def pixel_layout_check(issue, checks):
         if any(type(x) is not int or not 0 <= x < screens.WIDTH for x in (name, source)):
             return None, "MAIN resonator type-to-source gap unread"
         columns = source - name - 1
-        return columns >= PIXEL_MAIN_GAP, "MAIN type-to-source gap %d columns (%d needed)" % (columns, PIXEL_MAIN_GAP)
+        levels = gap.get("intervening_levels")
+        if (not isinstance(levels, list) or len(levels) != max(0, columns)
+                or any(type(level) is not int or not 0 <= level <= 15 for level in levels)):
+            return None, "MAIN resonator type-to-source columns unread"
+        clear = next((index for index, level in enumerate(levels) if level != 0), len(levels))
+        return clear == columns and clear >= PIXEL_MAIN_GAP, (
+            "MAIN type-to-source gap: %d consecutive dark columns across %d (%d needed)"
+            % (clear, columns, PIXEL_MAIN_GAP))
     box = checks.get("scenes_box_closed")
     if not isinstance(box, dict) or box.get("state") != "SCENES bank 1" or not pixel_bounds(box.get("bounds")):
         return None, "SCENES cursor edges unread"

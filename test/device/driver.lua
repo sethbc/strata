@@ -257,17 +257,22 @@ function rig.encode_json(value)
       return named[char] or string.format("\\u%04x", char:byte())
     end) .. '"'
   end
-  local count = 0
-  for _ in pairs(value) do count = count + 1 end
+  local count, length, array = 0, #value, true
+  for key in pairs(value) do
+    count = count + 1
+    array = array and type(key) == "number" and key >= 1 and key <= length and key == math.floor(key)
+  end
   local items = {}
-  if count == #value then
-    for index = 1, #value do items[index] = rig.encode_json(value[index]) end
+  if array and count == length then
+    for index = 1, length do items[index] = rig.encode_json(value[index]) end
     return "[" .. table.concat(items, ",") .. "]"
   end
   local keys = {}
-  for key in pairs(value) do keys[#keys + 1] = tostring(key) end
-  table.sort(keys)
-  for _, key in ipairs(keys) do items[#items + 1] = rig.encode_json(key) .. ":" .. rig.encode_json(value[key]) end
+  for key in pairs(value) do keys[#keys + 1] = key end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  for _, key in ipairs(keys) do
+    items[#items + 1] = rig.encode_json(tostring(key)) .. ":" .. rig.encode_json(value[key])
+  end
   return "{" .. table.concat(items, ",") .. "}"
 end
 
@@ -348,7 +353,8 @@ local PIXEL_FIELDS = {"selected_voice", "main_field", "voices", "locked", "alt_h
   "performance_setting", "performance_start_setting", "scene_file", "buffer_file", "buffers_restored", "matrix"}
 
 local PIXEL_READS = {
-  ui_flash = {"text"}, scenes = {"shows_current"}, sequencer = {"sounding_step", "play_state"},
+  ui_flash = {"text"}, scenes = {"shows_current", "playable"},
+  sequencer = {"sounding_step", "play_state", "chain_place", "reset_armed", "failed_outputs"},
   conditions = {"fill"}, lfos = {"label", "phase", "value", "effective_depth", "has_stepped", "is_engine_run"},
   matrix = {"affects"}, input_level = {"levels"}, waveforms = {"peaks"}, slices = {"markers"},
   playheads = {"position", "spread", "record_head"}, record = {"state"}, buffers = {"saving"},
@@ -397,8 +403,6 @@ local function pixel_inputs(page)
     performance = pixel_copy(S.performance), meter = {peak = meter.peak, age = util.time() - meter.peak_at}}
 end
 
-local pixel_unpack = table.unpack or unpack
-
 local function pixel_reads(readings, observing)
   local S, undo = rig.state(), {}
   local function wrap(api, name, observed)
@@ -412,7 +416,7 @@ local function pixel_reads(readings, observing)
         return a, b
       end
       local result = assert(observed[arguments], "missing pixel input for " .. name .. arguments)
-      return pixel_unpack(result)
+      return result[1], result[2]
     end
   end
   for module, names in pairs(PIXEL_READS) do
