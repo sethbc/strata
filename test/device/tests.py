@@ -1478,6 +1478,18 @@ class Judges(unittest.TestCase):
         self.assertEqual(verdict, "NOT YET", what)
         self.assertIn("2 turns while the save ran (5 needed)", what)
 
+    def test_3_3_needs_five_observed_turns_while_the_save_is_pending(self):
+        out = {"save_polled_done_s": 1.05, "loaded": [60.0, "loaded"],
+               "gaps": ["at_s=1.2 max_ms=13.5 wakes=390"],
+               "flashes": ["seen=0.00:hints:none|0.33:hints:saving_buf_6|1.27:hints:saved_buf_6"],
+               "midi_during_save": {"sent": 10, "answered": 10}}
+        turns = ["1:6>5", "1:5>4", "1:4>3", "1:3>4", "1:4>3"]
+        for observed in ([], ["0:6>5"], turns[:4]):
+            with self.subTest(observed=observed):
+                self.assertEqual(judge.long_save(dict(out, e2_turns_during_save=observed))[0], judge.NOT_YET)
+        self.assertEqual(judge.long_save(dict(out, e2_turns_during_save=turns))[0], judge.PASSED)
+        self.assertEqual(judge.long_save(dict(out, e2_turns_during_save=["1:6>6"]))[0], judge.FAILED)
+
     def test_3_4_names_every_fault_its_scan_holds(self):
         out = {"before": {"6": "loaded", "7": "loaded", "1": "empty"},
                "after": {"6": "loaded", "7": "loaded", "1": "empty"},
@@ -1790,6 +1802,32 @@ class Judges(unittest.TestCase):
         self.assertIn("DF20 22", what)
         verdict, _ = judge.lost_replies({"Pi 4": {"DF16": 0, "DF20": 0}}, synced_lines=[])
         self.assertEqual(verdict, "NOT YET")  # the factory norns' half is still owed
+
+    def test_17_8_needs_a_new_take_observed_starting_and_ending(self):
+        counts = {name: {"DF16": 0, "DF20": 0} for name in ("Pi 4", "factory norns")}
+        for take in (None, {"number": 4, "states": []}, {"number": 4, "states": ["recording"]},
+                     {"number": 4, "states": ["ended"]}, {"number": 4, "states": ["recording", "canceled"]},
+                     {"number": None, "states": ["recording", "ended"]}):
+            event = {"event": "recording", "take": take, "df20_rise": 0}
+            with self.subTest(take=take):
+                verdict, what = judge.lost_replies(counts, [], events=[event])
+                self.assertEqual(verdict, judge.NOT_YET, what)
+                self.assertIn("start and end", what)
+        complete = {"event": "recording", "take": {"number": 4, "states": ["recording", "ended"]}, "df20_rise": 0}
+        self.assertEqual(judge.lost_replies(counts, [], events=[complete])[0], judge.PASSED)
+
+    def test_17_8_distinguishes_zero_socket_counts_from_unread_counts(self):
+        good = {"DF16": 0, "DF20": 0}
+        event = {"event": "recording", "take": {"number": 4, "states": ["recording", "ended"]}}
+        for unread in ({}, {"DF16": 0}, {"DF20": 0}, {"DF16": 0, "DF20": None}, {"DF16": "-1", "DF20": 0}):
+            with self.subTest(unread=unread):
+                verdict, what = judge.lost_replies({"Pi 4": unread, "factory norns": good}, [], events=[event])
+                self.assertEqual(verdict, judge.NOT_YET, what)
+                self.assertIn("Pi 4", what.split("owed: ")[1])
+        self.assertEqual(judge.lost_replies({"Pi 4": {}, "factory norns": {}}, [], events=[event])[0], judge.NOT_YET)
+        self.assertEqual(judge.lost_replies({"Pi 4": good, "factory norns": good}, [], events=[event])[0], judge.PASSED)
+        self.assertEqual(judge.lost_replies({"Pi 4": {"DF20": 1}, "factory norns": {}}, [], events=[event])[0],
+                         judge.FAILED)
 
     def test_17_8_names_1387_and_each_event_s_drops_and_lost_commands(self):
         events = [{"event": "script reload", "df20_rise": 302, "lua_sent": 900, "sclang_received": 640},
@@ -2429,6 +2467,55 @@ class Section17(unittest.TestCase):
             self.assertEqual(section17.synced_lines(folder),
                              ["3/sclang-010101.txt: strata: load slot 3: no /synced from the server within 2 s; "
                               "asking again"])
+
+    def test_the_session_take_checks_the_new_slot_eight_engine_reports(self):
+        from itertools import chain, repeat
+        from unittest.mock import patch
+
+        class Clock:
+            now = 0
+
+            def monotonic(self):
+                return self.now
+
+            def sleep(self, seconds):
+                self.now += seconds
+
+        class Device:
+            def __init__(self, reports):
+                self.reports = chain(reports, repeat("0"))
+
+            def lua_value(self, expression):
+                if "records_sent" in expression:
+                    return "3"
+                if "buffers.status" in expression:
+                    return "loaded"
+                return "1"
+
+            def sc_value(self, _expression, wait):
+                return next(self.reports)
+
+        class Rig:
+            def __init__(self, reports):
+                self.device = Device(reports)
+                self.commands = []
+
+            def report(self, command, _kind):
+                self.commands.append(command)
+
+        # Slot 8, take 4: 143 records, 151 ends, 159 cancels. Slot 7 and take 3 do
+        # not prove that this event recorded anything, even with slot 8 already loaded.
+        for reports, states in ((["119", "127", "142", "150"], []),
+                                (["143"], ["recording"]),
+                                (["151"], ["ended"]),
+                                (["143", "159"], ["recording", "canceled"]),
+                                (["143", "143", "151"], ["recording", "ended"])):
+            with self.subTest(reports=reports), patch.object(section17, "time", Clock()):
+                rig = Rig(reports)
+                take = section17.session_take(rig)
+                self.assertEqual(take, {"number": 4, "states": states})
+                self.assertIn('params:set("record_source", 1);', rig.commands[-1])
+                self.assertIn('rig.goto_page("MAIN")', rig.commands[-1])
 
     def test_the_time_into_a_dwell_counts_from_the_last_landing(self):
         polls = [{"t": 0.0, "scene": "3", "fading": "false"}, {"t": 1.0, "scene": "3", "fading": "true"},
@@ -3441,6 +3528,20 @@ class Counting(unittest.TestCase):
         self.assertEqual(Rig.device.lua_sent, [section17.LUA_COUNT_OFF])
         self.assertIsNone(Rig.counting)
 
+    def test_a_counted_event_keeps_its_evidence_when_a_socket_read_is_missing(self):
+        from unittest.mock import MagicMock, patch
+
+        rig = MagicMock()
+        take = {"number": 4, "states": ["recording", "ended"]}
+        for readings in (({}, {"DF20": 0}), ({"DF20": 0}, {})):
+            with self.subTest(readings=readings), patch.object(section17, "drops", side_effect=readings), \
+                    patch.object(section17, "read_counts", return_value={"lua_sent": 1, "sclang_received": 1}), \
+                    patch.object(section17.time, "sleep"):
+                event = section17.counted(rig, "recording", lambda: take, evidence_key="take")
+                self.assertIsNone(event["df20_rise"])
+                self.assertEqual(event["take"], take)
+                self.assertIn("DF20 unread", judge.event_text(event))
+
     def test_the_counts_by_name_are_read_from_each_side_s_line(self):
         # each side names the commands it counted in the span: matron's
         # print and sclang's post, `name=count` joined by spaces
@@ -3780,6 +3881,13 @@ end
 local before = snapshot()
 local function run(text) assert(load(text))() end
 %s
+if rig_kept1391 then
+  run(%r)
+  run(%r)
+  assert(snapshot() == before, "the interrupted run's state was not restored")
+  run(%r)
+  run(%r)
+end
 run(%r)
 run(%r)
 %s
@@ -3788,12 +3896,16 @@ run(%r)
 run(%r)
 print(snapshot() == before and "same" or ("differs: " .. snapshot() .. " / " .. before))
 print("kept left: " .. tostring(rig_kept1391))
-""" % (playing, killed, keep, setup, "\n".join("run(%r)" % b for b in bursts), section1391.LATENESS_STOP,
-       put_back)
+""" % (playing, killed, section1391.lateness_state(kept=True), put_back, section1391.lateness_state(),
+       section1391.LATENESS_FORGET, keep, setup, "\n".join("run(%r)" % b for b in bursts),
+       section1391.LATENESS_STOP, put_back)
             code, output = self.run_lua(program)
             self.assertEqual(code, 0, (playing, bool(killed), output))
             self.assertIn("same", output, (playing, bool(killed)))
-            self.assertIn("kept left: nil", output)
+            self.assertIn("kept left: table", output)
+            if killed:
+                saved, restored = [line for line in output.splitlines() if line.startswith("rig-state1391 ")]
+                self.assertEqual(saved, restored)
 
     def test_a_set_s_first_scene_name_with_a_space_matches_the_driver_s_report_of_it(self):
         # the driver's report line writes a space as "_" (rig.report_line); the file's name is read as it is
@@ -3847,6 +3959,32 @@ run(%r)
         self.assertTrue(any(d.startswith("v1_levels: ") for d in differences))
         self.assertEqual(section1391.state_differences(before, {}), ["%s: %s before, not read after" % (key, before[key])
                                                                      for key in sorted(before)])
+
+    def test_1391_lateness_absent_or_partial_reads_cannot_match(self):
+        for unread in ({}, {"clock_tempo": "90"}):
+            with self.subTest(unread=unread):
+                self.assertTrue(section1391.state_differences(unread, unread))
+        self.assertTrue(section1391.state_differences({"clock_tempo": "90"}, {}))
+        self.assertTrue(section1391.state_differences({}, {"clock_tempo": "90"}))
+
+    def test_1391_lateness_only_discards_the_snapshot_after_a_complete_match(self):
+        from unittest.mock import MagicMock
+
+        before = {"clock_tempo": "90", "scene_sequencer_enabled": "1", "playing": "false"}
+        for voice in range(1, 8):
+            before.update({"v%d_%s" % (voice, key): value for key, value in
+                           (("source", str(voice)), ("seq_length", "16"), ("seq_division", "3"), ("seq_swing", "55"),
+                            ("levels", ",".join(["10"] * 16)))})
+        for after, verified in (({}, False), (dict(before, clock_tempo="120"), False), (before, True)):
+            with self.subTest(verified=verified, after_tempo=after.get("clock_tempo")):
+                rig = MagicMock()
+                text = "rig-state1391 " + " ".join("%s=%s" % pair for pair in after.items()) if after else ""
+                rig.device.lua.side_effect = ["rig-put1391 30", text, "rig-forgot1391"]
+                result = section1391.restore_lateness(rig, before)
+                self.assertEqual(result["verified"], verified, result)
+                self.assertEqual(result["after"], after)
+                sent = [call.args[0] for call in rig.device.lua.call_args_list]
+                self.assertEqual(section1391.LATENESS_FORGET in sent, verified)
 
     def test_1391_fails_when_the_unpaced_run_s_loss_is_not_repaired_in_time(self):
         wrong = {"voice": 2, "field": "running", "lua": 1, "engine": 0}
