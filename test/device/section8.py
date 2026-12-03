@@ -306,9 +306,9 @@ def file_start_cleanup(rig, out, kept):
     def restore_file(entry, present):
         retain = cleanup["slot"] != "restored"
         if retain:
-            original = norns.RIG_AUDIO + "/kept-" + entry[1] + ("" if present else ".absent")
+            original = kept.original(entry)
             out.setdefault("retained_originals", []).append(original)
-        norns.put_back_files(rig, {entry: present}, retain_original=retain)
+        norns.put_back_files(rig, kept, retain_original=retain, entries=[entry])
 
     checkpoint()  # preserve the measurement even if the first cleanup stage is interrupted
     attempt("ticker", stop_ticker)
