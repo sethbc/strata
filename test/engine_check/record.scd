@@ -501,6 +501,63 @@ test.("record: the threshold arms at the crossing and the take starts 10 ms befo
     check.((armedBefore == -1) and: { engine.bufferFrames[0] == count } and: { marker.inclusivelyBetween(464, 640) },
         "record: the threshold arms at the crossing and the take starts 10 ms before it (head before % , the crossing at frame %)".format(armedBefore, marker));
 });
+// Drop only this node's notifications, through scsynth's actual end. A
+// short one-shot can end before sclang discovers the threshold crossing.
+test.("record: missing record notifications", {
+    var slot = 0, source, node, dropEnd = true, replies = [0, 0], dispatcher = OSCFunc.defaultDispatcher;
+    var filter = { arg msg, time, addr, port;
+        var kind = ['/strataRecord', '/n_end'].indexOf(msg[0]);
+        if ((addr == server.addr) and: { msg[1] == node } and: { kind.notNil } and: { kind == 0 or: { dropEnd } }) {
+            replies[kind] = replies[kind] + 1
+        } { dispatcher.value(msg, time, addr, port) };
+    };
+    thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+    protect {
+        [false, true].do({ arg loop;
+            var start = nowReports.value, states, ended, before = replies.copy, recorded;
+            record.(slot, 0.15, 1, loop.binaryValue, 0, 0.25, loop.binaryValue);
+            node = engine.recordSynths[slot].nodeID;
+            0.6.wait; // the armed take has had time to examine real silence
+            check.(reportsFor.(slot, start).collect(_[2]) == [0],
+                "record: silence leaves the take waiting with its arm reply withheld");
+            source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
+            recorded = waitReported.(slot, start, 1, 2);
+            if (loop) { h.command(\stopRecord, slot) };
+            ended = waitReported.(slot, start, 2, 2);
+            states = reportsFor.(slot, start).collect(_[2]);
+            check.(recorded and: { ended } and: { states == [0, 1, 2] }
+                and: { engine.bufferFrames[slot] == (0.15 * sampleRate).round.asInteger }
+                and: { engine.recordSynths[slot].isNil } and: { (replies - before) == [1, 1] },
+                "record: with arming and end withheld a % reports and keeps its take (#1364; states %, dropped %)"
+                    .format(if (loop) { "stopped loop" } { "one-shot" }, states, replies - before));
+            source.free; source = nil; reset.(slot);
+        });
+        // The ordinary /n_end reaches sclang before the first probe in
+        // both cases. Its retained count decides the stop and natural end.
+        [false, true].do({ arg stop;
+            var start = nowReports.value, states, before = replies.copy, take;
+            source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
+            record.(slot, if (stop) { 2 } { 0.08 }, 1, 0, 0, 0.25);
+            take = state[\takes][slot];
+            node = take[\synth].nodeID;
+            dropEnd = false;
+            if (stop) {
+                h.waitFor({ replies[0] > before[0] });
+                h.command(\stopRecord, slot);
+            };
+            waitReported.(slot, start, 2);
+            states = reportsFor.(slot, start).collect(_[2]);
+            check.((states == [0, 1, 2]) and: { (replies - before) == [1, 0] }
+                and: { engine.bufferFrames[slot].inclusivelyBetween(1, if (stop) { sampleRate } { take[\frames] }) },
+                "record: the % before the first progress probe keeps an unreported crossing (#1364; states %, frames %)"
+                    .format(if (stop) { "stop" } { "end" }, states, engine.bufferFrames[slot]));
+            source.free; source = nil; reset.(slot);
+        });
+    } {
+        thisProcess.replaceOSCRecvFunc(filter, dispatcher);
+        source !? { source.free };
+    };
+});
 test.("record: a source below the threshold never starts", {
     var source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.1], inputSynth, \addBefore);
     var start = nowReports.value, head, states;
@@ -631,6 +688,37 @@ test.("record: synced takes sent with waits across the server's period all start
         and: { results.any({ arg each; each[\wait].notNil and: { each[\wait] > period } }) },
         "record: synced takes sent with waits across the server's period all start (#981; delay ms, wait ms, started, frames: %)".format(
             results.collect({ arg each; [each[\delay], each[\wait] !? { arg value; (value * 1000).round(0.1) }, each[\started], each[\frames]] }).asArray));
+});
+// Leave the delayed node genuinely paused, as when the server ignores a
+// too-early run, and lose its /n_go. Only the frame-bus check can run it.
+test.("record: a delayed take whose start notification is lost", {
+    var slot = 3, real = server.addr, dispatcher = OSCFunc.defaultDispatcher, dropped = 0, runs = 0;
+    var start, take, ended, filter = { arg msg, time, addr, port;
+        if ((addr == real) and: { msg[0] == '/n_go' } and: { take.notNil } and: { msg[1] == take[\synth].nodeID }) {
+            dropped = dropped + 1
+        } { dispatcher.value(msg, time, addr, port) };
+    };
+    var send = { arg self, time ... msgs;
+        if (time.notNil and: { msgs.any({ arg m; (m[0] == 12) and: { m[2] == 1 } }) }) {
+            runs = runs + 1
+        } { real.sendBundle(time, *msgs) };
+    };
+    h.command(\loadBuffer, slot, writeLevelFile.("lost-take-start.wav", 0.5, 0.5), 0);
+    h.awaitLoad(slot);
+    start = nowReports.value;
+    thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+    protect {
+        server.addr = (addr: real.addr, port: real.port, hostname: real.hostname, socket: real.socket, isLocal: real.isLocal,
+            hasBundle: false, sendMsg: { arg self ... msg; real.sendMsg(*msg) },
+            sendBundle: send, sendClumpedBundles: send, sendRaw: { arg self, raw; real.sendRaw(raw) });
+        record.(slot, 0.05, 1, 1, 0, 0, 0, 0.1);
+        take = state[\takes][slot];
+        server.addr = real;
+        ended = waitReported.(slot, start, 2, 2);
+    } { server.addr = real; thisProcess.replaceOSCRecvFunc(filter, dispatcher) };
+    check.(ended and: { runs == 1 } and: { dropped == 1 } and: { reportsFor.(slot, start).collect(_[2]) == [0, 1, 2] },
+        "record: the paused take runs after its /n_go is withheld (#1364; ignored timestamped runs %, lost starts %, ended %)"
+            .format(runs, dropped, ended));
 });
 // ... and the run sent again at /n_go is sent only while the slot and the
 // take are what sendTake left: a stop between the take's send and its

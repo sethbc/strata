@@ -38,6 +38,14 @@
     // How far ahead of sclang's wall clock a send time can read and count
     // as just sent (s): a float32 rounds sent by up to 31 us at 1000 s
     recordSendLead { ^0.001 }
+    // Grace after a record notification is due. Also the probe interval
+    // while a threshold legitimately waits for its first crossing.
+    recordCheckWait { ^0.5 }
+    // The frame bus distinguishes a paused/uncreated node from one that
+    // has calculated but still waits for its threshold. Zero is a real
+    // count (the first armed block).
+    recordNotRunning { ^ -2 }
+    recordWaiting { ^ -1 }
     // How often a playable recording's overview is read, to rewrite its
     // peaks file when it changed
     peakRefreshSeconds { ^0.5 }
@@ -72,7 +80,7 @@
 
     addRecordDefs {
         var fade = this.recordFadeSeconds, preroll = this.recordPrerollSeconds;
-        var points = this.waveformPoints;
+        var points = this.waveformPoints, waiting = this.recordWaiting;
         var sampleRate = context.server.sampleRate, fadeFrames = fade * sampleRate;
         // The master's own sum (masterSum: the filtered dry bus and the
         // delay and reverb returns, times masterSumGain), for the pre-master
@@ -99,7 +107,7 @@
             var source = In.ar(in, 2) * level;
             var loudest = source[0].abs.max(source[1].abs);
             // (a threshold of 0 arms at once: the follower plus a tiny offset is always over it)
-            var armed = SetResetFF.kr((Amplitude.kr(loudest, 0.001, 0.05) + 1e-6) > threshold, 0);
+            var armed = SetResetFF.kr((Amplitude.kr(loudest, 0.001, 0.05) + 1e-6 > threshold) * (gate > 0), 0);
             var sig = Select.ar(threshold > 0, [source, DelayN.ar(source, preroll, preroll)]);
             // Runs only once armed, from 0 (so it reads 0 until then), over
             // [0, frames)
@@ -132,7 +140,7 @@
             // the frames written before this block, counted from arming
             // (sclang adds the block), which a one-shot's head, wrapping
             // under a stop's release, would not give
-            Out.kr(framesOut, Sweep.kr(armed, sampleRate));
+            Out.kr(framesOut, Select.kr(armed, [waiting, Sweep.kr(armed, sampleRate)]));
             Out.kr(headOut, Select.kr(armed, [[-1, 0], [head, frames]]));
             SendReply.kr(armed, '/strataRecord', 0, replyID);
         }).add;
@@ -297,6 +305,7 @@
         recordSynths[index] = nil;
         if (take.notNil) {
             state[\takes][index] = nil;
+            this.clearTakeCheck(take);
             this.forgetTakeStart(take);
             // a stop that was sent but never armed leaves no frame count to await
             if (stopReplies[index] == take[\change]) { stopReplies[index] = nil };
@@ -312,7 +321,7 @@
         // the server), so a retake waiting for its delay or its level never
         // leaves the grains steering around this one's head
         if (synth.notNil and: { synth.isPlaying }) {
-            this.sendToSynth(synth.freeMsg);
+            this.endFailedStart(synth);
             synth.free(false);
             this.slotHeadBus(index).setn([-1, 0]);
         };
@@ -566,7 +575,7 @@
         // so stopRecording frees it from here on
         synth.register(true);
         synth.onFree({ this.areaCall(\recordSynthFreed, index, take) });
-        recordFrameBuses[index].set(0);
+        recordFrameBuses[index].set(this.recordNotRunning);
         message = synth.newMsg(areaState[\record][\tapGroup], [
             \in, this.recordSourceBus(take[\source]).index,
             \bufnumL, buffersL[index].bufnum, \bufnumR, buffersR[index].bufnum,
@@ -587,6 +596,107 @@
             };
             server.listSendMsg(message);
         };
+        this.scheduleTakeCheck(index, take, wait.max(0));
+    }
+
+    clearTakeCheck { arg take;
+        take[\check] !? { arg timer; timer.stop };
+        take[\check] = nil;
+    }
+
+    // One timer per current take. A real arm or end replaces or removes
+    // it. A timeout judges the record synth, never starts another one.
+    scheduleTakeCheck { arg index, take, delay = 0;
+        this.clearTakeCheck(take);
+        take[\check] = Routine({
+            (delay + this.recordCheckWait).wait;
+            take[\check] = nil;
+            if ((recordSynths[index] === take[\synth]) and: { take[\freed] != true }) {
+                if (take[\started]) {
+                    this.areaCall(\checkTakeEnd, index, take);
+                } {
+                    this.areaCall(\readTakeProgress, index, take);
+                };
+            };
+        }).play(SystemClock);
+    }
+
+    // A /sync before the bus read excludes any reply for the same bus
+    // left in flight by an earlier take. The node and change still have
+    // to match when the answer arrives (a stop changes the generation).
+    readTakeProgress { arg index, take, ended = false;
+        var change = take[\change], started = take[\started], current = {
+            (recordSynths[index] === take[\synth]) and: { slotChanges[index] == change }
+            and: { ended or: { started == take[\started] } } and: { ended == (take[\freed] == true) }
+        };
+        fork({
+            var what = if (take[\stopping]) { "the stop of buffer %'s recording" } { "buffer %'s record head" };
+            var synced = this.areaCall(\strataSync, what.format(index + 1), "giving up the unconfirmed recording");
+            if (current.value) {
+                if (synced) {
+                    this.areaCall(\busValue, "buffer %'s record progress".format(index + 1), "giving up the unconfirmed recording",
+                        recordFrameBuses[index], { arg frames;
+                        if (current.value) { this.areaCall(\takeProgress, index, take, frames, ended) };
+                    });
+                } { this.areaCall(\takeProgress, index, take, nil, ended) };
+            };
+        }, SystemClock);
+    }
+
+    takeProgress { arg index, take, frames, ended;
+        var delay = 0, synth = take[\synth];
+        if (frames.notNil and: { frames >= 0 } and: { take[\started].not }) {
+            this.takeArmed(index, take, frames);
+            if (ended.not) { ^this };
+        };
+        if (ended) { this.finishRecordSynth(index, take); ^this };
+        case
+        { take[\started] } {
+            // A tree still held the one-shot at its estimated end. Allow
+            // genuine forward progress to finish at the server's rate.
+            frames = frames !? { frames.min(take[\frames]) };
+            if (frames.notNil and: { frames > (take[\lastProgress] ? -1) } and: { take[\stopping].not }) {
+                take[\lastProgress] = frames;
+                delay = (take[\frames] - frames).max(0) / context.server.sampleRate;
+                this.scheduleTakeCheck(index, take, delay);
+            } {
+                take[\stopping] = true;
+                this.endFailedStart(synth);
+            };
+        }
+        { (frames == this.recordWaiting) and: { take[\threshold] > 0 } and: { take[\stopping].not } } {
+            this.scheduleTakeCheck(index, take);
+        }
+        { (frames == this.recordNotRunning) and: { take[\delay] > 0 } and: { take[\ranAgain] != true }
+            and: { take[\stopping].not } } {
+            // A timely /n_run may have reached the server too early and
+            // the corrective /n_go may have been lost. Try the run once.
+            take[\ranAgain] = true;
+            this.sendToSynth(synth.runMsg(true));
+            this.scheduleTakeCheck(index, take);
+        }
+        {
+            this.stopRecording(index);
+            this.bufferChanged(index);
+        };
+    }
+
+    // The one-shot's expected end, or the end of a stop fade. A tree
+    // sampled after this call distinguishes late audio from a lost end.
+    // An inconclusive tree ends a confirmed take at the actual frame
+    // count, as a stop does. The local end also unregisters NodeWatcher.
+    checkTakeEnd { arg index, take;
+        var change = take[\change], synth = take[\synth];
+        this.askTree({ arg ids;
+            if ((recordSynths[index] === synth) and: { slotChanges[index] == change } and: { take[\freed] != true }) {
+                if (ids.notNil and: { ids.includes(synth.nodeID) } and: { take[\stopping].not }) {
+                    this.areaCall(\readTakeProgress, index, take);
+                } {
+                    if (ids.isNil) { take[\stopping] = true };
+                    this.endFailedStart(synth);
+                };
+            };
+        });
     }
 
     // A paused take's timestamped /n_run 1, sent again when the node's
@@ -605,9 +715,7 @@
     // of its /n_go, the take's arming (takeArmed), a stop (stopRecordSlot),
     // its record synth's end (recordSynthFreed) and the take's end or
     // cancel (stopRecording, which every load, clear and recording runs),
-    // so no timer can drop it while the take still waits: a node whose
-    // /s_new failed sends no /n_go, and its responder stays until such a
-    // command
+    // including a cancel by the progress check for a node that never ran
     watchTakeStart { arg index, take, synth;
         var change = slotChanges[index], state = areaState[\record], server = context.server;
         take[\startWatch] = OSCFunc({
@@ -637,10 +745,16 @@
     // place, as a load's is (docs/notes/engine/waveform.md), unless a load,
     // clear or recording changed the slot meanwhile (a stop, which keeps
     // the take, does not drop it: the take's change follows the stop)
-    takeArmed { arg index, take;
+    takeArmed { arg index, take, recorded = 0;
         var length;
         if (take[\started]) { ^this };
         take[\started] = true;
+        this.clearTakeCheck(take);
+        if (take[\freed] != true and: { take[\stopping] or: { take[\loop] == 0 } }) {
+            this.scheduleTakeCheck(index, take, if (take[\stopping]) { this.recordFadeSeconds } {
+                (take[\frames] - recorded).max(0) / context.server.sampleRate
+            });
+        };
         this.forgetTakeStart(take);
         this.reportRecordState(index, take[\number], 1);
         if ((take[\kind] == \playable) and: { slotChanges[index] == take[\change] }) {
@@ -711,12 +825,20 @@
     // leaves the head alone: stopRecording set it to idle before the free
     // released the bus, whose setn would raise (#1365)
     recordSynthFreed { arg index, take;
-        var change = take[\change];
+        this.clearTakeCheck(take);
         this.forgetTakeStart(take);
         if (recordSynths[index] !== take[\synth]) {
             if (recordSynths[index].isNil and: { this.pastStop.not }) { this.slotHeadBus(index).setn([-1, 0]) };
             ^this
         };
+        take[\freed] = true;
+        if (take[\started]) { this.finishRecordSynth(index, take) } {
+            this.readTakeProgress(index, take, true);
+        };
+    }
+
+    finishRecordSynth { arg index, take;
+        var change = take[\change];
         recordSynths[index] = nil;
         this.slotHeadBus(index).setn([-1, 0]);
         // (never armed: canceled, nothing kept; stopRecordSlot frees such
@@ -807,15 +929,14 @@
             ^this
         };
         if (take.isNil or: { recordSynths[index].isNil }) { ^this };
-        if (take[\stopping]) { ^this };
+        if (take[\stopping] or: { take[\freed] == true }) { ^this };
         // not started as far as sclang knows and not sent yet (waiting for
         // its preparation, or still preparing): canceled here, and the slot
         // change drops the waiting preparation. One sent (running, or paused
         // until its timestamp: the server computes ahead of the clock, so it
         // may have armed already, its reply still on its way) is gated off
-        // like a started one, and after a sync (the server sends an arming
-        // reply before it answers a /sync that follows the gate) one that
-        // has still not armed is canceled: gated off unarmed it writes nothing
+        // like a started one. A read after the gate checks for a real
+        // crossing even when sclang never received its arming reply.
         if (take[\started].not and: { take[\sent] != true }) {
             this.stopRecording(index);
             this.slotChanged(index);
@@ -825,21 +946,19 @@
             ^this
         };
         take[\stopping] = true;
+        this.clearTakeCheck(take);
         // no second run for a stopped take (#981)
         this.forgetTakeStart(take);
         change = this.slotChanged(index);
         take[\change] = change;
         if (take[\kind] == \replace) { stopReplies[index] = change };
         this.sendToSynth(take[\synth].setMsg(\gate, 0));
-        if (take[\started].not) {
-            fork({
-                // (a give-up judges the take now, #1352)
-                this.areaCall(\strataSync, "the stop of buffer %'s recording".format(index + 1), "judging it now");
-                if (take[\started].not and: { state[\takes][index] === take }) {
-                    this.stopRecording(index);
-                    this.bufferChanged(index);  // after "canceled": what the slot holds
-                };
-            }, SystemClock);
+        if (take[\started]) {
+            this.scheduleTakeCheck(index, take, this.recordFadeSeconds);
+        } {
+            // The gate precedes the barrier. The retained frame count
+            // still distinguishes a lost arming reply from genuine silence.
+            this.readTakeProgress(index, take);
         };
     }
 }

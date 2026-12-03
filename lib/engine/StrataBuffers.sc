@@ -714,7 +714,7 @@
     // failed with the slot emptied, as a failed read does; one the slot
     // changed during reports nothing.
     applyLoad { arg index, load, path, frames, sampleRate, snapshot, peaks, change;
-        var readFailed, failWatcher, bufnums, paths = snapshot[\paths];
+        var readFailed, failWatcher, successes, confirmations, bufnums, paths = snapshot[\paths];
         var split = snapshot[\stage].isNil, faded = false;
         var read = {
             // Preserve the emptied failure for a drive removed during the
@@ -730,8 +730,16 @@
             // source's one file for both): straight into the buffer, with no
             // temporary in the server (#1388)
             if (readFailed.not) {
-                buffersL[index].read(paths.first, 0, frames, 0, false);
-                buffersR[index].read(paths.last, 0, frames, 0, false);
+                // scsynth runs a read's completion command only on success.
+                // Each read carries a different /sync, also across loads of
+                // this slot. These ids never serve a retryable barrier.
+                var ids = Array.fill(2, { UniqueID.next.neg });
+                successes = IdentitySet.new;
+                confirmations = ids.collect({ arg id;
+                    OSCFunc({ successes.add(id) }, '/synced', context.server.addr, argTemplate: [id]).oneShot
+                });
+                buffersL[index].readNoUpdate(paths.first, 0, frames, 0, false, ['/sync', ids[0]]);
+                buffersR[index].readNoUpdate(paths.last, 0, frames, 0, false, ['/sync', ids[1]]);
             };
             fork({
                 // answered once both reads are done (after any /fail). A
@@ -740,6 +748,15 @@
                 // told, never announced with audio it may not hold
                 var bound = this.fileSyncSeconds(frames, sampleRate);
                 var synced = this.areaCall(\strataSync, "buffer %'s load".format(index + 1), "the load fails", bound);
+                // The two completion /syncs are themselves asynchronous.
+                // Once the first barrier answers, both successful reads
+                // have issued them. A second barrier, only if needed,
+                // drains those replies without forging a success by resend.
+                if (synced and: { readFailed.not } and: { successes.size < 2 } and: { this.pastStop.not }) {
+                    synced = this.areaCall(\strataSync, "buffer %'s read confirmations".format(index + 1), "the load fails", bound);
+                    readFailed = successes.size < 2;
+                };
+                confirmations !? { confirmations.do(_.free) };
                 failWatcher.free;
                 this.areaCall(\removeLoadSnapshot, snapshot[\path]);
                 // nothing more once the engine is past its stop (#1352): the
@@ -748,6 +765,14 @@
                 // Buffer's nil bufnum goes out as buffer 0). The slot change
                 // free's stop makes (stopBuffers) fails the guard below too
                 if ((readFailed or: { synced.not }) and: { this.pastStop.not }) {
+                    if (confirmations.notNil and: { slotChanges[index] == change }) {
+                        // One channel may have succeeded. Empty its samples
+                        // too, unless a later command has taken the slot.
+                        this.areaCall(\afterSlotFade, index, change, {
+                            buffersL[index].zero;
+                            buffersR[index].zero;
+                        });
+                    };
                     this.areaCall(\reportFailedLoadRead, index, load, change, if (readFailed) {
                         "the server could not read sound file " ++ path
                     } { "the server did not answer the reads of sound file % within % s".format(path, bound.round(0.01)) });
@@ -756,6 +781,8 @@
                     // slot's with its frames, so the slot is never at the
                     // file's rate with 0 frames (#946)
                     if (synced and: { slotChanges[index] == change } and: { this.pastStop.not }) {
+                        // Buffer's cache reads the first entry of each /b_info.
+                        context.server.sendBundle(nil, ['/b_query', bufnums[0]], ['/b_query', bufnums[1]]);
                         this.storeSlotPeaks(index, peaks);
                         this.areaCall(\writeSlotPeaks, index, frames, {
                             bufferSampleRates[index] = sampleRate;
