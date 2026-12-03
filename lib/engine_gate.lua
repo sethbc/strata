@@ -5,8 +5,10 @@
 -- datagrams). At its start step it wraps each entry of norns'
 -- engine.commands (lua/core/engine.lua: engine.<name> is that entry's
 -- func) once; cleanup puts norns' funcs back. A command goes at once while
--- the window has room and nothing waits; otherwise it waits behind the
--- others, in the order sent, for the next windows (ENGINE_GATE). Never
+-- the allowance has room and nothing waits; otherwise it waits behind the
+-- others, in the order sent, for the next windows (ENGINE_GATE). The
+-- allowance is a token bucket: a burst of commands_per_window, refilled by
+-- refill_per_window each window, below sclang's service rate. Never
 -- dropped while the script runs: cleanup drops what still waits (norns has
 -- freed the engine by then, #461).
 -- Each command sent counts in a bucket (a voice's, the global one or the
@@ -69,7 +71,8 @@ return function(S)
   local gate = {wrapped = {}, installed = false, paced = false}
   -- the waiting commands, first..last: {name, original, args, n, bucket}
   local queue = {first = 1, last = 0}
-  local window = {index = nil, sent = 0}
+  -- the allowance (a token bucket): tokens left, as of window index
+  local window = {index = nil, tokens = 0}
   local counts = {}
   for bucket = 1, NUM_BUCKETS do counts[bucket] = 0 end
   local check = {
@@ -94,14 +97,25 @@ return function(S)
     return math.floor(now / GATE.window_seconds + GATE.window_tolerance)
   end
 
-  -- For the device rig (the notes' "On a device"): the window's size and
-  -- whether checks run, set at run time; from ENGINE_GATE at each load
-  M.settings = {commands_per_window = GATE.commands_per_window, checks = GATE.checks}
+  -- For the device rig (the notes' "On a device"): the burst, the refill
+  -- and whether checks run, set at run time; from ENGINE_GATE at each load
+  M.settings = {commands_per_window = GATE.commands_per_window, refill_per_window = GATE.refill_per_window,
+    checks = GATE.checks}
 
+  -- The commands the allowance has room for now: full (the burst) at the
+  -- first ask, refill_per_window more for each window since, never past
+  -- the burst (a burst of math.huge, the harness's, is no pacing)
   local function room()
     local index = window_index(util.time())
-    if index ~= window.index then window.index, window.sent = index, 0 end
-    return M.settings.commands_per_window - window.sent
+    local burst = M.settings.commands_per_window
+    if window.index == nil then
+      window.tokens = burst
+    elseif index > window.index then
+      window.tokens = window.tokens + M.settings.refill_per_window * (index - window.index)
+    end
+    window.index = math.max(index, window.index or index)
+    window.tokens = math.min(window.tokens, burst)
+    return window.tokens
   end
 
   local function waiting() return queue.last - queue.first + 1 end
@@ -121,7 +135,7 @@ return function(S)
   -- sent nothing, so nothing counts: the engine's count and Lua's agree
   local function wire(item)
     item.original(unpack(item.args, 1, item.n))
-    window.sent = window.sent + 1
+    window.tokens = window.tokens - 1
     if item.bucket then
       counts[item.bucket] = (counts[item.bucket] + 1) % GATE.count_modulus
       check.total = check.total + 1
@@ -183,7 +197,7 @@ return function(S)
       if not gate.warned and waiting() >= GATE.queue_warning then
         gate.warned = true
         print("strata: engine gate: " .. GATE.queue_warning .. " commands wait; the newest lands about "
-          .. math.floor(GATE.queue_warning / M.settings.commands_per_window * GATE.window_seconds * 1000 + 0.5)
+          .. math.floor(GATE.queue_warning / M.settings.refill_per_window * GATE.window_seconds * 1000 + 0.5)
           .. " ms late")
       end
       ensure_flush_clock()
@@ -456,7 +470,7 @@ return function(S)
   end
 
   function M.state()
-    return {waiting = waiting(), window = window.index, sent = window.sent, due = check.due,
+    return {waiting = waiting(), window = window.index, tokens = window.tokens, due = check.due,
       outstanding = check.outstanding and check.outstanding.number, flush = clocks.flush ~= nil,
       check = clocks.check ~= nil}
   end

@@ -106,17 +106,108 @@ test("past a window's commands the rest wait in order for the next windows (#139
   settle_checks(context, S)
   mid_window(context, S)
   context.clear_engine_calls()
-  for index = 1, 2 * per_window + 50 do engine.setGrainParam(0, "grainProb", index / 1000) end
+  -- re-pinned for the token bucket (#1391's device run): the windows after
+  -- the burst take the refill, 40, where they took another 100
+  local refill = S.constants.ENGINE_GATE.refill_per_window
+  for index = 1, per_window + 50 do engine.setGrainParam(0, "grainProb", index / 1000) end
   assert_equal(#context.engine_calls, per_window, "a window's worth goes at once")
-  assert_equal(gate.waiting(), per_window + 50, "the rest wait")
+  assert_equal(gate.waiting(), 50, "the rest wait")
   context.clock.run_for(S.constants.ENGINE_GATE.window_seconds)
-  assert_equal(#context.engine_calls, 2 * per_window, "the next window takes as many")
+  assert_equal(#context.engine_calls, per_window + refill, "the next window takes the refill")
   context.clock.run_for(S.constants.ENGINE_GATE.window_seconds)
-  assert_equal(#context.engine_calls, 2 * per_window + 50, "and the one after the rest")
+  assert_equal(#context.engine_calls, per_window + 50, "and the one after the rest")
   for index, call in ipairs(context.engine_calls) do
     assert_equal(call.args[3], index / 1000, "in the order they were sent")
   end
   assert_equal(gate.waiting(), 0, "nothing waits")
+end)
+
+-- #1391's device run: sclang served 2200 to 2900 commands a second during
+-- the switches while the gate passed 100 a 20 ms window (5000 a second),
+-- so a long burst still filled its socket. The gate is a token bucket: a
+-- burst of commands_per_window goes at once, then refill_per_window a
+-- window, below the service rate
+test("the gate's allowance: a burst of 100 at once, then 40 a window, 2000 a second below sclang's 2200 (#1391)", function()
+  local _, S = gate_state()
+  local gate = S.constants.ENGINE_GATE
+  assert_equal(gate.commands_per_window, 100, "the burst")
+  assert_equal(gate.refill_per_window, 40, "the refill a window")
+  assert_equal(gate.refill_per_window / gate.window_seconds, 2000, "2000 a second")
+  assert_true(gate.refill_per_window / gate.window_seconds < 2200, "below the slowest service rate measured")
+  assert_equal(gate.refill_per_window - S.constants.ENGINE_BUDGET.messages_per_window, gate.refill_hit_room,
+    "the sustained room past the budget's sends")
+  assert_equal(gate.refill_hit_room, 10, "10 a window for hits, sustained")
+  -- the notes' figures, from the constants
+  local function read(path)
+    local file = assert(io.open(path, "r"))
+    local text = file:read("*a")
+    file:close()
+    return text
+  end
+  local notes = read("docs/notes/lua/engine-gate.md")
+  for _, figure in ipairs({"`refill_per_window` (" .. gate.refill_per_window .. ")",
+      (gate.commands_per_window + gate.refill_per_window) .. " datagrams",
+      "`refill_hit_room` (" .. gate.refill_hit_room .. ")",
+      "about " .. math.floor(gate.queue_warning / gate.refill_per_window * gate.window_seconds * 1000 + 0.5) .. " ms late"}) do
+    assert_true(notes:find(figure, 1, true) ~= nil, "engine-gate.md states: " .. figure)
+  end
+  assert_true(read("docs/notes/lua/engine-sync.md"):find("`refill_hit_room` (" .. gate.refill_hit_room .. ")", 1, true) ~= nil,
+    "engine-sync.md states the sustained room")
+end)
+
+test("a burst of 100 goes in one window, and 700 never pass the burst and the refill by any window's end (#1391)", function()
+  local context, S, gate = gate_state()
+  local burst, refill = S.constants.ENGINE_GATE.commands_per_window, S.constants.ENGINE_GATE.refill_per_window
+  local window = S.constants.ENGINE_GATE.window_seconds
+  settle_checks(context, S)
+  mid_window(context, S)
+  context.clear_engine_calls()
+  local before = gate.counts()[1]
+  for index = 1, 700 do engine.setGrainParam(0, "grainProb", index / 10000) end
+  assert_equal(#context.engine_calls, burst, "a burst of 100 at once")
+  local windows = 0
+  while gate.waiting() > 0 do
+    context.clock.run_for(window)
+    windows = windows + 1
+    assert_true(#context.engine_calls <= burst + refill * windows,
+      "by window " .. windows .. "'s end at most " .. (burst + refill * windows) .. ": " .. #context.engine_calls)
+    assert_true(windows < 100, "it drains")
+  end
+  assert_equal(windows, math.ceil((700 - burst) / refill), "drained in ceil((700 - 100) / 40) = 15 windows")
+  for index, call in ipairs(context.engine_calls) do
+    assert_equal(call.args[3], index / 10000, "in the order sent")
+  end
+  assert_equal(gate.counts()[1] - before, 700, "each counted once")
+end)
+
+test("a hit behind a long burst waits what the bucket's arithmetic says (#1391)", function()
+  local context, S, gate = gate_state()
+  local burst, refill = S.constants.ENGINE_GATE.commands_per_window, S.constants.ENGINE_GATE.refill_per_window
+  local window = S.constants.ENGINE_GATE.window_seconds
+  settle_checks(context, S)
+  mid_window(context, S)
+  context.clear_engine_calls()
+  for _ = 1, 700 do engine.setGrainParam(0, "grainProb", 0.5) end
+  S.lib.engine_sync.retrigger(1, 1, "step")
+  -- the hit is command 701: ceil((701 - 100) / 40) = 16 windows later
+  local wait = math.ceil((701 - burst) / refill)
+  assert_equal(wait, 16, "16 windows, 320 ms")
+  context.clock.run_for((wait - 1) * window)
+  assert_equal(#named(context, "retrigger"), 0, "not yet at window 15")
+  context.clock.run_for(window)
+  assert_equal(#named(context, "retrigger"), 1, "out at window 16")
+end)
+
+test("an idle gate refills to the burst and never past it (#1391)", function()
+  local context, S, gate = gate_state()
+  local burst = S.constants.ENGINE_GATE.commands_per_window
+  settle_checks(context, S)
+  context.clock.run_for(5)
+  mid_window(context, S)
+  context.clear_engine_calls()
+  for _ = 1, burst + 50 do engine.setMasterDrift(0.01) end
+  assert_equal(#context.engine_calls, burst, "seconds idle: still a burst of 100, no more")
+  context.clock.run_for(1)
 end)
 
 test("a step's hit goes at once while nothing waits and the window has room (#1391)", function()
@@ -516,7 +607,13 @@ end)
 -- The same scenes run twice: once with the gate open (the order Lua sends
 -- in) and once at the gate's own window; the wire's order must be the
 -- order sent, the burst must wait in the gate, and all of it must land
--- within ceil(n / commands_per_window + 1) windows of n commands
+-- within the bucket's bound for n commands: the burst at once, then
+-- ceil((n - commands_per_window) / refill_per_window) windows, and one
+-- more for a burst that began mid-window (re-pinned for the token bucket,
+-- #1391's device run; it was ceil(n / commands_per_window + 1) windows)
+local function landing_windows(n, gate)
+  return math.ceil(math.max(n - gate.commands_per_window, 0) / gate.refill_per_window) + 1
+end
 
 -- Scene 2: all seven voices running, voice v on buffer v; scene 1 (the
 -- state): all stopped on their synth. Returns context, S
@@ -576,8 +673,8 @@ test("a seven-voice recall, paced: in recall order, waiting in the gate, landed 
   context.clear_engine_calls()
   recall_scene(2, 0)
   assert_true(S.lib.engine_gate.waiting() > 0, "the recall waits in the gate: " .. S.lib.engine_gate.waiting())
-  context.clock.run_for(math.ceil(n / gate.commands_per_window + 1) * gate.window_seconds)
-  assert_equal(S.lib.engine_gate.waiting(), 0, "all landed within ceil(n / 100 + 1) windows")
+  context.clock.run_for(landing_windows(n, gate) * gate.window_seconds)
+  assert_equal(S.lib.engine_gate.waiting(), 0, "all " .. n .. " landed within " .. landing_windows(n, gate) .. " windows")
   same_order(sent, call_lines(context), "the recall")
   for v = 1, S.constants.NUM_VOICES do assert_true(S.voices[v].active, "voice " .. v .. " runs") end
 end)
@@ -606,8 +703,8 @@ test("a transition's end, paced: its switches in order, waiting in the gate, lan
   assert_true(n > gate.commands_per_window, "the end's switches are a burst: " .. n .. " commands")
   local first = to_transition_end(context, S)
   assert_true(S.lib.engine_gate.waiting() > 0, "the end waits in the gate: " .. S.lib.engine_gate.waiting())
-  context.clock.run_for(math.ceil(n / gate.commands_per_window + 1) * gate.window_seconds)
-  assert_equal(S.lib.engine_gate.waiting(), 0, "all landed within ceil(n / 100 + 1) windows")
+  context.clock.run_for(landing_windows(n, gate) * gate.window_seconds)
+  assert_equal(S.lib.engine_gate.waiting(), 0, "all " .. n .. " landed within " .. landing_windows(n, gate) .. " windows")
   local wire = call_lines(context, first)
   -- the wire from the end's step on holds what waited before it too: find
   -- the end's first command, then the rest in order
@@ -879,10 +976,22 @@ test("the window's size and the checks are settable at run time (#1391)", functi
   local context, S, gate = gate_state(true)
   settle_checks(context, S)
   assert_equal(gate.settings.commands_per_window, S.constants.ENGINE_GATE.commands_per_window, "from the constant")
+  assert_equal(gate.settings.refill_per_window, S.constants.ENGINE_GATE.refill_per_window, "the refill from its constant")
   gate.settings.commands_per_window = 10
   for _ = 1, 25 do engine.setMasterDrift(0.01) end
   assert_equal(gate.waiting(), 15, "ten a window")
   context.clock.run_for(0.2)
+  -- the refill set at run time: a burst of 10, then 3 a window
+  gate.settings.refill_per_window = 3
+  context.clock.run_for(1)
+  mid_window(context, S)
+  context.clear_engine_calls()
+  for _ = 1, 25 do engine.setMasterDrift(0.01) end
+  assert_equal(#context.engine_calls, 10, "the burst at once")
+  context.clock.run_for(S.constants.ENGINE_GATE.window_seconds)
+  assert_equal(#context.engine_calls, 13, "then 3 a window")
+  context.clock.run_for(1)
+  gate.settings.refill_per_window = S.constants.ENGINE_GATE.refill_per_window
   gate.settings.commands_per_window = S.constants.ENGINE_GATE.commands_per_window
   gate.settings.checks = false
   context.clear_engine_calls()
