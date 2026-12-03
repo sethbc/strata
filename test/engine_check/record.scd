@@ -1907,6 +1907,39 @@ test.("record: a threshold take's peak bins follow the written audio, after its 
     check.(values.notNil and: { values[0] < 0.1 } and: { values.copyRange(1, 4).maxItem > 0.3 },
         "record: a threshold take's peak bins follow the written audio, after its pre-roll (bins %)".format(values !? { values.keep(5) }));
 });
+// Give a paused node its gate before its first running block. The closed
+// gate must leave the old samples unchanged, including frame zero. With
+// the gate open the same source overdubs at its usual level.
+test.("record: the first block of a paused recorder honors its gate", {
+    var slot = 2, source, path = writeLevelFile.("first-block-gate.wav", 0.5, 0.3);
+    var frameBus = Bus.control(server, 1), headBus = Bus.control(server, 2);
+    source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
+    [0, 1].do({ arg gate;
+        var id = server.nextNodeID, first, second, steady, count, head;
+        h.command(\loadBuffer, slot, path, 0); h.awaitLoad(slot);
+        server.sendBundle(nil, ['/s_new', \strataRecord, id, 1, state[\tapGroup].nodeID,
+            \in, engine.inputBus.index, \bufnumL, engine.buffersL[slot].bufnum, \bufnumR, engine.buffersR[slot].bufnum,
+            \feedback, 0.5, \frames, engine.bufferFrames[slot], \peakFrames, engine.bufferFrames[slot],
+            \peakBuf, engine.slotPeakBuffer(slot).bufnum, \framesOut, frameBus.index, \headOut, headBus.index, \replyID, 99],
+            ['/n_run', id, 0]);
+        h.awaitSync;
+        server.sendBundle(nil, ['/n_set', id, \gate, gate], ['/n_run', id, 1]);
+        0.06.wait;
+        first = h.bufferSample(engine.buffersL[slot], 0);
+        second = h.bufferSample(engine.buffersL[slot], 1);
+        steady = h.bufferSample(engine.buffersL[slot], 1000);
+        count = h.readBusValue(frameBus); head = h.readBus(headBus);
+        engine.sendToSynth(['/n_free', id]); h.awaitSync;
+        check.(if (gate == 0) {
+            ((first - 0.3).abs < 0.001) and: { first == second } and: { first == steady }
+            and: { count == engine.recordWaiting } and: { head == [-1, 0] }
+        } {
+            ((steady - 0.65).abs < 0.001) and: { count > 1000 } and: { head[0] >= 0 }
+        }, "record: gate % before the first block records only when armed (#1509; samples %, %, %, count %, head %)"
+            .format(gate, first, second, steady, count, head));
+    });
+    source.free; frameBus.free; headBus.free;
+});
 test.("record: a stop as the recording arms fades it out and keeps what it wrote", {
     var path = writeLevelFile.("arming.wav", 1.0, 0.3), source, delay = 0.3, peak, start = nowReports.value, states;
     h.command(\loadBuffer, 2, path, 0);
