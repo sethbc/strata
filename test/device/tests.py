@@ -2835,6 +2835,19 @@ class Technique6(unittest.TestCase):
         self.assertEqual(judge.cm3_load(dict(out, xruns=4), "7.2")[0], "PROXY")
         self.assertEqual(judge.cm3_load(dict(out, xruns=6), "7.2")[0], "FAILED")
 
+    def test_7_3_needs_the_switches_seven_max_sizes_and_seven_stereo_solos(self):
+        complete = dict(self.proxy_out(), switches_done=True, grain_size_raw=[1] * 7,
+                        voice_db={str(v): [-20, -21] for v in range(1, 8)})
+        self.assertEqual(judge.cm3_load(complete, "7.3")[0], judge.PROXY)
+        for change in ({"switches_done": False}, {"switches_done": None}, {"grain_size_raw": [1] * 6},
+                       {"grain_size_raw": [1] * 6 + [0.75]}, {"grain_size_raw": None, "grain_size": "0.5"},
+                       {"voice_db": {}}, {"voices_silent": None},
+                       {"voice_db": dict(complete["voice_db"], **{"6": [-21, None]})}):
+            with self.subTest(change=change):
+                self.assertEqual(judge.cm3_load(dict(complete, **change), "7.3")[0], judge.NOT_YET)
+        self.assertEqual(judge.cm3_load(dict(complete, switches_done=False, voices_silent=[5]), "7.3")[0],
+                         judge.FAILED)
+
     def test_7_3_fails_on_a_silent_voice_whatever_a_full_speed_figure_says(self):
         # no file of another run excuses a silent voice (#1406: the sweep's figure, which no step writes)
         out = dict(self.proxy_out(), voices_silent=[5, 7], full_speed_silent=[3, 6],
@@ -2845,7 +2858,9 @@ class Technique6(unittest.TestCase):
         self.assertNotIn("not the proxy's", what)
 
     def test_7_3_fails_on_a_silent_voice_or_an_alloc_failure(self):
-        self.assertEqual(judge.cm3_load(self.proxy_out(), "7.3")[0], "PROXY")
+        complete = dict(self.proxy_out(), switches_done=True, grain_size_raw=[1] * 7,
+                        voice_db={str(v): [-20, -21] for v in range(1, 8)})
+        self.assertEqual(judge.cm3_load(complete, "7.3")[0], "PROXY")
         self.assertEqual(judge.cm3_load(dict(self.proxy_out(), voices_silent=[4]), "7.3")[0], "FAILED")
         faults = [["sclang-1.txt", "alloc failed", "alloc failed, increase server's memory allocation"]]
         self.assertEqual(judge.cm3_load(dict(self.proxy_out(), faults=faults), "7.3")[0], "FAILED")

@@ -1506,6 +1506,19 @@ def cm3_load(out, item):
             problems.append("the listen: %s %s" % (kind, listen.get(kind)))
     if out.get("listen") is not None and not listen:
         problems.append("no listen")
+    if item == "7.3":
+        if out.get("switches_done") is not True:
+            unread.append("completion of the fast source switches")
+        if out.get("grain_size_raw") != [1] * 7:
+            unread.append("maximum grain size on all seven voices")
+        levels = out.get("voice_db") or {}
+        for voice in range(1, 8):
+            pair = levels.get(str(voice), levels.get(voice))
+            if not (isinstance(pair, list) and len(pair) == 2
+                    and all(isinstance(v, (int, float)) and math.isfinite(v) for v in pair)):
+                unread.append("voice %d's stereo solo levels" % voice)
+        if not isinstance(out.get("voices_silent"), list):
+            unread.append("the solo silence readings")
     silent = out.get("voices_silent") or []
     if silent:  # never excused by another run's figure (#1406); the step's own counts tell #1391's part
         problems.append("voices silent alone: %s" % silent)
