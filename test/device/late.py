@@ -109,6 +109,13 @@ def wave_rows(rate, channels, wav):
     audio["marks_s"] = [i / rate for i in marks]
     if len(marks) != len(judge.LATE_SAMPLE_S) + 1 or marks[0] < rate // 2 or marks[-1] + rate // 10 > len(left):
         return audio
+    end = marks[-1] + rate // 10
+    span = left[marks[1]:end]
+    levels, width = wavmeasure.window_levels(span, rate, window_ms=judge.LATE_HELD_WINDOW_MS)
+    if len(span) % width:
+        # Use the last full window so a clipped final window cannot read one zero-crossing as silence.
+        levels.append(wavmeasure.passage_db(span[-width:]))
+    audio.update(sample_rate_hz=rate, window_levels_db=levels)
     audio["before_db"] = wavmeasure.passage_db(left[int(marks[0] - rate * 0.25):int(marks[0] - rate * 0.05)])
     for i, mark in enumerate(marks[1:], 1):
         samples = left[mark:mark + int(rate * 0.07)]
@@ -120,7 +127,7 @@ def wave_rows(rate, channels, wav):
             tone = judge.late_tone_quarter(hz)
         audio["samples"].append([i, level, tone])
         audio.setdefault("frequencies_hz", []).append(hz)
-    audio["tail_db"] = wavmeasure.passage_db(left[marks[-2]:marks[-1] + rate // 10])
+    audio["tail_db"] = wavmeasure.passage_db(left[marks[-2]:end])
     return audio
 
 

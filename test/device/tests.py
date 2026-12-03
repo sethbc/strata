@@ -3561,6 +3561,8 @@ class LateStarts(unittest.TestCase):
             audio["samples"].append([i, -32.0 if audible else -110.0, tone])
             audio["frequencies_hz"].append((400, 700, 1100, 1500)[tone] if audible else None)
         audio["marks_s"] = marks
+        if kind == "held":
+            audio.update(sample_rate_hz=48000, window_levels_db=[-32.0] * 53)
         return {"token": token, "mode": mode, "kind": kind, "lua": lua, "engine": engine, "audio": audio}
 
     def observed_run(self):
@@ -3626,6 +3628,44 @@ class LateStarts(unittest.TestCase):
         self.assertIsNone(reason)
         self.assertIn("engine tone and Lua phase disagreed at sample 2", result["problems"])
         self.assertIn("the engine was still audible at sample 6", result["problems"])
+        out = self.observed_run()
+        normal = out["trials"][3]["audio"]
+        out["trials"][4]["audio"] = dict(normal, wav="late/one-shot-held.wav", sample_rate_hz=48000,
+                                        window_levels_db=[-32.0] * 35 + [-110.0] * 18)
+        self.assertEqual(judge.late_load_start(out)[0], "FAILED")
+
+    def test_1471_six_audible_bursts_do_not_prove_a_continuously_held_reader(self):
+        from array import array
+
+        rate = 48000
+        out = self.observed_run()
+        trial = out["trials"][4]
+        marks = [round(time * rate) for time in trial["audio"]["marks_s"]]
+        stop = marks[-1] + rate // 10
+        left, right, bursts = (array("f", [0.0]) * stop for _ in range(3))
+        for mark in marks:
+            right[mark] = 0.8
+        for i in range(marks[0], stop):
+            left[i] = 0.08 * math.sin(math.tau * 400 * i / rate)
+        for mark in marks[1:]:
+            end = mark + round(rate * 0.07)
+            bursts[mark:end] = left[mark:end]
+        path = trial["audio"]["wav"]
+        trial["audio"] = late.wave_rows(rate, [left, right], path)
+        self.assertEqual(judge.late_load_start(out)[0], "PASSED")
+        trial["audio"] = late.wave_rows(rate, [bursts, right], path)
+        self.assertGreater(trial["audio"]["tail_db"], judge.LATE_SILENT_DB)
+        self.assertTrue(all(row[2] == 0 for row in trial["audio"]["samples"]))
+        verdict, detail = judge.late_load_start(out)
+        self.assertEqual(verdict, "FAILED", detail)
+        self.assertIn("50 ms", detail)
+
+    def test_1471_held_control_requires_complete_window_coverage(self):
+        for windows in (None, [], [-32.0] * 52, [-32.0] * 52 + [float("nan")]):
+            with self.subTest(windows=windows):
+                out = self.observed_run()
+                out["trials"][4]["audio"]["window_levels_db"] = windows
+                self.assertEqual(judge.late_load_start(out)[0], "NOT YET")
 
     def test_1472_the_raw_frequency_must_support_the_reported_quarter(self):
         for frequencies in (None, [400] * 6, [400, float("nan"), 1100, 1500, 400, 700],
@@ -3692,11 +3732,6 @@ class LateStarts(unittest.TestCase):
                         dict(self.observed_run(), run="missing"), dict(self.observed_run(), trials=1)):
             with self.subTest(schema=unknown.get("schema")):
                 self.assertEqual(judge.late_load_start(unknown)[0], "NOT YET")
-        out = self.observed_run()
-        out["trials"][4]["audio"] = out["trials"][3]["audio"].copy()
-        out["trials"][4]["audio"]["wav"] = "late/one-shot-held.wav"
-        self.assertEqual(judge.late_load_start(out)[0], "FAILED")
-
     def test_1379_rejects_nominal_or_unmatched_start_and_missing_data(self):
         changes = (
             lambda run: run["trials"][0]["engine"]["start"].__setitem__(2, 96000),
