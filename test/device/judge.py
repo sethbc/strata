@@ -158,7 +158,7 @@ def long_save(out, slot=6):
     turns = parse_turns(out.get("e2_turns_during_save"))
     pending = [t for t in turns if t[0] > 0]
     stuck = [t for t in pending if t[1] == t[2]]
-    if not pending or stuck:
+    if stuck:
         problems.append("E2's turns while the save was pending: %d, %d did not move the cursor" % (len(pending), len(stuck)))
     midi = out.get("midi_during_save")
     if midi is not None and (not midi.get("sent") or midi.get("answered") != midi.get("sent")):
@@ -170,7 +170,7 @@ def long_save(out, slot=6):
         owed.append("the slot's length not read")
     elif float(held) < LONG_FILE_S:
         owed.append("the slot held %g s of the long file (%g s or more needed)" % (float(held), LONG_FILE_S))
-    if pending and len(pending) < MIN_SAVE_TURNS:
+    if len(pending) < MIN_SAVE_TURNS:
         owed.append("%d turns while the save ran (%d needed)" % (len(pending), MIN_SAVE_TURNS))
     what = ("the save: `saving buf %d` at %s s, `saved buf %d` at %s s, done (polled) %s s after ALT+K3 (bound %.0f s); "
             "matron's longest wait during it %s ms (bound %.0f ms); E2 turned every 100 ms while pending: %d turns, "
@@ -541,9 +541,21 @@ def each_set(outs):
     return verdicts
 
 
+def recording_observed(event):
+    """The collector keeps the engine states for the new recording in order."""
+    take = event.get("take") or {}
+    number, states = take.get("number"), take.get("states") or []
+    return (event.get("event") == "recording" and type(number) is int and number > 0
+            and states[-2:] == ["recording", "ended"])
+
+
 def event_text(event):
     sent, received = event.get("lua_sent"), event.get("sclang_received")
-    text = "%s: DF20 +%s" % (event["event"], event.get("df20_rise"))
+    label = event["event"]
+    if label == "recording":
+        label = "recording (start and end observed)" if recording_observed(event) else "recording attempt"
+    rise = event.get("df20_rise")
+    text = "%s: DF20 %s" % (label, "+%s" % rise if rise is not None else "unread")
     if sent is not None and received is not None:
         text += ", engine commands %d of %d received" % (received, sent)
         if received < sent:
@@ -556,13 +568,21 @@ def lost_replies(counts, synced_lines, norns_needed=("Pi 4", "factory norns"), e
     (DF16) sockets; any DF20 drop fails it (#1387), with the no-/synced
     lines and, when measured, each event's drops and the engine commands
     Lua sent against those sclang received in it."""
-    text = "; ".join("%s: DF16 %s, DF20 %s" % (n, c.get("DF16"), c.get("DF20")) for n, c in counts.items())
+    ports = ("DF16", "DF20")
+    measured = {name: {port: number for port, number in (reading or {}).items()
+                       if port in ports and type(number) is int and number >= 0}
+                for name, reading in counts.items()}
+    text = "; ".join("%s: %s" % (name, ", ".join("%s %s" % (port, reading.get(port, "unread"))
+                                                for port in ports)) for name, reading in measured.items())
     lines = "; ".join(synced_lines[:6]) if synced_lines else "no `no /synced` line"
     if events:
         lines += "; by event: " + "; ".join(event_text(e) for e in events)
-    if any(c.get("DF20", 0) > 0 for c in counts.values()):
+    if any(reading.get("DF20", 0) > 0 for reading in measured.values()):
         return FAILED, "#1387: sclang's socket dropped datagrams. %s; %s" % (text, lines)
-    missing = [n for n in norns_needed if n not in counts]
+    missing = ["%s %s" % (name, port) for name in norns_needed for port in ports
+               if port not in measured.get(name, {})]
+    if not any(recording_observed(event) for event in (events or [])):
+        missing.append("a new recording's start and end")
     if missing:
         return NOT_YET, "%s; %s; owed: %s" % (text, lines, ", ".join(missing))
     return PASSED, "%s; %s" % (text, lines)

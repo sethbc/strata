@@ -258,17 +258,20 @@ def counting_off(rig):
         raise failed
 
 
-def counted(rig, label, action):
+def counted(rig, label, action, *, evidence_key=None):
     """One event's DF20 rise and its engine commands: Lua's sent against
     sclang's received, from just before the event to SETTLE_S after."""
     rig.device.lua(LUA_ZERO, wait=2, until="rig-zeroed")
     before = drops(rig).get("DF20")
-    action()
+    observation = action()
     time.sleep(SETTLE_S)
     counts = read_counts(rig)
     after = drops(rig).get("DF20")
-    event = dict({"event": label, "df20_rise": after - before, "at": time.strftime("%H:%M:%S")},
+    rise = after - before if before is not None and after is not None else None
+    event = dict({"event": label, "df20_rise": rise, "at": time.strftime("%H:%M:%S")},
                  **(counts or {"lua_sent": None, "sclang_received": None}))
+    if evidence_key is not None:
+        event[evidence_key] = observation
     rig.log("drops: %s" % judge.event_text(event))
     return event
 
@@ -337,7 +340,7 @@ def drops_by_event(rig, events="reload,reload,reload,save,save"):
                 out.append(counted(rig, "buffer load", lambda: (
                     rig.report('load_buffer(8, "%s"); rig.status()' % path, "status"), section3.wait_loaded(rig, 8))))
             elif label == "take":
-                out.append(counted(rig, "recording", lambda: session_take(rig)))
+                out.append(counted(rig, "recording", lambda: session_take(rig), evidence_key="take"))
             elif label == "freeze":
                 out.append(counted(rig, "freezes", lambda: session_freezes(rig)))
             elif label == "scenes":
@@ -354,22 +357,48 @@ RECORD_PARAMS = ("record_source", "record_duration", "record_feedback", "record_
                  "record_sync")  # 17.8's take sets these as 3.1's does (PSET-only), each put back after
 
 
+RECORD_POLL_SLOTS = 8
+SESSION_TAKE_SLOT = 8
+SESSION_TAKE_WAIT_S = 16.0
+SESSION_TAKE_POLL_S = 0.25
+RECORD_PHASES = ("armed", "recording", "ended", "canceled")
+
+
 def session_take(rig):
-    """A 4 s take of the master into buffer 8 (K3 on BUFFER), waited until
-    the slot reads loaded; the record params put back."""
+    """A 4 s take through K3 on BUFFER. Keep only engine reports for the
+    new take in this slot. Lua's loaded status can be audio from before it."""
     kept = {name: rig.device.lua_value('params:get("%s")' % name) for name in RECORD_PARAMS}
+    slot = SESSION_TAKE_SLOT
+    try:
+        number = int(rig.device.lua_value("rig.state().buffers[%d].records_sent" % slot)) + 1
+    except (ValueError, rig_module.norns.RigError):
+        return {"number": None, "states": []}
+    states = []
     try:
         rig.report('params:set("record_source", 2); params:set("record_duration", 4); params:set("record_feedback", 0); '
                    'params:set("record_loop", 1); params:set("record_threshold", 1); params:set("record_sync", 1); '
-                   'rig.goto_page("BUFFER"); rig.buffer_goto(8); rig.press(3); rig.status()', "status")
-        time.sleep(1)
-        for _ in range(60):
-            if rig.device.lua_value("rig.state().lib.buffers.status(8)") == "loaded":
-                break
-            time.sleep(0.25)
+                   'rig.goto_page("BUFFER"); rig.buffer_goto(%d); rig.press(3); rig.status()' % slot, "status")
+        deadline = time.monotonic() + SESSION_TAKE_WAIT_S
+        while time.monotonic() < deadline:
+            try:
+                value = int(rig.device.sc_value("(Crone.engine.recordStatePoll.value ? 0).asInteger",
+                                                wait=SESSION_TAKE_POLL_S))
+            except (ValueError, rig_module.norns.RigError):
+                value = 0  # unread
+            # recordState: ((number * 4) + phase) * numBuffers + zero-based slot
+            report, index = divmod(value, RECORD_POLL_SLOTS)
+            reported_number, phase = divmod(report, len(RECORD_PHASES))
+            if index == slot - 1 and reported_number == number:
+                state = RECORD_PHASES[phase]
+                if not states or states[-1] != state:
+                    states.append(state)
+                if state in ("ended", "canceled"):
+                    break
+            time.sleep(SESSION_TAKE_POLL_S)
     finally:
         rig.report("".join('params:set("%s", %s); ' % (k, v) for k, v in kept.items()) + 'rig.goto_page("MAIN"); '
                    'rig.status()', "status")
+    return {"number": number, "states": states}
 
 
 def session_freezes(rig):
