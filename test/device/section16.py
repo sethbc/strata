@@ -910,8 +910,8 @@ def toggle_console(matron, sclang, token):
     events = []
     if begin is not None and end is not None:
         events.extend(("matron", ts, line) for ts,line in lua)
-    if first is not None and last is not None:
-        events.extend(("sclang", ts, line) for ts,line in sc)
+    if begin is not None and first is not None and last is not None:
+        events.extend(("sclang", ts, line) for ts,line in sc if begin <= ts <= last)
     covered = bool(has_lua and has_sc and first <= begin <= end <= last)
     return {"complete":covered, "start":begin, "end":end, "engine_end":last, "unexpected_count":len(events),
             "unexpected":events[:20]}
