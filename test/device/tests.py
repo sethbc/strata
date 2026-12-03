@@ -4331,6 +4331,93 @@ assert(ok, err)
                            for mode, kind in (("wrap", "gap"), ("one shot", "gap"), ("wrap", "loaded"),
                                               ("one shot", "loaded"), ("one shot", "held"), ("wrap", "empty"))]}
 
+    def test_1537_both_gap_trials_prime_a_separate_muted_reader_before_arming(self):
+        from unittest.mock import Mock, patch
+
+        for mode in ("wrap", "one shot"):
+            with self.subTest(mode=mode):
+                actions = []
+                rig = Mock()
+                rig.report.side_effect = lambda text, _: actions.append(text)
+                rig.record_finish.return_value = ("unused.wav", None)
+
+                def wait(_rig, states, _limit):
+                    actions.append(states[0])
+                    return 1.0
+
+                def arm(_rig, _token, _kind):
+                    actions.append("armed")
+                    return False
+
+                remote = "/tmp/disposable source.wav"
+                with patch.object(late, "wait_status", side_effect=wait), \
+                        patch.object(late, "start_trace", side_effect=arm), \
+                        patch.object(late.time, "sleep"), \
+                        patch.object(late.wavmeasure, "read_wav", side_effect=FileNotFoundError):
+                    late.load_trial(rig, mode, "gap", remote)
+                self.assertEqual(actions[1], "empty")
+                self.assertIn('load_buffer(8, "/tmp/disposable source.wav")', actions[2])
+                self.assertEqual(actions[3], "loaded")
+                self.assertIn('params:set("v7_source", 9)', actions[4])
+                self.assertIn('params:set("v7_mute", 1)', actions[4])
+                self.assertIn("toggle_voice(7)", actions[4])
+                self.assertEqual(actions[5], "armed")
+
+    def primed_run(self):
+        out = self.observed_run()
+        out["schema"] = 3
+        for trial in out["trials"][:2]:
+            trial["engine"]["load"] = [69.97, 4, 96000, 0, 2026, 8, 1, 0]
+            trial["audio"]["pre_roll_db"] = [-110.0, -110.0]
+        return out
+
+    def test_1537_current_evidence_requires_the_muted_reader_and_first_start_in_the_gap(self):
+        result, detail = judge.late_load_start(self.primed_run())
+        self.assertEqual(result, "PASSED", detail)
+        for problem in (None, [70.01, 4, 96000, 0, 2026, 8, 1, 0],
+                        [69.97, 3, 96000, 0, 2026, 8, 1, 0], [69.97, 4, 0, 0, 2026, 8, 1, 0],
+                        [69.97, 4, 96000, 96000, 2026, 8, 1, 0], [69.97, 4, 96000, 0, 0, 8, 1, 0],
+                        [69.97, 4, 96000, 0, 2026, 7, 1, 0], [69.97, 4, 96000, 0, 2026, 8, 0, 0],
+                        [69.97, 4, 96000, 0, 2026, 8, 1, 2030], [69.97, 4, 96000, 0, 2025, 8, 1, 0]):
+            with self.subTest(load=problem):
+                out = self.primed_run()
+                out["trials"][1]["engine"]["load"] = problem
+                self.assertEqual(judge.late_load_start(out)[0], "NOT YET")
+        audible = self.primed_run()
+        audible["trials"][0]["audio"]["before_db"] = -30.0
+        audible["trials"][0]["audio"]["pre_roll_db"][0] = -30.0
+        result, detail = judge.late_load_start(audible)
+        self.assertEqual(result, "NOT YET", detail)
+        self.assertIn("not silent", detail)
+
+    def test_1537_a_right_only_preroll_leak_cannot_pass_the_gap_trial(self):
+        from array import array
+
+        out = self.primed_run()
+        trial = out["trials"][0]
+        rate = 48000
+        left, right = (array("f", [0.0]) * (rate * 7) for _ in range(2))
+        marks = [round(time * rate) for time in trial["audio"]["marks_s"]]
+        for mark in marks:
+            right[mark] = 0.8
+        for mark, frequency in zip(marks[1:], trial["audio"]["frequencies_hz"]):
+            left[mark:mark + rate // 10] = array("f", (0.035 * math.sin(math.tau * frequency * i / rate)
+                                                       for i in range(rate // 10)))
+        wav = trial["audio"]["wav"]
+        trial["audio"] = late.wave_rows(rate, [left, right], wav)
+        self.assertEqual(judge.late_load_start(out)[0], "PASSED")
+        for start, end in ((rate // 4, rate // 4 + rate // 50), (marks[0] - rate // 50, marks[0])):
+            with self.subTest(leak_start=start):
+                right[start:end] = array("f", (0.06 * math.sin(math.tau * 400 * i / rate) for i in range(end - start)))
+                trial["audio"] = late.wave_rows(rate, [left, right], wav)
+                result, detail = judge.late_load_start(out)
+                self.assertEqual(result, "NOT YET", detail)
+                self.assertIn("not silent", detail)
+                right[start:end] = array("f", [0.0]) * (end - start)
+        trial["audio"] = late.wave_rows(rate, [left, right], wav)
+        del trial["audio"]["pre_roll_db"]
+        self.assertEqual(judge.late_load_start(out)[0], "NOT YET")
+
     def test_1379_requires_measured_phase_end_and_a_broken_control(self):
         out = self.observed_run()
         verdict, what = judge.late_load_start(out)
