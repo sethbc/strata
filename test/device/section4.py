@@ -115,10 +115,25 @@ def clicks_of(summary):
 
 
 def window_dominants(samples, rate, seconds=1.0, skip=1.5):
-    """The dominant frequency of each `seconds` window after `skip` s (jack_rec's start)."""
+    """Pitch and AC RMS for each complete window. Silence has no pitch."""
     step = int(seconds * rate)
-    return [wavmeasure.dominant_frequency(samples[i:i + step], rate, size=8192, frames=2)
-            for i in range(int(skip * rate), len(samples) - step + 1, step)]
+    pitches, levels = [], []
+    for i in range(int(skip * rate), len(samples) - step + 1, step):
+        window = samples[i:i + step]
+        mean = sum(window) / step
+        audio = [x - mean for x in window]
+        level = wavmeasure.passage_db(audio)
+        hz = wavmeasure.dominant_frequency(audio, rate, size=8192, frames=2) if level >= judge.LATE_SILENT_DB else None
+        levels.append(round(level, 2))
+        pitches.append(round(hz, 2) if hz else None)
+    return pitches, levels
+
+
+def pitch_ratio(pitches, harmonic=False):
+    if not pitches or None in pitches:
+        return None
+    ratio = wavmeasure.harmonic_ratio(pitches) if harmonic else max(pitches) / min(pitches)
+    return round(ratio, 3)
 
 
 def tone_hz(samples, rate, skip=1.5):
@@ -130,7 +145,7 @@ def series(samples, rate, skip=1.5):
 
 
 def line(samples, rate, skip=1.5):
-    stands, hz = wavmeasure.am_prominence(samples[int(skip * rate):], rate)
+    stands, hz = wavmeasure.am_prominence(samples[int(skip * rate):], rate, step_hz=judge.BUZZ_STEP_HZ)
     return [round(stands, 2), round(hz, 2)]
 
 
@@ -139,7 +154,6 @@ def buzz(samples, rate, skip=1.5):
     return [round(depth, 2), round(hz, 2)]
 
 
-SPECTRAL_TRIALS = 3  # the spectral freeze on a sweep this many times (the worst judged, each kept)
 SWEEP = (300.0, 700.0, 80, 0.05)  # 4.1's sweep in the voice ring: from, to (Hz, no octave apart), steps, s a step
 RING_SCAN = 0.25  # the frozen read point moved back through the ring (ring lengths a second): hold mode replays it
 # the spectral writer goes on from the write head (docs/notes/engine/freeze.md), so the 4 s ring holds the
@@ -173,20 +187,20 @@ def sweep_then_freeze(rig, mode):
 
 def spectral_sweeps(rig):
     """4.1's spectral half (see judge.freeze_hold): grains spread over the
-    whole voice ring (spread 1) holding a 200-800 Hz sweep; frozen
+    whole voice ring (spread 1) holding a 300-700 Hz sweep; frozen
     spectral, each 1 s window's pitch stays (one spectrum written over the
     ring), frozen hold the ring's sweep is replayed. The buzz rule read on
     each spectral hold, and once with a buzz injected over it."""
     sets(rig, v1_grain_spread=1, v1_buf_scan=RING_SCAN)
     trials = []
-    for trial in range(SPECTRAL_TRIALS):
+    for trial in range(judge.SPECTRAL_TRIALS):
         mode = sweep_then_freeze(rig, MODE_SPECTRAL)
         time.sleep(SPECTRAL_FILL_S)
         rate, channels, summary = take(rig, 6, "freeze-spectral-%d" % (trial + 1))
-        pitches = window_dominants(channels[0], rate)
+        pitches, levels = window_dominants(channels[0], rate)
         held = channels[0][int(1.5 * rate):]
-        trials.append({"mode": mode, "hz": [round(f, 1) for f in pitches],
-                       "ratio": round(wavmeasure.harmonic_ratio(pitches), 3), "clicks": clicks_of(summary),
+        trials.append({"mode": mode, "hz": pitches, "window_db": levels,
+                       "ratio": pitch_ratio(pitches, harmonic=True), "clicks": clicks_of(summary),
                        "buzz": buzz(channels[0], rate), "line": line(channels[0], rate),
                        "max_band_db": round(wavmeasure.spectral_drift(held, rate, span_db=10)["max_band_db"], 2)})
     handle = rig.record_start(6, "freeze-spectral-buzz-proof")
@@ -199,14 +213,15 @@ def spectral_sweeps(rig):
     proof = line(channels[0][int(2.5 * rate):int(5.5 * rate)], rate, skip=0)  # inside the injected 6 s
     hold_mode = sweep_then_freeze(rig, MODE_HOLD)
     rate, channels, _ = take(rig, 6, "freeze-spectral-hold-mode")
-    pitches = window_dominants(channels[0], rate)
+    pitches, hold_db = window_dominants(channels[0], rate)
     # the hold as a player leaves it (no scan): its clicks are the item's; the scanned holds' are told (their read
     # point crosses the spectral writer's head once a ring length of travel)
     sets(rig, v1_buf_scan=0)
     unscanned_mode = sweep_then_freeze(rig, MODE_SPECTRAL)
     time.sleep(1)
     rate, channels, summary = take(rig, 6, "freeze-spectral-unscanned")
-    unscanned = {"mode": unscanned_mode, "clicks": clicks_of(summary), "line": line(channels[0], rate)}
+    _, unscanned_db = window_dominants(channels[0], rate)
+    unscanned = {"window_db": unscanned_db, "mode": unscanned_mode, "clicks": clicks_of(summary), "line": line(channels[0], rate)}
     sets(rig, v1_freeze=0, v1_freeze_mode=MODE_HOLD, v1_grain_spread=0, v1_buf_scan=0)
     trials.append(dict(unscanned, scanned=False))
     modes = sorted(set(t["mode"] for t in trials), key=str)
@@ -215,9 +230,10 @@ def spectral_sweeps(rig):
     scanned = [t for t in trials if t.get("scanned", True)]
     return {"trials": trials, "mode": modes[0] if len(modes) == 1 else "/".join(str(m) for m in modes),
             "scan_clicks": sum(t["clicks"] for t in scanned), "unscanned": unscanned,
-            "only_spectral": {"spectral_ratio": max(t["ratio"] for t in scanned),
-                              "hold_ratio": round(wavmeasure.harmonic_ratio(pitches), 3),
-                              "hold_hz": [round(f, 1) for f in pitches], "hold_mode_read": hold_mode},
+            "hold_db": hold_db,
+            "only_spectral": {"spectral_ratio": max((t["ratio"] for t in scanned if t["ratio"] is not None), default=None),
+                              "hold_ratio": pitch_ratio(pitches, harmonic=True),
+                              "hold_hz": pitches, "hold_mode_read": hold_mode},
             "clicks": unscanned["clicks"], "buzz": worst_buzz, "line": worst_line, "line_proof": proof,
             "max_band_db": [t["max_band_db"] for t in scanned]}
 
@@ -259,14 +275,14 @@ def freeze_hold(rig):
         rig.report("toggle_voice(1); rig.status()", "status")
         time.sleep(1)
         rate, channels, control = take(rig, 6, "freeze-buffer-control")
-        moving = window_dominants(channels[0], rate)
+        moving, moving_db = window_dominants(channels[0], rate)
         sets(rig, v1_freeze=1)
         time.sleep(0.5)
         rate, channels, summary = take(rig, 6, "freeze-buffer")
-        held = window_dominants(channels[0], rate)
-        out["buffer"] = {"control_hz": [round(f, 1) for f in moving], "frozen_hz": [round(f, 1) for f in held],
-                         "control_ratio": round(max(moving) / min(moving), 3),
-                         "frozen_ratio": round(max(held) / min(held), 3), "clicks": clicks_of(summary)}
+        held, held_db = window_dominants(channels[0], rate)
+        out["buffer"] = {"control_hz": moving, "frozen_hz": held, "control_db": moving_db, "frozen_db": held_db,
+                         "control_ratio": pitch_ratio(moving),
+                         "frozen_ratio": pitch_ratio(held), "clicks": clicks_of(summary)}
         sets(rig, v1_freeze=0)
     finally:
         end(rig, kept)
@@ -372,6 +388,18 @@ def grain_pitches(samples, rate):
     return [f for _, f in wavmeasure.grain_onsets(peaks, hop_ms=5, settle=QUANT_SETTLE)]
 
 
+def quantize_takes(rig, setting):
+    """Record the number of grains and in-key grains contributed by each take."""
+    by_take, pitches = [], []
+    for trial in range(judge.MIN_QUANTIZE_TAKES):
+        rate, channels, _ = take(rig, 7.5, "quantize-%s-%d" % (setting, trial + 1))
+        frequencies = grain_pitches(channels[0][int(1.5 * rate):], rate)
+        fraction = wavmeasure.in_scale_fraction([(0, hz, 0) for hz in frequencies], 0, MAJOR)
+        by_take.append({"grains": len(frequencies), "in_key": round(fraction * len(frequencies))})
+        pitches.extend(round(hz, 1) for hz in frequencies)
+    return by_take, pitches
+
+
 def file_rising(rig, path, name):
     """rising_fraction of a sox file itself (4 s of its first channel)."""
     local = rig.evidence_path(SECTION, "reference-%s.wav" % name)
@@ -420,13 +448,9 @@ def variation(rig):
         for name, quantize in (("on", 1), ("off", 0)):
             sets(rig, v1_quantize=quantize)
             time.sleep(1)
-            pitches = []
-            for trial in range(judge.MIN_QUANTIZE_TAKES):
-                rate, channels, _ = take(rig, 7.5, "quantize-%s-%d" % (name, trial + 1))
-                pitches += grain_pitches(channels[0][int(1.5 * rate):], rate)
-            in_key = round(wavmeasure.in_scale_fraction([(0, f, 0) for f in pitches], 0, MAJOR) * len(pitches))
-            out["quantize"][name] = {"in_key": in_key, "grains": len(pitches), "takes": judge.MIN_QUANTIZE_TAKES}
-            out["grain_hz"][name] = [round(f, 1) for f in pitches]
+            by_take, pitches = quantize_takes(rig, name)
+            out["quantize"][name] = {"by_take": by_take}
+            out["grain_hz"][name] = pitches
         rig.report("rig.stop_all(); rig.status()", "status")
         voice_plain(rig, source=BUFFER_SOURCE, grain_size=0.2, grain_density=5, grain_spread=0)
         rig.report("toggle_voice(1); rig.status()", "status")
@@ -469,13 +493,14 @@ def burst_tail(samples, rate):
     """The tail after a burst: from 0.3 s after the last 50 ms window within
     3 dB of the loudest, for 1.7 s."""
     levels, size = wavmeasure.window_levels(samples, rate, 50.0)
+    if not levels:
+        return []
     loudest = max(levels)
     last = max(i for i, level in enumerate(levels) if level >= loudest - 3)
     start = (last + 1) * size + int(0.3 * rate)
-    return samples[start:start + int(1.7 * rate)]
+    return samples[start:start + int(judge.FDN_TAIL_S * rate)]
 
 
-FDN_TRIALS = 3  # the FDN's tail read this many times, the worst kept (its run-to-run spread in ringing_trials)
 # 4.4's proof of the ringing measure: 1.2 s of noise, then a 1 kHz resonance
 # ringing out over 1.5 s (60 dB down at its end), written to the reverb's
 # send bus from a synth at the root's head (before the master filter and
@@ -499,7 +524,12 @@ def fdn_tail(rig, name, start, stop):
     rate, channels = wavmeasure.read_wav(local)
     if not os.environ.get("RIG_KEEP_WAVS"):
         os.remove(local)
-    return round(wavmeasure.tail_ringing(burst_tail(channels[0], rate), rate), 2)
+    tail = burst_tail(channels[0], rate)
+    mean = sum(tail) / len(tail) if tail else 0.0
+    audio = [x - mean for x in tail]
+    ringing = wavmeasure.tail_ringing(audio, rate)
+    return {"seconds": len(tail) / rate, "rms_db": round(wavmeasure.passage_db(audio), 2),
+            "ringing_db": round(ringing, 2) if ringing is not None else None}
 
 
 def bypass_returns(rig):
@@ -583,19 +613,18 @@ def filter_sends(rig):
         if tier == "high":
             load(rig, files["noise"])
             trials = []
-            for trial in range(FDN_TRIALS):
+            for trial in range(judge.FDN_TRIALS):
                 time.sleep(5)  # the tail before has gone
                 voice_plain(rig, source=BUFFER_SOURCE, dry=0, delay_send=0, reverb_send=1)
                 sets(rig, delay_mix=0, reverb_mix=1)
                 trials.append(fdn_tail(rig, "fdn-ringing_db-%d" % (trial + 1),
                                        lambda: rig.report("toggle_voice(1); rig.status()", "status"),
                                        lambda: rig.report("rig.stop_all(); rig.status()", "status")))
-            out["fdn"]["ringing_trials"] = trials
-            out["fdn"]["ringing_db"] = max(trials)
+            out["fdn"]["tails"] = trials
             # the proof, a tail that rings: a noise burst whose end leaves a 1 kHz resonance ringing out over
             # 1.5 s, sent into the reverb's own send bus (through its master filter and the FDN, as a voice's send)
             time.sleep(5)
-            out["fdn"]["proof_ringing_db"] = fdn_tail(rig, "fdn-proof_ringing_db",
+            out["fdn"]["proof_tail"] = fdn_tail(rig, "fdn-proof_ringing_db",
                                                       lambda: rig.device.sc(RING_TAIL, wait=1), lambda: None)
             out["fdn"]["proof_kind"] = "rings"
     finally:

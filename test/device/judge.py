@@ -6,6 +6,8 @@ See docs/notes/test-harness/device-rig.md (Verdicts).
 """
 import re
 
+import wavmeasure
+
 PASSED, FAILED, PROXY, NOT_YET, NOT_DONE = "PASSED", "FAILED", "PROXY", "NOT YET", "NOT DONE"
 
 # console faults of findings already filed: named with their issue, they do
@@ -1519,6 +1521,7 @@ MOVE_RATIO = 1.2  # its control (unfrozen, scanning a sweep) moves at least this
 SPECTRAL_LEVEL_DB = 2.0  # a spectral hold's level held within this when the voice's amp falls 15.6 dB
 BUZZ_DB = -20.0  # an amplitude modulation line (wavmeasure.am_line, 15-80 Hz) above this is a buzz (10 % deep)
 BUZZ_PROOF_HZ = 40.0  # section4.BUZZ: the 10 % buzz injected on the spectral hold
+BUZZ_STEP_HZ = 0.25  # the AM search spacing and the tolerance on the injected frequency
 BUZZ_LINE_DB = 15.0  # a modulation line standing this far over the spectrum around it (am_prominence) is a buzz
 
 
@@ -1531,6 +1534,14 @@ def series_margin(levels):
 
 SPECTRAL_ONLY_RATIO = 1.05  # a spectral freeze on a sweep: its window pitches within 5 % (it holds one spectrum)
 SPECTRAL_HOLD_MOVES = 1.2  # the same sweep frozen in hold mode replays its ring: its pitches move at least this
+
+
+SPECTRAL_TRIALS = 3  # independently frozen sweeps
+PITCH_WINDOWS = 4  # full seconds in a 6 s take after the recorder's 1.5 s start allowance
+
+
+def audible_windows(levels):
+    return bool(levels and len(levels) >= PITCH_WINDOWS and all(db is not None and db >= LATE_SILENT_DB for db in levels))
 
 
 def freeze_hold(out):
@@ -1555,20 +1566,28 @@ def freeze_hold(out):
     if moved > -SERIES_MARGIN_DB:
         problems.append("the measure is blind: the unfrozen control did not follow the retune")
     buffer = out["buffer"]
-    parts.append("buffer voice frozen on a sweep: its 1 s pitches within x%.3f (unfrozen: x%.2f)" % (
-        buffer["frozen_ratio"], buffer["control_ratio"]))
-    if buffer["frozen_ratio"] > HOLD_RATIO:
-        problems.append("the frozen buffer voice did not hold")
-    if buffer["control_ratio"] < MOVE_RATIO:
-        problems.append("the measure is blind: the unfrozen buffer voice did not move")
+    pending = []
+    if not all(audible_windows(buffer.get(key)) for key in ("frozen_db", "control_db")):
+        pending.append("the buffer hold and control each need four audible 1 s windows")
+    frozen, control = buffer.get("frozen_ratio"), buffer.get("control_ratio")
+    if frozen is not None and control is not None:
+        parts.append("buffer voice frozen on a sweep: its 1 s pitches within x%.3f (unfrozen: x%.2f)" % (frozen, control))
+        if frozen > HOLD_RATIO:
+            problems.append("the frozen buffer voice did not hold")
+        if control < MOVE_RATIO:
+            problems.append("the measure is blind: the unfrozen buffer voice did not move")
+    else:
+        pending.append("the buffer pitch ratio was unread")
     clicks = sum((part or {}).get("clicks", 0) for part in (synth, buffer))
     parts.append("%d click%s" % (clicks, "" if clicks == 1 else "s"))
     if clicks:
         problems.append("clicks in the holds")
     spectral = out.get("spectral")
-    pending = None
     if not spectral:
-        parts.append("no spectral freeze on %s" % out.get("tier", "this tier"))
+        if out.get("tier") == "standard":
+            parts.append("no spectral freeze on standard")
+        else:
+            pending.append("the spectral run or the standard tier needs to be observed")
     elif "only_spectral" not in spectral:
         told = ["its level moved %s dB when the voice's amp fell (unfrozen: %s dB)" % (
             spectral.get("level_change_db"), spectral.get("control_change_db"))]
@@ -1577,19 +1596,28 @@ def freeze_hold(out):
                 spectral["buzz"][0], spectral["buzz"][1], BUZZ_DB))
         if spectral.get("max_band_db") is not None:
             told.append("its bands within %s dB (smoothness unjudged)" % spectral["max_band_db"])
-        pending = ("not yet: the spectral half: its rule cannot tell spectral from hold (the amp falls before "
+        pending.append("not yet: the spectral half: its rule cannot tell spectral from hold (the amp falls before "
                    "the ring, so a frozen hold keeps its level too), the mode was not read back, and the buzz "
                    "line has no proof that buzzes; told: " + "; ".join(told))
     else:
         mode, only = spectral.get("mode"), spectral["only_spectral"]
-        parts.append("spectral freeze (mode read back: %s) on a sweep: its 1 s pitches within x%.3f (frozen in hold "
-                     "mode: x%.2f)" % (mode, only["spectral_ratio"], only["hold_ratio"]))
+        scanned = [trial for trial in spectral.get("trials", []) if trial.get("scanned", True)]
+        windows = [trial.get("window_db") for trial in scanned]
+        windows.extend([spectral.get("hold_db"), (spectral.get("unscanned") or {}).get("window_db")])
+        if len(scanned) < SPECTRAL_TRIALS or not all(audible_windows(levels) for levels in windows):
+            pending.append("the three spectral sweeps, the hold control and the unscanned hold each need four audible 1 s windows")
         if mode != "spectral":
             problems.append("the mode read back %s, not spectral" % mode)
-        if only["spectral_ratio"] > SPECTRAL_ONLY_RATIO:
-            problems.append("the spectral freeze did not hold one spectrum")
-        if only["hold_ratio"] < SPECTRAL_HOLD_MOVES:
-            problems.append("the measure is blind: hold mode on the sweep did not move")
+        frozen, control = only.get("spectral_ratio"), only.get("hold_ratio")
+        if frozen is None or control is None:
+            pending.append("the spectral or control pitch ratio was unread")
+        else:
+            parts.append("spectral freeze (mode read back: %s) on a sweep: its 1 s pitches within x%.3f (frozen in hold "
+                         "mode: x%.2f)" % (mode, frozen, control))
+            if frozen > SPECTRAL_ONLY_RATIO:
+                problems.append("the spectral freeze did not hold one spectrum")
+            if control < SPECTRAL_HOLD_MOVES:
+                problems.append("the measure is blind: hold mode on the sweep did not move")
         if spectral.get("clicks"):
             problems.append("clicks in the spectral hold")
         if spectral.get("scan_clicks") is not None:
@@ -1599,16 +1627,18 @@ def freeze_hold(out):
         if spectral.get("buzz"):
             parts.append("its amplitude modulation's band maximum %.1f dB at %g Hz (told)" % tuple(spectral["buzz"]))
         if not line:
-            pending = "not yet: the spectral hold's buzz (no modulation line read)"
+            pending.append("not yet: the spectral hold's buzz (no modulation line read)")
         else:
             parts.append("its strongest modulation line stands %.1f dB at %g Hz (the line %.0f dB)" % (
                 line[0], line[1], BUZZ_LINE_DB))
             if line[0] >= BUZZ_LINE_DB:
                 problems.append("the spectral hold buzzes")
-            if not proof:
-                pending = "not yet: the buzz line (never shown failing on an injected buzz)"
+            if not proof or len(proof) != 2 or None in proof:
+                pending.append("not yet: the buzz line (never shown failing on an injected buzz)")
             else:
-                parts.append("an injected 10 %% buzz at %g Hz stands %.1f dB" % (BUZZ_PROOF_HZ, proof[0]))
+                parts.append("an injected 10 %% buzz at %g Hz stands %.1f dB at %g Hz" % (BUZZ_PROOF_HZ, proof[0], proof[1]))
+                if abs(proof[1] - BUZZ_PROOF_HZ) > BUZZ_STEP_HZ:
+                    problems.append("the measure is blind: the calibration peak missed the injected frequency")
                 if proof[0] < BUZZ_LINE_DB:
                     problems.append("the measure is blind: an injected buzz did not stand over the line")
     if unfiled(out.get("faults")):
@@ -1617,7 +1647,7 @@ def freeze_hold(out):
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
     if pending:
-        return NOT_YET, "judged: " + what + "; " + pending
+        return NOT_YET, "judged: " + what + "; " + "; ".join(pending)
     return PASSED, what
 
 
@@ -1777,19 +1807,23 @@ def loop_region(out):
     reversed one past its start), as designed (docs/design/3.2-design.md:
     "A grain starts inside the loop. It may play past the loop's end"):
     told, not judged."""
-    problems, parts = [], []
+    problems, parts, pending = [], [], []
     for name in ("forward", "reverse"):
-        result = out[name]
+        result = out.get(name) or {}
+        if result.get("onsets", 0) < LOOP_ONSETS or result.get("inside") is None:
+            pending.append("%s quarter: need %d separate grains" % (name, LOOP_ONSETS))
+            continue
         parts.append("%s: %d %% of %d grains began on the region's tone" % (name, round(result["inside"] * 100),
                                                                              result["onsets"]))
-        if result["onsets"] < LOOP_ONSETS:
-            problems.append("%s: too few separate grains to judge (%d)" % (name, result["onsets"]))
-        elif result["inside"] < LOOP_INSIDE:
+        if result["inside"] < LOOP_INSIDE:
             problems.append("%s grains began outside the region" % name)
-    proof = out["proof"]
-    parts.append("a region reaching into the next quarter: %d %% on the region's tone" % round(proof["inside"] * 100))
-    if proof["inside"] >= LOOP_INSIDE:
-        problems.append("the measure is blind: grains of a region past the quarter all read as inside")
+    proof = out.get("proof") or {}
+    if proof.get("onsets", 0) < LOOP_ONSETS or proof.get("inside") is None:
+        pending.append("the extended quarter proof needs %d separate grains" % LOOP_ONSETS)
+    else:
+        parts.append("a region reaching into the next quarter: %d %% on the region's tone" % round(proof["inside"] * 100))
+        if proof["inside"] >= LOOP_INSIDE:
+            problems.append("the measure is blind: grains of a region past the quarter all read as inside")
     spill = out.get("spill") or {}
     if spill:
         parts.append("0.5 s grains play on past the region's end as designed (%s)" % "; ".join(
@@ -1803,25 +1837,34 @@ def loop_region(out):
         return NOT_YET, ("not calibrated: the %d %% line is looser than the measure, and edge starts are a small "
                          "share of a quarter's grains; owed: a short region and a few-percent escape proof (the notes' "
                          "Open findings). Figures: %s" % (round(LOOP_INSIDE * 100), what))
-    parts.append("a short region: %d of %d grains began outside; a region %d %% too long: %d of %d" % (
-        short["outside"], short["onsets"], round(100 * (escape.get("over", 0.04))), escape["outside"],
-        escape["onsets"]))
-    if short["outside"] > SHORT_OUTSIDE:
+    outside = 0
+    for name in ("forward", "reverse"):
+        result = short.get(name) or {}
+        onsets, escaped = result.get("onsets"), result.get("outside")
+        if onsets is None or escaped is None or onsets < SHORT_MIN_ONSETS:
+            pending.append("short %s: need %d measured grains (read %s)" % (name, SHORT_MIN_ONSETS, onsets))
+        if escaped is not None and onsets is not None:
+            outside += escaped
+            parts.append("short %s: %d of %d grains began outside" % (name, escaped, onsets))
+    if max(outside, short.get("outside", 0)) > SHORT_OUTSIDE:
         problems.append("grains of the short region began outside it")
-    if escape["onsets"] >= SHORT_MIN_ONSETS and escape["outside"] <= SHORT_OUTSIDE:
-        problems.append("the measure is blind: a region a few percent too long read as inside")
+    if escape.get("onsets", 0) < SHORT_MIN_ONSETS or escape.get("outside") is None:
+        pending.append("the escape proof needs %d measured grains" % SHORT_MIN_ONSETS)
+    else:
+        parts.append("a region %d %% too long: %d of %d grains began outside" % (
+            round(100 * escape.get("over", 0.04)), escape["outside"], escape["onsets"]))
+        if escape["outside"] <= SHORT_OUTSIDE:
+            problems.append("the measure is blind: a region a few percent too long read as inside")
     what = "; ".join(parts)
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
-    few = [name for name, part in (("the short region", short), ("the escape proof", escape))
-           if part["onsets"] < SHORT_MIN_ONSETS]
-    if few:
-        return NOT_YET, "not yet: under %d grains of %s; %s" % (SHORT_MIN_ONSETS, " and ".join(few), what)
+    if pending:
+        return NOT_YET, "; ".join(pending + parts)
     return PASSED, what
 
 
 SHORT_OUTSIDE = 1  # at most one of 50 or more grains of the short region may start outside it
-SHORT_MIN_ONSETS = 50  # the short region and the escape proof each judged on at least this many grains
+SHORT_MIN_ONSETS = 50  # each short direction and the escape proof judged on at least this many grains
 
 
 RISING_FORWARD, RISING_REVERSED = 0.6, 0.4  # rising_fraction of upward chirps forward, reversed (on its side)
@@ -1860,33 +1903,51 @@ def variation(out):
     else:
         pending.append("the rising lines (no reference chirps read)")
     if quantize:
-        on, off = quantize["on"], quantize["off"]
-        what += "; grains in C major with quantize on: %d of %d (%d takes), off: %d of %d (%d takes)" % (
-            on["in_key"], on["grains"], on["takes"], off["in_key"], off["grains"], off["takes"])
-        short = [name for name, part in (("on", on), ("off", off))
-                 if part["grains"] < MIN_QUANTIZE_GRAINS or part["takes"] < MIN_QUANTIZE_TAKES]
-        if short:
-            pending.append("quantize per grain (%s: under %d grains or %d takes)" % (
-                ", ".join(short), MIN_QUANTIZE_GRAINS, MIN_QUANTIZE_TAKES))
-        if on["grains"] and on["in_key"] / on["grains"] < IN_KEY:
-            problems.append("quantized grains out of key")
-        if off["grains"] and off["in_key"] / off["grains"] > OFF_KEY:
-            problems.append("the measure is blind: unquantized jittered grains read in key")
+        readings = []
+        for name in ("on", "off"):
+            setting = quantize.get(name) or {}
+            by_take = setting.get("by_take")
+            if by_take is None:
+                # Older evidence preserves the pitch result, but loses which take supplied a grain.
+                count, in_key = setting.get("grains", 0), setting.get("in_key", 0)
+                productive = None
+            else:
+                count = sum(t["grains"] for t in by_take)
+                in_key = sum(t["in_key"] for t in by_take)
+                productive = sum(t["grains"] > 0 for t in by_take)
+            if productive is None or productive < MIN_QUANTIZE_TAKES or count < MIN_QUANTIZE_GRAINS:
+                pending.append("quantize %s needs %d grains over %d productive takes (counts by take: %s)" % (
+                    name, MIN_QUANTIZE_GRAINS, MIN_QUANTIZE_TAKES,
+                    [t["grains"] for t in by_take] if by_take is not None else "unrecorded"))
+            readings.append("%s: %d of %d (%s)" % (name, in_key, count,
+                            "%d takes" % productive if productive is not None else "takes unverified"))
+            if count >= MIN_QUANTIZE_GRAINS:
+                if name == "on" and in_key / count < IN_KEY:
+                    problems.append("quantized grains out of key")
+                if name == "off" and in_key / count > OFF_KEY:
+                    problems.append("the measure is blind: unquantized jittered grains read in key")
+        what += "; grains in C major with quantize " + ", ".join(readings)
     else:
         pending.append("quantize per grain over %d takes (judged per frame in one run)" % MIN_QUANTIZE_TAKES)
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
     if pending:
-        return NOT_YET, ("not calibrated: the rising lines were set onto a failing run's figures and quantize was "
-                         "judged per frame in one run; owed: %s (the notes' Open findings). Figures: %s" % (
-                             "; ".join(pending), what))
+        return NOT_YET, "not calibrated: %s. Figures: %s" % ("; ".join(pending), what)
     return PASSED, what
 
 
 FILTER_SLOPE_DB, BAND_PEAK_DB, FLAT_DB = 20.0, 10.0, 6.0  # per-Hz band levels of white noise through each type
+FDN_TRIALS = 3  # independent noise bursts sent through the FDN
+FDN_TAIL_S = 1.7  # the full segment following the burst used for the ringing measure
 RINGING_DB = 15.0  # a tail's narrowest peak over its neighborhood: above it, metallic
 BYPASS_EFFECTS = ("delay", "reverb")  # each return measured alone (dry 0) before, during and after its bypass
 BYPASS_BACK_DB = 6.0  # a lifted bypass brings its return back within this of its level before
+
+
+def measurable_tail(tail):
+    if not tail or any(tail.get(key) is None for key in ("seconds", "rms_db", "ringing_db")):
+        return False
+    return tail["seconds"] >= FDN_TAIL_S and tail["rms_db"] >= wavmeasure.MEASURABLE_DB
 
 
 def filter_sends(out):
@@ -1894,8 +1955,8 @@ def filter_sends(out):
     around and above the cutoff; off flat, the proof); each voice tried's
     delay and reverb send sounding with its dry at 0, and silent with the
     send at 0; no click at bypass toggles beyond the untoggled control; on
-    high, the FDN's tail free of narrow peaks (the proof: a steady tone
-    in front makes one)."""
+    high, the FDN's tail free of narrow peaks (the proof: a resonant burst
+    into the send bus leaves one)."""
     problems, parts = [], []
     filters = out.get("filters") or {}
     measured = all(k in filters for k in ("lowpass", "highpass", "bandpass", "off"))
@@ -1928,7 +1989,8 @@ def filter_sends(out):
     if fdn.get("tier") == "high" and fdn.get("proof_kind") != "rings":
         pending.append("the FDN's tail (its proof was a steady tone, not a tail that rings: the %.0f dB line has "
                        "never read a ringing tail)" % RINGING_DB)
-        parts.append("the FDN's tail: narrowest peak %.1f dB over its neighborhood" % fdn["ringing_db"])
+        if fdn.get("ringing_db") is not None:
+            parts.append("the FDN's tail: narrowest peak %.1f dB over its neighborhood" % fdn["ringing_db"])
     bypass = out.get("bypass")
     if bypass is None:
         pending.append("the bypass toggles (not measured)")
@@ -1954,14 +2016,26 @@ def filter_sends(out):
         if bypass["clicks"] > bypass["control_clicks"]:
             problems.append("a bypass toggle clicks")
     if fdn.get("tier") == "high" and fdn.get("proof_kind") == "rings":
-        parts.append("the FDN's tail: narrowest peak %.1f dB over its neighborhood (its proof, a tail that rings: "
-                     "%.1f dB)" % (fdn["ringing_db"], fdn["proof_ringing_db"]))
-        if fdn["ringing_db"] >= RINGING_DB:
-            problems.append("the FDN's tail rings")
-        if fdn["proof_ringing_db"] < RINGING_DB:
-            problems.append("the measure is blind: a tail that rings did not read as ringing")
+        tails = fdn.get("tails") or []
+        proof = fdn.get("proof_tail")
+        observed = [tail["ringing_db"] for tail in tails if measurable_tail(tail)]
+        if len(observed) < FDN_TRIALS or len(observed) != len(tails) or not measurable_tail(proof):
+            pending.append("the FDN needs three full audible %.1f s tails and an audible ringing proof" % FDN_TAIL_S)
+        # Earlier summaries lack duration and level. Keep their witnessed failures and require new evidence for a pass.
+        worst = max(observed, default=fdn.get("ringing_db"))
+        calibration = proof["ringing_db"] if measurable_tail(proof) else fdn.get("proof_ringing_db")
+        if worst is not None:
+            parts.append("the FDN's tail: narrowest peak %.1f dB over its neighborhood" % worst)
+            if worst >= RINGING_DB:
+                problems.append("the FDN's tail rings")
+        if calibration is not None:
+            parts.append("its proof, a tail that rings: %.1f dB" % calibration)
+            if calibration < RINGING_DB:
+                problems.append("the measure is blind: a tail that rings did not read as ringing")
+    elif fdn.get("tier") == "standard":
+        parts.append("no FDN on standard")
     elif fdn.get("tier") != "high":
-        parts.append("no FDN on %s" % (fdn.get("tier") or "this tier"))
+        pending.append("the FDN run or the standard tier needs to be observed")
     what = "; ".join(parts)
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
