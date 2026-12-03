@@ -16,6 +16,8 @@
                 areaState[\files][\saveResults] = Array.fill(numBuffers, { Array.newClear(4) });
                 // the chunks fileDecodes has read since alloc (the check counts them)
                 areaState[\files][\decodeChunks] = 0;
+                areaState[\files][\tempWrites] = 0;
+                areaState[\files][\orphans] = List.new(this.areaCall(\tempWriteLimit));
                 areaState[\files][\renames] = Dictionary.new;
                 areaState[\files][\wavTag] = File.use("/dev/urandom", "rb", { arg entropy;
                     Array.fill(4, { entropy.getInt32.asHexString }).join
@@ -79,8 +81,8 @@
     // where it went before otherwise (a snapshot in scratchDir, the float
     // files in Platform.defaultTempDir). Whether the folder is this user's
     // own and how much room it has is asked once, at the engine's start, of
-    // an asynchronous shell (measureMemoryScratch); a load or a save only
-    // does arithmetic against that room (memoryScratchClaim) and an lstat.
+    // an asynchronous shell (measureMemoryScratch); a claim reads MemAvailable, checks the
+    // folder and, near the RAM limit, measures its live files (#1422).
     // areaState[\files][\memory]: root, candidate (the folder's path),
     // folder (the path with a trailing slash once the shell found it this
     // user's own, else nil), room and held (bytes, Floats: the budget the
@@ -118,7 +120,7 @@
     // folder is <root>/strata-<uid>, used only once the shell has found it
     // a directory of this user's own (measureMemoryScratch)
     startMemoryScratch {
-        var memory = areaState[\files][\memory] ?? { (held: 0.0, measures: 0) };
+        var memory = areaState[\files][\memory] ?? { (held: 0.0, measures: 0, claims: Dictionary.new) };
         var uid = this.processUid, root = this.memoryScratchRoot.asString.withoutTrailingSlash;
         areaState[\files][\memory] = memory;
         memory[\root] = root;
@@ -172,8 +174,8 @@
     }
 
     // The shell's answer: the folder's room is what its file system has
-    // free less memoryScratchReserveBytes, plus what live files already
-    // hold (RAM is capped at each claim instead: memoryScratchClaim). A refused
+    // free less memoryScratchReserveBytes. Prior claims still count against that
+    // room (RAM is capped at each claim instead: memoryScratchClaim). A refused
     // folder gives none (every file stages on storage). A later measure's
     // answer wins. The first answer that finds the folder sweeps it of what
     // a crash left (deleteStaleParts' rules)
@@ -194,7 +196,7 @@
             ^this
         };
         room = (kb * 1024) - this.memoryScratchReserveBytes;
-        memory[\room] = room.max(0) + memory[\held];
+        memory[\room] = room.max(0);
         memory[\budget] = memory[\room];
         memory[\folder] = memory[\candidate].withTrailingSlash;
         memory[\marker] !? { arg old; if (old != markerPath) { try { File.delete(old) } } };
@@ -213,8 +215,8 @@
     // session on a norns that does not linger), the bytes fit the room the
     // start measured, and all the folder would then hold is at most half of
     // what RAM has without it: MemAvailable read now (a procfs file, no
-    // shell: 18 us on average and 40 at worst on a desktop; tmpfs pages count as used, so the folder's own
-    // held bytes are added back). Read at each claim, never once at the
+    // shell) plus the sample files already written. An unwritten reservation
+    // does not occupy a tmpfs page yet and earns no credit (#1422). Read at each claim, never once at the
     // start, when scsynth may still be zeroing the slots alloc just asked
     // for (922 MB at 300 s), so a restore of eight long files at the high
     // tier's edge never takes the RAM the slots leave. Else nil, and the
@@ -227,7 +229,7 @@
     // temporaries the server has written since are deleted first
     // (reapMemoryOrphans)
     memoryScratchClaim { arg bytes;
-        var memory = areaState[\files][\memory], folder = memory !? { memory[\folder] }, available;
+        var memory = areaState[\files][\memory], folder = memory !? { memory[\folder] }, available, needed, written;
         this.reapMemoryOrphans;
         if (folder.isNil or: { (memory[\held] + bytes) > memory[\room] }) { ^nil };
         if ((try { File.type(folder.withoutTrailingSlash) } != \directory)
@@ -236,9 +238,40 @@
             ^nil
         };
         available = this.readMemAvailableKB;
-        if (available.notNil and: { (memory[\held] + bytes) > (((available * 1024.0) + memory[\held]) * 0.5) }) { ^nil };
+        if (available.notNil) {
+            needed = ((memory[\held] + bytes) * 2) - (available * 1024.0);
+            if (needed > 0) {
+                written = this.memoryScratchWritten(needed);
+                if (written < needed) { ^nil };
+                // scsynth may have grown a file since the first sample.
+                // Only add its observed size to a subsequent RAM reading.
+                available = this.readMemAvailableKB;
+                if (available.isNil or: { ((memory[\held] + bytes) * 2) > ((available * 1024.0) + written) }) { ^nil };
+            };
+        };
         memory[\held] = memory[\held] + bytes;
         ^folder
+    }
+
+    // Only a borderline admission needs file sizes. At most numBuffers
+    // snapshots and tempWriteLimit server pairs have claims. Count only the
+    // bytes currently in each claim's files, up to its reservation. Stop as
+    // soon as enough are accounted for; missing and unreadable files earn 0.
+    memoryScratchWritten { arg needed;
+        var total = 0.0;
+        areaState[\files][\memory][\claims].do({ arg claim;
+            var onDisk = 0.0;
+            claim[1].do({ arg path;
+                onDisk = onDisk + (try { File.fileSize(path) } ? 0).max(0);
+            });
+            total = total + onDisk.min(claim[0]);
+            if (total >= needed) { ^total };
+        });
+        ^total
+    }
+
+    rememberMemoryFiles { arg key, bytes, paths;
+        areaState[\files][\memory][\claims][key] = [bytes, paths];
     }
 
     // The folder vanished or is no longer the one the shell accepted
@@ -258,6 +291,26 @@
         this.areaCall(\measureMemoryScratch);
     }
 
+    // Enough for a full set of saves and one analysis per slot while that
+    // many preceding writes still await cleanup (#1422). An accepted write
+    // owns a credit before either /b_write, through cleanup or its give-up.
+    tempWriteLimit { ^2 * (this.wavWorkLimit + numBuffers) }
+
+    reserveTempWrite {
+        var files = areaState[\files], limit = this.tempWriteLimit;
+        if ((files[\tempWrites] + files[\orphans].size) >= limit) {
+            this.reapMemoryOrphans;
+            if ((files[\tempWrites] + files[\orphans].size) >= limit) { ^false };
+        };
+        files[\tempWrites] = files[\tempWrites] + 1;
+        ^true
+    }
+
+    releaseTempWrite {
+        var files = areaState[\files];
+        files[\tempWrites] = files[\tempWrites] - 1;
+    }
+
     // A save's or an onset pass's temporaries whose sync gave up (#1352): a
     // /b_write still queued on the server may create them after the routine
     // deleted what was there. Their names stay known and their claim held
@@ -267,8 +320,7 @@
     // one entry a give-up, each at most a region's two float files (115 MB
     // at 300 s), for at most stalePartAge
     memoryScratchOrphan { arg paths, bytes;
-        // (an assignment answers the dictionary, not the List: two steps)
-        if (areaState[\files][\orphans].isNil) { areaState[\files][\orphans] = List.new(16) };
+        this.releaseTempWrite;
         areaState[\files][\orphans].add((paths: paths, bytes: bytes, since: Main.elapsedTime, seen: Set.new));
     }
 
@@ -280,11 +332,11 @@
         if (orphans.isNil or: { orphans.isEmpty }) { ^this };
         orphans.copy.do({ arg orphan;
             orphan[\paths].do({ arg path;
-                if (try { File.exists(path) } == true) { try { File.delete(path) }; orphan[\seen].add(path) };
+                if (try { File.exists(path) } == true and: { try { File.delete(path) } == true }) { orphan[\seen].add(path) };
             });
             if (all or: { orphan[\seen].size >= orphan[\paths].size } or: { (Main.elapsedTime - orphan[\since]) > stalePartAge }) {
                 orphans.remove(orphan);
-                if (orphan[\bytes] > 0) { this.memoryScratchRelease(orphan[\bytes]) };
+                if (orphan[\bytes] > 0) { this.memoryScratchRelease(orphan[\bytes], orphan[\paths][0]) };
             };
         });
     }
@@ -299,9 +351,10 @@
 
     // A claim's files are gone: its bytes are free again. Once none is
     // held, a room memoryScratchShort shrank is the measured one again
-    memoryScratchRelease { arg bytes;
+    memoryScratchRelease { arg bytes, key;
         var memory = areaState[\files][\memory];
         if (memory.notNil) {
+            key !? { memory[\claims].removeAt(key) };
             memory[\held] = (memory[\held] - bytes).max(0);
             if ((memory[\held] == 0) and: { memory[\budget].notNil }) { memory[\room] = memory[\budget] };
         };
@@ -328,7 +381,7 @@
     // Where a crash's leftovers in the memory folder are swept (only
     // Strata's names: its snapshots, the shell's room files, the float files)
     memoryStalePatterns {
-        ^this.memoryScratchFolder !? { arg folder; [folder +/+ "strata-*.part", folder +/+ "strata-buf*-*.wav"] } ? []
+        ^this.memoryScratchFolder !? { arg folder; [folder +/+ "strata-*.part", folder +/+ "strata-buf*-*.wav", folder +/+ "strata-mark-*-*-*"] } ? []
     }
 
     // Per slot: the save commands received, counted from 1 (this
@@ -806,7 +859,9 @@
                     if (try { File.exists(path) } { true }) { unreadable.add(path) };
                     nil
                 };
-                if (modified.notNil and: { modified < oldest } and: { this.wavPartIsClaimed(path).not }
+                if (modified.notNil and: { modified < oldest }
+                    and: { pattern.endsWith("strata-mark-*-*-*").not or: { this.isMemoryMarker(path.basename) } }
+                    and: { this.wavPartIsClaimed(path).not }
                     and: { this.staleFileOwnerLives(path).not }) { File.delete(path) };
             });
         });
@@ -817,23 +872,21 @@
         ^unreadable.asArray
     }
 
-    // Whether the file is another engine's that still runs (#1404's
-    // review): a snapshot, a room file or a temporary float file names its
-    // engine's pid (strata-load-<pid>-, strata-room-<pid>-, strata-buf<n>-
-    // <pid>-), and /proc/<pid> exists while that process does (a file
-    // test, no shell). Two engines of one user (two worktrees' engine
-    // checks) share the memory folder, and a 300 s save or load outlives
-    // stalePartAge. This engine's own pid answers false (its old files are
-    // the sweep's, as before); a dead engine's pid that a later process
-    // took keeps its files until that process ends; without /proc (macOS)
-    // every pid reads as gone. A name of another shape answers false
+    isMemoryMarker { arg name;
+        ^"^strata-mark-[0-9]+-[0-9A-Fa-f]{32}-[0-9]+$".matchRegexp(name)
+    }
+
+    // Keep a live process's files, including this sclang's: another engine
+    // instance can still be using them. Before #1404 a float filename had
+    // an instance tag where the pid now is; distinguish by the whole suffix.
     staleFileOwnerLives { arg path;
         var name = path.basename, parts = name.split($-), pid;
-        if (name.beginsWith("strata-load-") or: { name.beginsWith("strata-room-") }
-            or: { "^strata-buf[0-9]+-".matchRegexp(name) }) { pid = parts[2] };
+        if (name.beginsWith("strata-load-") or: { name.beginsWith("strata-room-") } or: { this.isMemoryMarker(name) }
+            or: { "^strata-buf[0-9]+-[0-9]+-[0-9]+-(onsets[0-9]+|[0-9]+-[0-9A-Fa-f]{32})-[LR]\\.wav$".matchRegexp(name) }) {
+            pid = parts[2];
+        };
         if (pid.isNil or: { pid.isEmpty } or: { pid.every(_.isDecDigit).not } or: { pid.size > 9 }) { ^false };
-        if (pid.asInteger == thisProcess.pid) { ^false };
-        ^try { File.exists("/proc/" ++ pid) } { false }
+        ^(pid.asInteger == thisProcess.pid) or: { try { File.exists("/proc/" ++ pid) } { false } }
     }
 
     // An OS carrier may have been suspended longer than stalePartAge.
@@ -916,10 +969,11 @@
         };
         path = path.standardizePath;
         if ((wavPreparations >= this.wavWorkLimit) or: { this.wavPrivatePath(path) }) { done.value(false); ^this };
+        if (this.reserveTempWrite.not) { done.value(false); ^this };
         parent = try { this.wavParent(path.dirname) };
-        if (parent.isNil) { done.value(false); ^this };
+        if (parent.isNil) { this.releaseTempWrite; done.value(false); ^this };
         path = parent +/+ path.basename;
-        if (this.wavPrivatePath(path)) { done.value(false); ^this };
+        if (this.wavPrivatePath(path)) { this.releaseTempWrite; done.value(false); ^this };
         wavPreparations = wavPreparations + 1;
         writeCount = writeCount + 1;
         generation = writeCount;
@@ -936,6 +990,7 @@
             // the memory folder, and its stale sweep spares a live pid's files
             (tempDir ? Platform.defaultTempDir) +/+ "strata-buf%-%-%-%.wav".format(index + 1, thisProcess.pid, token, side)
         });
+        if (tempDir.notNil) { this.rememberMemoryFiles(tempPaths[0], tempBytes, tempPaths) };
         partPath = path ++ "." ++ token ++ ".part";
         sent = try {
             buffersL[index].write(tempPaths[0], "wav", "float", frames, firstFrame);
@@ -1033,7 +1088,10 @@
             wavPreparations = wavPreparations - 1;
             // its temporary files are deleted by now, whichever way it ended
             // (a give-up's stay held: memoryScratchOrphan)
-            if (tempDir.notNil and: { orphaned.not }) { this.memoryScratchRelease(tempBytes) };
+            if (orphaned.not) {
+                this.releaseTempWrite;
+                if (tempDir.notNil) { this.memoryScratchRelease(tempBytes, tempPaths[0]) };
+            };
             // The successor invalidated this generation before handoff.
             // Its own WAV and publication record belong to it exclusively.
             if (reportSuperseded and: { newest.not }) { finish.(false) };
