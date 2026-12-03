@@ -419,48 +419,61 @@ def matches(value, expected):
     return number(value) and abs(value - expected) <= 1e-6  # OSC float versus the requested setting
 
 
-def stage_spans(clock, kind):
+def stage_windows(clock, kind):
     """WAV intervals guaranteed inside each applied stage for every admissible clock origin."""
     import sections
+    stages = STAGES[kind]
+    first_stage = 1 if kind in ("size", "damp") else 0
+    spans = [None] * (len(stages) - first_stage - 1)
     if not isinstance(clock, dict) or not number(clock.get("rate")) or clock["rate"] <= 0:
-        return None
+        return spans, False
     baseline = clock.get("baseline")
     if not isinstance(baseline, dict) or not all(matches(baseline.get(k), v) for k, v in STAGE_BASELINE.items()):
-        return None
+        return spans, False
     if not number(clock.get("duration_s")):
-        return None
+        return spans, False
     for key in ("opening", "closing"):
         mark = clock.get(key)
         if not isinstance(mark, (list, tuple)) or len(mark) != 2 or not all(ordered(pair) for pair in mark):
-            return None
+            return spans, False
         first, second = mark[0]
         if abs(second - first - 1) > sections.PLACE_TOLERANCE_S or second > clock["duration_s"]:
-            return None
+            return spans, False
     first, opening = clock["opening"]
     last, closing = clock["closing"]
     origin = clock_origin(first, opening, last, closing)
     events = clock.get("events")
-    if not origin or first[1] >= last[0] or not isinstance(events, list) or len(events) != len(STAGES[kind]):
-        return None
-    bounds = []
-    previous = opening[1] + 1
-    for event, (_, name, expected) in zip(events, STAGES[kind]):
-        if not isinstance(event, (tuple, list)) or len(event) != 3:
-            return None
-        control, observed, bracket = event
-        if (control != name or not matches(observed, expected) or not ordered(bracket)
-                or not previous <= bracket[0] <= bracket[1] <= closing[0]):
-            return None
-        previous = bracket[1]
-        bounds.append((bracket[0] - origin[1], bracket[1] - origin[0]))
-    if bounds[0][0] <= first[1] or bounds[-1][1] >= last[0]:
-        return None
-    if kind in ("size", "damp"):
-        bounds = bounds[1:]  # the quiet hold begins after the sound is stopped
-    spans = [(end + STAGE_SETTLE_S, start - RELEASE_GUARD_S) for (_, end), (start, _) in zip(bounds, bounds[1:])]
+    if not origin or first[1] >= last[0] or not isinstance(events, list) or len(events) > len(stages):
+        return spans, False
+
     required = max(STAGE_FFT_SIZE, math.ceil(STAGE_MIN_S * clock["rate"]))
-    if all(int(b * clock["rate"]) - math.ceil(a * clock["rate"]) >= required for a, b in spans):
-        return spans
+    previous_end = opening[1] + 1
+    unknown = set()
+    complete = len(events) == len(stages)
+    for i, (event, (_, name, expected)) in enumerate(zip(events, stages)):
+        if not isinstance(event, (tuple, list)) or len(event) != 3:
+            return spans, False
+        control, observed, bracket = event
+        if control != name or not ordered(bracket):
+            return spans, False
+        before, after = bracket
+        if (not previous_end <= before <= after <= closing[0] or before - origin[1] <= first[1]
+                or after - origin[0] >= last[0]):
+            return spans, False
+        # Preserve a confirmed stage up to the *send* of the next command.
+        # Its reply can arrive late, be missing, or report a different value.
+        if i > first_stage and not unknown:
+            start = previous_end - origin[0] + STAGE_SETTLE_S
+            end = before - origin[1] - RELEASE_GUARD_S
+            if int(end * clock["rate"]) - math.ceil(start * clock["rate"]) >= required:
+                spans[i - first_stage - 1] = (start, end)
+        if matches(observed, expected):
+            unknown.discard(name)
+        else:
+            unknown.add(name)
+            complete = False
+        previous_end = after
+    return spans, complete
 
 
 def read_stage(rig, name, value):
@@ -525,11 +538,14 @@ def frozen_events(rig, name, kind):
     clock = {"opening": [first, [t - started for t in opening] if opening else None],
              "closing": [last, [t - started for t in closing] if closing else None],
              "rate": rate, "duration_s": len(samples) / rate, "baseline": baseline, "events": events}
-    spans = stage_spans(clock, kind)
+    spans, _ = stage_windows(clock, kind)
     clock["windows_s"] = spans
     out = {"clock": clock, "figures": [], "clicks": None}
-    if spans:
-        for a, b in spans:
+    for window in spans:
+        if window is None:
+            out["figures"].append(None)
+        else:
+            a, b = window
             stage = samples[math.ceil(a * rate):int(b * rate)]
             out["figures"].append(figures(stage, rate, 0, len(stage) / rate))
     if first and last:
@@ -548,7 +564,7 @@ def frozen_events(rig, name, kind):
 
 
 def stage_change(spans):
-    if spans:
+    if all(spans):
         first, second = spans
         return {"level_db": round(second["level_db"] - first["level_db"], 2),
                 "tilt_db": round(second["tilt_db"] - first["tilt_db"], 2),
@@ -590,15 +606,12 @@ def reverb_moves(rig):
         taken = frozen_events(rig, "rm-damp", "damp")
         out["stage_clocks"]["damp"] = taken["clock"]
         sets(rig, shimmer_reverb=0, reverb_damp=DAMP)
-        out["damp"] = {"clicks": taken["clicks"]}
-        out["shimmer"] = {"control_change": out["shimmer_control"], "frozen_change": None}
-        if taken["figures"]:
-            base, dark, bright, back, shimmer = taken["figures"]
-            out["damp"] = {"tilt": {"0.5": round(base["tilt_db"], 2), "0.9": round(dark["tilt_db"], 2),
-                                    "0.1": round(bright["tilt_db"], 2), "back": round(back["tilt_db"], 2)},
-                           "level": {"0.5": round(base["level_db"], 2), "back": round(back["level_db"], 2)},
-                           "clicks": taken["clicks"]}
-            out["shimmer"]["frozen_change"] = stage_change([back, shimmer])
+        stages = dict(zip(("0.5", "0.9", "0.1", "back", "shimmer"), taken["figures"]))
+        out["damp"] = {"tilt": {k: round(stages[k]["tilt_db"], 2) for k in ("0.5", "0.9", "0.1", "back") if stages[k]},
+                       "level": {k: round(stages[k]["level_db"], 2) for k in ("0.5", "back") if stages[k]},
+                       "clicks": taken["clicks"]}
+        out["shimmer"] = {"control_change": out["shimmer_control"],
+                          "frozen_change": stage_change([stages["back"], stages["shimmer"]])}
         time.sleep(6)
         live = released_live(rig, "rm-new-sound")
         out["new_sound"] = {"take": live}
