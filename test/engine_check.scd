@@ -454,7 +454,7 @@ var setupSync = { arg stage;
 };
 
 // Depth-first list of synth def names under a node, from /g_queryTree.
-var synthNames = { arg group, teardownStage;
+var synthNames = { arg group, teardownStage, visit;
     var condition = Condition(false), reply, list = List.new, index = 2, parse;
     if (teardownStage.notNil) {
         reply = teardownReply.(teardownStage, '/g_queryTree.reply', [0, group.nodeID],
@@ -467,6 +467,7 @@ var synthNames = { arg group, teardownStage;
     };
     parse = {
         var numChildren = reply[index + 1];
+        visit.value(reply[index]);
         index = index + 2;
         if (numChildren == -1) {
             list.add(reply[index].asSymbol);
@@ -713,6 +714,23 @@ var pacedGroup = { arg stage, messages, onLost;
     awaitSync.(stage, onLost, messages, messages.every({ arg each;
         pacedTwice.includes(each[0].asString.replace("/", "").asSymbol) and: { each.drop(1).every({ arg value; value.isNil or: { value.isNumber } }) } }))
 };
+// Freeing a group can generate hundreds of /n_end replies. Drain them
+// before asking its parent, whose answer also detects a lost /n_free.
+var freeCheckedGroup = { arg group, stage;
+    var parent = group.group, id = group.nodeID, present = false;
+    server.sendBundle(nil, group.freeMsg);
+    group.free(false);
+    teardownSync.(stage);
+    synthNames.(parent, stage, { arg node; if (node == id) { present = true } });
+    if (present) { Error("%: group % still present after free".format(stage, id)).throw };
+};
+var syncCommands = { arg stage, body;
+    var groups = server.makeBundle(false, body).clump(32);
+    groups.do({ arg messages, index;
+        pacedGroup.("%, paced group %/%".format(stage, index + 1, groups.size), messages,
+            { arg line; Error(line).throw });
+    });
+};
 // Both effects run all their window probes in one server bundle. One lost
 // reply ends the shard: the watchdog runs on SystemClock while the check
 // Routine is suspended, even inside a sync. Quitting this private
@@ -743,16 +761,9 @@ var measureWindows = { arg area, seconds, count, group, prepare, launch, release
     // stage's first group), which ends the shard; one answered only by a
     // lone retry ends the batch with an error naming it, its stage and the
     // group.
-    var syncCommands = { arg name, body;
-        var groups = server.makeBundle(false, body).clump(32);
-        groups.do({ arg messages, index;
-            pacedGroup.("batch %: %, paced group %/%".format(label, name, index + 1, groups.size), messages,
-                { arg line; Error(line ++ "; the batch ends").throw });
-        });
-    };
     protect {
         stage.("setup sync");
-        syncCommands.("setup", {
+        syncCommands.("batch %: setup".format(label), {
             buses = prepare.value;
             buses.do(_.setAll(0));
         });
@@ -774,9 +785,9 @@ var measureWindows = { arg area, seconds, count, group, prepare, launch, release
             values
         });
         stage.("group free sync");
-        group.free; awaitSync.("a batch's group freed");
+        freeCheckedGroup.(group, "a batch's group freed");
         stage.("buffer free sync");
-        syncCommands.("release", release);
+        syncCommands.("batch %: release".format(label), release);
         ("batch %: end (+% s)".format(label, (Main.elapsedTime - start).round(0.01))).postln;
     } { timer !? { timer.stop } };
     results
@@ -1172,6 +1183,18 @@ var checkPacedGroups = {
         lost = nil;
         losingFirst.({ answered = pacedGroup.(stage, messages, { arg line; lost = line }) });
     };
+    // Keep the actual group alive in place of a lost /n_free. Its parent's
+    // tree still answers. The batch must stop before reusing its buses.
+    {
+        var group = Group.head(server.defaultGroup), error;
+        awaitSync.("group-free fixture ready");
+        losingFirst.({
+            try { freeCheckedGroup.(group, "group-free fixture") } { arg problem; error = problem.errorString };
+        });
+        check.((dropped == 1) and: { error.notNil } and: { error.contains("group-free fixture") } and: { error.contains("still present") },
+            "paced groups: a lost group free is detected on the server (#1355; %)".format(error));
+        group.free; teardownSync.("group-free fixture cleanup");
+    }.value;
     bus.set(1); awaitSync.("paced groups: the check's bus set to 1");
     messages = server.makeBundle(false, { buffer = Buffer.alloc(server, 64, 1); bus.setAll(0) });
     bufnum = buffer.bufnum;
@@ -1449,6 +1472,8 @@ runChecks = {
             // naming the area and the stage (#1348; stage: the last check's
             // line unless given; onLost takes the line instead of a FAIL)
             awaitSync: { arg self, stage, onLost; awaitSync.(stage, onLost) },
+            syncCommands: { arg self, stage, body; syncCommands.(stage, body) },
+            freeCheckedGroup: { arg self, group, stage; freeCheckedGroup.(group, stage) },
             measureWindows: { arg self, seconds, count, group, prepare, launch, release;
                 measureWindows.(running, seconds, count, group, prepare, launch, release) },
             // the bookkeeping sweep's lines for an engine now (#943, #1019)

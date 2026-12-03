@@ -53,35 +53,54 @@ var poolFigures = List.new;
 var voiceSourceFigures = List.new;
 
 // Send the flood of small probes now (in processGroup, at the tail), with
-// error reports off for that bundle. Returns their bus and node IDs; read
+// error reports off for that bundle. Returns their bus and group; read
 // the count with floodResult once the server has answered.
 // (A DelayN, and a GrainBuf or Pluck of a synth just started, takes its
 // memory when it first runs, in the next block, where a graph takes its
 // own at /s_new: so the flood waits a sync and 10 ms, past that block, for
 // everything sent before it, the reserve included)
 var floodStart = {
-    var bus = Bus.control(server, floodCount), ids = floodCount.collect({ server.nextNodeID });
-    var reserve = 2.collect({ server.nextNodeID });
-    bus.setAll(0);
-    server.sendBundle(nil, *reserve.collect({ arg id; ['/s_new', \strataCheckReserveProbe, id, 1, engine.processGroup.nodeID,
-        \out, reserveBus.index] }));
-    h.awaitSync("a flood's reserve probes"); 0.01.wait;
+    var bus = Bus.control(server, floodCount + 1), group, reserve;
+    var ids = floodCount.collect({ server.nextNodeID });
+    h.syncCommands("a flood's group, zeroed bus and reserve", {
+        group = Group.tail(engine.processGroup);
+        bus.setAll(0);
+        reserve = 2.collect({ Synth(\strataCheckReserveProbe, [\out, reserveBus.index], group) });
+    });
+    0.01.wait;
+    // Fill and release the reserve in one audio block. The last channel
+    // is a receipt for this exact packet, even if its /n_go burst loses
+    // the next /synced. Only the graph allocations may fail quietly.
     server.sendBundle(nil, *([['/error', -1]] ++ ids.collect({ arg id, index;
-        ['/s_new', \strataCheckPoolProbe, id, 1, engine.processGroup.nodeID, \out, bus.index + index]
-    }) ++ reserve.collect({ arg id; ['/n_free', id] })));
-    [bus, ids]
+        ['/s_new', \strataCheckPoolProbe, id, 1, group.nodeID, \out, bus.index + index]
+    }) ++ [['/error', -2]] ++ reserve.collect(_.freeMsg) ++ [['/c_set', bus.index + floodCount, -1]]));
+    [bus, group]
 };
-// How many of a flood's probes were created; frees them (quietly: the
-// ones that were not created do not exist)
 var floodResult = { arg flood;
-    var values, count;
+    var values;
     h.awaitSync("a flood of probes"); 0.05.wait;
     values = h.readBus(flood[0]);
-    count = values.count({ arg value; value > 0.5 });
-    server.sendBundle(nil, ['/error', -1], *flood[1].collect({ arg id; ['/n_free', id] }));
-    h.awaitSync("a flood's free");
+    if ((values.size != (floodCount + 1)) or: { values.last != -1 }) {
+        Error("memory: missing receipt for the flood of % allocation probes".format(floodCount)).throw;
+    };
+    h.freeCheckedGroup(flood[1], "a flood's free");
     flood[0].free;
-    count
+    values.count({ arg value; value > 0.5 })
+};
+// A zero reading is a valid full pool only after the packet arrived.
+var checkFloodReceipt = {
+    var bus = Bus.control(server, floodCount + 1), group, failure;
+    h.syncCommands("lost flood fixture setup", {
+        group = Group.tail(engine.processGroup);
+        bus.setAll(0);
+    });
+    try { floodResult.([bus, group]) } { arg error; failure = error.errorString };
+    check.(failure.notNil and: { failure.contains("missing receipt") },
+        "memory: a lost allocation flood cannot be measured as zero free probes (#1355)");
+    if (failure.notNil) {
+        h.freeCheckedGroup(group, "lost flood fixture cleanup");
+        bus.free;
+    };
 };
 // The number of small probes the pool holds now
 var floodFit = { var flood; h.awaitSync("before a flood"); flood = floodStart.value; floodResult.(flood) };
@@ -94,9 +113,11 @@ var calibrationCount;
 var smallProbeKB = {
     var bus = Bus.control(server, 4), without, with, probes;
     without = floodFit.value;
-    probes = 4.collect({ arg index; Synth(\strataCheckMemProbe, [\out, bus.index + index], engine.processGroup, \addToTail) });
+    h.syncCommands("calibration probes", {
+        probes = 4.collect({ arg index; Synth(\strataCheckMemProbe, [\out, bus.index + index], engine.processGroup, \addToTail) });
+    });
     with = floodFit.value;
-    probes.do(_.free); h.awaitSync("the calibration probes' free"); bus.free;
+    h.syncCommands("the calibration probes' free", { probes.do(_.free) }); bus.free;
     calibrationCount = (without - with).max(1);
     1028 / calibrationCount
 };
@@ -119,6 +140,15 @@ var checkGrainMemorySizes = {
     });
 };
 
+var sizeOf = { arg start, count = 20;
+    var before = floodFit.value, synths, after;
+    h.syncCommands("% measured nodes started".format(count), { synths = count.collect(start) });
+    0.1.wait;
+    after = floodFit.value;
+    h.syncCommands("% measured nodes freed".format(count), { synths.do(_.free) });
+    (before - after) * probeKB / count
+};
+
 // What one grain synth of each def takes of the pool: the small probes
 // that fit with and without twenty of them (playing grains, to a private
 // bus), so the figure is within a probe / 20 (under 1 KB)
@@ -130,27 +160,16 @@ var checkGrainSynthSizes = {
         strataGrainBuf: [\bufnumL, engine.buffersL[0], \bufnumR, engine.buffersR[0]]
     );
     sizes = grainDefs.collect({ arg name;
-        var before = floodFit.value, synths, after;
-        synths = count.collect({ Synth(name, [\out, privateBus, \mirrorOut, privateBus, \grainSize, 0.5, \grainDensity, 200]
-            ++ argsFor[name], group) });
-        h.awaitSync; 0.1.wait;
-        after = floodFit.value;
-        synths.do(_.free); h.awaitSync;
-        (before - after) * probeKB / count
+        sizeOf.({ Synth(name, [\out, privateBus, \mirrorOut, privateBus, \grainSize, 0.5, \grainDensity, 200]
+            ++ argsFor[name], group) }, count)
     });
     // ... and check-only copies of 3.2's defs, measured the same way, for
     // the record only: 3.3's saving against them is spent (3.4 and 3.5 added
     // to both defs, and 3.5's buffer def is within a KB of 3.2's), so no
     // line asserts a margin under them (docs/notes/engine/memory.md)
     sizes32 = [h.def32[\grainRing], h.def32[\grainBuf]].collect({ arg name, index;
-        var before = floodFit.value, synths, after;
-        var defName = grainDefs[index];
-        synths = count.collect({ Synth(name, [\out, privateBus, \mirrorOut, privateBus, \grainSize, 0.5, \grainDensity, 200]
-            ++ argsFor[defName] ++ engine.mixBusControls.asKeyValuePairs, group) });
-        h.awaitSync; 0.1.wait;
-        after = floodFit.value;
-        synths.do(_.free); h.awaitSync;
-        (before - after) * probeKB / count
+        sizeOf.({ Synth(name, [\out, privateBus, \mirrorOut, privateBus, \grainSize, 0.5, \grainDensity, 200]
+            ++ argsFor[grainDefs[index]] ++ engine.mixBusControls.asKeyValuePairs, group) }, count)
     });
     // (94 KB since 3.8's 1c: its largest measure, \strataGrainBuf's 91.8 KB
     // on 3.13, plus 2 KB, rounded up, at most 97 (plan Global Constraints);
@@ -167,14 +186,9 @@ var checkGrainSynthSizes = {
     // half the grain defs' 0.85 KB (the readings, alone and in a full run, are
     // in the notes)
     stageKB = if (SynthDescLib.global.at(\strataVoiceMix).isNil) { 0 } {
-        var before = floodFit.value, synths, after;
-        synths = stages.collect({ Synth(\strataVoiceMix, [\synthIn, privateBus, \otherIn, privateBus, \out, privateBus,
+        sizeOf.({ Synth(\strataVoiceMix, [\synthIn, privateBus, \otherIn, privateBus, \out, privateBus,
             \mirrorOut, privateBus, \tapOut, privateBus, \delaySendOut, privateBus.index, \reverbSendOut, privateBus.index,
-            \modBus1, engine.silentBus, \modBus2, engine.silentBus, \modBus3, engine.silentBus], group) });
-        h.awaitSync; 0.1.wait;
-        after = floodFit.value;
-        synths.do(_.free); h.awaitSync;
-        (before - after) * probeKB / stages
+            \modBus1, engine.silentBus, \modBus2, engine.silentBus, \modBus3, engine.silentBus], group) }, stages)
     };
     check.((stageKB > 0) and: { stageKB < 42 }, "memory: a voice's mix stage takes under 42 KB of the pool (% KB, % stages measured: steps of % KB)".format(
         stageKB.round(0.01), stages, (probeKB / stages).round(0.01)));
@@ -186,14 +200,6 @@ var checkGrainSynthSizes = {
 // without a batch of identical nodes. The guard is measured against a
 // check-only graph with the same inputs that returns the frame as it came
 // (slotHeadGuard is what \strataGrainBuf adds: StrataLoop.sc).
-var sizeOf = { arg start, count = 20;
-    var before = floodFit.value, synths, after;
-    synths = count.collect({ arg index; start.value(index) });
-    h.awaitSync("% measured nodes started".format(count)); 0.1.wait;
-    after = floodFit.value;
-    synths.do(_.free); h.awaitSync("% measured nodes freed".format(count));
-    (before - after) * probeKB / count
-};
 var checkRecordSizes = {
     var privateBus = Bus.audio(server, 2), controlBus = Bus.control(server, 40), group = Group.after(engine.processGroup), recordKB, guardKB, plainKB;
     // A 16.9 KB probe over 20 nodes is a 0.84 KB step, wider than the
@@ -569,8 +575,11 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         resumedAt = Main.elapsedTime;
         voicesHeld = false;
         pendingHolds.addAll([holds, cutting].flop);
-        probes = count.collect({ arg index;
-            Synth(\strataCheckMemProbe, [\out, probeBus.index + index], target.processGroup, \addToTail)
+        h.syncCommands("floor probes started", {
+            probeBus.setAll(0);
+            probes = count.collect({ arg index;
+                Synth(\strataCheckMemProbe, [\out, probeBus.index + index], target.processGroup, \addToTail)
+            });
         });
         flood = floodStart.value;
         // which cutting synths still exist, asked once the flood is in and
@@ -619,8 +628,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         server.sendBundle(nil, ['/error', -1], *(holds.collect({ arg id; ['/n_free', id] })
             ++ cutting.collect({ arg id; ['/n_run', id, 1] })));
         pendingHolds.clear;
-        probes.do(_.free);
-        probeBus.setAll(0);
+        h.syncCommands("floor probes freed", { probes.do(_.free) });
         2.5.wait; h.awaitSync;
     };
     // every voice on the costliest voice def through every scenario (3.8,
@@ -984,6 +992,7 @@ SynthDef(\strataCheckReserveProbe, { arg out; Out.kr(out, A2K.kr(DelayN.ar(DC.ar
 h.awaitSync;
 
 h.writeTestFile(rateFilePath, server.sampleRate.round.asInteger, server.sampleRate.round.asInteger, [0.3, 0.3]);
+checkFloodReceipt.value;
 probeKB = smallProbeKB.value;
 idleProbes = floodFit.value;
 idleFreeKB = (idleProbes * probeKB) + reserveKB;
