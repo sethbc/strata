@@ -9,6 +9,7 @@ and 7's params, every mute and the globals set are kept in `rig_kept4`
 (section4's keep) and put back, the freeze released first. The bypass, CPU and standard-tier cases use a
 private checked PSET snapshot and keep independent evidence for each observation."""
 import json
+import math
 import os
 import time
 
@@ -727,7 +728,13 @@ def case_levels(rig, name):
     rate, channels, _ = finish_channels(rig, rig.record_start(2.5, name))
     if len(channels) != 2 or min(map(len, channels)) < rate:
         raise RuntimeError("short or mono return " + name)
-    return [round(wavmeasure.passage_db(channel[rate//2:]), 2) for channel in channels]
+    levels = []
+    for channel in channels:
+        settled = channel[rate//2:]
+        mean = math.fsum(settled) / len(settled)
+        power = math.fsum((sample - mean)**2 for sample in settled) / len(settled)
+        levels.append(round(wavmeasure.db(math.sqrt(power)), 2))
+    return levels
 
 
 def case_level(rig, name):
@@ -779,6 +786,21 @@ TOGGLE_WATCH = r"""(
     }
 }; "rig16-watch %s".postln;
 )"""
+# The closing marker acknowledges the watched engine state. A REPL call
+# arriving after the Lua clock ended is insufficient on its own.
+TOGGLE_CLOSE = r"""(
+var done = {
+    var seen = ~strataRig16Watch;
+    seen.notNil and: {seen.size == 10} and: {
+        seen.every({ |event, i| event[1] == ((i+1) % 2) })
+    } and: {Crone.engine.areaState[\effects][\controls][\reverb][\frozen] == 0}
+};
+fork {
+    var deadline = Main.elapsedTime + 2;
+    while {done.value.not and: {Main.elapsedTime < deadline}} {0.025.wait};
+    if (done.value) {"rig16-engine-released TOKEN".postln} {"rig16-engine-incomplete TOKEN".postln}
+};
+)"""
 TOGGLES = """clock.run(function()
   local events={}; local started=util.time()
   print("rig16-begin TOKEN")
@@ -810,8 +832,7 @@ def toggle_case(rig):
         for line in reply.splitlines():
             if line.startswith("rig16-toggles "):
                 out["events"] = json.loads(line[len("rig16-toggles "):])
-        end_marker = "rig16-done " + token
-        rig.device.sc(json.dumps(end_marker) + ".postln", wait=4, until=end_marker)
+        rig.device.sc(TOGGLE_CLOSE.replace("TOKEN", token), wait=4, until="rig16-engine-")
         time.sleep(.25)
         raw = rig.device.sc_value('~strataRig16Watch.collect({ |p| p.join(",") }).asArray.join(";")')
         out["engine_events"] = [[float(t), int(f)] for t, f in (entry.split(",") for entry in raw.split(";") if entry)]
@@ -885,13 +906,14 @@ def toggle_console(matron, sclang, token):
         return begin, end, events, complete and begin is not None and end is not None
 
     begin,end,lua,has_lua = interval(matron, "rig16-begin " + token, "rig16-end " + token)
-    first,last,sc,has_sc = interval(sclang, "rig16-watch " + token, "rig16-done " + token)
+    first,last,sc,has_sc = interval(sclang, "rig16-watch " + token, "rig16-engine-released " + token)
     events = []
     if begin is not None and end is not None:
         events.extend(("matron", ts, line) for ts,line in lua)
-        events.extend(("sclang", ts, line) for ts,line in sc if begin <= ts <= end)
+    if first is not None and last is not None:
+        events.extend(("sclang", ts, line) for ts,line in sc)
     covered = bool(has_lua and has_sc and first <= begin <= end <= last)
-    return {"complete":covered, "start":begin, "end":end, "unexpected_count":len(events),
+    return {"complete":covered, "start":begin, "end":end, "engine_end":last, "unexpected_count":len(events),
             "unexpected":events[:20]}
 
 
@@ -975,7 +997,7 @@ def measure_standard(rig, folder, out):
     sets(rig, reverb_mix=0)
     play(rig, 1)
     time.sleep(2)
-    levels = out["return_db"] = {"off": case_levels(rig, "rs-off")}
+    levels = out["return_ac_db"] = {"off": case_levels(rig, "rs-off")}
     sets(rig, reverb_mix=1)
     time.sleep(3)
     levels["before"] = case_levels(rig, "rs-before")

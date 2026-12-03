@@ -2659,7 +2659,9 @@ def reverb_transitions(out):
     r.check("toggle clicks", [toggles.get("clicks")], lambda n: n == 0)
     check_toggle_tails(r, toggles)
     console = toggles.get("console") or {}
-    if console.get("complete") is not True or console.get("unexpected_count") is None:
+    if (console.get("complete") is not True or console.get("unexpected_count") is None
+            or console.get("engine_end") is None or console.get("end") is None
+            or console["engine_end"] < console["end"]):
         r.pending.append("marked maiden output incomplete")
     if console.get("unexpected_count",0) > 0:
         r.failed.append("unexpected maiden output during toggles: %s" % console.get("unexpected"))
@@ -2765,7 +2767,15 @@ def reverb_standard(out):
     else:
         r.check("unavailable FX freeze row", [out["row"]], lambda row: "--" in row)
         r.told.append("FX row: " + " ".join(out["row"]))
-    levels = out.get("return_db") or {}
+    levels = out.get("return_ac_db") or {}
+    # Old records included DC. Total RMS below the floor still proves
+    # silence, although a high total cannot prove an audible return.
+    legacy = out.get("return_db") or {}
+    for name in ("before", "param", "alt"):
+        if name not in levels:
+            for n, total in enumerate(legacy.get(name) or [], 1):
+                if total is not None and total < LATE_SILENT_DB:
+                    r.failed.append("legacy total RMS %s channel %d already below the audible floor" % (name,n))
     for name in ("off", "before", "param", "alt"):
         pair = levels.get(name)
         if not isinstance(pair, list) or len(pair) != 2:

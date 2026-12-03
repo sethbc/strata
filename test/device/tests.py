@@ -5033,6 +5033,41 @@ class Section16Remaining(unittest.TestCase):
         out["faults"] = [["sclang", "server failure", "FAILURE IN SERVER /s_new Group [probe saw #1386]"]]
         self.assertEqual(judge.reverb_cost(out)[0], judge.FAILED)
 
+    def test_standard_return_rejects_equal_rms_dc_and_old_total_rms(self):
+        import math
+        from unittest.mock import Mock, patch
+        sr = 1000
+        genuine = [.2*math.sin(2*math.pi*50*i/sr) for i in range(2*sr)]
+        same_total_rms = [.2/math.sqrt(2)]*len(genuine)
+        with patch.object(section16,"finish_channels",return_value=(sr,[genuine,same_total_rms],{})):
+            pair = section16.case_levels(Mock(),"same-rms")
+        self.assertAlmostEqual(pair[0], -16.99, places=2)
+        self.assertLess(pair[1], judge.LATE_SILENT_DB)
+        before = [pair[0],pair[0]]
+        levels = {"off":[-100,-100],"before":before,"param":pair,"alt":before}
+        out = {"tier":"standard","board":"Raspberry Pi Compute Module 3","return_ac_db":levels}
+        self.assertEqual(judge.reverb_standard(out)[0],judge.FAILED)
+        del out["return_ac_db"]
+        out["return_db"] = dict(levels,param=before)
+        self.assertIn("return param unread",judge.reverb_standard(out)[1])
+        out["return_db"]["param"] = [-100,-100]
+        self.assertEqual(judge.reverb_standard(out)[0],judge.FAILED)
+
+    def test_chatter_after_matron_done_and_before_engine_release_fails(self):
+        matron = ["1 rig16-begin t","2.800 rig16-end t"]
+        sclang = [".9 rig16-watch t","2.801 reverb freeze toggled","2.900 rig16-engine-released t"]
+        observed = section16.toggle_console(matron,sclang,"t")
+        self.assertTrue(observed["complete"])
+        self.assertEqual(observed["unexpected_count"],1)
+        self.assertEqual(observed["engine_end"],2.9)
+        out = self.transitions()
+        out["toggles"]["console"] = observed
+        self.assertEqual(judge.reverb_transitions(out)[0],judge.FAILED)
+        # The earlier socket marker did not confirm the final engine toggle.
+        self.assertFalse(section16.toggle_console(matron,[sclang[0],"2.9 rig16-done t"],"t")["complete"])
+        out["toggles"]["console"] = {"complete":True,"start":1,"end":2.8,"unexpected_count":0}
+        self.assertIn("marked maiden output incomplete",judge.reverb_transitions(out)[1])
+
     def test_xruns_survive_incomplete_cpu_samples(self):
         out = {"tier":"high", "board":"Raspberry Pi 4", "restored":True, "faults":[],
                "windows":[self.cpu_case(i) for i in (0,1,1,0,0,1)]}
@@ -5045,7 +5080,7 @@ class Section16Remaining(unittest.TestCase):
 
     def test_zero_or_changed_standard_audio_fails_on_the_measured_board(self):
         def result(board, audio):
-            out = {"board":board, "tier":"standard", "return_db":audio, "restored":True, "faults":[]}
+            out = {"board":board, "tier":"standard", "return_ac_db":audio, "restored":True, "faults":[]}
             return judge.reverb_standard(out)
         full = {"off":[-100,-100], "before":[-25,-26], "param":[-25,-26], "alt":[-25,-26]}
         for board in ("Raspberry Pi Compute Module 3 Plus","Raspberry Pi 4 Model B"):
@@ -5074,7 +5109,7 @@ class Section16Remaining(unittest.TestCase):
             section16.measure_standard(rig, "/private", out)
             play.assert_called_once_with(rig, 1)
             self.assertEqual(order, ["rs-off","rs-before","request","rs-param","ALT","rs-alt"])
-            self.assertEqual(set(out["return_db"]), {"off","before","param","alt"})
+            self.assertEqual(set(out["return_ac_db"]), {"off","before","param","alt"})
 
     def test_proxy_failure_uses_results_classifier(self):
         out = {"tier":"standard", "board":"Raspberry Pi 4 Model B", "param": self.reading(1)}
@@ -5086,7 +5121,7 @@ class Section16Remaining(unittest.TestCase):
     def test_marked_console_chatter_and_gaps_are_independent(self):
         token = "9421ace"
         lua = ["1 rig16-begin "+token,"1.01 <ok>","1.02 ","3 rig16-end "+token]
-        sc = ["0.9 rig16-watch "+token, "3.1 rig16-done "+token]
+        sc = ["0.9 rig16-watch "+token, "3.1 rig16-engine-released "+token]
         def observe(matron, sclang):
             return section16.toggle_console(matron,sclang,token)
         clean = observe(lua,sc)
