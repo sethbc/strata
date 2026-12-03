@@ -122,8 +122,10 @@ def window_dominants(samples, rate, seconds=1.0, skip=1.5):
         window = samples[i:i + step]
         mean = sum(window) / step
         audio = [x - mean for x in window]
-        level = wavmeasure.passage_db(audio)
-        hz = wavmeasure.dominant_frequency(audio, rate, size=8192, frames=2) if level >= judge.LATE_SILENT_DB else None
+        # A tone between the two FFTs can make the full second audible while both FFTs see silence.
+        size, frames = 8192, 2
+        level = min(wavmeasure.spectrum_frame_levels(audio, size, frames))
+        hz = wavmeasure.dominant_frequency(audio, rate, size=size, frames=frames) if level >= judge.LATE_SILENT_DB else None
         levels.append(round(level, 2))
         pitches.append(round(hz, 2) if hz else None)
     return pitches, levels
@@ -199,7 +201,7 @@ def spectral_sweeps(rig):
         rate, channels, summary = take(rig, 6, "freeze-spectral-%d" % (trial + 1))
         pitches, levels = window_dominants(channels[0], rate)
         held = channels[0][int(1.5 * rate):]
-        trials.append({"mode": mode, "hz": pitches, "window_db": levels,
+        trials.append({"mode": mode, "hz": pitches, "fft_window_db": levels,
                        "ratio": pitch_ratio(pitches, harmonic=True), "clicks": clicks_of(summary),
                        "buzz": buzz(channels[0], rate), "line": line(channels[0], rate),
                        "max_band_db": round(wavmeasure.spectral_drift(held, rate, span_db=10)["max_band_db"], 2)})
@@ -221,7 +223,7 @@ def spectral_sweeps(rig):
     time.sleep(1)
     rate, channels, summary = take(rig, 6, "freeze-spectral-unscanned")
     _, unscanned_db = window_dominants(channels[0], rate)
-    unscanned = {"window_db": unscanned_db, "mode": unscanned_mode, "clicks": clicks_of(summary), "line": line(channels[0], rate)}
+    unscanned = {"fft_window_db": unscanned_db, "mode": unscanned_mode, "clicks": clicks_of(summary), "line": line(channels[0], rate)}
     sets(rig, v1_freeze=0, v1_freeze_mode=MODE_HOLD, v1_grain_spread=0, v1_buf_scan=0)
     trials.append(dict(unscanned, scanned=False))
     modes = sorted(set(t["mode"] for t in trials), key=str)
@@ -230,7 +232,7 @@ def spectral_sweeps(rig):
     scanned = [t for t in trials if t.get("scanned", True)]
     return {"trials": trials, "mode": modes[0] if len(modes) == 1 else "/".join(str(m) for m in modes),
             "scan_clicks": sum(t["clicks"] for t in scanned), "unscanned": unscanned,
-            "hold_db": hold_db,
+            "hold_fft_db": hold_db,
             "only_spectral": {"spectral_ratio": max((t["ratio"] for t in scanned if t["ratio"] is not None), default=None),
                               "hold_ratio": pitch_ratio(pitches, harmonic=True),
                               "hold_hz": pitches, "hold_mode_read": hold_mode},
@@ -280,7 +282,7 @@ def freeze_hold(rig):
         time.sleep(0.5)
         rate, channels, summary = take(rig, 6, "freeze-buffer")
         held, held_db = window_dominants(channels[0], rate)
-        out["buffer"] = {"control_hz": moving, "frozen_hz": held, "control_db": moving_db, "frozen_db": held_db,
+        out["buffer"] = {"control_hz": moving, "frozen_hz": held, "control_fft_db": moving_db, "frozen_fft_db": held_db,
                          "control_ratio": pitch_ratio(moving),
                          "frozen_ratio": pitch_ratio(held), "clicks": clicks_of(summary)}
         sets(rig, v1_freeze=0)
@@ -527,9 +529,10 @@ def fdn_tail(rig, name, start, stop):
     tail = burst_tail(channels[0], rate)
     mean = sum(tail) / len(tail) if tail else 0.0
     audio = [x - mean for x in tail]
-    ringing = wavmeasure.tail_ringing(audio, rate)
-    return {"seconds": len(tail) / rate, "rms_db": round(wavmeasure.passage_db(audio), 2),
-            "ringing_db": round(ringing, 2) if ringing is not None else None}
+    reading = {"seconds": len(tail) / rate, "rms_db": round(wavmeasure.passage_db(audio), 2)}
+    ringing = wavmeasure.tail_ringing(audio, rate, evidence=reading)
+    reading["ringing_db"] = round(ringing, 2) if ringing is not None else None
+    return reading
 
 
 def bypass_returns(rig):

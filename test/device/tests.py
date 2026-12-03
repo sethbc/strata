@@ -2951,7 +2951,7 @@ class Section4(unittest.TestCase):
                "synth": {"frozen": {"f1_db": -30.0, "f2_db": -70.0}, "control": {"f1_db": -72.0, "f2_db": -31.0},
                          "clicks": 0},
                "buffer": {"frozen_ratio": 1.01, "control_ratio": 1.9, "clicks": 0,
-                          "frozen_db": [-32] * 4, "control_db": [-32] * 4},
+                          "frozen_fft_db": [-32] * 4, "control_fft_db": [-32] * 4},
                "spectral": {"level_change_db": -0.8, "control_change_db": -15.2, "max_band_db": 0.2, "buzz": [-30.0, 20.0], "clicks": 0},
                "faults": []}
         for key, value in change.items():
@@ -2983,8 +2983,8 @@ class Section4(unittest.TestCase):
         self.assertEqual(judge.freeze_hold(self.freeze(spectral=None, tier="high"))[0], "NOT YET")
         # the spectral half judged only with its mode read back and a test only spectral passes
         spectral = {"mode": "spectral", "only_spectral": {"spectral_ratio": 1.01, "hold_ratio": 1.6},
-                    "trials": [{"window_db": [-32] * 4} for _ in range(3)],
-                    "unscanned": {"window_db": [-32] * 4}, "hold_db": [-33] * 4,
+                    "trials": [{"fft_window_db": [-32] * 4} for _ in range(3)],
+                    "unscanned": {"fft_window_db": [-32] * 4}, "hold_fft_db": [-33] * 4,
                     "buzz": [-20.7, 15.5], "line": [7.0, 22.0], "line_proof": [25.0, 40.0]}
         verdict, what = judge.freeze_hold(self.freeze(spectral=spectral))
         self.assertEqual(verdict, "PASSED", what)
@@ -3009,9 +3009,11 @@ class Section4(unittest.TestCase):
         blind = dict(spectral, only_spectral={"spectral_ratio": 1.01, "hold_ratio": 1.01})
         self.assertIn("blind", judge.freeze_hold(self.freeze(spectral=blind))[1])
 
-        for key, value in (("trials", [{"window_db": [-32] * 4}] * 2),
-                           ("trials", [{"window_db": [-32, -150, -32, -32]}] * 3),
-                           ("hold_db", [-32, -32, -32]), ("unscanned", {"window_db": [-150] * 4})):
+        whole_second = dict(spectral, trials=[{"window_db": [-30] * 4}] * 3)
+        self.assertEqual(judge.freeze_hold(self.freeze(spectral=whole_second))[0], "NOT YET")
+        for key, value in (("trials", [{"fft_window_db": [-32] * 4}] * 2),
+                           ("trials", [{"fft_window_db": [-32, -150, -32, -32]}] * 3),
+                           ("hold_fft_db", [-32, -32, -32]), ("unscanned", {"fft_window_db": [-150] * 4})):
             with self.subTest(key=key, value=value):
                 self.assertEqual(judge.freeze_hold(self.freeze(spectral=dict(spectral, **{key: value})))[0], "NOT YET")
 
@@ -3030,6 +3032,17 @@ class Section4(unittest.TestCase):
         self.assertLess(levels[1], judge.LATE_SILENT_DB)
         self.assertEqual(section4.window_dominants([], rate), ([], []))
         self.assertEqual(section4.window_dominants([0.05] * rate, rate, skip=0)[0], [None])
+
+    def test_4_1_only_audio_in_the_pitch_fft_can_supply_a_pitch(self):
+        # Both FFTs read silence. A tone between them makes the full second loud.
+        rate = RATE
+        samples = [0.] * rate
+        start = rate // 3
+        for j in range(rate // 5):
+            samples[start + j] = .2 * math.sin(2 * math.pi * 410 * j / rate)
+        pitches, levels = section4.window_dominants(samples, rate, skip=0)
+        self.assertEqual(pitches, [None])
+        self.assertLess(levels[0], judge.LATE_SILENT_DB)
 
     def test_4_2_grains_start_in_the_loop_region_forward_and_reversed(self):
         inside = {"onsets": 60, "inside": 0.98, "tones": {"600": 59, "1200": 1}}
@@ -3136,14 +3149,16 @@ class Section4(unittest.TestCase):
         # each return's level with the dry at 0: before the bypass, bypassed (after its fade) and lifted again
         returns = {"delay": {"before": -40.0, "bypassed": -150.0, "after": -41.0},
                    "reverb": {"before": -45.0, "bypassed": -150.0, "after": -44.0}}
-        tail = {"seconds": 1.7, "rms_db": -56, "ringing_db": 8}
+        tail = {"seconds": 1.7, "rms_db": -56, "frame_db": [-56] * 8, "ringing_db": 8}
         fdn = dict(out["fdn"], proof_kind="rings", tails=[tail] * 3, proof_tail=dict(tail, ringing_db=25))
         proven = dict(out, fdn=fdn, bypass=dict(out["bypass"], returns=returns))
         self.assertEqual(judge.filter_sends(proven)[0], "PASSED", judge.filter_sends(proven)[1])
         self.assertIn("delay's return -40.0 dB, bypassed -150.0 dB, lifted -41.0 dB", judge.filter_sends(proven)[1])
         self.assertEqual(judge.filter_sends(dict(proven, fdn={}))[0], "NOT YET")
         for key, value in (("tails", [tail] * 2), ("tails", [tail, tail, dict(tail, seconds=0)]),
-                           ("tails", [tail, tail, dict(tail, rms_db=-150)]), ("proof_tail", None)):
+                           ("tails", [tail, tail, dict(tail, rms_db=-150)]),
+                           ("tails", [tail, tail, dict(tail, frame_db=[-150] * 7 + [-22])]),
+                           ("tails", [tail, tail, dict(tail, frame_db=[])]), ("proof_tail", None)):
             with self.subTest(key=key, value=value):
                 self.assertEqual(judge.filter_sends(dict(proven, fdn=dict(fdn, **{key: value})))[0], "NOT YET")
         self.assertEqual(judge.filter_sends(dict(proven, fdn=dict(fdn, tails=[tail, tail, dict(tail, ringing_db=21)])))[0],
@@ -3179,6 +3194,15 @@ class Section4(unittest.TestCase):
         for samples in ([], [0.] * (6 * rate), [0.1] * rate + [0.] * (4 * rate)):
             tail = section4.burst_tail(samples, rate)
             self.assertIsNone(wm.tail_ringing(tail, rate))
+
+    def test_4_4_ringing_needs_distributed_sound_in_the_fft_frames(self):
+        # The recorder has a full 1.7 s, but all its energy is in a single short packet.
+        for start in (1000, 8900):
+            for packet in ([0.8], noise(.005, seed=42)):
+                tail = [0.] * int(1.7 * RATE)
+                tail[start:start + len(packet)] = packet
+                self.assertGreater(wm.passage_db(tail), wm.MEASURABLE_DB)
+                self.assertIsNone(wm.tail_ringing(tail, RATE))
 
 def decaying(seconds, start_s, rt60_s, freq=300.0, amp=0.2):
     """A steady tone that from start_s decays 60 dB every rt60_s."""

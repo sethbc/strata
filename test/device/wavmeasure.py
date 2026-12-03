@@ -165,17 +165,34 @@ def power_spectrum(samples, start, size=4096):
     return [abs(c) ** 2 for c in spectrum[:size // 2 + 1]]
 
 
+def spectrum_offsets(start, end, size, frames):
+    """The sample offsets of the FFT frames used in an averaged spectrum."""
+    span = max(0, end - start - size)
+    count = max(1, min(frames, span // size + 1))
+    return [start + span * i // max(1, count - 1) for i in range(count)]
+
+
+def spectrum_frame_levels(samples, size, frames):
+    """AC RMS in each FFT frame, weighted by the same Hann window as the spectrum."""
+    weights = [(0.5 - 0.5 * math.cos(2 * math.pi * n / (size - 1))) ** 2 for n in range(size)]
+    gain = sum(weights)
+    levels = []
+    for offset in spectrum_offsets(0, len(samples), size, frames):
+        frame = samples[offset:offset + size]
+        mean = sum(frame) / len(frame) if frame else 0.0
+        power = sum(w * (x - mean) ** 2 for x, w in zip(frame, weights)) / gain
+        levels.append(power_db(power))
+    return levels
+
+
 def averaged_spectrum(samples, rate, start=0, end=None, size=4096, frames=8):
     """The power spectrum averaged over up to `frames` frames between
     start and end (samples)."""
-    end = len(samples) if end is None else end
-    span = max(0, end - start - size)
-    count = max(1, min(frames, span // size + 1))
+    offsets = spectrum_offsets(start, len(samples) if end is None else end, size, frames)
     total = [0.0] * (size // 2 + 1)
-    for index in range(count):
-        offset = start + (span * index // max(1, count - 1) if count > 1 else 0)
+    for offset in offsets:
         for bin_index, value in enumerate(power_spectrum(samples, offset, size)):
-            total[bin_index] += value / count
+            total[bin_index] += value / len(offsets)
     return total
 
 
@@ -300,13 +317,22 @@ def in_scale_fraction(peaks, root, degrees, tolerance_cents=35.0):
     return inside / len(values)
 
 
-def tail_ringing(samples, rate, size=8192, frames=8, low=200.0, high=8000.0, reach=40):
+def tail_frames_audible(levels):
+    """Sound in distinct FFT frames in both halves of the sampled tail."""
+    mid = len(levels) // 2
+    return mid > 0 and max(levels[:mid]) >= MEASURABLE_DB and max(levels[mid:]) >= MEASURABLE_DB
+
+
+def tail_ringing(samples, rate, size=8192, frames=8, low=200.0, high=8000.0, reach=40, evidence=None):
     """A tail's narrowest peak: the largest amount (dB) by which a bin of
     the averaged spectrum between low and high Hz stands over the median of
     the `reach` bins either side (a metallic mode stands out; a dense
     reverb's tail does not). A quiet tail or less than one FFT frame
     has no ringing measurement."""
-    if len(samples) < size or passage_db(samples) < MEASURABLE_DB:
+    levels = spectrum_frame_levels(samples, size, frames)
+    if evidence is not None:
+        evidence["frame_db"] = levels
+    if len(samples) < size or not tail_frames_audible(levels):
         return None
     spectrum = [power_db(v) for v in averaged_spectrum(samples, rate, size=size, frames=frames)]
     first, last = max(reach, int(low * size / rate)), min(len(spectrum) - reach - 1, int(high * size / rate))
