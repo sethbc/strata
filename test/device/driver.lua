@@ -178,12 +178,18 @@ end
 -- A normal load binds samples and prunes its live registry. Both offsets
 -- need room without evicting any user entry, and a stored fixture path or
 -- a take's private record must never be touched. Read all before loading.
+local function sample_writer(samples)
+  return upvalue(upvalue(samples.bind, "schedule_save"), "holder")
+end
+
 function rig.file_start_slot(path)
   local S = rig.state()
   local samples = S.lib.samples
   local entries = upvalue(samples.bind, "entries")
   local own = upvalue(samples.bind, "own")
-  if not entries or not own then return nil, "sample registry unread" end
+  local writer = sample_writer(samples)
+  if not entries or not own or not writer then return nil, "sample registry unread" end
+  if writer.save_clock then return nil, "sample settings are still being written" end
   if #entries + 2 > samples.SAMPLES.max_files then return nil, "sample registry lacks room for both offsets" end
   for _, entry in ipairs(entries) do
     if entry.path == path then return nil, "fixture path already has a sample entry" end
@@ -210,6 +216,24 @@ function rig.release_file_start_samples(path)
     end
   end
   return true
+end
+
+-- The host puts back the original side files after this receipt. Both
+-- writers may still hold a debounced write, including the first bind on
+-- a fresh device where no samples.data existed (#1453).
+function rig.finish_file_start(slot, path)
+  clock.run(function()
+    local S = rig.state()
+    local writer = sample_writer(S.lib.samples)
+    if S.buffers[slot].path == path then clear_buffer(slot) end
+    local released = rig.release_file_start_samples(path)
+    local deadline = util.time() + 8  -- finish before the host's 10 s report deadline
+    while writer and (S.buffer_file.save_clock or writer.save_clock) and util.time() < deadline do
+      clock.sleep(0.05)
+    end
+    local settled = writer and not writer.save_clock and not S.buffer_file.save_clock
+    rig.say("offset-cleanup", {slot = S.lib.buffers.status(slot), samples = tostring(settled and released)})
+  end)
 end
 
 -- SCENES' cursor to place n (slots 1-16, then the fields), with E2

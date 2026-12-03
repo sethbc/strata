@@ -727,18 +727,24 @@ def setup_slot_length(out):
 
 
 def file_start(out):
-    errors = ["%s: %s" % (name, value) for name, value in (out.get("cleanup") or {}).items() if value != "restored"]
-    if errors:
-        return NOT_YET, "file-start cleanup needs recovery: " + "; ".join(errors)
-    if out.get("measurement_error") or out.get("precondition"):
-        return NOT_YET, out.get("measurement_error") or out["precondition"]
+    status, what = file_start_measurements(out)
+    issues = []
+    for name, value in (out.get("cleanup") or {}).items():
+        if value != "restored":
+            issues.append("cleanup %s: %s" % (name, value))
+    if out.get("measurement_error"):
+        issues.append(out["measurement_error"])
+    return status, ". ".join([what] + issues)
+
+
+def file_start_measurements(out):
     status, capacity = high_slot_capacity(out)
     if status != PASSED:
         return status, capacity
     if out["lua_seconds"] != 300 or out["server_rate"] != 48000:
         return NOT_YET, "the full 300 s slot at the norns server rate is required. " + capacity
     if out.get("slot") not in range(1, 9):
-        return NOT_YET, "no empty slot available for the file-start check"
+        return NOT_YET, out.get("precondition") or "no empty slot available for the file-start check"
     source = out.get("source") or {}
     frames = 300 * out["server_rate"]
     if (source.get("rate"), source.get("channels"), source.get("width"), source.get("frames")) != (96000, 2, 2, 28800000):
@@ -750,29 +756,42 @@ def file_start(out):
             or any(refs["0"][i] == refs["75"][i] for i in range(6))):
         return NOT_YET, "the first, middle and last stereo sample references must distinguish both offsets"
     decodes = out.get("decodes") or []
+    failures, waiting, parts = [], [], []
+    bound = None
     if len(decodes) != 3 or any(d <= 0 for d in decodes):
-        return NOT_YET, "the three decode controls were unread"
-    bound = LOAD_GAP_DECODES * sorted(decodes)[1] + LOAD_GAP_SLACK_S
-    stall, seen, quiet = out.get("stall_s"), out.get("proof_gap_s"), out.get("quiet_gap_s")
-    if not stall or seen is None or seen < STALL_SEEN * stall or seen <= bound or quiet is None or quiet >= bound:
-        return NOT_YET, "the sclang ticker needs a quiet control below its bound and an injected stall above it"
-    parts = []
+        waiting.append("the three decode controls were unread")
+    else:
+        limit = LOAD_GAP_DECODES * sorted(decodes)[1] + LOAD_GAP_SLACK_S
+        stall, seen, quiet = out.get("stall_s"), out.get("proof_gap_s"), out.get("quiet_gap_s")
+        if not stall or seen is None or seen < STALL_SEEN * stall or seen <= limit or quiet is None or quiet >= limit:
+            waiting.append("the sclang ticker needs a quiet control below its bound and an injected stall above it")
+        else:
+            bound = limit
     for key, start in (("initial", 0), ("moved", 75)):
         trial = out.get(key) or {}
         before, sent = trial.get("before"), trial.get("sent")
         if (before is None or sent != before + 1 or trial.get("received") != sent or trial.get("state") != "loaded"
-                or (key == "moved" and before != out["initial"]["sent"])):
-            return NOT_YET, "%s load: need a fresh matching Lua and engine load number and a terminal loaded state" % key
-        required = ("start", "frames", "rate", "seconds", "pcm", "elapsed", "wakes", "matron_gap_s", "engine_gap_s")
-        if any(trial.get(k) is None for k in required) or len(trial["pcm"]) != 6 or not trial["wakes"] or trial["elapsed"] <= 0:
-            return NOT_YET, "%s load: audio, valid span or timed observations were incomplete" % key
-        if (trial["start"] != start or trial["frames"] != frames or trial["rate"] != source["rate"]
-                or trial["seconds"] != frames / source["rate"] or trial["pcm"] != refs[str(start)]):
-            return FAILED, "%s load at %s s: slot length, sample rate, start or stereo samples differ from the source" % (key, start)
+                or (key == "moved" and before != (out.get("initial") or {}).get("sent"))):
+            waiting.append("%s load: need a fresh matching Lua and engine load number and a terminal loaded state" % key)
+            continue
+        expected = {"start": start, "frames": frames, "rate": source["rate"], "seconds": frames / source["rate"]}
+        mismatches = [field for field, value in expected.items() if trial.get(field) is not None and trial[field] != value]
+        pcm = trial.get("pcm") or []
+        if len(pcm) == 6 and pcm != refs[str(start)]:
+            mismatches.append("stereo samples")
+        if mismatches:
+            failures.append("%s load at %s s: %s differ from the source" % (key, start, ", ".join(mismatches)))
+        if bound is not None and trial.get("engine_gap_s") is not None and trial["engine_gap_s"] >= bound:
+            failures.append("%s load exceeded the same-run %.1f ms engine responsiveness bound" % (key, 1000 * bound))
+        required = (*expected, "elapsed", "wakes", "matron_gap_s", "engine_gap_s")
+        if (any(trial.get(field) is None for field in required) or len(pcm) != 6
+                or not trial["wakes"] or trial["elapsed"] <= 0):
+            waiting.append("%s load: audio, valid span or timed observations were incomplete" % key)
+            continue
         parts.append("%s at %d s took %.2f s; largest sclang gap %.1f ms, matron %.1f ms" % (
             key, start, trial["elapsed"], 1000 * trial["engine_gap_s"], 1000 * trial["matron_gap_s"]))
-        if trial["engine_gap_s"] >= bound:
-            return FAILED, "the engine exceeded the same-run %.1f ms responsiveness bound. %s" % (1000 * bound, "; ".join(parts))
+    if failures or waiting:
+        return (FAILED if failures else NOT_YET), "; ".join(failures + waiting + parts)
     return NOT_YET, "%s. The engine responded within %.1f ms; the acceptable total reload time needs a player's judgment." % (
         "; ".join(parts), 1000 * bound)
 

@@ -247,7 +247,8 @@ def file_start(rig):
             if free.isdigit() and 1 <= int(free) <= 8:
                 slot = out["slot"] = int(free)
                 out["path"] = path
-                kept = norns.keep_files(rig, [(section1388.DATA, "buf%d.peaks" % slot), (section1388.DATA, "buffers.data")])
+                names = ("buf%d.peaks" % slot, "buffers.data", "samples.data")
+                kept = norns.keep_files(rig, [(section1388.DATA, name) for name in names])
                 out["prior_files"] = {name: present for (_, name), present in kept.items()}
                 try:
                     out["source"] = json.loads(rig.device.ssh(source_command(path, int(out["server_rate"] * out["lua_seconds"])),
@@ -270,36 +271,52 @@ def file_start(rig):
 def file_start_cleanup(rig, out, kept):
     """Attempt every restoration even when a different service has stopped."""
     cleanup = out["cleanup"] = {}
-    try:
+    stop = None
+
+    def failed(step, error):
+        nonlocal stop
+        cleanup[step] = "%s: %s" % (type(error).__name__, error)
+        if stop is None and isinstance(error, (KeyboardInterrupt, SystemExit)):
+            stop = error
+
+    def checkpoint():
+        try:
+            rig.save_json(SECTION, "file-start-recovery", out)
+        except (Exception, KeyboardInterrupt, SystemExit) as error:
+            failed("recovery evidence", error)
+
+    def attempt(step, action):
+        try:
+            action()
+            cleanup[step] = "restored"
+        except (Exception, KeyboardInterrupt, SystemExit) as error:
+            failed(step, error)
+        checkpoint()
+
+    def stop_ticker():
         reply = rig.device.sc(section1388.SC_TICK_OFF, wait=3, until="rig-tick off")
         if "rig-tick off" not in reply.splitlines():
             raise norns.RigError("ticker stop was not acknowledged")
-        cleanup["ticker"] = "restored"
-    except Exception as error:
-        cleanup["ticker"] = str(error)
-    try:
-        slot, path = out["slot"], norns.lua_quote(out["path"])
-        # The returned state verifies the clear and waits out any scheduled buffers.data write.
-        state = rig.report("clock.run(function() local S=rig.state(); local slot=%d; "
-                           "if S.buffers[slot].path == %s then clear_buffer(slot) end; "
-                           "while S.buffer_file.save_clock do clock.sleep(0.05) end; "
-                           "rig.say('offset-cleanup', {slot=S.lib.buffers.status(slot), "
-                           "samples=tostring(rig.release_file_start_samples(%s))}) end)" % (slot, path, path),
-                           "offset-cleanup")
+
+    def clear_slot():
+        state = rig.report("rig.finish_file_start(%d, %s)" % (out["slot"], norns.lua_quote(out["path"])), "offset-cleanup")
         if state.get("slot") != "empty" or state.get("samples") != "true":
             raise norns.RigError("slot or sample settings still need recovery: %s" % state)
-        cleanup["slot"] = "restored"
-    except Exception as error:
-        cleanup["slot"] = str(error)
+
+    def restore_file(entry, present):
+        retain = cleanup["slot"] != "restored"
+        if retain:
+            original = norns.RIG_AUDIO + "/kept-" + entry[1] + ("" if present else ".absent")
+            out.setdefault("retained_originals", []).append(original)
+        norns.put_back_files(rig, {entry: present}, retain_original=retain)
+
+    checkpoint()  # preserve the measurement even if the first cleanup stage is interrupted
+    attempt("ticker", stop_ticker)
+    attempt("slot", clear_slot)
     for entry, present in kept.items():
-        try:
-            retain = cleanup["slot"] != "restored"
-            norns.put_back_files(rig, {entry: present}, retain_original=retain)
-            if retain:
-                out.setdefault("retained_originals", []).append(norns.RIG_AUDIO + "/kept-" + entry[1] + ("" if present else ".absent"))
-            cleanup[entry[1]] = "restored"
-        except Exception as error:
-            cleanup[entry[1]] = str(error)
+        attempt(entry[1], lambda: restore_file(entry, present))
+    if stop is not None:
+        raise stop
 
 
 def measure_offsets(rig, out):
