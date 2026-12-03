@@ -6,7 +6,8 @@ is the reverb's return alone; the other voices muted, the scene tour and
 the patterns stopped. A recorded click pair places the live take's commands
 on the audio clock. Silent releases are located by their level falling. Voices 1
 and 7's params, every mute and the globals set are kept in `rig_kept4`
-(section4's keep) and put back, the freeze released first."""
+(section4's keep) and put back, the freeze released first. The bypass, CPU and standard-tier cases use a
+private checked PSET snapshot and keep independent evidence for each observation."""
 import json
 import os
 import time
@@ -478,3 +479,561 @@ def reverb_moves(rig):
     rig.save_json(SECTION, "reverb-moves", out)
     rig.verdict("16.2", *judge.reverb_moves(out), evidence="16/reverb-moves.json")
     return 0
+
+
+def identify(rig):
+    import section7
+    return {"board": section7.board_model(rig), "tier": rig.device.lua_value("rig.state().performance.tier")}
+
+
+def lua_action(rig, body, wait=15):
+    if rig.device.lua_value("(function() " + body + " return true end)()", wait=wait) != "true":
+        raise RuntimeError("device did not confirm the Lua action")
+
+
+# These two files describe the active script beyond what params:write saves.
+# The recovery folder stays available if matron dies or the restore readback fails.
+CASE_STATE = """local S = rig.state(); local m = {page=rig.page(), fx_row=S.fx_row, scene=S.current_scene or 0,
+  scene_mark=S.scene_file.pset or false, unsaved=S.scene_file.unsaved or false, patterns=S.pattern_playing==true, voices={}, saved={}}
+for i=1,7 do m.voices[i]={active=S.voices[i].active, name=S.lib.voice_presets.loaded_name(i) or false,
+  locked=S.locked[i] or false} end
+for _,p in ipairs(params.params) do
+  if p.id and p.save~=false and p.t~=params.tTRIGGER and p.t~=params.tSEPARATOR then m.saved[p.id]=params:get(p.id) end
+end
+"""
+
+# A PSET can re-start a latched voice, but cannot reconstruct an active
+# buffer write, a held note or the audio in a frozen ring. Check these
+# before params:write invokes a hook or the normal quiet helper stops sound.
+CASE_CAN_SAVE = """for _,id in ipairs({"delay_freeze","reverb_freeze"}) do
+  assert(params:get(id)==0,"an existing frozen effect needs its tail")
+end
+for i=1,#S.voices do
+  assert(params:get("v"..i.."_freeze")==0,"an existing voice freeze needs its ring")
+  assert(#S.lib.notes.slots(i)==0,"an existing note needs its live slot")
+end
+for i=1,#S.buffers do assert(S.lib.record.state(i)==nil,"an existing take needs its input") end
+"""
+
+CASE_META_RESTORE = """local S=rig.state(); local m=assert(S.lib.data_files.read(folder.."/state.data"))
+rig.goto_page(m.page); S.fx_row=m.fx_row; S.current_scene=m.scene~=0 and m.scene or nil
+S.scene_file.pset=m.scene_mark or nil; S.scene_file.unsaved=m.unsaved
+for i=1,7 do S.locked[i]=m.voices[i].locked
+  S.lib.voice_presets.restore_name(i,m.voices[i].name or nil)
+end
+"""
+
+# Save/restore the live side files and adjacent backups that PSET hooks or
+# routing edits can write. The private directory is created exclusively.
+CASE_FILES = r"""
+import pathlib, re, shutil, sys
+data, keep, mode = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])/'live', sys.argv[3]
+def managed(folder):
+    files = {}
+    for p in folder.iterdir():
+        if re.fullmatch(r'(?:scenes|matrix|macros|gestures|sequences)\.data(?:\.bak(?:\.[0-9]+)?)?', p.name):
+            if p.is_symlink() or not p.is_file():
+                raise ValueError("unexpected live side file " + str(p))
+            files[p.name] = p
+    return files
+if mode == 'save':
+    keep.mkdir()
+    for name,p in managed(data).items():
+        shutil.copy2(p, keep/name)
+elif mode == 'remove':
+    if keep.exists():
+        for p in managed(keep).values():
+            p.unlink()
+        keep.rmdir()
+    root = keep.parent
+    names = {'state.data', 'state.data.part'}
+    for stem in ('original', 'bypass0', 'bypass1', 'readback'):
+        for suffix in ('pset', 'scenes.data', 'matrix.data', 'macros.data', 'gestures.data', 'sequences.data'):
+            names.update((stem+'.'+suffix, stem+'.'+suffix+'.part'))
+    for p in root.iterdir():
+        if p.name in names and p.is_file():
+            p.unlink()
+    root.rmdir()
+else:
+    before, now = managed(keep), managed(data)
+    for name in now.keys()-before.keys():
+        now[name].unlink()
+    for name,p in before.items():
+        target=data/name
+        if not target.exists() or target.read_bytes() != p.read_bytes():
+            shutil.copy2(p,target)
+"""
+
+
+def case_files(rig, folder, mode):
+    import norns
+    import shlex
+    args = ["python3", "-c", CASE_FILES, norns.home() + "/dust/data/strata", folder, mode]
+    rig.device.ssh(" ".join(shlex.quote(arg) for arg in args))
+
+
+def write_case_pset(rig, folder, name):
+    path = folder + "/" + name
+    lua_action(rig, 'local base=%s; params:write(base..".pset"); ' % json.dumps(path) +
+               'for _,suffix in ipairs({".pset",".scenes.data",".macros.data",".matrix.data",".gestures.data",'
+               '".sequences.data"}) do local f=assert(io.open(base..suffix)); assert(f:seek("end")>0); f:close() end')
+
+
+def remove_case_files(rig, folder):
+    import norns
+    import re
+    if not re.fullmatch(re.escape(norns.home()) + r"/dust/audio/strata/rig/reverb16\.[A-Za-z0-9]{8}", folder):
+        raise RuntimeError("unexpected recovery folder " + folder)
+    case_files(rig, folder, "remove")
+
+
+def save_case_state(rig):
+    import norns
+    root = norns.home() + "/dust/audio/strata/rig"
+    folder = rig.device.ssh("mkdir -p " + root + " && mktemp -d " + root + "/reverb16.XXXXXXXX").strip()
+    rig.log("section 16 recovery folder " + folder)
+    prefix = "local folder=" + json.dumps(folder) + "; "
+    backed_up = False
+    try:
+        case_files(rig, folder, "save")
+        lua_action(rig, prefix + CASE_STATE + CASE_CAN_SAVE +
+                   'assert(S.lib.data_files.write(folder.."/state.data",m));')
+        backed_up = True
+        write_case_pset(rig, folder, "original")
+    except BaseException:
+        if backed_up:
+            try:
+                lua_action(rig, prefix + CASE_META_RESTORE)
+            finally:
+                case_files(rig, folder, "restore")
+        remove_case_files(rig, folder)
+        raise
+    return folder
+
+
+def quiet_case(rig):
+    # The ordinary QUIET wrapper stops voices before the step is called.
+    # Take this case's snapshot first so its active voices can be restored.
+    import late
+    late.quiet_strata(rig)
+
+
+def restore_case_state(rig, folder):
+    prefix = "local folder=" + json.dumps(folder) + "; "
+    try:
+        lua_action(rig, prefix + 'rig.stop_all(); params:set("reverb_freeze",0); '
+                   'for i=1,7 do params:set("v"..i.."_freeze",0) end; '
+                   'params:read(folder.."/original.pset"); ' + CASE_META_RESTORE +
+                   'for i=1,7 do if m.voices[i].active~=S.voices[i].active then toggle_voice(i) end end; '
+                   'if (S.pattern_playing==true)~=m.patterns then pattern_toggle() end;')
+        # Re-serialize the in-memory side data through its real hooks. A
+        # silently refused/corrupted PSET side load cannot pass a scalar check.
+        write_case_pset(rig, folder, "readback")
+        lua_action(rig, prefix + CASE_META_RESTORE)
+        import shlex
+        q = shlex.quote(folder)
+        rig.device.ssh("cd " + q + " && for n in scenes macros matrix gestures sequences; do "
+                       'cmp "original.$n.data" "readback.$n.data" || exit 1; done')
+        lua_action(rig, prefix + CASE_STATE + 'local original=assert(S.lib.data_files.read(folder.."/state.data")); '
+                   'for k,v in pairs(original.saved) do local now=m.saved[k]; assert(now==v or '
+                   '(type(v)=="number" and type(now)=="number" and math.abs(now-v)<1e-8),"changed "..k) end; '
+                   'm.saved=nil; original.saved=nil; assert(rig.encode_json(m)==rig.encode_json(original),"script state changed");')
+    finally:
+        # Deferred live writers get to drain even when verification failed.
+        time.sleep(2)
+        case_files(rig, folder, "restore")
+
+
+def run_case(rig, item, name, tier, measure, judge_case):
+    rig.listen(SECTION)
+    out = {}
+    try:
+        out.update(identify(rig))
+        if out["tier"] == tier and (item != "16.4" or "Raspberry Pi 4" in (out.get("board") or "")):
+            folder = save_case_state(rig)
+            out["recovery_folder"] = folder
+            try:
+                quiet_case(rig)
+                measure(rig, folder, out)
+            finally:
+                try:
+                    restore_case_state(rig, folder)
+                    remove_case_files(rig, folder)
+                    out["restored"] = True
+                except Exception as error:
+                    out.update(restored=False, restore_error=str(error))
+    except Exception as error:
+        out["error"] = str(error)
+    out["consoles"], out["faults"] = rig.quiet()
+    rig.save_json(SECTION, name, out)
+    rig.verdict(item, *judge_case(out), evidence="16/" + name + ".json")
+    return 0
+
+
+def tree_counts(reply):
+    """The no-controls /g_queryTree.reply: group ID, child count, then
+    each child recursively, or -1 and a synthdef name for a synth."""
+    from collections import Counter
+    for line in reply.splitlines():
+        if not line.startswith("rig-tree /g_queryTree.reply 0 "):
+            continue
+        words = iter(line.split()[3:])
+        counts = Counter()
+
+        def visit():
+            int(next(words))
+            children = int(next(words))
+            if children == -1:
+                counts[next(words)] += 1
+            elif children >= 0:
+                for _ in range(children):
+                    visit()
+            else:
+                raise ValueError("negative group size")
+        try:
+            visit()
+            if next(words, None) is None:
+                return dict(counts)
+        except (ValueError, StopIteration, RecursionError):
+            pass
+    return None
+
+
+def live_tree(rig):
+    import trace1391
+    return tree_counts(rig.device.sc(trace1391.SC_TREE, wait=5, until="rig-tree"))
+
+
+def freeze_reading(rig):
+    return {"lua": int(float(rig.device.lua_value('params:get("reverb_freeze")'))),
+            "bypass": int(float(rig.device.lua_value('params:get("reverb_bypass")'))),
+            "engine": float(rig.device.sc_value(r"Crone.engine.areaState[\effects][\controls][\reverb][\frozen]"))}
+
+
+def case_level(rig, name):
+    """Both channels of a settled return, after the source stopped."""
+    handle = rig.record_start(2.5, name)
+    path, _ = rig.record_finish(handle, SECTION, keep=True)
+    try:
+        rate, channels = wavmeasure.read_wav(path)
+        if len(channels) != 2 or min(map(len, channels)) < rate:
+            raise RuntimeError("short or mono return " + name)
+        return round(max(wavmeasure.passage_db(channel[rate//2:]) for channel in channels), 2)
+    finally:
+        if not os.environ.get("RIG_KEEP_WAVS"):
+            os.remove(path)
+
+
+def start_case_audio(rig):
+    # The snapshot owns restoration; avoid overwriting section 4's keep.
+    stop(rig)
+    sets(rig, reverb_freeze=0, reverb_bypass=0, delay_mix=0, reverb_mix=1, shimmer_reverb=0,
+         shimmer_delay=0, filter_mix=0, drift_amount=0, reverb_size=SIZE, reverb_damp=DAMP)
+    section4.voice_plain(rig, voice=1, source=1, type=TYPE_SAW, freq=A_HZ, dry=0, delay_send=0, reverb_send=1)
+
+
+def held_sound(rig, name):
+    sets(rig, reverb_freeze=0, reverb_bypass=0)
+    play(rig, 1)
+    time.sleep(3)
+    sets(rig, reverb_freeze=1)
+    time.sleep(.4)
+    stop(rig)
+    time.sleep(.6)
+    return freeze_reading(rig), case_level(rig, name)
+
+
+TOGGLE_WATCH = r"""(
+~strataRig16Watch = List.new(180);
+~strataRig16Routine = fork {
+    var last = 0;
+    180.do {
+        var f = Crone.engine.areaState[\effects][\controls][\reverb][\frozen].asInteger;
+        if (f != last) { ~strataRig16Watch.add([Main.elapsedTime, f]); last = f }; 0.025.wait
+    }
+}; "rig16-watching".postln;
+)"""
+TOGGLES = """clock.run(function()
+  local events={}; local started=util.time()
+  for i=1,10 do
+    params:set("reverb_freeze",i%2); events[i]={util.time()-started,params:get("reverb_freeze")}
+    if i==9 then rig.stop_all() end
+    if i<10 then clock.sleep(0.2) end
+  end
+  print("rig16-toggles "..rig.encode_json(events))
+end)"""
+
+
+def toggle_case(rig):
+    control = unfrozen_tail(rig, "rt-normal")
+    time.sleep(4)
+    play(rig, 1)
+    time.sleep(3)
+    handle = rig.record_start(12, "rt-toggles")
+    out = {"control_s": control.get("tail_s"), "control_cut": control.get("cut"), "control_after": control.get("after")}
+    try:
+        time.sleep(3)
+        ready = rig.device.sc(TOGGLE_WATCH, wait=4, until="rig16-watching")
+        if not any(line.strip() == "rig16-watching" for line in ready.splitlines()):
+            raise RuntimeError("engine toggle watcher did not start")
+        reply = rig.device.lua(TOGGLES, wait=6, until="rig16-toggles ")
+        for line in reply.splitlines():
+            if line.startswith("rig16-toggles "):
+                out["events"] = json.loads(line[len("rig16-toggles "):])
+        time.sleep(.25)
+        raw = rig.device.sc_value('~strataRig16Watch.collect({ |p| p.join(",") }).asArray.join(";")')
+        out["engine_events"] = [[float(t), int(f)] for t, f in (entry.split(",") for entry in raw.split(";") if entry)]
+        out["end"] = freeze_reading(rig)
+    finally:
+        try:
+            rig.device.sc('~strataRig16Routine !? { ~strataRig16Routine.stop }; '
+                          '~strataRig16Routine=nil; ~strataRig16Watch=nil; "rig16-removed".postln',
+                          wait=4, until="rig16-removed")
+        finally:
+            rate, samples, summary = finish(rig, handle)
+    fall = wavmeasure.fall_start(samples, rate)
+    if fall is not None:
+        tail = wavmeasure.tail(samples, rate, fall)
+        out.update(tail_s=tail_seconds(tail), cut=tail["cut"], after=tail["after_crossing"])
+    out["clicks"] = section4.clicks_of(summary)
+    return out
+
+
+# Observe a real, existing norns MIDI mapping without creating one. Forward
+# the CC to its original port method and remove the observer even on an error.
+FEEDBACK = """(function()
+  local m=norns.pmap and norns.pmap.data.reverb_freeze
+  local port=m and midi.vports[m.dev]; local observed=m and m.echo and m.in_lo==0 and
+    m.out_lo==0 and m.out_hi==1 and type(port)=="table" and type(port.cc)=="function"
+  local values={}; local original,own
+  if observed then
+    original,own=port.cc,rawget(port,"cc")
+    port.cc=function(self,cc,val,ch,...)
+      if cc==m.cc and ch==m.ch then values[#values+1]=val end
+      return original(self,cc,val,ch,...)
+    end
+  end
+  local ok,err=pcall(function() %s end)
+  if observed then port.cc=own end
+  assert(ok,err)
+  return rig.encode_json({observed=not not observed,values=values,dev=m and m.dev,
+    cc=m and m.cc,ch=m and m.ch})
+end)()"""
+
+
+def feedback_action(rig, action):
+    return json.loads(rig.device.lua_value(FEEDBACK % action))
+
+
+def measure_transitions(rig, folder, out):
+    start_case_audio(rig)
+    # Use private absolute paths: ParamSet executes the real save/read hooks
+    # and writes all side files beside each PSET without reserving a user number.
+    for b in (0, 1):
+        sets(rig, reverb_bypass=b)
+        write_case_pset(rig, folder, "bypass%d" % b)
+    before, level = held_sound(rig, "rt-before-bypass")
+    out["feedback"] = feedback_action(rig, 'params:set("reverb_bypass",1)')
+    time.sleep(.5)
+    bypassed = freeze_reading(rig)
+    sets(rig, reverb_bypass=0)
+    time.sleep(.5)
+    out["lift"] = {"before": before, "held_db": level, "bypassed": bypassed, "after": freeze_reading(rig),
+                   "lifted_db": case_level(rig, "rt-lift")}
+    play(rig, 1)
+    time.sleep(1)
+    out["lift"]["recovered_db"] = case_level(rig, "rt-live-after-lift")
+    stop(rig)
+    out["psets"] = []
+    for b in (0, 1):
+        read = {"bypass": b}
+        read["before"], read["before_db"] = held_sound(rig, "rt-before-pset%d" % b)
+        path = folder + "/bypass%d.pset" % b
+        lua_action(rig, "params:read(%s);" % json.dumps(path))
+        time.sleep(.6)
+        read.update(after=freeze_reading(rig), after_db=case_level(rig, "rt-after-pset%d" % b))
+        out["psets"].append(read)
+        sets(rig, reverb_freeze=0, reverb_bypass=0)
+        time.sleep(3)
+    out["toggles"] = toggle_case(rig)
+
+
+def reverb_transitions(rig):
+    return run_case(rig, "16.3", "reverb-transitions", "high", measure_transitions, judge.reverb_transitions)
+
+
+# The selected row is identified by the script's own row record. The text
+# comes from screen calls on the selected label's baseline, so a delay row
+# or a second unavailable control cannot serve as evidence.
+STANDARD_ROW = """(function()
+  local S=rig.state(); rig.goto_page("FX")
+  for i=1,2*#S.FX_PAGE.rows do
+    local r=S.FX_PAGE.rows[S.fx_row]
+    if r and r.effect=="reverb" and r.hold=="freeze" then
+      local d=rig.drawing("FX","reverb-standard"); local y
+      for _,t in ipairs(d.texts) do
+        if t.text=="freeze" and t.level==S.FX_PAGE.selected_level then y=t.y end
+      end
+      local row={}; for _,t in ipairs(d.texts) do if y and t.y==y then row[#row+1]=t.text end end
+      return rig.encode_json({selected={r.effect,r.hold}, row=row})
+    end
+    enc(2,1)
+  end
+  return "{}"
+end)()"""
+
+
+def measure_standard(rig, folder, out):
+    sets(rig, reverb_bypass=0)
+    out["before"] = freeze_reading(rig)
+    out["feedback"] = feedback_action(rig, 'params:set("reverb_freeze",1)')
+    time.sleep(.3)
+    out["param"] = freeze_reading(rig)
+    # Start the walk at the top; FX's encoder clamps at its last row.
+    lua_action(rig, 'rig.goto_page("FX"); for i=1,#rig.state().FX_PAGE.rows do enc(2,-1) end;')
+    out.update(json.loads(rig.device.lua_value(STANDARD_ROW)))
+    if out.get("selected") == ["reverb", "freeze"]:
+        lua_action(rig, "rig.alt_press(3);")
+        time.sleep(.3)
+        out["after_alt"] = freeze_reading(rig)
+
+
+def reverb_standard(rig):
+    return run_case(rig, "16.5", "reverb-standard", "standard", measure_standard, judge.reverb_standard)
+
+
+CPU_SETUP = """local S=rig.state(); rig.stop_all()
+for n=1,6 do params:set("strata_lfo"..n,0) end
+for k=1,16 do params:set("matrix_"..k,0) end
+params:set("scatter",0); params:set("delay_bypass",0); params:set("reverb_bypass",0)
+params:set("shimmer_reverb",0); params:set("shimmer_delay",0); params:set("reverb_mix",1)
+for v=1,7 do local p="v"..v.."_"; S.locked[v]=false
+  local t=params:lookup_param(p.."type"); local karplus
+  for i,name in ipairs(t.options) do if name=="karplus" then karplus=i end end
+  params:set(p.."type",assert(karplus)); params:set(p.."source",1)
+  params:set(p.."grain_size",0.5); params:set(p.."grain_density",100)
+  params:set(p.."mute",0); params:set(p.."amp",0.2); params:set(p.."reverb_send",1); params:set(p.."dry",0)
+end
+"""
+
+POOL_SETUP = """local S=rig.state()
+params:set("shimmer_delay",1); params:set("shimmer_reverb",1)
+for v=1,7 do params:set("v"..v.."_env_loop",2); params:set("v"..v.."_freeze_mode",2) end
+for n=1,6 do local p="strata_lfo"..n
+  assert(S.lib.matrix.set_home(n,"v"..n.."_grain_pitch")); params:set(p.."_mode",1)
+  params:set(p.."_depth",10); params:set(p.."_rate",20); params:set(p.."_shape",8); params:set(p,1)
+end
+for k=1,16 do local v=1+(k-1)%7
+  assert(S.lib.matrix.set_routing(k,"env"..v,"v"..v.."_grain_pitch"))
+  params:set("matrix_"..k.."_depth",10); params:set("matrix_"..k,1)
+end
+for _,key in ipairs({"pitch","pos","size","cutoff","amp"}) do params:set("scatter_"..key,1) end
+params:set("scatter_depth",20); params:set("scatter",1)
+"""
+
+# A reply is a single, simultaneous server tree. Keep its individual node
+# counts (no controls in the reply), never maxima pulled from different trees.
+POOL_NODES = ("strataKarplus", "strataGrainBuf", "strataGrainRing", "strataRingWriteSpectral",
+              "strataEnvelope", "strataScatter", "strataVoiceMix", "strataReverbFDN",
+              "strataFastLfo", "strataDelay", "strataOutRingWrite")
+POOL_WATCH = """(
+var names = [%s];
+~strataRig16Trees = List.new(200);
+~strataRig16Reader = OSCFunc({ |msg|
+    if ((msg[1] == 0) and: {msg[2] == 0} and: {~strataRig16Trees.size < 200}) {
+        var counts = names.collect({ |name| msg.count({ |x|
+            if(name == "strataFastLfo") {x.asString.beginsWith(name)} {x.asString == name}
+        }) });
+        if (counts != ~strataRig16Trees.last) {~strataRig16Trees.add(counts)}
+    }
+}, '/g_queryTree.reply', Crone.server.addr);
+~strataRig16Poll = fork {200.do { Crone.server.sendMsg('/g_queryTree',0,0); 0.02.wait }; ~strataRig16Reader.free};
+"rig16-pool-watch".postln
+)""" % ",".join(map(json.dumps, POOL_NODES))
+
+
+def pool_trees(rig):
+    try:
+        reply = rig.device.sc(POOL_WATCH, wait=4, until="rig16-pool-watch")
+        if not any(line.strip() == "rig16-pool-watch" for line in reply.splitlines()):
+            raise RuntimeError("pool observer did not start")
+        # The timed changes run in matron, so SSH and the REPL round-trip
+        # are outside their 0.2 s interval. Do not load or clear user slots.
+        lua_action(rig, 'clock.run(function() local function source(s) for v=1,7 do '
+                   'params:set("v"..v.."_source",s==1 and 1 or v+1) end end; source(2); clock.sleep(0.2); source(1); '
+                   'for v=1,7 do params:set("v"..v.."_freeze",1) end end);')
+        time.sleep(4)
+        raw = rig.device.sc_value('~strataRig16Trees.collect({ |t| t.join(",") }).asArray.join(";")')
+        result = []
+        for row in raw.split(";"):
+            if row:
+                counts = [int(value) for value in row.split(",")]
+                if len(counts) != len(POOL_NODES) or min(counts) < 0:
+                    raise RuntimeError("incomplete server tree")
+                result.append(dict(zip(POOL_NODES, counts)))
+        return result
+    finally:
+        rig.device.sc('~strataRig16Poll !? {~strataRig16Poll.stop}; ~strataRig16Reader !? {~strataRig16Reader.free}; '
+                      '~strataRig16Poll=nil; ~strataRig16Reader=nil; ~strataRig16Trees=nil; "rig16-pool-closed".postln',
+                      wait=4, until="rig16-pool-closed")
+
+
+def memory_status(rig):
+    # SC 3.13 predates Server:rtMemoryStatus. Never simulate a free-memory
+    # reading by consuming the hardware server's remaining RT allocation.
+    code = r"""if (Crone.server.respondsTo(\rtMemoryStatus)) {
+        Crone.server.rtMemoryStatus({ |free, largest|
+            ("rig16-memory " ++ free ++ " " ++ largest).postln
+        })
+    } {"rig16-memory unavailable".postln}"""
+    reply = rig.device.sc(code, wait=4, until="rig16-memory ")
+    for line in reply.splitlines():
+        if line.startswith("rig16-memory "):
+            words = line.split()[1:]
+            if len(words) == 2 and all(w.isdigit() for w in words):
+                return {"free_bytes": int(words[0]), "largest_chunk_bytes": int(words[1])}
+    return None
+
+
+def measure_cost(rig, folder, out):
+    lua_action(rig, CPU_SETUP)
+    for voice in range(1, 8):
+        play(rig, voice)
+        time.sleep(.2)
+    out["windows"] = []
+    for frozen in (0, 1, 1, 0, 0, 1):
+        sets(rig, reverb_freeze=frozen)
+        time.sleep(.6)
+        case = {"frozen": frozen, "before": freeze_reading(rig), "tree_before": live_tree(rig), "samples": []}
+        out["windows"].append(case)
+        start = time.monotonic()
+        previous = rig.sample()
+        uptime = previous["uptime"]
+        # The device clock timestamps /proc reads. Rig.sample has additional
+        # REPL traffic after that read, so schedule by its uptime delta.
+        for second in range(1, 21):
+            time.sleep(max(0, start + second - time.monotonic()))
+            sample = rig.sample(previous)
+            sample["elapsed"] = round(sample["uptime"] - uptime, 3)
+            case["samples"].append(sample)
+            previous = sample
+        case.update(after=freeze_reading(rig), tree_after=live_tree(rig))
+    out["rt_pool_kb"] = int(rig.device.sc_value("Crone.server.options.memSize"))
+    lua_action(rig, POOL_SETUP)
+    # A route's node may exist before a voice has fired its envelope.
+    # Send the same real action retrigger the controls use after routing.
+    time.sleep(1)
+    lua_action(rig, 'for v=1,7 do rig.state().lib.io_actions.retrigger(v,0.7) end;')
+    out["pool_state"] = freeze_reading(rig)
+    controls = r"Crone.engine.areaState[\effects][\controls]"
+    out["shimmers"] = [float(rig.device.sc_value(controls + "[%s]" % effect + r"[\shimmer]"))
+                       for effect in (r"\delay", r"\reverb")]
+    out["scatter_channels"] = int(rig.device.sc_value(
+        r"Crone.engine.areaState[\modulation][\scatter][\gains].count({ |gain| gain > 0 })"))
+    out["memory_before_switch"] = memory_status(rig)
+    out["pool_trees"] = pool_trees(rig)
+    out["memory_after_switch"] = memory_status(rig)
+
+
+def reverb_cost(rig):
+    return run_case(rig, "16.4", "reverb-cost", "high", measure_cost, judge.reverb_cost)

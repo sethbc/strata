@@ -4374,6 +4374,190 @@ class Section16(unittest.TestCase):
         self.assertEqual(judge.reverb_moves({})[0], judge.NOT_YET)
 
 
+class Section16Remaining(unittest.TestCase):
+    def reading(self, frozen, bypass=0):
+        return {"lua": frozen, "engine": frozen, "bypass": bypass}
+
+    def transitions(self):
+        return {"tier": "high", "lift": {"before": self.reading(1), "bypassed": self.reading(0, 1),
+                                        "after": self.reading(0), "held_db": -30, "lifted_db": -95, "recovered_db": -30},
+                "psets": [{"bypass": b, "before": self.reading(1), "after": self.reading(1-b, b),
+                           "before_db": -30, "after_db": -30 if not b else -95} for b in (0, 1)],
+                "toggles": {"events": [[i/5, (i+1)%2] for i in range(10)],
+                            "engine_events": [[i/5, (i+1)%2] for i in range(10)],
+                            "end": self.reading(0), "clicks": 0, "tail_s": 1.5, "control_s": 1.4,
+                            "cut": False, "control_cut": False, "after":{"seconds":2,"peak_db":-46},
+                            "control_after":{"seconds":2,"peak_db":-46}},
+                "restored": True, "faults": []}
+
+    def test_transitions_require_sound_state_both_psets_and_measured_toggles(self):
+        out = self.transitions()
+        self.assertEqual(judge.reverb_transitions(out)[0], judge.NOT_YET)
+        self.assertIn("controller", judge.reverb_transitions(out)[1])
+        for change in ({"lift": dict(out["lift"], lifted_db=-30)}, {"lift": dict(out["lift"], held_db=-100)},
+                       {"psets": [dict(out["psets"][0], after=self.reading(0)), out["psets"][1]]},
+                       {"lift": dict(out["lift"], recovered_db=-99)},
+                       {"toggles": dict(out["toggles"], engine_events=[[0,1],[.2,0]])},
+                       {"toggles": dict(out["toggles"], engine_events=[[i*.4,(i+1)%2] for i in range(10)])},
+                       {"toggles": dict(out["toggles"], clicks=1)}, {"toggles": dict(out["toggles"], cut=True)},
+                       {"toggles": dict(out["toggles"], events=[[i * .35, (i+1)%2] for i in range(10)])},
+                       {"restored": False}):
+            self.assertEqual(judge.reverb_transitions(dict(out, **change))[0], judge.FAILED, change)
+        for part in ("lift", "psets", "toggles", "restored"):
+            self.assertEqual(judge.reverb_transitions(dict(out, **{part: None}))[0], judge.NOT_YET)
+        self.assertEqual(judge.reverb_transitions({})[0], judge.NOT_YET)
+
+    def cpu_case(self, frozen):
+        graph = {"strataKarplus": 7, "strataGrainRing": 7, "strataVoiceMix": 7, "strataReverbFDN": 1}
+        return {"frozen": frozen, "before": self.reading(frozen), "after": self.reading(frozen),
+                "tree_before": graph, "tree_after": graph,
+                "samples": [{"elapsed": i+1, "jack_cpu": 20 + frozen, "scsynth_cpu": 31 + frozen,
+                             "scsynth_pid": "12", "xruns": 0} for i in range(20)]}
+
+    def test_cost_requires_three_pairs_and_live_server_nodes(self):
+        out = {"tier": "high", "board": "Raspberry Pi 4 Model B", "windows": [self.cpu_case(x) for x in (0,1,1,0,0,1)],
+               "restored": True, "faults": [], "rt_pool_kb": 8192}
+        v, text = judge.reverb_cost(out)
+        self.assertEqual(v, judge.NOT_YET)
+        self.assertIn("JACK", text)
+        self.assertIn("scsynth", text)
+        self.assertIn("pool", text)
+        self.assertIn("pair", judge.reverb_cost(dict(out, windows=out["windows"][:4]))[1])
+        out["windows"][1]["tree_after"] = {"strataReverbFDN": 1}
+        self.assertEqual(judge.reverb_cost(out)[0], judge.FAILED)
+        self.assertEqual(judge.reverb_cost({})[0], judge.NOT_YET)
+
+    def test_saved_state_is_restored_after_a_failed_measurement_and_kept_if_restore_fails(self):
+        from unittest.mock import patch
+        class Rig:
+            def __init__(self):
+                self.rows = []
+            def listen(self, *args): pass
+            def quiet(self): return [], []
+            def save_json(self, section, name, out): self.out = out
+            def verdict(self, *args, **kw): self.rows.append(args)
+        for restore_error in (False, True):
+            rig = Rig()
+            with patch.object(section16, "identify", return_value={"tier":"high", "board":"Pi 4"}), \
+                    patch.object(section16, "save_case_state", return_value="/private"), \
+                    patch.object(section16, "quiet_case"), \
+                    patch.object(section16, "restore_case_state", side_effect=RuntimeError("restore failed") if restore_error else None) as restore, \
+                    patch.object(section16, "remove_case_files") as remove:
+                def broken(*args): raise RuntimeError("measurement interrupted")
+                section16.run_case(rig, "16.3", "transitions", "high", broken, judge.reverb_transitions)
+                restore.assert_called_once_with(rig, "/private")
+                self.assertEqual(remove.called, not restore_error)
+                self.assertEqual(rig.out["restored"], not restore_error)
+                self.assertIn("measurement interrupted", rig.out["error"])
+
+    def test_parse_server_tree_rejects_incomplete_groups_and_counts_real_synths(self):
+        self.assertEqual(section16.tree_counts("rig-tree /g_queryTree.reply 0 0 2 7 1 101 -1 strataKarplus 102 -1 strataVoiceMix"),
+                         {"strataKarplus":1, "strataVoiceMix":1})
+        self.assertIsNone(section16.tree_counts("rig-tree /g_queryTree.reply 0 0 2 7 1 101 -1 strataKarplus"))
+        self.assertIsNone(section16.tree_counts("rig-tree /g_queryTree.reply 1 0 0"))
+
+    def test_pool_overlap_must_be_present_in_one_actual_reply(self):
+        out = {"tier":"high", "board":"Raspberry Pi 4", "restored":True, "faults":[], "rt_pool_kb":8192,
+               "pool_state":self.reading(1), "shimmers":[1,1], "scatter_channels":35}
+        nodes = dict(zip(section16.POOL_NODES, (14,7,14,7,16,1,7,1,6,1,7)))
+        half = dict(nodes, strataEnvelope=0)
+        out["pool_trees"] = [half,dict(nodes,strataKarplus=0)]
+        self.assertIn("overlap incomplete", judge.reverb_cost(out)[1])
+        out["pool_trees"].append(nodes)
+        self.assertIn("simultaneous allocation graph observed", judge.reverb_cost(out)[1])
+
+    def test_wrong_mapped_cc_and_rebounding_tail_are_evidence_of_failure(self):
+        out = self.transitions()
+        out["feedback"] = {"observed": True, "values":[0,127]}
+        self.assertEqual(judge.reverb_transitions(out)[0], judge.FAILED)
+        del out["feedback"]
+        out["toggles"]["after"]={"seconds":2,"peak_db":-5}
+        self.assertEqual(judge.reverb_transitions(out)[0], judge.FAILED)
+
+    def test_cpu_cases_require_one_process_and_all_server_allocations(self):
+        out = {"tier":"high", "board":"Raspberry Pi 4", "restored":True, "faults":[],
+               "windows":[self.cpu_case(i) for i in (0,1,1,0,0,1)]}
+        for sample in out["windows"][-1]["samples"]:
+            sample["scsynth_pid"] = "99"
+        self.assertIn("process changed between", judge.reverb_cost(out)[1])
+        out["faults"] = [["sclang", "server failure", "FAILURE IN SERVER /s_new Group [probe saw #1386]"]]
+        self.assertEqual(judge.reverb_cost(out)[0], judge.FAILED)
+
+    def test_snapshot_checks_transient_state_before_the_pset_writes(self):
+        from unittest.mock import Mock, patch
+        rig = Mock()
+        rig.device.ssh.return_value = "/private"
+        def reject_active_recording(_rig, body):
+            if "S.lib.record.state" in body and "S.lib.notes.slots" in body:
+                raise RuntimeError("in-flight capture")
+        with patch.object(section16, "case_files"), patch.object(section16, "remove_case_files"), \
+                patch.object(section16, "lua_action", side_effect=reject_active_recording), \
+                patch.object(section16, "write_case_pset") as write:
+            with self.assertRaisesRegex(RuntimeError, "in-flight capture"):
+                section16.save_case_state(rig)
+            write.assert_not_called()
+
+    def test_partial_restoration_keeps_the_disk_backup_independent(self):
+        from unittest.mock import patch
+        with patch.object(section16, "lua_action", side_effect=RuntimeError("unreadable original PSET")), \
+                patch.object(section16, "case_files") as files:
+            with self.assertRaises(RuntimeError):
+                section16.restore_case_state(object(), "/private")
+            files.assert_called_once_with(unittest.mock.ANY, "/private", "restore")
+
+    def test_new_steps_are_registered_live_and_offline(self):
+        import rejudge
+        for i, name in enumerate(("reverb_transitions", "reverb_cost", "reverb_standard"), 3):
+            with self.subTest(name=name):
+                self.assertIn(name, sections.STEPS)
+                self.assertIn(name, sections.LEAVE_PLAYING)  # snapshot the active voices before stopping them
+                self.assertTrue(any(row[:2] == ("16.%d" % i, "16/"+name.replace("_","-")+".json")
+                                    for row in rejudge.ENTRIES))
+
+    def test_different_workloads_are_not_reported_as_a_matched_cpu_comparison(self):
+        out = {"tier":"high", "board":"Raspberry Pi 4", "restored":True, "faults":[],
+               "windows":[self.cpu_case(i) for i in (0,1,1,0,0,1)]}
+        out["windows"][2]["tree_before"] = dict(out["windows"][2]["tree_before"], strataEnvelope=12)
+        what = judge.reverb_cost(out)[1]
+        self.assertIn("workload differed", what)
+        self.assertNotIn("paired changes", what)
+
+    def test_side_file_restore_includes_numbered_backups_and_preserves_unrelated_files(self):
+        import pathlib, subprocess, sys, tempfile
+        with tempfile.TemporaryDirectory() as base:
+            data = pathlib.Path(base, "data")
+            data.mkdir()
+            keep = pathlib.Path(base, "keep")
+            keep.mkdir()
+            backup = data / "scenes.data.bak.2"
+            backup.write_bytes(b"before")
+            def action(mode):
+                subprocess.run([sys.executable, "-c", section16.CASE_FILES, data, keep, mode], check=True)
+            action("save")
+            backup.write_bytes(b"after")
+            (data / "matrix.data.bak.3").touch()
+            (data / "unrelated.data").touch()
+            action("restore")
+            self.assertEqual(backup.read_bytes(), b"before")
+            self.assertFalse((data / "matrix.data.bak.3").exists())
+            self.assertTrue((data / "unrelated.data").exists())
+
+    def test_standard_needs_the_correct_selected_row_and_refused_state(self):
+        out = {"board": "Raspberry Pi Compute Module 3 Plus", "tier": "standard", "before": self.reading(0),
+               "param": self.reading(0), "after_alt": self.reading(0), "row": ["freeze", "--"],
+               "selected": ["reverb","freeze"], "restored": True, "faults": []}
+        v,text = judge.reverb_standard(out)
+        self.assertEqual(v, judge.NOT_YET)
+        self.assertIn("controller", text)
+        self.assertIn("3.8", text)
+        for change in ({"param": self.reading(1)}, {"row": ["freeze", "on"]}, {"after_alt": self.reading(1)}):
+            self.assertEqual(judge.reverb_standard(dict(out, **change))[0], judge.FAILED)
+        for change in ({"selected": ["delay","freeze"]}, {"row": []}, {"restored": None}):
+            self.assertEqual(judge.reverb_standard(dict(out, **change))[0], judge.NOT_YET)
+        self.assertIn("proxy", judge.reverb_standard(dict(out, board="Raspberry Pi 4 Model B"))[1])
+        self.assertEqual(judge.reverb_standard({})[0], judge.NOT_YET)
+
+
 class Honesty(unittest.TestCase):
     """Evidence kept run by run, and every threshold change logged (review finding 11)."""
 
@@ -5929,6 +6113,7 @@ def rule_log_problems(current, pinned, log):
 VERDICTS_BY_VARIABLE = {
     "section8_timing.py": [("item", ("8.3", "8.5"))],
     "landing10.py": [("issue", ("#1377", "#1380"))],                     # pixels: for issue in (...)
+    "section16.py": [("item", ("16.3", "16.4", "16.5"))],
     "section17.py": [("item", ("17.4", "17.6", "17.7"))],                # judge_each_set: judge.each_set's items
     "section7.py": [("item", ("7.2", "7.3", "7.4", "17.10"))],           # finish: cm3's and halo's items
 }
