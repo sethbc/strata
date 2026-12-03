@@ -138,8 +138,11 @@ return function(S)
   -- The list again to a running voice when it differs from the one the
   -- engine was last sent: interval1..8 and intervalCount
   -- (S.lib.variation.send_intervals), counted in the engine budget's window.
-  -- Public for the silent PSET read's hook (lib/params_setup.lua, #994)
-  function M.send_if_changed(voice)
+  -- Public for the silent PSET read's hook (lib/params_setup.lua, #994).
+  -- continuous (the LFO step's resend, X22): a continuous sender, sent only
+  -- while the budget's continuous room holds the whole list, else pending
+  -- for the next step (its newest list then, never queued)
+  function M.send_if_changed(voice, continuous)
     if not valid_voice(voice) then return end
     pending[voice] = nil
     if not S.voices[voice].active then return end
@@ -147,8 +150,14 @@ return function(S)
     local wanted = {}
     for index = 1, math.min(#list, ARP.max_steps) do wanted[index] = list[index] end
     if same_list(remembered[voice], wanted) then return end
+    if continuous and S.lib.engine_sync.continuous_room() < ARP.max_steps + 1 then
+      pending[voice] = true
+      return
+    end
     S.lib.variation.send_intervals(voice)
-    S.lib.engine_sync.count_sends(ARP.max_steps + 1)
+    if continuous then S.lib.engine_sync.count_continuous(ARP.max_steps + 1) else
+      S.lib.engine_sync.count_sends(ARP.max_steps + 1)
+    end
   end
   local send_if_changed = M.send_if_changed
 
@@ -332,7 +341,7 @@ return function(S)
       -- moves (#846): its list is checked at every step, sent if it differs
       if #entries[voice] > 0 and bases[voice] == nil then pending[voice] = true end
       -- a held chord's change (or a reshuffle): its list, once, if it differs
-      if pending[voice] then send_if_changed(voice) end
+      if pending[voice] then send_if_changed(voice, true) end
     end
   end
 

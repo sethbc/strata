@@ -633,9 +633,16 @@ test("a chord of four keys in one burst sends its list once, at the next LFO ste
   assert_equal(list_sends(context, 1), 0, "none at the step after")
 end)
 
-test("seven voices given an eight-key chord in one step send at most 7 x 9 list messages, counted, and none the next", function()
+-- X22: the lists at an LFO step are a continuous sender's: they go while
+-- the engine budget's continuous room holds a whole list (two windows'
+-- budget, 54), the rest at the next step with their newest lists
+test("seven voices given an eight-key chord in one step send six voices' lists, counted, the seventh's at the next step, and none after (X22)", function()
   local context, S = started()
   local NUM_VOICES, ARP = S.constants.NUM_VOICES, S.lib.arp.ARP
+  local list = ARP.max_steps + 1
+  local room = 2 * S.constants.ENGINE_BUDGET.messages_per_window
+  local first = math.floor(room / list)
+  assert_equal(first, NUM_VOICES - 1, "the room holds six voices' lists")
   for voice = 1, NUM_VOICES do
     if not S.voices[voice].active then toggle_voice(voice) end
     params:set("v" .. voice .. "_arp", mode("up"))
@@ -648,27 +655,23 @@ test("seven voices given an eight-key chord in one step send at most 7 x 9 list 
         set_own = function() end})
     end
   end
-  local sent = 0
-  for voice = 1, NUM_VOICES do sent = sent + list_sends(context, voice) end
-  assert_equal(sent, 0, "no list while the keys arrive")
+  local function lists()
+    local sent = 0
+    for voice = 1, NUM_VOICES do sent = sent + list_sends(context, voice) end
+    return sent
+  end
+  assert_equal(lists(), 0, "no list while the keys arrive")
   context.clear_engine_calls()
   local before = S.lib.engine_sync.budget_state().sent
   lfo_step(context, S)
-  sent = 0
-  for voice = 1, NUM_VOICES do sent = sent + list_sends(context, voice) end
-  assert_equal(sent, NUM_VOICES * (ARP.max_steps + 1), "7 x 9 list messages")
-  assert_equal(S.lib.engine_sync.budget_state().sent - before, NUM_VOICES * (ARP.max_steps + 1),
-    "each counted in the budget's window")
+  assert_equal(lists(), first * list, "six voices' lists, 6 x 9 messages")
+  assert_equal(S.lib.engine_sync.budget_state().sent - before, first * list, "each counted in the budget's window")
   context.clear_engine_calls()
-  before = S.lib.engine_sync.budget_state().sent
-  local window_seconds = S.constants.ENGINE_BUDGET.window_seconds
-  local window = math.floor(util.time() / window_seconds)
   lfo_step(context, S)
-  if math.floor(util.time() / window_seconds) ~= window then before = 0 end  -- the step's own window (#1391)
-  sent = 0
-  for voice = 1, NUM_VOICES do sent = sent + list_sends(context, voice) end
-  assert_equal(sent, 0, "none at the next step")
-  assert_equal(S.lib.engine_sync.budget_state().sent - before, 0, "nothing counted")
+  assert_equal(lists(), list, "the seventh voice's list at the next step")
+  context.clear_engine_calls()
+  lfo_step(context, S)
+  assert_equal(lists(), 0, "none at the step after")
 end)
 
 test("a key held again at its pitch sends no list; a restarted voice's start still sends its list", function()

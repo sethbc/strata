@@ -177,7 +177,9 @@ return function(S)
   S.deferrable_write = false
   S.engine_budget_clock = nil
   -- failed: the ids whose sender raised on a waiting value (reported once)
-  local budget = {window = -math.huge, sent = 0, pending = {}, order = {}, failed = {}}
+  -- carry: what the continuous senders that never wait (count_continuous)
+  -- counted past this window's budget, which the next window starts with
+  local budget = {window = -math.huge, sent = 0, carry = 0, pending = {}, order = {}, failed = {}}
 
   -- Store a param's value as the engine has it (S.engine_param_values),
   -- the one place it is stored: deliver's and record_as_sent's. A value
@@ -240,12 +242,23 @@ return function(S)
     end
   end
 
-  -- Move to window (never back): a new window's count starts at 0 and its
-  -- first sends are the waiting values
+  -- What window starts with of the continuous senders' carry (X22): a
+  -- window's budget of it a window passed since, never more than one
+  -- window's budget, so a window's sends pay it back
+  local function carried_into(window)
+    local passed = window - budget.window - 1
+    local carried = passed > 0 and budget.carry - passed * ENGINE_BUDGET.messages_per_window or budget.carry
+    return math.min(math.max(0, carried), ENGINE_BUDGET.messages_per_window)
+  end
+
+  -- Move to window (never back): a new window's count starts at what the
+  -- continuous senders carried into it (0 without) and its first sends are
+  -- the waiting values
   local function enter_window(window)
     if window <= budget.window then return end
+    budget.sent = carried_into(window)
+    budget.carry = 0
     budget.window = window
-    budget.sent = 0
     flush_pending()
   end
 
@@ -349,10 +362,38 @@ return function(S)
     budget.sent = budget.sent + n
   end
 
+  -- The room a continuous sender that never waits has now (X22: the notes'
+  -- flush, the arpeggiator's lists at an LFO step): this window's budget
+  -- and the next one's, less what the window has counted. What it sends
+  -- past this window's budget (count_continuous) is carried into the next
+  -- window, whose deferrable sends wait for it, so every continuous send
+  -- together stays within messages_per_window a window, sustained, and an
+  -- expression or a list the room leaves out goes at a later step with its
+  -- newest values (superseded, never queued)
+  function M.continuous_room()
+    enter_window(current_window())
+    return math.max(0, 2 * ENGINE_BUDGET.messages_per_window - budget.sent)
+  end
+
+  -- Count n messages (a whole number, at least 0) a continuous sender sent
+  -- within continuous_room, as count_sends counts, carrying what passes
+  -- this window's budget into the next window
+  function M.count_continuous(n)
+    if type(n) ~= "number" or n ~= n or n < 0 or n == math.huge or n % 1 ~= 0 then
+      error("count_continuous: a whole number of messages, at least 0, not " .. tostring(n), 2)
+    end
+    if n == 0 then return end
+    enter_window(current_window())
+    local over = math.max(0, budget.sent - ENGINE_BUDGET.messages_per_window)
+    budget.sent = budget.sent + n
+    budget.carry = budget.carry + math.max(0, budget.sent - ENGINE_BUDGET.messages_per_window) - over
+  end
+
   -- For tests: this window's sends and the ids waiting
   function M.budget_state()
     local sent = budget.sent
-    if current_window() > budget.window then sent = 0 end
+    local window = current_window()
+    if window > budget.window then sent = carried_into(window) end
     return {sent = sent, pending = #budget.order}
   end
 

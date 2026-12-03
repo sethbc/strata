@@ -596,8 +596,9 @@ end
 test("a deferrable send past the window's budget waits with its newest value", function()
   local context, S = buffer_voice()
   local sync = S.lib.engine_sync
-  -- since #1391 the gate's window, 30 of its 100 (1500 a second, as before)
-  assert_equal(S.constants.ENGINE_BUDGET.messages_per_window, 30)
+  -- since #1391 the gate's window; since X22 the refill's 40 less the hits'
+  -- reserve, 13: 27 (1350 a second)
+  assert_equal(S.constants.ENGINE_BUDGET.messages_per_window, 27)
   assert_equal(S.constants.ENGINE_BUDGET.window_seconds, 0.02)
   mid_window(context)
   assert_equal(sync.budget_state().sent, 0, "a new window has spent nothing")
@@ -1170,8 +1171,8 @@ test("an LFO-sized deferrable burst leaves the gate's window room: a step's hits
   S.drift_metro:stop()
   local budget, gate = S.constants.ENGINE_BUDGET, S.constants.ENGINE_GATE
   assert_equal(budget.window_seconds, gate.window_seconds, "the budget counts the gate's windows")
-  assert_true(gate.commands_per_window - budget.messages_per_window >= gate.hit_room,
-    "room left for a step's hits: " .. gate.hit_room)
+  assert_true(gate.commands_per_window - 2 * budget.messages_per_window >= gate.hit_room,
+    "room left for a step's hits beside the continuous sends' most in a window: " .. gate.hit_room)
   for v = 1, S.constants.NUM_VOICES do if not S.voices[v].active then toggle_voice(v) end end
   context.clock.run_for(0.5)
   local ids = {}
@@ -1718,6 +1719,48 @@ test("count_sends enters direct sends in the budget's window", function()
   assert_equal(#context.calls_named("setFilter"), 0, "a full window defers the next deferrable send")
   context.clock.run_for(0.1)
   assert_equal(#context.calls_named("setFilter"), 1, "which goes in the next window")
+end)
+
+-- X22: a continuous sender that never waits (the notes' flush, the
+-- arpeggiator's lists) sends within continuous_room, this window's budget
+-- and the next one's; what passes this window's is carried into the next,
+-- whose deferrable sends wait for it, so the continuous sends together stay
+-- within the budget a window, sustained
+test("count_continuous borrows the next window's budget, and the next window's deferrable sends wait for it (X22)", function()
+  local context, S = buffer_voice()
+  local sync = S.lib.engine_sync
+  local size, window = S.constants.ENGINE_BUDGET.messages_per_window, S.constants.ENGINE_BUDGET.window_seconds
+  mid_window(context)
+  assert_equal(sync.continuous_room(), 2 * size, "an empty window: its budget and the next one's")
+  sync.deferrable(function() for k = 1, size do send_param_to_engine("filter_freq", 100 + k) end end)
+  assert_equal(sync.continuous_room(), size, "the window's deferrable sends leave the next window's")
+  sync.count_continuous(16)
+  assert_equal(sync.budget_state().sent, size + 16, "counted past the window")
+  assert_equal(sync.continuous_room(), size - 16, "the room left")
+  for _, bad in ipairs({ -1, 1.5, "2", math.huge, 0 / 0 }) do
+    assert_true(not pcall(sync.count_continuous, bad), "count_continuous(" .. tostring(bad) .. ") raises")
+  end
+  -- the next window starts with the 16 carried
+  context.clock.run_for(window)
+  context.clear_engine_calls()
+  assert_equal(sync.budget_state().sent, 16, "the next window starts with what was carried")
+  sync.deferrable(function() for k = 1, size do send_param_to_engine("filter_freq", 1000 + k) end end)
+  assert_equal(sync.budget_state().sent, size, "its deferrable sends fill only what the carry left")
+  assert_equal(#context.calls_named("setFilter"), size - 16, "as many sent as the carry left room for")
+  assert_equal(sync.budget_state().pending, 1, "the newest waiting")
+  -- a window's carry is at most one window's budget, and fades a budget a window
+  context.clock.run_for(0.2)
+  mid_window(context)
+  assert_equal(sync.budget_state().sent, 0, "nothing carried once the windows passed")
+  sync.count_continuous(3 * size)
+  context.clock.run_for(window)
+  assert_equal(sync.budget_state().sent, size, "a carry of one window's budget at most")
+  -- count_sends (the hits' and the hand's counts) carries nothing
+  context.clock.run_for(0.2)
+  mid_window(context)
+  sync.count_sends(3 * size)
+  context.clock.run_for(window)
+  assert_equal(sync.budget_state().sent, 0, "count_sends carries nothing")
 end)
 
 -- 3.7's seams (design §0.2, §0.3; plan rulings 12 and 13): one door for a

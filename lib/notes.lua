@@ -1058,15 +1058,20 @@ return function(S)
 
   -- The flush (an LFO step hook): the due notes in the order first marked,
   -- at most NOTES.sends_per_step, each once with its newest values; a note
-  -- that ended meanwhile sends nothing, and the rest wait for the next step
+  -- that ended meanwhile sends nothing, and the rest wait for the next step.
+  -- A continuous sender (X22): it sends no more than the engine budget's
+  -- continuous room (continuous_room), so with the window spent (a fade's
+  -- values, a step's counted commands) fewer go, or none, and the rest are
+  -- due at the next step with their newest values, never queued
 
   local function flush_step()
     if flush.stopped then return end
     end_due_notes()
     local waiting, messages = {}, 0
+    local room = math.min(NOTES.sends_per_step, S.lib.engine_sync.continuous_room())
     for _, record in ipairs(flush.queue) do
       if record.due and record.held and slots[record.voice][record.slot] == record then
-        if messages < NOTES.sends_per_step then
+        if messages < room then
           record.due = false
           send_expression(record.voice, record.slot, record.expression)
           messages = messages + 1
@@ -1076,7 +1081,7 @@ return function(S)
       end
     end
     flush.queue = waiting
-    count(messages)
+    if messages > 0 then S.lib.engine_sync.count_continuous(messages) end
   end
 
   -- The flush ends (cleanup): nothing is due, nothing is sent after it

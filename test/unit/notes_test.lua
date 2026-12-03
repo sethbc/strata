@@ -991,8 +991,9 @@ test("the flush sends at most 16 a step, newest values, no note starved, none fo
   end
   assert_equal(notes.pool_used(), 16)
   local counted = {}
-  local real_count = S.lib.engine_sync.count_sends
-  S.lib.engine_sync.count_sends = function(n) table.insert(counted, n); return real_count(n) end
+  -- the flush is a continuous sender (X22): it counts through count_continuous
+  local real_count = S.lib.engine_sync.count_continuous
+  S.lib.engine_sync.count_continuous = function(n) table.insert(counted, n); return real_count(n) end
   local marked = {}
   for voice, count in ipairs(counts) do
     for slot = 1, count do
