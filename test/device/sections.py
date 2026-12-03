@@ -349,6 +349,11 @@ STEPS["record_load"] = section8_load.record_load
 STEPS.update({"proof6": section7.proof, "tier": section7.tier, "cm3": section7.cm3, "save_take": section7.save_take, "halo": section7.halo,
               "load_xruns": section7.load_xruns, "type_costs": section7.type_costs})
 
+import section8  # noqa: E402
+
+STEPS.update({"setup_slot_length": section8.setup_slot_length, "file_start": section8.file_start})
+
+
 def recorder_cost(rig, seconds="300", playing="0"):
     """What the recorder itself costs in xruns (phase 1's
     edge xruns): Strata loaded and silent, no voice running (playing "1": the seven
@@ -450,9 +455,9 @@ COUNTED = frozenset(("first_run", "tour_stop", "each_set", "cm3", "halo", "prese
 # put back after (late.quiet_strata). Every other step is named in
 # LEAVE_PLAYING: it plays a set its own way, reloads the script or measures
 # no sound. A new step must be in one of the two (a test checks)
-QUIET = frozenset(("record_timing", "pitch_44k", "karplus_level", "type_costs", "late_load_start", "late_take", "freeze_hold",
+QUIET = frozenset(("file_start", "record_timing", "pitch_44k", "karplus_level", "type_costs", "late_load_start", "late_take", "freeze_hold",
                    "loop_region", "variation", "filter_sends", "reverb_hold", "reverb_moves"))
-LEAVE_PLAYING = frozenset(("record_load", "reverb_transitions", "reverb_cost", "reverb_standard", "proof", "rejudge_soak", "take_save", "long_save", "restored", "save_latency",
+LEAVE_PLAYING = frozenset(("setup_slot_length", "record_load", "reverb_transitions", "reverb_cost", "reverb_standard", "proof", "rejudge_soak", "take_save", "long_save", "restored", "save_latency",
                            "first_run", "each_set", "judge_each_set", "tour_stop", "cm3", "halo", "preset_reload",
                            "drops_by_event", "load_xruns", "lost_replies", "recorder_cost", "proof3", "proof6",
                            "restore", "save_take", "tier", "load_steps", "judge_load_steps", "socket_buffers",
