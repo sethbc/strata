@@ -385,7 +385,7 @@ var checkStartCheckBeforeJudgment = {
 var checkStartCheckHeld = {
     var target = h.startEngine, key = target.voiceMixKey(4), group = target.voiceMixGroup(4), stale = 99000 + 4;
     var msg = [9, \strataVoiceMix, stale, 1, group.nodeID] ++ target.voiceMixArgs(4), skipped;
-    target.restartMissingNodes([msg], ['/g_queryTree.reply', 0, target.context.xg.nodeID, 0], IdentityDictionary[stale -> key]);
+    target.restartMissingNodes([msg], IdentitySet.new, IdentityDictionary[stale -> key]);
     h.awaitSync("start check: a node the engine holds no more");
     skipped = target.areaState[\persistent][\skipped];
     check.((childrenOf.(group) == [[target.synths[key].nodeID, \strataVoiceMix]]) and: { (skipped !? { skipped[\count] == 1 }) == true },

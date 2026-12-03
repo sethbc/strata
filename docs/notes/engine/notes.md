@@ -20,6 +20,8 @@
 - **A live slot's `noteOn` restarts its scan on a one-shot voice only** (3.7, design §2.1): on a buffer voice whose `scanMode` is 2 (`oneShotVoice`, the positions area's), the live branch of `extraNoteOn` adds `t_scanReset 1` to the note's pitch and accent message; a new or restarted note's synth starts its scan at 0 anyway. Every other note keeps the rate Lua sent (but at a moved root, above); a voice synth note plays its kept `freq`.
 - The area's state lives in `areaState[\notes]`; `StrataNotes.sc`, like every extension file, adds methods only, never a variable.
 
+An answered engine tree also delivers a lost end notification for an extra note. Its existing end action releases the slot and removes its reader. See [synth lifecycle](lifecycle.md).
+
 ## The notes area (`StrataNotes.sc`, order 170)
 
 The last area in `alloc`'s order and the first in `free`'s. It has `allocState`, `addCommands` and `stop`: its `stop` frees every note synth (quietly, `sendToSynth`) and puts every slot back as `alloc` left it, before the voices area's `stop` frees the voices' groups. It has no SynthDef, bus or buffer: a note's synth is a voice or grain SynthDef of its voice.

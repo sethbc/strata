@@ -166,7 +166,7 @@
 
     watchFastEnv { arg route, synth, channel;
         areaState[\envelopes][\nodeChannels][synth] = channel;
-        synth.onFree({ this.fastEnvEnded(route, synth) });
+        this.watchSynthEnd(synth, { this.fastEnvEnded(route, synth) });
         ^synth
     }
 

@@ -227,7 +227,7 @@
     // function's frame, freed as it returns, #211)
     watchVoiceSynth { arg voice, key, synth;
         this.watchStart(synth);
-        synth.onFree({ this.areaCall(\voiceSynthFreed, voice, key, synth) });
+        this.watchSynthEnd(synth, { this.areaCall(\voiceSynthFreed, voice, key, synth) });
         ^synth
     }
 
@@ -388,8 +388,9 @@
     // followed by one for those kept while it ran: treeAnswered)
     rejudgeOnCheck {
         var tree;
-        if (this.pastStop or: { this.unjudgedStarts.isEmpty }) { ^this };
+        if (this.pastStop) { ^this };
         tree = this.treeState;
+        if (tree[\watched].isEmpty and: { this.unjudgedStarts.isEmpty } and: { tree[\roles].isEmpty }) { ^this };
         if (tree[\running].not and: { tree[\gathering].isNil }) { this.runTreeQuery([]) };
     }
 
@@ -413,10 +414,33 @@
     // control block or two) before it counts as never started
     startConfirmWait { ^0.5 }
 
-    // The ids of every node under the engine's group (context.xg), from a
-    // tree taken after this call (inside a routine): engineTree's, nil
-    // when the server gave no answer
-    engineNodeIDs { ^this.engineTree[\ids] }
+    // Keep the same end action for the notification and for a later tree
+    // that proves the node ended. Removing the object first makes a late
+    // notification harmless even if the role has already restarted.
+    watchSynthEnd { arg synth, action;
+        var watched = this.treeState[\watched];
+        watched.add(synth);
+        synth.onFree({ watched.remove(synth); action.value });
+    }
+
+    // Only nodes we already watched before this query may be missing from
+    // its snapshot. A start still waiting for confirmation has its own
+    // judgment: a failed start must not run the live role's restart.
+    reconcileEnds { arg watched, ids;
+        var current = this.treeState[\watched];
+        watched.do({ arg synth;
+            if (current.includes(synth) and: { ids.includes(synth.nodeID).not }) { this.synthEnded(synth) };
+        });
+    }
+
+    // One outstanding judgment per persistent role. A newer replacement
+    // supersedes its predecessor. Keep the entry on a give-up, until a tree
+    // whose query began after the entry was made can judge it.
+    judgeRoleStart { arg key, action;
+        var tree = this.treeState;
+        tree[\roles][key] = (query: tree[\queries], action: action);
+        if (tree[\running].not and: { tree[\gathering].isNil }) { this.askTree({}) };
+    }
 
     // A judgment's tree (#1420; its review's race): (ids: the node ids, or
     // nil with no answer; query: the number of the query that answered,
@@ -437,7 +461,8 @@
     treeState {
         var voices = areaState[\voices];
         if (voices[\tree].isNil) {
-            voices[\tree] = (gathering: nil, running: false, next: List.new(this.treeWaiterRoom), queries: 0);
+            voices[\tree] = (gathering: nil, running: false, next: List.new(this.treeWaiterRoom), queries: 0,
+                roles: IdentityDictionary.new, watched: IdentitySet.new);
         };
         ^voices[\tree]
     }
@@ -497,7 +522,10 @@
         tree[\running] = true;
         tree[\queries] = tree[\queries] + 1;
         query = tree[\queries];
-        this.serverReply("a start's judgment", "the start is kept", '/synced', [id], ['/sync', id], { arg synced;
+        tree[\before] = tree[\watched].reject({ arg synth;
+            this.unconfirmedStarts[synth].notNil or: { this.unjudgedStarts[synth].notNil }
+        });
+        this.serverReply("the engine's node check", "keeping the node records", '/synced', [id], ['/sync', id], { arg synced;
             if (synced.isNil or: { this.pastStop }) { this.areaCall(\treeAnswered, waiters, nil, query) } {
                 this.areaCall(\askTreeNodes, waiters, query);
             };
@@ -507,7 +535,7 @@
     // runTreeQuery's second step: the tree, once its /synced has come
     askTreeNodes { arg waiters, query;
         var group = context.xg.nodeID;
-        this.serverReply("a start's judgment", "the start is kept", '/g_queryTree.reply', [0, group],
+        this.serverReply("the engine's node check", "keeping the node records", '/g_queryTree.reply', [0, group],
             ['/g_queryTree', group, 0], { arg reply;
                 this.areaCall(\treeAnswered, waiters, reply !? { this.treeNodeIDs(reply) }, query);
             });
@@ -519,15 +547,31 @@
     // one for the starts kept unjudged while this one ran (the waiting room
     // full): bounded, since a query that gets no answer is followed by none
     treeAnswered { arg waiters, ids, query;
-        var tree = this.treeState, next = tree[\next];
-        tree[\running] = false;
+        var tree = this.treeState, next, error;
+        if (ids.notNil and: { this.pastStop.not }) {
+            this.reconcileEnds(tree[\before], ids);
+            this.rejudgeStarts(ids, query);
+            tree[\roles].keys.asArray.do({ arg key;
+                var entry = tree[\roles][key];
+                if (entry.notNil and: { entry[\query] < query }) {
+                    tree[\roles].removeAt(key);
+                    entry[\action].value(ids);
+                };
+            });
+        };
+        tree[\before] = nil;
+        // A startup waiter may raise while recreating its nodes. Finish
+        // handing off the tree and starting the next query before reporting it.
+        waiters.do({ arg each; try { each.value(ids, query) } { arg raised; error = error ? raised } });
+        next = tree[\next];
         tree[\next] = List.new(this.treeWaiterRoom);
-        if (ids.notNil) { this.rejudgeStarts(ids, query) };
-        waiters.do({ arg each; each.value(ids, query) });
-        if (this.pastStop) { ^this };
-        case
-        { next.notEmpty } { this.runTreeQuery(next) }
-        { ids.notNil and: { this.unjudgedStarts.values.includes(query) } } { this.runTreeQuery([]) };
+        tree[\running] = false;
+        if (this.pastStop.not) {
+            case
+            { next.notEmpty } { this.runTreeQuery(next) }
+            { ids.notNil and: { this.unjudgedStarts.values.includes(query) or: { tree[\roles].notEmpty } } } { this.runTreeQuery([]) };
+        };
+        error !? { error.throw };
     }
 
     // Room for the judgments gathering for a query or waiting for the next
@@ -560,6 +604,10 @@
     // all (a /n_go held up past startConfirmWait), it is freed, quietly.
     endFailedStart { arg synth;
         this.sendToSynth(synth.freeMsg);
+        this.synthEnded(synth);
+    }
+
+    synthEnded { arg synth;
         NodeWatcher.unregister(synth);
         synth.isPlaying = false;
         synth.isRunning = false;

@@ -315,11 +315,16 @@
     // answers do, clear and free, so this raises nothing (the structure
     // check's "free after an allocState that failed in the rings area")
     stopVoices {
+        var tree = areaState[\voices][\tree];
         synths.do({ arg synth; this.sendToSynth(synth.freeMsg); synth.free(false) });
         synths.clear;
         // also frees voices still in their release phase
         voiceGroup.free;
         processGroup.free;
+        if (tree.notNil) {
+            tree[\roles].clear;
+            tree[\watched].asArray.do({ arg synth; this.synthEnded(synth) });
+        };
     }
 
     // The voices' buses (every area's nodes are gone by now)

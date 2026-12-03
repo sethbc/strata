@@ -350,7 +350,7 @@
 
     watchFastLfo { arg lfo, synth, channel;
         areaState[\modulation][\nodeChannels][synth] = channel;
-        synth.onFree({ this.fastLfoEnded(lfo, synth) });
+        this.watchSynthEnd(synth, { this.fastLfoEnded(lfo, synth) });
         ^synth
     }
 
@@ -498,7 +498,7 @@
             synth = Synth(\strataScatter, [\out, this.fastModBlock(0, 0), \rate, place[\rate]], areaState[\modulation][\fastModGroup], \addToTail);
             synth.setn(\gains, place[\gains]);
         });
-        synth.onFree({ this.areaCall(\scatterEnded, synth) });
+        this.watchSynthEnd(synth, { this.areaCall(\scatterEnded, synth) });
         ^synth
     }
 

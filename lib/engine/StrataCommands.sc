@@ -147,7 +147,7 @@
         state[\lastDiff] = diff;
         state[\answer] = (((number % (this.commandCheckNumbers + 1)) << (count + numBuffers)) | (slots << count) | differ).asFloat;
         state[\poll] !? { arg poll; poll.update(state[\answer]) };
-        // the starts a judgment gave up on are judged again (#1420's review)
+        // Reconcile watched ends and unresolved starts against a fresh tree (#1421).
         this.rejudgeOnCheck;
     }
 

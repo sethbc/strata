@@ -220,16 +220,25 @@
     // A stage's replacement is in flight until its /n_go, which clears the
     // voice's replacing flag. One whose /s_new failed (no room in the
     // real-time pool) sends none (#886): past startConfirmWait, as the
-    // start confirmation waits (watchStart), the stage is started again
-    // (restartVoiceMix). stale: the nodes the replacement stands for (the
-    // stage it replaced), freed then
+    // start confirmation waits (watchStart), judge it on the next ordered
+    // tree. Only a missing replacement needs restartVoiceMix. stale holds
+    // its predecessor, freed when the replacement is proved missing.
     watchVoiceMix { arg voice, stale, replacement;
         var state = areaState[\mix];
-        var confirmed = OSCFunc({ state[\replacing][voice] = false }, '/n_go', context.server.addr,
+        var key = this.voiceMixKey(voice);
+        var confirmed = OSCFunc({ if (synths[key] === replacement) { state[\replacing][voice] = false } }, '/n_go', context.server.addr,
             argTemplate: [replacement.nodeID]).oneShot;
         SystemClock.sched(this.startConfirmWait, {
             confirmed.free;
-            this.areaCall(\restartVoiceMix, voice, stale, replacement);
+            if (this.pastStop.not and: { state[\replacing][voice] } and: { synths[key] === replacement }) {
+                this.areaCall(\judgeRoleStart, key, { arg ids;
+                    if (synths[key] === replacement) {
+                        if (ids.includes(replacement.nodeID)) { state[\replacing][voice] = false } {
+                            this.areaCall(\restartVoiceMix, voice, stale, replacement);
+                        };
+                    };
+                });
+            };
             nil
         });
     }
