@@ -17,6 +17,7 @@ import random
 import shutil
 import re
 import sys
+import struct
 import tempfile
 import time
 import unittest
@@ -2445,6 +2446,124 @@ class RecordingTiming(unittest.TestCase):
                         and isinstance(n.value,str))
         self.assertNotRegex(lua, r"softcut\.(buffer_|position|play|enable)")
         self.assertTrue(hasattr(timing,"start_input"))
+
+
+class RecordingLoad(unittest.TestCase):
+    def case(self, writers):
+        import section8_load as load
+        route = [1, 0, 0, 0, 0, 0, 0]
+        rows = []
+        for index, (voice, source) in enumerate([(0, 1)] + load.switch_plan()):
+            route[voice] = source
+            rows.append({"t": index * 0.15, "sources": list(route), "sizes": [0.5] * 7, "running": [1] * 7,
+                         "heads": [index] * writers + [-1] * (8 - writers),
+                         "loops": [1] * writers + [0] * (8 - writers), "levels": [0.1] * 7})
+        channels = [{"silent": False, "dropouts_measurable": True, "dropouts": [], "zero_runs": []} for _ in range(2)]
+        return {"rows": rows, "capture": {"seconds": 20, "channels": channels}, "bytes_before": 4096,
+                "bytes_after": 1500000, "live_after": True, "done": True, "samples": [{"jack_cpu": 50, "xruns": 0}] * 3,
+                "counts": {name: {"setGrainSource": len(load.switch_plan())} for name in ("lua_names", "sclang_names")},
+                "gap_s": 0.003, "matron_gap": {"wakes": "950", "max_ms": "15.3"}, "faults": [], "console_marks": [True, True]}
+
+    def run_data(self):
+        return {"model": "Raspberry Pi 4 Model B", "tier": "high", "max_khz": [1500000]*4, "hardware_khz": [1500000]*4,
+                "stall_proof": {"stall_s": 0.5, "gap_s": 0.501}, "quiet_levels": [[0] * 7] * 3,
+                "mute_levels": [[0 if i == v else 0.1 for i in range(7)] for v in range(7)],
+                "cases": {str(n): self.case(n) for n in (0, 1, 8)}}
+
+    def test_recording_load_is_registered_and_a_clean_pi4_retains_the_cm3_obligation(self):
+        self.assertIn("record_load", sections.STEPS)
+        for item in ("8.1", "8.2"):
+            verdict, text = judge.record_load(self.run_data(), item)
+            self.assertEqual(verdict, "NOT YET")
+            self.assertIn("Pi 4 measured", text)
+            self.assertIn("CM3", text)
+
+    def test_missing_topology_or_switches_cannot_clear_a_phase(self):
+        self.assertTrue(hasattr(judge, "record_load"))
+        for field, value in (("heads", [-1] * 8), ("loops", [0] * 8), ("sizes", [0.1] * 7),
+                             ("running", [1] * 6 + [0]), ("sources", [0] * 7)):
+            out = self.run_data()
+            for row in out["cases"]["8"]["rows"]:
+                row[field] = value
+            self.assertIn("unverified", judge.record_load(out, "8.1")[1])
+        out = self.run_data()
+        out["cases"]["1"]["counts"]["sclang_names"]["setGrainSource"] -= 1
+        self.assertIn("unverified", judge.record_load(out, "8.2")[1])
+
+    def test_static_heads_slowly_applied_routes_and_absent_reactivity_are_inconclusive(self):
+        for change in ("static head", "slow changes", "header only", "no matron reads", "wrong tap"):
+            out = self.run_data()
+            case = out["cases"]["8"]
+            if change == "static head":
+                for row in case["rows"]: row["heads"][2] = 999
+            elif change == "slow changes":
+                for row in case["rows"]: row["t"] *= 5
+            elif change == "header only":
+                case["bytes_before"] = 44
+            elif change == "no matron reads":
+                case["matron_gap"] = {}
+            else:
+                out["mute_levels"][2][2] = .1
+            self.assertIn("unverified", judge.record_load(out, "8.1")[1], change)
+
+    def test_measured_failure_with_one_writer_survives_missing_eight_writer_evidence(self):
+        out = self.run_data()
+        out["cases"]["1"]["samples"][0] = {"jack_cpu": 80, "xruns": 0}
+        del out["cases"]["8"]
+        self.assertEqual(judge.record_load(out, "8.1")[0], "FAILED")
+
+    def test_a_ticker_that_missed_the_known_stall_cannot_credit_the_real_windows(self):
+        out = self.run_data()
+        out["stall_proof"]["gap_s"] = 0.001
+        self.assertIn("unverified", judge.record_load(out, "8.1")[1])
+
+    def test_capture_uses_only_frames_written_between_the_live_file_reads(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "load.wav")
+            signal = [0.5]*10 + [0.0]*10 + [0.75]*10
+            wm.write_wav(path, 1000, [signal, signal])
+            # Include an odd-sized, padded RIFF chunk: the data need not start at byte 44.
+            with open(path, "rb") as handle:
+                data = handle.read()
+            junk = b"JUNK" + struct.pack("<I", 3) + b"abc\x00"
+            with open(path, "wb") as handle:
+                handle.write(data[:4] + struct.pack("<I", len(data)-8+len(junk)) + data[8:36] + junk + data[36:])
+            offset = 44 + len(junk)
+            _, channels = wm.read_wav(path, byte_window=(offset+40, offset+80))
+            self.assertEqual(channels, [[0.0]*10, [0.0]*10])
+            with self.assertRaises(ValueError):
+                wm.read_wav(path, byte_window=(44, offset+20))
+
+    def test_raw_server_rows_keep_each_array_in_its_own_order(self):
+        import section8_load as load
+        rows = load.parse_rows(["1525.300 rig8row 12.5 1,0 0.5,0.5 1,1 1,0 999,-1 0.05,0",
+                                "1525.302 rig8row wrong data"])
+        self.assertEqual(rows, [{"t": 12.5, "sources": [1, 0], "sizes": [.5, .5], "running": [1, 1],
+                                 "loops": [1, 0], "heads": [999, -1], "levels": [.05, 0]}])
+
+    def test_each_item_fails_on_its_own_observed_fault(self):
+        self.assertTrue(hasattr(judge, "record_load"))
+        for failure, item in (("xrun", "8.1"), ("cpu", "8.1"), ("dropout", "8.1"),
+                              ("silent tap", "8.2"), ("allocation", "8.2")):
+            out = self.run_data()
+            case = out["cases"]["8"]
+            if failure == "xrun": case["samples"][1] = {"jack_cpu": 30, "xruns": 1}
+            if failure == "cpu": case["samples"][1] = {"jack_cpu": 99, "xruns": 0}
+            if failure == "dropout": case["capture"]["channels"][0]["dropouts"] = [[2, 0.1]]
+            if failure == "silent tap":
+                for row in case["rows"]: row["levels"][3] = 0
+            if failure == "allocation": case["faults"] = [["sc.txt", "alloc failed", "alloc failed"]]
+            self.assertEqual(judge.record_load(out, item)[0], "FAILED", failure)
+
+    def test_missing_reads_and_a_live_silence_control_are_inconclusive(self):
+        self.assertTrue(hasattr(judge, "record_load"))
+        for key in ("samples", "capture", "gap_s", "console_marks", "rows", "done", "bytes_before", "live_after"):
+            out = self.run_data()
+            del out["cases"]["1"][key]
+            self.assertIn("unverified", judge.record_load(out, "8.1")[1], key)
+        out = self.run_data()
+        out["quiet_levels"] = [[0.1] * 7]
+        self.assertIn("unverified", judge.record_load(out, "8.2")[1])
 
 
 class Technique6(unittest.TestCase):
