@@ -200,7 +200,7 @@ class Device:
             raise RigError("could not send %s: %s" % (local_path, done.stdout.decode("utf-8", "replace")[-300:]))
 
     # ------------------------------------------------------------ REPLs
-    def repl(self, port, language, text, wait=5.0, until=None):
+    def repl(self, port, language, text, wait=5.0, until=None, *, exact=False):
         """One message to a REPL; every reply within `wait` s (or until a
         whole line starting with `until`) as one text."""
         text += repl.LUA_END if language == "lua" else repl.SC_END
@@ -211,7 +211,7 @@ class Device:
             repl.send_frame(sock, repl.OPCODE_TEXT, text.encode("utf-8"))
             deadline = time.monotonic() + wait
             message = b""
-            while not (until and repl.has_line(received, until)):
+            while not (until and repl.has_line(received, until, exact=exact)):
                 left = deadline - time.monotonic()
                 if left <= 0:
                     break
@@ -258,8 +258,10 @@ class Device:
     def sc(self, text, wait=5.0, until=None):
         return self.repl(SC_PORT, "sc", text, wait, until)
 
-    def lua_value(self, expression, wait=10.0, mark="rig-value: "):
+    def lua_value(self, expression, wait=10.0, mark=None):
         """A Lua expression's value as text (tostring), or raises."""
+        if mark is None:
+            mark = "rig-value-" + uuid.uuid4().hex + ": "
         reply = self.lua('print(%s .. tostring(%s))' % (lua_quote(mark), expression), wait=wait, until=mark)
         return value_after(reply, mark, expression)
 
@@ -273,9 +275,14 @@ class Device:
         file's last REPL line prints, so a run never waits out `wait`."""
         until = until or "rig-file-done"
         # Print on the same line as the final load. A thrown error skips the marker.
-        text = repl.lua_file_lines(path) + "; print(" + repl.lua_string(until.encode()) + ")"
-        reply = self.repl(LUA_PORT, "lua", text, wait, until)
-        if not repl.has_line(reply, until):
+        token = uuid.uuid4().hex
+        terminal = "rig-file-complete-" + token
+        text = repl.lua_file_lines(path, "strata_rig_file_" + token)
+        text += "; print(" + repl.lua_string(until.encode()) + '); print("' + terminal + '")'
+        if len(text.rsplit("\n", 1)[-1]) >= 4096:
+            raise RigError("Lua file completion line exceeds matron's input buffer")
+        reply = self.repl(LUA_PORT, "lua", text, wait, terminal, exact=True)
+        if not repl.has_line(reply, terminal, exact=True):
             raise RigError("Lua file %s did not finish: %r" % (path, reply[-300:]))
         return reply
 

@@ -68,22 +68,25 @@ def lua_parts(data, key):
     return lines
 
 
-def lua_file_lines(path):
+def lua_file_lines(path, key="strata_file_parts"):
     """A Lua file as lines that each parse alone: its text in parts, then
     the chunk loaded and run once, its first value kept as strata_file."""
     with open(path, "rb") as handle:
         data = handle.read()
-    lines = lua_parts(data, "strata_file_parts")
+    lines = lua_parts(data, key)
     name = lua_string(("@" + os.path.basename(path)).encode())
-    lines.append("strata_file_parts, strata_file = nil, assert(load(table.concat(strata_file_parts), "
+    lines.append("local parts=" + key + "; " + key + "=nil; strata_file=assert(load(table.concat(parts), "
                  + name + "))()")
     return "\n".join(lines)
 
 
-def has_line(received, start):
+def has_line(received, start, *, exact=False):
     """Whether received holds a whole line (its newline come) starting with
     start: a frame can end inside a line, whose rest comes in the next."""
-    return any(line.startswith(start) for line in received.split("\n")[:-1])
+    lines = received.split("\n")[:-1]
+    if exact:
+        return any(line.rstrip("\r") == start for line in lines)
+    return any(line.startswith(start) for line in lines)
 
 
 def read_exactly(sock, count):

@@ -89,6 +89,36 @@ test("device rig: temporary reverb PSET retains live values, routing, and the cu
   assert_equal(rig.running(),"1000000")
 end)
 
+test("device rig: a failed readback puts back the scene marker and retains the original PSET", function()
+  local context=load_strata()
+  finish_startup(context)
+  local rig=load_driver()
+  local S=rig.state()
+  local folder=context.data_dir.."strata"
+  local compile=loadstring or load
+  local prefix="local folder="..string.format("%q",folder).."; "
+  local before=S.scene_file.pset
+  assert(compile(prefix..reverb_chunk("CASE_STATE")..'assert(S.lib.data_files.write(folder.."/state.data",m))'))()
+  params:write(folder.."/original.pset")
+  local write=params.write
+  params.write=function(self,path,...)
+    write(self,path,...)
+    if path==folder.."/readback.pset" then assert(os.remove(folder.."/readback.gestures.data")) end
+  end
+  local probe=[[
+import sys
+from unittest.mock import Mock,patch
+import section16
+with patch.object(section16,"lua_action",side_effect=lambda rig,body: print(body)), patch.object(section16.time,"sleep"), patch.object(section16,"case_files"):
+    section16.restore_case_state(Mock(), sys.argv[1])
+]]
+  local cmd="cd "..shell_quote(repo.."/test/device").." && python3 -B -c "..shell_quote(probe).." "..shell_quote(folder)
+  local ok,err=pcall(assert(compile(command_output(cmd))))
+  assert_true(not ok and tostring(err):find("readback.gestures.data",1,true)~=nil, tostring(err))
+  assert_equal(S.scene_file.pset,before,"a failed verification returned the original live marker")
+  local f=assert(io.open(folder.."/original.pset")); f:close()
+end)
+
 test("device rig: starts preserve an active buffer take and its input", function()
   local context=load_strata()
   finish_startup(context)

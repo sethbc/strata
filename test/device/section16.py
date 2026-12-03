@@ -776,7 +776,8 @@ def restore_case_state(rig, folder):
                    'if (S.pattern_playing==true)~=m.patterns then pattern_toggle() end; ' +
                    # Re-serialize, undo the write hook's metadata changes and
                    # verify before returning control to the next drift tick.
-                   case_pset_write(folder, "readback") + "; " + CASE_META_RESTORE + CASE_STATE +
+                   "local wrote,write_error=pcall(function() " + case_pset_write(folder, "readback") + " end); " +
+                   CASE_META_RESTORE + "assert(wrote,write_error); " + CASE_STATE +
                    'local original=assert(S.lib.data_files.read(folder.."/state.data")); '
                    'for _,v in ipairs(original.voices) do assert(v.pitch_base and v.pos_base,"missing saved drift centers") end; '
                    'for k,v in pairs(original.saved) do local now=m.saved[k]; assert(now==v or '
