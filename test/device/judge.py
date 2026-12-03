@@ -2655,18 +2655,33 @@ def reverb_moves(out):
     DAMP_MOVE_DB each way and back at 0.5 it is as before (SAME_DB);
     shimmer 1 moves no band beyond SAME_BAND_DB (unfrozen it does); a new
     sound's band rises less than SAME_BAND_DB (released, it rises)."""
-    absent = missing(out, ("size", "held", "damp", "shimmer", "new_sound"))
-    if absent:
-        return NOT_YET, "not measured: " + ", ".join(absent)
-    problems, parts, short = [], [], []
-    size = out["size"]
-    frozen, control = size["frozen_change"], size["control_change"]
-    parts.append("size 0.8 to 0.3 frozen: level %+.2f dB, tilt %+.2f dB (unfrozen: %+.2f, %+.2f)" % (
-        frozen["level_db"], frozen["tilt_db"], control["level_db"], control["tilt_db"]))
-    if abs(frozen["level_db"]) > SAME_DB or abs(frozen["tilt_db"]) > SAME_DB:
-        problems.append("the size turned while frozen changed the tail")
-    if abs(control["level_db"]) <= SAME_DB and abs(control["tilt_db"]) <= SAME_DB:
-        problems.append("the size measure is blind: the unfrozen reverb did not change")
+    problems, parts = [], []
+    short = ["not measured: " + k for k in missing(out, ("size", "held", "damp", "shimmer", "new_sound"))]
+    size, damp, shimmer = (out.get(k) or {} for k in ("size", "damp", "shimmer"))
+    import section16
+    def measured(figures, *keys):
+        return isinstance(figures, dict) and all(section16.number(figures.get(k)) for k in keys)
+
+    clocks = out.get("stage_clocks")
+    if not isinstance(clocks, dict):
+        clocks = {}
+    placed = {kind: section16.stage_spans(clocks.get(kind), kind) for kind in section16.STAGES}
+    for kind, spans in placed.items():
+        if not spans:
+            short.append(kind + " stage windows unplaced")
+    frozen, control = size.get("frozen_change"), size.get("control_change")
+    if placed["size"] and measured(frozen, "level_db", "tilt_db"):
+        parts.append("size 0.8 to 0.3 frozen: level %+.2f dB, tilt %+.2f dB" % (frozen["level_db"], frozen["tilt_db"]))
+        if abs(frozen["level_db"]) > SAME_DB or abs(frozen["tilt_db"]) > SAME_DB:
+            problems.append("the size turned while frozen changed the tail")
+    elif placed["size"]:
+        short.append("frozen size unread")
+    if placed["size_control"] and measured(control, "level_db", "tilt_db"):
+        parts.append("size unfrozen: level %+.2f dB, tilt %+.2f dB" % (control["level_db"], control["tilt_db"]))
+        if abs(control["level_db"]) <= SAME_DB and abs(control["tilt_db"]) <= SAME_DB:
+            problems.append("the size measure is blind: the unfrozen reverb did not change")
+    elif placed["size_control"]:
+        short.append("unfrozen size unread")
     released, big, small = (size.get(k) for k in ("release_tail_s", "tail_at_size_s", "tail_at_small_s"))
     if size.get("release_cut") or released is not None and released <= 0:
         problems.append("the release after the size turn cut the tail")
@@ -2690,10 +2705,12 @@ def reverb_moves(out):
             problems.append("size tail %s rebounded to %.2f dB after reaching -40 dB" % (key, after["peak_db"]))
         if after.get("peak_db") is None or after.get("seconds", 0) < TAIL_WATCH_S:
             short.append("size tail %s was not observed for %g s after -40 dB" % (key, TAIL_WATCH_S))
-    if size["clicks"]:
+    if size.get("clicks") is None:
+        short.append("size release clicks unread")
+    elif size["clicks"]:
         problems.append("a click at the release after the size turn")
     for state in ("frozen", "unfrozen"):
-        row = out["held"].get(state + "_row") or []
+        row = (out.get("held") or {}).get(state + "_row") or []
         if "size" not in row:
             short.append("FX's %s size row was unread" % state)
         elif ("held" in row) != (state == "frozen"):
@@ -2701,21 +2718,30 @@ def reverb_moves(out):
                             "the held check is blind: held shown unfrozen")
         else:
             parts.append("FX %s: %s" % (state, " ".join(row)))
-    tilt, level = out["damp"]["tilt"], out["damp"]["level"]
-    parts.append("damp frozen: tilt %.2f dB at 0.5, %.2f at 0.9, %.2f at 0.1, %.2f back at 0.5 (level %+.2f dB)" % (
-        tilt["0.5"], tilt["0.9"], tilt["0.1"], tilt["back"], level["back"] - level["0.5"]))
-    if tilt["0.9"] > tilt["0.5"] - DAMP_MOVE_DB or tilt["0.1"] < tilt["0.5"] + DAMP_MOVE_DB:
-        problems.append("damp did not darken and brighten the frozen tail")
-    if abs(tilt["back"] - tilt["0.5"]) > SAME_DB or abs(level["back"] - level["0.5"]) > SAME_DB:
-        problems.append("back at its damp, the frozen tail is not as before")
-    shimmer = out["shimmer"]
-    parts.append("shimmer 1 frozen: level %+.2f dB, bands %.2f dB (unfrozen: bands %.2f dB)" % (
-        shimmer["frozen_change"]["level_db"], shimmer["frozen_change"]["band_db"], shimmer["control_change"]["band_db"]))
-    if abs(shimmer["frozen_change"]["level_db"]) > SAME_DB or shimmer["frozen_change"]["band_db"] > SAME_BAND_DB:
-        problems.append("shimmer added to the frozen tail")
-    if shimmer["control_change"]["band_db"] <= SAME_BAND_DB:
-        problems.append("the shimmer measure is blind: shimmer did not change the unfrozen reverb")
-    live = out["new_sound"].get("take") or {}
+    tilt, level = damp.get("tilt"), damp.get("level")
+    if placed["damp"] and measured(tilt, "0.5", "0.9", "0.1", "back") and measured(level, "0.5", "back"):
+        parts.append("damp frozen: tilt %.2f dB at 0.5, %.2f at 0.9, %.2f at 0.1, %.2f back at 0.5 (level %+.2f dB)" % (
+            tilt["0.5"], tilt["0.9"], tilt["0.1"], tilt["back"], level["back"] - level["0.5"]))
+        if tilt["0.9"] > tilt["0.5"] - DAMP_MOVE_DB or tilt["0.1"] < tilt["0.5"] + DAMP_MOVE_DB:
+            problems.append("damp did not darken and brighten the frozen tail")
+        if abs(tilt["back"] - tilt["0.5"]) > SAME_DB or abs(level["back"] - level["0.5"]) > SAME_DB:
+            problems.append("back at its damp, the frozen tail is not as before")
+    elif placed["damp"]:
+        short.append("frozen damp unread")
+    frozen, control = shimmer.get("frozen_change"), shimmer.get("control_change")
+    if placed["damp"] and measured(frozen, "level_db", "band_db"):
+        parts.append("shimmer 1 frozen: level %+.2f dB, bands %.2f dB" % (frozen["level_db"], frozen["band_db"]))
+        if abs(frozen["level_db"]) > SAME_DB or frozen["band_db"] > SAME_BAND_DB:
+            problems.append("shimmer added to the frozen tail")
+    elif placed["damp"]:
+        short.append("frozen shimmer unread")
+    if placed["shimmer_control"] and measured(control, "band_db"):
+        parts.append("shimmer unfrozen: bands %.2f dB" % control["band_db"])
+        if control["band_db"] <= SAME_BAND_DB:
+            problems.append("the shimmer measure is blind: shimmer did not change the unfrozen reverb")
+    elif placed["shimmer_control"]:
+        short.append("unfrozen shimmer unread")
+    live = (out.get("new_sound") or {}).get("take") or {}
     judge_live(live, "new sound", problems, short)
     if live.get("frozen_rise_db") is not None and live.get("live_rise_db") is not None:
         parts.append("a new sound's band frozen %+.2f dB (released: %+.2f dB)" %
@@ -2724,7 +2750,7 @@ def reverb_moves(out):
         problems.append("unfiled console faults")
     what = "; ".join(parts) + "; " + faults_text(out.get("faults"))
     if problems:
-        return FAILED, "; ".join(problems) + ". " + what
+        return FAILED, "; ".join(problems + short) + ". " + what
     if short:
         return NOT_YET, "not yet: " + "; ".join(short) + ". " + what
     return PASSED, what
