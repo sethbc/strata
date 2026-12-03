@@ -1,7 +1,8 @@
 """#1379 and #1382 on the device (`step late_load_start`, `step late_take`),
 each with the timing forced and checked:
 
-- #1379: start a reader from its load's zero report in matron. Match that
+- #1379: reload over a separate muted reader so the ordinary fade leaves
+  a window for the new reader's start from matron's zero report. Match that
   start to zero frames at voiceOn's handling in sclang. The audio of four
   quarter tones shows the reader's progress and exhaustion alongside the
   marked Lua samples. Each mode has a loaded control. The silent slot and
@@ -107,6 +108,14 @@ def probe_signal(path):
                                        for frame in range(PROBE_RATE // 2)))
 
 
+def full_window_levels(samples, rate, window_ms):
+    levels, width = wavmeasure.window_levels(samples, rate, window_ms=window_ms)
+    if len(samples) % width:
+        # Include the last complete window if the final segment is shorter.
+        levels.append(wavmeasure.passage_db(samples[-width:]))
+    return levels
+
+
 def wave_rows(rate, channels, wav):
     """Associate tone and RMS readings on the left with the right's impulses."""
     audio = {"wav": wav, "marks_s": [], "samples": []}
@@ -118,13 +127,11 @@ def wave_rows(rate, channels, wav):
     if len(marks) != len(judge.LATE_SAMPLE_S) + 1 or marks[0] < rate // 2 or marks[-1] + rate // 10 > len(left):
         return audio
     end = marks[-1] + rate // 10
-    span = left[marks[1]:end]
-    levels, width = wavmeasure.window_levels(span, rate, window_ms=judge.LATE_HELD_WINDOW_MS)
-    if len(span) % width:
-        # Use the last full window so a clipped final window cannot read one zero-crossing as silence.
-        levels.append(wavmeasure.passage_db(span[-width:]))
+    levels = full_window_levels(left[marks[1]:end], rate, judge.LATE_HELD_WINDOW_MS)
     audio.update(sample_rate_hz=rate, window_levels_db=levels)
     audio["before_db"] = wavmeasure.passage_db(left[int(marks[0] - rate * 0.25):int(marks[0] - rate * 0.05)])
+    audio["pre_roll_db"] = [max(full_window_levels(channel[:marks[0]], rate, judge.LATE_PRE_ROLL_WINDOW_MS))
+                            for channel in channels]
     for i, mark in enumerate(marks[1:], 1):
         samples = left[mark:mark + int(rate * 0.07)]
         level = wavmeasure.passage_db(samples)
@@ -147,7 +154,7 @@ def read_engine_trial(reply, token):
         _, name, *args = line.split()
         if name == "token" and args:
             state[name] = args[0]
-        elif name in ("start", "sample", "held"):
+        elif name in ("load", "start", "sample", "held"):
             try:
                 row = [float(value) for value in args]
             except ValueError:
@@ -161,10 +168,11 @@ def read_engine_trial(reply, token):
     return state
 
 
-def start_trace(rig, token, hold):
+def start_trace(rig, token, kind):
     source = Path(__file__).with_name("late_start.scd").read_text(encoding="utf-8")
     compiled = norns.sc_quote(source).replace("\n", "\\n") + ".interpret"
-    reply = rig.device.sc('(%s).value("%s", %s)' % (compiled, token, "true" if hold else "false"),
+    held, gap = ("true" if kind == trial_kind else "false" for trial_kind in ("held", "gap"))
+    reply = rig.device.sc('(%s).value("%s", %s, %s)' % (compiled, token, held, gap),
                           wait=8, until="rig-late-sc armed")
     return "rig-late-sc armed" in reply.splitlines()
 
@@ -198,10 +206,18 @@ def load_trial(rig, mode, kind, remote):
     trial = {"token": token, "mode": mode, "kind": kind, "wav": "late/" + token + ".wav"}
     if wait_status(rig, ("empty",), 10) is None:
         return dict(trial, reason="slot never read empty")
+    if kind == "gap":
+        # Only a slot with a live reader takes the native fade path. Voice 7
+        # keeps that path in use while voice 1 remains stopped and unprimed.
+        rig.report('load_buffer(8, %s); rig.status()' % norns.lua_quote(remote), "status")
+        if wait_status(rig, ("loaded",), 10) is None:
+            return dict(trial, reason="the muted reader's source never loaded")
+        rig.report('params:set("v7_mute", 1); params:set("v7_source", %d); toggle_voice(7); rig.status()' %
+                   BUFFER_SOURCE, "status")
     captured = rig.record_start(PROBE_RECORD_S, token)
     try:
         time.sleep(PROBE_YIELD_S)
-        if not start_trace(rig, token, kind == "held"):
+        if not start_trace(rig, token, kind):
             trial["reason"] = "the sclang observer did not arm"
         elif not start_reader(rig, token, kind, remote):
             trial["reason"] = "the matron observer did not arm"
@@ -238,8 +254,8 @@ def late_load_start(rig, modes="wrap,one shot"):
     if not selected or len(set(selected)) != len(selected) or any(mode not in judge.LATE_MODES for mode in selected):
         raise norns.RigError("modes must be wrap, one shot, or wrap,one shot")
     source_name = PROBE_SOURCE + "-" + uuid.uuid4().hex + ".wav"
-    out = {"schema": 2, "run": rig.this_run(), "trials": [], "source_wav": "late/" + source_name}
-    remote = RIG_AUDIO + "/" + PROBE_SOURCE + ".wav"
+    out = {"schema": 3, "run": rig.this_run(), "trials": [], "source_wav": "late/" + source_name}
+    remote = RIG_AUDIO + "/" + source_name
 
     def save_consoles():
         out["consoles"], out["faults"] = rig.quiet()

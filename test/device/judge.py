@@ -2105,7 +2105,7 @@ LATE_MATCH_DB = 6.0  # a late start this far under its mode's control (started o
 def late_load_start(out):
     if not isinstance(out, dict):
         return NOT_YET, "unrecognized late reader evidence"
-    if out.get("schema") == 2:
+    if out.get("schema") in (2, 3):
         return late_reader_trials(out)
     trials, proof = out.get("trials"), out.get("proof")
     if ("schema" not in out and isinstance(trials, list) and trials
@@ -2166,6 +2166,7 @@ LATE_MODES = ("wrap", "one shot")
 LATE_TONES_HZ = (400, 700, 1100, 1500)
 LATE_TONE_SLACK_HZ = 25
 LATE_HELD_WINDOW_MS = 50  # five grains at the 100 Hz control cadence
+LATE_PRE_ROLL_WINDOW_MS = 50  # five grains at the same cadence during the helper's pre-roll
 
 
 def late_number(value):
@@ -2186,7 +2187,7 @@ def late_slot_report(raw, load, seconds):
     return abs(abs(raw) - (load % 7 * 9 + 7) * 1000 - seconds) < 0.01
 
 
-def late_reader_measure(trial):
+def late_reader_measure(trial, primed=False):
     """Check that each phase sample has a matching reader and audio mark.
 
     The six samples are taken on Lua's clock; their device-side receipts
@@ -2219,6 +2220,14 @@ def late_reader_measure(trial):
         zero_t, zero_raw = lua["zero"]
         if not zero_t <= lua_t < length_t or not late_slot_report(zero_raw, lua_load, 0):
             return "no matching zero, in-handler start, and length in order", None
+        if primed:
+            load = engine.get("load")
+            if not isinstance(load, list) or len(load) != 8 or not all(late_number(value) for value in load):
+                return "no engine observation of the primed reload", None
+            load_time, number, before, after, helper, helper_source, muted, previous = load
+            if not (load_time < sc_t and number == sc_load and before > 0 and after == 0
+                    and helper > 0 and helper != reader and helper_source == slot and muted == 1 and previous == 0):
+                return "no separate muted reader at the reload before the first zero-frame start", None
     elif lua_t < length_t:
         return "the loaded control began before its length", None
     if held:
@@ -2239,6 +2248,12 @@ def late_reader_measure(trial):
     problems, levels = [], []
     if abs(initial_phase) > LATE_PHASE_SLACK or abs(length_phase) > LATE_PHASE_SLACK:
         problems.append("Lua's pass had moved before it could scan")
+    if gap and primed:
+        pre_roll = audio.get("pre_roll_db")
+        if not isinstance(pre_roll, list) or len(pre_roll) != 2 or not all(late_number(db) for db in pre_roll):
+            return "no complete stereo pre-roll measurement", None
+        if max(pre_roll) >= LATE_SILENT_DB:
+            return "the preloaded reader was not silent on both channels before the first start", None
     if audio["before_db"] >= LATE_SILENT_DB:
         problems.append("the pre-roll was audible")
     if held:
@@ -2315,7 +2330,7 @@ def late_reader_trials(out):
             token = trial["token"]
             if key not in needed or key in measured or token in tokens:
                 return NOT_YET, "unmatched or repeated late reader trial"
-            reason, result = late_reader_measure(trial)
+            reason, result = late_reader_measure(trial, primed=out.get("schema") == 3)
         except (KeyError, TypeError, ValueError, IndexError, OverflowError):
             return NOT_YET, "missing or unreadable late reader evidence"
         if reason:
