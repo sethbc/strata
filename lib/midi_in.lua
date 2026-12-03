@@ -48,6 +48,15 @@ return function(S)
     S.midi_state.held[i] = {}
   end
 
+  -- Plain pitch wheels share one wake. The ratio itself always lives in
+  -- midi_state.bend, including when a voice stops before its next window.
+  local wheel = {pending = {}, clock = nil}
+
+  function M.send_bend(voice)
+    engine.setVoiceParam(voice - 1, "bend", S.midi_state.bend[voice])
+    wheel.pending[voice] = nil
+  end
+
   -- The plain modes' pressures: per channel the last channel pressure (nil
   -- before the first), per key its last poly aftertouch (until its note off)
   local plain_pressure = {channel = {}, key = {}}
@@ -278,9 +287,8 @@ return function(S)
   function reset_midi_input()
     remember_routing()
     for i = 1, NUM_VOICES do
-      if S.midi_state.bend[i] ~= 1 then
-        S.midi_state.bend[i] = 1
-        if S.voices[i].active then engine.setVoiceParam(i - 1, "bend", 1) end
+      if S.midi_state.bend[i] ~= 1 or wheel.pending[i] then
+        midi_set_bend(i, 1)
       end
     end
     release_held_notes(false)
@@ -420,6 +428,7 @@ return function(S)
     end
   end)
   S.register_voice_stop(function(voice_idx)
+    wheel.pending[voice_idx] = nil
     stop_pending[voice_idx] = nil
     for key in pairs(S.midi_state.held[voice_idx]) do S.midi_state.held[voice_idx][key] = "retired" end
   end)
@@ -655,13 +664,39 @@ return function(S)
   -- voice gets it when it starts, with the voice-level values that follow
   -- voiceOn (S.lib.engine_sync.start_voice). Nothing on the screen or arc
   -- shows the bend, so it asks for no redraw.
+  local function try_wheel(voice)
+    if S.lib.engine_gate.try_wheel_bend(voice, S.midi_state.bend[voice]) then
+      wheel.pending[voice] = nil
+      return true
+    end
+  end
+
+  local function wake_wheels()
+    if wheel.clock then return end
+    wheel.clock = S.lib.clocks.run(function(handle)
+      while next(wheel.pending) do
+        local now = util.time()
+        if not handle.sleep(S.lib.engine_gate.next_window_start(now) - now) then return end
+        for voice = 1, NUM_VOICES do
+          if wheel.pending[voice] then try_wheel(voice) end
+        end
+      end
+      wheel.clock = nil
+    end)
+  end
+
   function midi_pitchbend(voice_idx, value)
-    midi_set_bend(voice_idx, 2 ^ (((value - M.MIDI.bend_center) / M.MIDI.bend_center) * M.MIDI.bend_semitones / 12))
+    local ratio = 2 ^ (((value - MIDI.bend_center) / MIDI.bend_center) * MIDI.bend_semitones / 12)
+    S.midi_state.bend[voice_idx] = ratio
+    if S.voices[voice_idx].active and not try_wheel(voice_idx) then
+      wheel.pending[voice_idx] = true
+      wake_wheels()
+    end
   end
 
   function midi_set_bend(voice_idx, ratio)
     S.midi_state.bend[voice_idx] = ratio
-    if S.voices[voice_idx].active then engine.setVoiceParam(voice_idx - 1, "bend", ratio) end
+    if S.voices[voice_idx].active then M.send_bend(voice_idx) end
   end
 
   -- Omni mode bends whichever voice is selected. When the selection moves with
@@ -671,7 +706,10 @@ return function(S)
   function midi_bend_follow_selection(previous_voice)
     if MIDI.channel_mode_options[params:get("midi_channel_mode")] ~= "omni to selected" then return end
     local ratio = S.midi_state.bend[previous_voice]
-    if ratio == 1 then return end
+    if ratio == 1 then
+      if wheel.pending[previous_voice] then midi_set_bend(previous_voice, 1) end
+      return
+    end
     midi_set_bend(previous_voice, 1)
     midi_set_bend(S.selected_voice, ratio)
   end
@@ -704,6 +742,8 @@ return function(S)
   -- S.lib.io_ports' own step, after this one, hands hot-plug back; SLEEP
   -- runs only cleanup(), #468)
   S.register_cleanup(S.constants.CLEANUP_ORDER.midi_handler, function()
+    S.lib.clocks.cancel(wheel.clock)
+    wheel.clock, wheel.pending = nil, {}
     if listening_port then S.lib.io_ports.unlisten(listening_port, "midi_in") end
     listening_port = nil
     local told = note_tap

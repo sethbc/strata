@@ -325,6 +325,63 @@ test("a MIDI-held voice stopped another way: its note off changes nothing and le
   end
 end)
 
+local function bends_for(context, voice)
+  local bends = {}
+  for _, call in ipairs(context.calls_named("setVoiceParam")) do
+    if call.args[1] == voice - 1 and call.args[2] == "bend" then bends[#bends + 1] = call.args[3] end
+  end
+  return bends
+end
+
+test("a pitch wheel sends its first sample now and its newest sample at the next gate window (#1423)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  local window = S.constants.ENGINE_GATE.window_seconds
+  local middle = (math.floor(util.time() / window) + 1.5) * window
+  context.clock.run_for(middle - util.time())
+  context.clear_engine_calls()
+  context.midi.send(1, {type = "pitchbend", ch = 1, val = 0})
+  context.midi.send(1, {type = "pitchbend", ch = 1, val = 16383})
+  context.midi.send(1, {type = "pitchbend", ch = 1, val = 8192})
+  context.midi.send(1, {type = "pitchbend", ch = 2, val = 12288})
+  assert_equal(#bends_for(context, 1), 1, "only the first sample reached the engine")
+  assert_equal(#bends_for(context, 2), 1, "another voice gets its first sample immediately")
+  assert_equal(S.midi_state.bend[1], 1, "Lua already has the final sample")
+  context.clock.run_for(window * 0.6)
+  assert_equal(#bends_for(context, 1), 2)
+  assert_equal(bends_for(context, 1)[2], 1, "wheel came to rest without another message")
+  context.clock.run_for(window * 2)
+  assert_equal(#bends_for(context, 1), 2, "no repeats while idle")
+end)
+
+test("a pending wheel sample follows a stop, restart, change of channels and omni selection (#1423)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  local window = S.constants.ENGINE_GATE.window_seconds
+  local function wheel(value) context.midi.send(1, {type = "pitchbend", ch = 1, val = value}) end
+  wheel(0); wheel(12288)
+  toggle_voice(1)
+  context.clear_engine_calls()
+  context.clock.run_for(window * 2)
+  assert_equal(#bends_for(context, 1), 0, "stopped voice sends nothing")
+  toggle_voice(1)
+  assert_equal(bends_for(context, 1)[1], 2 ^ (1 / 12), "restart carries the newest sample after voiceOn")
+  wheel(0); wheel(8192)
+  context.clear_engine_calls()
+  params:set("midi_channel_mode", 2)
+  assert_equal(bends_for(context, 1)[1], 1, "a center still due is applied at the route change")
+  context.clock.run_for(window * 2)
+  assert_equal(#bends_for(context, 1), 1, "the old route has no bend left due")
+  show_page("MAIN")
+  wheel(0); wheel(12288)
+  context.clear_engine_calls()
+  enc(2, 1)
+  assert_equal(bends_for(context, 1)[1], 1, "old selection re-centered immediately")
+  assert_equal(bends_for(context, 2)[1], 2 ^ (1 / 12), "new selection takes the latest sample immediately")
+  context.clock.run_for(window * 2)
+  assert_equal(#bends_for(context, 1), 1, "no old bend after the transfer")
+end)
+
 test("pitchbend: range, buffer voices, stopped voices, restarts and resets", function()
   local context = load_strata(); finish_startup(context)
   local function last_bend(engine_voice)
@@ -337,6 +394,7 @@ test("pitchbend: range, buffer voices, stopped voices, restarts and resets", fun
   context.midi.send(1, { type = "pitchbend", val = 0, ch = 1 })
   assert_near(last_bend(0), 2 ^ (-2 / 12), 1e-9, "full down = -2 semitones")
   context.midi.send(1, { type = "pitchbend", val = 8192, ch = 1 })
+  context.clock.run_for(local_value("S").constants.ENGINE_GATE.window_seconds)
   assert_near(last_bend(0), 1, 1e-12, "center = 1")
   -- a buffer-sourced voice gets the same voice-level bend (the engine passes it to strataGrainBuf)
   params:set("v2_source", 4)
@@ -396,6 +454,7 @@ test("omni pitchbend follows the selection: the old voice re-centers, the new on
   assert_equal(#context.calls_named("setVoiceParam"), 0, "no selection change, no bend")
   -- wheel centered: moving the selection sends nothing
   context.midi.send(1, { type = "pitchbend", val = 8192, ch = 1 })
+  context.clock.run_for(local_value("S").constants.ENGINE_GATE.window_seconds)
   context.clear_engine_calls(); enc(2, 1)
   assert_equal(#context.calls_named("setVoiceParam"), 0, "a centered wheel moves nothing")
   -- per voice: bends stay with their channels' voices
