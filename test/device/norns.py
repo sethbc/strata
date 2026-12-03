@@ -238,6 +238,21 @@ class Device:
         return received
 
     def lua(self, text, wait=5.0, until=None):
+        data = text.encode("utf-8")
+        if len(data) >= 4096 or any(byte in data for byte in (b"\r", b"\n", b"\0")):
+            # Matron tries each physical line as an independent expression.
+            # Preserve its expression-first semantics for the complete chunk.
+            run = 'local f=load("return "..src..";","=rig") or assert(load(src,"=rig")); return f()'
+            line = "local src=" + repl.lua_string(data) + "; " + run
+            if len(line) < 4096:
+                text = line
+            else:
+                key = "strata_rig_source_" + uuid.uuid4().hex
+                lines = repl.lua_parts(data, key)
+                # Release temporary storage before compilation or execution can fail.
+                lines.append("local parts=" + key + "; " + key + "=nil; local src=table.concat(parts); "
+                             + "assert(#src==%d); " % len(data) + run)
+                text = "\n".join(lines)
         return self.repl(LUA_PORT, "lua", text, wait, until)
 
     def sc(self, text, wait=5.0, until=None):
@@ -257,7 +272,12 @@ class Device:
         value kept as the global strata_file). The reply ends at a line the
         file's last REPL line prints, so a run never waits out `wait`."""
         until = until or "rig-file-done"
-        return self.lua(repl.lua_file_lines(path) + '\nprint("%s")' % until, wait=wait, until=until)
+        # Print on the same line as the final load. A thrown error skips the marker.
+        text = repl.lua_file_lines(path) + "; print(" + repl.lua_string(until.encode()) + ")"
+        reply = self.repl(LUA_PORT, "lua", text, wait, until)
+        if not repl.has_line(reply, until):
+            raise RigError("Lua file %s did not finish: %r" % (path, reply[-300:]))
+        return reply
 
     def wait_ready(self, limit=180.0, step=3.0):
         """Wait until both REPLs answer (a restart takes 30-50 s); never a

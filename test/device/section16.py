@@ -638,7 +638,7 @@ def lua_action(rig, body, wait=15):
 CASE_STATE = """local S = rig.state(); local m = {page=rig.page(), fx_row=S.fx_row, scene=S.current_scene,
   scene_mark=S.scene_file.pset or false, unsaved=S.scene_file.unsaved or false, patterns=S.pattern_playing==true, voices={}, saved={}}
 for i=1,7 do m.voices[i]={active=S.voices[i].active, name=S.lib.voice_presets.loaded_name(i) or false,
-  locked=S.locked[i] or false} end
+  locked=S.locked[i] or false, pitch_base=S.grain_pitch_base[i], pos_base=S.buf_pos_base[i]} end
 for _,p in ipairs(params.params) do
   if p.id and p.save~=false and p.t~=params.tTRIGGER and p.t~=params.tSEPARATOR then m.saved[p.id]=params:get(p.id) end
 end
@@ -661,6 +661,8 @@ CASE_META_RESTORE = """local S=rig.state(); local m=assert(S.lib.data_files.read
 rig.goto_page(m.page); S.fx_row=m.fx_row; S.current_scene=m.scene
 S.scene_file.pset=m.scene_mark or nil; S.scene_file.unsaved=m.unsaved
 for i=1,7 do S.locked[i]=m.voices[i].locked
+  if m.voices[i].pitch_base~=nil then S.grain_pitch_base[i]=m.voices[i].pitch_base end
+  if m.voices[i].pos_base~=nil then S.buf_pos_base[i]=m.voices[i].pos_base end
   S.lib.voice_presets.restore_name(i,m.voices[i].name or nil)
 end
 redraw()
@@ -715,11 +717,11 @@ def case_files(rig, folder, mode):
     rig.device.ssh(" ".join(shlex.quote(arg) for arg in args))
 
 
-def write_case_pset(rig, folder, name):
+def case_pset_write(folder, name):
     path = folder + "/" + name
-    lua_action(rig, 'local base=%s; params:write(base..".pset"); ' % json.dumps(path) +
-               'for _,suffix in ipairs({".pset",".scenes.data",".macros.data",".matrix.data",".gestures.data",'
-               '".sequences.data"}) do local f=assert(io.open(base..suffix)); assert(f:seek("end")>0); f:close() end')
+    return ('local base=%s; params:write(base..".pset"); ' % json.dumps(path) +
+            'for _,suffix in ipairs({".pset",".scenes.data",".macros.data",".matrix.data",".gestures.data",'
+            '".sequences.data"}) do local f=assert(io.open(base..suffix)); assert(f:seek("end")>0); f:close() end')
 
 
 def remove_case_files(rig, folder):
@@ -736,17 +738,20 @@ def save_case_state(rig):
     folder = rig.device.ssh("mkdir -p " + root + " && mktemp -d " + root + "/reverb16.XXXXXXXX").strip()
     rig.log("section 16 recovery folder " + folder)
     prefix = "local folder=" + json.dumps(folder) + "; "
-    backed_up = False
+    files_saved = False
     try:
         case_files(rig, folder, "save")
+        files_saved = True
+        # No matron dispatch or clock tick between the params and their PSET.
         lua_action(rig, prefix + CASE_STATE + CASE_CAN_SAVE +
-                   'assert(S.lib.data_files.write(folder.."/state.data",m));')
-        backed_up = True
-        write_case_pset(rig, folder, "original")
+                   'assert(S.lib.data_files.write(folder.."/state.data",m)); ' + case_pset_write(folder, "original"))
     except BaseException:
-        if backed_up:
+        if files_saved:
             try:
-                lua_action(rig, prefix + CASE_META_RESTORE)
+                # The PSET hook may already have run when its acknowledgement
+                # is lost. A refused preflight has no state.data or hook changes.
+                lua_action(rig, prefix + 'local state,why=rig.state().lib.data_files.read(folder.."/state.data"); '
+                           'if state then ' + CASE_META_RESTORE + ' else assert(why=="missing",why) end;')
             finally:
                 case_files(rig, folder, "restore")
         remove_case_files(rig, folder)
@@ -768,19 +773,19 @@ def restore_case_state(rig, folder):
                    'for i=1,7 do params:set("v"..i.."_freeze",0) end; '
                    'params:read(folder.."/original.pset"); ' + CASE_META_RESTORE +
                    'for i=1,7 do if m.voices[i].active~=S.voices[i].active then toggle_voice(i) end end; '
-                   'if (S.pattern_playing==true)~=m.patterns then pattern_toggle() end;')
-        # Re-serialize the in-memory side data through its real hooks. A
-        # silently refused/corrupted PSET side load cannot pass a scalar check.
-        write_case_pset(rig, folder, "readback")
-        lua_action(rig, prefix + CASE_META_RESTORE)
+                   'if (S.pattern_playing==true)~=m.patterns then pattern_toggle() end; ' +
+                   # Re-serialize, undo the write hook's metadata changes and
+                   # verify before returning control to the next drift tick.
+                   case_pset_write(folder, "readback") + "; " + CASE_META_RESTORE + CASE_STATE +
+                   'local original=assert(S.lib.data_files.read(folder.."/state.data")); '
+                   'for _,v in ipairs(original.voices) do assert(v.pitch_base and v.pos_base,"missing saved drift centers") end; '
+                   'for k,v in pairs(original.saved) do local now=m.saved[k]; assert(now==v or '
+                   '(type(v)=="number" and type(now)=="number" and math.abs(now-v)<1e-8),"changed "..k) end; '
+                   'm.saved=nil; original.saved=nil; assert(rig.encode_json(m)==rig.encode_json(original),"script state changed");')
         import shlex
         q = shlex.quote(folder)
         rig.device.ssh("cd " + q + " && for n in scenes macros matrix gestures sequences; do "
                        'cmp "original.$n.data" "readback.$n.data" || exit 1; done')
-        lua_action(rig, prefix + CASE_STATE + 'local original=assert(S.lib.data_files.read(folder.."/state.data")); '
-                   'for k,v in pairs(original.saved) do local now=m.saved[k]; assert(now==v or '
-                   '(type(v)=="number" and type(now)=="number" and math.abs(now-v)<1e-8),"changed "..k) end; '
-                   'm.saved=nil; original.saved=nil; assert(rig.encode_json(m)==rig.encode_json(original),"script state changed");')
     finally:
         # Deferred live writers get to drain even when verification failed.
         time.sleep(2)
@@ -1071,7 +1076,7 @@ def measure_transitions(rig, folder, out):
     # and writes all side files beside each PSET without reserving a user number.
     for b in (0, 1):
         sets(rig, reverb_bypass=b)
-        write_case_pset(rig, folder, "bypass%d" % b)
+        lua_action(rig, case_pset_write(folder, "bypass%d" % b))
     before, level = held_sound(rig, "rt-before-bypass")
     out["feedback"] = feedback_action(rig, 'params:set("reverb_bypass",1)')
     time.sleep(.5)

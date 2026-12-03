@@ -59,15 +59,21 @@ def lua_string(data):
     return "".join(out)
 
 
+def lua_parts(data, key):
+    """Copy source bytes into a Lua table using independently executable lines."""
+    lines = [key + " = {}"]
+    for start in range(0, len(data), FILE_CHUNK_BYTES):
+        part = lua_string(data[start:start + FILE_CHUNK_BYTES])
+        lines.append("%s[%d] = %s" % (key, start // FILE_CHUNK_BYTES + 1, part))
+    return lines
+
+
 def lua_file_lines(path):
     """A Lua file as lines that each parse alone: its text in parts, then
     the chunk loaded and run once, its first value kept as strata_file."""
     with open(path, "rb") as handle:
         data = handle.read()
-    lines = ["strata_file_parts = {}"]
-    for start in range(0, len(data), FILE_CHUNK_BYTES):
-        part = lua_string(data[start:start + FILE_CHUNK_BYTES])
-        lines.append("strata_file_parts[#strata_file_parts + 1] = " + part)
+    lines = lua_parts(data, "strata_file_parts")
     name = lua_string(("@" + os.path.basename(path)).encode())
     lines.append("strata_file_parts, strata_file = nil, assert(load(table.concat(strata_file_parts), "
                  + name + "))()")
