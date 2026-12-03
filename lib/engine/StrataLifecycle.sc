@@ -361,30 +361,109 @@
     // control block or two) before it counts as never started
     startConfirmWait { ^0.5 }
 
-    // The ids of every node under the engine's group (context.xg), from one
-    // /g_queryTree through serverReply (inside a routine): sent again every
-    // syncRetrySeconds while no answer comes, given up at syncGiveUpSeconds
-    // with one line, then nil. A tree is a positive statement of what runs,
-    // with no FAILURE line (an /n_query of a missing node prints one). The
-    // judgments waiting at once share one query (areaState[\voices]
-    // [\treeWaiters]): a seven-voice switch's starts ask once (#1420)
-    engineNodeIDs {
-        var state = areaState[\voices], condition = Condition(false), ids, group = context.xg.nodeID;
-        var waiter = { arg found; ids = found; condition.test = true; condition.signal };
-        if (state[\treeWaiters].notNil) { state[\treeWaiters].add(waiter) } {
-            state[\treeWaiters] = List.new(this.treeWaiterRoom).add(waiter);
-            this.serverReply("a start's judgment", "the start is kept", '/g_queryTree.reply', [0, group],
-                ['/g_queryTree', group, 0], { arg reply;
-                    var waiters = state[\treeWaiters], found = reply !? { this.treeNodeIDs(reply) };
-                    state[\treeWaiters] = nil;
-                    waiters.do({ arg each; each.value(found) });
-                });
-        };
+    // The ids of every node under the engine's group (context.xg), from a
+    // tree taken after this call (inside a routine): engineTree's, nil
+    // when the server gave no answer
+    engineNodeIDs { ^this.engineTree[\ids] }
+
+    // A judgment's tree (#1420; its review's race): (ids: the node ids, or
+    // nil with no answer; query: the number of the query that answered,
+    // or would have). Inside a routine. Only a tree taken after this call
+    // answers it (askTree)
+    engineTree {
+        var condition = Condition(false), found;
+        this.askTree({ arg ids, query; found = (ids: ids, query: query); condition.test = true; condition.signal });
         condition.wait;
-        ^ids
+        ^found
     }
 
-    // Room for the judgments that share one tree query: every voice's three
+    // The starts' tree queries (areaState[\voices][\tree]): gathering, the
+    // judgments asking within treeGatherSeconds of the first (nil when no
+    // query is about to begin); running, while one is under way; next, the
+    // judgments that asked meanwhile, which the next query answers (each a
+    // List of treeWaiterRoom); queries, how many began
+    treeState {
+        var voices = areaState[\voices];
+        if (voices[\tree].isNil) {
+            voices[\tree] = (gathering: nil, running: false, next: List.new(this.treeWaiterRoom), queries: 0);
+        };
+        ^voices[\tree]
+    }
+
+    // Seconds a query waits after its first judgment asked, so the starts of
+    // one bundle (their timers due together) share it: a seven-voice
+    // switch's starts ask once
+    treeGatherSeconds { ^0.01 }
+
+    // Ask for a tree taken after now: waiter (a function of the ids, nil
+    // with no answer, and the query's number) is answered by the next query
+    // to begin, never by one already under way. scsynth takes a tree's
+    // snapshot when the query arrives but sends the reply as a sequenced
+    // command (SendReplyCmd), which waits behind a queued /b_read or
+    // /b_write, so the reply of a query sent before a start can come after
+    // the start's judgment has begun: joined, it would free a start its
+    // snapshot predates (#1420's review). One query at a time
+    askTree { arg waiter;
+        var tree = this.treeState;
+        case
+        { tree[\gathering].notNil } { tree[\gathering].add(waiter) }
+        { tree[\running] } { tree[\next].add(waiter) }
+        {
+            tree[\gathering] = List.new(this.treeWaiterRoom).add(waiter);
+            SystemClock.sched(this.treeGatherSeconds, { this.areaCall(\beginTreeQuery); nil });
+        };
+    }
+
+    // The gathered judgments' query begins (askTree's sched)
+    beginTreeQuery {
+        var tree = this.treeState, waiters = tree[\gathering];
+        tree[\gathering] = nil;
+        if (waiters.notNil) { this.runTreeQuery(waiters) };
+    }
+
+    // One query, for waiters (all of whom asked before it began): a /sync
+    // of its own first, then, once its /synced has come, the tree, each
+    // through serverReply (sent again every syncRetrySeconds, given up at
+    // syncGiveUpSeconds with one line). The tree responder exists only from
+    // the /synced on, and the server sends a tree it took before the /sync
+    // ahead of that /synced (the tree's SendReplyCmd is ahead of the
+    // SyncCmd in its queue, and loopback UDP keeps the order), so every tree
+    // the responder can take was taken after the /sync ran, which ran
+    // after every message sclang sent before it: each waiter's start. A
+    // lost /synced or tree reply only waits for its resend; neither can
+    // bring an older tree
+    runTreeQuery { arg waiters;
+        var tree = this.treeState, id = UniqueID.next, query;
+        tree[\running] = true;
+        tree[\queries] = tree[\queries] + 1;
+        query = tree[\queries];
+        this.serverReply("a start's judgment", "the start is kept", '/synced', [id], ['/sync', id], { arg synced;
+            if (synced.isNil or: { this.pastStop }) { this.areaCall(\treeAnswered, waiters, nil, query) } {
+                this.areaCall(\askTreeNodes, waiters, query);
+            };
+        });
+    }
+
+    // runTreeQuery's second step: the tree, once its /synced has come
+    askTreeNodes { arg waiters, query;
+        var group = context.xg.nodeID;
+        this.serverReply("a start's judgment", "the start is kept", '/g_queryTree.reply', [0, group],
+            ['/g_queryTree', group, 0], { arg reply;
+                this.areaCall(\treeAnswered, waiters, reply !? { this.treeNodeIDs(reply) }, query);
+            });
+    }
+
+    // A query's answer (ids, nil without one) to its waiters; then the
+    // next query, for the judgments that asked meanwhile
+    treeAnswered { arg waiters, ids, query;
+        var tree = this.treeState, next = tree[\next];
+        tree[\running] = false;
+        tree[\next] = List.new(this.treeWaiterRoom);
+        waiters.do({ arg each; each.value(ids, query) });
+        if (next.notEmpty) { this.runTreeQuery(next) };
+    }
+
+    // Room for the judgments waiting for the next query: every voice's three
     // synths and every note slot's
     treeWaiterRoom { ^(numVoices * 3) + (numVoices * 8) }
 
