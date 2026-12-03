@@ -16,6 +16,7 @@ import judge
 import late
 import norns
 import section3
+import section1391
 import startup
 
 SECTION = "7"
@@ -193,6 +194,9 @@ def finish(rig, item, name, out, control):
     import rejudge
     out["idle_control"] = control
     out["consoles"], out["faults"] = rig.quiet()
+    if item == "17.10":
+        with open(out["consoles"][0], encoding="utf-8", errors="replace") as handle:
+            out["loaded_sets"] = judge.loaded_sets(handle)
     rig.save_json(SECTION, name, out)
     entry = next(e for e in rejudge.ENTRIES if e[0] == item)
     rig.verdict(item, *entry[2](rig, out), evidence="%s/%s.json" % (SECTION, name))
@@ -297,6 +301,14 @@ def cm3(rig):
     return 0
 
 
+def halo_state(rig):
+    """Which scene and voices are actually sounding at a window edge."""
+    state = rig.scene()
+    reply = rig.device.sc(section1391.SC_VOICES, wait=3, until="rig-voices-sc")
+    state["engine_voices"] = section1391.parse_voices(reply, "rig-voices-sc")
+    return state
+
+
 def halo(rig):
     """17.10 under the CM3 proxy: `mirror` loaded (inside a set-aside
     window: a set load replaces the scenes), its first scene `halo`
@@ -305,16 +317,18 @@ def halo(rig):
     import section17
     if not limit_cpus(rig):
         raise norns.RigError("the 600 MHz limit did not hold")
-    control = idle_control(rig)
     rig.listen(SECTION)
     out = {"load_s": section17.load_set(rig, "mirror")}
+    control = idle_control(rig)  # the loaded set's effects also run in the stopped reference
     scene = rig.report("recall_scene(1, 0); rig.scene()", "scene")
     out["scene"] = scene.get("name")
     time.sleep(3)
     status = rig.status()
     out.update({"tier": status.get("tier"), "slot_seconds": status.get("slot_seconds"), "cpu_limited": cpus_limited(rig)})
+    out["halo_before"] = halo_state(rig)
     out.update(window(rig, 60))
     out["listen"] = listen(rig, "halo")
+    out["halo_after"] = halo_state(rig)
     out["probe"] = rig.probe_engine(SECTION)
     finish(rig, "17.10", "halo", out, control)
     return 0

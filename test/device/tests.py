@@ -2865,6 +2865,27 @@ class Technique6(unittest.TestCase):
         faults = [["sclang-1.txt", "alloc failed", "alloc failed, increase server's memory allocation"]]
         self.assertEqual(judge.cm3_load(dict(self.proxy_out(), faults=faults), "7.3")[0], "FAILED")
 
+    def test_17_10_requires_mirror_halo_playing_its_readers_for_the_minute(self):
+        voices = [{"source": s, "running": int(i < 3), "voice_synth": int(i == 0)}
+                  for i, s in enumerate([0, 10, 10, 0, 0, 0, 0])]
+        state = {"name": "halo", "scene": "1", "fading": "false", "tour": "false", "running": "1110000",
+                 "engine_voices": voices}
+        complete = dict(self.proxy_out(), scene="halo", loaded_sets=["mirror"], window_s=60,
+                        halo_before=state, halo_after=state)
+        self.assertEqual(judge.cm3_load(complete, "17.10")[0], judge.PROXY)
+        for change in ({"scene": "wrong-scene"}, {"loaded_sets": ["cuts"]}, {"window_s": 10},
+                       {"halo_after": dict(state, name="loopback")}, {"halo_after": dict(state, tour="true")},
+                       {"halo_before": dict(state, running="1010000")},
+                       {"halo_after": dict(state, engine_voices=voices[:1] + [dict(voices[1], source=0)] + voices[2:])},
+                       {"halo_before": None}, {"loaded_sets": None}):
+            with self.subTest(change=change):
+                self.assertEqual(judge.cm3_load(dict(complete, **change), "17.10")[0], judge.NOT_YET)
+        # A noisy run of another scene cannot establish that halo overran.
+        self.assertEqual(judge.cm3_load(dict(complete, scene="other", xruns=900), "17.10")[0], judge.NOT_YET)
+        legacy = dict(self.proxy_out(), scene="halo", window_s=60)
+        self.assertEqual(judge.cm3_load(legacy, "17.10")[0], judge.NOT_YET)
+        self.assertEqual(judge.cm3_load(dict(legacy, xruns=618), "17.10")[0], judge.FAILED)
+
     def test_7_5_is_not_yet_without_the_midi_half_and_fails_when_the_proxy_did_not_hold(self):
         out = {"tier": "standard", "cpu_limited": True, "take_seconds": "16.0", "patterns_on": "true",
                "flashes": ["seen=0.00:hints:none|0.40:hints:saving_buf_8|0.90:hints:saved_buf_8"],
