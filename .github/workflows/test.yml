@@ -291,15 +291,15 @@ jobs:
   # groups are balanced from the per-area times the check prints ("area
   # <name>: <seconds> s"); every area is in exactly one shard
   # (test/unit/docs_test.lua checks it). Rebalance when an area grows.
-  # Area times on SuperCollider 3.13 (s, rounded to the nearest second; CI run 46907231096 at 70464358, with structure at 38 s after #1400 and landing 13's lifecycle (212 s), buffers (107 s) and files (78 s) measured in the combined Docker 3.13 run on 2026-12-03):
-  # lifecycle 212, types 175, variation 136, record 130, effects 128, memory 128, buffers 107, reverb 103,
-  # loops 100, voices 98, modulation 92, notes 91, outrings 90, files 78, freeze 73, mix 72, rings 70,
+  # Area times on SuperCollider 3.13 (s, rounded to the nearest second; CI run 46907231096 at 70464358, with structure at 38 s after #1400 and landing 15's lifecycle (211 s), buffers (105 s) and files (80 s) measured on the combined Docker 3.13 build on 2026-12-03):
+  # lifecycle 211, types 175, variation 136, record 130, effects 128, memory 128, buffers 105, reverb 103,
+  # loops 100, voices 98, modulation 92, notes 91, outrings 90, files 80, freeze 73, mix 72, rings 70,
   # grains 49, waveform 46, shimmer 44, structure 38, envelopes 34, positions 30, delay 28,
-  # performance 21, onsets 14, tuning 9: 2196 s in all. The slowest shard is lifecycle, files, positions and notes, about 411 s
+  # performance 21, onsets 14, tuning 9: 2195 s in all. The slowest shard is lifecycle, files, positions and notes, about 412 s
   # of areas, under each shard's 570 s; buffers, loops and types take about
-  # 382 s, effects, voices and outrings 316 s, mix, variation, grains, structure and performance
+  # 380 s, effects, voices and outrings 316 s, mix, variation, grains, structure and performance
   # 316 s, modulation, freeze, envelopes, tuning and reverb 311 s, record, waveform, onsets, delay and shimmer
-  # 262 s, and memory and rings 198 s. In that run every shard passed.
+  # 262 s, and memory and rings 198 s.
   # memory runs first in its shard (areaOrder), so CI's memory figures are the area's alone.
   # Since #652 the areas no longer depend on each other's order, so the grouping is a
   # choice for the times alone; files and structure share no shard only because this
