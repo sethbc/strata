@@ -17,6 +17,7 @@ Engine_Strata : CroneEngine {
 
     // WAV work can outlive an instance. Release these budgets on actual completion.
     classvar wavPreparations = 0, wavFallbacks = 0, wavMoverPending = 0;
+    classvar scratchWork; // temporary-file owners and their single cleanup timer across script reloads
 
     var <numVoices = 7;  // Must match NUM_VOICES in lib/constants.lua
     var <voiceSynthDefs;

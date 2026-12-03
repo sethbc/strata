@@ -124,7 +124,7 @@
     // claimed: the bytes its temporary files hold of the memory folder's
     // room (#1404; 0 for files in the system temp dir), released at its end
     runOnsetPass { arg index, count, change, frames, tempPaths, claimed = 0, sent = true;
-        var rate = bufferSampleRates[index], strengths, picks, handedOff = false, synced;
+        var rate = bufferSampleRates[index], strengths, picks, handedOff = false, synced, pending = this.pendingTempWrites;
         var current = { this.onsetPassCurrent(index, count, change) };
         var deleteTemporary = { tempPaths.do({ arg path; try { if (File.exists(path)) { File.delete(path) } } }) };
         try {
@@ -132,6 +132,7 @@
             // analysis (#1352): its temporaries may still be half written
             synced = this.areaCall(\strataSync, "buffer %'s analysis".format(index + 1), "the analysis fails",
                 this.fileSyncSeconds(frames, rate));
+            if (synced) { this.confirmTempWrites(pending) };
             if (sent and: { synced } and: { current.value }) { strengths = this.onsetStrengths(tempPaths, frames, current) };
             // a give-up: a queued /b_write may still make them, so they
             // stay known and their room held (#1404: memoryScratchOrphan)
