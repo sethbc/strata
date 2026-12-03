@@ -690,22 +690,29 @@ def silent_voices(rig, trials="5", window=str(UNPACED_WINDOW)):
 
 def gate_evidence(rig, names, runs):
     """Latest file for each step overall and at each recorded device commit.
-    The current file comes first and keep_earlier's files retain their run."""
+    The current file comes first. Archives use the recorded run date and
+    saved stamp, which survive a copy of the evidence tree."""
     from rig import kept_versions
 
-    latest, by_commit = {}, {}
+    latest, by_commit, order = {}, {}, {}
     for name in names:
         path = os.path.join(SECTION, name + ".json")
-        archives = [archived for _, archived in kept_versions(rig.out, path)]
-        archives.sort(key=lambda archived: os.stat(os.path.join(rig.out, archived)).st_mtime_ns, reverse=True)
-        for relative in [path] + archives:
+        base, suffix = os.path.splitext(path)
+        order[path] = (runs.get(path, {}).get("date") or "", True, "", 0)
+        archives = []
+        for _, archived in kept_versions(rig.out, path):
+            day, time_of_day, *collision = archived[len(base) + 1:-len(suffix)].split("-")
+            order[archived] = (runs.get(archived, {}).get("date") or "", False, day + "-" + time_of_day,
+                               int(collision[0]) if collision else 1)
+            archives.append(archived)
+        for relative in [path] + sorted(archives, key=order.__getitem__, reverse=True):
             if not os.path.isfile(os.path.join(rig.out, relative)):
                 continue
             latest.setdefault(name, relative)
             commit = runs.get(relative, {}).get("commit")
             if commit:
                 by_commit.setdefault(commit, {}).setdefault(name, relative)
-    return latest, by_commit
+    return latest, by_commit, order
 
 
 def judgment(rig):
@@ -714,7 +721,7 @@ def judgment(rig):
     core = ("count-proof", "gated", "unpaced")
     diagnostic = ("raw-loss", "lateness", "silent-voices", "hook-cost")
     runs = rig.read_json("runs.json", {})
-    latest, by_commit = gate_evidence(rig, core + diagnostic, runs)
+    latest, by_commit, order = gate_evidence(rig, core + diagnostic, runs)
 
     def judge_saved(paths):
         data = {name: rig.read_json(path, None) for name, path in paths.items()}
@@ -724,13 +731,12 @@ def judgment(rig):
                                silent=data.get("silent-voices"), hooks=data.get("hook-cost"),
                                evidence_commits=commits)
 
-    def last_core_trial(paths):
-        return max((runs[paths[name]].get("date") or "", os.stat(os.path.join(rig.out, paths[name])).st_mtime_ns)
-                   for name in core)
+    def core_trials_in_order(paths):
+        return sorted((order[paths[name]] for name in core), reverse=True)
 
     complete = [paths for paths in by_commit.values() if all(name in paths for name in core)]
     selected = None
-    for paths in sorted(complete, key=last_core_trial, reverse=True):
+    for paths in sorted(complete, key=core_trials_in_order, reverse=True):
         verdict, what = judge_saved(paths)
         if verdict != judge.NOT_YET:
             selected = paths, verdict, what

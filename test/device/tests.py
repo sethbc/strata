@@ -4199,6 +4199,65 @@ print("sent " .. sent .. ", waiting " .. gate.waiting())
             self.assertEqual(observed["verdict"], judge.PASSED, observed["what"])
             self.assertEqual(observed["commit"], "10e05e08")
 
+    def test_a_copy_keeps_the_latest_same_second_gate_archives_and_verdict(self):
+        from pathlib import Path
+        import rejudge
+        import rig as rigmod
+
+        with tempfile.TemporaryDirectory() as folder:
+            source, copied = Path(folder, "source"), Path(folder, "copied")
+            rig = rigmod.Rig("device.invalid", source)
+            rig.device = None
+            first = {"commit": "78f4c3a5", "date": "2026-12-02 01:00"}
+            second = {"commit": "10e05e08", "date": "2026-12-03 02:00"}
+            second_of_first_run = 1796173200
+            rig.save_json("1391", "count-proof", self.proof(), run=first)
+            rig.save_json("1391", "gated", self.gated(), run=first)
+            rig.save_json("1391", "unpaced", self.unpaced(), run=first)
+
+            def raw(refill):
+                return {"windows": [{"window": 100, "settings": {"window": 100, "refill": refill, "checks": False},
+                                     "events": [self.event("fast source switches")]}]}
+
+            def read_verdict(trials):
+                self.assertIn("#1391", rejudge.rejudge(trials, only=["#1391"]))
+                return trials.read_json("verdicts.json", {})["#1391"]
+
+            for sample in range(1, 11):
+                # keep_earlier gives every displaced file one timestamp and
+                # disambiguates later runs by their numeric collision suffix.
+                last = sample == 10
+                for name, data in (("silent-voices", self.silent(differing=[2] if last else [])),
+                                   ("raw-loss", raw(40 if last else 30))):
+                    path = rig.save_json("1391", name, data, run=first)
+                    stamp = second_of_first_run * 10**9 + sample * 10**6
+                    os.utime(path, ns=(stamp, stamp))
+            current = read_verdict(rig)
+            self.assertEqual(current["verdict"], judge.FAILED, current["what"])
+            self.assertIn("refill 40", current["what"])
+            self.assertIn("1391/silent-voices.json", current["evidence"])
+
+            rig.save_json("1391", "silent-voices", self.silent(), run=second)
+            rig.save_json("1391", "raw-loss", raw(50), run=second)
+            original = read_verdict(rig)
+            self.assertEqual(original["verdict"], judge.FAILED, original["what"])
+            self.assertIn("refill 40", original["what"])
+            self.assertRegex(original["evidence"], r"silent-voices-\d{8}-\d{6}-10\.json")
+            self.assertRegex(original["evidence"], r"raw-loss-\d{8}-\d{6}-10\.json")
+
+            (copied / "1391").mkdir(parents=True)
+            files = sorted((source / "1391").glob("*.json"), key=lambda path: path.stat().st_mtime_ns, reverse=True)
+            for index, path in enumerate(files):
+                target = copied / path.relative_to(source)
+                shutil.copyfile(path, target)
+                stamp = (second_of_first_run + 86400 + index) * 10**9
+                os.utime(target, ns=(stamp, stamp))
+            shutil.copyfile(source / "runs.json", copied / "runs.json")
+            other = rigmod.Rig("device.invalid", copied)
+            other.device = None
+            observed = read_verdict(other)
+            self.assertEqual(observed, original)
+
     def test_raw_lateness_and_hook_cost_use_the_governing_commit_s_archived_readings(self):
         import rejudge
         import rig as rigmod
