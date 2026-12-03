@@ -3232,17 +3232,116 @@ class Section16(unittest.TestCase):
         self.assertIsNone(section16.back_seconds([9.0, 8.0, 2.0, 7.0], 0.5, 6.0))
         self.assertIsNone(section16.back_seconds([], 0.5, 6.0))
 
+    def live(self):
+        return {"clock_pair_s": [1, 2], "clock_error_s": 0, "closing_pair_s": [23, 24], "b_s": 6.5, "release_s": 11.5, "entered_s": 11.5, "entry_window_s": 0.128,
+                "back_s": 1.5, "live_spread_db": 1.0, "frozen_distance_db": 30.0,
+                "frozen_rise_db": 0.3, "live_rise_db": 35.0, "clicks": 0}
+
+    def test_live_windows_stay_on_the_command_when_the_new_sound_is_early_or_late(self):
+        rate = 16000
+        for enters, expected in ((7, judge.FAILED), (18, judge.FAILED), (12, judge.PASSED)):
+            signal = [0.2 * math.sin(2 * math.pi * (220 if n < enters * rate else 990) * n / rate)
+                      for n in range(26 * rate)]
+            live = section16.live_figures(signal, rate, {"clock_pair_s": [1, 2], "clock_error_s": 0, "closing_pair_s": [23, 24], "b_s": 6.5,
+                                                        "release_s": 11.5, "clicks": 0})
+            self.assertEqual(judge.reverb_hold(self.hold(live=live))[0], expected, live)
+            self.assertEqual(judge.reverb_moves(self.moves(new_sound={"take": live}))[0], expected, live)
+        old = self.hold()
+        del old["shimmers"]["0"]["live"]["clock_pair_s"]
+        self.assertEqual(judge.reverb_hold(old)[0], judge.NOT_YET)
+        old = self.moves()
+        del old["new_sound"]["take"]
+        self.assertEqual(judge.reverb_moves(old)[0], judge.NOT_YET)
+
+    def test_recording_clocks_must_agree_across_the_live_take(self):
+        # Each pair has a server-confirmed time interval on the workstation.
+        # A lost buffer between the markers moves the closing interval clear
+        # of the first, although both pairs remain exactly a second apart.
+        origin = section16.clock_origin((2, 3), (12, 12.1), (22, 23), (32.04, 32.08))
+        self.assertAlmostEqual(origin[0], 10.0)
+        self.assertAlmostEqual(origin[1], 10.1)
+        self.assertIsNone(section16.clock_origin((2, 3), (12, 12.1), (21, 22), (32.04, 32.08)))
+
+    def test_a_point_estimate_inside_the_deadline_needs_its_uncertainty(self):
+        self.assertEqual(judge.reverb_hold(self.hold(live={"back_s": 3, "clock_error_s": 0.05}))[0],
+                         judge.NOT_YET)
+        self.assertEqual(judge.reverb_hold(self.hold(live={"clicks": None}))[0], judge.NOT_YET)
+        self.assertEqual(judge.reverb_hold(self.hold(release_cut=None))[0], judge.NOT_YET)
+
+    def test_clock_pair_must_be_recorded_on_both_channels_before_the_voices(self):
+        def read(left, right):
+            return section16.clock_pair({"channels": [{"clicks": left}, {"clicks": right}]}, 4)
+        marks = [[2, 0.05], [3, 0.05]]
+        self.assertEqual(read(marks + [[7, 0.05]], marks), (2, 3))
+        self.assertIsNone(read([], marks))
+        self.assertIsNone(read([[5, 0.05], [6, 0.05]], marks))
+        self.assertIsNone(read([[1, 0.05], [2, 0.05]], marks))
+
+    def test_an_excursion_can_have_no_net_trend(self):
+        for key in ("level_range_db", "tilt_range_db"):
+            self.assertEqual(judge.reverb_hold(self.hold(hold={key: 30.0}))[0], judge.FAILED, key)
+        out = self.hold()
+        out["click_proof"]["clicks"] = []
+        self.assertEqual(judge.reverb_hold(out)[0], judge.FAILED)
+        out["click_proof"]["clicks"] = [[1.0, 0.05], [2.7, 0.05]]
+        self.assertEqual(judge.reverb_hold(out)[0], judge.FAILED)
+        del out["click_proof"]["clicks"]
+        self.assertEqual(judge.reverb_hold(out)[0], judge.NOT_YET)
+
+    def test_the_size_row_evidence_contains_only_texts_on_its_own_baseline(self):
+        page = [{"y": 20, "text": "time"}, {"y": 20, "text": "held"}, {"y": 40, "text": "size"},
+                {"y": 40, "text": "0.30"}]
+        self.assertEqual(section16.size_row(page), ["size", "0.30"])
+        self.assertFalse(section16.size_row(page[:2]))
+        page.append({"y": 40, "text": "held"})
+        self.assertIn("held", section16.size_row(page))
+
+    def test_a_late_cut_differs_from_a_smooth_tail_of_the_same_duration(self):
+        signal = decaying(2, 0.5, 1.5)
+        cut = sine(300, 1.5, amp=0.2) + [0.0] * (RATE // 2)
+        smooth_tail = wm.tail(signal, RATE, 0.5)
+        cut_tail = wm.tail(cut, RATE, 0.5)
+        self.assertAlmostEqual(smooth_tail["seconds_to_minus_40_db"], cut_tail["seconds_to_minus_40_db"], delta=0.02)
+        self.assertLess(smooth_tail["max_drop_db"], 2)
+        self.assertGreater(cut_tail["max_drop_db"], 30)
+
+    def test_a_reference_tail_that_never_falls_40_db_has_no_decay_time(self):
+        rate = 8000
+        signal = [0.2 * math.sin(2 * math.pi * 220 * n / rate) for n in range(2 * rate)]
+        self.assertFalse(wm.tail(signal, rate, 1)["reached"])
+        self.assertTrue(wm.tail(signal[:rate] + [0] * rate, rate, 1)["reached"])
+
+    def test_a_mid_hold_fade_that_recovers_has_a_large_range_and_flat_slope(self):
+        rate = 8000
+        signal = [gain * 0.2 * math.sin(2 * math.pi * 220 * n / rate)
+                  for gain in (1, 0.1, 0.1, 1) for n in range(2 * rate)]
+        trend = wm.hold_trend(signal, rate, window_s=2)
+        self.assertLess(abs(trend["level_per_min"]), 0.01)
+        self.assertGreater(trend["level_range_db"], 19)
+
+    def test_a_size_turn_needs_two_read_rows_and_a_normal_tail_at_the_new_size(self):
+        for change, expected in (({"size": {"release_tail_s": 0, "release_cut": True}}, judge.FAILED),
+                                 ({"size": {"release_tail_s": 0.03}}, judge.FAILED),
+                                 ({"size": {"release_drop_db": 30}}, judge.FAILED),
+                                 ({"size": {"release_drop_db": None}}, judge.NOT_YET),
+                                 ({"size": {"tail_at_size_s": None}}, judge.NOT_YET),
+                                 ({"size": {"tail_at_small_s": None}}, judge.NOT_YET),
+                                 ({"held": {"unfrozen_row": []}}, judge.NOT_YET),
+                                 ({"held": {"frozen_row": ["size", "0.8"]}}, judge.FAILED),
+                                 ({"held": {"unfrozen_row": ["size", "held", "0.3"]}}, judge.FAILED)):
+            self.assertEqual(judge.reverb_moves(self.moves(**change))[0], expected, change)
+
     def hold(self, **change):
         trial = {"hold": {"seconds": 58.0, "windows": 29, "level_per_min": 0.1, "tilt_per_min": -0.3,
                           "level_range_db": 0.2, "tilt_range_db": 2.0},
                  "clicks": 0, "release_tail_s": 1.8, "release_cut": False,
                  "control": {"tail_s": 1.7, "cut": False, "hold": {"seconds": 1.5, "level_per_min": -1500.0,
                                                                     "tilt_per_min": 300.0}},
-                 "live": {"back_s": 1.5, "frozen_distance_db": 30.0, "clicks": 0}}
+                 "live": self.live()}
         changed = {}
         for key, value in change.items():
             changed[key] = dict(trial[key], **value) if isinstance(value, dict) else value
-        return {"shimmers": {"0": trial, "1": dict(trial, **changed)}, "click_proof": {"pair": True, "amplitude": 0.05},
+        return {"shimmers": {"0": trial, "1": dict(trial, **changed)}, "click_proof": {"pair": True, "amplitude": 0.05, "clicks": [[2, 0.05], [3, 0.05]]},
                 "faults": []}
 
     def test_16_1_a_minute_s_hold_with_clean_edges_and_normal_tails_passes(self):
@@ -3265,7 +3364,7 @@ class Section16(unittest.TestCase):
             self.assertIn(words, what)
             self.assertIn("shimmer 1", what)
         out = self.hold()
-        out["click_proof"] = {"pair": False, "amplitude": 0.05}
+        out["click_proof"] = {"pair": False, "amplitude": 0.05, "clicks": []}
         self.assertIn("blind", judge.reverb_hold(out)[1])
 
     def test_16_1_short_or_missing_evidence_is_not_yet(self):
@@ -3286,12 +3385,14 @@ class Section16(unittest.TestCase):
     def moves(self, **change):
         out = {"size": {"frozen_change": {"level_db": 0.1, "tilt_db": 0.2}, "control_change": {"level_db": -4.0,
                                                                                            "tilt_db": -2.0},
-                        "release_tail_s": 0.9, "tail_at_size_s": 1.8, "clicks": 0},
-               "held": {"frozen": True, "unfrozen": False},
+                        "release_tail_s": 0.9, "release_cut": False, "tail_at_size_s": 1.8, "tail_at_small_s": 0.85,
+                        "reference_cut": False, "small_cut": False, "release_drop_db": 3.5,
+                        "small_drop_db": 4, "clicks": 0},
+               "held": {"frozen_row": ["size", "held", "0.3"], "unfrozen_row": ["size", "0.3"]},
                "damp": {"tilt": {"0.5": -10.0, "0.9": -16.0, "0.1": -6.0, "back": -10.2},
                         "level": {"0.5": -30.0, "back": -30.1}},
                "shimmer": {"frozen_change": {"level_db": 0.1, "band_db": 0.8}, "control_change": {"band_db": 9.0}},
-               "new_sound": {"frozen_rise_db": 0.3, "live_rise_db": 35.0},
+               "new_sound": {"take": self.live()},
                "faults": []}
         for key, value in change.items():
             out[key] = dict(out[key], **value) if isinstance(value, dict) else value
@@ -3306,15 +3407,15 @@ class Section16(unittest.TestCase):
                               (dict(size={"control_change": {"level_db": 0.1, "tilt_db": 0.1}}), "blind"),
                               (dict(size={"release_tail_s": 2.0}), "size"),
                               (dict(size={"clicks": 1}), "click"),
-                              (dict(held={"frozen": False, "unfrozen": False}), "held"),
-                              (dict(held={"frozen": True, "unfrozen": True}), "blind"),
+                              (dict(held={"frozen_row": ["size", "0.3"]}), "held"),
+                              (dict(held={"unfrozen_row": ["size", "held", "0.3"]}), "blind"),
                               (dict(damp={"tilt": {"0.5": -10.0, "0.9": -10.5, "0.1": -6.0, "back": -10.0}}), "damp"),
                               (dict(damp={"tilt": {"0.5": -10.0, "0.9": -16.0, "0.1": -6.0, "back": -13.0}}),
                                "as before"),
                               (dict(shimmer={"frozen_change": {"level_db": 0.1, "band_db": 6.0}}), "shimmer"),
                               (dict(shimmer={"control_change": {"band_db": 0.5}}), "blind"),
-                              (dict(new_sound={"frozen_rise_db": 12.0}), "new sound"),
-                              (dict(new_sound={"live_rise_db": 1.0}), "blind")):
+                              (dict(new_sound={"take": dict(self.live(), frozen_rise_db=12.0)}), "new sound"),
+                              (dict(new_sound={"take": dict(self.live(), live_rise_db=1.0)}), "blind")):
             verdict, what = judge.reverb_moves(self.moves(**change))
             self.assertEqual(verdict, judge.FAILED, (change, what))
             self.assertIn(words, what)

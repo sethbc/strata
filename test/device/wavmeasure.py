@@ -649,7 +649,15 @@ def tail(samples, rate, end_s, window_ms=10.0, reference_ms=100.0):
             reached = index
             break
     seconds = (reached if reached is not None else len(levels)) * size / rate
-    return {"reference_db": level, "seconds_to_minus_40_db": seconds,
+    # Only the first 40 dB belong to the decay. A late cut can have exactly
+    # the same time to -40 as a natural tail but lose most of it in one hop.
+    previous, drop = level, 0.0
+    for value in levels[:None if reached is None else reached + 1]:
+        value = max(value, level - 40)
+        drop = max(drop, previous - value)
+        previous = value
+    return {"reference_db": level, "seconds_to_minus_40_db": seconds, "reached": reached is not None,
+            "max_drop_db": drop,
             "cut": reached is not None and reached * size / rate <= 0.02}
 
 
@@ -736,12 +744,16 @@ RISE_DB = 10.0  # a band's rise: it stays this far over its median before from t
 RISE_WINDOW_MS = 100.0
 
 
+def band_rise_fft_size(window_samples):
+    return 1 << max(10, (window_samples - 1).bit_length())
+
+
 def band_rise(samples, rate, band, rise_db=RISE_DB, window_ms=RISE_WINDOW_MS):
     """Where a band (low, high Hz) rises and stays risen (s): the first
     window from which every later one stands rise_db over the median of
     the windows before; None without such a rise."""
     size = int(rate * window_ms / 1000)
-    fft_size = 1 << max(10, (size - 1).bit_length())
+    fft_size = band_rise_fft_size(size)
     levels = [bands_of(power_spectrum(samples, start, fft_size), rate, [band], fft_size)[0]
               for start in range(0, len(samples) - size + 1, size)]
     for index in range(1, len(levels)):
