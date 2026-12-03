@@ -126,7 +126,7 @@ def unfrozen_tail(rig, name):
     tail = wavmeasure.tail(samples, rate, fall)
     trend = wavmeasure.hold_trend(samples[int(fall * rate):int((fall + 1.5) * rate)], rate, window_s=0.25)
     return {"fall_s": round(fall, 3), "tail_s": tail_seconds(tail), "cut": tail["cut"],
-            "drop_db": round(tail["max_drop_db"], 2), "hold": rounded(trend)}
+            "drop_db": round(tail["max_drop_db"], 2), "after": tail["after_crossing"], "hold": rounded(trend)}
 
 
 def frozen_hold(rig, name):
@@ -162,6 +162,38 @@ def clock_pair(summary, limit, start=0):
         return pairs[0]
 
 
+def b_band_windows(samples, rate, start_s, end_s, size):
+    """Time and B-band power in overlapping FFTs wholly inside this
+    interval. Include the window ending exactly at its far edge."""
+    first, last = int(start_s * rate), min(len(samples), int(end_s * rate)) - size
+    if last < first:
+        return []
+    starts = list(range(first, last, size // 2)) + [last]
+    return [(offset / rate, wavmeasure.bands_of(wavmeasure.power_spectrum(samples, offset, size),
+                                                 rate, [B_BAND], size)[0]) for offset in starts]
+
+
+def b_band_scan(samples, rate, b, release, error):
+    # About 50 to 100 ms per window: narrow enough to separate B from A's
+    # harmonics and at least half overlap, including both closed-gate edges.
+    size = wavmeasure.band_rise_fft_size(int(rate * wavmeasure.RISE_WINDOW_MS / 2000))
+    before = b_band_windows(samples, rate, b - 3, b - error, size)
+    closed = b_band_windows(samples, rate, b - error, release - error, size)
+    opened = b_band_windows(samples, rate, release - error, release + LIVE_REF_S[1], size)
+    reference = b_band_windows(samples, rate, release + LIVE_REF_S[0], release + LIVE_REF_S[1], size)
+    if not all((before, closed, opened, reference)):
+        return None
+    baseline = max(level for _, level in before)
+    strongest, peak = max(closed, key=lambda pair: pair[1])
+    live_floor = min(level for _, level in reference)
+    # After the last weak window, every window through the end of the live
+    # reference must sound like B. Count the whole weak window in the bound.
+    weak = [t for t, level in opened if level < live_floor - judge.LIVE_CLOSE_DB]
+    return {"window_s": size / rate, "hop_s": size / (2 * rate), "frozen_peak_s": strongest,
+            "frozen_peak_rise_db": round(peak - baseline, 2), "live_floor_rise_db": round(live_floor - baseline, 2),
+            "back_s": max(0, weak[-1] + size / rate - release) if weak else 0}
+
+
 def live_figures(samples, rate, out):
     """Read windows placed by the commands. B's audible entry is a separate observation."""
     b, release = out["b_s"], out["release_s"]
@@ -179,8 +211,9 @@ def live_figures(samples, rate, out):
     spread = [wavmeasure.band_change_db(figures(samples, rate, release + LIVE_REF_S[0] + i * LIVE_STEP_S,
                                                 release + LIVE_REF_S[0] + (i + 1) * LIVE_STEP_S), live, keep_level=True)
               for i in range(int((LIVE_REF_S[1] - LIVE_REF_S[0]) / LIVE_STEP_S))]
+    scan = b_band_scan(samples, rate, b, release, error)
     fft = wavmeasure.band_rise_fft_size(int(rate * wavmeasure.RISE_WINDOW_MS / 1000))
-    return dict(out, entered_s=None if entered is None else round(start + entered, 3), entry_window_s=fft / rate,
+    return dict(out, b_scan=scan, entered_s=None if entered is None else round(start + entered, 3), entry_window_s=fft / rate,
                 back_s=back_seconds(distances, LIVE_STEP_S, judge.LIVE_CLOSE_DB),
                 distances=[round(d, 2) for d in distances], live_spread_db=round(max(spread), 2),
                 frozen_distance_db=round(wavmeasure.band_change_db(with_b, live, keep_level=True), 2),
@@ -261,8 +294,11 @@ def released_live(rig, name):
     out["clock_error_s"] = error
     if error > wavmeasure.RISE_WINDOW_MS / 1000:
         return out
-    out.update(b_s=(b_start + b_end) / 2 - origin, release_s=(release_start + release_end) / 2 - origin,
-               clicks=section4.clicks_of(summary) - 8)  # two pairs on each channel
+    import sections
+    marks = first + last
+    clicks = max(sum(all(abs(t - mark) > sections.PLACE_TOLERANCE_S for mark in marks)
+                     for t, _ in channel["clicks"]) for channel in summary["channels"][:2])
+    out.update(b_s=(b_start + b_end) / 2 - origin, release_s=(release_start + release_end) / 2 - origin, clicks=clicks)
     return live_figures(samples[:int((last[0] - RELEASE_GUARD_S) * rate)], rate, out)
 
 
@@ -383,7 +419,8 @@ def frozen_events(rig, name, events, after_s=8.0):
     spans = [(a + 0.7, b - RELEASE_GUARD_S) for a, b in zip(places, places[1:])]
     tail = wavmeasure.tail(samples, rate, fall)
     return {"spans": spans, "rate": rate, "samples": samples, "clicks": section4.clicks_of(summary),
-            "tail_s": tail_seconds(tail), "cut": tail["cut"], "drop_db": round(tail["max_drop_db"], 2), "fall_s": fall}
+            "tail_s": tail_seconds(tail), "cut": tail["cut"], "drop_db": round(tail["max_drop_db"], 2),
+            "after": tail["after_crossing"], "fall_s": fall}
 
 
 def reverb_moves(rig):
@@ -408,6 +445,8 @@ def reverb_moves(rig):
                            "control_change": control, "release_tail_s": taken["tail_s"],
                            "release_cut": taken["cut"], "tail_at_size_s": tail_at_size.get("tail_s"),
                            "release_drop_db": taken["drop_db"], "small_drop_db": tail_at_small.get("drop_db"),
+                           "released_after": taken["after"], "small_after": tail_at_small.get("after"),
+                           "large_after": tail_at_size.get("after"),
                            "tail_at_small_s": tail_at_small.get("tail_s"), "small_cut": tail_at_small.get("cut"),
                            "reference_cut": tail_at_size.get("cut"), "clicks": taken["clicks"]}
         sets(rig, reverb_size=SIZE)

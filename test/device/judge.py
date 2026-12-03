@@ -1658,6 +1658,8 @@ HOLD_LEVEL_RANGE_DB = 1.0  # peak-to-peak level in the two-second windows of the
 HOLD_TILT_RANGE_DB = 4.0  # window tilt varies as the frozen modes beat
 TAIL_RATIO = 1.5  # a released tail's seconds to -40 dB within this ratio of an unfrozen tail's at the same size
 TAIL_STEP_DB = 10.0  # a quarter of the 40 dB decay lost in one 10 ms window is an abrupt step
+TAIL_WATCH_S = 1.0  # observe the decay beyond -40 dB for at least a second
+TAIL_REBOUND_DB = 3.0  # after reaching -40 dB, allow this much fluctuation above it
 LIVE_BACK_S = 3.0  # released with sound playing, back to the live reverb within "about 3 s" (#6)
 LIVE_CLOSE_DB = 6.0  # a window whose bands are within this of the live reverb's (wavmeasure.band_change_db) is it
 SAME_DB = 1.0  # a frozen tail's level or tilt that moves less than this across a change has not changed
@@ -1690,6 +1692,15 @@ def judge_live(live, label, problems, short):
         problems.append(label + ": the new sound was heard in the frozen tail")
     if released is not None and released <= SAME_BAND_DB:
         problems.append(label + ": the new sound measure is blind: released, its band did not rise")
+    scan = live.get("b_scan") or {}
+    if any(scan.get(k) is None for k in ("frozen_peak_rise_db", "live_floor_rise_db", "back_s")):
+        short.append(label + ": B's band was not read continuously across the closed and released intervals")
+    else:
+        if scan["frozen_peak_rise_db"] > SAME_BAND_DB:
+            problems.append("%s: a burst of the new sound was heard before release (%+.2f dB)" %
+                            (label, scan["frozen_peak_rise_db"]))
+        if scan["live_floor_rise_db"] <= SAME_BAND_DB:
+            problems.append(label + ": the new sound measure is blind: the live reference includes a weak B band")
     entered, window = live.get("entered_s"), live.get("entry_window_s")
     if entered is None or window is None or live.get("frozen_distance_db") is None:
         short.append(label + ": new sound's entry not found or its return to the live reverb unread")
@@ -1703,6 +1714,8 @@ def judge_live(live, label, problems, short):
     elif live["live_spread_db"] > LIVE_CLOSE_DB:
         problems.append(label + ": the live reference varies beyond its own limit")
     back = live.get("back_s")
+    if back is not None and scan.get("back_s") is not None:
+        back = max(back, scan["back_s"])
     if back is None or back - error > LIVE_BACK_S or entered - release - error > LIVE_BACK_S:
         problems.append(label + ": not back to the live reverb within %g s of the release command" % LIVE_BACK_S)
     elif back + error > LIVE_BACK_S or entered - release + error > LIVE_BACK_S:
@@ -1821,6 +1834,12 @@ def reverb_moves(out):
             problems.append("the size turn or its reference had an abrupt step during the decay")
         if abs(released - small) >= abs(released - big) or not small / TAIL_RATIO <= released <= small * TAIL_RATIO:
             problems.append("the size turned while frozen did not give a normal tail at the new size")
+    for key in ("released_after", "small_after", "large_after"):
+        after = size.get(key) or {}
+        if after.get("peak_db") is not None and after["peak_db"] > -40 + TAIL_REBOUND_DB:
+            problems.append("size tail %s rebounded to %.2f dB after reaching -40 dB" % (key, after["peak_db"]))
+        if after.get("peak_db") is None or after.get("seconds", 0) < TAIL_WATCH_S:
+            short.append("size tail %s was not observed for %g s after -40 dB" % (key, TAIL_WATCH_S))
     if size["clicks"]:
         problems.append("a click at the release after the size turn")
     for state in ("frozen", "unfrozen"):

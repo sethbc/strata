@@ -3259,6 +3259,7 @@ class Section16(unittest.TestCase):
     def live(self):
         return {"clock_pair_s": [1, 2], "clock_error_s": 0, "closing_pair_s": [23, 24], "b_s": 6.5, "release_s": 11.5, "entered_s": 11.5, "entry_window_s": 0.128,
                 "back_s": 1.5, "live_spread_db": 1.0, "frozen_distance_db": 30.0,
+                "b_scan": {"frozen_peak_rise_db": 0.3, "live_floor_rise_db": 34, "back_s": 1.5},
                 "frozen_rise_db": 0.3, "live_rise_db": 35.0, "clicks": 0}
 
     def test_live_windows_stay_on_the_command_when_the_new_sound_is_early_or_late(self):
@@ -3276,6 +3277,76 @@ class Section16(unittest.TestCase):
         old = self.moves()
         del old["new_sound"]["take"]
         self.assertEqual(judge.reverb_moves(old)[0], judge.NOT_YET)
+
+    def test_live_collector_counts_extra_clicks_on_either_channel(self):
+        from unittest.mock import patch
+
+        class Clock:
+            now = 0.0
+            def monotonic(self): return self.now
+            def sleep(self, seconds): self.now += seconds
+            time = monotonic
+
+        class Rig:
+            def __init__(self, clock):
+                self.device, self.clock, self.markers = self, clock, []
+            def record_start(self, *args): return None
+            def report(self, *args): pass
+            def sc(self, *args, **kwargs):
+                self.markers.extend((self.clock.now, self.clock.now + 1))
+                self.clock.sleep(1.05)
+                return "rig-clock-ended\n"
+
+        for left, right in ((0, 0), (1, 0), (0, 1), (4, 4)):
+            clock = Clock()
+            rig = Rig(clock)
+            def finish(*args):
+                marks = [(t, 0.05) for t in rig.markers]
+                return 16000, [], {"channels": [{"clicks": marks + [(10 + i / 10, 0.1) for i in range(n)]}
+                                                for n in (left, right)]}
+            with patch.object(section16, "time", clock), patch.object(section16, "finish", finish):
+                self.assertEqual(section16.released_live(rig, "fixture")["clicks"], max(left, right))
+
+    def test_b_bursts_at_the_start_middle_and_end_of_the_closed_gate_are_heard(self):
+        rate = 16000
+        for start in (6.50, 8.36, 11.25):
+            def sample(n):
+                t = n / rate
+                b = min(1, max(0, (t - start) / .01), max(0, (start + .24 - t) / .01))
+                b = max(b, min(1, max(0, (t - 12) / .01)))
+                return .2 * ((1-b) * math.sin(2*math.pi*220*t) + b * math.sin(2*math.pi*990*t))
+            signal = [sample(n) for n in range(21 * rate)]
+            live = section16.live_figures(signal, rate, self.live())
+            self.assertEqual(judge.reverb_hold(self.hold(live=live))[0], judge.FAILED, (start, live))
+            self.assertEqual(judge.reverb_moves(self.moves(new_sound={"take": live}))[0], judge.FAILED, start)
+
+    def test_a_short_loss_of_b_after_the_deadline_delays_the_live_return(self):
+        rate = 16000
+        def sample(n):
+            t = n / rate
+            b = t >= 12 and not 15.2 <= t < 15.44
+            return .2 * math.sin(2 * math.pi * (990 if b else 220) * t)
+        live = section16.live_figures([sample(n) for n in range(21 * rate)], rate, self.live())
+        self.assertGreater(live["b_scan"]["back_s"], 3)
+        self.assertEqual(judge.reverb_hold(self.hold(live=live))[0], judge.FAILED)
+
+    def test_a_tail_that_recovers_after_minus_40_fails_the_size_glide(self):
+        rate = 8000
+        def sample(n):
+            t = n / rate
+            db = 0 if t < 1 else (-45 * (t-1) if t < 2 else min(-8, -45 + 100 * (t-2)))
+            return .2 * 10**(db / 20) * math.sin(2*math.pi*300*t)
+        signal = [sample(n) for n in range(8 * rate)]
+        tail = wm.tail(signal, rate, 1.0)
+        size = {"release_tail_s": section16.tail_seconds(tail), "release_drop_db": tail["max_drop_db"],
+                "release_cut": tail["cut"], "released_after": tail.get("after_crossing")}
+        self.assertEqual(judge.reverb_moves(self.moves(size=size))[0], judge.FAILED)
+        self.assertEqual(judge.reverb_moves(self.moves(size={"released_after": None}))[0], judge.NOT_YET)
+        for key in ("released_after", "small_after", "large_after"):
+            self.assertEqual(judge.reverb_moves(self.moves(size={key: {"seconds": .1, "peak_db": -40}}))[0],
+                             judge.NOT_YET)
+            self.assertEqual(judge.reverb_moves(self.moves(size={key: {"seconds": 5, "peak_db": -8}}))[0],
+                             judge.FAILED)
 
     def test_recording_clocks_must_agree_across_the_live_take(self):
         # Each pair has a server-confirmed time interval on the workstation.
@@ -3411,7 +3482,8 @@ class Section16(unittest.TestCase):
                                                                                            "tilt_db": -2.0},
                         "release_tail_s": 0.9, "release_cut": False, "tail_at_size_s": 1.8, "tail_at_small_s": 0.85,
                         "reference_cut": False, "small_cut": False, "release_drop_db": 3.5,
-                        "small_drop_db": 4, "clicks": 0},
+                        "small_drop_db": 4, "clicks": 0, "released_after": {"seconds": 4, "peak_db": -39},
+                        "small_after": {"seconds": 3.5, "peak_db": -38}, "large_after": {"seconds": 3, "peak_db": -40}},
                "held": {"frozen_row": ["size", "held", "0.3"], "unfrozen_row": ["size", "0.3"]},
                "damp": {"tilt": {"0.5": -10.0, "0.9": -16.0, "0.1": -6.0, "back": -10.2},
                         "level": {"0.5": -30.0, "back": -30.1}},
