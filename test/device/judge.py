@@ -4,6 +4,7 @@ text naming the figures the verdict rests on. A verdict the rig cannot
 compute is typed by hand only as an override (rig.sh verdict --override).
 See docs/notes/test-harness/device-rig.md (Verdicts).
 """
+import math
 import re
 
 import screens
@@ -1525,10 +1526,13 @@ LATE_MATCH_DB = 6.0  # a late start this far under its mode's control (started o
 
 
 def late_load_start(out):
-    """#1379: a buffer voice started (in the same Lua chunk as the load)
-    while its slot reads empty plays once the length arrives, in each scan
-    mode tried. A trial whose slot already had its length at the start did
-    not force the timing: NOT DONE, never a pass."""
+    if out.get("schema") == 2:
+        return late_reader_trials(out)
+    return late_load_start_legacy(out)
+
+
+def late_load_start_legacy(out):
+    """Keep the observations from the old load-and-start check auditable."""
     problems, unforced, parts = [], [], []
     trials = out.get("trials") or []
     controls = {trial["mode"]: trial for trial in trials if trial.get("control")}
@@ -1561,15 +1565,152 @@ def late_load_start(out):
         return FAILED, "; ".join(problems) + ". " + what
     if unforced or not [trial for trial in trials if not trial.get("control")]:
         return NOT_DONE, "the timing was not forced (%s). %s" % ("; ".join(unforced) or "no trial", what)
-    forced = [t for t in trials if not t.get("control") and t.get("window") == "zero report"]
-    if not forced or "scan_matches" not in out:
-        return NOT_YET, ("measured: a late start sounds: %s; not measured: the issue's window (the voice started in "
-                         "the load's own chunk, before the engine began the load, not from the zero report's "
-                         "handler), Lua's pass against the engine's scan, and a one shot running out (the notes' "
-                         "Open findings)" % what)
-    if not out["scan_matches"]:
-        return FAILED, "Lua's pass did not start with the engine's scan. " + what
-    return PASSED, what + "; started from the zero report's handler; Lua's pass started with the engine's scan"
+    return NOT_YET, ("measured: a late start sounds: %s; not measured: the issue's window (no correlated zero report, "
+                     "reader start or length report), Lua's pass against the engine's scan, and a one shot running out" % what)
+
+
+LATE_SAMPLE_S = (0.25, 0.75, 1.25, 1.75, 2.35, 2.8)
+LATE_SAMPLE_SLACK_S = 0.075  # quarter tones are 0.5 s apart, read near the middle
+LATE_PHASE_SLACK = 0.08  # about 160 ms of a pass, including block and marker placement
+LATE_LENGTH_S = 2.0
+LATE_GRAIN_DENSITY = 100
+LATE_MODES = ("wrap", "one shot")
+
+
+def late_slot_report(raw, load, seconds):
+    """The signed bufferState value for slot 8 (zero-based 7)."""
+    return abs(abs(raw) - (load % 7 * 9 + 7) * 1000 - seconds) < 0.01
+
+
+def late_reader_measure(trial):
+    """Check that each phase sample has a matching reader and audio mark.
+
+    The six samples are taken on Lua's clock; their device-side receipts
+    put each in the WAV independently of load latency and recorder startup.
+    A loaded control has the same data except for the zero report.
+    """
+    lua, engine, audio = (trial[k] for k in ("lua", "engine", "audio"))
+    mode, kind = trial["mode"], trial["kind"]
+    one_shot = mode == "one shot"
+    gap, empty = kind == "gap", kind == "empty"
+    duration = 0 if empty else LATE_LENGTH_S
+    lua_t, start_seconds, initial_phase, waiting, lua_load, source, lua_mode = lua["start"]
+    sc_t, sc_load, start_frames, reader, slot, sc_mode, speed, position, density, pitch = engine["start"]
+    if not all(math.isfinite(value) for value in (*engine["start"], lua_t, start_seconds, initial_phase, lua_load)):
+        return "non-finite reader start", None
+    expected_mode = (3, 2) if one_shot else (1, 0)
+    if (lua_mode, sc_mode) != expected_mode or (source, slot, speed, position, density, pitch) != (9, 8, 1, 0, LATE_GRAIN_DENSITY, 1):
+        return "scan or source readback differs", None
+    if (start_seconds, waiting) != (0 if gap or empty else duration, gap or empty) or not reader or reader < 1:
+        return "the expected reader was not observed at start", None
+    if sc_load != lua_load or (start_frames == 0) != (gap or empty):
+        return "actual engine start did not match the observed load and window", None
+    if not empty:
+        length_t, length_raw, length_phase = lua["length"]
+        if not (math.isfinite(length_t) and math.isfinite(length_phase) and late_slot_report(length_raw, lua_load, duration)):
+            return "no following length for this load", None
+    else:
+        length_t, length_phase = lua_t, 0
+    if gap:
+        zero_t, zero_raw = lua["zero"]
+        if not zero_t <= lua_t < length_t or not late_slot_report(zero_raw, lua_load, 0):
+            return "no matching zero, in-handler start, and length in order", None
+    elif lua_t < length_t:
+        return "the loaded control began before its length", None
+    if kind == "held":
+        held_at, held_node = engine["held"]
+        if held_node != reader or not sc_t < held_at < engine["samples"][0][1]:
+            return "no matching held-reader injection", None
+
+    token = trial["token"]
+    if not token or lua["token"] != token or engine["token"] != token or audio["wav"] != "late/%s.wav" % token:
+        return "no WAV tied to this trial", None
+    marks = audio["marks_s"]
+    count = len(LATE_SAMPLE_S)
+    if len(marks) != count + 1 or any(len(side["samples"]) != count for side in (lua, engine, audio)):
+        return "missing audio marks or phase samples", None
+    if marks[0] < 0.5 or not all(math.isfinite(value) for value in (*marks, audio["before_db"], audio["tail_db"])):
+        return "invalid audio marks or levels", None
+    origin = length_t if gap else lua_t
+    problems, levels = [], []
+    if abs(initial_phase) > LATE_PHASE_SLACK or abs(length_phase) > LATE_PHASE_SLACK:
+        problems.append("Lua's pass had moved before it could scan")
+    if audio["before_db"] >= LATE_SILENT_DB:
+        problems.append("the pre-roll was audible")
+    for i, (target, lrow, erow, arow) in enumerate(zip(LATE_SAMPLE_S, lua["samples"], engine["samples"], audio["samples"]), 1):
+        li, lt, phase, finished, seconds = lrow
+        ei, et, frames, rate, node = erow
+        ai, level, tone = arow
+        if not all(math.isfinite(value) for value in (lt, phase, et, frames, rate, level)):
+            return "non-finite reader sample", None
+        if (li, ei, ai) != (i, i, i) or rate <= 0 or frames != rate * duration or seconds != duration or node != reader:
+            return "slot length, reader identity or sample number changed", None
+        if not (et > sc_t and marks[i] > marks[i - 1]
+                and abs((marks[i] - marks[0]) - (et - sc_t)) <= LATE_SAMPLE_SLACK_S
+                and abs((lt - origin) - target) <= LATE_SAMPLE_SLACK_S
+                and abs((lt - lua["samples"][0][1]) - (et - engine["samples"][0][1])) <= LATE_SAMPLE_SLACK_S):
+            return "the WAV marks or device samples do not correlate", None
+        if kind in ("loaded", "held") and start_frames != frames:
+            return "the loaded control started at a different length", None
+        over = one_shot and target > duration
+        expected_phase = (lt - origin) / LATE_LENGTH_S if not empty else 0
+        if not one_shot:
+            expected_phase %= 1
+        if abs(phase - expected_phase) > LATE_PHASE_SLACK or finished != (over and not empty):
+            problems.append("Lua progress disagreed at sample %d" % i)
+        silent = level < LATE_SILENT_DB
+        if empty or over:
+            if not silent:
+                problems.append("the engine was still audible at sample %d" % i)
+        elif silent:
+            problems.append("the engine was silent at sample %d" % i)
+        elif not isinstance(tone, int) or not 0 <= tone < 4:
+            return "an audible sample had no identified tone", None
+        elif not (tone / 4 - LATE_PHASE_SLACK <= phase <= (tone + 1) / 4 + LATE_PHASE_SLACK):
+            problems.append("engine tone and Lua phase disagreed at sample %d" % i)
+        levels.append(level)
+    if (audio["tail_db"] < LATE_SILENT_DB) != (one_shot or empty):
+        problems.append("the observed tail disagreed with the scan mode")
+    return None, {"problems": problems, "levels": levels}
+
+
+def late_reader_trials(out):
+    needed = {(mode, kind) for mode in LATE_MODES for kind in ("gap", "loaded")}
+    needed |= {("wrap", "empty"), ("one shot", "held")}
+    run, trials = out.get("run") or {}, out.get("trials") or []
+    if not run.get("commit") or not run.get("date") or not out.get("source_wav"):
+        return NOT_YET, "no run provenance or source WAV for the late reader trials"
+    measured, tokens = {}, set()
+    for trial in trials:
+        try:
+            key = trial["mode"], trial["kind"]
+            token = trial["token"]
+            if key not in needed or key in measured or token in tokens:
+                return NOT_YET, "unmatched or repeated late reader trial"
+            reason, result = late_reader_measure(trial)
+        except (KeyError, TypeError, ValueError, IndexError, OverflowError):
+            return NOT_YET, "missing or unreadable late reader evidence"
+        if reason:
+            return NOT_YET, "%s %s: %s" % (*key, reason)
+        measured[key] = result
+        tokens.add(token)
+    if set(measured) != needed:
+        return NOT_YET, "the two modes and all late reader controls are required"
+
+    proof = measured[("one shot", "held")]["problems"]
+    if (not any(p.startswith("engine tone and Lua phase") for p in proof)
+            or not any(p.startswith("the engine was still audible") for p in proof)):
+        return FAILED, "the deliberately held engine reader did not prove that wrong progress and missing exhaustion are detectable"
+    problems = ["%s %s: %s" % (*key, ", ".join(result["problems"])) for key, result in measured.items()
+                if key != ("one shot", "held") and result["problems"]]
+    for mode in LATE_MODES:
+        gap, control = (measured[(mode, kind)]["levels"] for kind in ("gap", "loaded"))
+        if max(abs(a - b) for a, b in zip(gap[:4], control[:4])) > LATE_MATCH_DB:
+            problems.append("%s: the gap reader differed from the loaded control by more than %.1f dB" % (mode, LATE_MATCH_DB))
+    if problems:
+        return FAILED, "; ".join(problems)
+    return PASSED, ("both readers started on their load's zero report at zero engine frames; the WAV's marked quarter tones "
+                    "followed Lua across 2 s; the one shot exhausted and wrap continued; empty and held controls proved the measure")
 
 
 def late_take(out):

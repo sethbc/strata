@@ -3511,8 +3511,7 @@ class LateStarts(unittest.TestCase):
         forced = [self.trial(status_at_start="zeroed", window="zero report"),
                   self.trial(mode="one shot", status_at_start="zeroed", window="zero report", ran_out=True)]
         verdict, what = judge.late_load_start({"trials": forced, "proof": proof, "scan_matches": True})
-        self.assertEqual(verdict, "PASSED", what)
-        self.assertEqual(judge.late_load_start({"trials": forced, "proof": proof, "scan_matches": False})[0], "FAILED")
+        self.assertEqual(verdict, "NOT YET", what)
         # anything sounding before the voice starts spoils the trial
         verdict, what = judge.late_load_start({"trials": [self.trial(before_db=-30.0)], "proof": proof})
         self.assertEqual(verdict, "FAILED")
@@ -3526,6 +3525,100 @@ class LateStarts(unittest.TestCase):
         verdict, what = judge.late_load_start({"trials": [self.trial(status_at_start="loaded")], "proof": proof})
         self.assertEqual(verdict, "NOT DONE")
         self.assertIn("not forced", what)
+
+    def observed_trial(self, mode, kind):
+        token = mode.replace(" ", "-") + "-" + kind
+        gap = kind == "gap"
+        empty = kind == "empty"
+        seconds = 0 if empty else 2
+        frames = seconds * 48000
+        engine_reader = 2025
+        phases = [0.125, 0.375, 0.625, 0.875, 1.175, 1.4]
+        times = [0.25, 0.75, 1.25, 1.75, 2.35, 2.8]
+        one_shot = mode == "one shot"
+        lua = {"token": token, "start": [10.01, 0 if gap or empty else seconds, 0, gap or empty, 4, 9, 3 if one_shot else 1]}
+        if gap:
+            lua.update(zero=[10.0, 43000], length=[10.11, 43002, 0.0])
+        elif not empty:
+            lua["length"] = [10.01, 43002, 0.0]
+        engine = {"token": token,
+                  "start": [70.0, 4, 0 if gap or empty else frames, engine_reader, 8, 2 if one_shot else 0, 1, 0, 100, 1]}
+        if kind == "held":
+            engine["held"] = [70.06, engine_reader]
+        marks = [3.0]
+        audio = {"wav": "late/" + token + ".wav", "before_db": -110.0,
+                 "tail_db": -110.0 if empty or one_shot and kind != "held" else -32.0}
+        lua["samples"], engine["samples"], audio["samples"] = [], [], []
+        for i, (time, phase) in enumerate(zip(times, phases), 1):
+            finished = one_shot and not empty and phase > 1
+            if not one_shot: phase %= 1
+            lua["samples"].append([i, lua.get("length", [10.01])[0] + time, 0 if empty else phase,
+                                   finished, seconds])
+            engine["samples"].append([i, 70.0 + time + (0.1 if gap else 0), frames, 48000, engine_reader])
+            marks.append(3.0 + time + (0.1 if gap else 0))
+            audible = not empty and (not finished or kind == "held")
+            audio["samples"].append([i, -32.0 if audible else -110.0,
+                                     (0 if kind == "held" else int(phase * 4)) if audible else None])
+        audio["marks_s"] = marks
+        return {"token": token, "mode": mode, "kind": kind, "lua": lua, "engine": engine, "audio": audio}
+
+    def observed_run(self):
+        return {"schema": 2, "run": {"commit": "a" * 40, "date": "2026-12-03 12:00"},
+                "source_wav": "late/late-reader-signal-test.wav", "trials": [self.observed_trial(mode, kind)
+                           for mode, kind in (("wrap", "gap"), ("one shot", "gap"), ("wrap", "loaded"),
+                                              ("one shot", "loaded"), ("one shot", "held"), ("wrap", "empty"))]}
+
+    def test_1379_requires_measured_phase_end_and_a_broken_control(self):
+        out = self.observed_run()
+        verdict, what = judge.late_load_start(out)
+        self.assertEqual(verdict, "PASSED", what)
+        out["trials"][1]["audio"]["samples"][4] = [5, -30.0, 0]
+        self.assertEqual(judge.late_load_start(out)[0], "FAILED")
+        out = self.observed_run()
+        out["trials"][0]["audio"]["samples"][1][2] = 3
+        self.assertEqual(judge.late_load_start(out)[0], "FAILED")
+        out = self.observed_run()
+        out["trials"][4]["audio"] = out["trials"][3]["audio"].copy()
+        out["trials"][4]["audio"]["wav"] = "late/one-shot-held.wav"
+        self.assertEqual(judge.late_load_start(out)[0], "FAILED")
+
+    def test_1379_rejects_nominal_or_unmatched_start_and_missing_data(self):
+        changes = (
+            lambda run: run["trials"][0]["engine"]["start"].__setitem__(2, 96000),
+            lambda run: run["trials"][0]["lua"]["zero"].__setitem__(1, 34000),
+            lambda run: run["trials"][0]["engine"]["samples"][1].__setitem__(4, 123),
+            lambda run: run["trials"][0]["audio"]["marks_s"].__setitem__(1, 3.8),
+            lambda run: run["trials"][0]["audio"].__setitem__("tail_db", float("nan")),
+            lambda run: run["trials"][1]["lua"]["samples"].pop(),
+            lambda run: run["trials"][3]["engine"]["start"].__setitem__(5, 0),
+            lambda run: run["trials"][4]["engine"].pop("held"),
+            lambda run: run["trials"].pop(),
+            lambda run: run["run"].pop("commit"),
+        )
+        for change in changes:
+            out = self.observed_run()
+            change(out)
+            self.assertEqual(judge.late_load_start(out)[0], "NOT YET")
+
+    def test_the_wav_uses_independent_markers_to_find_tones_and_silence(self):
+        import late
+        import math
+        from array import array
+
+        rate = 48000
+        marks = [1, 1.35, 1.85, 2.35, 2.85, 3.45, 3.9]
+        left, right = (array("f", [0.0]) * rate * 5 for _ in range(2))
+        for time in marks:
+            right[round(time * rate)] = 0.8
+        for time, hz in zip(marks[1:], (400, 700, 1100, 1500)):
+            start = round(time * rate)
+            length = rate // 10
+            left[start:start + length] = array("f", (0.08 * math.sin(math.tau * hz * i / rate) for i in range(length)))
+        audio = late.wave_rows(rate, [left, right], "late/test.wav")
+        self.assertEqual([r[2] for r in audio["samples"]], [0, 1, 2, 3, None, None])
+        self.assertLess(audio["tail_db"], judge.LATE_SILENT_DB)
+        right[round(marks[3] * rate)] = 0
+        self.assertFalse(late.wave_rows(rate, [left, right], "late/test.wav")["samples"])
 
     def test_the_trials_run_with_the_tour_and_the_patterns_stopped_then_put_back(self):
         sent = []
