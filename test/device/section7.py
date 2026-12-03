@@ -266,12 +266,17 @@ def cm3(rig):
     # 7.3
     rig.listen(SECTION)
     rig.report(MAX_GRAINS + "rig.status()", "status")
+    # Read every control before switching. Physical seconds differ with the
+    # spec; its raw maximum is always 1 on the control that actually ran.
+    sizes = rig.device.lua_value('(function() local t = {} for v = 1, %d do '
+                                 't[v] = params:get_raw("v" .. v .. "_grain_size") end '
+                                 'return table.concat(t, ",") end)()' % VOICES)
     reply = rig.device.lua(SWITCHES, wait=20, until="rig: switches done")
     switched = "rig: switches done" in reply
     time.sleep(3)
     out = measure(rig, "7.3", "max-size-switches", alone=True)
     out["switches_done"] = switched
-    out["grain_size"] = rig.device.lua_value('params:get("v7_grain_size")')
+    out["grain_size_raw"] = [float(value) for value in sizes.split(",")]
     finish(rig, "7.3", "max-size-switches", out, control)
     # 7.4
     signals = section3.make_signals(rig)
