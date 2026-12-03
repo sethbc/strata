@@ -4180,6 +4180,67 @@ end
                              cwd=os.path.join(HERE, "..", ".."), timeout=10)
         self.assertEqual(run.returncode, 0, run.stderr)
 
+    @unittest.skipUnless(shutil.which("lua"), "the drift control needs Lua")
+    def test_1536_the_late_step_stops_voice_drift_and_restores_its_controls(self):
+        import subprocess
+        from unittest.mock import Mock, patch
+        import section4
+
+        for locked in ("false", "true"):
+            with self.subTest(original_lock=locked):
+                rig = Mock()
+                rig.device.lua_value.side_effect = lambda expr: (
+                    locked if "locked" in expr else "0.8" if "master_density" in expr else "1")
+                rig.this_run.return_value = {"commit": "test", "date": "2026-12-03"}
+                rig.quiet.return_value = ([], [])
+                with patch.object(section4, "begin"), patch.object(section4, "end"), \
+                        patch.object(section4, "voice_plain"), patch.object(late, "probe_signal"), \
+                        patch.object(late, "load_trial", side_effect=KeyboardInterrupt):
+                    with self.assertRaises(KeyboardInterrupt):
+                        late.late_load_start(rig)
+                chunks = [call.args[0] for call in rig.report.call_args_list]
+                initial_values = ("params:set('master_density',0.8); params:set('scatter',1); "
+                                  "params:set('strata_lfo1',1); params:set('matrix_1',1)")
+                program = '''
+arg[0] = "test/late_drift_test.lua"
+package.path = "test/?.lua;" .. package.path
+local h = require("helpers")
+local context = h.load_strata()
+h.finish_startup(context)
+local rig = dofile("test/device/driver.lua")
+local S = rig.state()
+S.lib.engine_sync.set_locked(1, %s)
+%s
+params:set("v1_source", 9)
+params:set("v1_grain_pitch", 1)
+params:set("v1_buf_pos", 0.2)
+assert(S.voices[1].active)
+local function verify()
+  %s
+  for i = 1, 20 do drift_update() end
+  assert(params:get("v1_grain_pitch") == 1 and params:get("v1_buf_pos") == 0.2, "fixture voice drifted")
+  assert(params:get("strata_lfo1") == 0 and params:get("matrix_1") == 0 and params:get("scatter") == 0,
+    "fixture modulation is enabled")
+  %s
+  assert(S.locked[1] == %s, "original voice lock was not restored")
+  assert(params:get("master_density") == 0.8 and params:get("strata_lfo1") == 1
+    and params:get("matrix_1") == 1 and params:get("scatter") == 1, "original modulation was not restored")
+end
+local ok, err = pcall(verify)
+h.remove_tree(h.data_root)
+assert(ok, err)
+''' % (locked, initial_values, chunks[0], "\n".join(chunks[1:]), locked)
+                run = subprocess.run(["lua", "-"], cwd=os.path.join(HERE, "..", ".."), input=program,
+                                     text=True, capture_output=True, timeout=25, env=screens.lua_environment())
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                events = [call for call in rig.mock_calls if call[0] in ("report", "save_json")]
+                self.assertEqual(events[0][0], "save_json", "the receipt must precede the first control change")
+                section, name, receipt = events[0].args
+                self.assertEqual((section, name), ("late", "late-control-originals"))
+                self.assertEqual(receipt["locked"], locked == "true")
+                self.assertEqual(receipt["parameters"]["master_density"], 0.8)
+                self.assertEqual(set(receipt["parameters"]), set(late.PROBE_CONTROLS))
+
     """#1379 and #1382 (late.py): a voice started on a loading slot, and a take the engine starts late."""
 
     def trial(self, **change):
