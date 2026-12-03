@@ -5411,10 +5411,10 @@ class Section16(unittest.TestCase):
                 self.now += seconds
 
         class Rig:
-            def __init__(self, leaks):
+            def __init__(self, leaks, missed):
                 self.device, self.clock = self, Clock()
                 self.state = dict(section16.STAGE_BASELINE, playing=0)
-                self.leaks, self.marks, self.commands = leaks, [], []
+                self.leaks, self.missed, self.marks, self.commands = leaks, missed, [], []
 
             def record_start(self, duration, name):
                 self.sample_zero = self.clock.now + 1.35  # recorder starts late
@@ -5446,7 +5446,10 @@ class Section16(unittest.TestCase):
                     if ".not" in code:
                         value = 1 - value
                 else:
-                    value = self.state[code.split("get(\\")[1].split(",")[0]]
+                    key = code.split("get(\\")[1].split(",")[0]
+                    value = self.state[key]
+                    if self.commands and self.commands[-1][1:] == self.missed and self.missed[0] == key:
+                        return ""
                 self.clock.sleep(0.04)
                 return until + str(value) + "\n"
 
@@ -5469,19 +5472,24 @@ class Section16(unittest.TestCase):
                     signal[round(t * rate)] += amp
                 return rate, signal, {"channels": [{"clicks": wm.clicks(signal, rate)} for _ in range(2)]}
 
-        def collect(kind, leaks=False):
-            rig = Rig(leaks)
+        def collect(kind, leaks=False, missed=None):
+            rig = Rig(leaks, missed)
             with patch.object(section16, "time", rig.clock), patch.object(section16, "finish", rig.finish):
-                take = section16.frozen_events(rig, "fixture", kind)
-            self.assertTrue(section16.stage_spans(take["clock"], kind), take["clock"])
-            return section16.stage_change(take["figures"][-2:])
+                return section16.frozen_events(rig, "fixture", kind)
 
-        control = collect("shimmer_control")
+        live = collect("shimmer_control")
+        control = section16.stage_change(live["figures"])
         self.assertGreater(control["band_db"], judge.SAME_BAND_DB)
-        for leaks, expected in [(False, judge.PASSED), (True, judge.FAILED)]:
-            change = collect("damp", leaks)
+        for leaks, missed, expected in [(False, None, judge.PASSED), (True, None, judge.FAILED),
+                                         (False, ("frozen", 0), judge.NOT_YET), (True, ("frozen", 0), judge.FAILED)]:
+            taken = collect("damp", leaks, missed)
+            change = section16.stage_change(taken["figures"][-2:])
             out = self.moves(shimmer={"frozen_change": change, "control_change": control})
-            self.assertEqual(judge.reverb_moves(out)[0], expected, change)
+            out["stage_clocks"].update(damp=taken["clock"], shimmer_control=live["clock"])
+            verdict, what = judge.reverb_moves(out)
+            self.assertEqual(verdict, expected, (change, what))
+        taken = collect("damp", missed=("damp", 0.9))
+        self.assertEqual([bool(f) for f in taken["figures"]], [True, False, True, True, True])
 
     def test_stage_windows_use_recorded_clock_and_completed_commands(self):
         # host zero maps to WAV time -1.00 to -1.20 s. A level fall
@@ -5489,24 +5497,29 @@ class Section16(unittest.TestCase):
         clock = self.stage_clock("damp")
         clock["opening"] = [[1, 2], [2, 2.20]]
         clock["closing"] = [[30, 31], [31, 31.20]]
-        spans = section16.stage_spans(clock, "damp")
+        spans, complete = section16.stage_windows(clock, "damp")
+        self.assertTrue(complete)
         self.assertEqual(len(spans), 5)
         for i, (start, end) in enumerate(spans):
             self.assertAlmostEqual(start, clock["events"][i + 1][2][1] - 1 + .7)
             self.assertAlmostEqual(end, clock["events"][i + 2][2][0] - 1.2 - .3)
         for key in ("opening", "closing"):
-            self.assertIsNone(section16.stage_spans(dict(clock, **{key: None}), "damp"))
+            self.assertFalse(any(section16.stage_windows(dict(clock, **{key: None}), "damp")[0]))
         invalid = self.stage_clock("damp")
         invalid["events"][2][1] = .1  # the server had not applied dark yet
-        self.assertIsNone(section16.stage_spans(invalid, "damp"))
-        self.assertIsNone(section16.stage_spans(dict(clock, duration_s=22), "damp"))
-        self.assertIsNone(section16.stage_spans(dict(clock, closing=[[30, 31], [32, 32.1]]), "damp"))
+        spans, complete = section16.stage_windows(invalid, "damp")
+        self.assertFalse(complete)
+        self.assertEqual([bool(w) for w in spans], [True, False, True, True, True])
+        self.assertFalse(any(section16.stage_windows(dict(clock, duration_s=22), "damp")[0]))
+        self.assertFalse(any(section16.stage_windows(dict(clock, closing=[[30, 31], [32, 32.1]]), "damp")[0]))
         invalid = self.stage_clock("shimmer_control")
         invalid["baseline"]["frozen"] = 1
-        self.assertIsNone(section16.stage_spans(invalid, "shimmer_control"))
+        self.assertFalse(any(section16.stage_windows(invalid, "shimmer_control")[0]))
         invalid = self.stage_clock("damp")
         invalid["events"][-2][2][1] = invalid["events"][-1][2][0] - 2.5
-        self.assertIsNone(section16.stage_spans(invalid, "damp"))
+        spans, complete = section16.stage_windows(invalid, "damp")
+        self.assertTrue(complete)
+        self.assertEqual([bool(w) for w in spans], [True, True, True, True, False])
 
     @staticmethod
     def stage_clock(kind):
@@ -5531,6 +5544,21 @@ class Section16(unittest.TestCase):
         out["size"]["released_after"] = {"seconds": 5, "peak_db": -30}
         del out["held"]
         self.assertEqual(judge.reverb_moves(out)[0], judge.FAILED)
+
+    def test_16_2_late_readback_cannot_hide_an_earlier_bad_stage(self):
+        for stage in ("0.9", "0.1", "back"):
+            out = self.moves()
+            out["stage_clocks"]["damp"]["events"][-1][1] = None
+            out["damp"]["tilt"][stage] = 0 if stage != "0.1" else -30
+            verdict, what = judge.reverb_moves(out)
+            self.assertEqual(verdict, judge.FAILED, (stage, what))
+            self.assertIn("damp", what)
+        out = self.moves()
+        del out["stage_clocks"]["damp"]["events"][-2:]
+        out["damp"]["tilt"]["0.9"] = 0
+        self.assertEqual(judge.reverb_moves(out)[0], judge.FAILED)
+        out["damp"]["tilt"]["0.9"] = -16
+        self.assertEqual(judge.reverb_moves(out)[0], judge.NOT_YET)
 
     def test_16_2_nothing_moves_a_frozen_tail_but_damp_and_the_release(self):
         verdict, what = judge.reverb_moves(self.moves())
