@@ -122,6 +122,20 @@ test("past a window's commands the rest wait in order for the next windows (#139
   assert_equal(gate.waiting(), 0, "nothing waits")
 end)
 
+test("continuous sends yield when the allowance refills before the flush wakes (X22 round 3)", function()
+  local context, S, gate = gate_state()
+  local settings = S.constants.ENGINE_GATE
+  settle_checks(context, S)
+  mid_window(context, S)
+  for _ = 1, settings.commands_per_window + 1 do engine.retrigger(0, 1) end
+  -- A late Lua resume leaves the last hit queued through two refills:
+  -- 80 tokens are available, 18 above the hit floor.
+  local window = settings.window_seconds
+  context.clock.run_for(2 * window, 3 * window)
+  assert_equal(gate.waiting(), 1, "the last hit still waits for the flush")
+  assert_equal(gate.continuous_room(), 0, "continuous sends yield to the queued hit")
+end)
+
 -- #1391's device run: sclang served 2200 to 2900 commands a second during
 -- the switches while the gate passed 100 a 20 ms window (5000 a second),
 -- so a long burst still filled its socket. The gate is a token bucket: a
@@ -1673,8 +1687,9 @@ test("the documented limit: 102-command steps at sixteenths, 300 BPM, nothing co
   local result = yield_run(context, S, nil, 102, YIELD.sixteenth_300, YIELD.seconds)
   local first, last = result.seconds[2].wait, result.seconds[#result.seconds].wait
   assert_true(last > first + 100, string.format("the wait grows: %.1f ms in second 2, %.1f ms in the last", first, last))
-  -- 0.8 a window over: about 20 ms more each second (about 200 ms after
-  -- 10 s from an empty queue; the re-review's 484 ms began behind a recall)
+  -- At 0.8 a window over, the wait grows about 20 ms each second. The
+  -- re-review measured 198 ms after 10 s of hits alone in both rounds.
+  -- Starting with a 0.5 s fade gave 484 ms in round 1 and 214 ms in round 2.
   assert_true(last > 150, string.format("the limit as documented (about 200 ms after 10 s): %.1f ms", last))
   cleanup()
 end)
