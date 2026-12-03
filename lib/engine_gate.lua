@@ -42,6 +42,9 @@ return function(S)
   -- the answer's fields: number * 2^(8 + buckets) + slots * 2^buckets + buckets
   local SLOT_SHIFT = 2 ^ NUM_BUCKETS
   local NUMBER_SHIFT = SLOT_SHIFT * 2 ^ NUM_BUFFERS
+  -- the check's mask argument: the ack's buckets below, Lua's running
+  -- voices above (bit NUM_BUCKETS + v - 1 for voice v, #1420)
+  local RUN_SHIFT = 2 ^ NUM_BUCKETS
   local ANSWER_POLL = "commandCheck"
   -- a command's arguments i..n, nils kept (no table.unpack in CI's LuaJIT)
   local function unpack(args, i, n)
@@ -286,10 +289,16 @@ return function(S)
     check.outstanding = {number = check.number, sent_at = util.time(), total = check.total,
       span_end = #buffer_span, one_shot_end = #one_shot_span, retries = retries, loads = loads}
     check.due = nil
-    -- number, ack, ack mask, the counts by bucket (the voices', global,
-    -- buffers'), each slot's loads: the engine's checkCommands reads them so
+    -- number, ack, ack mask with Lua's running voices above it (#1420: a
+    -- voice the engine runs otherwise differs), the counts by bucket (the
+    -- voices', global, buffers'), each slot's loads: the engine's
+    -- checkCommands reads them so
+    local running = 0
+    for v = 1, NUM_VOICES do
+      if S.voices[v].active then running = running + 2 ^ (v - 1) end
+    end
     local c = counts
-    engine.checkCommands(check.number, check.ack.number, check.ack.mask, c[1], c[2], c[3], c[4], c[5], c[6], c[7],
+    engine.checkCommands(check.number, check.ack.number, check.ack.mask + running * RUN_SHIFT, c[1], c[2], c[3], c[4], c[5], c[6], c[7],
       c[GLOBAL_BUCKET], c[BUFFER_BUCKET], loads[1], loads[2], loads[3], loads[4], loads[5], loads[6], loads[7], loads[8])
   end
 

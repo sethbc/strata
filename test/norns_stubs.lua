@@ -864,14 +864,15 @@ local function engine_argument_checks(spec, lookup_param, buffer_seconds)
     end,
     stopFastEnv = function(args) return range("route", args[1], 0, spec.num_env_routes - 1) end,
     -- #1391's check (lib/engine_gate.lua): a number 1..127, the answer it
-    -- acts on, a mask, then counts, every one a whole number at least 0
+    -- acts on, a mask (the ack's buckets, Lua's running voices above them,
+    -- #1420), then counts, every one a whole number at least 0
     checkCommands = function(args)
       for index, value in ipairs(args) do
         if not is_integer(value) or value < 0 then
           return "value " .. index .. " (" .. tostring(value) .. ") is not a whole number at least 0"
         end
       end
-      return range("number", args[1], 1, 127)
+      return range("number", args[1], 1, 127) or range("mask", args[3], 0, 2 ^ (2 * spec.num_voices + 2) - 1)
     end,
   }
   for command, check in pairs(checks) do
@@ -3728,11 +3729,17 @@ function stubs.install(options)
   -- loadBuffer commands count, and a check is answered on the commandCheck
   -- poll at once (context.engine_answers_checks; false: a test answers by
   -- hand). context.lose_engine_calls(n): the next n commands (never a
-  -- check) are lost at the socket, kept in context.lost_engine_calls
+  -- check) are lost at the socket, kept in context.lost_engine_calls.
+  -- #1420: whether each voice runs (running[voice], 0-based: a voiceOn
+  -- starts it, a voiceOff stops it), against Lua's running voices in the
+  -- check's mask (bits num_voices + 2 up); context.engine_voice_dies(voice)
+  -- has the engine forget a voice's synths, as a judged start does
   local command_spec = options.engine_spec
   local bucket_count = command_spec.num_voices + 2
-  local commands_area = { taken = {}, baseline = {}, loads = {}, last_number = nil, last_diff = nil }
+  local commands_area = { taken = {}, baseline = {}, loads = {}, last_number = nil, last_diff = nil, running = {} }
   for bucket = 0, bucket_count - 1 do commands_area.taken[bucket], commands_area.baseline[bucket] = 0, 0 end
+  for voice = 0, command_spec.num_voices - 1 do commands_area.running[voice] = false end
+  function context.engine_voice_dies(voice) commands_area.running[voice] = false end
   for slot = 0, command_spec.num_buffers - 1 do commands_area.loads[slot] = 0 end
   context.engine_commands_area = commands_area
   context.engine_answers_checks = true
@@ -3752,10 +3759,12 @@ function stubs.install(options)
     end
     commands_area.taken[bucket] = (commands_area.taken[bucket] + 1) % command_spec.command_count_modulus
     if name == "loadBuffer" then commands_area.loads[args[1]] = commands_area.loads[args[1]] + 1 end
+    if (name == "voiceOn" or name == "voiceOff") and bucket == voice then commands_area.running[voice] = name == "voiceOn" end
   end
   local function answer_check(args)
     local modulus = command_spec.command_count_modulus
-    local number, ack, ack_mask = args[1], args[2], args[3]
+    local number, ack = args[1], args[2]
+    local ack_mask, lua_runs = args[3] % 2 ^ bucket_count, math.floor(args[3] / 2 ^ bucket_count)
     local diff, differ, slots = {}, 0, 0
     for bucket = 0, bucket_count - 1 do diff[bucket] = (args[4 + bucket] - commands_area.taken[bucket]) % modulus end
     if commands_area.last_number ~= nil and ack == commands_area.last_number then
@@ -3764,7 +3773,9 @@ function stubs.install(options)
       end
     end
     for bucket = 0, bucket_count - 1 do
-      if diff[bucket] ~= commands_area.baseline[bucket] then differ = differ + 2 ^ bucket end
+      local runs_differ = bucket < command_spec.num_voices
+        and (math.floor(lua_runs / 2 ^ bucket) % 2 == 1) ~= commands_area.running[bucket]
+      if diff[bucket] ~= commands_area.baseline[bucket] or runs_differ then differ = differ + 2 ^ bucket end
     end
     for slot = 0, command_spec.num_buffers - 1 do
       local loads = args[4 + bucket_count + slot]
