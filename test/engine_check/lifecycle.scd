@@ -701,6 +701,29 @@ var checkNodeBookkeeping = { arg voice;
             and: { engine.areaState[\mix][\replacing][voice].not },
             "lifecycle: the next answered check confirms the same live stage and recovers the surviving ring writer (#1421)");
 
+        // The check following a lost end can arrive behind an older tree.
+        // All such checks owe just one newer query even when dozens arrive.
+        held = nil; trees = 0; holdTrees = true;
+        engine.askTree({});
+        h.waitFor({ held.notNil }, 1);
+        {
+            var slot = engine.noteRecord(voice, 1), note, original = held, queries = engine.treeState[\queries];
+            command.(\setNotePool, 1);
+            command.(\noteOn, voice, 1, 64.0, 330.0, 1.0, 0.8);
+            note = slot[\synth]; h.awaitSync;
+            ends.add(note.nodeID);
+            command.(\noteOff, voice, 1, 1);
+            h.waitFor({ droppedEnds.includes(note.nodeID) }, 1);
+            32.do({ luaCheck.value });
+            holdTrees = false; dispatcher.value(*original);
+            check.(h.waitFor({ slot[\cutting].isNil }, 0.75) and: { droppedEnds.includes(note.nodeID) }
+                and: { engine.treeState[\queries] == (queries + 1) },
+                "lifecycle: the final checks during an older query share one fresh tree that retires a newer note (#1510)");
+            ends.clear;
+            luaCheck.value;
+            command.(\setNotePool, notePool);
+        }.value;
+
         // A startup check asking after an outstanding query must wait for
         // its own snapshot even though both replies have the same address.
         held = nil; trees = 0; holdTrees = true;

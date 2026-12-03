@@ -391,7 +391,11 @@
         if (this.pastStop) { ^this };
         tree = this.treeState;
         if (tree[\watched].isEmpty and: { this.unjudgedStarts.isEmpty } and: { tree[\roles].isEmpty }) { ^this };
-        if (tree[\running].not and: { tree[\gathering].isNil }) { this.runTreeQuery([]) };
+        if (tree[\running]) {
+            tree[\checkDue] = true;
+        } {
+            if (tree[\gathering].isNil) { this.runTreeQuery([]) };
+        };
     }
 
     // What NodeWatcher does at a synth's /n_go, for one whose /n_go was
@@ -520,6 +524,7 @@
     runTreeQuery { arg waiters;
         var tree = this.treeState, id = UniqueID.next, query;
         tree[\running] = true;
+        tree[\checkDue] = false;
         tree[\queries] = tree[\queries] + 1;
         query = tree[\queries];
         tree[\before] = tree[\watched].reject({ arg synth;
@@ -568,7 +573,7 @@
         tree[\running] = false;
         if (this.pastStop.not) {
             case
-            { next.notEmpty } { this.runTreeQuery(next) }
+            { next.notEmpty or: { tree[\checkDue] } } { this.runTreeQuery(next) }
             { ids.notNil and: { this.unjudgedStarts.values.includes(query) or: { tree[\roles].notEmpty } } } { this.runTreeQuery([]) };
         };
         error !? { error.throw };
