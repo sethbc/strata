@@ -2830,8 +2830,13 @@ test("a load's snapshot files are created fresh, never reserved and truncated (#
     open = open or sc_method_body(file.text, "openLoadSnapshot")
   end
   assert_true(open ~= nil, "the engine defines openLoadSnapshot")
-  assert_true(not open:find('File%s*%([^)]*"w'), "openLoadSnapshot creates no file before SoundFile.openWrite opens it")
-  assert_true(open:find("File%.exists%(") ~= nil, "openLoadSnapshot refuses a name that exists (File.exists) instead of reserving it")
+  assert_true(not open:find("%f[%w_]File%s*%("), "openLoadSnapshot does not reserve a snapshot with File(...)")
+  for _, selector in ipairs({ "new", "open", "use" }) do
+    assert_true(not open:find("%f[%w_]File%s*%.%s*" .. selector .. "%s*%("),
+      "openLoadSnapshot does not reserve a snapshot with File." .. selector)
+  end
+  assert_true(open:find("File%.type%s*%(%s*path%s*%)%s*==%s*\\not_found%f[^%w_]") ~= nil,
+    "openLoadSnapshot creates only when the directory entry is absent")
   assert_true(open:find("SoundFile%.openWrite%(") ~= nil, "openLoadSnapshot opens its files with SoundFile.openWrite")
 end)
 

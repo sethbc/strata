@@ -38,7 +38,8 @@
         bufferSampleRates = Array.fill(numBuffers, { context.server.sampleRate });
         slotChanges = Array.fill(numBuffers, 0);
         bufferLoads = Array.fill(numBuffers, 0);
-        areaState[\buffers][\snapshots] = Set.new;
+        // Each snapshot's name maps to the paths it successfully created.
+        areaState[\buffers][\snapshots] = Dictionary.new;
         areaState[\buffers][\unremovedSnapshots] = Set.new;
         // a memory snapshot's name -> the bytes it holds of the memory
         // folder's room (#1404: memoryScratchClaim), until its files are gone
@@ -151,7 +152,7 @@
     // files gone, removes nothing more and reports nothing past the stop
     freeBuffers {
         this.retryLoadSnapshotCleanup;
-        areaState[\buffers][\snapshots].asArray.do({ arg key; this.areaCall(\removeLoadSnapshot, key) });
+        areaState[\buffers][\snapshots].keys.do({ arg key; this.areaCall(\removeLoadSnapshot, key) });
         buffersL.do({ arg buffer; buffer.free });
         buffersR.do({ arg buffer; buffer.free });
         inputBus.free;
@@ -324,16 +325,15 @@
     // at 40 MB/s; an SD card writes slower). Created fresh, a snapshot
     // deleted within seconds is never written out at all
     openLoadSnapshot { arg index, load, channels, rate, interleaved = false, frames = 0;
-        var live = areaState[\buffers][\snapshots], key, paths, files, created, opened, stage, stagePath, dir, result;
+        var live = areaState[\buffers][\snapshots], key, paths, files, owned, opened, stage, stagePath, dir, result;
         var bytes = this.loadSnapshotBytes(frames, channels, interleaved);
         var open = { arg path, count;
             var file;
             if (opened) {
-                if (File.exists(path).not) {
-                    if (created.not) { created = true; live.add(key) };
+                if (File.type(path) == \not_found) {
                     file = SoundFile.openWrite(path, "WAV", "float", count, rate);
                 };
-                if (file.isNil) { opened = false };
+                if (file.isNil) { opened = false } { owned.add(path) };
             };
             file
         };
@@ -346,7 +346,8 @@
         while { result.isNil } {
             key = (dir ? scratchDir) +/+ "strata-load-%-%.%-%".format(thisProcess.pid, instanceTag, index, load);
             paths = this.loadSnapshotPaths(key, channels);
-            files = List.new(2); created = false; opened = true; stage = nil; stagePath = nil;
+            files = List.new(2); owned = List.new(3); opened = true; stage = nil; stagePath = nil;
+            live[key] = owned;
             if (dir.notNil) { areaState[\buffers][\snapshotBytes][key] = bytes };
             try {
                 if (dir.isNil) { File.mkdir(scratchDir) };
@@ -363,9 +364,7 @@
                 files.do({ arg file; try { file.close } });
                 stage !? { try { stage.close } };
                 if (dir.notNil) { this.memoryScratchShort(bytes) };
-                if (created) { this.removeLoadSnapshot(key) } {
-                    areaState[\buffers][\snapshotBytes].removeAt(key) !? { arg held; this.memoryScratchRelease(held) };
-                };
+                this.removeLoadSnapshot(key);
                 result = if (dir.isNil) { false };
                 dir = nil;
             };
@@ -402,19 +401,20 @@
         areaState[\buffers][\unremovedSnapshots].asArray.do({ arg old; this.areaCall(\removeLoadSnapshot, old) });
     }
 
-    // path: a snapshot's name. Every file it may have is deleted (one
-    // already gone counts), and the name stays accounted for until all are
+    // A partial open owns only its successful files. Retry only the files
+    // still present after cleanup, even after another call at teardown.
     removeLoadSnapshot { arg path;
-        var retry = areaState[\buffers][\unremovedSnapshots];
-        var gone = (this.loadSnapshotPaths(path, 2) ++ [this.loadSnapshotStagePath(path)]).collect({ arg file;
+        var live = areaState[\buffers][\snapshots], retry = areaState[\buffers][\unremovedSnapshots];
+        var remaining = (live[path] ? []).reject({ arg file;
             try { File.delete(file) or: { File.type(file) == \not_found } } { false }
         });
-        if (gone.every(_ == true)) {
+        if (remaining.isEmpty) {
             retry.remove(path);
-            areaState[\buffers][\snapshots].remove(path);
+            live.removeAt(path);
             // its bytes of the memory folder's room are free again (#1404)
             areaState[\buffers][\snapshotBytes].removeAt(path) !? { arg held; this.memoryScratchRelease(held) };
         } {
+            live[path] = remaining;
             retry.add(path);
         };
         this.scheduleDeferredLoads;

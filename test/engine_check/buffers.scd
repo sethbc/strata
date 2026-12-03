@@ -300,6 +300,41 @@ var checkLoadStagingFailure = {
         and: { bufferSample.(engine.buffersL[slot], 100) == left } and: { bufferSample.(engine.buffersR[slot], 100) == right },
         "buffers: an unavailable staging directory reports one unchanged failure and preserves the slot");
 };
+// A snapshot owns only the files its load created. Ordinary files with
+// the next load's name must keep their contents even if an earlier
+// channel opened successfully, or a mono load never needed that name.
+var checkOccupiedSnapshotNames = {
+    var slot = 2, marker = "previous file", frames = engine.bufferFrames[slot];
+    withoutMemoryScratch.(engine, {
+        [["L", stereoPath], ["R", stereoPath], ["LR", stereoPath], ["R", monoPath]].do({ arg pair;
+            var load = engine.bufferLoads[slot] + 1, before = loadFailures.value.size;
+            var prefix = engine.scratchDir +/+ "strata-load-%-%.%-%-".format(thisProcess.pid, engine.instanceTag, slot, load);
+            var occupied = prefix ++ pair[0] ++ ".part", files = ["L", "R", "LR"].collect({ arg side; prefix ++ side ++ ".part" });
+            var rejected = pair[1] == stereoPath, stateBefore = bufferStateValues.value.size, outcome;
+            File.use(occupied, "w", { arg f; f.write(marker) });
+            protect {
+                command.(\loadBuffer, slot, pair[1], 0);
+                outcome = if (rejected) {
+                    waitFor.({ loadFailures.value.drop(before) == [(load * 2 * engine.numBuffers) + slot] })
+                        and: { engine.bufferFrames[slot] == frames }
+                } {
+                    // The receipt names this load and 4410 frames at 44.1 kHz.
+                    var expected = (((load % engine.bufferStateLoads) * (engine.numBuffers + 1)) + slot) * engine.bufferStateStride + 0.10;
+                    h.awaitLoad(slot);
+                    waitFor.({
+                        var reports = bufferStateValues.value.drop(stateBefore);
+                        reports.notEmpty and: { (Signal.newFrom(reports) - expected).abs.minItem < 0.004 }
+                    }) and: { engine.bufferFrames[slot] == 4410 } and: { loadFailures.value.size == before }
+                };
+                check.(outcome and: { File.type(occupied) == \regular } and: { File.readAllString(occupied) == marker }
+                    and: { files.reject({ arg path; path == occupied }).every({ arg path; File.type(path) == \not_found }) }
+                    and: { engine.areaState[\buffers][\snapshots].isEmpty },
+                    "buffers: an occupied % file survives a % load with its receipt and no owned files left (#1405)"
+                        .format(pair[0], if (rejected) { "rejected stereo" } { "successful mono" }));
+            } { File.delete(occupied) };
+        });
+    });
+};
 // Integer series at zero and one frame: never select a nonexistent
 // channel or lose the lone frame at a waveform bin boundary.
 var checkPackedLoadEdges = {
@@ -320,7 +355,7 @@ var checkLoadSnapshotBudget = {
     // source, interleaved in one stereo float file the command wrote (its
     // first pair is theirs); its two mono files, split from it after the
     // command, are still headers alone
-    live.do({ arg name;
+    live.keysDo({ arg name;
         var stage = other.loadSnapshotStagePath(name), info = SoundFile.openRead(stage), first = Signal.newClear(2);
         bytes = bytes + File.fileSize(stage);
         info !? { info.readData(first); info.close; seen.add([info.numFrames, info.numChannels, info.sampleFormat, first[0], first[1]]) };
@@ -403,7 +438,7 @@ var checkLoadSnapshotCleanup = { arg freeAtEnd;
         if (denied) {
             // (#1388: the stereo source's two mono files and its stage, under the one name)
             check.(files.size == 3 and: { live.size == 1 }
-                and: { files.asSet == (other.loadSnapshotPaths(live.asArray[0], 2) ++ [other.loadSnapshotStagePath(live.asArray[0])]).asSet },
+                and: { files.asSet == (other.loadSnapshotPaths(live.keys.asArray[0], 2) ++ [other.loadSnapshotStagePath(live.keys.asArray[0])]).asSet },
                 "buffers: a snapshot the directory will not unlink stays accounted for after successful server reads");
         } {
             h.notMeasured("buffers: a snapshot the directory will not unlink stays accounted for after successful server reads: a directory without write permission still unlinks here, as root");
@@ -638,7 +673,7 @@ var checkVanishedFileLoad = { arg stereoPath, monoPath;
     before = loadFailures.value.size;
     command.(\loadBuffer, 2, stereoPath, 0);
     expected = ((engine.bufferLoads[2] * 2) + 1) * engine.numBuffers + 2;
-    engine.areaState[\buffers][\snapshots].do({ arg key; File.delete(engine.loadSnapshotStagePath(key)) });
+    engine.areaState[\buffers][\snapshots].keysDo({ arg key; File.delete(engine.loadSnapshotStagePath(key)) });
     // (zeroed after the lengthened fade wait, 0.5 s here)
     check.(waitFor.({ loadFailures.value.size > before }) and: { waitFor.({ bufferSample.(engine.buffersL[2], 100) == 0 }) }
         and: { h.awaitSync; loadFailures.value.drop(before) == [expected] } and: { engine.bufferFrames[2] == 0 }
@@ -825,6 +860,7 @@ var checkBufferFades = { arg stereoPath, monoPath, longPath;
     // Inside the wait (lengthened so the check can look): faded at once, zeroed or overwritten after
     checkReplacedFileLoad.value;
     checkLoadStagingFailure.value;
+    checkOccupiedSnapshotNames.value;
     checkPackedLoadEdges.value;
     checkLoadSnapshotBudget.value;
     checkDeferredLoadFailure.value;
