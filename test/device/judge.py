@@ -1567,7 +1567,7 @@ def freeze_hold(out):
         problems.append("the measure is blind: the unfrozen control did not follow the retune")
     buffer = out["buffer"]
     pending = []
-    if not all(audible_windows(buffer.get(key)) for key in ("frozen_db", "control_db")):
+    if not all(audible_windows(buffer.get(key)) for key in ("frozen_fft_db", "control_fft_db")):
         pending.append("the buffer hold and control each need four audible 1 s windows")
     frozen, control = buffer.get("frozen_ratio"), buffer.get("control_ratio")
     if frozen is not None and control is not None:
@@ -1602,8 +1602,8 @@ def freeze_hold(out):
     else:
         mode, only = spectral.get("mode"), spectral["only_spectral"]
         scanned = [trial for trial in spectral.get("trials", []) if trial.get("scanned", True)]
-        windows = [trial.get("window_db") for trial in scanned]
-        windows.extend([spectral.get("hold_db"), (spectral.get("unscanned") or {}).get("window_db")])
+        windows = [trial.get("fft_window_db") for trial in scanned]
+        windows.extend([spectral.get("hold_fft_db"), (spectral.get("unscanned") or {}).get("fft_window_db")])
         if len(scanned) < SPECTRAL_TRIALS or not all(audible_windows(levels) for levels in windows):
             pending.append("the three spectral sweeps, the hold control and the unscanned hold each need four audible 1 s windows")
         if mode != "spectral":
@@ -2013,7 +2013,8 @@ BYPASS_BACK_DB = 6.0  # a lifted bypass brings its return back within this of it
 def measurable_tail(tail):
     if not tail or any(tail.get(key) is None for key in ("seconds", "rms_db", "ringing_db")):
         return False
-    return tail["seconds"] >= FDN_TAIL_S and tail["rms_db"] >= wavmeasure.MEASURABLE_DB
+    return (tail["seconds"] >= FDN_TAIL_S and tail["rms_db"] >= wavmeasure.MEASURABLE_DB
+            and wavmeasure.tail_frames_audible(tail.get("frame_db") or []))
 
 
 def filter_sends(out):
