@@ -11,8 +11,8 @@ local load_strata, local_value, finish_startup = h.load_strata, h.local_value, h
 -- A load at the gate's own window, its checks answered by hand (answer)
 -- unless answers is true (the stub engine answers each at once, as the
 -- engine would)
-local function gate_state(answers)
-  local context = load_strata({paced_engine = true}); finish_startup(context)
+local function gate_state(answers, before_init)
+  local context = load_strata({paced_engine = true, before_init = before_init}); finish_startup(context)
   context.clock.run_for(1)  -- the start's commands out
   context.engine_answers_checks = answers == true
   local S = local_value("S")
@@ -217,8 +217,8 @@ end)
 
 -- Seven already running synth voices, with their settings accepted by an
 -- actual stub-engine command check and a prepared buffer source.
-local function switch_hit_fixture()
-  local context, S, gate = gate_state(true)
+local function switch_hit_fixture(before_init)
+  local context, S, gate = gate_state(true, before_init)
   S.drift_metro:stop()
   local synth = S.constants.SOURCE_SYNTH
   for voice = 1, S.constants.NUM_VOICES do
@@ -275,6 +275,33 @@ test("a real seven-voice source switch leaves one step hit within four refills (
   context.clock.run_for(1.5)
   assert_equal(gate.repairs(), 0)
   assert_equal(#context.lost_engine_calls, 0)
+end)
+
+test("a custom voice sync named bend keeps its wire send (#1527)", function()
+  local context, S, gate = switch_hit_fixture(function()
+    local S = local_value("S")
+    local record
+    record = {
+      name = "bend",
+      count = 1,
+      add = function(voice)
+        S.lib.params_setup.add_voice_param(voice, record, "bend_probe", {
+          type = "control", name = "probe", controlspec = controlspec.new(0, 1, "lin", 0.01, 0.8),
+        })
+      end,
+      sync = function(voice)
+        engine.setGrainParam(voice - 1, "grainProb", 1.0)
+      end,
+    }
+    S.register_voice_params(record)
+  end)
+  local synth = S.constants.SOURCE_SYNTH
+  assert_true(gate.source_confirmed(1, synth - 1))
+  params:set("v1_source", synth + 1)
+  context.clock.run_for(0.2)
+  local writes = grain_writes(context, 1, "grainProb")
+  assert_equal(#writes, 1, "the registered record still sends its exact value")
+  assert_equal(writes[1], 1)
 end)
 
 test("a switch whose prior source is unconfirmed keeps the full sync (#1527)", function()

@@ -879,9 +879,11 @@ return function(S)
   -- again. An ordinary source sync can reuse confirmed inherited values
   -- in these built-in parts. The registered hooks and the modulated sends
   -- still run. A start sends the full state in its own order (M.start_voice).
+  -- These names belong to registered built-in records. The generated
+  -- bend part has no registered name, so its sends stay unconditional.
   local source_sync_parts = {
     synth = true, grain = true, grain_controls = true, variation = true,
-    notes = true, scan = true, loops = true, arp = true, crossmod = true, bend = true,
+    notes = true, scan = true, loops = true, arp = true, crossmod = true,
   }
 
   function sync_voice_values_to_engine(voice_idx, reason, inherit)
