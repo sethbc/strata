@@ -289,7 +289,8 @@
         ^[Platform.defaultTempDir, this.memoryScratchFolder].any({ arg dir;
             temp = dir !? { try { File.realpath(dir) } } !? { arg real; real.withTrailingSlash };
             temp.notNil and: { path.beginsWith(temp) } and: {
-                "^strata-buf[0-9]+-[0-9]+-(onsets[0-9]+|[0-9]+(-[0-9A-Fa-f]{32})?)-[LR]\\.wav(/|$)".matchRegexp(path.drop(temp.size))
+                // (the pid since #1404's review; names before it had none)
+                "^strata-buf[0-9]+-([0-9]+-)?[0-9]+-(onsets[0-9]+|[0-9]+(-[0-9A-Fa-f]{32})?)-[LR]\\.wav(/|$)".matchRegexp(path.drop(temp.size))
             }
         })
     }
@@ -726,7 +727,8 @@
                     if (try { File.exists(path) } { true }) { unreadable.add(path) };
                     nil
                 };
-                if (modified.notNil and: { modified < oldest } and: { this.wavPartIsClaimed(path).not }) { File.delete(path) };
+                if (modified.notNil and: { modified < oldest } and: { this.wavPartIsClaimed(path).not }
+                    and: { this.staleFileOwnerLives(path).not }) { File.delete(path) };
             });
         });
         unreadable.do({ arg path;
@@ -734,6 +736,25 @@
             if (postStaleFileLine.notNil) { postStaleFileLine.value(line) } { line.postln };
         });
         ^unreadable.asArray
+    }
+
+    // Whether the file is another engine's that still runs (#1404's
+    // review): a snapshot, a room file or a temporary float file names its
+    // engine's pid (strata-load-<pid>-, strata-room-<pid>-, strata-buf<n>-
+    // <pid>-), and /proc/<pid> exists while that process does (a file
+    // test, no shell). Two engines of one user (two worktrees' engine
+    // checks) share the memory folder, and a 300 s save or load outlives
+    // stalePartAge. This engine's own pid answers false (its old files are
+    // the sweep's, as before); a dead engine's pid that a later process
+    // took keeps its files until that process ends; without /proc (macOS)
+    // every pid reads as gone. A name of another shape answers false
+    staleFileOwnerLives { arg path;
+        var name = path.basename, parts = name.split($-), pid;
+        if (name.beginsWith("strata-load-") or: { name.beginsWith("strata-room-") }
+            or: { "^strata-buf[0-9]+-".matchRegexp(name) }) { pid = parts[2] };
+        if (pid.isNil or: { pid.isEmpty } or: { pid.every(_.isDecDigit).not } or: { pid.size > 9 }) { ^false };
+        if (pid.asInteger == thisProcess.pid) { ^false };
+        ^try { File.exists("/proc/" ++ pid) } { false }
     }
 
     // An OS carrier may have been suspended longer than stalePartAge.
@@ -832,7 +853,9 @@
         tempBytes = this.tempFloatBytes(frames);
         tempDir = this.memoryScratchClaim(tempBytes);
         tempPaths = ["L", "R"].collect({ arg side;
-            (tempDir ? Platform.defaultTempDir) +/+ "strata-buf%-%-%.wav".format(index + 1, token, side)
+            // the pid as a snapshot has it: every engine of the user shares
+            // the memory folder, and its stale sweep spares a live pid's files
+            (tempDir ? Platform.defaultTempDir) +/+ "strata-buf%-%-%-%.wav".format(index + 1, thisProcess.pid, token, side)
         });
         partPath = path ++ "." ++ token ++ ".part";
         sent = try {

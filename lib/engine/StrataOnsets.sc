@@ -100,7 +100,9 @@
         tempBytes = this.tempFloatBytes(frames);
         tempDir = this.memoryScratchClaim(tempBytes);
         tempPaths = ["L", "R"].collect({ arg side;
-            (tempDir ? Platform.defaultTempDir) +/+ "strata-buf%-%-onsets%-%.wav".format(index + 1, instanceTag, count, side)
+            // the pid too: instanceTag repeats between sclangs, and every
+            // engine of the user shares the memory folder (#1404's review)
+            (tempDir ? Platform.defaultTempDir) +/+ "strata-buf%-%-%-onsets%-%.wav".format(index + 1, thisProcess.pid, instanceTag, count, side)
         });
         if (tempDir.isNil) { tempBytes = 0 };
         buffersL[index].write(tempPaths[0], "wav", "float", frames, 0);
