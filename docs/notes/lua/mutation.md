@@ -151,7 +151,7 @@ One randomize for every page and one undo for the whole script, for `UNDO_SECOND
 
 ## Drift and the other systems
 
-- **Drift**: mutations run alongside `drift_update()` (the per-voice drift, not the global LFOs). It gives each active, unlocked voice a subtle mean-reverting grain pitch drift:
+- **Drift**: mutations run alongside `drift_update()` (the per-voice drift, not the global LFOs). Its writes run inside `S.lib.engine_sync.deferrable` (X22 fix round 2: a continuous source, up to 140 sends a second with seven buffer voices), so with the budget's window or the engine gate full they wait in the budget, the newest winning. It gives each active, unlocked voice a subtle mean-reverting grain pitch drift:
   - `mean_reverting_step(current, base, DRIFT_PITCH_STEP, DRIFT_PITCH_REVERSION)` = `current + ((math.random() - 0.5) * step - (current - base) * reversion)`;
   - step 0.004, reversion 0.01 per 100 ms tick; one `math.random()` per call.
   - `base` (`S.grain_pitch_base[i]`) is the last grain pitch set by anything other than the drift (user, mutation, scene). The param action tracks it through the `S.drift_writing` flag, which the drift sets around each write in `set_drifted_param` (an `xpcall` with `with_traceback`: an error in the param action clears the flag and is raised again with its traceback).

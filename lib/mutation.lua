@@ -514,7 +514,8 @@ return function(S)
     if not set then error(set_error, 0) end
   end
 
-  function drift_update()
+  -- The drift's writes for one tick (drift_update runs them deferrable)
+  local function drift_voices()
     -- Slow grain pitch drift for active, unlocked voices: a small random
     -- step plus a pull back toward the last user/scene/mutation-set pitch, so
     -- the walk stays a subtle detune instead of wandering to the rails
@@ -534,6 +535,13 @@ return function(S)
         end
       end
     end
+  end
+
+  function drift_update()
+    -- a continuous source (X22, fix round 2: up to 140 sends a second):
+    -- its writes wait in the send budget when the window or the engine
+    -- gate has no room, the newest winning
+    S.lib.engine_sync.deferrable(drift_voices)
 
     -- The grids follow every param they show (the grain pitch drifts; the
     -- screen, the arc, MIDI maps and PARAMETERS set the rest): a grid is

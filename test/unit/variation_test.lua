@@ -436,6 +436,40 @@ test("a buffer voice's scaleNote is its file's key, and every sync sends rootNot
   assert_equal(last_grain(context, 0, "rootNote"), 60, "a synth voice")
 end)
 
+-- X22, fix round 2: scaleNote is a continuous send when the freq it
+-- follows is (a morph, a macro, a gesture, a transition: deferrable): it
+-- goes through the send budget, counted, and with the window full it waits
+-- there with the newest note, never straight to the gate (before: 22.5 a
+-- second under a morph, uncounted). A hand edit's still goes at once,
+-- counted
+test("scaleNote goes through the send budget: counted, and under deferrable writes it waits with the newest note when the window is full (X22 round 2)", function()
+  local context = load_strata()
+  finish_startup(context)
+  local S = local_value("S")
+  local sync = S.lib.engine_sync
+  assert_true(S.voices[1].active, "voice 1 runs")
+  -- a hand edit: at once, counted
+  local window = S.constants.ENGINE_BUDGET.window_seconds
+  context.clock.run_for(window - util.time() % window + window / 2)
+  local before = sync.budget_state().sent
+  context.clear_engine_calls()
+  params:set("v1_freq", 220)
+  assert_near(last_grain(context, 0, "scaleNote"), 57, 1e-9, "a hand edit's scaleNote at once")
+  assert_true(sync.budget_state().sent - before >= 2, "counted with the freq: " .. (sync.budget_state().sent - before))
+  -- the window full, deferrable writes: the freq and its scaleNote wait
+  context.clock.run_for(window)
+  sync.count_sends(S.constants.ENGINE_BUDGET.messages_per_window)
+  context.clear_engine_calls()
+  sync.deferrable(function() params:set("v1_freq", 440) end)
+  sync.deferrable(function() params:set("v1_freq", 880) end)
+  assert_equal(#sent_grain(context, 0, "scaleNote"), 0, "scaleNote waits in the budget")
+  assert_true(sync.budget_state().pending >= 2, "beside the freq: " .. sync.budget_state().pending)
+  context.clock.run_for(4 * window)
+  local notes = sent_grain(context, 0, "scaleNote")
+  assert_equal(#notes, 1, "sent once")
+  assert_near(notes[1], 81, 1e-9, "the newest: 880 Hz is note 81")
+end)
+
 test("scaleNote follows a freq change, a root change, a quantize change and a source change", function()
   local context = load_strata()
   finish_startup(context)
