@@ -29,11 +29,11 @@ var checkFilterCrossfade, checkEffectsGuard, checkEffectSendsReported, checkRout
 var checkDefaultBalance, checkEchoesWithoutReverb;
 var checkBypassFrees, checkBypassToggling, checkMixThroughZero, checkSetWhileBypassed;
 var allocLine, freeLine, lineMax, checkDelayLine, checkLiftStartsEmpty, checkLineAsDelayC;
-var checkReverbBypass, checkFdn, chainTail, delayNodes, floodFit, smallProbeKB, probeKB;
+var checkReverbBypass, checkFdn, chainTail, delayNodes;
 var checkFreshDefaults, checkFilterTypes, checkCutoffStep, checkFilterAsBefore, checkMasterSteady, checkLiftStartsSmoothly;
 var checkBypassFreeTiming, echoPeaks, checkPingPong, checkPingPongKept, checkLongDelay;
 var sentBy, setsControl, setsNoBus;
-var floodCount = 640;
+var pool = h.poolProbes({ engine.processGroup }, \strataCheckMemProbe);
 
 // The defs in xg, in node order, from the filter on (the chain at its
 // tail; the record area's tap group, which follows the master, left out)
@@ -44,44 +44,22 @@ chainTail = {
 // How many delay nodes the engine group holds
 delayNodes = { h.synthNames(context.xg).count({ arg name; name == \strataDelay }) };
 
-// The pool's free memory, as memory.scd measures it: a flood of small
-// graph probes (about 16 KB of controls each) in one bundle with /error -1;
-// the number created is the free memory to within one probe. A probe's size
-// is calibrated against four 256 KB DelayN probes (smallProbeKB). Two 256
-// KB DelayN probes are allocated before each flood and freed right after it
-// (in its bundle), so the replies that read it find room.
-SynthDef(\strataCheckEffectsPoolProbe, { arg out;
-    var padding = NamedControl.kr(\padding, 0 ! 240);
-    Out.kr(out, DC.kr(1) + (padding[0] * 0));
-}).add;
-floodFit = {
-    var bus = Bus.control(server, floodCount), ids = floodCount.collect({ server.nextNodeID }), values, count;
-    var reserveBus = Bus.control(server, 1), reserve = 2.collect({ server.nextNodeID });
-    bus.setAll(0);
-    server.sendBundle(nil, *reserve.collect({ arg id; ['/s_new', \strataCheckMemProbe, id, 1, engine.processGroup.nodeID,
-        \out, reserveBus.index] }));
-    h.awaitSync; 0.01.wait;
-    server.sendBundle(nil, *([['/error', -1]] ++ ids.collect({ arg id, index;
-        ['/s_new', \strataCheckEffectsPoolProbe, id, 1, engine.processGroup.nodeID, \out, bus.index + index]
-    }) ++ reserve.collect({ arg id; ['/n_free', id] })));
-    h.awaitSync; 0.05.wait;
-    values = readBus.(bus);
-    count = values.count({ arg value; value > 0.5 });
-    server.sendBundle(nil, ['/error', -1], *ids.collect({ arg id; ['/n_free', id] }));
-    h.awaitSync;
-    bus.free; reserveBus.free;
-    count
-};
-smallProbeKB = {
-    var bus = Bus.control(server, 4), without, with, probes;
-    without = floodFit.value;
-    probes = 4.collect({ arg index; Synth(\strataCheckMemProbe, [\out, bus.index + index], engine.processGroup, \addToTail) });
-    h.awaitSync; 0.05.wait;
-    with = floodFit.value;
-    probes.do(_.free); h.awaitSync; bus.free;
-    1028 / (without - with).max(1)
-};
-
+// Drop exactly the allocation packet. The server still answers its bus
+// read and every sync. The FDN comparison must reject that zero reading.
+{
+    var real = server.addr, dropped = false, failure;
+    server.addr = (addr: real.addr, port: real.port, hostname: real.hostname, socket: real.socket, isLocal: real.isLocal,
+        hasBundle: false, sendMsg: { arg self ... msg; real.sendMsg(*msg) },
+        sendBundle: { arg self, time ... msgs;
+            if ((msgs.first[0] == '/error') and: { msgs[1][0] == '/s_new' }) { dropped = true } { real.sendBundle(time, *msgs) } },
+        sendClumpedBundles: { arg self, time ... msgs; real.sendClumpedBundles(time, *msgs) },
+        sendRaw: { arg self, raw; real.sendRaw(raw) });
+    protect {
+        try { pool[\floodFit].value } { arg error; failure = error.errorString };
+    } { server.addr = real };
+    check.(dropped and: { failure.notNil } and: { failure.contains("missing receipt") },
+        "effects: a lost allocation flood cannot report a size for the FDN (#1498; %)".format(failure));
+}.value;
 // A check-only copy of 3.0's master filter (lib/Engine_Strata.sc at 3.1.0),
 // RHPF and all, against which checkFilterAsBefore holds today's (#305)
 SynthDef(\strataCheck30Filter, { arg in, out, freq=5000, res=0.5, filterType=0, mix=0;
@@ -1277,16 +1255,23 @@ checkFdn = {
         })
     };
     var poolKB = { arg defName;
-        var inBus = Bus.audio(server, 2), outBus = Bus.audio(server, 2), without, with, synth;
-        var rings = 2.collect({ Buffer.alloc(server, engine.shimmerRingFrames, 1) }), lines = engine.newReverbLines;
-        h.awaitSync;
-        without = floodFit.value;
-        synth = Synth(defName, [\in, inBus, \delayIn, inBus, \out, outBus, \shiftL, rings[0], \shiftR, rings[1],
-            \lineBuf, lines[0]], engine.processGroup, \addToTail);
-        h.awaitSync; 0.05.wait;
-        with = floodFit.value;
-        synth.free; h.awaitSync; inBus.free; outBus.free; (rings ++ lines).do(_.free);
-        (without - with) * probeKB
+        var inBus = Bus.audio(server, 2), outBus = Bus.audio(server, 2), group, rings, lines, size;
+        h.syncCommands("FDN memory comparison setup", {
+            group = Group.tail(engine.processGroup);
+            rings = 2.collect({ Buffer.alloc(server, engine.shimmerRingFrames, 1) });
+            lines = engine.newReverbLines;
+        });
+        protect {
+            size = pool[\sizeOf].value({
+                Synth(defName, [\in, inBus, \delayIn, inBus, \out, outBus, \shiftL, rings[0], \shiftR, rings[1],
+                    \lineBuf, lines[0]], group, \addToTail)
+            }, 1, 0.05);
+        } {
+            h.freeCheckedGroup(group, "FDN memory comparison group freed");
+            h.syncCommands("FDN memory comparison buffers freed", { (rings ++ lines).do(_.free) });
+            inBus.free; outBus.free;
+        };
+        size
     };
     var rt60 = rt60s.([\strataReverb, \strataReverbFDN]), freeverb = rt60[0], fdn = rt60[1];
     var freeverbKB = poolKB.(\strataReverb), fdnKB = poolKB.(\strataReverbFDN);
@@ -1295,7 +1280,7 @@ checkFdn = {
         "effects: the FDN's RT60 is within 30\\% of FreeVerb2's at size 0.8 (FDN % s, FreeVerb2 % s, ratio %; pool: FDN about % KB, FreeVerb2 about % KB)".format(
             fdn !? { arg value; value.round(0.01) }, freeverb !? { arg value; value.round(0.01) },
             (fdn.notNil and: { freeverb.notNil }).if({ (fdn / freeverb).round(0.001) }), fdnKB.round(1), freeverbKB.round(1)));
-    check.(fdnKB < 512, "effects: the FDN takes under 512 KB of the pool (about % KB)".format(fdnKB.round(1)));
+    check.((fdnKB > 0) and: { fdnKB < 512 }, "effects: the FDN takes under 512 KB of the pool (about % KB)".format(fdnKB.round(1)));
     // a high engine's reverb
     write = { arg path, text; File.use(path, "w", { arg file; file.write(text) }) };
     File.mkdir(root);
@@ -1383,7 +1368,7 @@ check.(h.grainDefs.every({ arg name;
 // amounts of the delay into the reverb, the default balance, the plain
 // sends and the echoes without the reverb, with no voice running
 checkFreshDefaults.value;
-probeKB = smallProbeKB.value;
+pool[\calibrate].value;
 [0, 0.5, 1].do({ arg k; checkPlainChain.(k) });
 checkDefaultBalance.value;
 checkPlainSends.value;
