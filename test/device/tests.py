@@ -4820,6 +4820,258 @@ def decaying(seconds, start_s, rt60_s, freq=300.0, amp=0.2):
     return out
 
 
+class Section12(unittest.TestCase):
+    def capture(self, seconds=16):
+        period = 1 / 24
+        times = [10 + i * period for i in range(75)]
+        return dict(
+            model="Raspberry Pi 4 Model B Rev 1.5",
+            tier="high",
+            seconds=seconds,
+            slot=8,
+            rate=48000,
+            frames=48000 * seconds,
+            loaded_seconds=seconds,
+            before=[6, 17],
+            after=[7, 17],
+            poll=(7 * 2) * 8 + 7,
+            began=105,
+            ended=106,
+            was_active=True,
+            prior_candidates=False,
+            candidates=3,
+            xruns=0,
+            reference_xruns=0,
+            console_complete=True,
+            console_faults=[],
+            marks=[10.5, 11.5, 11.75, 12.75],
+            sent=[105, 106, 106.25, 107.25],
+            bridges=[[104.49, 10, 104.51], [107.99, 13.5, 108.01]],
+            hits=times,
+            updates=[[10 + i / 48, (i % 37) / 37] for i in range(150)],
+            restored=True,
+        )
+
+    def test_chronological_capture_reports_ranges_and_separate_pi_durations(self):
+        import section12
+
+        for seconds in (16, 300):
+            reading = section12.inspect_trial(self.capture(seconds), seconds)
+            self.assertEqual(reading["state"], "measured")
+            self.assertEqual(reading["elapsed_s"], 1)
+            self.assertEqual(reading["analysis"]["hits"]["missed_periods"], 0)
+            self.assertAlmostEqual(reading["reference"]["updates"]["max_gap_s"], 1 / 48)
+        verdict, text = section12.row({16: self.capture(), 300: self.capture(300)})
+        self.assertEqual(verdict, judge.NOT_YET)
+        for term in ("Pi 4 high/16", "Pi 4 high/300", "CM3", "musical timing"):
+            self.assertIn(term, text)
+        self.assertIn("unmeasured", section12.row({16: self.capture()})[1])
+
+    def test_stale_or_failed_completion_is_not_a_timed_success(self):
+        import section12
+
+        for change in [
+            dict(after=[6, 17]),
+            dict(after=[7, 18]),
+            dict(poll=7 * 16 + 6),
+            dict(was_active=False),
+            dict(candidates=None),
+            dict(prior_candidates=True),
+            dict(began=107),
+            dict(frames=100),
+            dict(loaded_seconds=15),
+            dict(restored=False),
+            dict(tier="standard"),
+            dict(model="Compute Module 3"),
+            dict(console_complete=False),
+        ]:
+            with self.subTest(change=change):
+                self.assertEqual(
+                    section12.inspect_trial(dict(self.capture(), **change), 16)["state"], "incomplete"
+                )
+        self.assertEqual(
+            section12.inspect_trial(dict(self.capture(), poll=(7 * 2 + 1) * 8 + 7), 16)["state"], "failed"
+        )
+
+    def test_each_clock_trace_must_cover_both_windows(self):
+        import section12
+
+        for change in [
+            dict(hits=[]),
+            dict(updates=[]),
+            dict(marks=[10, 12, 11, 13]),
+            dict(hits=[11, 10]),
+            dict(updates=[[10, 0.4], [11, 0.4], [12, 0.4], [13, 0.4]]),
+        ]:
+            with self.subTest(change=change):
+                self.assertEqual(
+                    section12.inspect_trial(dict(self.capture(), **change), 16)["state"], "incomplete"
+                )
+        run = self.capture()
+        run["hits"] = [v for v in run["hits"] if not 11 < v < 11.3]
+        self.assertGreater(section12.inspect_trial(run, 16)["analysis"]["hits"]["missed_periods"], 4)
+
+    def test_short_pass_uses_the_clock_events_on_each_side_of_its_boundaries(self):
+        import section12
+
+        trial = self.capture()
+        trial.update(marks=[10.502, 10.508, 11.502, 11.508], began=100.002, ended=100.008)
+        trial["began"], trial["ended"] = 105.002, 105.008
+        trial["sent"] = [t + 94.5 for t in trial["marks"]]
+        self.assertEqual(section12.inspect_trial(trial, 16)["state"], "measured")
+        trial.pop("reference_xruns")
+        self.assertEqual(section12.inspect_trial(trial, 16)["state"], "incomplete")
+
+    def test_console_coverage_requires_both_markers_in_order_on_both_streams(self):
+        import section12
+
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [os.path.join(directory, name) for name in ("matron", "sclang")]
+            for path in paths:
+                with open(path, "w") as f:
+                    f.write("1000.001 onset-console-start\n1002.001 onset-console-end\n")
+            self.assertTrue(section12.console_present(paths))
+            with open(paths[1], "w") as f:
+                f.write("1000.001 onset-console-end\n1002.001 onset-console-start\n")
+            self.assertFalse(section12.console_present(paths))
+
+    def test_update_period_comes_from_the_reference_engine_commands(self):
+        import section12
+
+        run = self.capture()
+        run["updates"] = run["updates"][::2]
+        result = section12.inspect_trial(run, 16)
+        self.assertEqual(result["analysis"]["updates"]["missed_periods"], 0)
+        self.assertAlmostEqual(result["update_period_s"], 1 / 24)
+
+    def test_restoration_waits_for_empty_engine_slot_fresh_clear_and_sidecar_publication(self):
+        from unittest.mock import Mock, patch
+        import section12
+
+        rig = Mock()
+        # -1 means the slot has audio or a sidecar is still being published.
+        rig.device.sc_value.side_effect = ["6", "-1", "7"]
+        with patch.object(section12.time, "sleep"):
+            self.assertEqual(section12.wait_empty(rig, 8, minimum_generation=7), 7)
+        self.assertEqual(rig.device.sc_value.call_count, 3)
+        query = rig.device.sc_value.call_args.args[0]
+        for field in ("bufferFrames", "pathRenames", "peaksPath", "onsetsPath", "slotChanges"):
+            self.assertIn(field, query)
+
+    def test_unacknowledged_observer_is_stopped(self):
+        import section12
+        from unittest.mock import Mock
+
+        device = Mock()
+        device.sc.side_effect = ["REPL timed out", "observer off"]
+        with self.assertRaises(norns.RigError):
+            with section12.observer(device, "start", "observer on", "stop", "observer off"):
+                self.fail("unconfirmed observer allowed a trial")
+        self.assertEqual([c.args[0] for c in device.sc.call_args_list], ["start", "stop"])
+
+    def test_rejudge_uses_only_the_latest_commits_own_durations(self):
+        import section12
+        from unittest.mock import Mock
+
+        with tempfile.TemporaryDirectory() as folder:
+            rig = Mock(out=folder)
+            records, runs = {}, {}
+            for seconds, began, commit in ((16, 10, "old"), (300, 20, "new")):
+                name = "12/transients-%d.json" % seconds
+                run = dict(self.capture(seconds), commit=commit, started_ns=began)
+                run["consoles"] = []
+                for kind in ("matron", "sclang"):
+                    path = "12/transients-%d-%d/%s-123456.txt" % (seconds, began, kind)
+                    os.makedirs(os.path.join(folder, os.path.dirname(path)), exist_ok=True)
+                    with open(os.path.join(folder, path), "w") as f:
+                        f.write("onset-console-start\nonset-console-end\n")
+                    runs[path] = {"commit": commit}
+                    run["consoles"].append(path)
+                runs[name] = {"commit": commit}
+                records[name] = run
+            records["runs.json"] = runs
+            rig.read_json.side_effect = lambda key, default: records.get(key, default)
+
+            def judge_now():
+                section12.judgment(rig)
+                return rig.verdict.call_args.args[2]
+
+            self.assertIn("high/16 unmeasured", judge_now())
+            self.assertIn("high/300 1.0000 s", judge_now())
+            name = "12/transients-300.json"
+            runs[name]["commit"] = "different"
+            text = judge_now()
+            self.assertNotIn("high/300 1.0000 s", text)
+            self.assertIn("commit", text)
+            self.assertNotIn("high/16 1.0000 s", text)
+            self.assertIn(name, rig.verdict.call_args.kwargs["evidence"])
+            runs[name]["commit"] = "new"
+            path = os.path.join(folder, records[name]["consoles"][1])
+            with open(path, "w") as f:
+                f.write("onset-console-start\ngrey count error\nonset-console-end\n")
+            self.assertIn("grey count error", judge_now())
+            os.remove(path)
+            self.assertIn("console", judge_now())
+            self.assertNotIn("analysis hits gap", judge_now())
+
+    def test_musical_windows_must_cover_the_measured_editor_pass_and_match_reference_duration(self):
+        import section12
+
+        for changes in ({"ended": 135}, {"marks": [6, 7, 7.25, 8.25]}, {"sent": [105, 106, 106.25, 106.5]}):
+            with self.subTest(changes=changes):
+                run = dict(self.capture(), **changes)
+                self.assertNotEqual(section12.inspect_trial(run, 16)["state"], "measured")
+
+    def test_proved_elapsed_time_is_reported_alongside_device_failure(self):
+        import section12
+
+        verdict, text = section12.row({16: dict(self.capture(), xruns=1)})
+        self.assertEqual(verdict, judge.FAILED)
+        for found in ("1.0000 s", "analysis xruns 1", "reference updates gap"):
+            self.assertIn(found, text)
+        broken = dict(self.capture(), poll=127, xruns=1)
+        self.assertNotIn("1.0000 s", section12.row({16: broken})[1])
+
+    def test_matron_is_stopped_even_when_the_engine_read_fails(self):
+        import section12
+        from unittest.mock import Mock, patch
+
+        rig = Mock()
+        with (
+            patch.object(section12, "engine_state", side_effect=OSError("sclang unavailable")),
+            patch.object(section12, "script", return_value="cleared") as script,
+            patch.object(norns, "put_back_files") as files,
+        ):
+            with self.assertRaises(OSError):
+                section12.restore_fixture(rig, 3, {})
+            self.assertIn(section12.PUT_BACK, [call.args[1] for call in script.call_args_list])
+            files.assert_not_called()
+
+    def test_lost_keep_ack_only_releases_its_own_token(self):
+        import section12
+        from unittest.mock import Mock
+
+        rig = Mock()
+        for response in ("released", "absent", "foreign"):
+            rig.device.lua.return_value = "rig-onset-token " + response
+            self.assertEqual(section12.release_token(rig, "/fixture/a.wav"), response)
+            code = rig.device.lua.call_args.args[0]
+            self.assertIn('rig_onset.path=="/fixture/a.wav"', code)
+
+    def test_measured_report_includes_reference_xruns_and_estimates(self):
+        import section12
+
+        _, reading = section12.row({16: dict(self.capture(), reference_xruns=2)})
+        for term in ("reference xruns 2", "analysis xruns 0", "estimated missed periods"):
+            self.assertIn(term, reading)
+
+    def test_xrun_and_grey_count_are_device_failures(self):
+        import section12
+
+        for change in [dict(xruns=1), dict(console_faults=[["sclang", "grey count", "grey count error"]])]:
+            self.assertEqual(section12.row({16: dict(self.capture(), **change)})[0], judge.FAILED)
+
+
 class Section16(unittest.TestCase):
     """Section 16's measures (wavmeasure) and verdicts (section16.py)."""
 

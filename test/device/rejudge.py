@@ -131,6 +131,11 @@ def soak_group(rig):
     sections.rejudge_soak(rig)
 
 
+def transients_group(rig):
+    import section12
+    section12.judgment(rig)
+
+
 def load_gaps_group(rig):
     import section1388
     section1388.judge_load_gaps(rig)
@@ -147,6 +152,7 @@ GROUPS = [
      lambda rig: section8_timing.judgments(rig, "8.3")),
     (("8.5",), tuple(section8_timing.manifest("8.5", board) for board in section8_timing.BOARDS),
      lambda rig: section8_timing.judgments(rig, "8.5")),
+    (("12.3",), ("12/transients-16.json", "12/transients-300.json"), transients_group),
     (("17.4", "17.6", "17.7"), ("17/each-set-pi4.json", "17/each-set-cm3-proxy.json"), each_set_group),
     (("#1386", "#1387", "#1384"), ("L10/reloads.json",), reloads_group),
     (("6.1",), ("6/soak.json",), soak_group),

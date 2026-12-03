@@ -105,6 +105,12 @@ def saving_then_saved(flashes, slot):
     return saving, saved
 
 
+def transients_time(trials):
+    """#6 12.3. Partial Pi 4 evidence and its clocks, alongside the outstanding CM3."""
+    import section12
+    return section12.row(trials)
+
+
 def take_save(out, slot=8):
     """3.1: a take recorded, then saved: `saving buf <n>`, then `saved buf <n>`."""
     saving, saved = saving_then_saved(out.get("flashes"), slot)
