@@ -130,6 +130,9 @@
                 this.fileSyncSeconds(frames, rate));
             if (synced and: { current.value }) { strengths = this.onsetStrengths(tempPaths, frames, current) };
             deleteTemporary.value;
+            // a give-up: a queued /b_write may still make them, so they
+            // stay known and their room held (#1404: memoryScratchOrphan)
+            if (synced == false) { this.memoryScratchOrphan(tempPaths, claimed); claimed = 0 };
             if (strengths.notNil and: { current.value }) {
                 picks = this.pickOnsets(strengths, ((this.onsetGapSeconds * rate) / this.onsetHopFrames).ceil.asInteger);
                 handedOff = this.areaCall(\writeOnsetsFile, index, count, frames, rate, picks, change);

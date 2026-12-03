@@ -126,6 +126,37 @@ var checkStaleTempFiles = {
 // .part files older than stalePartAge go: a fresh one may be a write still
 // running in another engine instance (a script reload in the same sclang
 // session runs alloc while the old engine writes).
+// A save's or an onset pass's temporaries whose sync gave up (#1404's
+// review): a /b_write still queued may write them after the routine has
+// deleted them, so their names stay known and their room held until the
+// next claim finds them written and deletes them, or stalePartAge passes
+var checkMemoryOrphans = {
+    var memory = engine.areaState[\files][\memory], folder = engine.memoryScratchFolder, paths, held, reap;
+    reap = { engine.memoryScratchClaim(0) !? { engine.memoryScratchRelease(0) } };
+    if (folder.isNil) {
+        h.notMeasured("files: a give-up's temporaries stay held until written and deleted (#1404): no memory folder here");
+    } {
+        held = memory[\held];
+        paths = ["L", "R"].collect({ arg side; folder +/+ "strata-buf9-%-%-orphan-%.wav".format(thisProcess.pid, engine.instanceTag, side) });
+        memory[\held] = held + 1000;   // the give-up's claim
+        engine.memoryScratchOrphan(paths, 1000);
+        reap.value;
+        check.(memory[\held] == (held + 1000) and: { engine.areaState[\files][\orphans].size == 1 },
+            "files: a give-up's temporaries stay known and their room held while a queued write may still make them (#1404; held %)".format(memory[\held] - held));
+        paths.do({ arg path; File.use(path, "w", { arg f; f.write("late") }) });   // the server's late /b_write
+        reap.value;
+        check.(paths.every({ arg path; File.exists(path).not }) and: { memory[\held] == held }
+            and: { engine.areaState[\files][\orphans].isEmpty },
+            "files: the next claim deletes a give-up's late temporaries and releases their room (#1404; held %)".format(memory[\held] - held));
+        memory[\held] = held + 1000;
+        engine.memoryScratchOrphan(paths, 1000);
+        engine.areaState[\files][\orphans].last[\since] = Main.elapsedTime - engine.stalePartAge - 1;
+        reap.value;
+        check.(memory[\held] == held and: { engine.areaState[\files][\orphans].isEmpty },
+            "files: a give-up's temporaries that never come are let go after stalePartAge (#1404; held %)".format(memory[\held] - held));
+    };
+};
+
 var checkStaleParts = {
     var info, data, savePath, file, count;
     info = [engine.scratchDir, engine.scratchDir.withoutTrailingSlash.dirname];
@@ -145,6 +176,7 @@ var checkStaleParts = {
         "stalePartAge is at least a minute (%)".format(engine.tryPerform(\stalePartAge)));
     info.do({ arg dir; ["keep.txt", "buf2.wav.17.part", "buf3.wav.5.part"].do({ arg name; File.delete(dir +/+ name) }) });
     checkStaleTempFiles.value;
+    checkMemoryOrphans.value;
     // A write still interleaving survives deleteStaleParts, and its .part
     // name carries this engine instance's tag, so two instances' writes
     // to one path never share a .part file
