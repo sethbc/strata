@@ -980,6 +980,42 @@ test("a synth voice's extra notes are cut and forgotten when it freezes", functi
   assert_equal(S.lib.notes.held(2), 2)
 end)
 
+-- X22: the flush is a continuous sender: a step sends no more than the
+-- budget's continuous room, the rest due at the next steps with their
+-- newest values (a flush that ignored the room, room = sends_per_step,
+-- fails here)
+test("the flush sends no more than the continuous room: with the room filled to 5 it sends 5, the rest at the next steps (X22)", function()
+  local context = load_strata()
+  local S = started(context)
+  local notes, sync = S.lib.notes, S.lib.engine_sync
+  notes.set_pool(16)
+  for voice = 1, 2 do
+    for key = 1, 8 do play(context, voice, key, 60 + key) end
+  end
+  for voice = 1, 2 do
+    for slot = 1, 8 do notes.set_expression(voice, slot, { bend = 1 + slot / 100 }) end
+  end
+  S.lib.lfos.stop_clock()
+  local function sent() return #context.calls_named("noteExpression") end
+  -- fill the room to 5 in this window, then step
+  local window = S.constants.ENGINE_BUDGET.window_seconds
+  context.clock.run_for(window - util.time() % window + window / 2)
+  local left = 5
+  sync.count_continuous(sync.continuous_room() - left)
+  assert_equal(sync.continuous_room(), left, "the room filled to 5")
+  context.clear_engine_calls()
+  S.lib.lfos.step_now()
+  assert_equal(sent(), left, "the flush sends what the room holds")
+  assert_equal(sync.continuous_room(), 0, "and counts it")
+  -- the next steps, in windows the room is back: the rest, 16 a step at most
+  context.clock.run_for(3 * window)
+  S.lib.lfos.step_now()
+  assert_equal(sent(), 16, "the 11 left and none twice")
+  context.clock.run_for(3 * window)
+  S.lib.lfos.step_now()
+  assert_equal(sent(), 16, "nothing more due")
+end)
+
 test("the flush sends at most 16 a step, newest values, no note starved, none for an ended note", function()
   local context = load_strata()
   local S = started(context)
