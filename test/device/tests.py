@@ -2794,6 +2794,35 @@ class Technique6(unittest.TestCase):
         self.assertEqual(judge.cm3_load(dict(self.proxy_out(), cpu_limited=False), "7.2")[0], "FAILED")
         self.assertEqual(judge.cm3_load(dict(self.proxy_out(), tier="high"), "7.2")[0], "FAILED")
 
+    def test_a_run_uses_its_own_stopped_30s_control_despite_another_file(self):
+        import rejudge
+        class OlderRun:
+            def read_json(self, name, default):
+                return {"600_stopped": 1000} if name.endswith("xr600.json") else default
+
+        idle = {"tier": "standard", "slot_seconds": "16", "running": "0000000",
+                "tour": "false", "patterns": "false", "fading": "false",
+                "core_limits_khz": [600000] * 4, "server_voice_nodes": "0"}
+        control = {"before": idle, "after": idle, "window_s": 30, "xruns": 0}
+        workload = dict(self.proxy_out(), xruns=3, window_s=20, idle_control=control)
+        run = rejudge.cm3("7.2", "seven-synths")[2]
+        self.assertEqual(run(OlderRun(), workload)[0], judge.FAILED)
+        self.assertEqual(run(OlderRun(), dict(workload, xruns=0))[0], judge.PROXY)
+        for broken in (None, {}, dict(control, window_s=29), dict(control, xruns=None),
+                       dict(control, before=dict(idle, tier="high")), dict(control, after=dict(idle, running="1000000")),
+                       dict(control, after=dict(idle, server_voice_nodes="1")),
+                       dict(control, before=dict(idle, core_limits_khz=[600000, 600000, 1500000, 600000]))):
+            with self.subTest(control=broken):
+                verdict, reason = run(OlderRun(), dict(workload, idle_control=broken))
+                self.assertEqual(verdict, judge.NOT_YET, reason)
+                self.assertIn("idle control", reason)
+        self.assertEqual(run(OlderRun(), dict(workload, idle_control=None, jack_cpu_max=99))[0], judge.FAILED)
+        legacy = dict(workload)
+        del legacy["idle_control"]
+        verdict, reason = run(OlderRun(), legacy)
+        self.assertEqual(verdict, judge.PROXY)
+        self.assertIn("historical", reason)
+
     def test_section_7_fails_under_the_proxy_against_its_idle_background_with_the_sweep(self):
         background = {"xruns": 2, "window_s": 30, "mhz": 600}
         sweep = {"600": 208, "700": 303, "800": 1, "900": 1, "1000": 1, "1200": 0, "1500": 0}
