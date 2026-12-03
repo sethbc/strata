@@ -342,8 +342,10 @@ STEPS.update({"first_run": section17.first_run, "tour_stop": section17.tour_stop
               "drops_by_event": section17.drops_by_event, "karplus_level": section17.karplus_level,
               "judge_each_set": section17.judge_each_set})
 
+import section8_load
 import section7  # noqa: E402
 
+STEPS["record_load"] = section8_load.record_load
 STEPS.update({"proof6": section7.proof, "tier": section7.tier, "cm3": section7.cm3, "save_take": section7.save_take, "halo": section7.halo,
               "load_xruns": section7.load_xruns, "type_costs": section7.type_costs})
 
@@ -450,7 +452,7 @@ COUNTED = frozenset(("first_run", "tour_stop", "each_set", "cm3", "halo", "prese
 # no sound. A new step must be in one of the two (a test checks)
 QUIET = frozenset(("record_timing", "pitch_44k", "karplus_level", "type_costs", "late_load_start", "late_take", "freeze_hold",
                    "loop_region", "variation", "filter_sends", "reverb_hold", "reverb_moves"))
-LEAVE_PLAYING = frozenset(("reverb_transitions", "reverb_cost", "reverb_standard", "proof", "rejudge_soak", "take_save", "long_save", "restored", "save_latency",
+LEAVE_PLAYING = frozenset(("record_load", "reverb_transitions", "reverb_cost", "reverb_standard", "proof", "rejudge_soak", "take_save", "long_save", "restored", "save_latency",
                            "first_run", "each_set", "judge_each_set", "tour_stop", "cm3", "halo", "preset_reload",
                            "drops_by_event", "load_xruns", "lost_replies", "recorder_cost", "proof3", "proof6",
                            "restore", "save_take", "tier", "load_steps", "judge_load_steps", "socket_buffers",

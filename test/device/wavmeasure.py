@@ -44,9 +44,10 @@ def power_db(value):
 
 # ---------------------------------------------------------------- files
 
-def read_wav(path):
+def read_wav(path, byte_window=None):
     """(rate, [channel samples as floats in -1..1]) of a PCM (16, 24, 32
-    bit) or float (32 bit) WAV, plain or extensible."""
+    bit) or float (32 bit) WAV, plain or extensible. A byte_window reads
+    only whole frames between two observed file sizes during capture."""
     with open(path, "rb") as handle:
         data = handle.read()
     if data[0:4] != b"RIFF" or data[8:12] != b"WAVE":
@@ -63,10 +64,19 @@ def read_wav(path):
             fmt = (tag, channels, rate, bits)
         elif name == b"data":
             frames = body
+            data_offset = position + 8
         position += 8 + size + (size & 1)
     if fmt is None or frames is None:
         raise ValueError("no fmt or data chunk in " + path)
     tag, channels, rate, bits = fmt
+    if byte_window is not None:
+        start, stop = byte_window
+        if not data_offset < start < stop <= data_offset + len(frames):
+            raise ValueError("live byte window outside the WAV data in " + path)
+        stride = channels * (bits // 8)
+        first = (start - data_offset + stride - 1) // stride
+        end = (stop - data_offset) // stride
+        frames = frames[first * stride:end * stride]
     if tag == 3 and bits == 32:
         values = array("f")
         values.frombytes(frames[:len(frames) - len(frames) % 4])

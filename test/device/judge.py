@@ -40,6 +40,7 @@ START_SPREAD_S = 0.5  # the first run's voices start together, not voices 1 and 
 DWELL_S, FADE_S = (15.0, 30.0), (4.0, 9.0)  # "about 20 s each, a fade of about 6"
 NEAR_SILENT_DB = -50.0
 SOUND_BOUND_S = 6.0  # "within a few seconds" of the load
+PI4_CPU_BOUND = 70.0  # section 2: the seven-voice Pi 4 workload stays below about 70%
 CPU_BOUND = 85.0  # section 7: norns' CPU readout (the JACK load home shows) "below about 85%"
 # What the CM3 proxy is and what it leaves unproven (technique 6)
 CM3_PROXY = ("PROXY: this Pi 4 on the standard tier, its four cores limited to 600 MHz, stands in for the CM3 "
@@ -1053,6 +1054,129 @@ def background_bound(out):
         return None, 0
     expected = background["xruns"] * out["window_s"] / float(background["window_s"])
     return expected, expected + BACKGROUND_SIGMAS * expected ** 0.5 + 1
+
+
+def record_load(out, item):
+    """#6 8.1/8.2 on the Pi 4. The second board needs its own run."""
+    import math
+    import section8_load as load
+
+    def number(v):
+        return type(v) in (int, float) and math.isfinite(v)
+
+    def vector(row, length):
+        return isinstance(row, list) and len(row) == length and all(number(v) for v in row)
+
+    def owed(why):
+        return NOT_YET, "Recording workload unverified: %s. Actual CM3 also owed." % why
+
+    if "Raspberry Pi 4" not in (out.get("model") or "") or out.get("tier") != "high":
+        return owed("board and high tier")
+    clocks = out.get("max_khz")
+    if not vector(clocks, 4) or min(clocks) <= 0 or clocks != out.get("hardware_khz"):
+        return owed("full speed on all four cores")
+    proof = out.get("stall_proof") or {}
+    if (proof.get("stall_s") != load.section1388.STALL_S or not number(proof.get("gap_s")) or
+            proof["gap_s"] < STALL_SEEN * proof["stall_s"]):
+        return owed("sclang ticker saw the known stall")
+    floor = 10 ** (LATE_SILENT_DB / 20)
+    quiet = out.get("quiet_levels")
+    if not quiet or any(not vector(q, 7) or any(v < 0 or v >= floor for v in q) for q in quiet):
+        return owed("stopped voices on the seven taps")
+    mute = out.get("mute_levels") or []
+    if len(mute) != 7 or any(not vector(levels, 7) or min(levels) < 0 or
+                             [i for i, v in enumerate(levels) if v < floor] != [voice]
+                             for voice, levels in enumerate(mute)):
+        return owed("individually muted tap controls")
+    plan = load.switch_plan()
+    route = load.READER_SOURCES.copy()
+    expected = [route.copy()]
+    for voice, source in plan:
+        route[voice] = source
+        expected.append(route.copy())
+
+    notes, errors = [], []
+    for n in (0, 1, 8):
+        case = (out.get("cases") or {}).get(str(n)) or {}
+        label = "%d writer(s)" % n
+        def missing(read):
+            if errors:
+                return FAILED, "Pi 4: " + "; ".join(errors) + ". " + label + " unverified: " + read + ". CM3 owed."
+            return owed(label + ", " + read)
+        if not case.get("done") or case.get("console_marks") != [True, True] or not isinstance(case.get("faults"), list):
+            return missing("switch completion and both console captures")
+        counts = case.get("counts") or {}
+        if any((counts.get(side) or {}).get("setGrainSource") != len(plan) for side in ("lua_names", "sclang_names")):
+            return missing("sent and received source changes")
+        rows = case.get("rows") or []
+        observed, changes, times = [], [], []
+        for r in rows:
+            if (r.get("running") != [1]*7 or r.get("sizes") != [load.MAX_SIZE_S]*7 or
+                    r.get("loops") != [1]*n + [0]*(8-n) or not vector(r.get("heads"), 8) or
+                    any(h < 0 for h in r["heads"][:n]) or r["heads"][n:] != [-1]*(8-n)):
+                return missing("seven running grains at maximum and the requested pre-master writers")
+            if (not vector(r.get("levels"), 7) or min(r["levels"]) < 0 or not number(r.get("t")) or
+                    (times and r["t"] <= times[-1])):
+                return missing("time and amplitudes on all seven taps")
+            times.append(r["t"])
+            if not observed or observed[-1] != r.get("sources"):
+                observed.append(r.get("sources"))
+                changes.append(r["t"])
+        if observed != expected or any(len({r["heads"][i] for r in rows}) < 2 for i in range(n)):
+            return missing("applied route sequence and advancing heads")
+        # The first reading precedes the switch clock. Subsequent dwell
+        # times are quantized by the meter, one sample at each endpoint.
+        interval = load.section7.SWITCH_INTERVAL_S
+        if any(abs(b - a - interval) > 2 / load.METER_HZ for a, b in zip(changes[1:], changes[2:])):
+            return missing("fast applied switches on the meter clock")
+        capture = case.get("capture") or {}
+        before, after = case.get("bytes_before"), case.get("bytes_after")
+        if (not number(before) or not number(after) or not load.WAV_HEADER_BYTES < before < after or case.get("live_after") is not True
+                or not number(capture.get("seconds")) or capture["seconds"] < len(plan) * load.section7.SWITCH_INTERVAL_S):
+            return missing("recording overlapping the workload")
+        channels = capture.get("channels") or []
+        if len(channels) != 2 or not all(all(isinstance(ch.get(k), list) for k in ("dropouts", "zero_runs"))
+                                         and isinstance(ch.get("silent"), bool) for ch in channels):
+            return missing("stereo output")
+        samples = case.get("samples") or []
+        if (len(samples) < 2 or not number(case.get("gap_s")) or case["gap_s"] <= 0 or
+                not all(number(s.get("jack_cpu")) and s["jack_cpu"] >= 0 and
+                            type(s.get("xruns")) is int and s["xruns"] >= 0 for s in samples)):
+            return missing("CPU, xruns and sclang wake gaps")
+        gap = case.get("matron_gap") or {}
+        try:
+            matron_ms, wakes = float(gap["max_ms"]), int(gap["wakes"])
+        except (KeyError, ValueError, TypeError):
+            return missing("matron wake gap")
+        if not number(matron_ms) or matron_ms <= 0 or wakes <= 0:
+            return missing("matron wake gap")
+        cpu = max(s["jack_cpu"] for s in samples)
+        xruns = sum(s["xruns"] for s in samples)
+        # Compare every dwell to its counterpart in the zero-writer control.
+        # An inaudible baseline cannot establish the voice at that source.
+        peaks = []
+        for row in rows:
+            if not peaks or peaks[-1][0] != row["sources"]:
+                peaks.append((row["sources"], row["levels"].copy()))
+            else:
+                peaks[-1][1][:] = map(max, peaks[-1][1], row["levels"])
+        silent = sorted({i+1 for _, levels in peaks for i, v in enumerate(levels) if v < floor})
+        gaps = sum(len(ch["dropouts"]) + len(ch["zero_runs"]) for ch in channels)
+        alloc = [entry[-1] for entry in case["faults"] if "alloc failed" in entry]
+        notes.append("%s: %.1f%% peak JACK, %s xruns, %d audio gaps, %.4f s largest sclang gap, "
+                     "%.1f ms largest matron gap, silent taps %s, %d allocation errors" % (label, cpu, xruns, gaps, case["gap_s"], matron_ms, silent, len(alloc)))
+        if n == 0 and (silent or alloc or xruns or gaps or cpu >= PI4_CPU_BOUND or any(ch["silent"] for ch in channels)):
+            return missing("zero-writer control had faults: " + notes[-1])
+        if item == "8.1":
+            if any(ch["silent"] or ch.get("dropouts_measurable") is not True for ch in channels):
+                return missing("audible stereo dropout measurement")
+            if n and (cpu >= PI4_CPU_BOUND or xruns or gaps):
+                errors.append(notes[-1])
+        elif n and (silent or alloc):
+            errors.append(notes[-1])
+    if errors:
+        return FAILED, "Pi 4: " + "; ".join(errors) + ". Actual CM3 owed."
+    return NOT_YET, "Pi 4 measured. " + "; ".join(notes) + ". Actual CM3 owed."
 
 
 def cm3_load(out, item):

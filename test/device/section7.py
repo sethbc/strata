@@ -31,11 +31,13 @@ BENCHMARK = ("s=$(date +%s.%N); awk 'BEGIN { for (i = 0; i < 3000000; i++) s += 
 # fast source switches (7.3): each voice in turn every 150 ms through
 # synth, buffer 1, the input and voice 2's ring, ten times round; all back
 # on their synths at the end
+MAX_GRAINS = 'for v = 1, %d do params:set_raw("v" .. v .. "_grain_size", 1) end; ' % VOICES
+SWITCH_INTERVAL_S = 0.15
 SWITCHES = ('rig.switches = clock.run(function() local sources = {1, 2, 10, 12} '
             'for k = 0, 69 do local voice = (k %% %d) + 1 '
-            'params:set("v" .. voice .. "_source", sources[(k // %d) %% 4 + 1]) clock.sleep(0.15) end '
+            'params:set("v" .. voice .. "_source", sources[(k // %d) %% 4 + 1]) clock.sleep(%s) end '
             'for voice = 1, %d do params:set("v" .. voice .. "_source", 1) end print("rig: switches done") end)'
-            % (VOICES, VOICES, VOICES))
+            % (VOICES, VOICES, SWITCH_INTERVAL_S, VOICES))
 
 
 def tier_running(status, tier, seconds):
@@ -225,7 +227,7 @@ def cm3(rig):
     finish(rig, "7.2", "seven-synths", out)
     # 7.3
     rig.listen(SECTION)
-    rig.report('for v = 1, %d do params:set_raw("v" .. v .. "_grain_size", 1) end; rig.status()' % VOICES, "status")
+    rig.report(MAX_GRAINS + "rig.status()", "status")
     reply = rig.device.lua(SWITCHES, wait=20, until="rig: switches done")
     switched = "rig: switches done" in reply
     time.sleep(3)
