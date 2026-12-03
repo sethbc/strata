@@ -664,11 +664,18 @@ class Rig:
     def listen(self, section):
         """Both consoles captured to the section's folder until quiet()."""
         stamp = time.strftime("%H%M%S")
-        self.listeners = [consoles.Listener(self.host, norns.LUA_PORT,
-                                            self.evidence_path(section, "matron-%s.txt" % stamp)).start(),
-                          consoles.Listener(self.host, norns.SC_PORT,
-                                            self.evidence_path(section, "sclang-%s.txt" % stamp)).start()]
-        time.sleep(1.5)
+        self.listeners = []
+        try:
+            for name, port in (("matron", norns.LUA_PORT), ("sclang", norns.SC_PORT)):
+                listener = consoles.Listener(self.host, port, self.evidence_path(section, "%s-%s.txt" % (name, stamp)))
+                self.listeners.append(listener)
+                listener.start()
+            time.sleep(1.5)
+        except BaseException:
+            listeners, self.listeners = self.listeners, []
+            for listener in listeners:
+                listener.stop()
+            raise
         return [listener.path for listener in self.listeners]
 
     def quiet(self):

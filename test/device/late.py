@@ -16,6 +16,7 @@ after), its peaks file, buffers.data and the scratch take are put back."""
 import json
 import math
 import os
+from contextlib import ExitStack
 from pathlib import Path
 import struct
 import time
@@ -82,8 +83,6 @@ def wait_status(rig, wanted, limit):
     return None
 
 
-# Exact multiples of the grain cadence keep the held reader's tone identifiable.
-PROBE_TONES = (400, 700, 1100, 1500)
 PROBE_RATE = 48000
 PROBE_YIELD_S = 6.0  # lets jack_rec acquire its ports before the first audio mark
 PROBE_RECORD_S = 17
@@ -95,7 +94,7 @@ def probe_signal(path):
     """A 2 s mono signal with an independent position code in each quarter."""
     with wave.open(str(path), "wb") as output:
         output.setparams((1, 2, PROBE_RATE, 0, "NONE", "not compressed"))
-        for hz in PROBE_TONES:
+        for hz in judge.LATE_TONES_HZ:
             output.writeframes(b"".join(struct.pack("<h", round(5000 * math.sin(math.tau * hz * frame / PROBE_RATE)))
                                        for frame in range(PROBE_RATE // 2)))
 
@@ -118,7 +117,7 @@ def wave_rows(rate, channels, wav):
         tone = None
         if level >= judge.LATE_SILENT_DB:
             hz = wavmeasure.dominant_frequency(samples, rate, size=2048, frames=1)
-            tone = next((index for index, expected in enumerate(PROBE_TONES) if abs(hz - expected) <= 25), None)
+            tone = judge.late_tone_quarter(hz)
         audio["samples"].append([i, level, tone])
         audio.setdefault("frequencies_hz", []).append(hz)
     audio["tail_db"] = wavmeasure.passage_db(left[marks[-2]:marks[-1] + rate // 10])
@@ -224,34 +223,35 @@ def late_load_start(rig, modes="wrap,one shot"):
     if not selected or len(set(selected)) != len(selected) or any(mode not in judge.LATE_MODES for mode in selected):
         raise norns.RigError("modes must be wrap, one shot, or wrap,one shot")
     density = saved_params(rig, ["master_density"])
-    kept = section4.begin(rig)
-    rig.listen(SECTION)
     source_name = PROBE_SOURCE + "-" + uuid.uuid4().hex + ".wav"
     out = {"schema": 2, "run": rig.this_run(), "trials": [], "source_wav": "late/" + source_name}
-    signal = rig.evidence_path(SECTION, source_name)
     remote = RIG_AUDIO + "/" + PROBE_SOURCE + ".wav"
-    try:
-        probe_signal(signal)
-        rig.device.ssh("mkdir -p " + RIG_AUDIO)
-        rig.device.send(signal, remote)
-        rig.report('params:set("master_density", 1); rig.status()', "status")
-        section4.voice_plain(rig, source=BUFFER_SOURCE, buf_pos=0, buf_scan=1, loop_start=0, loop_length=1,
-                             grain_spread=0, grain_size=0.025, grain_density=judge.LATE_GRAIN_DENSITY, grain_pitch=1)
-        path = norns.home() + "/" + remote
-        reads = [("wrap", "empty"), ("one shot", "held")]
-        reads += [(mode, kind) for mode in selected for kind in ("loaded", "gap")]
-        for mode, kind in reads:
-            out["trials"].append(load_trial(rig, mode, kind, path))
-    finally:
+
+    def save_consoles():
+        out["consoles"], out["faults"] = rig.quiet()
+
+    with ExitStack() as cleanup:
+        cleanup.callback(rig.save_json, SECTION, "late-load-start", out)
+        cleanup.callback(save_consoles)
+        kept = section4.begin(rig)
         try:
-            section4.end(rig, kept)
+            rig.listen(SECTION)
+            signal = rig.evidence_path(SECTION, source_name)
+            probe_signal(signal)
+            rig.device.ssh("mkdir -p " + RIG_AUDIO)
+            cleanup.callback(rig.device.ssh, "rm -f -- " + remote)
+            rig.device.send(signal, remote)
+            cleanup.callback(restore_params, rig, density)
+            rig.report('params:set("master_density", 1); rig.status()', "status")
+            section4.voice_plain(rig, source=BUFFER_SOURCE, buf_pos=0, buf_scan=1, loop_start=0, loop_length=1,
+                                 grain_spread=0, grain_size=0.025, grain_density=judge.LATE_GRAIN_DENSITY, grain_pitch=1)
+            path = norns.home() + "/" + remote
+            reads = [("wrap", "empty"), ("one shot", "held")]
+            reads += [(mode, kind) for mode in selected for kind in ("loaded", "gap")]
+            for mode, kind in reads:
+                out["trials"].append(load_trial(rig, mode, kind, path))
         finally:
-            try:
-                restore_params(rig, density)
-                rig.device.ssh("rm -f -- " + remote)
-            finally:
-                out["consoles"], out["faults"] = rig.quiet()
-                rig.save_json(SECTION, "late-load-start", out)
+            section4.end(rig, kept)
     rig.verdict("#1379", *judge.late_load_start(out), evidence="late/late-load-start.json")
     return 0
 

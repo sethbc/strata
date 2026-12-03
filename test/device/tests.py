@@ -3546,7 +3546,7 @@ class LateStarts(unittest.TestCase):
         if kind == "held":
             engine["held"] = [70.06, engine_reader]
         marks = [3.0]
-        audio = {"wav": "late/" + token + ".wav", "before_db": -110.0,
+        audio = {"wav": "late/" + token + ".wav", "before_db": -110.0, "frequencies_hz": [],
                  "tail_db": -110.0 if empty or one_shot and kind != "held" else -32.0}
         lua["samples"], engine["samples"], audio["samples"] = [], [], []
         for i, (time, phase) in enumerate(zip(times, phases), 1):
@@ -3557,8 +3557,9 @@ class LateStarts(unittest.TestCase):
             engine["samples"].append([i, 70.0 + time + (0.1 if gap else 0), frames, 48000, engine_reader])
             marks.append(3.0 + time + (0.1 if gap else 0))
             audible = not empty and (not finished or kind == "held")
-            audio["samples"].append([i, -32.0 if audible else -110.0,
-                                     (0 if kind == "held" else int(phase * 4)) if audible else None])
+            tone = (0 if kind == "held" else int(phase * 4)) if audible else None
+            audio["samples"].append([i, -32.0 if audible else -110.0, tone])
+            audio["frequencies_hz"].append((400, 700, 1100, 1500)[tone] if audible else None)
         audio["marks_s"] = marks
         return {"token": token, "mode": mode, "kind": kind, "lua": lua, "engine": engine, "audio": audio}
 
@@ -3573,10 +3574,124 @@ class LateStarts(unittest.TestCase):
         verdict, what = judge.late_load_start(out)
         self.assertEqual(verdict, "PASSED", what)
         out["trials"][1]["audio"]["samples"][4] = [5, -30.0, 0]
+        out["trials"][1]["audio"]["frequencies_hz"][4] = 400
         self.assertEqual(judge.late_load_start(out)[0], "FAILED")
         out = self.observed_run()
         out["trials"][0]["audio"]["samples"][1][2] = 3
+        out["trials"][0]["audio"]["frequencies_hz"][1] = 1500
         self.assertEqual(judge.late_load_start(out)[0], "FAILED")
+
+    def test_1470_a_complete_wrap_cannot_disappear_between_the_start_and_the_samples(self):
+        def displace(trial, seconds):
+            for row in trial["engine"]["samples"]:
+                row[1] += seconds
+            marks = trial["audio"]["marks_s"]
+            marks[1:] = [t + seconds for t in marks[1:]]
+
+        out = self.observed_run()
+        displace(out["trials"][0], 0.035)  # the fixture already has a 100 ms observed load gap
+        self.assertEqual(judge.late_load_start(out)[0], "PASSED")
+        for delay in (2, 4):
+            for trial_index in (0, 2):
+                with self.subTest(delay=delay, trial=trial_index):
+                    out = self.observed_run()
+                    displace(out["trials"][trial_index], delay)
+                    self.assertEqual(judge.late_load_start(out)[0], "NOT YET")
+
+    def test_1471_the_held_reader_control_requires_healthy_lua_and_sustained_first_quarter_sound(self):
+        def silence(trial):
+            trial["audio"]["samples"][3] = [4, -150, None]
+            trial["audio"]["frequencies_hz"][3] = None
+
+        def moved(trial):
+            trial["audio"]["samples"][0][2] = 1
+            trial["audio"]["frequencies_hz"][0] = 700
+
+        changes = (
+            lambda t: t["lua"]["samples"][0].__setitem__(2, 0.03),
+            lambda t: t["lua"]["samples"][5].__setitem__(3, False),
+            lambda t: t["audio"].__setitem__("before_db", -25),
+            lambda t: t["audio"].__setitem__("tail_db", -150),
+            silence,
+            moved,
+        )
+        for change in changes:
+            with self.subTest(change=change):
+                out = self.observed_run()
+                change(out["trials"][4])
+                verdict, detail = judge.late_load_start(out)
+                self.assertEqual(verdict, "FAILED", detail)
+        measured = self.observed_trial("one shot", "held")
+        reason, result = judge.late_reader_measure(dict(measured, kind="loaded"))
+        self.assertIsNone(reason)
+        self.assertIn("engine tone and Lua phase disagreed at sample 2", result["problems"])
+        self.assertIn("the engine was still audible at sample 6", result["problems"])
+
+    def test_1472_the_raw_frequency_must_support_the_reported_quarter(self):
+        for frequencies in (None, [400] * 6, [400, float("nan"), 1100, 1500, 400, 700],
+                            [400, 700, 1100, 1500, 400]):
+            with self.subTest(frequencies=frequencies):
+                out = self.observed_run()
+                audio = out["trials"][0]["audio"]
+                if frequencies is None:
+                    del audio["frequencies_hz"]
+                else:
+                    audio["frequencies_hz"] = frequencies
+                self.assertEqual(judge.late_load_start(out)[0], "NOT YET")
+        out = self.observed_run()
+        audio = out["trials"][0]["audio"]
+        audio["frequencies_hz"] = [400] * 6
+        for row in audio["samples"]:
+            row[2] = 0
+        self.assertEqual(judge.late_load_start(out)[0], "FAILED")
+
+    def test_1473_listener_or_evidence_interruption_restores_the_workload(self):
+        from unittest.mock import Mock, patch
+        import section4
+
+        for operation in ("listen", "evidence_path"):
+            with self.subTest(operation=operation):
+                rig = Mock()
+                rig.device.lua_value.return_value = "1"
+                rig.this_run.return_value = {"commit": "a", "date": "2026-12-03"}
+                rig.quiet.return_value = ([], [])
+                getattr(rig, operation).side_effect = KeyboardInterrupt
+                with patch.object(section4, "begin", return_value={"files": {}}), patch.object(section4, "end") as end:
+                    with self.assertRaises(KeyboardInterrupt):
+                        late.late_load_start(rig)
+                end.assert_called_once_with(rig, {"files": {}})
+                rig.quiet.assert_called_once()
+                rig.save_json.assert_called_once()
+
+    def test_1479_partial_console_setup_stops_every_listener_it_acquired(self):
+        from unittest.mock import Mock, patch
+        import rig as rigmod
+
+        rig = Mock(host="device.invalid")
+        matron, sclang = Mock(), Mock()
+        matron.start.return_value = matron
+        sclang.start.side_effect = KeyboardInterrupt
+        with patch.object(consoles, "Listener", side_effect=[matron, sclang]):
+            with self.assertRaises(KeyboardInterrupt):
+                rigmod.Rig.listen(rig, "late")
+        matron.stop.assert_called_once()
+        sclang.stop.assert_called_once()
+        self.assertFalse(rig.listeners)
+
+    def test_1479_an_unstarted_console_listener_can_be_stopped(self):
+        listener = consoles.Listener("device.invalid", 5555, "unused.txt")
+        listener.stop()
+        self.assertTrue(listener.stopped.is_set())
+
+    def test_1474_unknown_schema_and_incomplete_historical_records_are_inconclusive(self):
+        out = self.observed_run()
+        del out["schema"]
+        legacy = {"trials": [self.trial(silent=True, after_db=-150)], "proof": {"after_db": -110}}
+        self.assertEqual(judge.late_load_start(legacy)[0], "FAILED")
+        for unknown in (out, {}, {"schema": 99, **legacy}, {"trials": [self.trial(silent=True)]},
+                        dict(self.observed_run(), run="missing"), dict(self.observed_run(), trials=1)):
+            with self.subTest(schema=unknown.get("schema")):
+                self.assertEqual(judge.late_load_start(unknown)[0], "NOT YET")
         out = self.observed_run()
         out["trials"][4]["audio"] = out["trials"][3]["audio"].copy()
         out["trials"][4]["audio"]["wav"] = "late/one-shot-held.wav"
