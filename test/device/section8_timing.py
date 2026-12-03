@@ -76,7 +76,7 @@ def stamp_matches(raw, take, first_body):
     return True
 
 
-def drum_errors(source, take, rate, gains=None):
+def drum_errors(source, take, rate, gains=None, attacks=None):
     """Align each loud body, normalize its gain and compare the quiet attack
     sample for sample. 0 is an exact match, 1 a completely missing attack."""
     if rate != RATE or len(source) != LENGTH * rate or not take:
@@ -106,8 +106,10 @@ def drum_errors(source, take, rate, gains=None):
             gains.append(gain)
         a = expected - BODY_DELAY
         start = actual - BODY_DELAY
-        residual = sum(((take[start + k] / gain if start + k >= 0 else 0) - source[a + k]) ** 2
-                       for k in range(ATTACK))
+        captured = [take[start+k] / gain if start+k >= 0 else 0 for k in range(ATTACK)]
+        if attacks is not None:
+            attacks.append(captured)
+        residual = sum((observed - expected) ** 2 for observed, expected in zip(captured, source[a:a+ATTACK]))
         errors.append(math.sqrt(residual / sum(x*x for x in source[a:a + ATTACK])))
     return errors
 
@@ -218,7 +220,7 @@ def assess(rig, data, item):
                 or any(type(x) is not int for values in data["trials"].values() for x in values)):
             raise ValueError("input, sync or -12 dB threshold readback unavailable")
         template = drum_signal(data["capture"])
-        all_errors = []
+        all_errors, omissions, mismatches = [], [], []
         for raw, baseline, armed, broken, negative_raw in zip(source, free, triggered, erased, erased_source):
             start = round(HITS[0] * RATE)
             if (negative_raw[:start] != raw[:start] or negative_raw[start+ATTACK:] != raw[start+ATTACK:]
@@ -240,8 +242,9 @@ def assess(rig, data, item):
             if max(abs(x - y) for x, y in zip(template, raw)) > 2/32768 or len(raw) != len(template):
                 raise ValueError("drum source differs from the proof signal")
             baseline_gains, armed_gains, broken_gains = [], [], []
-            reference = drum_errors(raw, baseline, RATE, baseline_gains)
-            actual = drum_errors(raw, armed, RATE, armed_gains)
+            free_attacks, armed_attacks = [], []
+            reference = drum_errors(raw, baseline, RATE, baseline_gains, free_attacks)
+            actual = drum_errors(raw, armed, RATE, armed_gains, armed_attacks)
             negative = drum_errors(raw, broken, RATE, broken_gains)
             if reference is None or actual is None or negative is None:
                 raise ValueError("cannot match all four drum bodies")
@@ -251,12 +254,28 @@ def assess(rig, data, item):
             floors, negative_floors = [], []
             for i, hit in enumerate(HITS):
                 start = round(hit * RATE)
-                rms = math.sqrt(sum(v*v for v in raw[start:start+ATTACK]) / ATTACK)
+                expected = raw[start:start+ATTACK]
+                rms = math.sqrt(sum(v*v for v in expected) / ATTACK)
                 scale = 2 / (32768 * rms)
                 free_step, armed_step, erased_step = [
                     scale * (1 + 1/gains[i]) for gains in (baseline_gains, armed_gains, broken_gains)]
                 if reference[i] > free_step or reference[i] + max(free_step, armed_step, erased_step) >= .5:
                     raise ValueError("hit %d has insufficient fidelity on channel %d" % (i+1, len(all_errors)+1))
+                # The RMS can hide a clipped leading interval. Compare each
+                # signed sample using the corresponding free-path residual
+                # plus this take's quantization error, both in source units.
+                free_residual = [abs(v - ref) for v, ref in zip(free_attacks[i], expected)]
+                if max(free_residual) > free_step * rms:
+                    raise ValueError("free attack has unresolved samples at hit %d on channel %d" %
+                                     (i+1, len(all_errors)+1))
+                tolerance = armed_step * rms
+                if all(abs(v) <= tolerance for v in armed_attacks[i]):
+                    omissions.append((len(all_errors)+1, i+1))
+                else:
+                    for k, (v, ref, residual) in enumerate(zip(armed_attacks[i], expected, free_residual)):
+                        if abs(v-ref) > residual + tolerance:
+                            mismatches.append((len(all_errors)+1, i+1, k))
+                            break
                 floors.append(reference[i] + armed_step)
                 negative_floors.append(reference[i] + erased_step)
             if (abs(negative[0] - 1) > negative_floors[0]
@@ -264,8 +283,10 @@ def assess(rig, data, item):
                 raise ValueError("erased control did not isolate the first attack")
             all_errors.append((actual, floors))
         text = "four gain-normalized attack errors (1 for omission), and per-hit free-take bounds: %s" % all_errors
-        if any(abs(error-1) <= limit for errors, bounds in all_errors for error, limit in zip(errors, bounds)):
-            return judge.FAILED, text
+        if omissions:
+            return judge.FAILED, text + "; omitted attacks (channel, hit): %s" % omissions
+        if mismatches:
+            return judge.NOT_YET, text + "; first sample outside the local bound (channel, hit, sample): %s" % mismatches
         if any(error > limit for errors, bounds in all_errors for error, limit in zip(errors, bounds)):
             return judge.NOT_YET, text + "; the difference exceeds the corresponding control"
         return judge.PASSED, text

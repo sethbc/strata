@@ -2306,6 +2306,27 @@ class RecordingTiming(unittest.TestCase):
             wav("threshold", actual)
             self.assertEqual(timing.assess(rig, data, "8.5")[0], judge.NOT_YET)
 
+    def test_a_quiet_threshold_take_must_capture_the_resolvable_leading_samples(self):
+        import rig as rigmod
+        timing = self.timing()
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline", folder)
+            data, _, _, wav = self.captured(rig, "8.5")
+            source = timing.drum_signal(data["capture"])
+            onset = round(timing.HITS[0] * timing.RATE)
+            quiet = [x * .0033 for x in source[onset-220:]]
+            wav("threshold", quiet)
+            self.assertEqual(timing.assess(rig, data, "8.5")[0], judge.PASSED)
+            # Sample 12 is six PCM counts at this gain. A quiet channel with
+            # fourteen missing leading samples still fitted the whole-hit RMS.
+            self.assertGreater(quiet[232] * 32768, 6)
+            for hit in (0, 3):
+                start = 220 + round((timing.HITS[hit] - timing.HITS[0]) * timing.RATE)
+                clipped = quiet[:]
+                clipped[start:start+14] = [0.] * 14
+                wav("threshold", quiet, clipped)
+                self.assertEqual(timing.assess(rig, data, "8.5")[0], judge.NOT_YET, hit)
+
     def test_cancel_runs_as_matron_chunks_even_with_an_unrelated_global_task(self):
         import subprocess
         timing = self.timing()
