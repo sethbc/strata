@@ -1,5 +1,6 @@
 """#6 12.3. Time the slice editor's transients pass alongside a pattern and a Lua LFO."""
 
+from bisect import bisect_left, bisect_right
 from contextlib import contextmanager
 
 import json
@@ -49,7 +50,7 @@ def intervals(times, low, high, period=None):
     )
 
 
-def aligned_windows(data, marks):
+def aligned_windows(data, marks, streams):
     """Compare both clocks across the run; SC_HITS_READ rounds its markers to 0.1 ms."""
     sent, bridges = data.get("sent"), data.get("bridges")
     if not isinstance(sent, list) or len(sent) != 4 or not all(map(number, sent)):
@@ -71,11 +72,29 @@ def aligned_windows(data, marks):
     low = max(left - sc for left, sc, right in bridges) - rounding
     high = min(right - sc for left, sc, right in bridges) + rounding
     elapsed = data["ended"] - data["began"]
-    return (
-        low <= high
-        and all(low <= m - s <= high for m, s in zip(sent, marks))
-        and all(abs((b - a) - elapsed) <= high - low for a, b in (sent[:2], sent[2:], marks[:2], marks[2:]))
-    )
+    if low > high or not all(low <= m - s <= high for m, s in zip(sent, marks)):
+        return False
+    # A received marker cannot predate its send. Even this tighter offset
+    # must locate a common interior of the full pass on the sclang clock.
+    low = max(low, max(m - s - rounding for m, s in zip(sent, marks)))
+    if high - low >= elapsed or sent[3] + rounding < sent[2] + elapsed:
+        return False
+
+    # Measure only when EVERY possible placement of the full-duration window
+    # selects the same events and flanking gaps as the observed markers.
+    # The ordered event indexes can change only when a boundary crosses an
+    # event, so the extremes prove all intermediate placements as well.
+    for a, b, start in ((marks[0], marks[1], data["began"]), (marks[2], marks[3], sent[2])):
+        # Offset cancels in a duration. Only the two markers' actual
+        # rounding can account for a shorter span, including a sub-tick one.
+        if b - a + 2 * rounding < elapsed:
+            return False
+        for boundary, observed in ((start, a), (start + elapsed, b)):
+            left = min(boundary - high, observed - rounding)
+            right = max(boundary - low, observed + rounding)
+            if any(bisect_left(times, left) != bisect_right(times, right) for times in streams):
+                return False
+    return True
 
 
 def inspect_trial(data, duration):
@@ -154,7 +173,7 @@ def inspect_trial(data, duration):
     for seq in [marks, hits, update_times]:
         if len(seq) < 2 or not all(map(number, seq)) or any(b <= a for a, b in zip(seq, seq[1:])):
             return incomplete("empty or unordered clock trace")
-    if not aligned_windows(data, marks):
+    if not aligned_windows(data, marks, (hits, update_times)):
         return incomplete("clock windows do not match the editor pass and its reference")
     if not (
         type(xruns) is int
@@ -215,6 +234,10 @@ def row(trials):
             text = ("failed: " if r["state"] == "failed" else "unmeasured: ") + r["reason"]
             if "elapsed_s" in r:
                 text += ", editor elapsed %.4f s" % r["elapsed_s"]
+                for phase, key in (("analysis", "xruns"), ("reference", "reference_xruns")):
+                    count = trials[seconds].get(key)
+                    if type(count) is int and count >= 0 and not (phase == "analysis" and count > 0):
+                        text += ", %s xruns %d" % (phase, count)
         lines.append("Pi 4 high/%d %s" % (seconds, text))
     return verdict, "; ".join(lines + ["CM3 observations and musical timing judgment remain open"])
 
@@ -523,7 +546,8 @@ def judgment(rig):
                 if (
                     isinstance(path, str)
                     and re.fullmatch(directory + kind + r"-[0-9]{6}\.txt", path)
-                    and isinstance(runs.get(path), dict) and runs[path].get("commit") == commit
+                    and isinstance(runs.get(path), dict)
+                    and runs[path].get("commit") == commit
                 ):
                     paths.append(os.path.join(rig.out, path))
                     files[seconds].append(path)
