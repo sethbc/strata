@@ -304,7 +304,10 @@ def tail_ringing(samples, rate, size=8192, frames=8, low=200.0, high=8000.0, rea
     """A tail's narrowest peak: the largest amount (dB) by which a bin of
     the averaged spectrum between low and high Hz stands over the median of
     the `reach` bins either side (a metallic mode stands out; a dense
-    reverb's tail does not)."""
+    reverb's tail does not). A quiet tail or less than one FFT frame
+    has no ringing measurement."""
+    if len(samples) < size or passage_db(samples) < MEASURABLE_DB:
+        return None
     spectrum = [power_db(v) for v in averaged_spectrum(samples, rate, size=size, frames=frames)]
     first, last = max(reach, int(low * size / rate)), min(len(spectrum) - reach - 1, int(high * size / rate))
     worst = 0.0
