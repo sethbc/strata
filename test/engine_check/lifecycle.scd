@@ -701,6 +701,35 @@ var checkNodeBookkeeping = { arg voice;
             and: { engine.areaState[\mix][\replacing][voice].not },
             "lifecycle: the next answered check confirms the same live stage and recovers the surviving ring writer (#1421)");
 
+        // More requests can follow a completely unanswered judgment. Keep
+        // the known survivor and coalesce the latest run state. Count the
+        // actual starts so moving unbounded IDs to another list cannot pass.
+        {
+            var made = 0, first, after, phase = engine.areaState[\rings][\phaseBuses][voice], head;
+            var withheld = { arg run;
+                var msgs = server.makeBundle(false, { engine.replaceRingWriter(voice, \strataRingWrite, engine.granBuses[voice], run) });
+                made = made + msgs.count({ arg msg; msg[0] == 9 });
+            };
+            holdTrees = true;
+            96.do({ withheld.(true) });
+            (engine.startConfirmWait + 1.55).wait;
+            first = made;
+            2.do({
+                16.do({ arg i; withheld.(i.even) });
+                luaCheck.value;
+                1.55.wait;
+            });
+            after = made;
+            holdTrees = false;
+            luaCheck.value;
+            h.waitFor({ engine.ringWriterFor(voice) === writer }, 1);
+            head = h.readBusValue(phase); 0.1.wait;
+            check.(first.inclusivelyBetween(1, 32) and: { after == first } and: { engine.ringWriterFor(voice) === writer }
+                and: { h.readBusValue(phase) == head },
+                "lifecycle: across unanswered judgments writer requests stay bounded and the survivor takes the last requested hold (#1512; starts before %, after %)".format(first, after));
+            engine.runRingWriter(voice, true); h.awaitSync;
+        }.value;
+
         // If both writers are gone, the ordered tree proves this ring has
         // room for exactly one writer. Recover it paused, with its normal
         // neighbors; an ordinary resume must advance its head.
