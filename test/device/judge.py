@@ -1323,11 +1323,26 @@ def record_load(out, item):
         switched = [r for r in rows if changes[1] <= r["t"]]
         if any(a["heads"][i] == b["heads"][i] for a,b in zip(switched, switched[1:]) for i in range(n)):
             return missing("applied route sequence and advancing heads")
+        during = case.get("cpu_during") or []
+        covered = ([s.get("switch") for s in during] == list(range(len(plan)+2)) and
+                   all(number(s.get("cpu")) and s["cpu"] >= 0 and number(s.get("at")) and
+                       type(s.get("xruns")) is int and s["xruns"] >= 0 for s in during) and
+                   all(b["at"] > a["at"] for a,b in zip(during[:-2], during[1:-1])))
+        # Each tagged read is made by the switch clock itself. A missing
+        # read elsewhere prevents full coverage but cannot unmeasure a fault.
+        tagged = [s for s in during if type(s.get("switch")) is int and 1 <= s["switch"] <= len(plan)
+                  and number(s.get("at"))]
+        loads = [s["cpu"] for s in tagged if number(s.get("cpu")) and s["cpu"] >= 0]
+        xruns = sum(s["xruns"] for s in tagged if type(s.get("xruns")) is int and s["xruns"] >= 0)
+        cpu = max(loads, default=None)
         # The first reading precedes the switch clock. Subsequent dwell
         # times are quantized by the meter, one sample at each endpoint.
         interval = load.section7.SWITCH_INTERVAL_S
         if any(abs(b - a - interval) > 2 / load.METER_HZ for a, b in zip(changes[1:], changes[2:])):
-            return missing("fast applied switches on the meter clock")
+            reason = "fast applied switches on the meter clock"
+            if covered:
+                reason += " (observed at %d dwell ends: %.1f%% peak JACK, %d xruns)" % (len(plan), cpu, xruns)
+            return missing(reason)
         fault = allocation(case)
         if n and item == "8.2" and fault:
             errors.append("%s verified active: %s" % (label, fault))
@@ -1362,18 +1377,6 @@ def record_load(out, item):
         if (not number(matron_ms) or matron_ms <= 0 or wakes <= 0 or
                 not number(case.get("gap_s")) or case["gap_s"] <= 0):
             missing("matron and sclang wake gaps")
-        during = case.get("cpu_during") or []
-        covered = ([s.get("switch") for s in during] == list(range(len(plan)+2)) and
-                   all(number(s.get("cpu")) and s["cpu"] >= 0 and number(s.get("at")) and
-                       type(s.get("xruns")) is int and s["xruns"] >= 0 for s in during) and
-                   all(b["at"] > a["at"] for a,b in zip(during[:-2], during[1:-1])))
-        # Each tagged read is made by the switch clock itself. A missing
-        # read elsewhere prevents full coverage but cannot unmeasure a fault.
-        tagged = [s for s in during if type(s.get("switch")) is int and 1 <= s["switch"] <= len(plan)
-                  and number(s.get("at"))]
-        loads = [s["cpu"] for s in tagged if number(s.get("cpu")) and s["cpu"] >= 0]
-        xruns = sum(s["xruns"] for s in tagged if type(s.get("xruns")) is int and s["xruns"] >= 0)
-        cpu = max(loads, default=None)
         if not covered:
             missing("CPU coverage from inside the switches")
         if cpu is not None:
