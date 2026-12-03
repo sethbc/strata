@@ -131,8 +131,9 @@
             // gate 0. Until a running block actually arms, its write gain
             // stays zero even if the envelope has a residual first value.
             var envelope = EnvGen.ar(Env.asr(fade, 1, fade, \lin), envelopeGate * armed * hold, doneAction: 2);
-            var rec = Select.ar(armed, [DC.ar(0), envelope]);
-            var keep = 1 - (rec * (1 - feedback));
+            // The stopped phasor already supplies exact audio-rate zero.
+            var rec = Select.ar(armed, [phase, envelope]);
+            var keep = rec.madd(feedback - 1, 1);
             var fresh = sig * rec;
             // One bin per waveformPoints of peakFrames; while the head is in
             // a bin, its peak is the old peak (latched as the head enters it,
