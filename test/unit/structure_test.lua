@@ -2866,6 +2866,22 @@ test("a load's snapshot is staged in the memory folder with no shell in the load
     "the memory folder is checked by an asynchronous shell (unixCmd), never a blocking systemCmd")
 end)
 
+-- #1404 review: half of MemAvailable caps the memory folder at each claim,
+-- read then (a procfs file, no shell), never once at the start, when
+-- scsynth may still be zeroing the slots the buffers area just allocated
+test("the memory folder's MemAvailable cap is read at each claim, not at the start (#1404)", function()
+  local claim, finish
+  for _, file in ipairs(engine_files()) do
+    claim = claim or sc_method_body(file.text, "memoryScratchClaim")
+    finish = finish or sc_method_body(file.text, "finishMemoryMeasure")
+  end
+  assert_true(claim ~= nil and finish ~= nil, "the engine defines memoryScratchClaim and finishMemoryMeasure")
+  assert_true(stubs.strip_sc_comments(claim or ""):find("this%.readMemAvailableKB") ~= nil,
+    "memoryScratchClaim reads MemAvailable at the claim")
+  assert_true(not stubs.strip_sc_comments(finish or ""):find("readMemAvailableKB"),
+    "finishMemoryMeasure takes no MemAvailable figure (read during alloc, before the slots are counted)")
+end)
+
 -- 3.8's tuning table (design §6.2): every frame is worked out by Signal
 -- primitives, the one sclang loop a while over the tones' boundaries
 test("the tuning table is built with Signal primitives (#131)", function()

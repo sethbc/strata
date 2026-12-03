@@ -165,13 +165,13 @@
     }
 
     // The shell's answer: the folder's room is what its file system has
-    // free less memoryScratchReserveBytes, and at most half of MemAvailable
-    // (tmpfs pages are RAM), plus what live files already hold. A refused
+    // free less memoryScratchReserveBytes, plus what live files already
+    // hold (RAM is capped at each claim instead: memoryScratchClaim). A refused
     // folder gives none (every file stages on storage). A later measure's
     // answer wins. The first answer that finds the folder sweeps it of what
     // a crash left (deleteStaleParts' rules)
     finishMemoryMeasure { arg number, code, roomPath;
-        var memory = areaState[\files][\memory], text, kb, available, room;
+        var memory = areaState[\files][\memory], text, kb, room;
         if (code == 0) { text = try { File.use(roomPath, "r", { arg file; file.getLine(64) }) } };
         try { File.delete(roomPath) };
         if (number != memory[\measures]) { ^this };
@@ -186,9 +186,7 @@
             };
             ^this
         };
-        available = this.readMemAvailableKB;
         room = (kb * 1024) - this.memoryScratchReserveBytes;
-        if (available.notNil) { room = room.min(available * 512.0) };
         memory[\room] = room.max(0) + memory[\held];
         memory[\budget] = memory[\room];
         memory[\folder] = memory[\candidate].withTrailingSlash;
@@ -201,12 +199,21 @@
     // Room for a file of `bytes` in the memory folder: the folder (and the
     // bytes counted held) when it is there, a directory (an lstat: logind
     // removes a user's /dev/shm files at the end of the user's last login
-    // session on a norns that does not linger), and the bytes fit the room;
-    // else nil, and the file stages where it did before #1404
+    // session on a norns that does not linger), the bytes fit the room the
+    // start measured, and all the folder would then hold is at most half of
+    // what RAM has without it: MemAvailable read now (a procfs file, no
+    // shell: 18 us on average and 40 at worst on a desktop; tmpfs pages count as used, so the folder's own
+    // held bytes are added back). Read at each claim, never once at the
+    // start, when scsynth may still be zeroing the slots alloc just asked
+    // for (922 MB at 300 s), so a restore of eight long files at the high
+    // tier's edge never takes the RAM the slots leave. Else nil, and the
+    // file stages where it did before #1404
     memoryScratchClaim { arg bytes;
-        var memory = areaState[\files][\memory], folder = memory !? { memory[\folder] };
+        var memory = areaState[\files][\memory], folder = memory !? { memory[\folder] }, available;
         if (folder.isNil or: { (memory[\held] + bytes) > memory[\room] }) { ^nil };
         if (try { File.type(folder.withoutTrailingSlash) } != \directory) { ^nil };
+        available = this.readMemAvailableKB;
+        if (available.notNil and: { (memory[\held] + bytes) > (((available * 1024.0) + memory[\held]) * 0.5) }) { ^nil };
         memory[\held] = memory[\held] + bytes;
         ^folder
     }
