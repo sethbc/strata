@@ -7178,7 +7178,7 @@ class Section4(unittest.TestCase):
     def test_4_4_ringing_checks_each_return_in_the_same_burst_window(self):
         from unittest.mock import Mock, patch
         rate = 16000
-        burst = noise(1, amp=0.6, seed=17, rate=rate)
+        burst = sine(241, 1, amp=0.24, rate=rate)
         # The quieter side has no opening burst; it must use the same window as its partner.
         diffuse = burst + noise(3, amp=0.04, seed=31, rate=rate)
         ringing = [0.] * rate + sine(1250, 3, amp=0.04, rate=rate)
@@ -7189,7 +7189,10 @@ class Section4(unittest.TestCase):
                 wm.write_wav(path, rate, channels)
                 rig = Mock()
                 rig.record_finish.return_value = path, {}
-                return section4.fdn_tail(rig, "return", Mock(), Mock())
+                rig.device.sc.side_effect = lambda code, wait, until: until
+                reading = section4.fdn_tail(rig, "return")
+                self.assertTrue(os.path.isfile(path), "keep the raw stereo acquisition")
+                return reading
         def verdict(tails, proof):
             out = self.filter_sends_controls()
             out["bypass"]["returns"] = {name: {"before": -40, "bypassed": -150, "after": -40}
@@ -7207,10 +7210,41 @@ class Section4(unittest.TestCase):
             self.assertAlmostEqual(trial["start_s"], 1.3)
             self.assertEqual([c["seconds"] for c in trial["channels"]], [1.7, 1.7])
         self.assertEqual(verdict([trial], None)[0], judge.FAILED)
+        # A clipped opening can still leave two audible, apparently diffuse tails.
+        overloaded = diffuse.copy()
+        overloaded[rate // 2] = 1.0
+        hot = collect([diffuse, overloaded])
+        self.assertAlmostEqual(hot["channels"][0]["capture_peak_db"], wm.db(0.24), places=2)
+        self.assertAlmostEqual(hot["channels"][1]["capture_peak_db"], 0.0, places=2)
+        self.assertEqual(verdict([hot] * 3, proof)[0], judge.NOT_YET)
+        self.assertEqual(verdict([clean] * 3, collect([proof_channel, overloaded]))[0], judge.NOT_YET)
+        quiet = collect([burst + [x * .001 for x in ringing[rate:]], proof_channel])
+        self.assertIsNone(quiet["channels"][0]["ringing_db"])
+        self.assertEqual(verdict([clean] * 3, quiet)[0], judge.NOT_YET)
         partial = collect([diffuse, silent])
         self.assertEqual(verdict([partial] * 3, proof)[0], judge.NOT_YET)
         self.assertEqual(verdict([clean] * 3, collect([proof_channel, silent]))[0], judge.NOT_YET)
         self.assertEqual(verdict([clean] * 3, collect([proof_channel, diffuse]))[0], judge.FAILED)
+
+    def test_4_4_keeps_the_failed_acquisition_and_reports_the_source_error(self):
+        from unittest.mock import Mock, patch
+        for missing_reply, cleanup_fails in ((False, False), (False, True), (True, False)):
+            with self.subTest(missing_reply=missing_reply, cleanup_fails=cleanup_fails):
+                rig = Mock()
+                error = ConnectionRefusedError("SC socket refused")
+                if missing_reply:
+                    rig.device.sc.return_value = ""
+                else:
+                    rig.device.sc.side_effect = error
+                if cleanup_fails:
+                    rig.record_finish.side_effect = OSError("fetch failed")
+                with patch.object(section4.time, "sleep"), self.assertRaises(
+                        norns.RigError if missing_reply else ConnectionRefusedError) as caught:
+                    section4.fdn_tail(rig, "trial")
+                if not missing_reply:
+                    self.assertIs(caught.exception, error)
+                rig.record_finish.assert_called_once_with(rig.record_start.return_value, section4.SECTION,
+                                                          keep=True, analyze=False)
 
     def test_4_4_ringing_needs_a_measurable_tail_after_the_burst(self):
         rate = 8000

@@ -9,6 +9,7 @@ files and the tour and patterns are put back."""
 import math
 import os
 import time
+import uuid
 
 import judge
 import norns
@@ -20,7 +21,7 @@ SECTION = "4"
 RIG_AUDIO = late.RIG_AUDIO
 BUFFER_SOURCE = late.BUFFER_SOURCE
 GLOBALS = ("drift_amount", "scale", "root", "delay_mix", "reverb_mix", "delay_bypass", "reverb_bypass", "delay_time",
-           "delay_feedback", "reverb_size", "filter_mix", "shimmer_delay", "shimmer_reverb")
+           "delay_feedback", "reverb_size", "reverb_damp", "filter_mix", "shimmer_delay", "shimmer_reverb")
 TYPE_WAVE, MODE_SPECTRAL, MODE_HOLD, SCALE_MAJOR, ROOT_C = 8, 2, 1, 2, 1
 MAJOR = [0, 2, 4, 5, 7, 9, 11]
 F1, F2 = 220.0, 330.0
@@ -524,36 +525,43 @@ def tail_reading(tail, rate):
     return reading
 
 
-# 4.4's proof of the ringing measure: 1.2 s of noise, then a 1 kHz resonance
-# ringing out over 1.5 s (60 dB down at its end), written to the reverb's
-# send bus from a synth at the root's head (before the master filter and
-# the FDN), freed by its own line after 4 s
-RING_TAIL = ("{ var b = EnvGen.ar(Env([0, 1, 1, 0], [0.002, 1.2, 0.002])); "
-             "var r = EnvGen.ar(Env([0, 0, 1, 0.001], [1.202, 0.002, 1.5], [0, 0, \\exp])); "
-             "Line.kr(0, 1, 4, doneAction: 2); "
-             "Out.ar(Crone.engine.mixBus(\\reverbSend).index, ((WhiteNoise.ar(0.2) * b) + (SinOsc.ar(1000) * 0.03 * r)) ! 2); "
-             "Silent.ar }.play(RootNode(Crone.server), 0, nil, \\addToHead); postln(\"rig: injected ringing tail\")")
+# The same disposable burst drives the ordinary takes and the proof, upstream
+# of the master filter and FDN. Only the proof adds a decaying 1 kHz mode.
+FDN_BURST = (r"{ |ring| var b = EnvGen.ar(Env([0, 1, 1, 0], [0.002, 1.2, 0.002])); "
+             r"var r = EnvGen.ar(Env([0, 0, 1, 0.001], [1.202, 0.002, 1.5], [0, 0, \exp]), doneAction: 2); "
+             r"(WhiteNoise.ar(0.58) * b) + (SinOsc.ar(1000) * ring * r) }")
 
 
-def fdn_tail(rig, name, start, stop):
-    """A burst into the reverb (start() and, 1.5 s later, stop()) recorded
-    and its tail's narrowest peak over its neighborhood (tail_ringing)."""
+def fdn_tail(rig, name, ring=0):
+    """Keep the raw take, its full-scale peaks and the same tail window on both returns."""
+    token = uuid.uuid4().hex
+    ended = "rig-fdn-ended-" + token
+    burst = (r'{ Out.ar(Crone.engine.mixBus(\reverbSend).index, (%s.value(%s)) ! 2); '
+             r'Silent.ar }.play(RootNode(Crone.server), 0, nil, \addToHead)'
+             r'.onFree({ ("rig-fdn-ended-" ++ "%s").postln });') % (FDN_BURST, ring, token)
     handle = rig.record_start(6, name)
-    time.sleep(1)
-    start()
-    time.sleep(1.5)
-    stop()
+    try:
+        time.sleep(1)
+        if ended not in rig.device.sc(burst, wait=5, until=ended):
+            raise norns.RigError("FDN burst end unobserved for " + name)
+    except BaseException as source_error:
+        try:
+            rig.record_finish(handle, SECTION, keep=True, analyze=False)
+        except Exception as capture_error:
+            raise source_error from capture_error
+        raise
     local, _ = rig.record_finish(handle, SECTION, keep=True)
     rate, channels = wavmeasure.read_wav(local)
-    if not os.environ.get("RIG_KEEP_WAVS"):
-        os.remove(local)
     channels = channels[:2]
-    start_frame = burst_tail_start(channels, rate)
-    if start_frame is None:
-        return {"start_s": None, "channels": []}
-    end_frame = start_frame + int(judge.FDN_TAIL_S * rate)
-    return {"start_s": start_frame / rate,
-            "channels": [tail_reading(samples[start_frame:end_frame], rate) for samples in channels]}
+    start = burst_tail_start(channels, rate)
+    end = start + int(judge.FDN_TAIL_S * rate) if start is not None else 0
+    readings = []
+    for samples in channels:
+        reading = tail_reading(samples[start:end], rate)
+        reading["capture_peak_db"] = wavmeasure.db(max(map(abs, samples), default=0.0))
+        readings.append(reading)
+    return {"wav": os.path.basename(local), "ring_amp": ring,
+            "start_s": start / rate if start is not None else None, "channels": readings}
 
 
 def bypass_returns(rig):
@@ -635,21 +643,15 @@ def filter_sends(rig):
                          "returns": bypass_returns(rig)}
         rig.report("rig.stop_all(); rig.status()", "status")
         if tier == "high":
-            load(rig, files["noise"])
+            # Reproduce the default FDN room and damping regardless of the player's previous scene.
+            sets(rig, delay_mix=0, reverb_mix=1, reverb_size=0.8, reverb_damp=0.5)
             trials = []
             for trial in range(judge.FDN_TRIALS):
                 time.sleep(5)  # the tail before has gone
-                voice_plain(rig, source=BUFFER_SOURCE, dry=0, delay_send=0, reverb_send=1)
-                sets(rig, delay_mix=0, reverb_mix=1)
-                trials.append(fdn_tail(rig, "fdn-ringing_db-%d" % (trial + 1),
-                                       lambda: rig.report("toggle_voice(1); rig.status()", "status"),
-                                       lambda: rig.report("rig.stop_all(); rig.status()", "status")))
+                trials.append(fdn_tail(rig, "fdn-ringing_db-%d" % (trial + 1)))
             out["fdn"]["tails"] = trials
-            # the proof, a tail that rings: a noise burst whose end leaves a 1 kHz resonance ringing out over
-            # 1.5 s, sent into the reverb's own send bus (through its master filter and the FDN, as a voice's send)
             time.sleep(5)
-            out["fdn"]["proof_tail"] = fdn_tail(rig, "fdn-proof_ringing_db",
-                                                      lambda: rig.device.sc(RING_TAIL, wait=1), lambda: None)
+            out["fdn"]["proof_tail"] = fdn_tail(rig, "fdn-proof_ringing_db", ring=0.20)
             out["fdn"]["proof_kind"] = "rings"
     finally:
         end(rig, kept)
