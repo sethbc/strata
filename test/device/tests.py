@@ -7164,6 +7164,51 @@ h.remove_tree(h.data_root)
         for field in ("bufferFrames", "pathRenames", "peaksPath", "onsetsPath", "slotChanges"):
             self.assertIn(field, query)
 
+    @unittest.skipUnless(shutil.which("sclang"), "requires local sclang")
+    def test_onset_capture_removes_interrupted_observers_before_retry(self):
+        from pathlib import Path
+        import subprocess
+        import rig as rig_module
+        import section12
+
+        paths = ["/rig/onset/" + edge for edge in section12.EDGE_NAMES]
+        paths.extend(["/command/retrigger", "/command/setMasterDrift"])
+        # Main dispatches received OSC packets through this method. Invoke it
+        # synchronously so all installed handlers have run before reading.
+        events = "; ".join(
+            f"thisProcess.recvOSCmessage(Main.elapsedTime, NetAddr.localAddr, NetAddr.langPort, ['{path}', 0])"
+            for path in paths
+        )
+        on, off = section12.RECEIPTS_ON, section12.RECEIPTS_OFF
+        preflight = rig_module.SC_LEFTOVERS_OFF
+        # A stale callback would write the next list even after its handle was lost.
+        silence = "; ".join(['"rig-check-cleared".postln',
+                             '(~rigOnsetFn.isNil and: { ~rigOnsetReceipts.isNil }).postln',
+                             '~rigOnsetReceipts=List.new(32)', events, '~rigOnsetReceipts.size.postln',
+                             '~rigOnsetReceipts=nil'])
+        steps = []
+        for scenario, commands in (
+            ("ordinary", [on]), ("interrupted", [on, preflight, silence, on]),
+            ("second-retry", [on, preflight, preflight, silence, on]), ("reinstall", [on, on]),
+        ):
+            steps.extend([f'"rig-case-{scenario}".postln', *commands, events,
+                          section12.RECEIPTS_READ, off, silence])
+        with tempfile.TemporaryDirectory() as folder:
+            script = Path(folder, "onset-retry.scd")
+            script.write_text("(\n" + ";\n".join(steps) + "; 0.exit;\n)\n")
+            run = subprocess.run(["sclang", "-D", "-u", "0", str(script)], text=True,
+                                 env=dict(os.environ, QT_QPA_PLATFORM="offscreen", QTWEBENGINE_DISABLE_SANDBOX="1"),
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=25)
+        self.assertEqual(run.returncode, 0, run.stdout)
+        outputs = run.stdout.split("rig-case-")[1:]
+        self.assertEqual(len(outputs), 4, run.stdout)
+        for output in outputs:
+            with self.subTest(case=output.splitlines()[0]):
+                receipts, _ = section12.read_receipts(output)
+                self.assertEqual([r[0] for r in receipts], [*section12.EDGE_NAMES, "hit", "update"])
+                for cleared in output.split("rig-check-cleared\n")[1:]:
+                    self.assertEqual(cleared.splitlines()[:2], ["true", "0"])
+
     def test_unacknowledged_observer_is_stopped(self):
         import section12
         from unittest.mock import Mock
