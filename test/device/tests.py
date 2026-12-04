@@ -8974,17 +8974,38 @@ class Section16(unittest.TestCase):
         out["matched_fdn"]["cases"]["sham"]["channels"][0]["prehistory"] = "c" * 64
         self.assertEqual(judge.reverb_moves(out)[0], judge.NOT_YET)
 
+    def test_matched_controls_require_one_fdn_in_the_complete_engine_tree(self):
+        from unittest.mock import Mock
+        import reverb_twins
+        raw = "/g_queryTree.reply 0 1001 2 1018 -1 strataDelay 1071 -1 strataReverbFDN"
+        for root, reply, reason in (
+                (2202, raw, "root 1001 differs from engine root 2202"),
+                (1001, raw.rsplit(" ", 1)[0], "engine tree unread"),
+                (1001, raw.replace("strataReverbFDN", "strataMaster"), "observed 0 live high-tier FDNs"),
+                (1001, raw.replace("strataDelay", "strataReverbFDN"), "observed 2 live high-tier FDNs")):
+            with self.subTest(root=root, reply=reply):
+                rig = Mock(host="unit-test")
+                rig.device.sc.side_effect = lambda code, wait, until: f"{until}{root} {reply}"
+                row = reverb_twins.capture(rig, "d" * 32)
+                self.assertIn(reason, row["unread"])
+                self.assertEqual(row["live_tree"], {"root": root, "reply": reply})
+                self.assertEqual(row["cases"], {})
+                rig.device.ssh.assert_not_called()
+                rig.device.send.assert_not_called()
+
     def test_matched_controls_retain_the_first_failure_and_recovery_folder(self):
-        from unittest.mock import Mock, patch
+        from unittest.mock import Mock
         import reverb_twins
         folder = norns.home() + "/dust/audio/strata/rig/fdn-twins.Ab012345"
         rig = Mock(host="unit-test")
         rig.this_run.return_value = {"commit": "a" * 40}
         rig.device.ssh.side_effect = [folder, norns.RigError("cleanup connection lost")]
         rig.device.send.side_effect = norns.RigError("score upload unavailable")
-        with patch.object(section16, "live_tree", return_value={"strataReverbFDN": 1}):
-            row = reverb_twins.capture(rig, "d" * 32)
+        raw = "/g_queryTree.reply 0 1001 1 1012 2 1018 -1 strataDelay 1071 -1 strataReverbFDN"
+        rig.device.sc.side_effect = lambda code, wait, until: until + "1001 " + raw
+        row = reverb_twins.capture(rig, "d" * 32)
         self.assertEqual(row["unread"], "score upload unavailable")
+        self.assertEqual(row["live_tree"], {"root": 1001, "reply": raw})
         self.assertEqual(row["cleanup_error"], "cleanup connection lost")
         self.assertEqual(row["recovery_folder"], folder)
 
