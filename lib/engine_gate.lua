@@ -26,8 +26,8 @@
 -- console, settles each save of the span as failed
 -- (S.lib.buffers.save_lost) and each recording the engine has not reported as lost
 -- (S.lib.record.recording_lost; a late report of it revives it, #1414),
--- and sends a slot's last clear or stop again. A slot whose last command
--- was a load that never arrived is loaded once more. See
+-- and retries a clear, stop or missing load while it is the latest change
+-- submitted for that slot. Analysis and saves leave the change current. See
 -- docs/notes/lua/engine-gate.md (Repairs).
 
 return function(S)
@@ -116,9 +116,13 @@ return function(S)
   }
   local repairs = 0
   -- the buffer commands sent since the last check that covered them:
-  -- {name, slot, args}, and per slot its last buffer command (one of those)
+  -- each keeps its slot and args, including read-only analyses and saves.
   local buffer_span = {}
-  local last_buffer_command, queued_buffer_command = {}, {}
+  -- Only a change to the slot or its recorder can supersede a repair.
+  -- Track the newest submission even while it waits behind other traffic.
+  local changes_slot = {loadBuffer = true, clearBuffer = true, stopRecord = true,
+    recordBuffer = true, recordBufferRequest = true}
+  local last_slot_change = {}
   -- the global one-shots sent since the last check that covered them (names)
   local one_shot_span = {}
   local clocks = {flush = nil, check = nil}
@@ -157,11 +161,6 @@ return function(S)
     if type(first) == "number" and first % 1 == 0 and first >= 0 and first < NUM_BUFFERS then return first + 1 end
   end
 
-  -- A waiting command is newer than every command covered by the answer.
-  local function latest_buffer_command(slot)
-    return queued_buffer_command[slot] or last_buffer_command[slot]
-  end
-
   -- One command on the wire: norns' func, then, once it has sent it,
   -- counted (a check's own is not). A func that raises (a nil argument)
   -- sent nothing, so nothing counts: the engine's count and Lua's agree
@@ -171,11 +170,8 @@ return function(S)
     if item.bucket then
       counts[item.bucket] = (counts[item.bucket] + 1) % GATE.count_modulus
       check.total = check.total + 1
-      if item.inherited then item.wired_at = check.total end
-      if item.bucket == BUFFER_BUCKET then
-        buffer_span[#buffer_span + 1] = item
-        if item.slot then last_buffer_command[item.slot] = item end
-      end
+      if item.inherited or item.name == "loadBuffer" then item.wired_at = check.total end
+      if item.bucket == BUFFER_BUCKET then buffer_span[#buffer_span + 1] = item end
       if item.bucket == GLOBAL_BUCKET and one_shots[item.name] then one_shot_span[#one_shot_span + 1] = item.name end
       if M.settings.checks and check.due == nil and check.outstanding == nil then
         check.due = util.time() + GATE.check_seconds
@@ -194,7 +190,6 @@ return function(S)
       queue[queue.first] = nil
       queue.first = queue.first + 1
       local ok, problem = xpcall(function() wire(item) end, debug.traceback)
-      if item.slot and queued_buffer_command[item.slot] == item then queued_buffer_command[item.slot] = nil end
       if item.wheel then
         wheel_queued[item.wheel] = nil
         wheel_window[item.wheel] = window.index
@@ -236,7 +231,6 @@ return function(S)
     else
       queue.last = queue.last + 1
       queue[queue.last] = item
-      if item.slot then queued_buffer_command[item.slot] = item end
       if not gate.warned and waiting() >= GATE.queue_warning then
         gate.warned = true
         print("strata: engine gate: " .. GATE.queue_warning .. " commands wait; the newest lands about "
@@ -245,6 +239,7 @@ return function(S)
       end
       ensure_flush_clock()
     end
+    if item.slot and changes_slot[item.name] then last_slot_change[item.slot] = item end
   end
 
   local function covered(voice, item)
@@ -514,7 +509,7 @@ return function(S)
   -- settles through its owner as lost, a save as a failed one
   -- (S.lib.buffers.save_lost), a recording the engine never reported as a
   -- canceled one (S.lib.record.recording_lost), each with its flash. A
-  -- clear or a stop that is still its slot's last buffer command is sent
+  -- clear or a stop that is still its slot's last change is sent
   -- again (each a no-op where it arrived: the slot already empty, no
   -- recording to stop); a load's own slot bit says whether it arrived
   -- (M.answered). analyzeBuffer's owner sends it again past its timeout
@@ -529,9 +524,9 @@ return function(S)
       elseif slot and command.name == "recordBuffer" and not ended[slot] then
         ended[slot] = true
         if takes[slot] and takes[slot] == S.lib.record.state(slot) then S.lib.record.recording_lost(slot) end
-      elseif slot and latest_buffer_command(slot) == command and command.name == "clearBuffer" then
+      elseif slot and last_slot_change[slot] == command and command.name == "clearBuffer" then
         engine.clearBuffer(slot - 1)
-      elseif slot and latest_buffer_command(slot) == command and command.name == "stopRecord" then
+      elseif slot and last_slot_change[slot] == command and command.name == "stopRecord" then
         engine.stopRecord(slot - 1)
       end
     end
@@ -591,11 +586,12 @@ return function(S)
     for index = outstanding.span_end, 1, -1 do table.remove(buffer_span, index) end
     for index = outstanding.one_shot_end, 1, -1 do table.remove(one_shot_span, index) end
     -- a slot whose loads the engine took from Lua: loaded again when its
-    -- last buffer command is a load sent before the check (a load sent
+    -- last change is a load sent before the check (a load sent
     -- since is the slot's newest and on its way: nothing to do)
     for slot = 1, NUM_BUFFERS do
-      local last = latest_buffer_command(slot)
-      if bit(slots, slot) and last and last.name == "loadBuffer" and S.buffers[slot].path
+      local last = last_slot_change[slot]
+      if bit(slots, slot) and last and last.name == "loadBuffer" and last.wired_at
+        and last.wired_at <= outstanding.total and S.buffers[slot].path
         and S.buffers[slot].loads_sent % GATE.count_modulus == outstanding.loads[slot] then
         print("strata: engine check: buffer " .. slot .. "'s last load never arrived; loading it again")
         load_buffer(slot, S.buffers[slot].path, S.buffers[slot].start)
@@ -613,7 +609,7 @@ return function(S)
   -- engine, and a reload's next engine must not get this one's commands
   local function stop()
     queue = {first = 1, last = 0}
-    queued_buffer_command = {}
+    last_slot_change = {}
     wheel_queued, wheel_window = {}, {}
     check.outstanding, check.due = nil, nil
     for key, handle in pairs(clocks) do
