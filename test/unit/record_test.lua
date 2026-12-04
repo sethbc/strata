@@ -17,7 +17,7 @@ test("recording again stops early; clear and load cancel the timer", function()
   record_buffer(2)
   assert_equal(#context.calls_named("stopRecord"), 1, "second press stops the recording")
   assert_equal(context.calls_named("stopRecord")[1].args[1], 1)
-  assert_equal(#context.calls_named("recordBuffer"), 0, "and does not start a new one")
+  assert_equal(#context.calls_named("recordBufferRequest"), 0, "and does not start a new one")
   context.polls.fire("bufferState", context.polls.buffer_state_value(2, 0, 1))  -- the engine reports what was captured
   assert_true(not buffers[2].recording); assert_true(buffers[2].loaded); assert_equal(buffers[2].name, "take 2")
   local pending = context.clock.pending_count()
@@ -90,7 +90,7 @@ test("a finishing take settles from the last known seconds when no report comes"
   assert_true(not buffers[3].finishing and not buffers[3].recording, "settled")
   assert_equal(buffers[3].name, "empty", "no seconds known: empty")
   context.clear_engine_calls(); record_buffer(3)
-  assert_equal(#context.calls_named("recordBuffer"), 1, "K3 records again")
+  assert_equal(#context.calls_named("recordBufferRequest"), 1, "K3 records again")
   -- a stopped take gets the fallback too, and settles as a take when the
   -- slot's seconds are known
   record_buffer(3)
@@ -113,12 +113,13 @@ test("a finishing take settles from the last known seconds when no report comes"
   assert_equal(context.clock.pending_count(), 0, "cleanup cancels the fallback")
 end)
 
-test("record_buffer sends the nine-argument recordBuffer with neutral values", function()
+test("record_buffer sends the numbered recording with neutral values", function()
   local context = load_strata(); finish_startup(context)
   params:set("record_duration", 4); params:set("record_level", 0.8)
   record_buffer(2)
-  local args = context.calls_named("recordBuffer")[1].args
-  assert_equal(#args, 9, "slot, seconds, level, feedback, source, threshold, loop, delay, sent")
+  local args = context.calls_named("recordBufferRequest")[1].args
+  assert_equal(#args, 10, "slot, seconds, level, feedback, source, threshold, loop, delay, sent, number")
+  assert_equal(args[10], 1)
   assert_equal(args[1], 1, "slot 2")
   assert_near(args[2], 4, 1e-9, "4 s")
   assert_near(args[3], 0.8, 1e-9, "level 0.8")
@@ -208,7 +209,7 @@ end)
 
 local function record_state_value(number, state, slot) return ((number * 4) + state) * 8 + (slot - 1) end
 local function S_record_state(slot) return local_value("S").lib.record.state(slot) end
-local function recording_calls(context) return context.calls_named("recordBuffer") end
+local function recording_calls(context) return context.calls_named("recordBufferRequest") end
 
 -- matron hands every poll value to Lua as a float (lua_pushnumber), and on
 -- Lua 5.3 a float slot builds "take 3.0" and "buf3.0_file" (#300). The
@@ -691,7 +692,7 @@ test("a playable recording with no recordState settles after the fallback", func
   context.polls.fire("recordState", record_state_value(1, 2, 1))
   assert_equal(buffers[1].name, "take 1")
   context.clear_engine_calls(); record_buffer(1)
-  assert_equal(#context.calls_named("recordBuffer"), 1, "K3 records again")
+  assert_equal(#context.calls_named("recordBufferRequest"), 1, "K3 records again")
   -- (one stopped while still armed: the next test)
 end)
 
@@ -861,7 +862,7 @@ test("a replace take that starts after its fallback is followed by its late repo
   assert_true(not S.lib.record.any_recording() and not S.lib.record.any_armed())
   -- a later K3 records again
   context.clear_engine_calls(); record_buffer(1)
-  assert_equal(#context.calls_named("recordBuffer"), 1, "K3 records again")
+  assert_equal(#context.calls_named("recordBufferRequest"), 1, "K3 records again")
 end)
 
 test("a stopped take whose late start comes after its fallback finishes, then settles on its audio (#1382)", function()
@@ -1239,7 +1240,7 @@ test("a take whose recordBuffer was lost settles as lost and stays so (#1414)", 
   local buffers = S.buffers
   context.lose_engine_calls(1)
   record_buffer(2)
-  assert_equal(context.lost_engine_calls[1].name, "recordBuffer", "the recording was lost")
+  assert_equal(context.lost_engine_calls[1].name, "recordBufferRequest", "the recording was lost")
   context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
   answer_buffers_differ(context, S)
   assert_equal(S.lib.record.state(2), nil, "ended")
@@ -1249,6 +1250,41 @@ test("a take whose recordBuffer was lost settles as lost and stays so (#1414)", 
   context.clock.run_for(10)
   assert_equal(S.lib.record.state(2), nil, "nothing revives it")
   assert_equal(S.lib.buffers.status(2), "loaded"); assert_equal(buffers[2].name, "a.wav")
+end)
+
+test("after a lost recording, subsequent takes carry their own poll numbers (#1549)", function()
+  local context = load_strata({paced_engine = true})
+  finish_startup(context)
+  local S = local_value("S")
+  context.clock.run_for(1)
+  context.clear_engine_calls()
+  context.lose_engine_calls(1)
+  record_buffer(2)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.15)
+  assert_equal(#context.lost_engine_calls, 1)
+  assert_equal(S.lib.record.state(2), nil)
+  params:set("record_threshold", 2)
+  for _, slot in ipairs({2, 3, 2}) do
+    local want = S.buffers[slot].records_sent + 1
+    if want == 3 then params:set("record_loop", 2) end
+    record_buffer(slot)
+    context.clock.run_for(0.1)
+    local calls = context.calls_named("recordBufferRequest")
+    local last = calls[#calls]
+    assert_true(last ~= nil, "a received recording carries the sender's identity")
+    assert_equal(last.args[1], slot - 1)
+    assert_equal(last.args[10], want)
+    context.polls.fire("recordState", record_state_value(want - 1, 1, slot))
+    assert_equal(S.lib.record.state(slot).phase, "armed", "a stale crossing does not start this take")
+    context.polls.fire("recordState", record_state_value(last.args[10], 1, slot))
+    assert_equal(S.lib.record.state(slot).phase, "recording")
+    slot_report(context, slot, 1)
+    context.polls.fire("recordState", record_state_value(last.args[10], 2, slot))
+    assert_equal(S.lib.record.state(slot), nil)
+    context.polls.fire("takeWriteFailed", last.args[10] * S.constants.NUM_BUFFERS + slot - 1)
+    assert_true(S.buffers[slot].take_unsaved, "failed scratch write belongs to the completed take")
+  end
+  assert_equal(#context.calls_named("recordBufferRequest"), 3, "the lost recording is never replayed")
 end)
 
 test("a take settled as lost is not revived by a late report once the slot was loaded or cleared (#1414)", function()
@@ -1425,7 +1461,8 @@ test("recordBuffer carries the send time modulo 1000 (#565)", function()
   context.set_time(1234.5)
   context.clear_engine_calls(); record_buffer(1)
   local args = recording_calls(context)[1].args
-  assert_equal(#args, 9, "slot, seconds, level, feedback, source, threshold, loop, delay, sent")
+  assert_equal(#args, 10, "slot, seconds, level, feedback, source, threshold, loop, delay, sent, number")
+  assert_equal(args[10], 1)
   assert_equal(args[9], 234.5, "util.time() % 1000 at the send")
   params:set("record_sync", 3)
   context.set_time(2999.75)
@@ -1641,7 +1678,7 @@ test("an overdub refused from the grid on MAIN flashes in the header", function(
   params:set("record_feedback", 50)
   context.clear_engine_calls()
   S.lib.grid_core.record_key(1); h.next_frame(context)
-  assert_equal(#context.calls_named("recordBuffer"), 0, "the overdub is refused")
+  assert_equal(#context.calls_named("recordBufferRequest"), 0, "the overdub is refused")
   assert_equal(S.lib.ui_flash.text("header"), "buf 1 loading", "the header says why")
   assert_true(h.screen_shows(context, "buf 1 loading"), "MAIN draws it")
   assert_equal(S.lib.ui_flash.slots.hints.text, nil, "and BUFFER's hint flash is not raised")
@@ -1662,7 +1699,7 @@ test("a playable recording into a slot at another rate says so in the header on 
   params:set("record_feedback", 50)
   context.clear_engine_calls()
   S.lib.grid_core.record_key(slot); h.next_frame(context)
-  local calls = context.calls_named("recordBuffer")
+  local calls = context.calls_named("recordBufferRequest")
   assert_equal(#calls, 1, "the take is sent")
   assert_equal(S_record_state(slot).kind, "take", "a replace take")
   local text = "buf " .. slot .. " replaced"

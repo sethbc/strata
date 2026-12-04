@@ -716,6 +716,20 @@ local function engine_argument_checks(spec, lookup_param, buffer_seconds)
     if #token ~= 24 or not token:match("^%w+$") then return "expected a 24-character token" end
   end
 
+  -- The recordState poll packs a number, one of four states and the slot into a float32.
+  local last_record_number = 2 ^ 24 / (4 * spec.num_buffers) - 1
+  -- a take never asks for more than a slot holds on the running tier;
+  -- feedback and threshold 0-1, source 0 (input), 1 pre-, 2 post-master, 3..N voice 1..N,
+  -- loop 0 or 1, delay at least 0 (seconds before the take starts), sent
+  -- 0-1000 (Lua's wall clock modulo 1000 s, #565: an unwrapped util.time()
+  -- fails; 1000 itself is a float32's rounding of a time just under it)
+  local function record_args(args)
+    return slot(args) or float_range("seconds", args[2], 0, buffer_seconds())
+      or float_range("feedback", args[4], 0, 1) or range("source", args[5], 0, spec.num_voices + 2)
+      or float_range("threshold", args[6], 0, 1) or range("loop", args[7], 0, 1)
+      or at_least("delay", args[8], 0) or float_range("sent", args[9], 0, 1000)
+  end
+
   local checks = {
     voiceOn = voice, voiceOff = voice, retrigger = voice, setModSpeed = voice,
     setVoiceParam = function(args)
@@ -749,16 +763,9 @@ local function engine_argument_checks(spec, lookup_param, buffer_seconds)
     saveBufferRequest = function(args)
       return save_region(args) or at_least("save number", args[5], 1) or receipt_token(args[6])
     end,
-    -- a take never asks for more than a slot holds on the running tier;
-    -- feedback and threshold 0-1, source 0 (input), 1 pre-, 2 post-master, 3..N voice 1..N,
-    -- loop 0 or 1, delay at least 0 (seconds before the take starts), sent
-    -- 0-1000 (Lua's wall clock modulo 1000 s, #565: an unwrapped util.time()
-    -- fails; 1000 itself is a float32's rounding of a time just under it)
-    recordBuffer = function(args)
-      return slot(args) or float_range("seconds", args[2], 0, buffer_seconds())
-        or float_range("feedback", args[4], 0, 1) or range("source", args[5], 0, spec.num_voices + 2)
-        or float_range("threshold", args[6], 0, 1) or range("loop", args[7], 0, 1)
-        or at_least("delay", args[8], 0) or float_range("sent", args[9], 0, 1000)
+    recordBuffer = record_args,
+    recordBufferRequest = function(args)
+      return record_args(args) or range("record number", args[10], 1, last_record_number)
     end,
     setModSource = function(args) return voice_and_mod_slot(args) or range("mod source", args[3], -1, last_voice) end,
     setModAmpAmt = voice_and_mod_slot, setModFreqAmt = voice_and_mod_slot,

@@ -25,7 +25,7 @@
 
 `lib/record.lua` (`S.lib.record`; included after `lib/buffers.lua`, whose `BUFFER_SETTLE` it reads at include time):
 - `record_buffer(slot)` (global), the take timers (`S.buffer_record_clocks`), `finish_buffer_take` (`S.finish_buffer_take`);
-- `S.buffers[slot].records_sent` (counted here; the field lives in `lib/buffers.lua`'s table);
+- `S.buffers[slot].records_sent` (the request number sent with every take, wrapping from 524287 to 1; the field lives in `lib/buffers.lua`'s table);
 - `S.lib.record.take_length()`: the next recording's length at the tempo the clock runs from now on (`beat_seconds_now`), `{seconds, beats, capped}`: sync off `{seconds = min(record_duration, slot seconds)}` (no beats); sync on, with `fit = floor(slot seconds / beat seconds + 1e-9)`, `record_beats <= fit` gives those beats (`capped` false), `fit < 1` gives a slot's seconds with `beats` 0 (shown `<1b max`), else `fit` beats (`capped` true: 26 beats, 15.6 s, at 100 BPM on a 16 s slot); the seconds never pass the slot (a rounding error when a slot is a whole number of beats). A capped synced take is a beat or less shorter than the slot, so a loop recorded that way wraps on the beat (a deviation from the 3.3 design's "capped at `S.performance.buffer_seconds`");
 - `S.lib.record.state(slot)`: nil when idle, else `{number, kind = "take" | "playable", phase = "armed" | "recording", started_at (nil while armed), seconds, loop, previous}` (`previous`: for a replace take, the state it replaced, as `apply_buffer_state` takes it; nil for a playable recording); `any_recording()`, `any_armed()`;
 - `add_params()` (the `strata_record` group, registered after `"buffers"`), the `recordState` poll (start step `record_poll`, cleanup step `record`);

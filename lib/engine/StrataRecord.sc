@@ -171,6 +171,14 @@
             this.areaCall(\recordSlot, msg[1], msg[2], msg[3], msg[4], msg[5], msg[6], msg[7], msg[8], msg[9]);
         });
 
+        // Lua assigns the identity before sending. A dropped start cannot
+        // shift the poll numbers of subsequent takes on that slot.
+        this.addCommand(\recordBufferRequest, "ifffififfi", { arg msg;
+            if (msg[10].isInteger and: { msg[10].inclusivelyBetween(1, this.maxRecordNumber) }) {
+                this.areaCall(\recordSlot, msg[1], msg[2], msg[3], msg[4], msg[5], msg[6], msg[7], msg[8], msg[9], msg[10]);
+            };
+        });
+
         // End a recording now, with its fade, keeping what was captured;
         // cancels one that has not started
         this.addCommand(\stopRecord, "i", { arg msg;
@@ -187,6 +195,8 @@
         // the last report (Lua ignores a repeat).
         areaState[\record][\writeFailedPoll] = this.addPoll(\takeWriteFailed, { this.takeWriteFailedPoll.value ? 0.0 }, false);
     }
+
+    maxRecordNumber { ^(16777216 div: (4 * numBuffers)) - 1 }
 
     recordStatePoll { ^areaState[\record][\statePoll] }
     takeWriteFailedPoll { ^areaState[\record][\writeFailedPoll] }
@@ -439,16 +449,16 @@
     // length) waits for that take's end (#966): it is queued in the take
     // (\queued: its record number and its start), the take completes in
     // full, and endTake then starts it, judged on the take's frames.
-    recordSlot { arg index, seconds, level, feedback = 0, source = 0, threshold = 0, loop = 0, delay = 0, sent;
+    recordSlot { arg index, seconds, level, feedback = 0, source = 0, threshold = 0, loop = 0, delay = 0, sent, requestNumber;
         var state, server = context.server, frames, number, ending, now = thisThread.seconds, startAt;
         if (this.validBuffer(index).not) { ^this };
         // delay after the send, never more than delay after now (read first,
         // before the work below)
         startAt = this.recordSendStart(index, sent, now) + delay.max(0);
         state = areaState[\record];
-        // counted first: matches Lua's records_sent, whatever happens to this command
-        state[\recordCounts][index] = state[\recordCounts][index] + 1;
-        number = state[\recordCounts][index];
+        // The nine-argument command still allocates its own next number.
+        number = requestNumber ?? { (state[\recordCounts][index] % this.maxRecordNumber) + 1 };
+        state[\recordCounts][index] = number;
         frames = (seconds * server.sampleRate).round.asInteger.clip(0, buffersL[index].numFrames);
         if (frames < 1) { ^this };
         // long enough for its two 5 ms fades (\strataRecord's one-shot release)

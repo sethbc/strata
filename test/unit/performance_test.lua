@@ -289,7 +289,7 @@ test("the engine stub's recordBuffer limit follows the active file", function()
   context.clear_engine_calls()
   params:set("record_duration", 120)
   record_buffer(2)
-  local calls = context.calls_named("recordBuffer")
+  local calls = context.calls_named("recordBufferRequest")
   assert_equal(#calls, 1, "one take")
   assert_equal(calls[1].args[2], 120, "the whole 120 s")
   -- a high file Lua rejects (no max_grains or history_seconds) runs standard in the stub too

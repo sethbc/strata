@@ -170,14 +170,14 @@ test("K3 records into the slot under the cursor whatever the voices use", functi
   context.clear_engine_calls()
   tap(3)
   assert_true(buffers[3].recording, "K3 records into slot 3")
-  assert_equal(context.calls_named("recordBuffer")[1].args[1], 2, "engine slot 2")
+  assert_equal(context.calls_named("recordBufferRequest")[1].args[1], 2, "engine slot 2")
   tap(3)
   assert_equal(#context.calls_named("stopRecord"), 1, "K3 again stops early")
   -- a voice reading another slot changes nothing
   params:set("v1_source", 6)  -- buf 5
   context.polls.fire("bufferState", context.polls.buffer_state_value(3, 0, 5))
   enc(2, 3); context.clear_engine_calls(); tap(3)
-  assert_equal(context.calls_named("recordBuffer")[1].args[1], 5, "slot 6, the cursor's, not the voice's 5")
+  assert_equal(context.calls_named("recordBufferRequest")[1].args[1], 5, "slot 6, the cursor's, not the voice's 5")
   -- the arc's button records or stops the cursor slot, as K3 does
   local arc_device = context.arc.plug(1)
   assert_true(arc_device ~= nil)
@@ -209,7 +209,7 @@ test("K2 released loads into the cursor slot", function()
   -- K3 while K2 is held records and does not stop K2's release opening the browser
   context.fileselect.last = nil
   key(2, 1); tap(3); key(2, 0)
-  assert_equal(#context.calls_named("recordBuffer"), 1, "K3 with K2 held records")
+  assert_equal(#context.calls_named("recordBufferRequest"), 1, "K3 with K2 held records")
   assert_equal(#context.calls_named("saveBufferRequest"), 0, "and saves nothing (ALT+K3 saves)")
   assert_true(context.fileselect.last ~= nil, "K2's release still opens the browser")
   context.fileselect.close()
@@ -250,7 +250,7 @@ test("ALT+K3 saves the cursor slot with the busy, saving, saved and empty flashe
   local saves = context.calls_named("saveBufferRequest")
   assert_equal(#saves, 1, "ALT+K3 saves")
   assert_equal(saves[1].args[1], 2, "the cursor slot (engine slot 2)")
-  assert_equal(#context.calls_named("recordBuffer"), 0, "and does not record")
+  assert_equal(#context.calls_named("recordBufferRequest"), 0, "and does not record")
   assert_equal(hint_text(context), "saving buf 3", "the hint row says the save is under way")
   assert_screen_layout(context, "BUFFER with the saving flash")
   assert_equal(#page_dots(context), #h.PAGE_TITLES, "the hint flash leaves the header alone")
@@ -297,7 +297,7 @@ test("ALT+K3 saves the cursor slot with the busy, saving, saved and empty flashe
   context.clear_engine_calls()
   key(2, 1); tap(3)
   assert_equal(#context.calls_named("saveBufferRequest"), 0, "K2+K3 saves nothing")
-  assert_equal(#context.calls_named("recordBuffer"), 1, "K3 records")
+  assert_equal(#context.calls_named("recordBufferRequest"), 1, "K3 records")
   key(2, 0); context.fileselect.close()
 end)
 
@@ -1035,7 +1035,7 @@ test("a K2 or ALT released inside the norns menu is forgotten: K3 records again 
   assert_equal(local_value("key_press_page")[2], nil, "the K2 held into the menu is forgotten")
   tap(3)
   assert_equal(#context.calls_named("saveBufferRequest"), 0, "K3 does not save")
-  assert_equal(#context.calls_named("recordBuffer"), 1, "K3 records")
+  assert_equal(#context.calls_named("recordBufferRequest"), 1, "K3 records")
   assert_equal(context.fileselect.last, nil, "nothing opened the file selector")
   tap(3)  -- stop the recording
   context.polls.fire("bufferState", context.polls.buffer_state_value(3, 1, 2))  -- the engine reports the 2 s take
@@ -1046,7 +1046,7 @@ test("a K2 or ALT released inside the norns menu is forgotten: K3 records again 
   assert_true(not local_value("alt_held"), "ALT is forgotten")
   tap(3)
   assert_equal(#context.calls_named("saveBufferRequest"), 0, "K3 does not save after ALT was released in the menu")
-  assert_equal(#context.calls_named("recordBuffer"), 1, "K3 records")
+  assert_equal(#context.calls_named("recordBufferRequest"), 1, "K3 records")
   tap(3); context.polls.fire("bufferState", context.polls.buffer_state_value(3, 1, 2))
   -- ticks with the menu closed keep a held ALT
   context.clear_engine_calls()
@@ -1074,7 +1074,7 @@ test("opening the norns menu forgets held keys at once; cleanup restores _menu.s
   _menu.set_mode(false)
   tap(3)
   assert_equal(#context.calls_named("saveBufferRequest"), 0, "K3 does not save")
-  assert_equal(#context.calls_named("recordBuffer"), 1, "K3 records")
+  assert_equal(#context.calls_named("recordBufferRequest"), 1, "K3 records")
   tap(3)  -- stop the recording
   context.polls.fire("bufferState", context.polls.buffer_state_value(3, 1, 2))  -- the engine reports the 2 s take
   _menu.set_mode(true); _menu.set_mode(false)
@@ -1147,7 +1147,7 @@ test("the record duration reaches the tier's buffer length", function()
   assert_screen_layout(context, "BUFFER with a 60 s duration")
   context.clear_engine_calls()
   tap(3)
-  local call = context.calls_named("recordBuffer")[1]
+  local call = context.calls_named("recordBufferRequest")[1]
   assert_true(call ~= nil and call.args[1] == 0, "K3 records into the cursor slot")
   assert_near(call.args[2], 60, 1e-9, "for the tier's 60 s")
   -- on standard it stops at 16
@@ -1701,7 +1701,7 @@ test("K3 records, stops and cancels while armed; the hint follows", function()
   redraw(); assert_equal(hint_text(context), "K2:ld/clr K3:rec")
   params:set("record_threshold", 2)   -- waits for -48 dB: armed
   context.clear_engine_calls(); tap(3)
-  assert_equal(#context.calls_named("recordBuffer"), 1, "K3 records")
+  assert_equal(#context.calls_named("recordBufferRequest"), 1, "K3 records")
   assert_equal(local_value("S").lib.record.state(1).phase, "armed")
   redraw(); assert_equal(hint_text(context), "K2:ld/clr K3:stop", "stop while armed")
   tap(3)
@@ -2206,7 +2206,7 @@ test("BUFFER has no alt_key: its ALT keys act at the release alone, and no funct
   assert_equal(table.concat(randoms, " "), "1", "ALT+K2's release loads a random file")
   key(3, 1)
   assert_equal(#context.calls_named("saveBufferRequest"), 0, "ALT+K3's press saves nothing")
-  assert_equal(#context.calls_named("recordBuffer"), 0, "nor records (the page's key never runs)")
+  assert_equal(#context.calls_named("recordBufferRequest"), 0, "nor records (the page's key never runs)")
   context.set_time(100.4); key(3, 0); key(1, 0)
   assert_equal(#context.calls_named("saveBufferRequest"), 1, "ALT+K3's release saves")
   assert_equal(context.fileselect.last, nil, "no ALT key opened the selector")

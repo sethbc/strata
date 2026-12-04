@@ -271,6 +271,25 @@ check.(CronePollRegistry.getPollFromName(\recordState).notNil, "record: the reco
 h.command(\clearBuffer, 0); h.awaitSync;
 
 // ---- the record sources ------------------------------------------------
+test.("record: the engine preserves the sender's request number across a missed take", {
+    var slot = 6, begin = nowReports.value, other = state[\recordCounts][7], number = engine.maxRecordNumber;
+    h.command(\recordBufferRequest, slot, 0.045, 1, 0, 0, 0, 0, 0, -1, number);
+    waitDone.(slot);
+    check.(reportsFor.(slot, begin).collect({ arg row; row.copyRange(1, 2) }) == [[number, 1], [number, 2]],
+        "record: crossing and completion echo the largest exact sender ID");
+    begin = nowReports.value;
+    record.(slot, 0.045);
+    waitDone.(slot);
+    check.(reportsFor.(slot, begin).collect({ arg row; row.copyRange(1, 2) }) == [[1, 1], [1, 2]]
+        and: { state[\recordCounts][7] == other }, "record: a legacy caller wraps without changing another slot");
+    [0, number + 1].do({ arg invalid;
+        h.command(\recordBufferRequest, slot, 0.045, 1, 0, 0, 0, 0, 0, -1, invalid);
+    });
+    check.(state[\recordCounts][slot] == 1 and: { state[\takes][slot].isNil },
+        "record: invalid request IDs leave the slot alone");
+    reset.(slot);
+});
+
 test.("record: input records the input bus", {
     var marked = Synth(\strataCheckMarked, [\out, engine.inputBus], inputSynth, \addBefore);
     h.awaitSync;

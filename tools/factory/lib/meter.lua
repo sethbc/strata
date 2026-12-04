@@ -51,7 +51,7 @@ meter.METER = METER
 -- The commands that read or write a file or record: a scene's block never
 -- holds one, and the preamble holds only its loads
 local FILE_COMMANDS = {loadBuffer = true, saveBuffer = true, saveBufferRequest = true, bindSaveResults = true,
-  requestSaveResult = true, recordBuffer = true, stopRecord = true, clearBuffer = true, analyzeBuffer = true}
+  requestSaveResult = true, recordBuffer = true, recordBufferRequest = true, stopRecord = true, clearBuffer = true, analyzeBuffer = true}
 
 local USAGE = "usage: lua tools/factory/lib/meter.lua <factory dir> <key> [--tier high|standard] [--seconds 20] [--runs 1]\n"
 

@@ -91,7 +91,7 @@ test("K3 on BUFFER's slices field opens the editor and records nothing; on any o
   assert_true(editor.is_open(), "K3 opens the editor")
   assert_equal(S.lib.ui_modal.top() ~= nil, true, "as a modal owner")
   assert_equal(editor.state().slot, 1, "for the cursor's slot")
-  assert_equal(#context.calls_named("recordBuffer"), 0, "and records nothing")
+  assert_equal(#context.calls_named("recordBufferRequest"), 0, "and records nothing")
   redraw()
   assert_true(screen_has(context, "buf 1") and screen_has(context, "slices"), "its title")
   tap(2)
@@ -100,10 +100,10 @@ test("K3 on BUFFER's slices field opens the editor and records nothing; on any o
   enc(2, 1); tap(3); redraw()
   assert_true(not editor.is_open(), "no editor for a slot with no audio")
   assert_equal(hint_text(context), "buf 2 empty")
-  assert_equal(#context.calls_named("recordBuffer"), 0)
+  assert_equal(#context.calls_named("recordBufferRequest"), 0)
   -- every other field: K3 records
   to_field(11); tap(3)
-  assert_equal(#context.calls_named("recordBuffer"), 1, "K3 on fric records")
+  assert_equal(#context.calls_named("recordBufferRequest"), 1, "K3 on fric records")
   assert_true(not editor.is_open())
 end)
 
