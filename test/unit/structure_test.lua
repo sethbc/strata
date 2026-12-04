@@ -2917,7 +2917,7 @@ end)
 test("the memory folder is decided by one lstat, re-accepted when lost, and keeps a give-up's files (#1404)", function()
   local bodies = {}
   local names = { "measureMemoryScratch", "finishMemoryMeasure", "memoryScratchClaim", "memoryScratchLost",
-    "writeSlot", "runOnsetPass", "memoryScratchOrphan", "reapMemoryOrphans" }
+    "writeSlot", "runOnsetPass", "finishTempWrite", "memoryScratchOrphan", "reapMemoryOrphans" }
   for _, file in ipairs(engine_files()) do
     for _, name in ipairs(names) do bodies[name] = bodies[name] or sc_method_body(file.text, name) end
   end
@@ -2935,9 +2935,11 @@ test("the memory folder is decided by one lstat, re-accepted when lost, and keep
   assert_true(lost:find("areaCall%(\\measureMemoryScratch") ~= nil and not lost:find("systemCmd"),
     "a lost folder is asked of the asynchronous shell again, never a blocking one")
   for _, name in ipairs({ "writeSlot", "runOnsetPass" }) do
-    assert_true(stubs.strip_sc_comments(bodies[name] or ""):find("this%.memoryScratchOrphan%(") ~= nil,
-      name .. " keeps a sync give-up's temporaries known and held")
+    assert_true(stubs.strip_sc_comments(bodies[name] or ""):find("this%.finishTempWrite%(") ~= nil,
+      name .. " accounts for its temporary writes after the fence")
   end
+  assert_true(stubs.strip_sc_comments(bodies.finishTempWrite):find("this%.memoryScratchOrphan%(") ~= nil,
+    "a sync give-up keeps its temporaries known and held")
   assert_true(stubs.strip_sc_comments(claim):find("this%.reapMemoryOrphans") ~= nil,
     "each claim removes a give-up's temporaries the server wrote late")
 end)

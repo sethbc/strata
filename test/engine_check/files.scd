@@ -119,13 +119,46 @@ var checkStaleTempFiles = {
     File.delete(unreadable +/+ "buf4.wav.9.part");
 };
 
-// .part files a crash left in scratchDir (scratch takes) and its parent
-// (saveBuffer's dated files) are deleted at alloc. alloc runs before the
-// check can point scratchDir away from ~/dust, so the deletion is checked
-// through deleteStaleParts (the check routine checks alloc calls it). Only
-// .part files older than stalePartAge go: a fresh one may be a write still
-// running in another engine instance (a script reload in the same sclang
-// session runs alloc while the old engine writes).
+// Keep one real channel inside a nonempty directory at its temporary name,
+// so unlink fails even when the tests run as root. Restore the regular
+// WAV at the same name before yielding; only the cleanup timer removes it.
+var checkAnsweredWriteCleanup = { arg cmd, memory;
+    var slot = 4, left = engine.buffersL[slot], right = engine.buffersR[slot], leftPath, blocked;
+    var saved = scratchRoot +/+ "returned-channel.wav", output = scratchRoot +/+ "failed-cleanup.wav";
+    var counter, seen, expected, held = memory[\held], credits = engine.tempWritesInUse, wav;
+    counter = if (cmd == \saveBuffer) { { h.pollValues(\bufferSaveResult) } } { { h.pollValues(\bufferOnsets) } };
+    seen = counter.value.size;
+    engine.buffersL[slot] = (write: { arg self, path ... args; leftPath = path; left.write(path, *args) });
+    engine.buffersR[slot] = (write: { arg self, path ... args;
+        blocked = path;
+        File.mkdir(blocked);
+        right.write(blocked +/+ "channel.wav", *args);
+        if (cmd == \saveBuffer) { Error("right channel submission interrupted").throw };
+    });
+    protect {
+        if (cmd == \saveBuffer) {
+            command.(cmd, slot, output, 0, 1);
+            expected = ((savesSent.(slot) * 2 + 1) * engine.numBuffers) + slot;
+        } {
+            command.(cmd, slot);
+            engine.slotChanged(slot);
+            expected = engine.bufferOnsetsValue(slot, engine.areaState[\onsets][\analyses][slot], true);
+        };
+    } { engine.buffersL[slot] = left; engine.buffersR[slot] = right };
+    waitFor.({ counter.value.size > seen });
+    wav = SoundFile.openRead(blocked +/+ "channel.wav");
+    check.(wav.notNil and: { wav.numFrames == engine.bufferFrames[slot] }
+        and: { File.type(leftPath) == \not_found } and: { memory[\held] == (held + engine.tempFloatBytes(engine.bufferFrames[slot])) }
+        and: { engine.tempWritesInUse == (credits + 1) } and: { counter.value.drop(seen) == [expected] },
+        "files: % keeps a failed unlink charged after an answered write and reports once (#1609)".format(cmd));
+    wav !? _.close;
+    File.copy(blocked +/+ "channel.wav", saved); File.delete(blocked +/+ "channel.wav"); File.delete(blocked);
+    File.copy(saved, blocked); File.delete(saved);
+    check.(waitFor.({ File.type(blocked) == \not_found }, 2) and: { memory[\held] == held }
+        and: { engine.tempWritesInUse == credits } and: { counter.value.drop(seen) == [expected] },
+        "files: % retries the answered write's remaining channel and releases its charge exactly once (#1609)".format(cmd));
+    File.delete(blocked);
+};
 // A save's or an onset pass's temporaries whose sync gave up (#1404's
 // review): a /b_write still queued may write them after the routine has
 // deleted them, so their names stay known and their room held until the
@@ -168,6 +201,10 @@ var checkMemoryOrphans = {
             if (resumed) { engine.releaseTempWrite };
             File.delete(path);
         }.value;
+        engine.bufferOnsetsPoll.start;
+        protect {
+            [\saveBuffer, \analyzeBuffer].do({ arg cmd; checkAnsweredWriteCleanup.(cmd, memory) });
+        } { engine.bufferOnsetsPoll.stop };
         [\saveBuffer, \analyzeBuffer].do({ arg cmd;
             var right = engine.buffersR[4], left = engine.buffersL[4], late, escaped = false, result;
             var dispatcher = OSCFunc.defaultDispatcher, path = scratchRoot +/+ "partial-failed.wav";
@@ -309,6 +346,13 @@ var checkMemoryOrphans = {
     };
 };
 
+// .part files a crash left in scratchDir (scratch takes) and its parent
+// (saveBuffer's dated files) are deleted at alloc. alloc runs before the
+// check can point scratchDir away from ~/dust, so the deletion is checked
+// through deleteStaleParts (the check routine checks alloc calls it). Only
+// .part files older than stalePartAge go: a fresh one may be a write still
+// running in another engine instance (a script reload in the same sclang
+// session runs alloc while the old engine writes).
 var checkStaleParts = {
     var info, data, savePath, file, count;
     info = [engine.scratchDir, engine.scratchDir.withoutTrailingSlash.dirname];
