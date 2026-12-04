@@ -6682,8 +6682,8 @@ class Section4(unittest.TestCase):
         self.assertEqual(by_take, [{"grains": 2, "in_key": 1}, {"grains": 0, "in_key": 0}, {"grains": 1, "in_key": 1}])
         self.assertEqual(pitches, [261.6, 277.2, 261.6])
 
-    def test_4_4_filters_sends_bypass_and_the_fdn(self):
-        out = {"filters": {"lowpass": {"low": -40.0, "mid": -50.0, "high": -80.0},
+    def filter_sends_controls(self):
+        return {"filters": {"lowpass": {"low": -40.0, "mid": -50.0, "high": -80.0},
                            "highpass": {"low": -85.0, "mid": -50.0, "high": -42.0},
                            "bandpass": {"low": -70.0, "mid": -45.0, "high": -72.0},
                            "off": {"low": -50.0, "mid": -51.0, "high": -49.0}},
@@ -6691,6 +6691,9 @@ class Section4(unittest.TestCase):
                          "7": {"delay": -31.0, "delay_off": -140.0, "reverb": -34.0, "reverb_off": -140.0}},
                "bypass": {"clicks": 0, "control_clicks": 0, "toggles": 4},
                "fdn": {"tier": "high", "ringing_db": 8.0, "proof_ringing_db": 25.0}}
+
+    def test_4_4_filters_sends_bypass_and_the_fdn(self):
+        out = self.filter_sends_controls()
         # the FDN's proof never rang and the bypass toggles were never shown to act (review findings 1, 10):
         # NOT YET, the filter and sends judged in the text
         verdict, what = judge.filter_sends(out)
@@ -6703,19 +6706,26 @@ class Section4(unittest.TestCase):
         returns = {"delay": {"before": -40.0, "bypassed": -150.0, "after": -41.0},
                    "reverb": {"before": -45.0, "bypassed": -150.0, "after": -44.0}}
         tail = {"seconds": 1.7, "rms_db": -56, "frame_db": [-56] * 8, "ringing_db": 8}
-        fdn = dict(out["fdn"], proof_kind="rings", tails=[tail] * 3, proof_tail=dict(tail, ringing_db=25))
+        stereo = {"start_s": 1.3, "channels": [tail, tail]}
+        fdn = dict(out["fdn"], proof_kind="rings", tails=[stereo] * 3,
+                   proof_tail={"start_s": 1.3, "channels": [dict(tail, ringing_db=25)] * 2})
         proven = dict(out, fdn=fdn, bypass=dict(out["bypass"], returns=returns))
         self.assertEqual(judge.filter_sends(proven)[0], "PASSED", judge.filter_sends(proven)[1])
         self.assertIn("delay's return -40.0 dB, bypassed -150.0 dB, lifted -41.0 dB", judge.filter_sends(proven)[1])
         self.assertEqual(judge.filter_sends(dict(proven, fdn={}))[0], "NOT YET")
-        for key, value in (("tails", [tail] * 2), ("tails", [tail, tail, dict(tail, seconds=0)]),
-                           ("tails", [tail, tail, dict(tail, rms_db=-150)]),
-                           ("tails", [tail, tail, dict(tail, frame_db=[-150] * 7 + [-22])]),
-                           ("tails", [tail, tail, dict(tail, frame_db=[])]), ("proof_tail", None)):
-            with self.subTest(key=key, value=value):
-                self.assertEqual(judge.filter_sends(dict(proven, fdn=dict(fdn, **{key: value})))[0], "NOT YET")
+        for broken in (dict(tail, seconds=0), dict(tail, rms_db=-150),
+                       dict(tail, frame_db=[-150] * 7 + [-22]), dict(tail, frame_db=[])):
+            partial = dict(stereo, channels=[tail, broken])
+            with self.subTest(broken=broken):
+                self.assertEqual(judge.filter_sends(dict(proven, fdn=dict(fdn, tails=[stereo, stereo, partial])))[0],
+                                 "NOT YET")
+        for changes in ({"tails": [stereo] * 2}, {"proof_tail": None}, {"tails": [tail] * 3},
+                        {"proof_tail": dict(tail, ringing_db=25)}):
+            self.assertEqual(judge.filter_sends(dict(proven, fdn=dict(fdn, **changes)))[0], "NOT YET")
         self.assertEqual(judge.filter_sends(dict(proven, fdn=dict(fdn, tails=[tail, tail, dict(tail, ringing_db=21)])))[0],
                          "FAILED")
+        missing_proof = {"tier": "high", "tails": [dict(stereo, channels=[tail, dict(tail, ringing_db=22)])]}
+        self.assertEqual(judge.filter_sends(dict(proven, fdn=missing_proof))[0], "FAILED")
         # a step's own "acted" is no evidence: the levels decide
         told = dict(out, fdn=dict(out["fdn"], proof_kind="rings"), bypass=dict(out["bypass"], acted=True))
         self.assertEqual(judge.filter_sends(told)[0], "NOT YET")
@@ -6742,11 +6752,51 @@ class Section4(unittest.TestCase):
             out["filters"], off={"low": -40.0, "mid": -50.0, "high": -80.0})))[1])
 
 
+    def test_4_4_ringing_checks_each_return_in_the_same_burst_window(self):
+        from unittest.mock import Mock, patch
+        rate = 16000
+        burst = noise(1, amp=0.6, seed=17, rate=rate)
+        # The quieter side has no opening burst; it must use the same window as its partner.
+        diffuse = burst + noise(3, amp=0.04, seed=31, rate=rate)
+        ringing = [0.] * rate + sine(1250, 3, amp=0.04, rate=rate)
+        silent = [0.] * len(diffuse)
+        def collect(channels):
+            with tempfile.TemporaryDirectory() as folder, patch.object(section4.time, "sleep"):
+                path = os.path.join(folder, "return.wav")
+                wm.write_wav(path, rate, channels)
+                rig = Mock()
+                rig.record_finish.return_value = path, {}
+                return section4.fdn_tail(rig, "return", Mock(), Mock())
+        def verdict(tails, proof):
+            out = self.filter_sends_controls()
+            out["bypass"]["returns"] = {name: {"before": -40, "bypassed": -150, "after": -40}
+                                        for name in judge.BYPASS_EFFECTS}
+            out["fdn"] = {"tier": "high", "proof_kind": "rings", "tails": tails, "proof_tail": proof}
+            return judge.filter_sends(json.loads(json.dumps(out)))
+        proof_channel = burst + ringing[rate:]
+        proof = collect([proof_channel, proof_channel])
+        clean = collect([diffuse, diffuse])
+        self.assertEqual(verdict([clean] * 3, proof)[0], judge.PASSED)
+        for pair in ([diffuse, ringing], [ringing, diffuse]):
+            trial = collect(pair)
+            result, what = verdict([clean, clean, trial], proof)
+            self.assertEqual(result, judge.FAILED, what)
+            self.assertAlmostEqual(trial["start_s"], 1.3)
+            self.assertEqual([c["seconds"] for c in trial["channels"]], [1.7, 1.7])
+        self.assertEqual(verdict([trial], None)[0], judge.FAILED)
+        partial = collect([diffuse, silent])
+        self.assertEqual(verdict([partial] * 3, proof)[0], judge.NOT_YET)
+        self.assertEqual(verdict([clean] * 3, collect([proof_channel, silent]))[0], judge.NOT_YET)
+        self.assertEqual(verdict([clean] * 3, collect([proof_channel, diffuse]))[0], judge.FAILED)
+
     def test_4_4_ringing_needs_a_measurable_tail_after_the_burst(self):
         rate = 8000
         for samples in ([], [0.] * (6 * rate), [0.1] * rate + [0.] * (4 * rate)):
-            tail = section4.burst_tail(samples, rate)
-            self.assertIsNone(wm.tail_ringing(tail, rate))
+            start = section4.burst_tail_start([samples, samples], rate)
+            if start is not None:
+                self.assertIsNone(section4.tail_reading(samples[start:], rate)["ringing_db"])
+            else:
+                self.assertFalse(any(samples))
 
     def test_4_4_ringing_needs_distributed_sound_in_the_fft_frames(self):
         # The recorder has a full 1.7 s, but all its energy is in a single short packet.
