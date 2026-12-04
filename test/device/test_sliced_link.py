@@ -357,3 +357,72 @@ class SlicedLink(unittest.TestCase):
             receipt = dict(name=path.name, size=path.stat().st_size, sha256=sliced_audio.digest(path))
             with self.assertRaisesRegex(ValueError, "incomplete or malformed"):
                 s.read_take_wav(folder, receipt, 3)
+
+    def test_unreadable_finals_cannot_override_an_independently_measured_capture(self):
+        from unittest.mock import patch
+        import rig as rigmod
+        import sliced_link as s
+
+        with tempfile.TemporaryDirectory() as td:
+            rig = rigmod.Rig("offline.invalid", td)
+            capture = "b" * 32
+            row = dict(capture=capture, model="Raspberry Pi 4 Model B", commit="abc1234",
+                       hardware="c" * 64, date="2026-12-04 05:00")
+            path = rig.save_json("12/sliced-link/" + capture, "final", row, run=row)
+            for key, body in (("a", b'{"capture":'), ("c", b"[]"), ("d", b"\xff")):
+                bad = new_evidence(Path(td, "12/sliced-link", key * 32, "final.json"))
+                bad.parent.mkdir()
+                bad.write_bytes(body)
+            def measured(folder, data, run):
+                self.assertEqual(folder.name, capture)
+                return "FAILED", "right step 32", []
+            with patch.object(s, "evaluate", side_effect=measured):
+                s.judgment(rig)
+            verdict = rig.read_json("verdicts.json", {})["12.2"]
+            self.assertEqual((verdict["verdict"], verdict["capture_ids"]), ("FAILED", [capture]))
+            self.assertEqual(Path(td, verdict["evidence"]), Path(path))
+            Path(path).unlink()
+            s.judgment(rig)
+            verdict = rig.read_json("verdicts.json", {})["12.2"]
+            self.assertEqual(verdict["verdict"], "NOT YET")
+            self.assertFalse(verdict.get("capture_ids"))
+
+    def test_only_unique_valid_take_ids_can_supply_measurements(self):
+        from unittest.mock import patch
+        import sliced_link as s
+
+        folder = Path("b" * 32)
+        source = dict(name="source.wav", sha256=s.SOURCE_SHA256)
+        good = dict(id="c" * 32, mode="stretch", bpm=90)
+        def measured(folder, take, source, loaded):
+            self.assertEqual(take, good)
+            return dict(mode="stretch", bpm=90, verdict="FAILED", detail="right step 32", channels=[])
+        with (patch.object(s, "verified_path"), patch.object(s, "qualified_run", return_value=True),
+              patch.object(s, "measure_arm", side_effect=measured)):
+            def judge(takes):
+                record = dict(capture=folder.name, source=source, takes=takes)
+                return s.evaluate(folder, record, dict(capture=folder.name))
+            duplicate = dict(id="d" * 32, mode="stretch", bpm=120)
+            incomplete = [dict(mode="stretch", bpm=160), dict(id=[], mode=[], bpm={}), None,
+                          duplicate, dict(duplicate, mode="repitch")]
+            for takes in ([good, *incomplete], [*incomplete, good]):
+                verdict, why, arms = judge(takes)
+                self.assertEqual(verdict, "FAILED")
+                self.assertIn("step 32", why)
+                self.assertEqual(sum(arm["verdict"] == "FAILED" for arm in arms), 1)
+            verdict, why, arms = judge([good, dict(id=good["id"]), *incomplete])
+            self.assertEqual(verdict, "NOT YET")
+            self.assertIn("duplicate", why)
+            self.assertFalse(any(arm["verdict"] == "FAILED" for arm in arms))
+
+    def test_unmeasured_take_cannot_displace_a_witnessed_paired_pitch_failure(self):
+        import sliced_link as s
+
+        steps = [dict(slice=i % 8 + 1, dominant_hz=400) for i in range(180)]
+        def measured(mode):
+            return dict(mode=mode, bpm=90, verdict="PASSED", channels=[dict(steps=steps)] * 2)
+        pending = dict(mode="repitch", bpm=90, verdict="NOT YET", detail="missing take identity", channels=[])
+        for takes in ([pending, measured("repitch")], [measured("repitch"), pending]):
+            verdict, why = s.combine_arms([measured("stretch"), *takes])
+            self.assertEqual(verdict, "FAILED")
+            self.assertIn("ratio", why)
