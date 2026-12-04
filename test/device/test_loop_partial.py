@@ -42,7 +42,8 @@ class LoopPartial(unittest.TestCase):
             self.assertEqual(row["verdict"], wanted, row)
 
     def run_loop(self, record, *, restore=None, console=None, analyzer=None):
-        def quiet(observation):
+        def quiet(observation, *, preserve_faults):
+            self.assertTrue(preserve_faults)
             if console:
                 raise console
             return [], []
