@@ -11777,7 +11777,7 @@ def rule_log_problems(current, pinned, log):
 VERDICTS_BY_VARIABLE = {
     "section8_timing.py": [("item", ("8.3", "8.5"))],
     "landing10.py": [("issue", ("#1377", "#1380"))],                     # pixels: for issue in (...)
-    "section16.py": [("item", ("16.3", "16.4", "16.5"))],
+    "section16.py": [("item", ("16.1", "16.2")), ("item", ("16.3", "16.4", "16.5"))],
     "section17.py": [("item", ("17.4", "17.6", "17.7"))],                # judge_each_set: judge.each_set's items
     "section7.py": [("item", ("7.2", "7.3", "7.4", "17.10"))],           # finish: cm3's and halo's items
 }
