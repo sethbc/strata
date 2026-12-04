@@ -521,8 +521,8 @@ return function(S)
       names[#names + 1] = command.name .. (slot and (" slot " .. slot) or "")
       if slot and command.name == "saveBufferRequest" then
         S.lib.buffers.save_lost(slot, command.args[5])
-      elseif slot and not ended[slot] and (command.name == "recordBuffer"
-        or (command.name == "recordBufferRequest" and command.args[10] == S.buffers[slot].records_sent)) then
+      elseif slot and not ended[slot] and command.name == "recordBufferRequest"
+        and command.args[10] == S.buffers[slot].records_sent then
         ended[slot] = true
         if takes[slot] and takes[slot] == S.lib.record.state(slot) then S.lib.record.recording_lost(slot) end
       elseif slot and last_slot_change[slot] == command and command.name == "clearBuffer" then
