@@ -45,31 +45,53 @@ def power_db(value):
 
 # ---------------------------------------------------------------- files
 
-def read_wav(path, byte_window=None):
+def read_wav(path, byte_window=None, *, require_complete=False, complete_seconds=None, expected_channels=None,
+             measurement_seconds=None):
     """(rate, [channel samples as floats in -1..1]) of a PCM (16, 24, 32
     bit) or float (32 bit) WAV, plain or extensible. A byte_window reads
-    only whole frames between two observed file sizes during capture."""
+    only whole frames between two observed file sizes during capture. For a
+    transfer with a missing reply, require_complete checks the full RIFF and
+    PCM frame boundaries. complete_seconds requires an exact duration. A
+    measurement_seconds window accepts a whole WAV covering that interval
+    up to the enclosing whole second that jack_rec was asked to record."""
     with open(path, "rb") as handle:
         data = handle.read()
     if data[0:4] != b"RIFF" or data[8:12] != b"WAVE":
         raise ValueError("not a WAV file: " + path)
+    require_complete = require_complete or any(x is not None for x in (complete_seconds, expected_channels, measurement_seconds))
+    if require_complete and int.from_bytes(data[4:8], "little") + 8 != len(data):
+        raise ValueError("incomplete RIFF file: " + path)
     position, fmt, frames = 12, None, None
     while position + 8 <= len(data):
         name, size = data[position:position + 4], struct.unpack("<I", data[position + 4:position + 8])[0]
         body = data[position + 8:position + 8 + size]
         if name == b"fmt ":
-            tag, channels, rate = struct.unpack("<HHI", body[0:8])
+            tag, channels, rate, byte_rate, alignment = struct.unpack("<HHIIH", body[:14])
             bits = struct.unpack("<H", body[14:16])[0]
             if tag == 0xFFFE:
                 tag = struct.unpack("<H", body[24:26])[0]
-            fmt = (tag, channels, rate, bits)
+            fmt = (tag, channels, rate, bits, byte_rate, alignment)
         elif name == b"data":
             frames = body
             data_offset = position + 8
         position += 8 + size + (size & 1)
     if fmt is None or frames is None:
         raise ValueError("no fmt or data chunk in " + path)
-    tag, channels, rate, bits = fmt
+    tag, channels, rate, bits, byte_rate, alignment = fmt
+    if require_complete:
+        stride = channels * (bits // 8)
+        if (position != len(data) or rate <= 0 or channels <= 0 or bits not in (16, 24, 32)
+                or not frames or len(frames) % stride or alignment != stride or byte_rate != rate * stride):
+            raise ValueError("incomplete PCM frames in " + path)
+        if expected_channels is not None and channels != expected_channels:
+            raise ValueError("unexpected channel count in " + path)
+        if complete_seconds is not None and len(frames) != round(complete_seconds * rate) * stride:
+            raise ValueError("incomplete recorded frame interval in " + path)
+        if measurement_seconds is not None:
+            needed = round(measurement_seconds * rate) * stride
+            if not needed <= len(frames) <= math.ceil(measurement_seconds) * rate * stride:
+                raise ValueError("incomplete recorded measurement interval in " + path)
+            frames = frames[:needed]
     if byte_window is not None:
         start, stop = byte_window
         if not data_offset < start < stop <= data_offset + len(frames):

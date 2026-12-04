@@ -191,6 +191,8 @@ class Listener:
         self.stopped.set()
         if self.thread.ident is not None:
             self.thread.join(timeout=5)
+            if self.thread.is_alive():
+                raise TimeoutError("console listener still running on port %s" % self.port)
 
     def write(self, handle, text):
         stamp = "%.9f " % time.time()
