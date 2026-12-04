@@ -162,10 +162,17 @@ def verdict_1387(rig, verdict, what):
     ran (FAILED if either fails)."""
     summary = rig.read_json(os.path.join(SECTION, "soak.json"), None)
     if summary is None:
-        rig.verdict("#1387", verdict, what + ". Soak: not yet", evidence="L10/reloads.json, L10/sclang-*.txt")
+        previous = rig.read_json("verdicts.json", {}).get("#1387", {})
+        if "L10/soak.json" in [path.strip() for path in previous.get("evidence", "").split(",")]:
+            rig.log("#1387: no L10/soak.json to replay its cited observation; keeping the previous verdict")
+            return
+        rig.log("#1387: no L10/soak.json")
+        rig.verdict("#1387", judge.FAILED if verdict == judge.FAILED else judge.NOT_YET,
+                    what + ". Soak: not yet", evidence="L10/reloads.json, L10/sclang-*.txt")
         return
     soak_verdict, soak_what = judge.soak_crash(summary)
-    rig.verdict("#1387", "FAILED" if "FAILED" in (soak_verdict, verdict) else verdict, "%s. Soak: %s" % (what, soak_what),
+    combined = next(level for level in (judge.FAILED, judge.NOT_YET, judge.PASSED) if level in (verdict, soak_verdict))
+    rig.verdict("#1387", combined, "%s. Soak: %s" % (what, soak_what),
                 evidence="L10/reloads.json, L10/soak.json, L10/sclang-*.txt")
     return 0
 
