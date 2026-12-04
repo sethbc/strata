@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import time
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 
 import late
@@ -98,7 +98,7 @@ def link_binary(mode):
     return binary
 
 
-def run_clock(rig, mode, *, run_id=None, capture=None, clock_owner=None):
+def run_clock(rig, mode, *, run_id=None, capture=None, clock_owner=None, observe=nullcontext):
     binary = link_binary(mode)
     idle = ('rig.state().lib.sequencer.play_state() == "stopped" and not rig.state().scene_sequencer_enabled '
             'and not rig.state().scene_transition_active and rig.running() == "0000000"')
@@ -123,11 +123,15 @@ def run_clock(rig, mode, *, run_id=None, capture=None, clock_owner=None):
     folder = ("12/sliced-link/" if mode == "sliced" else "link/") + out["capture"]
     old = late.saved_params(rig, CLOCK)
     out["original_clock_params"] = old
+    def observed_cleanup(stage, action, *args):
+        with observe(stage):
+            action(*args)
+
     try:
-        with ExitStack() as cleanup:
+        with ExitStack() as cleanup, observe("Link acquisition"):
             log = cleanup.enter_context(open(rig.evidence_path(folder, "peer.log", run=context), "w"))
             peer = link_peer.Peer(binary, log)
-            cleanup.callback(peer.close)
+            cleanup.callback(observed_cleanup, "close Link peer", peer.close)
             peer.wait(enabled=False, peers=0)
             # The host is the only endpoint enabled during this discovery control.
             peer.key("a", enabled=True)
@@ -143,7 +147,8 @@ def run_clock(rig, mode, *, run_id=None, capture=None, clock_owner=None):
             else:
                 import sliced_clock_owner
                 clock_owner.begin(old)
-                cleanup.callback(sliced_clock_owner.recover, rig, clock_owner.directory, clock_owner.token)
+                cleanup.callback(observed_cleanup, "restore Link clock", sliced_clock_owner.recover,
+                                 rig, clock_owner.directory, clock_owner.token)
                 clock_owner.change({"link_start_stop_sync": 1, "link_quantum": 4, "clock_source": 3},
                                    extra_tempos=(120,))
             time.sleep(2)
@@ -202,10 +207,12 @@ def run_clock(rig, mode, *, run_id=None, capture=None, clock_owner=None):
         raise
     finally:
         try:
-            out["final_clock_params"] = late.saved_params(rig, CLOCK)
-            out["restored"] = out["final_clock_params"] == old and read(rig)["source"] == initial["source"]
+            with observe("verify clock restoration"):
+                out["final_clock_params"] = late.saved_params(rig, CLOCK)
+                out["restored"] = out["final_clock_params"] == old and read(rig)["source"] == initial["source"]
         finally:
-            rig.save_json(folder, "capture", out, run=context)
+            with observe("write clock capture"):
+                rig.save_json(folder, "capture", out, run=context)
     if not out["restored"]:
         raise norns.RigError("clock settings failed to restore")
     return 0
