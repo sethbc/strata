@@ -103,10 +103,13 @@ def finish_channels(rig, handle):
             os.remove(path)
 
 
-def finish(rig, handle):
-    """A take fetched, read and summarized: (rate, first channel, summary)."""
-    rate, channels, summary = finish_channels(rig, handle)
-    return rate, channels[0], summary
+def returned(readings, channel):
+    """One output of a capture. Missing evidence stays missing in a partial stereo take."""
+    return readings[channel] if channel < len(readings) else {}
+
+
+def click_times(summary, channel):
+    return returned(summary["channels"], channel).get("clicks")
 
 
 def figures(samples, rate, start_s, end_s):
@@ -133,10 +136,13 @@ def unfrozen_tail(rig, name, stereo=False):
     handle = rig.record_start(10, name)
     time.sleep(4)
     stop(rig)
+    rate, channels, _ = finish_channels(rig, handle)
     if stereo:
-        rate, channels, _ = finish_channels(rig, handle)
         return stereo_tails(channels, rate)
-    rate, samples, _ = finish(rig, handle)
+    return [control_tail(samples, rate) for samples in channels[:2]]
+
+
+def control_tail(samples, rate):
     fall = wavmeasure.fall_start(samples, rate)
     if fall is None:
         return {"fall_s": None}
@@ -157,12 +163,17 @@ def frozen_hold(rig, name):
     stop(rig)
     wait_until(frozen_at + HOLD_S)
     released_at = sets(rig, reverb_freeze=0)
-    rate, samples, summary = finish(rig, handle)
-    out = {"clicks": section4.clicks_of(summary), "held_s": round(released_at - frozen_at, 2)}
+    rate, channels, summary = finish_channels(rig, handle)
+    return [held_channel(samples, rate, released_at - frozen_at, click_times(summary, i))
+            for i, samples in enumerate(channels[:2])]
+
+
+def held_channel(samples, rate, held_s, clicks):
+    out = {"clicks": len(clicks) if clicks is not None else None, "held_s": round(held_s, 2)}
     fall = wavmeasure.fall_start(samples, rate)
     if fall is None:
         return dict(out, release_tail_s=None)
-    start = fall - (released_at - frozen_at) + STOP_GUARD_S
+    start = fall - held_s + STOP_GUARD_S
     trend = wavmeasure.hold_trend(samples[int(max(0, start) * rate):int((fall - RELEASE_GUARD_S) * rate)], rate)
     tail = wavmeasure.tail(samples, rate, fall)
     return dict(out, fall_s=round(fall, 3), hold=rounded(trend), release_tail_s=tail_seconds(tail),
@@ -173,7 +184,7 @@ def clock_pair(summary, limit, start=0):
     """The same one-second calibration pair on both channels in the selected span."""
     import sections
     channels = summary["channels"][:2]
-    pairs = [sections.pair_found([click for click in c["clicks"] if start <= click[0] <= limit]) for c in channels]
+    pairs = [sections.pair_found([click for click in (c.get("clicks") or []) if start <= click[0] <= limit]) for c in channels]
     if len(pairs) == 2 and all(pairs) and all(abs(a - b) <= sections.PLACE_TOLERANCE_S
                                               for a, b in zip(*pairs)):
         return pairs[0]
@@ -288,35 +299,38 @@ def released_live(rig, name):
     release_end = time.monotonic()
     time.sleep(LIVE_REF_S[1] + 2)
     closing = time_marker(rig)
-    rate, samples, summary = finish(rig, handle)
+    rate, channels, summary = finish_channels(rig, handle)
     stop(rig)
     first = clock_pair(summary, pre_roll)
     out = {"clock_pair_s": first}
     if not first or not opening or not closing:
-        return out
+        return [out for _ in channels[:2]]
     # Initially place the closing marker with the opening clock, and allow
     # a second either side in which to find it. Its timing must then agree.
     expected = closing[0] - opening[0] + first[0]
     last = clock_pair(summary, expected + 2, start=expected - 1)
     out["closing_pair_s"] = last
     if not last:
-        return out
+        return [out for _ in channels[:2]]
     origins = clock_origin(first, opening, last, closing)
     out["command_times_s"] = {name: [a - started, b - started] for name, (a, b) in (
         ("opening", opening), ("b", (b_start, b_end)), ("release", (release_start, release_end)), ("closing", closing))}
     if origins is None:
-        return out
+        return [out for _ in channels[:2]]
     origin = sum(origins) / 2
     error = (origins[1] - origins[0] + max(b_end - b_start, release_end - release_start)) / 2
     out["clock_error_s"] = error
     if error > wavmeasure.RISE_WINDOW_MS / 1000:
-        return out
+        return [out for _ in channels[:2]]
     import sections
     marks = first + last
-    clicks = max(sum(all(abs(t - mark) > sections.PLACE_TOLERANCE_S for mark in marks)
-                     for t, _ in channel["clicks"]) for channel in summary["channels"][:2])
-    out.update(b_s=(b_start + b_end) / 2 - origin, release_s=(release_start + release_end) / 2 - origin, clicks=clicks)
-    return live_figures(samples[:int((last[0] - RELEASE_GUARD_S) * rate)], rate, out)
+    out.update(b_s=(b_start + b_end) / 2 - origin, release_s=(release_start + release_end) / 2 - origin)
+    readings = []
+    for i, samples in enumerate(channels[:2]):
+        clicks = sum(all(abs(t - mark) > sections.PLACE_TOLERANCE_S for mark in marks)
+                     for t, _ in click_times(summary, i))
+        readings.append(live_figures(samples[:int((last[0] - RELEASE_GUARD_S) * rate)], rate, dict(out, clicks=clicks)))
+    return readings
 
 
 def click_proof(rig):
@@ -331,31 +345,38 @@ def click_proof(rig):
     time.sleep(2)
     rig.device.sc(inject_pair(CLICK_PROOF_AMP), wait=1)
     time.sleep(3)
-    rate, samples, summary = finish(rig, handle)
+    _, channels, summary = finish_channels(rig, handle)
     sets(rig, reverb_freeze=0)
-    clicks = summary["channels"][0]["clicks"]
     import sections
-    return {"amplitude": CLICK_PROOF_AMP, "clicks": clicks, "pair": bool(sections.pair_found(clicks))}
+    out = []
+    for i in range(min(2, len(channels))):
+        clicks = click_times(summary, i)
+        out.append({"amplitude": CLICK_PROOF_AMP, "clicks": clicks, "pair": bool(sections.pair_found(clicks or []))})
+    return out
 
 
 def reverb_hold(rig):
     """16.1 (see judge.reverb_hold)."""
     rig.listen(SECTION)
-    out = {"shimmers": {}}
+    out = {"shimmers": {}, "right_channel": {"shimmers": {}}}
+    rows = (out, out["right_channel"])
     try:
         out.update(begin(rig))
         for shimmer in ("0", "1"):
             sets(rig, shimmer_reverb=shimmer)
             time.sleep(4)  # what sounded before has gone
-            trial = {"control": unfrozen_tail(rig, "rf-tail-s" + shimmer)}
+            control = unfrozen_tail(rig, "rf-tail-s" + shimmer)
             time.sleep(4)
-            trial.update(frozen_hold(rig, "rf-hold-s" + shimmer))
+            held = frozen_hold(rig, "rf-hold-s" + shimmer)
             time.sleep(4)
-            trial["live"] = released_live(rig, "rf-live-s" + shimmer)
-            out["shimmers"][shimmer] = trial
+            live = released_live(rig, "rf-live-s" + shimmer)
+            for i, row in enumerate(rows):
+                row["shimmers"][shimmer] = dict(returned(held, i), control=returned(control, i), live=returned(live, i))
         sets(rig, shimmer_reverb=0)
         time.sleep(4)
-        out["click_proof"] = click_proof(rig)
+        proof = click_proof(rig)
+        for i, row in enumerate(rows):
+            row["click_proof"] = returned(proof, i)
     finally:
         end(rig)
     out["consoles"], out["faults"] = rig.quiet(out)
@@ -505,7 +526,6 @@ def read_stage(rig, name, value):
 
 def frozen_events(rig, name, kind):
     """Use two stereo marker pairs and verified commands for frozen and live size/shimmer comparisons."""
-    import sections
     stages = STAGES[kind]
     started = time.monotonic()
     # The archived size take observed another 10.74 s after its -40 dB crossing.
@@ -531,17 +551,23 @@ def frozen_events(rig, name, kind):
         events.append([control, observed, [before, time.monotonic() - started]])
     time.sleep(tail_watch)
     closing = time_marker(rig)
-    rate, samples, summary = finish(rig, handle)
+    rate, channels, summary = finish_channels(rig, handle)
     first, last = clock_pair(summary, pre_roll), None
     if first and opening and closing:
         expected = closing[0] - opening[0] + first[0]
         last = clock_pair(summary, expected + 2, start=expected - 1)
     clock = {"opening": [first, [t - started for t in opening] if opening else None],
              "closing": [last, [t - started for t in closing] if closing else None],
-             "rate": rate, "duration_s": len(samples) / rate, "baseline": baseline, "events": events}
+             "rate": rate, "duration_s": len(channels[0]) / rate if channels else 0, "baseline": baseline, "events": events}
     spans, _ = stage_windows(clock, kind)
     clock["windows_s"] = spans
-    out = {"clock": clock, "figures": [], "clicks": None}
+    return {"clock": clock, "channels": [stage_channel(samples, rate, spans, first, last, kind, click_times(summary, i))
+                                         for i, samples in enumerate(channels[:2])]}
+
+
+def stage_channel(samples, rate, spans, first, last, kind, clicks):
+    import sections
+    out = {"figures": [], "clicks": None}
     for window in spans:
         if window is None:
             out["figures"].append(None)
@@ -551,8 +577,7 @@ def frozen_events(rig, name, kind):
             out["figures"].append(figures(stage, rate, 0, len(stage) / rate))
     if first and last:
         marks = first + last
-        out["clicks"] = max(sum(all(abs(t - mark) > sections.PLACE_TOLERANCE_S for mark in marks)
-                                for t, _ in channel["clicks"]) for channel in summary["channels"][:2])
+        out["clicks"] = sum(all(abs(t - mark) > sections.PLACE_TOLERANCE_S for mark in marks) for t, _ in clicks)
         if kind == "size":
             # Acoustic fall measures decay only. Exclude the calibration impulses.
             music = samples[math.ceil((first[1] + RELEASE_GUARD_S) * rate):int((last[0] - RELEASE_GUARD_S) * rate)]
@@ -565,7 +590,7 @@ def frozen_events(rig, name, kind):
 
 
 def stage_change(spans):
-    if all(spans):
+    if len(spans) == 2 and all(spans):
         first, second = spans
         return {"level_db": round(second["level_db"] - first["level_db"], 2),
                 "tilt_db": round(second["tilt_db"] - first["tilt_db"], 2),
@@ -575,7 +600,8 @@ def stage_change(spans):
 def reverb_moves(rig):
     """16.2 (see judge.reverb_moves)."""
     rig.listen(SECTION)
-    out = {"stage_clocks": {}}
+    out = {"stage_clocks": {}, "right_channel": {}}
+    rows = (out, out["right_channel"])
     try:
         out.update(begin(rig))
         time.sleep(2)
@@ -589,33 +615,40 @@ def reverb_moves(rig):
         time.sleep(6)
         taken = frozen_events(rig, "rm-size", "size")
         out["stage_clocks"]["size"] = taken["clock"]
-        out["size"] = {"frozen_change": stage_change(taken["figures"]), "control_change": stage_change(control["figures"]),
-                       "release_tail_s": taken.get("tail_s"), "release_cut": taken.get("cut"),
-                       "release_drop_db": taken.get("drop_db"), "released_after": taken.get("after"),
-                       "tail_at_size_s": tail_at_size.get("tail_s"), "reference_cut": tail_at_size.get("cut"),
-                       "large_after": tail_at_size.get("after"), "small_after": tail_at_small.get("after"),
-                       "tail_at_small_s": tail_at_small.get("tail_s"), "small_cut": tail_at_small.get("cut"),
-                       "small_drop_db": tail_at_small.get("drop_db"), "clicks": taken["clicks"]}
+        for i, row in enumerate(rows):
+            size_control, held = returned(control["channels"], i), returned(taken["channels"], i)
+            large, small = returned(tail_at_size, i), returned(tail_at_small, i)
+            row["size"] = {"frozen_change": stage_change(held.get("figures", [])),
+                           "control_change": stage_change(size_control.get("figures", [])),
+                           "release_tail_s": held.get("tail_s"), "release_cut": held.get("cut"),
+                           "release_drop_db": held.get("drop_db"), "released_after": held.get("after"),
+                           "tail_at_size_s": large.get("tail_s"), "reference_cut": large.get("cut"),
+                           "large_after": large.get("after"), "small_after": small.get("after"),
+                           "tail_at_small_s": small.get("tail_s"), "small_cut": small.get("cut"),
+                           "small_drop_db": small.get("drop_db"), "clicks": held.get("clicks")}
         sets(rig, reverb_size=SIZE)
         time.sleep(6)
         out["held"] = held_shown(rig)
         control = frozen_events(rig, "rm-shimmer-control", "shimmer_control")
         out["stage_clocks"]["shimmer_control"] = control["clock"]
-        out["shimmer_control"] = stage_change(control["figures"])
         sets(rig, shimmer_reverb=0)
         time.sleep(6)
         taken = frozen_events(rig, "rm-damp", "damp")
         out["stage_clocks"]["damp"] = taken["clock"]
         sets(rig, shimmer_reverb=0, reverb_damp=DAMP)
-        stages = dict(zip(("0.5", "0.9", "0.1", "back", "shimmer"), taken["figures"]))
-        out["damp"] = {"tilt": {k: round(stages[k]["tilt_db"], 2) for k in ("0.5", "0.9", "0.1", "back") if stages[k]},
-                       "level": {k: round(stages[k]["level_db"], 2) for k in ("0.5", "back") if stages[k]},
-                       "clicks": taken["clicks"]}
-        out["shimmer"] = {"control_change": out["shimmer_control"],
-                          "frozen_change": stage_change([stages["back"], stages["shimmer"]])}
+        for i, row in enumerate(rows):
+            held = returned(taken["channels"], i)
+            stages = dict(zip(("0.5", "0.9", "0.1", "back", "shimmer"), held.get("figures", [])))
+            row["damp"] = {"tilt": {k: round(stages[k]["tilt_db"], 2) for k in ("0.5", "0.9", "0.1", "back") if stages.get(k)},
+                           "level": {k: round(stages[k]["level_db"], 2) for k in ("0.5", "back") if stages.get(k)},
+                           "clicks": held.get("clicks")}
+            row["shimmer_control"] = stage_change(returned(control["channels"], i).get("figures", []))
+            row["shimmer"] = {"control_change": row["shimmer_control"],
+                              "frozen_change": stage_change([stages.get("back"), stages.get("shimmer")])}
         time.sleep(6)
         live = released_live(rig, "rm-new-sound")
-        out["new_sound"] = {"take": live}
+        for i, row in enumerate(rows):
+            row["new_sound"] = {"take": returned(live, i)}
     finally:
         end(rig)
     out["consoles"], out["faults"] = rig.quiet(out)

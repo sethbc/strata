@@ -11,6 +11,7 @@ device screenshot of MAIN and the repository's render of the same page,
 issue #6's text). See docs/notes/test-harness/device-rig.md.
 """
 from array import array
+import copy
 import json
 import math
 import os
@@ -7377,10 +7378,11 @@ class Section16(unittest.TestCase):
             rig = Rig(clock)
             def finish(*args):
                 marks = [(t, 0.05) for t in rig.markers]
-                return 16000, [], {"channels": [{"clicks": marks + [(10 + i / 10, 0.1) for i in range(n)]}
+                return 16000, [[], []], {"channels": [{"clicks": marks + [(10 + i / 10, 0.1) for i in range(n)]}
                                                 for n in (left, right)]}
-            with patch.object(section16, "time", clock), patch.object(section16, "finish", finish):
-                self.assertEqual(section16.released_live(rig, "fixture")["clicks"], max(left, right))
+            with patch.object(section16, "time", clock), patch.object(section16, "finish_channels", finish):
+                live = section16.released_live(rig, "fixture")
+                self.assertEqual([channel["clicks"] for channel in live], [left, right])
 
     def test_b_bursts_at_the_start_middle_and_end_of_the_closed_gate_are_heard(self):
         rate = 16000
@@ -7511,8 +7513,10 @@ class Section16(unittest.TestCase):
         changed = {}
         for key, value in change.items():
             changed[key] = dict(trial[key], **value) if isinstance(value, dict) else value
-        return {"console_coverage": observed_consoles(), "shimmers": {"0": trial, "1": dict(trial, **changed)}, "click_proof": {"pair": True, "amplitude": 0.05, "clicks": [[2, 0.05], [3, 0.05]]},
-                "faults": []}
+        proof = {"pair": True, "amplitude": 0.05, "clicks": [[2, 0.05], [3, 0.05]]}
+        right = {"shimmers": {key: copy.deepcopy(trial) for key in ("0", "1")}, "click_proof": copy.deepcopy(proof)}
+        return {"console_coverage": observed_consoles(), "shimmers": {"0": trial, "1": dict(trial, **changed)}, "click_proof": proof,
+                "right_channel": right, "faults": []}
 
     def test_16_1_a_minute_s_hold_with_clean_edges_and_normal_tails_passes(self):
         verdict, what = judge.reverb_hold(self.hold())
@@ -7559,6 +7563,64 @@ class Section16(unittest.TestCase):
                     self.assertIn({"other shimmer": "shimmer 0", "release_tail_s": "tail",
                                    "click proof": "proof", "live": "live"}[missing], reason)
 
+    def test_rejudge_keeps_only_the_measured_scope_of_old_reverb_evidence(self):
+        for judge_case, fixture in ((judge.reverb_hold, self.hold), (judge.reverb_moves, self.moves)):
+            historical = fixture()
+            historical.pop("right_channel", None)
+            self.assertEqual(judge_case(historical)[0], judge.NOT_YET)
+            if judge_case == judge.reverb_hold:
+                historical["shimmers"]["0"]["clicks"] = 2
+            else:
+                historical["size"]["released_after"]["peak_db"] = -10
+            state, reason = judge_case(historical)
+            self.assertEqual(state, judge.FAILED, reason)
+            self.assertIn("right", reason)
+
+    def test_right_only_hold_excursion_survives_stereo_capture_and_json_replay(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import rejudge
+        import rig as rigmod
+        rate = 8000
+        signal = [.1 * (math.cos(math.tau * 220 * n / rate) + .3 * math.cos(math.tau * 2000 * n / rate))
+                  * 10 ** -max(0, n / rate - 64) for n in range(76 * rate)]
+        moved = [value * 10 ** (-max(0, 30 - abs(n / rate - 32) * 1.5) / 20)
+                 for n, value in enumerate(signal)]
+        summary = {"channels": [{"clicks": []}, {"clicks": []}]}
+        rig = SimpleNamespace(record_start=lambda *_: 0)
+        for channels, fault in (([signal, moved], 1), ([moved, signal], 0)):
+            with patch.object(section16, "finish_channels", return_value=(rate, channels, summary)), \
+                    patch.object(section16, "play"), patch.object(section16, "stop"), \
+                    patch.object(section16, "wait_until"), patch.object(section16.time, "sleep"), \
+                    patch.object(section16, "sets", side_effect=[4, 64]):
+                held = section16.frozen_hold(rig, "fixture")
+            self.assertGreater(held[fault]["hold"]["level_range_db"], 28)
+            self.assertLess(held[1-fault]["hold"]["level_range_db"], 0.1)
+            trial = self.hold()["shimmers"]["0"]
+            refs = [dict(trial["control"], tail_s=row["release_tail_s"]) for row in held]
+            proof = self.hold()["click_proof"]
+            with tempfile.TemporaryDirectory() as folder:
+                capture = rigmod.Rig("offline", folder, results_path=os.path.join(folder, "R.md"))
+                with patch.object(capture, "listen"), patch.object(capture, "quiet", return_value=([], [])), \
+                        patch.object(section16.time, "sleep"), patch.multiple(
+                            section16, begin=Mock(return_value={}), end=Mock(), sets=Mock(),
+                            unfrozen_tail=Mock(return_value=refs), frozen_hold=Mock(side_effect=[[trial, trial], held]),
+                            released_live=Mock(return_value=[trial["live"], trial["live"]]),
+                            click_proof=Mock(return_value=[proof, proof])):
+                    section16.reverb_hold(capture)
+                saved = capture.read_json("16/reverb-hold.json", {})
+                for i, channel in enumerate((saved, saved["right_channel"])):
+                    self.assertEqual(channel["shimmers"]["1"]["hold"], held[i]["hold"])
+                for attempt in ("first", "rejudge"):
+                    if attempt == "rejudge":
+                        rejudge.rejudge(capture, only=["16.1"])
+                    row = capture.read_json("verdicts.json", {})["16.1"]
+                    self.assertEqual(row["verdict"], judge.FAILED, row)
+                    details = row["what"].split("; right: ")
+                    self.assertIn("shimmer 1: frozen level moved", details[fault])
+                    self.assertNotIn("frozen level moved", details[1-fault])
+
     def test_16_1_short_or_missing_evidence_is_not_yet(self):
         self.assertEqual(judge.reverb_hold(self.hold(hold={"seconds": 20.0}))[0], judge.NOT_YET)
         out = self.hold()
@@ -7589,6 +7651,7 @@ class Section16(unittest.TestCase):
                "faults": []}
         out["stage_clocks"] = {kind: self.stage_clock(kind) for kind in
                                ("size", "damp", "size_control", "shimmer_control")}
+        out["right_channel"] = copy.deepcopy({k: out[k] for k in ("size", "damp", "shimmer", "new_sound")})
         for key, value in change.items():
             out[key] = dict(out[key], **value) if isinstance(value, dict) else value
         return out
@@ -7658,38 +7721,86 @@ class Section16(unittest.TestCase):
                 enable = next(t for t, k, v in self.commands if k == "shimmer" and v == 1)
                 release = next((t for t, k, v in self.commands if k == "frozen" and v == 0), None)
                 # Post-release sound changes immediately, but its level falls 1.5 s later.
-                enters = enable if self.leaks or release is None else release
-                signal = []
-                for i in range(seconds * rate):
-                    t = i / rate
+                signals = [[], []]
+                for frame in range(seconds * rate):
+                    t = frame / rate
                     decay = 1 if release is None or t < release + 1.5 else 0.1
-                    tone = math.sin(2 * math.pi * 256 * t)
-                    if t >= enters:
-                        tone += math.sin(2 * math.pi * 2048 * t)
-                    end = release + 4 if release is not None else self.stopped + 2
-                    signal.append(0.1 * tone * decay if self.played <= t <= end else 0)
-                for t, amp in self.marks:
-                    signal[round(t * rate)] += amp
-                return rate, signal, {"channels": [{"clicks": wm.clicks(signal, rate)} for _ in range(2)]}
+                    for i, signal in enumerate(signals):
+                        enters = enable if self.leaks == i or release is None else release
+                        tone = math.sin(2 * math.pi * 256 * t)
+                        if t >= enters:
+                            tone += math.sin(2 * math.pi * 2048 * t)
+                        end = release + 4 if release is not None else self.stopped + 2
+                        signal.append(0.1 * tone * decay if self.played <= t <= end else 0)
+                for signal in signals:
+                    for t, amp in self.marks:
+                        signal[round(t * rate)] += amp
+                return rate, signals, {"channels": [{"clicks": wm.clicks(signal, rate)} for signal in signals]}
 
-        def collect(kind, leaks=False, missed=None):
+        def collect(kind, leaks=None, missed=None):
             rig = Rig(leaks, missed)
-            with patch.object(section16, "time", rig.clock), patch.object(section16, "finish", rig.finish):
+            with patch.object(section16, "time", rig.clock), patch.object(section16, "finish_channels", rig.finish):
                 return section16.frozen_events(rig, "fixture", kind)
 
         live = collect("shimmer_control")
-        control = section16.stage_change(live["figures"])
-        self.assertGreater(control["band_db"], judge.SAME_BAND_DB)
-        for leaks, missed, expected in [(False, None, judge.PASSED), (True, None, judge.FAILED),
-                                         (False, ("frozen", 0), judge.NOT_YET), (True, ("frozen", 0), judge.FAILED)]:
+        controls = [section16.stage_change(row["figures"]) for row in live["channels"]]
+        self.assertTrue(all(control["band_db"] > judge.SAME_BAND_DB for control in controls))
+        for leaks, missed, expected in [(None, None, judge.PASSED), (0, None, judge.FAILED), (1, None, judge.FAILED),
+                                        (None, ("frozen", 0), judge.NOT_YET), (1, ("frozen", 0), judge.FAILED)]:
             taken = collect("damp", leaks, missed)
-            change = section16.stage_change(taken["figures"][-2:])
-            out = self.moves(shimmer={"frozen_change": change, "control_change": control})
+            out = self.moves()
+            for i, row in enumerate((out, out["right_channel"])):
+                change = section16.stage_change(taken["channels"][i]["figures"][-2:])
+                row["shimmer"].update(frozen_change=change, control_change=controls[i])
             out["stage_clocks"].update(damp=taken["clock"], shimmer_control=live["clock"])
-            verdict, what = judge.reverb_moves(out)
-            self.assertEqual(verdict, expected, (change, what))
+            verdict, what = judge.reverb_moves(json.loads(json.dumps(out)))
+            self.assertEqual(verdict, expected, what)
+            if leaks is not None:
+                self.assertIn(("right" if leaks else "left") + ": shimmer added to the frozen tail", what)
         taken = collect("damp", missed=("damp", 0.9))
-        self.assertEqual([bool(f) for f in taken["figures"]], [True, False, True, True, True])
+        for row in taken["channels"]:
+            self.assertEqual([bool(f) for f in row["figures"]], [True, False, True, True, True])
+
+    def test_moves_step_saves_channel_specific_tails_stages_and_new_sound(self):
+        from unittest.mock import Mock, patch
+        import rejudge
+        import rig as rigmod
+        def stage_capture(rig, name, kind):
+            channels = []
+            for side in range(2):
+                base = {"level_db": -20, "tilt_db": -10, "bands_db": [-20, -18]}
+                changes = {"size": [{}, {}], "size_control": [{}, {"level_db": -24}],
+                           "shimmer_control": [{}, {"bands_db": [-20, -8]}],
+                           "damp": [{}, {"tilt_db": -16}, {"tilt_db": -6}, {}, {"bands_db": [-20, -18 + 15 * side]}]}
+                channels.append({"figures": [dict(base, **stage) for stage in changes[kind]], "clicks": 0,
+                                 "cut": False, "tail_s": .9 + .1 * side, "drop_db": 2,
+                                 "after": {"seconds": 2, "peak_db": -40}})
+            return {"channels": channels, "clock": self.stage_clock(kind)}
+
+        def tails(rig, name):
+            duration = .85 if name.endswith("small") else 1.8
+            return [{"tail_s": duration + .1 * side, "cut": False, "drop_db": 2,
+                     "after": {"seconds": 3, "peak_db": -38 - side}} for side in range(2)]
+        with tempfile.TemporaryDirectory() as folder:
+            capture = rigmod.Rig("offline", folder, results_path=os.path.join(folder, "R.md"))
+            with patch.object(capture, "listen"), patch.object(capture, "quiet", return_value=([], [])), \
+                    patch.object(section16.time, "sleep"), patch.multiple(
+                        section16, begin=Mock(return_value={}), end=Mock(), sets=Mock(), unfrozen_tail=tails,
+                        held_shown=Mock(return_value=self.moves()["held"]), frozen_events=stage_capture,
+                        released_live=Mock(return_value=[self.live(), dict(self.live(), back_s=5)])):
+                section16.reverb_moves(capture)
+            saved = capture.read_json("16/reverb-moves.json", {})
+            for i, channel in enumerate((saved, saved["right_channel"])):
+                self.assertEqual(channel["size"]["release_tail_s"], .9 + .1 * i)
+                self.assertEqual(channel["size"]["small_after"]["peak_db"], -38 - i)
+                self.assertEqual(channel["shimmer"]["frozen_change"]["band_db"], 15 * i)
+            rejudge.rejudge(capture, only=["16.2"])
+            row = capture.read_json("verdicts.json", {})["16.2"]
+            self.assertEqual(row["verdict"], judge.FAILED, row)
+            left, right = row["what"].split("; right: ")
+            for problem in ("shimmer added", "not back to the live reverb"):
+                self.assertNotIn(problem, left)
+                self.assertIn(problem, right)
 
     def test_stage_windows_use_recorded_clock_and_completed_commands(self):
         # host zero maps to WAV time -1.00 to -1.20 s. A level fall
