@@ -409,6 +409,79 @@ test("a mute silences a voice without stopping it", function()
   assert_equal(mutes_sent(context)[3], 0, "unmuting sends 0")
 end)
 
+test("a morph crossing keeps the hit floor while all seven effective mutes wait (#1574)", function()
+  local context = load_strata({paced_engine = true})
+  finish_startup(context)
+  context.clock.run_for(4)
+  local S = local_value("S")
+  local sync, gate = S.lib.engine_sync, S.lib.engine_gate
+  local limits, voices = S.constants.ENGINE_GATE, S.constants.NUM_VOICES
+  S.drift_metro:stop()
+  for voice = 1, voices do params:set("v" .. voice .. "_mute", 1) end
+  capture_scene(2)
+  for voice = 1, voices do params:set("v" .. voice .. "_mute", 0) end
+  capture_scene(1)
+  params:set("morph_a", 1)
+  params:set("morph_b", 2)
+  params:set("morph", 0.4)
+  context.clock.run_for(2)
+
+  local window = limits.window_seconds
+  context.clock.run_for((math.floor(util.time() / window) + 1) * window + 0.001 - util.time())
+  for _ = 1, gate.continuous_room() do engine.retrigger(0, 0.5) end
+  params:set("morph", 0.6)
+  context.clock.run_for(0.005)
+  assert_equal(sync.budget_state().pending, voices, "the crossing queued every mute")
+
+  -- A late budget wake leaves time for hits to take all but one free token.
+  context.clock.run_for(0.03, 0.08)
+  for _ = 1, gate.continuous_room() - 1 do engine.retrigger(0, 0.5) end
+  assert_equal(gate.continuous_room(), 1)
+  context.clear_engine_calls()
+  sync.continuous_room()
+  local sent = mutes_sent(context).count or 0
+  assert_true(sent <= 1, "only one mute fits, sent " .. sent)
+  assert_equal(sync.budget_state().sent, sent, "each delivered mute costs one")
+  assert_true(gate.state().tokens >= limits.hit_floor, "the hit reserve is intact")
+
+  for _ = 1, 102 do engine.retrigger(0, 0.625) end
+  context.clock.run_for(window)
+  assert_equal(#context.calls_named("retrigger"), 102, "the entire burst lands within one refill")
+  context.clock.run_for(window * 3)
+  local mutes = mutes_sent(context)
+  assert_equal(mutes.count, voices, "each changed mute reached the engine once")
+  for voice = 1, voices do assert_equal(mutes[voice], 1, "voice " .. voice) end
+  assert_equal(sync.budget_state().pending, 0)
+end)
+
+test("a manual solo sends and charges pending effective mutes once (#1574)", function()
+  local context = load_strata()
+  finish_startup(context)
+  local S = local_value("S")
+  local sync = S.lib.engine_sync
+  local size = S.constants.ENGINE_BUDGET.messages_per_window
+  sync.count_sends(size)
+  sync.deferrable(function() params:set("v2_mute", 1) end)
+  assert_equal(sync.budget_state().pending, 1)
+
+  context.clear_engine_calls()
+  local before = sync.budget_state().sent
+  params:set("v1_solo", 1)
+  assert_equal(mutes_sent(context).count, 6, "the manual solo includes voice 2 at once")
+  assert_equal(sync.budget_state().sent - before, 6, "one per changed stage")
+  context.clock.run_for(S.constants.ENGINE_BUDGET.window_seconds)
+  assert_equal(sync.budget_state().pending, 0)
+  assert_equal(sync.budget_state().sent, 0, "the older deferred mute now costs nothing")
+  assert_equal(mutes_sent(context).count, 6)
+
+  params:set("v2_mute", 0)
+  assert_equal(sync.budget_state().sent, 0, "still silenced by the solo")
+  S.engine_senders.v2_mute = function(value) engine.setGrainParam(1, "voiceMute", value) end
+  params:set("v2_mute", 1)
+  assert_equal(sync.budget_state().sent, 1, "a replacement sender has its own cost")
+  assert_equal(mutes_sent(context).count, 7)
+end)
+
 test("silenced is safe for any argument", function()
   local context = load_strata(); finish_startup(context)
   local silenced = local_value("S").lib.voice_mix.silenced
