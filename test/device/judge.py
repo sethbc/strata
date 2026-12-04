@@ -3358,6 +3358,26 @@ def toggle_decay_profiles(r, toggles, transitions_verified):
             r.told.append("%s applied action within WAV %.3f to %.3f s" % (leg, *bounds))
         else:
             r.told.append("%s recorder timing and engine endpoints unverified" % leg)
+        marked = isinstance(capture, dict) and any(key in capture for key in ("timing_method", "frame_clock", "server_nodes"))
+        other_leg = "released" if leg == "reference" else "reference"
+        other = toggles.get(other_leg + "_capture")
+        distinct = not isinstance(other, dict) or not isinstance(capture, dict) or capture.get("id") != other.get("id")
+        events = None
+        if marked and bounds and distinct and (leg == "reference" or transitions_verified):
+            events = section16.toggle_frames.event_frames(capture, leg)
+            # Both clocks observed this same command sequence. The frame
+            # intervals already include one JACK period of ordering uncertainty.
+            if events and any(hi / capture["rate"] < bounds[0] or lo / capture["rate"] > bounds[1]
+                              for lo, hi in events.values()):
+                events = None
+        if marked:
+            if events:
+                for event, interval in events.items():
+                    label = ("ninth stop" if event == "stop" else "tenth release") if leg == "released" else "ordinary stop"
+                    r.told.append("%s at WAV frames %d–%d (%.5f–%.5f s)" %
+                                  (label, *interval, interval[0]/capture["rate"], interval[1]/capture["rate"]))
+            else:
+                r.told.append("%s frame timing unverified" % leg)
         rows = toggles.get(leg + "_channels")
         if not isinstance(rows, list):
             continue
@@ -3382,7 +3402,7 @@ def toggle_decay_profiles(r, toggles, transitions_verified):
                           "longest %.3f s%s" % (label, fall, profile["reference"], crossing, fall + count * step,
                           profile["peak"] - profile["reference"], profile["peak"], crossing + profile["peak_time"],
                           len(active), profile["runs"], limit, profile["longest"], last))
-            if not bounds or fall < bounds[1] or not transitions_verified or len(rows) != 2:
+            if not bounds or len(rows) != 2:
                 continue
             rate, frames = capture["rate"], capture["frames"]
             window = max(1, int(rate * 10 / 1000))
@@ -3392,8 +3412,15 @@ def toggle_decay_profiles(r, toggles, transitions_verified):
                     and step == window / rate and count == (frames - int(fall * rate)) // window
                     and round(profile["crossing"], 3) == row.get("tail_s")
                     and profile["windows"] * step >= TAIL_WATCH_S):
-                profile["take"] = capture["id"]
-                profiles[i].append(profile)
+                if events:
+                    placement = section16.toggle_frames.fall_placement(fall, rate, events)
+                    r.told.append("%s fall %s" % (label, placement))
+                    after_action = placement == ("after release" if leg == "released" else "after stop")
+                else:
+                    after_action = not marked and fall >= bounds[1]
+                if after_action and transitions_verified:
+                    profile["take"] = capture["id"]
+                    profiles[i].append(profile)
     for side, pair in zip(("left", "right"), profiles):
         if len(pair) != 2 or pair[0]["step"] != pair[1]["step"] or pair[0]["take"] == pair[1]["take"]:
             r.told.append("%s toggle/ordinary decay comparison unverified" % side)
