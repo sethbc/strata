@@ -27,8 +27,15 @@
 6 5 0 | 0 0 2 0 0 0 0 0 0 | 0 0 0 0 0 0 0 0 | 4 0
 # acknowledged; a load Lua counted and the engine never took: slot 6 taken
 7 6 4 | 0 0 2 0 0 0 0 0 0 | 0 0 0 0 0 1 0 0 | 0 32
+# The first slot answer never reached Lua. Its previous ack still stands:
+# the retry retains slot 6 even though the receiver adopted its load count.
+6 6 4 | 0 0 2 0 0 0 0 0 0 | 0 0 0 0 0 1 0 0 | 0 32
+# A check numbered like the old ack cannot turn its repetition into a new ack.
+74 6 4 | 0 0 2 0 0 0 0 0 0 | 0 0 0 0 0 1 0 0 | 0 32
+# Lua received 74 and handled its slots, even without a differing bucket.
+75 74 0 | 0 0 2 0 0 0 0 0 0 | 0 0 0 0 0 1 0 0 | 0 0
 # back to the start's loads: taken again
-8 7 0 | 0 0 2 0 0 0 0 0 0 | 0 0 0 0 0 0 0 0 | 0 32
+8 75 0 | 0 0 2 0 0 0 0 0 0 | 0 0 0 0 0 0 0 0 | 0 32
 # the global and the buffers' buckets
 9 8 0 | 0 0 2 0 0 0 0 1 1 | 0 0 0 0 0 0 0 0 | 384 0
 10 9 384 | 0 0 2 0 0 0 0 1 1 | 0 0 0 0 0 0 0 0 | 0 0

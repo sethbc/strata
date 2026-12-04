@@ -834,6 +834,47 @@ var checkVoiceHit = {
         "structure: voiceHit runs every area's hook in order with the voice and the kind (wrong: %)".format(failed.asArray));
 };
 
+// A real file's recovery, and each newer slot mutation between the lost
+// answer and its retry (#1551). A check never sends a second copy of audio.
+var checkLostLoadReceipt = {
+    var target = h.startEngine, slot = 2, number = 0, result = List.new;
+    var state = target.areaState[\commands], count = target.numVoices + 2;
+    var lost = { arg loads, ack = 0;
+        var counts = target.commandsTaken;
+        counts[count - 1] = counts[count - 1] + 1;
+        number = number + 1;
+        target.checkCommands([\checkCommands, number, ack, 0] ++ counts ++ loads);
+        ((state[\answer].abs.asInteger >> (count + slot)) & 1) == 1
+    };
+    protect {
+        [\none, \loadBuffer, \clearBuffer, \recordBuffer].do({ arg change;
+            var loads = target.bufferLoads.copy, first, retry, settled, original = loads[slot], frames, recorded = true;
+            loads[slot] = original + 1;  // the load Lua counted but the engine never received
+            first = lost.(loads);  // the reply is withheld
+            switch(change,
+                \loadBuffer, { h.commandTo(target, change, slot, h.stereoPath, 0); loads[slot] = loads[slot] + 1 },
+                \clearBuffer, { h.commandTo(target, change, slot) },
+                \recordBuffer, {
+                    h.commandTo(target, change, slot, 0.25, 1.0, 0.0, 0, 0.0, 0, 0.0, 0.0);
+                    recorded = target.areaState[\record][\takes][slot].notNil;
+                });
+            retry = lost.(loads);
+            if (retry) { h.commandTo(target, \loadBuffer, slot, h.stereoPath, 0); loads[slot] = loads[slot] + 1 };
+            if ([\none, \loadBuffer].includes(change)) { h.awaitLoad(slot, target) };
+            frames = target.bufferFrames[slot];
+            settled = lost.(loads, number);
+            result.add([change, first, retry, settled, target.bufferLoads[slot] - original, frames, recorded]);
+        });
+        check.(result.every({ arg row;
+            row[1] and: { row[6] } and: { row[2] == (row[0] == \none) } and: { row[3].not }
+            and: { if ([\none, \loadBuffer].includes(row[0])) { (row[4] == 2) and: { row[5] > 0 } } { row[4] == 1 } }
+        }), "structure: a lost load answer replays the selected file once, unless a newer load, clear or record superseded it (#1551; %)".format(result.asArray));
+    } {
+        target.free;
+        h.teardownSync("lost load receipt fixture freed");
+    };
+};
+
 // #1391: the commands area. Every command taken counts in its bucket
 // (a voice's for a voice command, the buffers' for a buffer command, the
 // global one otherwise; a check itself nowhere); checkCommands answers on
@@ -850,7 +891,7 @@ var checkCommandCounts = {
     // areaState[\commands] as found: put back at the end, so a later area's
     // counts start where this one found them
     var foundState = (taken: state[\taken].copy, baseline: state[\baseline].copy, lastNumber: state[\lastNumber],
-        lastDiff: state[\lastDiff].copy, answer: state[\answer]);
+        lastDiff: state[\lastDiff].copy, pendingSlots: state[\pendingSlots], slotAnswer: state[\slotAnswer], answer: state[\answer]);
     // voice 2's grain controls as found: the counted setGrainParam below is
     // put back, so a later area (variation's grainProb check) finds them so
     var foundControls = engine.grainControls[2].copy, foundLoads = engine.bufferLoads.copy;
@@ -912,6 +953,7 @@ var checkCommandCounts = {
     // areaState[\commands] put back, and seen back
     state[\taken] = foundState[\taken].copy; state[\baseline] = foundState[\baseline].copy;
     state[\lastNumber] = foundState[\lastNumber]; state[\lastDiff] = foundState[\lastDiff].copy;
+    state[\pendingSlots] = foundState[\pendingSlots]; state[\slotAnswer] = foundState[\slotAnswer];
     state[\answer] = foundState[\answer];
     expect.(\takenBack, engine.commandsTaken, foundState[\taken]);
     expect.(\baselineBack, state[\baseline], foundState[\baseline]);
@@ -1174,6 +1216,7 @@ h.stopAllVoices;
 
 checkVoiceHit.value;
 checkCommandCounts.value;
+checkLostLoadReceipt.value;
 checkFreeContained.value;
 checkReplyFlood.value;
 checkFreeReentry.value;

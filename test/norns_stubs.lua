@@ -3743,7 +3743,7 @@ function stubs.install(options)
   -- has the engine forget a voice's synths, as a judged start does
   local command_spec = options.engine_spec
   local bucket_count = command_spec.num_voices + 2
-  local commands_area = { taken = {}, baseline = {}, loads = {}, last_number = nil, last_diff = nil, running = {} }
+  local commands_area = { taken = {}, baseline = {}, loads = {}, last_number = nil, last_diff = nil, pending_slots = {}, running = {} }
   for bucket = 0, bucket_count - 1 do commands_area.taken[bucket], commands_area.baseline[bucket] = 0, 0 end
   for voice = 0, command_spec.num_voices - 1 do commands_area.running[voice] = false end
   function context.engine_voice_dies(voice) commands_area.running[voice] = false end
@@ -3765,6 +3765,10 @@ function stubs.install(options)
       bucket = command_spec.num_voices + 1
     end
     commands_area.taken[bucket] = (commands_area.taken[bucket] + 1) % command_spec.command_count_modulus
+    if name == "loadBuffer" or name == "clearBuffer" or name == "stopRecord"
+      or name == "recordBuffer" or name == "recordBufferRequest" then
+      commands_area.pending_slots[args[1]] = nil
+    end
     if name == "loadBuffer" then commands_area.loads[args[1]] = commands_area.loads[args[1]] + 1 end
     if (name == "voiceOn" or name == "voiceOff") and bucket == voice then commands_area.running[voice] = name == "voiceOn" end
   end
@@ -3784,13 +3788,16 @@ function stubs.install(options)
         and (math.floor(lua_runs / 2 ^ bucket) % 2 == 1) ~= commands_area.running[bucket]
       if diff[bucket] ~= commands_area.baseline[bucket] or runs_differ then differ = differ + 2 ^ bucket end
     end
+    if ack == commands_area.slot_answer then commands_area.pending_slots = {} end
     for slot = 0, command_spec.num_buffers - 1 do
       local loads = args[4 + bucket_count + slot]
       if commands_area.loads[slot] % modulus ~= loads then
         commands_area.loads[slot] = loads
-        slots = slots + 2 ^ slot
+        commands_area.pending_slots[slot] = true
       end
+      if commands_area.pending_slots[slot] then slots = slots + 2 ^ slot end
     end
+    commands_area.slot_answer = number ~= ack and number or nil
     commands_area.last_number, commands_area.last_diff = number, diff
     local value = (number % (command_spec.command_check_numbers + 1)) * 2 ^ (bucket_count + command_spec.num_buffers)
       + slots * 2 ^ bucket_count + differ
