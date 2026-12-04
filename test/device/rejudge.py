@@ -21,6 +21,7 @@ import re
 import uuid
 
 import judge
+import large_reference
 import section8_timing
 import section13
 
@@ -93,7 +94,7 @@ ENTRIES = [
     plain("4.1", "4/freeze-hold.json", judge.freeze_hold),
     ("13.8", "13/voice-preset.json", section13.rejudge),
     plain("16.1", "16/reverb-hold.json", judge.reverb_hold),
-    plain("16.2", "16/reverb-moves.json", judge.reverb_moves),
+    ("16.2", "16/reverb-moves.json", large_reference.verdict),
     plain("16.3", "16/reverb-transitions.json", judge.reverb_transitions),
     plain("16.4", "16/reverb-cost.json", judge.reverb_cost),
     plain("16.5", "16/reverb-standard.json", judge.reverb_standard),
