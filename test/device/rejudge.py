@@ -239,7 +239,23 @@ def rests_on(rig, item, evidence):
         import section12
         if section12.recoverable_pending(entry):
             return True
-    return entry is None or evidence in (entry.get("evidence") or "")
+    return entry is None or evidence in [path.strip() for path in (entry.get("evidence") or "").split(",")]
+
+
+class SelectedRows:
+    """Run an existing group judge while allowing only its selected rows to be written."""
+    def __init__(self, rig, items):
+        self.rig = rig
+        self.items = items
+        self.written = []
+
+    def __getattr__(self, name):
+        return getattr(self.rig, name)
+
+    def verdict(self, item, *args, **kwargs):
+        if item in self.items:
+            self.rig.verdict(item, *args, **kwargs)
+            self.written.append(item)
 
 
 def rejudge(rig, only=None):
@@ -277,11 +293,17 @@ def rejudge(rig, only=None):
         if not present:
             rig.log("rejudge %s: no %s" % (", ".join(items), " or ".join(files)))
             continue
-        if not all(any(rests_on(rig, item, path) for path in present) for item in items):
-            rig.log("rejudge %s: a verdict rests on other evidence than %s: left as it is" % (", ".join(items),
-                                                                                              present[0]))
-            continue
-        say_missing(rig, items)
-        run(rig)
-        done += list(items)
+        selected = []
+        for item in items:
+            if only and item not in only:
+                continue
+            if any(rests_on(rig, item, path) for path in present):
+                selected.append(item)
+            else:
+                rig.log("rejudge %s: its verdict rests on other evidence than %s: left as it is" % (item, present[0]))
+        if selected:
+            say_missing(rig, selected)
+            rows = SelectedRows(rig, selected)
+            run(rows)
+            done.extend(rows.written)
     return done

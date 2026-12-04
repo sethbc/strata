@@ -8272,6 +8272,21 @@ class Honesty(unittest.TestCase):
                     self.assertEqual((row["verdict"], row.get("engine_broken"), row["counts"]),
                                      ("FAILED", ["missing mix", "3/probe.txt"], counts))
 
+    def test_group_replay_writes_requested_eligible_items_only(self):
+        import rejudge
+        import rig as rigmod
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline.invalid", folder)
+            rig.save_json("3", "pitch-44k", {"tone48": {"dominant_hz": 440}, "tone44": {"dominant_hz": 440}})
+            rig.save_json("1388", "load-gaps-high-16s-a", Technique6().load_gaps(16))
+            for evidence in ("1388/load-gaps-high-16s-a.json", "refusals/manual.txt"):
+                rig.verdict("#1404", "FAILED", "independent manual review", evidence, override="bench reading")
+                before = rig.read_json("verdicts.json", {})["#1404"]
+                self.assertEqual(rejudge.rejudge(rig, only=["3.2", "#1388"]), ["3.2", "#1388"])
+                self.assertEqual(rig.read_json("verdicts.json", {})["#1404"], before)
+            self.assertNotIn("#1404", rejudge.rejudge(rig))
+            self.assertEqual(rig.read_json("verdicts.json", {})["#1404"], before)
+
     def test_rejudge_writes_the_verdicts_again_from_the_saved_evidence_with_no_device(self):
         import rig as rigmod
         import rejudge
