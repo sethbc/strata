@@ -192,9 +192,16 @@ def counted_event(rig, label, action, repair_read=False):
     second apart after SETTLE_S; with `repair_read`, also timed reads on
     either side of the repair deadline."""
     import section17
+    def read_df20():
+        try:
+            return section17.drops(rig).get("DF20")
+        except (norns.RigError, ValueError) as error:
+            rig.log("#1391 %s: DF20 unread (%s)" % (label, error))
+            return None
+
     section17.zero_counts(rig)
     repairs_before = repairs(rig)
-    df20_before = section17.drops(rig).get("DF20")
+    df20_before = read_df20()
     began = time.monotonic()
     result = action()
     took = round(time.monotonic() - began, 2)
@@ -216,7 +223,8 @@ def counted_event(rig, label, action, repair_read=False):
     event.update(counts)
     event["names_lost"] = section17.names_lost(counts)
     event["repairs"] = repairs(rig) - repairs_before
-    event["df20_rise"] = section17.drops(rig).get("DF20") - df20_before
+    df20_after = read_df20()
+    event["df20_rise"] = df20_after - df20_before if df20_before is not None and df20_after is not None else None
     reads = read_voices(rig)
     event["mismatches"] = voice_mismatches(reads)
     event["reads"] = [list(pair) for pair in reads]

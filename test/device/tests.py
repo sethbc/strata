@@ -10807,6 +10807,65 @@ print("sent " .. sent .. ", waiting " .. gate.waiting())
                              drain_observed=[1, 1.01], read_times_3s=[[3.50, 3.51], [4.02, 4.03], [4.52, 4.53]]))
         return {"settings": {"window": 100000, "refill": 100000, "checks": True}, "events": rows}
 
+    def test_paced_collection_keeps_counted_loss_when_df20_is_unread(self):
+        from contextlib import ExitStack
+        from unittest.mock import Mock, patch
+        import rejudge
+        from rig import Rig
+
+        def socket_reply(value):
+            if isinstance(value, (norns.RigError, str)):
+                return value
+            return "0100007F:DF16 0\n" + ("0100007F:DF20 %d\n" % value if value is not None else "")
+
+        label = "set load (cuts)"
+        timeout = norns.RigError("socket read timed out")
+        for before, after, rise, qualified in ((0, 3, 3, True), (None, 3, None, True),
+                                               (2, None, None, True), (None, None, None, True),
+                                               (timeout, 3, None, True), (2, timeout, None, True),
+                                               ("unreadable row", 3, None, True), (None, None, None, False)):
+            with self.subTest(before=before, after=after, qualified=qualified), \
+                    tempfile.TemporaryDirectory() as folder, ExitStack() as device:
+                rig = Rig("offline.invalid", folder)
+                rig.write_json_atomic("expected.json", {"commit": "bbbbbbbb"})
+                rig.save_json("1391", "count-proof", self.proof())
+                rig.save_json("1391", "unpaced", self.unpaced())
+                settings = self.gated()["settings"]
+                if qualified:
+                    rig.save_json("1391", "gated", self.gated())
+                    section1391.judgment(rig)
+                    self.assertEqual(rig.read_json("verdicts.json", {})["#1391"]["verdict"], judge.PASSED)
+                else:
+                    settings["checks"] = False
+
+                event = self.event(label, lost=2)
+                counts = {key: event[key] for key in ("lua_sent", "sclang_received", "lua_names", "sclang_names")}
+                rig.device = Mock()
+                rig.device.ssh.side_effect = [socket_reply(before), socket_reply(after)]
+                for method in ("listen", "quiet", "report"):
+                    device.enter_context(patch.object(rig, method))
+                device.enter_context(patch.object(section1391, "with_counting", lambda r, body: body(settings)))
+                device.enter_context(patch.object(section1391, "repairs", return_value=0))
+                device.enter_context(patch.object(section1391, "factory_workload", return_value=event["result"]))
+                device.enter_context(patch.object(section1391, "read_voices", return_value=event["reads"]))
+                device.enter_context(patch.object(section1391, "wait_drained", return_value=0))
+                device.enter_context(patch.object(section17, "zero_counts"))
+                device.enter_context(patch.object(section17, "read_counts", return_value=counts))
+                device.enter_context(patch.object(time, "sleep"))
+                section1391.gated(rig, label)
+
+                saved, = rig.read_json("1391/gated.json", {})["events"]
+                self.assertEqual(saved["df20_rise"], rise)
+                self.assertEqual(saved["names_lost"], {"setGrainParam": 2})
+                for replay in (False, True):
+                    if replay:
+                        rejudge.rejudge(Rig("offline.invalid", folder), only=["#1391"])
+                    row = rig.read_json("verdicts.json", {})["#1391"]
+                    self.assertEqual(row["verdict"], judge.FAILED if qualified else judge.NOT_YET, row["what"])
+                    if qualified:
+                        self.assertIn("2 commands lost", row["what"])
+                        self.assertIn("DF20 +3" if rise is not None else "DF20 unread", row["what"])
+
     def test_repair_deadline_exposes_late_recovery_and_requires_an_early_confirmation(self):
         wrong = {"voice": 7, "field": "running", "lua": 1, "engine": 0}
         opened = self.unpaced()
