@@ -280,3 +280,5 @@ The unpaced gate check brackets the drain between the last observed nonempty que
 Recall arrivals carry no originating step number. Their signed offsets from the nearest grid line show phase in seconds. Whole-step delays or missing arrivals cannot be identified from this clock.
 
 The recall diagnostic saves all seven active flags with its transport and parameters. Put-back toggles each changed voice and verifies its flag before discarding the snapshot. An older recovery snapshot lacking the mask stays available for inspection.
+
+Each repeated workload in a gated run contributes its own command count and outcome. A subsequent clean trial leaves each earlier observed loss in the verdict.

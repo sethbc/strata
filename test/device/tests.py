@@ -9318,6 +9318,21 @@ run(%r); run(%r); assert(rig.gate_switch_run==nil and cancelled==1)
         paced["events"][0]["sclang_received"] += 2
         self.assertEqual(judge.gate_1391(self.proof(), paced, self.unpaced())[0], judge.NOT_YET)
 
+    def test_repeated_gate_trials_keep_the_loss_in_either_order_and_count_every_trial(self):
+        for first in (True, False):
+            gate = self.gated()
+            failed = self.event("set load (cuts)", lost=2)
+            gate["events"].insert(0 if first else len(gate["events"]), failed)
+            verdict, text = judge.gate_1391(self.proof(), gate, self.unpaced())
+            self.assertEqual(verdict, judge.FAILED, text)
+            self.assertIn("2 of 500 lost", text)
+        gate = self.gated()
+        gate["events"].append(self.event("set load (cuts)"))
+        verdict, text = judge.gate_1391(self.proof(), gate, self.unpaced())
+        self.assertEqual(verdict, judge.PASSED, text)
+        self.assertIn("5 trials", text)
+        self.assertIn("2500 commands", text)
+
     def test_1391_passes_with_nothing_lost_no_repair_and_the_engine_s_voices_lua_s(self):
         verdict, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced())
         self.assertEqual(verdict, judge.PASSED, what)
