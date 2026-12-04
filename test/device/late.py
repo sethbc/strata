@@ -278,10 +278,20 @@ def late_load_start(rig, modes="wrap,one shot"):
             raise norns.RigError("late reader cleanup incomplete; originals retained: %s" % state)
 
     def save_consoles():
-        out["consoles"], out["faults"] = rig.quiet(out)
+        try:
+            out["consoles"], out["faults"] = rig.quiet(out)
+        except BaseException as error:
+            out["console_error"] = str(error) or type(error).__name__
+            if "restore_error" not in out:
+                raise
+
+    def save_observation():
+        rig.save_json(SECTION, "late-load-start", out)
+        if "restore_error" in out or "console_error" in out:
+            rig.verdict("#1379", *judge.late_load_start(out), evidence="late/late-load-start.json")
 
     with ExitStack() as cleanup:
-        cleanup.callback(rig.save_json, SECTION, "late-load-start", out)
+        cleanup.callback(save_observation)
         cleanup.callback(save_consoles)
         slot = rig.device.lua_value('(function() local slot, why = rig.late_reader_slot(%s, true); '
                                     'return slot or why end)()' % quoted)
@@ -316,7 +326,11 @@ def late_load_start(rig, modes="wrap,one shot"):
             for mode, kind in reads:
                 out["trials"].append(load_trial(rig, mode, kind, path))
         finally:
-            section4.end(rig, kept, finish_slot=finish_slot)
+            try:
+                section4.end(rig, kept, finish_slot=finish_slot)
+            except BaseException as error:
+                out["restore_error"] = str(error) or type(error).__name__
+                raise
     rig.verdict("#1379", *judge.late_load_start(out), evidence="late/late-load-start.json")
     return 0
 

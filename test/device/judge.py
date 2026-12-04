@@ -4,6 +4,7 @@ text naming the figures the verdict rests on. A verdict the rig cannot
 compute is typed by hand only as an override (rig.sh verdict --override).
 See docs/notes/test-harness/device-rig.md (Verdicts).
 """
+from functools import wraps
 import math
 import re
 import struct
@@ -2502,6 +2503,23 @@ LATE_SILENT_DB = -70.0  # late.py's floor: a level under it is silence
 LATE_MATCH_DB = 6.0  # a late start this far under its mode's control (started once loaded) fails
 
 
+def with_restore_status(judge_audio):
+    """Keep the measured result and identify a player cleanup that is still due."""
+    @wraps(judge_audio)
+    def judge(out):
+        result, detail = judge_audio(out)
+        if isinstance(out, dict):
+            for stage in ("restore", "console"):
+                error = out.get(stage + "_error")
+                if error:
+                    detail += "; " + stage + ": " + str(error)
+                    if result != FAILED:
+                        result = NOT_YET
+        return result, detail
+    return judge
+
+
+@with_restore_status
 def late_load_start(out):
     if not isinstance(out, dict):
         return NOT_YET, "unrecognized late reader evidence"
@@ -2820,6 +2838,7 @@ def audible_windows(levels):
     return bool(levels and len(levels) >= PITCH_WINDOWS and all(db is not None and db >= LATE_SILENT_DB for db in levels))
 
 
+@with_restore_status
 def freeze_hold(out):
     """4.1: a synth voice frozen at f1 and retuned to f2 still sounds f1:
     the partials only f1 has stand SERIES_MARGIN_DB over those only f2 has
@@ -3809,6 +3828,7 @@ def reverb_standard(out):
 LOOP_INSIDE, LOOP_ONSETS = 0.95, 20  # the share of grains that must begin on the region's tone, of at least this many
 
 
+@with_restore_status
 def loop_region(out):
     """4.2: a buffer of four tones (a quarter each), the loop on the
     second: short separate grains (spread 1) begin on the region's tone,
@@ -3884,6 +3904,7 @@ IN_KEY, OFF_KEY = 0.9, 0.75  # in_scale_fraction quantized, and (the proof) not
 MIN_QUANTIZE_GRAINS, MIN_QUANTIZE_TAKES = 30, 3  # quantize judged per grain on at least this many, over these takes
 
 
+@with_restore_status
 def variation(out):
     """4.3: reverse 0 % reads upward chirps rising, 100 % falling; pitch
     jitter 12 st spreads the grains' pitch, 0 does not; with the jitter,
