@@ -9,11 +9,13 @@ release's acoustic fall measures its decay. Voices 1
 and 7's params, every mute and the globals set are kept in `rig_kept4`
 (section4's keep) and put back, the freeze released first. The bypass, CPU and standard-tier cases use a
 private checked PSET snapshot and keep independent evidence for each observation."""
+from contextlib import contextmanager
 import json
 import math
 import os
 import re
 import subprocess
+import sys
 import time
 import uuid
 
@@ -25,6 +27,7 @@ import wavmeasure
 
 SECTION = "16"
 CAPTURE_ERRORS = (norns.RigError, OSError, ValueError, RuntimeError, subprocess.TimeoutExpired)
+OPERATOR_INTERRUPTS = (KeyboardInterrupt, SystemExit)  # Ctrl-C and Rig's SIGTERM/SIGHUP handlers
 GLOBALS = section4.GLOBALS + ("reverb_damp", "reverb_freeze")
 TYPE_SAW = 11
 A_HZ, B_HZ = 220.0, 990.0
@@ -374,20 +377,66 @@ def live_channels(out, rate, channels, summary, pre_roll):
     return readings
 
 
+@contextmanager
+def live_wav(rig, handle):
+    """Keep the local raw file until all of its live measurements return."""
+    path, summary = rig.record_finish(handle, SECTION, keep=True)
+    rate, channels = wavmeasure.read_wav(path)
+    yield rate, channels, summary
+    if not os.environ.get("RIG_KEEP_WAVS"):
+        os.remove(path)
+
+
+def retain_live_recording(rig, handle, out, status, error=None):
+    """File the interrupted or unread take independently of the musical verdict."""
+    recording = out["recording"]
+    path = os.path.join(rig.out, SECTION, recording + ".wav")
+    receipt = dict(out, status=status, host=rig.host, remote=handle["remote"], wav=None,
+                   started=handle["started"], seconds=handle["seconds"])
+    if error:
+        receipt["error"] = str(error)
+    if status == "interrupted" and not os.path.isfile(path):
+        try:
+            # The audio was reset before this wait. Leave the bytes unjudged.
+            rig.record_finish(handle, SECTION, keep=True, analyze=False)
+        except CAPTURE_ERRORS + OPERATOR_INTERRUPTS as failure:
+            receipt["error"] = str(failure) or type(failure).__name__
+    if os.path.isfile(path):
+        receipt["wav"] = os.path.relpath(path, rig.out)
+    try:
+        saved = rig.save_json(SECTION, recording + "-recovery", receipt)
+        rig.log("Live recording %s: %s" % (status, saved))
+    except CAPTURE_ERRORS + OPERATOR_INTERRUPTS as failure:
+        print("Could not save live recording recovery: %s; local %s; device %s:%s" %
+              (failure, path, rig.host, handle["remote"]), file=sys.stderr)
+
+
 def released_live(rig, name, kind="normal", shimmer=0):
     """Measure the two marks and each B/release command on the same device clock."""
-    observed = {}
-    out = {"kind": kind, "setup": live_setup(rig, shimmer), "clock_source": "device-monotonic",
-           "observed": observed, "command_times_s": {}}
+    out = {"trial": name, "kind": kind, "setup": live_setup(rig, shimmer),
+           "clock_source": "device-monotonic", "observed": {}, "command_times_s": {}}
     started = time.monotonic()
-    handle = rig.record_start(38, name)
+    handle = rig.record_start(38, name + "-" + uuid.uuid4().hex, isolate_signals=True)
+    out["recording"] = handle["name"]
+    try:
+        return read_live_arm(rig, handle, started, out)
+    except OPERATOR_INTERRUPTS:
+        retain_live_recording(rig, handle, out, "interrupted")
+        raise
+
+
+def read_live_arm(rig, handle, started, out):
+    observed, kind = out["observed"], out["kind"]
     pre_roll = 0
     closed = False
 
     def reset():
+        interrupted = isinstance(sys.exc_info()[1], OPERATOR_INTERRUPTS)
         try:
             rig.report('rig.stop_all(); params:set("reverb_freeze", 0); rig.status()', "status")
-        except CAPTURE_ERRORS as error:
+        except CAPTURE_ERRORS + OPERATOR_INTERRUPTS as error:
+            if isinstance(error, OPERATOR_INTERRUPTS) and not interrupted:
+                raise
             out["read_error"] = (out.get("read_error", "") + " resetting the arm: " + str(error)).strip()
 
     try:
@@ -422,15 +471,30 @@ def released_live(rig, name, kind="normal", shimmer=0):
     finally:
         if not closed:
             reset()
+    readings = None
     try:
-        rate, channels, summary = finish_channels(rig, handle)
+        with live_wav(rig, handle) as (rate, channels, summary):
+            if closed:
+                reset()
+                closed = False
+            readings = live_channels(out, rate, channels, summary, pre_roll)
+        return readings
     except CAPTURE_ERRORS as error:
+        if readings is not None:
+            # The collector has measured both channels. Only local removal failed.
+            retain_live_recording(rig, handle, out, "cleanup failed", error)
+            for row in readings:
+                row["cleanup_error"] = str(error)
+            return readings
         out["read_error"] = (out.get("read_error", "") + " WAV: " + str(error)).strip()
-        rate, channels, summary = 0, [], {"channels": []}
+        if closed:
+            reset()
+            closed = False
+        retain_live_recording(rig, handle, out, "unread", error)
+        return live_channels(out, 0, [], {"channels": []}, pre_roll)
     finally:
         if closed:
             reset()
-    return live_channels(out, rate, channels, summary, pre_roll)
 
 
 def live_with_controls(rig, name, shimmer, capture):
@@ -458,6 +522,9 @@ def live_with_controls(rig, name, shimmer, capture):
 
 
 def finish_reverb_case(rig, out, name, item, verdict, restore):
+    interrupted = isinstance(sys.exc_info()[1], OPERATOR_INTERRUPTS)
+    if interrupted:
+        out.setdefault("acquisition_errors", []).append("operator interrupted the capture")
     for action in ("restore", "consoles"):
         try:
             if action == "restore":
@@ -465,10 +532,17 @@ def finish_reverb_case(rig, out, name, item, verdict, restore):
                     end(rig)
             else:
                 out["consoles"], out["faults"] = rig.quiet(out)
-        except CAPTURE_ERRORS as error:
-            out.setdefault("acquisition_errors", []).append(action + ": " + str(error))
-    rig.save_json(SECTION, name, out)
-    rig.verdict(item, *verdict(out), evidence="16/" + name + ".json")
+        except CAPTURE_ERRORS + OPERATOR_INTERRUPTS as error:
+            if isinstance(error, OPERATOR_INTERRUPTS) and not interrupted:
+                raise
+            out.setdefault("acquisition_errors", []).append(action + ": " + (str(error) or type(error).__name__))
+    try:
+        rig.save_json(SECTION, name, out)
+        rig.verdict(item, *verdict(out), evidence="16/" + name + ".json")
+    except CAPTURE_ERRORS + OPERATOR_INTERRUPTS as error:
+        if not interrupted:
+            raise
+        print("Could not finish %s after interruption: %s" % (name, error), file=sys.stderr)
 
 
 def click_proof(rig):

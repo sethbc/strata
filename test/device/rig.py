@@ -691,15 +691,16 @@ class Rig:
             json.dump(result, handle, indent=1)
         return result
 
-    def record_start(self, seconds, name, ports=None):
+    def record_start(self, seconds, name, ports=None, *, isolate_signals=False):
         """A recording of the unit's output started (jack_rec, in the
-        background); record_finish fetches and measures it."""
+        background); record_finish fetches and measures it. A separately
+        owned session keeps terminal interrupts from ending SSH's wait for jack_rec."""
         safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in name)
         remote = "%s/%s.wav" % (RIG_AUDIO, safe)
         command = "mkdir -p %s && rm -f -- %s && timeout %d jack_rec -f %s -d %s %s" % (
             RIG_AUDIO, remote, int(seconds) + 20, remote, ("%.2f" % seconds), " ".join(ports or ENGINE_OUT))
         process = subprocess.Popen(["ssh", "-n", "-o", "BatchMode=yes", self.device.target, command],
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=isolate_signals)
         return {"process": process, "remote": remote, "name": safe, "seconds": seconds, "started": time.time()}
 
     def record_finish(self, handle, section, keep=False, analyze=True):
