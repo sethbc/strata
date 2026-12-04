@@ -2850,6 +2850,133 @@ class RecordingLoad(unittest.TestCase):
         self.assertIn("unverified", judge.record_load(out, "8.2")[1])
 
 
+class VportProof(unittest.TestCase):
+    def test_markers_require_the_exact_asymmetric_cells_and_three_refreshes(self):
+        import technique5 as t
+        for kind, w, h in [("grid", 8, 16), ("arc", 64, 4)]:
+            def rows(first, second):
+                a = [list("0" * w) for _ in range(h)]
+                a[0][1], a[-1][56 if kind == "arc" else w - 2] = first, second
+                return ["".join(row) for row in a]
+            records = [{"label": k, "rows": r, "seq": n, "time": n, "refreshed": n}
+                       for n, (k, r) in enumerate([("marker", rows("7", "d")),
+                                                   ("broken_marker", rows("0", "d")),
+                                                   ("dark", rows("0", "0"))], 1)]
+            self.assertTrue(t.marker_proof(kind, w, h, records))
+            for altered in (records[:-1], [records[0], records[0], records[2]],
+                            [dict(records[0], seq=2), *records[1:]],
+                            [dict(records[0], rows=rows("d", "7")), *records[1:]]):
+                self.assertFalse(t.marker_proof(kind, w, h, altered))
+
+    def test_replay_all_layouts_through_host_collection_and_corrupt_each_gesture(self):
+        import copy
+        import resource
+        import subprocess
+        import technique5 as t
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        def cap():
+            resource.setrlimit(resource.RLIMIT_AS, (4000000 * 1024, 4000000 * 1024))
+
+        run = subprocess.run(["lua", "test/run.lua", "--jobs", "1", "device_vport_test"],
+                             cwd=os.path.join(HERE, "../.."), preexec_fn=cap,
+                             env=dict(os.environ, STRATA_TEST_VPORT_FRAMES="1"),
+                             capture_output=True, text=True, timeout=75)
+        self.assertEqual(run.returncode, 0, run.stdout[-3000:] + run.stderr)
+        recordings = {}
+        chunk = None
+        for line in run.stdout.splitlines():
+            if line.startswith("@fixture "):
+                _, layout, summary = line.split(" ", 2)
+                chunk = [] if "status=done" in summary else None
+                if chunk is not None:
+                    recordings[layout] = (summary, chunk)
+            elif line.startswith("@record ") and chunk is not None:
+                chunk.append(line[len("@record "):])
+        self.assertEqual(len(recordings), 5)
+        for kind, w, h, layout in t.FIXTURES:
+            summary, lines = recordings[layout]
+
+            class Device:
+                def lua_value(self, expression):
+                    if ".start(" in expression:
+                        return "running"
+                    if ".summary(" in expression:
+                        return summary
+                    if ".restored" in expression:
+                        return "true"
+                    return "done"
+
+                def lua(self, command, wait, until):
+                    first, last = map(int, re.search(r"for i=(\d+),(\d+)", command).groups())
+                    prefix = until.split("end-")[0]
+                    return "\n".join([prefix + str(i) + " " + lines[i-1] for i in range(first,last+1)] + [until])
+
+            with tempfile.TemporaryDirectory() as folder, patch.object(t.time, "sleep"):
+                rig = SimpleNamespace(device=Device(), evidence_path=lambda section, n: os.path.join(folder, n),
+                                      save_json=lambda *args: None, write_json_atomic=lambda *args: None)
+                packet = t.collect(rig, kind, w, h, layout, "gestures")
+                self.assertTrue(packet["proved"], (layout, packet.get("failure"), packet["summary"]))
+                frames, inputs = packet["frames"][3:], packet["inputs"]
+                for frame in frames:
+                    self.assertTrue(os.path.getsize(os.path.join(folder, frame["png"])) > 20)
+                for n in range(len(inputs)):
+                    broken = copy.deepcopy(inputs)
+                    broken[n]["c"] = 99999
+                    self.assertFalse(t.gesture_proof(kind,w,h,frames,broken), (layout,n))
+                for n, frame in enumerate(frames):
+                    for key, bad in (("inputs", -1), ("seq", -1), ("time", -1)):
+                        damaged = copy.deepcopy(frames)
+                        damaged[n][key] = bad
+                        self.assertFalse(t.gesture_proof(kind,w,h,damaged,inputs), (layout,n,key))
+                if kind == "arc":
+                    for k in ("voice_press", "voice_release"):
+                        next(f for f in frames if f["label"] == k)["active"] = "garbage"
+                    self.assertFalse(t.gesture_proof(kind,w,h,frames,inputs))
+
+    def test_lost_runner_restores_only_its_journaled_session(self):
+        from types import SimpleNamespace
+        import technique5 as t
+        token = "ab" * 12
+        record = {"token": token, "state": "requested"}
+        for busy, own, restored in ((True, True, True), (False, True, True), (False,False,False),
+                                    (True,False,False), (True,True,False)):
+            stopped, saved = [], {}
+            def read(expr):
+                if ".busy()" in expr:
+                    return str(busy).lower()
+                if ".owns(" in expr:
+                    return str(own).lower()
+                if ".stop(" in expr:
+                    stopped.append(expr)
+                    return "failed"
+                return "rig: fixture restored=" + str(restored).lower()
+            rig = SimpleNamespace(read_json=lambda *a: record, device=SimpleNamespace(lua_value=read),
+                                  save_json=lambda _, name, value: saved.update({name: value}),
+                                  write_json_atomic=lambda name, value: saved.update({name: value}))
+            if busy and not (own and restored):
+                with self.assertRaises(norns.RigError):
+                    t.recover(rig)
+                self.assertNotIn("proof5-owner.json", saved)
+            else:
+                t.recover(rig)
+                self.assertEqual(saved["proof5-owner.json"]["confirmed"], restored)
+            self.assertEqual(bool(stopped), own)
+
+    def test_fresh_owned_cleanup_and_complete_input_delivery_required(self):
+        import technique5 as t
+        r = {"status": "failed", "restored": "true", "error": "watchdog_expired",
+             "layout": "128h", "events": "0", "marks": "3"}
+        self.assertTrue(t.recovery_proof(r, "abandon"))
+        for field in ("status", "restored", "error", "layout", "events", "marks"):
+            self.assertFalse(t.recovery_proof(dict(r, **{field: ""}), "abandon"))
+        good = [{"a": "key", "b": 1, "c": 1, "started": 1.2, "ended": 1.3, "deliveries": 1}]
+        self.assertTrue(t.input_proof(good))
+        for bad in ([], [dict(good[0], deliveries=2)], [dict(good[0], ended=0)]):
+            self.assertFalse(t.input_proof(bad))
+
+
 class Technique6(unittest.TestCase):
     """The standard tier forced and the CM3 proxy (section7.py)."""
 
@@ -8624,7 +8751,7 @@ EVIDENCE_SINKS = {"fetch": 1, "write_png": 0, "side_by_side": 0, "write_wav": 0,
 EVIDENCE_MOVES = {"replace": "os", "rename": "os", "move": "shutil"}
 # The output folder's bookkeeping, rewritten in place by write_json_atomic (no run's evidence)
 EVIDENCE_BOOKKEEPING = {"verdicts.json", "recurrences.json", "runs.json", "expected.json", "outside-original.json",
-                        "header-notes.json", "tier-original.json"}
+                        "header-notes.json", "tier-original.json", "proof5-owner.json"}
 
 
 def evidence_write_problems(sources=None):

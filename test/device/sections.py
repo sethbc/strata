@@ -398,6 +398,10 @@ import technique3  # noqa: E402
 
 STEPS["proof3"] = technique3.proof
 
+import technique5  # noqa: E402
+
+STEPS["proof5"] = technique5.proof
+
 import section8_timing  # noqa: E402
 
 STEPS["record_timing"] = section8_timing.record_timing
@@ -463,7 +467,7 @@ QUIET = frozenset(("file_start", "record_timing", "pitch_44k", "karplus_level", 
                    "loop_region", "variation", "filter_sends", "reverb_hold", "reverb_moves"))
 LEAVE_PLAYING = frozenset(("transients_time", "setup_slot_length", "record_load", "reverb_transitions", "reverb_cost", "reverb_standard", "proof", "rejudge_soak", "take_save", "long_save", "restored", "save_latency",
                            "first_run", "each_set", "judge_each_set", "tour_stop", "cm3", "halo", "preset_reload",
-                           "drops_by_event", "load_xruns", "lost_replies", "recorder_cost", "proof3", "proof6",
+                           "drops_by_event", "load_xruns", "lost_replies", "recorder_cost", "proof3", "proof5", "proof6",
                            "restore", "save_take", "tier", "load_steps", "judge_load_steps", "socket_buffers",
                            "reloads", "judge_reloads", "soak_after_reload", "backups_and_restore", "judge_backups",
                            "pixels", "count_proof", "gated", "raw_loss", "unpaced", "recall_lateness", "hook_cost", "silent_voices", "socket_trace", "load_steps_proof", "load_gaps", "judge_load_gaps"))
