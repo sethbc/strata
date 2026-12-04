@@ -1455,6 +1455,71 @@ test("a recovered end waits for the final length while the slot still shows the 
   end
 end)
 
+test("a free-running replacement qualifies its own duration after a missed crossing (#1694)", function()
+  for _, mode in ipairs({"in transit", "settling", "equal prepared", "distinct final"}) do
+    local c, S = take_in_the_gap()
+    local slot, b = 2, S.buffers[2]
+    record_buffer(slot)
+    local number = b.records_sent
+    c.clock.run_for(0.02); slot_report(c, slot, 3)
+    c.clock.run_for(1.1)
+    local checks = c.calls_named("checkCommands")
+    c.polls.fire("commandCheck", checks[#checks].args[1] * 131072)
+    c.clock.run_for(1.9)
+    if mode == "settling" then slot_report(c, slot, 3) end
+    if mode == "equal prepared" then slot_report(c, slot, 0); slot_report(c, slot, 3) end
+    if mode == "distinct final" then slot_report(c, slot, 2) end
+    late_report(c, slot, 2)
+    if mode == "in transit" or mode == "settling" then
+      assert_true(not b.loaded and not S.lib.samples.is_bound(slot), mode)
+      slot_report(c, slot, 3)
+      assert_equal(b.path, nil)
+      slot_report(c, slot, 2)
+    end
+    assert_equal(b.seconds, mode == "equal prepared" and 3 or 2)
+    assert_equal(b.path, scratch_take_path(slot)); assert_equal(b.take_number, number)
+    assert_true(S.lib.samples.is_bound(slot))
+    params:set("record_loop", 2); c.clear_engine_calls(); record_buffer(slot); c.clock.run_for(0.1)
+    assert_equal(c.calls_named("recordBufferRequest")[1].args[7], 1)
+  end
+end)
+
+test("a provisionally bound take keeps its settings when its duration needs confirmation (#1694)", function()
+  for _, prep in ipairs({true, false}) do
+    local c, S = take_in_the_gap()
+    local slot, b = 2, S.buffers[2]
+    record_buffer(slot)
+    local number = b.records_sent
+    slot_report(c, slot, 3); c.clock.run_for(2.1); slot_report(c, slot, 3)
+    assert_equal(b.take_number, number); assert_true(S.lib.samples.set(slot, "tempo", 111))
+    if prep then slot_report(c, slot, 0) end
+    late_report(c, slot, 2)
+    assert_true(not b.loaded and not S.lib.samples.is_bound(slot), "terminal still needs positive audio")
+    c.clear_engine_calls(); record_buffer(slot); c.clock.run_for(0.1)
+    assert_equal(#c.calls_named("recordBufferRequest"), 0)
+    if not prep then
+      -- A timeout before a corroborating report must also keep the take's settings.
+      c.clock.run_for(S.lib.buffers.BUFFER_SETTLE.fallback_seconds + 0.1)
+      slot_report(c, slot, 3)
+      c.clock.run_for(S.lib.buffers.BUFFER_SETTLE.confirm_seconds + 0.1)
+    end
+    slot_report(c, slot, prep and 2 or 3)
+    assert_true(b.loaded and S.lib.samples.is_bound(slot)); assert_equal(b.take_number, number)
+    assert_equal(S.lib.samples.tempo(slot), 111, "requalifying one take preserves its accepted edit")
+  end
+end)
+
+test("a prepared synced replacement relinquishes the old file while its final length is pending (#1694)", function()
+  local c, S = take_in_the_gap()
+  params:set("record_sync", 2); params:set("record_threshold", 2)
+  record_buffer(2)
+  slot_report(c, 2, 0); late_report(c, 2, 2)
+  local b = S.buffers[2]
+  assert_true(not b.loaded); assert_equal(b.path, nil); assert_true(not S.lib.samples.is_bound(2))
+  slot_report(c, 2, 2)
+  assert_true(b.loaded and S.lib.samples.is_bound(2)); assert_equal(b.path, scratch_take_path(2))
+end)
+
 test("a healthy synced take needs its own length after the terminal reports a missed crossing (#1691)", function()
   for _, next_event in ipairs({"length", "cancel", "clear", "load", "new", "length first"}) do
     local c, S = take_in_the_gap()

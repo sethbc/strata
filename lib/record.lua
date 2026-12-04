@@ -313,6 +313,11 @@ return function(S)
     end)
   end
 
+  local function lacks_recorded_length(take, seconds)
+    return take.kind == "take" and not take.crossing_heard and take.had_predecessor and not take.prepared
+      and (not take.known_predecessor or seconds == 0 or seconds == take.previous_seconds)
+  end
+
   -- The engine now records into this slot. Replace the metadata that a
   -- fallback or a lost-command verdict restored before the real crossing.
   local function adopt_recording_audio(slot, take, ended)
@@ -333,8 +338,7 @@ return function(S)
     if take.kind == "take" then
       -- When the crossing was missed, a terminal can precede preparation
       -- and both length reports. Only publish a confirmed replacement length.
-      if ended and take.had_predecessor and not take.prepared
-        and (not take.known_predecessor or buffer.seconds == 0 or buffer.seconds == take.previous_seconds) then
+      if ended and lacks_recorded_length(take, buffer.seconds) then
         take.awaiting_length = true
       end
       if (recovered and not ended) or take.awaiting_length then
@@ -364,7 +368,9 @@ return function(S)
     -- while its final length is in flight. Loaded audio keeps its settings.
     local dub_awaits_audio = take.kind == "playable" and not buffer.loaded
     if state_code == STATE_CANCELED or (state_code == STATE_ENDED and not take.lost
-      and not take.stop_estimated and not dub_awaits_audio) then
+      and not take.stop_estimated and not dub_awaits_audio
+      and not (take.kind == "take" and buffer.loaded and buffer.seconds == 0 and not take.crossing_heard)
+      and not lacks_recorded_length(take, buffer.seconds)) then
       if take.stop_estimated then
         if take.kind == "playable" and take.previous and take.previous.take_number then
           S.lib.samples.drop_own(slot)
@@ -655,6 +661,7 @@ return function(S)
     if state_code == STATE_ARMED then
       if take.phase ~= "recording" then take.phase = "armed" end
     elseif state_code == STATE_RECORDING then
+      take.crossing_heard = true
       if take.recovered_armed then adopt_recording_audio(slot, take) end
       take.phase = "recording"
       take.started_at = util.time()
@@ -675,7 +682,7 @@ return function(S)
         start_take_timer(slot, take.seconds)
       end
     elseif state_code == STATE_ENDED then
-      if take.lost or take.recovered_armed or take.stop_estimated or (take.kind == "take" and take.phase == "armed") then
+      if take.lost or take.recovered_armed or take.stop_estimated or (take.kind == "take" and not take.crossing_heard) then
         adopt_recording_audio(slot, take, true)
       end
       -- A kept terminal proves the take crossed. Only its length can still
