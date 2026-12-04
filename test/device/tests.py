@@ -50,6 +50,7 @@ from test_toggle_frames import ToggleFrames  # noqa: E402
 from test_gate_interop import GateInterop  # noqa: E402
 from test_legacy_recurrences import LegacyRecurrences  # noqa: E402
 from test_live_interrupt import LiveInterrupt  # noqa: E402
+from test_reverb_snapshot import ReverbSnapshot  # noqa: E402
 from test_link_entry import LinkEntry  # noqa: E402
 from test_midi_alsa import Transport  # noqa: E402
 from test_sliced_clock_owner import SlicedClockOwner  # noqa: E402
@@ -7572,7 +7573,7 @@ local ok,err=pcall(verify); h.remove_tree(h.data_root); assert(ok,err)
 
     def test_section16_refuses_the_shared_snapshot_command_echo_after_an_ownership_error(self):
         from unittest.mock import Mock
-        r = Mock()
+        r = Mock(out="/tmp/offline", host="offline")
         r.device.lua.side_effect = lambda code, **kwargs: code + "\nLua error: Section 4 restoration outstanding"
         with self.assertRaisesRegex(RuntimeError, "params were not kept"):
             section16.begin(r)
@@ -8846,8 +8847,8 @@ class Section16(unittest.TestCase):
 
     def test_live_source_uses_a_fixed_harmonic_wave_and_checks_its_actual_parameters(self):
         from unittest.mock import Mock, patch
-        rig = Mock()
-        rig.device.lua.return_value = "rig-kept 288"
+        rig = Mock(out="/tmp/offline", host="offline")
+        rig.device.lua.side_effect = lambda code, **kw: kw["until"] + " 288"
         with patch.object(section16.section4, "voice_plain") as plain:
             section16.begin(rig)
         b = plain.call_args_list[0].kwargs
@@ -9127,14 +9128,14 @@ class Section16(unittest.TestCase):
             rig = rig_module.Rig("offline", tmp, results_path=os.path.join(tmp, "RESULTS.md"))
             source_error = KeyboardInterrupt("startup interrupted")
             with patch.object(rig, "listen"), patch.object(section16.time, "sleep"), \
-                    patch.object(rig.device, "lua", side_effect=["rig-kept 288", "rig-put 0"]) as lua, \
+                    patch.object(rig.device, "lua", side_effect=lambda code, **kw: kw["until"] + (" 288" if kw["until"].startswith("rig-kept") else " 0")) as lua, \
                     patch.object(rig, "report", side_effect=[source_error, OSError("stop lost")]), \
                     patch.object(rig, "quiet", side_effect=OSError("console lost")), \
                     self.assertRaises(KeyboardInterrupt) as caught:
                 section16.reverb_hold(rig)
             self.assertIs(caught.exception, source_error)
             self.assertEqual(lua.call_count, 2)
-            self.assertEqual(lua.call_args.args[0], section4.PUT_BACK)
+            self.assertTrue(lua.call_args.kwargs["until"].startswith("rig-put-"))
             errors = rig.read_json("16/reverb-hold.json", {})["acquisition_errors"]
             self.assertIn("restore stop: stop lost", errors)
             self.assertIn("restore: no completed rig-put count for the saved parameters", errors)
@@ -9147,12 +9148,15 @@ class Section16(unittest.TestCase):
         for item, name, make in (("16.1", "reverb-hold", self.hold), ("16.2", "reverb-moves", self.moves)):
             with tempfile.TemporaryDirectory() as folder:
                 rig = rigmod.Rig("offline", folder, results_path=os.path.join(folder, "R.md"))
-                for reply, expected in (("other log\n rig-put 288\r\n", judge.PASSED),
-                                        (section4.PUT_BACK, judge.NOT_YET), ("Lua: error applying params", judge.NOT_YET),
-                                        ("rig-put 0", judge.NOT_YET), ("rig-put 288 extra", judge.NOT_YET)):
-                    out = make()
+                for reply, expected in (("other log\n {marker} 288\r\n", judge.PASSED),
+                                        ("echo", judge.NOT_YET), ("Lua: error applying params", judge.NOT_YET),
+                                        ("{marker} 287", judge.NOT_YET), ("{marker} 288 extra", judge.NOT_YET),
+                                        ("rig-put-stale 288", judge.NOT_YET)):
+                    out = dict(make(), parameter_snapshot={"token": "a"*32, "count": 288})
+                    def respond(code, **kwargs):
+                        return code if reply == "echo" else reply.format(marker=kwargs["until"])
                     verdict = getattr(judge, name.replace("-", "_"))
-                    with patch.object(rig, "report"), patch.object(rig.device, "lua", return_value=reply), \
+                    with patch.object(rig, "report"), patch.object(rig.device, "lua", side_effect=respond), \
                             patch.object(rig, "quiet", return_value=([], [])), patch.object(section16.time, "sleep"):
                         section16.finish_reverb_case(rig, out, name, item, verdict, True)
                     rejudge.rejudge(rig, only=[item])
@@ -9252,9 +9256,10 @@ class Section16(unittest.TestCase):
             with patch.object(rig, "report", side_effect=original), patch.object(section16.time, "sleep"), \
                     patch.object(rig.device, "lua", side_effect=norns.RigError("parameter reply lost")) as put, \
                     patch.object(rig, "quiet", return_value=([], [])), self.assertRaises(SystemExit) as raised:
-                section16.finish_reverb_case(rig, self.hold(), "reverb-hold", "16.1", judge.reverb_hold, True)
+                section16.finish_reverb_case(rig, dict(self.hold(), parameter_snapshot={"token": "b"*32, "count": 288}), "reverb-hold", "16.1", judge.reverb_hold, True)
             self.assertIs(raised.exception, original)
-            put.assert_called_once_with(section4.PUT_BACK, wait=10, until="rig-put ")
+            put.assert_called_once()
+            self.assertTrue(put.call_args.kwargs["until"].startswith("rig-put-"))
             errors = rig.read_json("16/reverb-hold.json", {})["acquisition_errors"]
             self.assertIn("restore stop: 129", errors)
             self.assertIn("restore: parameter reply lost", errors)

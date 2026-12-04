@@ -72,10 +72,6 @@ local function restorer(values, centers)
   end
 end
 """
-# Section 16 also uses this one-shot restore without the Section 4 workload.
-PUT_BACK = (PARAM_RESTORER + 'assert(not rig_owner4 and not rig_restore4, "Section 4 parameter restoration pending"); '
-            'print("rig-put " .. restorer(rig_kept4, rig_kept4_centers)())')
-
 ARM_RESTORE = PARAM_RESTORER + """
 local token = "%s"
 local restore = restorer(rig_kept4, rig_kept4_centers)
