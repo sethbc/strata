@@ -5944,6 +5944,138 @@ h.remove_tree(h.data_root)
 
 
 class LateStarts(unittest.TestCase):
+    def test_1724_first_error_and_completed_trials_survive_cleanup_and_retry(self):
+        from unittest.mock import Mock, patch
+        import rejudge
+        import rig as rigmod
+
+        replay = next(run for item, _, run in rejudge.ENTRIES if item == "#1379")
+        capture = self.primed_run()
+        rows = {(t["mode"], t["kind"]): t for t in capture["trials"]}
+        for action in (KeyboardInterrupt("operator stopped"), OSError("recorder failed"), None):
+            for restore in (None, KeyboardInterrupt(), OSError("restore failed")):
+                for console in (None, OSError("console failed")):
+                    with self.subTest(action=action, restore=restore, console=console), tempfile.TemporaryDirectory() as folder:
+                        rig = rigmod.Rig("unconnected", folder, results_path=os.path.join(folder, "RESULTS.md"))
+                        failures = {"action": action, "console": console}
+                        def quiet(out):
+                            out["console_coverage"] = capture["console_coverage"]
+                            if failures["console"]:
+                                raise failures["console"]
+                            return [], []
+                        def acquire(_rig, mode, kind, *args):
+                            if failures["action"] and kind == "held":
+                                raise failures["action"]
+                            return rows[mode, kind]
+                        controls = Mock()
+                        end = Mock(side_effect=restore)
+                        with patch.multiple(rig.device, lua_value=lambda e: "8" if "late_reader_slot" in e else "true",
+                                            ssh=Mock(), send=Mock()), patch.multiple(section4, begin=Mock(return_value={}),
+                                            end=end, voice_plain=Mock()), patch.multiple(late, probe_signal=Mock(),
+                                            saved_params=lambda *_: {}, apply_probe_controls=controls, load_trial=acquire), \
+                                patch.multiple(rig, listen=Mock(), quiet=quiet, this_run=lambda: capture["run"], verdict=Mock()):
+                            first = action or restore or console
+                            if first:
+                                with self.assertRaises(type(first)) as caught:
+                                    late.late_load_start(rig)
+                                self.assertIs(caught.exception, first)
+                            else:
+                                self.assertEqual(late.late_load_start(rig), 0)
+                            saved = rig.read_json("late/late-load-start.json", {})
+                            self.assertEqual(len(saved["trials"]), 1 if action else 6)
+                            for key, exc in (("action_error", action), ("restore_error", restore), ("console_error", console)):
+                                if exc:
+                                    self.assertIn(str(exc) or type(exc).__name__, saved[key])
+                                else:
+                                    self.assertNotIn(key, saved)
+                            result, detail = replay(None, saved)
+                            self.assertEqual(result, judge.NOT_YET if first else judge.PASSED, detail)
+                            self.assertEqual(rig.verdict.call_args.args[1:3], (result, detail))
+                            end.assert_called_once()
+                            self.assertEqual(controls.call_count, 2)
+                            if first:
+                                failures.update(action=None, console=None)
+                                end.side_effect = None
+                                self.assertEqual(late.late_load_start(rig), 0)
+                                retry = rig.read_json("late/late-load-start.json", {})
+                                self.assertEqual(replay(None, retry)[0], judge.PASSED)
+                                self.assertFalse(any(k.endswith("_error") for k in retry))
+
+    def test_1724_trial_interrupt_survives_observer_and_recorder_teardown(self):
+        from unittest.mock import Mock, patch
+
+        rig = Mock()
+        interrupted = KeyboardInterrupt("interrupted while sampling")
+        rig.device.lua.side_effect = OSError("matron stop lost")
+        rig.device.sc.side_effect = OSError("sclang stop lost")
+        rig.record_finish.side_effect = OSError("transfer failed")
+        with patch.object(late, "wait_status", return_value=1), patch.object(late.time, "sleep"), \
+                patch.object(late, "start_trace", side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt) as caught:
+                late.load_trial(rig, "wrap", "empty", "/source.wav")
+        self.assertIs(caught.exception, interrupted)
+        rig.device.lua.assert_called_once()
+        rig.device.sc.assert_called_once()
+        rig.record_finish.assert_called_once()
+
+    def test_1724_a_fetched_trial_is_measured_after_observer_or_recorder_cleanup_fails(self):
+        from unittest.mock import Mock, patch
+
+        for failure in ("stop", "after fetch"):
+            with self.subTest(failure=failure):
+                rig = Mock()
+                captured = {}
+                rig.record_start.return_value = captured
+                cleanup_error = OSError(failure)
+                def finish(*args, **kwargs):
+                    captured["fetched_wav"] = "take.wav"
+                    if failure == "after fetch":
+                        raise cleanup_error
+                    return "take.wav", None
+                rig.record_finish.side_effect = finish
+                if failure == "stop":
+                    rig.device.lua.side_effect = cleanup_error
+                errors = late.LateErrors({})
+                with patch.object(late, "wait_status", return_value=1), patch.object(late.time, "sleep"), \
+                        patch.object(late, "start_trace", return_value=False), \
+                        patch.object(wm, "read_wav", return_value=(48000, [])) as read:
+                    trial = late.load_trial(rig, "wrap", "empty", "/source.wav", errors)
+                read.assert_called_once_with("take.wav")
+                self.assertEqual(trial["audio"]["wav"], trial["wav"])
+                self.assertIs(errors.first, cleanup_error)
+
+    def test_1724_an_interrupted_run_keeps_a_measured_trial_failure(self):
+        out = self.primed_run()
+        empty = next(t for t in out["trials"] if t["kind"] == "empty")
+        empty["audio"]["tail_db"] = -20
+        out["action_error"] = "KeyboardInterrupt"
+        for trials in ([empty], [{"mode": "one shot", "kind": "held", "token": "unread"}, empty]):
+            with self.subTest(trials=len(trials)):
+                out["trials"] = trials
+                status, detail = judge.late_load_start(out)
+                self.assertEqual(status, judge.FAILED, detail)
+                self.assertIn("tail", detail)
+                self.assertIn("KeyboardInterrupt", detail)
+
+    def test_1724_ambiguous_trial_cannot_establish_or_hide_an_independent_failure(self):
+        out = self.primed_run()
+        out["action_error"] = "KeyboardInterrupt"
+        empty = next(t for t in out["trials"] if t["kind"] == "empty")
+        held = next(t for t in out["trials"] if t["kind"] == "held")
+        empty["audio"]["tail_db"] = held["audio"]["tail_db"] = -20
+        held["lua"]["start"][2] = 0.2
+        for duplicate in ({"mode": "wrap", "kind": "empty", "token": "another"},
+                          {"mode": "wrap", "kind": "gap", "token": empty["token"]}):
+            for pair in ([empty, duplicate], [duplicate, empty]):
+                for independent in ([], [held]):
+                    out["trials"] = pair + independent
+                    with self.subTest(duplicate=duplicate, independent=bool(independent)):
+                        status, detail = judge.late_load_start(out)
+                        self.assertEqual(status, judge.FAILED if independent else judge.NOT_YET, detail)
+                        self.assertNotIn("tail disagreed", detail)
+                        if independent:
+                            self.assertIn("one shot held", detail)
+
     def test_1535_the_sample_payload_reaches_the_sclang_osc_port(self):
         import subprocess
 
