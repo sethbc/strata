@@ -219,6 +219,12 @@ function F.stop(token)
   return result
 end
 
+local function exclusive_source(path)
+  for index,b in ipairs(S.buffers) do
+    assert(index==slot or b.path~=path,'fixture source is in use by another slot')
+  end
+end
+
 function F.quiesce(token,path)
   local k=rig_sliced_link
   if k then
@@ -227,15 +233,20 @@ function F.quiesce(token,path)
     stop_owned(k)
   end
   idle()
+  exclusive_source(path)
   local b=S.buffers[slot]
   assert(S.lib.buffers.status(slot)=='empty' or b.path==path,'slot 8 changed owner')
   return (k or b.path==path) and 'owned' or 'empty'
 end
 
-local function check_original(token,path,m,encoded)
+local function check_state(token,path,m,encoded,interrupted)
   local now=original(token,path)
   for id,value in pairs(m.params) do
-    assert(math.abs(value-now.params[id])<1e-7,'failed to restore '..id)
+    if interrupted then
+      assert(tostring(value)==tostring(now.params[id]),'interrupted fixture restore conflicts with '..id)
+    else
+      assert(math.abs(value-now.params[id])<1e-7,'failed to restore '..id)
+    end
     now.params[id]=value
   end
   assert(S.lib.data_files.encode(now)==encoded,'original instrument state differs')
@@ -245,8 +256,12 @@ function F.verify(token,path,encoded)
   local m=assert(S.lib.data_files.decode(encoded))
   assert(m.token==token and m.path==path and not rig_sliced_link)
   idle()
-  assert(S.lib.buffers.status(slot)=='empty','slot 8 changed after restoration')
-  check_original(token,path,m,encoded)
+  exclusive_source(path)
+  assert(S.lib.buffers.status(slot)=='empty' and not samples.is_bound(slot),'slot 8 changed after restoration')
+  check_state(token,path,m,encoded)
+  if S.sliced_link_rollback and S.sliced_link_rollback.original==encoded then
+    S.sliced_link_rollback=nil
+  end
   return true
 end
 
@@ -274,7 +289,42 @@ local function matron_receipt(token,path,publish)
   return publish
 end
 
-function F.restore(token,path,encoded,checkpoint)
+-- A failed clear can leave the source and its live file record bound.
+-- Keep its load number and offset as well as every editable sample field
+-- (including the markers) before retrying any clearing operation.
+local function rollback_slot()
+  local b=S.buffers[slot]
+  return S.lib.data_files.encode({path=b.path,missing=b.missing_path,status=S.lib.buffers.status(slot),
+    load=b.loads_sent,take=b.records_sent,save=b.saves_sent,start=b.start,sent_start=b.sent_start,
+    seconds=b.seconds,bound=samples.is_bound(slot),settings=samples.settings(slot)})
+end
+
+local function restore_owned(path,m)
+  local b=S.buffers[slot]
+  if b.path==path then
+    if samples.snapshot(slot) then
+      assert(b.sent_start==0,'slot 8 source offset changed')
+      assert(samples.store_file(path,{}))
+    end
+    clear_buffer(slot)
+  end
+  assert(rig.release_file_start_samples(path),'source settings still bound')
+  for id in pairs(controls) do
+    if id~='v1_source' then params:set(id,m.params[id]) end
+  end
+  params:set('v1_follow',m.params.v1_follow)
+  params:set('v1_source',m.params.v1_source)
+  for v=1,7 do
+    seq.replace_whole(v,m.patterns[v]); S.seq_euclid[v]=m.fills[v] or nil
+  end
+  S.lib.pattern_letters.apply_block(m.letters)
+  S.locked[1]=m.locked; S.grain_pitch_base[1]=m.pitch; S.buf_pos_base[1]=m.pos
+  S.lib.voice_presets.restore_name(1,m.preset or nil)
+  params:set("buf8_file",m.file,true)
+  S.pattern_position=m.position; S.param_page=m.fader; S.current_scene=m.scene; S.scene_file.unsaved=m.unsaved
+end
+
+function F.restore(token,path,encoded,checkpoint,retry)
   local m=assert(S.lib.data_files.decode(encoded))
   assert(m.path==path and m.token==token)
   if matron_receipt(token,path,false) then return F.verify(token,path,encoded) end
@@ -282,29 +332,49 @@ function F.restore(token,path,encoded,checkpoint)
   for _,id in ipairs(clocks) do
     assert(math.abs(params:get(id)-m.params[id])<1e-7,'clock owner has not restored '..id)
   end
-  local b=S.buffers[slot]
-  if phase=='owned' or checkpoint==1 then
-    if b.path==path then
-      assert(samples.store_file(path,{})); clear_buffer(slot)
+
+  -- The workstation records permission before its first mutating RPC. If it
+  -- retries after Matron lost the interrupted callback's readback, the original
+  -- itself is the only state we can still confirm without touching the player.
+  local progress=S.sliced_link_rollback
+  local write=phase=='owned' or checkpoint==1
+  if progress then
+    assert(progress.original==encoded,'sliced fixture restore owner changed')
+    if progress.interrupted then
+      assert(rollback_slot()==progress.slot,'interrupted fixture restore conflicts with slot 8')
+      local previous=assert(S.lib.data_files.decode(progress.interrupted))
+      check_state(token,path,previous,progress.interrupted,true)
+    else
+      write=false
     end
-    assert(rig.release_file_start_samples(path),'source settings still bound')
-    for id in pairs(controls) do
-      if id~='v1_source' then params:set(id,m.params[id]) end
-    end
-    params:set('v1_follow',m.params.v1_follow)
-    params:set('v1_source',m.params.v1_source)
-    for v=1,7 do
-      seq.replace_whole(v,m.patterns[v]); S.seq_euclid[v]=m.fills[v] or nil
-    end
-    S.lib.pattern_letters.apply_block(m.letters)
-    S.locked[1]=m.locked; S.grain_pitch_base[1]=m.pitch; S.buf_pos_base[1]=m.pos
-    S.lib.voice_presets.restore_name(1,m.preset or nil)
-    params:set("buf8_file",m.file,true)
-    S.pattern_position=m.position; S.param_page=m.fader; S.current_scene=m.scene; S.scene_file.unsaved=m.unsaved
+  elseif retry==1 then
+    write=false
   end
-  check_original(token,path,m,encoded)
+
+  if write then
+    progress={original=encoded}
+    S.sliced_link_rollback=progress
+    local ok,err=pcall(function()
+      restore_owned(path,m)
+      check_state(token,path,m,encoded)
+    end)
+    if not ok then
+      -- Capture in this same callback, before the player can edit or the
+      -- workstation can lose the reply. A failed readback leaves verify only.
+      local read,state,buffer=pcall(function()
+        return S.lib.data_files.encode(original(token,path)),rollback_slot()
+      end)
+      if read then progress.interrupted,progress.slot=state,buffer end
+      error(err,0)
+    end
+  else
+    assert(S.lib.buffers.status(slot)=='empty','unconfirmed partial restore: slot 8 still occupied')
+    check_state(token,path,m,encoded)
+  end
   rig_sliced_link=nil
-  return matron_receipt(token,path,true)
+  matron_receipt(token,path,true)
+  S.sliced_link_rollback=nil
+  return true
 end
 
 rig.sliced_link=F
