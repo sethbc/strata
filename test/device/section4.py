@@ -596,8 +596,8 @@ def tail_reading(tail, rate):
     mean = sum(tail) / len(tail) if tail else 0.0
     audio = [x - mean for x in tail]
     reading = {"seconds": len(tail) / rate, "rms_db": round(wavmeasure.passage_db(audio), 2)}
-    ringing = wavmeasure.tail_ringing(audio, rate, evidence=reading)
-    reading["ringing_db"] = round(ringing, 2) if ringing is not None else None
+    reading["ringing_db"] = wavmeasure.tail_ringing(audio, rate, evidence=reading)
+    reading["ringing_db_unrounded"] = True
     return reading
 
 

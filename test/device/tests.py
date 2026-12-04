@@ -7473,6 +7473,58 @@ end
             self.assertEqual(verdict, judge.FAILED, detail)
             self.assertIn(part, detail)
 
+    def test_4_4_reads_the_measured_fdn_score_before_formatting(self):
+        from unittest.mock import patch
+
+        def acquired(score):
+            def measure(samples, rate, evidence):
+                evidence["frame_db"] = [-30] * 8
+                return score
+
+            with patch.object(wm, "tail_ringing", side_effect=measure):
+                return section4.tail_reading([0.04, -0.04] * 850, 1000)
+
+        def replay(trial, proof, *, other=None, bypass_clicks=0):
+            out = self.filter_sends_controls()
+            out["bypass"]["returns"] = {name: {"before": -40, "bypassed": -150, "after": -40}
+                                        for name in judge.BYPASS_EFFECTS}
+            out["bypass"]["clicks"] = bypass_clicks
+            clean = acquired(8)
+            record = {"start_s": 1.0, "channels": [clean, trial]}
+            out["fdn"] = {"tier": "high", "proof_kind": "rings", "tails": [record] * 3,
+                          "proof_tail": {"start_s": 1.0, "channels": [acquired(22), proof]}}
+            if other:
+                out["fdn"]["tails"][-1] = dict(record, channels=[clean, other])
+            return judge.filter_sends(json.loads(json.dumps(out)))
+
+        for score, ordinary, calibration in ((14.999506047934457, judge.PASSED, judge.FAILED),
+                                             (15.0, judge.FAILED, judge.PASSED),
+                                             (15.000494, judge.FAILED, judge.PASSED)):
+            with self.subTest(score=score):
+                measured = acquired(score)
+                self.assertEqual(json.loads(json.dumps(measured))["ringing_db"], score)
+                status, text = replay(measured, acquired(22))
+                self.assertEqual(status, ordinary, text)
+                if score != 15:
+                    self.assertIn("<15 dB" if score < 15 else ">15 dB", text)
+                self.assertEqual(replay(acquired(8), measured)[0], calibration)
+
+        rounded = {"seconds": 1.7, "rms_db": -30, "frame_db": [-30] * 8, "ringing_db": 15.0}
+        for ordinary, proof in ((rounded, acquired(22)), (acquired(8), rounded)):
+            status, text = replay(ordinary, proof)
+            self.assertEqual(status, judge.NOT_YET, text)
+            self.assertIn("rounded", text)
+        self.assertEqual(replay(rounded, acquired(22), other=acquired(15))[0], judge.FAILED)
+        self.assertEqual(replay(rounded, acquired(22), bypass_clicks=1)[0], judge.FAILED)
+        self.assertEqual(replay(dict(rounded, seconds=0), acquired(22))[0], judge.NOT_YET)
+        # Before per-channel readings, these same two scores were saved as rounded left-only scalars.
+        out = self.filter_sends_controls()
+        out["fdn"].update(proof_kind="rings", ringing_db=15, proof_ringing_db=15)
+        status, text = judge.filter_sends(out)
+        self.assertEqual(status, judge.NOT_YET, text)
+        self.assertIn("left FDN tail was rounded", text)
+        self.assertIn("left FDN ringing proof was rounded", text)
+
     def test_4_4_ringing_checks_each_return_in_the_same_burst_window(self):
         from unittest.mock import Mock, patch
         rate = 16000
