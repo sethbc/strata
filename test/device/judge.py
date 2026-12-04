@@ -2386,6 +2386,25 @@ def pixel_call_check(state, reading):
     return None
 
 
+def flagged_mark_points(region, covered):
+    """Exact region members inside the paint box, where the capture identifies them."""
+    x0, y0, x1, y1 = region["box"]
+    area = (x1 - x0 + 1) * (y1 - y0 + 1)
+    count = region["pixels"]
+    if "mark_points" not in region:
+        # Older captures kept only the count. A full region contains every point in its box.
+        return covered if area == count else None
+    points = region["mark_points"]
+    if not isinstance(points, list) or len(points) > len(covered):
+        return None
+    if any(not isinstance(p, list) or len(p) != 2 or any(type(v) is not int for v in p) for p in points):
+        return None
+    members = set(map(tuple, points))
+    if len(members) != len(points) or not members <= covered or not 0 <= count - len(members) <= area - len(covered):
+        return None
+    return members
+
+
 def pixel_mark(proof):
     """Read a visible paint change at the box that the comparison also detected."""
     counts = pixel_counts(proof)
@@ -2405,15 +2424,21 @@ def pixel_mark(proof):
     explained, regions = counts
     if sum(a != r for a, r in zip(after, render)) > explained + sum(region["pixels"] for region in regions):
         return None
-    left, top, right, _ = screens.MARK_BOX
-    for i, (a, b, r) in enumerate(zip(before, after, render)):
-        if a == r and a < b:
-            y, x = divmod(i, right - left + 1)
-            for region in proof["flagged"]:
-                x0, y0, x1, y1 = region["box"]
-                if x0 <= left + x <= x1 and y0 <= top + y <= y1:
-                    return True
-    return False
+    left, top, right, bottom = screens.MARK_BOX
+    box = [(x, y) for y in range(top, bottom + 1) for x in range(left, right + 1)]
+    differences = {p for p, b, r in zip(box, after, render) if b != r}
+    painted = {p for p, a, b, r in zip(box, before, after, render) if a == r and a < b}
+    unread = False
+    for region in proof["flagged"]:
+        x0, y0, x1, y1 = region["box"]
+        covered = {(x, y) for x, y in box if x0 <= x <= x1 and y0 <= y <= y1}
+        if covered & painted:
+            members = flagged_mark_points(region, covered)
+            if members is None or not members <= differences:
+                unread = True
+            elif members & painted:
+                return True
+    return None if unread else False
 
 
 def pixel_exact(results_by_state, proof=None, issue=None, checks=None):
@@ -2422,9 +2447,9 @@ def pixel_exact(results_by_state, proof=None, issue=None, checks=None):
     problems, owed, parts, measured = [], [], [], []
     marked = pixel_mark(proof)
     if marked is None:
-        owed.append("marked frame or its paired box readings unread")
+        owed.append("marked frame, paired box readings or flagged pixel locations unread")
     elif not marked:
-        problems.append("the injected box showed no measured paint change: the comparison is blind")
+        problems.append("the comparison is blind to the injected box: no newly painted pixel was flagged")
     else:
         measured.append("the comparison detected the injected box at (100,52)")
     results = results_by_state if isinstance(results_by_state, dict) else {}

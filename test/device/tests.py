@@ -5558,6 +5558,39 @@ h.remove_tree(h.data_root)
             self.assertEqual(judge.pixel_exact(states, shifted, issue, checks)[0], judge.FAILED)
             self.assertNotEqual(judge.pixel_exact(states, wrong_position, issue, checks)[0], judge.PASSED)
 
+    def test_1668_shifted_paint_inside_an_unrelated_flagged_box_is_not_detected(self):
+        render = [[0] * 128 for _ in range(64)]
+        for row in render[52:56]:
+            row[100:106] = [15] * 6
+        render[52][100] = 0
+        before = [row[:] for row in render]
+        for x, y in ((99, 51), (101, 51), (99, 53)):
+            before[y][x] = 7
+        after = [row[:] for row in before]
+        after[52][100] = 15
+        stroke = {"lines": [{"x1": 101, "y1": 52, "x2": 101, "y2": 53}]}
+        for calls, detected in ((stroke, False), ({}, True)):
+            with self.subTest(calls=calls):
+                proof = screens.compare(after, render, calls)
+                proof["mark"] = screens.mark_levels(before, after, render)
+                self.assertEqual(proof["flagged"][0]["box"], [99, 51, 101, 53])
+                self.assertIs(judge.pixel_mark(proof), detected)
+
+    def test_1668_sparse_archived_box_leaves_membership_unread(self):
+        _, proof, _ = self.screen_evidence()
+        proof["mark"]["before"][1:] = proof["mark"]["render"][1:] = [15] * 23
+        sparse = {"box": [99, 51, 101, 53], "pixels": 3, "known": None}
+        proof.update(explained_pixels=1, unexplained=[sparse], flagged=[sparse])
+        self.assertIsNone(judge.pixel_mark(proof))
+
+    def test_1668_inconsistent_flagged_points_leave_the_mark_unread(self):
+        _, proof, _ = self.screen_evidence()
+        for points in ([[100, 52]] * 24, [[100, 52], [99, 52]], [[100, 52]]):
+            with self.subTest(points=points):
+                marked = dict(proof["flagged"][0], mark_points=points)
+                proof.update(unexplained=[marked], flagged=[marked])
+                self.assertIsNone(judge.pixel_mark(proof))
+
     def test_1478_marked_frame_regions_cannot_exceed_their_bounds(self):
         states, proof, checks = self.screen_evidence()
         impossible = {"box": [0, 0, 0, 0], "pixels": 8192, "known": None}

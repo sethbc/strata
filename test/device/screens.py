@@ -169,7 +169,7 @@ def shift_explains(device, render, x, y, boxes):
 
 def regions_of(points):
     """Groups of points (8-connected, gaps of one pixel joined), each as a
-    box [x0, y0, x1, y1] and its point count."""
+    box [x0, y0, x1, y1], its point count and its members in the paint box."""
     left, groups = set(points), []
     while left:
         start = left.pop()
@@ -184,7 +184,10 @@ def regions_of(points):
                         stack.append(other)
                         members.append(other)
         xs, ys = [p[0] for p in members], [p[1] for p in members]
-        groups.append({"box": [min(xs), min(ys), max(xs), max(ys)], "pixels": len(members)})
+        x0, y0, x1, y1 = MARK_BOX
+        mark_points = sorted([x, y] for x, y in members if x0 <= x <= x1 and y0 <= y <= y1)
+        groups.append({"box": [min(xs), min(ys), max(xs), max(ys)], "pixels": len(members),
+                       "mark_points": mark_points})
     return sorted(groups, key=lambda g: (g["box"][1], g["box"][0]))
 
 
