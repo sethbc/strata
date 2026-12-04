@@ -122,10 +122,12 @@ var checkStaleTempFiles = {
 // Keep one real channel inside a nonempty directory at its temporary name,
 // so unlink fails even when the tests run as root. Restore the regular
 // WAV at the same name before yielding; only the cleanup timer removes it.
-var checkAnsweredWriteCleanup = { arg cmd, memory;
+var checkAnsweredWriteCleanup = { arg cmd, memory, inRAM;
     var slot = 4, left = engine.buffersL[slot], right = engine.buffersR[slot], leftPath, blocked;
     var saved = scratchRoot +/+ "returned-channel.wav", output = scratchRoot +/+ "failed-cleanup.wav";
     var counter, seen, expected, held = memory[\held], credits = engine.tempWritesInUse, wav;
+    var room = memory[\room], charge = if (inRAM) { engine.tempFloatBytes(engine.bufferFrames[slot]) } { 0 };
+    var folder = if (inRAM) { engine.memoryScratchFolder } { Platform.defaultTempDir };
     counter = if (cmd == \saveBuffer) { { h.pollValues(\bufferSaveResult) } } { { h.pollValues(\bufferOnsets) } };
     seen = counter.value.size;
     engine.buffersL[slot] = (write: { arg self, path ... args; leftPath = path; left.write(path, *args) });
@@ -136,6 +138,9 @@ var checkAnsweredWriteCleanup = { arg cmd, memory;
         if (cmd == \saveBuffer) { Error("right channel submission interrupted").throw };
     });
     protect {
+        // Container shm can be below the reserve while its folder is valid.
+        // Exercise the small WAV in each admission path on every host.
+        memory[\room] = if (inRAM) { held + charge } { 0 };
         if (cmd == \saveBuffer) {
             command.(cmd, slot, output, 0, 1);
             expected = ((savesSent.(slot) * 2 + 1) * engine.numBuffers) + slot;
@@ -144,19 +149,23 @@ var checkAnsweredWriteCleanup = { arg cmd, memory;
             engine.slotChanged(slot);
             expected = engine.bufferOnsetsValue(slot, engine.areaState[\onsets][\analyses][slot], true);
         };
-    } { engine.buffersL[slot] = left; engine.buffersR[slot] = right };
+    } {
+        engine.buffersL[slot] = left; engine.buffersR[slot] = right; memory[\room] = room;
+    };
     waitFor.({ counter.value.size > seen });
     wav = SoundFile.openRead(blocked +/+ "channel.wav");
     check.(wav.notNil and: { wav.numFrames == engine.bufferFrames[slot] }
-        and: { File.type(leftPath) == \not_found } and: { memory[\held] == (held + engine.tempFloatBytes(engine.bufferFrames[slot])) }
+        and: { leftPath.dirname == folder.withoutTrailingSlash } and: { blocked.dirname == folder.withoutTrailingSlash }
+        and: { File.type(leftPath) == \not_found } and: { memory[\held] == (held + charge) }
         and: { engine.tempWritesInUse == (credits + 1) } and: { counter.value.drop(seen) == [expected] },
-        "files: % keeps a failed unlink charged after an answered write and reports once (#1609)".format(cmd));
+        "files: % keeps a failed unlink charged after an answered write in % and reports once (#1609; path %, bytes %/%, credits %, receipts %)"
+            .format(cmd, folder, blocked, memory[\held] - held, charge, engine.tempWritesInUse - credits, counter.value.drop(seen)));
     wav !? _.close;
     File.copy(blocked +/+ "channel.wav", saved); File.delete(blocked +/+ "channel.wav"); File.delete(blocked);
     File.copy(saved, blocked); File.delete(saved);
     check.(waitFor.({ File.type(blocked) == \not_found }, 2) and: { memory[\held] == held }
         and: { engine.tempWritesInUse == credits } and: { counter.value.drop(seen) == [expected] },
-        "files: % retries the answered write's remaining channel and releases its charge exactly once (#1609)".format(cmd));
+        "files: % retries the answered write's remaining channel in % and releases its charge exactly once (#1609)".format(cmd, folder));
     File.delete(blocked);
 };
 // A save's or an onset pass's temporaries whose sync gave up (#1404's
@@ -203,7 +212,9 @@ var checkMemoryOrphans = {
         }.value;
         engine.bufferOnsetsPoll.start;
         protect {
-            [\saveBuffer, \analyzeBuffer].do({ arg cmd; checkAnsweredWriteCleanup.(cmd, memory) });
+            [true, false].do({ arg inRAM;
+                [\saveBuffer, \analyzeBuffer].do({ arg cmd; checkAnsweredWriteCleanup.(cmd, memory, inRAM) });
+            });
         } { engine.bufferOnsetsPoll.stop };
         [\saveBuffer, \analyzeBuffer].do({ arg cmd;
             var right = engine.buffersR[4], left = engine.buffersL[4], late, escaped = false, result;
