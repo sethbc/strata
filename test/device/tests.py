@@ -2055,6 +2055,51 @@ class Judges(unittest.TestCase):
         self.assertIn("script reload: DF20 +302, engine commands 640 of 900 received (260 lost)", what)
         self.assertIn("save: DF20 +0, engine commands 2 of 2 received", what)
 
+    def test_soak_replay_uses_the_summarys_own_archived_samples(self):
+        import rejudge
+        from pathlib import Path
+        from rig import Rig
+        a = {"commit": "aaaa", "date": "2026-12-03 10:00"}
+        b = dict(a, date="2026-12-03 10:05")
+        dirty = [{"t": 1, "xruns": 0}, {"t": 2, "xruns": 7}]
+        clean = [{"t": 10, "xruns": 0}, {"t": 11, "xruns": 0}]
+        summary = {"pids": {name: [1] for name in judge.SOAK_PROCESSES}, "listens": [{"silent": [False]}],
+                   "xruns": {"strata": 7, "rig": 0}}
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            r.save_json("6", "soak-samples", dirty, run=a)
+            r.save_json("6", "soak", summary, run=a)
+            r.save_json("6", "soak-samples", clean, run=b)
+            rejudge.rejudge(r, only=["6.1"])
+            row = r.read_json("verdicts.json", {})["6.1"]
+            self.assertEqual(row["verdict"], judge.FAILED)
+            self.assertIn("7 xruns", row["what"])
+            saved = next(Path(folder, "6").glob("soak-samples-*.json"))
+            self.assertIn(saved.name, row["evidence"])
+            saved.unlink()
+            rejudge.rejudge(r, only=["6.1"])
+            row = r.read_json("verdicts.json", {})["6.1"]
+            self.assertEqual(row["verdict"], judge.FAILED)
+            self.assertIn("soak-samples", row["what"])
+
+    def test_soak_sample_digest_separates_captures_with_identical_run_metadata(self):
+        import rejudge
+        import hashlib
+        from pathlib import Path
+        from rig import Rig
+        run = {"commit": "aaaa", "date": "2026-12-03 10:00"}
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            original = r.save_json("6", "soak-samples", [{"t": 1, "xruns": 0}, {"t": 2, "xruns": 7}], run=run)
+            r.save_json("6", "soak", {"samples_sha256": hashlib.sha256(Path(original).read_bytes()).hexdigest(),
+                                     "pids": {k: [1] for k in judge.SOAK_PROCESSES},
+                                     "listens": [{"silent": [False]}]}, run=run)
+            r.save_json("6", "soak-samples", [{"t": 10, "xruns": 0}, {"t": 11, "xruns": 0}], run=run)
+            rejudge.rejudge(r, only=["6.1"])
+            row = r.read_json("verdicts.json", {})["6.1"]
+            self.assertEqual(row["verdict"], judge.FAILED)
+            self.assertIn("7 xruns", row["what"])
+
     def test_an_older_soak_s_windows_ended_3_s_after_the_recording(self):
         self.assertEqual(sections.recording_edges({"recordings": [[10.0, 28.0]]}), [(10.0, 25.0)])
         self.assertEqual(sections.recording_edges({"recordings": [[10.0, 25.0]], "recordings_kind": "start-stop"}),
