@@ -4380,6 +4380,74 @@ for v = 1, 7 do params:set("v" .. v .. "_attack", v + 1) end
             out["file"] = file
         return out
 
+    def test_1684_unknown_run_entry_preserves_a_pending_citation_during_filtered_replay(self):
+        import rejudge
+        for unknown in (None, "unrecorded"):
+            with self.subTest(unknown=unknown), tempfile.TemporaryDirectory() as folder:
+                _, rig = Bookkeeping().rig(folder)
+                name = "load-gaps-high-60s-" + self.FIXED[:8]
+                path = "1388/" + name + ".json"
+                rig.save_json("1388", name, dict(self.load_gaps(60), engine_broken=None))
+                rig.write_json_atomic("runs.json", {path: unknown})
+                row = {"at": "2026-11-28 18:00:24", "what": "10 xruns at a load", "evidence": path}
+                rig.write_json_atomic("recurrences.json", {"#1388": [row]})
+                rejudge.rejudge(rig, only=["#1391"])
+                self.assertEqual(rig.read_json("recurrences.json", {}), {"#1388": [row]})
+
+    def test_1684_replay_checks_the_selected_load_capture_start(self):
+        import rejudge
+        cases = (
+            # The recorded run date means start for the newer load-gaps format.
+            ("earlier", "2026-11-28 17:55", "current", False, True),
+            ("same minute", "2026-11-28 18:00", "current", False, True),
+            ("later", "2026-12-02 09:00", "current", False, False),
+            ("rotated later", "2026-12-02 09:00", "current", True, False),
+            ("rotated earlier", "2026-11-28 17:55", "current", True, True),
+            # These formats instead saved the current clock after all trials.
+            ("old gaps writer", "2026-11-28 18:03", "old gaps", True, True),
+            ("xrun writer", "2026-11-28 18:03", "xruns", False, True),
+            ("missing archived run", None, "current", True, True),
+        )
+        for label, date, form, rotate, held in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as folder:
+                _, rig = Bookkeeping().rig(folder)
+                name = "load-gaps-high-60s-" + self.FIXED[:8]
+                counts = (0, 10 if held else 0, 0)
+                data = self.load_gaps(60, xruns=counts)
+                if form == "current":
+                    data["engine_broken"] = None
+                elif form == "xruns":
+                    name = "load-xruns-high-60s-full"
+                    data = {"trials": [{"xruns_load": n} for n in counts]}
+                original = "1388/" + name + ".json"
+                saved = rig.save_json("1388", name, data, run={"date": date, "commit": self.FIXED})
+                target = original
+                if rotate:
+                    closed = time.mktime(time.strptime((date or "2026-11-28")[:10] + " 18:04:00",
+                                                       "%Y-%m-%d %H:%M:%S"))
+                    os.utime(saved, (closed, closed))
+                    rig.save_json("1388", name, self.load_gaps(60, xruns=(0, 0, 0)),
+                                  run={"date": "2026-12-03 09:00", "commit": self.FIXED})
+                    target = "1388/%s-%s.json" % (name, time.strftime("%Y%m%d-%H%M%S", time.localtime(closed)))
+                    if date is None:
+                        index = rig.read_json("runs.json", {})
+                        del index[target]
+                        rig.write_json_atomic("runs.json", index)
+                sibling = "1388/console.json"
+                rig.save_json("1388", "console", {"fault": True},
+                              run={"date": "2026-11-28 17:55", "commit": self.FIXED})
+                observation = {"at": "2026-11-28 18:00:24", "what": "10 xruns at a load",
+                               "evidence": original + ", " + sibling}
+                rig.write_json_atomic("recurrences.json", {"#1388": [observation]})
+                rejudge.rejudge(rig, only=["#1388"])
+                row, = rig.read_json("recurrences.json", {})["#1388"]
+                self.assertEqual(row["what"], "10 xruns at a load")
+                self.assertEqual(row["evidence"], target + ", " + sibling if held else sibling)
+                self.assertEqual(row.get("unresolved_evidence", []), [] if held else [original])
+                if held:
+                    key = "xruns_load" if form == "xruns" else "xruns"
+                    self.assertEqual([t[key] for t in rig.read_json(target, {})["trials"]], [0, 10, 0])
+
     def proxy(self, **change):
         return self.load_gaps(16, **dict({"xruns": (40, 39, 40), "shams": (38, 41, 37), "limited": True}, **change))
 
