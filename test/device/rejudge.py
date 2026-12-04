@@ -14,9 +14,11 @@ three)."""
 import copy
 import glob
 import hashlib
+import itertools
 import json
 import os
 import re
+import uuid
 
 import judge
 import section8_timing
@@ -296,6 +298,41 @@ def capture_observations(rig, entry, paths, pooled=False):
     return observed
 
 
+def legacy_group_inputs(rig, before, cited, paths):
+    """Identify the one historical combination with this row's commit(s) and date."""
+    from rig import kept_versions
+    runs = rig.read_json("runs.json", {})
+    choices = []
+    for path in cited:
+        stem, suffix = os.path.splitext(path)
+        base = re.sub(r"-\d{8}-\d{6}(?:-\d+)?$", "", stem) + suffix
+        archive = re.compile(re.escape(base[:-len(suffix)]) + r"-\d{8}-\d{6}(?:-\d+)?" + re.escape(suffix))
+        versions = {path}
+        if base == path:
+            versions.update(name for _, name in kept_versions(rig.out, base))
+            versions.update(name for name in runs if archive.fullmatch(name))
+        if any(not runs.get(p, {}).get("commit") or not runs[p].get("date") for p in versions):
+            return []
+        choices.append([p for p in versions if runs[p]["date"] <= before["date"]
+                        and runs[p]["commit"] in before["commit"].split(", ")])
+    match = []
+    for candidate in itertools.product(*choices):
+        commits = ", ".join(sorted({runs[p]["commit"] for p in candidate}))
+        if commits == before["commit"] and max(runs[p]["date"] for p in candidate) == before["date"]:
+            if match:
+                return []
+            match = candidate
+    if not match or not set(match) <= set(paths):
+        return []
+    # Give a verified legacy input an ID before a later replay expands its row.
+    # Its runs.json record follows the file when keep_earlier rotates it.
+    for path in match:
+        if not runs[path].get("file_id") and not runs[path].get("capture"):
+            runs[path]["file_id"] = uuid.uuid4().hex
+    rig.write_json_atomic("runs.json", runs)
+    return match
+
+
 def grouped_observations(rig, item, paths, summary=None, derived=None):
     """Carry observations from the original raw inputs of a soak or factory row."""
     before = rig.read_json("verdicts.json", {}).get(item)
@@ -312,10 +349,18 @@ def grouped_observations(rig, item, paths, summary=None, derived=None):
         ids = rig.run_of("", paths, include_ids=True).get("evidence_ids", {})
         return pooled_observations(before, ids, carried(before), original_complete=set(stored) == set(cited),
                                    current_complete=set(ids) == set(paths))
-    if not before.get("commit") or not before.get("date") or set(cited) != set(paths):
+    observed = carried(before)
+    if not observed or not cited or not before.get("commit") or not before.get("date"):
         return {}
-    before = dict(before, evidence=", ".join(cited))
-    return capture_observations(rig, before, paths, pooled=True) or {}
+    matched = legacy_group_inputs(rig, before, cited, paths)
+    if not matched:
+        return {}
+    ids = rig.run_of("", matched, include_ids=True)["evidence_ids"]
+    if set(matched) != set(paths):
+        observed = {key: value for key, value in observed.items() if key == "engine_broken"}
+    if observed.get("engine_broken"):
+        observed["probe_ids"] = sorted(ids.values())
+    return observed
 
 
 class SelectedRows:

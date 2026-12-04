@@ -1057,6 +1057,36 @@ def karplus_level(rig, pitches="110,330,990", plucks="20"):
 TIERS = {"pi4": "Pi 4", "cm3-proxy": "CM3 proxy"}
 
 
+def factory_probes(rig, files, kept):
+    """The probes that belong to the selected tier captures in runs.json."""
+    runs = rig.read_json("runs.json", {})
+    required = kept.get("probe_ids", [])
+    if len(required) == 1 and kept.get("engine_broken"):
+        # Migrate a uniquely attributed tier's earlier verdict-only probe before
+        # a second tier's independent failure becomes the one shown on the row.
+        for path in files:
+            run = runs.get(path, {})
+            if (run.get("file_id") or run.get("capture")) == required[0] and "engine_broken" not in run:
+                run["engine_broken"] = kept["engine_broken"]
+                rig.write_json_atomic("runs.json", runs)
+    if rig.counting and rig.engine_broken:
+        # A counted caller with older unannotated files can identify its new
+        # tier if just one capture changed. A first pair has no such attribution.
+        old = rig.read_json("verdicts.json", {}).get("17.4", {}).get("evidence_ids", {})
+        current = rig.run_of("", files, include_ids=True).get("evidence_ids", {})
+        changed = [p for p in files if p in current and old.get(p) != current[p]]
+        if len(changed) == 1 and "engine_broken" not in runs[changed[0]]:
+            runs[changed[0]]["engine_broken"] = list(rig.engine_broken)
+            rig.write_json_atomic("runs.json", runs)
+    for path in files:
+        run = runs.get(path, {})
+        probe = run.get("engine_broken")
+        ident = run.get("file_id") or run.get("capture")
+        if probe and ident:
+            return {"engine_broken": probe, "probe_ids": [ident]}
+    return {}
+
+
 def judge_each_set(rig):
     """17.4, 17.6 and 17.7 from every tier's each-set file there is."""
     outs = {}
@@ -1069,10 +1099,12 @@ def judge_each_set(rig):
     files = ["17/each-set-%s.json" % s for s, t in TIERS.items() if t in outs]
     for item, (verdict, what) in judge.each_set(outs).items():
         kept = rejudge.grouped_observations(rig, item, files)
+        probes = factory_probes(rig, files, kept)
         if rig.counting:
             # The new tier supplies its own counts and any new probe. A failed
             # probe from the other tier still applies while that capture is used.
             kept = {} if rig.engine_broken else {k: v for k, v in kept.items() if k in ("engine_broken", "probe_ids")}
+        kept.update(probes)
         rig.verdict(item, verdict, what, evidence=", ".join(files), judged_from=files, kept=kept)
 
 
@@ -1143,7 +1175,7 @@ def each_set(rig, keys=",".join(SETS), tier="pi4"):
             entry["install"] = {"before": before_install, "after_first": after_first, "after_second": after_second,
                                 "second_copied_nothing": after_first == after_second and bool(after_first)}
         out[key] = entry
-        rig.save_json(SECTION, "each-set-" + tier, out)
+        rig.save_json(SECTION, "each-set-" + tier, out, run=dict(rig.this_run(), engine_broken=rig.engine_broken))
         rig.log("set %s: ends on %s, scenes %s, quietest still %s dB, loudest peak %s dB, faults %s" % (
             key, entry["ends_on"].get("scene"), slots,
             min((min(s["rms_db"]) for s in entry["still"].values()), default=None),
