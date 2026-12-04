@@ -110,7 +110,7 @@ Every name in `sections.STEPS` (a test holds this table to it). Arguments are po
 | `load_xruns` | `[limit=0] [trials=3]` | #1388: the xruns of each long load into buffer 8 (limit in MHz, 0 = none). |
 | `type_costs` | `[seconds=15]` | #1392: xruns of each voice type alone at 600 MHz (PROXY figures). |
 | `recorder_cost` | `[seconds=300] [playing=0]` | What `jack_rec` itself costs in xruns at its start, middle and stop. |
-| `load_steps` | `[limit=0] [trials=3]` | #1388: each step of a load alone in the running engine, its xruns. |
+| `load_steps` | `[limit=0] [trials=3]` | #1388: each step of a load alone in the running engine, its xruns. The decode requests scratch space for the same frames and interleaved stage as the whole load. Before #1593 the probe charged only headers, so earlier xrun counts need a separately recorded path to attribute them to memory or storage. |
 | `load_steps_proof` | | #1408: the load-steps probe shown failing: a read with no decode and a read after a decoded file is deleted read `failed`, a whole decode and read `done`. |
 | `judge_load_steps` | | Offline: #1388's table over every `1388/load-steps-*.json` (a table, no verdict). |
 | `load_gaps` | `[trials=3] [limit=0]` | #1388 and #1404 after the fix: each load's xruns and sclang's largest gap, on the running tier and slot length (`step tier high 60`, `high 300` first; `step tier standard 16` and limit 600 for the CM3 proxy's figure). |

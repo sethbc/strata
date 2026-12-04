@@ -4512,6 +4512,8 @@ class Technique6(unittest.TestCase):
         steps = text[text.index("~loadSteps[\\steps] = ("):text.index("~loadSteps[\\run]")]
         bodies = re.split(r"\n    (\w+): \{", steps)
         named = dict(zip(bodies[1::2], bodies[2::2]))
+        # Charge the frame count chosen for the decode, including any interleaved stage.
+        self.assertRegex(named["decode"], r"openLoadSnapshot\([^;]+,\s*atOnce,\s*frames\)")
         for step in ("read", "readL", "readChannel"):
             self.assertIn("~loadSteps[\\needFiles]", named[step], step)
             self.assertIn("~loadSteps[\\serverReads]", named[step], step)
