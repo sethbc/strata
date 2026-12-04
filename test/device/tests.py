@@ -4637,6 +4637,18 @@ local folder="/private"
 
 
 class Landing10(unittest.TestCase):
+    def test_missing_post_reload_soak_never_hides_a_new_reload_failure_or_certifies_a_pass(self):
+        import landing10
+        from rig import Rig
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            for observed, want in [(judge.PASSED, judge.NOT_YET), (judge.FAILED, judge.FAILED)]:
+                r.verdict("#1387", judge.PASSED, "prior clean run", evidence="L10/reloads.json, L10/soak.json")
+                landing10.verdict_1387(r, observed, "new reload evidence")
+                row = r.read_json("verdicts.json", {})["#1387"]
+                self.assertEqual(row["verdict"], want)
+                self.assertIn("new reload evidence", row["what"])
+
     def test_missing_post_reload_soak_keeps_a_measured_crash(self):
         import rejudge
         from pathlib import Path

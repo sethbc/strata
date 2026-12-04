@@ -163,7 +163,10 @@ def verdict_1387(rig, verdict, what):
     summary = rig.read_json(os.path.join(SECTION, "soak.json"), None)
     if summary is None:
         previous = rig.read_json("verdicts.json", {}).get("#1387", {})
-        if "L10/soak.json" in [path.strip() for path in previous.get("evidence", "").split(",")]:
+        cited = [path.strip() for path in previous.get("evidence", "").split(",")]
+        if previous.get("verdict") == judge.FAILED and "L10/soak.json" in cited:
+            if verdict == judge.FAILED:
+                rig.log("#1387: reloads independently failed: " + what)
             rig.log("#1387: no L10/soak.json to replay its cited observation; keeping the previous verdict")
             return
         rig.log("#1387: no L10/soak.json")
