@@ -8752,6 +8752,129 @@ class Section16(unittest.TestCase):
                         if failed_arm != "normal":
                             self.assertIn("new sound was heard", verdict["what"])
 
+    def test_reverb_finalizer_retains_evidence_and_the_first_cleanup_interrupt(self):
+        from unittest.mock import Mock, patch
+        import rejudge
+        import rig as rigmod
+
+        for name, item, make in (("reverb-hold", "16.1", self.hold), ("reverb-moves", "16.2", self.moves)):
+            for fault in (False, True):
+                for first in ("restore", "consoles"):
+                    with self.subTest(item=item, fault=fault, first=first), tempfile.TemporaryDirectory() as folder:
+                        rig = rigmod.Rig("offline", folder, results_path=os.path.join(folder, "R.md"))
+                        out = make()
+                        if fault:
+                            normal = out["shimmers"]["0"]["live"] if item == "16.1" else out["new_sound"]["take"]
+                            normal["frozen_rise_db"] = 18
+                        expected = judge.FAILED if fault else judge.NOT_YET
+                        original = KeyboardInterrupt(first + " interrupted")
+                        restore = Mock(side_effect=original if first == "restore" else None)
+                        quiet = Mock(side_effect=original if first == "consoles" else SystemExit("second interrupt"))
+                        measure = getattr(judge, name.replace("-", "_"))
+                        with patch.object(section16, "end", restore), patch.object(rig, "quiet", quiet), \
+                                self.assertRaises(KeyboardInterrupt) as raised:
+                            section16.finish_reverb_case(rig, out, name, item, measure, True)
+                        self.assertIs(raised.exception, original)
+                        restore.assert_called_once()
+                        quiet.assert_called_once()
+                        saved = rig.read_json("16/" + name + ".json", {})
+                        self.assertIn(first + ": " + str(original), saved["acquisition_errors"])
+                        if first == "restore":
+                            self.assertIn("consoles: second interrupt", saved["acquisition_errors"])
+                        for replay in (False, True):
+                            if replay:
+                                rejudge.rejudge(rig, only=[item])
+                            self.assertEqual(rig.read_json("verdicts.json", {})[item]["verdict"], expected)
+
+    def test_interrupt_stopping_reverb_still_attempts_saved_parameters(self):
+        from unittest.mock import patch
+        import rig as rigmod
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline", folder, results_path=os.path.join(folder, "R.md"))
+            original = SystemExit(129)
+            with patch.object(rig, "report", side_effect=original), patch.object(section16.time, "sleep"), \
+                    patch.object(rig.device, "lua", side_effect=norns.RigError("parameter reply lost")) as put, \
+                    patch.object(rig, "quiet", return_value=([], [])), self.assertRaises(SystemExit) as raised:
+                section16.finish_reverb_case(rig, self.hold(), "reverb-hold", "16.1", judge.reverb_hold, True)
+            self.assertIs(raised.exception, original)
+            put.assert_called_once_with(section4.PUT_BACK, wait=10, until="rig-put ")
+            errors = rig.read_json("16/reverb-hold.json", {})["acquisition_errors"]
+            self.assertIn("restore stop: 129", errors)
+            self.assertIn("restore: parameter reply lost", errors)
+            self.assertEqual(rig.read_json("verdicts.json", {})["16.1"]["verdict"], judge.NOT_YET)
+
+    def test_interrupted_console_teardown_keeps_already_recorded_faults(self):
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+        import rejudge
+        import rig as rigmod
+        for during in ("stop", "recurrence"):
+            with self.subTest(during=during), tempfile.TemporaryDirectory() as folder:
+                rig = rigmod.Rig("offline", folder, results_path=os.path.join(folder, "R.md"))
+                original = KeyboardInterrupt("console " + during + " interrupted")
+                listeners = []
+                for port, name, line in ((norns.LUA_PORT, "matron", "lib/strata.lua:123: attempt to index nil"),
+                                         (norns.SC_PORT, "sclang", "ERROR: acoustic node failed")):
+                    path = Path(folder) / (name + ".txt")
+                    path.write_text("1.0 rig-console: listening to offline:%d\n1.2 %s\n"
+                                    "1.3 not loaded: the scenes in no PSET could not be kept\n" % (port, line))
+                    listeners.append(Mock(path=str(path), port=port))
+                rig.listeners = listeners.copy()
+                if during == "stop":
+                    listeners[0].stop.side_effect = [original, None]
+                else:
+                    rig.recurrence = Mock(side_effect=original)
+                out = self.hold()
+                with patch.object(section16, "end"), self.assertRaises(KeyboardInterrupt) as raised:
+                    section16.finish_reverb_case(rig, out, "reverb-hold", "16.1", judge.reverb_hold, True)
+                self.assertIs(raised.exception, original)
+                listeners[1].stop.assert_called_once()
+                self.assertEqual(rig.listeners, [])
+                saved = rig.read_json("16/reverb-hold.json", {})
+                self.assertEqual([fault[1] for fault in saved["faults"]], ["lua error", "sclang error"])
+                self.assertTrue(judge.console_gaps(saved))
+                self.assertEqual(saved["consoles"], [l.path for l in listeners])
+                for replay in (False, True):
+                    if replay:
+                        rejudge.rejudge(rig, only=["16.1"])
+                    self.assertEqual(rig.read_json("verdicts.json", {})["16.1"]["verdict"], judge.FAILED)
+
+    def test_recovering_console_recurrences_counts_each_current_log_line_once(self):
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+        import rig as rigmod
+        for when in ("listener stop", "before write", "after write"):
+            with self.subTest(when=when), tempfile.TemporaryDirectory() as folder:
+                rig = rigmod.Rig("offline", folder, results_path=os.path.join(folder, "R.md"))
+                original = KeyboardInterrupt(when)
+                text = "not loaded: the scenes in no PSET could not be kept"
+                files = []
+                for port, name, count in ((norns.LUA_PORT, "matron", 2), (norns.SC_PORT, "sclang", 1)):
+                    path = Path(folder) / (name + ".txt")
+                    path.write_text(("1.2 " + text + "\n") * count)
+                    files.append(path.name)
+                    rig.listeners.append(Mock(port=port, path=str(path)))
+                if when == "listener stop":
+                    rig.listeners[1].stop.side_effect = [original, None]
+                register = rig.recurrence
+                attempted = []
+                def file_recurrence(issue, what, path):
+                    attempted.append(path)
+                    if when == "before write" and len(attempted) == 2:
+                        raise original
+                    register(issue, what, path)
+                    if when == "after write" and len(attempted) == 2:
+                        raise original
+                with patch.object(rig, "recurrence", file_recurrence), self.assertRaises(KeyboardInterrupt) as caught:
+                    section16.finish_reverb_case(rig, self.hold(), "reverb-hold", "16.1", judge.reverb_hold, False)
+                self.assertIs(caught.exception, original)
+                entries = rig.read_json("recurrences.json", {}).get("#1385", [])
+                ids = rig.read_json("evidence-ids.json", {})
+                self.assertEqual([e["evidence"] for e in entries], [files[0], files[0], files[1]])
+                for entry in entries:
+                    path = entry["evidence"]
+                    self.assertEqual(entry["files"], [{"path": path, "id": ids[path]}])
+
     def test_public_interrupted_live_triplets_keep_only_this_attempts_finished_arms(self):
         from unittest.mock import Mock, patch
         import rejudge
@@ -8944,7 +9067,7 @@ class Section16(unittest.TestCase):
             return dict(channel, clock=self.stage_clock(kind), channels=[channel, channel])
         rig = Mock()
         rig.quiet.return_value = [], []
-        with patch("reverb_twins.capture", return_value={}), patch.multiple(section16, begin=lambda r: {}, end=lambda r: None, sets=Mock(), frozen_events=stages,
+        with patch("reverb_twins.capture", return_value={}), patch.multiple(section16, begin=lambda r: {}, end=Mock(), sets=Mock(), frozen_events=stages,
                             held_shown=Mock(return_value={}), live_with_controls=Mock(return_value=[{}, {}]),
                             unfrozen_tail=reference, read_stage=read), patch.object(section16.time, "sleep"):
             section16.reverb_moves(rig)
