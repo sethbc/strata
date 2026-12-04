@@ -7567,6 +7567,27 @@ class Section16(unittest.TestCase):
                         actual["frozen_rise_db"] = 12
                         self.assertEqual(replay(out), judge.FAILED, (item, swapped))
 
+    def test_stereo_reverb_uses_the_shared_console_window_on_both_outputs(self):
+        import rejudge
+        import rig as rigmod
+        for item, name, make, measure in (("16.1", "reverb-hold", self.hold, judge.reverb_hold),
+                                          ("16.2", "reverb-moves", self.moves, judge.reverb_moves)):
+            with self.subTest(item=item), tempfile.TemporaryDirectory() as folder:
+                rig = rigmod.Rig("offline", folder, results_path=os.path.join(folder, "R.md"))
+                out = make()
+                for condition, expected in (("covered", judge.PASSED), ("missing sclang", judge.NOT_YET),
+                                            ("right clicks", judge.FAILED)):
+                    if condition == "missing sclang":
+                        out["console_coverage"][0].pop("sclang")
+                    elif condition == "right clicks":
+                        right = out["right_channel"]
+                        case = right["shimmers"]["0"] if item == "16.1" else right["size"]
+                        case["clicks"] = 3
+                    self.assertEqual(measure(out)[0], expected, condition)
+                    rig.save_json("16", name, out)
+                    rejudge.rejudge(rig, only=[item])
+                    self.assertEqual(rig.read_json("verdicts.json", {})[item]["verdict"], expected, condition)
+
     def test_unread_optional_controls_cannot_hide_measured_faults_on_rejudge(self):
         import rejudge
         import rig as rigmod

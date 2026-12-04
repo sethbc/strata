@@ -3026,7 +3026,7 @@ def stereo_reverb(out, judge_channel):
     right = out.get("right_channel")
     if not right:
         return (FAILED if status == FAILED else NOT_YET), label + ": " + detail + "; right: acoustic output unread"
-    shared = {k: out[k] for k in ("stage_clocks", "held", "faults", "small_reference_state", "matched_fdn", "fdn_capture", "live_captures", "acquisition_errors") if k in out}
+    shared = {k: out[k] for k in ("stage_clocks", "held", "faults", "console_coverage", "small_reference_state", "matched_fdn", "fdn_capture", "live_captures", "acquisition_errors") if k in out}
     other_status, other_detail = judge_channel(dict(right, fdn_side=1, **shared))
     states = (status, other_status)
     overall = FAILED if FAILED in states else NOT_YET if NOT_YET in states else PASSED
