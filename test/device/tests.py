@@ -668,6 +668,62 @@ class Consoles(unittest.TestCase):
         self.assertEqual(judge.reload_errors([], 4, matron)[0], judge.NOT_YET)
         self.assertEqual(judge.reload_errors([("lua error", "x.lua:3: failure")], 4, matron)[0], judge.FAILED)
 
+    def test_console_verdict_follows_lines_across_messages(self):
+        import io
+        import socket
+        from unittest.mock import patch
+
+        error = "ERROR: synth initialization failed"
+        cases = [
+            ([error.encode() + b"\n"], [error], judge.FAILED),
+            ([b"ER", b"ROR: synth initialization failed\n"], [error], judge.FAILED),
+            ([b"ER", b"ROR: synth initialization failed"], [error], judge.FAILED),
+            ([b"starting ", b"engine\n"], ["starting engine"], judge.PASSED),
+            ([b"starting\nready\n", b"caf\xc3", b"\xa9\r", b"\n"],
+             ["starting", "ready", "café"], judge.PASSED),
+        ]
+        for messages, expected, verdict in cases:
+            with self.subTest(messages=messages), io.StringIO() as log:
+                listener = consoles.Listener("pi", 5556, "")
+                with patch.object(consoles.time, "time", return_value=1):
+                    listener.write(log, "rig-console: listening to pi:5556")
+                client, peer = socket.socketpair()
+                with client, peer, patch.object(consoles.time, "time", return_value=4), \
+                     patch.object(consoles.os, "urandom", side_effect=lambda size: b"x" * size):
+                    for message in messages:
+                        consoles.repl.send_frame(peer, consoles.repl.OPCODE_TEXT, message)
+                    consoles.repl.send_frame(peer, consoles.repl.OPCODE_PONG, b"x" * 16)
+                    listener.stopped.set()
+                    listener.read_until_stopped(client, consoles.FrameReader(client, b""), log)
+                lines = log.getvalue().splitlines()
+                self.assertEqual([consoles.STAMP.sub("", line) for line in lines[1:]],
+                                 expected + ["rig-console: drained"])
+                coverage = consoles.window_coverage(lines, 2, 3, "pi", 5556)
+                self.assertEqual(coverage, "observed")
+                faults = [("sclang.txt", kind, line) for kind, line in consoles.scan(lines)]
+                observed = [{"start": 2, "end": 3, "matron": "observed", "sclang": coverage}]
+                status, what = judge.pitch({"tone44": {"dominant_hz": 440}, "faults": faults,
+                                            "console_coverage": observed})
+                self.assertEqual(status, verdict, what)
+
+    def test_peer_close_flushes_the_tail_before_reconnecting(self):
+        import io
+        import socket
+
+        listener = consoles.Listener("pi", 5556, "")
+        with io.StringIO() as log:
+            for messages in ([b"E", b"R"], [b"ROR: different connection\n"]):
+                client, peer = socket.socketpair()
+                with client, peer:
+                    for message in messages:
+                        consoles.repl.send_frame(peer, consoles.repl.OPCODE_TEXT, message)
+                    consoles.repl.send_frame(peer, consoles.repl.OPCODE_CLOSE, b"")
+                    with self.assertRaises(ConnectionError):
+                        listener.read_until_stopped(client, consoles.FrameReader(client, b""), log)
+            lines = log.getvalue().splitlines()
+        self.assertEqual([consoles.STAMP.sub("", line) for line in lines], ["ER", "ROR: different connection"])
+        self.assertEqual(consoles.scan(lines), [])
+
     def test_stop_reads_queued_faults_and_requires_a_matching_pong(self):
         from unittest.mock import patch
         import socket
@@ -682,14 +738,14 @@ class Consoles(unittest.TestCase):
                     original_write = listener.write
                     def write(handle, text):
                         original_write(handle, text)
-                        if text == "first frame":
+                        if text == "first frame\n":
                             first.set()
                             resume.wait(3)
                     with patch.object(consoles.socket, "create_connection", return_value=client), \
                          patch.object(consoles.repl, "handshake", return_value=b""), \
                          patch.object(listener, "write", side_effect=write):
                         listener.start()
-                        consoles.repl.send_frame(peer, consoles.repl.OPCODE_TEXT, b"first frame")
+                        consoles.repl.send_frame(peer, consoles.repl.OPCODE_TEXT, b"first frame\n")
                         self.assertTrue(first.wait(3))
                         start = time.time()
                         consoles.repl.send_frame(peer, consoles.repl.OPCODE_TEXT, b"ERROR: arrived during action")
