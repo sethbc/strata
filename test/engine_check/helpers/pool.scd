@@ -23,7 +23,7 @@ var requireNodes = { arg group, expected, stage;
 // own at /s_new: so the flood waits a sync and 10 ms, past that block, for
 // everything sent before it, the reserve included)
 var floodStart = { arg censusGroup;
-    var bus = Bus.control(server, floodCount + 1), group, reserve, messages, census;
+    var bus = Bus.control(server, floodCount + 1), group, reserve, allocations, receipt, census;
     var ids = floodCount.collect({ server.nextNodeID });
     h.syncCommands("a flood's group, zeroed bus and reserve", {
         group = Group.tail(parent.value);
@@ -36,17 +36,24 @@ var floodStart = { arg censusGroup;
     // Fill and release the reserve in one audio block. The last channel
     // is a receipt for this exact packet, even if its /n_go burst loses
     // the next /synced. Only the graph allocations may fail quietly.
-    messages = [['/error', -1]] ++ ids.collect({ arg id, index;
+    allocations = [['/error', -1]] ++ ids.collect({ arg id, index;
         ['/s_new', \strataCheckPoolProbe, id, 1, group.nodeID, \out, bus.index + index]
-    }) ++ [['/error', -2]] ++ reserve.collect(_.freeMsg) ++ [['/c_set', bus.index + floodCount, -1]];
-    if (censusGroup.isNil) { server.sendBundle(nil, *messages) } {
-        // Only this bundle puts its reserve at the head of the census group.
-        // A late or unrelated tree reply for the same group cannot match.
+    }) ++ [['/error', -2]];
+    receipt = ['/c_set', bus.index + floodCount, -1];
+    if (censusGroup.isNil) {
+        server.sendBundle(nil, *(allocations ++ reserve.collect(_.freeMsg) ++ [receipt]));
+    } {
+        // Take the tree in the same block, after every allocation: scsynth
+        // needs pool memory for the reply. Free one reserve for it. The
+        // other marks the tree's first child only until this packet ends.
         census = IdentityDictionary.new;
         try {
             h.synthNames(censusGroup, "workload at the allocation flood",
                 { arg id, def; if (def.notNil) { census[id] = def } },
-                { arg query; server.sendBundle(nil, ['/g_head', censusGroup.nodeID, reserve.first.nodeID], query, *messages) },
+                { arg query;
+                    server.sendBundle(nil, *(allocations ++ [reserve.last.freeMsg,
+                        ['/g_head', censusGroup.nodeID, reserve.first.nodeID], query, reserve.first.freeMsg, receipt]));
+                },
                 reserve.first.nodeID);
         } { arg error; h.check(false, error.errorString) }; // finish the flood and free it even without a tree
     };
