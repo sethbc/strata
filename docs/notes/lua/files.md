@@ -11,6 +11,7 @@
 ## Owns
 
 `lib/files.lua`: the audio folder and the sample files BUFFER fills slots from.
+- Folder fill skips a completed overdub awaiting its final length, including an unsaved take whose scratch write failed. An explicit clear frees the slot (#1693).
 - `folder_for(slot)`: the folder of the slot's file, else `last_folder` (the folder `note_chosen` last saw, kept for the session), else `_path.audio`. A recorded take's scratch file counts as no file (its folder is not a library). Folders end in `/`.
 - `note_chosen(path)`: BUFFER's file selector calls it with the file the user chose.
 - `random_into(slot)`: a random file from `folder_for(slot)` through `load_buffer`; flashes `buf <n>: <name>` (the hint row draws a name with accented letters plainly, `S.lib.ui_text.printable`, #551; the file loads by its real name), or `no files in <folder>` / `cannot open <folder>` (the folder as above) and returns false.

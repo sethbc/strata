@@ -132,6 +132,33 @@ test("an empty folder flashes no files in it", function()
   assert_equal(files.random_into(9), false)
 end)
 
+test("folder fill skips the completed unsaved dub even before it reports its length (#1693)", function()
+  for _, length_first in ipairs({false, true}) do
+    local c = load_strata(); finish_startup(c)
+    local S = local_value("S")
+    params:set("record_feedback", 50); params:set("record_threshold", 2)
+    record_buffer(1)
+    local b = S.buffers[1]
+    local number = b.records_sent
+    c.polls.fire("recordState", -(number * 4 + 2) * 8)
+    c.polls.fire("takeWriteFailed", -number * 8)
+    local function length() c.polls.fire("bufferState", c.polls.buffer_state_value(1, b.loads_sent, 2)) end
+    if length_first then length() end
+    local folder = c.audio_dir .. "fill/"
+    util.make_dir(folder); assert(io.open(folder .. "one.wav", "wb")):close()
+    S.lib.files.note_chosen(folder .. "one.wav")
+    S.buffer_page.slot = 1; c.clear_engine_calls()
+    assert_equal(S.lib.files.fill_empty(), 1)
+    c.clock.run_for(0.1)
+    assert_equal(c.calls_named("loadBuffer")[1].args[1], 1, "the next empty slot is slot 2")
+    length()
+    assert_true(b.loaded and b.take_unsaved and S.lib.samples.is_bound(1))
+    assert_equal(b.path, nil)
+    clear_buffer(1)
+    assert_true(S.lib.buffers.is_free(1), "clearing the take releases its slot")
+  end
+end)
+
 test("fill_empty gives distinct files to the empty slots until they run out", function()
   local context = load_strata(); finish_startup(context)
   local files = local_value("S").lib.files
