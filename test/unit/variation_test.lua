@@ -470,6 +470,72 @@ test("scaleNote goes through the send budget: counted, and under deferrable writ
   assert_near(notes[1], 81, 1e-9, "the newest: 880 Hz is note 81")
 end)
 
+test("a registered scale_note param and the grain pitch reference keep separate pending sends", function()
+  local context = load_strata({before_init = function()
+    local S = local_value("S")
+    local record = {name = "probe", count = 1, grain_keys = {scale_note = "posSpread"}}
+    function record.add(voice_idx)
+      S.lib.params_setup.add_voice_param(voice_idx, record, "scale_note",
+        {type = "control", name = "spread probe", controlspec = controlspec.new(0, 1, "lin", 0.01, 0)})
+    end
+    S.register_voice_params(record)
+  end})
+  finish_startup(context)
+  local S = local_value("S")
+  local sync = S.lib.engine_sync
+  context.clear_engine_calls()
+  sync.count_sends(S.constants.ENGINE_BUDGET.messages_per_window)
+  sync.deferrable(function()
+    params:set("v1_freq", freq_of(69))
+    params:set("v1_scale_note", 0.25)
+  end)
+  context.clock.run_for(0.2)
+  local notes = sent_grain(context, 0, "scaleNote")
+  assert_equal(#notes, 1, "the reference has its own sender")
+  assert_near(notes[1], 69, 1e-6)
+  local spread = sent_grain(context, 0, "posSpread")
+  assert_equal(#spread, 1, "the extension has its own sender")
+  assert_near(spread[1], 0.25, 1e-6)
+end)
+
+-- A full sync replaces voice 1's pending A4 with the E4 it will play.
+-- Voice 2 continues without a sync and must still deliver its last edit.
+for _, operation in ipairs({"restart", "full sync"}) do
+  test("a voice " .. operation .. " supersedes only its own pending scaleNote", function()
+    local context = load_strata({paced_engine = true})
+    finish_startup(context)
+    local S = local_value("S")
+    local sync = S.lib.engine_sync
+    if not S.voices[2].active then toggle_voice(2) end
+    params:set("v1_quantize", 1)
+    context.clock.run_for(1)
+    context.clear_engine_calls()
+    sync.count_sends(S.constants.ENGINE_BUDGET.messages_per_window)
+    sync.deferrable(function()
+      params:set("v1_freq", freq_of(69))
+      params:set("v2_freq", freq_of(65))
+      params:set("v2_freq", freq_of(67))
+    end)
+    assert_equal(#sent_grain(context, 0, "scaleNote"), 0, "A4 waits")
+    assert_equal(#sent_grain(context, 1, "scaleNote"), 0, "voice 2 waits")
+    if operation == "restart" then
+      toggle_voice(1)
+      params:set("v1_freq", freq_of(64))
+      toggle_voice(1)
+    else
+      sync.set_base_override("v1_freq", freq_of(64)) -- a sequencer note
+      sync_voice_values_to_engine(1)
+    end
+    context.clock.run_for(0.2)
+    assert_equal(sync.budget_state().pending, 0, "the modulation window drained")
+    assert_equal(S.lib.engine_gate.waiting(), 0, "the engine gate drained")
+    assert_near(last_grain(context, 0, "scaleNote"), 64, 1e-6, "the final reference is E4")
+    local other = sent_grain(context, 1, "scaleNote")
+    assert_equal(#other, 1, "voice 2's edits coalesced")
+    assert_near(other[1], 67, 1e-6, "voice 2 kept its latest edit")
+  end)
+end
+
 test("scaleNote follows a freq change, a root change, a quantize change and a source change", function()
   local context = load_strata()
   finish_startup(context)
