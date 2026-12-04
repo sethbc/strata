@@ -13,6 +13,7 @@ import json
 import math
 import os
 import time
+import uuid
 
 import judge
 import section4
@@ -807,6 +808,9 @@ def run_case(rig, item, name, tier, measure, judge_case):
             finally:
                 try:
                     restore_case_state(rig, folder)
+                    pool = out.get("pool_observation")
+                    if pool is not None and not (pool.get("resume_ack") and pool.get("groups_resumed")):
+                        raise RuntimeError("pool source groups' resumption unconfirmed; inspect the server and retained PSET")
                     remove_case_files(rig, folder)
                     out["restored"] = True
                 except Exception as error:
@@ -828,10 +832,13 @@ def tree_counts(reply):
         if not line.startswith("rig-tree /g_queryTree.reply 0 "):
             continue
         words = iter(line.split()[3:])
-        counts = Counter()
+        counts, seen = Counter(), set()
 
         def visit():
-            int(next(words))
+            node = int(next(words))
+            if node < 0 or node in seen:
+                raise ValueError("invalid or repeated node ID")
+            seen.add(node)
             children = int(next(words))
             if children == -1:
                 counts[next(words)] += 1
@@ -849,9 +856,29 @@ def tree_counts(reply):
     return None
 
 
+def scoped_tree(root, raw):
+    if type(root) is int and root > 0 and isinstance(raw,str) and raw.startswith("/g_queryTree.reply 0 %d " % root):
+        return tree_counts("rig-tree " + raw)
+    return None
+
+
 def live_tree(rig):
-    import trace1391
-    return tree_counts(rig.device.sc(trace1391.SC_TREE, wait=5, until="rig-tree"))
+    token = "rig16-tree-" + uuid.uuid4().hex + " "
+    code = r"""({
+        var root=Crone.engine.context.xg.nodeID, reader;
+        reader=OSCFunc({ |msg| ("%s"++root++" "++msg.join(" ")).postln },
+            '/g_queryTree.reply', Crone.server.addr, argTemplate:[0,root]).oneShot;
+        SystemClock.sched(4,{reader.free;nil});
+        Crone.server.sendMsg('/g_queryTree',root,0);
+    }.value)""" % token
+    reply = rig.device.sc(code, wait=5, until=token)
+    for line in reply.splitlines():
+        if line.startswith(token):
+            root, _, raw = line[len(token):].partition(" ")
+            if root.isdigit():
+                return {"root":int(root), "reply":raw}
+    return {}
+
 
 
 def freeze_reading(rig):
@@ -1191,46 +1218,59 @@ params:set("scatter_depth",20); params:set("scatter",1)
 POOL_NODES = ("strataKarplus", "strataGrainBuf", "strataGrainRing", "strataRingWriteSpectral",
               "strataEnvelope", "strataScatter", "strataVoiceMix", "strataReverbFDN",
               "strataFastLfo", "strataDelay", "strataOutRingWrite")
-POOL_WATCH = """(
-var names = [%s];
-~strataRig16Trees = List.new(200);
-~strataRig16Reader = OSCFunc({ |msg|
-    if ((msg[1] == 0) and: {msg[2] == 0} and: {~strataRig16Trees.size < 200}) {
-        var counts = names.collect({ |name| msg.count({ |x|
-            if(name == "strataFastLfo") {x.asString.beginsWith(name)} {x.asString == name}
-        }) });
-        if (counts != ~strataRig16Trees.last) {~strataRig16Trees.add(counts)}
-    }
-}, '/g_queryTree.reply', Crone.server.addr);
-~strataRig16Poll = fork {200.do { Crone.server.sendMsg('/g_queryTree',0,0); 0.02.wait }; ~strataRig16Reader.free};
-"rig16-pool-watch".postln
-)""" % ",".join(map(json.dumps, POOL_NODES))
-
-
 def pool_trees(rig):
+    """Keep the held tree for diagnosis and the running tree for the allocator check."""
+    token = uuid.uuid4().hex
+    ready, done = "rig16-pool-ready-" + token, "rig16-pool-done-" + token
+    with open(os.path.join(os.path.dirname(__file__), "reverb-pool.scd"), encoding="utf-8") as source:
+        observer = source.read()
+    start = ('(if(~strataRig16Pool.notNil and: {~strataRig16Pool[\\done] != true}) '
+             '{Error("pool observer already active").throw}; ~strataRig16Pool=(' + observer +
+             ').value(Crone.engine,Crone.server,' + json.dumps(token) + '))')
+    out = {"switch_confirmed": False}
     try:
-        reply = rig.device.sc(POOL_WATCH, wait=4, until="rig16-pool-watch")
-        if not any(line.strip() == "rig16-pool-watch" for line in reply.splitlines()):
-            raise RuntimeError("pool observer did not start")
-        # The timed changes run in matron, so SSH and the REPL round-trip
-        # are outside their 0.2 s interval. Do not load or clear user slots.
-        lua_action(rig, 'clock.run(function() local function source(s) for v=1,7 do '
-                   'params:set("v"..v.."_source",s==1 and 1 or v+1) end end; source(2); clock.sleep(0.2); source(1); '
-                   'for v=1,7 do params:set("v"..v.."_freeze",1) end end);')
-        time.sleep(4)
-        raw = rig.device.sc_value('~strataRig16Trees.collect({ |t| t.join(",") }).asArray.join(";")')
-        result = []
-        for row in raw.split(";"):
-            if row:
-                counts = [int(value) for value in row.split(",")]
-                if len(counts) != len(POOL_NODES) or min(counts) < 0:
-                    raise RuntimeError("incomplete server tree")
-                result.append(dict(zip(POOL_NODES, counts)))
-        return result
+        reply = rig.device.sc(start, wait=2, until=ready)
+        if ready in reply.splitlines():
+            mark = "rig16-switch-" + token
+            switch = ('clock.run(function() local function now() local f=assert(io.open("/proc/uptime")); '
+                      'local t=assert(f:read("*n")); f:close(); return t end; '
+                      'local function source(buf) for v=1,7 do local id="v"..v.."_source"; '
+                      'local value=buf and v+1 or 1; params:set(id,value); assert(params:get(id)==value) end end; '
+                      'source(true); local first=now(); clock.sleep(0.2); local second=now(); source(false); '
+                      'for v=1,7 do local id="v"..v.."_freeze"; params:set(id,1); assert(params:get(id)==1) end; '
+                      'print(%s.." "..first.." "..second) end)' % json.dumps(mark))
+            reply = rig.device.lua(switch, wait=3, until=mark+" ")
+            for line in reply.splitlines():
+                if line.startswith(mark+" "):
+                    out["switch_times"] = [float(t) for t in line.split()[1:]]
+                    out["switch_confirmed"] = len(out["switch_times"]) == 2
+                    break
+    except Exception as error:
+        out["switch_error"] = str(error)
     finally:
-        rig.device.sc('~strataRig16Poll !? {~strataRig16Poll.stop}; ~strataRig16Reader !? {~strataRig16Reader.free}; '
-                      '~strataRig16Poll=nil; ~strataRig16Reader=nil; ~strataRig16Trees=nil; "rig16-pool-closed".postln',
-                      wait=4, until="rig16-pool-closed")
+        # Get the result even when the switch failed, and wait for restoration.
+        fetch = r"""({
+            var s=~strataRig16Pool, until=Main.elapsedTime+7;
+            if(s.notNil and: {s[\tag]==%s}) {
+                if(%s) {s[\cancel]=true};
+                while {s[\done]!=true and: {Main.elapsedTime<until}} {0.02.wait};
+                [\root,\pause_ack,\resume_ack,\groups_resumed,\error].do { |k| ("%s "++k++" "++s[k]).postln };
+                [\held,\running].do { |k| s[k] !? { |msg| ("%s "++k++" "++msg.join(" ")).postln } };
+                if(s[\done]==true) {~strataRig16Pool=nil};
+            };
+            "%s".postln
+        }.fork(SystemClock))""" % (json.dumps(token), "false" if out["switch_confirmed"] else "true", token, token, done)
+        reply = rig.device.sc(fetch, wait=9, until=done)
+        for line in reply.splitlines():
+            if line.startswith(token + " "):
+                _, key, value = line.split(" ", 2)
+                if key in ("pause_ack", "resume_ack", "groups_resumed"):
+                    out[key] = value == "true"
+                elif key == "root" and value.isdigit():
+                    out[key] = int(value)
+                elif key in ("held", "running") or key == "error" and value != "nil":
+                    out[key] = value
+    return out
 
 
 def memory_status(rig):
@@ -1250,6 +1290,24 @@ def memory_status(rig):
     return None
 
 
+def sample_window(rig, *, readings=True, seconds=20):
+    """One device-local window. Edge-only diagnostic trials skip intermediate reads."""
+    import norns
+    if type(seconds) is not int or not 1 <= seconds <= 60:
+        raise ValueError("CPU window must be 1 to 60 seconds")
+    identity = rig.device.ssh('set -- $(pgrep -x scsynth); test "$#" = 1 && echo "$1 $(getconf CLK_TCK)"')
+    pid, ticks = map(int, identity.split())
+    if min(pid, ticks) < 1:
+        raise ValueError("invalid scsynth PID or clock tick frequency")
+    with open(os.path.join(os.path.dirname(__file__), "reverb-cpu.lua"), encoding="utf-8") as source:
+        body = source.read()
+    mark = "rig16-cpu-" + uuid.uuid4().hex + " "
+    code = "local observe=(function() " + body + "\nend)(); observe(%d,%d,%d,%s,%s)" % (
+        pid, ticks, seconds, "true" if readings else "false", json.dumps(mark))
+    reply = rig.device.lua(code, wait=seconds+8, until=mark)
+    return json.loads(norns.value_after(reply, mark, "device-local CPU window"))
+
+
 def measure_cost(rig, folder, out):
     lua_action(rig, CPU_SETUP)
     for voice in range(1, 8):
@@ -1259,20 +1317,10 @@ def measure_cost(rig, folder, out):
     for frozen in (0, 1, 1, 0, 0, 1):
         sets(rig, reverb_freeze=frozen)
         time.sleep(.6)
-        case = {"frozen": frozen, "before": freeze_reading(rig), "tree_before": live_tree(rig), "samples": []}
+        case = {"frozen": frozen, "before": freeze_reading(rig), "graph_before": live_tree(rig), "samples": []}
         out["windows"].append(case)
-        start = time.monotonic()
-        previous = rig.sample()
-        uptime = previous["uptime"]
-        # The device clock timestamps /proc reads. Rig.sample has additional
-        # REPL traffic after that read, so schedule by its uptime delta.
-        for second in range(1, 21):
-            time.sleep(max(0, start + second - time.monotonic()))
-            sample = rig.sample(previous)
-            sample["elapsed"] = round(sample["uptime"] - uptime, 3)
-            case["samples"].append(sample)
-            previous = sample
-        case.update(after=freeze_reading(rig), tree_after=live_tree(rig))
+        case.update(sample_window(rig))
+        case.update(after=freeze_reading(rig), graph_after=live_tree(rig))
     out["rt_pool_kb"] = int(rig.device.sc_value("Crone.server.options.memSize"))
     lua_action(rig, POOL_SETUP)
     # A route's node may exist before a voice has fired its envelope.
@@ -1286,7 +1334,8 @@ def measure_cost(rig, folder, out):
     out["scatter_channels"] = int(rig.device.sc_value(
         r"Crone.engine.areaState[\modulation][\scatter][\gains].count({ |gain| gain > 0 })"))
     out["memory_before_switch"] = memory_status(rig)
-    out["pool_trees"] = pool_trees(rig)
+    out["pool_observation"] = {}  # retain recovery on a lost observer acknowledgement
+    out["pool_observation"] = pool_trees(rig)
     out["memory_after_switch"] = memory_status(rig)
 
 
