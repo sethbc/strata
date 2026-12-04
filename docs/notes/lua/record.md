@@ -39,4 +39,4 @@ While a revived replace take is armed, a positive slot-length report still ident
 
 A real armed receipt ends the lost verdict for that generation. A later load, clear or recording discards both the active and retained take. Only ordinary settlement of the same replace take retains it for a delayed start (#1647).
 
-The armed receipt applies the latest reported slot length immediately, even if several lengths arrived since the gate verdict. Preparation can therefore empty and unbind the slot before the receipt arrives (#1648).
+The armed receipt applies the latest reported slot length immediately, even if several lengths arrived since the gate verdict. If preparation already reported zero, the armed receipt clears the previous file and its sample binding (#1648).
