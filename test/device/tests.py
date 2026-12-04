@@ -4688,8 +4688,8 @@ class Landing10(unittest.TestCase):
         import rejudge
         from rig import Rig
         run = {"commit": "aaa", "date": "2026-12-03 15:01"}
-        for ids in (["1"], ["1", "3"]):
-            with self.subTest(ids=ids), tempfile.TemporaryDirectory() as folder:
+        for ids, second in ((["1"], "B"), (["1", "3"], "B"), (["1"], "A"), (["1", "3"], "A")):
+            with self.subTest(ids=ids, second=second), tempfile.TemporaryDirectory() as folder:
                 r = Rig("offline.invalid", folder)
                 out = self.reload_out(matron_faults=[], before=dict(free_s="none", alloc_s="none", load_s="none"))
                 out["reloads"] *= 25
@@ -4698,7 +4698,7 @@ class Landing10(unittest.TestCase):
                 r.save_json("L10", "reloads", dict(out, tag="A"), run=run)
                 r.save_json("L10", "soak", {"pids": {"sclang": ids, "scsynth": ["2"], "matron": ["4"]}}, run=run)
                 rejudge.rejudge(r, only=["#1387"])
-                r.save_json("L10", "reloads", dict(out, tag="B"), run=run)
+                r.save_json("L10", "reloads", dict(out, tag=second), run=run)
                 rejudge.rejudge(r, only=["#1387"])
                 row = r.read_json("verdicts.json", {})["#1387"]
                 self.assertEqual(row["verdict"], judge.NOT_YET)
