@@ -1254,6 +1254,44 @@ test("a legacy take with the same number cannot cancel or mark a numbered take u
   assert_equal(S.lib.record.state(slot), nil)
 end)
 
+test("a revived replace takes ownership of its rate, length and scratch outcome (#1568)", function()
+  for _, failure in ipairs({"previous", "retained", "current"}) do
+    local c = load_strata({paced_engine=true})
+    finish_startup(c); c.clock.run_for(1)
+    local S, slot = local_value("S"), 2
+    local b = S.buffers[slot]
+    c.audio.files["/tmp/foreign.wav"] = {2, 44100*30, 44100}
+    load_buffer(slot, "/tmp/foreign.wav"); slot_report(c, slot, 3)
+    if failure == "previous" then
+      record_buffer(slot)
+      c.polls.fire("recordState", record_state_value(b.records_sent, 1, slot))
+      slot_report(c, slot, 3)
+      c.polls.fire("recordState", record_state_value(b.records_sent, 2, slot))
+      c.polls.fire("takeWriteFailed", -(b.records_sent * 8 + slot - 1))
+      assert_true(b.take_unsaved)
+    end
+    c.clock.run_for(1); c.engine_answers_checks=false; c.clear_engine_calls()
+    record_buffer(slot)
+    local number = b.records_sent
+    c.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+    answer_buffers_differ(c, S)
+    slot_report(c, slot, 3)
+    assert_equal(S.lib.record.state(slot), nil)
+    if failure == "retained" then c.polls.fire("takeWriteFailed", -(number * 8 + slot - 1)) end
+    c.polls.fire("recordState", record_state_value(number, 1, slot))
+    assert_equal(b.seconds, 0, "the old reported length no longer plays")
+    assert_equal(b.sample_rate, nil, "a replacement records at the server rate")
+    if failure == "current" then c.polls.fire("takeWriteFailed", -(number * 8 + slot - 1)) end
+    slot_report(c, slot, 2)
+    c.polls.fire("recordState", record_state_value(number, 2, slot))
+    assert_equal(b.take_unsaved, failure ~= "previous")
+    assert_equal(b.path, failure == "previous" and scratch_take_path(slot) or nil)
+    params:set("record_feedback", 50); params:set("record_loop", 2)
+    c.clear_engine_calls(); record_buffer(slot); c.clock.run_for(0.1)
+    assert_equal(c.calls_named("recordBufferRequest")[1].args[7], 1, "the next overdub stays a loop")
+  end
+end)
+
 test("a take whose recordBuffer was lost settles as lost and stays so (#1414)", function()
   local context, S = take_in_the_gap()
   local buffers = S.buffers

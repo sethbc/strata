@@ -333,7 +333,11 @@ return function(S)
       -- is no longer the slot's: the engine records into it
       take.lost = nil
       buffer.kept_state = nil
+      S.lib.buffers.recording_started(slot, take.kind == "playable")
+      buffer.take_unsaved = take.write_failed == true
       if take.kind == "take" then
+        buffer.seconds = 0
+        S.lib.scan.slot_length_changed(slot)
         set_buffer_file_param(slot, _path.audio)
         S.lib.waveforms.changed(slot)
       end
@@ -485,6 +489,13 @@ return function(S)
   function M.state(slot)
     if not S.buffers[slot] or not S.buffers[slot].recording then return nil end
     return takes[slot]
+  end
+
+  -- A write receipt can precede the state poll that revives a retained
+  -- take. Remember only the failure of this exact recording (#1568).
+  function M.scratch_write_failed(slot, number)
+    local take = takes[slot] or settled_takes[slot]
+    if take and take.number == number then take.write_failed = true end
   end
 
   function M.any_recording()

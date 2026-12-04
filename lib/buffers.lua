@@ -959,6 +959,7 @@ return function(S)
     -- A retained previous take can have the maximum ID just after a wrap.
     -- Each destination below must independently own this exact number.
     if number < 1 then return end
+    S.lib.record.scratch_write_failed(slot, number)
     local active = S.lib.record.state(slot)
     if active then forget_take_path(active.previous, number) end
     forget_take_path(buffer.kept_state, number)
