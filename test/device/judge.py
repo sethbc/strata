@@ -4146,12 +4146,13 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
                     "the engine's own count (hook-cost.json)" % (spread, hook_losses(hooks, True)))
     else:
         told.append("the hooks' cost not measured")
+    unpaced_unset = settings_problems("the unpaced run", unpaced.get("settings"), UNPACED_SETTINGS) if unpaced else []
+    if unpaced_unset:
+        unpaced = None
     told.append(set_load_times(gated, unpaced))
     if not proved:
         return NOT_YET, "the counts are not proven: " + proof_text + ". " + "; ".join(told)
     unset = settings_problems("the gated run", (gated or {}).get("settings"), GATE_SETTINGS)
-    if unpaced:
-        unset += settings_problems("the unpaced run", unpaced.get("settings"), UNPACED_SETTINGS)
     if unset:
         return NOT_YET, "; ".join(unset) + ". " + "; ".join(told)
     if evidence_commits is not None and len(evidence_commits) == 3:
@@ -4163,7 +4164,7 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
     events = [e for e in (gated or {}).get("events", []) if e["event"] in GATE_EVENTS]
     present = {e["event"] for e in events}
     missing = [name for name in GATE_EVENTS if name not in present]
-    problems, pending = [], []
+    problems, pending = [], list(unpaced_unset)
     if missing:
         pending.append("not run with the gate on: " + ", ".join(missing))
     for event in events:
@@ -4192,7 +4193,8 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
                      "by these observations)" % (trials, sent, ruled_out_rate(sent) * 100, RULE_OUT_CONFIDENCE * 100))
     events_open = (unpaced or {}).get("events")
     if not events_open:
-        pending.append("the unpaced run (the repairs) not made")
+        if not unpaced_unset:
+            pending.append("the unpaced run (the repairs) not made")
     else:
         required = ("set load (cuts)", "fast source switches", "all seven at once")
         missing = set(required) - {e["event"] for e in events_open}

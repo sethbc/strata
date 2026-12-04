@@ -133,6 +133,27 @@ class GateInterop(unittest.TestCase):
             self.assertIn("2 commands lost", row["what"])
             self.assertNotIn("unpaced.json", row["evidence"])
 
+    def test_unread_unpaced_refill_retains_a_loss_only_at_verified_paced_settings(self):
+        self.complete(self.old)
+        self.save("count-proof", self.trials.proof(), self.new)
+        paced = self.trials.gated(**{"set load (cuts)": {"lost": 2}})
+        self.save("gated", paced, self.new)
+        control = self.trials.unpaced(lost=4, repairs=0)
+        del control["settings"]["refill"]
+        self.save("unpaced", control, self.new)
+        for row in self.results():
+            self.assertEqual((row["commit"], row["verdict"]), (self.new["commit"], judge.FAILED))
+            self.assertIn("2 commands lost", row["what"])
+            self.assertIn("unpaced run's gate settings missing refill", row["what"])
+            self.assertNotIn("did not repair", row["what"])
+            self.assertIn("with the window opened not measured", row["what"])
+        for refill in (None, 1):
+            with self.subTest(refill=refill):
+                paced["settings"]["refill"] = refill
+                self.save("gated", paced, self.new)
+                for row in self.results():
+                    self.assertEqual((row["commit"], row["verdict"]), (self.old["commit"], judge.PASSED))
+
     def test_a_partial_loss_cannot_use_a_proof_with_unknown_or_different_commit(self):
         for commit in (None, self.old["commit"]):
             with self.subTest(commit=commit):
