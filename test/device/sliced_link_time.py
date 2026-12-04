@@ -23,6 +23,7 @@ import wave
 import zlib
 
 from rig import new_evidence
+import sliced_presentation as presentation
 
 
 _PACKET = struct.Struct("<16s6I2Q")
@@ -136,7 +137,7 @@ class StampTrack:
 def _route(ports, side, recorder=None):
     paths = []
     for i, source in enumerate(SOURCES[side], 1):
-        flags, low, high, peers = ports[source]
+        flags, low, high, peers = ports[source][:4]
         require(flags & 2 and 0 <= low <= high, "invalid producer playback latency")
         sink = "system:playback_%d" % i
         require(ports[sink][0] & 1 and ports[sink][0] & 4, "missing physical playback input")
@@ -200,6 +201,8 @@ def _recording_ports(ports, sources):
     expected = {"%s:input%d" % (match[1], i) for i in range(first, first + len(sources))}
     require({p for p in ports if p.startswith(match[1] + ":")} == expected, "unexpected recorder ports")
     for index, source in enumerate(sources, first):
+        if source is None:  # A caller can verify only the engine and stamp slots of a five-channel take.
+            continue
         sink = "%s:input%d" % (match[1], index)
         require(
             sink in ports[source][3] and ports[sink][3] == [source] and ports[sink][0] & 1,
@@ -280,10 +283,44 @@ def _witness(g, track):
     )
 
 
+def _physical_latency(ep, capture, recorder, channel):
+    """The terminal path has stronger evidence requirements than the direct engine tap."""
+    name = ep["name"]
+    require(ep["original"]["at_us"] <= ep["before"]["at_us"] and ep["released"]["at_us"] >= ep["after"]["at_us"],
+            "physical route observations do not bracket the take")
+    original = presentation.physical_route(ep["original"]["ports"], name, attached=False, channel=channel)
+    restored = presentation.physical_route(ep["released"]["ports"], name, attached=False, channel=channel)
+    require(original == restored, "physical route not restored")
+    require(ep["mixer_before"] == ep["mixer_after"], "crone identity changed")
+    mixer = ep["mixer_before"]
+    require(type(mixer["pid"]) is int and mixer["pid"] > 0 and mixer["start_ticks"] > 0
+            and mixer["executable"].startswith("/") and re.fullmatch("[0-9a-f]{64}", mixer["sha256"])
+            and str(uuid.UUID(mixer["boot_id"])) == mixer["boot_id"], "invalid crone executable identity")
+    expected_sources = {"norns-crone.service": "/build/crone/crone", "norns-main.service": "/build/norns/norns"}
+    local_fixture = ep["transport"][0] == "local" and mixer["source"] == "private-child"
+    require(local_fixture or (mixer["source"] in expected_sources and
+                              mixer["executable"].endswith(expected_sources[mixer["source"]])),
+            "unidentified mixer service")
+    graph_id = presentation.graph_identity(ep["original"], name, channel)
+    require(graph_id[-1] in (0, mixer["pid"]), "JACK crone PID disagrees with service")
+    for graph in (ep["before"], ep["after"], ep["released"], ep["calibration"]["graph"], capture):
+        require(presentation.graph_identity(graph, name, channel) == graph_id, "unstable crone client identity")
+    sources = [None, None, None, None, name + ":stamp"]
+    sources[channel] = SOURCES["device"][channel]
+    sources[channel + 2] = presentation.OUTPUT[channel]
+    require(_recording_ports(capture["ports"], sources) == recorder, "incorrect physical recording channels")
+    for graph, rec in ((ep["before"], None), (ep["after"], None), (ep["calibration"]["graph"], None),
+                       (capture, recorder)):
+        require(presentation.physical_route(graph["ports"], name, rec, channel=channel) == original, "playback route or latency changed")
+    return original[0][0][1][1:3]
+
+
 class Timeline:
-    def __init__(self, timing, host_stamp_samples, device_stamp_samples, rate=48000):
+    def __init__(self, timing, host_stamp_samples, device_stamp_samples, rate=48000, *, retain_engine=False, device_ports=None):
+        self.engine_errors = [None, None]
+        self.physical_errors = [None, None]
         try:
-            self._load(timing, host_stamp_samples, device_stamp_samples, rate)
+            self._load(timing, host_stamp_samples, device_stamp_samples, rate, retain_engine, device_ports)
         except (
             KeyError,
             IndexError,
@@ -296,9 +333,9 @@ class Timeline:
         ) as exc:
             raise ValueError("invalid or missing timing evidence: %s" % exc) from exc
 
-    def _load(self, timing, host_stamp_samples, device_stamp_samples, rate):
+    def _load(self, timing, host_stamp_samples, device_stamp_samples, rate, retain_engine, device_ports):
         require(
-            timing["schema"] == 1 and timing["cleanup"].get("verified") is True and "error" not in timing,
+            type(timing["schema"]) is int and timing["schema"] in (1, 2) and timing["cleanup"].get("verified") is True and "error" not in timing,
             "incomplete timing or helper cleanup",
         )
         self.tracks, self.latencies = {}, {}
@@ -322,8 +359,7 @@ class Timeline:
             require(track.period == ep["period"] == calibration.period, "calibration period mismatch")
             graphs = ep["graphs"]
             ports = ep["before"]["ports"]
-            base = _route(ports, side)
-            require(_route(ep["after"]["ports"], side) == base, "playback route or latency changed")
+            physical = side == "device" and timing["schema"] == 2
             # jack_rec can start its file one callback before JACK announces
             # its last connection. Keep these samples at their original indices;
             # no timing query may use an unwitnessed startup block.
@@ -343,8 +379,6 @@ class Timeline:
                 and track.times[-1] <= ep["after"]["at_us"],
                 "graph snapshots do not bracket the recordings",
             )
-            recorder = _recording_ports(capture["ports"], SOURCES[side] + [ep["name"] + ":stamp"])
-            require(_route(capture["ports"], side, recorder) == base, "playback graph differs during capture")
             cal_graph = ep["calibration"]["graph"]
             require(
                 cal_graph["revision"] == cal_graph["end_revision"]
@@ -354,7 +388,47 @@ class Timeline:
             _witness(cal_graph, calibration)
             _recording_ports(cal_graph["ports"], [ep["name"] + ":cal", ep["name"] + ":stamp"])
             self.tracks[side] = track
-            self.latencies[side] = [pair[0][1][1:3] for pair in base]
+            if physical:
+                name = ep["name"]
+                snapshots = [ep["before"], cal_graph, capture, ep["after"]]
+                snapshots.extend(ep[phase] for phase in ("original", "released") if phase in ep)
+                require(all(graph["revision"] == graph["end_revision"] and graph["rate"] == rate
+                            and graph["period"] == track.period for graph in snapshots), "unstable capture graph")
+                slots = [None, None, None, None, name + ":stamp"]
+                recorder = _recording_ports(capture["ports"], slots)
+                latencies = [None, None]
+                for channel, source in enumerate(SOURCES[side]):
+                    try:
+                        engine_id = presentation.engine_identity(ep["before"], name, channel)
+                        require(all(presentation.engine_identity(graph, name, channel) == engine_id for graph in snapshots),
+                                "unstable SuperCollider registration or stamp")
+                        inputs = slots.copy()
+                        inputs[channel] = source
+                        _recording_ports(capture["ports"], inputs)
+                        require(device_ports is None or device_ports[channel] == source, "wrong declared engine channel")
+                    except (ValueError, KeyError, IndexError, TypeError) as exc:
+                        self.engine_errors[channel] = str(exc)
+                        continue
+                    try:
+                        require(device_ports is None or device_ports[channel + 2] == presentation.OUTPUT[channel],
+                                "wrong declared physical channel")
+                        latencies[channel] = _physical_latency(ep, capture, recorder, channel)
+                    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+                        self.physical_errors[channel] = "unqualified physical playback: " + str(exc)
+                if all(self.engine_errors):
+                    raise ValueError(self.engine_errors[0])
+                if not retain_engine:
+                    for error in self.engine_errors + self.physical_errors:
+                        if error is not None:
+                            raise ValueError(error)
+                if any(value is not None for value in latencies):
+                    self.latencies[side] = latencies
+            else:
+                base = _route(ports, side)
+                recorder = _recording_ports(capture["ports"], SOURCES[side] + [ep["name"] + ":stamp"])
+                require(_route(ep["after"]["ports"], side) == _route(capture["ports"], side, recorder) == base,
+                        "playback route or latency changed")
+                self.latencies[side] = [path[0][1][1:3] for path in base]
         host = self.tracks["host"]
         slope = (
             max(max(b - a, c - a) for a, b, c in zip(host.times, host.next_times, host.times[1:]))
@@ -384,6 +458,13 @@ class Timeline:
         require(
             type(channel) is int and 0 <= channel < len(SOURCES["device"]), "unknown device recording channel"
         )
+        return self._device_frame_bounds(host_bounds, self.latencies["device"][channel])
+
+    def engine_frame_bounds(self, host_bounds, channel=0):
+        """Bound capture coverage on the device clock without assigning a playback time."""
+        return self._device_frame_bounds(host_bounds, (0, 0))
+
+    def _device_frame_bounds(self, host_bounds, latency):
         lo, hi = host_bounds
         require(math.isfinite(lo) and math.isfinite(hi) and lo <= hi, "reversed host interval")
         bridge = self.bridge
@@ -391,7 +472,7 @@ class Timeline:
         b = bisect.bisect_left(bridge.before, hi)
         require(a >= 0 and b < len(bridge.device), "host times outside clock probes")
         track = self.tracks["device"]
-        low_latency, high_latency = self.latencies["device"][channel]
+        low_latency, high_latency = latency
 
         def invert(t):
             idx = bisect.bisect_right(track.times, t) - 1
@@ -418,7 +499,8 @@ class Timeline:
 class LocalJack:
     """An existing local JACK server (also used for two-computer-equivalent private graph tests)."""
 
-    def __init__(self, server=None):
+    def __init__(self, server=None, mixer_pid=None):
+        self.mixer_pid = mixer_pid
         self.env = dict(os.environ, JACK_NO_START_SERVER="1")
         if server is not None:
             self.env["JACK_DEFAULT_SERVER"] = server
@@ -482,7 +564,7 @@ printf '%s\n' "$token" > "$dir/owner"
 printf '%s\n' "$$" > "$dir/supervisor"
 cleanup() {
   if [ "$(stat -c '%d:%i' -- "$dir")" = "$inode" ] && [ "$(cat "$dir/owner")" = "$token" ]; then
-    rm -f -- "$dir/stamp.c" "$dir/stamp" "$dir/cal.wav" "$dir/supervisor" "$dir/owner"
+    rm -f -- "$dir/stamp.c" "$dir/stamp" "$dir/cal.wav" "$dir/probe.bits" "$dir/supervisor" "$dir/owner"
     rmdir -- "$dir"
   fi
 }
@@ -490,7 +572,12 @@ trap cleanup EXIT
 trap 'exit 2' HUP TERM
 printf '%s' "$5" > "$dir/stamp.c"
 timeout -k 1 20 cc -std=c11 -O2 -Wall -Wextra -Werror "$dir/stamp.c" -o "$dir/stamp" -l:libjack.so.0
-timeout -k 1 175 "$dir/stamp" "$3" "$4"
+if [ "$6" = device ]; then
+  python3 -c 'import hashlib, sys; n=bytes.fromhex(sys.argv[1]); sys.stdout.buffer.write(b"".join(hashlib.shake_256(n+b"/presentation/"+bytes([c])).digest(1<<20) for c in range(2)))' "$4" > "$dir/probe.bits"
+  timeout -k 1 175 "$dir/stamp" "$3" "$4" "$dir/probe.bits"
+else
+  timeout -k 1 175 "$dir/stamp" "$3" "$4"
+fi
 """
 
 
@@ -503,7 +590,7 @@ test "$(cat "$dir/owner")" = "$2"
 pid=$(cat "$dir/supervisor")
 case $pid in ''|*[!0-9]*) exit 1;; esac
 if kill -0 "$pid" 2>/dev/null; then exit 1; fi
-rm -f -- "$dir/stamp.c" "$dir/stamp" "$dir/cal.wav" "$dir/supervisor" "$dir/owner"
+rm -f -- "$dir/stamp.c" "$dir/stamp" "$dir/cal.wav" "$dir/probe.bits" "$dir/supervisor" "$dir/owner"
 rmdir -- "$dir"
 """
 
@@ -572,6 +659,7 @@ class _Endpoint:
                 self.name,
                 self.nonce,
                 self.pair.source.decode(),
+                self.side,
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -615,6 +703,53 @@ class _Endpoint:
                 self.graph_log.write(json.dumps(graph, separators=(",", ":")) + "\n")
                 return graph
         raise ValueError("unstable " + self.side + " JACK graph")
+
+    def mixer_identity(self, graph):
+        presentation.graph_identity(graph, self.name)
+        supplied = self.transport.mixer_pid
+        # The private harness owns its launched process. On norns, read the
+        # actual active systemd unit. The unified image runs norns under its
+        # websocket wrapper, while the older image directly supervises crone.
+        script = """import hashlib, json, os, subprocess, sys
+from pathlib import Path
+def select():
+    if sys.argv[1]:
+        return int(sys.argv[1]), "private-child"
+    candidates = []
+    for unit, exe in (("norns-crone.service", "/build/crone/crone"),
+                      ("norns-main.service", "/build/norns/norns")):
+        result = subprocess.run(["systemctl", "show", "-p", "MainPID", "--value", unit],
+                                capture_output=True, text=True)
+        value = result.stdout.strip()
+        if result.returncode or not value.isdigit() or int(value) == 0:
+            continue
+        main = int(value)
+        path = Path("/proc") / value
+        children = (path/"task"/value/"children").read_text().split()
+        for pid in [main] + list(map(int, children)):
+            if os.path.realpath("/proc/%s/exe" % pid).endswith(exe):
+                candidates.append((pid, unit))
+    if len(candidates) != 1:
+        raise ValueError("could not identify one stock norns mixer service process")
+    return candidates[0]
+pid, source = select()
+p = Path('/proc') / str(pid)
+def identity():
+    return os.readlink(p/'exe'), int((p/'stat').read_text().rsplit(')', 1)[1].split()[19])
+exe, start = identity()
+with (p/'exe').open('rb') as file:
+    h = hashlib.sha256()
+    for buf in iter(lambda:file.read(1048576), b''):
+        h.update(buf)
+if select() != (pid, source) or identity() != (exe, start):
+    raise RuntimeError('crone service changed during readback')
+print(json.dumps(dict(executable=exe, start_ticks=start, sha256=h.hexdigest(), pid=pid, source=source,
+                      boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip())))
+"""
+        result = self.transport.run(["python3", "-c", script, str(supplied or "")], capture_output=True, text=True)
+        identity = json.loads(result.stdout)
+        require(graph["crone_pid"] in (0, identity["pid"]), "JACK and service identify different crone processes")
+        return identity
 
     def calibrate(self):
         ports = [self.name + ":cal", self.name + ":stamp"]
@@ -713,7 +848,7 @@ class TimingPair:
         self.host_port = self.endpoints["host"].name + ":stamp"
         self.device_port = self.endpoints["device"].name + ":stamp"
         self.record = {
-            "schema": 1,
+            "schema": 2,
             "capture_id": capture_id,
             "source_sha256": hashlib.sha256(self.source).hexdigest(),
             "probes": [],
@@ -754,8 +889,16 @@ class TimingPair:
                 ep.spawn()
             for ep in self.endpoints.values():
                 ep.ready()
+                if ep.side == "device":
+                    original = ep.record["original"] = ep.graph()
+                    presentation.physical_route(original["ports"], ep.name, attached=False)
+                    ep.record["mixer_before"] = ep.mixer_identity(original)
+                    require(ep.ask("P") == "0", "could not attach the stereo engine-input challenge")
                 ep.record["before"] = ep.graph()
-                _route(ep.record["before"]["ports"], ep.side)
+                if ep.side == "device":
+                    presentation.physical_route(ep.record["before"]["ports"], ep.name)
+                else:
+                    _route(ep.record["before"]["ports"], ep.side)
             self.thread = threading.Thread(target=self._probe_loop, daemon=True)
             self.thread.start()
             for ep in self.endpoints.values():
@@ -773,7 +916,7 @@ class TimingPair:
         source = path if path.exists() else path.with_name("owner.json")
         old = json.loads(source.read_text())
         require(
-            old["schema"] == 1 and not old["cleanup"].get("verified"), "not an outstanding timing receipt"
+            old["schema"] in (1, 2) and not old["cleanup"].get("verified"), "not an outstanding timing receipt"
         )
         for side, ep in self.endpoints.items():
             prior = old["endpoints"][side]
@@ -826,6 +969,13 @@ class TimingPair:
         if not self.finished:
             for ep in self.endpoints.values():
                 ep.record["after"] = ep.graph()
+                if ep.side == "device":
+                    ep.record["mixer_after"] = ep.mixer_identity(ep.record["after"])
+                    require(ep.ask("U") == "0", "could not disconnect the stereo engine-input challenge")
+                    restored = ep.record["released"] = ep.graph()
+                    require(presentation.physical_route(restored["ports"], ep.name, attached=False) ==
+                            presentation.physical_route(ep.record["original"]["ports"], ep.name, attached=False),
+                            "stock playback route changed during capture")
             self.stop.set()
             self.thread.join(timeout=5)
             require(not self.thread.is_alive(), "clock sampler did not stop")
