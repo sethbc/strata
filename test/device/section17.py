@@ -856,21 +856,29 @@ def restore(rig):
     if status != 0:
         rig.verdict("17.3", "FAILED", "device.sh restore refused: " + text[-300:], "17/restore.txt")
         return status
-    kept = rig.device.ssh("ls -d dust/data/strata-kept-* 2>/dev/null || true").split()
-    if not kept:
+    errors = {}
+    def read(label, action):
+        try:
+            return action()
+        except Exception as error:  # keep independent restore observations when one reader fails
+            errors[label] = str(error)
+            return None
+
+    kept = read("directory", lambda: rig.device.ssh("find dust/data -maxdepth 1 -name 'strata-kept-*' -print").splitlines())
+    if kept == []:
         rig.set_aside_window(None)
-    sums_restored = data_sums(rig)  # before Strata loads and writes its files
+    sums_restored = read("restored checksums", lambda: data_sums(rig))  # before Strata starts writing
     try:
         with open(os.path.join(rig.folder(SECTION), "data-sums-set-aside.json"), encoding="utf-8") as handle:
             set_aside = json.load(handle)
     except FileNotFoundError:
         set_aside = {}
-    rig.load_script()
+    read("reload", rig.load_script)
     time.sleep(8)
-    status_line = rig.status()
-    names = scene_names(rig)
+    status_line = read("status", rig.status) if "reload" not in errors else None
+    names = read("scenes", lambda: scene_names(rig))
     before = set_aside.get("before") or {}
-    out = {"restore": text, "kept_left": kept, "status": status_line, "names": names, "tour_names": tour_names,
+    out = {"restore": text, "read_errors": errors, "kept_left": kept, "status": status_line, "names": names, "tour_names": tour_names,
            "sums_set_aside": set_aside.get("kept"), "sums_restored": sums_restored,
            "changed_by_the_set_aside_unload": sorted(k for k in set(before) | set(set_aside.get("kept") or {})
                                                       if before.get(k) != (set_aside.get("kept") or {}).get(k))}

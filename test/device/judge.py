@@ -423,17 +423,19 @@ def restore(out):
         changed = sorted(k for k in set(before) | set(after or {}) if before.get(k) != (after or {}).get(k))
         if changed:
             problems.append("files differ from before set-aside: %s" % ", ".join(changed[:10]))
-    if out.get("kept_left"):
+    kept = out.get("kept_left")
+    if isinstance(kept, list) and kept:
         problems.append("kept folders left: %s" % out["kept_left"])
     first_run = (out.get("status") or {}).get("first_run")
     if first_run is not None and first_run != "none":
         problems.append("Strata ran a first run after the restore (%s)" % first_run)
-    what = ("restore accepted the folder and removed it (%s left); the data folder's %d files have the checksums they "
-            "had before set-aside%s; Strata then started with no first run (%s)" % (
-                "none" if not out.get("kept_left") else out["kept_left"], len(before or {}),
-                "" if not changed else " but for %d" % len(changed), (out.get("status") or {}).get("first_run")))
+    what = "kept folders: %s; files before set-aside: %d; changed: %s; first run: %s" % (
+        ("none" if not kept else kept) if isinstance(kept, list) else "unread", len(before or {}),
+        changed if before and after is not None else "unread", first_run)
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
+    if not isinstance(kept, list):
+        return NOT_YET, "kept folder directory not read (rerun `step restore`); " + what
     if not before:
         return NOT_YET, ("no checksums of the data folder from before set-aside, so nothing compared (rerun "
                          "`step first_run`, which takes them, then `step restore`). " + what)

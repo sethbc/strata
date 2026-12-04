@@ -2077,6 +2077,25 @@ class Judges(unittest.TestCase):
         sets["cuts"]["still"][1]["silent"] = True
         self.assertEqual(judge.each_set(tiers)["17.4"][0], judge.FAILED)
 
+    def test_factory_restore_directory_observation(self):
+        original = {"status":{"first_run":"none"}, "sums_set_aside":{"a":"x"}, "sums_restored":{"a":"x"}}
+        import rig, norns
+        from unittest.mock import Mock, patch
+        with tempfile.TemporaryDirectory() as folder:
+            batch = rig.Rig("unused.invalid", folder)
+            batch.device = Mock()
+            batch.device.ssh.side_effect = norns.RigError("directory unavailable")
+            batch.save_json("17","data-sums-set-aside",{"kept":{"a":"x"}})
+            with patch.object(batch,"device_sh",return_value=(0,"restored")), patch.object(batch,"load_script"), \
+                    patch.object(batch,"status",return_value={"first_run":"none"}), patch.object(section17,"scene_names",return_value=[]), \
+                    patch.object(section17.time,"sleep"), patch.object(section17,"data_sums",return_value={"a":"changed"}):
+                section17.restore(batch)
+            self.assertIsNone(batch.read_json("17/restore.json",{})["kept_left"])
+            self.assertEqual(batch.read_json("verdicts.json",{})["17.3"]["verdict"],judge.FAILED)
+        for kept in ({}, {"kept_left":None}):
+            self.assertEqual(judge.restore(dict(original, **kept))[0], judge.NOT_YET)
+            self.assertEqual(judge.restore(dict(original, sums_restored={}, **kept))[0], judge.FAILED)
+
     def test_socket_reading_requires_an_unambiguous_kernel_row_per_port(self):
         from unittest.mock import Mock
         batch = Mock()
