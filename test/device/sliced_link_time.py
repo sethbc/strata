@@ -26,6 +26,7 @@ from rig import new_evidence
 
 
 _PACKET = struct.Struct("<16s6I2Q")
+_FRAME_MODULUS = 1 << 32  # jack_nframes_t on the wire
 LIMIT_US = 10000
 SOURCES = {"host": ["LinkHut:out_1"], "device": ["SuperCollider:out_1", "SuperCollider:out_2"]}
 SOURCE = Path(__file__).with_name("sliced_link_stamp.c")
@@ -91,7 +92,8 @@ class StampTrack:
             else:
                 require(self.period == period and self.xruns == xruns, "block size change or in-capture xrun")
                 require(
-                    frame == previous_frame + period and seq == previous_seq + 1, "discontinuous JACK frames"
+                    frame == (previous_frame + period) % _FRAME_MODULUS and seq == previous_seq + 1,
+                    "discontinuous JACK frames",
                 )
                 require(
                     now > self.times[-1] and abs(now - self.next_times[-1]) < 0.1 * expected,
@@ -223,7 +225,9 @@ def _calibration(receipt, nonce, rate):
     require(len(data) == 2 * rate, "truncated calibration WAV")
     pulse = list(data[::2])
     track = StampTrack([v / 32768 for v in data[1::2]], nonce, rate)
-    start = track.first + receipt["pulse_frame"] - track.start_frame
+    pulse_frame = receipt["pulse_frame"]
+    require(type(pulse_frame) is int and 0 <= pulse_frame < _FRAME_MODULUS, "invalid JACK pulse frame")
+    start = track.first + (pulse_frame - track.start_frame) % _FRAME_MODULUS
     require(track.first <= start and start + 16 <= track.last, "pulse outside calibration window")
     reference = [16384 if b & 1 else -16384 for b in bytes.fromhex(nonce)]
     for offset in (-1, 0, 1):
