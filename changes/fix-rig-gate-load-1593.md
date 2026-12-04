@@ -3,3 +3,4 @@
 - The gate rig verifies all seven voices at each prescribed reading, including in archived captures (#1594).
 - The gate rig verifies the requested factory loads and source-switch workloads (#1596).
 - Preserve a late voice repair witnessed after the gate deadline and require a complete match before it (#1595).
+- Report recall arrival phase and identify the uncertainty of a whole-step delay (#1597).
