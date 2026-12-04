@@ -109,7 +109,7 @@ Every name in `sections.STEPS` (a test holds this table to it). Arguments are po
 | `load_steps_proof` | | #1408: the load-steps probe shown failing: a read with no decode and a read after a decoded file is deleted read `failed`, a whole decode and read `done`. |
 | `judge_load_steps` | | Offline: #1388's table over every `1388/load-steps-*.json` (a table, no verdict). |
 | `load_gaps` | `[trials=3] [limit=0]` | #1388 and #1404 after the fix: each load's xruns and sclang's largest gap, on the running tier and slot length (`step tier high 60`, `high 300` first; `step tier standard 16` and limit 600 for the CM3 proxy's figure). |
-| `judge_load_gaps` | | Offline: #1388 and #1404 from all `1388/load-gaps-*.json`. Only standard-tier 16 s runs observed at 600 MHz supply the CM3 proxy. Each slot length gets a zero-event upper bound only when its judged loads had zero events. |
+| `judge_load_gaps` | | Offline: #1388 and #1404 from all `1388/load-gaps-*.json`. The four Pi 4 scaling caps must match their hardware maxima for full speed, or each read 600 MHz on standard-tier 16 s slots for the proxy. Historical flags keep their measured counts and excess xruns. Each slot length gets a zero-event upper bound only when its judged loads had zero events. |
 | `socket_buffers` | | #1391: the kernel's socket limits and sclang's receive buffer. |
 | `reloads` | `[count=50]` | #1386, #1387 and #1384 over that many script reloads. |
 | `judge_reloads` | | Offline: #1386, #1387 and #1384 again from `L10/reloads.json`. |

@@ -4013,6 +4013,8 @@ class Technique6(unittest.TestCase):
         gaps = ((0.090, 0.095, 0.085) * enough)[:len(xruns)] if gaps is None else gaps
         shams = (0,) * enough if shams is None else shams
         out = {"slot_seconds": seconds, "tier": "standard" if limited else "high", "commit": commit,
+               "model": "Raspberry Pi 4 Model B", "hardware_max_khz": [1500000] * 4,
+               "core_limits_khz": [600000 if limited else 1500000] * 4,
                "cpu_limited": limited, "proof": {"stall_s": 0.5, "gap_s": proof},
                "quiet": {"seconds": 20, "xruns": 0, "gap_s": 0.008}, "decodes_s": list(decodes),
                "trials": [{"load_s": 2.0, "xruns": x, "gap_s": g} for x, g in zip(xruns, gaps)],
@@ -4110,6 +4112,45 @@ class Technique6(unittest.TestCase):
                 verdict, text = judge.load_xruns_1388(full + [wrong, self.proxy()])
                 self.assertEqual(verdict, judge.PASSED, text)
                 self.assertIn("119 xruns at 3 loads", text)
+
+    def test_load_cpu_measurement_requires_all_pi4_cores_at_the_reported_clock(self):
+        from unittest.mock import Mock
+        full = [self.load_gaps(16), self.load_gaps(60)]
+        for limits, qualifies in (([600000] * 4, True), ([600000], False), ([300000] * 4, False),
+                                  ([600000] * 3 + [1500000], False), ([], False)):
+            device = Mock()
+            device.ssh.side_effect = ["Raspberry Pi 4 Model B Rev 1.4",
+                                      "\n".join("performance %d" % cap for cap in limits),
+                                      "1500000\n" * 4 + "--modules--\n"]
+            readings = section1388.load_cpu_readings(Mock(device=device))
+            with self.subTest(limits=limits):
+                self.assertEqual(readings["core_limits_khz"], limits)
+                sample = dict(self.proxy(), **readings)
+                self.assertEqual(judge.load_xruns_1388(full + [sample])[0],
+                                 judge.PASSED if qualifies else judge.NOT_YET)
+                if not limits:
+                    sample.update(cpu_limited=False, tier="high")
+                    self.assertEqual(judge.load_xruns_1388(full + [self.proxy(), sample])[0], judge.PASSED)
+        wrong_model = dict(self.proxy(), model="Raspberry Pi 3")
+        self.assertEqual(judge.load_xruns_1388(full + [wrong_model])[0], judge.NOT_YET)
+
+    def test_legacy_clock_flag_keeps_readings_without_proving_a_hardware_condition(self):
+        full = [self.load_gaps(16), self.load_gaps(60)]
+        old_proxy = self.proxy()
+        old_full = self.load_gaps(16)
+        for run in (old_full, old_proxy):
+            for key in ("core_limits_khz", "hardware_max_khz", "model"):
+                run.pop(key, None)
+        self.assertEqual(judge.load_xruns_1388(full + [old_proxy])[0], judge.NOT_YET)
+        self.assertEqual(judge.load_xruns_1388([old_full, full[1], self.proxy()])[0], judge.NOT_YET)
+        old_full["trials"][0]["xruns"] = 3
+        verdict, text = judge.load_xruns_1388([old_full, full[1], self.proxy()])
+        self.assertEqual(verdict, judge.FAILED, text)
+        self.assertIn("3 xruns", text)
+
+    def test_load_rule_changes_have_proofs_in_the_parsed_log(self):
+        for issue in ("#1580", "#1581"):
+            self.assertTrue(any(issue in row["reason"] and row["proof"] for row in read_rule_log()), issue)
 
     def test_1388_without_the_cm3_proxy_s_figure_is_not_yet_and_says_so(self):
         verdict, what = judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60)])

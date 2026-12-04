@@ -15,6 +15,7 @@ import judge
 import norns
 import section3
 import section7
+import startup
 
 SECTION = "1388"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -182,6 +183,18 @@ def long_300(rig):
     return norns.home() + "/%s/%s" % (RIG_AUDIO, LONG_300)
 
 
+def load_cpu_readings(rig):
+    readings = {}
+    try:
+        readings["model"] = section7.board_model(rig)
+        readings["core_limits_khz"] = [cap for _, cap in startup.parse_cpus(rig.device.ssh(startup.CPU_LISTING))]
+        readings["hardware_max_khz"] = startup.parse_boot(rig.device.ssh(startup.BOOT_LISTING))["cpuinfo_max"]
+    except (norns.RigError, ValueError) as error:
+        readings["cpu_read_error"] = str(error)
+    readings.setdefault("core_limits_khz", [])
+    return readings
+
+
 def load_gaps(rig, trials="3", limit="0"):
     """#1388 and #1404 after the fix, on the running tier and slot length:
     seven voices playing, buffer 8 empty, `trials` loads of a 300 s file
@@ -198,10 +211,12 @@ def load_gaps(rig, trials="3", limit="0"):
     path = long_300(rig)
     status = rig.status()
     run = rig.this_run()
+    cpu = load_cpu_readings(rig)
+    mode = judge.load_cpu_mode(cpu)
     name = "load-gaps-%s-%ss-%s%s" % (status.get("tier"), status.get("slot_seconds"), "600mhz-" if limited else "",
                                       (run.get("commit") or "unknown")[:8])
-    out = {"tier": status.get("tier"), "slot_seconds": int(status.get("slot_seconds")), "commit": run.get("commit"),
-           "cpu_limited": section7.cpus_limited(rig), "trials": [], "shams": []}
+    out = dict(cpu, tier=status.get("tier"), slot_seconds=int(status.get("slot_seconds")), commit=run.get("commit"),
+               cpu_limited={"600 MHz": True, "full": False}.get(mode), trials=[], shams=[])
     rig.listen(SECTION)
     rig.device.sc(SC_TICK_ON, wait=3, until="rig-tick on")
     try:
