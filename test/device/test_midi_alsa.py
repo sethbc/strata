@@ -34,7 +34,7 @@ class FakeSequencer:
         self.sink = "130:1"
 
     def inspect(self):
-        return {"target": "128:0", "caps": midi.DUPLEX_CAPS, "pid": 42, "exe": "/home/we/norns/build/norns/norns",
+        return {"target": "128:0", "caps": midi.DUPLEX_CAPS, "pid": 42, "exe": "/home/musician/norns/build/norns/norns",
                 "client_name": "Virtual RawMIDI", "port_name": "Virtual RawMIDI",
                 "subscriptions": sorted(self.links)}
 
@@ -84,7 +84,7 @@ class Transport(unittest.TestCase):
     def test_replay_uses_recorded_device_home_and_rejects_legacy_or_wrapper_process(self):
         row = {"target": "128:0", "pid": 31, "client_name": "Virtual RawMIDI",
                "port_name": "Virtual RawMIDI", "caps": midi.DUPLEX_CAPS}
-        for home in ("/home/pi", "/home/we"):
+        for home in ("/home/pi", "/home/musician"):
             exe = home + "/norns/build/norns/norns"
             self.assertEqual(midi.choose_target([row], lambda _: exe, norns_home=home)["exe"], exe)
             for wrong in ("matron/matron", "ws-wrapper/ws-wrapper", "other/norns"):

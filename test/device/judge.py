@@ -3551,3 +3551,9 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
     if problems or pending:
         return (FAILED if problems else NOT_YET), "; ".join(problems + pending + texts + [proof_text] + told)
     return PASSED, "; ".join(texts + [proof_text] + told)
+
+
+def virtual_midi(evidence):
+    """Technique 4, judged only from its captured MIDI, hit receipts and restoration readbacks."""
+    import technique4
+    return technique4.evaluate(evidence)

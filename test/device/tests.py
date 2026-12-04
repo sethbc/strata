@@ -42,6 +42,8 @@ import section7  # noqa: E402
 import section8  # noqa: E402
 import sections  # noqa: E402
 import startup  # noqa: E402
+from test_midi_alsa import Transport  # noqa: E402
+from test_technique4 import Evidence, Provenance, Recovery, WheelReceipts  # noqa: E402
 import trace1391  # noqa: E402
 import wavmeasure as wm  # noqa: E402
 
@@ -1380,7 +1382,7 @@ class Bookkeeping(unittest.TestCase):
 
     def test_the_judge_steps_read_only_saved_evidence_and_never_reach_the_device(self):
         import rig as rigmod
-        self.assertEqual(sections.OFFLINE, {"judge_each_set", "judge_reloads", "judge_backups", "judge_load_steps",
+        self.assertEqual(sections.OFFLINE, {"judge_proof4", "judge_each_set", "judge_reloads", "judge_backups", "judge_load_steps",
                                             "rejudge_soak", "judge_load_gaps"})
         self.assertTrue(sections.OFFLINE <= set(sections.STEPS))
         with open(os.path.join(HERE, "rig.sh"), encoding="utf-8") as handle:
