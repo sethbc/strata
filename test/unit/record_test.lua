@@ -1332,6 +1332,53 @@ test("an armed receipt revives its lost take until stop, crossing or supersessio
   end
 end)
 
+test("revived armed replacements preserve their prior audio, rollback and sample binding", function()
+  for _, mode in ipairs({"failure_before_length", "failure_before_arm", "failure_after_arm"}) do
+    local c = load_strata({paced_engine = true})
+    finish_startup(c); c.clock.run_for(1)
+    local S, slot = local_value("S"), 2
+    local b = S.buffers[slot]
+    h.show_page("BUFFER"); enc(2, 1)
+    h.tap(3)
+    local prior = b.records_sent
+    local function report(number, phase) c.polls.fire("recordState", record_state_value(number, phase, slot)) end
+    local function fail_previous() c.polls.fire("takeWriteFailed", -(prior * 8 + slot - 1)) end
+    report(prior, 1); slot_report(c, slot, 3); report(prior, 2)
+    local gain = S.lib.samples.gain(slot)
+    c.clock.run_for(1); c.engine_answers_checks = false
+    params:set("record_threshold", 2)
+    if mode ~= "threshold_zero" then params:set("record_sync", 3) end
+    h.tap(3)
+    local current = b.records_sent
+    c.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+    answer_buffers_differ(c, S)
+    if mode == "failure_before_length" then fail_previous() end
+    if mode ~= "arm_first" then slot_report(c, slot, 3) end
+    if mode == "failure_before_arm" then fail_previous() end
+    report(current, 0)
+    assert_equal(table.concat(h.check_invariants(), "; "), "")
+    assert_equal(S.lib.record.state(slot).number, current)
+    assert_equal(S.lib.record.clock_role(slot), nil)
+    assert_equal(b.seconds, 3)
+    assert_equal(S.lib.samples.gain(slot), gain)
+    assert_true(S.lib.samples.is_bound(slot))
+    if mode == "failure_after_arm" then fail_previous() end
+    if mode == "threshold_zero" then
+      slot_report(c, slot, 0)
+      assert_true(not S.lib.samples.is_bound(slot), "the engine prepared the slot")
+    else
+      c.clear_engine_calls(); h.tap(3); c.clock.run_for(0.05)
+      assert_equal(#c.calls_named("stopRecord"), 1)
+      assert_equal(#c.calls_named("recordBufferRequest"), 0)
+      report(current, 3); slot_report(c, slot, 3)
+      assert_equal(b.take_number, prior)
+      assert_equal(b.take_unsaved, mode ~= "arm_first")
+      assert_equal(b.path, mode == "arm_first" and scratch_take_path(slot) or nil)
+      assert_equal(S.lib.record.clock_role(slot), nil)
+    end
+  end
+end)
+
 test("a take whose recordBuffer was lost settles as lost and stays so (#1414)", function()
   local context, S = take_in_the_gap()
   local buffers = S.buffers
