@@ -3908,6 +3908,70 @@ def reverb_standard(out):
 LOOP_INSIDE, LOOP_ONSETS = 0.95, 20  # the share of grains that must begin on the region's tone, of at least this many
 
 
+def loop_count(value):
+    return type(value) is int and value >= 0 and late_number(value)
+
+
+def loop_grains(row):
+    """Read a quarter or count pair, checking any redundant frequency or fraction evidence."""
+    if not isinstance(row, dict) or not loop_count(row.get("onsets")):
+        return None
+    count = row["onsets"]
+    inside, outside = row.get("inside"), row.get("outside")
+    if "inside" in row and (not late_number(inside) or not 0 <= inside <= 1):
+        return None
+    if "outside" in row and (not loop_count(outside) or outside > count):
+        return None
+    if "tones" in row:
+        tones = row["tones"]
+        if (not isinstance(tones, dict) or not tones.keys() <= {"300", "600", "1200", "2400", "other"}
+                or not all(loop_count(n) for n in tones.values())):
+            return None
+        tagged = sum(tones.values())
+        if tagged > count:
+            return None
+        if tagged < count and ("600" not in tones or (inside is None and outside is None)):
+            return None  # a partial histogram alone does not identify the missing bins
+        escaped = count - tones.get("600", 0)
+        if outside is not None and outside != escaped:
+            return None
+        outside = escaped
+    if outside is not None:
+        fraction = (count - outside) / max(1, count)
+        if inside is not None and inside not in (fraction, round(fraction, 2), round(fraction, 3)):
+            return None  # saved summaries include both two- and three-place shares
+        inside = fraction  # the measured bins resolve a threshold hidden by summary rounding
+    return count, inside, outside
+
+
+def loop_outside(row):
+    measured = loop_grains(row)
+    if measured is not None and measured[2] is not None:
+        return measured[0], measured[2]
+    return None
+
+
+def loop_escape_counts(escape):
+    if not isinstance(escape, dict):
+        return None
+    if "takes" not in escape and "expected_takes" not in escape:
+        return loop_outside(escape)
+    takes = escape.get("takes")
+    if not isinstance(takes, list) or not takes:
+        return None
+    expected = escape.get("expected_takes", len(takes))  # old completed series have no declared length
+    if not loop_count(expected) or len(takes) != expected:
+        return None
+    count = outside = 0
+    for take in takes:
+        measured = loop_outside(take)
+        if measured is None:
+            return None
+        count += measured[0]
+        outside += measured[1]
+    return count, outside
+
+
 @with_restore_status
 def loop_region(out):
     """4.2: a buffer of four tones (a quarter each), the loop on the
@@ -3918,54 +3982,68 @@ def loop_region(out):
     reversed one past its start), as designed (docs/design/3.2-design.md:
     "A grain starts inside the loop. It may play past the loop's end"):
     told, not judged."""
+    if not isinstance(out, dict):
+        return NOT_YET, "loop-region measurements unread"
     problems, parts, pending = [], [], []
-    for name in ("forward", "reverse"):
-        result = out.get(name) or {}
-        if result.get("onsets", 0) < LOOP_ONSETS or result.get("inside") is None:
-            pending.append("%s quarter: need %d separate grains" % (name, LOOP_ONSETS))
+    for name in ("forward", "reverse", "proof"):
+        measured = loop_grains(out.get(name))
+        if measured is None or measured[0] < LOOP_ONSETS or measured[1] is None:
+            pending.append("%s quarter: need %d separate grains and their inside fraction" % (name, LOOP_ONSETS))
             continue
-        parts.append("%s: %d %% of %d grains began on the region's tone" % (name, round(result["inside"] * 100),
-                                                                             result["onsets"]))
-        if result["inside"] < LOOP_INSIDE:
-            problems.append("%s grains began outside the region" % name)
-    proof = out.get("proof") or {}
-    if proof.get("onsets", 0) < LOOP_ONSETS or proof.get("inside") is None:
-        pending.append("the extended quarter proof needs %d separate grains" % LOOP_ONSETS)
-    else:
-        parts.append("a region reaching into the next quarter: %d %% on the region's tone" % round(proof["inside"] * 100))
-        if proof["inside"] >= LOOP_INSIDE:
-            problems.append("the measure is blind: grains of a region past the quarter all read as inside")
-    spill = out.get("spill") or {}
-    if spill:
-        parts.append("0.5 s grains play on past the region's end as designed (%s)" % "; ".join(
-            "%s: %s" % (name, ", ".join("%s Hz %.1f dB" % kv for kv in sorted(levels.items())))
-            for name, levels in sorted(spill.items())))
+        onsets, inside, _ = measured
+        if name == "proof":
+            parts.append("a region reaching into the next quarter: %d %% on the region's tone" % round(inside * 100))
+            if inside >= LOOP_INSIDE:
+                problems.append("the measure is blind: grains of a region past the quarter all read as inside")
+        else:
+            parts.append("%s: %d %% of %d grains began on the region's tone" % (name, round(inside * 100), onsets))
+            if inside < LOOP_INSIDE:
+                problems.append("%s grains began outside the region" % name)
+
+    spill = out.get("spill")
+    if isinstance(spill, dict):
+        for name in ("forward", "reverse"):
+            levels = spill.get(name)
+            if isinstance(levels, dict):
+                bands = sorted((hz, db) for hz, db in levels.items() if isinstance(hz, str) and late_number(db))
+                if bands:
+                    parts.append("0.5 s grains play on past the region's end as designed (%s: %s)" %
+                                 (name, ", ".join("%s Hz %.1f dB" % pair for pair in bands)))
+
     if out.get("short") is None or out.get("escape") is None:
         pending.append("not calibrated: need a short region and a few-percent escape proof")
-    short, escape = out.get("short") or {}, out.get("escape") or {}
+    short = out.get("short")
+    short = short if isinstance(short, dict) else {}
     outside = 0
     for name in ("forward", "reverse"):
-        result = short.get(name) or {}
-        onsets, escaped = result.get("onsets"), result.get("outside")
-        if onsets is None or escaped is None or onsets < SHORT_MIN_ONSETS:
-            pending.append("short %s: need %d measured grains (read %s)" % (name, SHORT_MIN_ONSETS, onsets))
-        if escaped is not None and onsets is not None:
+        observed = loop_outside(short.get(name))
+        if observed is None or observed[0] < SHORT_MIN_ONSETS:
+            pending.append("short %s: need %d measured grains" % (name, SHORT_MIN_ONSETS))
+        if observed is not None:
+            onsets, escaped = observed
             outside += escaped
             parts.append("short %s: %d of %d grains began outside" % (name, escaped, onsets))
-    if max(outside, short.get("outside", 0)) > SHORT_OUTSIDE:
+    if "forward" not in short and "reverse" not in short:
+        # Aggregate-only archives can establish an escape, but cannot prove both directions clean.
+        historical = loop_outside(short)
+        if historical is not None:
+            outside = historical[1]
+    if outside > SHORT_OUTSIDE:
         problems.append("grains of the short region began outside it")
-    if "expected_takes" in escape and len(escape.get("takes", [])) != escape["expected_takes"]:
-        pending.append("the escape proof needs all %d takes" % escape["expected_takes"])
-    elif escape.get("onsets", 0) < SHORT_MIN_ONSETS or escape.get("outside") is None:
-        pending.append("the escape proof needs %d measured grains" % SHORT_MIN_ONSETS)
+
+    escape = out.get("escape")
+    measured = loop_escape_counts(escape)
+    over = escape.get("over", 0.04) if isinstance(escape, dict) else None
+    if measured is None or measured[0] < SHORT_MIN_ONSETS or not late_number(over) or not 0 < over < 1:
+        pending.append("the complete escape proof needs %d measured grains" % SHORT_MIN_ONSETS)
     else:
-        parts.append("a region %d %% too long: %d of %d grains began outside" % (
-            round(100 * escape.get("over", 0.04)), escape["outside"], escape["onsets"]))
-        if escape["outside"] <= SHORT_OUTSIDE:
+        onsets, outside = measured
+        parts.append("a region %d %% too long: %d of %d grains began outside" % (round(100 * over), outside, onsets))
+        if outside <= SHORT_OUTSIDE:
             problems.append("the measure is blind: a region a few percent too long read as inside")
     what = "; ".join(parts)
     if problems:
-        return FAILED, "; ".join(problems) + ". " + what
+        return FAILED, "; ".join(problems) + ". " + "; ".join(parts + pending)
     if pending:
         return NOT_YET, "; ".join(pending + parts)
     return PASSED, what
