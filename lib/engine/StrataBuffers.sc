@@ -853,7 +853,17 @@
     // the checked load: bufferStateLoad names one before it while it is
     // checked, the newest after
     rejectLoad { arg index, load, reason, canceled = false;
-        var recording = this.slotRecording(index) and: { this.takeEnding(index).not };
+        var state = areaState[\record], number = state[\recordCounts][index];
+        if (this.takeMayHaveEnded(index)) {
+            this.areaCall(\resolveTakeEnd, index, state[\takes][index], {
+                this.areaCall(\finishRejectedLoad, index, load, reason, canceled,
+                    (state[\recordCounts][index] == number) and: { bufferLoads[index] == load });
+            });
+        } { this.finishRejectedLoad(index, load, reason, canceled) };
+    }
+
+    finishRejectedLoad { arg index, load, reason, canceled, current = true;
+        var recording = current and: { this.slotRecording(index) } and: { this.takeEnding(index).not };
         postln("strata: " ++ reason ++ "; buffer " ++ (index + 1)
             ++ (if (recording or: { canceled }) { " recording canceled" } { " unchanged" }));
         if (recording) { this.cancelSlotRecording(index) };
