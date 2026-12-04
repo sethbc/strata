@@ -1042,6 +1042,35 @@ test("a kept dub of an empty slot binds its final length in either receipt order
   end
 end)
 
+test("an ended dub after its duration timeout protects its audio until the final length (#1695)", function()
+  for _, length_first in ipairs({false, true}) do
+    local c = load_strata(); finish_startup(c)
+    local S = local_value("S")
+    local b = S.buffers[1]
+    params:set("record_feedback", 50); params:set("record_threshold", 2); params:set("record_duration", 2)
+    record_buffer(1)
+    local number = b.records_sent
+    c.polls.fire("recordState", record_state_value(number, 1, 1))
+    c.clock.run_for(2 + S.lib.buffers.BUFFER_SETTLE.fallback_seconds + 0.1)
+    assert_true(S.lib.buffers.is_free(1), "the fallback alone cannot establish captured audio")
+    if length_first then slot_report(c, 1, 2) end
+    c.polls.fire("recordState", record_state_value(number, 2, 1))
+    c.polls.fire("takeWriteFailed", -number * S.constants.NUM_BUFFERS)
+    local dir = c.audio_dir .. "keep-dub/"
+    util.make_dir(dir); assert(io.open(dir .. "one.wav", "wb")):close()
+    S.lib.files.note_chosen(dir .. "one.wav")
+    S.buffer_page.slot = 1; c.clear_engine_calls()
+    S.lib.files.fill_empty(); c.clock.run_for(0.1)
+    assert_equal(c.calls_named("loadBuffer")[1].args[1], 1, "fill uses the next empty slot")
+    if not length_first then slot_report(c, 1, 2) end
+    assert_true(b.loaded and b.take_unsaved and S.lib.samples.is_bound(1))
+    assert_equal(b.path, nil); assert_equal(b.take_number, number)
+    assert_true(S.lib.samples.set(1, "tempo", 111))
+    c.polls.fire("recordState", record_state_value(number, 2, 1))
+    assert_equal(S.lib.samples.tempo(1), 111)
+  end
+end)
+
 test("a late playable length respects cancellation, clear, load and a newer recording (#1690)", function()
   for _, action in ipairs({"cancel", "clear", "load", "record"}) do
     local c = load_strata(); finish_startup(c)
