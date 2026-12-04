@@ -87,6 +87,4 @@ separate internal measurement. The reference trial follows norns through
 90, 120 and 160 BPM and records one minute of the workstation metronome at each
 tempo. Each run writes a new `link/<capture>/capture.json` and its WAVs with
 the current device build, hardware identity and hash of the workstation binary.
-Both measurements supplement the existing device verdicts. Section 12.2
-also needs the simultaneous sliced Strata output, the repitch case at 90 BPM
-and an assessment of missing or doubled slices and pitch.
+The separate `step link_clock sliced` records the simultaneous Strata output, the external metronome and the 90 BPM Repitch control for section 12.2. Its qualification and replay procedure are in [Sliced Link recording](sliced-link.md).

@@ -50,6 +50,13 @@ from test_gate_interop import GateInterop  # noqa: E402
 from test_legacy_recurrences import LegacyRecurrences  # noqa: E402
 from test_link_entry import LinkEntry  # noqa: E402
 from test_midi_alsa import Transport  # noqa: E402
+from test_sliced_clock_owner import SlicedClockOwner  # noqa: E402
+from test_sliced_audio import SlicedAudio  # noqa: E402
+from test_sliced_link import SlicedLink  # noqa: E402
+from test_sliced_link_fixture import SlicedLinkFixture, SlicedLinkEvidence  # noqa: E402
+from test_sliced_link_render import TraceReceipts, SlicedRender  # noqa: E402
+from test_sliced_link_time import TimeMath, TimelineControls, PrivateGraphs  # noqa: E402
+from test_sliced_recorders import SlicedRecorders  # noqa: E402
 from test_technique4 import Evidence, Provenance, Recovery, WheelReceipts  # noqa: E402
 import trace1391  # noqa: E402
 import wavmeasure as wm  # noqa: E402

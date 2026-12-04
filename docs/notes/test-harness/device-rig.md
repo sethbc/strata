@@ -81,7 +81,7 @@ Every name in `sections.STEPS` (a test holds this table to it). Arguments are po
 | Step | Arguments | What it checks |
 |------|-----------|----------------|
 | `proof` | `[commit] [drafts]` | Each technique shown failing on purpose (`rig.sh proof` runs it). |
-| `link_clock` | `[peer/record/reference]` | Workstation JACK LinkHut and norns Link clock. Bidirectional join proof, 8.3 beat/bar takes or the 12.2 external metronome. See [Link setup](link-peer.md). |
+| `link_clock` | `[peer/record/reference/sliced]` | Workstation JACK LinkHut and norns Link clock. Bidirectional join proof, 8.3 beat/bar takes or paired 12.2 sliced playback. See [Link setup](link-peer.md) and [sliced capture](sliced-link.md). |
 | `record_timing` | `[all/sync/drums]` | 8.3 internal beat and bar marker timing, 8.5 input threshold attacks. Use an empty slot 8. |
 | `proof4` | | Prove the built-in virtual MIDI input and output, restore their routes, then compare zero, one and seven wheels against the same marked steps. |
 | `judge_proof4` | | Offline: recompute the proof and timing from the raw MIDI, sclang and put-back records. |
