@@ -141,7 +141,7 @@ def finish_channels(rig, handle):
         rate, channels = wavmeasure.read_wav(path)
         return rate, channels, summary
     finally:
-        if not os.environ.get("RIG_KEEP_WAVS"):
+        if not handle.get("keep_raw") and not os.environ.get("RIG_KEEP_WAVS"):
             os.remove(path)
 
 
@@ -1465,48 +1465,67 @@ def run_toggle_sequence(rig, out, capture):
 
 
 def toggle_tail_take(rig, out, capture, leg, wav, seconds):
+    try:
+        completed = _toggle_tail_take(rig, out, capture, leg, wav, seconds)
+    except BaseException as error:
+        capture["error"] = str(error) or type(error).__name__
+        try:
+            rig.save_json(SECTION, wav + "-" + capture["id"] + "-fault", capture)
+        except BaseException as secondary:
+            print("Could not publish transition recorder fault:", secondary, file=sys.stderr)
+        raise
+    if completed is None:
+        rig.save_json(SECTION, wav + "-" + capture["id"] + "-fault", capture)
+    return completed
+
+
+def _toggle_tail_take(rig, out, capture, leg, wav, seconds):
     play(rig, 1)
     time.sleep(3)
     capture["before"] = toggle_readbacks(rig, dict(TOGGLE_SETTINGS, playing=1))
     capture["drive_before"] = toggle_drive(rig)
-    handle = None
-    try:
-        with toggle_frames.observe(rig, capture) as port:
-            started = time.monotonic()
-            if port:
-                import rig as rig_driver
-                handle = rig.record_start(seconds, wav, ports=[*rig_driver.ENGINE_OUT, port])
-            else:
-                handle = rig.record_start(seconds, wav)
-            try:
-                if leg == "released":
-                    time.sleep(3)
-                    run_toggle_sequence(rig, out, capture)
-                else:
-                    time.sleep(4)
-                    before = time.monotonic()
-                    stop(rig)
-                    capture["applied"] = toggle_readbacks(rig, {"stopped": 1, "frozen": 0})
-                    capture["action_s"] = [before, time.monotonic()]
-            finally:
-                capture["returncode"] = handle["process"].wait(timeout=seconds + 60)
-                capture["recorder_s"] = [started, time.monotonic()]
-    finally:
-        if handle is not None:
-            capture["after"] = toggle_readbacks(rig, dict(TOGGLE_SETTINGS, stopped=1))
-            capture["drive_after"] = toggle_drive(rig)
-            rate, channels, summary = finish_toggle_channels(rig, handle) if port else finish_channels(rig, handle)
-            if port:
-                capture["frame_clock"]["marker"] = (toggle_frames.marker_blocks(channels[2],capture["id"])
-                                                     if len(channels) == 3 else None)
-            music = channels[:2]
-            capture["rate"] = rate
-            capture["frames"] = len(music[0]) if len(music) == 2 and len(music[0]) == len(music[1]) else None
-            out[leg + "_channels"] = [dict(row, capture=capture["id"], channel=i)
-                                      for i, row in enumerate(stereo_tails(music, rate))]
+    with toggle_frames.observe(rig, capture) as port:
+        started = time.monotonic()
+        if port:
+            import rig as rig_driver
+            handle = rig.record_start(seconds, wav, ports=[*rig_driver.ENGINE_OUT, port], raw_capture=capture)
+        else:
+            handle = rig.record_start(seconds, wav, raw_capture=capture)
+        try:
             if leg == "released":
-                out["clicks"] = section4.clicks_of(summary)
-    if port and toggle_frames.recorded_origin(capture) is not None:
+                time.sleep(3)
+                run_toggle_sequence(rig, out, capture)
+            else:
+                time.sleep(4)
+                before = time.monotonic()
+                stop(rig)
+                capture["applied"] = toggle_readbacks(rig, {"stopped": 1, "frozen": 0})
+                capture["action_s"] = [before, time.monotonic()]
+        except BaseException:
+            # Wait for the finite writer, retaining the original action failure.
+            try:
+                capture["returncode"] = handle["process"].wait(timeout=seconds + 60)
+            except BaseException as cleanup:
+                capture["wait_error"] = str(cleanup)
+            raise
+        capture["returncode"] = handle["process"].wait(timeout=seconds + 60)
+        capture["recorder_s"] = [started, time.monotonic()]
+    capture["after"] = toggle_readbacks(rig, dict(TOGGLE_SETTINGS, stopped=1))
+    capture["drive_after"] = toggle_drive(rig)
+    handle["keep_raw"] = True
+    rate, channels, summary = finish_toggle_channels(rig, handle) if port else finish_channels(rig, handle)
+    if port:
+        capture["frame_clock"]["marker"] = (toggle_frames.marker_blocks(channels[2],capture["id"])
+                                             if len(channels) == 3 else None)
+    music = channels[:2]
+    capture["rate"] = rate
+    capture["frames"] = len(music[0]) if len(music) == 2 and len(music[0]) == len(music[1]) else None
+    out[leg + "_channels"] = [dict(row, capture=capture["id"], channel=i)
+                              for i, row in enumerate(stereo_tails(music, rate))]
+    if leg == "released":
+        out["clicks"] = section4.clicks_of(summary)
+    if (port and capture["returncode"] == 0 and capture.get("raw", {}).get("returncode", 0) == 0
+            and capture["frames"] == seconds * rate and toggle_frames.recorded_origin(capture) is not None):
         return handle["fetched_wav"]
 
 
@@ -1535,7 +1554,8 @@ def toggle_case(rig, out=None, completed_wavs=None):
         try:
             saved = toggle_tail_take(rig, out, capture, leg, wav, seconds)
             if saved and completed_wavs is not None:
-                completed_wavs.append(saved)
+                witness = capture.get("raw", {}).get("local_owner")
+                completed_wavs.append((saved, os.stat(saved, follow_symlinks=False), witness))
         except CAPTURE_ERRORS as error:
             capture["error"] = str(error)
             if leg == "reference":
@@ -1674,8 +1694,18 @@ def reverb_transitions(rig):
         measure_transitions(device, folder, out, completed_wavs)
     result = run_case(rig, "16.3", "reverb-transitions", "high", measure, judge.reverb_transitions)
     if not os.environ.get("RIG_KEEP_WAVS"):
-        for path in completed_wavs:
-            os.remove(path)
+        for path, acquired, witness in completed_wavs:
+            try:
+                current = os.stat(path, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if os.path.samestat(acquired, current) and current.st_ctime_ns == acquired.st_ctime_ns:
+                if witness:
+                    alias = os.path.join(os.path.dirname(path), witness)
+                    if os.path.islink(alias) or not os.path.isfile(alias) or not os.path.samefile(path, alias):
+                        continue
+                    os.remove(alias)
+                os.remove(path)
     return result
 
 
