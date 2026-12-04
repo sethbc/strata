@@ -698,8 +698,11 @@ def stage_change(spans):
 
 def reverb_moves(rig):
     """16.2 (see judge.reverb_moves)."""
+    import secrets
+    import reverb_twins
     rig.listen(SECTION)
-    out = {"stage_clocks": {}, "right_channel": {}}
+    capture = {"capture": secrets.token_hex(16), "unit": rig.host, "commit": rig.this_run().get("commit")}
+    out = {"stage_clocks": {}, "right_channel": {}, "fdn_capture": capture}
     rows = (out, out["right_channel"])
     try:
         out.update(begin(rig))
@@ -751,6 +754,7 @@ def reverb_moves(rig):
         live = live_with_controls(rig, "rm-new-sound", 0)
         for i, row in enumerate(rows):
             row["new_sound"] = {"take": returned(live, i)}
+        out["matched_fdn"] = reverb_twins.capture(rig, capture["capture"])
     finally:
         end(rig)
     out["consoles"], out["faults"] = rig.quiet(out)

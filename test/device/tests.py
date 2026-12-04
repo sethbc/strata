@@ -7648,7 +7648,7 @@ class Section16(unittest.TestCase):
             return dict(channel, clock=self.stage_clock(kind), channels=[channel, channel])
         rig = Mock()
         rig.quiet.return_value = [], []
-        with patch.multiple(section16, begin=lambda r: {}, end=lambda r: None, sets=Mock(), frozen_events=stages,
+        with patch("reverb_twins.capture", return_value={}), patch.multiple(section16, begin=lambda r: {}, end=lambda r: None, sets=Mock(), frozen_events=stages,
                             held_shown=Mock(return_value={}), live_with_controls=Mock(return_value=[{}, {}]),
                             unfrozen_tail=reference, read_stage=read), patch.object(section16.time, "sleep"):
             section16.reverb_moves(rig)
@@ -7943,6 +7943,24 @@ class Section16(unittest.TestCase):
         self.assertEqual(verdict, judge.NOT_YET, what)
         self.assertIn("new sound's entry not found", what)
 
+    def fdn_capture(self):
+        return {"capture": "d" * 32, "unit": "unit-test", "commit": "e" * 40}
+
+    def matched_fdn(self):
+        import reverb_twins
+        record = {"kind": reverb_twins.PROOF, "graph": reverb_twins.GRAPH, "rate": 48000,
+                  "definition_sha256": "a" * 64, "block_size": 64, "server": "scsynth 3.14.1",
+                  "binary_path": "/usr/bin/scsynth", "cases": {}, **self.fdn_capture()}
+        for name in reverb_twins.CASES:
+            side = {"prehistory": "b" * 64}
+            for stage in reverb_twins.STAGES:
+                sign = (name == "held") - (name == "reverse")
+                tilt = {"dark": -3, "bright": 3}.get(stage, 0) * sign
+                side[stage] = {"level_db": -37 if name == "live" and stage == "size" else -40,
+                               "tilt_db": tilt, "low_over_background_db": 60, "high_over_background_db": 75}
+            record["cases"][name] = {"channels": [side, copy.deepcopy(side)], "wav_sha256": "6" * 64, "score_sha256": "7" * 64}
+        return record
+
     def moves(self, **change):
         out = {"console_coverage": observed_consoles(), "size": {"frozen_change": {"level_db": 0.1, "tilt_db": 0.2}, "control_change": {"level_db": -4.0,
                                                                                            "tilt_db": -2.0},
@@ -7956,6 +7974,8 @@ class Section16(unittest.TestCase):
                "shimmer": {"frozen_change": {"level_db": 0.1, "band_db": 0.8}, "control_change": {"band_db": 9.0}},
                "new_sound": {"take": self.live()},
                "faults": []}
+        out["matched_fdn"] = self.matched_fdn()
+        out["fdn_capture"] = self.fdn_capture()
         out["stage_clocks"] = {kind: self.stage_clock(kind) for kind in
                                ("size", "damp", "size_control", "shimmer_control")}
         out["right_channel"] = copy.deepcopy({k: out[k] for k in ("size", "damp", "shimmer", "new_sound")})
@@ -8090,9 +8110,14 @@ class Section16(unittest.TestCase):
             duration = .85 if name.endswith("small") else 1.8
             return [{"tail_s": duration + .1 * side, "cut": False, "drop_db": 2,
                      "after": {"seconds": 3, "peak_db": -38 - side}} for side in range(2)]
+        def companion(rig, capture_id):
+            record = self.matched_fdn()
+            record.update(capture=capture_id, unit=rig.host, commit=rig.this_run()["commit"])
+            return record
         with tempfile.TemporaryDirectory() as folder:
             capture = rigmod.Rig("offline", folder, results_path=os.path.join(folder, "R.md"))
-            with patch.object(capture, "listen"), patch.object(capture, "quiet", return_value=([], [])), \
+            capture.write_json_atomic("expected.json", {"commit": "c" * 40})
+            with patch("reverb_twins.capture", side_effect=companion), patch.object(capture, "listen"), patch.object(capture, "quiet", return_value=([], [])), \
                     patch.object(section16.time, "sleep"), patch.multiple(
                         section16, begin=Mock(return_value={}), end=Mock(), sets=Mock(), unfrozen_tail=tails,
                         read_stage=lambda _, key, value: value,
@@ -8175,31 +8200,99 @@ class Section16(unittest.TestCase):
         for stage in ("0.9", "0.1", "back"):
             out = self.moves()
             out["stage_clocks"]["damp"]["events"][-1][1] = None
-            out["damp"]["tilt"][stage] = 0 if stage != "0.1" else -30
+            part = {"0.9": "dark", "0.1": "bright", "back": "back"}[stage]
+            out["matched_fdn"]["cases"]["held"]["channels"][0][part]["tilt_db"] = 5 if stage != "0.1" else -5
             verdict, what = judge.reverb_moves(out)
             self.assertEqual(verdict, judge.FAILED, (stage, what))
             self.assertIn("damp", what)
         out = self.moves()
         del out["stage_clocks"]["damp"]["events"][-2:]
-        out["damp"]["tilt"]["0.9"] = 0
+        dark = out["matched_fdn"]["cases"]["held"]["channels"][0]["dark"]
+        dark["tilt_db"] = 5
         self.assertEqual(judge.reverb_moves(out)[0], judge.FAILED)
-        out["damp"]["tilt"]["0.9"] = -16
+        dark["tilt_db"] = -3
         self.assertEqual(judge.reverb_moves(out)[0], judge.NOT_YET)
 
     def test_16_2_nothing_moves_a_frozen_tail_but_damp_and_the_release(self):
         verdict, what = judge.reverb_moves(self.moves())
         self.assertEqual(verdict, judge.PASSED, what)
 
+    def test_16_2_sequential_changes_need_same_state_controls(self):
+        out = self.moves()
+        out.pop("matched_fdn", None)
+        out["size"]["frozen_change"]["tilt_db"] = 6
+        out["damp"]["tilt"]["0.9"] += 14
+        state, text = judge.reverb_moves(out)
+        self.assertEqual(state, judge.NOT_YET, text)
+        self.assertIn("same-state", text)
+        out["size"]["release_cut"] = True
+        self.assertEqual(judge.reverb_moves(out)[0], judge.FAILED)
+
+    def test_16_2_compares_held_and_deliberately_responsive_or_reversed_controls(self):
+        for case, stage, metric, wrong, marker in (
+                ("heldSize", "size", "level_db", -30, "size turned"),
+                ("live", "size", "level_db", -40, "blind"),
+                ("held", "dark", "tilt_db", 0, "darken"),
+                ("held", "bright", "tilt_db", -3, "brighten"),
+                ("reverse", "dark", "tilt_db", -3, "opposite"),
+                ("held", "back", "tilt_db", 4, "as before")):
+            out = self.moves()
+            out["matched_fdn"]["cases"][case]["channels"][0][stage][metric] = wrong
+            state, text = judge.reverb_moves(out)
+            self.assertEqual(state, judge.FAILED, text)
+            self.assertIn(marker, text)
+        out = self.moves()
+        out["matched_fdn"]["cases"]["sham"]["channels"][0]["prehistory"] = "c" * 64
+        self.assertEqual(judge.reverb_moves(out)[0], judge.NOT_YET)
+
+    def test_matched_controls_retain_the_first_failure_and_recovery_folder(self):
+        from unittest.mock import Mock, patch
+        import reverb_twins
+        folder = norns.home() + "/dust/audio/strata/rig/fdn-twins.Ab012345"
+        rig = Mock(host="unit-test")
+        rig.this_run.return_value = {"commit": "a" * 40}
+        rig.device.ssh.side_effect = [folder, norns.RigError("cleanup connection lost")]
+        rig.device.send.side_effect = norns.RigError("score upload unavailable")
+        with patch.object(section16, "live_tree", return_value={"strataReverbFDN": 1}):
+            row = reverb_twins.capture(rig, "d" * 32)
+        self.assertEqual(row["unread"], "score upload unavailable")
+        self.assertEqual(row["cleanup_error"], "cleanup connection lost")
+        self.assertEqual(row["recovery_folder"], folder)
+
+    def test_same_state_tone_measure_retains_both_bands_and_the_actual_prehistory(self):
+        import reverb_twins
+        rate = reverb_twins.RATE
+        period = [(.1 * math.sin(2 * math.pi * 500 * i / rate)
+                   + .1 * math.sin(2 * math.pi * 18000 * i / rate)) for i in range(96)]
+        samples = period * (rate * 7 // len(period))
+        measured = reverb_twins.measure(samples, rate)
+        self.assertGreater(measured["dark"]["high_over_background_db"], 0)
+        self.assertGreater(measured["dark"]["low_over_background_db"], 0)
+        self.assertAlmostEqual(measured["back"]["tilt_db"], measured["dark"]["tilt_db"], places=8)
+        samples[rate + 1] *= 2
+        self.assertNotEqual(reverb_twins.measure(samples, rate)["prehistory"], measured["prehistory"])
+        self.assertEqual(reverb_twins.measure(samples[:-rate], rate), {})
+
+    def test_workstation_or_another_takes_score_cannot_certify_the_physical_row(self):
+        for missing in ("capture", "score_sha256", "unit", "binary_path", "other take"):
+            out = self.moves()
+            echo = out["matched_fdn"]
+            if missing == "score_sha256":
+                echo["cases"]["held"].pop("score_sha256", None)
+            elif missing == "other take":
+                echo["capture"] = {"id": "d" * 32, "unit": "other", "commit": "c" * 40}
+            else:
+                echo.pop(missing, None)
+            verdict, text = judge.reverb_moves(out)
+            self.assertEqual(verdict, judge.NOT_YET, (missing, text))
+            out["size"]["release_cut"] = True
+            self.assertEqual(judge.reverb_moves(out)[0], judge.FAILED)
+
     def test_16_2_fails_on_each_broken_part(self):
-        for change, words in ((dict(size={"frozen_change": {"level_db": -3.0, "tilt_db": 0.0}}), "size"),
-                              (dict(size={"control_change": {"level_db": 0.1, "tilt_db": 0.1}}), "blind"),
-                              (dict(size={"release_tail_s": 2.0}), "size"),
+        for change, words in ((dict(size={"release_tail_s": 2.0}), "size"),
                               (dict(size={"clicks": 1}), "click"),
                               (dict(held={"frozen_row": ["size", "0.3"]}), "held"),
                               (dict(held={"unfrozen_row": ["size", "held", "0.3"]}), "blind"),
-                              (dict(damp={"tilt": {"0.5": -10.0, "0.9": -10.5, "0.1": -6.0, "back": -10.0}}), "damp"),
-                              (dict(damp={"tilt": {"0.5": -10.0, "0.9": -16.0, "0.1": -6.0, "back": -13.0}}),
-                               "as before"),
                               (dict(shimmer={"frozen_change": {"level_db": 0.1, "band_db": 6.0}}), "shimmer"),
                               (dict(shimmer={"control_change": {"band_db": 0.5}}), "blind"),
                               (dict(new_sound={"take": dict(self.live(), frozen_rise_db=12.0)}), "new sound"),
