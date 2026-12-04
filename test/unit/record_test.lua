@@ -1354,6 +1354,79 @@ test("a checked file's own positive before the new arm needs an outcome, even at
   end
 end)
 
+test("two refused files on either side of an arm return the proven predecessor (#1739)", function()
+  for _, order in ipairs({"ACLB", "BCLA", "LABC", "BACL"}) do
+    local c = load_strata(); finish_startup(c)
+    local S = local_value("S"); local b = S.buffers[1]
+    settled_source(c, true)
+    local original = b.take_number
+    assert_true(S.lib.samples.set(1, "tempo", 111))
+    load_buffer(1, c.audio_dir .. "first.wav")
+    local first = b.loads_sent
+    params:set("record_sync", 3); params:set("record_threshold", 3)
+    record_buffer(1); late_report(c, 1, 0)
+    load_buffer(1, c.audio_dir .. "second.wav")
+    local actions = {
+      A = function() c.polls.fire("bufferLoadFailed", first * 16) end,
+      B = function() c.polls.fire("bufferLoadFailed", (first + 1) * 16) end,
+      C = function() late_report(c, 1, 3) end,
+      L = function() slot_report(c, 1, 0.5) end,
+    }
+    for event in order:gmatch("%u") do actions[event]() end
+    assert_equal(b.take_number, original, order); assert_equal(b.seconds, 0.5)
+    assert_true(b.take_unsaved and b.loaded and S.lib.samples.is_bound(1))
+    assert_equal(S.lib.samples.tempo(1), 111); assert_equal(S.lib.buffers.status(1), "loaded")
+    assert_equal(params:get("buf1_file"), _path.audio); assert_equal(b.path, nil)
+    save_buffers_to_disk(); assert_equal(c.tab.load(c.data_dir .. "strata/buffers.data").paths[1], "")
+  end
+end)
+
+test("a refused post-arm file waits for the missing owner proofs and yields to a successor (#1739)", function()
+  for _, event in ipairs({"missing A", "missing cancellation", "missing length", "accepted B",
+      "emptied B", "new take", "new file", "clear"}) do
+    local c = load_strata(); finish_startup(c)
+    local S = local_value("S"); local b = S.buffers[1]
+    settled_source(c, true)
+    load_buffer(1, c.audio_dir .. "first.wav")
+    local first = b.loads_sent
+    params:set("record_sync", 3); record_buffer(1); late_report(c, 1, 0)
+    local arm = b.records_sent
+    local file = c.audio_dir .. "second.wav"
+    c.audio.files[file] = {2, 32000, 32000}
+    load_buffer(1, file, 0.125)
+    if event ~= "missing A" then c.polls.fire("bufferLoadFailed", first * 16) end
+    if event ~= "missing cancellation" then late_report(c, 1, 3) end
+    if event == "accepted B" then
+      slot_report(c, 1, 0); slot_report(c, 1, 0.875)
+    else
+      c.polls.fire("bufferLoadFailed", b.loads_sent * 16 + (event == "emptied B" and 8 or 0))
+      if event ~= "missing length" then slot_report(c, 1, event == "emptied B" and 0 or 0.5) end
+    end
+    if event:match("^missing") then
+      c.polls.fire("recordState", -((arm + 1) * 4 + 3) * 8)
+      c.polls.fire("recordState", (arm * 4 + 3) * 8)
+      assert_equal(S.lib.buffers.status(1), "unsettled", event)
+      assert_true(not S.lib.buffers.is_free(1)); assert_equal(b.path, nil)
+      assert_true(not S.lib.samples.is_bound(1)); assert_equal(b.take_number, nil)
+    elseif event == "new take" then
+      params:set("record_sync", 1); record_buffer(1); late_report(c, 1, 1); record_buffer(1)
+      slot_report(c, 1, 2); late_report(c, 1, 2)
+    elseif event == "new file" then
+      file = c.audio_dir .. "new.wav"
+      load_buffer(1, file); slot_report(c, 1, 0); slot_report(c, 1, 1)
+    elseif event == "clear" then clear_buffer(1) end
+    c.polls.fire("bufferLoadFailed", first * 16)
+    if event == "new take" then
+      assert_equal(b.take_number, b.records_sent); assert_equal(b.path, scratch_take_path(1))
+    elseif event == "accepted B" or event == "new file" then
+      assert_equal(b.path, file); assert_true(b.loaded and S.lib.samples.is_bound(1))
+      if event == "accepted B" then assert_equal(b.sent_start, 0.125); assert_equal(b.sample_rate, 32000) end
+    elseif event == "emptied B" or event == "clear" then
+      assert_true(S.lib.buffers.is_free(1)); assert_true(not S.lib.samples.is_bound(1))
+    end
+  end
+end)
+
 test("a confirmed file keeps its start and sample rate across an arm and earlier refusals (#1737)", function()
   local c = load_strata(); finish_startup(c)
   local S = local_value("S"); local b = S.buffers[1]
