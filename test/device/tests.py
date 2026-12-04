@@ -9735,6 +9735,183 @@ h.remove_tree(h.data_root)
                               (lua,sc[:1]+["2 rig-console: listening to port"]+sc[1:])):
             self.assertFalse(observe(matron,sclang)["complete"])
 
+    def toggle_drive_reading(self, playing):
+        return {"running": "1000000" if playing else "0000000", "source": 0, "extra": 0,
+                "voice": ["strataSaw", 1, 220] if playing else ["absent"],
+                "stage": ["strataVoiceMix", 0, 0, 0, 1], "reverb": ["strataReverbFDN", 1],
+                "delay": ["strataDelay", 0]}
+
+    def test_toggle_collection_keeps_separate_recorder_command_and_engine_endpoints(self):
+        from unittest.mock import Mock, patch
+        class Clock:
+            now = 100.
+            def monotonic(self): return self.now
+            def sleep(self, seconds): self.now += seconds
+        clock, rig = Clock(), Mock()
+        starts = {}
+        broken = None
+        def record(seconds, name):
+            if name == broken:
+                raise OSError("missing recording " + name)
+            starts[name] = clock.now
+            clock.sleep(.02)
+            finish = clock.now + seconds
+            def wait(timeout):
+                clock.sleep(max(0, finish - clock.now))
+                return 0
+            return {"name": name, "seconds": seconds, "process": Mock(wait=wait)}
+        rig.record_start.side_effect = record
+        def finish(_, handle):
+            handle["process"].wait(timeout=60)
+            frames = handle["seconds"] * 1000
+            return 1000, [[.1] * frames] * 2, {"channels": [{"clicks": []}] * 2}
+        def lua(code, **kwargs):
+            clock.sleep(1.8)
+            stop()
+            return "rig16-toggles " + json.dumps(self.transitions()["toggles"]["events"])
+        rig.device.lua.side_effect = lua
+        playing = False
+        def play(*args):
+            nonlocal playing
+            playing = True
+        def stop(*args):
+            nonlocal playing
+            playing = False
+        def sc(code, wait, until):
+            if until.startswith("rig16-drive-"):
+                prefix = until.removesuffix(" done")
+                data = self.toggle_drive_reading(playing)
+                lines = [prefix + " " + k + " " + (" ".join(map(str, v)) if isinstance(v, list) else str(v))
+                         for k, v in data.items()]
+                return "\n".join(lines + [until])
+            return until
+        rig.device.sc.side_effect = sc
+        rig.device.sc_value.return_value = ";".join("%s,%d" % tuple(e) for e in self.transitions()["toggles"]["events"])
+        queried = []
+        def read(_, key, value):
+            queried.append((key, clock.now))
+            return value
+        with patch.multiple(section16, time=clock, play=play, stop=stop, sets=Mock(), read_stage=read,
+                            freeze_reading=lambda rig: self.reading(0), finish_channels=finish):
+            toggles = section16.toggle_case(rig)
+            initial_starts = starts.copy()
+            for bad, good in (("reference", "released"), ("released", "reference")):
+                with self.subTest(bad=bad):
+                    broken = "rt-normal" if bad == "reference" else "rt-toggles"
+                    partial = section16.toggle_case(rig)
+                    self.assertIn("missing recording", partial[bad + "_capture"]["error"])
+                    self.assertEqual(len(partial[good + "_channels"]), 2)
+                    self.assertEqual(partial[good + "_capture"]["drive_before"], self.toggle_drive_reading(True))
+                    self.assertEqual(partial[good + "_capture"]["drive_after"], self.toggle_drive_reading(False))
+            broken = "rt-normal"
+            with patch.object(section16, "read_stage", side_effect=lambda rig, key, value: 0 if key == "stopped" else value):
+                uncertain = section16.toggle_case(rig)
+            self.assertIn("reset", uncertain["reference_capture"])
+            self.assertNotIn("released_channels", uncertain)
+        for leg, wav, duration in (("released", "rt-toggles", 12), ("reference", "rt-normal", 10)):
+            self.assertIn(leg + "_capture", toggles)
+            capture = toggles[leg + "_capture"]
+            self.assertEqual(capture["wav"], wav + ".wav")
+            self.assertEqual(capture["frames"], 1000 * duration)
+            self.assertEqual(capture["recorder_s"], [initial_starts[wav], initial_starts[wav] + .02 + duration])
+            before, end = capture["recorder_s"]
+            self.assertLess(before, capture["action_s"][0])
+            self.assertLessEqual(capture["action_s"][1], end)
+            self.assertEqual(capture["before"]["playing"], 1)
+            self.assertEqual(capture["after"]["stopped"], 1)
+            self.assertEqual(capture.get("drive_before"), self.toggle_drive_reading(True))
+            self.assertEqual(capture.get("drive_after"), self.toggle_drive_reading(False))
+            self.assertEqual(capture["applied"], {"frozen": 0, "stopped": 1})
+            self.assertIn(("frozen", end), queried)
+
+    def test_toggle_comparison_places_each_tail_and_distinguishes_a_late_sustained_return(self):
+        import copy
+        import rejudge
+        rate = 2000
+        def channel(seconds, start, sustained):
+            levels = [0.] * (seconds * 100)
+            for i in range(start, len(levels)):
+                levels[i] = max(-50., -(i - start))
+            for i in range(start + 55, start + 55 + (50 if sustained else 1)):
+                levels[i] = -34
+            return [.1 * 10 ** (db / 20) * (-1) ** n for db in levels for n in range(20)]
+
+        out = self.transitions()
+        toggles = out["toggles"]
+        toggles["console_token"] = "cafebabecafebabe"
+        for name, file, seconds, start in (("released", "rt-toggles", 12, 500), ("reference", "rt-normal", 10, 400)):
+            settings = {"frozen": 0, "size": .8, "damp": .5, "shimmer": 0}
+            toggles[name + "_capture"] = {"id": file + "-take", "case": toggles["console_token"],
+                "wav": file + ".wav", "rate": rate, "frames": seconds * rate,
+                "recorder_s": [10, 10 + seconds + .1], "returncode": 0,
+                "action_s": [10 + start/100 - .2, 10 + start/100],
+                "applied": {"stopped": 1, "frozen": 0}, "before": dict(settings, playing=1),
+                "after": dict(settings, stopped=1), "drive_before": self.toggle_drive_reading(True),
+                "drive_after": self.toggle_drive_reading(False)}
+            clean = channel(seconds, start, False)
+            right = channel(seconds, start, name == "released")
+            readings = section16.stereo_tails([clean, right], rate)
+            toggles[name + "_channels"] = [dict(row, capture=file + "-take", channel=i) for i, row in enumerate(readings)]
+
+        judge_run = next(rule for item, _, rule in rejudge.ENTRIES if item == "16.3")
+        verdict, detail = judge_run(None, json.loads(json.dumps(out)))
+        self.assertEqual(verdict, judge.FAILED)
+        self.assertIn("matched right", detail)
+        self.assertIn("+49 windows", detail)
+        self.assertIn("longest 0.500 s", detail)
+        self.assertIn("longest 0.010 s", detail)
+        self.assertIn("-54.00 dBFS", detail)
+        self.assertIn("WAV fall", detail)
+        self.assertIn("common", detail)
+        for leg in ("released", "reference"):
+            for key, value in (("before", {}), ("after", {"stopped": 0}), ("action_s", [12, 18]),
+                               ("recorder_s", [10, 18]), ("returncode", 1), ("applied", {}),
+                               ("frames", 8000), ("wav", "other.wav"), ("case", "another-take")):
+                broken = copy.deepcopy(out)
+                broken["toggles"][leg + "_capture"][key] = value
+                verdict, detail = judge_run(None, broken)
+                self.assertEqual(verdict, judge.FAILED, (leg, key))
+                self.assertNotIn("matched right", detail, (leg, key))
+                self.assertIn("longest 0.500 s", detail)
+            for where, field, value in (("drive_before", "source", 1), ("drive_before", "running", "1100000"),
+                                        ("drive_before", "extra", 1), ("drive_after", "running", "0000001"),
+                                        ("drive_before", "voice", ["strataFM", 1, 220]),
+                                        ("drive_before", "voice", ["strataSaw", 1, 440]),
+                                        ("drive_before", "stage", ["strataVoiceMix", 0, .5, 0, 1]),
+                                        ("drive_before", "stage", ["strataVoiceMix", 0, 0, .5, 1])):
+                broken = copy.deepcopy(out)
+                broken["toggles"][leg + "_capture"][where][field] = value
+                with self.subTest(leg=leg, field=field, value=value):
+                    self.assertNotIn("matched right", judge_run(None, broken)[1])
+            duplicate = copy.deepcopy(out)
+            receipt = duplicate["toggles"][leg + "_capture"]
+            other = "reference" if leg == "released" else "released"
+            receipt["id"] = duplicate["toggles"][other + "_capture"]["id"]
+            for row in duplicate["toggles"][leg + "_channels"]:
+                row["capture"] = receipt["id"]
+            with self.subTest(duplicate=leg):
+                self.assertNotIn("matched right", judge_run(None, duplicate)[1])
+            short = copy.deepcopy(out)
+            receipt = short["toggles"][leg + "_capture"]
+            receipt["frames"] -= rate // 10
+            for row in short["toggles"][leg + "_channels"]:
+                row["seconds"] = receipt["frames"] / rate
+                del row["after"]["trace"]["levels_dbfs"][-10:]
+                row["after"]["seconds"] -= .1
+            with self.subTest(short=leg):
+                self.assertNotIn("matched right", judge_run(None, short)[1])
+            for edge in (0, -1):
+                broken = copy.deepcopy(out)
+                broken["toggles"][leg + "_channels"][1]["after"]["trace"]["levels_dbfs"].pop(edge)
+                self.assertNotIn("matched right", judge_run(None, broken)[1])
+        del toggles["reference_capture"], toggles["released_capture"]
+        verdict, detail = judge_run(None, out)
+        self.assertEqual(verdict, judge.FAILED)
+        self.assertNotIn("matched right", detail)
+        self.assertIn("comparison unverified", detail)
+        self.assertIn("reference right", detail)
+        self.assertIn("longest 0.500 s", detail)
+
     def test_a_stuck_right_return_is_detected_in_stereo_wav_and_legacy_summaries_are_partial(self):
         import math
         sr = 2000
