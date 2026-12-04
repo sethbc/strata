@@ -501,10 +501,12 @@ return function(S)
   end
 
   -- A write receipt can precede the state poll that revives a retained
-  -- take. Remember only the failure of this exact recording (#1568).
+  -- take. Remember only a matching failure, and expose the retained prior
+  -- state so the same receipt can invalidate its scratch path (#1643).
   function M.scratch_write_failed(slot, number)
     local take = takes[slot] or settled_takes[slot]
     if take and take.number == number then take.write_failed = true end
+    return take and take.previous
   end
 
   function M.any_recording()
