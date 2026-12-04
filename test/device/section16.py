@@ -63,22 +63,37 @@ def back_seconds(distances, step_s, close_db):
     return None
 
 
-def begin(rig):
+def begin(rig, cleanup_errors=None):
     reply = rig.device.lua(section4.KEEP % ", ".join('["%s"] = true' % g for g in GLOBALS), wait=5, until="rig-kept")
-    if "rig-kept" not in reply:
+    if not any(re.fullmatch(r"rig-kept [1-9][0-9]*", line.strip()) for line in reply.splitlines()):
         raise RuntimeError("the params were not kept: %r" % reply[-200:])
-    rig.report('rig.stop_all(); params:set("reverb_freeze", 0); for v = 2, 7 do params:set("v" .. v .. "_mute", 1) end; '
-               'params:set("drift_amount", 0); params:set("filter_mix", 0); params:set("shimmer_delay", 0); '
-               'params:set("shimmer_reverb", 0); params:set("delay_mix", 0); params:set("reverb_bypass", 0); '
-               'params:set("reverb_mix", 1); params:set("reverb_size", %g); params:set("reverb_damp", %g); '
-               'rig.status()' % (SIZE, DAMP), "status")
-    # B first: voice_plain stops every voice
-    section4.voice_plain(rig, voice=7, source=1, **B_SOURCE, freq=B_HZ, dry=0, delay_send=0, reverb_send=1)
-    section4.voice_plain(rig, voice=1, source=1, type=TYPE_SAW, freq=A_HZ, dry=0, delay_send=0, reverb_send=1)
-    out = {"voices": {str(v): {key: rig.device.lua_value('params:string("v%d_%s")' % (v, key))
-                               for key in ("type", "freq", "source", "dry", "reverb_send", "mute")} for v in (1, 7)},
-           "tier": rig.device.lua_value("rig.state().performance.tier")}
-    return out
+    try:
+        rig.report('rig.stop_all(); params:set("reverb_freeze", 0); for v = 2, 7 do params:set("v" .. v .. "_mute", 1) end; '
+                   'params:set("drift_amount", 0); params:set("filter_mix", 0); params:set("shimmer_delay", 0); '
+                   'params:set("shimmer_reverb", 0); params:set("delay_mix", 0); params:set("reverb_bypass", 0); '
+                   'params:set("reverb_mix", 1); params:set("reverb_size", %g); params:set("reverb_damp", %g); '
+                   'rig.status()' % (SIZE, DAMP), "status")
+        # B first: voice_plain stops every voice
+        section4.voice_plain(rig, voice=7, source=1, **B_SOURCE, freq=B_HZ, dry=0, delay_send=0, reverb_send=1)
+        section4.voice_plain(rig, voice=1, source=1, type=TYPE_SAW, freq=A_HZ, dry=0, delay_send=0, reverb_send=1)
+        out = {"voices": {str(v): {key: rig.device.lua_value('params:string("v%d_%s")' % (v, key))
+                                   for key in ("type", "freq", "source", "dry", "reverb_send", "mute")} for v in (1, 7)},
+               "tier": rig.device.lua_value("rig.state().performance.tier")}
+        return out
+    except BaseException as source_error:
+        if cleanup_errors is None:
+            cleanup_errors = []
+
+        def failed(action, error):
+            cleanup_errors.append((action, error))
+
+        try:
+            end(rig, failed)
+        except BaseException as restore_error:
+            failed("restore", restore_error)
+        if cleanup_errors:
+            raise source_error from cleanup_errors[0][1]
+        raise
 
 
 def end(rig, failed):
@@ -558,7 +573,7 @@ def recover_reverb_consoles(rig, out, listeners, failed):
             failed("console log " + str(listener.path), read_error)
 
 
-def finish_reverb_case(rig, out, name, item, verdict, restore):
+def finish_reverb_case(rig, out, name, item, verdict, restore, cleanup_errors=()):
     active = sys.exc_info()[1]
     interrupt = active if isinstance(active, OPERATOR_INTERRUPTS) else None
     if interrupt is not None:
@@ -570,6 +585,8 @@ def finish_reverb_case(rig, out, name, item, verdict, restore):
             interrupt = error
         out.setdefault("acquisition_errors", []).append(action + ": " + (str(error) or type(error).__name__))
 
+    for action, error in cleanup_errors:
+        failed(action, error)
     if restore:
         try:
             end(rig, failed)
@@ -619,10 +636,12 @@ def reverb_hold(rig):
     out = {"shimmers": {}, "right_channel": {"shimmers": {}}, "live_captures": {}}
     rows = (out, out["right_channel"])
     restore = False
+    cleanup_errors = []
     try:
         rig.listen(SECTION)
+        starting = begin(rig, cleanup_errors)
         restore = True
-        out.update(begin(rig))
+        out.update(starting)
         for shimmer in ("0", "1"):
             sets(rig, shimmer_reverb=shimmer)
             time.sleep(4)  # what sounded before has gone
@@ -646,7 +665,7 @@ def reverb_hold(rig):
     except CAPTURE_ERRORS as error:
         out.setdefault("acquisition_errors", []).append(str(error))
     finally:
-        finish_reverb_case(rig, out, "reverb-hold", "16.1", judge.reverb_hold, restore)
+        finish_reverb_case(rig, out, "reverb-hold", "16.1", judge.reverb_hold, restore, cleanup_errors)
     return 0
 
 
@@ -919,10 +938,12 @@ def reverb_moves(rig):
     out = {"stage_clocks": {}, "right_channel": {}, "fdn_capture": capture}
     rows = (out, out["right_channel"])
     restore = False
+    cleanup_errors = []
     try:
         rig.listen(SECTION)
+        starting = begin(rig, cleanup_errors)
         restore = True
-        out.update(begin(rig))
+        out.update(starting)
         time.sleep(2)
         tails = unfrozen_tail(rig, "rm-tail")
         for i, row in enumerate(rows):
@@ -982,7 +1003,7 @@ def reverb_moves(rig):
     except CAPTURE_ERRORS as error:
         out.setdefault("acquisition_errors", []).append(str(error))
     finally:
-        finish_reverb_case(rig, out, "reverb-moves", "16.2", judge.reverb_moves, restore)
+        finish_reverb_case(rig, out, "reverb-moves", "16.2", judge.reverb_moves, restore, cleanup_errors)
     return 0
 
 
