@@ -652,6 +652,7 @@ def loop_region(rig):
     return 0
 
 
+CHIRP_REFERENCE_SECONDS = 4  # the source-file window used to calibrate the rising fraction
 QUANT_GRAIN = (0.08, 4)  # 4.3's separate grains: size (s), density (a second): 170 ms of silence between
 QUANT_SETTLE = 9  # hops after a grain's first voiced frame: the 2048-sample frame read inside the grain
 
@@ -662,54 +663,69 @@ def grain_pitches(samples, rate):
     return [f for _, f in wavmeasure.grain_onsets(peaks, hop_ms=5, settle=QUANT_SETTLE)]
 
 
-def quantize_takes(rig, setting):
+def quantize_takes(rig, setting, out):
     """Record the number of grains and in-key grains contributed by each take."""
-    by_take, pitches = [], []
+    by_take = []
+    out["quantize"][setting] = {"by_take": by_take}
+    pitches = out["grain_hz"][setting] = []
     for trial in range(judge.MIN_QUANTIZE_TAKES):
-        rate, channels, _ = take(rig, 7.5, "quantize-%s-%d" % (setting, trial + 1))
-        frequencies = grain_pitches(channels[0][int(1.5 * rate):], rate)
-        fraction = wavmeasure.in_scale_fraction([(0, hz, 0) for hz in frequencies], 0, MAJOR)
-        by_take.append({"grains": len(frequencies), "in_key": round(fraction * len(frequencies))})
-        pitches.extend(round(hz, 1) for hz in frequencies)
-    return by_take, pitches
+        with measured_take(rig, 7.5, "quantize-%s-%d" % (setting, trial + 1), out) as (rate, channels, _):
+            frequencies = grain_pitches(channels[0][int(1.5 * rate):], rate)
+            fraction = wavmeasure.in_scale_fraction([(0, hz, 0) for hz in frequencies], 0, MAJOR)
+            by_take.append({"grains": len(frequencies), "in_key": round(fraction * len(frequencies))})
+            pitches.extend(round(hz, 1) for hz in frequencies)
 
 
-def file_rising(rig, path, name):
+def file_rising(rig, path, name, out):
     """rising_fraction of a sox file itself (4 s of its first channel)."""
-    local = rig.evidence_path(SECTION, "reference-%s.wav" % name)
-    rig.device.fetch(path, local)
-    rate, channels = wavmeasure.read_wav(local)
-    os.remove(local)
-    peaks = wavmeasure.frame_peaks(channels[0][:int(4 * rate)], rate, size=1024, hop_ms=5, floor_db=-60)
+    name = "reference-" + name
+    local = rig.evidence_path(SECTION, "%s-%s.wav" % (name, out["capture"]))
+    try:
+        rig.device.fetch(path, local)
+    except BaseException as source:
+        # rsync may already have published the destination before its reply was lost.
+        if not os.path.islink(local) and os.path.isfile(local):
+            try:
+                wavmeasure.read_wav(local, require_complete=True)
+                capture_wav(rig, out, name, local)
+            except BaseException as error:
+                raise source from error
+        raise
+    rate, channels = wavmeasure.read_wav(local, require_complete=True)
+    capture_wav(rig, out, name, local)
+    frames = CHIRP_REFERENCE_SECONDS * rate
+    if len(channels[0]) < frames:
+        raise norns.RigError("%s has fewer than %s seconds of reference audio" % (name, CHIRP_REFERENCE_SECONDS))
+    peaks = wavmeasure.frame_peaks(channels[0][:frames], rate, size=1024, hop_ms=5, floor_db=-60)
     return round(wavmeasure.rising_fraction(peaks), 3)
 
 
 def variation(rig):
     """4.3 (see judge.variation)."""
-    files = signals(rig)
-    out = {"rising": {}, "spread": {}, "in_scale": {}}
-    rig.listen(SECTION)
-    with measurement(rig, out, "4.3", "variation", judge.variation):
+    capture = dict(rig.this_run(), capture=uuid.uuid4().hex)
+    out = {"capture": capture["capture"], "recordings": {}, "rising": {}, "spread": {}, "in_scale": {},
+           "references": {}, "quantize": {}, "grain_hz": {}}
+    with measurement(rig, out, "4.3", "variation", judge.variation, capture=capture, prepare=signals) as files:
         load(rig, files["chirps"])
         voice_plain(rig, source=BUFFER_SOURCE, grain_size=0.05, grain_density=10, grain_spread=1)
         rig.report("toggle_voice(1); rig.status()", "status")
         for reverse in ("0", "100"):
             sets(rig, v1_reverse=reverse)
             time.sleep(1)
-            rate, channels, _ = take(rig, 5.5, "reverse-" + reverse)
-            peaks = wavmeasure.frame_peaks(channels[0][int(1.5 * rate):], rate, size=1024, hop_ms=5, floor_db=-60)
-            out["rising"][reverse] = round(wavmeasure.rising_fraction(peaks), 3)
+            with measured_take(rig, 5.5, "reverse-" + reverse, out) as (rate, channels, _):
+                peaks = wavmeasure.frame_peaks(channels[0][int(1.5 * rate):], rate, size=1024, hop_ms=5, floor_db=-60)
+                out["rising"][reverse] = round(wavmeasure.rising_fraction(peaks), 3)
         rig.report("rig.stop_all(); rig.status()", "status")
         # the references: sox's chirps read as files, and its reversed chirps through Strata at reverse 0
-        out["references"] = {"straight_file": file_rising(rig, files["chirps"], "chirps"),
-                             "reversed_file": file_rising(rig, files["chirps-rev"], "chirps-rev")}
+        out["references"]["straight_file"] = file_rising(rig, files["chirps"], "chirps", out)
+        out["references"]["reversed_file"] = file_rising(rig, files["chirps-rev"], "chirps-rev", out)
         load(rig, files["chirps-rev"])
         voice_plain(rig, source=BUFFER_SOURCE, grain_size=0.05, grain_density=10, grain_spread=1)
         rig.report("toggle_voice(1); rig.status()", "status")
         time.sleep(1)
-        rate, channels, _ = take(rig, 5.5, "reverse-reference")
-        peaks = wavmeasure.frame_peaks(channels[0][int(1.5 * rate):], rate, size=1024, hop_ms=5, floor_db=-60)
-        out["references"]["reversed_through"] = round(wavmeasure.rising_fraction(peaks), 3)
+        with measured_take(rig, 5.5, "reverse-reference", out) as (rate, channels, _):
+            peaks = wavmeasure.frame_peaks(channels[0][int(1.5 * rate):], rate, size=1024, hop_ms=5, floor_db=-60)
+            out["references"]["reversed_through"] = round(wavmeasure.rising_fraction(peaks), 3)
         rig.report("rig.stop_all(); rig.status()", "status")
         load(rig, files["c4"])
         # quantize per grain: short separate grains, each one's pitch read inside it, over several takes
@@ -717,13 +733,10 @@ def variation(rig):
                     grain_spread=0, pitch_jitter=12)
         sets(rig, scale=SCALE_MAJOR, root=ROOT_C)
         rig.report("toggle_voice(1); rig.status()", "status")
-        out["quantize"], out["grain_hz"] = {}, {}
         for name, quantize in (("on", 1), ("off", 0)):
             sets(rig, v1_quantize=quantize)
             time.sleep(1)
-            by_take, pitches = quantize_takes(rig, name)
-            out["quantize"][name] = {"by_take": by_take}
-            out["grain_hz"][name] = pitches
+            quantize_takes(rig, name, out)
         rig.report("rig.stop_all(); rig.status()", "status")
         voice_plain(rig, source=BUFFER_SOURCE, grain_size=0.2, grain_density=5, grain_spread=0)
         rig.report("toggle_voice(1); rig.status()", "status")
@@ -732,14 +745,14 @@ def variation(rig):
                              ("on", {"v1_pitch_jitter": 12, "v1_quantize": 1})):
             sets(rig, **values)
             time.sleep(1)
-            rate, channels, _ = take(rig, 7.5, "jitter-" + name)
-            peaks = wavmeasure.frame_peaks(channels[0][int(1.5 * rate):], rate, size=4096, hop_ms=20, floor_db=-50)
-            if name == "on":
-                out["in_scale"]["on"] = round(wavmeasure.in_scale_fraction(peaks, 0, MAJOR), 3)
-            else:
-                out["spread"][name] = round(wavmeasure.pitch_spread(peaks), 3)
-            if name == "12":
-                out["in_scale"]["off"] = round(wavmeasure.in_scale_fraction(peaks, 0, MAJOR), 3)
+            with measured_take(rig, 7.5, "jitter-" + name, out) as (rate, channels, _):
+                peaks = wavmeasure.frame_peaks(channels[0][int(1.5 * rate):], rate, size=4096, hop_ms=20, floor_db=-50)
+                if name == "on":
+                    out["in_scale"]["on"] = round(wavmeasure.in_scale_fraction(peaks, 0, MAJOR), 3)
+                else:
+                    out["spread"][name] = round(wavmeasure.pitch_spread(peaks), 3)
+                if name == "12":
+                    out["in_scale"]["off"] = round(wavmeasure.in_scale_fraction(peaks, 0, MAJOR), 3)
     return 0
 
 

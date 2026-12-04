@@ -3906,60 +3906,76 @@ def variation(out):
     """4.3: reverse 0 % reads upward chirps rising, 100 % falling; pitch
     jitter 12 st spreads the grains' pitch, 0 does not; with the jitter,
     scale quantize (C major) keeps the grains in key, while off it does not."""
-    rising, spread, in_scale = out["rising"], out["spread"], out["in_scale"]
-    problems = []
-    if rising["0"] < RISING_FORWARD or rising["100"] > RISING_REVERSED:
-        problems.append("reverse probability not heard as set")
-    if spread["12"] < JITTER_HEARD_ST or spread["0"] > JITTER_NONE_ST:
-        problems.append("pitch jitter not heard as set")
-    if "quantize" not in out and in_scale["on"] < IN_KEY:  # per frame: told once quantize is read per grain
-        problems.append("quantized grains out of key")
-    if "quantize" not in out and in_scale["off"] > OFF_KEY:
-        problems.append("the measure is blind: unquantized jittered grains read in key")
-    what = ("chirps rising at reverse 0 %%: %.2f, at 100 %%: %.2f; pitch spread at jitter 0: %.2f st, at 12: %.2f st; "
-            "frames in C major with quantize on: %.2f, off: %.2f" % (
-                rising["0"], rising["100"], spread["0"], spread["12"], in_scale["on"], in_scale["off"]))
-    references, quantize = out.get("references"), out.get("quantize")
-    pending = []
-    if references:
-        what += ("; references: sox's upward chirps %.2f, reversed %.2f, the reversed file through Strata at "
-                 "reverse 0: %.2f" % (references["straight_file"], references["reversed_file"],
-                                       references["reversed_through"]))
-        if references["straight_file"] < RISING_FORWARD:
-            problems.append("the measure is blind: sox's upward chirps did not read rising")
-        if references["reversed_file"] > RISING_REVERSED or references["reversed_through"] > RISING_REVERSED:
-            problems.append("the measure is blind: sox's reversed chirps did not read falling")
-    else:
-        pending.append("the rising lines (no reference chirps read)")
-    if quantize:
-        readings = []
-        for name in ("on", "off"):
-            setting = quantize.get(name) or {}
-            by_take = setting.get("by_take")
-            if by_take is None:
-                # Older evidence preserves the pitch result, but loses which take supplied a grain.
-                count, in_key = setting.get("grains", 0), setting.get("in_key", 0)
-                productive = None
-            else:
-                count = sum(t["grains"] for t in by_take)
-                in_key = sum(t["in_key"] for t in by_take)
-                productive = sum(t["grains"] > 0 for t in by_take)
-            if productive is None or productive < MIN_QUANTIZE_TAKES or count < MIN_QUANTIZE_GRAINS:
-                pending.append("quantize %s needs %d grains over %d productive takes (counts by take: %s)" % (
-                    name, MIN_QUANTIZE_GRAINS, MIN_QUANTIZE_TAKES,
-                    [t["grains"] for t in by_take] if by_take is not None else "unrecorded"))
-            readings.append("%s: %d of %d (%s)" % (name, in_key, count,
-                            "%d takes" % productive if productive is not None else "takes unverified"))
-            if count >= MIN_QUANTIZE_GRAINS:
-                if name == "on" and in_key / count < IN_KEY:
-                    problems.append("quantized grains out of key")
-                if name == "off" and in_key / count > OFF_KEY:
-                    problems.append("the measure is blind: unquantized jittered grains read in key")
-        what += "; grains in C major with quantize " + ", ".join(readings)
-    else:
-        pending.append("quantize per grain over %d takes (judged per frame in one run)" % MIN_QUANTIZE_TAKES)
+    if not isinstance(out, dict):
+        return NOT_YET, "variation measurements unread"
+    parts, problems, pending = [], [], []
+
+    def reading(group, key, label, *, minimum=None, maximum=None, failure=None):
+        fields = out.get(group)
+        value = fields.get(key) if isinstance(fields, dict) else None
+        if not late_number(value) or value < 0 or (group != "spread" and value > 1):
+            pending.append(label + " unread")
+            return
+        parts.append("%s: %.2f" % (label, value))
+        if (minimum is not None and value < minimum) or (maximum is not None and value > maximum):
+            problems.append(failure)
+
+    reading("rising", "0", "chirps rising at reverse 0 %", minimum=RISING_FORWARD,
+            failure="reverse probability not heard as set")
+    reading("rising", "100", "chirps rising at reverse 100 %", maximum=RISING_REVERSED,
+            failure="reverse probability not heard as set")
+    reading("spread", "0", "pitch spread at jitter 0 (st)", maximum=JITTER_NONE_ST,
+            failure="pitch jitter not heard as set")
+    reading("spread", "12", "pitch spread at jitter 12 (st)", minimum=JITTER_HEARD_ST,
+            failure="pitch jitter not heard as set")
+    # The older per-frame test still witnesses failures on captures predating per-grain measurement.
+    per_frame = "quantize" not in out
+    reading("in_scale", "on", "frames in C major with quantize on", minimum=IN_KEY if per_frame else None,
+            failure="quantized grains out of key")
+    reading("in_scale", "off", "frames in C major with quantize off", maximum=OFF_KEY if per_frame else None,
+            failure="the measure is blind: unquantized jittered grains read in key")
+    reading("references", "straight_file", "sox's upward chirps", minimum=RISING_FORWARD,
+            failure="the measure is blind: sox's upward chirps did not read rising")
+    for key, label in (("reversed_file", "sox's reversed chirps"),
+                       ("reversed_through", "the reversed file through Strata at reverse 0")):
+        reading("references", key, label, maximum=RISING_REVERSED,
+                failure="the measure is blind: sox's reversed chirps did not read falling")
+
+    readings = []
+    quantize = out.get("quantize")
+    for name in ("on", "off"):
+        setting = quantize.get(name) if isinstance(quantize, dict) else None
+        if not isinstance(setting, dict):
+            pending.append("quantize %s per-grain observations unread" % name)
+            continue
+        by_take = setting.get("by_take")
+        # Legacy totals can show wrong pitches but cannot establish repetition.
+        rows = [setting] if by_take is None else by_take
+        if not isinstance(rows, list):
+            rows = []
+        valid = [row for row in rows if isinstance(row, dict)
+                 and type(row.get("grains")) is int and type(row.get("in_key")) is int
+                 and 0 <= row["in_key"] <= row["grains"]]
+        count = sum(row["grains"] for row in valid)
+        in_key = sum(row["in_key"] for row in valid)
+        counts = [row["grains"] for row in valid]
+        productive = sum(n > 0 for n in counts)
+        if (by_take is None or len(valid) != len(rows) or productive < MIN_QUANTIZE_TAKES
+                or count < MIN_QUANTIZE_GRAINS):
+            pending.append("quantize %s needs %d grains over %d productive takes (counts by take: %s)" % (
+                name, MIN_QUANTIZE_GRAINS, MIN_QUANTIZE_TAKES, counts if by_take is not None else "unrecorded"))
+        readings.append("%s: %d of %d (%s)" % (name, in_key, count,
+                        "%d takes" % productive if by_take is not None else "takes unverified"))
+        if count >= MIN_QUANTIZE_GRAINS:
+            if name == "on" and in_key / count < IN_KEY:
+                problems.append("quantized grains out of key")
+            if name == "off" and in_key / count > OFF_KEY:
+                problems.append("the measure is blind: unquantized jittered grains read in key")
+    if readings:
+        parts.append("grains in C major with quantize " + ", ".join(readings))
+    what = "; ".join(parts)
     if problems:
-        return FAILED, "; ".join(problems) + ". " + what
+        return FAILED, "; ".join(dict.fromkeys(problems)) + ". " + what
     if pending:
         return NOT_YET, "not calibrated: %s. Figures: %s" % ("; ".join(pending), what)
     return PASSED, what
