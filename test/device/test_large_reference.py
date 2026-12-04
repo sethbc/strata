@@ -85,6 +85,110 @@ class LargeReference(unittest.TestCase):
                 large_reference.collect(rig, out)
             yield rig, out
 
+    def test_the_owned_pcm_decides_rebounds_even_without_a_stop_clock(self):
+        from large_reference import verdict
+
+        def rebound(body):
+            channels = int.from_bytes(body[22:24], "little")
+            data = bytearray(body)
+            for n in range(32000, 32400):
+                struct.pack_into("<h", data, 44 + 2 * channels * n, (-1) ** n * 82)
+            return bytes(data)
+
+        for mode in ("invented", "actual", "unmarked", "no gate"):
+            with self.subTest(mode=mode), self.acquired(marker=mode != "unmarked",
+                    alter_wav=None if mode == "invented" else rebound) as (rig, out):
+                out["size"]["large_after"]["peak_db"] = -21 if mode == "invented" else -40
+                if mode == "no gate":
+                    out["large_reference"]["frame_clock"].pop("record")
+                before = copy.deepcopy(out)
+                for evaluate in (verdict, self.replay):
+                    state, detail = evaluate(rig, out)
+                    self.assertEqual(state, judge.NOT_YET if mode == "invented" else judge.FAILED, detail)
+                    left, right = detail.split("; right: ")
+                    self.assertIn("cached ordinary 0.8", left)
+                    self.assertNotIn("large_after rebounded to -21", detail)
+                    self.assertEqual("large_after rebounded to -35.88" in left, mode != "invented")
+                    self.assertNotIn("large_after rebounded", right)
+                    if mode in ("unmarked", "no gate"):
+                        self.assertNotIn("stop to -40 dB", detail)
+                    else:
+                        self.assertIn("stop to -40 dB", right)
+                self.assertEqual(out, before)
+
+    def test_missing_or_contradicted_owned_source_cannot_supply_a_cached_fault(self):
+        from large_reference import verdict
+
+        def ambiguous(body):
+            silent = bytes(len(body) - 44)
+            data = body[:36] + b"data" + len(silent).to_bytes(4, "little") + silent + body[36:]
+            return data[:4] + (len(data) - 8).to_bytes(4, "little") + data[8:]
+
+        for damage in ("ambiguous", "wrong case", "missing WAV", "missing manifest", "missing all summary IDs"):
+            with self.subTest(damage=damage), self.acquired(alter_wav=ambiguous if damage == "ambiguous" else None) as (rig, out):
+                raw = out["large_reference"]["raw"]
+                out["size"]["large_after"]["peak_db"] = -21
+                if damage == "wrong case":
+                    out["large_reference"]["case"] = "1" * 32
+                elif damage == "missing WAV":
+                    new_evidence(Path(rig.out, "16", raw["local"]))
+                elif damage in ("missing manifest", "missing all summary IDs"):
+                    out.pop("large_reference")
+                    if damage == "missing all summary IDs":
+                        for row in (out, out["right_channel"]):
+                            for key in ("large_capture", "large_channel", "large_fall_s"):
+                                row["size"].pop(key)
+                for evaluate in (verdict, self.replay):
+                    state, detail = evaluate(rig, out)
+                    self.assertEqual(state, judge.NOT_YET, detail)
+                    self.assertNotIn("large_after rebounded", detail)
+                    diagnosis = "missing" if damage.startswith("missing") else "rejected"
+                    self.assertIn("ordinary 0.8 source " + diagnosis, detail)
+                out["right_channel"]["size"]["small_after"]["peak_db"] = -22
+                self.assertIn("small_after rebounded to -22", self.replay(rig, out)[1])
+                self.assertEqual(self.replay(rig, out)[0], judge.FAILED)
+
+    def test_missing_right_summary_keeps_a_verified_right_only_rebound(self):
+        from large_reference import verdict
+
+        def rebound(body):
+            data = bytearray(body)
+            for n in range(32000, 32400):
+                struct.pack_into("<h", data, 44 + 6 * n + 2, (-1) ** n * 82)
+            return bytes(data)
+
+        for audible in (False, True):
+            with self.acquired(alter_wav=rebound if audible else None) as (rig, original):
+                from tests import Section16
+                original["small_reference_state"] = {"before": dict(section16.SMALL_REFERENCE),
+                        "after": dict(section16.SMALL_REFERENCE), "clock": Section16.stage_clock("small_reference")}
+                for row in (original, original["right_channel"]):
+                    for arm in ("small_after", "released_after"):
+                        row["size"][arm]["fall_wav_s"] = 15
+                self.assertTrue(section16.matched_small_reference(original))
+                for missing in ("size", "empty", "absent", "bad size", "bad row", "bad left size"):
+                    with self.subTest(audible=audible, missing=missing):
+                        out = copy.deepcopy(original)
+                        if missing == "size":
+                            out["right_channel"].pop("size")
+                        elif missing == "empty":
+                            out["right_channel"].clear()
+                        elif missing == "bad size":
+                            out["right_channel"]["size"] = "incomplete"
+                        elif missing == "bad row":
+                            out["right_channel"] = "incomplete"
+                        elif missing == "bad left size":
+                            out["size"] = "incomplete"
+                        else:
+                            out.pop("right_channel")
+                        for evaluate in (verdict, self.replay):
+                            state, detail = evaluate(rig, out)
+                            self.assertEqual(state, judge.FAILED if audible else judge.NOT_YET, detail)
+                            left, right = detail.split("; right: ")
+                            self.assertNotIn("large_after rebounded", left)
+                            self.assertEqual("large_after rebounded to -35.88" in right, audible)
+                            self.assertIn("ordinary 0.8 stop timing unverified", left if missing == "bad left size" else right)
+
     def test_after_stop_and_early_sibling_on_the_same_owned_recording(self):
         for early in (False, True):
             with self.subTest(early=early), self.acquired(early) as (rig, out):

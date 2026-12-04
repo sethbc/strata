@@ -3203,7 +3203,18 @@ def held_channel_verdict(out):
     return console_status(out, PASSED), what
 
 
-def reverb_moves(out, large_reference=()):
+def reverb_moves(out, large_reference=None):
+    if large_reference is None:
+        from large_reference import placements
+        large_reference = placements(None, out)
+    right = out.get("right_channel")
+    if not isinstance(right, dict) or not right:
+        recovered = large_reference[1].get("size", {}) if len(large_reference) > 1 else {}
+        if recovered.get("large_capture"):
+            out = dict(out, right_channel={"size": recovered})
+        elif right:
+            out = dict(out, right_channel={})
+
     def verdict(channel):
         side = channel["fdn_side"]
         return moved_channel_verdict(channel, large_reference[side] if side < len(large_reference) else {})
@@ -3218,6 +3229,11 @@ def moved_channel_verdict(out, reference):
     DAMP_MOVE_DB each way and back at 0.5 it is as before (SAME_DB);
     shimmer 1 moves no band beyond SAME_BAND_DB (unfrozen it does); a new
     sound's band rises less than SAME_BAND_DB (released, it rises)."""
+    cached_size = out.get("size")
+    if "size" in reference or cached_size is not None and not isinstance(cached_size, dict):
+        size = dict(cached_size) if isinstance(cached_size, dict) else {}
+        size.update(reference.get("size", {}))
+        out = dict(out, size=size)
     problems, parts = [], []
     short = ["not measured: " + k for k in missing(out, ("size", "held", "damp", "shimmer", "new_sound"))]
     size, damp, shimmer = (out.get(k) or {} for k in ("size", "damp", "shimmer"))
