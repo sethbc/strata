@@ -3064,6 +3064,24 @@ test("a successful replacement can load the scratch file left by an older take",
   assert_equal(saved.paths[slot], path, "this path belongs to the successful load")
 end)
 
+test("a retained previous take can lose its scratch write across the request wrap (#1624)", function()
+  local c = load_strata(); finish_startup(c)
+  local b = local_value("buffers")[3]
+  b.records_sent = 524286
+  finish_scratch_take(c, 3)
+  assert_equal(b.take_number, 524287)
+  params:set("record_sync", 3)
+  record_buffer(3)
+  assert_equal(b.records_sent, 1)
+  c.polls.fire("takeWriteFailed", take_write_failed_value(3, 524287))
+  record_buffer(3)
+  c.polls.fire("recordState", (1 * 4 + 3) * 8 + 2)
+  state_report(c, 3, b.loads_sent, 4)
+  assert_equal(b.take_number, 524287)
+  assert_equal(b.path, nil)
+  assert_true(b.take_unsaved)
+end)
+
 test("an older scratch failure leaves the newer take's rollback path intact", function()
   local context = load_strata(); finish_startup(context)
   finish_scratch_take(context, 3)
