@@ -128,6 +128,7 @@ Every name in `sections.STEPS` (a test holds this table to it). Arguments are po
 | `reverb_moves` | | 16.2: size, damp and shimmer turned while frozen, FX's `held`, a new sound into a frozen reverb. Counted. |
 | `reverb_transitions` | | 16.3, high. Bypass and lift, two actual PSET loads, ten measured freeze changes. Counted. |
 | `reverb_cost` | | 16.4, Pi 4 high. Paired CPU windows and the server's allocation graph. Counted. |
+| `voice_preset` | | 13.8. Starts on MAIN or VOICE with settled, file-backed or empty buffers. Uses the first unused slot, enters a unique name through the VOICE picker, reloads Strata and reads the selected row. Records voice 1 before load, after load and after ALT+K2. Saves the original files and private PSET for restoration. |
 | `reverb_standard` | | 16.5, standard. PARAMS refusal, FX draw and ALT+K3, existing mapped CC if available. Counted. |
 | `rejudge_soak` | `[section=6]` | Offline: 6.1 again from a soak's saved samples and recordings. |
 | `count_proof` | `[paced=600] [lossy=6000]` | #1391: the in-band counts proven under the engine gate (a paced burst counted by name; an unpaced lossy one against the engine's own counts and the socket's drops). |
