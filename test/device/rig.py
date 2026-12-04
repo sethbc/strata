@@ -116,11 +116,14 @@ class Rig:
         extra = {"capture_ids": capture_ids} if capture_ids else {}
         if verdict == judge.FAILED and what.startswith(judge.UNDER_PROXY):
             extra["proxy_only"] = True  # RESULTS.md counts it apart from the real device's failures
-        broken = kept.get("engine_broken") or (list(self.engine_broken) if self.engine_broken else None)
-        if broken and not override and verdict in (judge.PASSED, judge.PROXY):
+        broken = kept.get("engine_broken", list(self.engine_broken) if self.engine_broken else None)
+        if broken and not override:
+            extra["engine_broken"] = broken
+            if kept.get("probe_ids"):
+                extra["probe_ids"] = kept["probe_ids"]
+        if broken and not override and (verdict in (judge.PASSED, judge.PROXY) or kept.get("engine_broken")):
             what = "engine broken: %s (%s); the step's own reading: %s: %s" % (broken[0], broken[1], verdict, what)
             verdict = "FAILED"
-            extra["engine_broken"] = broken
         if (self.counting or kept.get("counted")) and not override:
             # every verdict of a counted step carries its counts; a loss is #1391's, recorded whatever the verdict
             counts = kept["counts"] if kept.get("counted") else self.counting()
@@ -135,7 +138,7 @@ class Rig:
             with open(path, encoding="utf-8") as handle:
                 verdicts = json.load(handle)
         verdicts[item] = dict({"verdict": verdict, "what": what, "evidence": evidence},
-                              **dict(self.run_of(evidence, judged_from), **extra))
+                              **dict(self.run_of(evidence, judged_from, include_ids=True), **extra))
         if override:
             verdicts[item]["override"] = override
         self.write_results(verdicts=verdicts)  # refuses a bad verdict before anything is written
@@ -246,6 +249,10 @@ class Rig:
         if moved and relative in runs:
             runs[os.path.relpath(moved, self.out)] = runs.pop(relative)
         runs[relative] = dict(run or self.this_run())
+        # Board-timed evidence already has a shared capture ID. Other saves
+        # need an identity even when two writes have identical bytes and dates.
+        if "capture" not in runs[relative]:
+            runs[relative]["file_id"] = uuid.uuid4().hex
         self.write_json_atomic("runs.json", runs)
         # Only cited versions need identities. Moving a directory moves
         # its members; an already missing file cannot be cited after reuse.
@@ -271,7 +278,7 @@ class Rig:
         return {"commit": (self.read_json("expected.json", {}) or {}).get("commit"),
                 "date": time.strftime("%Y-%m-%d %H:%M")}
 
-    def run_of(self, evidence, judged_from=None):
+    def run_of(self, evidence, judged_from=None, include_ids=False):
         """The run a verdict comes from: {commit, date, dated_by}, from
         runs.json's record of each evidence file it names (`judged_from`,
         else every path in `evidence`; several runs give their commits
@@ -293,9 +300,14 @@ class Rig:
             return dict(self.this_run(), dated_by="run")
         commits = sorted({f["commit"] for f in found if f["commit"]})
         unrecorded = any(not f["commit"] for f in found)
-        return {"commit": ", ".join(commits) if commits and not unrecorded else None,
-                "date": max(f["date"] for f in found),
-                "dated_by": "run" if all(f["dated_by"] == "run" for f in found) else "file"}
+        origin = {"commit": ", ".join(commits) if commits and not unrecorded else None,
+                  "date": max(f["date"] for f in found),
+                  "dated_by": "run" if all(f["dated_by"] == "run" for f in found) else "file"}
+        if include_ids:
+            ids = {name: runs[name].get("file_id") or runs[name].get("capture") for name in names if name in runs}
+            if any(ids.values()):
+                origin["evidence_ids"] = {name: value for name, value in ids.items() if value}
+        return origin
 
     def write_evidence(self, section, name, text):
         """A text evidence file (<section>/<name>), never over an earlier run's."""

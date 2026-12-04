@@ -11,6 +11,7 @@ device.sh's exit, say): a rejudge never replaces a newer verdict with an
 older file's. NOT_REJUDGED names each verdict a step writes that no saved
 file can give again, and why (a test holds every verdict to one of the
 three)."""
+import copy
 import glob
 import hashlib
 import json
@@ -242,6 +243,56 @@ def rests_on(rig, item, evidence):
     return entry is None or evidence in [path.strip() for path in (entry.get("evidence") or "").split(",")]
 
 
+def capture_observations(rig, entry, paths, pooled=False):
+    """Match the old counts and probe to the inputs selected for this judgment."""
+    observed = carried(entry)
+    if not observed:
+        return {}
+    current = rig.run_of("", paths, include_ids=True)
+    ids = current.get("evidence_ids", {})
+    previous = entry.get("evidence_ids", {})
+    if any(path in previous and path not in ids for path in paths):
+        rig.log("rejudge: missing capture identity for %s; retaining its historical verdict" % entry.get("evidence"))
+        return None
+    if previous and pooled:
+        # keep_earlier can move an input to a dated name. Its ID travels
+        # with it. A historic aggregate fault belongs to its original pool.
+        current_ids = set(ids.values())
+        required = set(entry.get("probe_ids") or previous.values())
+        if observed.get("engine_broken") and required <= current_ids:
+            graph = {"engine_broken": observed["engine_broken"], "probe_ids": sorted(required)}
+        else:
+            graph = {}
+        if current_ids == set(previous.values()):
+            graph.update({key: observed[key] for key in ("counted", "counts") if key in observed})
+        return graph
+    if previous:
+        if not all(ids.get(path) and ids[path] == previous.get(path) for path in paths):
+            return {}
+    else:
+        # Before file IDs, use the recorded run and the rotation history.
+        # A minute and commit cannot distinguish two captures in the same minute.
+        if pooled:
+            cited = [path.strip() for path in (entry.get("evidence") or "").split(",") if path.strip()]
+            if not cited or not set(cited) <= set(paths):
+                return {}
+            current = rig.run_of("", cited)
+        for field in ("commit", "date"):
+            if entry.get(field) is not None and entry[field] != current[field]:
+                return {}
+        ledger = rig.read_json("runs.json", {})
+        for path in cited if pooled else paths:
+            stem, suffix = os.path.splitext(path)
+            archive = re.compile(re.escape(stem) + r"-\d{8}-\d{6}(?:-\d+)?" + re.escape(suffix) + "$")
+            for match in glob.glob(os.path.join(rig.out, glob.escape(stem) + "-*" + glob.escape(suffix))):
+                name = os.path.relpath(match, rig.out)
+                if archive.fullmatch(name) and (not entry.get("date") or not ledger.get(name, {}).get("date")
+                                                or ledger[name]["date"] == entry["date"]):
+                    rig.log("rejudge: %s has indistinguishable historical captures; retaining its verdict" % path)
+                    return None
+    return observed
+
+
 class SelectedRows:
     """Run an existing group judge while allowing only its selected rows to be written."""
     def __init__(self, rig, items):
@@ -264,6 +315,8 @@ def rejudge(rig, only=None):
     pointed at the file that holds it (rig.relocate_recurrences: one a run
     recorded names a file a later run of that name moved aside)."""
     import rig as rig_module
+    rig = copy.copy(rig)
+    rig.engine_broken = rig.counting = None  # replay reads observations from saved captures
     recurrences, changed = rig_module.relocate_recurrences(rig.out, rig.read_json("recurrences.json", {}))
     if changed:
         rig.write_results(recurrences=recurrences)
@@ -283,8 +336,10 @@ def rejudge(rig, only=None):
             say_missing(rig, [item])
         verdict, what = run(rig, out)
         before = rig.read_json("verdicts.json", {}).get(item) or {}
-        rig.verdict(item, verdict, what, evidence=before.get("evidence") or evidence, judged_from=evidence,
-                    kept=carried(before))
+        kept = capture_observations(rig, before, [evidence])
+        if kept is None:
+            continue
+        rig.verdict(item, verdict, what, evidence=before.get("evidence") or evidence, judged_from=evidence, kept=kept)
         done.append(item)
     for items, files, run in GROUPS:
         if only and not set(items) & set(only):
