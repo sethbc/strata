@@ -5,3 +5,4 @@
 - A file load that fails just after a recording ends leaves the completed take playable, and an immediate overdub starts on its recorded audio, even if its node-end report was lost (#1556).
 - A synced threshold recording waits for sound at or after its beat. An earlier hit no longer starts or cancels the take (#1566).
 - A recording from an external controller and a scripted take with the same number each keep their own state and scratch-write reports (#1625).
+- Completed takes survive a missing start and end, a lost stop-fade completion and a damaged long-file load. Delayed load checks and successive overdub/stop gestures keep their original ownership and order (#1626, #1627, #1628, #1629, #1631).
