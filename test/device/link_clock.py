@@ -98,7 +98,8 @@ def link_binary(mode):
     return binary
 
 
-def run_clock(rig, mode, *, run_id=None, capture=None, clock_owner=None, observe=nullcontext):
+def run_clock(rig, mode, *, run_id=None, capture=None, clock_owner=None, observe=nullcontext,
+              observations=None):
     binary = link_binary(mode)
     idle = ('rig.state().lib.sequencer.play_state() == "stopped" and not rig.state().scene_sequencer_enabled '
             'and not rig.state().scene_transition_active and rig.running() == "0000000"')
@@ -115,7 +116,8 @@ def run_clock(rig, mode, *, run_id=None, capture=None, clock_owner=None, observe
     serial = rig.device.ssh("tr -d '\\0' </proc/device-tree/serial-number").strip()
     if not re.fullmatch(r"[0-9a-fA-F]{8,32}", serial) or not int(serial, 16):
         raise norns.RigError("missing device serial")
-    out = dict(rig.this_run(), capture=run_id or uuid.uuid4().hex, mode=mode, initial=initial, files={}, trials={},
+    out = {} if observations is None else observations
+    out.update(rig.this_run(), capture=run_id or uuid.uuid4().hex, mode=mode, initial=initial, files={}, trials={},
                model=section7.board_model(rig), hardware=hashlib.sha256(serial.lower().encode()).hexdigest(),
                engine_broken=list(rig.engine_broken) if rig.engine_broken else None,
                binary_sha256=timing.digest(binary), restored=False)
@@ -173,8 +175,8 @@ def run_clock(rig, mode, *, run_id=None, capture=None, clock_owner=None, observe
             if mode == "record":
                 device_tempo(rig, 120)
                 out["before_takes"] = dict(device=await_device(rig, 120), peer=peer.wait(bpm=120, peers=1))
-                with peer.monitor(enabled=True, peers=1, bpm=120, quantum=4) as observations:
-                    out["during_takes"] = observations
+                with peer.monitor(enabled=True, peers=1, bpm=120, quantum=4) as monitor:
+                    out["during_takes"] = monitor
                     out["raw_markers"] = marker_takes(rig, out, folder)
                 out["after_takes"] = dict(device=await_device(rig, 120), peer=peer.wait(bpm=120, peers=1))
                 out["marker_measurement"] = out["raw_markers"]

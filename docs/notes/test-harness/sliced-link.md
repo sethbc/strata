@@ -4,7 +4,7 @@
 - Qualify the independent metronome, both Strata output channels, the applied slice sequence and the two JACK clocks for every scored minute.
 - Restore the original instrument, Link clock, empty slot 8 and side files. Retain the original snapshot until recovery verifies it. A retry checks for player edits before it writes any instrument setting.
 - On new takes, score the two outputs that feed physical playback. Verify each against the corresponding engine output and its capture-specific challenge throughout the scoring window.
-- Rejudge from the original WAVs and observations. A workstation control or an unqualified take leaves the device check open.
+- The final record takes its clock challenges and selected takes directly from the active run, even if writing its intermediate capture.json fails. Rejudge from the original WAVs and observations. A workstation control or an unqualified take leaves the device check open.
 
 ## Record section 12.2
 

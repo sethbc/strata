@@ -273,6 +273,8 @@ def run(rig, run_clock):
     link_clock.link_binary("sliced")
     fixture = Fixture(rig, ident, **recovery)
     errors = []
+    # Keep this run's observations through fixture teardown even if the clock checkpoint fails.
+    final = {}
 
     try:
         with observe_errors(errors, "fixture"), fixture:
@@ -301,15 +303,14 @@ def run(rig, run_clock):
 
             with observe_errors(errors, "Link clock"):
                 run_clock(rig, "sliced", run_id=ident, capture=capture, clock_owner=clock_owner,
-                          observe=partial(observe_errors, errors))
+                          observe=partial(observe_errors, errors), observations=final)
     except BaseException as exc:
         if errors[0][1] is not exc:
             raise errors[0][1] from exc
         raise
     finally:
-        final = rig.read_json(folder + "/capture.json", {}) or dict(
-            rig.this_run(), capture=ident, mode="sliced"
-        )
+        if not final:
+            final.update(rig.this_run(), capture=ident, mode="sliced")
         final["fixture_restoration"] = fixture.restoration
         if errors:
             primary = errors[0][1]

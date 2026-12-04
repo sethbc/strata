@@ -484,9 +484,10 @@ class SlicedLink(unittest.TestCase):
         fixture.load.return_value = {}
         fixture.__exit__.side_effect = RuntimeError("fixture files unresolved")
         fixture.restoration = {"verified": False}
-        def clock(rig, mode, *, run_id, capture, clock_owner, observe):
+        def clock(rig, mode, *, run_id, capture, clock_owner, observe, observations):
             folder = "12/sliced-link/" + run_id
-            data = dict(rig.this_run(), capture=run_id, mode=mode)
+            data = observations
+            data.update(rig.this_run(), capture=run_id, mode=mode)
             try:
                 capture(peer, data, folder, data.copy())
             finally:
@@ -504,6 +505,50 @@ class SlicedLink(unittest.TestCase):
             self.assertEqual(data["error"], "second arm interrupted")
             self.assertIn("peer stop timed out", str(data["cleanup_errors"]))
             self.assertIn("fixture files unresolved", str(data["cleanup_errors"]))
+
+    def test_final_uses_only_observations_from_the_active_clock_after_a_checkpoint_error(self):
+        from unittest.mock import MagicMock, patch
+        import rig as rigmod
+        import sliced_link as s
+
+        for fault in ("missing", "truncated", "foreign", "acknowledgement lost"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as td:
+                rig = rigmod.Rig("offline.invalid", td)
+                fixture = MagicMock()
+                fixture.restoration = {"verified": True}
+                primary = KeyboardInterrupt("next arm interrupted")
+                write_error = OSError(fault)
+
+                def clock(rig, mode, *, run_id, observe, **options):
+                    record = options.get("observations", {})
+                    record.update(rig.this_run(), capture=run_id, mode=mode, takes=[{"id": "b"*32}])
+                    folder = "12/sliced-link/" + run_id
+                    try:
+                        with observe("slice acquisition"):
+                            raise primary
+                    finally:
+                        with observe("write clock capture"):
+                            if fault == "truncated":
+                                path = rig.evidence_path(folder, "capture.json", run=record)
+                                with open(path, "wb") as stream:
+                                    stream.write(b'{"capture":')
+                            elif fault == "foreign":
+                                rig.save_json(folder, "capture", dict(record, capture="c"*32, takes=[]))
+                            elif fault == "acknowledgement lost":
+                                rig.save_json(folder, "capture", record)
+                            raise write_error
+
+                with (patch("link_clock.link_binary"), patch("sliced_link_fixture.recover"),
+                      patch("sliced_link_fixture.Fixture", return_value=fixture)):
+                    with self.assertRaises(KeyboardInterrupt) as caught:
+                        s.run(rig, clock)
+                self.assertIs(caught.exception, primary)
+                path, = Path(td).glob("12/sliced-link/*/final.json")
+                final = rig.read_json(str(path.relative_to(td)), {})
+                self.assertEqual(final["capture"], path.parent.name)
+                self.assertEqual(final["takes"], [{"id": "b"*32}])
+                self.assertEqual(final["error"], str(primary))
+                self.assertEqual(final["cleanup_errors"], ["write clock capture: " + fault])
 
     def test_interrupted_arm_reports_its_own_failed_stop(self):
         from unittest.mock import MagicMock, patch
