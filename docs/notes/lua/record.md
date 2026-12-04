@@ -38,3 +38,5 @@
 While a revived replace take is armed, a positive slot-length report still identifies the preceding playable audio. A zero report announces preparation and removes its sample binding. Either report can arrive before the armed receipt or after it. A real crossing transfers ownership to the take, and cancellation settles the preceding audio from the engine's length (#1646).
 
 A real armed receipt ends the lost verdict for that generation. A later load, clear or recording discards both the active and retained take. Only ordinary settlement of the same replace take retains it for a delayed start (#1647).
+
+The armed receipt applies the latest reported slot length immediately, even if several lengths arrived since the gate verdict. Preparation can therefore empty and unbind the slot before the receipt arrives (#1648).
