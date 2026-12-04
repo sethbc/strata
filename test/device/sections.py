@@ -179,7 +179,8 @@ def proof(rig, commit=None, drafts=None):
     return 0 if all(v.get("proved", True) for v in out.values()) else 1
 
 
-def soak(rig, minutes, loads=3, section="6", set_key="tide", sample_every=10.0, listen_every=300.0):
+def soak(rig, minutes, loads=3, section="6", set_key="tide", sample_every=10.0, listen_every=300.0,
+         reload_capture_id=None):
     """A soak (section 6; technique 7): the set `set_key` loaded (its scene
     tour on), the patterns playing (K2 on SEQ), for `minutes`, with `loads`
     long loads and saves of buffer 8 spread through it; a sample every
@@ -283,6 +284,8 @@ def soak(rig, minutes, loads=3, section="6", set_key="tide", sample_every=10.0, 
                                                                                                "sclang")}})
     verdict, what = judge.soak(summary)
     summary["verdict"] = verdict
+    if reload_capture_id:
+        summary["reload_capture_id"] = reload_capture_id
     sample_text = json.dumps(samples)
     summary["samples_sha256"] = hashlib.sha256(sample_text.encode("utf-8")).hexdigest()
     rig.write_evidence(section, "soak-samples.json", sample_text)
