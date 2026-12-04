@@ -4148,6 +4148,20 @@ class Technique6(unittest.TestCase):
         self.assertEqual(verdict, judge.FAILED, text)
         self.assertIn("3 xruns", text)
 
+    def test_legacy_gap_readings_preserve_failures_without_qualifying_clean_rates(self):
+        runs = [self.load_gaps(n) for n in (16, 60, 300)]
+        for run in runs:
+            for key in ("core_limits_khz", "hardware_max_khz", "model"):
+                del run[key]
+        verdict, text = judge.load_gap_1404(runs)
+        self.assertEqual(verdict, judge.NOT_YET, text)
+        self.assertNotIn("rule out", text)
+        runs[1]["trials"][0]["gap_s"] = 2.5
+        verdict, text = judge.load_gap_1404(runs)
+        self.assertEqual(verdict, judge.FAILED, text)
+        self.assertIn("2500 ms", text)
+        self.assertNotIn("rule out", text)
+
     def test_load_rule_changes_have_proofs_in_the_parsed_log(self):
         for issue in ("#1580", "#1581"):
             self.assertTrue(any(issue in row["reason"] and row["proof"] for row in read_rule_log()), issue)
