@@ -5944,6 +5944,57 @@ h.remove_tree(h.data_root)
 
 
 class LateStarts(unittest.TestCase):
+    def test_1731_both_listener_stop_errors_survive_in_the_late_reader_evidence(self):
+        from unittest.mock import Mock, patch
+        import rejudge
+        import rig as rigmod
+
+        replay = next(run for item, _, run in rejudge.ENTRIES if item == "#1379")
+        capture = self.primed_run()
+        trials = {(t["mode"], t["kind"]): t for t in capture["trials"]}
+        trials["wrap", "empty"]["audio"]["tail_db"] = -20
+        for interrupted in (False, True):
+            for persistent in (False, True):
+                with self.subTest(interrupted=interrupted, persistent=persistent), tempfile.TemporaryDirectory() as folder:
+                    rig = rigmod.Rig("unconnected", folder, results_path=os.path.join(folder, "RESULTS.md"))
+                    operator = KeyboardInterrupt("operator stopped")
+                    matron = Mock(path=os.path.join(folder, "matron.txt"), port=norns.LUA_PORT)
+                    sclang = Mock(path=os.path.join(folder, "sclang.txt"), port=norns.SC_PORT)
+                    first = TimeoutError("matron timed out")
+                    matron.stop.side_effect = [first, None]
+                    sclang.stop.side_effect = [TimeoutError("sclang timed out"),
+                                               TimeoutError("sclang retry failed") if persistent else None]
+
+                    verdict = Mock()
+
+                    def listen(_section):
+                        rig.listeners = [matron, sclang]
+
+                    def acquire(_rig, mode, kind, *_args):
+                        if interrupted and kind == "held":
+                            raise operator
+                        return trials[mode, kind]
+
+                    with patch.multiple(rig.device, lua_value=lambda e: "8" if "late_reader_slot" in e else "true",
+                                        ssh=Mock(), send=Mock()), patch.multiple(section4, begin=Mock(return_value={}),
+                                        end=Mock(), voice_plain=Mock()), patch.multiple(late, saved_params=lambda *_: {},
+                                        apply_probe_controls=Mock(), probe_signal=Mock(), load_trial=acquire), \
+                            patch.multiple(rig, listen=listen, this_run=lambda: capture["run"], verdict=verdict):
+                        with self.assertRaises(type(operator if interrupted else first)) as caught:
+                            late.late_load_start(rig)
+                    self.assertIs(caught.exception, operator if interrupted else first)
+                    self.assertEqual([matron.stop.call_count, sclang.stop.call_count], [2, 2])
+                    self.assertEqual(rig.listeners, [sclang] if persistent else [])
+                    out = rig.read_json("late/late-load-start.json", {})
+                    self.assertEqual(out["consoles"], [matron.path, sclang.path])
+                    result, detail = replay(None, out)
+                    self.assertEqual(result, judge.FAILED, detail)
+                    self.assertEqual(verdict.call_args.args[1:3], (result, detail))
+                    for message in ("matron timed out", "sclang timed out"):
+                        self.assertIn(message, out["console_error"])
+                        self.assertIn(message, detail)
+                    self.assertEqual("sclang retry failed" in out["console_error"], persistent)
+
     def test_1724_first_error_and_completed_trials_survive_cleanup_and_retry(self):
         from unittest.mock import Mock, patch
         import rejudge
