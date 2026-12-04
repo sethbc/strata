@@ -8227,6 +8227,41 @@ local ok,err=pcall(verify); h.remove_tree(h.data_root); assert(ok,err)
         self.assertIn("left FDN tail was rounded", text)
         self.assertIn("left FDN ringing proof was rounded", text)
 
+    def test_4_4_stereo_fdn_start_is_a_nonnegative_number(self):
+        import rejudge
+        replay = next(rule for item, _, rule in rejudge.ENTRIES if item == "4.4")
+        out = self.filter_sends_controls()
+        out["bypass"]["returns"] = {name: {"before": -40, "bypassed": -150, "after": -40}
+                                    for name in judge.BYPASS_EFFECTS}
+        tail = {"seconds": 1.7, "rms_db": -30, "frame_db": [-30] * 8, "ringing_db": 12}
+        clean = {"start_s": 1.5, "channels": [tail, tail]}
+        proof = dict(clean, channels=[dict(tail, ringing_db=25)] * 2)
+        left_ring = dict(clean, channels=[dict(tail, ringing_db=16.04), tail])
+        right_ring = dict(clean, channels=[tail, dict(tail, ringing_db=17)])
+
+        def check(trials, control, expected, detail):
+            out["fdn"] = {"tier": "high", "proof_kind": "rings", "tails": trials, "proof_tail": control}
+            live = judge.filter_sends(out)
+            archived = replay(None, json.loads(json.dumps(out)))
+            self.assertEqual(live, archived)
+            self.assertEqual(live[0], expected, live[1])
+            self.assertIn(detail, live[1])
+
+        for start in (0, 0.0, 2.25):
+            with self.subTest(start=repr(start)):
+                check([clean, clean, dict(left_ring, start_s=start)], dict(proof, start_s=start),
+                      judge.FAILED, "the left FDN tail rings")
+                check([clean] * 3, dict(proof, start_s=start), judge.PASSED, "right ringing proof")
+
+        invalid_starts = (True, False, None, "0", -1, math.nan, math.inf, -math.inf, 10**400)
+        for timing in [{}] + [{"start_s": value} for value in invalid_starts]:
+            with self.subTest(timing=timing):
+                unread = dict(timing, channels=left_ring["channels"])
+                check([clean, clean, unread], proof, judge.NOT_YET, "left FDN return needs three")
+                check([unread, right_ring, clean], proof, judge.FAILED, "the right FDN tail rings")
+                check([clean] * 3, dict(timing, channels=proof["channels"]),
+                      judge.NOT_YET, "right FDN return needs an audible ringing proof")
+
     def test_4_4_nonfinite_fdn_measurements_live_and_archived(self):
         import rejudge
         replay = next(rule for item, _, rule in rejudge.ENTRIES if item == "4.4")

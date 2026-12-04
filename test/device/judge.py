@@ -9,6 +9,7 @@ from functools import wraps
 import math
 import re
 import struct
+import sys
 
 import screens
 import wavmeasure
@@ -4070,7 +4071,8 @@ BYPASS_BACK_DB = 6.0  # a lifted bypass brings its return back within this of it
 
 
 def finite_fdn_reading(value):
-    return type(value) in (int, float) and math.isfinite(value)
+    # JSON integers can exceed the range of the recorder's floating-point readings.
+    return type(value) in (int, float) and abs(value) <= sys.float_info.max
 
 
 def measurable_tail(tail):
@@ -4093,7 +4095,7 @@ def fdn_channel(record, channel):
         return record if channel == 0 else None
     channels = record.get("channels") or []
     start = record.get("start_s")
-    if isinstance(start, (int, float)) and math.isfinite(start) and start >= 0 and channel < len(channels):
+    if finite_fdn_reading(start) and start >= 0 and channel < len(channels):
         return channels[channel]
 
 
