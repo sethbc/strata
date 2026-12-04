@@ -119,8 +119,8 @@ return function(S)
   -- start's and a sync's included), and whether the held chord changed
   -- since (pending: the list goes at the next LFO step, if it differs)
   local remembered, pending = {}, {}
-  -- the LFO step's: whether a list was left for lack of room (X22)
-  local step = {short = false}
+  -- The first voice whose list did not fit gets first turn at the next LFO step.
+  local first_waiting
 
   function M.sent(voice, list)
     if not valid_voice(voice) then return end
@@ -154,7 +154,7 @@ return function(S)
     if same_list(remembered[voice], wanted) then return end
     if continuous and S.lib.engine_sync.continuous_room() < ARP.max_steps + 1 then
       pending[voice] = true
-      step.short = true
+      first_waiting = first_waiting or voice
       return
     end
     S.lib.variation.send_intervals(voice)
@@ -322,12 +322,14 @@ return function(S)
   -- The shuffle: a hit only marks its voice (a hook never sends); the LFO
   -- clock's step draws a shuffling running voice a fresh order and resends
   -- its list when a hit marked it or ARP.shuffle_seconds passed since its
-  -- last draw. A resend is ARP.max_steps + 1 messages, counted, never deferred
+  -- last draw. A resend waits until the whole list fits.
   S.register_voice_hit({name = ARP.name, hit = function(voice) marked[voice] = true end})
   local function shuffle_step()
     local now = util.time()
-    step.short = false
-    for voice = 1, NUM_VOICES do
+    local first = first_waiting or 1
+    first_waiting = nil
+    for offset = 0, NUM_VOICES - 1 do
+      local voice = (first - 1 + offset) % NUM_VOICES + 1
       local due = marked[voice] or now - (shuffled_at[voice] or -math.huge) >= ARP.shuffle_seconds
       marked[voice] = nil
       if due and S.voices[voice].active and mode_index(voice) == ARP.mode_index.shuffle then
@@ -349,7 +351,7 @@ return function(S)
     end
     -- a list left for lack of room: the deferrable sends leave the lists
     -- their room (X22, fix round 2)
-    S.lib.engine_sync.step_short(ARP.name, step.short)
+    S.lib.engine_sync.step_short(ARP.name, first_waiting ~= nil)
   end
 
   -- Only a running arpeggiating voice holds notes in its list, at most
