@@ -1,6 +1,8 @@
 """Section 12.2: the actual sliced Strata output and the separate, recorded LinkHut metronome."""
 
 from collections import Counter
+from contextlib import contextmanager
+from functools import partial
 import math
 import time
 from pathlib import Path
@@ -68,6 +70,7 @@ def combine_arms(results):
             by_arm.setdefault((row["mode"], row["bpm"]), []).append(row["channels"])
     problems = [
         f"{r['mode']} {r['bpm']}: {r.get('detail', 'audio fault')}"
+        + (f" (take {r['id']})" if "id" in r else "")
         for r in results
         if r["verdict"] == "FAILED"
     ]
@@ -116,7 +119,7 @@ def combine_arms(results):
     )
 
 
-def qualified_run(data):
+def qualified_setup(data):
     import link_clock
 
     try:
@@ -156,17 +159,37 @@ def qualified_run(data):
             and peer(outbound["peer"], bpm)
             and link_clock.matched(inbound["device"], bpm + 1)
             and peer(inbound["peer"], bpm + 1)
-            and data["left"]["device"]["peers"] == data["left"]["peer"]["peers"] == 0
-            and data["left"]["peer"]["enabled"] is False
-            and data["restored"] is True
-            and set(old) == set(link_clock.CLOCK)
-            and data["final_clock_params"] == old
-            and "error" not in data
+            and isinstance(old, dict) and set(old) == set(link_clock.CLOCK)
             and data["fixture_restoration"]["capture_id"] == data["capture"]
-            and all(data["fixture_restoration"][key] is True for key in ("verified", "instrument", "files"))
         )
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
         return False
+
+
+def cleanup_problems(data):
+    problems = []
+    left = data.get("left")
+    try:
+        disconnected = (left["device"]["peers"] == left["peer"]["peers"] == 0
+                        and left["peer"]["enabled"] is False)
+    except (KeyError, TypeError):
+        disconnected = False
+    if not disconnected:
+        problems.append("Link disconnect unverified")
+    if data.get("restored") is not True or data.get("final_clock_params") != data.get("original_clock_params"):
+        problems.append("clock restoration unverified")
+    restore = data.get("fixture_restoration")
+    for field in ("instrument", "files", "verified"):
+        if not isinstance(restore, dict) or restore.get(field) is not True:
+            problems.append(f"fixture restoration {field} unconfirmed")
+    if "error" in data:
+        problems.append(f"run error: {data['error']}")
+    diagnostics = data.get("cleanup_errors", [])
+    if isinstance(diagnostics, list):
+        problems.extend(f"cleanup error: {detail}" for detail in diagnostics)
+    else:
+        problems.append("unreadable cleanup diagnostics")
+    return problems
 
 
 def launch_bounds(target, rows):
@@ -209,6 +232,21 @@ def observed_minute(rows, interval):
     return launch is not None and previous - launch >= 60
 
 
+@contextmanager
+def observe_errors(errors, stage):
+    """Remember the error before an enclosing recorder or cleanup context can replace it."""
+    try:
+        yield
+    except BaseException as exc:
+        if not any(exc is seen for _, seen in errors):
+            errors.append((stage, exc))
+        raise
+
+
+def later_errors(errors):
+    return [f"{stage}: {str(exc) or type(exc).__name__}" for stage, exc in errors[1:]]
+
+
 def run(rig, run_clock):
     import uuid
     from sliced_link_fixture import Fixture, recover
@@ -225,9 +263,10 @@ def run(rig, run_clock):
     recover(rig, **recovery)
     link_clock.link_binary("sliced")
     fixture = Fixture(rig, ident, **recovery)
-    error = None
+    errors = []
+
     try:
-        with fixture:
+        with observe_errors(errors, "fixture"), fixture:
 
             def capture(peer, out, folder, context):
                 path = Path(rig.evidence_path(folder, "source.wav", run=context))
@@ -237,29 +276,37 @@ def run(rig, run_clock):
                 out["takes"] = []
                 peer.key(" ", playing=True, peers=1)
                 try:
-                    for mode, bpm in ARMS:
-                        take = dict(mode=mode, bpm=bpm, id=uuid.uuid4().hex)
-                        out["takes"].append(take)
+                    with observe_errors(errors, "slice acquisition"):
+                        for mode, bpm in ARMS:
+                            take = dict(mode=mode, bpm=bpm, id=uuid.uuid4().hex)
+                            out["takes"].append(take)
 
-                        def save(phase):
-                            rig.save_json(folder, f"{take['id']}-{phase}", take, run=context)
+                            def save(phase):
+                                rig.save_json(folder, f"{take['id']}-{phase}", take, run=context)
 
-                        save("selected")
-                        capture_arm(rig, peer, fixture, take, folder, context, save, clock_owner)
+                            save("selected")
+                            capture_arm(rig, peer, fixture, take, folder, context, save, clock_owner)
                 finally:
-                    peer.key(" ", playing=False, peers=1)
+                    with observe_errors(errors, "stop Link transport"):
+                        peer.key(" ", playing=False, peers=1)
 
-            run_clock(rig, "sliced", run_id=ident, capture=capture, clock_owner=clock_owner)
+            with observe_errors(errors, "Link clock"):
+                run_clock(rig, "sliced", run_id=ident, capture=capture, clock_owner=clock_owner,
+                          observe=partial(observe_errors, errors))
     except BaseException as exc:
-        error = str(exc) or type(exc).__name__
+        if errors[0][1] is not exc:
+            raise errors[0][1] from exc
         raise
     finally:
         final = rig.read_json(folder + "/capture.json", {}) or dict(
             rig.this_run(), capture=ident, mode="sliced"
         )
         final["fixture_restoration"] = fixture.restoration
-        if error:
-            final["error"] = error
+        if errors:
+            primary = errors[0][1]
+            final["error"] = str(primary) or type(primary).__name__
+            if len(errors) > 1:
+                final["cleanup_errors"] = later_errors(errors)
         record_path = rig.save_json(
             folder,
             "final",
@@ -281,6 +328,8 @@ def capture_arm(rig, peer, fixture, take, folder, context, save, clock_owner):
     bpm, mode = take["bpm"], take["mode"]
     take["observations"] = []
     prepared = False
+    errors = []
+    primary = None
     try:
         link_clock.device_tempo(rig, bpm, clock_owner)
         take["device_clock_before"] = link_clock.await_device(rig, bpm)
@@ -290,48 +339,60 @@ def capture_arm(rig, peer, fixture, take, folder, context, save, clock_owner):
         save("before")
         with TimingPair(rig, take["id"]) as pair:
             try:
-                with peer.monitor(
-                    capture_rows=True, enabled=True, peers=1, bpm=bpm, quantum=4, playing=True
-                ) as monitor:
-                    take["peer_monitor"] = monitor
-                    with recordings(rig, folder, context, pair, take, save):
-                        time.sleep(2)
-                        take["target"] = fixture.arm()
-                        save("armed")
-                        deadline = time.monotonic() + 13
-                        launched = None
-                        while time.monotonic() < deadline:
-                            start = pair.host_now()
-                            row = fixture.observe()
-                            row["host_us"] = [start, pair.host_now()]
-                            row["host_s"] = time.monotonic()
-                            take["observations"].append(row)
-                            if row.get("launched") and launched is None:
-                                launch = launch_bounds(take["target"], take["observations"])
-                                take["launch"] = launch
-                                launched = row["host_s"]
-                                deadline = launched + 61.5
-                                save("launched")
-                            time.sleep(0.25 if launched is not None else 0.025)
-                        if launched is None:
-                            raise ValueError("armed sequencer did not start during the observation")
-                        take["stopped"] = fixture.stop()
-                        prepared = False
-                        save("stopped")
+                with observe_errors(errors, "monitored slice"):
+                    with peer.monitor(
+                        capture_rows=True, enabled=True, peers=1, bpm=bpm, quantum=4, playing=True
+                    ) as monitor:
+                        take["peer_monitor"] = monitor
+                        with recordings(rig, folder, context, pair, take, save), observe_errors(errors, "recorded slice"):
+                            time.sleep(2)
+                            take["target"] = fixture.arm()
+                            save("armed")
+                            deadline = time.monotonic() + 13
+                            launched = None
+                            while time.monotonic() < deadline:
+                                start = pair.host_now()
+                                row = fixture.observe()
+                                row["host_us"] = [start, pair.host_now()]
+                                row["host_s"] = time.monotonic()
+                                take["observations"].append(row)
+                                if row.get("launched") and launched is None:
+                                    launch = launch_bounds(take["target"], take["observations"])
+                                    take["launch"] = launch
+                                    launched = row["host_s"]
+                                    deadline = launched + 61.5
+                                    save("launched")
+                                time.sleep(0.25 if launched is not None else 0.025)
+                            if launched is None:
+                                raise ValueError("armed sequencer did not start during the observation")
+                            take["stopped"] = fixture.stop()
+                            prepared = False
+                            save("stopped")
             finally:
-                take["timing"] = pair.finish()
+                with observe_errors(errors, "finish slice timing"):
+                    take["timing"] = pair.finish()
         take["device_clock_after"] = link_clock.await_device(rig, bpm)
         take["peer_after"] = peer.wait(enabled=True, peers=1, bpm=bpm, quantum=4, playing=True)
-    except Exception as exc:
-        take["error"] = str(exc) or type(exc).__name__
+    except BaseException as exc:
+        primary = errors[0][1] if errors else exc
+        take["error"] = str(primary) or type(primary).__name__
+        if primary is not exc:
+            if not any(exc is seen for _, seen in errors):
+                errors.append(("finish arm", exc))
+            take["cleanup_errors"] = later_errors(errors)
+            raise primary from exc
+        if not isinstance(exc, Exception):
+            raise
     finally:
         if prepared:
             try:
                 take["stopped"] = fixture.stop()
-            except Exception as exc:
-                take["stop_error"] = str(exc)
-                # Preserve the evidence and prevent the next arm from overwriting an uncertain state.
+            except BaseException as exc:
+                take["stop_error"] = str(exc) or type(exc).__name__
+                # Keep an interrupted arm attached to its own unsuccessful stop.
                 save("incomplete")
+                if primary is not None:
+                    raise primary from exc
                 raise
         save("complete" if not take.get("error") else "incomplete")
 
@@ -471,7 +532,9 @@ def measure_takes(folder, takes, source, loaded):
         elif arm == (None, None):
             reason = "unknown sliced arm"
         else:
-            arms.append(measure_arm(folder, take, source, loaded))
+            result = measure_arm(folder, take, source, loaded)
+            result["id"] = ident
+            arms.append(result)
             continue
         arms.append(dict(mode=arm[0], bpm=arm[1], verdict="NOT YET", detail=reason, channels=[]))
     return arms
@@ -484,15 +547,16 @@ def evaluate(folder, data, provenance):
         or data.get("capture") != capture
         or not isinstance(provenance, dict)
         or any(provenance.get(k) != data.get(k) for k in ("commit", "date", "capture", "hardware", "model"))
-        or not qualified_run(data)
     ):
-        return "NOT YET", "Link challenge, device identity or verified restoration missing", []
+        return "NOT YET", "capture or run identity missing", []
     try:
+        if not qualified_setup(data):
+            raise ValueError("Link challenge, device or fixture identity missing")
         source = data["source"]
         if source["name"] != "source.wav" or source["sha256"] != SOURCE_SHA256:
             raise ValueError("unrecognized sliced source")
         verified_path(folder, source)
-        arms = measure_takes(folder, data["takes"], source, data.get("source_load"))
+        arms = measure_takes(folder, data.get("takes"), source, data.get("source_load"))
         verdict, what = combine_arms(arms)
         if verdict == "NOT YET":
             what += ". " + "; ".join(
@@ -500,9 +564,14 @@ def evaluate(folder, data, provenance):
                 for r in arms
                 if r["verdict"] != "PASSED"
             )
-        return verdict, what, arms
     except (KeyError, ValueError, TypeError, OSError) as exc:
-        return "NOT YET", str(exc), []
+        verdict, what, arms = "NOT YET", str(exc), []
+    problems = cleanup_problems(data)
+    if problems:
+        if verdict == "PASSED":
+            verdict, what = "NOT YET", "recordings qualified; run incomplete"
+        what += ". " + "; ".join(problems)
+    return verdict, what, arms
 
 
 def judgment(rig, live_path=None):
