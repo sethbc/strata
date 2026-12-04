@@ -1219,6 +1219,124 @@ test("rejection preserves an already bound take and its tempo when ENDED follows
   assert_equal(b.path, scratch_take_path(slot)); assert_equal(S.lib.samples.tempo(slot), 111)
 end)
 
+-- A finished recording and an already-bound file can outlive every ordinary
+-- pending_loads snapshot. Neither a repeated refusal nor a periodic length
+-- identifies any of the newer paths as the owner.
+local function settled_source(c, ram)
+  local b = local_value("S").buffers[1]
+  if ram then
+    record_buffer(1); late_report(c, 1, 1); record_buffer(1)
+    slot_report(c, 1, 0.5); late_report(c, 1, 2)
+    c.polls.fire("takeWriteFailed", -b.records_sent * 8)
+    assert_true(b.loaded and b.take_unsaved)
+    return nil, 0.5
+  end
+  local path = c.audio_dir .. "prior.wav"
+  local source = assert(io.open("test/fixtures/factory_tool/audio/tone.wav", "rb"))
+  local file = assert(io.open(path, "wb"))
+  file:write(source:read("*a")); source:close(); file:close()
+  load_buffer(1, path); slot_report(c, 1, 0); slot_report(c, 1, 0.25)
+  assert_true(b.loaded and local_value("S").lib.samples.is_bound(1))
+  return path, 0.25
+end
+
+for _, ram in ipairs({false, true}) do
+  for _, reverse in ipairs({false, true}) do
+    test("a settled " .. (ram and "RAM take" or "file") .. " outlives 25 refused loads "
+      .. (reverse and "newest first" or "oldest first") .. " (#1716)", function()
+      local c = load_strata(); finish_startup(c)
+      local S, slot = local_value("S"), 1
+      local b = S.buffers[slot]
+      local path, seconds = settled_source(c, ram)
+      local old_number = b.take_number
+      local first = b.loads_sent + 1
+      for i = 1, 25 do load_buffer(slot, c.audio_dir .. "refused-" .. i .. ".wav") end
+      assert_true(#b.pending_loads <= S.lib.buffers.BUFFER_SETTLE.tracked_loads)
+      for i = 1, 25 do
+        local receipt = (first + (reverse and 25-i or i-1)) * 16
+        c.polls.fire("bufferLoadFailed", receipt); c.polls.fire("bufferLoadFailed", receipt)
+        if b.load_rollback then
+          assert_true(#b.load_rollback.rejected <= S.lib.buffers.BUFFER_SETTLE.tracked_loads)
+        end
+      end
+      slot_report(c, slot, seconds)
+      assert_equal(b.path, path); assert_equal(b.take_number, old_number)
+      assert_equal(b.take_unsaved, ram); assert_equal(b.seconds, seconds)
+      assert_equal(S.lib.buffers.status(slot), "loaded"); assert_true(S.lib.samples.is_bound(slot))
+      assert_equal(params:get("buf1_file"), path or _path.audio)
+      local dir = c.audio_dir
+      util.make_dir(dir); assert(io.open(dir .. "other.wav", "wb")):close()
+      S.lib.files.note_chosen(dir .. "other.wav"); S.buffer_page.slot = slot
+      c.clear_engine_calls(); S.lib.files.fill_empty(); c.clock.run_for(0.1)
+      assert_equal(c.calls_named("loadBuffer")[1].args[1], 1, "Fill starts at slot 2")
+      save_buffers_to_disk()
+      assert_equal(c.tab.load(c.data_dir .. "strata/buffers.data").paths[slot], path or "")
+    end)
+  end
+end
+
+test("a newer file's zero and audio survive later refusals until its own outcome (#1716)", function()
+  for _, emptied in ipairs({false, true}) do
+    local c = load_strata(); finish_startup(c)
+    local S = local_value("S"); local b = S.buffers[1]
+    settled_source(c, true)
+    local take = b.take_number
+    load_buffer(1, c.audio_dir .. "new.wav")
+    local accepted = b.loads_sent
+    slot_report(c, 1, 0); slot_report(c, 1, 1)
+    for i = 1, 12 do load_buffer(1, c.audio_dir .. "refused-" .. i .. ".wav") end
+    -- Interleave the two ends, including duplicate reports.
+    for i = 1, 6 do
+      c.polls.fire("bufferLoadFailed", (accepted + i) * 16)
+      c.polls.fire("bufferLoadFailed", (accepted + 13 - i) * 16)
+      c.polls.fire("bufferLoadFailed", (accepted + i) * 16)
+    end
+    assert_equal(b.path, c.audio_dir .. "new.wav"); assert_equal(b.seconds, 1)
+    assert_true(b.loaded and not b.take_unsaved and S.lib.samples.is_bound(1))
+    c.polls.fire("bufferLoadFailed", accepted * 16 + (emptied and 8 or 0))
+    assert_equal(b.path, nil)
+    if emptied then
+      assert_true(S.lib.buffers.is_free(1))
+    else
+      assert_equal(b.seconds, 0.5); assert_equal(b.take_number, take); assert_true(b.take_unsaved)
+    end
+  end
+end)
+
+test("partial refusal receipts reserve settled audio and explicit successors remain authoritative (#1716)", function()
+  for _, successor in ipairs({"file", "clear", "take", "emptied"}) do
+    local c = load_strata(); finish_startup(c)
+    local S = local_value("S"); local b = S.buffers[1]
+    settled_source(c, true)
+    local first = b.loads_sent + 1
+    for i = 1, 10 do load_buffer(1, c.audio_dir .. "refused-" .. i .. ".wav") end
+    -- One aged-out request has no receipt. A fresh positive length alone
+    -- must neither identify its file nor make the RAM available to Fill.
+    for i = 10, 2, -1 do c.polls.fire("bufferLoadFailed", (first+i-1) * 16) end
+    slot_report(c, 1, 0.5)
+    assert_equal(S.lib.buffers.status(1), "unsettled"); assert_equal(b.path, nil)
+    assert_true(not S.lib.buffers.is_free(1))
+    if successor == "file" then
+      load_buffer(1, c.audio_dir .. "accepted.wav"); slot_report(c, 1, 0); slot_report(c, 1, 1)
+    elseif successor == "clear" then
+      clear_buffer(1)
+    elseif successor == "take" then
+      record_buffer(1); late_report(c, 1, 1); record_buffer(1)
+      slot_report(c, 1, 1); late_report(c, 1, 2)
+    else
+      c.polls.fire("bufferLoadFailed", first * 16 + 8)
+    end
+    c.polls.fire("bufferLoadFailed", first * 16)
+    if successor == "file" then
+      assert_equal(b.path, c.audio_dir .. "accepted.wav"); assert_equal(b.seconds, 1)
+    elseif successor == "take" then
+      assert_equal(b.path, scratch_take_path(1)); assert_equal(b.take_number, b.records_sent)
+    else
+      assert_true(S.lib.buffers.is_free(1)); assert_equal(b.path, nil)
+    end
+  end
+end)
+
 test("a series of rejected files preserves the known duration and the sole RAM copy (#1712)", function()
   for _, sequence in ipairs({{1,2,3,4,5,6}, {6,5,4,3,2,1}, {2,4,6,3,5,1}}) do
     local c = load_strata(); finish_startup(c)
