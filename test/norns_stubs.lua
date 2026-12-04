@@ -3793,8 +3793,15 @@ function stubs.install(options)
     end
     for slot = 0, command_spec.num_buffers - 1 do
       local loads = args[4 + bucket_count + slot]
-      if commands_area.loads[slot] % modulus ~= loads then
-        commands_area.loads[slot] = loads
+      local current = commands_area.loads[slot]
+      local forward = (loads - current % modulus) % modulus
+      local backward = modulus - forward
+      if forward ~= 0 then
+        if backward < forward and current >= backward then
+          commands_area.loads[slot] = current - backward
+        else
+          commands_area.loads[slot] = current + forward
+        end
         commands_area.pending_slots[slot] = true
       end
       if commands_area.pending_slots[slot] then slots = slots + 2 ^ slot end
