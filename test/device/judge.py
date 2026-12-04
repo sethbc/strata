@@ -659,11 +659,105 @@ def lost_replies(counts, synced_lines, norns_needed=("Pi 4", "factory norns"), e
         return FAILED, "#1387: sclang's socket dropped datagrams. %s; %s" % (text, lines)
     missing = ["%s %s" % (name, port) for name in norns_needed for port in ports
                if port not in measured.get(name, {})]
-    if not any(recording_observed(event) for event in (events or [])):
-        missing.append("a new recording's start and end")
+    missing.append("board-bound loads, saves, freezes, scene changes and a recording's start and end")
+    return NOT_YET, "%s; %s; owed: %s" % (text, lines, ", ".join(missing))
+
+
+SESSION_BOARDS = ("Pi 4", "factory norns")
+SESSION_EVENTS = ("buffer load", "buffer save", "recording", "freezes", "scene changes")
+
+
+def socket_board(source):
+    model = source.get("model") or ""
+    if model.startswith("Raspberry Pi 4 Model B"):
+        return "Pi 4"
+    if model.startswith("Raspberry Pi Compute Module 3"):
+        return "factory norns"
+    return "unidentified board"
+
+
+def socket_source(source):
+    return (isinstance(source, dict)
+            and isinstance(source.get("commit"), str) and isinstance(source.get("boot"), str)
+            and re.fullmatch(r"[0-9a-f]{7,40}", source["commit"]) is not None
+            and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", source.get("boot") or "") is not None
+            and all(isinstance(source.get(port), str) and re.fullmatch(r"[1-9][0-9]*", source[port])
+                    for port in ("DF16", "DF20")))
+
+
+def session_observed(event):
+    label = event.get("event")
+    if label == "recording":
+        return recording_observed(event)
+    if label == "buffer load":
+        load = event.get("loaded") or {}
+        return (type(load.get("number")) is int and type(load.get("prior")) is int and load["number"] == load["prior"] + 1
+                and type(load.get("seconds")) in (int, float) and math.isfinite(load["seconds"])
+                and load["seconds"] > 0 and load.get("status") == "loaded" and isinstance(load.get("requested"), str) and bool(load["requested"])
+                and load.get("path") == load["requested"] and load.get("tracked") == load["number"])
+    if label == "buffer save":
+        requested = event.get("requested")
+        return (isinstance(requested, str) and bool(requested) and
+                any(isinstance(p, str) and p.startswith("dust/audio/strata/") and requested.endswith("/" + p)
+                    for p in event.get("saved") or []))
+    if label == "freezes":
+        freeze = event.get("freeze") or {}
+        voice = freeze.get("voice") or []
+        if (freeze.get("active") is not True or len(voice) != 3 or voice[0] != "none" or voice[2] != "none"
+                or voice[1] not in ("holdSynth","spectralSynth","holdSlot","copyHeld")):
+            return False
+        return (freeze.get("tier") == "standard" or
+                freeze.get("tier") == "high" and freeze.get("reverb") == ["0","1","0"])
+    if label == "scene changes":
+        return event.get("landed") == ["2", "3", "1"]
+    return False
+
+
+def lost_replies_report(out):
+    """A terminal socket reading and the work captured on that same pair of sockets."""
+    if "boards" not in out:
+        # Legacy counters still show an actual DF20 drop. There is no common
+        # lifetime for the older format's independent events or console scan.
+        return lost_replies(out.get("counts") or {}, [], events=[])
+    boards = out["boards"] or {}
+    missing, failed, text = [], [], []
+    for board in SESSION_BOARDS:
+        entry = boards.get(board) or {}
+        source, counts = entry.get("source") or {}, entry.get("counts") or {}
+        workload = entry.get("workload") or {}
+        if entry and (not out.get("commit") or source.get("commit") != out["commit"]):
+            missing.append("%s reading for the reported commit" % board)
+            continue
+        text.append("%s: DF16 %s, DF20 %s" % (board, counts.get("DF16", "unread"), counts.get("DF20", "unread")))
+        if type(counts.get("DF20")) is int and counts["DF20"] > 0:
+            failed.append("%s DF20 %d" % (board, counts["DF20"]))
+        if not all(type(counts.get(port)) is int and counts[port] >= 0 for port in ("DF16","DF20")):
+            missing.append("%s socket counts" % board)
+        if not socket_source(source) or socket_board(source) != board or workload.get("source") != source:
+            missing.append("%s workload on the measured sockets" % board)
+            continue
+        observed = set()
+        for event in workload.get("events") or []:
+            label, rise = event.get("event"), event.get("df20_rise")
+            if not isinstance(label, str):
+                continue
+            text.append("%s %s" % (board, event_text(event)))
+            if type(rise) is int and rise > 0:
+                failed.append("%s %s DF20 +%d" % (board, label, rise))
+            if session_observed(event) and type(rise) is int and rise >= 0:
+                observed.add(label)
+        missing.extend("%s %s" % (board, event) for event in SESSION_EVENTS if event not in observed)
+        lines = workload.get("synced_lines")
+        if isinstance(lines, list):
+            text.extend(lines or ["%s: no `no /synced` line" % board])
+        else:
+            missing.append("%s workload console capture" % board)
+    what = "; ".join(text)
+    if failed:
+        return FAILED, "#1387: sclang's socket dropped datagrams: %s. %s" % (", ".join(failed), what)
     if missing:
-        return NOT_YET, "%s; %s; owed: %s" % (text, lines, ", ".join(missing))
-    return PASSED, "%s; %s" % (text, lines)
+        return NOT_YET, "%s; owed: %s" % (what, ", ".join(missing))
+    return PASSED, what
 
 
 SOAK_PROCESSES = ("matron", "sclang", "scsynth")  # a soak reads each one's pid throughout
