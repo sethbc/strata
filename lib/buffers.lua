@@ -561,6 +561,7 @@ return function(S)
     -- not count in the bound: its failure must end its check (#980). The
     -- list holds those and at most tracked_loads others
     buffer.loads_sent = buffer.loads_sent + 1
+    buffer.load_reported_audio = false
     -- (the oldest other goes, one at a time, until fewer than tracked_loads
     -- are left, so the list comes back to its bound once a chain of checks
     -- has ended; which loads are checked is worked out again after each
@@ -1065,6 +1066,8 @@ return function(S)
     end
     -- sent before the engine had the slot's newest load (#578)
     if load_number ~= buffer.loads_sent % BUFFER_STATE_LOADS then return end
+    if (buffer.finishing or buffer.settled_empty == "take") and not S.lib.record.accepts_finishing_length(slot, seconds) then return end
+    if seconds > 0 then buffer.load_reported_audio = true end
     local changed = buffer.seconds ~= seconds
     local overview_changed = changed or buffer.peaks_unavailable ~= peaks_unavailable
     buffer.peaks_unavailable = peaks_unavailable
