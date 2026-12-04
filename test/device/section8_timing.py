@@ -382,7 +382,8 @@ def judgments(rig, item, probe_capture=None):
     if len(commits) > 1:
         text += "; board readings come from different builds"
     evidence = ", ".join(sorted(files))
-    rig.verdict(item, verdict, text, evidence=evidence, judged_from=files)
+    # Each board already attributed its own probe above.
+    rig.verdict(item, verdict, text, evidence=evidence, judged_from=files, kept={"engine_broken": None})
 
 
 

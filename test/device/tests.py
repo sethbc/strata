@@ -8255,6 +8255,160 @@ class Honesty(unittest.TestCase):
                                    "reason": "", "proof": ""}]
         self.assertTrue(rule_log_problems(current, pinned_thresholds(), bare))
 
+    def test_plain_replay_carries_observations_only_from_that_capture(self):
+        import rejudge
+        import rig as rigmod
+        name = "8/setup-slot-length.json"
+        data = Section8().setup_evidence()
+        for commit in ("first", "second"):
+            with self.subTest(commit=commit), tempfile.TemporaryDirectory() as folder:
+                rig = rigmod.Rig("offline.invalid", folder)
+                run = {"commit": "first", "date": "2026-12-03 12:00"}
+                rig.save_json("8", "setup-slot-length", data, run=run)
+                rig.counting = lambda: {"lua_sent": 10, "sclang_received": 9}
+                rig.engine_broken = ("missing mix", "3/probe-A.txt")
+                rig.verdict("8.11", *judge.setup_slot_length(data), name)
+                replay = rigmod.Rig("offline.invalid", folder)
+                rejudge.rejudge(replay, only=["8.11"])
+                saved = replay.read_json("verdicts.json", {})["8.11"]
+                self.assertEqual((saved["counts"], saved["engine_broken"]), (rig.counting(), list(rig.engine_broken)))
+                rig.save_json("8", "setup-slot-length", data, run=dict(run, commit=commit))
+                rejudge.rejudge(replay, only=["8.11"])
+                new = replay.read_json("verdicts.json", {})["8.11"]
+                self.assertEqual(new["verdict"], "PASSED")
+                self.assertNotIn("counts", new)
+                self.assertNotIn("engine_broken", new)
+
+    def test_live_probe_is_saved_beside_an_independent_failure_or_unmeasured_reading(self):
+        import rejudge
+        import rig as rigmod
+        for own in (judge.NOT_YET, judge.FAILED):
+            with self.subTest(own=own), tempfile.TemporaryDirectory() as folder:
+                rig = rigmod.Rig("offline.invalid", folder)
+                path = "8/setup-slot-length.json"
+                rig.save_json("8", "setup-slot-length", Section8().setup_evidence())
+                rig.engine_broken = ("mix missing", "8/probe.txt")
+                rig.verdict("8.11", own, "original measurement", path)
+                before = rig.read_json("verdicts.json", {})["8.11"]
+                self.assertEqual((before["verdict"], before.get("engine_broken")), (own, list(rig.engine_broken)))
+                rejudge.rejudge(rigmod.Rig("offline.invalid", folder), only=["8.11"])
+                after = rig.read_json("verdicts.json", {})["8.11"]
+                self.assertEqual((after["verdict"], after.get("engine_broken")), (judge.FAILED, list(rig.engine_broken)))
+
+    def test_ambiguous_historical_captures_leave_the_old_verdict_in_place(self):
+        import rejudge
+        import rig as rigmod
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline.invalid", folder)
+            origin = {"commit": "same", "date": "2026-12-03 12:00"}
+            data = Section8().setup_evidence()
+            for _ in range(2):
+                rig.save_json("8", "setup-slot-length", data, run=origin)
+            ledger = rig.read_json("runs.json", {})
+            rig.write_json_atomic("runs.json", {path: origin for path in ledger})
+            rig.engine_broken = ("broken mix", "8/probe-B.txt")
+            rig.verdict("8.11", judge.PASSED, "second capture", "8/setup-slot-length.json")
+            before = rig.read_json("verdicts.json", {})["8.11"]
+            self.assertEqual(rejudge.rejudge(rigmod.Rig("offline.invalid", folder), only=["8.11"]), [])
+            self.assertEqual(rig.read_json("verdicts.json", {})["8.11"], before)
+
+    def test_retained_graph_failure_survives_an_independent_unmeasured_reading(self):
+        import rejudge
+        import rig as rigmod
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline.invalid", folder)
+            rig.save_json("8", "setup-slot-length", {})
+            rig.engine_broken = ("missing mix", "8/probe-A.txt")
+            rig.verdict("8.11", "PASSED", "historical reading", "8/setup-slot-length.json")
+            replay = rigmod.Rig("offline.invalid", folder)
+            rejudge.rejudge(replay, only=["8.11"])
+            row = replay.read_json("verdicts.json", {})["8.11"]
+            self.assertEqual(row["verdict"], judge.FAILED)
+            self.assertEqual(row["engine_broken"], list(rig.engine_broken))
+            self.assertIn("NOT YET", row["what"])
+            rig.save_json("8", "setup-slot-length", {})
+            rejudge.rejudge(replay, only=["8.11"])
+            new = replay.read_json("verdicts.json", {})["8.11"]
+            self.assertEqual(new["verdict"], judge.NOT_YET)
+            self.assertNotIn("engine_broken", new)
+
+    def test_group_replay_writes_requested_eligible_items_only(self):
+        import rejudge
+        import rig as rigmod
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline.invalid", folder)
+            rig.save_json("3", "pitch-44k", {"tone48": {"dominant_hz": 440}, "tone44": {"dominant_hz": 440}})
+            rig.save_json("1388", "load-gaps-high-16s-a", Technique6().load_gaps(16))
+            for evidence in ("1388/load-gaps-high-16s-a.json", "refusals/manual.txt"):
+                rig.verdict("#1404", "FAILED", "independent manual review", evidence, override="bench reading")
+                before = rig.read_json("verdicts.json", {})["#1404"]
+                self.assertEqual(rejudge.rejudge(rig, only=["3.2", "#1388"]), ["3.2", "#1388"])
+                self.assertEqual(rig.read_json("verdicts.json", {})["#1404"], before)
+            self.assertNotIn("#1404", rejudge.rejudge(rig))
+            self.assertEqual(rig.read_json("verdicts.json", {})["#1404"], before)
+
+    def test_pooled_replay_keeps_its_failed_probe_and_ignores_an_unrelated_probe(self):
+        import rejudge
+        import rig as rigmod
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline.invalid", folder)
+            case = Technique6()
+            for label, data in (("high-16s-a", case.load_gaps(16)), ("high-60s-a", case.load_gaps(60)),
+                                ("high-300s-a", case.load_gaps(300)), ("standard-16s-600mhz-a", case.proxy())):
+                rig.save_json("1388", "load-gaps-" + label, data)
+            rig.note_probe({"engine": True, "voices": 7, "missing": [4], "nodes": []}, "probe/graph.txt")
+            section1388.judge_load_gaps(rig)
+            replay = rigmod.Rig("offline.invalid", folder)
+            replay.engine_broken = ("unrelated", "probe/other.txt")
+            rejudge.rejudge(replay, only=["#1388", "#1404"])
+            for row in replay.read_json("verdicts.json", {}).values():
+                self.assertEqual(row["verdict"], "FAILED")
+                self.assertEqual(row["engine_broken"], list(rig.engine_broken))
+
+    def test_pooled_probe_follows_kept_captures_after_another_load(self):
+        import rejudge
+        import rig as rigmod
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline.invalid", folder)
+            case = Technique6()
+            for label, data in (("high-16s-a", case.load_gaps(16)), ("high-60s-a", case.load_gaps(60)),
+                                ("high-300s-a", case.load_gaps(300)), ("standard-16s-600mhz-a", case.proxy())):
+                rig.save_json("1388", "load-gaps-" + label, data)
+            rig.engine_broken = ("mix 5 missing", "1388/probe-A.txt")
+            section1388.judge_load_gaps(rig)
+            rig.engine_broken = None
+            rig.save_json("1388", "load-gaps-high-16s-a", case.load_gaps(16))
+            rejudge.rejudge(rig, only=["#1388"])
+            row = rig.read_json("verdicts.json", {})["#1388"]
+            self.assertEqual(row.get("engine_broken"), ["mix 5 missing", "1388/probe-A.txt"])
+            # The historic aggregate never identified which of its four inputs was broken.
+            # Once a contributor is removed, its old probe cannot be attached to the remaining runs.
+            kept = next(name for name in os.listdir(rig.folder("1388")) if name.startswith("load-gaps-high-16s-a-"))
+            os.unlink(os.path.join(rig.folder("1388"), kept))
+            rejudge.rejudge(rig, only=["#1388"])
+            self.assertNotIn("engine_broken", rig.read_json("verdicts.json", {})["#1388"])
+
+    def test_load_probe_belongs_to_the_cohort_each_rule_measures(self):
+        import rejudge
+        import rig as rigmod
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline.invalid", folder)
+            case = Technique6()
+            for label, data in (("high-16s-a", case.load_gaps(16)), ("high-60s-a", case.load_gaps(60)),
+                                ("high-300s-a", case.load_gaps(300)), ("standard-16s-600mhz-a", case.proxy())):
+                data["engine_broken"] = ["proxy mix missing", "1388/proxy-probe.txt"] if label.startswith("standard") else None
+                rig.save_json("1388", "load-gaps-" + label, data)
+            rejudge.rejudge(rig, only=["#1388", "#1404"])
+            rows = rig.read_json("verdicts.json", {})
+            self.assertEqual(rows["#1388"].get("engine_broken"), ["proxy mix missing", "1388/proxy-probe.txt"])
+            self.assertEqual(rows["#1404"]["verdict"], judge.PASSED)
+            os.remove(os.path.join(rig.folder("1388"), "load-gaps-high-60s-a.json"))
+            rejudge.rejudge(rig, only=["#1388"])
+            row = rig.read_json("verdicts.json", {})["#1388"]
+            self.assertEqual(row["verdict"], judge.FAILED)
+            self.assertIn("proxy-probe.txt", row["what"])
+            self.assertIn("NOT YET", row["what"])
+
     def test_text_only_probe_survives_all_count_formats(self):
         import rejudge
         import rig as rigmod
@@ -8271,21 +8425,6 @@ class Honesty(unittest.TestCase):
                     row = rig.read_json("verdicts.json", {})["3.2"]
                     self.assertEqual((row["verdict"], row.get("engine_broken"), row["counts"]),
                                      ("FAILED", ["missing mix", "3/probe.txt"], counts))
-
-    def test_group_replay_writes_requested_eligible_items_only(self):
-        import rejudge
-        import rig as rigmod
-        with tempfile.TemporaryDirectory() as folder:
-            rig = rigmod.Rig("offline.invalid", folder)
-            rig.save_json("3", "pitch-44k", {"tone48": {"dominant_hz": 440}, "tone44": {"dominant_hz": 440}})
-            rig.save_json("1388", "load-gaps-high-16s-a", Technique6().load_gaps(16))
-            for evidence in ("1388/load-gaps-high-16s-a.json", "refusals/manual.txt"):
-                rig.verdict("#1404", "FAILED", "independent manual review", evidence, override="bench reading")
-                before = rig.read_json("verdicts.json", {})["#1404"]
-                self.assertEqual(rejudge.rejudge(rig, only=["3.2", "#1388"]), ["3.2", "#1388"])
-                self.assertEqual(rig.read_json("verdicts.json", {})["#1404"], before)
-            self.assertNotIn("#1404", rejudge.rejudge(rig))
-            self.assertEqual(rig.read_json("verdicts.json", {})["#1404"], before)
 
     def test_rejudge_writes_the_verdicts_again_from_the_saved_evidence_with_no_device(self):
         import rig as rigmod

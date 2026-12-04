@@ -273,7 +273,8 @@ def load_gaps(rig, trials="3", limit="0"):
         rig.report("clear_buffer(8); rig.stop_all(); rig.status()", "status")
         norns.put_back_files(rig, kept)
         out["consoles"], out["faults"] = rig.quiet()
-    rig.save_json(SECTION, name, out)
+    out["engine_broken"] = rig.engine_broken
+    rig.save_json(SECTION, name, out, run=run)
     return judge_load_gaps(rig)
 
 
@@ -292,8 +293,34 @@ def judge_load_gaps(rig):
             with open(os.path.join(rig.folder(SECTION), file), encoding="utf-8") as handle:
                 runs.append(dict(json.load(handle), file="%s/%s" % (SECTION, file)))
             files.append("%s/%s" % (SECTION, file))
-    rig.verdict("#1388", *judge.load_xruns_1388(runs), evidence=", ".join(files))
-    rig.verdict("#1404", *judge.load_gap_1404(runs), evidence=", ".join(files))
+    import rejudge
+    fixed, _, _ = judge.fix_runs(runs)
+    previous = rig.read_json("verdicts.json", {})
+
+    def observations(item):
+        kept = rejudge.capture_observations(rig, previous.get(item), files, pooled=True)
+        if kept is None or kept.get("engine_broken"):
+            return kept
+        for (length, limited), cohort in fixed.items():
+            measured = (limited or length in (16, 60)) if item == "#1388" else (not limited and length in (16, 60, 300))
+            if measured:
+                for run in cohort:
+                    if run.get("engine_broken"):
+                        kept["engine_broken"] = run["engine_broken"]
+                        ids = rig.run_of(run["file"], include_ids=True).get("evidence_ids", {})
+                        if ids:
+                            kept["probe_ids"] = list(ids.values())
+                        return kept
+        if any("engine_broken" in run for run in runs):
+            # Live collection already saved the probe with its own run.
+            kept["engine_broken"] = None
+        return kept
+
+    xruns, gaps = observations("#1388"), observations("#1404")
+    if xruns is not None:
+        rig.verdict("#1388", *judge.load_xruns_1388(runs), evidence=", ".join(files), kept=xruns)
+    if gaps is not None:
+        rig.verdict("#1404", *judge.load_gap_1404(runs), evidence=", ".join(files), kept=gaps)
     return 0
 
 
