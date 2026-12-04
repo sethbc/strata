@@ -80,10 +80,7 @@ class SlicedLink(unittest.TestCase):
                     peer.observe(state)
         self.assertEqual([r["peers"] for r in stats["rows"]], [1, 0, 1, 1])
 
-    def test_archived_join_challenge_and_both_restorations_are_required(self):
-        import sliced_link as s
-        from copy import deepcopy
-
+    def joined_capture(self):
         def dev(bpm, peers, source="link"):
             return dict(bpm=bpm, peers=peers, source=source, quantum=4, beat=32.0)
 
@@ -113,22 +110,31 @@ class SlicedLink(unittest.TestCase):
             },
         )
         record["final_clock_params"] = dict(record["original_clock_params"])
-        self.assertTrue(s.qualified_run(record))
+        return record
+
+    def test_archived_join_challenge_and_both_restorations_are_required(self):
+        import sliced_link as s
+        from copy import deepcopy
+
+        def complete(data):
+            return s.qualified_setup(data) and not s.cleanup_problems(data)
+        record = self.joined_capture()
+        self.assertTrue(complete(record))
         for key in ("detached", "peer_to_device", "restored", "fixture_restoration", "original_clock_params"):
             broken = deepcopy(record)
             del broken[key]
-            self.assertFalse(s.qualified_run(broken), key)
-        self.assertFalse(s.qualified_run(dict(record, error="KeyboardInterrupt")))
-        self.assertFalse(s.qualified_run(dict(record, model="Workstation")))
-        self.assertFalse(s.qualified_run(dict(record, synthetic=True)))
+            self.assertFalse(complete(broken), key)
+        self.assertFalse(complete(dict(record, error="KeyboardInterrupt")))
+        self.assertFalse(complete(dict(record, model="Workstation")))
+        self.assertFalse(complete(dict(record, synthetic=True)))
         for field, value in (("files", False), ("instrument", False), ("capture_id", "b" * 32)):
             self.assertFalse(
-                s.qualified_run(
+                complete(
                     dict(record, fixture_restoration=dict(record["fixture_restoration"], **{field: value}))
                 )
             )
         record["peer_to_device"]["peer"]["bpm"] = 109
-        self.assertFalse(s.qualified_run(record))
+        self.assertFalse(complete(record))
 
     def test_missing_or_late_launch_never_picks_a_new_downbeat(self):
         import sliced_link as s
@@ -397,7 +403,8 @@ class SlicedLink(unittest.TestCase):
         def measured(folder, take, source, loaded):
             self.assertEqual(take, good)
             return dict(mode="stretch", bpm=90, verdict="FAILED", detail="right step 32", channels=[])
-        with (patch.object(s, "verified_path"), patch.object(s, "qualified_run", return_value=True),
+        with (patch.object(s, "verified_path"), patch.object(s, "qualified_setup", return_value=True),
+              patch.object(s, "cleanup_problems", return_value=[]),
               patch.object(s, "measure_arm", side_effect=measured)):
             def judge(takes):
                 record = dict(capture=folder.name, source=source, takes=takes)
@@ -409,7 +416,9 @@ class SlicedLink(unittest.TestCase):
                 verdict, why, arms = judge(takes)
                 self.assertEqual(verdict, "FAILED")
                 self.assertIn("step 32", why)
-                self.assertEqual(sum(arm["verdict"] == "FAILED" for arm in arms), 1)
+                failed = [arm for arm in arms if arm["verdict"] == "FAILED"]
+                self.assertEqual([arm["id"] for arm in failed], [good["id"]])
+                self.assertIn(good["id"], why)
             verdict, why, arms = judge([good, dict(id=good["id"]), *incomplete])
             self.assertEqual(verdict, "NOT YET")
             self.assertIn("duplicate", why)
@@ -426,3 +435,148 @@ class SlicedLink(unittest.TestCase):
             verdict, why = s.combine_arms([measured("stretch"), *takes])
             self.assertEqual(verdict, "FAILED")
             self.assertIn("ratio", why)
+
+    def test_run_cleanup_withholds_a_pass_but_keeps_a_qualified_prior_fault(self):
+        from unittest.mock import patch
+        import sliced_link as s
+
+        record = self.joined_capture()
+        record.update(date="2026-12-04 05:00", source=dict(name="source.wav", sha256=s.SOURCE_SHA256),
+                      takes=[])
+        folder = Path(record["capture"])
+        def replay(data, outcome, why):
+            with (patch.object(s, "verified_path"), patch.object(s, "measure_takes", return_value=[]),
+                  patch.object(s, "combine_arms", return_value=(outcome, why))):
+                return s.evaluate(folder, data, record)[:2]
+
+        for data, reasons in (
+            (dict(record, left=None, error="KeyboardInterrupt"), ("disconnect", "KeyboardInterrupt")),
+            (dict(record, restored=False, final_clock_params={}), ("clock",)),
+            (dict(record, fixture_restoration=dict(record["fixture_restoration"], files=False,
+                                                   verified=False)), ("files",)),
+            (dict(record, error="last action failed"), ("last action failed",)),
+            (dict(record, cleanup_errors=1), ("cleanup",)),
+        ):
+            with self.subTest(reasons=reasons):
+                status, text = replay(data, "FAILED", "stretch 90 step 32 missing")
+                self.assertEqual(status, "FAILED")
+                self.assertIn("step 32", text)
+                for reason in reasons:
+                    self.assertIn(reason, text)
+                self.assertEqual(replay(data, "PASSED", "four clean arms")[0], "NOT YET")
+        self.assertEqual(replay(record, "PASSED", "four clean arms")[0], "PASSED")
+        for data in (dict(record, initial=dict(record["initial"], source="link")),
+                     dict(record, device_to_peer=None), dict(record, hardware="foreign"),
+                     dict(record, fixture_restoration=dict(record["fixture_restoration"], capture_id="d"*32))):
+            self.assertEqual(replay(data, "FAILED", "unattributed")[0], "NOT YET")
+
+    def test_sliced_acquisition_keeps_the_first_interrupt_and_both_cleanup_errors(self):
+        import rig as rigmod
+        import sliced_link as s
+        import sliced_link_fixture
+        from unittest.mock import MagicMock, patch
+
+        primary = KeyboardInterrupt("second arm interrupted")
+        peer = MagicMock()
+        peer.key.side_effect = [None, TimeoutError("peer stop timed out")]
+        fixture = MagicMock()
+        fixture.__enter__.return_value = fixture
+        fixture.load.return_value = {}
+        fixture.__exit__.side_effect = RuntimeError("fixture files unresolved")
+        fixture.restoration = {"verified": False}
+        def clock(rig, mode, *, run_id, capture, clock_owner, observe):
+            folder = "12/sliced-link/" + run_id
+            data = dict(rig.this_run(), capture=run_id, mode=mode)
+            try:
+                capture(peer, data, folder, data.copy())
+            finally:
+                rig.save_json(folder, "capture", data, run=rig.this_run())
+        with tempfile.TemporaryDirectory() as td:
+            rig = rigmod.Rig("offline.invalid", td)
+            with (patch("link_clock.link_binary"), patch.object(sliced_link_fixture, "recover"),
+                  patch.object(sliced_link_fixture, "Fixture", return_value=fixture),
+                  patch.object(s, "capture_arm", side_effect=[None, primary])):
+                with self.assertRaises(KeyboardInterrupt) as raised:
+                    s.run(rig, clock)
+            self.assertIs(raised.exception, primary)
+            final, = Path(td).glob("12/sliced-link/*/final.json")
+            data = rig.read_json(str(final.relative_to(td)), {})
+            self.assertEqual(data["error"], "second arm interrupted")
+            self.assertIn("peer stop timed out", str(data["cleanup_errors"]))
+            self.assertIn("fixture files unresolved", str(data["cleanup_errors"]))
+
+    def test_interrupted_arm_reports_its_own_failed_stop(self):
+        from unittest.mock import MagicMock, patch
+        import sliced_link as s
+
+        fixture, peer = MagicMock(), MagicMock()
+        interrupt = KeyboardInterrupt("interrupted during preparation")
+        fixture.prepare.side_effect = interrupt
+        fixture.stop.side_effect = TimeoutError("arm stop timed out")
+        take = dict(id="b"*32, mode="stretch", bpm=90)
+        with patch("link_clock.device_tempo"), patch("link_clock.await_device"):
+            with self.assertRaises(KeyboardInterrupt) as caught:
+                s.capture_arm(None, peer, fixture, take, "", {}, lambda phase: None, None)
+        self.assertIs(caught.exception, interrupt)
+        self.assertEqual(take["error"], "interrupted during preparation")
+        self.assertEqual(take["stop_error"], "arm stop timed out")
+
+    def test_timing_finish_cannot_mask_an_arm_interruption(self):
+        from unittest.mock import MagicMock, patch
+        import sliced_link as s
+
+        fixture, peer, pair = MagicMock(), MagicMock(), MagicMock()
+        interrupt = KeyboardInterrupt("interrupted while observing peer")
+        peer.monitor.side_effect = interrupt
+        pair.__enter__.return_value = pair
+        pair.finish.side_effect = TimeoutError("clock snapshot timed out")
+        take = dict(id="b"*32, mode="stretch", bpm=90)
+        with (patch("link_clock.device_tempo"), patch("link_clock.await_device"),
+              patch("sliced_link_time.TimingPair", return_value=pair)):
+            with self.assertRaises(KeyboardInterrupt) as caught:
+                s.capture_arm(None, peer, fixture, take, "", {}, lambda phase: None, None)
+        self.assertIs(caught.exception, interrupt)
+        self.assertEqual(take["error"], "interrupted while observing peer")
+        self.assertIn("clock snapshot timed out", str(take["cleanup_errors"]))
+
+    def test_initial_clock_interrupt_remains_primary_when_clock_restore_and_peer_close_fail(self):
+        from contextlib import ExitStack
+        from unittest.mock import MagicMock, patch
+        import link_clock
+        import rig as rigmod
+
+        original = KeyboardInterrupt("initial clock interrupted")
+        record = self.joined_capture()
+        with tempfile.TemporaryDirectory() as td, ExitStack() as mocks:
+            rig = rigmod.Rig("offline.invalid", td)
+            def stub(name, **kwargs):
+                return mocks.enter_context(patch(name, **kwargs))
+            peer = stub("link_peer.Peer").return_value
+            peer.wait.return_value = record["alone"]
+            peer.close.side_effect = OSError("close timed out")
+            owner = stub("sliced_clock_owner.ClockOwner").return_value
+            owner.change.side_effect = original
+            stub("sliced_clock_owner.recover", side_effect=TimeoutError("clock restore timed out"))
+            stub("sliced_link_fixture.recover")
+            fixture = stub("sliced_link_fixture.Fixture").return_value
+            fixture.restoration = {"verified": False}
+            stub("link_clock.link_binary", return_value=__file__)
+            stub("link_clock.read", return_value=record["initial"])
+            stub("link_clock.late.saved_params", return_value=record["original_clock_params"])
+            stub("link_clock.time.sleep")
+            stub("link_clock.subprocess.check_output", side_effect=["", "LinkHut:out_1"])
+            stub("section7.board_model", return_value=record["model"])
+            rig.device = MagicMock()
+            rig.device.lua_value.return_value = "true"
+            rig.device.ssh.return_value = "11223344"
+            with self.assertRaises(KeyboardInterrupt) as raised:
+                link_clock.link_clock(rig, "sliced")
+            self.assertIs(raised.exception, original)
+            final, = Path(td).glob("12/sliced-link/*/final.json")
+            data = rig.read_json(final.relative_to(td), {})
+            self.assertEqual(data["error"], "initial clock interrupted")
+            self.assertTrue(any("clock restore timed out" in e for e in data["cleanup_errors"]))
+            self.assertTrue(any("close timed out" in e for e in data["cleanup_errors"]))
+            verdict = rig.read_json("verdicts.json", {})["12.2"]
+            self.assertEqual(verdict["verdict"], "NOT YET")
+            self.assertIn("initial clock interrupted", verdict["what"])
