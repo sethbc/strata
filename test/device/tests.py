@@ -51,6 +51,7 @@ from test_toggle_frames import ToggleFrames  # noqa: E402
 from test_gate_interop import GateInterop  # noqa: E402
 from test_legacy_recurrences import LegacyRecurrences  # noqa: E402
 from test_live_interrupt import LiveInterrupt  # noqa: E402
+from test_loop_partial import LoopPartial  # noqa: E402
 from test_reverb_snapshot import ReverbSnapshot  # noqa: E402
 from test_link_entry import LinkEntry  # noqa: E402
 from test_midi_alsa import Transport  # noqa: E402
@@ -6479,7 +6480,9 @@ assert(ok, err)
         from unittest.mock import Mock, patch
         import rig as rigmod
 
-        rig = Mock(host="device.invalid")
+        files = tempfile.TemporaryDirectory()
+        self.addCleanup(files.cleanup)
+        rig = rigmod.Rig("device.invalid", files.name)
         matron, sclang = Mock(), Mock()
         matron.start.return_value = matron
         sclang.start.side_effect = KeyboardInterrupt
@@ -7537,7 +7540,7 @@ local ok,err=pcall(verify); h.remove_tree(h.data_root); assert(ok,err)
         with patch.multiple(section4, signals=lambda _: {"tones": "tone"}, begin=Mock(),
                             load=Mock(side_effect=source), end=Mock(side_effect=restore)):
             with self.assertRaises(OSError) as caught:
-                section4.loop_region(Mock())
+                section4.loop_region(Mock(this_run=Mock(return_value={})))
         self.assertIs(caught.exception, source)
         self.assertIs(caught.exception.__cause__, restore)
 
