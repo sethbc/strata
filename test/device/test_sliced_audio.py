@@ -84,6 +84,26 @@ class SlicedAudio(unittest.TestCase):
                     samples[round((start + extra) * rate) + k] += val * min(1.0, x * 300, (1 - x) * 300)
         return samples, rate, grid
 
+    def test_engine_tags_survive_unqualified_physical_transfer(self):
+        import sliced_link
+        from types import SimpleNamespace
+
+        samples, rate, grid = self.take(120, "stretch", changed="missing")
+        track = SimpleNamespace(period=128, valid_from=0, first=0, last=len(samples)-1, start_frame=0)
+        measured = sliced_link.physical_channel(samples, samples, rate, grid, track, "00" * 16, 0, "stretch", 120)
+        self.assertEqual(measured["verdict"], "FAILED")
+        self.assertEqual(measured["physical_verdict"], "NOT YET")
+        self.assertEqual(len(measured["engine_acoustics"]["attack_frames"]), 15)
+        self.assertIn("engine: entire engine recording contains 15 attacks for 16 steps", measured["problems"])
+        self.assertEqual(measured["steps"], [])
+        downstream = sliced_link.physical_channel(samples, samples, rate, grid, track, "00" * 16, 0, "stretch", 120,
+                                                  physical_error="crone identity changed")
+        self.assertEqual((downstream["verdict"], downstream["physical_verdict"]), ("FAILED", "NOT YET"))
+        self.assertEqual(downstream["pending"], ["crone identity changed"])
+        samples[0] = -1.
+        clipped = sliced_link.physical_channel(samples, samples, rate, grid, track, "00" * 16, 0, "stretch", 120)
+        self.assertEqual(clipped["verdict"], "NOT YET")
+
     def test_identifies_all_eighth_notes_without_fitting_the_audio_to_the_grid(self):
         import sliced_audio as a
 

@@ -98,7 +98,7 @@ class SlicedRecorders(unittest.TestCase):
     def test_each_endpoint_retains_its_ports_bytes_and_checksum(self):
         self.capture_once()
         self.assertEqual(self.take["ports"], {"host": ["LinkHut:out_1", "host:stamp"],
-                         "device": [*rigmod.ENGINE_OUT, "device:stamp"]})
+                         "device": [*rigmod.ENGINE_OUT, "crone:output_1", "crone:output_2", "device:stamp"]})
         for side in ("host", "device"):
             expected = b"partial" + (side + ":stamp").encode() * 4096
             self.assertEqual(self.take["files"][side], {
