@@ -6046,7 +6046,7 @@ assert(ok, err)
 
                 def send(chunk, **kwargs):
                     chunks.append(chunk)
-                    return "rig-kept 230"
+                    return kwargs["until"] + " 230"
 
                 def report(chunk, label):
                     if label.startswith("offset-cleanup-"):
@@ -7233,7 +7233,7 @@ end
                 publish_phase = norns.file_workload_phase
                 def phase(kept, value):
                     publish_phase(kept, value)
-                    if stage == "release" and value == "started":
+                    if stage == "release" and value.startswith("started "):
                         slot.write_bytes(b"new player sample")
                         raise norns.RigError("release interrupted")
 
@@ -7268,22 +7268,307 @@ end
                                         cwd=os.path.join(HERE, "../.."))
                 self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_setup_reports_both_the_failed_command_and_its_failed_rollback(self):
+    def test_setup_keeps_the_prepared_transaction_on_an_unconfirmed_rollback(self):
         from unittest.mock import Mock, patch
         rig = Mock()
         for recovery in (OSError("socket closed"), "no restore receipt"):
             original = norns.RigError("acknowledgment lost")
             rig.report.side_effect = original
             rig.device.lua.side_effect = ["rig-kept 230", recovery]
-            with patch.object(norns, "keep_files", return_value=Mock()), \
-                 patch.object(norns, "discard_unused_files", side_effect=OSError("discard refused")) as discard, \
-                 self.assertRaises(norns.RigError) as caught:
+            with patch.object(norns, "keep_files", return_value=Mock()), patch.object(norns, "file_workload_phase") as phase, \
+                 patch.object(norns, "discard_unused_files") as discard, self.assertRaises(norns.RigError) as caught:
                 section4.begin(rig)
-            discard.assert_called_once()
+            discard.assert_not_called()
+            self.assertTrue(phase.call_args.args[1].startswith("prepared section4 "))
             self.assertIs(caught.exception, original)
             reason = "socket closed" if isinstance(recovery, OSError) else "restoration unconfirmed"
             self.assertIn(reason, str(caught.exception.__cause__))
-            self.assertIn("discard refused", str(caught.exception.__cause__))
+
+    @unittest.skipUnless(shutil.which("lua"), "the Section 4 teardown fixture needs Lua")
+    def test_normal_restore_requires_this_snapshot_and_keeps_recoverable_originals(self):
+        from pathlib import Path
+        import subprocess
+        from unittest.mock import Mock, patch
+        import rejudge
+        import rig as rig_module
+
+        for mode in ("success", "lost", "partial", "zero", "stale", "wrong_count", "lost_after",
+                     "acoustic_failure", "data_timeout", "data_false", "arm_lost", "arm_delivered"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                r = rig_module.Rig("offline", str(root / "ledger"), results_path=str(root / "RESULTS.md"))
+                slot = root / "buffers.data"
+                slot.write_text("original")
+                audio = root / norns.RIG_AUDIO
+                audio.mkdir(parents=True)
+                r.device.ssh = DeviceFiles().shell_device(folder).ssh
+                # Keep one real Strata session across REPL commands and the retry.
+                driver = """
+arg[0]="test/run.lua"; package.path="test/?.lua;"..package.path
+local h=require("helpers"); h.finish_startup(h.load_strata()); print=h.real_print
+rig=dofile("test/device/driver.lua"); params:set("reverb_mix",0.47); params:set("v2_mute",0)
+for line in io.lines() do
+  local ok, err=pcall(assert(load(line)))
+  if not ok then print("Lua error: "..tostring(err)) end
+  print("end-of-response"); io.flush()
+end
+h.remove_tree(h.data_root)
+"""
+                with subprocess.Popen(["lua", "-e", driver], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      text=True, cwd=os.path.join(HERE, "../..")) as session:
+                    def execute(code):
+                        session.stdin.write("assert(load(" + json.dumps(code) + "))()\n")
+                        session.stdin.flush()
+                        answer = []
+                        for line in session.stdout:
+                            if line.strip() == "end-of-response":
+                                return "".join(answer)
+                            answer.append(line)
+                        self.fail("Lua stopped before its reply")
+
+                    commands = []
+                    def send(code, wait, until):
+                        if mode.startswith("arm_") and until.startswith("rig-setup-restored"):
+                            raise norns.RigError("rollback command lost")
+                        if not until.startswith("rig-put"):
+                            return execute(code)
+                        commands.append(code)
+                        if mode in ("lost", "acoustic_failure"):
+                            return "connection closed"
+                        if mode == "zero":
+                            return until + " 0"
+                        if mode == "wrong_count":
+                            return until + " 1"
+                        if mode == "stale":
+                            return "rig-put 288\n" + code
+                        if mode == "partial":
+                            return execute("local f=params.set; params.set=function(p,id,...) "
+                                           "if id=='reverb_mix' then error('refused') end; return f(p,id,...) end; "
+                                           "local ok,err=pcall(function() " + code + " end); params.set=f; assert(ok,err)")
+                        answer = execute(code)
+                        return "" if mode == "lost_after" else answer
+
+                    def report(code, kind):
+                        if kind.startswith("section4-ready-") and mode.startswith("arm_"):
+                            if mode == "arm_delivered":
+                                execute(code)
+                            raise norns.RigError("ready receipt lost")
+                        if kind != "status":
+                            response = execute(code)
+                            self.assertIn(kind, response)
+
+                    def measure(_, out, files):
+                        self.assertIn("1/0", execute('print(params:get("v2_mute").."/"..params:get("reverb_mix"))'))
+                        slot.write_text("measurement")
+                        out.update(self.filter_sends_controls())
+                        out["fdn"] = {"tier": "standard"}
+                        out["bypass"]["returns"] = {k: {"before": -30, "bypassed": -125, "after": -30}
+                                                    for k in ("delay", "reverb")}
+                        if mode == "acoustic_failure":
+                            out["filters"]["lowpass"]["high"] = -40
+
+                    transaction = norns.file_transaction
+                    def files(rig, action, **kwargs):
+                        if action == "restore":
+                            if mode == "data_timeout":
+                                raise norns.RigError("timeout saving DATA")
+                            if mode == "data_false":
+                                return False
+                        return transaction(rig, action, **kwargs)
+
+                    with patch.object(section4, "signals", return_value={}), patch.object(late, "KEPT", [(folder, slot.name)]), \
+                         patch.object(r.device, "lua", side_effect=send), patch.object(r.device, "lua_value", return_value="standard"), \
+                         patch.object(r, "report", side_effect=report), patch.object(r, "listen"), \
+                         patch.object(r, "quiet", return_value=([], [])), patch.object(section4.time, "sleep"), \
+                         patch.object(section4, "measure_filter_sends", side_effect=measure):
+                        with patch.object(norns, "file_transaction", side_effect=files):
+                            if mode == "success":
+                                self.assertEqual(section4.filter_sends(r), 0)
+                            else:
+                                with self.assertRaises(norns.RigError):
+                                    section4.filter_sends(r)
+                        verdict = judge.PASSED if mode == "success" else (
+                            judge.FAILED if mode == "acoustic_failure" else judge.NOT_YET)
+                        self.assertEqual(r.read_json("verdicts.json", {})["4.4"]["verdict"], verdict)
+                        self.assertEqual(rejudge.rejudge(r, ["4.4"]), ["4.4"])
+                        self.assertEqual(r.read_json("verdicts.json", {})["4.4"]["verdict"], verdict)
+                        if mode == "success":
+                            self.assertFalse((audio / "kept-files.active").exists())
+                        else:
+                            self.assertEqual((audio / "kept-files.active" / "0").read_text(), "original")
+                        if mode.startswith("arm_"):
+                            execute('params:set("v1_freq",333); player_freq=params:get("v1_freq")')
+                            r.out = str(root / "fresh-owner")
+                            Path(r.out).mkdir()
+                            execute('if not rig.state().voices[2].active then toggle_voice(2) end')
+                            with patch.object(r, "report", side_effect=lambda code, kind: execute(code)) as reports:
+                                section16.reverb_hold(r)
+                                reports.assert_not_called()
+                            self.assertIn("true", execute('print(rig.state().voices[2].active)'))
+                            # A different step keeping files must recover the prior
+                            # parameters before it can retire their workload journal.
+                            with patch.object(r.device, "lua", side_effect=lambda code, **kw: execute(code)):
+                                other = norns.keep_files(r, [(folder, "other.data")])
+                                norns.put_back_files(r, other)
+                            self.assertIn("true/0/0.47", execute('print(tostring(params:get("v1_freq")==player_freq).."/"..'
+                                                                'params:get("v2_mute").."/"..params:get("reverb_mix"))'))
+                            continue
+                        if mode in ("lost_after", "data_timeout", "data_false"):
+                            self.assertIn("0/0.47", execute('print(params:get("v2_mute").."/"..params:get("reverb_mix"))'))
+                            execute('params:set("reverb_mix",0.61)')
+                        if mode != "success":
+                            # Re-enter through the ordinary setup. Its new snapshot must be the player's.
+                            with patch.object(r.device, "lua", side_effect=lambda code, **kw: execute(code)):
+                                section4.begin(r)
+                            expected = "0.61" if mode in ("lost_after", "data_timeout", "data_false") else "0.47"
+                            self.assertIn("0/" + expected, execute('print(rig_kept4.v2_mute.."/"..rig_kept4.reverb_mix)'))
+                        self.assertEqual(slot.read_text(), "original")
+                        self.assertEqual(len(commands), 1)
+                    session.stdin.close()
+
+    def test_completed_shared_measurements_judge_cleanup_and_keep_acoustic_failures(self):
+        inside = {"onsets": 60, "inside": 1.0}
+        short = {"onsets": 60, "outside": 0}
+        loop = {"forward": inside, "reverse": inside, "proof": dict(inside, inside=0.8),
+                "spill": {"forward": {"600": 40, "1200": 32}, "reverse": {"600": 40, "300": 32}},
+                "short": dict(short, forward=short, reverse=short), "escape": dict(short, outside=4)}
+        variation = {"rising": {"0": 0.95, "100": 0.04}, "spread": {"0": 0.1, "12": 3.5},
+                     "in_scale": {"off": 0.45, "on": 0.97}, "references": {
+                         "straight_file": 0.9, "reversed_file": 0.1, "reversed_through": 0.3},
+                     "quantize": {"on": {"by_take": [{"grains": 20, "in_key": 20}] * 3},
+                                  "off": {"by_take": [{"grains": 20, "in_key": 8}] * 3}}}
+        trials = LateStarts().observed_run()
+        for scorer, clean, broken in (
+                (judge.freeze_hold, self.freeze(spectral=None, tier="standard"),
+                 self.freeze(spectral=None, tier="standard", synth={"clicks": 2})),
+                (judge.loop_region, loop, dict(loop, forward=dict(inside, inside=0.5))),
+                (judge.variation, variation, dict(variation, rising={"0": 0.2, "100": 0.9})),
+                (judge.late_load_start, trials, dict(trials, faults=[["matron", "error", "player fault"]]))):
+            for capture, expected in ((clean, judge.NOT_YET), (broken, judge.FAILED)):
+                with self.subTest(scorer=scorer.__name__, expected=expected):
+                    self.assertEqual(scorer(capture)[0], judge.PASSED if capture is clean else judge.FAILED)
+                    result, detail = scorer(dict(capture, restore_error="player restoration unconfirmed"))
+                    self.assertEqual(result, expected)
+                    self.assertIn("player restoration unconfirmed", detail)
+
+    def test_drift_centers_finish_with_their_own_parameter_on_partial_restore(self):
+        import subprocess
+        from unittest.mock import Mock
+        owner = "a" * 32
+        capture = Mock()
+        capture.device.lua.side_effect = lambda code, wait, until: until + " 287"
+        section4.restore_parameters(capture, owner, 287, started=True)
+        restore = capture.device.lua.call_args.args[0]
+        keep = section4.KEEP % ", ".join('["%s"] = true' % g for g in section4.GLOBALS)
+        program = """
+arg[0]="test/run.lua"; package.path="test/?.lua;"..package.path
+local h=require("helpers"); h.finish_startup(h.load_strata()); rig=dofile("test/device/driver.lua")
+local S=rig.state()
+local fields={{1,"buf_pos",S.buf_pos_base},{1,"grain_pitch",S.grain_pitch_base},
+              {7,"buf_pos",S.buf_pos_base},{7,"grain_pitch",S.grain_pitch_base}}
+local function edit(row, base, visible)
+  local id="v"..row[1].."_"..row[2]
+  params:set(id,base)
+  set_drifted_param(id,visible)
+  return {params:get(id), row[3][row[1]]}
+end
+local function matches(row,wanted)
+  local id="v"..row[1].."_"..row[2]
+  h.assert_near(params:get(id),wanted[1],1e-9,id.." displayed")
+  h.assert_near(row[3][row[1]],wanted[2],1e-9,id.." drift center")
+end
+local function verify()
+  for completed,fail_id in ipairs({"v1_attack","v1_grain_density","v1_grain_size",
+                                   "v7_grain_density","v7_grain_size","lost completion reply"}) do
+    local expected,work={},{}
+    for i,row in ipairs(fields) do
+      local pitch=row[2]=="grain_pitch"
+      expected[i]=edit(row,pitch and 1.25 or 0.22,pitch and 1.23 or 0.24)
+    end
+    do %s end
+    do %s end
+    for i,row in ipairs(fields) do work[i]=edit(row,1,0.5) end
+    local set=params.set
+    params.set=function(p,id,...)
+      if id==fail_id then error("planted restore failure") end
+      return set(p,id,...)
+    end
+    local ok=pcall(function() %s end)
+    params.set=set
+    assert(ok==(completed==6),fail_id)
+    for i,row in ipairs(fields) do
+      if i < completed then
+        matches(row,expected[i])
+        local pitch=row[2]=="grain_pitch"
+        expected[i]=edit(row,pitch and 1.8 or 0.79,pitch and 1.81 or 0.81)
+      else
+        matches(row,work[i])
+      end
+    end
+    do %s end
+    for i,row in ipairs(fields) do matches(row,expected[i]) end
+    do %s end
+    for i,row in ipairs(fields) do matches(row,expected[i]) end
+  end
+end
+local ok,err=pcall(verify); h.remove_tree(h.data_root); assert(ok,err)
+""" % (keep, section4.ARM_RESTORE % owner, restore, restore, restore)
+        for interpreter in ("lua", "luajit"):
+            if shutil.which(interpreter):
+                with self.subTest(interpreter=interpreter):
+                    result = subprocess.run([interpreter, "-"], input=program, cwd=os.path.join(HERE, "../.."),
+                                            text=True, capture_output=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_loop_acquisition_error_survives_a_failed_restore(self):
+        from unittest.mock import Mock, patch
+        source = OSError("original loop load failed")
+        restore = norns.RigError("loop restoration unconfirmed")
+        with patch.multiple(section4, signals=lambda _: {"tones": "tone"}, begin=Mock(),
+                            load=Mock(side_effect=source), end=Mock(side_effect=restore)):
+            with self.assertRaises(OSError) as caught:
+                section4.loop_region(Mock())
+        self.assertIs(caught.exception, source)
+        self.assertIs(caught.exception.__cause__, restore)
+
+    def test_loop_restore_and_console_errors_still_publish_the_current_observations(self):
+        from unittest.mock import Mock, patch
+        import rejudge
+        import rig as rig_module
+        with tempfile.TemporaryDirectory() as tmp:
+            r = rig_module.Rig("offline", tmp, results_path=os.path.join(tmp, "RESULTS.md"))
+            for broken in (False, True):
+                good = {"onsets": 60, "tones": {"600": 60}, "inside": 1.0}
+                bad = {"onsets": 60, "tones": {"600": 30}, "inside": 0.5}
+                rows = [bad if broken else good, good, bad, good, good] + [bad] * section4.ESCAPE_TAKES
+                with patch.multiple(section4, signals=lambda _: {"tones": "tone"}, begin=Mock(), load=lambda *a: [16],
+                                    sets=Mock(), voice_plain=Mock(), take=lambda *a: (100, [[]], {}),
+                                    onset_tones=Mock(side_effect=rows), tone_bands=lambda *a: {"300": 30, "600": 40, "1200": 30},
+                                    end=Mock(side_effect=norns.RigError("restore lost") if broken else None)), \
+                     patch.multiple(r, listen=Mock(), report=Mock(), quiet=Mock(return_value=([], []),
+                                    side_effect=OSError("console lost") if broken else None)), \
+                     patch.object(r.device, "lua_value", return_value="0.25"), patch.object(section4.time, "sleep"):
+                    if broken:
+                        with self.assertRaisesRegex(norns.RigError, "restore lost"):
+                            section4.loop_region(r)
+                    else:
+                        section4.loop_region(r)
+                verdict = judge.FAILED if broken else judge.PASSED
+                self.assertEqual(r.read_json("verdicts.json", {})["4.2"]["verdict"], verdict)
+                rejudge.rejudge(r, ["4.2"])
+                self.assertEqual(r.read_json("verdicts.json", {})["4.2"]["verdict"], verdict)
+            evidence = r.read_json("4/loop-region.json", {})
+            self.assertEqual(evidence["forward"]["inside"], 0.5)
+            self.assertIn("console lost", str(evidence))
+            self.assertIn("restore lost", str(evidence))
+
+    def test_section16_refuses_the_shared_snapshot_command_echo_after_an_ownership_error(self):
+        from unittest.mock import Mock
+        r = Mock()
+        r.device.lua.side_effect = lambda code, **kwargs: code + "\nLua error: Section 4 restoration outstanding"
+        with self.assertRaisesRegex(RuntimeError, "params were not kept"):
+            section16.begin(r)
+        r.report.assert_not_called()
 
     def filter_sends_controls(self):
         return {"filters": {"lowpass": {"low": -40.0, "mid": -50.0, "high": -80.0},
@@ -13519,6 +13804,7 @@ def rule_log_problems(current, pinned, log):
 # whose callers give the path (their calls are checked as writes instead)
 # The rig.verdict calls whose item is a variable, by file: (the variable, the items it takes)
 VERDICTS_BY_VARIABLE = {
+    "section4.py": [("item", ("4.1", "4.2", "4.3"))],
     "section8_timing.py": [("item", ("8.3", "8.5"))],
     "landing10.py": [("issue", ("#1377", "#1380"))],                     # pixels: for issue in (...)
     "section16.py": [("item", ("16.1", "16.2")), ("item", ("16.3", "16.4", "16.5"))],

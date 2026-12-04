@@ -61,20 +61,27 @@ def back_seconds(distances, step_s, close_db):
 
 def begin(rig):
     reply = rig.device.lua(section4.KEEP % ", ".join('["%s"] = true' % g for g in GLOBALS), wait=5, until="rig-kept")
-    if "rig-kept" not in reply:
+    if not any(re.fullmatch(r"rig-kept [1-9][0-9]*", line.strip()) for line in reply.splitlines()):
         raise RuntimeError("the params were not kept: %r" % reply[-200:])
-    rig.report('rig.stop_all(); params:set("reverb_freeze", 0); for v = 2, 7 do params:set("v" .. v .. "_mute", 1) end; '
-               'params:set("drift_amount", 0); params:set("filter_mix", 0); params:set("shimmer_delay", 0); '
-               'params:set("shimmer_reverb", 0); params:set("delay_mix", 0); params:set("reverb_bypass", 0); '
-               'params:set("reverb_mix", 1); params:set("reverb_size", %g); params:set("reverb_damp", %g); '
-               'rig.status()' % (SIZE, DAMP), "status")
-    # B first: voice_plain stops every voice
-    section4.voice_plain(rig, voice=7, source=1, type=TYPE_SAW, freq=B_HZ, dry=0, delay_send=0, reverb_send=1)
-    section4.voice_plain(rig, voice=1, source=1, type=TYPE_SAW, freq=A_HZ, dry=0, delay_send=0, reverb_send=1)
-    out = {"voices": {str(v): {key: rig.device.lua_value('params:string("v%d_%s")' % (v, key))
-                               for key in ("type", "freq", "source", "dry", "reverb_send", "mute")} for v in (1, 7)},
-           "tier": rig.device.lua_value("rig.state().performance.tier")}
-    return out
+    try:
+        rig.report('rig.stop_all(); params:set("reverb_freeze", 0); for v = 2, 7 do params:set("v" .. v .. "_mute", 1) end; '
+                   'params:set("drift_amount", 0); params:set("filter_mix", 0); params:set("shimmer_delay", 0); '
+                   'params:set("shimmer_reverb", 0); params:set("delay_mix", 0); params:set("reverb_bypass", 0); '
+                   'params:set("reverb_mix", 1); params:set("reverb_size", %g); params:set("reverb_damp", %g); '
+                   'rig.status()' % (SIZE, DAMP), "status")
+        # B first: voice_plain stops every voice
+        section4.voice_plain(rig, voice=7, source=1, type=TYPE_SAW, freq=B_HZ, dry=0, delay_send=0, reverb_send=1)
+        section4.voice_plain(rig, voice=1, source=1, type=TYPE_SAW, freq=A_HZ, dry=0, delay_send=0, reverb_send=1)
+        out = {"voices": {str(v): {key: rig.device.lua_value('params:string("v%d_%s")' % (v, key))
+                                   for key in ("type", "freq", "source", "dry", "reverb_send", "mute")} for v in (1, 7)},
+               "tier": rig.device.lua_value("rig.state().performance.tier")}
+        return out
+    except BaseException as source_error:
+        try:
+            end(rig)
+        except BaseException as restore_error:
+            raise source_error from restore_error
+        raise
 
 
 def end(rig):
@@ -574,8 +581,9 @@ def reverb_hold(rig):
     restore = False
     try:
         rig.listen(SECTION)
+        starting = begin(rig)
         restore = True
-        out.update(begin(rig))
+        out.update(starting)
         for shimmer in ("0", "1"):
             sets(rig, shimmer_reverb=shimmer)
             time.sleep(4)  # what sounded before has gone
@@ -875,8 +883,9 @@ def reverb_moves(rig):
     restore = False
     try:
         rig.listen(SECTION)
+        starting = begin(rig)
         restore = True
-        out.update(begin(rig))
+        out.update(starting)
         time.sleep(2)
         tails = unfrozen_tail(rig, "rm-tail")
         for i, row in enumerate(rows):

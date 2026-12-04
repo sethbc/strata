@@ -6,6 +6,7 @@ loaded into buffer 8, Strata's output recorded and measured. Every measure
 has its proof (a control the measure must tell apart). Voice 1's and voice
 7's params, the globals each step sets, every voice's mute, buffer 8's
 files and the tour and patterns are put back."""
+from contextlib import contextmanager
 import math
 import os
 import re
@@ -33,19 +34,60 @@ AMP_PLAIN, AMP_LOW = 0.3, 0.05  # the voice's default amp, and 15.6 dB under it
 # with the types first, then the sources, then the rest in sorted order (a
 # loop's length before its start). Keep the drift centers alongside the
 # params: putting back a drifted value runs its ordinary param action.
-KEEP = ('local S = rig.state(); rig_kept4 = {}; rig_kept4_centers = {}; '
+KEEP = ('assert(not rig_owner4 and not rig_restore4, "Section 4 parameter restoration pending"); local S = rig.state(); rig_kept4 = {}; rig_kept4_centers = {}; '
         'for _, v in ipairs({1, 7}) do rig_kept4_centers[v] = {S.grain_pitch_base[v], S.buf_pos_base[v]} end; '
         'local globals = {%s}; for _, p in ipairs(params.params) do local id = p.id; '
         'if id and ({[1] = true, [2] = true, [3] = true, [5] = true, [9] = true})[p.t] and (id:match("^v[17]_") or '
         'id:match("^v%%d_mute$") or globals[id]) then rig_kept4[id] = params:get(id) end end; '
         'local n = 0; for _ in pairs(rig_kept4) do n = n + 1 end; print("rig-kept " .. n)')
-PUT_BACK = ('local ids = {}; for id in pairs(rig_kept4 or {}) do ids[#ids + 1] = id end; table.sort(ids, function(a, b) '
-            'local function rank(id) return id:match("_type$") and 0 or id:match("_source$") and 1 or 2 end; '
-            'if rank(a) ~= rank(b) then return rank(a) < rank(b) end; return a < b end); '
-            'for _, id in ipairs(ids) do params:set(id, rig_kept4[id]) end; '
-            'for v, center in pairs(rig_kept4_centers or {}) do local S = rig.state(); '
-            'S.grain_pitch_base[v], S.buf_pos_base[v] = center[1], center[2] end; '
-            'rig_kept4, rig_kept4_centers = nil, nil; print("rig-put " .. #ids)')
+# A normal workload keeps this sorted list and its position across restore
+# attempts. A late reply can be acknowledged again without reapplying edits.
+PARAM_RESTORER = """
+local function restorer(values, centers)
+  local ids = {}
+  for id in pairs(values) do ids[#ids + 1] = id end
+  local function rank(id) return id:match("_type$") and 0 or id:match("_source$") and 1 or 2 end
+  table.sort(ids, function(a, b)
+    if rank(a) ~= rank(b) then return rank(a) < rank(b) end
+    return a < b
+  end)
+  assert(#ids > 0 and centers[1] and centers[7], "incomplete Section 4 parameter snapshot")
+  local next_id = 1
+  return function()
+    local S = rig.state()
+    while next_id <= #ids do
+      local id = ids[next_id]
+      params:set(id, assert(values[id]))
+      -- A regular set also changes this field's drift center. Finish both
+      -- before advancing so a retry leaves a later player edit intact.
+      local voice, field = id:match("^v([0-9]+)_(.+)$")
+      voice = tonumber(voice)
+      local center = centers[voice]
+      if center and field == "grain_pitch" then S.grain_pitch_base[voice] = center[1]
+      elseif center and field == "buf_pos" then S.buf_pos_base[voice] = center[2] end
+      next_id = next_id + 1
+    end
+    rig_kept4, rig_kept4_centers = nil, nil
+    return #ids
+  end
+end
+"""
+# Section 16 also uses this one-shot restore without the Section 4 workload.
+PUT_BACK = (PARAM_RESTORER + 'assert(not rig_owner4 and not rig_restore4, "Section 4 parameter restoration pending"); '
+            'print("rig-put " .. restorer(rig_kept4, rig_kept4_centers)())')
+
+ARM_RESTORE = PARAM_RESTORER + """
+local token = "%s"
+local restore = restorer(rig_kept4, rig_kept4_centers)
+rig_restore4 = function(owner)
+  assert(owner == nil or owner == token, "different Section 4 snapshot")
+  local count = restore()
+  rig_restored4 = {token=token, count=count}
+  rig_owner4, rig_restore4, rig_undo_setup4 = nil, nil, nil
+end
+rig.say("section4-ready-" .. token, {})
+"""
+
 
 
 def signals(rig):
@@ -116,57 +158,109 @@ update_voice_list()
 """
 
 
+def restore_parameters(rig, token, count, started):
+    """The workstation journal decides which writes the caller could have made."""
+    receipt = uuid.uuid4().hex
+    if started:
+        marker = "rig-put-" + receipt
+        command = ('local token = "%s"; if rig_restore4 then rig_restore4(token) end; '
+                   'assert(rig_restored4 and rig_restored4.token == token, "snapshot was not restored"); '
+                   'print("rig-put-" .. "%s" .. " " .. rig_restored4.count)') % (token, receipt)
+        expected = marker + " " + str(count)
+    else:
+        marker = expected = "rig-setup-restored " + receipt
+        command = ('assert(not rig_owner4 or rig_owner4 == "%s", "different Section 4 snapshot"); '
+                   'if rig_owner4 then if rig_undo_setup4 then rig_undo_setup4() end; '
+                   'rig_owner4, rig_restore4, rig_kept4, rig_kept4_centers = nil, nil, nil, nil end; '
+                   'print("rig-setup-restored " .. "%s")') % (token, receipt)
+    reply = rig.device.lua(command, wait=10, until=marker)
+    if expected not in (line.strip() for line in reply.splitlines()):
+        raise norns.RigError("Section 4 %s restoration unconfirmed: %r" %
+                             ("parameter" if started else "setup", reply[-200:]))
+
+
 def begin(rig, files=None):
-    """Keep the caller's full snapshot and own each provisional setup write before sending it."""
+    """Recover the previous transaction before replacing either of its snapshots."""
     token = uuid.uuid4().hex
-    # A previous aborted setup can have an outstanding restore. Finish it
-    # before replacing its snapshot. The file workload starts only after begin.
-    prepare = 'if rig_undo_setup4 then rig_undo_setup4() end; '
-    reply = rig.device.lua(prepare + KEEP % ", ".join('["%s"] = true' % g for g in GLOBALS),
-                           wait=5, until="rig-kept")
-    if not any(re.fullmatch(r"rig-kept [1-9][0-9]*", line.strip()) for line in reply.splitlines()):
-        raise norns.RigError("the params were not kept: %r" % reply[-200:])
-    # Keep the verified file backup in its prepared phase until the first
-    # slot workload can begin. Recovery during setup must leave live files alone.
     kept = norns.keep_files(rig, late.KEPT if files is None else files, defer_workload=True)
+    count = None
     try:
+        prepare = ('assert(not rig_owner4 and not rig_restore4, "Section 4 restoration outstanding"); '
+                   'if rig_undo_setup4 then rig_undo_setup4() end; rig_restored4 = nil; ')
+        reply = rig.device.lua(prepare + KEEP % ", ".join('["%s"] = true' % g for g in GLOBALS),
+                               wait=5, until="rig-kept")
+        counts = re.findall(r"^\s*rig-kept ([1-9][0-9]*)\s*$", reply, re.MULTILINE)
+        if len(counts) != 1:
+            raise norns.RigError("the params were not kept: %r" % reply[-200:])
+        count = int(counts[0])
+        ownership = " section4 %s %d" % (token, count)
+        norns.file_workload_phase(kept, "prepared" + ownership)
         kind = "section4-setup-" + token
-        rig.report(SETUP + 'rig.say("section4-setup-" .. "%s", {})' % token, kind)
-        norns.file_workload_phase(kept, "started")
-        return {"files": kept}
+        rig.report('rig_owner4 = "%s"; ' % token + SETUP + 'rig.say("section4-setup-" .. "%s", {})' % token, kind)
+        rig.report(ARM_RESTORE % token, "section4-ready-" + token)
+        norns.file_workload_phase(kept, "started" + ownership)
+        return {"files": kept, "token": token, "count": count}
     except BaseException as source_error:
-        marker = "rig-setup-restored " + token
-        restore = ('if rig_undo_setup4 then rig_undo_setup4() end; rig_kept4, rig_kept4_centers = nil, nil; '
-                   'print("rig-setup-restored " .. "%s")') % token
-        failures = []
         try:
-            reply = rig.device.lua(restore, wait=10, until=marker)
-            if marker not in (line.strip() for line in reply.splitlines()):
-                raise norns.RigError("Section 4 setup restoration unconfirmed")
-        except BaseException as error:
-            failures.append(str(error) or type(error).__name__)
-        try:
-            # Even a lost reply to releasing the file workload cannot have
-            # started that workload: the caller has not received these files.
+            if count is not None:
+                # Even if publishing "started" got interrupted after the rename,
+                # this caller has not received the files. Keep the prepared journal
+                # and its originals when the provisional rollback is unconfirmed.
+                norns.file_workload_phase(kept, "prepared" + ownership)
+                restore_parameters(rig, token, count, started=False)
             norns.discard_unused_files(rig, kept)
         except BaseException as error:
-            failures.append(str(error) or type(error).__name__)
-        if failures:
-            raise source_error from norns.RigError("; ".join(failures))
+            raise source_error from error
         raise
 
 
 def end(rig, kept, finish_slot=None):
     try:
-        if finish_slot is None:
-            rig.report("rig.stop_all(); clear_buffer(8); rig.status()", "status")
-            time.sleep(0.5)
-        else:
-            rig.report("rig.stop_all(); rig.status()", "status")
-            finish_slot()
+        if not kept.get("slot_finished"):
+            if finish_slot is None:
+                rig.report("rig.stop_all(); clear_buffer(8); rig.status()", "status")
+                time.sleep(0.5)
+            else:
+                rig.report("rig.stop_all(); rig.status()", "status")
+                finish_slot()
+            kept["slot_finished"] = True
     finally:
-        rig.device.lua(PUT_BACK + "; rig_undo_setup4 = nil", wait=10, until="rig-put")
+        restore_parameters(rig, kept["token"], kept["count"], started=True)
     norns.put_back_files(rig, kept["files"])
+
+
+@contextmanager
+def measurement(rig, out, item, name, judge_audio):
+    """Save a completed measurement even when its restoration raises."""
+    kept = begin(rig)
+    try:
+        yield
+    except BaseException as source_error:
+        try:
+            end(rig, kept)
+        except BaseException as restore_error:
+            raise source_error from restore_error
+        raise
+    errors = []
+    try:
+        end(rig, kept)
+    except BaseException as error:
+        out["restore_error"] = str(error) or type(error).__name__
+        errors.append(error)
+    try:
+        out["consoles"], out["faults"] = rig.quiet(out)
+    except BaseException as error:
+        out["console_error"] = str(error) or type(error).__name__
+        errors.append(error)
+    try:
+        rig.save_json(SECTION, name, out)
+        rig.verdict(item, *judge_audio(out), evidence=SECTION + "/" + name + ".json")
+    except BaseException as error:
+        if errors:
+            raise errors[0] from error
+        raise
+    if errors:
+        raise errors[0]
 
 
 def voice_plain(rig, voice=1, source=None, **values):
@@ -335,8 +429,7 @@ def freeze_hold(rig):
     tier = rig.device.lua_value("rig.state().performance.tier")
     out = {"f1": F1, "f2": F2, "tier": tier}
     rig.listen(SECTION)
-    kept = begin(rig)
-    try:
+    with measurement(rig, out, "4.1", "freeze-hold", judge.freeze_hold):
         # 100 grains a second: the grains' own rate stays above am_line's band (15-80 Hz), so a line there is a buzz
         voice_plain(rig, source=1, type=TYPE_WAVE, freq=F1, grain_density=100)
         rig.report("toggle_voice(1); rig.status()", "status")
@@ -375,11 +468,6 @@ def freeze_hold(rig):
                          "control_ratio": pitch_ratio(moving),
                          "frozen_ratio": pitch_ratio(held), "clicks": clicks_of(summary)}
         sets(rig, v1_freeze=0)
-    finally:
-        end(rig, kept)
-    out["consoles"], out["faults"] = rig.quiet(out)
-    rig.save_json(SECTION, "freeze-hold", out)
-    rig.verdict("4.1", *judge.freeze_hold(out), evidence="4/freeze-hold.json")
     return 0
 
 
@@ -413,8 +501,7 @@ def loop_region(rig):
     files = signals(rig)
     out = {"spill": {}}
     rig.listen(SECTION)
-    kept = begin(rig)
-    try:
+    with measurement(rig, out, "4.2", "loop-region", judge.loop_region):
         out["buffer_seconds"] = load(rig, files["tones"])
         voice_plain(rig, source=BUFFER_SOURCE, grain_size=0.05, grain_density=10, grain_spread=1, buf_scan=1,
                     loop_length=0.25, loop_start=0.25)
@@ -461,11 +548,6 @@ def loop_region(rig):
             time.sleep(1)
             rate, channels, _ = take(rig, 5.5, "loop-spill-" + name)
             out["spill"][name] = tone_bands(channels[0], rate)
-    finally:
-        end(rig, kept)
-    out["consoles"], out["faults"] = rig.quiet()
-    rig.save_json(SECTION, "loop-region", out)
-    rig.verdict("4.2", *judge.loop_region(out), evidence="4/loop-region.json")
     return 0
 
 
@@ -506,8 +588,7 @@ def variation(rig):
     files = signals(rig)
     out = {"rising": {}, "spread": {}, "in_scale": {}}
     rig.listen(SECTION)
-    kept = begin(rig)
-    try:
+    with measurement(rig, out, "4.3", "variation", judge.variation):
         load(rig, files["chirps"])
         voice_plain(rig, source=BUFFER_SOURCE, grain_size=0.05, grain_density=10, grain_spread=1)
         rig.report("toggle_voice(1); rig.status()", "status")
@@ -558,11 +639,6 @@ def variation(rig):
                 out["spread"][name] = round(wavmeasure.pitch_spread(peaks), 3)
             if name == "12":
                 out["in_scale"]["off"] = round(wavmeasure.in_scale_fraction(peaks, 0, MAJOR), 3)
-    finally:
-        end(rig, kept)
-    out["consoles"], out["faults"] = rig.quiet()
-    rig.save_json(SECTION, "variation", out)
-    rig.verdict("4.3", *judge.variation(out), evidence="4/variation.json")
     return 0
 
 
