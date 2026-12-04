@@ -76,6 +76,27 @@ var checkUnmarkedCensus = {
     check.(failure.notNil and: { failure.contains("unmarked flood fixture: no /g_queryTree.reply") },
         "memory: a tree reply missing the flood's own marker cannot certify the workload (#1562)");
 };
+// A tree reply itself needs pool memory. Measure the same stationary
+// graph both ways, near a small-probe boundary (#1622).
+var checkCensusHeadroom = {
+    var group = Group.tail(engine.processGroup), bus = Bus.control(server, 1);
+    var plain, marked, again, flood;
+    h.syncCommands("stationary census workload", {
+        162.do({ Synth(\strataCheckTick, [\out, bus.index], group) });
+    });
+    protect {
+        plain = floodResult.(floodStart.value);
+        flood = floodStart.(engine.context.xg);
+        marked = floodResult.(flood);
+        again = floodResult.(floodStart.value);
+        check.((plain == marked) and: { plain == again } and: { flood[2].values.count(_ == \strataCheckTick) == 162 },
+            "memory: the allocation census takes no small probe from a stationary workload (plain %, census %, plain %)"
+                .format(plain, marked, again));
+    } {
+        h.freeCheckedGroup(group, "stationary census workload cleanup");
+        bus.free;
+    };
+};
 var reserveKB = 2 * 65;   // the two 64 KB DelayN probes around each flood
 var calibrationCount, probeKB, idleFreeKB, idleProbes;
 
@@ -1022,6 +1043,7 @@ h.awaitSync;
 h.writeTestFile(rateFilePath, server.sampleRate.round.asInteger, server.sampleRate.round.asInteger, [0.3, 0.3]);
 checkFloodReceipt.value;
 checkUnmarkedCensus.value;
+checkCensusHeadroom.value;
 #probeKB, calibrationCount = pool[\calibrate].value;
 checkMissingMeasuredNode.value;
 idleProbes = floodFit.value;
