@@ -88,7 +88,22 @@ def recover_files(rig, previous):
     journal.unlink(missing_ok=True)
 
 
-def keep_files(rig, entries):
+def file_workload_phase(kept, phase):
+    """Publish whether this confirmed group's caller can have changed the live files."""
+    journal = owner_journal(kept.record)
+    staged = journal.with_suffix(".part")
+    staged.write_text(phase)
+    os.replace(staged, journal)
+
+
+def discard_unused_files(rig, kept):
+    """The caller never released the file workload. Leave the live paths as they are."""
+    if owner_journal(kept.record).read_text() != "prepared":
+        file_workload_phase(kept, "prepared")
+    recover_files(rig, kept.record)
+
+
+def keep_files(rig, entries, defer_workload=False):
     """Only a complete manifest whose activation the host confirmed can authorize later restore."""
     entries = list(entries)
     if len(set(entries)) != len(entries):
@@ -108,10 +123,10 @@ def keep_files(rig, entries):
     journal.write_text("prepared")
     if file_transaction(rig, "activate", token=token) != token:
         raise RigError("file backup activation was not confirmed")
-    staged = journal.with_suffix(".part")
-    staged.write_text("started")
-    os.replace(staged, journal)
-    return KeptFiles(record)
+    kept = KeptFiles(record)
+    if not defer_workload:
+        file_workload_phase(kept, "started")
+    return kept
 
 
 def put_back_files(rig, kept, retain_original=False, entries=None):
