@@ -3,10 +3,12 @@ measurements that run in its set-aside window (#1272's preset reload).
 Each step is a function of a Rig (rig.py), registered in sections.STEPS.
 See docs/notes/test-harness/device-rig.md.
 """
+from contextlib import ExitStack
 import json
 import os
 import re
 import time
+import uuid
 
 import judge
 import rig as rig_module
@@ -154,7 +156,7 @@ LUA_COUNT_ON = ('if not _norns.rig_send then _norns.rig_send = _norns.send_comma
                 'local names = _norns.rig_names or {}; _norns.rig_names = names; names[name] = (names[name] or 0) + 1; '
                 'return _norns.rig_send(id, ...) end; _norns.rig_sent = 0; _norns.rig_names = {}; print("rig-count on")')
 LUA_COUNT_OFF = ('if _norns.rig_send then _norns.send_command = _norns.rig_send; _norns.rig_send = nil end; '
-                 '_norns.rig_ids = nil; print("rig-count off")')
+                 '_norns.rig_ids = nil; _norns.rig_epoch = nil; print("rig-count off")')
 # Zeroed and read in band: matron sends a marker to sclang through the
 # crone address its engine commands use, in the same chunk as its own zero
 # or read, and sclang's receive function handles it in arrival order with
@@ -168,43 +170,51 @@ LUA_COUNT_OFF = ('if _norns.rig_send then _norns.send_command = _norns.rig_send;
 # message) takes the slow way; the commands are summed from the paths at
 # the read (a string made per message lost more commands with the hooks
 # on: 1391/hook-cost.json)
-SC_COUNT_ON = ('~rigPaths = IdentityDictionary.new; ~rigResult = nil; ~rigNamesAt = nil; '
+SC_COUNT_ON = ('~rigPaths = IdentityDictionary.new; ~rigEpoch = nil; ~rigResult = nil; ~rigNamesAt = nil; '
                '~rigCommandsIn = { arg paths; var n = 0; paths.keysValuesDo({ arg key, count; '
                'if (key.asString.beginsWith("/command/")) { n = n + count } }); n }; '
                '~rigCount = ~rigCount ?? { { arg msg; var p = msg[0].asSymbol, c = ~rigPaths[p], s; '
                'if (c.notNil) { ~rigPaths[p] = c + 1 } { s = p.asString; '
-               'if (p == \'/rig/zero\') { ~rigPaths = IdentityDictionary.new; ~rigResult = nil } { '
-               'if (s.beginsWith("/rig/read/")) { ~rigNamesAt = ~rigPaths.copy; '
-               '~rigResult = ~rigCommandsIn.(~rigNamesAt).asString ++ " " ++ s.split($/).last } { ~rigPaths[p] = 1 } } } '
+               'if (s.beginsWith("/rig/zero/")) { ~rigPaths = IdentityDictionary.new; ~rigEpoch = s.split($/).last; '
+               '~rigResult = nil } { '
+               'if (s.beginsWith("/rig/read/")) { var fields = s.split($/); ~rigNamesAt = ~rigPaths.copy; '
+               '~rigResult = fields[3] ++ "-" ++ (~rigEpoch ? "unset") ++ " " ++ ~rigCommandsIn.(~rigNamesAt) '
+               '++ " " ++ fields.last '
+               '} { ~rigPaths[p] = 1 } } } '
                '} }; '
                'thisProcess.removeOSCRecvFunc(~rigCount); thisProcess.addOSCRecvFunc(~rigCount); postln("rig-count on")')
-SC_COUNT_OFF = ('thisProcess.removeOSCRecvFunc(~rigCount); ~rigCount = nil; ~rigPaths = nil; ~rigNamesAt = nil; '
-                '~rigCommandsIn = nil; postln("rig-count off")')
-SC_NAMES = ('postln("rig-names-sc " ++ (~rigNamesAt ? ()).keys.asArray.select({ arg key; '
-            'key.asString.beginsWith("/command/") }).sort.collect({ arg key; '
-            'key.asString.copyToEnd(9) ++ "=" ++ ~rigNamesAt[key] }).join(" "))')
-LUA_ZERO = 'osc.send_crone("/rig/zero"); _norns.rig_sent = 0; _norns.rig_names = {}; print("rig-zeroed")'
+SC_COUNT_OFF = ('if (~rigCount.notNil) { thisProcess.removeOSCRecvFunc(~rigCount) }; ~rigCount = nil; '
+                '~rigPaths = nil; ~rigNamesAt = nil; ~rigEpoch = nil; ~rigCommandsIn = nil; ~rigResult = nil; postln("rig-count off")')
+SC_READ = ('postln("rig-result " ++ (~rigResult ? "pending") ++ " " ++ (~rigNamesAt ? ()).keys.asArray'
+           '.select({ arg key; key.asString.beginsWith("/command/") }).sort.collect({ arg key; '
+           'key.asString.copyToEnd(9) ++ "=" ++ ~rigNamesAt[key] }).join(" "))')
+LUA_ZERO = ('osc.send_crone("/rig/zero/EPOCH"); _norns.rig_epoch = "EPOCH"; _norns.rig_sent = 0; '
+            '_norns.rig_names = {}; print("rig-zeroed EPOCH")')
 # the count rides in the path: osc.send_crone's arguments never reach the
 # message (core/osc.lua passes them second, matron's _osc_send_crone reads a third)
-LUA_READ = ('osc.send_crone("/rig/read/" .. math.floor(_norns.rig_sent or 0)); local rig_list = {}; '
+LUA_READ = ('local sent = math.floor(_norns.rig_sent); osc.send_crone("/rig/read/TOKEN/" .. sent); local rig_list = {}; '
             'for name, count in pairs(_norns.rig_names or {}) do rig_list[#rig_list + 1] = name .. "=" .. count end; '
-            'table.sort(rig_list); print("rig-names-lua " .. table.concat(rig_list, " ")); print("rig-read")')
+            'table.sort(rig_list); print("rig-names-lua TOKEN-" .. tostring(_norns.rig_epoch) .. " " .. sent .. " " '
+            '.. table.concat(rig_list, " "))')
 SETTLE_S = 8.0
 
 
-def parse_counts(reply):
-    """sclang's in-band result (`rig-result <received> <sent>`), or None."""
-    found = re.findall(r"rig-result (\d+) (-?\d+)", reply)
-    return {"sclang_received": int(found[-1][0]), "lua_sent": int(found[-1][1])} if found else None
-
-
-def parse_names(reply, tag):
-    """One side's counts by command name (`<tag> name=count ...`), or None
-    when the line is not there."""
-    found = re.findall(r"^%s ?(.*)$" % re.escape(tag), reply, re.M)
-    if not found or found[-1].strip() == "nil":
+def parse_snapshot(reply, tag, marker, totals):
+    """One complete reply for this request, with its totals and command names."""
+    prefix = "%s %s " % (tag, marker)
+    rows = [line[len(prefix):].split() for line in reply.split("\n")[:-1] if line.startswith(prefix)]
+    if len(rows) != 1:
         return None
-    return {name: int(count) for name, count in (pair.split("=", 1) for pair in found[-1].split())}
+    fields = rows[0]
+    if len(fields) < totals or not all(re.fullmatch(r"[0-9]+", n) for n in fields[:totals]):
+        return None
+    names = {}
+    for field in fields[totals:]:
+        match = re.fullmatch(r"([^=\s]+)=([0-9]+)", field)
+        if not match or match[1] in names:
+            return None
+        names[match[1]] = int(match[2])
+    return [int(n) for n in fields[:totals]], names
 
 
 def names_lost(counts):
@@ -219,27 +229,53 @@ def names_lost(counts):
 
 
 def read_counts(rig):
-    """The in-band counts since the last zero: Lua's sent, sclang's
-    received (parse_counts), each side's counts by command name
-    (parse_names), or None when sclang's result never came."""
-    lua_names = parse_names(rig.device.lua(LUA_READ, wait=2, until="rig-read"), "rig-names-lua")
+    """Capture both peers at this UDP marker. A previous read can have
+    exactly the same sent count, so each marker carries a fresh identity."""
+    if not getattr(rig, "count_epoch", None):
+        return None
+    marker = uuid.uuid4().hex
+    receipt = marker + "-" + rig.count_epoch
+    tag = "rig-names-lua"
+    reply = rig.device.lua(LUA_READ.replace("TOKEN", marker), wait=2, until=tag + " " + receipt + " ")
+    lua = parse_snapshot(reply, tag, receipt, 1)
+    if not lua:
+        return None
+    (lua_sent,), lua_names = lua
     for _ in range(10):
-        counts = parse_counts(rig.device.sc('postln("rig-result " ++ ~rigResult)', wait=2, until="rig-result"))
-        if counts:
-            counts["lua_names"] = lua_names
-            counts["sclang_names"] = parse_names(rig.device.sc(SC_NAMES, wait=2, until="rig-names-sc"),
-                                                 "rig-names-sc")
-            return counts
+        reply = rig.device.sc(SC_READ, wait=2, until="rig-result ")
+        sc = parse_snapshot(reply, "rig-result", receipt, 2)
+        if sc:
+            (received, sent), sc_names = sc
+            counts = {"lua_sent": sent, "sclang_received": received, "lua_names": lua_names, "sclang_names": sc_names}
+            return counts if lua_sent == sent and judge.consistent_counts(counts) else None
         time.sleep(0.2)
     return None
 
 
+def counter_command(send, code, wait, ack):
+    reply = send(code, wait=wait, until=ack)
+    if ack not in reply.splitlines():
+        raise rig_module.norns.RigError("counter command reply missing: " + ack)
+
+
+def install_counters(rig):
+    counter_command(rig.device.lua, LUA_COUNT_ON, 2, "rig-count on")
+    counter_command(rig.device.sc, SC_COUNT_ON, 3, "rig-count on")
+
+
+def zero_counts(rig):
+    """Both peers must independently echo this interval on subsequent reads."""
+    rig.count_epoch = None
+    epoch = uuid.uuid4().hex
+    counter_command(rig.device.lua, LUA_ZERO.replace("EPOCH", epoch), 2, "rig-zeroed " + epoch)
+    rig.count_epoch = epoch
+
+
 def counting_on(rig):
     """A counted step (sections.COUNTED, #1391): both counters on and
-    zeroed, and rig.counting set so a FAILED verdict reads them."""
-    rig.device.lua(LUA_COUNT_ON, wait=2, until="rig-count on")
-    rig.device.sc(SC_COUNT_ON, wait=3, until="rig-count on")
-    rig.device.lua(LUA_ZERO, wait=2, until="rig-zeroed")
+    zeroed, with every verdict reading the counters at its own marker."""
+    install_counters(rig)
+    zero_counts(rig)
     rig.counting = lambda: read_counts(rig)
 
 
@@ -248,11 +284,12 @@ def counting_off(rig):
     one side never leaves the other's hook in place (the first failure is
     raised after both were tried)."""
     rig.counting = None
+    rig.count_epoch = None
     failed = None
     for send, code, wait in ((rig.device.sc, SC_COUNT_OFF, 3), (rig.device.lua, LUA_COUNT_OFF, 2)):
         try:
-            send(code, wait=wait, until="rig-count off")
-        except Exception as error:  # noqa: BLE001 - the other side is still taken out
+            counter_command(send, code, wait, "rig-count off")
+        except BaseException as error:  # noqa: BLE001 - the other side is still taken out
             failed = failed or error
     if failed is not None:
         raise failed
@@ -261,7 +298,7 @@ def counting_off(rig):
 def counted(rig, label, action, *, evidence_key=None):
     """One event's DF20 rise and its engine commands: Lua's sent against
     sclang's received, from just before the event to SETTLE_S after."""
-    rig.device.lua(LUA_ZERO, wait=2, until="rig-zeroed")
+    zero_counts(rig)
     before = drops(rig).get("DF20")
     observation = action()
     time.sleep(SETTLE_S)
@@ -318,9 +355,10 @@ def drops_by_event(rig, events="reload,reload,reload,save,save"):
                 "at": time.strftime("%H:%M:%S"), "lua_sent": None, "sclang_received": None}]
         labels = labels[1:]
     before = section3.saved_paths_before(rig)
-    rig.device.lua(LUA_COUNT_ON, wait=2, until="rig-count on")
-    rig.device.sc(SC_COUNT_ON, wait=3, until="rig-count on")
-    try:
+    with ExitStack() as cleanup:
+        cleanup.callback(section3.remove_new_saves, rig, before)
+        cleanup.callback(counting_off, rig)
+        install_counters(rig)
         for label in labels:
             if label == "switches":
                 out.append(counted(rig, "fast source switches", lambda: switches(rig)))
@@ -346,10 +384,6 @@ def drops_by_event(rig, events="reload,reload,reload,save,save"):
             elif label == "scenes":
                 out.append(counted(rig, "scene changes", lambda: session_scenes(rig)))
             rig.save_json(SECTION, "drops-by-event", out)
-    finally:
-        rig.device.sc(SC_COUNT_OFF, wait=3, until="rig-count off")
-        rig.device.lua(LUA_COUNT_OFF, wait=2, until="rig-count off")
-        section3.remove_new_saves(rig, before)
     return 0
 
 
@@ -517,7 +551,8 @@ def first_run(rig, seconds="170"):
         time.sleep(max(0.0, 1.0 - (time.time() - moment)))
     local, _ = rig.record_finish(handle, SECTION, keep=True, analyze=False)
     rig.device.sc(VOICE_WATCH_OFF, wait=1)
-    paths, faults = rig.quiet()
+    observation = {}
+    paths, faults = rig.quiet(observation)
     with open(paths[1], encoding="utf-8", errors="replace") as console:
         starts = voice_starts(console.read().splitlines())
     rate, channels = wavmeasure.read_wav(local)
@@ -571,7 +606,7 @@ def first_run(rig, seconds="170"):
         if "rig: flashes" in line:
             flashes.append(line.split("rig: flashes", 1)[1].strip())
     after = drops(rig)
-    report = {"kept": kept, "init_s": init_s, "sound_s": sound_s, "flashes": flashes,
+    report = {**observation, "kept": kept, "init_s": init_s, "sound_s": sound_s, "flashes": flashes,
               "load_to_first_poll_s": polls[0]["t"] if polls else None, "polls": polls,
               "changes": changes, "landings": scenes_visited, "dwell_s": dwell, "fades_s": fades,
               "near_changes": near, "levels": levels, "whole": whole, "file_zero_found": zero is not None,
@@ -646,7 +681,7 @@ def tour_stop(rig, touring=None):
     out["after_load_flash"] = rig.flash()
     out["after_load_shot"] = rig.capture("cuts-loaded", SECTION)
     rig.device.lua("print('rig-wait')", wait=40, until="rig: flashes")
-    paths, faults = rig.quiet()
+    paths, faults = rig.quiet(out)
     out["faults_load"] = faults
     with open(paths[0], encoding="utf-8", errors="replace") as handle:
         lines = handle.read().splitlines()
@@ -660,7 +695,7 @@ def tour_stop(rig, touring=None):
     out["drops"].append(("15 s after a reload", drops(rig)))
     out["reload_status"] = rig.status()
     out["reload_scene"] = rig.scene()
-    paths, faults = rig.quiet()
+    paths, faults = rig.quiet(out)
     out["faults_reload"] = faults
     found = []
     for path in paths:
@@ -978,7 +1013,7 @@ def each_set(rig, keys=",".join(SETS), tier="pi4"):
             if playing:
                 rig.report('if rig.state().pattern_playing then rig.goto_page("SEQ"); rig.press(2) end; '
                            'rig.goto_page("MAIN"); rig.status()', "status")
-        paths, faults = rig.quiet()
+        paths, faults = rig.quiet(entry)
         entry["console"] = console_lines(paths[0], since)
         entry["faults"] = faults
         entry["first_scene_name"] = first_scene_name(rig, key)  # #1409, with the console's scenes line
@@ -1001,7 +1036,7 @@ def each_set(rig, keys=",".join(SETS), tier="pi4"):
             entry["second_load_s"] = load_set(rig, key)
             time.sleep(1)
             after_second = installed(rig, key)
-            paths, faults = rig.quiet()
+            paths, faults = rig.quiet(entry)
             entry["second_console"] = console_lines(paths[0], since)
             entry["second_faults"] = faults
             entry["install"] = {"before": before_install, "after_first": after_first, "after_second": after_second,

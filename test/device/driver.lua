@@ -182,12 +182,39 @@ local function sample_writer(samples)
   return upvalue(upvalue(samples.bind, "schedule_save"), "holder")
 end
 
+local function sample_registry(samples)
+  return upvalue(samples.bind, "entries"), upvalue(samples.bind, "own"), sample_writer(samples)
+end
+
+-- Slot eight only. The initial check excludes every prior binding, even a
+-- private take, before the step can clear anything. Subsequent checks may
+-- see its own zero-offset file, including the primed reader's live binding.
+function rig.late_reader_slot(path, fresh)
+  local S = rig.state()
+  local samples, slot = S.lib.samples, 8
+  local entries, own, writer = sample_registry(samples)
+  if not entries or not own or not writer then return nil, "sample registry unread" end
+  if fresh and writer.save_clock then return nil, "sample settings are still being written" end
+  local b = S.buffers[slot]
+  local reusable = not fresh and b.path == path and b.sent_start == 0 and S.lib.buffers.status(slot) == "loaded"
+  if #b.pending_saves > 0 or own[slot] or (not reusable and
+      (S.lib.buffers.status(slot) ~= "empty" or samples.is_bound(slot))) then
+    return nil, "slot 8 has other audio, sample settings or pending work"
+  end
+  for _, entry in ipairs(entries) do
+    if entry.path == path then
+      if fresh or entry.start ~= 0 then return nil, "fixture path already has a sample entry" end
+      return slot
+    end
+  end
+  if #entries >= samples.SAMPLES.max_files then return nil, "no room for the late reader's sample" end
+  return slot
+end
+
 function rig.file_start_slot(path)
   local S = rig.state()
   local samples = S.lib.samples
-  local entries = upvalue(samples.bind, "entries")
-  local own = upvalue(samples.bind, "own")
-  local writer = sample_writer(samples)
+  local entries, own, writer = sample_registry(samples)
   if not entries or not own or not writer then return nil, "sample registry unread" end
   if writer.save_clock then return nil, "sample settings are still being written" end
   if #entries + 2 > samples.SAMPLES.max_files then return nil, "sample registry lacks room for both offsets" end
@@ -568,12 +595,17 @@ end
 function rig.capture(name, state, mark, matched)
   local draw = matched and rig.pixel_drawing or rig.drawing
   local drawing = draw(rig.page(), state or name)
+  -- On matron drawing is queued, while export reads the surface immediately.
+  -- text_extents waits for the screen worker to finish the preceding commands.
   if mark then
+    screen.text_extents("")
+    screen.export_screenshot(name .. "-before")
     screen.level(15)
     screen.rect(100, 52, 6, 4)
     screen.fill()
     screen.update()
   end
+  screen.text_extents("")
   screen.export_screenshot(name)
   local file = assert(io.open(norns.state.data .. name .. ".json", "w"))
   file:write(rig.encode_json(drawing), "\n")

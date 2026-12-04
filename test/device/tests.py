@@ -606,7 +606,119 @@ class Results(unittest.TestCase):
             results.render(self.items(), {}, {"1386": [{"at": "", "what": "", "evidence": ""}]})
 
 
+def observed_consoles(windows=1):
+    return [{"start": 10.0, "end": 20.0, "matron": "observed", "sclang": "observed"} for _ in range(windows)]
+
+
 class Consoles(unittest.TestCase):
+    def test_console_window_covers_both_connected_repls_through_the_reload(self):
+        import rig as rigmod
+        from unittest.mock import Mock, patch
+        before, after = 12, 18
+        data = {"before": {"6": "loaded", "7": "loaded"}, "after": {"6": "loaded", "7": "loaded"},
+                "seconds_before": {"6": 10, "7": 20}, "seconds_after": {"6": 10, "7": 20},
+                "setup_texts": ["buffers: 2 restored"]}
+        for gap in (None, "matron", "sclang", "both", "reconnected", "ended early", "fault in gap"):
+            with self.subTest(gap=gap), tempfile.TemporaryDirectory() as folder:
+                r = rigmod.Rig.__new__(rigmod.Rig)
+                r.out, r.host, r.listeners, r.saw_1386 = folder, "pi", [], False
+                r.console_start = before
+                for name, port in (("matron", 5555), ("sclang", 5556)):
+                    lines = ["10.0 rig-console: listening to pi:%d" % port]
+                    if gap in (name, "both"):
+                        lines = ["10.0 rig-console: cannot connect to pi:%d (refused)" % port]
+                    if name == "sclang" and gap in ("reconnected", "fault in gap"):
+                        lines += ["13.0 rig-console: lost pi:5556 (closed)", "14.0 rig-console: listening to pi:5556"]
+                    if name == "sclang" and gap == "fault in gap":
+                        lines += ["15.0 ERROR: measured failure"]
+                    if gap != "ended early" or name != "matron":
+                        lines += ["19.0 rig-console: drained", "19.0 rig-console: stopped"]
+                    path = os.path.join(folder, name + "-1.txt")
+                    with open(path, "w") as handle:
+                        handle.write("\n".join(lines) + "\n")
+                    r.listeners.append(Mock(path=path, port=port))
+                out = dict(data)
+                with patch.object(rigmod.time, "time", return_value=after):
+                    out["consoles"], out["faults"] = r.quiet(out)
+                verdict, what = judge.restored(out)
+                self.assertEqual(verdict, judge.PASSED if gap is None else
+                                 judge.FAILED if gap == "fault in gap" else judge.NOT_YET, what)
+                self.assertIn("7: 20 s", what)
+                if gap:
+                    damaged = dict(out, seconds_after={"6": 8, "7": 20})
+                    self.assertEqual(judge.restored(damaged)[0], judge.FAILED)
+                    self.assertIn("coverage", what)
+                    self.assertNotIn("console faults: none", what)
+                self.assertEqual(out["console_coverage"][0]["end"], after)
+        self.assertEqual(judge.restored(dict(data, faults=[]))[0], judge.NOT_YET)
+
+    def test_an_unobserved_stream_keeps_independent_measurements(self):
+        coverage = observed_consoles()
+        coverage[0]["matron"] = "connection changed during the window"
+        pitch = {"tone44": {"dominant_hz": 440}, "faults": [], "console_coverage": coverage}
+        self.assertEqual(judge.pitch(pitch)[0], judge.NOT_YET)
+        self.assertEqual(judge.pitch(dict(pitch, tone44={"dominant_hz": 479}))[0], judge.FAILED)
+        self.assertNotIn("console faults: none", judge.pitch(pitch)[1])
+        summary = {"minutes": 30, "pids": {"sclang": ["2", "3"]}, "faults": [], "console_coverage": coverage}
+        self.assertEqual(judge.soak_crash(summary)[0], judge.FAILED)
+        matron = judge.console_gaps(summary, names=("matron",))
+        self.assertEqual(judge.reload_errors([], 4, matron)[0], judge.NOT_YET)
+        self.assertEqual(judge.reload_errors([("lua error", "x.lua:3: failure")], 4, matron)[0], judge.FAILED)
+
+    def test_stop_reads_queued_faults_and_requires_a_matching_pong(self):
+        from unittest.mock import patch
+        import socket
+        import threading
+        for acknowledge in (True, False):
+            with self.subTest(acknowledge=acknowledge), tempfile.TemporaryDirectory() as folder:
+                client, peer = socket.socketpair()
+                with client, peer:
+                    peer.settimeout(3)
+                    listener = consoles.Listener("pi", 5555, os.path.join(folder, "matron.txt"))
+                    first, resume = threading.Event(), threading.Event()
+                    original_write = listener.write
+                    def write(handle, text):
+                        original_write(handle, text)
+                        if text == "first frame":
+                            first.set()
+                            resume.wait(3)
+                    with patch.object(consoles.socket, "create_connection", return_value=client), \
+                         patch.object(consoles.repl, "handshake", return_value=b""), \
+                         patch.object(listener, "write", side_effect=write):
+                        listener.start()
+                        consoles.repl.send_frame(peer, consoles.repl.OPCODE_TEXT, b"first frame")
+                        self.assertTrue(first.wait(3))
+                        start = time.time()
+                        consoles.repl.send_frame(peer, consoles.repl.OPCODE_TEXT, b"ERROR: arrived during action")
+                        end = time.time()
+                        listener.stopped.set()
+                        resume.set()
+                        _, opcode, token = consoles.repl.read_frame(peer)
+                        self.assertEqual(opcode, consoles.repl.OPCODE_PING)
+                        consoles.repl.send_frame(peer, consoles.repl.OPCODE_PONG, token if acknowledge else b"wrong")
+                        listener.stop()
+                        self.assertFalse(listener.thread.is_alive())
+                    with open(listener.path) as handle:
+                        lines = handle.read().splitlines()
+                    self.assertEqual(consoles.scan(lines), [("sclang error", "ERROR: arrived during action")])
+                    coverage = consoles.window_coverage(lines, start, end, "pi", 5555)
+                    self.assertEqual(coverage == "observed", acknowledge, coverage)
+
+    def test_peer_close_is_logged_even_when_the_listener_reconnects(self):
+        from unittest.mock import Mock, patch
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "matron.txt")
+            listener = consoles.Listener("pi", 5555, path)
+            with patch.object(consoles.socket, "create_connection", return_value=Mock()), \
+                 patch.object(consoles.repl, "handshake", return_value=b""), \
+                 patch.object(consoles.repl, "read_frame", return_value=(True, consoles.repl.OPCODE_CLOSE, b"")), \
+                 patch.object(listener.stopped, "wait", side_effect=lambda _: listener.stopped.set()):
+                listener.run()
+            with open(path) as handle:
+                lines = [consoles.STAMP.sub("", line.strip()) for line in handle]
+            self.assertEqual(lines, ["rig-console: listening to pi:5555",
+                                     "rig-console: lost pi:5555 (peer closed)", "rig-console: stopped"])
+
     def test_the_faults_a_console_can_print_are_found(self):
         lines = [
             "strata: buffer 1 loaded",
@@ -853,6 +965,68 @@ class Bookkeeping(unittest.TestCase):
             r.recurrence("#1386", "voice 2's mix stage is not on the server", "8/probe.txt")
             with open(os.path.join(folder, "R.md"), encoding="utf-8") as handle:
                 self.assertIn("| #1386 | 2 |", handle.read())
+
+    def test_1587_closed_evidence_keeps_its_identity_across_repeated_names(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, r = self.rig(folder)
+            path = r.save_json("16", "observation", {"reading": "failed"})
+            os.utime(path, (10000, 10000))
+            r.recurrence("#1391", "lost engine command", "16/observation.json")
+            r.save_json("16", "observation", {"reading": "clean"})
+            r.save_json("16", "observation", {"reading": "clean again"})
+            seen = r.read_json("recurrences.json", {})["#1391"][0]
+            self.assertEqual(r.read_json(seen["evidence"], None), {"reading": "failed"})
+
+    def test_1587_legacy_compound_recurrence_keeps_only_unambiguous_paths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, r = self.rig(folder)
+            names = ["17/each-set-pi4.json", "17/each-set-cm3-proxy.json"]
+            r.save_json("17", "each-set-pi4", {"loss": 509})
+            r.save_json("17", "each-set-cm3-proxy", {"loss": 3})
+            r.write_json_atomic("recurrences.json", {"#1391": [
+                {"what": "509 lost", "at": "2026-12-02 18:33:51", "evidence": ", ".join(names)}]})
+            r.save_json("17", "each-set-pi4", {"loss": 0})
+            seen = r.read_json("recurrences.json", {})["#1391"][0]
+            self.assertEqual(seen["evidence"], names[1])
+            self.assertEqual(seen["unresolved_evidence"], [names[0]])
+
+    def test_a_removed_observation_is_not_replaced_by_a_clean_file_of_the_same_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, r = self.rig(folder)
+            path = r.save_json("17", "result", {"loss": 10})
+            r.recurrence("#1391", "10 lost", "17/result.json")
+            os.unlink(path)
+            r.save_json("17", "result", {"loss": 0})
+            seen = r.read_json("recurrences.json", {})["#1391"][0]
+            self.assertEqual(seen["evidence"], "")
+            self.assertEqual(seen["unresolved_evidence"], ["17/result.json"])
+
+    def test_a_pruned_member_of_an_archived_folder_cannot_be_cited(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, r = self.rig(folder)
+            for name in ("wav", "metrics"):
+                r.save_json("4/capture", name, {"loss": 10})
+            r.recurrence("#1391", "loss", "4/capture/wav.json, 4/capture/metrics.json")
+            os.unlink(os.path.join(folder, "4/capture/wav.json"))
+            r.evidence_path("4", "capture")
+            seen = r.read_json("recurrences.json", {})["#1391"][0]
+            self.assertEqual(seen.get("unresolved_evidence"), ["4/capture/wav.json"])
+            self.assertEqual(r.read_json(seen["evidence"], None), {"loss": 10})
+
+    def test_1587_a_recurrence_midtrial_keeps_the_measured_prefix(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, r = self.rig(folder)
+            evidence = "1388/load-xruns.json"
+            r.save_json("1388", "load-xruns", {"trials": ["old"]})
+            data = {"trials": [1]}
+            r.recurrence("#1388", "first trial", evidence, partial=data)
+            data["trials"].append(2)
+            r.recurrence("#1388", "second trial", evidence, partial=data)
+            r.save_json("1388", "load-xruns", data)
+            r.save_json("1388", "load-xruns", {"trials": [0]})
+            first, second = r.read_json("recurrences.json", {})["#1388"]
+            self.assertEqual(r.read_json(first["evidence"], None), {"trials": [1]})
+            self.assertEqual(r.read_json(second["evidence"], None), {"trials": [1, 2]})
 
     def test_a_recurrence_follows_its_file_when_a_later_run_moves_it_aside(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1450,21 +1624,21 @@ class Judges(unittest.TestCase):
     """Each step's verdict, computed from its evidence (judge.py)."""
 
     def test_3_1_needs_saving_then_saved_on_the_screen(self):
-        good = {"take_status": "loaded", "saves": ["x-buf8.wav"],
+        good = {"console_coverage": observed_consoles(), "take_status": "loaded", "saves": ["x-buf8.wav"],
                 "flashes": ["seen=0.00:hints:none|0.52:hints:saving_buf_8|0.61:hints:saved_buf_8"]}
         self.assertEqual(judge.take_save(good)[0], "PASSED")
         self.assertEqual(judge.take_save(dict(good, flashes=["seen=0.61:hints:saved_buf_8"]))[0], "FAILED")
         self.assertEqual(judge.take_save(dict(good, flashes=[]))[0], "FAILED")
 
     def test_3_2_holds_the_pitch_to_what_the_drift_lets_it_resolve(self):
-        out = {"tone44": {"dominant_hz": 440.07}, "tone48": {"dominant_hz": 441.6}}
+        out = {"console_coverage": observed_consoles(), "tone44": {"dominant_hz": 440.07}, "tone48": {"dominant_hz": 441.6}}
         verdict, what = judge.pitch(out)
         self.assertEqual(verdict, "PASSED")
         self.assertIn("1.5 %", what)
         self.assertEqual(judge.pitch(dict(out, tone44={"dominant_hz": 479.0}))[0], "FAILED")
 
     def test_3_3_is_not_yet_while_the_midi_half_is_undone(self):
-        out = {"save_polled_done_s": 0.94, "gaps": ["at_s=1.2 max_ms=18.5 wakes=390"],
+        out = {"console_coverage": observed_consoles(), "save_polled_done_s": 0.94, "gaps": ["at_s=1.2 max_ms=18.5 wakes=390"],
                "flashes": ["seen=0.00:hints:none|0.33:hints:saving_buf_6|1.27:hints:saved_buf_6"],
                "e2_turns_during_save": ["1:6>7", "1:7>6", "0:6>7"]}
         verdict, what = judge.long_save(out)
@@ -1486,7 +1660,7 @@ class Judges(unittest.TestCase):
         self.assertIn("2 turns while the save ran (5 needed)", what)
 
     def test_3_3_needs_five_observed_turns_while_the_save_is_pending(self):
-        out = {"save_polled_done_s": 1.05, "loaded": [60.0, "loaded"],
+        out = {"console_coverage": observed_consoles(), "save_polled_done_s": 1.05, "loaded": [60.0, "loaded"],
                "gaps": ["at_s=1.2 max_ms=13.5 wakes=390"],
                "flashes": ["seen=0.00:hints:none|0.33:hints:saving_buf_6|1.27:hints:saved_buf_6"],
                "midi_during_save": {"sent": 10, "answered": 10}}
@@ -1498,7 +1672,7 @@ class Judges(unittest.TestCase):
         self.assertEqual(judge.long_save(dict(out, e2_turns_during_save=["1:6>6"]))[0], judge.FAILED)
 
     def test_3_4_names_every_fault_its_scan_holds(self):
-        out = {"before": {"6": "loaded", "7": "loaded", "1": "empty"},
+        out = {"console_coverage": observed_consoles(), "before": {"6": "loaded", "7": "loaded", "1": "empty"},
                "after": {"6": "loaded", "7": "loaded", "1": "empty"},
                "seconds_before": {"6": "60.0", "7": "20.0", "1": "0"},
                "seconds_after": {"6": "60.0", "7": "20.0", "1": "0"},
@@ -1517,7 +1691,7 @@ class Judges(unittest.TestCase):
         self.assertEqual(judge.restored(dict(out, **as_numbers))[0], "PASSED")
 
     def test_3_4_is_not_done_unless_slots_6_and_7_held_audio_before_and_each_comes_back_its_length(self):
-        out = {"before": {"6": "loaded", "7": "loaded", "1": "empty"},
+        out = {"console_coverage": observed_consoles(), "before": {"6": "loaded", "7": "loaded", "1": "empty"},
                "after": {"6": "loaded", "7": "loaded", "1": "empty"},
                "seconds_before": {"6": "60.0", "7": "20.0", "1": "0"},
                "seconds_after": {"6": "60.0", "7": "20.0", "1": "0"},
@@ -1553,7 +1727,7 @@ class Judges(unittest.TestCase):
             changes.append({"t": t + 20, "scene": scene - 1 or 6, "name": "x", "fading": True})
             changes.append({"t": t + 26, "scene": scene, "name": "low tide" if scene == 1 else "x", "fading": False})
             t += 26
-        return {"init_s": 2.3, "sound_s": 3.05, "header_texts": ["tide", "MAIN"],
+        return {"console_coverage": observed_consoles(), "init_s": 2.3, "sound_s": 3.05, "header_texts": ["tide", "MAIN"],
                 "scenes_texts": ["seq", "on"], "changes": changes, "landings": [1, 2, 3, 4, 5, 6, 1],
                 "dwell_s": [26] * 6, "fades_s": [6] * 6, "console_faults": [],
                 "near_changes": [{"clicks": [[], []], "dropouts": [[], []], "zero_runs": [[], []]}] * 13,
@@ -1574,7 +1748,7 @@ class Judges(unittest.TestCase):
         self.assertEqual(judge.first_run(late)[0], "FAILED")
 
     def test_17_2_needs_the_scene_held_unfading_from_before_the_turn(self):
-        out = {"before": {"scene": "4", "fading": "false"}, "stopped": {"scene": "4", "fading": "false"},
+        out = {"console_coverage": observed_consoles(2), "before": {"scene": "4", "fading": "false"}, "stopped": {"scene": "4", "fading": "false"},
                "held_40s": ["4"] * 40, "seq_param": "0",
                "after_load_scene": {"scene": "1", "fading": "false", "name": "loop"},
                "loaded_sets": ["cuts"], "first_scene_name": "loop",
@@ -1586,7 +1760,7 @@ class Judges(unittest.TestCase):
         self.assertEqual(judge.tour_stop(fading_before)[0], "FAILED")
 
     def test_17_2_fails_unless_cuts_was_loaded_and_ends_on_its_own_first_scene(self):
-        out = {"before": {"scene": "1", "fading": "false"}, "stopped": {"scene": "1", "fading": "false"},
+        out = {"console_coverage": observed_consoles(2), "before": {"scene": "1", "fading": "false"}, "stopped": {"scene": "1", "fading": "false"},
                "held_40s": ["1"] * 40, "seq_param": "0",
                "after_load_scene": {"scene": "1", "fading": "false", "name": "loop"},
                "loaded_sets": ["cuts"], "first_scene_name": "loop",
@@ -1636,12 +1810,12 @@ class Judges(unittest.TestCase):
     def each_set_out(self):
         scene = {"silent": False, "rms_db": [-20.0, -21.0], "peak_db": [-9.5, -10.0], "flat_tops": [0, 0],
                  "clicks": [0, 0], "dropouts": [0, 0], "zero_runs": [0, 0]}
-        entry = {"faults": [], "scenes": [1, 2],
+        entry = {"console_coverage": observed_consoles(), "faults": [], "scenes": [1, 2],
                  "patterns_on": "true", "still": {1: scene, 2: scene}, "steps": {1: scene, 2: scene}}
         out = {key: dict(entry, console=["scenes loaded from /home/we/dust/code/strata/factory/%s/set.scenes.data" % key],
                          first_scene_name=key + " one", ends_on={"scene": "1", "name": key + " one"})
                for key in ("tide", "cuts", "mirror", "chime")}
-        out["cuts"] = dict(out["cuts"], install={"second_copied_nothing": True})
+        out["cuts"] = dict(out["cuts"], console_coverage=observed_consoles(2), install={"second_copied_nothing": True})
         return out
 
     def test_17_4_fails_unless_each_set_was_loaded_and_ends_on_its_own_first_scene(self):
@@ -1891,9 +2065,10 @@ class Judges(unittest.TestCase):
         # so both sides count the same span (two separate zeroings read 10 apart)
         self.assertLess(section17.LUA_ZERO.index("/rig/zero"), section17.LUA_ZERO.index("_norns.rig_sent = 0"))
         self.assertIn("/rig/read", section17.LUA_READ)
-        self.assertIn("'/rig/zero'", section17.SC_COUNT_ON)
-        self.assertEqual(section17.parse_counts("x\nrig-result 330 340\n"), {"sclang_received": 330, "lua_sent": 340})
-        self.assertIsNone(section17.parse_counts("rig-result nil"))
+        self.assertIn('"/rig/zero/"', section17.SC_COUNT_ON)
+        self.assertEqual(section17.parse_snapshot("x\nrig-result test 330 340\n", "rig-result", "test", 2),
+                         ([330, 340], {}))
+        self.assertIsNone(section17.parse_snapshot("rig-result nil\n", "rig-result", "test", 2))
 
     def test_the_drops_are_differenced_between_labeled_readings(self):
         readings = [("start", 1078), ("script reload", 1380), ("save", 1380), ("set load", 1401)]
@@ -1911,7 +2086,7 @@ class Judges(unittest.TestCase):
         self.assertIn("charged to the recorder", what)
 
     def soak_summary(self):
-        return {"pids": {"sclang": ["1"], "scsynth": ["2"], "matron": ["3"]}, "faults": [],
+        return {"console_coverage": observed_consoles(), "pids": {"sclang": ["1"], "scsynth": ["2"], "matron": ["3"]}, "faults": [],
                 "listens": [{"silent": [False, False], "clicks": [0, 0], "dropouts": [0, 0], "zero_runs": [0, 0]}],
                 "xruns": {"strata": 0, "rig": 4}, "events": [{"t": 1, "load_s": 1.2, "save_s": 1.3}],
                 "minutes": 32.0, "rss_growth_kb": {"matron_lua": 10}}
@@ -1945,7 +2120,8 @@ class EmptyEvidence(unittest.TestCase):
 
     def test_17_4_with_a_set_missing_on_a_tier_is_not_yet(self):
         def entry(key):
-            return {"ends_on": {"scene": "1", "name": key + " one"}, "first_scene_name": key + " one",
+            return {"console_coverage": observed_consoles(2 if key == "cuts" else 1),
+                    "ends_on": {"scene": "1", "name": key + " one"}, "first_scene_name": key + " one",
                     "patterns_on": "true", "install": {"second_copied_nothing": True}, "freeze_modes_hold": True,
                     "tier": "standard", "cpu_limited": True, "refused": [],
                     "console": ["scenes loaded from /x/factory/%s/set.scenes.data" % key],
@@ -1962,7 +2138,7 @@ class EmptyEvidence(unittest.TestCase):
         judge.each_set({"Pi 4": hollow, "CM3 proxy": whole})
 
     def test_6_1_without_the_processes_pids_is_not_a_pass(self):
-        summary = {"minutes": 30, "listens": [{"silent": [False, False]}], "faults": [], "xruns": {"strata": 0}}
+        summary = {"console_coverage": observed_consoles(), "minutes": 30, "listens": [{"silent": [False, False]}], "faults": [], "xruns": {"strata": 0}}
         self.not_passed(judge.soak(dict(summary, pids={})))
         self.not_passed(judge.soak(dict(summary, pids={"matron": [], "sclang": ["2"], "scsynth": ["3"]})))
         self.assertEqual(judge.soak(dict(summary, pids={"matron": ["1"], "sclang": ["2"], "scsynth": ["3"]}))[0],
@@ -1970,7 +2146,7 @@ class EmptyEvidence(unittest.TestCase):
 
     def test_the_soak_after_a_reload_without_pids_is_not_a_pass(self):
         self.not_passed(judge.soak_crash({"minutes": 30, "pids": {}, "faults": []}))
-        self.assertEqual(judge.soak_crash({"minutes": 30, "faults": [],
+        self.assertEqual(judge.soak_crash({"console_coverage": observed_consoles(), "minutes": 30, "faults": [],
                                            "pids": {"matron": ["1"], "sclang": ["2"], "scsynth": ["3"]}})[0],
                          judge.PASSED)
 
@@ -1989,8 +2165,8 @@ class EmptyEvidence(unittest.TestCase):
         self.assertEqual(judge.type_costs(out)[0], judge.PROXY)
 
     def test_the_cm3_proxy_s_load_with_its_xruns_unread_is_not_a_pass(self):
-        out = {"tier": "standard", "cpu_limited": True, "jack_cpu_max": 50.0, "window_s": 20,
-               "listen": {"silent": [False, False]}, "probe": {"engine": True, "missing": []}, "faults": []}
+        out = Technique6().proxy_out()
+        del out["xruns"]
         verdict, what = self.not_passed(judge.cm3_load(out, "7.2"))
         self.assertEqual(verdict, judge.NOT_YET, what)
         self.assertEqual(judge.cm3_load(dict(out, xruns=0), "7.2")[0], judge.PROXY)
@@ -2640,7 +2816,8 @@ class RecordingLoad(unittest.TestCase):
                 "counts": {name: {"setGrainSource": len(load.switch_plan())} for name in ("lua_names", "sclang_names")},
                 "cpu_during": [{"switch": k, "at": 130+k*0.15, "cpu": 50, "xruns": 0}
                                for k in range(len(load.switch_plan())+2)],
-                "gap_s": 0.003, "matron_gap": {"wakes": "950", "max_ms": "15.3"}, "faults": [], "console_marks": [True, True]}
+                "gap_s": 0.003, "matron_gap": {"wakes": "950", "max_ms": "15.3"}, "faults": [],
+                "console_coverage": observed_consoles(), "console_marks": [True, True]}
 
     def run_data(self):
         return {"model": "Raspberry Pi 4 Model B", "tier": "high", "max_khz": [1500000]*4, "hardware_khz": [1500000]*4,
@@ -2799,6 +2976,159 @@ class RecordingLoad(unittest.TestCase):
         del out["cases"]["1"]
         self.assertEqual(judge.record_load(out, "8.1")[0], "FAILED")
 
+    def test_final_restore_checks_live_data_and_scratch_after_lost_ack(self):
+        import subprocess
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+        import rig as rigmod
+        import section8_load as load
+
+        for failure in ("lost reply", "timeout", "data still kept", "scratch replaced", "live scratch replaced", "absent", "foreign absent marker"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                data, scratch = root / "dust/data/strata", root / load.SCRATCH
+                kept_data, kept_audio = data.with_name("strata-kept-fixture"), root / load.KEPT
+                data.mkdir(parents=True)
+                scratch.parent.mkdir(parents=True)
+                (data / "session").write_text("player")
+                scratch_id = None
+                if failure not in ("absent", "foreign absent marker"):
+                    scratch.mkdir()
+                    (scratch / "buf1.wav").write_text("original")
+                    scratch_id = scratch.stat().st_ino
+                data_id = data.stat().st_ino
+                r = rigmod.Rig("offline", str(root / "evidence"))
+                r.load_script = Mock()
+                r.verdict = Mock()
+
+                def shell(command, check=True):
+                    result = subprocess.run(["sh", "-ec", command], cwd=root, text=True, capture_output=True)
+                    if check and result.returncode:
+                        raise norns.RigError(result.stderr or command)
+                    return result.stdout if check else (result.returncode, result.stdout)
+
+                def device_sh(action, timeout):
+                    if action == "set-aside":
+                        data.rename(kept_data)
+                        data.mkdir()
+                        return 0, "set aside"
+                    self.assertEqual(action, "restore")
+                    if failure != "data still kept":
+                        data.rmdir()
+                        kept_data.rename(data)
+                    if failure == "scratch replaced":
+                        (kept_audio / "original").rename(kept_audio / "displaced")
+                        (kept_audio / "original").mkdir()
+                    if failure == "live scratch replaced":
+                        scratch.rename(scratch.with_name("displaced-workload"))
+                        scratch.mkdir()
+                        (scratch / "buf1.wav").write_text("foreign")
+                    if failure == "foreign absent marker":
+                        (kept_audio / "absent").write_text("another-run")
+                    if failure == "timeout":
+                        raise subprocess.TimeoutExpired(action, timeout)
+                    return 255, "lost restore acknowledgement"
+
+                def workload(_rig, _out):
+                    scratch.mkdir(exist_ok=True)
+                    (scratch / "buf1.wav").write_text("workload")
+
+                r.device.ssh, r.device_sh = shell, device_sh
+                pending = failure in ("data still kept", "scratch replaced", "live scratch replaced", "foreign absent marker")
+                with patch.object(load, "measure", side_effect=workload):
+                    if pending:
+                        with self.assertRaises(norns.RigError):
+                            load.record_load(r)
+                    else:
+                        load.record_load(r)
+                result = r.read_json("8/record-load.json", {})
+                window = r.read_json("expected.json", {})["set_aside"]
+                if pending:
+                    self.assertEqual(window, kept_data.name)
+                    self.assertEqual(r.load_script.call_count, 1)
+                    self.assertEqual((scratch / "buf1.wav").read_text(), "foreign" if failure == "live scratch replaced" else "workload")
+                    if failure == "live scratch replaced":
+                        self.assertEqual((scratch.with_name("displaced-workload") / "buf1.wav").read_text(), "workload")
+                    if failure == "foreign absent marker":
+                        self.assertEqual((kept_audio / "absent").read_text(), "another-run")
+                    else:
+                        saved = kept_audio / ("displaced" if failure == "scratch replaced" else "original")
+                        self.assertEqual(saved.stat().st_ino, scratch_id)
+                        self.assertEqual((saved / "buf1.wav").read_text(), "original")
+                    original = kept_data if failure == "data still kept" else data
+                    self.assertEqual(original.stat().st_ino, data_id)
+                    note = r.read_json(result["folder"] + "/restore-pending.json", {})
+                    self.assertEqual(note["original_data_id"], result["original_data_id"])
+                    self.assertIn("lost restore acknowledgement", note["error"])
+                else:
+                    self.assertEqual((data / "session").read_text(), "player")
+                    self.assertEqual(data.stat().st_ino, data_id)
+                    if scratch_id is None:
+                        self.assertFalse(scratch.exists())
+                    else:
+                        self.assertEqual((scratch / "buf1.wav").read_text(), "original")
+                        self.assertEqual(scratch.stat().st_ino, scratch_id)
+                    self.assertFalse(kept_audio.exists())
+                    self.assertIsNone(window)
+                    self.assertEqual(r.load_script.call_count, 2)
+
+    def test_meter_stop_error_retains_independent_recorder_and_consoles(self):
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+        import rig as rigmod
+        import section8_load as load
+
+        for error_type, reason in ((ConnectionError, "meter reply lost"), (norns.RigError, "meter stop unacknowledged")):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as folder:
+                r = rigmod.Rig("offline", folder)
+                run = "8/record-load-fixture"
+                paths = [Path(r.evidence_path(run, name + ".txt")) for name in ("matron", "sclang")]
+                wav = Path(folder, "remote.wav")
+                wm.write_wav(wav, 8000, [[0.1] * 2400, [0.2] * 2400])
+                process = Mock()
+                process.poll.return_value = None
+                r.record_start = Mock(return_value={"process": process, "remote": str(wav), "name": "record-load-0", "seconds": 1})
+                r.device.fetch = shutil.copyfile
+                r.device.ssh = Mock()
+                r.listen = Mock(return_value=paths)
+                def quiet(case=None):
+                    if case is not None:
+                        case["console_coverage"] = [{"start": 10., "end": 20., "matron": "observed", "sclang": "observed"}]
+                    return [], []
+                r.quiet = Mock(side_effect=quiet)
+                r.sample = Mock(return_value={"t": 1})
+                r.device.lua_value = Mock(return_value="true")
+
+                def sc(command, **kw):
+                    if command == load.SC_OFF:
+                        if error_type is ConnectionError:
+                            raise ConnectionError(reason)
+                        return ""
+                    if kw["until"] == "rig8 sclang end":
+                        paths[1].write_text("rig8 sclang end\n")
+
+                def lua(command, **kw):
+                    if kw["until"] == "rig8 matron end":
+                        paths[0].write_text("rig8 matron end\n")
+                    return kw["until"]
+
+                r.device.sc, r.device.lua = sc, lua
+                case = {}
+                with patch.object(load, "file_size", side_effect=[100, 100, 9000]), \
+                        patch.object(load.time, "sleep"), patch.object(load.section1388, "tick_read", return_value=0), \
+                        patch.object(load.section17, "read_counts", return_value={}):
+                    with self.assertRaisesRegex(error_type, reason):
+                        load.phase(r, run, 0, case)
+                process.wait.assert_called_once()
+                r.quiet.assert_called_once()
+                self.assertTrue(case["done"])
+                self.assertTrue(case["live_after"])
+                self.assertEqual(case["console_marks"], [True, True])
+                self.assertIn(reason, case["meter_stop_error"])
+                self.assertEqual(case["wav"], run + "/record-load-0.wav")
+                self.assertEqual((Path(folder) / case["wav"]).read_bytes(), wav.read_bytes())
+                self.assertAlmostEqual(case["capture"]["seconds"], (9000 - 100) / 4 / 8000)
+
     def test_lost_set_aside_reply_restores_only_the_directory_this_run_started_with(self):
         import subprocess
         import section8_load as load
@@ -2852,7 +3182,7 @@ class RecordingLoad(unittest.TestCase):
         import section8_load as load
         with tempfile.TemporaryDirectory() as folder:
             r = rigmod.Rig("device.invalid", folder)
-            r.device.ssh = lambda *a, **kw: (0, "") if kw.get("check") is False else ""
+            r.device.ssh = lambda *a, **kw: (0, "") if kw.get("check") is False else "absent"
             r.device_sh = lambda *a, **kw: (0, "dust/data/strata-kept-2026-12-03")
             r.load_script = lambda: None
             r.verdict = lambda *a, **kw: None
@@ -2863,7 +3193,7 @@ class RecordingLoad(unittest.TestCase):
                 out["cases"]["8"] = {"wav": str(path.relative_to(folder))}
             records = []
             with patch.object(load, "data_folders", return_value={"dust/data/strata":"1:2"}), \
-                    patch.object(load, "owned_data", return_value="strata-kept-2026-12-03"), \
+                    patch.object(load, "owned_data", side_effect=["strata-kept-2026-12-03", "strata-kept-2026-12-03", None] * 2), \
                     patch.object(load, "measure", side_effect=measured):
                 for _ in range(2):
                     load.record_load(r)
@@ -2978,7 +3308,7 @@ class RecordingLoad(unittest.TestCase):
 
     def test_missing_reads_and_a_live_silence_control_are_inconclusive(self):
         self.assertTrue(hasattr(judge, "record_load"))
-        for key in ("samples", "capture", "gap_s", "console_marks", "rows", "done", "bytes_before", "live_after"):
+        for key in ("samples", "capture", "gap_s", "console_marks", "console_coverage", "rows", "done", "bytes_before", "live_after"):
             out = self.run_data()
             del out["cases"]["1"][key]
             self.assertIn("unverified", judge.record_load(out, "8.1")[1], key)
@@ -3137,10 +3467,188 @@ class Technique6(unittest.TestCase):
         self.assertEqual(judge.tier_auto({"model": "Raspberry Pi Compute Module 3 Rev 1.0", "auto_tier": "standard",
                                           "slot_seconds": "16"})[0], "PASSED")
 
-    def proxy_out(self):
+    def workload(self, item):
+        voices = [{"source": 0, "voice": {"gate": 1}, "grain": {"def": "strataGrainRing", "gate": 1, "grainSize": 0.5},
+                   "mix": {"voiceMute": 0}} for _ in range(7)]
+        if item == "7.4":
+            voices[0].update(source=1, voice=None,
+                             grain={"def": "strataGrainBuf", "gate": 1, "reverseProb": 0.5, "pitchJitter": 6,
+                                    "bufnumL": 100, "bufnumR": 101, "bufFrames": 48000},
+                             mix={"voiceMute": 0, "filterType": 2, "filterFreq": 800, "filterRes": 0.5, "filterMix": 1})
+        return {"running": "1111111", "slot_buffers": [100, 101], "voices": voices}
+
+    def proxy_out(self, item="7.2"):
         return {"tier": "standard", "cpu_limited": True, "jack_cpu_max": 70.0, "xruns": 0, "faults": [],
-                "listen": {"silent": [False, False], "dropouts": [0, 0], "zero_runs": [0, 0]},
+                "listen": {"silent": [False, False], "dropouts": [0, 0], "zero_runs": [0, 0],
+                           "dropouts_measurable": [True, True]},
+                "console_coverage": [{"start": 1, "end": 31, "matron": "observed", "sclang": "observed"}],
+                "workload_before": self.workload(item), "workload_after": self.workload(item),
                 "voices_silent": [], "probe": {"engine": True, "missing": []}}
+
+    def test_quiet_stereo_and_missing_channel_listens_cannot_clear_section7(self):
+        samples = sine(220, 1, amp=0.00001, phase=math.pi / 2, rate=8000)
+        samples[111] = 0.01
+        class Recorder:
+            def record(self, *args):
+                return None, wm.analyze([samples, samples], 8000)
+        listen = section7.listen(Recorder(), "quiet")
+        self.assertEqual(listen["silent"], [False, False])
+        self.assertEqual(listen["dropouts"], [0, 0])
+        for item in ("7.2", "7.4"):
+            good = self.proxy_out(item)
+            self.assertEqual(judge.cm3_load(dict(good, listen=listen), item)[0], judge.NOT_YET)
+            self.assertEqual(judge.cm3_load(dict(good, listen=listen, xruns=9), item)[0], judge.FAILED)
+            for key in ("silent", "dropouts", "zero_runs"):
+                partial = dict(listen, **{key: [True] if key == "silent" else [1]})
+                self.assertEqual(judge.cm3_load(dict(good, listen=partial), item)[0], judge.FAILED)
+            for key, values in (("dropouts_measurable", [True]), ("silent", []), ("dropouts", [0, None]),
+                                ("zero_runs", "00")):
+                partial = dict(good["listen"], **{key: values})
+                self.assertEqual(judge.cm3_load(dict(good, listen=partial), item)[0], judge.NOT_YET)
+            old = dict(good["listen"])
+            old.pop("dropouts_measurable")
+            self.assertEqual(judge.cm3_load(dict(good, listen=old), item)[0], judge.NOT_YET)
+        self.assertEqual(listen["dropouts_measurable"], [False, False])
+
+    def test_partial_listen_keeps_an_independently_measured_interruption(self):
+        class Recorder:
+            def record(self, *args):
+                return None, {"channels": [{"silent": False}, {"zero_runs": [[1, 0.1]]}]}
+        listen = section7.listen(Recorder(), "partial")
+        self.assertEqual(listen["zero_runs"], [None, 1])
+        self.assertEqual(judge.cm3_load(dict(self.proxy_out(), listen=listen), "7.2")[0], judge.FAILED)
+
+    def test_workload_at_both_edges_of_cpu_and_listen(self):
+        for item in ("7.2", "7.4"):
+            self.assertEqual(judge.cm3_load(self.proxy_out(item), item)[0], judge.PROXY)
+            for edge in ("workload_before", "workload_after"):
+                out = self.proxy_out(item)
+                del out[edge]
+                self.assertEqual(judge.cm3_load(out, item)[0], judge.NOT_YET)
+                out[edge] = self.workload(item)
+                out[edge]["running"] = "1000000"
+                self.assertEqual(judge.cm3_load(out, item)[0], judge.NOT_YET)
+                out[edge]["running"] = "1111111"
+                out[edge]["voices"][6]["voice"]["gate"] = 0
+                self.assertEqual(judge.cm3_load(out, item)[0], judge.NOT_YET)
+                out["probe"]["missing"] = [3]
+                self.assertEqual(judge.cm3_load(out, item)[0], judge.FAILED)
+        for role, field, wrong in (("grain", "reverseProb", 0), ("grain", "pitchJitter", 0),
+                                   ("grain", "bufFrames", 0), ("grain", "bufnumR", 100),
+                                   ("mix", "filterType", 0), ("mix", "filterMix", 0), ("mix", "voiceMute", 1)):
+            out = self.proxy_out("7.4")
+            out["workload_after"]["voices"][0][role][field] = wrong
+            self.assertEqual(judge.cm3_load(out, "7.4")[0], judge.NOT_YET, (role, field))
+        self.assertEqual(judge.cm3_load(self.proxy_out("7.2"), "7.4")[0], judge.NOT_YET)
+
+    def test_measured_workload_uses_the_server_and_brackets_cpu_and_sound(self):
+        from unittest.mock import patch
+        events = []
+        class Rig:
+            def status(self):
+                events.append("status")
+                return {"running": "1111111", "tier": "standard", "slot_seconds": "16"}
+
+            def sc(self, text, wait, until):
+                events.append("node read")
+                self.query = text
+                mark = until.split()[0]
+                edge = ["%s slot 100 101" % mark]
+                state = self.reference
+                for i, voice in enumerate(state["voices"]):
+                    edge.append("%s source %d %d" % (mark, i, voice["source"]))
+                    for role in ("grain", "voice", "mix"):
+                        node = voice[role]
+                        fields = ("absent" if node is None else node.get("def", "node") + " " + " ".join(
+                            "%s %s" % (k, v) for k, v in node.items() if k != "def"))
+                        edge.append("%s node %d %s %s" % (mark, i, role, fields))
+                return "\n".join(edge + [until])
+
+            def probe_engine(self, section):
+                events.append("probe")
+                return {"engine": True, "missing": []}
+        rig = Rig()
+        rig.device = rig
+        rig.reference = self.workload("7.4")
+        with patch.object(section7, "cpus_limited", return_value=True), \
+             patch.object(section7, "window", side_effect=lambda r: events.append("CPU") or {}), \
+             patch.object(section7, "listen", side_effect=lambda r, n: events.append("audio") or {}):
+            out = section7.measure(rig, "7.4", "buffer")
+        self.assertEqual(events, ["status", "node read", "CPU", "audio", "status", "node read", "probe"])
+        self.assertIn("/s_get", rig.query)
+        for edge in ("workload_before", "workload_after"):
+            self.assertTrue(judge.section7_workload(out[edge], "7.4"), out[edge])
+
+    def test_unread_section7_recording_keeps_cpu_workload_probe_and_verdict(self):
+        from subprocess import TimeoutExpired
+        from unittest.mock import Mock, patch
+        idle = {"tier": "standard", "slot_seconds": "16", "core_limits_khz": [600000] * 4,
+                "running": "0000000", "server_voice_nodes": 0, "record_nodes": 0, "held_notes": 0,
+                "cutting_notes": 0, "tour": "false", "patterns": "false", "fading": "false"}
+        control = {"before": idle, "after": idle, "window_s": 30, "xruns": 0}
+        for item in ("7.2", "7.4"):
+            for error in (norns.RigError("recorder unavailable"), TimeoutExpired("jack_rec", 70),
+                          struct.error("truncated WAV fmt"), OSError("missing WAV")):
+                with self.subTest(item=item, error=error):
+                    rig = Mock()
+                    rig.status.return_value = {"tier": "standard"}
+                    rig.record.side_effect = error
+                    rig.probe_engine.return_value = {"engine": True, "missing": []}
+                    rig.quiet.return_value = ([], [])
+                    with patch.object(section7, "cpus_limited", return_value=True), \
+                         patch.object(section7, "workload_state", return_value=self.workload(item)) as edges, \
+                         patch.object(section7, "window", return_value={"jack_cpu_max": 99., "xruns": 81,
+                                                                         "window_s": 20}):
+                        out = section7.measure(rig, item, "unread")
+                    out["console_coverage"] = self.proxy_out()["console_coverage"]
+                    section7.finish(rig, item, "unread", out, control)
+                    self.assertEqual((out["jack_cpu_max"], out["xruns"]), (99., 81))
+                    self.assertIn(str(error), out["listen"]["read_error"])
+                    self.assertEqual(edges.call_count, 2)
+                    rig.probe_engine.assert_called_once_with(section7.SECTION)
+                    rig.quiet.assert_called_once_with(out)
+                    rig.save_json.assert_called_once_with(section7.SECTION, "unread", out)
+                    self.assertEqual(rig.verdict.call_args.args[:2], (item, judge.FAILED))
+                    out["jack_cpu_max"] = 10
+                    self.assertEqual(judge.cm3_load(out, item)[0], judge.FAILED)
+                    out["xruns"] = 0
+                    self.assertEqual(judge.cm3_load(out, item)[0], judge.NOT_YET)
+
+    def test_7_3_unread_solo_preserves_other_voices_and_unmutes(self):
+        from unittest.mock import Mock, patch
+        rig = Mock()
+        rig.status.return_value = {"tier": "standard"}
+        rig.probe_engine.return_value = {"engine": True, "missing": []}
+        def record(seconds, name, section, keep=False):
+            if name in ("switches", "switches-v2"):
+                raise ValueError("missing WAV data " + name)
+            level = -95 if name.endswith("v5") else -20
+            return None, {"channels": [{"peak_db": level, "rms_db": level, "silent": level < -90}] * 2}
+        rig.record.side_effect = record
+        with patch.object(section7, "cpus_limited", return_value=True), \
+             patch.object(section7, "window", return_value={}), patch.object(section7.time, "sleep"):
+            out = section7.measure(rig, "7.3", "switches", alone=True)
+        self.assertEqual(out["voices_silent"], [5])
+        self.assertNotIn(2, out["solo_channels"])
+        self.assertIn("missing WAV data switches-v2", out["solo_errors"][2])
+        self.assertEqual(out["voice_db"][7], [-20, -20])
+        self.assertIn("mute_all(false)", rig.report.call_args.args[0])
+        rig.probe_engine.assert_called_once_with(section7.SECTION)
+        self.assertEqual(judge.cm3_load(out, "7.3")[0], judge.FAILED)
+
+    def test_unread_status_keeps_engine_and_audio_faults(self):
+        from unittest.mock import Mock, patch
+        rig = Mock()
+        rig.status.side_effect = norns.RigError("no status")
+        rig.device.sc.return_value = ""
+        rig.probe_engine.return_value = {"engine": True, "missing": [1]}
+        with patch.object(section7, "cpus_limited", return_value=True), \
+             patch.object(section7, "window", return_value={"jack_cpu_max": 45, "xruns": 0}), \
+             patch.object(section7, "listen", return_value=self.proxy_out()["listen"]):
+            out = section7.measure(rig, "7.2", "status-lost")
+        self.assertEqual(judge.cm3_load(out, "7.2")[0], judge.FAILED)
+        out["probe"]["missing"] = []
+        self.assertEqual(judge.cm3_load(out, "7.2")[0], judge.NOT_YET)
 
     def test_7_2_is_a_proxy_when_clean_under_the_limit_and_fails_over_85_percent(self):
         self.assertEqual(judge.cm3_load(self.proxy_out(), "7.2")[0], "PROXY")
@@ -3954,7 +4462,7 @@ class Landing10(unittest.TestCase):
                "201.900 -- crone: done loading engine, starting reports"]
 
     def reload_out(self, **change):
-        out = {"count": 2, "reloads": [{"df20_before": 5, "df20_after": 5, "missing": [], "voices": 7, "nodes": [],
+        out = {"console_coverage": observed_consoles(), "count": 2, "reloads": [{"df20_before": 5, "df20_after": 5, "missing": [], "voices": 7, "nodes": [],
                                         "load_s": 8.0}, {"df20_before": 5, "df20_after": 5, "missing": [],
                                                          "voices": 7, "nodes": [], "load_s": 7.0}],
                "times": judge.engine_times(self.CONSOLE), "missing_lines": [], "unfinished_lines": []}
@@ -4141,7 +4649,7 @@ class Landing10(unittest.TestCase):
         self.assertIn("a: 1 then 2", judge.restore_after_sets(dict(out, sums_restored={"a": "2"}))[1])
 
     def test_the_soak_after_a_reload_fails_only_on_a_crash_or_a_fault_line(self):
-        summary = {"minutes": 30, "pids": {"matron": ["5", "5"], "sclang": ["1", "1"], "scsynth": ["2", "2"]},
+        summary = {"console_coverage": observed_consoles(), "minutes": 30, "pids": {"matron": ["5", "5"], "sclang": ["1", "1"], "scsynth": ["2", "2"]},
                    "faults": [], "xruns": {"strata": 4}}
         verdict, what = judge.soak_crash(summary)
         self.assertEqual(verdict, "PASSED")
@@ -4194,7 +4702,8 @@ class Landing10(unittest.TestCase):
         states = {name: {"explained_pixels": 0, "unexplained": [], "flagged": []}
                   for name in ("MAIN synth", "SCENES bank 1", "SEQ cleared", "BUFFER")}
         marked = {"box": [100, 52, 105, 55], "pixels": 24, "known": None}
-        proof = {"explained_pixels": 0, "unexplained": [marked], "flagged": [marked]}
+        proof = {"explained_pixels": 0, "unexplained": [marked], "flagged": [marked],
+                 "mark": {"before": [0] * 24, "after": [15] * 24, "render": [0] * 24}}
         checks = {
             "type_name_gap": {"state": "MAIN synth", "name_right": 97, "source_left": 104,
                               "intervening_levels": [0] * 6},
@@ -4362,6 +4871,35 @@ h.remove_tree(h.data_root)
         occupied = screens.main_gap(device, frame)
         self.assertIs(judge.pixel_layout_check("#1377", {"type_name_gap": occupied})[0], False)
 
+    def test_1585_only_the_visible_injected_pixels_prove_the_control(self):
+        states, _, checks = self.screen_evidence()
+        before = [[0] * 128 for _ in range(64)]
+        before[52][100] = 15
+        reference = [row[:] for row in before]
+        for changed, expected in ((False, judge.FAILED), (True, judge.PASSED)):
+            after = [row[:] for row in before]
+            after[0][0] = 15
+            if changed:
+                for row in after[52:56]:
+                    row[100:106] = [15] * 6
+            proof = screens.compare(after, reference)
+            proof["mark"] = screens.mark_levels(before, after, reference)
+            for issue in ("#1377", "#1380"):
+                self.assertEqual(judge.pixel_exact(states, proof, issue, checks)[0], expected)
+
+    def test_1585_a_shift_without_a_painted_change_and_inconsistent_counts_cannot_qualify(self):
+        device, render, calls = device_and_render()
+        states, _, checks = self.screen_evidence()
+        shifted = screens.compare(device, render, calls)
+        self.assertGreater(shifted["explained_pixels"], 0)
+        shifted["mark"] = screens.mark_levels(device, device, render)
+        outside = {"box": [0, 0, 0, 0], "pixels": 1, "known": None}
+        wrong_position = {"explained_pixels": 0, "unexplained": [outside], "flagged": [outside],
+                          "mark": {"before": [0] * 24, "after": [15] * 24, "render": [0] * 24}}
+        for issue in ("#1377", "#1380"):
+            self.assertEqual(judge.pixel_exact(states, shifted, issue, checks)[0], judge.FAILED)
+            self.assertNotEqual(judge.pixel_exact(states, wrong_position, issue, checks)[0], judge.PASSED)
+
     def test_1478_marked_frame_regions_cannot_exceed_their_bounds(self):
         states, proof, checks = self.screen_evidence()
         impossible = {"box": [0, 0, 0, 0], "pixels": 8192, "known": None}
@@ -4450,7 +4988,7 @@ local S = {buffer_polls = {state = {callback = function() end}},
   buffers = {[8] = {seconds = 0, loads_sent = 0}}, voices = {{active = false}},
   lib = {scan = {waiting = function() return true end},
     playheads = {phase = function() return 0 end, finished = function() return false end}}}
-rig = {state = function() return S end}
+rig = {state = function() return S end, late_reader_slot = function() return 8 end}
 util = {time = function() return now end}
 clock = {run = function(f) f() end, sleep = function(t) now = now + t end}
 params = {get = function(_, key) return key == "v1_source" and 9 or 1 end}
@@ -4490,7 +5028,8 @@ end
             with self.subTest(original_lock=locked):
                 rig = Mock()
                 rig.device.lua_value.side_effect = lambda expr: (
-                    locked if "locked" in expr else "0.8" if "master_density" in expr else "1")
+                    "8" if "late_reader_slot" in expr else locked if "locked" in expr else
+                    "0.8" if "master_density" in expr else "1")
                 rig.this_run.return_value = {"commit": "test", "date": "2026-12-03"}
                 rig.quiet.return_value = ([], [])
                 with patch.object(section4, "begin"), patch.object(section4, "end"), \
@@ -4626,10 +5165,51 @@ assert(ok, err)
         return {"token": token, "mode": mode, "kind": kind, "lua": lua, "engine": engine, "audio": audio}
 
     def observed_run(self):
-        return {"schema": 2, "run": {"commit": "a" * 40, "date": "2026-12-03 12:00"},
+        return {"schema": 2, "faults": [], "run": {"commit": "a" * 40, "date": "2026-12-03 12:00"},
+                "console_coverage": [{"start": 10., "end": 20., "matron": "observed", "sclang": "observed"}],
                 "source_wav": "late/late-reader-signal-test.wav", "trials": [self.observed_trial(mode, kind)
                            for mode, kind in (("wrap", "gap"), ("one shot", "gap"), ("wrap", "loaded"),
                                               ("one shot", "loaded"), ("one shot", "held"), ("wrap", "empty"))]}
+
+    def test_1590_late_reader_keeps_classified_console_faults_live_and_in_rejudge(self):
+        import rejudge
+
+        rule = next(run for item, _, run in rejudge.ENTRIES if item == "#1379")
+        for build in (self.observed_run, self.primed_run):
+            for lines, result, detail in (
+                    ([], "PASSED", "console faults: none"),
+                    (["1.11 alloc failed, increase server memory allocation"], "FAILED", "alloc failed"),
+                    (["lua: /home/we/norns/lua/core/clock.lua:62: bad argument #1 to 'resume' (thread expected)"],
+                     "PASSED", "#1384")):
+                out = build()
+                out["faults"] = [["sclang.txt", kind, line] for kind, line in consoles.scan(lines)]
+                for outcome, summary in (judge.late_load_start(out), rule(None, out)):
+                    with self.subTest(schema=out["schema"], lines=lines):
+                        self.assertEqual(outcome, result)
+                        self.assertIn(detail, summary)
+
+    def test_1590_a_late_reader_without_console_coverage_never_reports_clean(self):
+        for missing in ("faults", "console_coverage"):
+            out = self.observed_run()
+            del out[missing]
+            verdict, detail = judge.late_load_start(out)
+            self.assertEqual(verdict, "NOT YET")
+            self.assertNotIn("console faults: none", detail)
+
+    def test_1589_a_full_registry_refuses_before_preparing_or_clearing_the_slot(self):
+        from unittest.mock import Mock, patch
+        import section4
+
+        rig = Mock()
+        rig.device.lua_value.return_value = "no room for the late reader's sample"
+        rig.quiet.return_value = ([], [])
+        with patch.object(section4, "begin") as begin, patch.object(section4, "end") as end:
+            with self.assertRaisesRegex(norns.RigError, "no room"):
+                late.late_load_start(rig)
+        begin.assert_not_called()
+        end.assert_not_called()
+        rig.report.assert_not_called()
+        self.assertIn("no room", rig.save_json.call_args.args[2]["refused"])
 
     def test_1537_both_gap_trials_prime_a_separate_muted_reader_before_arming(self):
         from unittest.mock import Mock, patch
@@ -4853,14 +5433,16 @@ assert(ok, err)
         for operation in ("listen", "evidence_path"):
             with self.subTest(operation=operation):
                 rig = Mock()
-                rig.device.lua_value.return_value = "1"
+                rig.device.lua_value.return_value = "8"
                 rig.this_run.return_value = {"commit": "a", "date": "2026-12-03"}
                 rig.quiet.return_value = ([], [])
                 getattr(rig, operation).side_effect = KeyboardInterrupt
                 with patch.object(section4, "begin", return_value={"files": {}}), patch.object(section4, "end") as end:
                     with self.assertRaises(KeyboardInterrupt):
                         late.late_load_start(rig)
-                end.assert_called_once_with(rig, {"files": {}})
+                end.assert_called_once()
+                self.assertEqual(end.call_args.args, (rig, {"files": {}}))
+                self.assertTrue(callable(end.call_args.kwargs["finish_slot"]))
                 rig.quiet.assert_called_once()
                 rig.save_json.assert_called_once()
 
@@ -4941,7 +5523,7 @@ assert(ok, err)
                 if expression == "rig.state().scene_transition_active == true":
                     return fading.pop(0)
                 return {"rig.state().scene_sequencer_enabled == true": "true",
-                        "rig.state().pattern_playing == true": "true"}[expression]
+                        "rig.state().lib.sequencer.play_state()": "playing"}[expression]
 
         class Rig:
             device = Device()
@@ -4957,7 +5539,7 @@ assert(ok, err)
         self.assertIn("rig.stop_all()", sent[-1])  # again once the fade has ended
         late.unquiet_strata(Rig(), kept)
         self.assertIn('params:set("scene_sequencer_enabled", 1)', sent[-1])
-        self.assertIn("if not rig.state().pattern_playing then pattern_toggle() end", sent[-1])
+        self.assertIn("if not rig.state().pattern_playing then pattern_clock_start() end", sent[-1])
         sent.clear()
         late.unquiet_strata(Rig(), {"tour": False, "patterns": False})
         self.assertNotIn("scene_sequencer_enabled", " ".join(sent))
@@ -5347,7 +5929,7 @@ class Section4(unittest.TestCase):
     """Section 4's verdicts (section4.py), from measures a run saves."""
 
     def freeze(self, **change):
-        out = {"f1": 220.0, "f2": 330.0,
+        out = {"console_coverage": observed_consoles(), "f1": 220.0, "f2": 330.0,
                "synth": {"frozen": {"f1_db": -30.0, "f2_db": -70.0}, "control": {"f1_db": -72.0, "f2_db": -31.0},
                          "clicks": 0},
                "buffer": {"frozen_ratio": 1.01, "control_ratio": 1.9, "clicks": 0,
@@ -5835,6 +6417,12 @@ h.remove_tree(h.data_root)
                     f.write("1000.001 onset-console-start\n1002.001 onset-console-end\n")
             self.assertTrue(section12.console_present(paths))
             with open(paths[1], "w") as f:
+                f.write("1000.001 onset-console-start\n1000.1 rig-console: lost pi:5556\n"
+                        "1001.0 rig-console: listening to pi:5556\n1001.1 grey count error\n1002.0 onset-console-end\n")
+            complete, faults = section12.read_consoles(paths)
+            self.assertFalse(complete)
+            self.assertEqual(faults, [["sclang", "grey count", "grey count error"]])
+            with open(paths[1], "w") as f:
                 f.write("1000.001 onset-console-end\n1002.001 onset-console-start\n")
             self.assertFalse(section12.console_present(paths))
 
@@ -6254,7 +6842,7 @@ class Section16(unittest.TestCase):
         changed = {}
         for key, value in change.items():
             changed[key] = dict(trial[key], **value) if isinstance(value, dict) else value
-        return {"shimmers": {"0": trial, "1": dict(trial, **changed)}, "click_proof": {"pair": True, "amplitude": 0.05, "clicks": [[2, 0.05], [3, 0.05]]},
+        return {"console_coverage": observed_consoles(), "shimmers": {"0": trial, "1": dict(trial, **changed)}, "click_proof": {"pair": True, "amplitude": 0.05, "clicks": [[2, 0.05], [3, 0.05]]},
                 "faults": []}
 
     def test_16_1_a_minute_s_hold_with_clean_edges_and_normal_tails_passes(self):
@@ -6296,7 +6884,7 @@ class Section16(unittest.TestCase):
         self.assertIn("new sound's entry not found", what)
 
     def moves(self, **change):
-        out = {"size": {"frozen_change": {"level_db": 0.1, "tilt_db": 0.2}, "control_change": {"level_db": -4.0,
+        out = {"console_coverage": observed_consoles(), "size": {"frozen_change": {"level_db": 0.1, "tilt_db": 0.2}, "control_change": {"level_db": -4.0,
                                                                                            "tilt_db": -2.0},
                         "release_tail_s": 0.9, "release_cut": False, "tail_at_size_s": 1.8, "tail_at_small_s": 0.85,
                         "reference_cut": False, "small_cut": False, "release_drop_db": 3.5,
@@ -6515,7 +7103,7 @@ class Section16Remaining(unittest.TestCase):
         return {"lua": frozen, "engine": frozen, "bypass": bypass}
 
     def transitions(self):
-        return {"tier": "high", "lift": {"before": self.reading(1), "bypassed": self.reading(0, 1),
+        return {"console_coverage": observed_consoles(), "tier": "high", "lift": {"before": self.reading(1), "bypassed": self.reading(0, 1),
                                         "after": self.reading(0), "held_db": -30, "lifted_db": -95, "recovered_db": -30},
                 "psets": [{"bypass": b, "before": self.reading(1), "after": self.reading(1-b, b),
                            "before_db": -30, "after_db": -30 if not b else -95} for b in (0, 1)],
@@ -6684,7 +7272,9 @@ dofile("test/device/driver.lua")
             def __init__(self):
                 self.rows = []
             def listen(self, *args): pass
-            def quiet(self): return [], []
+            def quiet(self, out):
+                out["console_coverage"] = observed_consoles()
+                return [], []
             def save_json(self, section, name, out): self.out = out
             def verdict(self, *args, **kw): self.rows.append(args)
         for restore_error in (False, True):
@@ -7171,7 +7761,7 @@ class Honesty(unittest.TestCase):
             r.counting = lambda: {"sclang_received": 90, "lua_sent": 100}
             r.verdict("4.3", "NOT YET", "the step's text", "4/variation.json")
             r.counting = None
-            r.save_json("3", "pitch-44k", {"tone48": {"dominant_hz": 441.0}, "tone44": {"dominant_hz": 440.5}})
+            r.save_json("3", "pitch-44k", {"console_coverage": observed_consoles(), "tone48": {"dominant_hz": 441.0}, "tone44": {"dominant_hz": 440.5}})
             r.note_probe({"engine": True, "voices": 7, "missing": [3], "nodes": []}, "3/probe.txt")
             r.verdict("3.2", "PASSED", "in tune", "3/pitch-44k.json")
             r.engine_broken = None
@@ -7235,6 +7825,201 @@ class Honesty(unittest.TestCase):
             self.assertEqual(verdicts["17.4"]["verdict"], "NOT YET")
 
 
+class CounterSessions(unittest.TestCase):
+    def test_counted_step_unwinds_after_each_partial_install(self):
+        from unittest.mock import Mock, patch
+        for fail_at in (section17.LUA_COUNT_ON, section17.SC_COUNT_ON, section17.LUA_ZERO):
+            with self.subTest(fail_at=fail_at):
+                rig, workload, calls = Mock(), Mock(), []
+                def send(code, wait, until):
+                    calls.append(code)
+                    if code == fail_at or (fail_at == section17.LUA_ZERO and until.startswith("rig-zeroed ")):
+                        raise KeyboardInterrupt("startup")
+                    return until + "\n"
+                rig.device.lua.side_effect = rig.device.sc.side_effect = send
+                with patch.dict(sections.STEPS, reverb_cost=workload), self.assertRaisesRegex(KeyboardInterrupt, "startup"):
+                    sections.run_step(rig, "reverb_cost")
+                workload.assert_not_called()
+                self.assertEqual(calls[-2:], [section17.SC_COUNT_OFF, section17.LUA_COUNT_OFF])
+
+    def test_quiet_setup_puts_the_running_transport_back_on_interrupt(self):
+        from unittest.mock import Mock, patch
+        rig, workload = Mock(), Mock()
+        rig.device.lua_value.side_effect = ["true", "playing", KeyboardInterrupt("fade")]
+        with patch.dict(sections.STEPS, file_start=workload), self.assertRaisesRegex(KeyboardInterrupt, "fade"):
+            sections.run_step(rig, "file_start")
+        workload.assert_not_called()
+        recovery = rig.report.call_args.args[0]
+        self.assertIn('params:set("scene_sequencer_enabled", 1)', recovery)
+        self.assertIn("if not rig.state().pattern_playing then pattern_clock_start()", recovery)
+
+    def test_restoring_quantized_playback_resumes_its_clock_immediately(self):
+        from unittest.mock import Mock
+        rig = Mock()
+        late.unquiet_strata(rig, {"tour": False, "patterns": True})
+        restore = rig.report.call_args.args[0]
+        program = """
+package.path = "test/?.lua;" .. package.path
+local h = require("helpers")
+local context = h.load_strata()
+h.finish_startup(context)
+local rig = dofile("test/device/driver.lua")
+params:set("quantize_actions", 3)
+pattern_clock_start()
+pattern_clock_stop()
+%s
+assert(rig.state().lib.sequencer.play_state() == "playing", rig.state().lib.sequencer.play_state())
+h.remove_tree(h.data_root)
+""" % restore
+        code, output = Gate1391().run_lua(program)
+        self.assertEqual(code, 0, output)
+
+    def test_quiet_setup_leaves_an_armed_player_start_on_its_original_beat(self):
+        from unittest.mock import Mock
+        rig = Mock()
+        rig.device.lua_value.side_effect = ["false", "armed", "false"]
+        with self.assertRaisesRegex(norns.RigError, "armed"):
+            late.quiet_strata(rig)
+        rig.report.assert_not_called()
+
+    def test_hook_cost_partial_install_attempts_both_removals(self):
+        from unittest.mock import Mock
+        for lost_reply in ("closed", "empty"):
+            with self.subTest(lost_reply=lost_reply):
+                rig, calls = Mock(), []
+                def send(code, wait, until):
+                    calls.append(code)
+                    if code == section17.SC_COUNT_ON:
+                        if lost_reply == "closed":
+                            raise ConnectionError("installed, reply lost")
+                        return ""
+                    return until + "\n"
+                rig.device.lua.side_effect = rig.device.sc.side_effect = send
+                with self.assertRaisesRegex((ConnectionError, norns.RigError), "reply"):
+                    section1391.switches_loss(rig, True)
+                self.assertEqual(calls[-2:], [section17.SC_COUNT_OFF, section17.LUA_COUNT_OFF])
+                self.assertFalse(any("rig.start_all()" in call.args[0] for call in rig.report.call_args_list))
+
+    def test_dedicated_counts_attempts_each_cleanup_on_both_repl_failures(self):
+        import section3
+        from unittest.mock import Mock, patch
+        for failure in (section17.SC_COUNT_ON, section17.SC_COUNT_OFF, section17.LUA_COUNT_OFF):
+            with self.subTest(failure=failure):
+                rig, calls = Mock(), []
+                def send(code, wait, until):
+                    calls.append(code)
+                    if code == failure:
+                        raise KeyboardInterrupt("REPL failed")
+                    return until + "\n"
+                rig.device.lua.side_effect = rig.device.sc.side_effect = send
+                with patch.object(section3, "saved_paths_before", return_value={"kept"}), \
+                        patch.object(section3, "remove_new_saves") as remove, \
+                        self.assertRaisesRegex(KeyboardInterrupt, "REPL failed"):
+                    section17.drops_by_event(rig, "")
+                self.assertEqual(calls[-2:], [section17.SC_COUNT_OFF, section17.LUA_COUNT_OFF])
+                remove.assert_called_once_with(rig, {"kept"})
+
+    def test_counter_read_matches_each_marker_even_at_the_same_sent_count(self):
+        from unittest.mock import Mock, patch
+        rig, markers = Mock(), []
+        rig.count_epoch = "a" * 32
+        stale_polls = []
+        def lua(code, wait, until):
+            marker = re.search(r'/rig/read/([0-9a-f]+)/', code).group(1)
+            marker += "-" + rig.count_epoch
+            markers.append(marker)
+            sent = 1 if len(markers) == 1 else 4
+            return "rig-names-lua %s %d voiceOn=%d\n" % (marker, sent, sent)
+        def sc(code, wait, until):
+            if len(markers) == 2 or (len(markers) == 3 and not stale_polls):
+                if len(markers) == 3:
+                    stale_polls.append(True)
+                return "rig-result %s 1 1 voiceOn=1\n" % markers[0]
+            sent = 1 if len(markers) == 1 else 4
+            received = 3 if len(markers) == 3 else sent
+            return "rig-result %s %d %d voiceOn=%d\n" % (markers[-1], received, sent, received)
+        rig.device.lua.side_effect, rig.device.sc.side_effect = lua, sc
+        with patch.object(section17.time, "sleep"):
+            self.assertEqual(section17.read_counts(rig)["sclang_received"], 1)
+            self.assertIsNone(section17.read_counts(rig))
+            self.assertEqual(section17.read_counts(rig)["sclang_received"], 3)
+        self.assertEqual(len(set(markers)), 3)
+
+    def test_live_counter_read_requires_both_snapshots_to_reconcile(self):
+        from unittest.mock import Mock, patch
+        for lua, sc in (("old 2 voiceOn=2", "TOKEN 2 2 voiceOn=2"),  # old Lua print
+                        ("TOKEN 1 voiceOn=1", "TOKEN 1 2 voiceOn=1"),  # different sent at marker
+                        ("TOKEN 4 voiceOn=3", "TOKEN 3 4 voiceOn=3"),  # missing Lua name
+                        ("TOKEN 4 voiceOn=4", "TOKEN 3 4 voiceOn=2"),  # missing sclang name
+                        ("TOKEN 1 voiceOn=1", "TOKEN 1 1 voiceOff=1")):
+            with self.subTest(lua=lua, sc=sc):
+                rig = Mock()
+                rig.count_epoch = "a" * 32
+                def send_lua(code, wait, until):
+                    marker = re.search(r'/rig/read/([0-9a-f]+)/', code).group(1)
+                    marker += "-" + rig.count_epoch
+                    rig.device.sc.return_value = "rig-result " + sc.replace("TOKEN", marker) + "\n"
+                    return "rig-names-lua " + lua.replace("TOKEN", marker) + "\n"
+                rig.device.lua.side_effect = send_lua
+                with patch.object(section17.time, "sleep"):
+                    self.assertIsNone(section17.read_counts(rig))
+
+    @unittest.skipUnless(shutil.which("sclang"), "requires local sclang")
+    def test_sclang_requires_this_trials_reset_even_when_both_mixes_and_totals_repeat(self):
+        import subprocess
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+
+        before, missed, after = ("a" * 32, "b" * 32, "c" * 32)
+        code = [section17.SC_COUNT_ON]
+        def deliver(path):
+            code.append("~rigCount.(['%s'])" % path)
+        deliver("/rig/zero/" + before)
+        for _ in range(4):
+            deliver("/command/voiceOn")
+        deliver("/rig/read/first/4")
+        code.append(section17.SC_READ)
+        # The second reset and all four commands are lost, the read arrives.
+        deliver("/rig/read/second/4")
+        code.append(section17.SC_READ)
+        deliver("/rig/zero/" + after)
+        deliver("/command/voiceOn")  # three real losses after a confirmed reset
+        deliver("/rig/read/third/4")
+        code.extend([section17.SC_READ, section17.SC_COUNT_OFF, "0.exit"])
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder, "count.scd")
+            program.write_text("(\n" + ";\n".join(code) + ";\n)\n")
+            env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QTWEBENGINE_DISABLE_SANDBOX="1")
+            run = subprocess.run(["sclang", "-D", "-u", "0", str(program)], env=env, text=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=25)
+            self.assertEqual(run.returncode, 0, run.stdout)
+        rig = Mock()
+        rig.device.sc.return_value = run.stdout
+        for read, epoch, received in (("first", before, 4), ("second", missed, None), ("third", after, 1)):
+            rig.count_epoch = epoch
+            rig.device.lua.return_value = "rig-names-lua %s-%s 4 voiceOn=4\n" % (read, epoch)
+            with patch.object(section17.uuid, "uuid4", return_value=Mock(hex=read)), patch.object(time, "sleep"):
+                counts = section17.read_counts(rig)
+                self.assertEqual(counts and counts["sclang_received"], received, run.stdout)
+
+    def test_an_archive_with_contradictory_counts_cannot_prove_the_gate(self):
+        fixture = Gate1391()
+        proof = fixture.proof()
+        proof["paced"]["counts"]["sclang_names"]["voiceOff"] = 1
+        self.assertFalse(judge.count_proof(proof)[0])
+        self.assertNotEqual(judge.gate_1391(proof, fixture.gated(), fixture.unpaced())[0], judge.PASSED)
+        self.assertIsNone(judge.counts_lost(proof["paced"]["counts"]))
+
+    def test_inconsistent_snapshot_cannot_clear_a_counted_verdict(self):
+        for counts in ({"lua_names": {"voiceOn": 4}, "sclang_names": {"voiceOn": 1}},
+                       {"lua_names": {"voiceOn": 1}},
+                       {"lua_names": {"voiceOn": 1}, "sclang_names": {"voiceOff": 1}}):
+            with self.subTest(counts=counts):
+                text, lost = judge.with_counts("a measured failure", dict(counts, lua_sent=1, sclang_received=1))
+                self.assertIn("counts unread", text)
+                self.assertFalse(lost)
+
+
 class Counting(unittest.TestCase):
     def test_counting_off_takes_out_the_lua_wrapper_even_when_sclang_s_removal_fails(self):
         class Device:
@@ -7264,6 +8049,7 @@ class Counting(unittest.TestCase):
         from unittest.mock import MagicMock, patch
 
         rig = MagicMock()
+        rig.device.lua.side_effect = lambda code, wait, until: until
         take = {"number": 4, "states": ["recording", "ended"]}
         for readings in (({}, {"DF20": 0}), ({"DF20": 0}, {})):
             with self.subTest(readings=readings), patch.object(section17, "drops", side_effect=readings), \
@@ -7277,10 +8063,14 @@ class Counting(unittest.TestCase):
     def test_the_counts_by_name_are_read_from_each_side_s_line(self):
         # each side names the commands it counted in the span: matron's
         # print and sclang's post, `name=count` joined by spaces
-        self.assertEqual(section17.parse_names("x\nrig-names-lua voiceOn=7 setGrainParam=120\nrig-read\n",
-                                               "rig-names-lua"), {"voiceOn": 7, "setGrainParam": 120})
-        self.assertEqual(section17.parse_names("rig-names-sc \n", "rig-names-sc"), {})
-        self.assertIsNone(section17.parse_names("rig-names-sc nil", "rig-names-lua"))
+        def parse(line):
+            return section17.parse_snapshot(line, "rig-names-lua", "abc", 1)
+        self.assertEqual(parse("x\nrig-names-lua abc 127 voiceOn=7 setGrainParam=120\n"),
+                         ([127], {"voiceOn": 7, "setGrainParam": 120}))
+        self.assertEqual(parse("rig-names-lua abc 0 \n"), ([0], {}))
+        for line in ("rig-names-lua old 0\n", "rig-names-lua abc nil\n",
+                     "rig-names-lua abc 1 broken\n", "rig-names-lua abc 2 a=1 a=1\n", "rig-names-lua abc 0"):
+            self.assertIsNone(parse(line))
 
     def test_the_lost_commands_are_named_from_both_sides_counts(self):
         counts = {"lua_sent": 130, "sclang_received": 121,
@@ -7368,6 +8158,7 @@ rig = {state = function() return {lib = {engine_gate = {settings = settings}}} e
 
         rig = Mock()
         rig.device.lua.side_effect = lua
+        rig.device.sc.side_effect = lambda code, wait, until: until if until.startswith("rig-count ") else ""
         return rig
 
     def test_the_refill_is_read_back_and_both_cleanups_restore_all_settings_on_failure(self):
@@ -8144,7 +8935,7 @@ class Trace1391(unittest.TestCase):
     def test_what_sclang_never_handled_is_found_in_order(self):
         captured = [("a", 0), ("b", 1), ("a", 0), ("c", 2), ("a", 0), ("d", 3)]
         received = [("a", 0), ("a", 0), ("d", 3)]
-        self.assertEqual(trace1391.dropped(captured, received), [1, 3, 4])
+        self.assertEqual(trace1391.dropped(captured, received), [1, 3])
         self.assertEqual(trace1391.dropped(captured, captured), [])
 
     def test_the_socket_s_queue_is_read(self):
@@ -8186,13 +8977,126 @@ class Trace1391(unittest.TestCase):
         busy = trace1391.busy_by_window(handler, start, start + 0.1, 0.02)
         self.assertAlmostEqual(sum(busy) * 0.02, 0.01, places=6)
 
+    def with_start_marker(self, packets, sc):
+        marker = trace1391.START_PATH + "a" * 32
+        start = min(p["t"] for p in packets) - 0.02
+        wire = [{"kind": "rig", "path": marker, "t": start}] + packets
+        messages = [{"name": marker, "read": start + 0.01}] + sc["messages"]
+        return wire, dict(sc, messages=messages)
+
+    def anchored_analysis(self, packets, sc, rxq, began, log="0 packets dropped by kernel"):
+        wire, observed = self.with_start_marker(packets, sc)
+        return trace1391.analyze(wire, observed, rxq, began, log)
+
+    def anchored_waits(self, packets, commands):
+        wire, observed = self.with_start_marker(packets, {"commands": commands, "messages": []})
+        return trace1391.socket_waits(wire, commands, observed["messages"], capture_dropped=0)
+
     def test_the_longest_wait_in_the_socket(self):
         packets = [{"t": 5000.010, "kind": "command", "key": ("/command/setGrainSource", 2)},
-                   {"t": 5000.011, "kind": "command", "key": ("/command/setGrainParam", 2)}]
+                   {"t": 5000.011, "kind": "command", "key": ("/command/setGrainParam", 2)},
+                   {"t": 5000.02, "kind": "to_matron"}]
         commands = trace1391.parse_sc_trace(self.SC_TRACE)["commands"]
-        waits = trace1391.socket_waits(packets, commands)
+        waits = self.anchored_waits(packets, commands[:2])
         self.assertAlmostEqual(waits[0], 0.001, places=6)
         self.assertAlmostEqual(waits[1], 0.004, places=6)
+
+    def test_equal_keys_bound_the_wait_and_leave_the_lost_instant_open(self):
+        packets = trace1391.classify([(t, 40000, 57120, osc_bytes("/command/setMasterDrift", [v]))
+                                      for t, v in [(1.0, 0.1), (1.05, 0.2), (1.1, 0.3)]] +
+                                     [(1.2, 57120, 8888, osc_bytes("/poll/value", [1]))])
+        sc = trace1391.parse_sc_trace("K 0 0\nN 0 /command/setMasterDrift\nC 0 0 1.101 1.101 1.102\n")
+        out = self.anchored_analysis(packets, sc, [], 1.0)
+        loss = out["not_handled"]["command"]
+        self.assertEqual(loss["by_key"], {"/command/setMasterDrift 0": 2})
+        self.assertEqual((loss["count"], loss["ambiguous_count"], loss["at_s"]), (2, 2, []))
+        for stat in ("wait_p95", "wait_max"):
+            self.assertIsNone(out[stat + "_s"])
+            self.assertEqual(out[stat + "_bounds_s"], [0.001, 0.101])
+        self.assertEqual(self.anchored_waits(packets, sc["commands"]), [None])
+
+    def test_read_deadlines_and_different_keys_anchor_identical_commands(self):
+        packets = trace1391.classify([(t, 40000, 57120, osc_bytes("/command/" + name, [0]))
+                                      for t, name in [(1.0, "a"), (1.1, "a"), (1.2, "b"), (1.3, "a")]] +
+                                     [(1.4, 57120, 8888, osc_bytes("/poll/value", [1]))])
+        sc = trace1391.parse_sc_trace("K 0 0\nN 0 /command/a\nN 1 /command/b\n"
+                                      "C 0 0 1.05 1.14 1.15\nC 1 0 1.21 1.24 1.25\nC 0 0 1.31 1.34 1.35\n")
+        out = self.anchored_analysis(packets, sc, [], 1.0)
+        loss = out["not_handled"]["command"]
+        self.assertEqual((loss["count"], loss["ambiguous_count"], loss["at_s"]), (1, 0, [0.1]))
+        self.assertEqual(self.anchored_waits(packets, sc["commands"]), [0.14, 0.04, 0.04])
+        self.assertEqual((out["wait_max_s"], out["wait_p95_s"]), (0.14, 0.14))
+
+    def test_an_exact_control_survives_an_ambiguous_pair_and_reply(self):
+        packets = trace1391.classify([
+            (1.0, 40000, 57120, osc_bytes("/command/a", [1])),
+            (1.1, 40000, 57120, osc_bytes("/command/a", [1])),
+            (1.2, 40000, 57120, osc_bytes("/command/b", [2])),
+            (1.3, 40000, 57120, osc_bytes("/command/lost", [3])),
+            (1.4, 57110, 57120, osc_bytes("/n_go", [10])),
+            (1.5, 57110, 57120, osc_bytes("/n_go", [10])),
+            (1.6, 57120, 8888, osc_bytes("/poll/value", [1]))])
+        sc = trace1391.parse_sc_trace("K 0 0\nN 0 /command/a\nN 1 /command/b\nN 2 /n_go\n"
+                                      "C 0 1 1.15 1.15 1.16\nC 1 2 1.21 1.45 1.46\nM 2 10 1.51 1.52\n")
+        out = self.anchored_analysis(packets, sc, [], 1.0)
+        loss = out["not_handled"]["command"]
+        self.assertEqual((loss["count"], loss["ambiguous_count"], loss["at_s"]), (2, 1, [0.3]))
+        self.assertEqual(out["not_handled"]["reply"],
+                         {"count": 1, "by_key": {"/n_go 10": 1}, "ambiguous_count": 1, "at_s": []})
+        self.assertEqual(self.anchored_waits(packets, sc["commands"]), [None, 0.25])
+        self.assertEqual(out["wait_max_s"], 0.25)
+
+    def test_known_packet_loss_or_saturated_sclang_trace_withholds_attribution(self):
+        from unittest.mock import patch
+        packets = trace1391.classify([(1.0, 40000, 57120, osc_bytes("/command/a", [1])),
+                                      (1.5, 57120, 8888, osc_bytes("/poll/value", [1]))])
+        sc = trace1391.parse_sc_trace("K 0 0\nN 0 /command/a\nC 0 1 1.4 1.401 1.41\n")
+        for cap, log in ((100, "1 packet dropped by kernel"), (100, ""), (1, "0 packets dropped by kernel")):
+            with self.subTest(cap=cap), patch.object(trace1391, "TRACE_ROWS", cap):
+                out = self.anchored_analysis(packets, sc, [], 1.0, log)
+                self.assertIsNone(out["not_handled"]["command"]["count"])
+                self.assertIsNone(out["wait_max_s"])
+
+    def test_unanchored_capture_start_cannot_attribute_a_preexisting_queued_command(self):
+        frames = [(1.0, 40000, 57120, osc_bytes("/command/repeated", [1])),
+                  (1.5, 57120, 8888, osc_bytes("/poll/value", [1]))]
+        sc = trace1391.parse_sc_trace("K 0 0\nN 0 /command/repeated\nC 0 1 1.01 1.011 1.015\n")
+        out = trace1391.analyze(trace1391.classify(frames), sc, [], 1.0)
+        self.assertEqual(out["captured"]["command"], 1)
+        self.assertIsNone(out["not_handled"]["command"]["count"])
+        self.assertIn("start marker", out["not_handled"]["command"]["error"])
+        self.assertIsNone(out["wait_max_s"])
+
+    def test_a_matching_read_after_tcpdump_cannot_prove_which_command_was_handled(self):
+        frames = [(1.0, 40000, 57120, osc_bytes("/command/control", [0])),
+                  (1.1, 40000, 57120, osc_bytes("/command/repeated", [1])),
+                  (1.2, 57120, 8888, osc_bytes("/poll/value", [1]))]
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "capture.pcap")
+            with open(path, "wb") as handle:
+                handle.write(pcap_bytes(frames))
+            packets = trace1391.classify(trace1391.read_pcap(path))
+        sc = trace1391.parse_sc_trace("K 0 0\nN 0 /command/control\nN 1 /command/repeated\n"
+                                      "C 0 0 1.01 1.02 1.03\nC 1 1 5 5.001 5.002\n")
+        out = self.anchored_analysis(packets, sc, [], 1.0)
+        loss = out["not_handled"]["command"]
+        self.assertIsNone(loss["count"])
+        self.assertEqual(loss["count_bounds"], [0, 1])
+        self.assertEqual(loss["by_key_bounds"], {"/command/repeated 1": [0, 1]})
+        self.assertEqual(loss["at_s"], [])
+        self.assertEqual(self.anchored_waits(packets, sc["commands"]), [0.02, None])
+        self.assertEqual(out["wait_max_s"], 0.02)  # only the handler inside the wire capture
+
+    def test_out_of_capture_sc_tail_and_unmatched_in_capture_read(self):
+        frames = [(1.0, 40000, 57120, osc_bytes("/command/a", [0])),
+                  (1.4, 57120, 8888, osc_bytes("/poll/value", [0]))]
+        packets = trace1391.classify(frames)
+        for when, expected in [(1.5, 0), (1.3, None)]:
+            sc = trace1391.parse_sc_trace("K 0 0\nN 0 /command/a\nC 0 0 1.1 1.1 1.11\n"
+                                          "C 0 0 %s %s 1.51\n" % (when, when))
+            out = self.anchored_analysis(packets, sc, [], 1.0)
+            self.assertEqual(out["not_handled"]["command"]["count"], expected)
+            self.assertEqual(out["wait_max_s"], 0.1 if expected == 0 else None)
 
     def test_a_trace_names_the_commands_and_replies_sclang_never_handled(self):
         packets = trace1391.classify([
@@ -8201,10 +9105,11 @@ class Trace1391(unittest.TestCase):
             (5000.0115, 40000, 57120, osc_bytes("/command/voiceOn", [4, 220.0])),
             (5000.012, 40000, 57120, osc_bytes("/command/setGrainParam", [3, "bufPos", 0.5])),
             (5000.0135, 57110, 57120, osc_bytes("/n_go", [1000, 2, -1, -1, 0])),
-            (5000.0136, 57110, 57120, osc_bytes("/n_go", [1001, 2, -1, -1, 0]))])
+            (5000.0136, 57110, 57120, osc_bytes("/n_go", [1001, 2, -1, -1, 0])),
+            (5000.020, 57120, 8888, osc_bytes("/poll/value", [1]))])
         sc = trace1391.parse_sc_trace(self.SC_TRACE)
         rxq = [(5000.0, 0, 10), (5000.0116, 360448, 11), (5000.02, 0, 12)]
-        out = trace1391.analyze(packets, sc, rxq, 5000.0, "2 packets captured\n0 packets dropped by kernel\n")
+        out = self.anchored_analysis(packets, sc, rxq, 5000.0, "2 packets captured\n0 packets dropped by kernel\n")
         self.assertEqual(out["captured"]["command"], 4)
         self.assertEqual(out["not_handled"]["command"]["by_key"], {"/command/voiceOn 4": 1})
         self.assertEqual(out["not_handled"]["reply"]["by_key"], {"/n_go 1000": 1})
@@ -8212,7 +9117,7 @@ class Trace1391(unittest.TestCase):
         self.assertAlmostEqual(out["handlers"]["/command/setGrainSource"]["max_ms"], 4.0, places=3)
         # what sclang handled before the capture's first datagram is no part of it
         early = self.SC_TRACE.replace("C 0 2 100.010", "C 1 2 99.0 99.0 99.001\nC 0 2 100.010")
-        out = trace1391.analyze(packets, trace1391.parse_sc_trace(early), rxq, 5000.0)
+        out = self.anchored_analysis(packets, trace1391.parse_sc_trace(early), rxq, 5000.0)
         self.assertEqual(out["not_handled"]["command"]["by_key"], {"/command/voiceOn 4": 1})
 
     def test_each_node_s_fate_is_followed_through_the_socket(self):
@@ -9024,7 +9929,7 @@ EVIDENCE_SINKS = {"fetch": 1, "write_png": 0, "side_by_side": 0, "write_wav": 0,
                   "Listener": 2}
 EVIDENCE_MOVES = {"replace": "os", "rename": "os", "move": "shutil"}
 # The output folder's bookkeeping, rewritten in place by write_json_atomic (no run's evidence)
-EVIDENCE_BOOKKEEPING = {"verdicts.json", "recurrences.json", "runs.json", "expected.json", "outside-original.json",
+EVIDENCE_BOOKKEEPING = {"verdicts.json", "recurrences.json", "runs.json", "evidence-ids.json", "expected.json", "outside-original.json",
                         "header-notes.json", "tier-original.json", "proof5-owner.json"}
 
 

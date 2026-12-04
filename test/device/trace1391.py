@@ -10,10 +10,12 @@ on the device's one wall clock. Each step is a function of a Rig (rig.py),
 registered in sections.STEPS. See docs/notes/test-harness/device-rig.md
 (#1391's socket trace).
 """
+from collections import Counter
 import os
 import re
 import struct
 import time
+import uuid
 
 import norns
 
@@ -130,18 +132,70 @@ def per_window(times, start, end, window=WINDOW_S):
     return counts
 
 
+def _match_ranges(captured, handled):
+    """Earliest and latest complete FIFO matches for every handler. The wire
+    arrival must precede the SC read. A matching key anywhere between its
+    extremes is feasible: the earliest prefix and latest suffix fit around it."""
+    if any(p["t"] > q["t"] for p, q in zip(captured, captured[1:])):
+        return None
+
+    def matches(indices, rows):
+        for row in rows:
+            index = next((i for i in indices if captured[i]["key"] == row["key"]
+                          and captured[i]["t"] <= row["read"]), None)
+            if index is None:
+                break
+            yield index
+
+    earliest = list(matches(iter(range(len(captured))), handled))
+    if len(earliest) != len(handled):
+        return None
+    latest = list(matches(reversed(range(len(captured))), reversed(handled)))
+    return list(zip(earliest, reversed(latest)))
+
+
+def _capture_matches(captured, rows, end):
+    """SC keeps tracing after tcpdump stops. Only an initial prefix of the
+    later reads could still be deliveries of captured, queued datagrams."""
+    n = next((i for i, row in enumerate(rows) if row["read"] > end), len(rows))
+    if any(row["read"] <= end for row in rows[n:]):
+        return None, []
+    required = _match_ranges(captured, rows[:n])
+    if required is None or n == len(rows):
+        return required, []
+    start = required[-1][0] + 1 if required else 0
+    indices = iter(range(start, len(captured)))
+    last = {captured[i]["key"]: i for i in range(start, len(captured))}
+    optional = []
+    for row in rows[n:]:
+        key = row["key"]
+        first = next((i for i in indices if captured[i]["key"] == key), None)
+        if first is None:
+            break  # this handler and everything after it belong outside the pcap
+        optional.append((first, last[key]))
+    return required, optional
+
+
+def _certain_losses(keys, ranges):
+    # A key can have many overlapping ranges. As each range opens, its
+    # latest index also increases. One end per key covers every candidate.
+    possible_until = {}
+    row = 0
+    lost = []
+    for i, key in enumerate(keys):
+        if row < len(ranges) and ranges[row][0] == i:
+            possible_until[key] = ranges[row][1]
+            row += 1
+        if i > possible_until.get(key, -1):
+            lost.append(i)
+    return lost
+
+
 def dropped(captured, received):
-    """The indices of `captured` (keys in wire order) that sclang never
-    handled, `received` being the keys it handled in order: a datagram
-    the socket drops leaves a gap, never a reordering (loopback UDP)."""
-    out, at = [], 0
-    for key in received:
-        while at < len(captured) and captured[at] != key:
-            out.append(at)
-            at += 1
-        at += 1
-    out.extend(range(at, len(captured)))
-    return out
+    """Indices certainly lost under FIFO key matching, or None if incompatible."""
+    ranges = _match_ranges([{"key": k, "t": 0} for k in captured],
+                           [{"key": k, "read": 0} for k in received])
+    return _certain_losses(captured, ranges) if ranges is not None else None
 
 
 def parse_rxq(text):
@@ -221,14 +275,48 @@ def busy_by_window(commands, start, end, window=WINDOW_S):
     return [round(b / window, 4) for b in busy]
 
 
-def socket_waits(packets, commands):
-    """For each command sclang handled, the seconds from its datagram on
-    the wire to its handler's start (the socket's queue and the wait for
-    the interpreter), matched in order (dropped datagrams skipped)."""
+def _wait_bounds(captured, commands, ranges):
+    return [(round(c["start"] - captured[last]["t"], 6), round(c["start"] - captured[first]["t"], 6))
+            for c, (first, last) in zip(commands, ranges)]
+
+
+START_PATH = "/rig/trace-start/"
+
+
+def anchored_capture(packets, sc):
+    """A nonce seen in both FIFO streams separates queued pre-capture
+    traffic from the measured commands. SC lists its handlers separately
+    from its packet receipts, so a tied handler time cannot be ordered."""
+    wire = [(i, p) for i, p in enumerate(packets) if p["kind"] == "rig" and
+            re.fullmatch(START_PATH + r"[0-9a-f]{32}", p["path"] or "")]
+    if len(wire) != 1:
+        return None
+    i, marker = wire[0]
+    heard = [(j, msg) for j, msg in enumerate(sc["messages"]) if msg["name"] == marker["path"]]
+    if len(heard) != 1:
+        return None
+    j, receipt = heard[0]
+    if any(row["read"] == receipt["read"] for row in sc["commands"]):
+        return None
+    return packets[i + 1:], dict(sc, commands=[c for c in sc["commands"] if c["read"] > receipt["read"]],
+                                 messages=sc["messages"][j + 1:])
+
+
+def socket_waits(packets, commands, messages=(), capture_dropped=None):
+    """Wire-to-handler waits, unknown outside a jointly observed FIFO span."""
+    bounded = anchored_capture(packets, {"commands": commands, "messages": messages})
+    if bounded is None or capture_dropped != 0 or len(commands) >= TRACE_ROWS:
+        return [None] * len(commands)
+    packets, sc = bounded
+    prefix = [None] * (len(commands) - len(sc["commands"]))
+    commands = sc["commands"]
     captured = [p for p in packets if p["kind"] == "command"]
-    lost = set(dropped([p["key"] for p in captured], [c["key"] for c in commands]))
-    arrived = [p for index, p in enumerate(captured) if index not in lost]
-    return [round(c["start"] - p["t"], 6) for p, c in zip(arrived, commands)]
+    end = max((p["t"] for p in packets), default=0)
+    required, _ = _capture_matches(captured, commands, end)
+    if required is None:
+        return prefix + [None] * len(commands)
+    exact = [low if low == high else None for low, high in _wait_bounds(captured, commands, required)]
+    return prefix + exact + [None] * (len(commands) - len(exact))
 
 
 def analyze(packets, sc, rxq, began, tcpdump=""):
@@ -236,12 +324,19 @@ def analyze(packets, sc, rxq, began, tcpdump=""):
     window, those sclang never handled (by name and first argument), the
     socket's fullest queue and its drops, sclang's handler times by name
     and busy time per window, the waits in the socket."""
+    saturated = {"command": len(sc["commands"]) >= TRACE_ROWS, "reply": len(sc["messages"]) >= TRACE_ROWS}
+    found = re.search(r"(\d+) packets? dropped by kernel", tcpdump)
+    capture_dropped = int(found.group(1)) if found else None
+    bounded = anchored_capture(packets, sc)
+    if bounded is not None:
+        packets, sc = bounded
     into = [p for p in packets if p["kind"] in ("command", "reply", "rig", "other")]
     start = min([p["t"] for p in into] or [began])
     end = max([p["t"] for p in into] or [began]) + WINDOW_S
     # what sclang read before the capture's first datagram is no part of it
-    sc = dict(sc, commands=[c for c in sc["commands"] if c["read"] >= start],
-              messages=[m for m in sc["messages"] if m["read"] >= start])
+    if bounded is None:
+        sc = dict(sc, commands=[c for c in sc["commands"] if c["read"] >= start],
+                  messages=[m for m in sc["messages"] if m["read"] >= start])
     out = {"captured": {}, "per_window_max": {}, "per_window_mean": {}}
     for kind in ("command", "reply", "rig", "other", "to_server", "to_matron"):
         times = [p["t"] for p in packets if p["kind"] == kind]
@@ -256,18 +351,46 @@ def analyze(packets, sc, rxq, began, tcpdump=""):
         if p["kind"] == "reply":
             replies[p["path"]] = replies.get(p["path"], 0) + 1
     out["replies_by_path"] = replies
-    handled = {"command": [c["key"] for c in sc["commands"]],
-               "reply": [m["key"] for m in sc["messages"] if not str(m["name"]).startswith(("/command/", "/rig/"))]}
+    handled = {"command": sc["commands"], "reply": [m for m in sc["messages"]
+               if not str(m["name"]).startswith(("/command/", "/rig/"))]}
     out["not_handled"] = {}
-    for kind in ("command", "reply"):
+    waits = []
+    capture_end = max((p["t"] for p in packets), default=began)
+    for kind, rows in handled.items():
         captured = [p for p in packets if p["kind"] == kind]
-        missing = dropped([p["key"] for p in captured], handled[kind])
-        by_key = {}
-        for index in missing:
-            label = "%s %s" % captured[index]["key"]
-            by_key[label] = by_key.get(label, 0) + 1
-        out["not_handled"][kind] = {"count": len(missing), "by_key": by_key,
-                                    "at_s": [round(captured[i]["t"] - start, 4) for i in missing][:400]}
+        incomplete = None
+        if bounded is None:
+            incomplete = "no unambiguous common start marker"
+        elif capture_dropped != 0:
+            incomplete = "tcpdump drop count unread" if capture_dropped is None else "tcpdump reported packet loss"
+        elif saturated[kind]:
+            incomplete = "sclang trace reached its row limit"
+        if incomplete:
+            out["not_handled"][kind] = {"count": None, "by_key": {}, "at_s": [], "ambiguous_count": None,
+                                        "error": incomplete}
+            continue
+        required, optional = _capture_matches(captured, rows, capture_end)
+        if required is None:
+            out["not_handled"][kind] = {"count": None, "by_key": {}, "at_s": [], "ambiguous_count": None,
+                                        "error": "captured arrivals and SC reads cannot be aligned"}
+            continue
+        keys = [p["key"] for p in captured]
+        counts = Counter(keys) - Counter(c["key"] for c in rows[:len(required)])
+        certain = _certain_losses(keys, required + optional)
+        count = sum(counts.values())
+        result = {"count": count, "by_key": {"%s %s" % k: v for k, v in counts.items()},
+                  "at_s": [round(captured[i]["t"] - start, 4) for i in certain[:400]],
+                  "ambiguous_count": count - len(certain)}
+        if optional:
+            result.update(count=None, count_bounds=[count - len(optional), count], ambiguous_count=None,
+                          by_key_bounds={})
+            for key, possible in Counter(keys[first] for first, _ in optional).items():
+                name = "%s %s" % key
+                maximum = result["by_key"].pop(name)
+                result["by_key_bounds"][name] = [maximum - possible, maximum]
+        out["not_handled"][kind] = result
+        if kind == "command":
+            waits = _wait_bounds(captured, rows, required)
     out["rxq_max_bytes"] = max([r[1] for r in rxq] or [0])
     out["rxq_drops"] = (rxq[-1][2] - rxq[0][2]) if rxq else None
     out["rxq_drops_at_s"] = [round(r[0] - start, 4) for r in rxq if r[2] != rxq[0][2]][:50]
@@ -275,14 +398,17 @@ def analyze(packets, sc, rxq, began, tcpdump=""):
     busy = busy_by_window(sc["commands"], start, end)
     out["busy_max"] = max(busy) if busy else 0
     out["busy_windows_over_half"] = sum(1 for b in busy if b > 0.5)
-    waits = sorted(socket_waits(packets, sc["commands"]))
-    out["wait_max_s"] = waits[-1] if waits else None
-    out["wait_p95_s"] = waits[int(len(waits) * 0.95)] if waits else None
+    # The earliest and latest alignments are both attainable for the whole
+    # stream, so their ordered statistics bound all intermediate alignments.
+    lows = sorted(low for low, high in waits)
+    highs = sorted(high for low, high in waits)
+    for stat, i in (("max", -1), ("p95", int(len(waits) * 0.95))):
+        out["wait_" + stat + "_bounds_s"] = [lows[i], highs[i]] if waits else None
+        out["wait_" + stat + "_s"] = lows[i] if waits and lows[i] == highs[i] else None
     reads = sorted(m["read"] for m in sc["messages"])
     gaps = [b - a for a, b in zip(reads, reads[1:])]
     out["read_gap_max_s"] = round(max(gaps), 4) if gaps else None
-    found = re.search(r"(\d+) packets? dropped by kernel", tcpdump)
-    out["capture_dropped"] = int(found.group(1)) if found else None
+    out["capture_dropped"] = capture_dropped
     out["start"], out["span_s"] = start, round(end - start, 3)
     return out
 
@@ -487,12 +613,22 @@ def summarize(files, began):
 
 def summary_text(record):
     s = record["summary"]
-    return ("%d commands and %d replies into sclang; not handled: %d commands, %d replies; DF20 +%s; socket at most "
-            "%d bytes; handlers busy at most %.0f%% of a window; longest wait %s s; longest gap between reads %s s; "
+    wait = s["wait_max_s"]
+    if wait is None and s.get("wait_max_bounds_s"):
+        wait = "%s to %s" % tuple(s["wait_max_bounds_s"])
+
+    def loss_text(kind):
+        loss = s["not_handled"][kind]
+        if "count_bounds" in loss:
+            return "%s to %s" % tuple(loss["count_bounds"])
+        return loss["count"] if loss["count"] is not None else "unverified (%s)" % loss.get("error", "unread")
+
+    return ("%d commands and %d replies into sclang; not handled: %s commands, %s replies; DF20 +%s; socket at most "
+            "%d bytes; handlers busy at most %.0f%% of a window; longest in-capture wait %s s; longest gap between reads %s s; "
             "%d repairs; mismatches %s" % (
-                s["captured"].get("command", 0), s["captured"].get("reply", 0), s["not_handled"]["command"]["count"],
-                s["not_handled"]["reply"]["count"], record["df20_rise"], s["rxq_max_bytes"], 100 * s["busy_max"],
-                s["wait_max_s"], s["read_gap_max_s"], record["repairs"],
+                s["captured"].get("command", 0), s["captured"].get("reply", 0), loss_text("command"),
+                loss_text("reply"), record["df20_rise"], s["rxq_max_bytes"], 100 * s["busy_max"],
+                wait, s["read_gap_max_s"], record["repairs"],
                 [(m["voice"], m["field"]) for m in record["mismatches"]]))
 
 
@@ -509,6 +645,9 @@ def traced_event(rig, event, window, checks, refill=None):
     rig.device.sc(SC_ZERO, wait=3, until="rig-trace zero")
     df20, repairs = section17.drops(rig).get("DF20"), section1391.repairs(rig)
     process, names = capture_start(rig, tag, EVENT_SECONDS[event] + SETTLE_S)
+    marker = START_PATH + uuid.uuid4().hex
+    rig.device.lua('osc.send_crone("%s"); print("rig-trace marker sent")' % marker,
+                   wait=2, until="rig-trace marker sent")
     began = time.time()
     run_event(rig, event)
     section1391.wait_drained(rig)

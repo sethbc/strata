@@ -37,6 +37,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 
 sys.dont_write_bytecode = True  # no __pycache__ beside the rig
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -168,11 +169,29 @@ class Rig:
             with open(target, "w", encoding="utf-8") as handle:
                 handle.write(text)
 
-    def recurrence(self, issue, what, evidence=""):
-        """A filed finding seen again: counted in RESULTS.md with its evidence."""
+    def recurrence(self, issue, what, evidence="", partial=None):
+        """Bind a recurrence to its observed file versions. During a trial,
+        save the measurements so far even if the final run never completes."""
+        if partial is not None:
+            section, name = os.path.split(evidence)
+            path = self.save_json(os.path.join(section, "recurrences"), os.path.splitext(name)[0], partial)
+            evidence = os.path.relpath(path, self.out)
+        ids = self.read_json("evidence-ids.json", {})
+        references, missing = [], []
+        for name in (path.strip() for path in evidence.split(",") if path.strip()):
+            if os.path.exists(os.path.join(self.out, name)):
+                if name not in ids:
+                    ids[name] = uuid.uuid4().hex
+                references.append({"path": name, "id": ids[name]})
+            else:
+                missing.append(name)
+        self.write_json_atomic("evidence-ids.json", ids)
         recurrences = self.read_json("recurrences.json", {})
-        recurrences.setdefault(issue, []).append({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "what": what,
-                                                  "evidence": evidence})
+        entry = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "what": what,
+                 "evidence": ", ".join(ref["path"] for ref in references), "files": references}
+        if missing:
+            entry["unresolved_evidence"] = missing
+        recurrences.setdefault(issue, []).append(entry)
         self.write_results(recurrences=recurrences)
         self.log("recurrence of %s: %s (%s)" % (issue, what, evidence))
 
@@ -228,8 +247,19 @@ class Rig:
             runs[os.path.relpath(moved, self.out)] = runs.pop(relative)
         runs[relative] = dict(run or self.this_run())
         self.write_json_atomic("runs.json", runs)
-        if moved:
-            # a recurrence the earlier run recorded names the file it now has
+        # Only cited versions need identities. Moving a directory moves
+        # its members; an already missing file cannot be cited after reuse.
+        ids = self.read_json("evidence-ids.json", {})
+        renamed = [name for name in ids if name == relative or name.startswith(relative + os.sep)]
+        for name in renamed:
+            ident = ids.pop(name)
+            if moved:
+                archived = moved + name[len(relative):]
+                if os.path.exists(archived):
+                    ids[os.path.relpath(archived, self.out)] = ident
+        if renamed:
+            self.write_json_atomic("evidence-ids.json", ids)
+        if moved or renamed:
             recurrences, changed = relocate_recurrences(self.out, self.read_json("recurrences.json", {}))
             if changed:
                 self.write_results(recurrences=recurrences)
@@ -594,13 +624,16 @@ class Rig:
             safe, state or name, "true" if mark else "false", "true" if matched else "false"), "capture")
         folder = self.evidence_path(section, safe)
         os.makedirs(folder, exist_ok=True)
-        for suffix in (".png", ".json"):
+        files = [(".png", "device.png"), (".json", "calls.json")]
+        if mark:
+            files.append(("-before.png", "before.png"))
+        for suffix, local_name in files:
             remote = "%s/%s%s" % (DATA, safe, suffix)
             for _ in range(20):
                 if self.device.ssh("test -f %s" % remote, check=False)[0] == 0:
                     break
                 time.sleep(0.25)
-            self.device.fetch(remote, os.path.join(folder, ("device" if suffix == ".png" else "calls") + suffix))
+            self.device.fetch(remote, os.path.join(folder, local_name))
             self.device.ssh("rm -f -- %s" % remote)
         render_dir = os.path.join(folder, "render")
         os.makedirs(render_dir, exist_ok=True)
@@ -621,6 +654,9 @@ class Rig:
         device = screens.from_device(screens.read_png(os.path.join(folder, "device.png")))
         render = screens.from_render(screens.read_png(os.path.join(render_dir, "calls.png")))
         result = screens.compare(device, render, recorded)
+        if mark:
+            before = screens.from_device(screens.read_png(os.path.join(folder, "before.png")))
+            result["mark"] = screens.mark_levels(before, device, render)
         if matched:
             result["type_name_gap"] = screens.main_gap(device, recorded)
             result["scenes_box_closed"] = screens.scenes_box(device, recorded)
@@ -680,6 +716,7 @@ class Rig:
                 self.listeners.append(listener)
                 listener.start()
             time.sleep(1.5)
+            self.console_start = time.time()
         except BaseException:
             listeners, self.listeners = self.listeners, []
             for listener in listeners:
@@ -687,20 +724,33 @@ class Rig:
             raise
         return [listener.path for listener in self.listeners]
 
-    def quiet(self):
+    def quiet(self, observation=None):
+        end = time.time()
+        window = {"start": getattr(self, "console_start", None), "end": end,
+                  "matron": "listener missing", "sclang": "listener missing", "logs": {}}
         for listener in self.listeners:
             listener.stop()
         paths = [listener.path for listener in self.listeners]
-        self.listeners = []
+        listeners, self.listeners = self.listeners, []
         found = []
-        for path in paths:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                lines = handle.read().splitlines()
+        for listener in listeners:
+            path = listener.path
+            name = "matron" if listener.port == norns.LUA_PORT else "sclang"
+            window["logs"][name] = os.path.relpath(path, self.out)
+            try:
+                with open(path, encoding="utf-8", errors="replace") as handle:
+                    lines = handle.read().splitlines()
+            except OSError as error:
+                window[name] = "unreadable log: %s" % error
+                continue
+            window[name] = consoles.window_coverage(lines, window["start"], end, self.host, listener.port)
             found += [(os.path.basename(path), kind, line + (" " + judge.PROBE_SAW_1386 if self.saw_1386 and
                                                               "/s_new Group" in line else ""))
                       for kind, line in consoles.scan(lines)]
             for issue, line in consoles.recurrences(lines):
                 self.recurrence(issue, line[:200], os.path.relpath(path, self.out))
+        if observation is not None:
+            observation.setdefault("console_coverage", []).append(window)
         return paths, found
 
     def sample(self, previous=None, read_audio=True):
@@ -814,24 +864,52 @@ def kept_versions(out, relative):
 
 
 def relocate_recurrences(out, recurrences):
-    """Each recurrence pointed at the file that holds it: one recorded at or
-    before an earlier run's file of its evidence's name was written (that
-    file since moved aside by keep_earlier) names that kept file; a later
-    one keeps the name. Returns (recurrences, whether any changed)."""
+    """Follow evidence versions through archive renames. Older load trials
+    only recorded their observation time before the file closed."""
+    index = os.path.join(out, "evidence-ids.json")
+    by_id = {}
+    if os.path.isfile(index):
+        with open(index, encoding="utf-8") as handle:
+            by_id = {ident: path for path, ident in json.load(handle).items()}
     changed = False
-    for seen in recurrences.values():
+    for issue, seen in recurrences.items():
         for entry in seen:
             evidence = entry.get("evidence") or ""
-            if not evidence or "," in evidence or "*" in evidence:
+            if "files" in entry:
+                actual = ", ".join(by_id[ref["id"]] for ref in entry["files"] if ref["id"] in by_id)
+                missing = list(entry.get("unresolved_evidence", []))
+                for ref in entry["files"]:
+                    if ref["id"] not in by_id and ref["path"] not in missing:
+                        missing.append(ref["path"])
+                if actual != evidence or missing != entry.get("unresolved_evidence", []):
+                    entry["evidence"], changed = actual, True
+                    if missing:
+                        entry["unresolved_evidence"] = missing
                 continue
-            versions = kept_versions(out, evidence)
-            try:
-                at = time.mktime(time.strptime(entry.get("at") or "", "%Y-%m-%d %H:%M:%S"))
-            except ValueError:
-                continue
-            holder = next((path for stamp, path in versions if at <= stamp), evidence)
-            if holder != evidence:
-                entry["evidence"], changed = holder, True
+
+            # A legacy post-write observation cannot use a timestamp to choose
+            # between the old and current run. Keep independent compound members.
+            held, missing = [], list(entry.get("unresolved_evidence", []))
+            for path in (name.strip() for name in evidence.split(",") if name.strip()):
+                versions = kept_versions(out, path)
+                if "*" in path:
+                    missing.append(path)
+                elif not versions:
+                    held.append(path)
+                elif issue == "#1388" and path.startswith(("1388/load-gaps-", "1388/load-xruns-")):
+                    try:
+                        at = time.mktime(time.strptime(entry.get("at") or "", "%Y-%m-%d %H:%M:%S"))
+                    except ValueError:
+                        missing.append(path)
+                    else:
+                        held.append(next((name for stamp, name in versions if at <= stamp), path))
+                else:
+                    missing.append(path)
+            actual = ", ".join(held)
+            if actual != evidence:
+                entry["evidence"], changed = actual, True
+                if missing:
+                    entry["unresolved_evidence"] = missing
     return recurrences, changed
 
 

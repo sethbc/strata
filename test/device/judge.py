@@ -67,10 +67,37 @@ def filed_faults(faults):
     return filed, unfiled
 
 
-def faults_text(faults):
+def console_gaps(out, windows=1, names=("matron", "sclang")):
+    """What kept both REPLs from covering every action, even on older runs."""
+    coverage = out.get("console_coverage")
+    if not isinstance(coverage, list) or len(coverage) != windows:
+        return ["console coverage unrecorded or missing a window"]
+    gaps = []
+    for window in coverage:
+        if not isinstance(window, dict) or not all(type(window.get(k)) in (float, int)
+                                                   and math.isfinite(window[k]) for k in ("start", "end")):
+            gaps.append("console coverage window unread")
+            continue
+        if window["start"] >= window["end"]:
+            gaps.append("console coverage window out of order")
+        for name in names:
+            if window.get(name) != "observed":
+                gaps.append("%s coverage: %s" % (name, window.get(name) or "unread"))
+    return gaps
+
+
+def console_status(out, verdict, windows=1):
+    if verdict in (PASSED, PROXY) and console_gaps(out, windows):
+        return NOT_YET
+    return verdict
+
+
+def faults_text(faults, gaps=()):
     filed, unfiled = filed_faults(faults)
     parts = ["%s x%d (filed: `%s`)" % (issue, len(lines), lines[0][:120]) for issue, lines in sorted(filed.items())]
     parts += ["UNFILED: %s" % line[:160] for line in unfiled]
+    if gaps:
+        return "; ".join(list(gaps) + parts)
     return "console faults: " + ("; ".join(parts) if parts else "none")
 
 
@@ -126,8 +153,8 @@ def take_save(out, slot=8):
     what = ("a take recorded into buffer %d (status %s, %s s), ALT+K3: the hint row showed `saving buf %d` at %s s, "
             "then `saved buf %d` at %s s (watched in matron every 1/60 s); written: %s; %s" % (
                 slot, out.get("take_status"), out.get("take_seconds"), slot, saving, slot, saved,
-                ", ".join(out.get("saves") or []) or "nothing", faults_text(out.get("faults"))))
-    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+                ", ".join(out.get("saves") or []) or "nothing", faults_text(out.get("faults"), console_gaps(out))))
+    return (FAILED, "; ".join(problems) + ". " + what) if problems else (console_status(out, PASSED), what)
 
 
 def pitch(out):
@@ -138,9 +165,9 @@ def pitch(out):
     what = ("the 440 Hz tone made at 44.1 kHz read %.2f Hz at Strata's output (%+.2f %%), the same tone at 48 kHz "
             "%s Hz; within %.1f %% (a quarter semitone) passes: the measurement's own error is far smaller (2.9 Hz "
             "bins refined by a parabola), and a 44.1 kHz file played at 48 kHz reads 8.8 %% sharp (479 Hz); %s" % (
-                heard, off * 100, reference, PITCH_TOLERANCE * 100, faults_text(out.get("faults"))))
+                heard, off * 100, reference, PITCH_TOLERANCE * 100, faults_text(out.get("faults"), console_gaps(out))))
     ok = abs(off) <= PITCH_TOLERANCE and not unfiled(out.get("faults"))
-    return (PASSED if ok else FAILED), what
+    return console_status(out, PASSED if ok else FAILED), what
 
 
 def parse_turns(turns):
@@ -191,12 +218,12 @@ def long_save(out, slot=6):
                 len(pending), len(pending) - len(stuck),
                 ("MIDI: %s of %s notes answered during the save" % (midi.get("answered"), midi.get("sent")))
                 if midi is not None else "MIDI during the save not measured",
-                faults_text(out.get("faults"))))
+                faults_text(out.get("faults"), console_gaps(out))))
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
     if owed:
         return NOT_YET, "not yet: " + "; ".join(owed) + ". " + what
-    return (PASSED if midi is not None else NOT_YET), what
+    return console_status(out, PASSED if midi is not None else NOT_YET), what
 
 
 def restored(out):
@@ -231,7 +258,7 @@ def restored(out):
             "showed `%s`; %s%s" % (
                 ", ".join(loaded_before), ", ".join(loaded_after),
                 ", ".join("%s: %s s" % (s, seconds.get(s)) for s in loaded_after),
-                lines[0] if lines else "no buffers line", faults_text(out.get("faults")),
+                lines[0] if lines else "no buffers line", faults_text(out.get("faults"), console_gaps(out)),
                 ("; " + "; ".join(notes)) if notes else ""))
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
@@ -245,7 +272,7 @@ def restored(out):
                           "more than 0 s; rerun `step restored`); " % ", ".join(hollow)) + what
     if not after_read:
         return NOT_DONE, "the lengths after the reload were not recorded (rerun `step restored`); " + what
-    return PASSED, what
+    return console_status(out, PASSED), what
 
 
 def is_tour(landings):
@@ -301,10 +328,10 @@ def first_run(report):
                 len(report.get("near_changes") or []),
                 ("voices' first starts %s (spread %.2f s)" % (starts.get("order"), starts.get("spread_s", 0)))
                 if starts is not None else "voice order not measured",
-                faults_text(report.get("console_faults"))))
+                faults_text(report.get("console_faults"), console_gaps(report))))
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
-    return PROXY, what
+    return console_status(report, PROXY), what
 
 
 # a set's load, in matron's console: lib/scenes.lua's line for the set's scenes file
@@ -317,6 +344,15 @@ def loaded_sets(lines):
     return [found.group(1) for found in (SET_SCENES_LINE.search(line) for line in lines) if found]
 
 
+def observed_set_loads(out, loaded):
+    # The factory's first action is the load. A later reload or second
+    # installation has a separate observation and cannot prove this one.
+    windows = out.get("console_coverage")
+    if isinstance(windows, list) and not console_gaps({"console_coverage": windows[:1]}, names=("matron",)):
+        return loaded
+    return None
+
+
 def set_shown_loaded(key, loaded, ends_on, first_scene_name):
     """#1409: whether set `key` was shown loaded: the last set whose scenes
     loaded is `key`, and the scene it ends on bears the name of `key`'s own
@@ -326,7 +362,7 @@ def set_shown_loaded(key, loaded, ends_on, first_scene_name):
     never a problem."""
     problems, unmeasured = [], []
     if loaded is None:
-        unmeasured.append("matron's console not saved, so its load not read")
+        unmeasured.append("the set load was not observed throughout in matron's console")
     elif not loaded or loaded[-1] != key:
         problems.append("no load of %s in matron's console (sets loaded: %s)" % (key, loaded or "none"))
     name = (ends_on or {}).get("name")
@@ -355,7 +391,8 @@ def tour_stop(out):
     after = out.get("after_load_scene") or {}
     if after.get("scene") != "1":
         problems.append("cuts ended on scene %s" % after.get("scene"))
-    shown, unmeasured = set_shown_loaded("cuts", out.get("loaded_sets"), after, out.get("first_scene_name"))
+    loaded = observed_set_loads(out, out.get("loaded_sets"))
+    shown, unmeasured = set_shown_loaded("cuts", loaded, after, out.get("first_scene_name"))
     problems += ["cuts: " + p for p in shown]
     if (out.get("reload_status") or {}).get("first_run") != "none" or out.get("reload_factory_lines"):
         problems.append("the reload: first run %s, factory lines %s" % ((out.get("reload_status") or {}).get("first_run"),
@@ -363,15 +400,16 @@ def tour_stop(out):
     faults = (out.get("faults_load") or []) + (out.get("faults_reload") or [])
     problems += ["a console fault: " + line for line in unfiled(faults)]
     what = ("seq turned off on SCENES (E3 left) %s s into scene %s's dwell (fading false before and after): scene %s "
-            "held for %d polls a second; cuts loaded from SETUP's list ended on scene %s; a reload: first run %s, no "
-            "factory line; %s" % (
+            "held for %d polls a second; the SETUP load ended on scene %s; a reload: first run %s, "
+            "%d factory lines captured; %s" % (
                 out.get("into_dwell_s"), before.get("scene"), stopped.get("scene"), len(held), after.get("scene"),
-                (out.get("reload_status") or {}).get("first_run"), faults_text(faults)))
+                (out.get("reload_status") or {}).get("first_run"), len(out.get("reload_factory_lines") or []),
+                faults_text(faults, console_gaps(out, 2))))
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
     if unmeasured:
         return NOT_YET, "cuts: %s (rerun `step tour_stop`). %s" % ("; ".join(unmeasured), what)
-    return PASSED, what
+    return console_status(out, PASSED, 2), what
 
 
 def restore(out):
@@ -427,13 +465,32 @@ def recorder_window(reads):
     return out
 
 
+def consistent_counts(counts):
+    """A count pair is evidence only for the sends it can account for.
+    Older totals-only evidence predates the per-command snapshots."""
+    if not isinstance(counts, dict):
+        return False
+    sent, received = counts.get("lua_sent"), counts.get("sclang_received")
+    if type(sent) is not int or type(received) is not int or not 0 <= received <= sent:
+        return False
+    if "lua_names" not in counts and "sclang_names" not in counts:
+        return True
+    lua, sc = counts.get("lua_names"), counts.get("sclang_names")
+    for names, total in ((lua, sent), (sc, received)):
+        if not isinstance(names, dict) or any(type(n) is not int or n < 0 for n in names.values()):
+            return False
+        if sum(names.values()) != total:
+            return False
+    return all(n <= lua.get(name, 0) for name, n in sc.items())
+
+
 def with_counts(what, counts):
     """A verdict's text in a step that loads a set or switches sources,
     with that step's in-band counts (#1391: commands lost under bursts),
     whatever the verdict: a loss is #1391's, named without claiming the
     verdict comes from it (the counts cannot say); none lost says so.
     Returns (text, lost)."""
-    if not counts or counts.get("lua_sent") is None or counts.get("sclang_received") is None:
+    if not consistent_counts(counts):
         return "in-band counts unread (not known whether #1391); " + what, False
     sent, received = counts["lua_sent"], counts["sclang_received"]
     if received < sent:
@@ -483,11 +540,14 @@ def each_set(outs):
     for tier, out in outs.items():
         for key, entry in out.items():
             faults = (entry.get("faults") or []) + (entry.get("second_faults") or [])
+            gaps = console_gaps(entry, 2 if key == "cuts" else 1)
+            unmeasured["17.4"] += ["%s %s: %s" % (tier, key, gap) for gap in gaps]
             items["17.4"] += ["%s %s: a console fault: %s" % (tier, key, line) for line in unfiled(faults)]
             if (entry.get("ends_on") or {}).get("scene") != "1":
                 items["17.4"].append("%s %s ended on scene %s" % (tier, key, (entry.get("ends_on") or {}).get("scene")))
             # a field the evidence lacks (older than the rule that reads it, or not read) is a check not made
-            shown, unread = set_shown_loaded(key, loaded_sets(entry["console"]) if "console" in entry else None,
+            loaded = loaded_sets(entry["console"]) if "console" in entry else None
+            shown, unread = set_shown_loaded(key, observed_set_loads(entry, loaded),
                                              entry.get("ends_on"), entry.get("first_scene_name"))
             items["17.4"] += ["%s %s: %s" % (tier, key, problem) for problem in shown]
             unmeasured["17.4"] += ["%s %s: %s" % (tier, key, part) for part in unread]
@@ -523,7 +583,7 @@ def each_set(outs):
             still = list((entry.get("still") or {}).values())
             steps = list((entry.get("steps") or {}).values())
             figures["17.4"].append("%s %s: ends on %s, scenes %s, %s" % (
-                tier, key, (entry.get("ends_on") or {}).get("scene"), entry.get("scenes"), faults_text(faults)))
+                tier, key, (entry.get("ends_on") or {}).get("scene"), entry.get("scenes"), faults_text(faults, gaps)))
             rms = [x for s in still for x in s.get("rms_db") or []]
             peaks = [x for s in still for x in s.get("peak_db") or []]
             if rms and peaks:
@@ -646,20 +706,20 @@ def soak(summary):
             "matron's Lua heap grew %s KB; %s" % (
                 summary.get("minutes", 0), pids_text(summary),
                 len(summary.get("listens") or []), xruns.get("strata", 0), xruns.get("rig", 0),
-                "%.0f" % growth if growth is not None else "not read", faults_text(summary.get("faults"))))
+                "%.0f" % growth if growth is not None else "not read", faults_text(summary.get("faults"), console_gaps(summary))))
     if unread and not problems:
         return NOT_YET, "the pids of %s not read: whether a process restarted is not known. %s" % (
             ", ".join(unread), what)
     if unheard and not problems:
         return NOT_YET, "no listen taken: whether the sound went silent is not known (rerun the soak). " + what
-    if problems and held and not unread:
+    if problems and held and not unread and not console_gaps(summary):
         # only xruns fail it: the item's own requirement held, and the row says so first
         return FAILED, ("#6's own requirement for this row, that sclang never crashes, held (one pid each, no console "
                         "fault, every listen sounding); the FAILED is #1388's xruns alone: %s. %s" % (
                             "; ".join(problems), what))
     if xruns.get("strata", 0) > 0:
         problems[-1] = "#1388: " + problems[-1]
-    return (FAILED, "; ".join(problems) + ". " + what) if problems else (PASSED, what)
+    return (FAILED, "; ".join(problems) + ". " + what) if problems else (console_status(summary, PASSED), what)
 
 
 # Section 8, the high-tier Pi 4 checks. Each physical buffer reply is
@@ -1301,7 +1361,7 @@ def record_load(out, item):
         def missing(reason):
             incomplete.append(label + ", " + reason)
 
-        if case.get("console_marks") != [True, True] or not isinstance(case.get("faults"), list):
+        if console_gaps(case) or case.get("console_marks") != [True, True] or not isinstance(case.get("faults"), list):
             missing("both console captures")
         if not case.get("done"):
             return missing("switch completion")
@@ -1610,6 +1670,57 @@ def halo_playing(state):
             and all(v.get("running") == 0 and v.get("voice_synth") == 0 for v in voices[3:]))
 
 
+def section7_listen(listen, problems, unread):
+    """An observed fault survives a missing channel or an unread dropout detector."""
+    for key in ("silent", "dropouts", "zero_runs", "dropouts_measurable"):
+        values = listen.get(key)
+        values = values if isinstance(values, list) else []
+        flags = key in ("silent", "dropouts_measurable")
+        valid = [v for v in values if (type(v) is bool if flags else type(v) is int and v >= 0)]
+        if len(values) != 2 or len(valid) != 2 or (key == "dropouts_measurable" and not all(valid)):
+            unread.append("both listen channels' " + key)
+        if key != "dropouts_measurable" and any(valid):
+            problems.append("the listen: %s %s" % (key, values))
+
+
+def section7_workload(state, item):
+    """The active nodes and their server controls at one measurement edge."""
+    if not isinstance(state, dict) or "read_error" in state or state.get("running") != "1111111":
+        return False
+    voices = state.get("voices")
+    if not isinstance(voices, list) or len(voices) != 7:
+        return False
+    def controls(node, expected):
+        return isinstance(node, dict) and all(type(node.get(k)) in (int, float) and node[k] == v
+                                              for k, v in expected.items())
+    for index, voice in enumerate(voices):
+        if (not isinstance(voice, dict) or type(voice.get("source")) is not int
+                or not controls(voice.get("mix"), {"voiceMute": 0})):
+            return False
+        grain = voice.get("grain")
+        if not controls(grain, {"gate": 1}):
+            return False
+        if item == "7.4" and index == 0:
+            buffers = state.get("slot_buffers")
+            if (not isinstance(buffers, list) or len(buffers) != 2
+                    or not all(type(x) is int and x >= 0 for x in buffers) or buffers[0] == buffers[1]):
+                return False
+            if (voice.get("source") != 1 or voice.get("voice", "unread") is not None
+                    or grain.get("def") != "strataGrainBuf"
+                    or not controls(grain, {"reverseProb": 0.5, "pitchJitter": 6, "bufnumL": buffers[0],
+                                            "bufnumR": buffers[1]})
+                    or type(grain.get("bufFrames")) not in (int, float)
+                    or not math.isfinite(grain["bufFrames"]) or grain["bufFrames"] <= 0
+                    or not controls(voice["mix"], {"filterType": 2, "filterFreq": 800, "filterRes": 0.5,
+                                                   "filterMix": 1})):
+                return False
+        elif (voice.get("source") != 0 or grain.get("def") != "strataGrainRing"
+              or not controls(voice.get("voice"), {"gate": 1})
+              or (item == "7.4" and not controls(grain, {"grainSize": 0.5}))):
+            return False
+    return True
+
+
 def cm3_load(out, item):
     """7.2 to 7.4 (and 17.10) under the CM3 proxy: the standard tier and
     the 600 MHz limit both holding, norns' CPU readout under 85 %, no xrun
@@ -1624,7 +1735,7 @@ def cm3_load(out, item):
     unread = [name for name, key in (("the tier", "tier"), ("the CPU limit", "cpu_limited"),
                                      ("norns' CPU readout", "jack_cpu_max"), ("the listen", "listen"),
                                      ("the engine probe", "probe")) if out.get(key) is None]
-    if "tier" in out and out["tier"] != "standard":
+    if out.get("tier") is not None and out["tier"] != "standard":
         problems.append("the standard tier was not running (%s)" % out.get("tier"))
     if out.get("cpu_limited") is not None and not out["cpu_limited"]:
         problems.append("the 600 MHz limit was not holding")
@@ -1653,14 +1764,19 @@ def cm3_load(out, item):
             problems.append("%d xruns in %s s against the idle background's %.1f (%d in %s s at %s MHz, Strata "
                             "loaded and its voices stopped)" % (xruns, out["window_s"], expected, background["xruns"],
                                                                 background["window_s"], background.get("mhz", 600)))
-    listen = out.get("listen") or {}
-    if item == "17.10" and ("idle_control" in out or "halo_before" in out):
-        listen = halo_listen(out, unread)
-    for kind in ("silent", "dropouts", "zero_runs"):
-        if any(listen.get(kind) or []):
-            problems.append("the listen: %s %s" % (kind, listen.get(kind)))
-    if out.get("listen") is not None and not listen and item != "17.10":
-        problems.append("no listen")
+    listen = out.get("listen") if isinstance(out.get("listen"), dict) else {}
+    if item == "17.10":
+        if "idle_control" in out or "halo_before" in out:
+            listen = halo_listen(out, unread)
+        for kind in ("silent", "dropouts", "zero_runs"):
+            if any(listen.get(kind) or []):
+                problems.append("the listen: %s %s" % (kind, listen.get(kind)))
+    else:
+        section7_listen(listen, problems, unread)
+    if item in ("7.2", "7.4"):
+        for edge in ("before", "after"):
+            if not section7_workload(out.get("workload_" + edge), item):
+                unread.append("the applied %s workload %s the CPU window and listen" % (item, edge))
     if item == "7.3":
         stress_observations(out, problems, unread)
     silent = out.get("voices_silent") or []
@@ -1678,7 +1794,7 @@ def cm3_load(out, item):
                 item, out.get("tier"), out.get("cpu_limited"), cpu, out.get("jack_cpu_mean"), out.get("window_s"),
                 xruns, listen.get("silent"), listen.get("dropouts"), listen.get("zero_runs"),
                 ("; each voice alone: %s" % out["voice_db"]) if out.get("voice_db") else "",
-                ("; " + "; ".join(notes)) if notes else "", faults_text(out.get("faults")), sweep_text, CM3_PROXY))
+                ("; " + "; ".join(notes)) if notes else "", faults_text(out.get("faults"), console_gaps(out)), sweep_text, CM3_PROXY))
     if item == "17.10":
         if out.get("scene") != "halo" or out.get("window_s") != 60:
             return NOT_YET, "The requested minute of halo was not observed (scene %r). %s" % (out.get("scene"), what)
@@ -1699,7 +1815,7 @@ def cm3_load(out, item):
         return NOT_YET, "%s not read (rerun the step). %s" % (", ".join(unread), what)
     if xruns is None:
         return NOT_YET, "its xruns not read (rerun the step). " + what
-    return PROXY, what
+    return console_status(out, PROXY), what
 
 
 # ------------------------------------------- the device checks of #1377, #1380 and #1384 to #1389
@@ -1761,7 +1877,8 @@ def reloads(out):
     undone = sum(1 for t in times if not t["done"])
     # a first load with no engine running before it (no script loaded) frees nothing
     frees = len(rows) - (0 if out.get("first_had_engine", True) else 1)
-    if undone or len(times) < frees:
+    gaps = console_gaps(out)
+    if (undone or len(times) < frees) and not console_gaps(out, names=("sclang",)):
         problems.append("%d frees without `done loading engine` (%d frees seen for %d reloads)"
                         % (undone + max(0, frees - len(times)), len(times), len(rows)))
     for line in out.get("unfinished_lines") or []:
@@ -1772,11 +1889,13 @@ def reloads(out):
                 len(rows), "unchanged" if not any(r["df20_after"] != r["df20_before"] for r in rows) else "rose",
                 missing, "" if missing == 1 else "s", spread(t["free_s"] for t in times),
                 spread(t["alloc_s"] for t in times), spread(r.get("load_s") for r in rows)))
+    if gaps:
+        what += "; " + "; ".join(gaps)
     if problems:
         return FAILED, "; ".join(problems[:8]) + ". " + what
     if not rows:
         return NOT_YET, "no reload ran. " + what
-    return PASSED, what
+    return console_status(out, PASSED), what
 
 
 def reproduced_1386(out, before_seen, before_count, after=()):
@@ -1828,7 +1947,7 @@ def resume_bound(count):
     return int(expected + BACKGROUND_SIGMAS * expected ** 0.5 + 1)
 
 
-def reload_errors(faults, count):
+def reload_errors(faults, count, gaps=()):
     """#1384: no error line in maiden's (matron's) stream over `count`
     reloads (faults: consoles.scan's (kind, line) of matron's console),
     norns' own resume line and its own traceback lines counted apart and
@@ -1851,6 +1970,8 @@ def reload_errors(faults, count):
             len(others), count, "; ".join(line[:120] for _, line in others[:3]), own)
     if resumes > resume_bound(count):
         return FAILED, "%s over %d reloads: more than the bound" % (own, count)
+    if gaps:
+        return NOT_YET, "; ".join(gaps) + "; " + own
     return PASSED, "no other error line in matron's stream over %d reloads; %s" % (count, own)
 
 
@@ -1950,12 +2071,14 @@ def soak_crash(summary):
     what = "%.0f min after a reload: %s; %s xruns of Strata's own (#1388, not judged here)" % (
         summary.get("minutes", 0), "one pid each" if not problems and not unread else pids_text(summary),
         (summary.get("xruns") or {}).get("strata", 0))
+    if console_gaps(summary):
+        what += "; " + "; ".join(console_gaps(summary))
     if problems:
         return FAILED, "; ".join(problems[:6]) + ". " + what
     if unread:
         return NOT_YET, "the pids of %s not read: whether a process restarted is not known. %s" % (
             ", ".join(unread), what)
-    return PASSED, what
+    return console_status(summary, PASSED), what
 
 
 PIXEL_STATES = {
@@ -2047,17 +2170,47 @@ def pixel_call_check(state, reading):
     return None
 
 
+def pixel_mark(proof):
+    """Read a visible paint change at the box that the comparison also detected."""
+    counts = pixel_counts(proof)
+    if counts is None:
+        return None
+    if not any(counts):
+        return False
+    mark = proof.get("mark")
+    if not isinstance(mark, dict):
+        return None
+    before, after, render = (mark.get(key) for key in ("before", "after", "render"))
+    if any(not isinstance(row, list) or len(row) != 24 or
+           any(type(v) is not int or not 0 <= v <= 15 for v in row) for row in (before, after, render)):
+        return None
+    if not all(v == 15 for v in after):
+        return False
+    explained, regions = counts
+    if sum(a != r for a, r in zip(after, render)) > explained + sum(region["pixels"] for region in regions):
+        return None
+    left, top, right, _ = screens.MARK_BOX
+    for i, (a, b, r) in enumerate(zip(before, after, render)):
+        if a == r and a < b:
+            y, x = divmod(i, right - left + 1)
+            for region in proof["flagged"]:
+                x0, y0, x1, y1 = region["box"]
+                if x0 <= left + x <= x1 and y0 <= top + y <= y1:
+                    return True
+    return False
+
+
 def pixel_exact(results_by_state, proof=None, issue=None, checks=None):
     """Judge only measured frames, the marked control, and independent
     drawing and geometry evidence for the named issue's required states."""
     problems, owed, parts, measured = [], [], [], []
-    proof_counts = pixel_counts(proof)
-    if proof_counts is None:
-        owed.append("marked frame unread")
-    elif not any(proof_counts):
-        problems.append("a frame marked on purpose showed no difference: the comparison is blind")
+    marked = pixel_mark(proof)
+    if marked is None:
+        owed.append("marked frame or its paired box readings unread")
+    elif not marked:
+        problems.append("the injected box showed no measured paint change: the comparison is blind")
     else:
-        measured.append("a frame marked on purpose differed")
+        measured.append("the comparison detected the injected box at (100,52)")
     results = results_by_state if isinstance(results_by_state, dict) else {}
     required = PIXEL_STATES.get(issue, tuple(results))
     for state in required:
@@ -2112,7 +2265,14 @@ def late_load_start(out):
     if not isinstance(out, dict):
         return NOT_YET, "unrecognized late reader evidence"
     if out.get("schema") in (2, 3):
-        return late_reader_trials(out)
+        result, detail = late_reader_trials(out)
+        faults = out.get("faults")
+        if not isinstance(faults, list) or not all(isinstance(fault, (list, tuple)) and len(fault) == 3
+                                                  and isinstance(fault[2], str) for fault in faults):
+            return (FAILED if result == FAILED else NOT_YET), detail + "; console faults unread"
+        if unfiled(faults):
+            result = FAILED
+        return console_status(out, result), detail + "; " + faults_text(faults, console_gaps(out))
     trials, proof = out.get("trials"), out.get("proof")
     if ("schema" not in out and isinstance(trials, list) and trials
             and isinstance(proof, dict) and late_number(proof.get("after_db"))
@@ -2518,12 +2678,12 @@ def freeze_hold(out):
                     problems.append("the measure is blind: an injected buzz did not stand over the line")
     if unfiled(out.get("faults")):
         problems.append("unfiled console faults")
-    what = "; ".join(parts) + "; " + faults_text(out.get("faults"))
+    what = "; ".join(parts) + "; " + faults_text(out.get("faults"), console_gaps(out))
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
     if pending:
         return NOT_YET, "judged: " + what + "; " + "; ".join(pending)
-    return PASSED, what
+    return console_status(out, PASSED), what
 
 
 HOLD_SECONDS = 55.0  # 16.1's "for a minute": the frozen span judged (from the stop to just before the release)
@@ -2664,12 +2824,12 @@ def reverb_hold(out):
         judge_live(live, label, problems, short)
     if unfiled(out.get("faults")):
         problems.append("unfiled console faults")
-    what = "; ".join(parts) + "; " + faults_text(out.get("faults"))
+    what = "; ".join(parts) + "; " + faults_text(out.get("faults"), console_gaps(out))
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
     if short:
         return NOT_YET, "not yet: " + "; ".join(short) + ". " + what
-    return PASSED, what
+    return console_status(out, PASSED), what
 
 
 def reverb_moves(out):
@@ -2784,12 +2944,12 @@ def reverb_moves(out):
                      (live["frozen_rise_db"], live["live_rise_db"]))
     if unfiled(out.get("faults")):
         problems.append("unfiled console faults")
-    what = "; ".join(parts) + "; " + faults_text(out.get("faults"))
+    what = "; ".join(parts) + "; " + faults_text(out.get("faults"), console_gaps(out))
     if problems:
         return FAILED, "; ".join(problems + short) + ". " + what
     if short:
         return NOT_YET, "not yet: " + "; ".join(short) + ". " + what
-    return PASSED, what
+    return console_status(out, PASSED), what
 
 
 class ReverbObservations:
@@ -2824,6 +2984,7 @@ class ReverbObservations:
         self.check("script state restored", [out.get("restored")], lambda ok: ok is True)
         if out.get("error"):
             self.pending.append(out["error"])
+        self.pending.extend(console_gaps(out))
         if out.get("faults") is None:
             self.pending.append("consoles unread")
         elif out["faults"]:
@@ -3450,7 +3611,7 @@ def settings_problems(label, settings, wanted):
 
 def counts_lost(counts):
     """Lua's sent less sclang's received, or None when either is unread."""
-    if not counts or counts.get("lua_sent") is None or counts.get("sclang_received") is None:
+    if not consistent_counts(counts):
         return None
     return counts["lua_sent"] - counts["sclang_received"]
 
@@ -3470,6 +3631,8 @@ def count_proof(proof):
     if (any(burst.get(field) is None for burst in (paced, unpaced) for field in ("command", "n", "counts"))
             or any(unpaced.get(field) is None for field in ("gate_lost", "df20_rise"))):
         return False, "; ".join(problems + ["the count proof has unread burst measurements"])
+    if not all(consistent_counts(burst["counts"]) for burst in (paced, unpaced)):
+        return False, "; ".join(problems + ["the burst totals and named command counts are inconsistent"])
     counts, name = paced["counts"], paced["command"]
     sent = (counts.get("lua_names") or {}).get(name)
     heard = (counts.get("sclang_names") or {}).get(name)

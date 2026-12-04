@@ -159,8 +159,11 @@ def render(items, verdicts, recurrences=None, notes=()):
         lines += ["", "| Issue | When | What | Evidence |", "|---|---|---|---|"]
         for key in sorted(recurrences):
             for seen in recurrences[key]:
+                evidence = seen.get("evidence") or ""
+                if seen.get("unresolved_evidence"):
+                    evidence += (" · " if evidence else "") + "File version unverified"
                 lines.append("| %s | %s | %s | %s |" % (key, cell(seen.get("at")), cell(seen.get("what")),
-                                                      cell(seen.get("evidence"))))
+                                                      cell(evidence)))
     return "\n".join(lines) + "\n"
 
 

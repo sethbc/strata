@@ -358,7 +358,7 @@ def reverb_hold(rig):
         out["click_proof"] = click_proof(rig)
     finally:
         end(rig)
-    out["consoles"], out["faults"] = rig.quiet()
+    out["consoles"], out["faults"] = rig.quiet(out)
     rig.save_json(SECTION, "reverb-hold", out)
     rig.verdict("16.1", *judge.reverb_hold(out), evidence="16/reverb-hold.json")
     return 0
@@ -618,7 +618,7 @@ def reverb_moves(rig):
         out["new_sound"] = {"take": live}
     finally:
         end(rig)
-    out["consoles"], out["faults"] = rig.quiet()
+    out["consoles"], out["faults"] = rig.quiet(out)
     rig.save_json(SECTION, "reverb-moves", out)
     rig.verdict("16.2", *judge.reverb_moves(out), evidence="16/reverb-moves.json")
     return 0
@@ -817,7 +817,7 @@ def run_case(rig, item, name, tier, measure, judge_case):
                     out.update(restored=False, restore_error=str(error))
     except Exception as error:
         out["error"] = str(error)
-    out["consoles"], out["faults"] = rig.quiet()
+    out["consoles"], out["faults"] = rig.quiet(out)
     read_toggle_console(out)
     rig.save_json(SECTION, name, out)
     rig.verdict(item, *judge_case(out), evidence="16/" + name + ".json")
