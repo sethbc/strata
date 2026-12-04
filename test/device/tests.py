@@ -6550,6 +6550,90 @@ class Section16Remaining(unittest.TestCase):
                 "samples": [{"elapsed": i+1, "jack_cpu": 20 + frozen, "scsynth_cpu": 31 + frozen,
                              "scsynth_pid": "12", "xruns": 0} for i in range(20)]}
 
+    def test_device_local_window_uses_real_read_times_and_only_two_xrun_reads(self):
+        from unittest.mock import Mock
+        import subprocess
+        for readings in (True, False):
+            rig = Mock()
+            rig.device.ssh.return_value = "42 100"
+            def matron(source, wait, until):
+                # A 1.06-s delayed wake at second 15 mirrors Landing 14.
+                setup = """
+local now,reads=100,0
+params={get=function() return 1 end}
+local open=io.open
+io.open=function(path)
+  local row
+  if path=="/proc/uptime" then row=tostring(now).." 50"
+  elseif path=="/proc/42/stat" then
+    local f={}; for i=3,22 do f[#f+1]=tostring(i==14 and math.floor(now*50) or i==22 and 321 or 0) end
+    row="42 (scsynth) "..table.concat(f," ")
+  else return open(path) end
+  return {read=function(_,fmt) if fmt=="*n" then return tonumber(row:match("^%S+")) end; return row end,close=function() end}
+end
+clock={run=function(fn) fn() end,sleep=function(s) local t=now+s; now=t+(math.abs(t-115)<.0001 and 1.06 or 0) end}
+_norns={audio_get_cpu_load=function() return 13 end,
+  audio_get_xrun_count=function() reads=reads+1; return reads==1 and 90 or 8 end}
+norns={menu={status=function() return false end}}
+dofile("test/device/driver.lua")
+"""
+                run = subprocess.run(["lua","-"],input=setup+source+"\nassert(reads==2)",text=True,capture_output=True,
+                                     cwd=norns.REPO,timeout=4)
+                self.assertEqual(run.returncode,0,run.stderr)
+                return run.stdout
+            rig.device.lua.side_effect=matron
+            result=section16.sample_window(rig,readings=readings)
+            self.assertEqual(result["window_xruns"],8)
+            self.assertEqual(result["before_xruns"],90)
+            self.assertEqual(result["baseline"]["start_ticks"],321)
+            self.assertEqual(len(result["samples"]),20 if readings else 1)
+            if readings:
+                self.assertAlmostEqual(result["samples"][14]["elapsed"],16.06)
+                self.assertEqual(result["samples"][-1]["scsynth_cpu"],50)
+
+    def test_observed_edge_xruns_survive_missing_cpu_and_a_late_read_is_identified(self):
+        out={"tier":"high","board":"Raspberry Pi 4","restored":True,"faults":[],"windows":[self.cpu_case(1)]}
+        case=out["windows"][0]
+        case["samples"][14]["elapsed"]=16.06
+        self.assertIn("window 1 sample 15",judge.reverb_cost(out)[1])
+        case.update(sampling="matron-clock",window_xruns=8,samples=[])
+        verdict, detail=judge.reverb_cost(out)
+        self.assertEqual(verdict,judge.FAILED)
+        self.assertIn("8 xruns",detail)
+
+    def test_local_cpu_pairs_require_the_observed_proc_intervals_process_and_counter(self):
+        import copy
+        out={"board":"Raspberry Pi 4", "tier":"high","restored":True,"faults":[],
+             "windows":[self.cpu_case(i) for i in (0,1,1,0,0,1)]}
+        for index,w in enumerate(out["windows"]):
+            freeze=w["frozen"]
+            base=100+index*23
+            names=[k for k,n in w["tree_before"].items() for _ in range(n)]
+            raw="/g_queryTree.reply 0 31 %d " % len(names) + " ".join("%d -1 %s" % (j+90,k) for j,k in enumerate(names))
+            w["graph_before"]=w["graph_after"]={"root":31,"reply":raw}
+            w.update(sampling="matron-clock",before_xruns=0,window_xruns=0,competing_reads=0,competing_xruns=0,
+                     start_before=base,started=base,ending=base+20,ended=base+20,ticks_per_second=100,
+                     baseline={"scsynth_pid":"12","start_ticks":31,"uptime":base,"read_end":base,"ticks":200,"lua_freeze":freeze})
+            for i,s in enumerate(w["samples"],1):
+                s.update(start_ticks=31,uptime=base+i,read_end=base+i,ticks=200+i*(31+freeze),lua_freeze=freeze)
+                del s["xruns"]
+        self.assertIn("JACK paired changes",judge.reverb_cost(out)[1])
+        for field,value in (("read_end",115.7),("ticks",1),("scsynth_cpu",98),("start_ticks",77),("lua_freeze",0)):
+            broken=copy.deepcopy(out)
+            broken["windows"][1]["samples"][14][field]=value
+            self.assertNotIn("JACK paired changes",judge.reverb_cost(broken)[1],field)
+        for mutate in (lambda windows: windows.__setitem__(3,copy.deepcopy(windows[0])),
+                       lambda windows: windows[0]["graph_before"].update(root=32)):
+            broken=copy.deepcopy(out)
+            mutate(broken["windows"])
+            self.assertNotIn("JACK paired changes",judge.reverb_cost(broken)[1])
+        case=out["windows"][1]
+        case.update(competing_reads=1,competing_xruns=11)
+        verdict,detail=judge.reverb_cost(out)
+        self.assertEqual(verdict,judge.FAILED)
+        self.assertIn("11 xruns",detail)
+        self.assertNotIn("JACK paired changes",detail)
+
     def test_cost_requires_three_pairs_and_live_server_nodes(self):
         out = {"tier": "high", "board": "Raspberry Pi 4 Model B", "windows": [self.cpu_case(x) for x in (0,1,1,0,0,1)],
                "restored": True, "faults": [], "rt_pool_kb": 8192}
@@ -6592,6 +6676,23 @@ class Section16Remaining(unittest.TestCase):
         self.assertIsNone(section16.tree_counts("rig-tree /g_queryTree.reply 0 0 2 7 1 101 -1 strataKarplus"))
         self.assertIsNone(section16.tree_counts("rig-tree /g_queryTree.reply 1 0 0"))
 
+    def test_only_the_scoped_running_tree_can_establish_the_pool_overlap(self):
+        names = ["strataKarplus"]*14 + ["strataGrainBuf"]*7 + ["strataGrainRing"]*14 + [
+            "strataRingWriteSpectral"]*7 + ["strataEnvelope"]*16 + ["strataScatter"] + [
+            "strataVoiceMix"]*7 + ["strataReverbFDN"] + ["strataFastLfoDrunk"]*6 + ["strataDelay"] + ["strataOutRingWrite"]*7
+        def raw(root, defs):
+            return "/g_queryTree.reply 0 %d %d %s" % (root,len(defs),
+                " ".join("%d -1 %s" % (200+i,name) for i,name in enumerate(defs)))
+        watch = {"root":31,"held":raw(31,names),"running":raw(31,names),"pause_ack":True,
+                 "resume_ack":True,"groups_resumed":True,"switch_confirmed":True,"switch_times":[7,7.2]}
+        out = {"tier":"high","board":"Raspberry Pi 4","windows":[],"pool_observation":watch}
+        self.assertIn("simultaneous allocation graph observed",judge.reverb_cost(out)[1])
+        for changes in ({"running":raw(31,names[1:])},{"running":raw(1,names)},{"running":raw(31,names+["strataKarplus"])},{"groups_resumed":False},
+                        {"resume_ack":False},{"switch_confirmed":False},{"switch_times":[7,7.53]},{"running":watch["running"]+" 333 -1 extra"}):
+            with self.subTest(changes=list(changes)):
+                self.assertNotIn("simultaneous allocation graph observed",
+                                 judge.reverb_cost(dict(out,pool_observation=dict(watch,**changes)))[1])
+
     def test_pool_overlap_must_be_present_in_one_actual_reply(self):
         out = {"tier":"high", "board":"Raspberry Pi 4", "restored":True, "faults":[], "rt_pool_kb":8192,
                "pool_state":self.reading(1), "shimmers":[1,1], "scatter_channels":35}
@@ -6600,7 +6701,8 @@ class Section16Remaining(unittest.TestCase):
         out["pool_trees"] = [half,dict(nodes,strataKarplus=0)]
         self.assertIn("overlap incomplete", judge.reverb_cost(out)[1])
         out["pool_trees"].append(nodes)
-        self.assertIn("simultaneous allocation graph observed", judge.reverb_cost(out)[1])
+        self.assertIn("legacy", judge.reverb_cost(out)[1])
+        self.assertNotIn("simultaneous allocation graph observed", judge.reverb_cost(out)[1])
 
     def test_wrong_mapped_cc_and_rebounding_tail_are_evidence_of_failure(self):
         out = self.transitions()

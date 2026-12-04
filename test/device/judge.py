@@ -2933,6 +2933,63 @@ def reverb_transitions(out):
     return r.finish(out)
 
 
+def reverb_cpu_window(case, index):
+    """Qualify a CPU pair member using the device timestamps, independently of its xrun verdict."""
+    import math
+    def number(value):
+        return type(value) in (int, float) and math.isfinite(value)
+
+    samples = case.get("samples") or []
+    local = case.get("sampling") == "matron-clock"
+    label = "window %d" % index
+    absent = "20 paired CPU samples absent in " + label
+    if len(samples) != 20:
+        return absent, None
+    baseline = case.get("baseline") or {}
+    rate = case.get("ticks_per_second")
+    if local:
+        edges = [case.get(k) for k in ("start_before", "started", "ending", "ended")]
+        if (not all(number(t) for t in edges) or edges != sorted(edges)
+                or not 19.5 <= edges[2]-edges[1] <= edges[3]-edges[0] < 20.5
+                or case.get("error") or case.get("counter_changed") or case.get("competing_reads") != 0
+                or any(type(case.get(k)) is not int or case[k] < 0
+                       for k in ("window_xruns", "before_xruns", "competing_xruns"))
+                or type(rate) is not int or rate <= 0):
+            return "device-local CPU %s edges or xrun ownership unconfirmed" % label, None
+        if (not all(number(baseline.get(k)) for k in ("uptime","read_end","ticks","start_ticks"))
+                or not edges[1]-.5 < baseline["uptime"] <= baseline["read_end"] <= edges[0]
+                or baseline.get("lua_freeze") != case["frozen"]):
+            return "device-local CPU baseline unconfirmed in " + label, None
+    pid = samples[0].get("scsynth_pid")
+    if pid in (None, "none"):
+        return absent, None
+    previous = baseline
+    for i, s in enumerate(samples, 1):
+        if not all(number(s.get(k)) for k in ("elapsed", "scsynth_cpu", "jack_cpu")):
+            return absent, None
+        if s.get("scsynth_pid") != pid:
+            return "CPU process identity changed in " + label, None
+        start = end = s["elapsed"]
+        if local:
+            if (not all(number(s.get(k)) for k in ("uptime", "read_end", "ticks", "start_ticks"))
+                    or (pid,s["start_ticks"]) != (baseline.get("scsynth_pid"),baseline["start_ticks"])
+                    or s.get("lua_freeze") != case["frozen"]):
+                return "CPU freeze or process identity changed in " + label, None
+            dt, ticks = s["uptime"]-previous["uptime"], s["ticks"]-previous["ticks"]
+            if (dt <= 0 or ticks < 0 or previous["read_end"] > s["uptime"]
+                    or not math.isclose(s["scsynth_cpu"], 100*ticks/(rate*dt), abs_tol=1e-7)):
+                return "scsynth CPU lacks a matching /proc interval in " + label, None
+            start, end = s["uptime"]-edges[1], s["read_end"]-edges[1]
+            if not math.isclose(start, s["elapsed"], abs_tol=1e-7) or s["read_end"] > edges[2]:
+                return "CPU reading outside its observed edges in " + label, None
+            previous = s
+        elif type(s.get("xruns")) is not int or s["xruns"] < 0:
+            return absent, None
+        if not i-.5 <= start <= end < i+.5:
+            return "CPU sample timing outside tolerance: %s sample %d at %.2f–%.2f s" % (label,i,start,end), None
+    return None, (pid, baseline.get("start_ticks"))
+
+
 def reverb_cost(out):
     """16.4: paired physical CPU readings and the actual allocation graph."""
     from statistics import median
@@ -2944,10 +3001,19 @@ def reverb_cost(out):
         if "alloc failed" in line.lower() or ("/s_new" in line and "FAILURE" in line):
             r.failed.append("server allocation failure: " + line)
     windows = out.get("windows") or []
-    paired, process_ids, graphs = [], set(), []
+    import section16
+    paired, process_ids, graphs, roots = [], set(), [], set()
+    previous_end = None
     for index, case in enumerate(windows):
         samples = case.get("samples") or []
         xruns = sum(sample["xruns"] for sample in samples if isinstance(sample.get("xruns"), int) and sample["xruns"] > 0)
+        local_window = case.get("sampling") == "matron-clock"
+        edge_xruns = case.get("window_xruns")
+        if local_window and type(edge_xruns) is int and edge_xruns > 0:
+            xruns = edge_xruns
+        competing_xruns = case.get("competing_xruns")
+        if local_window and type(competing_xruns) is int and competing_xruns > 0:
+            xruns += competing_xruns
         if xruns:
             r.failed.append("%d xruns in CPU window %d" % (xruns,index+1))
         state = case.get("frozen")
@@ -2956,28 +3022,36 @@ def reverb_cost(out):
             continue
         for when in ("before", "after"):
             r.state("CPU window %d %s" % (index+1, when), case.get(when), state, 0)
-            tree = case.get("tree_" + when)
+            if local_window:
+                graph = case.get("graph_" + when) or {}
+                tree = section16.scoped_tree(graph.get("root"),graph.get("reply"))
+                if tree is not None:
+                    roots.add(graph["root"])
+            else:
+                tree = case.get("tree_" + when)
             graphs.append(tree)
             if tree is None:
                 r.pending.append("seven-voice server tree unread")
             else:
                 for name, count in (("strataKarplus", 7), ("strataGrainRing", 7), ("strataVoiceMix", 7), ("strataReverbFDN", 1)):
                     r.check("CPU graph " + name, [tree.get(name, 0)], lambda n: n == count)
-        if len(samples) != 20 or any(any(s.get(k) is None for k in ("elapsed", "jack_cpu", "scsynth_cpu", "scsynth_pid", "xruns")) for s in samples):
-            r.pending.append("20 paired CPU samples absent in window %d" % (index+1))
+        reason, identity = reverb_cpu_window(case, index+1)
+        if reason:
+            r.pending.append(reason)
             continue
-        if (len({s["scsynth_pid"] for s in samples}) != 1 or samples[0]["scsynth_pid"] == "none"
-                or not all(i+0.5 <= s["elapsed"] < i+1.5 for i, s in enumerate(samples))):
-            r.pending.append("CPU sample timing or process identity changed")
-            continue
-        process_ids.add(samples[0]["scsynth_pid"])
+        if local_window:
+            if previous_end is not None and case["start_before"] <= previous_end:
+                r.pending.append("CPU windows overlap or run out of order")
+                continue
+            previous_end = case["ended"]
+        process_ids.add(identity)
         paired.append((state, median(s["jack_cpu"] for s in samples), median(s["scsynth_cpu"] for s in samples)))
     if len(process_ids) > 1:
         r.failed.append("scsynth process changed between CPU windows")
-    matched = len(graphs) == 12 and graphs[0] and all(tree == graphs[0] for tree in graphs)
+    matched = len(graphs) == 12 and graphs[0] and len(roots) <= 1 and all(tree == graphs[0] for tree in graphs)
     if graphs and not matched:
         r.pending.append("CPU workload differed or was unread across windows")
-    if len(paired) == len(windows) == 6 and matched and len(process_ids) == 1 and all({paired[i][0], paired[i+1][0]} == {0, 1} for i in (0, 2, 4)):
+    if len(paired) == len(windows) == 6 and matched and len(process_ids) == 1 and [p[0] for p in paired] == [0,1,1,0,0,1]:
         for field, name in ((1, "JACK"), (2, "scsynth")):
             ordinary = [p[field] for p in paired if p[0] == 0]
             changes = []
@@ -3002,16 +3076,37 @@ def reverb_cost(out):
                 "strataEnvelope": 16, "strataScatter": 1, "strataVoiceMix": 7, "strataReverbFDN": 1,
                 "strataFastLfo": 6, "strataDelay": 1, "strataOutRingWrite": 7}
     trees = out.get("pool_trees") or []
+    observed = out.get("pool_observation")
+    if observed is not None:
+        trees = []
+        root = observed.get("root")
+        raw = observed.get("running") or ""
+        times = observed.get("switch_times") or []
+        gap = round(times[1]-times[0], 6) if len(times)==2 and all(type(t) in (int,float) for t in times) else None
+        if gap is None or not 0.19 <= gap <= 0.21:
+            r.pending.append("200 ms source-switch interval unconfirmed (observed %s s)" % gap)
+        if (gap is not None and 0.19 <= gap <= 0.21 and all(observed.get(k) is True for k in ("switch_confirmed", "pause_ack", "resume_ack", "groups_resumed"))
+                and not observed.get("error") and (not roots or roots == {root})):
+            counts = section16.scoped_tree(root,raw)
+            if counts is not None:
+                counts["strataFastLfo"] = sum(counts.get("strataFastLfo" + shape, 0) for shape in
+                                               ("Sine","Tri","Square","Up","Down","Sah","Smooth","Drunk"))
+                trees.append(counts)
+        if not observed.get("groups_resumed") or not observed.get("resume_ack"):
+            r.pending.append("pool source groups' resumption unconfirmed")
     if not trees:
         r.pending.append("pool allocation graph unread")
-    elif any(all(tree.get(k, 0) >= n for k, n in required.items()) for tree in trees):
-        r.told.append("simultaneous allocation graph observed in configured %s KB" % out.get("rt_pool_kb"))
+    elif any(all(tree.get(k, 0) == n for k, n in required.items()) for tree in trees):
+        if observed is None:
+            r.pending.append("legacy pool counts lack the scoped raw server reply")
+        else:
+            r.told.append("simultaneous allocation graph observed in configured %s KB" % out.get("rt_pool_kb"))
     else:
         def present(tree):
             return sum(min(tree.get(k, 0), n) for k,n in required.items())
         best = max(trees, key=present)
         r.pending.append("pool overlap incomplete: " + ", ".join("%s %d/%d" % (k,best.get(k,0),n)
-                         for k,n in required.items() if best.get(k,0) < n))
+                         for k,n in required.items() if best.get(k,0) != n))
     return r.finish(out)
 
 
