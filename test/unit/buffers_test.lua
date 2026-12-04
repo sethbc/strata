@@ -592,6 +592,48 @@ test("a failed load right after K3 cancels a synced take, before its canceled re
   assert_equal(buffers[6].name, "empty"); assert_equal(buffers[6].path, nil); assert_true(not buffers[6].loaded)
 end)
 
+test("a canceled replacement gives the displaced take its own scratch-write result (#1716)", function()
+  for _, receipt in ipairs({"before cancel", "after cancel", "after refusals", "foreign", "saved"}) do
+    local c = load_strata(); finish_startup(c)
+    local S = local_value("S"); local b = S.buffers[1]
+    local function terminal(code) c.polls.fire("recordState", -(b.records_sent * 4 + code) * 8) end
+    record_buffer(1); terminal(1); record_buffer(1)
+    state_report(c, 1, b.loads_sent, 0.25); terminal(2)
+    local original, path = b.take_number, b.path
+    assert_equal(path, scratch_take_path(1))
+    local failed = receipt ~= "saved" and receipt ~= "foreign"
+    if not failed then
+      util.make_dir(c.audio_dir .. "strata/scratch/")
+      local input = assert(io.open("test/fixtures/factory_tool/audio/tone.wav", "rb"))
+      local output = assert(io.open(path, "wb"))
+      output:write(input:read("*a")); input:close(); output:close()
+    end
+    local function report(number)
+      c.polls.fire("takeWriteFailed", -number * 8)
+      c.polls.fire("takeWriteFailed", -number * 8)
+    end
+    params:set("record_sync", 3); params:set("record_threshold", 3)
+    record_buffer(1); terminal(0)
+    local first = b.loads_sent + 1
+    for i = 1, 25 do load_buffer(1, c.audio_dir .. "bad-" .. i .. ".wav") end
+    assert_true(#b.pending_loads <= S.lib.buffers.BUFFER_SETTLE.tracked_loads)
+    assert_equal(b.load_rollback.previous.kept.take_number, original)
+    assert_equal(b.load_rollback.previous.kept.kept, nil)
+    if receipt == "before cancel" then report(original) end
+    terminal(3); state_report(c, 1, b.loads_sent, 0.25)
+    if receipt == "after cancel" then report(original) end
+    if receipt == "foreign" then report(b.records_sent) end
+    for i = 25, 1, -1 do c.polls.fire("bufferLoadFailed", (first + i - 1) * 16) end
+    if receipt == "after refusals" then report(original) end
+    assert_equal(b.take_number, original); assert_equal(b.seconds, 0.25)
+    assert_true(b.loaded and S.lib.samples.is_bound(1)); assert_equal(b.take_unsaved, failed, receipt)
+    local expected = not failed and path or nil
+    assert_equal(b.path, expected)
+    save_buffers_to_disk()
+    assert_equal(c.tab.load(c.data_dir .. "strata/buffers.data").paths[1], expected or "")
+  end
+end)
+
 test("a load whose server read failed leaves the slot empty, in either report order", function()
   local subdir = "failed-read-" .. math.random(1, 1e9)
   local context = load_strata({ data_subdir = subdir }); finish_startup(context)
