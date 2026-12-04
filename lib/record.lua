@@ -468,7 +468,8 @@ return function(S)
       -- what a replace take replaces, put back if it is canceled before the
       -- engine prepares its slot (taken before anything below changes it)
       local armed = delay > 0 or threshold > 0
-      local previous = (not playable or armed) and S.lib.buffers.state_before_take(slot) or nil
+      local previous, last_load
+      if not playable or armed then previous, last_load = S.lib.buffers.state_before_take(slot) end
       -- last, the wall clock modulo 1000 s at the send (a float32 keeps
       -- about 61 us there): the engine starts a synced take delay after it,
       -- however long the command waits for a busy sclang (#565)
@@ -486,7 +487,7 @@ return function(S)
         seconds = seconds, loop = loop, previous = previous, pending_file = pending_file,
         had_predecessor = pending_file or buffer.loaded or buffer.seconds > 0,
         known_predecessor = not pending_file, previous_seconds = buffer.seconds}
-      S.lib.buffers.recording_started(slot, playable)
+      S.lib.buffers.recording_started(slot, playable, not playable and delay > 0 and takes[slot], last_load)
       buffer.recording = true
       if not playable and delay <= 0 then take_started(slot, takes[slot]) end
       buffer.pending_loads = {}  -- a failure reported for an earlier load changes nothing now
@@ -526,6 +527,11 @@ return function(S)
     if not buffer or not take or take.heard or take.number ~= buffer.records_sent then return false end
     if not buffer.recording and not buffer.finishing then return false end
     take.lost_seconds = buffer.seconds
+    -- If the gate provisionally lost this start, the preceding readable
+    -- file's own pre-command length can still settle its existing selection.
+    if buffer.arm_loads and buffer.arm_loads.reported_file then
+      take.previous = buffer.arm_loads.reported_file
+    end
     cancel_recording(slot, take)
     -- the verdict may come before the take's first report (#1414: a take
     -- with no delay reports first at "recording", after its slot's fade
@@ -692,6 +698,7 @@ return function(S)
     if state_code == STATE_ARMED then
       if take.phase ~= "recording" then take.phase = "armed" end
     elseif state_code == STATE_RECORDING then
+      buffer.arm_loads = nil
       take.crossing_heard = true
       if take.recovered_armed then adopt_recording_audio(slot, take) end
       take.phase = "recording"
@@ -713,6 +720,7 @@ return function(S)
         start_take_timer(slot, take.seconds)
       end
     elseif state_code == STATE_ENDED then
+      buffer.arm_loads = nil
       if take.lost or take.recovered_armed or take.stop_estimated or (take.kind == "take" and not take.crossing_heard) then
         adopt_recording_audio(slot, take, true)
       end
