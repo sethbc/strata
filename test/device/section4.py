@@ -29,15 +29,21 @@ AMP_PLAIN, AMP_LOW = 0.3, 0.05  # the voice's default amp, and 15.6 dB under it
 # Kept in the Lua global rig_kept4: every number, option, control and
 # binary param of voices 1 and 7, each voice's mute, and GLOBALS; put back
 # with the types first, then the sources, then the rest in sorted order (a
-# loop's length before its start)
-KEEP = ('rig_kept4 = {}; local globals = {%s}; for _, p in ipairs(params.params) do local id = p.id; '
+# loop's length before its start). Keep the drift centers alongside the
+# params: putting back a drifted value runs its ordinary param action.
+KEEP = ('local S = rig.state(); rig_kept4 = {}; rig_kept4_centers = {}; '
+        'for _, v in ipairs({1, 7}) do rig_kept4_centers[v] = {S.grain_pitch_base[v], S.buf_pos_base[v]} end; '
+        'local globals = {%s}; for _, p in ipairs(params.params) do local id = p.id; '
         'if id and ({[1] = true, [2] = true, [3] = true, [5] = true, [9] = true})[p.t] and (id:match("^v[17]_") or '
         'id:match("^v%%d_mute$") or globals[id]) then rig_kept4[id] = params:get(id) end end; '
         'local n = 0; for _ in pairs(rig_kept4) do n = n + 1 end; print("rig-kept " .. n)')
 PUT_BACK = ('local ids = {}; for id in pairs(rig_kept4 or {}) do ids[#ids + 1] = id end; table.sort(ids, function(a, b) '
             'local function rank(id) return id:match("_type$") and 0 or id:match("_source$") and 1 or 2 end; '
             'if rank(a) ~= rank(b) then return rank(a) < rank(b) end; return a < b end); '
-            'for _, id in ipairs(ids) do params:set(id, rig_kept4[id]) end; rig_kept4 = nil; print("rig-put " .. #ids)')
+            'for _, id in ipairs(ids) do params:set(id, rig_kept4[id]) end; '
+            'for v, center in pairs(rig_kept4_centers or {}) do local S = rig.state(); '
+            'S.grain_pitch_base[v], S.buf_pos_base[v] = center[1], center[2] end; '
+            'rig_kept4, rig_kept4_centers = nil, nil; print("rig-put " .. #ids)')
 
 
 def signals(rig):
