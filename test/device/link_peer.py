@@ -72,7 +72,16 @@ class Peer:
                     stats["first_s"] = now
                 stats["last_s"] = now
                 stats["samples"] += 1
-                if any(state[key] != value for key, value in expected.items()):
+                mismatch = any(state[key] != value for key, value in expected.items())
+                rows = stats.get("rows")
+                if rows is not None:
+                    previous_wrong = bool(rows and any(rows[-1][key] != val for key,val in expected.items()))
+                    if not rows or now - rows[-1]["host_s"] >= .05 or previous_wrong != mismatch:
+                        if len(rows) >= 4096:
+                            stats["overflow"] = True
+                        else:
+                            rows.append(dict(self.state))
+                if mismatch:
                     stats["mismatches"] += 1
                     if stats["first_mismatch"] is None:
                         stats["first_mismatch"] = self.state.copy()
@@ -89,10 +98,12 @@ class Peer:
             return self.state.copy()
 
     @contextlib.contextmanager
-    def monitor(self, **expected):
+    def monitor(self, *, capture_rows=False, **expected):
         with self.condition:
             stats = dict(samples=0, mismatches=0, first_mismatch=None, began_s=time.monotonic(),
                          first_s=None, last_s=None, max_gap_s=0)
+            if capture_rows:
+                stats["rows"] = []
             self.monitors.append((expected, stats))
         try:
             yield stats
@@ -102,7 +113,7 @@ class Peer:
                 stats["ended_s"] = time.monotonic()
                 previous = stats["last_s"] if stats["last_s"] is not None else stats["began_s"]
                 stats["max_gap_s"] = max(stats["max_gap_s"], stats["ended_s"] - previous)
-        if self.ended or stats["samples"] < 2 or stats["mismatches"] or stats["max_gap_s"] > MAX_REPORT_GAP:
+        if self.ended or stats.get("overflow") or stats["samples"] < 2 or stats["mismatches"] or stats["max_gap_s"] > MAX_REPORT_GAP:
             raise RuntimeError("Link peer changed during capture: " + str(stats))
 
     def key(self, key, **want):
