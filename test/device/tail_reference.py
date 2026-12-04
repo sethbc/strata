@@ -42,7 +42,7 @@ def relative_mean_square(trace, count):
     return peak - trace["reference"] + 10 * math.log10(mean)
 
 
-def describe(size, matched, limit, watch):
+def describe(size, matched, limit, watch, large_placed=False):
     """Per-take observations over each recording and a like-for-like comparison over their common watch."""
     reports, traces = [], {}
     for name, key, crossing_key in (("released", "released_after", "release_tail_s"),
@@ -63,9 +63,12 @@ def describe(size, matched, limit, watch):
         last = ", last at %.3f s" % (active[-1] * step) if active else ""
         windows = "window" if len(active) == 1 else "windows"
         runs = "run" if trace["runs"] == 1 else "runs"
-        reports.append("%s tail: reference %.2f dBFS, -40 dB at %.3f s; over %.3f s after crossing, "
+        origin = ""
+        if key == "large_after":
+            origin = " from the acoustic fall" + ("" if large_placed else " (stop-to-crossing unverified)")
+        reports.append("%s tail: reference %.2f dBFS, -40 dB at %.3f s%s; over %.3f s after crossing, "
                        "peak %.2f dB relative (%.2f dBFS) at %.3f s, %d %s in %d %s above %g dB, "
-                       "longest %.3f s%s" % (name, trace["reference"], trace["crossing"], trace["windows"] * step,
+                       "longest %.3f s%s" % (name, trace["reference"], trace["crossing"], origin, trace["windows"] * step,
                        trace["peak"] - trace["reference"], trace["peak"], trace["peak_time"],
                        len(active), windows, trace["runs"], runs, limit, trace["longest"], last))
     released, ordinary = traces.get("released_after"), traces.get("small_after")

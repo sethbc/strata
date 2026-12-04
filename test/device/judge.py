@@ -3211,11 +3211,14 @@ def held_channel_verdict(out):
     return console_status(out, PASSED), what
 
 
-def reverb_moves(out):
-    return stereo_reverb(out, moved_channel_verdict)
+def reverb_moves(out, large_reference=()):
+    def verdict(channel):
+        side = channel["fdn_side"]
+        return moved_channel_verdict(channel, large_reference[side] if side < len(large_reference) else {})
+    return stereo_reverb(out, verdict)
 
 
-def moved_channel_verdict(out):
+def moved_channel_verdict(out, reference):
     """16.2, frozen: a size turned changes neither level nor tilt beyond
     SAME_DB (unfrozen, the same turn does: the proof) and takes effect at
     the release with no click (a shorter tail than at 0.8); FX's size row
@@ -3252,20 +3255,29 @@ def moved_channel_verdict(out):
     released, big, small = (size.get(k) for k in ("release_tail_s", "tail_at_size_s", "tail_at_small_s"))
     if size.get("release_cut") or released is not None and released <= 0:
         problems.append("the release after the size turn cut the tail")
+    if reference.get("detail"):
+        parts.append(reference["detail"])
+    qualified = reference.get("placement") == "after stop"
+    if not qualified:
+        short.append("ordinary 0.8 stop timing unverified")
     if any(size.get(k) is None for k in ("release_tail_s", "release_cut", "tail_at_size_s", "reference_cut",
                                         "tail_at_small_s", "small_cut", "release_drop_db", "small_drop_db")):
         short.append("the released tail or its unfrozen size references were not read")
-    else:
-        parts.append("released tail %.2f s to -40 dB (unfrozen %.2f s at 0.8, %.2f s at 0.3)" % (
+    if qualified and all(v is not None for v in (released, big, small)):
+        parts.append("released tail %.2f s to -40 dB (unfrozen %.2f s from the acoustic fall at 0.8, %.2f s at 0.3)" % (
             released, big, small))
-        if size["small_cut"] or size["reference_cut"] or not 0 < small < big:
-            problems.append("the size references did not show two normal tails, shorter at 0.3")
+    if size.get("small_cut") or (qualified and
+            (size.get("reference_cut") or small is not None and big is not None and not 0 < small < big)):
+        problems.append("the size references did not show two normal tails, shorter at 0.3")
+    if size.get("release_drop_db") is not None and size.get("small_drop_db") is not None:
         parts.append("largest 10 ms level drop %.2f dB (unfrozen at 0.3, %.2f dB)" % (
             size["release_drop_db"], size["small_drop_db"]))
         if max(size["release_drop_db"], size["small_drop_db"]) >= TAIL_STEP_DB:
             problems.append("the size turn or its reference had an abrupt step during the decay")
-        if abs(released - small) >= abs(released - big) or not small / TAIL_RATIO <= released <= small * TAIL_RATIO:
-            problems.append("the size turned while frozen did not give a normal tail at the new size")
+    if small is not None and released is not None and (
+            not small / TAIL_RATIO <= released <= small * TAIL_RATIO or
+            (qualified and big is not None and abs(released - small) >= abs(released - big))):
+        problems.append("the size turned while frozen did not give a normal tail at the new size")
     for key in ("released_after", "small_after", "large_after"):
         after = size.get(key) or {}
         if after.get("peak_db") is not None and after["peak_db"] > -40 + TAIL_REBOUND_DB:
@@ -3273,7 +3285,8 @@ def moved_channel_verdict(out):
         if after.get("peak_db") is None or after.get("seconds", 0) < TAIL_WATCH_S:
             short.append("size tail %s was not observed for %g s after -40 dB" % (key, TAIL_WATCH_S))
     import tail_reference
-    parts.extend(tail_reference.describe(size, section16.matched_small_reference(out), -40 + TAIL_REBOUND_DB, TAIL_WATCH_S))
+    parts.extend(tail_reference.describe(size, section16.matched_small_reference(out), -40 + TAIL_REBOUND_DB,
+                                         TAIL_WATCH_S, large_placed=qualified))
     if size.get("clicks") is None:
         short.append("size release clicks unread")
     elif size["clicks"]:
@@ -3399,7 +3412,7 @@ def toggle_action_bounds(capture, leg, case):
     import section16
     if not isinstance(capture, dict) or not case or capture.get("case") != case:
         return None
-    wav = "rt-toggles.wav" if leg == "released" else "rt-normal.wav"
+    wav = {"released": "rt-toggles.wav", "reference": "rt-normal.wav", "large": "rm-tail.wav"}.get(leg)
     if (capture.get("wav") != wav or not capture.get("id") or type(capture.get("returncode")) is not int
             or capture["returncode"] != 0):
         return None

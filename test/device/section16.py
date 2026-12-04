@@ -941,6 +941,7 @@ def reverb_moves(rig):
     """16.2 (see judge.reverb_moves)."""
     import secrets
     import reverb_twins
+    import large_reference
     capture = {"capture": secrets.token_hex(16), "unit": rig.host, "commit": rig.this_run().get("commit")}
     out = {"stage_clocks": {}, "right_channel": {}, "fdn_capture": capture}
     rows = (out, out["right_channel"])
@@ -952,11 +953,7 @@ def reverb_moves(rig):
         restore = True
         out.update(starting)
         time.sleep(2)
-        tails = unfrozen_tail(rig, "rm-tail")
-        for i, row in enumerate(rows):
-            large = returned(tails, i)
-            row["size"] = {"tail_at_size_s": large.get("tail_s"), "reference_cut": large.get("cut"),
-                           "large_after": large.get("after")}
+        large_reference.collect(rig, out)
         time.sleep(4)
         control = frozen_events(rig, "rm-size-control", "size_control")
         out["stage_clocks"]["size_control"] = control["clock"]
@@ -1010,7 +1007,8 @@ def reverb_moves(rig):
     except CAPTURE_ERRORS as error:
         out.setdefault("acquisition_errors", []).append(str(error))
     finally:
-        finish_reverb_case(rig, out, "reverb-moves", "16.2", judge.reverb_moves, restore, cleanup_errors)
+        finish_reverb_case(rig, out, "reverb-moves", "16.2", lambda data: large_reference.verdict(rig, data),
+                           restore, cleanup_errors)
     return 0
 
 
@@ -1486,9 +1484,12 @@ def _toggle_tail_take(rig, out, capture, leg, wav, seconds):
     capture["drive_before"] = toggle_drive(rig)
     with toggle_frames.observe(rig, capture) as port:
         started = time.monotonic()
+        import rig as rig_driver
+        ports = [*rig_driver.ENGINE_OUT, port] if port else list(rig_driver.ENGINE_OUT)
+        if wav == "rm-tail":
+            capture["ports"] = ports
         if port:
-            import rig as rig_driver
-            handle = rig.record_start(seconds, wav, ports=[*rig_driver.ENGINE_OUT, port], raw_capture=capture)
+            handle = rig.record_start(seconds, wav, ports=ports, raw_capture=capture)
         else:
             handle = rig.record_start(seconds, wav, raw_capture=capture)
         try:
