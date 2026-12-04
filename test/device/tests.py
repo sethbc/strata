@@ -6686,6 +6686,27 @@ h.remove_tree(h.data_root)
                 self.fail("unconfirmed observer allowed a trial")
         self.assertEqual([c.args[0] for c in device.sc.call_args_list], ["start", "stop"])
 
+    def test_partial_transient_evidence_can_be_rejudged_after_repair(self):
+        import rejudge
+        import section12
+        from rig import Rig
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            file = "12/transients-16.json"
+            r.save_json("12", "transients-16", {})
+            rejudge.rejudge(r, only=["12.3"])
+            self.assertEqual(r.read_json("verdicts.json", {})["12.3"]["evidence"], file)
+            # Also recover a pending row written before partial files were cited.
+            r.verdict("12.3", *section12.row({}), evidence="")
+            r.save_json("12", "transients-16", {"started_ns": 1234, "commit": "aaaa"},
+                        run={"commit": "aaaa", "date": "2026-12-03 10:00"})
+            self.assertIn("12.3", rejudge.rejudge(r, only=["12.3"]))
+            self.assertEqual(r.read_json("verdicts.json", {})["12.3"]["evidence"], file)
+            r.verdict("12.3", *section12.row({}), evidence="", override="operator refusal")
+            self.assertNotIn("12.3", rejudge.rejudge(r, only=["12.3"]))
+            r.verdict("12.3", judge.NOT_YET, "refused", evidence="other-note.txt")
+            self.assertNotIn("12.3", rejudge.rejudge(r, only=["12.3"]))
+
     def test_rejudge_uses_only_the_latest_commits_own_durations(self):
         import section12
         from unittest.mock import Mock

@@ -570,14 +570,22 @@ def capture(rig, out, slot):
         out["console_complete"], out["console_faults"] = read_consoles(paths)
 
 
+def recoverable_pending(entry):
+    """The exact automatic row older replay wrote for an unidentified trial."""
+    return (isinstance(entry, dict) and entry.get("verdict") == judge.NOT_YET and entry.get("evidence") == ""
+            and not entry.get("override") and entry.get("what") == row({})[1])
+
+
 def judgment(rig):
     """A duration measured on a different commit cannot complete this commit's pair."""
     runs = rig.read_json("runs.json", {})
-    trials, files = {}, {}
+    trials, files, partial = {}, {}, []
     for seconds in DURATIONS:
         name = "12/transients-%d.json" % seconds
         trial = rig.read_json(name, None)
         if not isinstance(trial, dict) or type(trial.get("started_ns")) is not int:
+            if trial is not None or os.path.isfile(os.path.join(rig.out, name)):
+                partial.append(name)
             continue
         record = runs.get(name) if isinstance(runs, dict) else None
         commit = record.get("commit") if isinstance(record, dict) else None
@@ -604,7 +612,8 @@ def judgment(rig):
     latest = max(trials.values(), key=lambda t: t["started_ns"], default={})
     commit = latest.get("commit")
     same = {s: t for s, t in trials.items() if t["commit"] == commit}
-    rig.verdict("12.3", *judge.transients_time(same), evidence=", ".join(f for s in same for f in files[s]))
+    evidence = [f for s in same for f in files[s]] or partial
+    rig.verdict("12.3", *judge.transients_time(same), evidence=", ".join(evidence))
     return 0
 
 
