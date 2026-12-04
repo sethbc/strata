@@ -40,11 +40,16 @@ BENCHMARK = ("s=$(date +%s.%N); awk 'BEGIN { for (i = 0; i < 3000000; i++) s += 
 # on their synths at the end
 MAX_GRAINS = 'for v = 1, %d do params:set_raw("v" .. v .. "_grain_size", 1) end; ' % VOICES
 SWITCH_INTERVAL_S = 0.15
-SWITCHES = ('rig.switches = clock.run(function() local sources = {1, 2, 10, 12} '
+def switches_command(on_done=""):
+    """Run the 70 requested changes and the simultaneous return, then acknowledge completion."""
+    return ('rig.switches = clock.run(function() local sources = {1, 2, 10, 12} '
             'for k = 0, 69 do local voice = (k %% %d) + 1 '
             'params:set("v" .. voice .. "_source", sources[(k // %d) %% 4 + 1]) clock.sleep(%s) end '
-            'for voice = 1, %d do params:set("v" .. voice .. "_source", 1) end print("rig: switches done") end)'
-            % (VOICES, VOICES, SWITCH_INTERVAL_S, VOICES))
+            'for voice = 1, %d do params:set("v" .. voice .. "_source", 1) end %sprint("rig: switches done") end)'
+            % (VOICES, VOICES, SWITCH_INTERVAL_S, VOICES, on_done))
+
+
+SWITCHES = switches_command()
 
 # Observe the applied engine state during the unchanged Lua switch clock.
 # The requested ten rounds plus the return to synth fit in eleven samples

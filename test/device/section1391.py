@@ -162,14 +162,21 @@ def repairs(rig):
     return int(float(rig.device.lua_value(GATE + ".repairs()")))
 
 
-def wait_drained(rig, limit=30.0):
-    """Until nothing waits in the gate; the seconds it took."""
-    began = time.time()
-    while time.time() - began < limit:
-        if int(float(rig.device.lua_value(GATE + ".waiting()"))) == 0:
+def wait_drained(rig, limit=30.0, observation=None, dispatch_before=None):
+    """Poll for an empty queue. Record the possible drain interval on the host monotonic clock."""
+    began = time.monotonic()
+    lower = dispatch_before
+    while time.monotonic() - began < limit:
+        started = time.monotonic()
+        empty = int(float(rig.device.lua_value(GATE + ".waiting()"))) == 0
+        finished = time.monotonic()
+        if empty:
+            if observation is not None and lower is not None:
+                observation.extend((lower, finished))
             break
+        lower = started
         time.sleep(0.1)
-    return round(time.time() - began, 2)
+    return round(time.monotonic() - began, 2)
 
 
 def read_voices(rig, reads=3, gap=1.0):
@@ -189,24 +196,29 @@ def counted_event(rig, label, action, repair_read=False):
     its commands by name, the gate's repairs during it, sclang's DF20
     rise, how long it took and how long the gate's queue took to drain,
     then both sides' voices compared (voice_mismatches), three reads a
-    second apart after SETTLE_S; with `repair_read`, also two reads
-    REPAIR_S after the queue drained (mismatches_3s)."""
+    second apart after SETTLE_S; with `repair_read`, also timed reads on
+    either side of the repair deadline."""
     import section17
     section17.zero_counts(rig)
     repairs_before = repairs(rig)
     df20_before = section17.drops(rig).get("DF20")
-    began = time.time()
+    began = time.monotonic()
     result = action()
-    took = round(time.time() - began, 2)
-    drained = wait_drained(rig)
+    took = round(time.monotonic() - began, 2)
+    drain = []
+    dispatch_before = result.get("last_dispatch_after", began) if isinstance(result, dict) else began
+    drained = wait_drained(rig, observation=drain, dispatch_before=dispatch_before)
     event = {"event": label, "seconds": took, "drained_s": drained, "result": result}
-    settled = time.time()
+    settled = time.monotonic()
     if repair_read:
-        time.sleep(REPAIR_S)
-        reads = read_voices(rig, reads=2, gap=0.5)
-        event["mismatches_3s"] = voice_mismatches(reads, 2)
-        event["reads_3s"] = [list(pair) for pair in reads]
-    time.sleep(max(0.0, SETTLE_S - (time.time() - settled)))
+        event.update(drain_observed=drain, reads_3s=[], read_times_3s=[])
+        earliest, latest = drain or (began, settled)
+        for anchor in (earliest - 0.5, latest, latest + 0.5):
+            time.sleep(max(0.0, anchor + REPAIR_S - time.monotonic()))
+            started = time.monotonic()
+            event["reads_3s"].extend(read_voices(rig, reads=1))
+            event["read_times_3s"].append([started, time.monotonic()])
+    time.sleep(max(0.0, SETTLE_S - (time.monotonic() - settled)))
     counts = section17.read_counts(rig) or {"lua_sent": None, "sclang_received": None}
     event.update(counts)
     event["names_lost"] = section17.names_lost(counts)
@@ -224,9 +236,11 @@ def start_switch_voices(rig):
                'rig.status()' % VOICES, "status")
 
 
-def at_once_changes(rig):
+def at_once_changes(rig, dispatch_times=None):
     completed = []
     for source in SOURCES_AT_ONCE:
+        if dispatch_times is not None:
+            dispatch_times.append(time.monotonic())
         reply = rig.device.lua('local n=0; for v=1,%d do local id="v"..v.."_source"; params:set(id,%d); '
                                'if params:get(id)==%d then n=n+1 end end; print("rig-at-once "..n)'
                                % (VOICES, source, source), wait=5, until="rig-at-once")
@@ -243,23 +257,59 @@ def all_at_once(rig):
     return at_once_changes(rig)
 
 
-def switch_workload(rig, fast):
+def timed_fast_switches(rig, dispatch_times):
+    """Bracket the final return to synth without interrupting the unchanged 70-switch clock."""
+    import section7
+    release = ('local run=rig.gate_switch_run; if run and not run.done and run.clock then '
+               'clock.cancel(run.clock) end; rig.gate_switch_run=nil; ')
+    try:
+        dispatch_times.append(time.monotonic())
+        start = (release + 'local current={done=false}; rig.gate_switch_run=current; '
+                 + section7.switches_command('current.done=true; ')
+                 + '; current.clock=rig.switches; print("rig-switch-clock-started")')
+        reply = rig.device.lua(start, wait=3, until="rig-switch-clock-started")
+        if "rig-switch-clock-started" not in reply.splitlines():
+            return []
+        # Poll near the last round, leaving the normal clock undisturbed for most of the workload.
+        time.sleep(max(0.0, dispatch_times[0] + 63 * section7.SWITCH_INTERVAL_S - time.monotonic()))
+        deadline = dispatch_times[0] + 20
+        while time.monotonic() < deadline:
+            started = time.monotonic()
+            state = rig.device.lua_value("rig.gate_switch_run and rig.gate_switch_run.done")
+            if state == "true":
+                return [70]
+            if state == "false":
+                # The final seven sends and the completion flag occupy one Lua callback.
+                dispatch_times.append(started)
+            time.sleep(.2)
+        return []
+    finally:
+        rig.device.lua(release + 'print("rig-switch-clock-closed")', wait=2, until="rig-switch-clock-closed")
+
+
+def switch_workload(rig, fast, repair_read=False):
     import section7
     start_switch_voices(rig)
     time.sleep(3 if fast else 2)
+    dispatch_times = []
     try:
         reply = rig.device.sc(section7.SOURCE_WATCH, wait=3, until="rig-source-watch-on")
         if "rig-source-watch-on" not in reply.splitlines():
             return {"watch_armed": False}
-        if fast:
+        if fast and repair_read:
+            completed = timed_fast_switches(rig, dispatch_times)
+        elif fast:
             reply = rig.device.lua(section7.SWITCHES, wait=20, until="rig: switches done")
-            completed = [70] if re.search(r"^rig: switches done\s*$", reply, re.M) else []
+            completed = [70] if "rig: switches done" in reply.splitlines() else []
         else:
-            completed = at_once_changes(rig)
+            completed = at_once_changes(rig, dispatch_times)
         time.sleep(.1)  # allow the 50 ms observer to see the final synth source
         reply = rig.device.sc(section7.SOURCE_READ, wait=3, until="rig-source-history-end")
         history = section7.source_changes(reply) if "rig-source-history-end" in reply.splitlines() else {}
-        return dict(watch_armed=True, completed=completed, source_history=history)
+        result = dict(watch_armed=True, completed=completed, source_history=history)
+        if dispatch_times:
+            result["last_dispatch_after"] = dispatch_times[-1]
+        return result
     finally:
         rig.device.sc(section7.SOURCE_OFF, wait=3, until="rig-source-off")
 
@@ -287,10 +337,10 @@ def events_run(rig, labels, repair_read=False):
             out.append(counted_event(rig, label, lambda: factory_workload(rig, key), repair_read))
         elif label == "fast source switches":
             late.quiet_strata(rig)
-            out.append(counted_event(rig, label, lambda: switch_workload(rig, True), repair_read))
+            out.append(counted_event(rig, label, lambda: switch_workload(rig, True, repair_read), repair_read))
         elif label == "all seven at once":
             late.quiet_strata(rig)
-            out.append(counted_event(rig, label, lambda: switch_workload(rig, False), repair_read))
+            out.append(counted_event(rig, label, lambda: switch_workload(rig, False, repair_read), repair_read))
         else:
             raise norns.RigError("no event %s (events: %s)" % (label, ", ".join(judge.GATE_EVENTS)))
         rig.report("rig.stop_all(); rig.status()", "status")
@@ -405,7 +455,7 @@ def raw_loss(rig, windows=None, refills=None):
 def unpaced(rig):
     """The repairs: the window opened (UNPACED_WINDOW) with the checks on;
     the cuts load, the 70 switches and all seven at once, each read
-    REPAIR_S after the queue drained and again after SETTLE_S."""
+    around REPAIR_S after the queue drained and again after SETTLE_S."""
     def body(found):
         settings = gate_settings(rig, window=UNPACED_WINDOW, checks=True)
         return {"settings": settings, "found": found,
