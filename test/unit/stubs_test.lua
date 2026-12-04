@@ -110,6 +110,26 @@ test("find_upvalue raises for a name whose upvalues hold different values (#482)
     and tostring(message):find("probe_holder_two", 1, true), "both functions are named: " .. tostring(message))
 end)
 
+test("the engine stub retains a lost load until a recording can take a frame (#1689)", function()
+  local context = stubs.install { signatures = signatures, engine_polls = engine_polls, engine_spec = engine_spec,
+    data_dir = data_root .. "missing_load/", quiet = true }
+  local area = context.engine_commands_area
+  for _, name in ipairs({"recordBuffer", "recordBufferRequest"}) do
+    -- Exactly half a frame in Lua becomes just under half on the OSC
+    -- float32 wire. The engine rounds only after receiving that duration.
+    for _, frames in ipairs({0, 0.49, 0.5, 0.51}) do
+      area.pending_slots[2], area.pending_slots[3] = true, true
+      local args = {2, frames / 48000, 1, 0, 0, 0, 0, 0, 0}
+      if name == "recordBufferRequest" then args[10] = 1 end
+      local before = area.taken[engine_spec.num_voices + 1]
+      engine[name]((table.unpack or unpack)(args))
+      assert_equal(area.taken[engine_spec.num_voices + 1], before + 1, name .. " was counted")
+      assert_equal(area.pending_slots[2] == true, frames <= 0.5, name .. " at " .. frames .. " frames")
+      assert_true(area.pending_slots[3], "other slot still awaits its load")
+    end
+  end
+end)
+
 test("include stub loads lib modules and honors overrides", function()
   local function install(module_sources)
     return stubs.install { signatures = signatures, engine_polls = engine_polls, engine_spec = engine_spec,

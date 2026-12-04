@@ -846,6 +846,40 @@ var checkLostLoadReceipt = {
         target.checkCommands([\checkCommands, number, ack, 0] ++ counts ++ loads);
         ((state[\answer].abs.asInteger >> (count + slot)) & 1) == 1
     };
+    // Withhold the answer for two slots. Only an accepted take on the first
+    // slot can replace its selected file; the other slot must still replay.
+    var checkRequest = { arg id, seconds, accepted;
+        var other = slot + 1, both = (1 << slot) | (1 << other), loads, before, first, retry, settled, take;
+        var mask = { arg ack = 0;
+            number = number + 1;
+            h.commandTo(target, \checkCommands, number, ack, 0, *(target.commandsTaken ++ loads));
+            (state[\answer].abs.asInteger >> count) & ((1 << target.numBuffers) - 1)
+        };
+        [slot, other].do({ arg index; h.commandTo(target, \clearBuffer, index) });
+        loads = target.bufferLoads.copy;
+        [slot, other].do({ arg index; loads[index] = loads[index] + 1 });
+        first = mask.value;
+        before = target.commandsTaken[count - 1];
+        h.commandTo(target, \recordBufferRequest, slot, seconds, 1.0, 0.0, 0, 0.9, 0, 0.0, -1.0, id);
+        check.(target.commandsTaken[count - 1] == ((before + 1) % target.commandCountModulus),
+            "structure: numbered recording % counts once on arrival (#1689)".format(id));
+        take = target.areaState[\record][\takes][slot];
+        retry = mask.value;
+        [slot, other].do({ arg index;
+            if (retry.bitTest(index)) {
+                h.commandTo(target, \loadBuffer, index, h.stereoPath, 0);
+                loads[index] = loads[index] + 1;
+                h.awaitLoad(index, target);
+            };
+        });
+        settled = mask.(number);
+        check.((first == both) and: { retry == if (accepted) { 1 << other } { both } }
+            and: { if (accepted) { take.notNil and: { take[\number] == id.neg } } { take.isNil } }
+            and: { target.bufferFrames[slot] == if (accepted) { 0 } { 11025 } }
+            and: { target.bufferFrames[other] == 11025 } and: { target.bufferLoads == loads } and: { settled == 0 },
+            "structure: numbered record % (% s, accepted %) leaves the matching file loads for retry and settles on ack (#1689; masks %, %, %; frames %, %)"
+                .format(id, seconds, accepted, first, retry, settled, target.bufferFrames[slot], target.bufferFrames[other]));
+    };
     protect {
         [\none, \loadBuffer, \clearBuffer, \recordBuffer].do({ arg change;
             var loads = target.bufferLoads.copy, first, retry, settled, original = loads[slot], frames, recorded = true;
@@ -869,6 +903,11 @@ var checkLostLoadReceipt = {
             row[1] and: { row[6] } and: { row[2] == (row[0] == \none) } and: { row[3].not }
             and: { if ([\none, \loadBuffer].includes(row[0])) { (row[4] == 2) and: { row[5] > 0 } } { row[4] == 1 } }
         }), "structure: a lost load answer replays the selected file once, unless a newer load, clear or record superseded it (#1551; %)".format(result.asArray));
+        checkRequest.(0, 0.12, false);
+        checkRequest.(target.maxRecordNumber + 1, 0.12, false);
+        checkRequest.(1, 0.12, true);
+        checkRequest.(target.maxRecordNumber, 0.12, true);
+        checkRequest.(1, 0.49 / server.sampleRate, false);
     } {
         target.free;
         h.teardownSync("lost load receipt fixture freed");

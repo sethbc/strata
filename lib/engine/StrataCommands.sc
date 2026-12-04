@@ -87,16 +87,22 @@
         ^numVoices
     }
 
+    // Only an accepted mutation can supersede this slot's missing load.
+    forgetMissingLoad { arg slot;
+        var state = areaState[\commands];
+        state[\pendingSlots] = state[\pendingSlots].setBit(slot, false);
+    }
+
     countCommand { arg name, msg;
         var state = areaState[\commands], bucket;
         if (state.isNil or: { state[\taken].isNil }) { ^this };
         bucket = this.commandBucket(name, msg);
         state[\taken][bucket] = (state[\taken][bucket] + 1) % this.commandCountModulus;
-        // A newer mutation supersedes this slot's retained missing-load report.
+        // recordSlot retires a recording's receipt only after accepting the take.
         if ((bucket == (numVoices + 1)) and: { state[\pendingSlots] != 0 }
-            and: { #[\loadBuffer, \clearBuffer, \stopRecord, \recordBuffer, \recordBufferRequest].includes(name) }
+            and: { #[\loadBuffer, \clearBuffer, \stopRecord].includes(name) }
             and: { this.validBuffer(msg[1]) }) {
-            state[\pendingSlots] = state[\pendingSlots].setBit(msg[1], false);
+            this.forgetMissingLoad(msg[1]);
         };
     }
 

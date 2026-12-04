@@ -502,6 +502,7 @@
         if (requestNumber.notNil) { number = number.neg };
         frames = (seconds * server.sampleRate).round.asInteger.clip(0, buffersL[index].numFrames);
         if (frames < 1) { ^this };
+        this.forgetMissingLoad(index);  // this take will start or queue
         // long enough for its two 5 ms fades (\strataRecord's one-shot release)
         frames = frames.max((2 * this.recordFadeSeconds * server.sampleRate).ceil.asInteger).min(buffersL[index].numFrames);
         throughLoad = bufferLoads[index];
