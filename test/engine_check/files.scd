@@ -179,6 +179,16 @@ var checkMemoryOrphans = {
         engine.reapMemoryOrphans
     };
     reap = { engine.memoryScratchClaim(0) !? { engine.memoryScratchRelease(0) } };
+    engine.bufferOnsetsPoll.start;
+    protect {
+        var checkPlacement = { arg inRAM;
+            [\saveBuffer, \analyzeBuffer].do({ arg cmd; checkAnsweredWriteCleanup.(cmd, memory, inRAM) });
+        };
+        checkPlacement.(false);
+        if (folder.notNil) { checkPlacement.(true) } {
+            h.notMeasured("files: answered writes keep the RAM charge through retry (#1609): no memory folder here");
+        };
+    } { engine.bufferOnsetsPoll.stop };
     if (folder.isNil) {
         h.notMeasured("files: a give-up's temporaries stay held until written and deleted (#1404): no memory folder here");
     } {
@@ -210,12 +220,6 @@ var checkMemoryOrphans = {
             if (resumed) { engine.releaseTempWrite };
             File.delete(path);
         }.value;
-        engine.bufferOnsetsPoll.start;
-        protect {
-            [true, false].do({ arg inRAM;
-                [\saveBuffer, \analyzeBuffer].do({ arg cmd; checkAnsweredWriteCleanup.(cmd, memory, inRAM) });
-            });
-        } { engine.bufferOnsetsPoll.stop };
         [\saveBuffer, \analyzeBuffer].do({ arg cmd;
             var right = engine.buffersR[4], left = engine.buffersL[4], late, escaped = false, result;
             var dispatcher = OSCFunc.defaultDispatcher, path = scratchRoot +/+ "partial-failed.wav";
