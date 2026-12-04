@@ -1,14 +1,25 @@
 """Clock-bracketed broadband return to the live FDN for sections 16.1 and 16.2."""
 import math
+import re
 
 import wavmeasure
+
+
+def record(value):
+    """An optional JSON observation. A null or non-object is unread."""
+    return value if isinstance(value, dict) else {}
+
+
+def controls_of(take):
+    controls = record(take.get("controls"))
+    return {kind: record(controls.get(kind)) for kind in ("unchanged", "delayed")}
 
 
 def bounds(take):
     """Recover the original union of the agreeing marker-origin brackets."""
     import section16
     import sections
-    times = take.get("command_times_s") or {}
+    times = record(take.get("command_times_s"))
     first, last = take.get("clock_pair_s"), take.get("closing_pair_s")
     if not all(section16.ordered(p) for p in (first, last, *(times.get(k) for k in ("opening", "b", "release", "closing")))):
         return
@@ -92,10 +103,10 @@ def instrument(take, kind, key="back_s"):
     import judge
     import section16
     release = bounds(take)
-    grid = take.get("grid") or {}
-    setup = take.get("setup") or {}
-    observed = take.get("observed") or {}
-    scan = take.get("b_scan") or {}
+    grid = record(take.get("grid"))
+    setup = record(take.get("setup"))
+    observed = record(take.get("observed"))
+    scan = record(take.get("b_scan"))
     if not release or grid.get("release_s") != release or not section16.ordered(grid.get(key)):
         return
     counts = ("windows", "placements") if key == "back_s" else ("b_windows", "b_placements")
@@ -134,12 +145,27 @@ def instrument(take, kind, key="back_s"):
     return grid[key]
 
 
-def judge_return(take, label, problems, short, shimmer):
+def matching_receipt(take, capture, side):
+    return (isinstance(capture, str) and re.fullmatch("[0-9a-f]{32}", capture)
+            and take.get("capture") == capture and type(take.get("channel")) is int and take["channel"] == side)
+
+
+def actual_take(take, capture, side):
+    # Historic unlabelled observations can still witness an independent fault.
+    # A recorded conflicting source cannot describe this output.
+    take = record(take)
+    if ("channel" in take and take["channel"] != side) or ("capture" in take and capture and take["capture"] != capture):
+        return {}
+    return take
+
+
+def judge_return(take, label, problems, short, shimmer, capture, side):
     import judge
-    controls = take.get("controls") or {}
+    controls = controls_of(take)
     sham, delayed = (controls.get(k) or {} for k in ("unchanged", "delayed"))
-    setup = take.get("setup") or {}
-    matched = setup.get("requested_shimmer") == shimmer and setup == sham.get("setup") == delayed.get("setup")
+    setup = record(take.get("setup"))
+    matched = (all(matching_receipt(t, capture, side) for t in (take, sham, delayed)) and
+               setup.get("requested_shimmer") == shimmer and setup == sham.get("setup") == delayed.get("setup"))
     for key, measure in (("back_s", "broadband"), ("b_back_s", "B-band")):
         sham_back, late_back = instrument(sham, "unchanged", key), instrument(delayed, "delayed", key)
         if (not matched or not sham_back or sham_back[1] > judge.LIVE_BACK_S

@@ -12,15 +12,19 @@ private checked PSET snapshot and keep independent evidence for each observation
 import json
 import math
 import os
+import re
+import subprocess
 import time
 import uuid
 
 import judge
 import live_return
+import norns
 import section4
 import wavmeasure
 
 SECTION = "16"
+CAPTURE_ERRORS = (norns.RigError, OSError, ValueError, RuntimeError, subprocess.TimeoutExpired)
 GLOBALS = section4.GLOBALS + ("reverb_damp", "reverb_freeze")
 TYPE_SAW = 11
 A_HZ, B_HZ = 220.0, 990.0
@@ -71,9 +75,20 @@ def begin(rig):
 
 
 def end(rig):
-    rig.report('params:set("reverb_freeze", 0); rig.stop_all(); rig.status()', "status")
+    errors = []
+    try:
+        rig.report('params:set("reverb_freeze", 0); rig.stop_all(); rig.status()', "status")
+    except CAPTURE_ERRORS as error:
+        errors.append(str(error))
     time.sleep(0.5)
-    rig.device.lua(section4.PUT_BACK, wait=10, until="rig-put")
+    try:
+        reply = rig.device.lua(section4.PUT_BACK, wait=10, until="rig-put ")
+        if not any(re.fullmatch(r"rig-put [1-9][0-9]*", line.strip()) for line in reply.splitlines()):
+            errors.append("no completed rig-put count for the saved parameters")
+    except CAPTURE_ERRORS as error:
+        errors.append(str(error))
+    if errors:
+        raise norns.RigError("; ".join(errors))
 
 
 def play(rig, voice):
@@ -380,15 +395,42 @@ def released_live(rig, name, kind="normal", shimmer=0):
     return readings
 
 
-def live_with_controls(rig, name, shimmer):
-    actual = released_live(rig, name, shimmer=shimmer)
-    controls = {}
-    for kind in ("unchanged", "delayed"):
-        time.sleep(4)
-        controls[kind] = released_live(rig, name + "-" + kind, kind, shimmer)
-    for i, reading in enumerate(actual):
-        reading["controls"] = {kind: returned(takes, i) for kind, takes in controls.items()}
-    return actual
+def live_with_controls(rig, name, shimmer, capture):
+    arms = {}
+    for kind in ("normal", "unchanged", "delayed"):
+        if kind != "normal":
+            time.sleep(4)
+        try:
+            readings = released_live(rig, name if kind == "normal" else name + "-" + kind, kind, shimmer)
+        except CAPTURE_ERRORS as error:
+            message = str(error)
+            # A failed command can leave B playing or the gate closed. Restore
+            # the starting state before attempting the other independent arm.
+            try:
+                rig.report('rig.stop_all(); params:set("reverb_freeze", 0); rig.status()', "status")
+            except CAPTURE_ERRORS as cleanup:
+                message += "; resetting the arm: " + str(cleanup)
+            readings = [{"read_error": message}, {"read_error": message}]
+        arms[kind] = [dict(row, capture=capture, channel=i) for i, row in enumerate(readings)]
+    result = []
+    for i in range(max(map(len, arms.values()))):
+        reading = returned(arms["normal"], i)
+        result.append(dict(reading, controls={kind: returned(arms[kind], i) for kind in ("unchanged", "delayed")}))
+    return result
+
+
+def finish_reverb_case(rig, out, name, item, verdict, restore):
+    for action in ("restore", "consoles"):
+        try:
+            if action == "restore":
+                if restore:
+                    end(rig)
+            else:
+                out["consoles"], out["faults"] = rig.quiet(out)
+        except CAPTURE_ERRORS as error:
+            out.setdefault("acquisition_errors", []).append(action + ": " + str(error))
+    rig.save_json(SECTION, name, out)
+    rig.verdict(item, *verdict(out), evidence="16/" + name + ".json")
 
 
 def click_proof(rig):
@@ -415,31 +457,38 @@ def click_proof(rig):
 
 def reverb_hold(rig):
     """16.1 (see judge.reverb_hold)."""
-    rig.listen(SECTION)
-    out = {"shimmers": {}, "right_channel": {"shimmers": {}}}
+    out = {"shimmers": {}, "right_channel": {"shimmers": {}}, "live_captures": {}}
     rows = (out, out["right_channel"])
+    restore = False
     try:
+        rig.listen(SECTION)
+        restore = True
         out.update(begin(rig))
         for shimmer in ("0", "1"):
             sets(rig, shimmer_reverb=shimmer)
             time.sleep(4)  # what sounded before has gone
             control = unfrozen_tail(rig, "rf-tail-s" + shimmer)
+            for i, row in enumerate(rows):
+                row["shimmers"][shimmer] = {"control": returned(control, i)}
             time.sleep(4)
             held = frozen_hold(rig, "rf-hold-s" + shimmer)
-            time.sleep(4)
-            live = live_with_controls(rig, "rf-live-s" + shimmer, int(shimmer))
             for i, row in enumerate(rows):
-                row["shimmers"][shimmer] = dict(returned(held, i), control=returned(control, i), live=returned(live, i))
+                row["shimmers"][shimmer].update(returned(held, i))
+            time.sleep(4)
+            capture = uuid.uuid4().hex
+            out["live_captures"][shimmer] = capture
+            live = live_with_controls(rig, "rf-live-s" + shimmer, int(shimmer), capture)
+            for i, row in enumerate(rows):
+                row["shimmers"][shimmer]["live"] = returned(live, i)
         sets(rig, shimmer_reverb=0)
         time.sleep(4)
         proof = click_proof(rig)
         for i, row in enumerate(rows):
             row["click_proof"] = returned(proof, i)
+    except CAPTURE_ERRORS as error:
+        out.setdefault("acquisition_errors", []).append(str(error))
     finally:
-        end(rig)
-    out["consoles"], out["faults"] = rig.quiet(out)
-    rig.save_json(SECTION, "reverb-hold", out)
-    rig.verdict("16.1", *judge.reverb_hold(out), evidence="16/reverb-hold.json")
+        finish_reverb_case(rig, out, "reverb-hold", "16.1", judge.reverb_hold, restore)
     return 0
 
 
@@ -700,66 +749,74 @@ def reverb_moves(rig):
     """16.2 (see judge.reverb_moves)."""
     import secrets
     import reverb_twins
-    rig.listen(SECTION)
     capture = {"capture": secrets.token_hex(16), "unit": rig.host, "commit": rig.this_run().get("commit")}
     out = {"stage_clocks": {}, "right_channel": {}, "fdn_capture": capture}
     rows = (out, out["right_channel"])
+    restore = False
     try:
+        rig.listen(SECTION)
+        restore = True
         out.update(begin(rig))
         time.sleep(2)
-        tail_at_size = unfrozen_tail(rig, "rm-tail")
+        tails = unfrozen_tail(rig, "rm-tail")
+        for i, row in enumerate(rows):
+            large = returned(tails, i)
+            row["size"] = {"tail_at_size_s": large.get("tail_s"), "reference_cut": large.get("cut"),
+                           "large_after": large.get("after")}
         time.sleep(4)
         control = frozen_events(rig, "rm-size-control", "size_control")
         out["stage_clocks"]["size_control"] = control["clock"]
+        for i, row in enumerate(rows):
+            row["size"]["control_change"] = stage_change(returned(control["channels"], i).get("figures", []))
         time.sleep(4)
         out["small_reference_state"] = {"before": small_reference_state(rig)}
-        tail_at_small = frozen_events(rig, "rm-tail-small", "small_reference")
-        out["small_reference_state"]["clock"] = tail_at_small["clock"]
+        taken = frozen_events(rig, "rm-tail-small", "small_reference")
+        out["small_reference_state"]["clock"] = taken["clock"]
+        for i, row in enumerate(rows):
+            small = returned(taken["channels"], i)
+            row["size"].update(small_after=small.get("after"), tail_at_small_s=small.get("tail_s"),
+                               small_cut=small.get("cut"), small_drop_db=small.get("drop_db"))
         out["small_reference_state"]["after"] = small_reference_state(rig)
         sets(rig, reverb_size=SIZE)
         time.sleep(6)
         taken = frozen_events(rig, "rm-size", "size")
         out["stage_clocks"]["size"] = taken["clock"]
         for i, row in enumerate(rows):
-            size_control, held = returned(control["channels"], i), returned(taken["channels"], i)
-            large, small = returned(tail_at_size, i), returned(tail_at_small["channels"], i)
-            row["size"] = {"frozen_change": stage_change(held.get("figures", [])),
-                           "control_change": stage_change(size_control.get("figures", [])),
-                           "release_tail_s": held.get("tail_s"), "release_cut": held.get("cut"),
-                           "release_drop_db": held.get("drop_db"), "released_after": held.get("after"),
-                           "tail_at_size_s": large.get("tail_s"), "reference_cut": large.get("cut"),
-                           "large_after": large.get("after"), "small_after": small.get("after"),
-                           "tail_at_small_s": small.get("tail_s"), "small_cut": small.get("cut"),
-                           "small_drop_db": small.get("drop_db"), "clicks": held.get("clicks")}
+            held = returned(taken["channels"], i)
+            row["size"].update(frozen_change=stage_change(held.get("figures", [])), release_tail_s=held.get("tail_s"),
+                               release_cut=held.get("cut"), release_drop_db=held.get("drop_db"),
+                               released_after=held.get("after"), clicks=held.get("clicks"))
         sets(rig, reverb_size=SIZE)
         time.sleep(6)
         out["held"] = held_shown(rig)
         control = frozen_events(rig, "rm-shimmer-control", "shimmer_control")
         out["stage_clocks"]["shimmer_control"] = control["clock"]
+        for i, row in enumerate(rows):
+            row["shimmer_control"] = stage_change(returned(control["channels"], i).get("figures", []))
+            row["shimmer"] = {"control_change": row["shimmer_control"]}
         sets(rig, shimmer_reverb=0)
         time.sleep(6)
         taken = frozen_events(rig, "rm-damp", "damp")
         out["stage_clocks"]["damp"] = taken["clock"]
-        sets(rig, shimmer_reverb=0, reverb_damp=DAMP)
         for i, row in enumerate(rows):
             held = returned(taken["channels"], i)
             stages = dict(zip(("0.5", "0.9", "0.1", "back", "shimmer"), held.get("figures", [])))
             row["damp"] = {"tilt": {k: round(stages[k]["tilt_db"], 2) for k in ("0.5", "0.9", "0.1", "back") if stages.get(k)},
                            "level": {k: round(stages[k]["level_db"], 2) for k in ("0.5", "back") if stages.get(k)},
                            "clicks": held.get("clicks")}
-            row["shimmer_control"] = stage_change(returned(control["channels"], i).get("figures", []))
-            row["shimmer"] = {"control_change": row["shimmer_control"],
-                              "frozen_change": stage_change([stages.get("back"), stages.get("shimmer")])}
+            row["shimmer"]["frozen_change"] = stage_change([stages.get("back"), stages.get("shimmer")])
+        sets(rig, shimmer_reverb=0, reverb_damp=DAMP)
         time.sleep(6)
-        live = live_with_controls(rig, "rm-new-sound", 0)
+        live_capture = uuid.uuid4().hex
+        out["live_captures"] = {"new_sound": live_capture}
+        live = live_with_controls(rig, "rm-new-sound", 0, live_capture)
         for i, row in enumerate(rows):
             row["new_sound"] = {"take": returned(live, i)}
         out["matched_fdn"] = reverb_twins.capture(rig, capture["capture"])
+    except CAPTURE_ERRORS as error:
+        out.setdefault("acquisition_errors", []).append(str(error))
     finally:
-        end(rig)
-    out["consoles"], out["faults"] = rig.quiet(out)
-    rig.save_json(SECTION, "reverb-moves", out)
-    rig.verdict("16.2", *judge.reverb_moves(out), evidence="16/reverb-moves.json")
+        finish_reverb_case(rig, out, "reverb-moves", "16.2", judge.reverb_moves, restore)
     return 0
 
 
