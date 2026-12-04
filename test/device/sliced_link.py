@@ -1,0 +1,541 @@
+"""Section 12.2: the actual sliced Strata output and the separate, recorded LinkHut metronome."""
+
+import math
+import time
+from pathlib import Path
+import re
+
+import link_peer
+import sliced_audio
+from section8_timing import board
+from sliced_recorders import TAKE_SECONDS, recordings, recover_owned_recorders
+
+ARMS = (("stretch", 90), ("stretch", 120), ("stretch", 160), ("repitch", 90))
+SOURCE_SHA256 = "0f20b83b4f2431fac42893e42ba05b736b07e87e9883201ee99ffe1d6ff3fe4c"
+
+
+def verified_path(folder, receipt):
+    name = receipt["name"]
+    if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+\.wav", name):
+        raise ValueError("unexpected WAV name")
+    path = folder / name
+    if (
+        path.is_symlink()
+        or not path.is_file()
+        or type(receipt.get("size")) is not int
+        or path.stat().st_size != receipt["size"]
+        or sliced_audio.digest(path) != receipt["sha256"]
+    ):
+        raise ValueError(f"missing or changed {name}")
+    return path
+
+
+def peer_coverage(monitor, bpm, interval):
+    rows = monitor.get("rows") or []
+    if (
+        not rows
+        or monitor.get("overflow")
+        or monitor.get("mismatches") != 0
+        or monitor.get("samples", 0) < len(rows)
+        or monitor.get("max_gap_s", math.inf) > link_peer.MAX_REPORT_GAP
+        or not monitor["began_s"] <= interval[0] < interval[1] <= monitor["ended_s"]
+        or interval[1] - interval[0] < 60
+    ):
+        return False
+    before = monitor["began_s"]
+    for row in rows:
+        at = row["host_s"]
+        if (
+            not 0 <= at - before <= link_peer.MAX_REPORT_GAP
+            or row.get("enabled") is not True
+            or row.get("playing") is not True
+            or row.get("peers") != 1
+            or row.get("quantum") != 4
+            or abs(row["bpm"] - bpm) >= 0.01
+            or not math.isfinite(row["bpm"])
+        ):
+            return False
+        before = at
+    return 0 <= monitor["ended_s"] - before <= link_peer.MAX_REPORT_GAP
+
+
+def combine_arms(results):
+    """A measured failure survives an absent companion. Each repitched slice must sound lower."""
+    by_arm = {(r["mode"], r["bpm"]): r for r in results}
+    problems = [
+        f"{r['mode']} {r['bpm']}: {r.get('detail', 'audio fault')}"
+        for r in results
+        if r["verdict"] == "FAILED"
+    ]
+    complete = (
+        len(by_arm) == len(results)
+        and set(by_arm) == set(ARMS)
+        and all(
+            r["verdict"] == "PASSED"
+            and len(r["channels"]) == 2
+            and all(len(ch["steps"]) == 2 * r["bpm"] for ch in r["channels"])
+            for r in results
+        )
+    )
+    stretch = by_arm.get(("stretch", 90), {}).get("channels", [])
+    repitch = by_arm.get(("repitch", 90), {}).get("channels", [])
+    ratios = []
+    for channel, (left, right) in enumerate(zip(stretch, repitch), 1):
+        if len(left["steps"]) != 180 or len(right["steps"]) != 180:
+            continue
+        failures = []
+        for i, (reference, pitched) in enumerate(zip(left["steps"], right["steps"])):
+            hz, lower = reference["dominant_hz"], pitched["dominant_hz"]
+            if reference["slice"] != i % 8 + 1 or pitched["slice"] != i % 8 + 1 or not hz or not lower:
+                continue
+            ratio = lower / hz
+            ratios.append(ratio)
+            if not 0.72 <= ratio <= 0.78:
+                failures.append((i + 1, ratio))
+        if failures:
+            first, value = failures[0]
+            problems.append(
+                f"90 BPM repitch/90 stretch ratio outside 0.72–0.78 on {len(failures)} steps "
+                f"in channel {channel}, first at step {first} ({value:.3f})"
+            )
+    if problems:
+        return "FAILED", "; ".join(problems)
+    if not complete or len(ratios) != 360:
+        return (
+            "NOT YET",
+            "four separately qualified one-minute physical takes and their paired pitches required",
+        )
+    return "PASSED", (
+        f"stretch at 90/120/160 and repitch at 90: all 920 eighths in each channel; "
+        f"pitch ratios {min(ratios):.3f} to {max(ratios):.3f}"
+    )
+
+
+def qualified_run(data):
+    import link_clock
+
+    try:
+
+        def peer(row, bpm):
+            return (
+                row["enabled"] is True
+                and row["peers"] == 1
+                and row["quantum"] == 4
+                and abs(row["bpm"] - bpm) < 0.01
+            )
+
+        detached = data["detached"]
+        bpm = detached["device"]["bpm"]
+        outbound, inbound = data["device_to_peer"], data["peer_to_device"]
+        old = data["original_clock_params"]
+        return bool(
+            data["mode"] == "sliced"
+            and re.fullmatch(r"[0-9a-f]{32}", data["capture"])
+            and re.fullmatch(r"[0-9a-f]{64}", data["hardware"])
+            and re.fullmatch(r"[0-9a-f]{64}", data["binary_sha256"])
+            and board(data["model"]) in ("pi4", "cm3")
+            and not data.get("synthetic")
+            and re.fullmatch(r"[0-9a-f]{7,40}", data["commit"])
+            and not data.get("engine_broken")
+            and data["initial"]["source"] == "internal"
+            and data["initial"]["peers"] == 0
+            and data["alone"]["enabled"] is True
+            and data["alone"]["peers"] == 0
+            and detached["device"]["source"] == "link"
+            and detached["device"]["peers"] == 0
+            and detached["peer"]["enabled"] is False
+            and detached["peer"]["peers"] == 0
+            and 101 - 0.01 <= bpm <= 116 + 0.01
+            and abs(detached["peer"]["bpm"] - bpm) > 1
+            and link_clock.matched(outbound["device"], bpm)
+            and peer(outbound["peer"], bpm)
+            and link_clock.matched(inbound["device"], bpm + 1)
+            and peer(inbound["peer"], bpm + 1)
+            and data["left"]["device"]["peers"] == data["left"]["peer"]["peers"] == 0
+            and data["left"]["peer"]["enabled"] is False
+            and data["restored"] is True
+            and set(old) == set(link_clock.CLOCK)
+            and data["final_clock_params"] == old
+            and "error" not in data
+            and data["fixture_restoration"]["capture_id"] == data["capture"]
+            and all(data["fixture_restoration"][key] is True for key in ("verified", "instrument", "files"))
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def launch_bounds(target, rows):
+    before = None
+    for row in rows:
+        if row["target_beat"] != target or not row.get("trial_id"):
+            raise ValueError("launch observation belongs to a different target")
+        low, high = row["host_us"]
+        if (
+            not all(map(math.isfinite, (low, high)))
+            or low > high
+            or (before and (low < before["host_us"][1] or row["trial_id"] != before["trial_id"]))
+        ):
+            raise ValueError("out-of-order launch observations")
+        if row["launched"] is True:
+            if before is None:
+                break
+            return dict(target=target, actual=row["wake_beat"], host_us=[before["host_us"][0], high])
+        if row["launched"] is not False:
+            break
+        before = row
+    raise ValueError("start transition was not bracketed")
+
+
+def observed_minute(rows, interval):
+    if not rows:
+        return False
+    start, end = interval
+    previous = start
+    launch = None
+    previous_jack = -math.inf
+    for row in rows:
+        time_s = row["host_s"]
+        low, high = row["host_us"]
+        if not previous <= time_s <= end or not previous_jack <= low <= high:
+            return False
+        if row["launched"] is True and launch is None:
+            launch = time_s
+        previous, previous_jack = time_s, high
+    return launch is not None and previous - launch >= 60
+
+
+def run(rig, run_clock):
+    import uuid
+    from sliced_link_fixture import Fixture, recover
+    import norns
+
+    ident = uuid.uuid4().hex
+    folder = "12/sliced-link/" + ident
+    import link_clock
+
+    import sliced_clock_owner
+
+    clock_owner = sliced_clock_owner.ClockOwner(rig, Path(rig.out) / "sliced-link" / ident, ident)
+    recovery = dict(recover_recorders=recover_owned_recorders, recover_clock=sliced_clock_owner.recover)
+    recover(rig, **recovery)
+    link_clock.link_binary("sliced")
+    fixture = Fixture(rig, ident, **recovery)
+    error = None
+    try:
+        with fixture:
+
+            def capture(peer, out, folder, context):
+                path = Path(rig.evidence_path(folder, "source.wav", run=context))
+                info = sliced_audio.write_source(path)
+                out["source"] = dict(info, name=path.name, size=path.stat().st_size)
+                out["source_load"] = fixture.load(path, info["sha256"])
+                out["takes"] = []
+                peer.key(" ", playing=True, peers=1)
+                try:
+                    for mode, bpm in ARMS:
+                        take = dict(mode=mode, bpm=bpm, id=uuid.uuid4().hex)
+                        out["takes"].append(take)
+
+                        def save(phase):
+                            rig.save_json(folder, f"{take['id']}-{phase}", take, run=context)
+
+                        save("selected")
+                        capture_arm(rig, peer, fixture, take, folder, context, save, clock_owner)
+                finally:
+                    peer.key(" ", playing=False, peers=1)
+
+            run_clock(rig, "sliced", run_id=ident, capture=capture, clock_owner=clock_owner)
+    except BaseException as exc:
+        error = str(exc) or type(exc).__name__
+        raise
+    finally:
+        final = rig.read_json(folder + "/capture.json", {}) or dict(
+            rig.this_run(), capture=ident, mode="sliced"
+        )
+        final["fixture_restoration"] = fixture.restoration
+        if error:
+            final["error"] = error
+        record_path = rig.save_json(
+            folder,
+            "final",
+            final,
+            run={
+                k: final.get(k) for k in ("commit", "date", "capture", "hardware", "model", "engine_broken")
+            },
+        )
+        judgment(rig, record_path)
+    if not final["fixture_restoration"].get("verified"):
+        raise norns.RigError("sliced Link fixture restoration remains unverified")
+    return 0
+
+
+def capture_arm(rig, peer, fixture, take, folder, context, save, clock_owner):
+    import link_clock
+    from sliced_link_time import TimingPair
+
+    bpm, mode = take["bpm"], take["mode"]
+    take["observations"] = []
+    prepared = False
+    try:
+        link_clock.device_tempo(rig, bpm, clock_owner)
+        take["device_clock_before"] = link_clock.await_device(rig, bpm)
+        take["peer_before"] = peer.wait(enabled=True, peers=1, bpm=bpm, quantum=4, playing=True)
+        prepared = True
+        take["before"] = fixture.prepare(mode, bpm)
+        save("before")
+        with TimingPair(rig, take["id"]) as pair:
+            try:
+                with peer.monitor(
+                    capture_rows=True, enabled=True, peers=1, bpm=bpm, quantum=4, playing=True
+                ) as monitor:
+                    take["peer_monitor"] = monitor
+                    with recordings(rig, folder, context, pair, take, save):
+                        time.sleep(2)
+                        take["target"] = fixture.arm()
+                        save("armed")
+                        deadline = time.monotonic() + 13
+                        launched = None
+                        while time.monotonic() < deadline:
+                            start = pair.host_now()
+                            row = fixture.observe()
+                            row["host_us"] = [start, pair.host_now()]
+                            row["host_s"] = time.monotonic()
+                            take["observations"].append(row)
+                            if row.get("launched") and launched is None:
+                                launch = launch_bounds(take["target"], take["observations"])
+                                take["launch"] = launch
+                                launched = row["host_s"]
+                                deadline = launched + 61.5
+                                save("launched")
+                            time.sleep(0.25 if launched is not None else 0.025)
+                        if launched is None:
+                            raise ValueError("armed sequencer did not start during the observation")
+                        take["stopped"] = fixture.stop()
+                        prepared = False
+                        save("stopped")
+            finally:
+                take["timing"] = pair.finish()
+        take["device_clock_after"] = link_clock.await_device(rig, bpm)
+        take["peer_after"] = peer.wait(enabled=True, peers=1, bpm=bpm, quantum=4, playing=True)
+    except Exception as exc:
+        take["error"] = str(exc) or type(exc).__name__
+    finally:
+        if prepared:
+            try:
+                take["stopped"] = fixture.stop()
+            except Exception as exc:
+                take["stop_error"] = str(exc)
+                # Preserve the evidence and prevent the next arm from overwriting an uncertain state.
+                save("incomplete")
+                raise
+        save("complete" if not take.get("error") else "incomplete")
+
+
+def owned_source(capture, source, loaded, take):
+    try:
+        before = take["before"]
+        return (
+            source["sha256"] == loaded["sha256"] == before["sha256"] == SOURCE_SHA256
+            and loaded["frames"] == 96000
+            and loaded["path"] == before["path"]
+            and Path(loaded["path"]).name == f"sliced-link-{capture}.wav"
+            and before["capture_id"] == capture
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def measure_channels(channels, rate, reference, timeline, launch, bpm, mode):
+    measured = []
+    for index, channel in enumerate(channels):
+        try:
+            grid = sliced_audio.score_grid(reference, timeline, launch, bpm, index)
+            row = sliced_audio.score_channel(channel, rate, grid, mode=mode, bpm=bpm)
+        except (ValueError, KeyError, IndexError, TypeError, OSError) as exc:
+            row = dict(verdict="NOT YET", steps=[], problems=[], pending=[str(exc)])
+        measured.append(row)
+    return measured
+
+
+def read_take_wav(folder, receipt, expected_channels):
+    import struct
+    import wavmeasure
+
+    path = verified_path(folder, receipt)
+    try:
+        rate, channels = wavmeasure.read_wav(str(path))
+    except (struct.error, ValueError, OverflowError) as exc:
+        raise ValueError(f"incomplete or malformed {path.name}: {exc}") from exc
+    if (
+        rate != sliced_audio.RATE
+        or len(channels) != expected_channels
+        or any(len(c) != rate * TAKE_SECONDS for c in channels)
+    ):
+        raise ValueError("incomplete recording rate, duration or channels")
+    return channels
+
+
+def measure_arm(folder, take, source=None, loaded=None):
+    import link_clock
+    from rig import ENGINE_OUT
+    from sliced_link_fixture import qualification
+    from sliced_link_time import Timeline
+
+    result = dict(mode=None, bpm=None, verdict="NOT YET", channels=[])
+    try:
+        mode, bpm, ident = take["mode"], take["bpm"], take["id"]
+        result.update(mode=mode, bpm=bpm)
+        if not owned_source(folder.name, source, loaded, take):
+            raise ValueError("source load or owning instrument capture differs")
+        if (
+            not re.fullmatch(r"[0-9a-f]{32}", ident)
+            or (mode, bpm) not in ARMS
+            or take.get("error")
+            or take.get("stop_error")
+            or take.get("recorder_errors") != []
+            or take["timing"]["capture_id"] != ident
+        ):
+            raise ValueError(take.get("error") or "incomplete or mismatched arm/clock record")
+        if not all(link_clock.matched(take["device_clock_" + when], bpm) for when in ("before", "after")):
+            raise ValueError("unqualified norns Link clock")
+        for when in ("before", "after"):
+            peer = take["peer_" + when]
+            if (
+                peer.get("enabled") is not True
+                or peer.get("playing") is not True
+                or peer.get("quantum") != 4
+                or peer.get("peers") != 1
+                or abs(peer["bpm"] - bpm) >= 0.01
+            ):
+                raise ValueError("unqualified LinkHut clock")
+        if not peer_coverage(take["peer_monitor"], bpm, take["recorded_interval"]):
+            raise ValueError("incomplete independent LinkHut interval")
+        if not observed_minute(take["observations"], take["recorded_interval"]):
+            raise ValueError("instrument observations do not span the recorded minute")
+        qualified, detail = qualification(take["before"], take["observations"], take["stopped"], bpm, mode)
+        if not qualified:
+            raise ValueError("unqualified Strata state: " + str(detail))
+        launch = launch_bounds(take["target"], take["observations"])
+        if take.get("launch") != launch:
+            raise ValueError("saved launch differs from its observed transition")
+        ports = take["ports"]
+        if (
+            len(ports["host"]) != 2
+            or ports["host"][0] != "LinkHut:out_1"
+            or len(ports["device"]) != 3
+            or ports["device"][:2] != ENGINE_OUT
+        ):
+            raise ValueError("recorded source ports do not match the metronome and Strata")
+        for side in ("host", "device"):
+            if ports[side][-1] != take["timing"]["endpoints"][side]["name"] + ":stamp":
+                raise ValueError("recorded auxiliary port belongs to another endpoint")
+        audio = {}
+        for side in ("host", "device"):
+            file = take["files"][side]
+            if file["name"] != f"{side}-{ident}.wav":
+                raise ValueError("WAV belongs to another arm")
+            audio[side] = read_take_wav(folder, file, len(ports[side]))
+        rate = sliced_audio.RATE
+        timeline = Timeline(take["timing"], audio["host"][-1], audio["device"][-1], rate=rate)
+        ref = link_peer.reference(audio["host"][0], rate, bpm, 4)
+        result["reference"] = ref
+        result["channels"] = measure_channels(audio["device"][:2], rate, ref, timeline, launch, bpm, mode)
+        states = [r["verdict"] for r in result["channels"]]
+        result["verdict"] = "FAILED" if "FAILED" in states else "NOT YET" if "NOT YET" in states else "PASSED"
+        faults = [problem for r in result["channels"] for problem in (*r["problems"], *r["pending"])]
+        result["detail"] = "; ".join(faults[:5]) if faults else "both recorded channels qualified"
+    except (ValueError, KeyError, IndexError, TypeError, OSError) as error:
+        result["detail"] = str(error)
+    return result
+
+
+def evaluate(folder, data, provenance):
+    capture = folder.name
+    if (
+        not isinstance(data, dict)
+        or data.get("capture") != capture
+        or not isinstance(provenance, dict)
+        or any(provenance.get(k) != data.get(k) for k in ("commit", "date", "capture", "hardware", "model"))
+        or not qualified_run(data)
+    ):
+        return "NOT YET", "Link challenge, device identity or verified restoration missing", []
+    try:
+        source = data["source"]
+        if source["name"] != "source.wav" or source["sha256"] != SOURCE_SHA256:
+            raise ValueError("unrecognized sliced source")
+        verified_path(folder, source)
+        takes = data["takes"]
+        if len({t["id"] for t in takes}) != len(takes):
+            raise ValueError("duplicate take identity")
+        arms = [measure_arm(folder, t, source, data.get("source_load")) for t in takes]
+        verdict, what = combine_arms(arms)
+        if verdict == "NOT YET":
+            what += ". " + "; ".join(
+                f"{r['mode']} {r['bpm']}: {r.get('detail', 'unqualified')}"
+                for r in arms
+                if r["verdict"] != "PASSED"
+            )
+        return verdict, what, arms
+    except (KeyError, ValueError, TypeError, OSError) as exc:
+        return "NOT YET", str(exc), []
+
+
+def judgment(rig, live_path=None):
+    """Recompute one complete capture at a time; retain an identified fault on the same build."""
+    root = Path(rig.out)
+    runs = rig.read_json("runs.json", {})
+    records = []
+    for path in sorted(root.glob("12/sliced-link/*/final.json")):
+        relative = path.relative_to(root).as_posix()
+        data = rig.read_json(relative, {})
+        verdict, what, arms = evaluate(path.parent, data, runs.get(relative))
+        receipt = dict(
+            path=relative,
+            capture=data.get("capture"),
+            board=board(data.get("model")),
+            date=data.get("date") or "",
+            commit=data.get("commit"),
+            hardware=data.get("hardware"),
+            verdict=verdict,
+            what=what,
+        )
+        records.append(receipt)
+        if live_path is not None and Path(live_path) == path:
+            rig.save_json(
+                relative.rsplit("/", 1)[0],
+                "audio-measurements",
+                dict(receipt, arms=arms),
+                run=runs.get(relative),
+            )
+    if not records:
+        return
+    pi4 = [r for r in records if r["board"] == "pi4"]
+    if not pi4:
+        last = max(records, key=lambda r: (r["date"], r["path"]))
+        rig.verdict(
+            "12.2",
+            "NOT YET",
+            "Pi 4 shield capture required for 4.0; " + last["what"],
+            last["path"],
+            judged_from=[last["path"]],
+            capture_ids=[last["capture"]],
+        )
+        return
+    measured = [r for r in pi4 if r["verdict"] != "NOT YET"]
+    latest = max(measured or pi4, key=lambda r: (r["date"], r["path"]))
+    candidates = [
+        r
+        for r in measured
+        if r["commit"] == latest["commit"]
+        and r["hardware"] == latest["hardware"]
+        and r["verdict"] == "FAILED"
+    ]
+    chosen = max(candidates, key=lambda r: (r["date"], r["path"])) if candidates else latest
+    rig.verdict(
+        "12.2",
+        chosen["verdict"],
+        chosen["what"],
+        chosen["path"],
+        judged_from=[chosen["path"]],
+        capture_ids=[chosen["capture"]],
+    )

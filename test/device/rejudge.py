@@ -140,6 +140,11 @@ def soak_group(rig):
     sections.rejudge_soak(rig)
 
 
+def sliced_link_group(rig):
+    import sliced_link
+    sliced_link.judgment(rig)
+
+
 def transients_group(rig):
     import section12
     section12.judgment(rig)
@@ -161,6 +166,7 @@ GROUPS = [
      lambda rig: section8_timing.judgments(rig, "8.3")),
     (("8.5",), tuple(section8_timing.manifest("8.5", board) for board in section8_timing.BOARDS),
      lambda rig: section8_timing.judgments(rig, "8.5")),
+    (("12.2",), ("12/sliced-link/*/final.json",), sliced_link_group),
     (("12.3",), ("12/transients-16.json", "12/transients-300.json"), transients_group),
     (("17.4", "17.6", "17.7"), ("17/each-set-pi4.json", "17/each-set-cm3-proxy.json"), each_set_group),
     (("#1386", "#1387", "#1384"), ("L10/reloads.json", "L10/soak.json"), reloads_group),
