@@ -1294,6 +1294,190 @@ test("a lost load survives a lost check answer until it is reloaded or supersede
   end
 end)
 
+-- A delayed first answer and a lost first check are different: in the
+-- second case the receiver first learns about the missing file after the take.
+test("a checked take supersedes only the selected file the receiver accepted it over (#1702)", function()
+  local path = h.test_dir .. "/fixtures/factory_tool/audio/tone.wav"
+  for _, lost_check in ipairs({false, true}) do
+    for _, numbered in ipairs({false, true}) do
+      for _, case in ipairs({
+        {seconds = 0.49 / 48000, rate = 48000, reload = true},
+        {seconds = 0.5 / 48000, rate = 48000, reload = true},
+        {seconds = 0.51 / 48000, rate = 44100, reload = true},
+        {seconds = 0.51 / 48000, rate = 48000, reload = false},
+        {seconds = 1, loss = "take", reload = true},
+        {seconds = 1, loss = "sibling", reload = false},
+      }) do
+        local drop = false
+        local c, S, gate = gate_state(true, function(ctx)
+          local entry = engine.commands.checkCommands
+          local send = entry.func
+          entry.func = function(...)
+            if drop then drop = false; return end
+            return send(...)
+          end
+          ctx.engine_sample_rate = case.rate or 48000
+        end)
+        c.clock.run_for(4)
+        c.clear_engine_calls()
+        c.engine_answers_checks = false
+        c.lose_engine_call("loadBuffer")
+        load_buffer(4, path, 0.05)
+        drop = lost_check
+        c.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+        if case.loss == "take" then c.lose_engine_call("recordBufferAfterLoad") end
+        if case.loss == "sibling" then c.lose_engine_call("analyzeBuffer") end
+        if numbered then engine.analyzeBuffer(0) end
+        local name = numbered and "recordBufferRequest" or "recordBuffer"
+        if numbered then engine.recordBufferRequest(3, case.seconds, 1, 0, 0, 0, 0, 0, 0, 7)
+        else engine.recordBuffer(3, case.seconds, 1, 0, 0, 0, 0, 0, 0) end
+        if not numbered then engine.analyzeBuffer(0) end
+        local sent = named(c, "recordBufferAfterLoad")
+        if case.loss == "take" then
+          assert_equal(c.lost_engine_calls[#c.lost_engine_calls].name, "recordBufferAfterLoad", name .. " was lost")
+        else
+          assert_equal(#sent, 1, name .. " carried the earlier selection")
+          assert_equal(sent[1][10], numbered and 7 or 0, "same caller request")
+          assert_equal(sent[1][11], numbered and 1 or 0, "original recording namespace")
+          assert_equal(sent[1][12], 1, "the lost file count")
+        end
+        c.engine_answers_checks = true
+        c.clock.run_for(6)
+        engine.analyzeBuffer(0) -- carry the final acknowledgement even when no repair was due
+        c.clock.run_for(2)
+        local loaded = named(c, "loadBuffer")
+        assert_equal(#loaded, case.reload and 1 or 0, "only a rejected or lost take permits the file")
+        if case.reload then assert_equal(loaded[1][2], path); assert_equal(loaded[1][3], 0.05) end
+        assert_true(not c.engine_commands_area.pending_slots[3], "the receiver settled the slot")
+        assert_equal(c.engine_commands_area.answer % 131072, 0, "latest matching reply settled the buckets too")
+        assert_equal(gate.state().check, false, "idle when settled")
+      end
+    end
+  end
+end)
+
+test("an older positive slot answer waits for the queued take before acknowledging any repair (#1702)", function()
+  local c, S, gate = gate_state(true)
+  c.clock.run_for(4); c.clear_engine_calls()
+  local path = h.test_dir .. "/fixtures/factory_tool/audio/tone.wav"
+  c.engine_answers_checks = false
+  c.lose_engine_call("loadBuffer")
+  load_buffer(4, path)
+  c.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local first = last_check(c)
+  local old = c.engine_commands_area.answer
+  for _ = 1, S.constants.ENGINE_GATE.commands_per_window + 1 do engine.retrigger(0, 1) end
+  engine.recordBufferRequest(3, 0, 1, 0, 0, 0, 0, 0, 0, 7)
+  c.polls.fire("commandCheck", old)
+  c.polls.fire("commandCheck", old)
+  assert_equal(#named(c, "loadBuffer"), 0, "no replay across the waiting take")
+  c.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.2)
+  local after = last_check(c)
+  assert_true(after[1] ~= first[1] and after[2] ~= first[1], "the stale slot was never acknowledged")
+  c.polls.fire("commandCheck", old)
+  assert_equal(gate.state().outstanding, after[1], "repeat cannot settle the newer check")
+  c.polls.fire("commandCheck", c.engine_commands_area.answer)
+  assert_equal(#named(c, "loadBuffer"), 1, "the covered rejection releases the file")
+  c.engine_answers_checks = true; c.clock.run_for(3)
+  assert_equal(last_check(c)[2], after[1], "the covering response was acknowledged")
+end)
+
+test("a queued bound start that raises leaves its receiver-owned file decision and other slot live (#1702)", function()
+  local path = h.test_dir .. "/fixtures/factory_tool/audio/tone.wav"
+  for _, prior in ipairs({"none", "accepted", "rejected"}) do
+    local c, S, gate = gate_state(true)
+    c.clock.run_for(4); c.clear_engine_calls()
+    c.engine_answers_checks = false
+    c.lose_engine_call("loadBuffer"); load_buffer(4, path, 0.04)
+    c.lose_engine_call("loadBuffer"); load_buffer(5, path, 0.05)
+    c.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+    local stale = c.engine_commands_area.answer
+    for _ = 1, S.constants.ENGINE_GATE.commands_per_window + 1 do engine.retrigger(0, 1) end
+    if prior ~= "none" then
+      engine.recordBufferRequest(3, prior == "accepted" and 1 or 0, 1, 0, 0, 0, 0, 0, 0, 7)
+    end
+    engine.recordBufferRequest(3, 1, nil, 0, 0, 0, 0, 0, 0, 7)
+    c.clock.run_for(0.1)
+    h.claim_script_errors(c, 1, "strata: engine gate: queued recordBufferAfterLoad failed: ", "must be a number")
+    assert_equal(gate.waiting(), 0, "both recording submissions drained")
+    assert_equal(#named(c, "recordBufferAfterLoad"), prior == "none" and 0 or 1,
+      "only the valid predecessor reached the receiver")
+    c.polls.fire("commandCheck", stale)
+    c.engine_answers_checks = true
+    c.clock.run_for(7)
+    local recovered = {}
+    for _, args in ipairs(named(c, "loadBuffer")) do recovered[#recovered + 1] = args[3] end
+    assert_equal(#recovered, prior == "accepted" and 1 or 2, "exactly the files still owed")
+    assert_equal(recovered[#recovered], 0.05, "the other slot was repaired")
+    if prior ~= "accepted" then assert_equal(recovered[1], 0.04) end
+    assert_equal(gate.state().check, false, "a dequeued exception cannot keep the gate active")
+    assert_equal(c.engine_commands_area.answer % 131072, 0, "all local and remote evidence settled")
+  end
+end)
+
+test("checks switched off leave recording on the original command (#1702)", function()
+  local c, S, gate = gate_state(true)
+  c.clock.run_for(4); c.clear_engine_calls()
+  gate.settings.checks = false
+  load_buffer(4, h.test_dir .. "/fixtures/factory_tool/audio/tone.wav")
+  engine.recordBufferRequest(3, 1, 1, 0, 0, 0, 0, 0, 0, 7)
+  assert_equal(#named(c, "recordBufferRequest"), 1, "the disabled transport uses the player's request")
+  assert_equal(#named(c, "recordBufferAfterLoad"), 0)
+end)
+
+test("a bound start protects an accepted predecessor and yields to the next file or clear (#1702)", function()
+  local path = h.test_dir .. "/fixtures/factory_tool/audio/tone.wav"
+  for _, newer in ipairs({"none", "load", "lost load", "clear"}) do
+    local c, S, gate = gate_state(true)
+    c.clock.run_for(4); c.clear_engine_calls()
+    c.engine_answers_checks = false; c.lose_engine_call("loadBuffer")
+    load_buffer(4, path, 0.03)
+    engine.recordBufferRequest(3, 1, 1, 0, 0, 0, 0, 0, 0, 7)
+    engine.recordBufferRequest(3, 0, 1, 0, 0, 0, 0, 0, 0, 7)
+    if newer == "clear" then clear_buffer(4)
+    elseif newer ~= "none" then
+      if newer == "lost load" then c.lose_engine_call("loadBuffer") end
+      load_buffer(4, path, 0.08)
+    end
+    c.engine_answers_checks = true; c.clock.run_for(6)
+    local loads = named(c, "loadBuffer")
+    if newer == "load" or newer == "lost load" then
+      assert_true(#loads > 0, "newest file is available")
+      for _, args in ipairs(loads) do assert_equal(args[3], 0.08, "only the newer offset") end
+    else assert_equal(#loads, 0, "the accepted take or clear superseded the file") end
+    assert_equal(gate.state().check, false)
+  end
+end)
+
+test("a replaced bound recording entry is never used by the installed gate (#1702)", function()
+  local c = gate_state(true)
+  c.clock.run_for(4); c.clear_engine_calls()
+  load_buffer(4, h.test_dir .. "/fixtures/factory_tool/audio/tone.wav")
+  engine.commands.recordBufferAfterLoad = {fmt = "ifffififfiii", func = function() error("replacement called") end}
+  engine.recordBufferRequest(3, 1, 1, 0, 0, 0, 0, 0, 0, 7)
+  assert_equal(#named(c, "recordBufferRequest"), 1)
+end)
+
+test("older engines use the public record commands and preserve a newer take on ambiguity (#1702)", function()
+  for _, capability in ipairs({"absent", "wrong format", "missing format"}) do
+    local c, S = gate_state(true, function()
+      if capability == "absent" then engine.commands.recordBufferAfterLoad = nil
+      elseif engine.commands.recordBufferAfterLoad then
+        engine.commands.recordBufferAfterLoad.fmt = capability == "wrong format" and "i" or nil
+      end
+    end)
+    c.clock.run_for(4); c.clear_engine_calls()
+    local path = h.test_dir .. "/fixtures/factory_tool/audio/tone.wav"
+    c.engine_answers_checks = false; c.lose_engine_call("loadBuffer")
+    load_buffer(4, path)
+    engine.recordBufferRequest(3, 1, 1, 0, 0, 0, 0, 0, 0, 7)
+    c.engine_answers_checks = true; c.clock.run_for(4)
+    assert_equal(#named(c, "recordBufferRequest"), 1, "the original public command was used")
+    assert_equal(#named(c, "recordBufferAfterLoad"), 0)
+    assert_equal(#named(c, "loadBuffer"), 0, "a possible newer recording is protected")
+  end
+end)
+
 test("a final check with a pending start follows its judgment without another player command (#1550)", function()
   for _, lost in ipairs({true, false}) do
     local context, S, gate = gate_state(true)

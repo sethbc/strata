@@ -26,8 +26,9 @@
 -- console, settles each save of the span as failed
 -- (S.lib.buffers.save_lost) and each recording the engine has not reported as lost
 -- (S.lib.record.recording_lost; a late report of it revives it, #1414),
--- and retries a clear, stop or missing load while it is the latest change
--- submitted for that slot. Analysis and saves leave the change current. See
+-- and retries a current clear, stop or missing file. A recording following
+-- an unconfirmed load carries its number, so receiver acceptance decides
+-- whether the file still needs repair. Analysis and saves leave it current. See
 -- docs/notes/lua/engine-gate.md (Repairs).
 
 return function(S)
@@ -123,6 +124,9 @@ return function(S)
   local changes_slot = {loadBuffer = true, clearBuffer = true, stopRecord = true,
     recordBuffer = true, recordBufferRequest = true}
   local last_slot_change = {}
+  local selected_load = {} -- latest managed file per slot; pending until a covering answer
+  local bound_record = "recordBufferAfterLoad"
+  changes_slot[bound_record] = true
   -- the global one-shots sent since the last check that covered them (names)
   local one_shot_span = {}
   local clocks = {flush = nil, check = nil}
@@ -171,6 +175,12 @@ return function(S)
       counts[item.bucket] = (counts[item.bucket] + 1) % GATE.count_modulus
       check.total = check.total + 1
       if item.inherited or item.name == "loadBuffer" then item.wired_at = check.total end
+      if item.name == bound_record then
+        local file = selected_load[item.slot]
+        if file and file.load_number % GATE.count_modulus == item.args[12] then
+          file.last_start_at = check.total
+        end
+      end
       if item.bucket == BUFFER_BUCKET then buffer_span[#buffer_span + 1] = item end
       if item.bucket == GLOBAL_BUCKET and one_shots[item.name] then one_shot_span[#one_shot_span + 1] = item.name end
       if M.settings.checks and check.due == nil and check.outstanding == nil then
@@ -189,6 +199,7 @@ return function(S)
       local item = queue[queue.first]
       queue[queue.first] = nil
       queue.first = queue.first + 1
+      if item.name == bound_record then item.queued = false end
       local ok, problem = xpcall(function() wire(item) end, debug.traceback)
       if item.wheel then
         wheel_queued[item.wheel] = nil
@@ -231,6 +242,7 @@ return function(S)
     else
       queue.last = queue.last + 1
       queue[queue.last] = item
+      if item.name == bound_record then item.queued = true end
       if not gate.warned and waiting() >= GATE.queue_warning then
         gate.warned = true
         print("strata: engine gate: " .. GATE.queue_warning .. " commands wait; the newest lands about "
@@ -239,7 +251,16 @@ return function(S)
       end
       ensure_flush_clock()
     end
-    if item.slot and changes_slot[item.name] then last_slot_change[item.slot] = item end
+    if item.slot and changes_slot[item.name] then
+      local prior = selected_load[item.slot]
+      last_slot_change[item.slot] = item
+      if item.name == "loadBuffer" and S.buffers[item.slot].loads_sent ~= (prior and prior.load_number or 0) then
+        item.load_number, item.pending = S.buffers[item.slot].loads_sent, true
+        selected_load[item.slot] = item
+      elseif item.name ~= bound_record and prior then
+        prior.pending = false
+      end
+    end
   end
 
   local function covered(voice, item)
@@ -330,6 +351,21 @@ return function(S)
       local original = entry.func
       local function wrapper(...)
         local first = ...
+        if M.settings.checks and (name == "recordBuffer" or name == "recordBufferRequest") then
+          local file = selected_load[buffer_slot(first)]
+          local capable = gate.wrapped[bound_record]
+          local numbered = name == "recordBufferRequest"
+          if file and file.pending and M.wraps(bound_record) and type(engine.commands) == "table"
+            and engine.commands[bound_record] == capable.entry
+            and capable.entry.fmt == "ifffififfiii"
+            and select("#", ...) == (numbered and 10 or 9) then
+            local slot, seconds, level, feedback, source, threshold, loop, delay, sent, request = ...
+            if not numbered then request = 0 end
+            engine.recordBufferAfterLoad(slot, seconds, level, feedback, source, threshold, loop, delay, sent,
+              request, numbered and 1 or 0, file.load_number % GATE.count_modulus)
+            return
+          end
+        end
         local item = {name = name, original = original, args = {...}, n = select("#", ...), bucket = bucket_of(name, first)}
         if not reuse_source_control(item) then submit(item) end
       end
@@ -523,7 +559,8 @@ return function(S)
       names[#names + 1] = command.name .. (slot and (" slot " .. slot) or "")
       if slot and command.name == "saveBufferRequest" then
         S.lib.buffers.save_lost(slot, command.args[5])
-      elseif slot and not ended[slot] and command.name == "recordBufferRequest"
+      elseif slot and not ended[slot] and (command.name == "recordBufferRequest"
+          or (command.name == bound_record and command.args[11] == 1))
         and command.args[10] == S.buffers[slot].records_sent then
         ended[slot] = true
         if takes[slot] and takes[slot] == S.lib.record.state(slot) then S.lib.record.recording_lost(slot) end
@@ -553,6 +590,17 @@ return function(S)
     local outstanding = check.outstanding
     if not outstanding or number ~= outstanding.number then return end
     check.outstanding = nil
+    -- A matching ack retires every slot bit. Wait for an answer covering
+    -- the newer start before consuming any part of this older receipt.
+    for slot = 1, NUM_BUFFERS do
+      local file, last = selected_load[slot], last_slot_change[slot]
+      if bit(slots, slot) and file and file.pending and last.name == bound_record
+        and (last.queued or (file.last_start_at or 0) > outstanding.total) then
+        check.due = util.time() + GATE.check_seconds
+        ensure_check_clock()
+        return
+      end
+    end
     for voice = 1, NUM_VOICES do
       if bit(differ, voice) then
         inherited[voice] = {}
@@ -588,16 +636,23 @@ return function(S)
     if left then print("strata: engine check: more buckets differ; the rest at the next check") end
     for index = outstanding.span_end, 1, -1 do table.remove(buffer_span, index) end
     for index = outstanding.one_shot_end, 1, -1 do table.remove(one_shot_span, index) end
-    -- a slot whose loads the engine took from Lua: loaded again when its
-    -- last change is a load sent before the check (a load sent
-    -- since is the slot's newest and on its way: nothing to do)
     for slot = 1, NUM_BUFFERS do
-      local last = last_slot_change[slot]
-      if bit(slots, slot) and last and last.name == "loadBuffer" and last.wired_at
-        and last.wired_at <= outstanding.total and S.buffers[slot].path
-        and S.buffers[slot].loads_sent % GATE.count_modulus == outstanding.loads[slot] then
-        print("strata: engine check: buffer " .. slot .. "'s last load never arrived; loading it again")
-        load_buffer(slot, S.buffers[slot].path, S.buffers[slot].start)
+      local file, last = selected_load[slot], last_slot_change[slot]
+      if file and file.pending and file.wired_at and file.wired_at <= outstanding.total
+        and file.load_number % GATE.count_modulus == outstanding.loads[slot] then
+        file.pending = false
+        if bit(slots, slot) then
+          local path, start
+          if last == file then
+            path, start = S.buffers[slot].path, S.buffers[slot].start
+          elseif last.name == bound_record and last.args[12] == outstanding.loads[slot] then
+            path, start = file.args[2], file.args[3]
+          end
+          if path then
+            print("strata: engine check: buffer " .. slot .. "'s last load never arrived; loading it again")
+            load_buffer(slot, path, start)
+          end
+        end
       end
     end
     check.ack = {number = number, mask = ack}
@@ -613,7 +668,7 @@ return function(S)
   -- engine, and a reload's next engine must not get this one's commands
   local function stop()
     queue = {first = 1, last = 0}
-    last_slot_change = {}
+    last_slot_change, selected_load = {}, {}
     wheel_queued, wheel_window = {}, {}
     check.outstanding, check.due = nil, nil
     for key, handle in pairs(clocks) do

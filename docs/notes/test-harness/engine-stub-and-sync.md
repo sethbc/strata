@@ -8,6 +8,9 @@ The sync check allows the retained external four-argument `saveBuffer` command. 
 
 ## Engine stub
 
+The command-check receiver models recording acceptance at `context.engine_sample_rate` (48,000 Hz by default) after OSC float32 conversion. A compatible bound start carries its managed file count in the same command. Its accepted-load observation lives through the next check, matching the engine’s one-shot comparison (#1702).
+
+
 For save results, `context.save_result(value, lose_poll, bytes_written)` writes through the simulated engine's own handle to the current session receipt. Tests may drop the notification or shorten the write. `context.polls.fire("bufferSaveResult", value)` delivers a raw poll without publishing a receipt, including one held across reload. `NORNS_DIR=<norns> lua test/run.lua --dir test/fixtures/save-result-registry` drives the pinned norns registry through old and new production save handlers.
 
 The files engine check compares all 256 receipt bytes after request 1 succeeds on SC slot 0 and fails on slot 7 with `test/fixtures/save-receipt-slots.hex` (four cells per line, one line per slot). The Lua buffer test supplies the same bytes through `context.write_save_receipt_cells(bytes)` and drives the production poll handler and timer.
