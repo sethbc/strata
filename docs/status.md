@@ -1,6 +1,6 @@
 # Strata development status
 
-Last updated 2026-12-03 for landing 18 of 4.0's final review (virtual devices, clock and preset checks). This file is the hand-off between machines and sessions: what is open, and the limits to plan around. Keep it to that, and update it at the end of each piece of work: a pull request that closes an open item removes its line, and a release updates the first section.
+Last updated 2026-12-03 for landing 19 of 4.0's final review (voice pacing, buffer repair and device evidence). This file is the hand-off between machines and sessions: what is open, and the limits to plan around. Keep it to that, and update it at the end of each piece of work: a pull request that closes an open item removes its line, and a release updates the first section.
 
 ## Where things are
 
