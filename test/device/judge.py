@@ -2904,10 +2904,14 @@ def missing(out, keys):
     return [key for key in keys if out.get(key) in (None, {}, [])]
 
 
-def judge_live(live, label, problems, short, shimmer):
+def judge_live(live, label, problems, short, shimmer, capture, side):
     """Require a command-timed take before interpreting the entry or the live windows."""
+    import live_return
     import sections
     import wavmeasure
+    for mode, reading in [("normal", live), *live_return.controls_of(live).items()]:
+        if reading.get("read_error"):
+            short.append("%s: %s take unread (%s)" % (label, mode, reading["read_error"]))
     pair = live.get("clock_pair_s") or []
     closing = live.get("closing_pair_s") or []
     error = live.get("clock_error_s")
@@ -2925,7 +2929,7 @@ def judge_live(live, label, problems, short, shimmer):
         problems.append(label + ": the new sound was heard in the frozen tail")
     if released is not None and released <= SAME_BAND_DB:
         problems.append(label + ": the new sound measure is blind: released, its band did not rise")
-    scan = live.get("b_scan") or {}
+    scan = live_return.record(live.get("b_scan"))
     if any(scan.get(k) is None for k in ("frozen_peak_rise_db", "live_floor_rise_db", "back_s")):
         short.append(label + ": B's band was not read continuously across the closed and released intervals")
     if scan.get("frozen_peak_rise_db") is not None and scan["frozen_peak_rise_db"] > SAME_BAND_DB:
@@ -2942,7 +2946,7 @@ def judge_live(live, label, problems, short, shimmer):
         short.append(label + ": the frozen-to-live distance was not read")
     elif live["frozen_distance_db"] <= LIVE_CLOSE_DB:
         problems.append(label + ": the live measure is blind: the frozen tail read as the live reverb")
-    gap = scan.get("after_deadline_missing") or {}
+    gap = live_return.record(scan.get("after_deadline_missing"))
     if (gap.get("start_s", 0) > release + error + LIVE_BACK_S and gap.get("end_s", 0) > gap["start_s"]
             and gap.get("rise_db") is not None and gap["rise_db"] <= SAME_BAND_DB):
         problems.append(label + ": B fell back to its pre-B level after the return deadline")
@@ -2950,13 +2954,14 @@ def judge_live(live, label, problems, short, shimmer):
         problems.append(label + ": B did not return within %g s of release" % LIVE_BACK_S)
     elif entered is not None and entered - release + error > LIVE_BACK_S:
         short.append(label + ": clock uncertainty crosses the B return deadline")
+    live_return.judge_return(live, label, problems, short, shimmer, capture, side)
+
+
+def judge_held_trial(trial, shimmer, problems, parts, short, capture, side):
     import live_return
-    live_return.judge_return(live, label, problems, short, shimmer)
-
-
-def judge_held_trial(trial, shimmer, problems, parts, short):
     label = "shimmer %s" % shimmer
     hold, control, live = (trial.get(k) or {} for k in ("hold", "control", "live"))
+    live = live_return.actual_take(live, capture, side)
     seconds = hold.get("seconds")
     if seconds is None or seconds < HOLD_SECONDS:
         short.append("%s: held minute unmeasured or shorter than %g s" % (label, HOLD_SECONDS))
@@ -3006,7 +3011,7 @@ def judge_held_trial(trial, shimmer, problems, parts, short):
         if not normal or not normal / TAIL_RATIO <= released <= normal * TAIL_RATIO:
             problems.append(label + ": released with nothing playing, not a normal tail")
     if live:
-        judge_live(live, label, problems, short, shimmer)
+        judge_live(live, label, problems, short, shimmer, capture, side)
         if live.get("back_s") is not None:
             parts.append("%s: nominal return to the live reverb %.2f s" % (label, live["back_s"]))
     else:
@@ -3021,7 +3026,7 @@ def stereo_reverb(out, judge_channel):
     right = out.get("right_channel")
     if not right:
         return (FAILED if status == FAILED else NOT_YET), label + ": " + detail + "; right: acoustic output unread"
-    shared = {k: out[k] for k in ("stage_clocks", "held", "faults", "small_reference_state", "matched_fdn", "fdn_capture") if k in out}
+    shared = {k: out[k] for k in ("stage_clocks", "held", "faults", "small_reference_state", "matched_fdn", "fdn_capture", "live_captures", "acquisition_errors") if k in out}
     other_status, other_detail = judge_channel(dict(right, fdn_side=1, **shared))
     states = (status, other_status)
     overall = FAILED if FAILED in states else NOT_YET if NOT_YET in states else PASSED
@@ -3042,6 +3047,7 @@ def held_channel_verdict(out):
     a new sound playing, its bands within LIVE_CLOSE_DB of that sound's
     live reverb by LIVE_BACK_S (the frozen tail beyond it, the proof);
     each at shimmer 0 and 1."""
+    import live_return
     shimmers = out.get("shimmers") or {}
     problems, parts, short = [], [], []
     proof = out.get("click_proof") or {}
@@ -3056,9 +3062,11 @@ def held_channel_verdict(out):
     for key in ("0", "1"):
         label = "shimmer " + key
         if shimmers.get(key):
-            judge_held_trial(shimmers[key], int(key), problems, parts, short)
+            judge_held_trial(shimmers[key], int(key), problems, parts, short,
+                             live_return.record(out.get("live_captures")).get(key), out.get("fdn_side", 0))
         else:
             short.append(label + ": trial unread")
+    short.extend(out.get("acquisition_errors") or [])
     if unfiled(out.get("faults")):
         problems.append("unfiled console faults")
     what = "; ".join(parts) + "; " + faults_text(out.get("faults"), console_gaps(out))
@@ -3175,10 +3183,14 @@ def moved_channel_verdict(out):
     elif all(placed["shimmer_control"]):
         short.append("unfrozen shimmer unread")
     live = (out.get("new_sound") or {}).get("take") or {}
-    judge_live(live, "new sound", problems, short, 0)
+    import live_return
+    capture, side = live_return.record(out.get("live_captures")).get("new_sound"), out.get("fdn_side", 0)
+    live = live_return.actual_take(live, capture, side)
+    judge_live(live, "new sound", problems, short, 0, capture, side)
     if live.get("frozen_rise_db") is not None and live.get("live_rise_db") is not None:
         parts.append("a new sound's band frozen %+.2f dB (released: %+.2f dB)" %
                      (live["frozen_rise_db"], live["live_rise_db"]))
+    short.extend(out.get("acquisition_errors") or [])
     if unfiled(out.get("faults")):
         problems.append("unfiled console faults")
     what = "; ".join(parts) + "; " + faults_text(out.get("faults"), console_gaps(out))
