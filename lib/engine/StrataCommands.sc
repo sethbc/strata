@@ -118,8 +118,10 @@
     // is not Lua's takes Lua's: every load Lua counted reached the socket
     // before the check, so from here on both count the same loads (Lua
     // loads that slot again when its last command was a load). Answered on
-    // commandCheck: number * 2^(numVoices + 2 + numBuffers) + slots *
-    // 2^(numVoices + 2) + buckets, one float32 (at most 2^24)
+    // commandCheck magnitude: number * 2^(numVoices + 2 + numBuffers) + slots *
+    // 2^(numVoices + 2) + buckets, one float32 (at most 2^24). A negative
+    // answer requests another check for a pending start; a positive answer
+    // settles this check when no repair or newer command needs a follow-up.
     checkCommands { arg msg;
         var state = areaState[\commands], count = numVoices + 2, modulus = this.commandCountModulus;
         var number, ack, ackMask, luaRuns, diff, differ = 0, slots = 0, pending = false;
