@@ -64,6 +64,18 @@ var checkFloodReceipt = {
     check.(failure.notNil and: { failure.contains("missing receipt") },
         "memory: a lost allocation flood cannot be measured as zero free probes (#1355)");
 };
+// A plain tree reply for the same group can arrive while the flood is
+// outstanding. Without its first-child marker it cannot certify this floor.
+var checkUnmarkedCensus = {
+    var group = Group.tail(engine.processGroup), marker = server.nextNodeID, failure;
+    h.awaitSync;
+    try {
+        h.synthNames(group, "unmarked flood fixture", nil, { arg query; server.sendMsg(*query) }, marker);
+    } { arg error; failure = error.errorString };
+    h.freeCheckedGroup(group, "unmarked flood fixture cleanup");
+    check.(failure.notNil and: { failure.contains("unmarked flood fixture: no /g_queryTree.reply") },
+        "memory: a tree reply missing the flood's own marker cannot certify the workload (#1562)");
+};
 var reserveKB = 2 * 65;   // the two 64 KB DelayN probes around each flood
 var calibrationCount, probeKB, idleFreeKB, idleProbes;
 
@@ -560,11 +572,22 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
             slots.copyToEnd(1).collect({ arg record; record[\cutting] }).reject(_.isNil)
         }).flatten
     };
-    var probeHeadroom = { arg label, scenario = "worst case", count, report, cutBound;
+    // Freeze the identities while the last switch is held. Each voice must
+    // contribute exactly one grain synth in each role, even if its fading
+    // synth ends as soon as the measurement is over.
+    var bufferRoles = {
+        var singleID = { arg nodes; if (nodes.size == 1) { nodes.asArray.first.nodeID } };
+        target.numVoices.collect({ arg voice;
+            [target.synths[target.grainKey(voice)] !? (_.nodeID),
+                singleID.(target.fadingSynths[voice]), singleID.(target.cuttingSynths[voice])]
+        })
+    };
+    var probeHeadroom = { arg label, scenario = "worst case", count, report, cutBound, allBuffer = false;
         var cutting = target.numVoices.collect({ arg voice; target.cuttingSynths[voice].asArray.collect(_.nodeID) }).flatten
             ++ noteCutting.value.collect(_.nodeID);
         var holds = cutting.collect({ server.nextNodeID }), resumedAt, wasHeld = voicesHeld;
         var probes, flood, infos = IdentitySet.new, watcher, present, values, freeKB, fits, smallProbes;
+        var roles = if (allBuffer) { bufferRoles.value }, workloadOK = true;
         count = count ? probeCount;
         scenario = scenario ? "worst case";
         cutBound = cutBound ? target.numVoices;
@@ -581,7 +604,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
                 Synth(\strataCheckMemProbe, [\out, probeBus.index + index], target.processGroup, \addToTail)
             });
         });
-        flood = floodStart.value;
+        flood = floodStart.(if (allBuffer) { target.context.xg });
         // which cutting synths still exist, asked once the flood is in and
         // at least two fades after the groups ran again, so a cut synth the
         // holds missed (or one the engine freed early) is gone by then:
@@ -594,14 +617,17 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         freeKB = (count * 256) + (smallProbes * probeKB) + reserveKB;
         watcher.free;
         present = cutting.count({ arg id; infos.includes(id) });
-        if (scenario.contains("all-buffer") and: { scenario.contains("pool").not }) {
-            // the 7 cutting (held in their fade) and the 14 live and fading
-            var running = h.synthNames(target.processGroup).count({ arg name; name == \strataGrainBuf });
-            check.((present == target.numVoices) and: { running >= (target.numVoices * 2) },
-                "memory: the all-buffer case holds 21 strataGrainBuf (% cutting, % still running after the cuts)".format(present, running));
+        if (allBuffer) {
+            var grains = flood[2].select({ arg def; def == \strataGrainBuf }).keys;
+            var expected = roles.flatten.reject(_.isNil).as(Set);
+            workloadOK = (expected.size == (3 * target.numVoices)) and: { grains == expected };
+            check.(workloadOK, "memory: % % holds 21 strataGrainBuf at the flood, one live, fading and cutting per voice%"
+                .format(target.tier, scenario, if (workloadOK) { "" } {
+                    " (IDs by voice [live, fading, cutting] %, server grains %)".format(roles, grains.asArray.sort)
+                }));
         };
         values = h.readBus(probeBus).keep(count);
-        fits = (values.size == count) and: { values.every({ arg value; value > 0.5 }) };
+        fits = workloadOK and: { values.size == count } and: { values.every({ arg value; value > 0.5 }) };
         figures.add(freeKB.round(1));
         modulationRunning.add([target.tier, label, modulationNodes.value]);
         check.(wasHeld and: { cutting.size > 0 } and: { present == cutting.size },
@@ -689,7 +715,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
             target.numVoices.do({ arg voice; command.(\setGrainSource, voice, slotOf.(voice, step + 1)) });
         });
         engage.value(command);
-        probeHeadroom.("seven voices at grain size 0.5, each switched between three slots 0.2 s apart", "all-buffer worst case");
+        probeHeadroom.("seven voices at grain size 0.5, each switched between three slots 0.2 s apart", "all-buffer worst case", allBuffer: true);
         h.stopAllVoices(target);
         // the same two worst cases with one recording running
         command.(\clearBuffer, recordSlot); h.awaitSync;
@@ -724,7 +750,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
             target.numVoices.do({ arg voice; command.(\setGrainSource, voice, slotOf.(voice, step + 1)) });
         });
         engage.value(command);
-        probeHeadroom.("seven voices at grain size 0.5, each switched between three slots 0.2 s apart, one recording", "all-buffer worst case with a recording");
+        probeHeadroom.("seven voices at grain size 0.5, each switched between three slots 0.2 s apart, one recording", "all-buffer worst case with a recording", allBuffer: true);
         stopRecording.value;
         h.stopAllVoices(target);
         command.(\clearBuffer, recordSlot); h.awaitSync;
@@ -985,6 +1011,7 @@ h.awaitSync;
 
 h.writeTestFile(rateFilePath, server.sampleRate.round.asInteger, server.sampleRate.round.asInteger, [0.3, 0.3]);
 checkFloodReceipt.value;
+checkUnmarkedCensus.value;
 #probeKB, calibrationCount = pool[\calibrate].value;
 checkMissingMeasuredNode.value;
 idleProbes = floodFit.value;

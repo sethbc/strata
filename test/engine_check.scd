@@ -454,20 +454,22 @@ var setupSync = { arg stage;
 };
 
 // Depth-first list of synth def names under a node, from /g_queryTree.
-var synthNames = { arg group, teardownStage, visit;
+var synthNames = { arg group, teardownStage, visit, send, firstChild;
     var condition = Condition(false), reply, list = List.new, index = 2, parse;
+    var template = [0, group.nodeID], query = ['/g_queryTree', group.nodeID, 0];
     if (teardownStage.notNil) {
-        reply = teardownReply.(teardownStage, '/g_queryTree.reply', [0, group.nodeID],
-            { server.sendMsg('/g_queryTree', group.nodeID, 0) });
+        if (firstChild.notNil) { template = template ++ [nil, firstChild] };
+        reply = teardownReply.(teardownStage, '/g_queryTree.reply', template,
+            { if (send.isNil) { server.sendMsg(*query) } { send.value(query) } });
     } {
         OSCFunc({ arg msg; reply = msg; condition.test = true; condition.signal },
-            '/g_queryTree.reply', server.addr, argTemplate: [0, group.nodeID]).oneShot;
-        server.sendMsg('/g_queryTree', group.nodeID, 0);
+            '/g_queryTree.reply', server.addr, argTemplate: template).oneShot;
+        server.sendMsg(*query);
         if (awaitReply.(condition).not) { reply = [nil, 0, 0, 0] };  // parses as an empty tree
     };
     parse = {
         var numChildren = reply[index + 1];
-        visit.value(reply[index]);
+        visit.value(reply[index], if (numChildren == -1) { reply[index + 2].asSymbol });
         index = index + 2;
         if (numChildren == -1) {
             list.add(reply[index].asSymbol);
@@ -1531,7 +1533,7 @@ runChecks = {
             // kept with its length set, or canceled; or a FAIL line naming
             // the area (#718); then a sync
             awaitTake: { arg self, slot, target, timeout = 5; awaitTake.(slot, target, timeout, running) },
-            synthNames: { arg self, group, stage, visit; synthNames.(group, stage, visit) },
+            synthNames: { arg self, group, stage, visit, send, firstChild; synthNames.(group, stage, visit, send, firstChild) },
             synthTree: { arg self, group; synthNodes.(group) },
             voiceSynths: { arg self, voice; voiceTrio.(voice) },
             // the voice's live extra note synths (3.5: the notes area's noteSynths)

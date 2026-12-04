@@ -15,14 +15,15 @@ var requireNodes = { arg group, expected, stage;
 };
 
 // Send the flood of small probes now (in processGroup, at the tail), with
-// expected allocation failures quiet. Returns their bus and group; read
+// expected allocation failures quiet. Returns the bus, group and optional
+// census (node ID -> def in the requested group at allocation). Read
 // the count with floodResult once the server has answered.
 // (A DelayN, and a GrainBuf or Pluck of a synth just started, takes its
 // memory when it first runs, in the next block, where a graph takes its
 // own at /s_new: so the flood waits a sync and 10 ms, past that block, for
 // everything sent before it, the reserve included)
-var floodStart = {
-    var bus = Bus.control(server, floodCount + 1), group, reserve;
+var floodStart = { arg censusGroup;
+    var bus = Bus.control(server, floodCount + 1), group, reserve, messages, census;
     var ids = floodCount.collect({ server.nextNodeID });
     h.syncCommands("a flood's group, zeroed bus and reserve", {
         group = Group.tail(parent.value);
@@ -35,10 +36,21 @@ var floodStart = {
     // Fill and release the reserve in one audio block. The last channel
     // is a receipt for this exact packet, even if its /n_go burst loses
     // the next /synced. Only the graph allocations may fail quietly.
-    server.sendBundle(nil, *([['/error', -1]] ++ ids.collect({ arg id, index;
+    messages = [['/error', -1]] ++ ids.collect({ arg id, index;
         ['/s_new', \strataCheckPoolProbe, id, 1, group.nodeID, \out, bus.index + index]
-    }) ++ [['/error', -2]] ++ reserve.collect(_.freeMsg) ++ [['/c_set', bus.index + floodCount, -1]]));
-    [bus, group]
+    }) ++ [['/error', -2]] ++ reserve.collect(_.freeMsg) ++ [['/c_set', bus.index + floodCount, -1]];
+    if (censusGroup.isNil) { server.sendBundle(nil, *messages) } {
+        // Only this bundle puts its reserve at the head of the census group.
+        // A late or unrelated tree reply for the same group cannot match.
+        census = IdentityDictionary.new;
+        try {
+            h.synthNames(censusGroup, "workload at the allocation flood",
+                { arg id, def; if (def.notNil) { census[id] = def } },
+                { arg query; server.sendBundle(nil, ['/g_head', censusGroup.nodeID, reserve.first.nodeID], query, *messages) },
+                reserve.first.nodeID);
+        } { arg error; h.check(false, error.errorString) }; // finish the flood and free it even without a tree
+    };
+    [bus, group, census]
 };
 var floodResult = { arg flood;
     var values;
