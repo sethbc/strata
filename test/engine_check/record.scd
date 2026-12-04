@@ -1590,6 +1590,33 @@ test.("record: a synced replace take keeps its slot playing until bufferFadeWait
                     "record: long file after queued overdub, late crossing %, frames %, sample %".format(late, other.bufferFrames[slot], sample));
                 source.free;
             });
+            {
+                var take, queued, crossed, source, sample;
+                h.commandTo(other, \clearBuffer, slot);
+                source = Synth(\strataCheckLevelSource, [\out, other.inputBus, \level, 0.5], other.inputSynth, \addBefore);
+                h.awaitSync;
+                ("kill -STOP " ++ otherMover[\pid]).systemCmd;
+                h.commandTo(other, \recordBuffer, slot, 0.12, 1, 0, 0, 0, 0, 0);
+                take = otherState[\takes][slot];
+                soon.({ other.takeEnding(slot) });
+                h.commandTo(other, \recordBuffer, slot, 0.7, 1, 1, 0, 0, 0, 0);
+                queued = take[\queued];
+                other.loadCheckFaultHook = {
+                    ("kill -CONT " ++ otherMover[\pid]).systemCmd;
+                    crossed = soon.({
+                        var next = otherState[\takes][slot];
+                        next.notNil and: { next[\number] == queued[\number] } and: { next[\started] }
+                    });
+                    Error("injected damaged long file after queued take started").throw;
+                };
+                h.commandTo(other, \loadBuffer, slot, longPath, 0);
+                soon.({ other.areaState[\buffers][\checks][slot].isEmpty and: { otherQuiet.value } });
+                sample = h.bufferSample(other.buffersL[slot], 28000);
+                check.(crossed and: { ((other.recordStatePoll.value.round.asInteger div: other.numBuffers) % 4) == 2 }
+                    and: { (sample - 0.5).abs < 0.001 },
+                    "record: delayed rejection keeps the previously queued overdub, started %, late sample %".format(crossed, sample));
+                other.loadCheckFaultHook = nil; source.free;
+            }.value;
             longRow.(16, "a replace take ending; a long good file, the take completing during the check", \ending,
                 ['length 0.05', 'ended 0', 'length 0.0', 'length 17.0'], longFrames,
                 {
