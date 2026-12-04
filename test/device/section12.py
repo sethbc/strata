@@ -40,13 +40,12 @@ def intervals(times, low, high, period=None):
     if not gaps:
         return None
     median = statistics.median(gaps)
-    period = period or median
     return dict(
         events=sum(low <= at < high for at in times),
         min_gap_s=min(gaps),
         max_gap_s=max(gaps),
         median_gap_s=median,
-        missed_periods=sum(max(0, round(gap / period) - 1) for gap in gaps),
+        missed_periods=sum(max(0, round(gap / period) - 1) for gap in gaps) if period is not None else None,
     )
 
 
@@ -95,6 +94,45 @@ def aligned_windows(data, marks, streams):
             if any(bisect_left(times, left) != bisect_right(times, right) for times in streams):
                 return False
     return True
+
+
+def drift_period(data, marks, updates):
+    """Median interval of the independently observed complete, uninterrupted control cycles."""
+    stimulus = data.get("drift_stimulus")
+    if not isinstance(stimulus, dict) or stimulus.get("shape") != "up":
+        return None
+    # The exponential rate knob reads 1.0000000000000002 at its 1 Hz setting.
+    settings = {"base": 0.05, "rate": 1, "depth": 50, "offset": 0, "tick_hz": 48}
+    if any(
+        not number(stimulus.get(key)) or not math.isclose(stimulus[key], value) for key, value in settings.items()
+    ):
+        return None
+    # A clipped control suppresses changed-value commands. The old sine
+    # reached the upper stop for half of every cycle, even with no analysis.
+    if any(not 0 < value < 0.1 for at, value in updates if at >= marks[0]):
+        return None
+    tail = [(at, value) for at, value in updates if at > marks[3]]
+    wraps = []
+    for i, ((before, old), (after, new)) in enumerate(zip(tail, tail[1:])):
+        if new <= old:
+            if not old > 0.05 > new:
+                return None
+            wraps.append(i)
+    if len(wraps) < 2:
+        return None
+
+    # Each wrap fell between two commands. Successive brackets must allow
+    # the configured 1 Hz revolution. Ignore partial cycles at either end.
+    cycle = 1 / stimulus["rate"]
+    for i, j in zip(wraps, wraps[1:]):
+        if not tail[j][0] - tail[i + 1][0] <= cycle <= tail[j + 1][0] - tail[i][0]:
+            return None
+    gaps = [tail[i + 1][0] - tail[i][0] for i in range(wraps[0], wraps[-1] + 1)]
+    # This ramp moves past the matrix send threshold every tick. A control
+    # missing every other command cannot redefine one period as two ticks.
+    if any(round(gap * stimulus["tick_hz"]) != 1 for gap in gaps):
+        return None
+    return statistics.median(gaps)
 
 
 def inspect_trial(data, duration):
@@ -186,12 +224,12 @@ def inspect_trial(data, duration):
     ):
         return incomplete("console, xrun or restoration observation missing")
     result = {"state": "failed" if failure else "measured", "reason": ", ".join(failure), "elapsed_s": elapsed}
-    # A 48 Hz matrix tick need not emit a distinct engine command. Measure
-    # the control's ordinary cadence from the matched no-analysis window.
+    # Either measured window may lose deliveries, including the reference.
+    result["update_period_s"] = drift_period(data, marks, updates)
     for name, (lo, hi) in (("reference", marks[2:]), ("analysis", marks[:2])):
         measure = {
             "hits": intervals(hits, lo, hi, HIT_PERIOD),
-            "updates": intervals(update_times, lo, hi, result.get("update_period_s")),
+            "updates": intervals(update_times, lo, hi, result["update_period_s"]),
         }
         if not all(measure.values()):
             return incomplete("clock events do not bracket " + name)
@@ -200,8 +238,11 @@ def inspect_trial(data, duration):
         if len({v for _, v in updates[left : right + 1]}) < 2:
             return incomplete("both clocks and changing LFO values required in " + name)
         result[name] = measure
-        if name == "reference":
-            result["update_period_s"] = measure["updates"]["median_gap_s"]
+    if result["update_period_s"] is None:
+        result["state"] = "failed" if failure else "incomplete"
+        result["reason"] = ", ".join(
+            failure + ["LFO missed periods unverified without a full unclipped reference cycle"]
+        )
     return result
 
 
@@ -220,16 +261,19 @@ def row(trials):
             )
             if r["state"] == "failed":
                 text += ", failed: " + r["reason"]
+            elif r["state"] == "incomplete":
+                text += ", " + r["reason"]
             for phase in ("analysis", "reference"):
                 for name in ("hits", "updates"):
                     stats = r[phase][name]
-                    text += ", %s %s gap %.1f–%.1f ms (%d estimated missed periods)" % (
+                    text += ", %s %s gap %.1f–%.1f ms" % (
                         phase,
                         name,
                         1000 * stats["min_gap_s"],
                         1000 * stats["max_gap_s"],
-                        stats["missed_periods"],
                     )
+                    if stats["missed_periods"] is not None:
+                        text += " (%d estimated missed periods)" % stats["missed_periods"]
         else:
             text = ("failed: " if r["state"] == "failed" else "unmeasured: ") + r["reason"]
             if "elapsed_s" in r:
@@ -258,8 +302,8 @@ for i,route in ipairs(S.matrix) do
   assert(i==17 or route.dest~='drift_amount','another routing writes master drift')
 end
 local values = {clock_tempo=180, v1_seq_gate=4, v1_seq_division=1, v1_seq_swing=50, v1_seq_length=16, v1_seq_direction=1,
-  v1_seq_misstep=0, v1_source=1, v1_mute=0, seq_chain=0, mutation_enabled=0, drift_amount=0.5,
-  strata_lfo1_shape=1, strata_lfo1_mode=1, strata_lfo1_rate=1, strata_lfo1_offset=0,
+  v1_seq_misstep=0, v1_source=1, v1_mute=0, seq_chain=0, mutation_enabled=0, drift_amount=0.05,
+  strata_lfo1_shape=4, strata_lfo1_mode=1, strata_lfo1_rate=1, strata_lfo1_offset=0,
   strata_lfo1_depth=50, strata_lfo1_depth_mod=1, strata_lfo1_rate_mod=1}
 for n=1,6 do values['strata_lfo'..n]=0 end
 for id in pairs(values) do k.params[id]=params:get(id) end
@@ -300,7 +344,8 @@ local function report()
   k.watch=nil
   print('rig-onset-reading '..rig.encode_json(k.reading))
 end
-local r={sent={}}
+local r={sent={},drift_stimulus={base=params:get('drift_amount'),shape=params:string('strata_lfo1_shape'),tick_hz=S.lib.lfos.LFO.step_hz,
+  rate=params:get('strata_lfo1_rate'),depth=params:get('strata_lfo1_depth'),offset=params:get('strata_lfo1_offset')}}
 local function mark()
   r.sent[#r.sent+1]=util.time()
   osc.send_crone('/rig/mark')
@@ -337,7 +382,7 @@ k.watch=clock.run(function()
   clock.sleep(r.ended-r.began)
   r.reference_xruns=_norns.audio_get_xrun_count()
   mark()
-  clock.sleep(0.5)
+  clock.sleep(3)
   report()
 end)
 """

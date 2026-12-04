@@ -5377,9 +5377,119 @@ class Section12(unittest.TestCase):
             sent=[105, 106, 106.25, 107.25],
             bridges=[[104.499, 10, 104.501], [107.999, 13.5, 108.001]],
             hits=times,
-            updates=[[10.010 + i / 48, (i % 37) / 37] for i in range(150)],
+            drift_stimulus={"base": 0.05, "shape": "up", "rate": 1, "depth": 50, "offset": 0, "tick_hz": 48},
+            updates=[[10.010 + i / 48, 0.025 + (i % 48) / 48 * 0.05] for i in range(300)],
             restored=True,
         )
+
+    @unittest.skipUnless(shutil.which("lua"), "the fixture stimulus needs Lua")
+    def test_1546_real_fixture_emits_drift_across_full_cycles_and_detects_one_lost_command(self):
+        import section12
+        import subprocess
+
+        program = (
+            """
+arg[0]='test/run.lua'
+package.path='test/?.lua;'..package.path
+local h=require('helpers')
+local c=h.load_strata()
+h.finish_startup(c)
+local rig=dofile('test/device/driver.lua')
+rig.stop_all()
+do
+"""
+            + section12.KEEP.replace("PATH", "_path.audio..'rig/stimulus.wav'")
+            + """
+end
+do
+"""
+            + section12.SETUP
+            + """
+end
+local S,slot=rig.state(),rig_onset.slot
+local function announce(seconds)
+  c.polls.fire('bufferState',c.polls.buffer_state_value(slot,S.buffers[slot].loads_sent,seconds))
+end
+if S.buffers[slot].awaiting_zero then announce(0) end
+announce(16)
+osc.send_crone=function() end
+_norns=_norns or {}
+_norns.audio_get_xrun_count=function() return 0 end
+do
+"""
+            + section12.MEASURE.replace("DEADLINE", "90")
+            + """
+end
+c.clear_engine_calls()
+local hz=rig.state().lib.lfos.LFO.step_hz
+local trace={}
+for i=1,6*hz do
+  if i==hz+4 then
+    assert(S.lib.slices.analyzing(slot))
+    local f=assert(io.open(S.lib.scenes.scene_data_dir..'buf'..slot..'.onsets','w'))
+    f:write(('strata-onsets 1\\nslot %d\\nframes 768000\\nrate 48000\\nonsets 4000\\nstrengths 0.6\\n'):format(slot))
+    f:close()
+    c.polls.fire('bufferOnsets',16+slot-1)
+  end
+  if i==4*hz then c.lose_engine_call('setMasterDrift') end
+  c.clock.run_for(1/hz)
+  for _,call in ipairs(c.engine_calls) do
+    if call.name=='setMasterDrift' then trace[#trace+1]={i/hz,call.args[1]} end
+  end
+  c.clear_engine_calls()
+end
+assert(rig_onset.reading.ended and #rig_onset.reading.sent==4 and rig_onset.reading.candidates==1)
+h.real_print(rig.encode_json({trace=trace,stimulus=rig_onset.reading.drift_stimulus,lost=#c.lost_engine_calls,hz=hz}))
+h.remove_tree(h.data_root)
+"""
+        )
+        run = subprocess.run(
+            ["lua", "-"],
+            cwd=os.path.join(HERE, "..", ".."),
+            input=program,
+            text=True,
+            capture_output=True,
+            timeout=30,
+            env=screens.lua_environment(),
+        )
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        data = json.loads(run.stdout)
+        times, values = zip(*data["trace"])
+        self.assertGreater(min(values), 0)
+        self.assertLess(max(values), 0.1)
+        self.assertLess(min(values), data["stimulus"]["base"])
+        self.assertGreater(max(values), data["stimulus"]["base"])
+        self.assertEqual(data["lost"], 1)
+        healthy = section12.intervals(times, 1.1, 3.1, 1 / data["hz"])
+        lost = section12.intervals(times, 3.1, 5.1, healthy["median_gap_s"])
+        calibrated = {"drift_stimulus": data["stimulus"]}
+        period = section12.drift_period(calibrated, [0, 0, 0, 0.1], [row for row in data["trace"] if row[0] < 3.5])
+        self.assertAlmostEqual(period, 1 / data["hz"])
+        self.assertIsNone(section12.drift_period(calibrated, [0, 0, 0, 2.1], data["trace"]))
+        self.assertEqual(healthy["missed_periods"], 0)
+        self.assertEqual(lost["missed_periods"], 1)
+        self.assertGreaterEqual(sum(a > data["stimulus"]["base"] > b for a, b in zip(values, values[1:])), 4)
+
+    def test_1546_clipped_or_unverified_calibration_keeps_the_time_but_cannot_estimate_lost_updates(self):
+        import section12
+
+        for mode in ("legacy", "clipped", "incomplete", "dropped"):
+            with self.subTest(mode=mode):
+                trial = self.capture()
+                if mode == "legacy":
+                    trial.pop("drift_stimulus", None)
+                elif mode == "clipped":
+                    trial["updates"] = [[t, min(0.1, v + 0.05)] for t, v in trial["updates"]]
+                elif mode == "incomplete":
+                    trial["updates"] = [row for row in trial["updates"] if row[0] < trial["marks"][3] + 0.3]
+                else:
+                    trial["updates"] = [row for row in trial["updates"] if not 13.7 < row[0] < 14]
+                result = section12.inspect_trial(trial, 16)
+                self.assertEqual(result["state"], "incomplete")
+                self.assertEqual(result["elapsed_s"], 1)
+                self.assertIsNone(result["analysis"]["updates"]["missed_periods"])
+                self.assertGreater(result["analysis"]["updates"]["max_gap_s"], 0)
+                self.assertEqual(result["analysis"]["hits"]["missed_periods"], 0)
 
     def test_chronological_capture_reports_ranges_and_separate_pi_durations(self):
         import section12
@@ -5464,14 +5574,32 @@ class Section12(unittest.TestCase):
                 f.write("1000.001 onset-console-end\n1002.001 onset-console-start\n")
             self.assertFalse(section12.console_present(paths))
 
-    def test_update_period_comes_from_the_reference_engine_commands(self):
+    def test_1546_a_thinned_reference_cannot_redefine_the_period_or_hide_an_analysis_loss(self):
+        import section12
+
+        run = self.capture()
+        run["updates"].pop(47)  # one missing arrival inside the analysis
+        ref_start, ref_end = run["marks"][2:]
+        run["updates"] = [
+            row
+            for i, row in enumerate(run["updates"])
+            if not (ref_start - 0.035 < row[0] < ref_end + 0.035 and i % 2)
+        ]
+        result = section12.inspect_trial(run, 16)
+        self.assertEqual(result["state"], "measured")
+        self.assertAlmostEqual(result["update_period_s"], 1 / 48)
+        self.assertEqual(result["analysis"]["updates"]["missed_periods"], 1)
+        self.assertGreater(result["reference"]["updates"]["missed_periods"], 20)
+
+    def test_1546_a_uniformly_thinned_calibration_cannot_attest_to_itself(self):
         import section12
 
         run = self.capture()
         run["updates"] = run["updates"][::2]
         result = section12.inspect_trial(run, 16)
-        self.assertEqual(result["analysis"]["updates"]["missed_periods"], 0)
-        self.assertAlmostEqual(result["update_period_s"], 1 / 24)
+        self.assertEqual(result["state"], "incomplete")
+        self.assertEqual(result["elapsed_s"], 1)
+        self.assertIsNone(result["analysis"]["updates"]["missed_periods"])
 
     def test_restoration_waits_for_empty_engine_slot_fresh_clear_and_sidecar_publication(self):
         from unittest.mock import Mock, patch
