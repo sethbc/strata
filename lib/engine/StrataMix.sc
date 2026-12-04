@@ -16,6 +16,9 @@
             start: { this.areaCall(\startVoiceMixes) },
             stop: { this.areaCall(\stopVoiceMixes) },
             free: { this.areaCall(\freeMixBuses) },
+            voiceHit: { arg voice, kind;
+                if (kind != \retrigger) { areaState[\mix][\played][voice] = true };
+            },
             effectKeys: numVoices.collect({ arg voice; this.voiceMixKey(voice) }),
             // The stage's own grain params: kept with the voice's other grain
             // controls (so a replaced stage restarts with them), then sent
@@ -25,7 +28,7 @@
                 filterFreq: { arg voice, value; this.setStageParam(voice, \filterFreq, value) },
                 filterRes: { arg voice, value; this.setStageParam(voice, \filterRes, value) },
                 filterMix: { arg voice, value; this.setStageParam(voice, \filterMix, value) },
-                dry: { arg voice, value; this.setStageParam(voice, \dry, value) },
+                dry: { arg voice, value; this.setStageDry(voice, value) },
                 delaySend: { arg voice, value; this.setStageParam(voice, \delaySend, value) },
                 reverbSend: { arg voice, value; this.setStageParam(voice, \reverbSend, value) }
             )
@@ -61,6 +64,16 @@
         ^true
     }
 
+    // Before a voice's first start or sounding extra note, set the dry
+    // baseline and target in one server command. Once played, including
+    // its release tail and every subsequent start, only move the target.
+    setStageDry { arg voice, value;
+        if (areaState[\mix][\played][voice]) { ^this.setStageParam(voice, \dry, value) };
+        grainControls[voice][\dry] = value;
+        this.setSynth(this.voiceMixKey(voice), \dry, value, \initialDry, value.clip(0, 1));
+        ^true
+    }
+
     // The lag (s) of every send, dry level and return level (and of a lifted
     // node's input fade, liftFade): 3.0's delay lagged its mix by as much
     fxMixLag { ^0.05 }
@@ -87,6 +100,7 @@
         state[\synthPaths] = Array.fill(numVoices, { Bus.audio(server, 2) });
         state[\otherPaths] = Array.fill(numVoices, { Bus.audio(server, 2) });
         state[\mixGroups] = Array.newClear(numVoices);
+        state[\played] = Array.fill(numVoices, false);
         state[\replacing] = Array.fill(numVoices, false);
         state[\stageControls] = Array.fill(numVoices, { arg voice;
             var controls = Dictionary[
@@ -154,7 +168,7 @@
             // one set of lagged controls on four channels: two filter banks
             var raw = this.voiceFilter(synthPath ++ otherPath, c[\filterType], c[\filterFreq], c[\filterRes], c[\filterMix]);
             var codes = raw.collect({ arg channel; CheckBadValues.ar(channel, 0, 0) });
-            var bad = codes.collect({ arg code; (code > 0.5) * (code < 2.5) }).sum > 0;
+            var bad = InRange.ar(codes, 1, 2).sum > 0;
             var filtered = guard.(raw);
             var modSig = this.crossmodAmp(c[\modBuses].collect({ arg bus; In.kr(bus, 1) }), c[\modAmpAmts]);
             var accent = this.voiceAccent(c[\t_trig], c[\velocity]);
@@ -199,6 +213,7 @@
         ^areaState[\mix][\stageControls][voice].asKeyValuePairs
             ++ this.controlPairs(\strataVoiceMix, voiceControls[voice])
             ++ this.controlPairs(\strataVoiceMix, grainControls[voice])
+            ++ [\initialDry, (grainControls[voice][\dry] ? 1).clip(0, 1)]
     }
 
     // Replace a stage whose filter went bad, in place (one server step, the
@@ -296,7 +311,13 @@
     // three (masterSum, StrataEffects.sc). (The stage writes the mirror and
     // the tap itself, before the dry level.)
     voiceOutput { arg sig, out, dry, delaySend, reverbSend;
-        Out.ar(out, sig * dry.clip(0, 1).lag(this.fxMixLag));
+        // An unmapped audio control takes its scalar /n_set value at the
+        // first sample of the block. Lag only the difference from that
+        // baseline: on a cold start the difference stays zero, even when
+        // the new source and its routing arrive together (#1729).
+        var initial = \initialDry.ar(1);
+        var dryGain = initial + (dry.clip(0, 1) - A2K.kr(initial)).lag(this.fxMixLag);
+        Out.ar(out, sig * dryGain);
         Out.ar(\delaySendOut.kr(this.mixBus(\delaySend).index), sig * delaySend.clip(0, 1).lag(this.fxMixLag));
         Out.ar(\reverbSendOut.kr(this.mixBus(\reverbSend).index), sig * reverbSend.clip(0, 1).lag(this.fxMixLag));
     }
