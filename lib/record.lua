@@ -68,7 +68,9 @@ return function(S)
     takes[slot] = nil
     -- Only settlement can keep the take for a delayed start. Explicit
     -- load/clear supersession forgets both the active and retired take.
-    settled_takes[slot] = (keep_settled and take and take.kind == "take" and (not take.ended or take.awaiting_length)) and take or nil
+    local needs_duration = take and (take.awaiting_length or S.buffers[slot].seconds == 0)
+    settled_takes[slot] = (keep_settled and take and take.kind == "take" and (not take.ended or needs_duration))
+      and take or nil
   end
 
   -- Run the slot's clock in `role`: the one it held ends first; `seconds`
@@ -554,6 +556,13 @@ return function(S)
     return takes[slot]
   end
 
+  -- A file request ends local recording immediately. If its load is rejected,
+  -- the engine can still publish this replacement's numbered terminal.
+  function M.replacement_before_load(slot)
+    local take = takes[slot] or settled_takes[slot]
+    if take and take.kind == "take" then return take end
+  end
+
   -- A write receipt can precede the state poll that revives a retained
   -- take. Remember only a matching failure, and expose the retained prior
   -- state so the same receipt can invalidate its scratch path (#1643).
@@ -608,6 +617,19 @@ return function(S)
     return true
   end
 
+  -- A rejected load can return a completed replacement. If its crossing
+  -- was missed, use the same predecessor and confirmation rules as ENDED.
+  function M.kept_length_after_load(slot, take, seconds)
+    take.ended = true
+    if not take.awaiting_length and not lacks_recorded_length(take, seconds) then
+      if seconds == 0 then settled_takes[slot] = take end
+      return true
+    end
+    take.awaiting_length = true
+    settled_takes[slot] = take
+    return seconds > 0 and M.accepts_finishing_length(slot, seconds)
+  end
+
   -- A recording slot's bufferState report (lib/buffers.lua calls it): a
   -- playable recording keeps its slot loaded once it has a length, and a
   -- dub into a slot with no file (an empty one) is take <n> from then on,
@@ -657,6 +679,9 @@ return function(S)
     local number = math.floor(rest / 4)
     local buffer = S.buffers[slot]
     if buffer and not takes[slot] then
+      if state_code == STATE_ENDED or state_code == STATE_CANCELED then
+        S.lib.buffers.displaced_take_terminal(slot, number, state_code == STATE_ENDED)
+      end
       recover_retained_take(slot, number, state_code)
     end
     local take = takes[slot]

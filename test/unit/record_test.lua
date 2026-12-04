@@ -1098,6 +1098,208 @@ test("a rejected explicit load restores a replacement already confirmed by the e
   end
 end)
 
+-- Use the public K3 path, the current load's periodic length encoding and
+-- the actual folder allocator. A rejection can arrive on either side of ENDED.
+for _, order in ipairs({"ended first", "rejected first", "length first", "stale length", "two rejections",
+    "two reverse rejections", "accepted file", "emptied", "canceled", "cleared", "new take"}) do
+  test("an ending replacement across a file request: " .. order .. " (#1712)", function()
+    local c = load_strata(); finish_startup(c)
+    local S, slot = local_value("S"), 1
+    local b = S.buffers[slot]
+    params:set("record_duration", 2); record_buffer(slot)
+    local number = b.records_sent
+    local function state(code) c.polls.fire("recordState", record_state_value(number, code, slot)) end
+    local function reject(load, emptied) c.polls.fire("bufferLoadFailed", (load * 2 + (emptied and 1 or 0)) * 8) end
+    state(1); record_buffer(slot)
+    load_buffer(slot, "/tmp/first.wav")
+    local first = b.loads_sent
+    if order == "two rejections" or order == "two reverse rejections" then load_buffer(slot, "/tmp/second.wav") end
+    if order == "length first" then slot_report(c, slot, 0.5) end
+    if order == "stale length" then c.polls.fire("bufferState", c.polls.buffer_state_value(slot, first-1, 1.75)) end
+    if order == "rejected first" then reject(first) end
+    if order == "canceled" then state(3) end
+    state(2)
+    c.polls.fire("takeWriteFailed", -number * 8)
+    if order == "accepted file" then
+      slot_report(c, slot, 0); slot_report(c, slot, 2)
+      state(2)
+      assert_equal(b.path, "/tmp/first.wav"); assert_true(not b.take_unsaved); assert_equal(b.seconds, 2)
+      return
+    end
+    if order == "two reverse rejections" then reject(first+1) end
+    if order ~= "rejected first" then reject(first, order == "emptied") end
+    if order == "two rejections" then reject(first+1) end
+    if order == "canceled" or order == "emptied" or order == "cleared" then
+      if order == "cleared" then clear_buffer(slot) end
+      state(2)
+      assert_true(S.lib.buffers.is_free(slot))
+      return
+    end
+    if order == "new take" then
+      record_buffer(slot); local successor = b.records_sent
+      state(2); assert_equal(S.lib.record.state(slot).number, successor); assert_true(b.recording)
+      return
+    end
+    local dir = c.audio_dir .. "ending-fill/"
+    util.make_dir(dir); assert(io.open(dir .. "one.wav", "wb")):close()
+    S.lib.files.note_chosen(dir .. "one.wav"); S.buffer_page.slot = slot
+    c.clear_engine_calls(); S.lib.files.fill_empty(); c.clock.run_for(0.1)
+    assert_equal(c.calls_named("loadBuffer")[1].args[1], 1, "the file goes to slot 2")
+    if order ~= "length first" then
+      assert_equal(S.lib.buffers.status(slot), "unsettled"); assert_true(not S.lib.samples.is_bound(slot))
+      slot_report(c, slot, 0.5)
+    end
+    assert_true(b.loaded and b.take_unsaved and S.lib.samples.is_bound(slot))
+    assert_equal(b.seconds, 0.5); assert_equal(b.take_number, number); assert_equal(b.path, nil)
+  end)
+end
+
+test("Fill skips a refused file's ending replacement even before its terminal (#1712)", function()
+  for _, action in ipairs({"waiting", "write failed", "canceled", "clear", "accepted file", "new take"}) do
+    local c = load_strata(); finish_startup(c)
+    local S, slot = local_value("S"), 1
+    local b = S.buffers[slot]
+    record_buffer(slot); late_report(c, slot, 1); record_buffer(slot)
+    local number = b.records_sent
+    local function original(code) c.polls.fire("recordState", record_state_value(number, code, slot)) end
+    load_buffer(slot, "/tmp/no.wav"); c.polls.fire("bufferLoadFailed", b.loads_sent * 16)
+    if action == "write failed" then c.polls.fire("takeWriteFailed", -number * 8) end
+    if action == "canceled" then original(3); original(2) end
+    if action == "clear" then clear_buffer(slot); original(2) end
+    if action == "accepted file" then
+      load_buffer(slot, "/tmp/real.wav"); slot_report(c, slot, 0); slot_report(c, slot, 2)
+      original(2); assert_equal(b.path, "/tmp/real.wav")
+    end
+    if action == "new take" then record_buffer(slot); original(2); assert_true(b.recording and b.records_sent ~= number) end
+    local dir = c.audio_dir .. "pending-terminal/"
+    util.make_dir(dir); assert(io.open(dir .. "one.wav", "wb")):close()
+    S.lib.files.note_chosen(dir .. "one.wav")
+    -- A loaded cursor uses its own folder. Read the new folder from an empty cursor.
+    S.buffer_page.slot = 2
+    c.clear_engine_calls(); S.lib.files.fill_empty(); c.clock.run_for(0.1)
+    local expected = (action == "canceled" or action == "clear") and 0 or 1
+    local calls = c.calls_named("loadBuffer")
+    assert_equal(#calls, 1, action); assert_equal(calls[1].args[1], expected, action)
+    if action == "waiting" or action == "write failed" then
+      original(2); slot_report(c, slot, 0.5)
+      assert_equal(b.take_number, number); assert_true(b.loaded and S.lib.samples.is_bound(slot))
+      assert_equal(b.take_unsaved, action == "write failed")
+    end
+  end
+end)
+
+test("a rejected file cannot give stale or legacy recording identities the slot (#1712)", function()
+  local c = load_strata(); finish_startup(c)
+  local S, slot = local_value("S"), 1
+  local b = S.buffers[slot]
+  record_buffer(slot); late_report(c, slot, 1); record_buffer(slot)
+  local number = b.records_sent
+  load_buffer(slot, "/tmp/bad.wav")
+  for _, phase in ipairs({0, 1, 2, 3}) do
+    c.polls.fire("recordState", record_state_value(number+1, phase, slot))
+    c.polls.fire("recordState", -record_state_value(number, phase, slot))
+  end
+  c.polls.fire("bufferLoadFailed", b.loads_sent * 16)
+  assert_true(not S.lib.buffers.is_free(slot)); assert_true(not b.recording and not b.loaded)
+  late_report(c, slot, 2)
+  assert_equal(S.lib.buffers.status(slot), "unsettled"); assert_true(not b.recording)
+end)
+
+test("rejection preserves an already bound take and its tempo when ENDED follows its length (#1712)", function()
+  local c = load_strata(); finish_startup(c)
+  local S, slot = local_value("S"), 1
+  local b = S.buffers[slot]
+  record_buffer(slot); late_report(c, slot, 1); record_buffer(slot)
+  slot_report(c, slot, 0.5)
+  assert_true(b.loaded and S.lib.samples.is_bound(slot)); assert_true(S.lib.samples.set(slot, "tempo", 111))
+  load_buffer(slot, "/tmp/refused.wav")
+  late_report(c, slot, 2)
+  c.polls.fire("bufferLoadFailed", b.loads_sent * 16)
+  assert_true(b.loaded and S.lib.samples.is_bound(slot))
+  assert_equal(b.path, scratch_take_path(slot)); assert_equal(S.lib.samples.tempo(slot), 111)
+end)
+
+test("a series of rejected files preserves the known duration and the sole RAM copy (#1712)", function()
+  for _, sequence in ipairs({{1,2,3,4,5,6}, {6,5,4,3,2,1}, {2,4,6,3,5,1}}) do
+    local c = load_strata(); finish_startup(c)
+    local S, slot = local_value("S"), 1
+    local b = S.buffers[slot]
+    record_buffer(slot); late_report(c, slot, 1); record_buffer(slot)
+    local first = b.loads_sent + 1
+    for index = 1, 6 do
+      load_buffer(slot, "/tmp/rejected-" .. index .. ".wav")
+      if index == 1 then slot_report(c, slot, 0.5) end
+    end
+    late_report(c, slot, 2); c.polls.fire("takeWriteFailed", -b.records_sent * 8)
+    for _, index in ipairs(sequence) do
+      local receipt = (first + index - 1) * 16
+      c.polls.fire("bufferLoadFailed", receipt); c.polls.fire("bufferLoadFailed", receipt)
+    end
+    assert_equal(b.seconds, 0.5); assert_equal(b.take_number, b.records_sent)
+    assert_true(b.loaded and b.take_unsaved and S.lib.samples.is_bound(slot))
+    assert_equal(b.path, nil)
+  end
+end)
+
+test("fragmented file rejections reserve uncertain audio until an explicit successor (#1712)", function()
+  local c = load_strata(); finish_startup(c)
+  local S, slot = local_value("S"), 1
+  local b = S.buffers[slot]
+  record_buffer(slot); late_report(c, slot, 1); record_buffer(slot)
+  local first, limit = b.loads_sent + 1, S.lib.buffers.BUFFER_SETTLE.tracked_loads
+  local count = 2 * (limit + 1)
+  for i = 1, count do load_buffer(slot, "/tmp/bad-" .. i .. ".wav") end
+  late_report(c, slot, 2); c.polls.fire("takeWriteFailed", -b.records_sent * 8)
+  for _, start in ipairs({1, 2}) do
+    for i = start, count, 2 do c.polls.fire("bufferLoadFailed", (first + i - 1) * 16) end
+  end
+  slot_report(c, slot, 0.5)
+  assert_equal(S.lib.buffers.status(slot), "unsettled"); assert_equal(b.path, nil)
+  assert_true(not S.lib.samples.is_bound(slot))
+  local dir = c.audio_dir .. "ambiguous/"
+  util.make_dir(dir); assert(io.open(dir .. "one.wav", "wb")):close()
+  S.lib.files.note_chosen(dir .. "one.wav"); S.buffer_page.slot = slot
+  c.clear_engine_calls(); S.lib.files.fill_empty(); c.clock.run_for(0.1)
+  assert_equal(c.calls_named("loadBuffer")[1].args[1], 1)
+  load_buffer(slot, "/tmp/accepted.wav"); slot_report(c, slot, 0); slot_report(c, slot, 2)
+  late_report(c, slot, 2); c.polls.fire("bufferLoadFailed", first * 16)
+  assert_true(b.loaded and S.lib.samples.is_bound(slot)); assert_equal(b.path, "/tmp/accepted.wav")
+  clear_buffer(slot); assert_true(S.lib.buffers.is_free(slot))
+end)
+
+test("a bound newer file survives a contiguous run of rejected loads over a recording (#1712)", function()
+  for _, outcome in ipairs({2, 3}) do
+    local c = load_strata(); finish_startup(c)
+    local S, slot = local_value("S"), 1
+    local b = S.buffers[slot]
+    record_buffer(slot); late_report(c, slot, 1); record_buffer(slot)
+    load_buffer(slot, "/tmp/accepted.wav")
+    slot_report(c, slot, 0); slot_report(c, slot, 2)
+    late_report(c, slot, outcome)
+    local first = b.loads_sent + 1
+    for i = 1, 6 do load_buffer(slot, "/tmp/no" .. i .. ".wav") end
+    for i = 1, 6 do c.polls.fire("bufferLoadFailed", (first + i - 1) * 16) end
+    assert_equal(b.path, "/tmp/accepted.wav"); assert_true(b.loaded and S.lib.samples.is_bound(slot))
+    assert_equal(b.seconds, 2); assert_true(not b.take_unsaved)
+  end
+end)
+
+test("a kept take that settled at zero survives multiple rejected files (#1712)", function()
+  local c = load_strata(); finish_startup(c)
+  local S, slot = local_value("S"), 1
+  local b = S.buffers[slot]
+  record_buffer(slot); late_report(c, slot, 1); record_buffer(slot)
+  late_report(c, slot, 2); c.polls.fire("takeWriteFailed", -b.records_sent * 8)
+  c.clock.run_for(S.lib.buffers.BUFFER_SETTLE.fallback_seconds + 0.2)
+  assert_equal(S.lib.buffers.status(slot), "unsettled")
+  local first = b.loads_sent + 1
+  for i = 1, 6 do load_buffer(slot, "/tmp/bad" .. i .. ".wav") end
+  for i = 1, 6 do c.polls.fire("bufferLoadFailed", (first + i - 1) * 16) end
+  slot_report(c, slot, 0.5)
+  assert_equal(b.path, nil); assert_equal(b.take_number, b.records_sent)
+  assert_true(b.loaded and b.take_unsaved and S.lib.samples.is_bound(slot))
+end)
+
 test("a waiting kept replacement yields only to its owner or an explicit successor (#1701)", function()
   for _, action in ipairs({"clear", "load", "record", "cancel", "formerly canceled"}) do
     local c = load_strata(); finish_startup(c)
@@ -1598,6 +1800,24 @@ test("a provisionally bound take keeps its settings when its duration needs conf
     slot_report(c, slot, prep and 2 or 3)
     assert_true(b.loaded and S.lib.samples.is_bound(slot)); assert_equal(b.take_number, number)
     assert_equal(S.lib.samples.tempo(slot), 111, "requalifying one take preserves its accepted edit")
+  end
+end)
+
+test("a failed file cannot qualify a speculative predecessor duration (#1712)", function()
+  for _, terminal_first in ipairs({true, false}) do
+    local c, S = take_in_the_gap()
+    local slot, b = 2, S.buffers[2]
+    record_buffer(slot); slot_report(c, slot, 3); c.clock.run_for(2.1); slot_report(c, slot, 3)
+    assert_true(b.loaded and S.lib.samples.set(slot, "tempo", 111))
+    load_buffer(slot, "/tmp/rejected.wav")
+    if terminal_first then late_report(c, slot, 2) end
+    c.polls.fire("bufferLoadFailed", b.loads_sent * 16 + 1)
+    if not terminal_first then late_report(c, slot, 2) end
+    assert_equal(S.lib.buffers.status(slot), "unsettled")
+    assert_equal(b.seconds, 0); assert_true(not S.lib.samples.is_bound(slot))
+    slot_report(c, slot, 2)
+    assert_equal(b.seconds, 2); assert_equal(b.path, scratch_take_path(slot))
+    assert_equal(S.lib.samples.tempo(slot), 111)
   end
 end)
 
