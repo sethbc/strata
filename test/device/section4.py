@@ -61,22 +61,28 @@ def signals(rig):
             for name in ("sweep", "tones", "chirps", "chirps-rev", "c4", "noise")}
 
 
-def begin(rig):
+def begin(rig, files=None):
     """The step's state kept and voice 1 alone; returns what end() needs."""
     reply = rig.device.lua(KEEP % ", ".join('["%s"] = true' % g for g in GLOBALS), wait=5, until="rig-kept")
     if "rig-kept" not in reply:
         raise RuntimeError("the params were not kept: %r" % reply[-200:])
-    kept = {"files": norns.keep_files(rig, late.KEPT)}  # (the tour and the patterns: sections.QUIET)
+    kept = {"files": norns.keep_files(rig, late.KEPT if files is None else files)}  # (the tour and the patterns: sections.QUIET)
     rig.report('for v = 2, 7 do params:set("v" .. v .. "_mute", 1) end; params:set("drift_amount", 0); '
                'params:set("filter_mix", 0); params:set("shimmer_delay", 0); params:set("shimmer_reverb", 0); '
                'params:set("delay_mix", 0); params:set("reverb_mix", 0); rig.status()', "status")
     return kept
 
 
-def end(rig, kept):
-    rig.report("rig.stop_all(); clear_buffer(8); rig.status()", "status")
-    time.sleep(0.5)
-    rig.device.lua(PUT_BACK, wait=10, until="rig-put")
+def end(rig, kept, finish_slot=None):
+    try:
+        if finish_slot is None:
+            rig.report("rig.stop_all(); clear_buffer(8); rig.status()", "status")
+            time.sleep(0.5)
+        else:
+            rig.report("rig.stop_all(); rig.status()", "status")
+            finish_slot()
+    finally:
+        rig.device.lua(PUT_BACK, wait=10, until="rig-put")
     norns.put_back_files(rig, kept["files"])
 
 
@@ -288,7 +294,7 @@ def freeze_hold(rig):
         sets(rig, v1_freeze=0)
     finally:
         end(rig, kept)
-    out["consoles"], out["faults"] = rig.quiet()
+    out["consoles"], out["faults"] = rig.quiet(out)
     rig.save_json(SECTION, "freeze-hold", out)
     rig.verdict("4.1", *judge.freeze_hold(out), evidence="4/freeze-hold.json")
     return 0

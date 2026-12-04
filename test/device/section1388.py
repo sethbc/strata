@@ -232,7 +232,7 @@ def load_gaps(rig, trials="3", limit="0"):
             if trial["xruns"]:
                 rig.recurrence("#1388", "%d xruns at a load (%s, %s s slots, %s)" % (
                     trial["xruns"], out["tier"], out["slot_seconds"], (run.get("commit") or "")[:8]),
-                    "1388/%s.json" % name)
+                    "1388/%s.json" % name, partial=out)
             rig.report("clear_buffer(8); rig.status()", "status")
             time.sleep(4)
             # the sham: every call of the trial but the load, as long

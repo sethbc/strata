@@ -8,6 +8,7 @@ seven-voice recall (recall_lateness). Each step is a function of a Rig
 (rig.py), registered in sections.STEPS. See
 docs/notes/test-harness/device-rig.md (#1391's gate).
 """
+from contextlib import ExitStack
 import os
 import re
 import time
@@ -199,7 +200,7 @@ def counted_event(rig, label, action, repair_read=False):
     second apart after SETTLE_S; with `repair_read`, also two reads
     REPAIR_S after the queue drained (mismatches_3s)."""
     import section17
-    rig.device.lua(section17.LUA_ZERO, wait=2, until="rig-zeroed")
+    section17.zero_counts(rig)
     repairs_before = repairs(rig)
     df20_before = section17.drops(rig).get("DF20")
     began = time.time()
@@ -265,8 +266,7 @@ def with_counting(rig, body):
     import section17
     found = gate_settings(rig)
     try:
-        rig.device.lua(section17.LUA_COUNT_ON, wait=2, until="rig-count on")
-        rig.device.sc(section17.SC_COUNT_ON, wait=3, until="rig-count on")
+        section17.install_counters(rig)
         return body(found)
     finally:
         try:
@@ -304,7 +304,7 @@ def count_proof(rig, paced="600", lossy="6000"):
 
     def body(found):
         out = {}
-        rig.device.lua(section17.LUA_ZERO, wait=2, until="rig-zeroed")
+        section17.zero_counts(rig)
         burst(rig, paced)
         wait_drained(rig)
         time.sleep(4)
@@ -312,7 +312,7 @@ def count_proof(rig, paced="600", lossy="6000"):
                         "counts": section17.read_counts(rig)}
         settings = gate_settings(rig, window=UNPACED_WINDOW, checks=False)
         time.sleep(2)
-        rig.device.lua(section17.LUA_ZERO, wait=2, until="rig-zeroed")
+        section17.zero_counts(rig)
         lua_before, engine_before = gate_sum(rig), float(rig.device.sc_value("Crone.engine.commandsTaken.sum"))
         df20_before = section17.drops(rig).get("DF20")
         burst(rig, lossy)
@@ -594,16 +594,17 @@ def switches_loss(rig, hooks):
     repairs; with `hooks`, the rig's in-band counts on through it."""
     import section17
     import section7
-    if hooks:
-        rig.device.lua(section17.LUA_COUNT_ON, wait=2, until="rig-count on")
-        rig.device.sc(section17.SC_COUNT_ON, wait=3, until="rig-count on")
-    try:
+    with ExitStack() as cleanup:
+        if hooks:
+            cleanup.callback(section17.counting_off, rig)
+            section17.install_counters(rig)
+        cleanup.callback(rig.report, "rig.stop_all(); rig.status()", "status")
         rig.report('params:set("scene_sequencer_enabled", 0); if rig.state().pattern_playing then pattern_toggle() end; '
                    'rig.stop_all(); rig.mute_all(false); for v = 1, %d do params:set("v" .. v .. "_source", 1) end; '
                    'rig.start_all(); rig.status()' % VOICES, "status")
         time.sleep(3)
         if hooks:
-            rig.device.lua(section17.LUA_ZERO, wait=2, until="rig-zeroed")
+            section17.zero_counts(rig)
         lua, engine = gate_sum(rig), float(rig.device.sc_value("Crone.engine.commandsTaken.sum"))
         df20, before = section17.drops(rig)["DF20"], repairs(rig)
         rig.device.lua(section7.SWITCHES, wait=20, until="rig: switches done")
@@ -617,10 +618,6 @@ def switches_loss(rig, hooks):
         if hooks:
             run["counts"] = section17.read_counts(rig)
         return run
-    finally:
-        if hooks:
-            section17.counting_off(rig)
-        rig.report("rig.stop_all(); rig.status()", "status")
 
 
 def hook_cost(rig, trials="6"):

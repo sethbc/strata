@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import re
+import subprocess
 import time
 import uuid
 
@@ -212,7 +213,7 @@ def phase(rig, folder, writers, case):
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline and file_size(rig, handle) <= WAV_HEADER_BYTES:
             time.sleep(0.3)
-        rig.device.lua(section17.LUA_ZERO, wait=2, until="rig-zeroed")
+        section17.zero_counts(rig)
         rig.device.sc(section1388.SC_TICK_RESET, wait=2, until="rig-tick reset")
         case["samples"] = [rig.sample(read_audio=False)]
         case["bytes_before"] = file_size(rig, handle)
@@ -232,15 +233,22 @@ def phase(rig, folder, writers, case):
         rig.device.sc('postln("rig8 sclang end")', wait=2, until="rig8 sclang end")
     finally:
         try:
-            rig.device.sc(SC_OFF, wait=2, until="rig8 meter off")
-            if handle is not None:
-                path, _ = rig.record_finish(handle, folder, keep=True, analyze=False)
-                case["wav"] = os.path.join(folder, os.path.basename(path))
-                if "bytes_before" in case and "bytes_after" in case:
-                    rate, channels = wavmeasure.read_wav(path, byte_window=(case["bytes_before"], case["bytes_after"]))
-                    case["capture"] = wavmeasure.analyze(channels, rate)
+            try:
+                reply = rig.device.sc(SC_OFF, wait=2, until="rig8 meter off")
+                if "rig8 meter off" not in reply.splitlines():
+                    raise norns.RigError("recording-load meter stop unacknowledged")
+            except (OSError, norns.RigError, subprocess.TimeoutExpired) as error:
+                case["meter_stop_error"] = str(error)
+                raise
+            finally:
+                if handle is not None:
+                    path, _ = rig.record_finish(handle, folder, keep=True, analyze=False)
+                    case["wav"] = os.path.join(folder, os.path.basename(path))
+                    if "bytes_before" in case and "bytes_after" in case:
+                        rate, channels = wavmeasure.read_wav(path, byte_window=(case["bytes_before"], case["bytes_after"]))
+                        case["capture"] = wavmeasure.analyze(channels, rate)
         finally:
-            _, case["faults"] = rig.quiet()
+            _, case["faults"] = rig.quiet(case)
             logs = [read_lines(p) for p in paths]
             case["consoles"] = [os.path.join(folder, os.path.basename(p)) for p in paths]
             case["rows"] = parse_rows(logs[1])
@@ -250,8 +258,9 @@ def phase(rig, folder, writers, case):
                 if line.startswith("rig: gaps "):
                     case["matron_gap"] = rig_module.parse_report(line)
             case["console_marks"] = [any(consoles.STAMP.sub("", line).strip() == marker for line in log)
-                                     and not any("rig-console: lost" in line for line in log)
-                                     for log, marker in zip(logs, ("rig8 matron end", "rig8 sclang end"))]
+                                     and not judge.console_gaps(case, names=(name,))
+                                     for log, marker, name in zip(logs, ("rig8 matron end", "rig8 sclang end"),
+                                                                  ("matron", "sclang"))]
 
 
 def measure(rig, out):
@@ -365,7 +374,9 @@ def record_load(rig):
     if set(folders) != {"dust/data/strata"}:
         raise norns.RigError("set-aside requires the live data directory alone; found %r" % folders)
     original = out["original_data_id"] = folders["dust/data/strata"]
-    rig.save_json(folder, "identity", {"original_data_id": original})
+    identity = {"original_data_id": original}
+    rig.save_json(folder, "identity", identity)
+    opened = False
     try:
         status, message = rig.device_sh("set-aside", timeout=180)
         rig.write_evidence(folder, "set-aside.txt", message)
@@ -374,42 +385,112 @@ def record_load(rig):
         kept = owned_data(rig, original)
         if kept is None:
             raise norns.RigError("the original data directory did not move")
+        opened = True
         rig.set_aside_window(kept)
-        rig.device.ssh("mkdir -p " + norns.RIG_AUDIO + " && mkdir " + KEPT +
-                       " && if [ -e " + SCRATCH + " ]; then mv -- " + SCRATCH + " " + KEPT + "/original; "
-                       "else touch " + KEPT + "/absent; fi")
+        # The helper has now drained the player's last session writes.
+        scratch_id = rig.device.ssh(f"""
+            if [ -d {SCRATCH} ]; then stat -c %d:%i -- {SCRATCH}
+            elif [ ! -e {SCRATCH} ] && [ ! -L {SCRATCH} ]; then echo absent
+            else exit 1; fi
+        """).strip()
+        if scratch_id != "absent" and not re.fullmatch(r"\d+:\d+", scratch_id):
+            raise norns.RigError("cannot identify the original scratch directory: %r" % scratch_id)
+        identity["original_scratch_id"] = scratch_id
+        rig.save_json(folder, "scratch-identity", identity)
+        run = os.path.basename(folder)
+        rig.device.ssh(f"""
+            set -e
+            mkdir -p {norns.RIG_AUDIO} {os.path.dirname(SCRATCH)}
+            mkdir {KEPT}
+            if [ -e {SCRATCH} ]; then mv -- {SCRATCH} {KEPT}/original
+            else echo {run} > {KEPT}/absent; fi
+            mkdir {SCRATCH}
+            stat -c %d:%i -- {SCRATCH} > {SCRATCH}/.{run}.owner
+        """)
         rig.load_script()
         measure(rig, out)
-    except (OSError, ValueError, norns.RigError) as error:
+    except (OSError, ValueError, norns.RigError, subprocess.TimeoutExpired) as error:
         out["error"] = str(error)
     finally:
         try:
             rig.save_json(folder, "result", out)
             rig.save_json(SECTION, NAME, out)
         finally:
-            # Even a timeout or a negative reply may follow a successful
-            # rename. Restore only the inode observed before this call.
-            if owned_data(rig, original):
-                restore_original(rig, folder)
-            elif rig.device.lua_value("norns.state.name") == "none":
-                rig.load_script()
+            restore_original(rig, folder, identity, opened)
     rig.verdict("8.1", *judge.record_load(out, "8.1"), evidence="8/record-load.json")
     rig.verdict("8.2", *judge.record_load(out, "8.2"), evidence="8/record-load.json")
     return 0
 
 
-def restore_original(rig, folder):
-    status, message = rig.device_sh("restore", timeout=300)
-    if status:
-        raise norns.RigError(message)
-    # Consult the durable backup, including when the SSH reply to the
-    # original rename was lost. An empty marker directory alone does not
-    # authorize removing anything in scratch.
-    names = " ".join(SCRATCH + "/buf%d.wav" % i for i in range(1, 9))
-    rig.device.ssh("if [ -d " + KEPT + "/original ] || [ -f " + KEPT + "/absent ]; then "
-                   "rm -f -- " + names + " && if [ -d " + SCRATCH + " ]; then rmdir " + SCRATCH +
-                   "; fi && if [ -d " + KEPT + "/original ]; then mv " + KEPT + "/original " + SCRATCH +
-                   "; else rm -- " + KEPT + "/absent; fi; fi && if [ -d " + KEPT + " ]; then rmdir " + KEPT + "; fi")
-    rig.set_aside_window(None)
-    rig.load_script()
+def restore_original(rig, folder, identity, opened):
+    original = identity["original_data_id"]
+    message = ""
+    try:
+        if owned_data(rig, original):
+            try:
+                status, message = rig.device_sh("restore", timeout=300)
+                if status:
+                    message = "restore exit %s: %s" % (status, message)
+            except (OSError, norns.RigError, subprocess.TimeoutExpired) as error:
+                message = str(error)
+            if owned_data(rig, original):
+                raise norns.RigError("original data directory is still set aside")
+        elif not opened:
+            if rig.device.lua_value("norns.state.name") == "none":
+                rig.load_script()
+            return
+        if "original_scratch_id" in identity:
+            restore_scratch(rig, folder, identity["original_scratch_id"])
+        rig.set_aside_window(None)
+        rig.load_script()
+    except (OSError, norns.RigError, subprocess.TimeoutExpired) as error:
+        detail = "%s; %s" % (message, error) if message else str(error)
+        rig.save_json(folder, "restore-pending", dict(identity, scratch_backup=KEPT, error=detail))
+        raise norns.RigError("recording-load restoration pending: " + detail) from error
     rig.write_evidence(folder, "restore.txt", message)
+
+
+def restore_scratch(rig, folder, scratch_id):
+    # A set-aside can disconnect before scratch is moved. When the backup
+    # exists, verify its inode (or this run's absent marker) before deleting
+    # any of the workload's WAVs. Never follow a replacement live symlink.
+    backup = KEPT + "/original"
+    marker = KEPT + "/absent"
+    workload_owner = f"{SCRATCH}/.{os.path.basename(folder)}.owner"
+    if scratch_id == "absent":
+        live_matches = f"[ ! -e {SCRATCH} ] && [ ! -L {SCRATCH} ]"
+        check = f"""
+            [ ! -e {backup} ] && [ ! -L {backup} ] || exit 1
+            [ -f {marker} ] && [ ! -L {marker} ] || exit 1
+            [ "$(cat -- {marker})" = "{os.path.basename(folder)}" ]
+        """
+        recover = f"rm -- {marker}"
+    else:
+        live_matches = f'[ "$(stat -c %d:%i -- {SCRATCH})" = "{scratch_id}" ]'
+        check = f"""
+            [ -d {backup} ]
+            [ "$(stat -c %d:%i -- {backup})" = "{scratch_id}" ]
+            [ ! -e {marker} ] && [ ! -L {marker} ] || exit 1
+        """
+        recover = f"mv -- {backup} {SCRATCH}"
+    names = " ".join(SCRATCH + "/buf%d.wav" % i for i in range(1, 9))
+    rig.device.ssh(f"""
+        set -e
+        if [ ! -e {KEPT} ] && [ ! -L {KEPT} ]; then
+            {live_matches} || exit 1
+        else
+            [ ! -L {KEPT} ]
+            {check}
+            [ ! -L {SCRATCH} ]
+            if [ -e {SCRATCH} ]; then
+                [ -d {SCRATCH} ]
+                [ -f {workload_owner} ] && [ ! -L {workload_owner} ] || exit 1
+                [ "$(cat -- {workload_owner})" = "$(stat -c %d:%i -- {SCRATCH})" ]
+                rm -f -- {names}
+                rm -- {workload_owner}
+                rmdir {SCRATCH}
+            fi
+            {recover}
+            rmdir {KEPT}
+        fi
+    """)

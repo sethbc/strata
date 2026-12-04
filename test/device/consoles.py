@@ -69,6 +69,33 @@ def scan(lines):
     return found
 
 
+def window_coverage(lines, start, end, host, port):
+    """Did one live connection to this REPL span the entire action?"""
+    if start is None or end < start:
+        return "window bounds missing or out of order"
+    listening = "rig-console: listening to %s:%d" % (host, port)
+    connected = False
+    for line in lines:
+        stamp, _, body = line.partition(" ")
+        if not body.startswith("rig-console:"):
+            continue
+        try:
+            when = float(stamp)
+        except ValueError:
+            return "untimed listener event"
+        if when > end:
+            # A matching WebSocket pong fences the data queued before quiet().
+            if body == "rig-console: drained":
+                return "observed" if connected else "disconnected at end"
+            # A disconnect noticed while stopping may already have lost
+            # output sent during the action. Do not count it as clean.
+            return "connection changed before the listener stopped"
+        connected = body == listening
+        if when >= start:
+            return "connection changed during the window"
+    return "listener end unobserved"
+
+
 def summarize(samples):
     """A soak's samples (dicts with t, jack_cpu, xruns (read since the last
     sample), temp, matron_rss_kb, scsynth_rss_kb, sclang_rss_kb, df20,
@@ -128,6 +155,24 @@ def attribute_xruns(samples, windows, edge_s=RECORDER_EDGE_S):
     return out
 
 
+class FrameReader(repl.Buffered):
+    """An idle timeout is safe to retry. A timeout inside a frame is a gap."""
+
+    def read_frame(self):
+        self.frame_bytes = 0
+        try:
+            return repl.read_frame(self)
+        except socket.timeout:
+            if self.frame_bytes:
+                raise ConnectionError("timed out in a partial WebSocket frame")
+            raise
+
+    def recv(self, count):
+        chunk = super().recv(count)
+        self.frame_bytes += len(chunk)
+        return chunk
+
+
 class Listener:
     """One REPL's output, every frame, appended to a file with the time
     (seconds since the epoch) before each line, until stop(). Reconnects
@@ -148,7 +193,7 @@ class Listener:
             self.thread.join(timeout=5)
 
     def write(self, handle, text):
-        stamp = "%.3f " % time.time()
+        stamp = "%.9f " % time.time()
         for line in text.splitlines():
             handle.write(stamp + line + "\n")
         handle.flush()
@@ -163,29 +208,51 @@ class Listener:
                     self.stopped.wait(2)
                     continue
                 try:
-                    reader = repl.Buffered(sock, repl.handshake(sock, self.host, self.port))
+                    reader = FrameReader(sock, repl.handshake(sock, self.host, self.port))
                     self.write(handle, "rig-console: listening to %s:%d" % (self.host, self.port))
-                    message = b""
-                    while not self.stopped.is_set():
-                        reader.settimeout(1.0)
-                        try:
-                            final, opcode, payload = repl.read_frame(reader)
-                        except socket.timeout:
-                            continue
-                        if opcode == repl.OPCODE_CLOSE:
-                            break
-                        if opcode == repl.OPCODE_PING:
-                            repl.send_frame(sock, repl.OPCODE_PONG, payload)
-                            continue
-                        message += payload
-                        if final:
-                            self.write(handle, message.decode("utf-8", "replace"))
-                            message = b""
+                    self.read_until_stopped(sock, reader, handle)
                 except (OSError, EOFError, ConnectionError) as problem:
                     self.write(handle, "rig-console: lost %s:%d (%s)" % (self.host, self.port, problem))
                 finally:
                     sock.close()
                 self.stopped.wait(1)
+            self.write(handle, "rig-console: stopped")
+
+    def read_until_stopped(self, sock, reader, handle):
+        message = b""
+        fragmented = False
+        token = None
+        while True:
+            if self.stopped.is_set() and token is None:
+                # Keep reading through a reply on this same connection so
+                # an already queued fault cannot be discarded by stop().
+                token = os.urandom(16)
+                deadline = time.monotonic() + 2.0
+                repl.send_frame(sock, repl.OPCODE_PING, token)
+            timeout = 1.0 if token is None else deadline - time.monotonic()
+            if timeout <= 0:
+                raise ConnectionError("no final WebSocket pong")
+            reader.settimeout(min(1.0, timeout))
+            try:
+                final, opcode, payload = reader.read_frame()
+            except socket.timeout:
+                continue
+            if opcode == repl.OPCODE_CLOSE:
+                raise ConnectionError("peer closed")
+            if opcode == repl.OPCODE_PING:
+                repl.send_frame(sock, repl.OPCODE_PONG, payload)
+            elif opcode == repl.OPCODE_PONG:
+                if payload == token:
+                    if fragmented:
+                        raise ConnectionError("final pong during a fragmented message")
+                    self.write(handle, "rig-console: drained")
+                    return
+            else:
+                message += payload
+                fragmented = not final
+                if final:
+                    self.write(handle, message.decode("utf-8", "replace"))
+                    message = b""
 
 
 def main():

@@ -10,8 +10,10 @@ back. See docs/notes/test-harness/device-rig.md (Technique 6).
 import json
 import os
 import re
+import struct
 import subprocess
 import time
+import uuid
 
 import consoles
 import judge
@@ -204,40 +206,148 @@ def idle_control(rig):
         late.unquiet_strata(rig, kept)
 
 
+def recorded_channels(rig, seconds, name, **options):
+    """Keep a recorder or WAV read failure alongside the other observations."""
+    try:
+        _, summary = rig.record(seconds, name, SECTION, **options)
+    except (norns.RigError, OSError, subprocess.SubprocessError, ValueError, struct.error, ZeroDivisionError) as error:
+        return [], str(error)
+    if not isinstance(summary, dict) or not isinstance(summary.get("channels"), list) or not summary["channels"]:
+        return [], "no WAV channels in the recording summary"
+    return summary["channels"], None
+
+
 def listen(rig, name):
-    _, summary = rig.record(LISTEN_S, name, SECTION)
-    channels = summary["channels"]
-    return {"silent": [c["silent"] for c in channels], "dropouts": [len(c["dropouts"]) for c in channels],
-            "zero_runs": [len(c.get("zero_runs") or []) for c in channels],
-            "rms_db": [c["rms_db"] for c in channels]}
+    channels, error = recorded_channels(rig, LISTEN_S, name)
+    result = listen_summary(channels)
+    if error is not None:
+        result["read_error"] = error
+    return result
+
+
+def listen_summary(channels):
+    rows = [c if isinstance(c, dict) else {} for c in channels]
+    result = {k: [c.get(k) for c in rows] for k in ("silent", "dropouts_measurable", "rms_db")}
+    for k in ("dropouts", "zero_runs"):
+        result[k] = [len(c[k]) if isinstance(c.get(k), list) else None for c in rows]
+    return result
 
 
 def voices_alone(rig, name):
     """Each voice alone (the other six muted) for 2.5 s: its level, and
     the voices silent alone."""
-    silent, levels, channels = [], {}, {}
-    for voice in range(1, VOICES + 1):
-        rig.report('rig.mute_all(true); params:set("v%d_mute", 0); rig.status()' % voice, "status")
-        time.sleep(0.5)
-        _, summary = rig.record(ALONE_S, "%s-v%d" % (name, voice), SECTION, keep=True)
-        levels[voice] = [c["rms_db"] for c in summary["channels"]]
-        channels[voice] = [{key: c[key] for key in ("peak_db", "rms_db")} for c in summary["channels"]]
-        if all(c["silent"] for c in summary["channels"]):
-            silent.append(voice)
-    rig.report("rig.mute_all(false); rig.status()", "status")
-    return silent, levels, channels
+    silent, levels, channels, errors = [], {}, {}, {}
+    try:
+        for voice in range(1, VOICES + 1):
+            rig.report('rig.mute_all(true); params:set("v%d_mute", 0); rig.status()' % voice, "status")
+            time.sleep(0.5)
+            rows, error = recorded_channels(rig, ALONE_S, "%s-v%d" % (name, voice), keep=True)
+            if error is not None:
+                errors[voice] = error
+                continue
+            rows = [c if isinstance(c, dict) else {} for c in rows]
+            levels[voice] = [c.get("rms_db") for c in rows]
+            channels[voice] = [{key: c.get(key) for key in ("peak_db", "rms_db")} for c in rows]
+            if len(rows) == 2 and all(c.get("silent") is True for c in rows):
+                silent.append(voice)
+    finally:
+        rig.report("rig.mute_all(false); rig.status()", "status")
+    return silent, levels, channels, errors
+
+
+# Read each running node from scsynth, including its gate. A lost set on
+# the way to the server must not qualify on the strength of the language's
+# desired controls. Node IDs select the particular voice, grain and stage.
+WORKLOAD_SC = r"""(
+var e = Crone.engine, server = e.context.server, mark = "%s", bufferWork = %s;
+var pending = Dictionary.new, responder, read;
+read = { arg v, role, node, controls;
+    var prefix = mark ++ " node " ++ v ++ " " ++ role ++ " ";
+    if (node.isNil) {
+        (prefix ++ "absent").postln
+    } {
+        pending[node.nodeID] = [prefix ++ node.defName, controls];
+        server.sendMsg(*(['/s_get', node.nodeID] ++ controls))
+    }
+};
+responder = OSCFunc({ arg msg;
+    var row = pending[msg[1]];
+    if (row.notNil and: { msg[2,4..] == row[1] }) {
+        (row[0] ++ " " ++ msg[2..].join(" ")).postln;
+        pending.removeAt(msg[1])
+    }
+}, '/n_set', server.addr);
+SystemClock.sched(1, { responder.free; (mark ++ " done").postln; nil });
+if (bufferWork) { (mark ++ " slot " ++ e.buffersL[0].bufnum ++ " " ++ e.buffersR[0].bufnum).postln };
+7.do { arg v;
+    var grain = e.synths[e.grainKey(v)], controls = #[gate, grainSize], mix = #[voiceMute];
+    (mark ++ " source " ++ v ++ " " ++ e.grainSource[v]).postln;
+    if (bufferWork and: { v == 0 }) {
+        mix = #[voiceMute, filterType, filterFreq, filterRes, filterMix];
+        if (grain.notNil and: { grain.defName.asSymbol == 'strataGrainBuf' }) {
+            controls = controls ++ #[reverseProb, pitchJitter, bufnumL, bufnumR, bufFrames]
+        }
+    };
+    read.value(v, "grain", grain, controls);
+    read.value(v, "voice", e.synths[e.voiceKey(v)], #[gate]);
+    read.value(v, "mix", e.synths[e.voiceMixKey(v)], mix);
+};
+)"""
+
+
+def measured_status(rig):
+    try:
+        return rig.status()
+    except (norns.RigError, OSError) as problem:
+        return {"read_error": str(problem)}
+
+
+def workload_state(rig, item, status):
+    state = {**status, "voices": [{} for _ in range(VOICES)]}
+    mark = "rig-workload-" + uuid.uuid4().hex
+    end = mark + " done"
+    try:
+        reply = rig.device.sc(WORKLOAD_SC % (mark, "true" if item == "7.4" else "false"), wait=4, until=end)
+        lines = reply.splitlines()
+        if end not in lines:
+            return dict(state, read_error="server control read did not finish")
+        for line in lines:
+            if not line.startswith(mark + " ") or line == end:
+                continue
+            _, kind, *fields = line.split()
+            if kind == "slot":
+                state["slot_buffers"] = [int(n) for n in fields]
+                continue
+            index = int(fields[0])
+            if not 0 <= index < VOICES:
+                raise ValueError("unknown voice in server control reply")
+            if kind == "source":
+                state["voices"][index]["source"] = int(fields[1])
+            elif kind == "node":
+                _, role, synth, *pairs = fields
+                if len(pairs) % 2:
+                    raise ValueError("incomplete server control pair")
+                node = {"def": synth, **{k: float(v) for k, v in zip(pairs[::2], pairs[1::2])}}
+                state["voices"][index][role] = None if synth == "absent" else node
+    except (IndexError, ValueError, norns.RigError, OSError) as problem:
+        state["read_error"] = str(problem)
+    return state
 
 
 def measure(rig, item, name, alone=False):
     """One item's figures under the proxy: the tier and the limit, the
     CPU window, a listen, each voice alone (7.3), the engine probe and the
     console faults."""
-    status = rig.status()
+    status = measured_status(rig)
     out = {"tier": status.get("tier"), "slot_seconds": status.get("slot_seconds"), "cpu_limited": cpus_limited(rig)}
+    if item in ("7.2", "7.4"):
+        out["workload_before"] = workload_state(rig, item, status)
     out.update(window(rig))
     out["listen"] = listen(rig, name)
+    if item in ("7.2", "7.4"):
+        out["workload_after"] = workload_state(rig, item, measured_status(rig))
     if alone:
-        out["voices_silent"], out["voice_db"], out["solo_channels"] = voices_alone(rig, name)
+        out["voices_silent"], out["voice_db"], out["solo_channels"], out["solo_errors"] = voices_alone(rig, name)
     out["probe"] = rig.probe_engine(SECTION)
     return out
 
@@ -247,7 +357,7 @@ def finish(rig, item, name, out, control):
     (with the proxy's idle background and clock sweep, rejudge.background)."""
     import rejudge
     out["idle_control"] = control
-    out["consoles"], out["faults"] = rig.quiet()
+    out["consoles"], out["faults"] = rig.quiet(out)
     if item == "17.10":
         with open(out["consoles"][0], encoding="utf-8", errors="replace") as handle:
             out["loaded_sets"] = judge.loaded_sets(handle)
@@ -318,8 +428,6 @@ def cm3(rig):
                'rig.start_all(); rig.status()' % VOICES, "status")
     time.sleep(5)
     out = measure(rig, "7.2", "seven-synths")
-    out["types"] = rig.device.lua_value('(function() local t = {} for v = 1, %d do t[#t + 1] = params:string("v" .. v '
-                                        '.. "_type") end return table.concat(t, ",") end)()' % VOICES)
     finish(rig, "7.2", "seven-synths", out, control)
     # 7.3
     rig.listen(SECTION)
@@ -352,9 +460,6 @@ def cm3(rig):
                'params:set("v1_filter_mix", 1); rig.status()', "status")
     time.sleep(5)
     out = measure(rig, "7.4", "buffer-variation-filter")
-    out["voice_1"] = rig.device.lua_value('params:string("v1_source") .. " reverse " .. params:get("v1_reverse") .. '
-                                          '" jitter " .. params:get("v1_pitch_jitter") .. " " .. '
-                                          'params:string("v1_filter_type") .. " mix " .. params:get("v1_filter_mix")')
     finish(rig, "7.4", "buffer-variation-filter", out, control)
     rig.report('rig.stop_all(); params:set("v1_filter_mix", 0); params:set("v1_reverse", 0); '
                'params:set("v1_pitch_jitter", 0); params:set("v1_source", 1); rig.status()', "status")
@@ -391,9 +496,7 @@ def growing_recording(rig, handle, timeout=10):
 
 def listen_frames(channels, rate, span):
     section = wavmeasure.analyze([c[span[0]:span[1]] for c in channels], rate)["channels"]
-    return {"silent": [c["silent"] for c in section], "dropouts_measurable": [c["dropouts_measurable"] for c in section],
-            "dropouts": [len(c["dropouts"]) for c in section],
-            "zero_runs": [len(c["zero_runs"]) for c in section], "rms_db": [c["rms_db"] for c in section]}
+    return listen_summary(section)
 
 
 def halo(rig):
@@ -488,7 +591,7 @@ def save_take(rig):
     out["save_polled_done_s"] = round(time.time() - saved_at, 2)
     time.sleep(4)
     out["cpus_limited_after"] = cpus_limited(rig)
-    out["consoles"], out["faults"] = rig.quiet()
+    out["consoles"], out["faults"] = rig.quiet(out)
     out["flashes"] = section3.console_flashes(out["consoles"][0])
     with open(out["consoles"][0], encoding="utf-8", errors="replace") as handle:
         out["gaps"] = [line.split("rig: gaps", 1)[1].strip() for line in handle if "rig: gaps" in line]
@@ -578,7 +681,7 @@ def load_xruns(rig, limit="0", trials="3"):
         if at_load:
             rig.recurrence("#1388", "%d xruns at a load (%s, %s s slots, %s)" % (
                 at_load, out["tier"], out["slot_seconds"], "600 MHz" if limited else "full speed"),
-                "1388/%s.json" % name)
+                "1388/%s.json" % name, partial=out)
         time.sleep(5)
     rig.report("rig.stop_all(); rig.status()", "status")
     rig.save_json("1388", name, out)

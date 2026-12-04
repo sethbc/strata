@@ -44,15 +44,22 @@ def quiet_strata(rig, poll_s=0.25, limit_s=60):
     scene fade the tour had started waited out (its end sets the scene's
     discrete keys, a voice's type among them, over what a step has set):
     what ran, for unquiet_strata."""
-    kept = {"tour": rig.device.lua_value("rig.state().scene_sequencer_enabled == true") == "true",
-            "patterns": rig.device.lua_value("rig.state().pattern_playing == true") == "true"}
-    rig.report('params:set("scene_sequencer_enabled", 0); if rig.state().pattern_playing then pattern_toggle() end; '
-               'rig.stop_all(); rig.status()', "status")
-    began = time.time()
-    while rig.device.lua_value("rig.state().scene_transition_active == true") == "true" and \
-            time.time() - began < limit_s:
-        time.sleep(poll_s)
-    rig.report("rig.stop_all(); rig.status()", "status")
+    tour = rig.device.lua_value("rig.state().scene_sequencer_enabled == true")
+    patterns = rig.device.lua_value("rig.state().lib.sequencer.play_state()")
+    if tour not in ("true", "false") or patterns not in ("playing", "stopped"):
+        raise norns.RigError("cannot quiet the current transport (tour %s, patterns %s)" % (tour, patterns))
+    kept = {"tour": tour == "true", "patterns": patterns == "playing"}
+    try:
+        rig.report('params:set("scene_sequencer_enabled", 0); if rig.state().pattern_playing then pattern_toggle() end; '
+                   'rig.stop_all(); rig.status()', "status")
+        began = time.time()
+        while rig.device.lua_value("rig.state().scene_transition_active == true") == "true" and \
+                time.time() - began < limit_s:
+            time.sleep(poll_s)
+        rig.report("rig.stop_all(); rig.status()", "status")
+    except BaseException:
+        unquiet_strata(rig, kept)
+        raise
     return kept
 
 
@@ -62,7 +69,7 @@ def unquiet_strata(rig, kept):
     if kept.get("tour"):
         text += 'params:set("scene_sequencer_enabled", 1); '
     if kept.get("patterns"):
-        text += "if not rig.state().pattern_playing then pattern_toggle() end; "
+        text += "if not rig.state().pattern_playing then pattern_clock_start() end; "
     if text:
         rig.report(text + "rig.status()", "status")
 
@@ -202,14 +209,17 @@ def reader_samples(rig):
 def load_trial(rig, mode, kind, remote):
     token = "late-" + mode.replace(" ", "-") + "-" + kind + "-" + uuid.uuid4().hex
     index = {"wrap": 1, "one shot": 3}[mode]
-    rig.report('rig.stop_all(); clear_buffer(8); params:set("v1_scan_mode", %d); rig.status()' % index, "status")
+    quoted = norns.lua_quote(remote)
+    rig.report('assert(rig.late_reader_slot(%s, false)); rig.stop_all(); clear_buffer(8); '
+               'params:set("v1_scan_mode", %d); rig.status()' % (quoted, index), "status")
     trial = {"token": token, "mode": mode, "kind": kind, "wav": "late/" + token + ".wav"}
     if wait_status(rig, ("empty",), 10) is None:
         return dict(trial, reason="slot never read empty")
     if kind == "gap":
         # Only a slot with a live reader takes the native fade path. Voice 7
         # keeps that path in use while voice 1 remains stopped and unprimed.
-        rig.report('load_buffer(8, %s); rig.status()' % norns.lua_quote(remote), "status")
+        rig.report('assert(rig.late_reader_slot(%s, false)); load_buffer(8, %s); rig.status()' %
+                   (quoted, quoted), "status")
         if wait_status(rig, ("loaded",), 10) is None:
             return dict(trial, reason="the muted reader's source never loaded")
         rig.report('params:set("v7_mute", 1); params:set("v7_source", %d); toggle_voice(7); rig.status()' %
@@ -257,13 +267,28 @@ def late_load_start(rig, modes="wrap,one shot"):
     out = {"schema": 3, "run": rig.this_run(), "trials": [], "source_wav": "late/" + source_name}
     remote = RIG_AUDIO + "/" + source_name
 
+    path = norns.home() + "/" + remote
+    quoted = norns.lua_quote(path)
+
+    def finish_slot():
+        token = uuid.uuid4().hex
+        state = rig.report("rig.finish_file_start(8, %s, %s)" % (quoted, norns.lua_quote(token)),
+                           "offset-cleanup-" + token)
+        if state.get("slot") != "empty" or state.get("samples") != "true":
+            raise norns.RigError("late reader cleanup incomplete; originals retained: %s" % state)
+
     def save_consoles():
-        out["consoles"], out["faults"] = rig.quiet()
+        out["consoles"], out["faults"] = rig.quiet(out)
 
     with ExitStack() as cleanup:
         cleanup.callback(rig.save_json, SECTION, "late-load-start", out)
         cleanup.callback(save_consoles)
-        kept = section4.begin(rig)
+        slot = rig.device.lua_value('(function() local slot, why = rig.late_reader_slot(%s, true); '
+                                    'return slot or why end)()' % quoted)
+        if slot != "8":
+            out["refused"] = "late reader cannot use slot 8: %s" % slot
+            raise norns.RigError(out["refused"])
+        kept = section4.begin(rig, files=KEPT + [(DATA, "samples.data")])
         try:
             rig.listen(SECTION)
             signal = rig.evidence_path(SECTION, source_name)
@@ -286,13 +311,12 @@ def late_load_start(rig, modes="wrap,one shot"):
             apply_probe_controls(rig, PROBE_CONTROLS, "true")
             section4.voice_plain(rig, source=BUFFER_SOURCE, buf_pos=0, buf_scan=1, loop_start=0, loop_length=1,
                                  grain_spread=0, grain_size=0.025, grain_density=judge.LATE_GRAIN_DENSITY, grain_pitch=1)
-            path = norns.home() + "/" + remote
             reads = [("wrap", "empty"), ("one shot", "held")]
             reads += [(mode, kind) for mode in selected for kind in ("loaded", "gap")]
             for mode, kind in reads:
                 out["trials"].append(load_trial(rig, mode, kind, path))
         finally:
-            section4.end(rig, kept)
+            section4.end(rig, kept, finish_slot=finish_slot)
     rig.verdict("#1379", *judge.late_load_start(out), evidence="late/late-load-start.json")
     return 0
 

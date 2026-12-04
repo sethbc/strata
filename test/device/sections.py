@@ -151,7 +151,7 @@ def proof(rig, commit=None, drafts=None):
     out["screen_plain"] = {"flagged": plain["flagged"], "unexplained": plain["unexplained"],
                            "explained_pixels": plain["explained_pixels"]}
     out["screen_marked_flagged"] = {"flagged": marked["flagged"],
-                                    "proved": any(r["box"] == [100, 52, 105, 55] for r in marked["flagged"])}
+                                    "mark": marked["mark"], "proved": judge.pixel_mark(marked) is True}
     # the consoles: injected fault lines must be found
     rig.device.lua('print("alloc failed (the rig\'s injected line)")', wait=1)
     rig.device.sc('postln("grey count error (the rig\'s injected line)")', wait=1)
@@ -262,11 +262,12 @@ def soak(rig, minutes, loads=3, section="6", set_key="tide", sample_every=10.0, 
         except Exception as problem:  # noqa: BLE001 - a missed sample is noted
             samples.append({"t": time.time(), "t_rel": round(time.time() - start, 1), "error": str(problem)[:200]})
         time.sleep(max(0.0, sample_every - (time.time() - moment)))
-    paths, faults = rig.quiet()
+    observation = {}
+    paths, faults = rig.quiet(observation)
     saves = section3.remove_new_saves(rig, before_saves)
     good = [s for s in samples if "error" not in s]
     pids = {key: sorted({s.get(key + "_pid") for s in good}) for key in ("sclang", "scsynth", "matron")}
-    summary = consoles.summarize(good)
+    summary = {**consoles.summarize(good), **observation}
     summary["xruns"] = consoles.attribute_xruns(good, recordings)
     summary["rss_growth_kb"] = {"matron_lua": summary.get("matron_lua_growth_kb"),
                                 "matron": summary.get("matron_rss_growth_kb"),
@@ -496,8 +497,8 @@ def run_step(rig, name, *arguments):
     try:
         if name not in COUNTED:
             return STEPS[name](rig, *arguments)
-        section17.counting_on(rig)
         try:
+            section17.counting_on(rig)
             return STEPS[name](rig, *arguments)
         finally:
             section17.counting_off(rig)
