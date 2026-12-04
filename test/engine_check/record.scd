@@ -305,34 +305,42 @@ test.("record: the engine preserves the sender's request number across a missed 
 });
 
 test.("record: failed load or overdub just after an actual end", {
-    var slot = 0, node, drop, ended, source, dispatcher = OSCFunc.defaultDispatcher;
+    var slot = 0, node, drop, lostArm, ended, source, dispatcher = OSCFunc.defaultDispatcher;
     var filter = { arg msg, time, addr, port;
-        if ((addr == server.addr) and: { msg[0] == '/n_end' } and: { msg[1] == node }) {
-            ended = true;
-            if (drop.not) { dispatcher.value(msg, time, addr, port) };
-        } { dispatcher.value(msg, time, addr, port) };
+        var ours = (addr == server.addr) and: { msg[1] == node };
+        if (ours and: { msg[0] == '/n_end' }) { ended = true };
+        if ((ours and: { (drop and: { msg[0] == '/n_end' }) or: { lostArm and: { msg[0] == '/strataRecord' } } }).not) {
+            dispatcher.value(msg, time, addr, port);
+        };
     };
     thisProcess.replaceOSCRecvFunc(dispatcher, filter);
     protect {
-        [false, true].do({ arg blackout;
-            [false, true].do({ arg overdub;
-                var before = nowReports.value, take, states, value, count;
-                ended = false; drop = blackout;
-                source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
-                h.awaitSync;
-                record.(slot, 0.12);
-                take = state[\takes][slot]; node = take[\synth].nodeID;
-                h.waitFor({ ended }, 2);
-                if (overdub) { record.(slot, 0.03, 0, 1) } { h.command(\loadBuffer, slot, h.tempDir +/+ "missing.wav", 0) };
-                h.waitFor({ state[\takes][slot].isNil }, 2);
-                (engine.recordCheckWait + 0.15).wait; h.awaitSync;
-                count = engine.bufferFrames[slot];
-                states = reportsFor.(slot, before).select({ arg row; row[1] == take[\number] }).collect(_[2]);
-                value = h.bufferSample(engine.buffersL[slot], 1500);
-                check.(ended and: { count == take[\frames] } and: { states == [1, 2] } and: { (value - 0.5).abs < 0.001 },
-                    "actual end before command, drop %, overdub %, end %, first states %, valid %, expect %, sample %"
-                        .format(drop, overdub, ended, states, count, take[\frames], value));
-                source.free; source = nil; reset.(slot);
+        [\natural, \lostArm].do({ arg mode;
+            var stopped = [\stopped, \stoppedLoop, \thresholdStop].includes(mode), looping = mode == \stoppedLoop;
+            var threshold = if (mode == \thresholdStop) { 0.1 } { 0 };
+            [false, true].do({ arg blackout;
+                [false, true].do({ arg overdub;
+                    var before = nowReports.value, take, states, value, count;
+                    ended = false; drop = blackout; lostArm = mode == \lostArm;
+                    source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
+                    h.awaitSync;
+                    record.(slot, if (stopped) { 2 } { 0.12 }, 1, if (looping) { 1 } { 0 }, 0, threshold, looping.binaryValue);
+                    take = state[\takes][slot]; node = take[\synth].nodeID;
+                    if (stopped) {
+                        h.waitFor({ take[\started] }, 1); 0.08.wait; h.command(\stopRecord, slot);
+                    };
+                    h.waitFor({ ended }, 2);
+                    if (overdub) { record.(slot, 0.03, 0, 1) } { h.command(\loadBuffer, slot, h.tempDir +/+ "missing.wav", 0) };
+                    h.waitFor({ state[\takes][slot].isNil }, 2);
+                    (engine.recordCheckWait + 0.15).wait; h.awaitSync;
+                    count = engine.bufferFrames[slot];
+                    states = reportsFor.(slot, before).select({ arg row; row[1] == take[\number] }).collect(_[2]);
+                    value = h.bufferSample(engine.buffersL[slot], 1500);
+                    check.(ended and: { if (stopped and: { looping.not }) { (count > 1500) and: { count < take[\frames] } } { count == take[\frames] } } and: { states == if (threshold > 0) { [0, 1, 2] } { [1, 2] } } and: { (value - 0.5).abs < 0.001 },
+                        "actual % end before command, drop %, overdub %, end %, first states %, valid %, expect %, sample %"
+                            .format(mode, drop, overdub, ended, states, count, take[\frames], value));
+                    source.free; source = nil; reset.(slot);
+                });
             });
         });
     } { thisProcess.replaceOSCRecvFunc(filter, dispatcher); source !? { source.free } };

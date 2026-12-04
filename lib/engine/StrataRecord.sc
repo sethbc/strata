@@ -376,7 +376,7 @@
     // The server can calculate a timestamped block ahead of the clock.
     takeMayHaveEnded { arg index;
         var take = areaState[\record][\takes][index], server = context.server;
-        ^take.notNil and: { recordSynths[index].notNil } and: { take[\started] } and: { take[\stopping].not }
+        ^take.notNil and: { recordSynths[index].notNil } and: { take[\sent] == true } and: { take[\stopping].not }
         and: { take[\loop] == 0 } and: {
             thisThread.seconds + server.latency + (2 * server.options.blockSize / server.sampleRate)
                 >= (take[\startAt] + (take[\frames] / server.sampleRate))
