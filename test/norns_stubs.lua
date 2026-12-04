@@ -767,6 +767,11 @@ local function engine_argument_checks(spec, lookup_param, buffer_seconds)
     recordBufferRequest = function(args)
       return record_args(args) or range("record number", args[10], 1, last_record_number)
     end,
+    recordBufferAfterLoad = function(args)
+      return record_args(args) or range("numbered", args[11], 0, 1)
+        or range("record number", args[10], args[11], args[11] * last_record_number)
+        or range("preceding load", args[12], 0, spec.command_count_modulus - 1)
+    end,
     setModSource = function(args) return voice_and_mod_slot(args) or range("mod source", args[3], -1, last_voice) end,
     setModAmpAmt = voice_and_mod_slot, setModFreqAmt = voice_and_mod_slot,
     setFilter = function(args) return enumerated("filterType", args[3]) end,
@@ -3743,13 +3748,14 @@ function stubs.install(options)
   -- has the engine forget a voice's synths, as a judged start does
   local command_spec = options.engine_spec
   local bucket_count = command_spec.num_voices + 2
-  local commands_area = { taken = {}, baseline = {}, loads = {}, last_number = nil, last_diff = nil, pending_slots = {}, running = {} }
+  local commands_area = { taken = {}, baseline = {}, loads = {}, last_number = nil, last_diff = nil, pending_slots = {}, recorded_after_load = {}, running = {} }
   for bucket = 0, bucket_count - 1 do commands_area.taken[bucket], commands_area.baseline[bucket] = 0, 0 end
   for voice = 0, command_spec.num_voices - 1 do commands_area.running[voice] = false end
   function context.engine_voice_dies(voice) commands_area.running[voice] = false end
   for slot = 0, command_spec.num_buffers - 1 do commands_area.loads[slot] = 0 end
   context.engine_commands_area = commands_area
   context.engine_answers_checks = true
+  context.engine_sample_rate = 48000
   context.engine_losses = 0
   context.lost_engine_calls = {}
   function context.lose_engine_calls(n) context.engine_losses = n end
@@ -3767,9 +3773,12 @@ function stubs.install(options)
     commands_area.taken[bucket] = (commands_area.taken[bucket] + 1) % command_spec.command_count_modulus
     -- Both recording commands have passed their argument checks here. An
     -- accepted take needs at least one rounded frame at norns' 48 kHz.
-    local starts_take = (name == "recordBuffer" or name == "recordBufferRequest") and float32(args[2]) * 48000 >= 0.5
+    local starts_take = (name == "recordBuffer" or name == "recordBufferRequest" or name == "recordBufferAfterLoad")
+      and float32(args[2]) * context.engine_sample_rate >= 0.5
     if name == "loadBuffer" or name == "clearBuffer" or name == "stopRecord" or starts_take then
       commands_area.pending_slots[args[1]] = nil
+      if name == "recordBufferAfterLoad" then commands_area.recorded_after_load[args[1]] = args[12]
+      elseif not starts_take then commands_area.recorded_after_load[args[1]] = nil end
     end
     if name == "loadBuffer" then commands_area.loads[args[1]] = commands_area.loads[args[1]] + 1 end
     if (name == "voiceOn" or name == "voiceOff") and bucket == voice then commands_area.running[voice] = name == "voiceOn" end
@@ -3802,8 +3811,9 @@ function stubs.install(options)
         else
           commands_area.loads[slot] = current + forward
         end
-        commands_area.pending_slots[slot] = true
+        if commands_area.recorded_after_load[slot] ~= loads then commands_area.pending_slots[slot] = true end
       end
+      commands_area.recorded_after_load[slot] = nil
       if commands_area.pending_slots[slot] then slots = slots + 2 ^ slot end
     end
     commands_area.last_number = number ~= ack and number or nil

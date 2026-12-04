@@ -63,7 +63,7 @@ end
 -- The commands that read or write a file or record: a set's sound never
 -- needs one, and a scene's block never holds one
 local FILE_COMMANDS = {"loadBuffer", "saveBuffer", "saveBufferRequest", "bindSaveResults", "requestSaveResult",
-  "recordBuffer", "recordBufferRequest", "stopRecord", "clearBuffer", "analyzeBuffer"}
+  "recordBuffer", "recordBufferRequest", "recordBufferAfterLoad", "stopRecord", "clearBuffer", "analyzeBuffer"}
 
 test("a scene's log starts its running voices and names no rig command", function()
   with_meter(function(s)
@@ -97,6 +97,18 @@ test("a scene's log says whether the patterns played in the recall's second", fu
     -- phase, which earlier sessions in the same process move: not counted)
     local _, playing = tool("meter").log(s, 1)
     assert_equal(playing.steps, true, "the patterns played during the recall's second")
+  end)
+end)
+
+test("the factory meter omits a bound recording from a captured scene (#1702)", function()
+  with_meter(function(s)
+    local captured = s.engine_log
+    function s:engine_log(mark)
+      local calls = captured(self, mark)
+      calls[#calls + 1] = {"recordBufferAfterLoad", 3, 1, 1, 0, 0, 0, 0, 0, 0, 7, 1, 1}
+      return calls
+    end
+    assert_equal(#named(tool("meter").log(s, 4), "recordBufferAfterLoad"), 0)
   end)
 end)
 

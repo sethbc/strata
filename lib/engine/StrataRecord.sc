@@ -182,6 +182,20 @@
             };
         });
 
+        // A paced start following an unconfirmed file carries the sender's
+        // load count in this same datagram, including when the file was lost.
+        this.addCommand(\recordBufferAfterLoad, "ifffififfiii", { arg msg;
+            var request = msg[10], numbered = msg[11], load = msg[12];
+            if (load.isInteger and: { load.inclusivelyBetween(0, this.commandCountModulus - 1) } and: {
+                ((numbered == 0) and: { request == 0 }) or: {
+                    (numbered == 1) and: { request.isInteger and: { request.inclusivelyBetween(1, this.maxRecordNumber) } }
+                }
+            }) {
+                this.areaCall(\recordSlot, msg[1], msg[2], msg[3], msg[4], msg[5], msg[6], msg[7], msg[8], msg[9],
+                    if (numbered == 1) { request }, load);
+            };
+        });
+
         // End a recording now, with its fade, keeping what was captured;
         // cancels one that has not started
         this.addCommand(\stopRecord, "i", { arg msg;
@@ -486,7 +500,7 @@
     // length) waits for that take's end (#966): it is queued in the take
     // (\queued: its record number and its start), the take completes in
     // full, and endTake then starts it, judged on the take's frames.
-    recordSlot { arg index, seconds, level, feedback = 0, source = 0, threshold = 0, loop = 0, delay = 0, sent, requestNumber;
+    recordSlot { arg index, seconds, level, feedback = 0, source = 0, threshold = 0, loop = 0, delay = 0, sent, requestNumber, precedingLoad;
         var state, server = context.server, frames, number, ending, queued, throughLoad, now = thisThread.seconds, startAt;
         if (this.validBuffer(index).not) { ^this };
         // delay after the send, never more than delay after now (read first,
@@ -503,6 +517,7 @@
         frames = (seconds * server.sampleRate).round.asInteger.clip(0, buffersL[index].numFrames);
         if (frames < 1) { ^this };
         this.forgetMissingLoad(index);  // this take will start or queue
+        precedingLoad !? { areaState[\commands][\recordedAfterLoad][index] = precedingLoad };
         // long enough for its two 5 ms fades (\strataRecord's one-shot release)
         frames = frames.max((2 * this.recordFadeSeconds * server.sampleRate).ceil.asInteger).min(buffersL[index].numFrames);
         throughLoad = bufferLoads[index];
