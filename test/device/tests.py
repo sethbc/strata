@@ -5737,6 +5737,72 @@ assert(ok, err)
                 self.assertEqual(receipt["parameters"]["master_density"], 0.8)
                 self.assertEqual(set(receipt["parameters"]), set(late.PROBE_CONTROLS))
 
+    @unittest.skipUnless(shutil.which("lua"), "the late-reader restore needs Lua")
+    def test_1671_late_reader_restores_displayed_values_and_drift_centers(self):
+        import subprocess
+        from unittest.mock import Mock, patch
+
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted):
+                rig, chunks = Mock(), []
+                rig.device.lua_value.side_effect = lambda expr: (
+                    "8" if "late_reader_slot" in expr else "false" if "locked" in expr else "1")
+                rig.quiet.return_value = ([], [])
+
+                def send(chunk, **kwargs):
+                    chunks.append(chunk)
+                    return "rig-kept"
+
+                def report(chunk, label):
+                    if label.startswith("offset-cleanup-"):
+                        return {"slot": "empty", "samples": "true"}
+                    chunks.append(chunk)
+
+                rig.device.lua.side_effect = send
+                rig.report.side_effect = report
+                with patch.object(norns, "keep_files", return_value=[]), patch.object(norns, "put_back_files"), \
+                        patch.object(late, "probe_signal"), patch.object(late, "load_trial", return_value={},
+                                   side_effect=KeyboardInterrupt if interrupted else None), \
+                        patch.object(judge, "late_load_start", return_value=("NOT YET", "")):
+                    if interrupted:
+                        with self.assertRaises(KeyboardInterrupt):
+                            late.late_load_start(rig)
+                    else:
+                        late.late_load_start(rig)
+
+                program = """
+arg[0] = "test/late_center_test.lua"
+package.path = "test/?.lua;" .. package.path
+local h = require("helpers")
+h.finish_startup(h.load_strata())
+local rig = dofile("test/device/driver.lua")
+local S = rig.state()
+local function verify()
+  assert(S.voices[1].active)
+  for _, v in ipairs({1, 7}) do
+    local id = "v" .. v .. "_"
+    params:set(id .. "grain_pitch", 1.25 + v / 100)
+    params:set(id .. "buf_pos", 0.25 + v / 100)
+    set_drifted_param(id .. "grain_pitch", 1.24)
+    set_drifted_param(id .. "buf_pos", 0.26)
+  end
+  %s
+  for _, v in ipairs({1, 7}) do
+    local id = "v" .. v .. "_"
+    h.assert_near(params:get(id .. "grain_pitch"), 1.24, 1e-8)
+    h.assert_near(params:get(id .. "buf_pos"), 0.26, 1e-8)
+    h.assert_near(S.grain_pitch_base[v], 1.25 + v / 100, 1e-8)
+    h.assert_near(S.buf_pos_base[v], 0.25 + v / 100, 1e-8)
+  end
+end
+local ok, err = pcall(verify)
+h.remove_tree(h.data_root)
+assert(ok, err)
+""" % "\n".join("do " + chunk + " end" for chunk in chunks)
+                run = subprocess.run(["lua", "-"], cwd=os.path.join(HERE, "..", ".."), input=program,
+                                     text=True, capture_output=True, timeout=25, env=screens.lua_environment())
+                self.assertEqual(run.returncode, 0, run.stderr)
+
     """#1379 and #1382 (late.py): a voice started on a loading slot, and a take the engine starts late."""
 
     def trial(self, **change):
