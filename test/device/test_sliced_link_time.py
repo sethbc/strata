@@ -375,6 +375,12 @@ static int process(jack_nframes_t n,void *arg) {
     }
     return 0;
 }
+static int pass_through(jack_nframes_t n,void *unused) {
+    (void)unused;
+    for(int i=0;i<lanes;i++)
+        memcpy(jack_port_get_buffer(output[i],n),jack_port_get_buffer(input[i],n),n*sizeof(float));
+    return 0;
+}
 int main(int argc,char **argv) {
     if(argc!=2) return 2;
     int crone=!strcmp(argv[1],"crone");
@@ -393,6 +399,7 @@ int main(int argc,char **argv) {
     signal(SIGTERM,quit);
     if(!crone) jack_set_process_callback(client,process,NULL);
     else {
+        jack_set_process_callback(client,pass_through,NULL);
         jack_set_latency_callback(client,propagate_latency,NULL);
         signal(SIGUSR1,change_latency); signal(SIGUSR2,change_latency);
     }
@@ -459,6 +466,7 @@ class PrivateGraphs(unittest.TestCase):
                     own(producer)
                     if client == "crone":
                         crone = producer
+                        tr.mixer_pid = producer.pid
                 for _ in range(80):
                     ports = tr.run(["jack_lsp"], capture_output=True, text=True).stdout.splitlines()
                     if all(any(p.startswith(c + ":") for p in ports) for c in clients):
@@ -480,7 +488,7 @@ class PrivateGraphs(unittest.TestCase):
                     if side == "device":
                         time.sleep(0.20)
                     ep = pair.endpoints[side]
-                    ports = timing.SOURCES[side] + [ep.name + ":stamp"]
+                    ports = timing.SOURCES[side] + (timing.presentation.OUTPUT if side == "device" else []) + [ep.name + ":stamp"]
                     return transports[side].run(
                         [
                             "jack_rec",
@@ -503,6 +511,25 @@ class PrivateGraphs(unittest.TestCase):
             device = wavmeasure.read_wav(root / "device.wav")[1]
             t = timing.Timeline(receipt, host[-1], device[-1])
 
+            import copy
+            downstream = copy.deepcopy(receipt)
+            downstream["endpoints"]["device"]["mixer_after"]["sha256"] = "a" * 64
+            engine_only = timing.Timeline(downstream, host[-1], device[-1], retain_engine=True)
+            self.assertTrue(all("crone identity changed" in error for error in engine_only.physical_errors))
+            self.assertNotIn("device", engine_only.latencies)
+            one_lane = copy.deepcopy(receipt)
+            ep = one_lane["endpoints"]["device"]
+            for graph in [ep["original"], ep["before"], ep["after"], ep["released"],
+                          ep["calibration"]["graph"], *ep["graphs"].values()]:
+                graph["ports"]["system:playback_1"][0] &= ~4
+            one_terminal = timing.Timeline(one_lane, host[-1], device[-1], retain_engine=True)
+            self.assertIsNotNone(one_terminal.physical_errors[0])
+            self.assertIsNone(one_terminal.physical_errors[1])
+            self.assertEqual(one_terminal.latencies["device"][1], t.latencies["device"][1])
+            downstream["endpoints"]["device"]["after"]["clients"]["SuperCollider"] = "900000"
+            with self.assertRaisesRegex(ValueError, "SuperCollider registration"):
+                timing.Timeline(downstream, host[-1], device[-1], retain_engine=True)
+
             def markers(samples, level):
                 return [
                     i
@@ -512,7 +539,7 @@ class PrivateGraphs(unittest.TestCase):
 
             for level, delay in ((0.25, 0), (0.5, 30000), (0.75, 256 * 1e6 / 48000)):
                 hs = [t.host_presentation(i) for i in markers(host[0], level)]
-                ds = [t.device_presentation(i) for i in markers(device[0], level)]
+                ds = [t.device_presentation(i) for i in markers(device[2], level)]
                 self.assertGreaterEqual(len(hs), 2)
                 self.assertGreaterEqual(len(ds), 2)
                 for host_bounds in hs[1:-1] or hs[:1]:
@@ -525,7 +552,7 @@ class PrivateGraphs(unittest.TestCase):
                         self.assertGreater(diff[0], 0)
                     else:
                         frames = t.device_frame_bounds(host_bounds)
-                        self.assertTrue(any(frames[0] <= i <= frames[1] for i in markers(device[0], level)))
+                        self.assertTrue(any(frames[0] <= i <= frames[1] for i in markers(device[2], level)))
             # Change only the propagated latency for part of a second genuine
             # take. The ports remain connected and the original latency returns.
             bad_root = root / "latency-change"
@@ -549,8 +576,8 @@ class PrivateGraphs(unittest.TestCase):
             bad_host = wavmeasure.read_wav(root / "host.wav")[1][-1]
             self.assertTrue(
                 any(
-                    g["ports"]["crone:input_5"][1]
-                    == bad["endpoints"]["device"]["before"]["ports"]["crone:input_5"][1] + 1440
+                    g["ports"]["crone:input_5"][2]
+                    == bad["endpoints"]["device"]["before"]["ports"]["crone:input_5"][2] + 1440
                     for g in bad["endpoints"]["device"]["graphs"].values()
                 )
             )
@@ -564,7 +591,7 @@ class PrivateGraphs(unittest.TestCase):
             child_code = (
                 "import os,sys; from types import SimpleNamespace; from sliced_link_time import TimingPair,LocalJack; "
                 "p=TimingPair(SimpleNamespace(out=sys.argv[1]),'interrupted',host=LocalJack(sys.argv[2]),"
-                "device=LocalJack(sys.argv[3])); p.__enter__(); os._exit(19)"
+                "device=LocalJack(sys.argv[3], mixer_pid=int(sys.argv[4]))); p.__enter__(); os._exit(19)"
             )
             child = subprocess.run(
                 [
@@ -573,6 +600,7 @@ class PrivateGraphs(unittest.TestCase):
                     child_code,
                     str(crashed),
                     *(tr.env["JACK_DEFAULT_SERVER"] for tr in transports.values()),
+                    str(crone.pid),
                 ],
                 env=dict(os.environ, PYTHONPATH=str(Path(__file__).parent)),
                 timeout=35,

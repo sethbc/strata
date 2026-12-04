@@ -104,7 +104,23 @@ def _absolute_bound(interval, limit):
     return "PASSED"
 
 
-def score_channel(samples, rate, grid, *, mode, bpm):
+def channel_tags(samples, rate, mode):
+    """Detect the original attack and tail tags, with frame indices on the uncut PCM."""
+    # A contiguous mean before subsampling retains the source's tag frequencies.
+    stride = rate // 12000
+    signal = (
+        samples
+        if stride == 1
+        else [sum(samples[i : i + stride]) / stride for i in range(0, len(samples) - stride + 1, stride)]
+    )
+    local_rate = rate / stride
+    ratio = 0.75 if mode == "repitch" else 1.0
+    attacks = [start * stride for start, _ in _tag_runs(signal, local_rate, ATTACK_HZ * ratio)]
+    tails = [(start * stride, end * stride) for start, end in _tag_runs(signal, local_rate, TAIL_HZ * ratio)]
+    return signal, attacks, tails
+
+
+def score_channel(samples, rate, grid, *, mode, bpm, observations=None, presentation_timing=True):
     """Score a launch-anchored grid in device sample frames, including its final boundary."""
     problems, pending, steps = [], [], []
     result = dict(verdict="NOT YET", problems=problems, pending=pending, steps=steps)
@@ -123,17 +139,10 @@ def score_channel(samples, rate, grid, *, mode, bpm):
     ):
         pending.append("incomplete score or timing bounds")
         return result
-    # A contiguous mean before subsampling retains the source's tag frequencies.
     stride = rate // 12000
-    signal = (
-        samples
-        if stride == 1
-        else [sum(samples[i : i + stride]) / stride for i in range(0, len(samples) - stride + 1, stride)]
-    )
     local_rate = rate / stride
     ratio = 0.75 if mode == "repitch" else 1.0
-    attacks = [start * stride for start, _ in _tag_runs(signal, local_rate, ATTACK_HZ * ratio)]
-    tails = [(start * stride, end * stride) for start, end in _tag_runs(signal, local_rate, TAIL_HZ * ratio)]
+    signal, attacks, tails = observations if observations is not None else channel_tags(samples, rate, mode)
     edges = [sum(bound) / 2 for bound in grid]
     for i, (begin, end) in enumerate(zip(edges, edges[1:])):
         duration = end - begin
@@ -170,7 +179,7 @@ def score_channel(samples, rate, grid, *, mode, bpm):
             continue
         if len(found) != 1:
             problems.append(f"step {i + 1}: {len(found)} attack markers")
-        else:
+        elif presentation_timing:
             # The short spectral window bounds the tag onset to its half-width.
             lo = 1000 * (found[0] - grid[i][1]) / rate - 4
             hi = 1000 * (found[0] - grid[i][0]) / rate + 4
@@ -195,8 +204,9 @@ def score_channel(samples, rate, grid, *, mode, bpm):
     return result
 
 
-def score_grid(reference, timeline, launch, bpm, channel):
+def score_grid(reference, timeline, launch, bpm, channel, *, frame_bounds=None):
     """The witnessed launch selects one LinkHut downbeat; subsequent captured quarters determine the eighths."""
+    frame_bounds = frame_bounds or timeline.device_frame_bounds
     target, actual = launch["target"], launch["actual"]
     if (
         type(target) is not int
@@ -226,7 +236,7 @@ def score_grid(reference, timeline, launch, bpm, channel):
         if i % 2:
             a, b = timeline.host_presentation(clicks[index + 1])
             low, high = (low + a) / 2, (high + b) / 2
-        out.append(timeline.device_frame_bounds((low, high), channel=channel))
+        out.append(frame_bounds((low, high), channel=channel))
     return out
 
 

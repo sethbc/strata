@@ -10,6 +10,7 @@ import re
 
 import link_peer
 import sliced_audio
+import sliced_presentation as presentation
 from section8_timing import board
 from sliced_recorders import TAKE_SECONDS, recordings, recover_owned_recorders
 
@@ -419,25 +420,103 @@ def owned_source(capture, source, loaded, take):
         return False
 
 
-def measure_channels(channels, rate, reference, timeline, launch, bpm, mode):
+def scoring_span(track, grid, rate, bpm):
+    block = track.period
+    first = ((track.valid_from + 2 * block - 1) // block) * block
+    stop = (track.last + 1 - block) // block * block
+    margin = rate * 30 / bpm
+    if not first + margin < grid[0][0] < grid[-1][1] < stop - margin:
+        raise ValueError("scored minute lacks surrounding witnessed frames")
+    first_required = int(grid[0][0] - margin) // block * block
+    return first, stop, max(first, first_required)
+
+
+def physical_channel(source, output, rate, grid, track, nonce, lane, mode, bpm, *, physical_error=None):
+    # The full engine recording supplies an independent upper bound, even
+    # when a change of physical route makes step-by-step attribution impossible.
+    try:
+        first, stop, first_required = scoring_span(track, grid, rate, bpm)
+    except ValueError as exc:
+        return dict(verdict="NOT YET", physical_verdict="NOT YET", steps=[], problems=[], pending=[str(exc)])
+    if min(source) <= -1 or max(source) >= 32767 / 32768:
+        reason = "clipped engine recording"
+        return dict(verdict="NOT YET", physical_verdict="NOT YET", steps=[], pending=[reason], problems=[],
+                    engine_acoustics=dict(steps=[], problems=[], pending=[reason]))
+    observed = sliced_audio.channel_tags(source, rate, mode)
+    _, attacks, tails = observed
+    source_row = {"attack_frames": attacks, "tail_frames": tails, "problems": [], "steps": []}
+    expected = len(grid) - 1
+    for kind, count in (("attacks", len(attacks)), ("tails", len(tails))):
+        if count < expected:
+            source_row["problems"].append(f"entire engine recording contains {count} {kind} for {expected} steps")
+    try:
+        if physical_error is not None:
+            raise ValueError(physical_error)
+        proof = presentation.witness_channel(source, output, track, nonce, lane, first, stop,
+                                             first_required=first_required)
+        first = proof["first"]
+        source_windows = presentation.source_grid(proof, grid, attacks, tails)
+        acoustics = sliced_audio.score_channel(source, rate, source_windows, mode=mode, bpm=bpm,
+                                               observations=observed, presentation_timing=False)
+        source_row.update(steps=acoustics["steps"], pending=acoustics["pending"])
+        source_row["problems"].extend(acoustics["problems"])
+        row = sliced_audio.score_channel(output, rate, grid, mode=mode, bpm=bpm)
+        masked = [0.] * first + output[first:stop] + [0.] * (len(output) - stop)
+        if sliced_audio.score_channel(masked, rate, grid, mode=mode, bpm=bpm) != row:
+            raise ValueError("unwitnessed boundary can affect the physical score")
+        row["physical_transfer"] = proof
+    except ValueError as exc:
+        row = dict(verdict="NOT YET", steps=[], problems=[], pending=[str(exc)])
+    row["physical_verdict"] = row["verdict"]
+    row["engine_acoustics"] = source_row
+    row["problems"].extend("engine: " + detail for detail in source_row["problems"])
+    row["pending"].extend("engine: " + detail for detail in source_row.get("pending", []))
+    row["verdict"] = "FAILED" if row["problems"] else "NOT YET" if row["pending"] else "PASSED"
+    return row
+
+
+def measure_channels(channels, rate, reference, timeline, launch, bpm, mode, *, engine=None, nonce=None):
     measured = []
     for index, channel in enumerate(channels):
         try:
-            grid = sliced_audio.score_grid(reference, timeline, launch, bpm, index)
-            row = sliced_audio.score_channel(channel, rate, grid, mode=mode, bpm=bpm)
+            if engine is None:
+                grid = sliced_audio.score_grid(reference, timeline, launch, bpm, index)
+                row = sliced_audio.score_channel(channel, rate, grid, mode=mode, bpm=bpm)
+            else:
+                source_error = getattr(timeline, "engine_errors", (None, None))[index]
+                if source_error is not None:
+                    raise ValueError(source_error)
+                track = timeline.tracks["device"]
+                physical_error = getattr(timeline, "physical_errors", (None, None))[index]
+                if physical_error is None:
+                    try:
+                        grid = sliced_audio.score_grid(reference, timeline, launch, bpm, index)
+                        scoring_span(track, grid, rate, bpm)
+                    except (ValueError, KeyError, IndexError, TypeError) as exc:
+                        physical_error = str(exc)
+                if physical_error is not None:
+                    grid = sliced_audio.score_grid(reference, timeline, launch, bpm, index,
+                                                   frame_bounds=timeline.engine_frame_bounds)
+                    scoring_span(track, grid, rate, bpm)
+                row = physical_channel(engine[index], channel, rate, grid, track, nonce, index, mode, bpm,
+                                       physical_error=physical_error)
         except (ValueError, KeyError, IndexError, TypeError, OSError) as exc:
             row = dict(verdict="NOT YET", steps=[], problems=[], pending=[str(exc)])
         measured.append(row)
     return measured
 
 
-def read_take_wav(folder, receipt, expected_channels):
+def read_take_wav(folder, receipt, expected_channels, *, pcm16=False):
     import struct
     import wavmeasure
 
     path = verified_path(folder, receipt)
     try:
-        rate, channels = wavmeasure.read_wav(str(path))
+        if pcm16:
+            rate, channels = wavmeasure.decode_wav(path.read_bytes(), str(path), jack_pcm16=True,
+                                                   complete_seconds=TAKE_SECONDS, expected_channels=expected_channels)
+        else:
+            rate, channels = wavmeasure.read_wav(str(path))
     except (struct.error, ValueError, OverflowError) as exc:
         raise ValueError(f"incomplete or malformed {path.name}: {exc}") from exc
     if (
@@ -493,11 +572,15 @@ def measure_arm(folder, take, source=None, loaded=None):
         if take.get("launch") != launch:
             raise ValueError("saved launch differs from its observed transition")
         ports = take["ports"]
+        physical = take["timing"]["schema"] == 2
+        if physical and take["timing"]["endpoints"]["device"]["transport"][0] != "ssh":
+            raise ValueError("device playback requires the norns endpoint")
+        device_ports = [*ENGINE_OUT, *presentation.OUTPUT] if physical else ENGINE_OUT
         if (
             len(ports["host"]) != 2
             or ports["host"][0] != "LinkHut:out_1"
-            or len(ports["device"]) != 3
-            or ports["device"][:2] != ENGINE_OUT
+            or len(ports["device"]) != len(device_ports) + 1
+            or (not physical and ports["device"][:-1] != device_ports)
         ):
             raise ValueError("recorded source ports do not match the metronome and Strata")
         for side in ("host", "device"):
@@ -508,15 +591,28 @@ def measure_arm(folder, take, source=None, loaded=None):
             file = take["files"][side]
             if file["name"] != f"{side}-{ident}.wav":
                 raise ValueError("WAV belongs to another arm")
-            audio[side] = read_take_wav(folder, file, len(ports[side]))
+            if physical:
+                audio[side] = read_take_wav(folder, file, len(ports[side]), pcm16=True)
+            else:
+                audio[side] = read_take_wav(folder, file, len(ports[side]))
         rate = sliced_audio.RATE
-        timeline = Timeline(take["timing"], audio["host"][-1], audio["device"][-1], rate=rate)
+        timing_options = {"retain_engine": True, "device_ports": ports["device"]} if physical else {}
+        timeline = Timeline(take["timing"], audio["host"][-1], audio["device"][-1], rate=rate, **timing_options)
         ref = link_peer.reference(audio["host"][0], rate, bpm, 4)
         result["reference"] = ref
-        result["channels"] = measure_channels(audio["device"][:2], rate, ref, timeline, launch, bpm, mode)
+        if physical:
+            result["channels"] = measure_channels(audio["device"][2:4], rate, ref, timeline, launch, bpm, mode,
+                                                  engine=audio["device"][:2],
+                                                  nonce=take["timing"]["endpoints"]["device"]["nonce"])
+        else:
+            result["channels"] = measure_channels(audio["device"][:2], rate, ref, timeline, launch, bpm, mode)
         states = [r["verdict"] for r in result["channels"]]
         result["verdict"] = "FAILED" if "FAILED" in states else "NOT YET" if "NOT YET" in states else "PASSED"
-        faults = [problem for r in result["channels"] for problem in (*r["problems"], *r["pending"])]
+        if physical:
+            faults = [f"{side}: {detail}" for kind in ("problems", "pending")
+                      for side, row in zip(("left", "right"), result["channels"]) for detail in row[kind]]
+        else:
+            faults = [problem for r in result["channels"] for problem in (*r["problems"], *r["pending"])]
         result["detail"] = "; ".join(faults[:5]) if faults else "both recorded channels qualified"
     except (AttributeError, ValueError, KeyError, IndexError, TypeError, OSError, OverflowError) as error:
         result["detail"] = str(error)

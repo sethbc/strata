@@ -46,6 +46,12 @@ extern int jack_set_graph_order_callback(client *, int (*)(void *), void *);
 extern int jack_set_port_connect_callback(client *, void (*)(frames, frames, int, void *), void *);
 extern void jack_on_shutdown(client *, void (*)(void *), void *);
 extern int jack_activate(client *);
+extern int jack_connect(client *, const char *, const char *);
+extern int jack_disconnect(client *, const char *, const char *);
+extern const char *jack_port_name(const port *);
+extern int jack_get_client_pid(const char *) __attribute__((weak));
+extern char *jack_get_uuid_for_client_name(client *, const char *);
+extern uint64_t jack_port_uuid(const port *);
 extern int jack_deactivate(client *);
 extern void *jack_port_get_buffer(port *, frames);
 extern int jack_get_cycle_times(const client *, frames *, usecs *, usecs *, float *);
@@ -61,9 +67,14 @@ extern const char **jack_port_get_all_connections(const client *, const port *);
 extern void jack_free(void *);
 #endif
 
+#pragma weak jack_get_client_pid
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "JACK callbacks require lock-free 32-bit counters");
 static client *jack;
-static port *stamp, *cal;
+static port *stamp, *cal, *probe[2];
+/* A fresh random bit per PCM16 pair and lane. 349 seconds of frames at 48 kHz:
+ * the native helper's lifetime is bounded at 175 seconds. */
+enum { code_bytes = 1 << 20 };
+static unsigned char code[2][code_bytes];
 static unsigned char nonce[16];
 static uint32_t sequence, table[256];
 static _Atomic unsigned revision, xruns, pulse_frame, pulse_scheduled, stopped;
@@ -131,6 +142,14 @@ static int process(frames n, void *unused) {
     float estimate;
     if (n < 61 || jack_get_cycle_times(jack, &frame, &now, &next, &estimate) != 0)
         return 0;
+    for (unsigned lane = 0; lane < 2 && probe[lane]; lane++) {
+        float *samples = jack_port_get_buffer(probe[lane], n);
+        for (frames i = 0; i < n; i++) {
+            frames f = frame + i;
+            unsigned bit = (code[lane][(f >> 4) & (code_bytes - 1)] >> ((f >> 1) & 7)) & 1;
+            samples[i] = (bit ^ (f & 1)) ? 8.0f / 32768 : -8.0f / 32768;
+        }
+    }
     unsigned char bytes[60];
     memcpy(bytes, nonce, 16);
     put(bytes + 16, frame, 4);
@@ -191,15 +210,35 @@ static void graph(void) {
                 }
                 jack_free((void *)cs);
             }
-            fputs("]]", stdout);
+            latency capture = {0, 0};
+            jack_port_get_latency_range(p, 0, &capture);
+            printf("],%u,%u,%" PRIu64 "]", capture.min, capture.max, (uint64_t)jack_port_uuid(p));
         }
         jack_free((void *)names);
     }
-    printf("},\"end_revision\":%u}", atomic_load(&revision));
+    fputs("},\"clients\":{", stdout);
+    if (probe[0]) {
+        const char *clients[] = {"crone", "SuperCollider"};
+        for (unsigned i = 0; i < 2; i++) {
+            if (i)
+                putchar(',');
+            quoted(clients[i]);
+            putchar(':');
+            char *id = jack_get_uuid_for_client_name(jack, clients[i]);
+            if (id) {
+                quoted(id);
+                jack_free(id);
+            } else {
+                fputs("null", stdout);
+            }
+        }
+    }
+    int pid = probe[0] && jack_get_client_pid ? jack_get_client_pid("crone") : 0;
+    printf("},\"end_revision\":%u,\"crone_pid\":%d}", atomic_load(&revision), pid);
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3 || strlen(argv[2]) != 32)
+    if ((argc != 3 && argc != 4) || strlen(argv[2]) != 32)
         return 2;
     for (int i = 0; i < 16; i++) {
         if (!isxdigit((unsigned char)argv[2][2 * i]) || !isxdigit((unsigned char)argv[2][2 * i + 1]))
@@ -224,6 +263,16 @@ int main(int argc, char **argv) {
     int result = 1;
     stamp = jack_port_register(jack, "stamp", "32 bit float mono audio", 2, 0);
     cal = jack_port_register(jack, "cal", "32 bit float mono audio", 2, 0);
+    if (argc == 4) {
+        FILE *bits = fopen(argv[3], "rb");
+        if (!bits) goto close_client;
+        int complete = fread(code, 1, sizeof(code), bits) == sizeof(code) && fgetc(bits) == EOF;
+        fclose(bits);
+        if (!complete) goto close_client;
+        probe[0] = jack_port_register(jack, "probe_1", "32 bit float mono audio", 2, 0);
+        probe[1] = jack_port_register(jack, "probe_2", "32 bit float mono audio", 2, 0);
+        if (!probe[0] || !probe[1]) goto close_client;
+    }
     if (!stamp || !cal || jack_set_process_callback(jack, process, NULL) ||
         jack_set_xrun_callback(jack, overrun, NULL) || jack_set_graph_order_callback(jack, changed, NULL) ||
         jack_set_port_connect_callback(jack, edge, NULL) ||
@@ -256,7 +305,16 @@ int main(int argc, char **argv) {
             printf("%" PRIu64 " %u %u", last, atomic_load(&revision), atomic_load(&xruns));
         else if (op == 'G')
             graph();
-        else if (op == 'C') {
+        else if ((op == 'P' || op == 'U') && probe[0] && probe[1]) {
+            const char *destinations[] = {"crone:input_5", "crone:input_6"};
+            int error = 0;
+            for (unsigned lane = 0; lane < 2; lane++) {
+                const char *source = jack_port_name(probe[lane]);
+                error |= op == 'P' ? jack_connect(jack, source, destinations[lane])
+                                   : jack_disconnect(jack, source, destinations[lane]);
+            }
+            printf("%d", error);
+        } else if (op == 'C') {
             frames at = jack_frame_time(jack) + jack_get_sample_rate(jack) / 3;
             schedule_pulse(at);
             printf("%u", at);
