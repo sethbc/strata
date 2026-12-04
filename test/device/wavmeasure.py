@@ -32,6 +32,7 @@ import sys
 from array import array
 
 FLOOR_DB = -150.0
+JACK_PCM16_FORMAT = "stock jack_rec 16-bit PCM with a 16-byte fmt chunk"
 
 
 def db(value):
@@ -55,10 +56,18 @@ def read_wav(path, byte_window=None, *, require_complete=False, complete_seconds
     measurement_seconds window accepts a whole WAV covering that interval
     up to the enclosing whole second that jack_rec was asked to record."""
     with open(path, "rb") as handle:
-        data = handle.read()
+        return decode_wav(handle.read(), str(path), byte_window,
+                          require_complete=require_complete, complete_seconds=complete_seconds,
+                          expected_channels=expected_channels, measurement_seconds=measurement_seconds)
+
+
+def decode_wav(data, path, byte_window=None, *, require_complete=False, complete_seconds=None,
+               expected_channels=None, measurement_seconds=None, jack_pcm16=False):
+    """Decode one captured byte string, also used to verify an archived recorder digest."""
     if data[0:4] != b"RIFF" or data[8:12] != b"WAVE":
         raise ValueError("not a WAV file: " + path)
-    require_complete = require_complete or any(x is not None for x in (complete_seconds, expected_channels, measurement_seconds))
+    require_complete = require_complete or jack_pcm16 or any(
+        x is not None for x in (complete_seconds, expected_channels, measurement_seconds))
     if require_complete and int.from_bytes(data[4:8], "little") + 8 != len(data):
         raise ValueError("incomplete RIFF file: " + path)
     position, fmt, frames = 12, None, None
@@ -66,12 +75,18 @@ def read_wav(path, byte_window=None, *, require_complete=False, complete_seconds
         name, size = data[position:position + 4], struct.unpack("<I", data[position + 4:position + 8])[0]
         body = data[position + 8:position + 8 + size]
         if name == b"fmt ":
+            if require_complete and fmt is not None:
+                raise ValueError("duplicate WAV format chunk in " + path)
             tag, channels, rate, byte_rate, alignment = struct.unpack("<HHIIH", body[:14])
             bits = struct.unpack("<H", body[14:16])[0]
+            if jack_pcm16 and (size != 16 or tag != 1 or bits != 16):
+                raise ValueError("expected " + JACK_PCM16_FORMAT + " in " + path)
             if tag == 0xFFFE:
                 tag = struct.unpack("<H", body[24:26])[0]
             fmt = (tag, channels, rate, bits, byte_rate, alignment)
         elif name == b"data":
+            if require_complete and (fmt is None or frames is not None):
+                raise ValueError("expected one WAV data chunk following its format in " + path)
             frames = body
             data_offset = position + 8
         position += 8 + size + (size & 1)

@@ -48,6 +48,7 @@ import sections  # noqa: E402
 import startup  # noqa: E402
 from test_variation_partial import VariationPartial  # noqa: E402
 from test_reverb_raw import ReverbRaw  # noqa: E402
+from test_large_reference import LargeReference  # noqa: E402
 from test_toggle_frames import ToggleFrames  # noqa: E402
 from test_gate_interop import GateInterop  # noqa: E402
 from test_freeze_partial import FreezePartial  # noqa: E402
@@ -8962,13 +8963,13 @@ class Section16(unittest.TestCase):
             hold = self.hold()
             hold["shimmers"]["0"]["live"] = live
             self.assertEqual(judge.reverb_hold(hold)[0], expected, live)
-            self.assertEqual(judge.reverb_moves(self.moves(new_sound={"take": live}))[0], expected, live)
+            self.assertEqual(self.moves_after_stop(self.moves(new_sound={"take": live}))[0], expected, live)
         old = self.hold()
         del old["shimmers"]["0"]["live"]["clock_pair_s"]
         self.assertEqual(judge.reverb_hold(old)[0], judge.NOT_YET)
         old = self.moves()
         del old["new_sound"]["take"]
-        self.assertEqual(judge.reverb_moves(old)[0], judge.NOT_YET)
+        self.assertEqual(self.moves_after_stop(old)[0], judge.NOT_YET)
 
     def test_partial_live_clock_keeps_command_receipts_and_each_channels_clicks(self):
         rig = self.LiveRig(missing_left=True)
@@ -9225,7 +9226,7 @@ class Section16(unittest.TestCase):
             left, right = json.loads(json.dumps(rows))
             moves = self.moves(new_sound={"take": left})
             moves["right_channel"]["new_sound"] = {"take": right}
-            status, reason = judge.reverb_moves(moves)
+            status, reason = self.moves_after_stop(moves)
             self.assertEqual(expected, status, reason)
             for row in (left, right):
                 late = row["controls"]["delayed"]
@@ -9281,7 +9282,7 @@ class Section16(unittest.TestCase):
             self.assertAlmostEqual(lscan["live_floor_dbfs"] - rscan["live_floor_dbfs"], 6.02, places=2)
         moves = self.moves(new_sound={"take": left})
         moves["right_channel"]["new_sound"] = {"take": right}
-        status, reason = judge.reverb_moves(moves)
+        status, reason = self.moves_after_stop(moves)
         self.assertEqual(status, judge.PASSED, reason)
 
     def test_endpoint_clock_preserves_a_measured_leak_and_rejects_a_wrong_before_state(self):
@@ -9409,10 +9410,11 @@ class Section16(unittest.TestCase):
                         self.assertEqual(replay(out), judge.FAILED, (item, swapped))
 
     def test_stereo_reverb_uses_the_shared_console_window_on_both_outputs(self):
+        self.stub_large_placement()
         import rejudge
         import rig as rigmod
         for item, name, make, measure in (("16.1", "reverb-hold", self.hold, judge.reverb_hold),
-                                          ("16.2", "reverb-moves", self.moves, judge.reverb_moves)):
+                                          ("16.2", "reverb-moves", self.moves, self.moves_after_stop)):
             with self.subTest(item=item), tempfile.TemporaryDirectory() as folder:
                 rig = rigmod.Rig("offline", folder, results_path=os.path.join(folder, "R.md"))
                 out = make()
@@ -9430,6 +9432,7 @@ class Section16(unittest.TestCase):
                     self.assertEqual(rig.read_json("verdicts.json", {})[item]["verdict"], expected, condition)
 
     def test_unread_optional_controls_cannot_hide_measured_faults_on_rejudge(self):
+        self.stub_large_placement()
         import rejudge
         import rig as rigmod
         for item, name, make in (("16.1", "reverb-hold", self.hold), ("16.2", "reverb-moves", self.moves)):
@@ -9472,6 +9475,7 @@ class Section16(unittest.TestCase):
             self.assertIn("consoles: console lost", errors)
 
     def test_only_the_emitted_restore_count_qualifies_the_reverb_case(self):
+        self.stub_large_placement()
         from unittest.mock import patch
         import rejudge
         import rig as rigmod
@@ -9497,6 +9501,7 @@ class Section16(unittest.TestCase):
                         self.assertEqual(verdict(out)[0], judge.FAILED)
 
     def test_partial_live_acquisition_replaces_old_results_and_keeps_sibling_failures(self):
+        self.stub_large_placement()
         from unittest.mock import Mock, patch
         import rejudge
         import reverb_twins
@@ -9522,7 +9527,7 @@ class Section16(unittest.TestCase):
                             patch.object(rig, "quiet", return_value=([], [])), patch.object(section16.time, "sleep"), \
                             patch.object(reverb_twins, "capture", return_value={}), patch.multiple(
                                 section16, begin=Mock(return_value={}), end=restore, sets=Mock(),
-                                unfrozen_tail=Mock(return_value=[{}, {}]), click_proof=Mock(return_value=[]),
+                                toggle_tail_take=Mock(), unfrozen_tail=Mock(return_value=[{}, {}]), click_proof=Mock(return_value=[]),
                                 frozen_hold=Mock(return_value=[{}, {"hold": {"seconds": 60, "level_range_db": 28}}]),
                                 small_reference_state=Mock(return_value={}), held_shown=Mock(return_value={}),
                                 frozen_events=lambda r, n, k: {"clock": {}, "channels": [{}, {"cut": True}]},
@@ -9706,7 +9711,7 @@ class Section16(unittest.TestCase):
                         with patch.object(rig, "listen"), patch.object(rig, "quiet", return_value=([], [])) as quiet, \
                                 patch("reverb_twins.capture", side_effect=interrupt), patch.object(section16.time, "sleep", sleep), patch.multiple(
                                     section16, begin=Mock(return_value={}), end=restore, sets=Mock(),
-                                    unfrozen_tail=Mock(return_value=[{}, {}]), frozen_hold=Mock(return_value=[{}, {}]),
+                                    toggle_tail_take=Mock(), unfrozen_tail=Mock(return_value=[{}, {}]), frozen_hold=Mock(return_value=[{}, {}]),
                                     small_reference_state=Mock(return_value={}), held_shown=Mock(return_value={}),
                                     frozen_events=Mock(return_value={"clock": {}, "channels": [{}, {}]}),
                                     released_live=acquire), self.assertRaises(KeyboardInterrupt) as raised:
@@ -9849,9 +9854,9 @@ class Section16(unittest.TestCase):
         def read(_, key, value):
             calls.append(key)
             return value
-        def reference(_, name):
+        def reference(_, measurements, capture, leg, name, seconds):
             calls.append(name)
-            return [{}, {}]
+            measurements["reference_channels"] = [{}, {}]
         def stages(_, name, kind):
             if kind == "small_reference":
                 calls.append(name)
@@ -9861,7 +9866,7 @@ class Section16(unittest.TestCase):
         rig.quiet.return_value = [], []
         with patch("reverb_twins.capture", return_value={}), patch.multiple(section16, begin=Mock(return_value={}), end=Mock(), sets=Mock(), frozen_events=stages,
                             held_shown=Mock(return_value={}), live_with_controls=Mock(return_value=[{}, {}]),
-                            unfrozen_tail=reference, read_stage=read), patch.object(section16.time, "sleep"):
+                            toggle_tail_take=reference, read_stage=read), patch.object(section16.time, "sleep"):
             section16.reverb_moves(rig)
         out = rig.save_json.call_args.args[2]
         self.assertEqual(calls, ["rm-tail", "frozen", "size", "damp", "shimmer", "rm-tail-small",
@@ -10174,6 +10179,14 @@ class Section16(unittest.TestCase):
             record["cases"][name] = {"channels": [side, copy.deepcopy(side)], "wav_sha256": "6" * 64, "score_sha256": "7" * 64}
         return record
 
+    # Tests of other 16.2 controls supply the already verified large-stop placement.
+    def moves_after_stop(self, out):
+        return judge.reverb_moves(out, [{"placement": "after stop"}] * 2)
+
+    def stub_large_placement(self):
+        from unittest.mock import patch
+        self.enterContext(patch("large_reference.placements", return_value=[{"placement": "after stop"}] * 2))
+
     def moves(self, **change):
         out = {"console_coverage": observed_consoles(), "size": {"frozen_change": {"level_db": 0.1, "tilt_db": 0.2}, "control_change": {"level_db": -4.0,
                                                                                            "tilt_db": -2.0},
@@ -10295,7 +10308,7 @@ class Section16(unittest.TestCase):
                 change = section16.stage_change(taken["channels"][i]["figures"][-2:])
                 row["shimmer"].update(frozen_change=change, control_change=controls[i])
             out["stage_clocks"].update(damp=taken["clock"], shimmer_control=live["clock"])
-            verdict, what = judge.reverb_moves(json.loads(json.dumps(out)))
+            verdict, what = self.moves_after_stop(json.loads(json.dumps(out)))
             self.assertEqual(verdict, expected, what)
             if leaks is not None:
                 self.assertIn(("right" if leaks else "left") + ": shimmer added to the frozen tail", what)
@@ -10334,7 +10347,8 @@ class Section16(unittest.TestCase):
             capture.write_json_atomic("expected.json", {"commit": "c" * 40})
             with patch("reverb_twins.capture", side_effect=companion), patch.object(capture, "listen"), patch.object(capture, "quiet", return_value=([], [])), \
                     patch.object(section16.time, "sleep"), patch.multiple(
-                        section16, begin=Mock(return_value={}), end=Mock(), sets=Mock(), unfrozen_tail=tails,
+                        section16, begin=Mock(return_value={}), end=Mock(), sets=Mock(),
+                        toggle_tail_take=lambda r, m, c, l, n, t: m.update(reference_channels=tails(r, n)),
                         read_stage=lambda _, key, value: value,
                         held_shown=Mock(return_value=self.moves()["held"]), frozen_events=stage_capture,
                         released_live=lambda _, name, kind, shimmer: [
@@ -10431,7 +10445,7 @@ class Section16(unittest.TestCase):
         self.assertEqual(judge.reverb_moves(out)[0], judge.NOT_YET)
 
     def test_16_2_nothing_moves_a_frozen_tail_but_damp_and_the_release(self):
-        verdict, what = judge.reverb_moves(self.moves())
+        verdict, what = self.moves_after_stop(self.moves())
         self.assertEqual(verdict, judge.PASSED, what)
 
     def test_16_2_sequential_changes_need_same_state_controls(self):

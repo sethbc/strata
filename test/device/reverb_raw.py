@@ -1,4 +1,4 @@
-"""Device ownership and verified transfer for a section 16.3 recorder leg."""
+"""Device ownership and verified transfer for marked section 16 recorder takes."""
 import fcntl
 import hashlib
 import json
@@ -8,6 +8,7 @@ import shlex
 import uuid
 
 from norns import RigError
+from wavmeasure import JACK_PCM16_FORMAT
 
 
 def _sync(path):
@@ -20,7 +21,7 @@ def _sync(path):
 
 def reserve(rig, root, name, seconds, capture):
     ident = capture['id']
-    if name not in ('rt-normal', 'rt-toggles') or not re.fullmatch('[0-9a-f]{32}', ident):
+    if name not in ('rt-normal', 'rt-toggles', 'rm-tail') or not re.fullmatch('[0-9a-f]{32}', ident):
         raise ValueError('invalid transition recorder identity')
     stem = name + '-' + ident
     folder = root + '/' + stem
@@ -29,6 +30,9 @@ def reserve(rig, root, name, seconds, capture):
     local_owner = stem + '-' + os.path.basename(owner) + '.verified'
     source = dict(id=ident, case=capture.get('case'), name=name, seconds=seconds,
                   target=rig.device.target, remote=wav, owner=owner, local=stem + '.wav', local_owner=local_owner)
+    if name == "rm-tail":
+        source.update(ports=list(capture["ports"]), unit=capture["unit"], commit=capture["commit"],
+                      expected_format=JACK_PCM16_FORMAT)
     if os.path.lexists(os.path.join(rig.out, '16', stem + '-source.json')):
         raise FileExistsError('transition recorder already registered for ' + ident)
     capture['raw'] = source
@@ -63,7 +67,7 @@ def archive(rig, source, section):
     name, ident = source['name'], source['id']
     stem = name + '-' + ident
     folder = RIG_AUDIO + '/' + stem
-    if (section != '16' or name not in ('rt-normal', 'rt-toggles') or not re.fullmatch('[0-9a-f]{32}', ident)
+    if (section != '16' or name not in ('rt-normal', 'rt-toggles', 'rm-tail') or not re.fullmatch('[0-9a-f]{32}', ident)
             or source['local'] != stem + '.wav' or source['remote'] != folder + '/take.wav'
             or not re.fullmatch(re.escape(folder) + '/owner-[0-9a-f]{32}', source['owner'])):
         raise ValueError('unexpected transition recorder source')
