@@ -134,13 +134,23 @@ return function(S)
     not_engine[param_id] = true
   end
 
+  -- Senders shared by several ids may update several stages. Look up the
+  -- count by the installed function so a replacement keeps its own cost.
+  local sender_costs = {}
+  function M.add_counted_sender(param_id, sender, cost)
+    S.engine_senders[param_id] = sender
+    sender_costs[sender] = cost
+  end
+
   -- How many engine messages a send of the id makes now (what the budget
   -- counts): 0 for an id with no sender (#646) and for a stopped voice's
   -- param (or one its reaches refuses), whose gated sender sends nothing; one per running voice for the
-  -- master density (#645); else 1
+  -- master density (#645); one per changed effective mute (#1574); else 1
   local function engine_messages(param_id)
     local sender = S.engine_senders[param_id]
     if sender == nil or not_engine[param_id] then return 0 end
+    local cost = sender_costs[sender]
+    if cost then return cost() end
     local gate = voice_gates[param_id]
     if gate ~= nil and sender == gate.sender then
       return (S.voices[gate.voice].active and (gate.reaches == nil or gate.reaches())) and 1 or 0
