@@ -23,6 +23,7 @@ import judge
 import live_return
 import toggle_frames
 import norns
+import reverb_snapshot
 import section4
 import wavmeasure
 
@@ -63,10 +64,10 @@ def back_seconds(distances, step_s, close_db):
     return None
 
 
-def begin(rig, cleanup_errors=None):
-    reply = rig.device.lua(section4.KEEP % ", ".join('["%s"] = true' % g for g in GLOBALS), wait=5, until="rig-kept")
-    if not any(re.fullmatch(r"rig-kept [1-9][0-9]*", line.strip()) for line in reply.splitlines()):
-        raise RuntimeError("the params were not kept: %r" % reply[-200:])
+def begin(rig, cleanup_errors=None, out=None):
+    snapshot = reverb_snapshot.keep_parameters(rig, GLOBALS)
+    if out is not None:
+        out["parameter_snapshot"] = snapshot
     try:
         rig.report('rig.stop_all(); params:set("reverb_freeze", 0); for v = 2, 7 do params:set("v" .. v .. "_mute", 1) end; '
                    'params:set("drift_amount", 0); params:set("filter_mix", 0); params:set("shimmer_delay", 0); '
@@ -76,10 +77,9 @@ def begin(rig, cleanup_errors=None):
         # B first: voice_plain stops every voice
         section4.voice_plain(rig, voice=7, source=1, **B_SOURCE, freq=B_HZ, dry=0, delay_send=0, reverb_send=1)
         section4.voice_plain(rig, voice=1, source=1, type=TYPE_SAW, freq=A_HZ, dry=0, delay_send=0, reverb_send=1)
-        out = {"voices": {str(v): {key: rig.device.lua_value('params:string("v%d_%s")' % (v, key))
+        return {"voices": {str(v): {key: rig.device.lua_value('params:string("v%d_%s")' % (v, key))
                                    for key in ("type", "freq", "source", "dry", "reverb_send", "mute")} for v in (1, 7)},
-               "tier": rig.device.lua_value("rig.state().performance.tier")}
-        return out
+                "tier": rig.device.lua_value("rig.state().performance.tier")}
     except BaseException as source_error:
         if cleanup_errors is None:
             cleanup_errors = []
@@ -88,7 +88,7 @@ def begin(rig, cleanup_errors=None):
             cleanup_errors.append((action, error))
 
         try:
-            end(rig, failed)
+            end(rig, failed, snapshot)
         except BaseException as restore_error:
             failed("restore", restore_error)
         if cleanup_errors:
@@ -96,18 +96,25 @@ def begin(rig, cleanup_errors=None):
         raise
 
 
-def end(rig, failed):
+def end(rig, failed, snapshot):
+    if not snapshot:
+        raise norns.RigError("missing reverb parameter snapshot")
     try:
-        rig.report('params:set("reverb_freeze", 0); rig.stop_all(); rig.status()', "status")
+        reverb_snapshot.stop(rig, snapshot)
     except CAPTURE_ERRORS + OPERATOR_INTERRUPTS as error:
         failed("restore stop", error)
     try:
         time.sleep(0.5)
     except OPERATOR_INTERRUPTS as error:
         failed("restore settle", error)
-    reply = rig.device.lua(section4.PUT_BACK, wait=10, until="rig-put ")
-    if not any(re.fullmatch(r"rig-put [1-9][0-9]*", line.strip()) for line in reply.splitlines()):
-        raise norns.RigError("no completed rig-put count for the saved parameters")
+    try:
+        reverb_snapshot.put(rig, snapshot)
+    except CAPTURE_ERRORS + OPERATOR_INTERRUPTS as put_error:
+        failed("restore", put_error)
+        try:
+            reverb_snapshot.allow_retry(rig, snapshot)
+        except CAPTURE_ERRORS + OPERATOR_INTERRUPTS as retry_error:
+            failed("restore retry", retry_error)
 
 
 def play(rig, voice):
@@ -589,7 +596,7 @@ def finish_reverb_case(rig, out, name, item, verdict, restore, cleanup_errors=()
         failed(action, error)
     if restore:
         try:
-            end(rig, failed)
+            end(rig, failed, out.get("parameter_snapshot"))
         except CAPTURE_ERRORS + OPERATOR_INTERRUPTS as error:
             failed("restore", error)
     listeners = rig.listeners  # quiet() may detach these handles before it returns their log readings
@@ -639,7 +646,7 @@ def reverb_hold(rig):
     cleanup_errors = []
     try:
         rig.listen(SECTION)
-        starting = begin(rig, cleanup_errors)
+        starting = begin(rig, cleanup_errors, out)
         restore = True
         out.update(starting)
         for shimmer in ("0", "1"):
@@ -941,7 +948,7 @@ def reverb_moves(rig):
     cleanup_errors = []
     try:
         rig.listen(SECTION)
-        starting = begin(rig, cleanup_errors)
+        starting = begin(rig, cleanup_errors, out)
         restore = True
         out.update(starting)
         time.sleep(2)
