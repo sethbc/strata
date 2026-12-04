@@ -3793,6 +3793,7 @@ def variation(out):
 
 
 FILTER_SLOPE_DB, BAND_PEAK_DB, FLAT_DB = 20.0, 10.0, 6.0  # per-Hz band levels of white noise through each type
+FDN_CAPTURE_MAX_DB = -10.0  # below the master output at its limiter ceiling (0.7 * 0.5 * tanh(2 * 0.95))
 FDN_TRIALS = 3  # independent noise bursts sent through the FDN
 FDN_TAIL_S = 1.7  # the full segment following the burst used for the ringing measure
 RINGING_DB = 15.0  # a tail's narrowest peak over its neighborhood: above it, metallic
@@ -3803,6 +3804,10 @@ BYPASS_BACK_DB = 6.0  # a lifted bypass brings its return back within this of it
 def measurable_tail(tail):
     if not tail or any(tail.get(key) is None for key in ("seconds", "rms_db", "ringing_db")):
         return False
+    if "capture_peak_db" in tail:  # earlier takes retained only the tail levels
+        peak = tail["capture_peak_db"]
+        if type(peak) not in (float, int) or not math.isfinite(peak) or peak > FDN_CAPTURE_MAX_DB:
+            return False
     return (tail["seconds"] >= FDN_TAIL_S and tail["rms_db"] >= wavmeasure.MEASURABLE_DB
             and wavmeasure.tail_frames_audible(tail.get("frame_db") or []))
 
@@ -3893,10 +3898,10 @@ def filter_sends(out):
             observed = [reading["ringing_db"] for reading in readings if measurable_tail(reading)]
             control = fdn_channel(proof, channel)
             if len(observed) < FDN_TRIALS or len(observed) != len(tails):
-                pending.append("the %s FDN return needs three full audible %.1f s tails" % (side, FDN_TAIL_S))
+                pending.append("the %s FDN return needs three full audible %.1f s tails with recording headroom" % (side, FDN_TAIL_S))
             calibration = control["ringing_db"] if measurable_tail(control) else None
             if calibration is None:
-                pending.append("the %s FDN return needs an audible ringing proof" % side)
+                pending.append("the %s FDN return needs an audible ringing proof with recording headroom" % side)
                 if channel == 0 and ringing_proof:
                     calibration = fdn.get("proof_ringing_db")
             # Older summaries can still witness a failed left tail or a blind proof.
