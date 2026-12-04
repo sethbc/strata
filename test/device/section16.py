@@ -81,21 +81,18 @@ def begin(rig):
     return out
 
 
-def end(rig):
-    errors = []
+def end(rig, failed):
     try:
         rig.report('params:set("reverb_freeze", 0); rig.stop_all(); rig.status()', "status")
-    except CAPTURE_ERRORS as error:
-        errors.append(str(error))
-    time.sleep(0.5)
+    except CAPTURE_ERRORS + OPERATOR_INTERRUPTS as error:
+        failed("restore stop", error)
     try:
-        reply = rig.device.lua(section4.PUT_BACK, wait=10, until="rig-put ")
-        if not any(re.fullmatch(r"rig-put [1-9][0-9]*", line.strip()) for line in reply.splitlines()):
-            errors.append("no completed rig-put count for the saved parameters")
-    except CAPTURE_ERRORS as error:
-        errors.append(str(error))
-    if errors:
-        raise norns.RigError("; ".join(errors))
+        time.sleep(0.5)
+    except OPERATOR_INTERRUPTS as error:
+        failed("restore settle", error)
+    reply = rig.device.lua(section4.PUT_BACK, wait=10, until="rig-put ")
+    if not any(re.fullmatch(r"rig-put [1-9][0-9]*", line.strip()) for line in reply.splitlines()):
+        raise norns.RigError("no completed rig-put count for the saved parameters")
 
 
 def play(rig, voice):
@@ -537,28 +534,62 @@ def live_with_controls(rig, name, shimmer, capture, destinations=None, key="live
     return [row.get(key, {}) for row in destinations]
 
 
-def finish_reverb_case(rig, out, name, item, verdict, restore):
-    interrupted = isinstance(sys.exc_info()[1], OPERATOR_INTERRUPTS)
-    if interrupted:
-        out.setdefault("acquisition_errors", []).append("operator interrupted the capture")
-    for action in ("restore", "consoles"):
+def recover_reverb_consoles(rig, out, listeners, failed):
+    """Read faults from the original logs even when their observation end is unknown."""
+    out.setdefault("console_coverage", []).append({"end": None})
+    out["consoles"] = [listener.path for listener in listeners]
+    for listener in list(listeners):
+        if listener in rig.listeners:
+            try:
+                listener.stop()
+                rig.listeners.remove(listener)
+            except CAPTURE_ERRORS + OPERATOR_INTERRUPTS as stop_error:
+                failed("console stop", stop_error)
         try:
-            if action == "restore":
-                if restore:
-                    end(rig)
-            else:
-                out["consoles"], out["faults"] = rig.quiet(out)
+            lines, faults = rig.read_console_log(listener.path)
+            out.setdefault("faults", []).extend(faults)
+            relative = os.path.relpath(listener.path, rig.out)
+            for issue, line in rig.unfiled_console_recurrences(relative, lines):
+                try:
+                    rig.recurrence(issue, line, relative)
+                except CAPTURE_ERRORS + OPERATOR_INTERRUPTS as file_error:
+                    failed("console recurrence " + issue, file_error)
+        except CAPTURE_ERRORS + OPERATOR_INTERRUPTS as read_error:
+            failed("console log " + str(listener.path), read_error)
+
+
+def finish_reverb_case(rig, out, name, item, verdict, restore):
+    active = sys.exc_info()[1]
+    interrupt = active if isinstance(active, OPERATOR_INTERRUPTS) else None
+    if interrupt is not None:
+        out.setdefault("acquisition_errors", []).append("operator interrupted the capture")
+
+    def failed(action, error):
+        nonlocal interrupt
+        if interrupt is None and isinstance(error, OPERATOR_INTERRUPTS):
+            interrupt = error
+        out.setdefault("acquisition_errors", []).append(action + ": " + (str(error) or type(error).__name__))
+
+    if restore:
+        try:
+            end(rig, failed)
         except CAPTURE_ERRORS + OPERATOR_INTERRUPTS as error:
-            if isinstance(error, OPERATOR_INTERRUPTS) and not interrupted:
-                raise
-            out.setdefault("acquisition_errors", []).append(action + ": " + (str(error) or type(error).__name__))
+            failed("restore", error)
+    listeners = rig.listeners  # quiet() may detach these handles before it returns their log readings
+    try:
+        out["consoles"], out["faults"] = rig.quiet(out)
+    except CAPTURE_ERRORS + OPERATOR_INTERRUPTS as error:
+        failed("consoles", error)
+        recover_reverb_consoles(rig, out, listeners, failed)
     try:
         rig.save_json(SECTION, name, out)
         rig.verdict(item, *verdict(out), evidence="16/" + name + ".json")
     except CAPTURE_ERRORS + OPERATOR_INTERRUPTS as error:
-        if not interrupted:
+        if interrupt is None:
             raise
         print("Could not finish %s after interruption: %s" % (name, error), file=sys.stderr)
+    if interrupt is not None and interrupt is not active:
+        raise interrupt
 
 
 def click_proof(rig):
