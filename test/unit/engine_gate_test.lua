@@ -1397,6 +1397,26 @@ test("requestSaveResult and bindSaveResults count in no bucket: their owner send
   for bucket = 1, #before do assert_equal(after[bucket], before[bucket], "bucket " .. bucket .. " unchanged") end
 end)
 
+test("a lost legacy recording leaves the slot's acknowledged numbered take running", function()
+  local context, S, gate = gate_state(true)
+  context.clock.run_for(2)
+  params:set("record_duration", 16)
+  record_buffer(5)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  assert_equal(gate.state().outstanding, nil, "the numbered request's check was answered")
+  local take, timer = S.lib.record.state(5), S.buffer_record_clocks[5]
+  assert_true(take and timer, "the unreported numbered take is active")
+  context.clear_engine_calls()
+  context.lose_engine_call("recordBuffer")
+  engine.recordBuffer(4, 4, 1, 0, 0, 0, 0, 0, 0)
+  assert_equal(context.lost_engine_calls[1].name, "recordBuffer", "only the legacy command was dropped")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  assert_equal(printed_with(context, "recordBuffer slot 5"), 1, "the legacy loss was counted and named")
+  assert_equal(S.lib.record.state(5), take, "the numbered take still records")
+  assert_equal(S.buffer_record_clocks[5], timer, "its timer is unchanged")
+  assert_equal(#named(context, "recordBuffer") + #named(context, "recordBufferRequest"), 0, "neither start was replayed")
+end)
+
 test("a recordBufferRequest lost at the socket ends its take through the record module, with its flash (#1391)", function()
   local context, S, gate = gate_state(true)
   context.clock.run_for(2)
