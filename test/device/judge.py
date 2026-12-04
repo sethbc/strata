@@ -3897,6 +3897,37 @@ def gate_voices_read(mismatches):
     return mismatches is not None and all(m.get("voice") is not None for m in mismatches)
 
 
+def gate_workload(event, applied=True):
+    name, result = event["event"], event.get("result")
+    if not isinstance(result, dict):
+        return False
+    if name.startswith("set load ("):
+        scene = result.get("scene")
+        keys, first = result.get("loaded_sets"), result.get("first_scene")
+        if (not isinstance(keys, list) or not isinstance(scene, dict) or scene.get("scene") != "1"
+                or not isinstance(scene.get("name"), str) or not isinstance(first, str)):
+            return False
+        faults, missing = set_shown_loaded(name[10:-1], keys, scene, first)
+        return result.get("accepted") is True and result.get("completed") is True and not (faults or missing)
+    if result.get("watch_armed") is not True:
+        return False
+    fast = name == "fast source switches"
+    if result.get("completed") != ([70] if fast else [2, 12, 1]):
+        return False
+    if not applied:
+        return True
+    expected = [0, 1, 9, 11, 0, 1, 9, 11, 0, 1, 0] if fast else [0, 1, 11, 0]
+    for voice in range(1, GATE_VOICES + 1):
+        history = by_voice(result.get("source_history"), voice)
+        if not isinstance(history, list) or any(not isinstance(row, list) or len(row) != 4
+                                               or type(row[0]) is not int for row in history):
+            return False
+        sources = [row[0] for i, row in enumerate(history) if not i or row[0] != history[i-1][0]]
+        if sources != expected:
+            return False
+    return True
+
+
 def gate_event_text(event):
     complete, wrong = gate_voice_evidence(event)
     return "%s: %s of %s lost, %s repairs, %d voices differing%s" % (
@@ -3997,6 +4028,8 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
     present = [name for name in GATE_EVENTS if name in events]
     for name in present:
         event = events[name]
+        if not gate_workload(event):
+            pending.append("%s: named workload unconfirmed" % name)
         if counts_lost(event) is None or not event.get("lua_sent"):
             pending.append("%s: counts unread" % name)
         elif counts_lost(event):
@@ -4021,7 +4054,8 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
         pending.append("the unpaced run (the repairs) not made")
     else:
         unread = [e["event"] for e in events_open if counts_lost(e) is None or not e.get("lua_sent")
-                  or e.get("repairs") is None or not gate_voice_evidence(e, "reads_3s", "mismatches_3s", 2)[0]]
+                  or e.get("repairs") is None or not gate_workload(e, applied=False)
+                  or not gate_voice_evidence(e, "reads_3s", "mismatches_3s", 2)[0]]
         if unread:
             pending.append("unpaced: counts, repairs or voices unread for %s" % ", ".join(unread))
         else:
