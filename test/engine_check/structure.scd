@@ -880,6 +880,41 @@ var checkLostLoadReceipt = {
             "structure: numbered record % (% s, accepted %) leaves the matching file loads for retry and settles on ack (#1689; masks %, %, %; frames %, %)"
                 .format(id, seconds, accepted, first, retry, settled, target.bufferFrames[slot], target.bufferFrames[other]));
     };
+    // The receiver first learns the lost file's count after the take. Only
+    // accepting this very start can suppress creation of the new slot bit.
+    var checkBoundStart = { arg seconds, request, numbered, accepted;
+        var original = target.bufferLoads[slot], loads, taken, first, retry, settled, take;
+        var cmd = { arg name ... args; h.commandTo(target, name, *args) };
+        var inspect = { arg ack = 0;
+            number = (number % target.commandCheckNumbers) + 1;
+            cmd.(\checkCommands, number, ack, 0, *(target.commandsTaken ++ loads));
+            (state[\answer].abs.asInteger >> (count + slot)) & 1
+        };
+        cmd.(\clearBuffer, slot);
+        loads = target.bufferLoads.copy;
+        loads[slot] = original + 1;
+        taken = target.commandsTaken[count - 1];
+        cmd.(\recordBufferAfterLoad, slot, seconds, 1.0, 0.0, 0, 0.9, 0, 0.0, -1.0, request, numbered, loads[slot]);
+        take = target.areaState[\record][\takes][slot];
+        first = inspect.value;
+        retry = inspect.value;
+        check.(target.commandsTaken[count - 1] == ((taken + 1) % target.commandCountModulus),
+            "structure: bound recording counts once, including a rejected request (#1702)");
+        if (retry == 1) {
+            cmd.(\loadBuffer, slot, h.stereoPath, 0);
+            loads[slot] = loads[slot] + 1;
+            h.awaitLoad(slot, target);
+        };
+        settled = inspect.(number);
+        check.((first == if (accepted) { 0 } { 1 }) and: { retry == first } and: { settled == 0 }
+            and: { if (accepted) {
+                take.notNil and: { if (numbered == 1) { take[\number] == request.neg } { take[\number] > 0 } }
+            } { take.isNil } }
+            and: { target.bufferFrames[slot] == if (accepted) { 0 } { 11025 } }
+            and: { accepted or: { (h.bufferSample(target.buffersL[slot], 100) - 0.5).abs < 0.001 } },
+            "structure: bound record %, namespace %, duration % frames; accepted %, retry bit %, final %, file frames % (#1702)"
+                .format(request, numbered, seconds * server.sampleRate, accepted, retry, settled, target.bufferFrames[slot]));
+    };
     protect {
         [\none, \loadBuffer, \clearBuffer, \recordBuffer].do({ arg change;
             var loads = target.bufferLoads.copy, first, retry, settled, original = loads[slot], frames, recorded = true;
@@ -908,6 +943,15 @@ var checkLostLoadReceipt = {
         checkRequest.(1, 0.12, true);
         checkRequest.(target.maxRecordNumber, 0.12, true);
         checkRequest.(1, 0.49 / server.sampleRate, false);
+        if (formatOf.(\recordBufferAfterLoad) == "ifffififfiii") {
+            checkBoundStart.(0.49 / server.sampleRate, 7, 1, false);
+            checkBoundStart.(0.51 / server.sampleRate, 7, 1, true);
+            checkBoundStart.(0.12, 0, 1, false);
+            checkBoundStart.(0.12, target.maxRecordNumber + 1, 1, false);
+            checkBoundStart.(0.12, 0, 0, true);
+        } {
+            check.(false, "structure: bound recording command registration has its file-count signature (#1702)");
+        };
     } {
         target.free;
         h.teardownSync("lost load receipt fixture freed");

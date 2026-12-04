@@ -29,7 +29,7 @@
         #[\voiceOn, \voiceOff, \retrigger, \setVoiceParam, \setGrainParam, \setGrainSource, \setVoiceType,
             \setModSource, \setModAmpAmt, \setModFreqAmt, \setModSpeed, \setFastOffset, \noteOn, \noteOff,
             \noteExpression, \noteRegion, \syncScan].do({ arg name; buckets[name] = \voice });
-        #[\loadBuffer, \recordBuffer, \recordBufferRequest, \clearBuffer, \stopRecord, \saveBuffer, \saveBufferRequest,
+        #[\loadBuffer, \recordBuffer, \recordBufferRequest, \recordBufferAfterLoad, \clearBuffer, \stopRecord, \saveBuffer, \saveBufferRequest,
             \analyzeBuffer].do({ arg name; buckets[name] = \buffers });
         #[\checkCommands, \requestSaveResult, \bindSaveResults].do({ arg name; buckets[name] = \none });
         ^buckets
@@ -58,6 +58,7 @@
         state[\lastNumber] = nil;
         state[\lastDiff] = nil;
         state[\pendingSlots] = 0;
+        state[\recordedAfterLoad] = Array.newClear(numBuffers);
         state[\answer] = 0.0;
     }
 
@@ -99,10 +100,10 @@
         bucket = this.commandBucket(name, msg);
         state[\taken][bucket] = (state[\taken][bucket] + 1) % this.commandCountModulus;
         // recordSlot retires a recording's receipt only after accepting the take.
-        if ((bucket == (numVoices + 1)) and: { state[\pendingSlots] != 0 }
-            and: { #[\loadBuffer, \clearBuffer, \stopRecord].includes(name) }
+        if ((bucket == (numVoices + 1)) and: { #[\loadBuffer, \clearBuffer, \stopRecord].includes(name) }
             and: { this.validBuffer(msg[1]) }) {
             this.forgetMissingLoad(msg[1]);
+            state[\recordedAfterLoad][msg[1]] = nil;
         };
     }
 
@@ -168,8 +169,11 @@
                 bufferLoads[slot] = if ((backward < forward) and: { current >= backward }) {
                     current - backward
                 } { current + forward };
-                slots = slots | (1 << slot);
+                // A newer take can accept this load number before any check
+                // first observes the gap. A later file has a different number.
+                if (state[\recordedAfterLoad][slot] != loads) { slots = slots | (1 << slot) };
             };
+            state[\recordedAfterLoad][slot] = nil;
         });
         state[\pendingSlots] = slots;
         // After a wrap, a check can itself have the number of its older
