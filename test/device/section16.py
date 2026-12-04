@@ -16,6 +16,7 @@ import time
 import uuid
 
 import judge
+import live_return
 import section4
 import wavmeasure
 
@@ -216,8 +217,19 @@ def b_band_scan(samples, rate, b, release, error):
     live_floor = min(level for _, level in reference)
     # After the last weak window, every window through the end of the live
     # reference must sound like B. Count the whole weak window in the bound.
+    settled = [level for t, level in closed if t >= b + error + 0.5]
+    # Hann sum of squares = 3*(size-1)/8; double the one-sided B-band power.
+    dbfs = wavmeasure.power_db(2 / (size * 3 * (size - 1) / 8))
+    absent = [(t, level) for t, level in opened if t > release + error + judge.LIVE_BACK_S
+              and level - baseline <= judge.SAME_BAND_DB]
+    missing = None
+    if absent:
+        t, level = min(absent, key=lambda pair: pair[1])
+        missing = {"start_s": t, "end_s": t + size / rate, "rise_db": level - baseline}
     weak = [t for t, level in opened if level < live_floor - judge.LIVE_CLOSE_DB]
-    return {"window_s": size / rate, "hop_s": size / (2 * rate), "frozen_peak_s": strongest,
+    return {"window_s": size / rate, "after_deadline_missing": missing, "hop_s": size / (2 * rate), "frozen_peak_s": strongest,
+            "live_floor_dbfs": live_floor + dbfs, "settled_floor_dbfs": min(settled) + dbfs if settled else None,
+            "settled_floor_rise_db": min(settled) - baseline if settled else None,
             "frozen_peak_rise_db": round(peak - baseline, 2), "live_floor_rise_db": round(live_floor - baseline, 2),
             "back_s": max(0, weak[-1] + size / rate - release) if weak else 0}
 
@@ -241,6 +253,10 @@ def live_figures(samples, rate, out):
               for i in range(int((LIVE_REF_S[1] - LIVE_REF_S[0]) / LIVE_STEP_S))]
     scan = b_band_scan(samples, rate, b, release, error)
     fft = wavmeasure.band_rise_fft_size(int(rate * wavmeasure.RISE_WINDOW_MS / 1000))
+    release_bounds = live_return.bounds(out)
+    if release_bounds:
+        out["grid"] = live_return.clock_grid(samples, rate, release_bounds)
+        out["flat_tops"] = wavmeasure.flat_tops(samples[int(start * rate):])["runs"]
     return dict(out, b_scan=scan, entered_s=None if entered is None else round(start + entered, 3), entry_window_s=fft / rate,
                 back_s=back_seconds(distances, LIVE_STEP_S, judge.LIVE_CLOSE_DB),
                 distances=[round(d, 2) for d in distances], live_spread_db=round(max(spread), 2),
@@ -275,62 +291,104 @@ def time_marker(rig):
         return mark_start, mark_end
 
 
-def released_live(rig, name):
+def live_setup(rig, shimmer):
+    setup = dict(identify(rig), host=rig.device.host, requested_shimmer=shimmer)
+    for key, value in (("size", SIZE), ("damp", DAMP), ("shimmer", shimmer)):
+        setup[key] = read_stage(rig, key, value)
+    checks = ['math.abs(params:get("v%d_%s") - %g) < 0.000001' % (v, key, val)
+              for v, hz in ((1, A_HZ), (7, B_HZ)) for key, val in
+              (("freq", hz), ("type", TYPE_SAW), ("source", 1), ("dry", 0), ("reverb_send", 1), ("mute", 0))]
+    setup["voices"] = rig.device.lua_value(" and ".join(checks))
+    return setup
+
+
+def released_live(rig, name, kind="normal", shimmer=0):
     """Bracket the device commands on a clock tied to both ends of the
     recording by a pair of clicks. B keeps playing until the take ends."""
+    setup = live_setup(rig, shimmer)
+    observed = {}
     started = time.monotonic()
     handle = rig.record_start(38, name)
     time.sleep(3)
     opening = time_marker(rig)
     time.sleep(0.5)
     pre_roll = time.monotonic() - started
+    observed["initial_frozen"] = read_stage(rig, "frozen", 0)
     play(rig, 1)
     time.sleep(3)
-    sets(rig, reverb_freeze=1)
+    observed["a_playing"] = read_stage(rig, "playing", 1)
+    frozen = int(kind != "unchanged")
+    sets(rig, reverb_freeze=frozen)
+    observed["hold"] = read_stage(rig, "frozen", frozen)
     time.sleep(0.5)
     stop(rig)
+    observed["a_stopped"] = read_stage(rig, "stopped", 1)
     time.sleep(3)
     b_start = time.monotonic()
     play(rig, 7)
+    observed["b_playing"] = read_stage(rig, "b_playing", 1)
     b_end = time.monotonic()
     time.sleep(5)
     release_start = time.monotonic()
-    sets(rig, reverb_freeze=0)
+    held = int(kind == "delayed")
+    sets(rig, reverb_freeze=held)
+    observed["release"] = read_stage(rig, "frozen", held)
     release_end = time.monotonic()
-    time.sleep(LIVE_REF_S[1] + 2)
+    if held:
+        time.sleep(4)
+        delayed_start = time.monotonic()
+        sets(rig, reverb_freeze=0)
+        observed["delayed"] = read_stage(rig, "frozen", 0)
+        delayed_end = time.monotonic()
+    time.sleep(max(0, release_end + LIVE_REF_S[1] + 2 - time.monotonic()))
     closing = time_marker(rig)
     rate, channels, summary = finish_channels(rig, handle)
     stop(rig)
     first = clock_pair(summary, pre_roll)
-    out = {"clock_pair_s": first}
+    out = {"clock_pair_s": first, "setup": setup, "observed": observed, "kind": kind}
     if not first or not opening or not closing:
-        return [out for _ in channels[:2]]
+        return [dict(out) for _ in channels[:2]]
     # Initially place the closing marker with the opening clock, and allow
     # a second either side in which to find it. Its timing must then agree.
     expected = closing[0] - opening[0] + first[0]
     last = clock_pair(summary, expected + 2, start=expected - 1)
     out["closing_pair_s"] = last
     if not last:
-        return [out for _ in channels[:2]]
+        return [dict(out) for _ in channels[:2]]
     origins = clock_origin(first, opening, last, closing)
     out["command_times_s"] = {name: [a - started, b - started] for name, (a, b) in (
         ("opening", opening), ("b", (b_start, b_end)), ("release", (release_start, release_end)), ("closing", closing))}
+    if held:
+        out["command_times_s"]["delayed"] = [delayed_start - started, delayed_end - started]
     if origins is None:
-        return [out for _ in channels[:2]]
+        return [dict(out) for _ in channels[:2]]
     origin = sum(origins) / 2
     error = (origins[1] - origins[0] + max(b_end - b_start, release_end - release_start)) / 2
     out["clock_error_s"] = error
-    if error > wavmeasure.RISE_WINDOW_MS / 1000:
-        return [out for _ in channels[:2]]
+    if (error > wavmeasure.RISE_WINDOW_MS / 1000 or observed["b_playing"] != 1
+            or observed["hold"] != frozen or observed["release"] != held):
+        return [dict(out) for _ in channels[:2]]
     import sections
     marks = first + last
     out.update(b_s=(b_start + b_end) / 2 - origin, release_s=(release_start + release_end) / 2 - origin)
     readings = []
     for i, samples in enumerate(channels[:2]):
-        clicks = sum(all(abs(t - mark) > sections.PLACE_TOLERANCE_S for mark in marks)
-                     for t, _ in click_times(summary, i))
+        times = click_times(summary, i)
+        clicks = None if times is None else sum(all(abs(t - mark) > sections.PLACE_TOLERANCE_S for mark in marks)
+                                                for t, _ in times)
         readings.append(live_figures(samples[:int((last[0] - RELEASE_GUARD_S) * rate)], rate, dict(out, clicks=clicks)))
     return readings
+
+
+def live_with_controls(rig, name, shimmer):
+    actual = released_live(rig, name, shimmer=shimmer)
+    controls = {}
+    for kind in ("unchanged", "delayed"):
+        time.sleep(4)
+        controls[kind] = released_live(rig, name + "-" + kind, kind, shimmer)
+    for i, reading in enumerate(actual):
+        reading["controls"] = {kind: returned(takes, i) for kind, takes in controls.items()}
+    return actual
 
 
 def click_proof(rig):
@@ -369,7 +427,7 @@ def reverb_hold(rig):
             time.sleep(4)
             held = frozen_hold(rig, "rf-hold-s" + shimmer)
             time.sleep(4)
-            live = released_live(rig, "rf-live-s" + shimmer)
+            live = live_with_controls(rig, "rf-live-s" + shimmer, int(shimmer))
             for i, row in enumerate(rows):
                 row["shimmers"][shimmer] = dict(returned(held, i), control=returned(control, i), live=returned(live, i))
         sets(rig, shimmer_reverb=0)
@@ -508,9 +566,9 @@ def stage_windows(clock, kind):
 def read_stage(rig, name, value):
     """Read the live reverb node or the engine's current playing state."""
     mark = "rig-stage-%s-%d " % (name, time.monotonic_ns())
-    if name in ("playing", "stopped"):
+    if name in ("playing", "stopped", "b_playing"):
         invert = ".not" if name == "stopped" else ""
-        read = 'postln("%s" ++ Crone.engine.voiceRunning(0)%s.binaryValue)' % (mark, invert)
+        read = 'postln("%s" ++ Crone.engine.voiceRunning(%d)%s.binaryValue)' % (mark, 6 if name == "b_playing" else 0, invert)
     else:
         read = ('Crone.engine.synths[\\reverb].do({ |node| '
                 'node.get(\\%s, { |v| ("%s" ++ v).postln }) })' % (name, mark))
@@ -690,7 +748,7 @@ def reverb_moves(rig):
             row["shimmer"] = {"control_change": row["shimmer_control"],
                               "frozen_change": stage_change([stages.get("back"), stages.get("shimmer")])}
         time.sleep(6)
-        live = released_live(rig, "rm-new-sound")
+        live = live_with_controls(rig, "rm-new-sound", 0)
         for i, row in enumerate(rows):
             row["new_sound"] = {"take": returned(live, i)}
     finally:
