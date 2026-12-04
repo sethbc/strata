@@ -1035,9 +1035,27 @@ def same_commit(recorded, known):
     return len(recorded) >= 8 and (known.startswith(recorded) or recorded.startswith(known))
 
 
+def load_cpu_mode(run):
+    """Classify observed Pi 4 scaling caps; a legacy flag cannot establish all four clocks."""
+    if "core_limits_khz" not in run and "hardware_max_khz" not in run:
+        if run.get("cpu_limited") is False:
+            return "legacy full"
+        return "legacy limited" if run.get("cpu_limited") is True else "unread"
+    model = run.get("model")
+    limits, maxima = run.get("core_limits_khz"), run.get("hardware_max_khz")
+    if (not isinstance(model, str) or not model.startswith("Raspberry Pi 4 Model B")
+            or not all(isinstance(values, list) and len(values) == 4 and
+                       all(type(n) is int and n > 0 for n in values) for values in (limits, maxima))
+            or any(maximum <= 600000 or cap > maximum for cap, maximum in zip(limits, maxima))):
+        return "unread"
+    if limits == maxima:
+        return "full"
+    return "600 MHz" if limits == [600000] * 4 else "other limit"
+
+
 def fix_runs(runs, known=FIX_1388_COMMITS):
     """The load_gaps runs sorted by the commit each recorded: (fixed:
-    {(slot seconds, cores limited): [runs]}, every run of a commit in
+    {(slot seconds, CPU mode): [runs]}, every run of a commit in
     `known`; before: the commit before the fix's runs, the contrast;
     unplaced: [reason] for each run of any other commit or none, which
     the rig cannot place after the fix). Every run counts, in the order
@@ -1046,7 +1064,11 @@ def fix_runs(runs, known=FIX_1388_COMMITS):
     for run in runs:
         commit = run.get("commit")
         if any(same_commit(commit, k) for k in known):
-            fixed.setdefault((int(run["slot_seconds"]), bool(run.get("cpu_limited"))), []).append(run)
+            mode = load_cpu_mode(run)
+            if ((mode == "full" and run.get("cpu_limited") is not False)
+                    or (mode == "600 MHz" and run.get("cpu_limited") is not True)):
+                mode = "unread"
+            fixed.setdefault((int(run["slot_seconds"]), mode), []).append(run)
         elif same_commit(commit, BEFORE_1388_COMMIT):
             before.append(run)
         else:
@@ -1084,6 +1106,11 @@ def pooled_text(label, pool):
     return text
 
 
+def excess_load_xruns(pool):
+    shams = pool["shams"]
+    return bool(shams) and sum(pool["loads"]) * len(shams) > sum(shams) * len(pool["loads"])
+
+
 def load_xruns_1388(runs):
     """#1388: no more xruns at the loads of a 16 s and a 60 s slot with
     voices playing than at the shams (every call of a load trial but the
@@ -1099,7 +1126,7 @@ def load_xruns_1388(runs):
     fixed, before, unplaced = fix_runs(runs)
     parts, over, owed = [], [], []
     for length in (16, 60):
-        pool = pooled_loads(fixed.get((length, False), []))
+        pool = pooled_loads(fixed.get((length, "full"), []))
         if not pool["loads"]:
             owed.append("no load measured at %d s slots on the fixed commit" % length)
             continue
@@ -1112,23 +1139,27 @@ def load_xruns_1388(runs):
                 len(pool["loads"]), ruled_out_rate(len(pool["loads"])) * 100, RULE_OUT_CONFIDENCE * 100))
         if pool["shams"] is None or not pool["shams"]:
             owed.append("no shams at %d s slots" % length)
-        elif sum(pool["loads"]) > sum(pool["shams"]) * len(pool["loads"]) / float(len(pool["shams"])):
+        elif excess_load_xruns(pool):
             over.append("%d s slots: %d xrun%s at %d loads against %d at %d shams" % (
                 length, sum(pool["loads"]), "" if sum(pool["loads"]) == 1 else "s", len(pool["loads"]),
                 sum(pool["shams"]), len(pool["shams"])))
     proxy_runs = []
-    for (length, limited), group in sorted(fixed.items()):
-        if not limited:
-            if length not in (16, 60):
-                parts.append(pooled_text("%d s slots (told)" % length, pooled_loads(group)))
+    for (length, mode), group in sorted(fixed.items()):
+        if mode == "full" and length in (16, 60):
             continue
+        others = []
         for run in group:
-            if (run.get("slot_seconds") in (16, "16") and run.get("tier") == "standard"
-                    and run.get("cpu_limited") is True):
+            if mode == "600 MHz" and run.get("slot_seconds") in (16, "16") and run.get("tier") == "standard":
                 proxy_runs.append(run)
             else:
-                parts.append(pooled_text("%s tier, %s s slots (outside the proxy conditions)" %
-                                         (run.get("tier") or "unread", run["slot_seconds"]), pooled_loads([run])))
+                others.append(run)
+        if others:
+            pool = pooled_loads(others)
+            parts.append(pooled_text("%d s slots (%s, told)" % (length, mode), pool))
+            # Keep observed historical failures with their own shams. A flag alone
+            # cannot qualify these loads for the full-speed or proxy denominator.
+            if mode == "legacy full" and length in (16, 60) and excess_load_xruns(pool):
+                over.append("%d s slots: observed excess load xruns; historical full-speed flag only" % length)
     proxy = pooled_loads(proxy_runs)
     if proxy["loads"]:
         parts.append("the CM3 proxy's figure, %s (told, not judged: %s)" % (pooled_text("16 s slots", proxy), CM3_PROXY))
@@ -1162,7 +1193,7 @@ def load_gap_1404(runs):
     parts, problems, owed = [], [], []
     for length in (16, 60, 300):
         judged, why, loads, violations = 0, [], 0, 0
-        for run in fixed.get((length, False), []):
+        for run in fixed.get((length, "full"), []) + fixed.get((length, "legacy full"), []):
             gaps = [t["gap_s"] for t in run.get("trials") or []]
             decodes = sorted(run.get("decodes_s") or [])
             bound = LOAD_GAP_DECODES * decodes[len(decodes) // 2] + LOAD_GAP_SLACK_S if decodes else None
