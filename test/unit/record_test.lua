@@ -1426,6 +1426,94 @@ test("a recovered end waits for the final length while the slot still shows the 
   end
 end)
 
+test("a healthy synced take needs its own length after the terminal reports a missed crossing (#1691)", function()
+  for _, next_event in ipairs({"length", "cancel", "clear", "load", "new", "length first"}) do
+    local c, S = take_in_the_gap()
+    local slot, b = 2, S.buffers[2]
+    params:set("record_sync", 2); params:set("record_threshold", 2)
+    record_buffer(slot)
+    local number = b.records_sent
+    local function receipt(code) c.polls.fire("recordState", record_state_value(number, code, slot)) end
+    slot_report(c, slot, 3)
+    c.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+    c.polls.fire("commandCheck", c.engine_commands_area.answer)
+    if next_event == "length first" then slot_report(c, slot, 0); slot_report(c, slot, 3) end
+    if next_event == "cancel" then receipt(3) end
+    receipt(2)
+    if next_event == "cancel" then
+      slot_report(c, slot, 3); assert_equal(b.path, "/tmp/a.wav")
+    elseif next_event == "length first" then
+      assert_true(b.loaded); assert_equal(b.path, scratch_take_path(slot))
+      assert_equal(b.seconds, 3)
+    else
+      assert_equal(b.seconds, 0, "the three-second predecessor still owned the last length")
+      assert_equal(b.path, nil); assert_true(not S.lib.samples.is_bound(slot))
+      if next_event == "clear" then clear_buffer(slot)
+      elseif next_event == "load" then load_buffer(slot, "/tmp/new.wav") end
+      slot_report(c, slot, 0); slot_report(c, slot, 1)
+      if next_event == "clear" then assert_true(not b.loaded)
+      elseif next_event == "load" then assert_equal(b.path, "/tmp/new.wav")
+      else
+        assert_equal(b.path, scratch_take_path(slot)); assert_equal(b.seconds, 1)
+        assert_true(S.lib.samples.is_bound(slot))
+        if next_event == "new" then
+          record_buffer(slot); receipt(2)
+          assert_equal(S.lib.record.state(slot).number, number + 1)
+        end
+      end
+    end
+  end
+end)
+
+test("a file load's pending lengths cannot publish a synced take before its preparation (#1691)", function()
+  for _, overlap in ipairs({false, true}) do
+    for _, witness in ipairs({"zero", "repeated positive"}) do
+      local c, S = take_in_the_gap()
+      local slot, b = 2, S.buffers[2]
+      if overlap then
+        clear_buffer(slot); slot_report(c, slot, 0)
+        load_buffer(slot, "/tmp/overlap.wav")
+      end
+      params:set("record_sync", 2); params:set("record_threshold", 2); record_buffer(slot)
+      local number = b.records_sent
+      if overlap then slot_report(c, slot, 0) end   -- the file load's preparation
+      slot_report(c, slot, 3)
+      c.polls.fire("recordState", record_state_value(number, 2, slot))
+      slot_report(c, slot, 3); slot_report(c, slot, 3)  -- queued copies, without a fresh interval
+      assert_equal(b.path, nil); assert_equal(b.seconds, 0)
+      assert_true(not S.lib.samples.is_bound(slot))
+      if witness == "zero" then
+        slot_report(c, slot, 0); slot_report(c, slot, 1)
+        assert_equal(b.seconds, 1)
+      else
+        slot_report(c, slot, 3)
+        assert_equal(b.path, nil)
+        c.clock.run_for(S.lib.buffers.BUFFER_SETTLE.confirm_seconds + 0.05)
+        slot_report(c, slot, 3)
+        assert_equal(b.seconds, 3)
+      end
+      assert_equal(b.path, scratch_take_path(slot)); assert_true(S.lib.samples.is_bound(slot))
+    end
+  end
+end)
+
+test("a previously confirmed file cannot own a different final recording length (#1691)", function()
+  for _, before_end in ipairs({false, true}) do
+    local c, S = take_in_the_gap()
+    local slot, b = 2, S.buffers[2]
+    params:set("record_sync", 2); params:set("record_threshold", 2)
+    record_buffer(slot)
+    slot_report(c, slot, 3)  -- old confirmed file, no load pending
+    if before_end then slot_report(c, slot, 1.5) end
+    late_report(c, slot, 2)
+    if not before_end then slot_report(c, slot, 1.5) end
+    assert_equal(b.seconds, 1.5); assert_equal(b.path, scratch_take_path(slot))
+    params:set("record_feedback", 0); params:set("record_loop", 2)
+    c.clear_engine_calls(); record_buffer(slot); c.clock.run_for(0.1)
+    assert_equal(c.calls_named("recordBufferRequest")[1].args[7], 1)
+  end
+end)
+
 test("a kept receipt can use the final length reported before the gate suspected loss (#1685)", function()
   for _, armed in ipairs({false, true}) do
     for _, next_length in ipairs({false, 0, 1.5}) do

@@ -68,7 +68,7 @@ return function(S)
     takes[slot] = nil
     -- Only settlement can keep the take for a delayed start. Explicit
     -- load/clear supersession forgets both the active and retired take.
-    settled_takes[slot] = (keep_settled and take and not take.ended and take.kind == "take") and take or nil
+    settled_takes[slot] = (keep_settled and take and take.kind == "take" and (not take.ended or take.awaiting_length)) and take or nil
   end
 
   -- Run the slot's clock in `role`: the one it held ends first; `seconds`
@@ -305,7 +305,8 @@ return function(S)
   -- fallback or a lost-command verdict restored before the real crossing.
   local function adopt_recording_audio(slot, take, ended)
     local buffer = S.buffers[slot]
-    if take.lost or take.recovered_armed then
+    local recovered = take.lost or take.recovered_armed
+    if recovered then
       -- what the verdict put back, or would put back at the next report,
       -- is no longer the slot's: the engine records into it
       take.lost, take.recovered_armed = nil, nil
@@ -313,16 +314,21 @@ return function(S)
       S.lib.buffers.recording_started(slot, take.kind == "playable")
       buffer.take_unsaved = take.write_failed == true
       if take.kind == "take" then
-        -- A terminal receipt can follow the final length as well as precede it.
-        if not ended or (not take.prepared and buffer.seconds == take.previous_seconds) then
-          buffer.seconds = 0
-          S.lib.scan.slot_length_changed(slot)
-        end
         set_buffer_file_param(slot, _path.audio)
         S.lib.waveforms.changed(slot)
       end
     end
     if take.kind == "take" then
+      -- When the crossing was missed, a terminal can precede preparation
+      -- and both length reports. Only publish a confirmed replacement length.
+      if ended and take.had_predecessor and not take.prepared
+        and (not take.known_predecessor or buffer.seconds == 0 or buffer.seconds == take.previous_seconds) then
+        take.awaiting_length = true
+      end
+      if (recovered and not ended) or take.awaiting_length then
+        buffer.seconds = 0
+        S.lib.scan.slot_length_changed(slot)
+      end
       buffer.loaded, buffer.settled_empty, buffer.name, buffer.path = false, false, "empty", nil
       S.lib.samples.unbind(slot)
     else
@@ -339,7 +345,7 @@ return function(S)
     local buffer = S.buffers[slot]
     -- (a take settled as lost left no take_number: only a load, a clear
     -- or a new recording, each of which forgets it, ends its following)
-    if not take or take.number ~= number or number ~= buffer.records_sent or buffer.recording
+    if not take or take.ended or take.number ~= number or number ~= buffer.records_sent or buffer.recording
       or (buffer.take_number ~= number and not take.lost) then return nil end
     -- A normal fallback/length already adopted the audio and its settings.
     -- The first genuine terminal retires it without binding it a second time.
@@ -365,7 +371,7 @@ return function(S)
     takes[slot] = take
     buffer.recording = true
     -- Arming alone does not change what was playing or start a timer.
-    if state_code ~= STATE_ARMED then adopt_recording_audio(slot, take, state_code == STATE_ENDED) end
+    if state_code == STATE_RECORDING then adopt_recording_audio(slot, take) end
     return take
   end
 
@@ -437,9 +443,13 @@ return function(S)
         and S.lib.samples.SAMPLES.seconds_per_minute / S.lib.params_setup.beat_seconds_now() or nil
       buffer.records_sent = number
       local armed = delay > 0 or threshold > 0
+      local pending_file = not buffer.load_reported_audio and (buffer.confirm_since ~= nil or buffer.checking_load ~= nil
+        or buffer.settled_empty == "load" or buffer.settled_empty == "restore")
       takes[slot] = {number = buffer.records_sent, kind = playable and "playable" or "take",
         phase = armed and "armed" or "recording", started_at = (not armed) and util.time() or nil,
-        seconds = seconds, loop = loop, previous = previous, previous_seconds = buffer.seconds}
+        seconds = seconds, loop = loop, previous = previous, pending_file = pending_file,
+        had_predecessor = pending_file or buffer.loaded or buffer.seconds > 0,
+        known_predecessor = not pending_file, previous_seconds = buffer.seconds}
       S.lib.buffers.recording_started(slot, playable)
       buffer.recording = true
       if not playable and delay <= 0 then take_started(slot, takes[slot]) end
@@ -535,6 +545,35 @@ return function(S)
     return false
   end
 
+  -- bufferState identifies the load, not the recording. After a numbered
+  -- ENDED without a crossing or a known preparation, discard queued copies
+  -- of the old length. A later preparation, or two consistent positive
+  -- reports separated by the normal confirmation interval, resolves it.
+  function M.accepts_finishing_length(slot, seconds)
+    local take = takes[slot] or settled_takes[slot]
+    if not take or not take.awaiting_length then return true end
+    if seconds == 0 then
+      take.length_candidate = nil
+      if not take.pending_file then take.awaiting_length = nil end
+      return true
+    end
+    if take.known_predecessor and seconds ~= take.previous_seconds then
+      take.awaiting_length = nil
+      if settled_takes[slot] == take then settled_takes[slot] = nil end
+      return true
+    end
+    if take.pending_file then take.pending_file = false end
+    local now = util.time()
+    if take.length_candidate ~= seconds then
+      take.length_candidate, take.candidate_at = seconds, now
+      return false
+    end
+    if now - take.candidate_at < BUFFER_SETTLE.confirm_seconds then return false end
+    take.awaiting_length = nil
+    if settled_takes[slot] == take then settled_takes[slot] = nil end
+    return true
+  end
+
   -- A recording slot's bufferState report (lib/buffers.lua calls it): a
   -- playable recording keeps its slot loaded once it has a length, and a
   -- dub into a slot with no file (an empty one) is take <n> from then on,
@@ -546,7 +585,15 @@ return function(S)
     local owner = state or settled_takes[slot]
     -- A real zero distinguishes the final length from an equal-length
     -- predecessor, even while a provisional gate loss projects an idle slot.
-    if owner and owner.kind == "take" and seconds == 0 then owner.prepared = true end
+    if owner and owner.kind == "take" then
+      if owner.pending_file then
+        -- A load in flight at this command can still send its own zero
+        -- and positive length. Neither establishes recorder preparation.
+        if seconds > 0 then owner.pending_file = false end
+      elseif seconds == 0 then
+        owner.prepared = true
+      end
+    end
     if not state then return false end
     local buffer = S.buffers[slot]
     local changed = S.lib.buffers.update_recovered_arm(slot, state)
@@ -606,7 +653,9 @@ return function(S)
         start_take_timer(slot, take.seconds)
       end
     elseif state_code == STATE_ENDED then
-      if take.recovered_armed then adopt_recording_audio(slot, take, true) end
+      if take.lost or take.recovered_armed or (take.kind == "take" and take.phase == "armed") then
+        adopt_recording_audio(slot, take, true)
+      end
       -- A kept terminal proves the take crossed. Only its length can still
       -- be pending; an earlier start or arm cannot restart its timer.
       take.ended, take.phase = true, "recording"
