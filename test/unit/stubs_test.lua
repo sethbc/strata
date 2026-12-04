@@ -110,6 +110,21 @@ test("find_upvalue raises for a name whose upvalues hold different values (#482)
     and tostring(message):find("probe_holder_two", 1, true), "both functions are named: " .. tostring(message))
 end)
 
+test("the engine stub keeps absolute file counts across wire rollover (#1706)", function()
+  local context = stubs.install {signatures = signatures, engine_polls = engine_polls, engine_spec = engine_spec,
+    data_dir = data_root .. "load_wrap/", quiet = true}
+  local modulus = engine_spec.command_count_modulus
+  local area = context.engine_commands_area
+  local function agree(before, residue, expected)
+    area.loads[0] = before
+    engine.checkCommands(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, residue, 0, 0, 0, 0, 0, 0, 0)
+    assert_equal(area.loads[0], expected, "absolute load number")
+  end
+  agree(modulus - 1, 0, modulus)
+  agree(modulus + 1, modulus - 1, modulus - 1)
+  agree(0, modulus - 1, modulus - 1)
+end)
+
 test("the engine stub retains a lost load until a recording can take a frame (#1689)", function()
   local context = stubs.install { signatures = signatures, engine_polls = engine_polls, engine_spec = engine_spec,
     data_dir = data_root .. "missing_load/", quiet = true }

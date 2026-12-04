@@ -160,8 +160,14 @@
         });
         numBuffers.do({ arg slot;
             var loads = msg[4 + count + slot];
-            if ((bufferLoads[slot] % modulus) != loads) {
-                bufferLoads[slot] = loads;
+            var current = bufferLoads[slot], forward = (loads - (current % modulus)) % modulus;
+            var backward = modulus - forward;
+            if (forward != 0) {
+                // File checks and bufferState keep the absolute number. Choose
+                // the nearest nonnegative count with Lua's 24-bit residue.
+                bufferLoads[slot] = if ((backward < forward) and: { current >= backward }) {
+                    current - backward
+                } { current + forward };
                 slots = slots | (1 << slot);
             };
         });

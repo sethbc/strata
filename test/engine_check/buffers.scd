@@ -1350,6 +1350,52 @@ var checkAsyncLoadNumbers = { arg other, path60;
     cmd.(\clearBuffer, 5); h.awaitSync;
 };
 
+// A file on either side of the 24-bit wire wrap still has its absolute
+// identity while an older file is being checked and after its supersession.
+var checkLoadCountWrap = { arg target, olderPath, newerPath;
+    var slot = 6, modulus = target.commandCountModulus, buckets = target.numVoices + 2;
+    var cmd = { arg name ... args; h.commandTo(target, name, *args) };
+    var receipt = { arg number, ack, residue;
+        var loads = target.bufferLoads.collect({ arg n; n % modulus });
+        loads[slot] = residue;
+        cmd.(\checkCommands, number, ack, 0, *(target.commandsTaken ++ loads));
+        (target.areaState[\commands][\answer].abs.asInteger >> (buckets + slot)) & 1
+    };
+    var reports, before, lost, repeated, settled, pending, done, pcm;
+    var expectedFrames = 17 * server.sampleRate.asInteger;
+    var expectedPoll = { arg load, seconds;
+        ((((load % target.bufferStateLoads) * (target.numBuffers + 1)) + slot) * target.bufferStateStride + seconds).asFloat
+    };
+    target.bufferLoads[slot] = modulus - 2;
+    cmd.(\clearBuffer, slot);
+    cmd.(\loadBuffer, slot, olderPath, 0);
+    pending = target.areaState[\buffers][\checks][slot].includesKey(modulus - 1);
+    // The sender counted another file; its datagram never reached the engine.
+    lost = receipt.(126, 0, 0);
+    repeated = receipt.(127, 0, 0);
+    before = bufferStateValues.value.size;
+    cmd.(\clearBuffer, slot);
+    waitFor.({ bufferStateValues.value.drop(before).collect(_.abs).includes(expectedPoll.(modulus, 0)) }, 0.5);
+    reports = bufferStateValues.value.drop(before).collect(_.abs);
+    check.(pending and: { lost == 1 } and: { repeated == 1 } and: { target.bufferLoads[slot] == modulus }
+        and: { reports.includes(expectedPoll.(modulus, 0)) },
+        "buffers: a lost load at the 24-bit wrap retains its absolute poll identity (in flight %, masks %/%, count %, polls %; #1706)"
+            .format(pending, lost, repeated, target.bufferLoads[slot], reports));
+    before = bufferStateValues.value.size;
+    cmd.(\loadBuffer, slot, newerPath, 3);
+    done = waitFor.({ target.areaState[\buffers][\checks][slot].isEmpty
+        and: { target.bufferFrames[slot] == expectedFrames } }, 5);
+    waitFor.({ bufferStateValues.value.drop(before).collect(_.abs).includes(expectedPoll.(modulus + 1, 17)) }, 0.5);
+    reports = bufferStateValues.value.drop(before).collect(_.abs);
+    pcm = if (done) { bufferSample.(target.buffersL[slot], 100) };
+    settled = receipt.(1, 127, 1);
+    check.(done and: { (pcm - 0.7).abs < 0.001 } and: { reports.includes(expectedPoll.(modulus + 1, 17)) }
+        and: { target.loadsSuperseded(slot) == (modulus + 1) } and: { settled == 0 },
+        "buffers: the next long file wins over its older decode after load and check-number wraps (frames %, PCM %, polls %, superseded %, final bit %; #1706)"
+            .format(target.bufferFrames[slot], pcm, reports, target.loadsSuperseded(slot), settled));
+    cmd.(\clearBuffer, slot); h.awaitSync;
+};
+
 // A long check yields between its chunks: a message sent 5 ms after it
 // begins (by a task scheduled then, which runs only if the check yields) is
 // handled before it ends, which takes about 50 ms here (with no yield, or
@@ -1575,6 +1621,7 @@ var checkLongSlots = {
     checkLongSlotCommands.(other, path60);
     checkAsyncDecodeOrder.(other, path60, path20, damaged);
     checkAsyncLoadNumbers.(other, path60);
+    checkLoadCountWrap.(other, path60, path20);
     checkDecodeYields.(other, path60);
     checkLoadYields.(other, path60);
     checkDecodeStops.(other, path60);
