@@ -172,7 +172,7 @@ test("records_sent counts a slot's recordBuffer commands", function()
   assert_equal(S.buffers[1].records_sent, 0, "none on slot 1")
 end)
 
-test("a recording slot's bufferState reports reach S.lib.record.slot_reported", function()
+test("each accepted bufferState report reaches the recorder, including a slot projected idle", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
   local calls = {}
@@ -183,7 +183,7 @@ test("a recording slot's bufferState reports reach S.lib.record.slot_reported", 
   assert_equal(#calls, 1, "one report for the recording slot")
   assert_equal(calls[1][1], 2); assert_equal(calls[1][2], 0)
   context.polls.fire("bufferState", context.polls.buffer_state_value(4, 0, 5))  -- slot 4, idle
-  assert_equal(#calls, 1, "none for an idle slot")
+  assert_equal(#calls, 2, "a projected idle slot can still own a retained recording")
   S.lib.record.slot_reported = original
 end)
 
@@ -1289,6 +1289,152 @@ test("a revived replace takes ownership of its rate, length and scratch outcome 
     params:set("record_feedback", 50); params:set("record_loop", 2)
     c.clear_engine_calls(); record_buffer(slot); c.clock.run_for(0.1)
     assert_equal(c.calls_named("recordBufferRequest")[1].args[7], 1, "the next overdub stays a loop")
+  end
+end)
+
+local function lost_threshold_take(synced, lengths_before_loss)
+  local c, S = take_in_the_gap()
+  local slot, path = 2, "/tmp/predecessor.wav"
+  c.audio.files[path] = {2, 44100 * 3, 44100}
+  if synced then params:set("record_sync", 2) end
+  load_buffer(slot, path); slot_report(c, slot, 3)
+  c.clock.run_for(1)
+  local checks = c.calls_named("checkCommands")
+  c.polls.fire("commandCheck", checks[#checks].args[1] * 131072)
+  params:set("record_threshold", 2)
+  record_buffer(slot)
+  local b = S.buffers[slot]
+  local number = b.records_sent
+  for _, seconds in ipairs(lengths_before_loss or {}) do slot_report(c, slot, seconds) end
+  c.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  answer_buffers_differ(c, S)
+  assert_equal(S.lib.record.state(slot), nil)
+  local function receipt(state) c.polls.fire("recordState", record_state_value(number, state, slot)) end
+  return c, S, b, number, receipt
+end
+
+for _, armed in ipairs({false, true}) do
+  for _, length_first in ipairs({false, true}) do
+    test("a kept take with a lost crossing owns its audio and next loop, arm " .. tostring(armed)
+      .. ", length first " .. tostring(length_first) .. " (#1685)", function()
+      local c, S, b, number, receipt = lost_threshold_take()
+      local slot = 2
+      if armed then receipt(0) end
+      slot_report(c, slot, 0)
+      local seconds = length_first and 3 or 2  -- even a take as long as the old file owns its length
+      if length_first then slot_report(c, slot, seconds) end
+      receipt(2)
+      if not length_first then
+        assert_equal(S.lib.record.clock_role(slot), "fallback", "ended awaits the length")
+        receipt(0); receipt(1); receipt(2)
+        assert_equal(S.lib.record.clock_role(slot), "fallback", "a stale start cannot reopen it")
+        slot_report(c, slot, 2)
+      end
+      receipt(1); receipt(2); receipt(3)
+      assert_equal(b.name, "take 2")
+      assert_equal(b.sample_rate, nil)
+      assert_equal(b.file_seconds, nil)
+      assert_equal(b.seconds, seconds)
+      assert_equal(b.take_number, number)
+      assert_equal(b.path, scratch_take_path(slot))
+      assert_true(b.loaded and S.lib.samples.is_bound(slot))
+      assert_equal(S.lib.record.state(slot), nil)
+      assert_equal(S.lib.record.clock_role(slot), nil)
+      local feedback = length_first and 0 or 50
+      params:set("record_feedback", feedback); params:set("record_loop", 2)
+      c.clear_engine_calls(); record_buffer(slot); c.clock.run_for(0.1)
+      local next_args = c.calls_named("recordBufferRequest")[1].args
+      assert_equal(next_args[4], feedback / 100)
+      assert_equal(next_args[7], 1, "a loop must stay playable even at zero feedback")
+      assert_equal(S.lib.record.state(slot).kind, "playable")
+    end)
+  end
+end
+
+test("a recovered end waits for the final length while the slot still shows the old file (#1685)", function()
+  for _, arm in ipairs({false, true}) do
+    local c, S, b, number, receipt = lost_threshold_take(true)
+    slot_report(c, 2, 3)  -- the previous file still plays before the beat
+    if arm then receipt(0) end
+    receipt(2)  -- both the preparation and final lengths are still in flight
+    assert_equal(b.sample_rate, nil)
+    assert_equal(b.seconds, 0, "the old file's length is not the new take's")
+    assert_equal(b.path, nil)
+    assert_equal(S.lib.record.clock_role(2), "fallback")
+    slot_report(c, 2, 0); slot_report(c, 2, 2)
+    assert_equal(b.seconds, 2); assert_equal(b.path, scratch_take_path(2))
+    assert_equal(b.take_number, number)
+  end
+end)
+
+test("a kept receipt can use the final length reported before the gate suspected loss (#1685)", function()
+  for _, armed in ipairs({false, true}) do
+    for _, next_length in ipairs({false, 0, 1.5}) do
+      local c, S, b, number, receipt = lost_threshold_take(false, {0, 1.25})
+      if next_length then slot_report(c, 2, next_length) end
+      if armed then receipt(0) end
+      receipt(2)
+      if next_length == 0 then
+        assert_equal(b.seconds, 0, "later preparation supersedes the pre-verdict length")
+        assert_equal(b.path, nil)
+        slot_report(c, 2, 2)
+      end
+      assert_equal(b.seconds, next_length == 0 and 2 or next_length or 1.25)
+      assert_equal(b.path, scratch_take_path(2))
+      assert_equal(b.take_number, number)
+      assert_equal(S.lib.record.clock_role(2), nil)
+    end
+  end
+end)
+
+test("the first genuine end preserves edits to a replacement already bound by its length (#1685)", function()
+  local c = load_strata(); finish_startup(c)
+  local S, slot = local_value("S"), 2
+  params:set("record_duration", 1); record_buffer(slot)
+  local number = S.buffers[slot].records_sent
+  slot_report(c, slot, 0); late_report(c, slot, 1)
+  c.clock.run_for(1.02); slot_report(c, slot, 1)
+  assert_true(S.lib.samples.is_bound(slot))
+  assert_true(S.lib.samples.set(slot, "tempo", 123))
+  for _, code in ipairs({2, 1, 2}) do
+    c.polls.fire("recordState", record_state_value(number, code, slot))
+    assert_equal(S.lib.samples.tempo(slot), 123)
+    assert_equal(S.lib.record.state(slot), nil)
+  end
+end)
+
+test("a kept take reclaims only its own scratch failure on either side of its terminal receipt (#1685)", function()
+  for _, order in ipairs({"failure first", "ended first", "other request"}) do
+    local c, S, b, number, receipt = lost_threshold_take()
+    local slot = 2
+    local failure = -((order == "other request" and number + 1 or number) * 8 + slot - 1)
+    slot_report(c, slot, 0)
+    if order ~= "ended first" then c.polls.fire("takeWriteFailed", failure) end
+    slot_report(c, slot, 2); receipt(2)
+    if order == "ended first" then c.polls.fire("takeWriteFailed", failure) end
+    assert_equal(b.take_number, number)
+    assert_equal(b.take_unsaved, order ~= "other request")
+    assert_equal(b.path, order == "other request" and scratch_take_path(slot) or nil)
+    assert_true(b.loaded and S.lib.samples.is_bound(slot))
+  end
+end)
+
+test("late kept reports respect cancel, clear, load, new-record and legacy boundaries (#1685)", function()
+  for _, superseded in ipairs({"cancel", "clear", "load", "record", "legacy", "wrong number"}) do
+    local c, S, b, number, receipt = lost_threshold_take()
+    local slot = 2
+    if superseded == "cancel" then receipt(3); slot_report(c, slot, 3)
+    elseif superseded == "clear" then clear_buffer(slot); slot_report(c, slot, 0)
+    elseif superseded == "load" then load_buffer(slot, "/tmp/replacement.wav"); slot_report(c, slot, 4)
+    elseif superseded == "record" then record_buffer(slot) end
+    local before = {name=b.name, path=b.path, seconds=b.seconds, take=S.lib.record.state(slot)}
+    if superseded == "legacy" then c.polls.fire("recordState", -record_state_value(number, 2, slot))
+    elseif superseded == "wrong number" then c.polls.fire("recordState", record_state_value(number + 1, 2, slot))
+    else receipt(2); receipt(1) end
+    assert_equal(b.name, before.name, superseded)
+    assert_equal(b.path, before.path, superseded)
+    assert_equal(b.seconds, before.seconds, superseded)
+    assert_equal(S.lib.record.state(slot), before.take, superseded)
   end
 end)
 
