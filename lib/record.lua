@@ -612,6 +612,9 @@ return function(S)
       take.ended, take.phase = true, "recording"
       if take.kind == "playable" then
         end_playable(slot)
+        -- The take already owns its settings and scratch outcome. If its
+        -- final length follows ENDED, the ordinary length poll binds it.
+        if not buffer.loaded then buffer.settled_empty = "playable" end
       else
         if not buffer.finishing then
           M.cancel_timer(slot)
