@@ -1,0 +1,1 @@
+- The device rig reports the zero-event confidence bound for pooled loads only at slot lengths with no observed xruns or gap violations (#1580).

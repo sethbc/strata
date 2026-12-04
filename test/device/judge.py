@@ -1107,7 +1107,7 @@ def load_xruns_1388(runs):
         short = loads_short("%d s slots" % length, len(pool["loads"]))
         if short:
             owed.append(short)
-        else:
+        elif not pool["holders"]:
             parts.append("its %d loads rule out an xrun at more than %.1f %% of loads at %.0f %%" % (
                 len(pool["loads"]), ruled_out_rate(len(pool["loads"])) * 100, RULE_OUT_CONFIDENCE * 100))
         if pool["shams"] is None or not pool["shams"]:
@@ -1154,7 +1154,7 @@ def load_gap_1404(runs):
     fixed, before, unplaced = fix_runs(runs)
     parts, problems, owed = [], [], []
     for length in (16, 60, 300):
-        judged, why, loads = 0, [], 0
+        judged, why, loads, violations = 0, [], 0, 0
         for run in fixed.get((length, False), []):
             gaps = [t["gap_s"] for t in run.get("trials") or []]
             decodes = sorted(run.get("decodes_s") or [])
@@ -1175,6 +1175,7 @@ def load_gap_1404(runs):
             else:
                 judged += 1
                 loads += len(gaps)
+                violations += sum(gap >= bound for gap in gaps)
                 if max(gaps) >= bound:
                     problems.append("%d s: sclang served no command for %.0f ms (bound %.0f ms)" % (
                         length, max(gaps) * 1000, bound * 1000))
@@ -1182,6 +1183,8 @@ def load_gap_1404(runs):
             owed.append("%d s: no load judged on the fixed commit%s" % (length, " (%s)" % ", ".join(why) if why else ""))
         elif loads_short("%d s" % length, loads):
             owed.append(loads_short("%d s" % length, loads))
+        elif violations:
+            parts.append("%d s: %d of %d loads reached or exceeded the gap bound" % (length, violations, loads))
         else:
             parts.append("%d s: %d loads judged rule out a gap over the bound at more than %.1f %% of loads at %.0f %%"
                          % (length, loads, ruled_out_rate(loads) * 100, RULE_OUT_CONFIDENCE * 100))
