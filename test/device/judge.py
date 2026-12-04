@@ -3013,7 +3013,26 @@ def judge_held_trial(trial, label, problems, parts, short):
         short.append(label + ": live release unread")
 
 
+def stereo_reverb(out, judge_channel):
+    # Earlier summaries have left-channel spectra and tails; their click counts can include either output.
+    historical = "right_channel" not in out
+    label = "recorded" if historical else "left"
+    status, detail = judge_channel(out)
+    right = out.get("right_channel")
+    if not right:
+        return (FAILED if status == FAILED else NOT_YET), label + ": " + detail + "; right: acoustic output unread"
+    shared = {k: out[k] for k in ("stage_clocks", "held", "faults", "small_reference_state") if k in out}
+    other_status, other_detail = judge_channel(dict(right, **shared))
+    states = (status, other_status)
+    overall = FAILED if FAILED in states else NOT_YET if NOT_YET in states else PASSED
+    return overall, "left: " + detail + "; right: " + other_detail
+
+
 def reverb_hold(out):
+    return stereo_reverb(out, held_channel_verdict)
+
+
+def held_channel_verdict(out):
     """16.1: the reverb (size 0.8, damp 0.5) frozen on a sound, the sound
     stopped: over the minute its level and tilt trend under HOLD_LEVEL_DB
     and HOLD_TILT_DB (an unfrozen tail, the proof, far beyond); no click in
@@ -3051,6 +3070,10 @@ def reverb_hold(out):
 
 
 def reverb_moves(out):
+    return stereo_reverb(out, moved_channel_verdict)
+
+
+def moved_channel_verdict(out):
     """16.2, frozen: a size turned changes neither level nor tilt beyond
     SAME_DB (unfrozen, the same turn does: the proof) and takes effect at
     the release with no click (a shorter tail than at 0.8); FX's size row
