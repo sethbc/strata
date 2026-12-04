@@ -252,8 +252,7 @@ class Rig:
         relative = os.path.relpath(path, self.out)
         runs = self.read_json("runs.json", {})
         moved = keep_earlier(path)
-        if moved and relative in runs:
-            runs[os.path.relpath(moved, self.out)] = runs.pop(relative)
+        archive_index_entries(self.out, runs, relative, moved)
         runs[relative] = dict(run or self.this_run())
         # Board-timed evidence already has a shared capture ID. Other saves
         # need an identity even when two writes have identical bytes and dates.
@@ -263,19 +262,14 @@ class Rig:
         # Only cited versions need identities. Moving a directory moves
         # its members; an already missing file cannot be cited after reuse.
         ids = self.read_json("evidence-ids.json", {})
-        renamed = [name for name in ids if name == relative or name.startswith(relative + os.sep)]
-        for name in renamed:
-            ident = ids.pop(name)
-            if moved:
-                archived = moved + name[len(relative):]
-                if os.path.exists(archived):
-                    ids[os.path.relpath(archived, self.out)] = ident
-        if renamed:
+        if archive_index_entries(self.out, ids, relative, moved):
             self.write_json_atomic("evidence-ids.json", ids)
-        if moved or renamed:
-            recurrences, changed = relocate_recurrences(self.out, self.read_json("recurrences.json", {}))
-            if changed:
-                self.write_results(recurrences=recurrences)
+        # Resolve pre-ID citations before this name can acquire its new contents,
+        # including a previously cited file which has since been deleted.
+        recurrences, changed = relocate_recurrences(self.out, self.read_json("recurrences.json", {}),
+                                                    new_path=None if moved else relative, runs=runs)
+        if changed:
+            self.write_results(recurrences=recurrences)
         return path
 
     def this_run(self):
@@ -861,7 +855,7 @@ def keep_earlier(path):
     return target
 
 
-KEPT_STAMP = re.compile(r"^-(\d{8}-\d{6})(?:-\d+)?$")
+KEPT_STAMP = re.compile(r"-(\d{8}-\d{6})(?:-\d+)?$")
 
 
 def kept_versions(out, relative):
@@ -881,7 +875,75 @@ def kept_versions(out, relative):
     return sorted(found)
 
 
-def relocate_recurrences(out, recurrences):
+def archive_index_entries(out, index, relative, moved):
+    """Move a file's or folder's run and identity records with the evidence.
+    Drop a pruned member's record before that member name can be reused."""
+    names = [name for name in index if name == relative or name.startswith(relative + os.sep)]
+    for name in names:
+        value = index.pop(name)
+        if moved:
+            archived = moved + name[len(relative):]
+            if os.path.exists(archived):
+                index[os.path.relpath(archived, out)] = value
+    return bool(names)
+
+
+def legacy_member_path(out, path):
+    """Follow each parent through keep_earlier's directory renames while its
+    generation is unique. A later directory at the same name can hold an
+    unrelated file, even when the earlier directory lost its copy."""
+    parts = path.split(os.sep)
+    folder = ""
+    for index, part in enumerate(parts[:-1]):
+        with os.scandir(os.path.join(out, folder)) as entries:
+            choices = [entry.name for entry in entries if entry.name.startswith(part)
+                       and (entry.name == part or KEPT_STAMP.fullmatch(entry.name[len(part):]))
+                       and entry.is_dir()]
+        if len(choices) > 1:
+            return None
+        if not choices:
+            break
+        parts[index] = choices[0]
+        folder = os.path.join(folder, choices[0])
+    return os.path.join(*parts)
+
+
+def legacy_recurrence_file(out, path, issue, at, runs, new_path):
+    member = legacy_member_path(out, path) if "*" not in path else None
+    if member is None:
+        return None
+    versions = kept_versions(out, member)
+    # Only these load trials logged the observation before the file closed.
+    pre_close = issue == "#1388" and path.startswith(("1388/load-gaps-", "1388/load-xruns-"))
+    pending_name = pre_close and not KEPT_STAMP.search(os.path.splitext(os.path.basename(path))[0])
+    if versions:
+        if not pending_name:
+            return None
+        try:
+            stamp = time.mktime(time.strptime(at, "%Y-%m-%d %H:%M:%S"))
+        except ValueError:
+            return None
+        member = next((name for closed, name in versions if stamp <= closed), member)
+    if member == new_path:
+        return None
+    if pending_name and member == path:
+        return member
+    if not os.path.exists(os.path.join(out, member)):
+        return None
+    # A recorded run that began after a post-write observation rules out the
+    # sole surviving file. Filesystem times can instead be those of a copy.
+    # Older indexes kept a moved directory's members under its logical path.
+    date = runs.get(member, runs.get(path, {})).get("date")
+    if date and at and not pre_close:
+        try:
+            if time.strptime(date, "%Y-%m-%d %H:%M") > time.strptime(at, "%Y-%m-%d %H:%M:%S"):
+                return None
+        except ValueError:
+            pass
+    return member
+
+
+def relocate_recurrences(out, recurrences, *, new_path=None, runs=None):
     """Follow evidence versions through archive renames. Older load trials
     only recorded their observation time before the file closed."""
     index = os.path.join(out, "evidence-ids.json")
@@ -889,6 +951,12 @@ def relocate_recurrences(out, recurrences):
     if os.path.isfile(index):
         with open(index, encoding="utf-8") as handle:
             by_id = {ident: path for path, ident in json.load(handle).items()}
+    if runs is None:
+        run_index = os.path.join(out, "runs.json")
+        runs = {}
+        if os.path.isfile(run_index):
+            with open(run_index, encoding="utf-8") as handle:
+                runs = json.load(handle)
     changed = False
     for issue, seen in recurrences.items():
         for entry in seen:
@@ -909,20 +977,11 @@ def relocate_recurrences(out, recurrences):
             # between the old and current run. Keep independent compound members.
             held, missing = [], list(entry.get("unresolved_evidence", []))
             for path in (name.strip() for name in evidence.split(",") if name.strip()):
-                versions = kept_versions(out, path)
-                if "*" in path:
+                member = legacy_recurrence_file(out, path, issue, entry.get("at") or "", runs, new_path)
+                if member is None:
                     missing.append(path)
-                elif not versions:
-                    held.append(path)
-                elif issue == "#1388" and path.startswith(("1388/load-gaps-", "1388/load-xruns-")):
-                    try:
-                        at = time.mktime(time.strptime(entry.get("at") or "", "%Y-%m-%d %H:%M:%S"))
-                    except ValueError:
-                        missing.append(path)
-                    else:
-                        held.append(next((name for stamp, name in versions if at <= stamp), path))
                 else:
-                    missing.append(path)
+                    held.append(member)
             actual = ", ".join(held)
             if actual != evidence:
                 entry["evidence"], changed = actual, True

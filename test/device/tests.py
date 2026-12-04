@@ -47,6 +47,7 @@ import section8  # noqa: E402
 import sections  # noqa: E402
 import startup  # noqa: E402
 from test_gate_interop import GateInterop  # noqa: E402
+from test_legacy_recurrences import LegacyRecurrences  # noqa: E402
 from test_link_entry import LinkEntry  # noqa: E402
 from test_midi_alsa import Transport  # noqa: E402
 from test_technique4 import Evidence, Provenance, Recovery, WheelReceipts  # noqa: E402
@@ -1041,8 +1042,9 @@ class Bookkeeping(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             _, r = self.rig(folder)
             names = ["17/each-set-pi4.json", "17/each-set-cm3-proxy.json"]
-            r.save_json("17", "each-set-pi4", {"loss": 509})
-            r.save_json("17", "each-set-cm3-proxy", {"loss": 3})
+            observed_run = {"commit": "original", "date": "2026-12-02 18:33"}
+            r.save_json("17", "each-set-pi4", {"loss": 509}, run=observed_run)
+            r.save_json("17", "each-set-cm3-proxy", {"loss": 3}, run=observed_run)
             r.write_json_atomic("recurrences.json", {"#1391": [
                 {"what": "509 lost", "at": "2026-12-02 18:33:51", "evidence": ", ".join(names)}]})
             r.save_json("17", "each-set-pi4", {"loss": 0})
