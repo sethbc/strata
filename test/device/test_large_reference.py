@@ -165,7 +165,7 @@ class LargeReference(unittest.TestCase):
                 for row in (original, original["right_channel"]):
                     for arm in ("small_after", "released_after"):
                         row["size"][arm]["fall_wav_s"] = 15
-                self.assertTrue(section16.matched_small_reference(original))
+                self.assertEqual(section16.size_tail_placements(original), (True, True))
                 for missing in ("size", "empty", "absent", "bad size", "bad row", "bad left size"):
                     with self.subTest(audible=audible, missing=missing):
                         out = copy.deepcopy(original)
