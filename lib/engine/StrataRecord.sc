@@ -71,6 +71,9 @@
         // of its tapOut control, so no tap ever writes audio bus 0
         state[\voiceTaps] = Array.fill(numVoices, { Bus.audio(server, 2) });
         state[\tapSink] = Bus.audio(server, 2);
+        // No writer: a paused threshold recorder must initialize its
+        // follower and pre-roll with silence before the scheduled start.
+        state[\silentInput] = Bus.audio(server, 2);
         // What \strataRecord reads for the pre-master source
         state[\preMasterBus] = Bus.audio(server, 2);
         // Per slot: the recording in progress or waiting to start (an Event, or nil)
@@ -243,6 +246,7 @@
         state[\idleHead].free;
         state[\voiceTaps].do({ arg bus; bus.free });
         state[\tapSink].free;
+        state[\silentInput].free;
         state[\preMasterBus].free;
     }
 
@@ -633,14 +637,15 @@
     // (peakFrames)
     sendTake { arg index, take, length;
         var server = context.server, synth = take[\synth], wait = take[\startAt] - thisThread.seconds;
-        var message;
+        var input = this.recordSourceBus(take[\source]).index, message;
+        var pausedThreshold = (wait > 0) and: { take[\threshold] > 0 };
         // Marked playing from the moment it is sent (not when /n_go arrives),
         // so stopRecording frees it from here on
         synth.register(true);
         synth.onFree({ this.areaCall(\recordSynthFreed, index, take) });
         recordFrameBuses[index].set(this.recordNotRunning);
         message = synth.newMsg(areaState[\record][\tapGroup], [
-            \in, this.recordSourceBus(take[\source]).index,
+            \in, if (pausedThreshold) { areaState[\record][\silentInput].index } { input },
             \bufnumL, buffersL[index].bufnum, \bufnumR, buffersR[index].bufnum,
             \level, take[\level], \feedback, take[\feedback], \threshold, take[\threshold], \loop, take[\loop],
             \frames, take[\frames], \peakFrames, length, \peakBuf, this.slotPeakBuffer(index).bufnum,
@@ -651,7 +656,7 @@
         take[\sent] = true;
         if (wait > 0) {
             server.sendBundle(nil, message, synth.runMsg(false));
-            server.sendBundle(wait, ['/error', -1], synth.runMsg(true));
+            this.runPausedTake(take, wait);
             this.watchTakeStart(index, take, synth);
         } {
             if ((take[\delay] > 0) and: { wait < 0 }) {
@@ -660,6 +665,18 @@
             server.listSendMsg(message);
         };
         this.scheduleTakeCheck(index, take, wait.max(0));
+    }
+
+    // Attach the actual source in the same bundle as every run attempt,
+    // including a retry after a lost first bundle. In.ar switches buses
+    // on the first running block with the original level and sample data.
+    runPausedTake { arg take, wait;
+        var synth = take[\synth];
+        context.server.makeBundle(wait, {
+            if (take[\threshold] > 0) {
+                this.sendToSynth(synth.setMsg(\in, this.recordSourceBus(take[\source]).index), synth.runMsg(true));
+            } { this.sendToSynth(synth.runMsg(true)) };
+        });
     }
 
     clearTakeCheck { arg take;
@@ -735,7 +752,7 @@
             // A timely /n_run may have reached the server too early and
             // the corrective /n_go may have been lost. Try the run once.
             take[\ranAgain] = true;
-            this.sendToSynth(synth.runMsg(true));
+            this.runPausedTake(take);
             this.scheduleTakeCheck(index, take);
         }
         {
@@ -785,7 +802,7 @@
             var wait = take[\startAt] - thisThread.seconds;
             take[\startWatch] = nil;
             if ((slotChanges[index] == change) and: { state[\takes][index] === take } and: { recordSynths[index] === synth }) {
-                server.makeBundle(if (wait > 0) { wait }, { this.sendToSynth(synth.runMsg(true)) });
+                this.runPausedTake(take, if (wait > 0) { wait });
             };
         }, '/n_go', server.addr, argTemplate: [synth.nodeID]).oneShot;
     }

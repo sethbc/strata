@@ -108,6 +108,8 @@ A take's eleven phases, as the engine's records hold them (`takes[i]` and its fi
 
 When a rejected load or an overdub into a still-empty slot arrives near a one-shot’s possible end, `resolveTakeEnd` checks the server tree for the original node (#1556). A completed take publishes its frames and scratch write before its queued overdub starts. A live node still follows normal cancellation. The check verifies the slot change and node identity. On timeout it keeps the actual frame count as a stop would.
 
+A delayed threshold recorder is created on an unwritten stereo bus. Its timestamped run, the start notification retry, and the bounded watchdog retry all connect the actual source in the same bundle as the run. The constructor cannot seed the level follower or pre-roll with audio from before the scheduled beat (#1566).
+
 ## The tap group
 
 Every record synth and `\strataTapPreMaster` run in the tap group, the last group of `context.xg`, so every source is written before it is read: the input (`\strataInput`, head of `voiceGroup`), a voice's tap (its stage, in `processGroup`), the pre-master bus (`\strataTapPreMaster`, its first node) and norns' output bus (`\strataMaster`). `recordBuffer`'s `source` is 0 the input, 1 pre-master, 2 post-master, 3-9 voices 1-7. A record source outside 0-9 records the input.
