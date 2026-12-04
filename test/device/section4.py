@@ -211,6 +211,8 @@ def begin(rig, files=None):
 
 
 def end(rig, kept, finish_slot=None):
+    kept.pop("cleanup_errors", None)
+    slot_error = None
     try:
         if not kept.get("slot_finished"):
             if finish_slot is None:
@@ -220,8 +222,18 @@ def end(rig, kept, finish_slot=None):
                 rig.report("rig.stop_all(); rig.status()", "status")
                 finish_slot()
             kept["slot_finished"] = True
-    finally:
+    except BaseException as error:
+        slot_error = error
+    try:
         restore_parameters(rig, kept["token"], kept["count"], started=True)
+    except BaseException as error:
+        if slot_error is None:
+            raise
+        kept["cleanup_errors"] = "slot cleanup: %s; parameter restore: %s" % (
+            str(slot_error) or type(slot_error).__name__, str(error) or type(error).__name__)
+        raise slot_error from error
+    if slot_error is not None:
+        raise slot_error
     norns.put_back_files(rig, kept["files"])
 
 
@@ -259,7 +271,7 @@ def measurement(rig, out, item, name, judge_audio, *, capture=None, prepare=None
         try:
             end(rig, kept)
         except BaseException as error:
-            out["restore_error"] = error_detail(error)
+            out["restore_error"] = kept.get("cleanup_errors") or error_detail(error)
             errors.append(error)
     if listening:
         try:
@@ -987,7 +999,9 @@ def filter_sends(rig):
     def remember(stage, error):
         errors.append(error)
         detail = str(error) or type(error).__name__
-        if error.__cause__ is not None:
+        if stage == "restore" and kept.get("cleanup_errors"):
+            detail = kept["cleanup_errors"]
+        elif error.__cause__ is not None:
             detail += " (" + str(error.__cause__) + ")"
         out.setdefault("acquisition_errors", []).append(stage + ": " + detail)
 

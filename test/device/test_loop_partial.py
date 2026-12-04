@@ -48,7 +48,7 @@ class LoopPartial(unittest.TestCase):
             return [], []
 
         with ExitStack() as stack:
-            stack.enter_context(patch.multiple(section4, signals=lambda _: {"tones": "tones.wav"}, begin=Mock(),
+            stack.enter_context(patch.multiple(section4, signals=lambda _: {"tones": "tones.wav"}, begin=lambda *_: {},
                                                load=lambda *args: [16.0], voice_plain=Mock(), sets=Mock(),
                                                end=Mock(side_effect=restore)))
             stack.enter_context(patch.object(section4.time, "sleep"))
@@ -228,7 +228,7 @@ class LoopPartial(unittest.TestCase):
                 handle["fetched_wav"] = local
                 raise source
 
-            with patch.multiple(section4, signals=lambda _: {"tones": "tones.wav"}, begin=Mock(), end=Mock(),
+            with patch.multiple(section4, signals=lambda _: {"tones": "tones.wav"}, begin=lambda *_: {}, end=Mock(),
                                 load=lambda *a: [16], sets=Mock(), voice_plain=Mock()), \
                  patch.object(section4.time, "sleep"), \
                  patch.multiple(self.r, listen=Mock(), quiet=Mock(return_value=([], [])), report=Mock(),
