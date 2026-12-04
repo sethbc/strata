@@ -229,7 +229,6 @@ def long_save(out, slot=6):
 def restored(out):
     """3.4: the buffers come back after a reload, and SETUP says how many."""
     seconds = {str(s): v for s, v in (out.get("seconds_after") or {}).items()}
-    after_read = "seconds_after" in out
     loaded_before = sorted(str(s) for s, v in out["before"].items() if v == "loaded")
     loaded_after = sorted(str(s) for s, v in out["after"].items() if v == "loaded")
     lines = [t for t in out.get("setup_texts") or [] if re.match(r"buffers: \d+ restored", t)]
@@ -240,12 +239,28 @@ def restored(out):
         problems.append("loaded before %s, after %s" % (loaded_before, loaded_after))
     if said != len(loaded_before):
         problems.append("SETUP said %s restored, %d were loaded" % (said, len(loaded_before)))
-    hollow = [slot for slot in loaded_before if before_seconds and float(before_seconds.get(slot) or 0) <= 0]
+    hollow, unread = [], []
     for slot in loaded_before:
-        if slot in hollow or not after_read:
-            continue  # no audio held before, or the lengths after not read: nothing to compare
-        if before_seconds and slot in loaded_after and abs(float(seconds.get(slot) or 0) - float(before_seconds.get(slot) or 0)) > 0.01:
-            problems.append("buffer %s came back %s s long, %s s before" % (slot, seconds.get(slot), before_seconds.get(slot)))
+        try:
+            prior, current = before_seconds.get(slot), seconds.get(slot)
+            if type(prior) is bool:
+                raise ValueError()
+            prior = float(prior)
+            if not math.isfinite(prior):
+                raise ValueError()
+            if prior <= 0:
+                hollow.append(slot)
+                continue
+            if type(current) is bool:
+                raise ValueError()
+            current = float(current)
+            if not math.isfinite(current):
+                raise ValueError()
+        except (TypeError, ValueError, OverflowError):
+            unread.append(slot)
+            continue
+        if slot in loaded_after and (current <= 0 or abs(current - prior) > 0.01):
+            problems.append("buffer %s came back %s s long, %s s before" % (slot, seconds[slot], before_seconds[slot]))
     problems += ["a console fault: " + line for line in unfiled(out.get("faults"))]
     filed, _ = filed_faults(out.get("faults"))
     notes = []
@@ -270,8 +285,8 @@ def restored(out):
     if hollow:
         return NOT_DONE, ("buffer %s held 0 s before the reload, so no audio was shown restored (a slot must hold "
                           "more than 0 s; rerun `step restored`); " % ", ".join(hollow)) + what
-    if not after_read:
-        return NOT_DONE, "the lengths after the reload were not recorded (rerun `step restored`); " + what
+    if unread:
+        return NOT_DONE, "lengths not read for buffers %s (rerun `step restored`); " % ", ".join(unread) + what
     return console_status(out, PASSED), what
 
 

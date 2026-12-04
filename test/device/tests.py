@@ -2096,6 +2096,14 @@ class Judges(unittest.TestCase):
             self.assertEqual(judge.restore(dict(original, **kept))[0], judge.NOT_YET)
             self.assertEqual(judge.restore(dict(original, sums_restored={}, **kept))[0], judge.FAILED)
 
+    def test_partial_restored_slot_lengths(self):
+        slots = {"6":"loaded","7":"loaded"}
+        out = dict(before=slots, after=slots, seconds_before={"6":.0078125,"7":20}, setup_texts=["buffers: 2 restored"])
+        for lengths, verdict in (({"7":20},judge.NOT_DONE), ({"6":.0078125},judge.NOT_DONE),
+                                 ({"6":0,"7":20},judge.FAILED), ({"7":2},judge.FAILED),
+                                 ({"6":.0078125,"7":20},judge.PASSED)):
+            self.assertEqual(judge.restored(dict(out, seconds_after=lengths))[0],verdict)
+
     def test_socket_reading_requires_an_unambiguous_kernel_row_per_port(self):
         from unittest.mock import Mock
         batch = Mock()
