@@ -10,6 +10,7 @@ built here (signals, images) or read from test/fixtures/device_rig/ (a real
 device screenshot of MAIN and the repository's render of the same page,
 issue #6's text). See docs/notes/test-harness/device-rig.md.
 """
+from array import array
 import json
 import math
 import os
@@ -30,6 +31,7 @@ FIXTURES = os.path.join(HERE, "..", "fixtures", "device_rig")
 import consoles  # noqa: E402
 import judge  # noqa: E402
 import late  # noqa: E402
+import link_peer  # noqa: E402
 import norns  # noqa: E402
 import results  # noqa: E402
 import screens  # noqa: E402
@@ -2086,6 +2088,139 @@ class ProofPlaces(unittest.TestCase):
         self.assertEqual(sections.gap_after_mark(clicks, [(2.301, 0.03)]), (1.30, 2.301))
         self.assertIsNone(sections.gap_after_mark(clicks, [(2.9, 0.03)]))
         self.assertIsNone(sections.gap_after_mark([], [(2.301, 0.03)]))
+
+
+class LinkPeerTest(unittest.TestCase):
+    def test_snapshot_requires_linkhuts_actual_state_fields(self):
+        self.assertEqual(link_peer.snapshot("yes     | 1         | 4       | yes [playing]   | 90.00   | 31.25   | XXXX   "),
+                         dict(enabled=True, peers=1, quantum=4, sync=True, playing=True, bpm=90., beat=31.25))
+        self.assertIsNone(link_peer.snapshot("enabled | num peers | quantum | start stop sync | tempo | beats | metro"))
+        self.assertIsNone(link_peer.snapshot("yes | 1 | 4 | yes [playing] | nan | nan | XXXX"))
+
+    def test_reference_rejects_missing_edge_beats_but_admits_a_partial_initial_tone(self):
+        rate, bpm = 12000, 120
+        period = rate // 2
+        audio = array("h", [0]) * (10 * period)
+        # A cropped window begins and ends halfway through a beat.
+        for beat in range(10):
+            start = beat * period + period // 2
+            hz = 1568 if not beat % 4 else 1109
+            for k in range(rate // 10):
+                audio[start + k] = int(16000 * math.sin(2 * math.pi * hz * k / rate))
+        for edge in (0, 9):
+            altered = audio[:]
+            start = edge * period + period // 2
+            altered[start:start+rate//10] = array("h", [0]) * (rate//10)
+            with self.assertRaises(ValueError):
+                link_peer.reference(altered, rate, bpm, 4)
+        cropped = audio[period//2 + rate//25:]
+        self.assertGreater(len(link_peer.reference(cropped, rate, bpm, 4)["accents"]), 1)
+        first_full = period - rate//25
+        cropped[first_full:first_full + rate//10] = array("h", [0]) * (rate//10)
+        with self.assertRaises(ValueError):
+            link_peer.reference(cropped, rate, bpm, 4)
+
+    def test_peer_monitor_requires_timely_first_last_and_intermediate_readings(self):
+        from unittest.mock import patch
+        import threading
+        peer = link_peer.Peer.__new__(link_peer.Peer)
+        peer.condition, peer.monitors, peer.seq, peer.ended = threading.Condition(), [], 0, False
+        def capture(readings):
+            with patch.object(link_peer.time, "monotonic", side_effect=[0, *readings, 1]):
+                with peer.monitor(peers=1) as stats:
+                    for _ in readings:
+                        peer.observe({"peers": 1})
+                return stats
+        self.assertEqual(capture([.1,.3,.5,.7,.9])["samples"], 5)
+        for readings in ([.6], [.1,.3], [.7,.9], [.1,.9]):
+            with self.assertRaises(RuntimeError):
+                capture(readings)
+
+    def test_bad_reference_keeps_the_preceding_endpoint_and_captured_wav_hash(self):
+        from contextlib import contextmanager
+        from pathlib import Path
+        from unittest.mock import patch
+        class Endpoint:
+            @contextmanager
+            def monitor(self, **expected):
+                yield {"samples": 100}
+            def wait(self, **expected):
+                return dict(expected, beat=55)
+        events = []
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "failed.wav")
+            path.write_bytes(b"preserved raw audio")
+            trial = dict(bpm=120, before={"beat": 44})
+            with patch.object(link_peer, "capture", return_value=(48000, [[0] * 48000])):
+                with self.assertRaises(ValueError):
+                    link_peer.measure_output(path, ["out"], 1, [Endpoint()], trial,
+                                             lambda event: events.append((event, dict(trial))))
+            self.assertEqual(trial["before"], {"beat": 44})
+            self.assertEqual(trial["after"][0]["beat"], 55)
+            self.assertEqual(trial["frames"], 48000)
+            self.assertEqual(len(trial["sha256"]), 64)
+            self.assertEqual(trial["monitored"][0]["samples"], 100)
+            self.assertEqual([event for event, _ in events], ["start", "wav", "endpoints", "error"])
+            self.assertIn("error", events[-1][1])
+
+    def test_short_jack_recording_cannot_qualify_a_full_minute(self):
+        from unittest.mock import patch
+        with patch.object(link_peer.subprocess, "run"), patch.object(
+                link_peer.wavmeasure, "read_wav", return_value=(48000, [[0.] * 48000])):
+            with self.assertRaisesRegex(ValueError, "duration"):
+                link_peer.capture("unused", ["LinkHut:out_1"], 60)
+
+    def test_identical_quarters_with_opposing_downbeats_cannot_prove_bar_alignment(self):
+        a = dict(click_frames=list(range(6000, 966000, 24000)), accents=[2, 6, 10, 14, 18, 22, 26, 30, 34, 38])
+        b = dict(click_frames=a["click_frames"], accents=[3, 7, 11, 15, 19, 23, 27, 31, 35, 39])
+        self.assertEqual(link_peer.bar_alignment([a,a], 48000, 960000, 120), 0)
+        with self.assertRaisesRegex(ValueError, "bar"):
+            link_peer.bar_alignment([a,b], 48000, 960000, 120)
+
+    def test_reference_measures_bar_accents_and_rejects_muted_or_doubled_beats(self):
+        rate = 12000
+        audio = array("h", [0]) * (5 * rate)
+        for beat in range(10):
+            hz = 1568 if not beat % 4 else 1109
+            for k in range(rate // 12):
+                audio[beat * rate // 2 + k] = int(16000 * math.sin(2 * math.pi * hz * k / rate))
+        self.assertEqual(link_peer.reference(audio, rate, 120, 4)["accents"], [4, 8])
+        for wrong in (3, 5):
+            with self.assertRaises(ValueError):
+                link_peer.reference(audio, rate, 120, wrong)
+        for channel in (array("h", [0]) * len(audio), audio[::2]):
+            with self.assertRaises(ValueError):
+                link_peer.reference(channel, rate, 120, 4)
+
+    def test_metronome_proof_checks_both_audio_channels_independently(self):
+        rate = 48000
+        left = array("h", [0]) * (3 * rate)
+        for frame in range(12000, len(left), rate // 2):
+            left[frame:frame + 10] = array("h", [10000] * 10)
+        result = link_peer.compare_clicks([left, left], rate, 120, 4)
+        self.assertEqual(result["pairs"], 6)
+        for right in (array("h", [0]) * len(left), left[900:] + left[:900]):
+            with self.assertRaises(ValueError):
+                link_peer.compare_clicks([left, right], rate, 120, 4)
+        missing = left[:]
+        missing[36000:36010] = array("h", [0]) * 10
+        with self.assertRaises(ValueError):
+            link_peer.compare_clicks([missing, missing], rate, 120, 4)
+
+class DeviceLinkTest(unittest.TestCase):
+    def test_link_clock_requires_the_measured_source_quantum_tempo_and_one_peer(self):
+        from link_clock import matched
+        good = dict(source="link", peers=1, bpm=91.9999, quantum=4, beat=125.1)
+        self.assertTrue(matched(good, 92))
+        for key, bad in (("source", "internal"), ("peers", 0), ("peers", 2), ("bpm", 90),
+                         ("bpm", float("nan")), ("quantum", 3), ("beat", float("inf"))):
+            self.assertFalse(matched(dict(good, **{key: bad}), 92))
+
+    def test_shifted_clock_marker_and_real_offset_have_distinct_outcomes(self):
+        from section8_timing import offset_result as offsets
+        self.assertEqual(offsets({"wrong": 3004, "beat": 4, "bar": -7}, 64), "aligned")
+        self.assertEqual(offsets({"wrong": 3090, "beat": 90, "bar": 0}, 64), "outside one block")
+        self.assertEqual(offsets({"wrong": 0, "beat": 0, "bar": 0}, 64), "displaced control unresolved")
 
 
 class RecordingTiming(unittest.TestCase):
