@@ -544,8 +544,8 @@
     // also makes the load's peaks (one FloatArray), which become the slot's
     // only if the load takes effect (applyLoad).
     loadSlot { arg index, path, start = 0, load, change;
-        var file, frames, sampleRate, decodes, damaged, startFrame, slotFrames, peaks, snapshot, canceled = false;
-        var current = { if (change.isNil) { load > this.loadsSuperseded(index) } { slotChanges[index] == change } };
+        var file, frames, sampleRate, decodes, damaged, startFrame, slotFrames, peaks, snapshot, canceled = false, decode, begin, superseded = false;
+        var current = { superseded.not and: { if (change.isNil) { load > this.loadsSuperseded(index) } { slotChanges[index] == change } } };
         var failedLoad = { arg reason;
             if (change.isNil) { this.areaCall(\rejectLoad, index, load, reason, canceled) } {
                 this.areaCall(\reportFailedLoadRead, index, load, change, reason)
@@ -599,15 +599,11 @@
         // over (Lua's load_buffer ends it), but for a take that is ending,
         // which completes (takeEnding, #890)
         areaState[\buffers][\checks][index].add(load);
-        if (this.slotRecording(index) and: { this.takeEnding(index).not }) {
-            canceled = true;
-            this.cancelSlotRecording(index, load - 1)
-        };
         // (stops at the first chunk after something supersedes the load,
         // #375). An sclang error in the check still ends the load (#885):
         // the file closed, and a load not superseded meanwhile is rejected,
         // its bufferLoadFailed naming its number
-        fork({
+        decode = Routine({
             var failed = false;
             try {
                 decodes = this.fileDecodes(file, frames, true, peaks, current, snapshot)
@@ -638,7 +634,23 @@
                 };
                 if (current.value) { failedLoad.(damaged) };
             };
-        }, SystemClock);
+        });
+        begin = {
+            if (current.value and: { this.slotRecording(index) } and: { this.takeEnding(index).not }) {
+                canceled = true;
+                this.cancelSlotRecording(index, load - 1);
+            };
+            decode.play(SystemClock);
+        };
+        if (this.takeMayHaveEnded(index)) {
+            var take = areaState[\record][\takes][index], queued = take[\queued];
+            this.areaCall(\resolveTakeEnd, index, take, {
+                // A new recording may still be queued behind this take
+                // and have no slot change yet. The older load cannot erase it.
+                superseded = take[\queued] !== queued;
+                begin.value;
+            });
+        } { begin.value };
     }
 
     // A test hook (nil on norns): a function a long load's check calls in
