@@ -206,7 +206,31 @@ def reader_samples(rig):
     return state
 
 
-def load_trial(rig, mode, kind, remote):
+class LateErrors:
+    """Keep cleanup independent and propagate the earliest exception after saving the evidence."""
+
+    def __init__(self, observation):
+        self.observation = observation
+        self.first = None
+
+    def remember(self, stage, operation, error):
+        if error is self.first:
+            return
+        if self.first is None:
+            self.first = error
+        key = stage + "_error"
+        message = "%s: %s" % (operation, repr(error))
+        previous = self.observation.get(key)
+        self.observation[key] = previous + "; " + message if previous else message
+
+    def attempt(self, stage, operation, function, *args, **kwargs):
+        try:
+            return function(*args, **kwargs)
+        except BaseException as error:
+            self.remember(stage, operation, error)
+
+
+def load_trial(rig, mode, kind, remote, errors=None):
     token = "late-" + mode.replace(" ", "-") + "-" + kind + "-" + uuid.uuid4().hex
     index = {"wrap": 1, "one shot": 3}[mode]
     quoted = norns.lua_quote(remote)
@@ -224,6 +248,9 @@ def load_trial(rig, mode, kind, remote):
             return dict(trial, reason="the muted reader's source never loaded")
         rig.report('params:set("v7_mute", 1); params:set("v7_source", %d); toggle_voice(7); rig.status()' %
                    BUFFER_SOURCE, "status")
+    standalone = errors is None
+    errors = errors or LateErrors(trial)
+    measurement_error = None
     captured = rig.record_start(PROBE_RECORD_S, token)
     try:
         time.sleep(PROBE_YIELD_S)
@@ -237,22 +264,40 @@ def load_trial(rig, mode, kind, remote):
             trial["sc_trace"] = reply
             trial["engine"] = read_engine_trial(reply, token)
     except (norns.RigError, OSError, ValueError) as error:
+        measurement_error = error
         trial["reason"] = str(error)
+    except BaseException as error:
+        errors.remember("action", token, error)
     finally:
-        # Each observer also disarms on its own bounded timer if the REPL is lost.
+        # These observers also disarm on bounded device timers when a REPL is lost.
+        errors.attempt("restore", "stop matron observer", rig.device.lua,
+                       "if rig.late_reader then rig.late_reader.stop(); rig.late_reader = nil end; rig.stop_all()",
+                       wait=0.3)
+        errors.attempt("restore", "stop sclang observer", rig.device.sc,
+                       '~rigLateStop !? { ~rigLateStop.() }; ~rigLateResult = nil', wait=0.3)
+        recording = errors.attempt("action", "finish " + token, rig.record_finish, captured, SECTION,
+                                   keep=True, analyze=False)
+    # record_finish records a confirmed local copy before removing the remote WAV.
+    local = recording[0] if recording else None
+    if local is None and isinstance(captured, dict):
+        local = captured.get("fetched_wav")
+    if local:
         try:
-            rig.device.lua("if rig.late_reader then rig.late_reader.stop(); rig.late_reader = nil end; rig.stop_all()",
-                           wait=0.3)
-        finally:
-            try:
-                rig.device.sc('~rigLateStop !? { ~rigLateStop.() }; ~rigLateResult = nil', wait=0.3)
-            finally:
-                local, _ = rig.record_finish(captured, SECTION, keep=True, analyze=False)
-    try:
-        rate, channels = wavmeasure.read_wav(local)
-        trial["audio"] = wave_rows(rate, channels, trial["wav"])
-    except (OSError, ValueError) as error:
-        trial["reason"] = str(error)
+            rate, channels = wavmeasure.read_wav(local)
+            trial["audio"] = wave_rows(rate, channels, trial["wav"])
+        except (OSError, ValueError) as error:
+            trial["audio_error"] = str(error)
+            trial.setdefault("reason", str(error))
+        except BaseException as error:
+            errors.remember("action", "analyze " + token, error)
+    if errors.first is not None:
+        if measurement_error is not None:
+            # Normally an unread sample is a trial reason and the remaining trials run.
+            # When cleanup also fails the caller receives this earlier acquisition error.
+            errors.remember("action", token, measurement_error)
+            errors.first = measurement_error
+        if standalone:
+            raise errors.first
     return trial
 
 
@@ -278,33 +323,24 @@ def late_load_start(rig, modes="wrap,one shot"):
             raise norns.RigError("late reader cleanup incomplete; originals retained: %s" % state)
 
     def save_consoles():
-        try:
-            out["consoles"], out["faults"] = rig.quiet(out)
-        except BaseException as error:
-            out["console_error"] = str(error) or type(error).__name__
-            if "restore_error" not in out:
-                raise
+        out["consoles"], out["faults"] = rig.quiet(out)
 
-    def save_observation():
-        rig.save_json(SECTION, "late-load-start", out)
-        if "restore_error" in out or "console_error" in out:
-            rig.verdict("#1379", *judge.late_load_start(out), evidence="late/late-load-start.json")
-
+    errors = LateErrors(out)
+    kept = None
     with ExitStack() as cleanup:
-        cleanup.callback(save_observation)
-        cleanup.callback(save_consoles)
-        slot = rig.device.lua_value('(function() local slot, why = rig.late_reader_slot(%s, true); '
-                                    'return slot or why end)()' % quoted)
-        if slot != "8":
-            out["refused"] = "late reader cannot use slot 8: %s" % slot
-            raise norns.RigError(out["refused"])
-        kept = section4.begin(rig, files=KEPT + [(DATA, "samples.data")])
+        cleanup.callback(errors.attempt, "console", "close listeners", save_consoles)
         try:
+            slot = rig.device.lua_value('(function() local slot, why = rig.late_reader_slot(%s, true); '
+                                        'return slot or why end)()' % quoted)
+            if slot != "8":
+                out["refused"] = "late reader cannot use slot 8: %s" % slot
+                raise norns.RigError(out["refused"])
+            kept = section4.begin(rig, files=KEPT + [(DATA, "samples.data")])
             rig.listen(SECTION)
             signal = rig.evidence_path(SECTION, source_name)
             probe_signal(signal)
             rig.device.ssh("mkdir -p " + RIG_AUDIO)
-            cleanup.callback(rig.device.ssh, "rm -f -- " + remote)
+            cleanup.callback(errors.attempt, "restore", "remove probe signal", rig.device.ssh, "rm -f -- " + remote)
             rig.device.send(signal, remote)
             try:
                 controls = {name: float(value) for name, value in saved_params(rig, PROBE_CONTROLS).items()}
@@ -317,21 +353,31 @@ def late_load_start(rig, modes="wrap,one shot"):
                 raise norns.RigError("the late reader's original voice lock is unread")
             rig.save_json(SECTION, "late-control-originals", {"locked": locked == "true", "parameters": controls},
                           run=out["run"])
-            cleanup.callback(apply_probe_controls, rig, controls, locked)
+            cleanup.callback(errors.attempt, "restore", "restore probe controls", apply_probe_controls, rig, controls, locked)
             apply_probe_controls(rig, PROBE_CONTROLS, "true")
             section4.voice_plain(rig, source=BUFFER_SOURCE, buf_pos=0, buf_scan=1, loop_start=0, loop_length=1,
                                  grain_spread=0, grain_size=0.025, grain_density=judge.LATE_GRAIN_DENSITY, grain_pitch=1)
             reads = [("wrap", "empty"), ("one shot", "held")]
             reads += [(mode, kind) for mode in selected for kind in ("loaded", "gap")]
             for mode, kind in reads:
-                out["trials"].append(load_trial(rig, mode, kind, path))
+                out["trials"].append(load_trial(rig, mode, kind, path, errors))
+                if errors.first is not None:
+                    break
+        except BaseException as error:
+            errors.remember("action", "acquire trials", error)
         finally:
-            try:
-                section4.end(rig, kept, finish_slot=finish_slot)
-            except BaseException as error:
-                out["restore_error"] = str(error) or type(error).__name__
-                raise
-    rig.verdict("#1379", *judge.late_load_start(out), evidence="late/late-load-start.json")
+            if kept is not None:
+                errors.attempt("restore", "restore player and files", section4.end, rig, kept, finish_slot=finish_slot)
+
+    try:
+        rig.save_json(SECTION, "late-load-start", out)
+        rig.verdict("#1379", *judge.late_load_start(out), evidence="late/late-load-start.json")
+    except BaseException as error:
+        if errors.first is not None:
+            raise errors.first from error
+        raise
+    if errors.first is not None:
+        raise errors.first
     return 0
 
 
