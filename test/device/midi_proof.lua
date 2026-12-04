@@ -66,7 +66,7 @@ local function seven(value)
 end
 
 local param_ids = {"midi_device", "midi_channel_mode", "midi_note_off", "v1_freq",
-  "v1_out_port", "v1_out_channel", "v1_out_mode", "clock_source", "clock_midi_in"}
+  "v1_out_port", "v1_out_channel", "v1_out_mode", "clock_source", "clock_midi_in", "clock_crow_out"}
 local function set(id, value)
   if params:get(id) ~= value then params:set(id, value) end
 end
@@ -100,6 +100,30 @@ local function controller_at_rest()
   return true
 end
 
+-- A re-registration by norns replaces engine.commands; wraps() alone
+-- describes the entries from installation, even if they have gone stale.
+local function live_gate(gate)
+  local installed = field(gate.wraps, "gate")
+  local commands = engine.commands
+  if not installed.installed or not installed.paced or type(commands) ~= "table"
+      or not commands.setVoiceParam or not commands.retrigger or not commands.checkCommands then return false end
+  for name in pairs(installed.wrapped) do
+    if not commands[name] then return false end
+  end
+  for name, entry in pairs(commands) do
+    local wrapped = installed.wrapped[name]
+    if not wrapped or wrapped.entry ~= entry or not gate.wraps(name) or engine[name] ~= wrapped.wrapper then
+      return false
+    end
+  end
+  return true
+end
+
+local function budget_value(value)
+  if type(value) == "number" and math.abs(value) < math.huge then return value end
+  return tostring(value) -- keep an unpaced or invalid configuration printable as JSON
+end
+
 function M.snapshot()
   assert(rig.state() == S, "script instance changed")
   local snap = {instance=instance, slots={}, ports={}, params={}, voices={}, bend={}, problems={}}
@@ -108,6 +132,9 @@ function M.snapshot()
   local dev = virtual()
   snap.virtual_id = dev and dev.id or -1
   if not dev or dev.port or dev.event then problem("virtual endpoint missing, assigned or handled") end
+  for _, device in pairs(midi_core.devices) do
+    if device.event then problem("raw MIDI handler on device " .. device.name) end
+  end
   local disallowed = {}
   local settings = S.lib.io_rig
   for _, key in ipairs({"e16_port","faders_port","remote_grid_port","remote_arc_port"}) do
@@ -134,7 +161,7 @@ function M.snapshot()
       clock=params:get("clock_midi_out_" .. p), owner=ports.owner(p) or "", handled=ports.device_handled(p),
       listener=v.event and tostring(v.event) or ""}
     snap.ports[p] = port
-    if port.clock ~= 0 and not v.device then problem("clock output on disconnected port " .. p) end
+    if port.clock ~= 0 then problem("MIDI clock output enabled on port " .. p) end
     if #snap.slots < 2 and not v.device and v.name == "none" and not v.event and port.owner == ""
         and not disallowed[p] and port.clock == 0 and p ~= snap.params.midi_device then
       snap.slots[#snap.slots+1] = p
@@ -142,6 +169,7 @@ function M.snapshot()
   end
   if #snap.slots ~= 2 then problem("two unassigned, unclaimed vports required") end
   if midi_core.vports[snap.params.midi_device].device then problem("selected MIDI input is in use") end
+  if snap.params.clock_crow_out ~= 1 then problem("crow clock output enabled") end
   if snap.params.clock_source ~= 1 then problem("internal clock required") end
   if S.pattern_playing or S.scene_transition_active or S.morph_clock then problem("sequencer or transition active") end
   if S.lib.midi_in.note_tap_owner() then problem("MIDI note learn active") end
@@ -165,14 +193,22 @@ function M.snapshot()
   for k = 1, 8 do
     if params:get("cc_out"..k.."_source") ~= 1 then problem("MIDI CC output configured") end
   end
-  local gate = S.lib.engine_gate.settings
-  snap.gate = {burst=gate.commands_per_window, refill=gate.refill_per_window, checks=gate.checks}
+  local gate = S.lib.engine_gate
+  local settings = gate.settings
+  snap.gate = {burst=budget_value(settings.commands_per_window), refill=budget_value(settings.refill_per_window),
+    checks=settings.checks}
+  if snap.gate.burst ~= 100 or snap.gate.refill ~= 40 or snap.gate.checks ~= true then
+    problem("engine gate requires burst 100, refill 40 and checks enabled")
+  end
+  if not live_gate(gate) then problem("engine command table is not fully wrapped") end
   return snap
 end
 
 function M.check(snapshot)
   if type(snapshot) ~= "table" or snapshot.instance ~= instance then return "script instance mismatch" end
-  return snapshot.problems[1] or true
+  if snapshot.problems[1] then return snapshot.problems[1] end
+  if S.lib.engine_gate.waiting() ~= 0 then return "engine commands are queued" end
+  return true
 end
 
 local function peak(t)

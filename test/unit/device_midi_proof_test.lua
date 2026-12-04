@@ -148,4 +148,65 @@ test("device virtual MIDI: an observer installed by another owner prevents chang
   port.event=event
   ok(m.restore(before))
 end)
+test("device virtual MIDI: opens, disabled checks, missing wrappers and competing queues refuse before binding", function()
+  local c,m,original=prepared()
+  local gate=rig.state().lib.engine_gate
+  local function refused()
+    local snapshot=m.snapshot()
+    ok(m.check(snapshot) ~= true)
+    eq(pcall(m.setup,snapshot,"w7","refuse",60,96),false)
+    eq(midi.vports[original.slots[1]].name,"none")
+  end
+  gate.settings.checks=false
+  refused()
+  gate.settings.checks=true
+  gate.settings.commands_per_window=math.huge
+  refused()
+  local printed
+  local print_saved=print
+  print=function(line) printed=line end
+  local encoded=pcall(m.emit,m.snapshot())
+  print=print_saved
+  ok(encoded and printed:find("rig-midi ",1,true))
+  gate.settings.commands_per_window=100
+  gate.settings.refill_per_window=41
+  refused()
+  gate.settings.refill_per_window=40
+  local entry=engine.commands.retrigger
+  engine.commands.retrigger={func=function() end}
+  refused()
+  engine.commands.retrigger=entry
+  local other=engine.commands.voiceOn
+  engine.commands.voiceOn=nil
+  refused()
+  engine.commands.voiceOn=other
+  for i=1,101 do engine.retrigger(0,0.2) end
+  ok(gate.waiting()>0)
+  refused()
+  -- Queued work is a live prerequisite, not a saved setting.
+  ok(m.restore(original))
+  c.clock.run_for(0.2)
+  eq(m.check(m.snapshot()),true)
+  gate.uninstall()
+  refused()
+end)
+
+test("device virtual MIDI: raw handlers and system clock bypasses refuse without mutation", function()
+  local c,m,original=prepared()
+  local other=c.midi.plug(8,"non-rig")
+  other.event=function() end
+  ok(m.check(m.snapshot())~=true)
+  other.event=nil
+  eq(m.check(m.snapshot()),true)
+  params:set("clock_midi_out_8",1)
+  ok(m.check(m.snapshot())~=true)
+  eq(params:get("clock_midi_out_8"),1)
+  params:set("clock_midi_out_8",0)
+  params:set("clock_crow_out",2)
+  ok(m.check(m.snapshot())~=true)
+  params:set("clock_crow_out",1)
+  params:set("clock_source",2)
+  ok(m.check(m.snapshot())~=true)
+  eq(midi.vports[original.slots[1]].name,"none")
+end)
 end
