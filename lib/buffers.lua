@@ -953,7 +953,9 @@ return function(S)
     local number = math.floor(value / NUM_BUFFERS)
     if not valid_buffer_slot(slot) then return end
     local buffer = S.buffers[slot]
-    if number < 1 or number > buffer.records_sent then return end
+    -- A retained previous take can have the maximum ID just after a wrap.
+    -- Each destination below must independently own this exact number.
+    if number < 1 then return end
     local active = S.lib.record.state(slot)
     if active then forget_take_path(active.previous, number) end
     forget_take_path(buffer.kept_state, number)
