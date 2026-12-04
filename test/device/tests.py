@@ -49,6 +49,7 @@ import startup  # noqa: E402
 from test_reverb_raw import ReverbRaw  # noqa: E402
 from test_toggle_frames import ToggleFrames  # noqa: E402
 from test_gate_interop import GateInterop  # noqa: E402
+from test_freeze_partial import FreezePartial  # noqa: E402
 from test_legacy_recurrences import LegacyRecurrences  # noqa: E402
 from test_live_interrupt import LiveInterrupt  # noqa: E402
 from test_loop_partial import LoopPartial  # noqa: E402
