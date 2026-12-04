@@ -239,13 +239,12 @@ def post_reload_soak(rig, out, previous, what, runs, origin):
     if out.get("capture_id"):
         return None
 
-    if old:
-        return next((row for row in historical.values() if row[2] == old), None)
-    # For an untagged historical pair, each side must be the *only* capture
-    # of that commit and date. In particular another reload can displace
-    # this one while the same minute's soak still occupies its current path.
+    # A previously issued receipt cannot distinguish two untagged reloads
+    # with identical bytes, commit and date. Check the ledger first.
     if not origin["date"] or len(historical_paths(runs, "L10/reloads.json", origin)) != 1:
         return None
+    if old:
+        return next((row for row in historical.values() if row[2] == old), None)
     soak_origin = dict(origin)
     if (not previous_ids and previous.get("what", "").startswith(what + ". Soak:")
             and previous.get("commit") == origin["commit"] and previous.get("date", "") >= origin["date"]):
@@ -259,7 +258,19 @@ def verdict_1387(rig, verdict, what, reloads=None):
     previous = rig.read_json("verdicts.json", {}).get("#1387", {})
     runs = rig.read_json("runs.json", {})
     source, origin = read_capture(rig, "L10/reloads.json", runs)
-    selected = post_reload_soak(rig, source, previous, what, runs, origin) if source and source == reloads else None
+    peers = historical_paths(runs, "L10/reloads.json", origin) if origin and not source.get("capture_id") else []
+    # A modern soak can bind to a legacy reload by its content, unless a
+    # displaced capture has the same content (or is missing from the copy).
+    indistinct = False
+    for peer in peers:
+        if peer != "L10/reloads.json":
+            other, _ = read_capture(rig, peer, runs)
+            if other is None or other == source:
+                indistinct = True
+                break
+    selected = None
+    if source and source == reloads and not indistinct:
+        selected = post_reload_soak(rig, source, previous, what, runs, origin)
     path, summary, soak_id = selected or (None, None, None)
     if summary is None:
         cited = [path.strip() for path in previous.get("evidence", "").split(",")]
@@ -267,7 +278,7 @@ def verdict_1387(rig, verdict, what, reloads=None):
         prior_origin = (previous.get("capture_ids") or {}).get("reloads")
         same = (prior_origin == origin if prior_origin else
                 origin and len(historical_paths(runs, "L10/reloads.json", origin)) == 1)
-        if previous.get("verdict") == judge.FAILED and old_soak and same:
+        if previous.get("verdict") == judge.FAILED and old_soak and same and not indistinct:
             if verdict == judge.FAILED:
                 rig.log("#1387: reloads independently failed: " + what)
             rig.log("#1387: no %s matching its cited observation; keeping the previous verdict" % old_soak)
