@@ -87,6 +87,55 @@ var addSplitReferences = {
     SynthDef(\strataCheckDenormal, { arg out; Out.ar(out, DC.ar(1e-40) ! 2) }).add;
 };
 
+// Compare the dry bus with the pre-dry tap on every sample, including the
+// first block. A fresh engine gives each arm a stage that has never played.
+var checkFirstDry = {
+    var fresh = h.startEngine, dryBus = Bus.audio(server, 2), tapBus = Bus.audio(server, 2);
+    var peaks = Bus.control(server, 2);
+    SynthDef(\strataCheckDryStartSignal, { arg out; Out.ar(out, DC.ar([0.25, -0.5])) }).add;
+    SynthDef(\strataCheckDryStartProbe, { arg dryBus, tapBus, out, target = 1, t_reset = 0;
+        var tap = In.ar(tapBus, 2), dry = In.ar(dryBus, 2);
+        var error = (dry - (tap * target.lag(0.05))).abs.reduce(\max);
+        Out.kr(out, A2K.kr([Peak.ar(error, t_reset), Peak.ar(tap.abs.reduce(\max), t_reset)]));
+    }).add;
+    h.awaitSync;
+    [0, 0.375, 1].do({ arg initial, v;
+        var stage = fresh.synths[fresh.voiceMixKey(v)], probe, signal, values;
+        stage.set(\out, dryBus.index, \tapOut, tapBus.index);
+        h.awaitSync;
+        server.makeBundle(nil, {
+            h.commandTo(fresh, \setGrainParam, v, \dry, initial);
+            signal = Synth.before(stage, \strataCheckDryStartSignal,
+                [\out, fresh.voicePathBus(v, 0).index]);
+            probe = Synth.after(stage, \strataCheckDryStartProbe,
+                [\dryBus, dryBus.index, \tapBus, tapBus.index, \out, peaks.index, \target, initial]);
+        });
+        0.08.wait;
+        values = h.readBus(peaks);
+        check.(values[0] < 1e-6 and: { values[1] > 0.4 },
+            "mix: first sample at dry % follows its tap (max error %, tap peak %) (#1729)".format(initial, *values));
+        h.commandTo(fresh, \voiceOn, v, 220, 0.5, 0, 0.1, 20, 1);
+        h.awaitSync;
+        probe.set(\t_reset, 1);
+        [1, 0, 0.75].do({ arg level;
+            server.makeBundle(nil, {
+                probe.set(\target, level);
+                h.commandTo(fresh, \setGrainParam, v, \dry, level);
+            });
+            0.02.wait;
+        });
+        values = h.readBus(peaks);
+        check.(values[0] < 1e-6 and: { values[1] > 0.4 },
+            "mix: dry edits after first start at % follow the 50 ms reference (max error %, tap peak %) (#1729)".format(initial, *values));
+        probe.free; signal.free;
+        h.commandTo(fresh, \voiceOff, v);
+        stage.set(\out, fresh.mainBus.index, \tapOut, fresh.areaState[\record][\voiceTaps][v].index);
+        h.awaitSync;
+    });
+    h.freeEngine(fresh); h.teardownSync("free first-dry test engine");
+    dryBus.free; tapBus.free; peaks.free;
+};
+
 // What 3.2's startGrainSynth gave a grain synth of this source, for the
 // reference: source 0 the synth source (no mirror, accent, level or pan),
 // 1..numBuffers a slot, numBuffers + 1 the input. settings: as defaults
@@ -427,7 +476,8 @@ var checkBadStage = {
     {
         var ugens = SynthDescLib.global.at(\strataVoiceMix).def.children, reply = ugens.detect({ arg ugen; ugen.isKindOf(SendReply) });
         check.((stageOf.(voice).nodeID == oldId) and: { reply.notNil }
-            and: { ugens.count({ arg ugen; ugen.isKindOf(BinaryOpUGen) and: { ugen.operator == '<' } and: { ugen.inputs[1] == 2.5 } }) >= 4 },
+            and: { ugens.count({ arg ugen; ugen.isKindOf(InRange) and: { ugen.inputs[0].isKindOf(CheckBadValues) }
+                and: { ugen.inputs[1] == 1 } and: { ugen.inputs[2] == 2 } }) == 4 },
             "mix: a denormal alone never replaces the stage (the reset's trigger takes codes 1 and 2 only)");
     }.value;
     // 50 ms of inf and NaN on the voice's other path and on its synth path
@@ -666,6 +716,7 @@ if (hasStage.not) {
     check.(false, "mix: every voice has one strataVoiceMix at its mix group's tail from start to stop");
     check.(false, "mix: no grain SynthDef has a filter, send, mirror, accent or amp control");
 } {
+    checkFirstDry.value;
     addSplitReferences.value;
     h.awaitSync;
     // Two 2 s stereo slots of noise at the server rate (the same seed each run)

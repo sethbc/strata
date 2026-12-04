@@ -15,7 +15,7 @@ Master density, tape drift, the filter, delay, reverb, each voice's own filter, 
 Every voice has a "filter & sends" section on the VOICE page (and in PARAMS, after the voice's own params):
 
 - **filter type, freq, res, mix** - A lowpass, highpass or bandpass filter on the voice's grains, whatever its source (a cutoff sweep also moves a buffer's or the input's audio). Mix 0 (the default) leaves it out; a type change crossfades in 20 ms; a cutoff that jumps up glides at 100 octaves a second, as the master filter's does
-- **dry** - How much of the voice reaches the mix dry, 0-100%, default 100%
+- **dry** - How much of the voice reaches the mix dry, 0-100%, default 100%. Set it to 0% before the first note for a fully wet start. Dry level edits while playing fade over 50 ms
 - **delay send, reverb send** - How much of the voice goes to the delay and the reverb, 0-100%, default 100%
 
 ### Plain sends
