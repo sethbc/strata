@@ -65,7 +65,7 @@ The device rig (4.0's device-rig package): automation that runs on a real norns 
 | `counts EVENTS` | `drops_by_event` alone (events: `reload`, `first_run`, `save`, `switches`, `restart` (first only), `load`, `take`, `freeze`, `scenes`, `set:<key>`), for #1391's fix and 17.8's session. |
 | `verdict ITEM VERDICT WHAT [EVIDENCE] --override REASON` | A verdict typed by hand: refused without its reason, shown as an override. |
 | `results` | RESULTS.md written again from `verdicts.json` and `recurrences.json` (no device). |
-| `rejudge [ITEM ...]` | Each row `test/device/rejudge.py` knows judged again by today's rules from its saved evidence (no device). |
+| `rejudge [ITEM ...]` | Judge the requested rows from saved evidence, including individual rows of a group. Rows citing a different primary file keep their verdict. |
 | `publish [SECTION]` | RESULTS.md, the bookkeeping and the evidence (text and PNGs up to 200 KB, never a WAV) copied to `$STRATA_RIG_COPY`; every run does it at its end. |
 
 `check`, `restart`, `load`, `record` and `shot` hold the lock while they act (`rig.LOCKED`, `rig.with_lock`) and refuse, naming the holder, while a run holds it; `check` puts the outside state back only under it, with a second Ctrl-C ignored.
