@@ -1,3 +1,0 @@
-### Changed
-- The device rig measures section 4 of the hardware check again with proofs that act: each effect's bypass silences its return and brings it back, the FDN's tail is judged against a tail that really rings, the spectral freeze is told from the hold freeze on a sweep and its buzz line is shown failing on an injected buzz, reverse and quantize are read against reference chirps and per grain, and the loop region is read on a short region and against a region a few percent too long.
-- The device rig's 3.3 row needs 60 s or more of the long file in its slot and enough encoder turns during the save, and its lost-replies count can follow a whole session from a restart.

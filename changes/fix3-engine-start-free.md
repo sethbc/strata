@@ -1,4 +1,0 @@
-### Fixed
-- Loading the script again could leave no sound until norns was restarted: the engine's free left hundreds of the audio server's answers for SuperCollider to read at once, and the one norns waits for could be lost. The engine now reads them as it frees and starts, area by area, and frees with none left (#1387).
-- A voice could be silent for a whole session after the script loaded (its mix stage missing, the console showing `FAILURE IN SERVER /s_new Group ... not found`): the engine now sends each group with what goes into it in one message, checks once it has started that every part of it is running, and starts any that is missing again, with a line in the console (#1386).
-- **Restart norns after updating** (SYSTEM > RESTART): one new engine file, `lib/engine/StrataPersistent.sc`, and twelve changed ones, which SuperCollider compiles only at a restart (maiden's `;restart` does not load them). No engine file was renamed or deleted.

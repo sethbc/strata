@@ -1,0 +1,10 @@
+return {
+-- Table: {1}
+{
+   ["files"]={2},
+   ["version"]=1,
+},
+-- Table: {2}
+{
+},
+}

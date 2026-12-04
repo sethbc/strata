@@ -1,6 +1,6 @@
 -- strata.lua
 -- ambient granular layers
--- v3.9.0
+-- v4.0.0
 --
 -- E1: page   K1 held: ALT
 -- MAIN: E2 voice, E3 field,

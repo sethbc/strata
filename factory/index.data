@@ -1,0 +1,39 @@
+return {
+-- Table: {1}
+{
+   ["first_run"]="tide",
+   ["sets"]={2},
+   ["version"]=1,
+},
+-- Table: {2}
+{
+   {3},
+   {4},
+   {5},
+   {6},
+},
+-- Table: {3}
+{
+   ["key"]="tide",
+   ["name"]="tide",
+   ["version"]=1,
+},
+-- Table: {4}
+{
+   ["key"]="cuts",
+   ["name"]="cuts",
+   ["version"]=1,
+},
+-- Table: {5}
+{
+   ["key"]="mirror",
+   ["name"]="mirror",
+   ["version"]=1,
+},
+-- Table: {6}
+{
+   ["key"]="chime",
+   ["name"]="chime",
+   ["version"]=1,
+},
+}

@@ -2,7 +2,7 @@
 
 The sets of sounds that come with Strata, how to load one, what a load changes and what each set has to try. Back to the [README](../../README.md).
 
-A factory set is a ready-made starting point: the sound of all seven voices, the effects, LFOs, macros, matrix, sequences and gestures, a bank of named scenes, and, for one set, its own samples. Strata 4.0 has four: `tide`, `cuts`, `mirror` and `chime`. Each comes with Strata once it has been tuned by ear on a norns; a copy of Strata lists only the sets it holds, and one that holds none shows `none` on SETUP.
+A factory set is a ready-made starting point: the sound of all seven voices, the effects, LFOs, macros, matrix, sequences and gestures, a bank of named scenes, and, for one set, its own samples. Strata 4.0 has four: `tide`, `cuts`, `mirror` and `chime`. All four come with Strata. A fresh install starts Tide. On an existing installation you can choose any set from SETUP.
 
 ## Loading a set
 

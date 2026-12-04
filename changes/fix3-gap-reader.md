@@ -1,2 +1,0 @@
-### Fixed
-- A buffer voice started, started again, switched onto its slot, or given a note while the slot reads empty (a load before its length arrives, after a clear, during a replace take) now waits for the audio and plays from the voice's position when the length arrives, in every scan mode: a one-shot note plays its pass instead of staying silent, and a wrap or bounce scan no longer comes out at an arbitrary place; the playhead and the note's end follow it (#1379).

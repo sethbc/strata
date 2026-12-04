@@ -1,6 +1,6 @@
 # Strata roadmap
 
-The order and scope of the releases from 3.1 to 3.9 and 4.0. 3.1 to 3.9 have shipped (Shipped, below); **the pre-4.0 review is next**, then 4.0. `docs/status.md` has the open items.
+The Shipped table lists the releases from 3.1 through 4.0 and links to each design. `docs/status.md` has the open items.
 
 Date: 2026-11-07
 Status: brainstorm, reviewed 2026-11-07; cross-release decisions added 2026-11-08 (see "Cross-release decisions (2026-11-08)"). Added 2026-11-11, at the maintainer's request: releases 3.7 (rhythm) and 3.8 (sound), with fourteen features from a review of four hardware granular instruments, and in 3.6 the iii scripts and program change. It sets the order and scope of the releases after 3.0.2. It is not a build plan: each release gets its own design document (like `docs/design/3.0-design.md`) and an implementation plan before any code is written.
@@ -65,8 +65,6 @@ The development norns is a shield with a Raspberry Pi 4 (8 GB). 3.0.2 has run on
 | 3.7 | Rhythm: slices, tempo-aware buffers, scan modes, sequencer and scene-chain depth, modulators | Engine and Lua | Medium |
 | 3.8 | Sound: voice types, a deeper grain, voice-to-voice graining, microtuning, shimmer, voice presets | Engine and Lua | Medium to high |
 | 3.9 | What 3.8 delays: the state machines made explicit, the grid's sequencer reworked, the high tier's reverb freeze | Engine and Lua | Medium |
-| pre-4.0 | Full code review of the whole project | Everything (review fixes only) | Low to medium |
-| 4.0 | Release of the reviewed code, checked on hardware, with factory sounds | Everything | Low |
 
 - 3.1 comes first. Every later release adds controls, and 3.1's page model is what gives them room. It needs no engine work.
 - 3.2's grain-engine rework comes before 3.3 and 3.5. Freeing memory per voice makes polyphony affordable, and the unified grain path gives buffer, input and synth voices the same features.
@@ -84,7 +82,7 @@ The code and documents are restructured for agent-driven development, and every 
 
 ---
 
-## Shipped: 3.1 to 3.9
+## Shipped: 3.1 to 4.0
 
 | Release | Theme | Design | Shipped |
 |---|---|---|---|
@@ -97,24 +95,9 @@ The code and documents are restructured for agent-driven development, and every 
 | 3.7 | Rhythm | `docs/design/3.7-design.md` | 3.7.0, 2026-11-16 |
 | 3.8 | Sound | `docs/design/3.8-design.md` | 3.8.0, 2026-11-18 |
 | 3.9 | What 3.8 delays | `docs/design/3.9-state-machines-design.md`, `docs/design/3.9-grid-sequencer-design.md`, `docs/design/3.9-reverb-freeze-design.md` | 3.9.0, 2026-11-25 |
+| 4.0 | Factory sets and the whole-project review | `docs/design/4.0-design.md` | 4.0.0, 2026-12-04 |
 
 Their sections of this roadmap were removed on 2026-11-12 (3.5's on 2026-11-13, 3.6's on 2026-11-15, 3.7's on 2026-11-16, 3.8's on 2026-11-18, 3.9's on 2026-11-25): each release's design replaced its section, CHANGELOG.md and `docs/history.md` say what shipped, and git history keeps the text (the file was docs/design/3.1-3.6-roadmap.md until then). A release that ships moves from its section below to this table. The work between 3.7 and 3.8 (done 2026-11-17: the three revisions, `frozen` renamed `locked`, the 256's fader pages for newer params and MIDI note off as latch or release; the fixes of #738-#744 and #747-#754; and the three questions moved up from the pre-4.0 review: an LFO's own destination as a home routing of the matrix, one stepper under the pattern chain and the scene sequencer, the per-voice values as one table with one registration path, and scenes that travel with the PSET) had no release of its own and shipped in 3.8.0; its design is `docs/design/3.8-groundwork-design.md`. 3.9 took what 3.8 delayed, in three parts, each with its own design (above): the state machines made explicit (#864-#949, and #951-#1040 that its build found), the grid's sequencer reworked (for which old scenes and PSETs need not play as before, the maintainer's word of 2026-11-24), and the high tier's reverb freeze (#819, cut from 3.8).
-
----
-
-## pre-4.0 and 4.0: full review, then release
-
-Added 2026-11-08. Now that 3.9 has shipped (it waited for 3.6, until 3.7 and 3.8 were added on 2026-11-11; for 3.8, until 3.9 was added on 2026-11-18), the whole project gets one full code review before 4.0, as 3.0.2 did for 3.0.1:
-- **Scope.** All of it: the Lua script and its modules, the engine and its areas, the tests and checks (the Lua suites, the sync check, the engine check), CI, the user docs and the notes. Correctness first (bugs, broken invariants, races, memory on the standard and high tiers, SuperCollider 3.13 behavior on norns), then dead code, duplication and docs that no longer match the code.
-- **Every finding is filed and fixed, whatever its priority.** Each finding gets its own GitHub issue, from a crash to a stale comment, and each issue is fixed in its own pull request, through the usual checks. Nothing is triaged out, deferred to a later release or recorded as "known and accepted, no action": a finding is closed only by a merged fix. A final review of those fixes follows, and everything it finds is filed and fixed the same way, until a review finds nothing.
-- **Stricter than 3.0.2.** The 3.0.2 review grouped findings by area into checklist issues (#10-#27, then #46-#52) and accepted some findings without a fix. By 3.2, each remaining finding had its own issue and fix, and the accepted list was removed. The pre-4.0 review files and fixes every finding it makes. [3.2 decisions](docs/decisions/3.2.md)
-- **Releases.** No pre-4.0 release (amended 2026-11-30, the maintainer's decision; until then the fixes were to ship as one or several): the norns runs `main` at a named commit for the hardware check (#6) and the factory sets' tuning, and 4.0.0 is the only release. 4.0 is then the reviewed code: no new features unless its own design adds them (`docs/design/4.0-design.md`).
-- **Why 4.0.** It marks the end of the 3.x feature line: everything this roadmap planned is in and has been reviewed as a whole.
-- **The review alone** (2026-11-16): what was kept for it moved up. The two questions added the same day (the 256's layout and an LFO's own destination as a routing) go to 3.8 and to the questions decided before 3.8, the known findings to the fixes before 3.8, and the factory presets' code to 3.8.
-- **Factory presets** (added 2026-11-11, at the maintainer's request). 4.0 ships content, so a new player hears what Strata can do in the first minute: a set of scenes, the PSET they belong to (with 3.4's side files for macros, routings and recorders) and a few short, freely licensed samples for the buffers.
-  - They never touch a player's own data: they load only when asked (a SETUP action), or once on a first run that finds no scenes file, and a player's scenes, PSETs and buffers are never overwritten.
-  - The code that installs and loads them was built in 3.8 (its last package, moved up 2026-11-16; SETUP's `factory sets` row), so the review covers it; the sounds themselves are made and tuned by ear on a norns, on both tiers, up to the release, beside the hardware check (#6).
-  - 4.0's own design decides: how many scenes and which features each shows; where the files live in the repository and on the device; the samples' sources and licenses; how a later release adds to them or replaces them. It is `docs/design/4.0-design.md` (2026-11-30): four small sets (`tide`, `cuts`, `mirror`, `chime`), drafted as recipes run through the real script and tuned by ear, with samples rendered by scripts in the repository.
 
 ---
 
