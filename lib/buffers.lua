@@ -431,12 +431,12 @@ return function(S)
   -- All intervening loads left the slot as it was. A confirmed take can
   -- now use a real duration observed under any of those loads. A fallback
   -- may have bound the predecessor's length before the first request.
-  local function apply_load_rollback(slot, ending, state)
-    local buffer, take = S.buffers[slot], ending.take
-    if ending.kept then
+  local function apply_load_rollback(slot, rollback, state)
+    local buffer, take = S.buffers[slot], rollback.take
+    if rollback.kept then
       local was_bound = state.loaded and state.take_number == take.number
-      local seconds = ending.seconds
-      if seconds == nil then seconds = was_bound and ending.before_seconds or 0 end
+      local seconds = rollback.seconds
+      if seconds == nil then seconds = was_bound and rollback.before_seconds or 0 end
       local qualified = S.lib.record.kept_length_after_load(slot, take, seconds) and seconds > 0
       if not (was_bound and qualified) then
         state = empty_buffer_state("kept take", take.number, take.write_failed)
@@ -449,21 +449,27 @@ return function(S)
       end
       if qualified and not was_bound then confirm_buffer_audio(slot, true) end
     else
+      local changed = not take and buffer.seconds ~= rollback.before_seconds
+      if changed then buffer.seconds = rollback.before_seconds end
       apply_buffer_state(slot, state)
+      if changed then
+        S.lib.scan.slot_length_changed(slot)
+        S.lib.waveforms.changed(slot)
+      end
     end
-    ending.applied = true
-    if ending.kept ~= nil then buffer.ending_take = nil end
+    rollback.applied = true
+    if not take or rollback.kept ~= nil then buffer.load_rollback = nil end
   end
 
   function M.displaced_take_terminal(slot, number, kept)
-    local ending = S.buffers[slot].ending_take
-    if not ending or ending.take.number ~= number or ending.kept ~= nil then return end
-    ending.kept = kept
-    if ending.applied then
+    local rollback = S.buffers[slot].load_rollback
+    if not rollback or not rollback.take or rollback.take.number ~= number or rollback.kept ~= nil then return end
+    rollback.kept = kept
+    if rollback.applied then
       if kept then
-        apply_load_rollback(slot, ending, M.shown_state(slot))
+        apply_load_rollback(slot, rollback, M.shown_state(slot))
       else
-        S.buffers[slot].ending_take = nil
+        S.buffers[slot].load_rollback = nil
       end
       buffer_display_changed()
     end
@@ -472,33 +478,45 @@ return function(S)
   -- Store contiguous ranges of *different* no-change failures. A later
   -- request may have taken effect unless the entire span was rejected.
   -- A fragmented span has the same fixed memory bound as ordinary loads.
-  local function rejected_ending_load(buffer, number, emptied)
-    local ending = buffer.ending_take
-    if not ending or ending.applied or number < ending.first or number > buffer.loads_sent then return end
-    if emptied then buffer.ending_take = nil; return end
-    if ending.file and number == ending.file.number then ending.file = nil end
+  local function rejected_load_span(buffer, number, emptied)
+    local rollback = buffer.load_rollback
+    if not rollback or rollback.applied or number < rollback.first or number > buffer.loads_sent then return end
+    if emptied then
+      -- No earlier owner can survive an explicit empty. Keep the bounded
+      -- receipts for later loads: they may still give this empty slot back.
+      rollback.take, rollback.kept = nil, nil
+      rollback.previous, rollback.before_seconds = empty_buffer_state(false), 0
+      rollback.first = number
+      if rollback.file and rollback.file.number <= number then rollback.file = nil end
+      for i = #rollback.rejected, 1, -1 do
+        local range = rollback.rejected[i]
+        if range[2] <= number then table.remove(rollback.rejected, i)
+        else range[1] = math.max(range[1], number + 1) end
+      end
+    end
+    if rollback.file and number == rollback.file.number then rollback.file = nil end
     local first, last = number, number
-    for i = #ending.rejected, 1, -1 do
-      local range = ending.rejected[i]
+    for i = #rollback.rejected, 1, -1 do
+      local range = rollback.rejected[i]
       if number >= range[1] and number <= range[2] then return end
       if number == range[1] - 1 or number == range[2] + 1 then
         first, last = math.min(first, range[1]), math.max(last, range[2])
-        table.remove(ending.rejected, i)
+        table.remove(rollback.rejected, i)
       end
     end
-    table.insert(ending.rejected, {first, last})
-    if #ending.rejected > BUFFER_SETTLE.tracked_loads then
+    table.insert(rollback.rejected, {first, last})
+    if #rollback.rejected > BUFFER_SETTLE.tracked_loads then
       -- Keep the newest intervals. They can still certify a subsequently
       -- witnessed file even if an older refusal has been forgotten.
       local oldest = 1
-      for i, range in ipairs(ending.rejected) do
-        if range[1] < ending.rejected[oldest][1] then oldest = i end
+      for i, range in ipairs(rollback.rejected) do
+        if range[1] < rollback.rejected[oldest][1] then oldest = i end
       end
-      table.remove(ending.rejected, oldest)
+      table.remove(rollback.rejected, oldest)
     end
     if last == buffer.loads_sent then
-      if first == ending.first then return ending end
-      if ending.file and first == ending.file.number + 1 then return nil, ending.file end
+      if first == rollback.first then return rollback end
+      if rollback.file and first == rollback.file.number + 1 then return nil, rollback.file end
     end
   end
 
@@ -651,13 +669,13 @@ return function(S)
     -- not count in the bound: its failure must end its check (#980). The
     -- list holds those and at most tracked_loads others
     local previous = buffer_state_before_load(slot)
-    local ending = buffer.ending_take
+    local rollback = buffer.load_rollback
     local latest = buffer.pending_loads[#buffer.pending_loads]
-    if ending and latest and latest.number == buffer.loads_sent and latest.zero and previous.loaded
+    if rollback and latest and latest.number == buffer.loads_sent and latest.zero and previous.loaded
       and previous.path == latest.path and previous.confirm_since == nil and buffer.load_reported_audio then
       -- Remember the published successor even if later requests evict its
       -- ordinary rollback entry. A failure naming this file invalidates it.
-      ending.file = {number = latest.number, state = previous, seconds = buffer.seconds}
+      rollback.file = {number = latest.number, state = previous, seconds = buffer.seconds}
     end
     buffer.loads_sent = buffer.loads_sent + 1
     buffer.load_reported_audio = false
@@ -679,9 +697,11 @@ return function(S)
       table.remove(buffer.pending_loads, oldest)
     end
     local take = S.lib.record.replacement_before_load(slot)
-    if take or (ending and ending.applied) then
-      take = take or ending.take
-      buffer.ending_take = {take = take, kept = take.ended, previous = previous,
+    local settled = previous.loaded and not previous.confirm_since and not previous.checking_load
+      and S.lib.samples.is_bound(slot)
+    if take or (rollback and rollback.applied) or (not rollback and settled) then
+      take = take or (rollback and rollback.take)
+      buffer.load_rollback = {take = take, kept = take and take.ended, previous = previous,
         before_seconds = buffer.seconds, first = buffer.loads_sent, rejected = {}}
     end
     table.insert(buffer.pending_loads, {number = buffer.loads_sent, path = path, previous = previous})
@@ -733,7 +753,7 @@ return function(S)
     engine.clearBuffer(slot - 1)
     set_buffer_file_param(slot, _path.audio)
     local buffer = S.buffers[slot]
-    buffer.ending_take = nil
+    buffer.load_rollback = nil
     buffer.name = "empty"
     buffer.loaded = false
     buffer.recording = false
@@ -1062,6 +1082,13 @@ return function(S)
     return true
   end
 
+  -- An armed replacement keeps both possible owners until its cancellation
+  -- and the slot length say whether the prior audio survived.
+  local function forget_displaced_take_path(previous, number)
+    forget_take_path(previous, number)
+    if previous.after_cancel then forget_take_path(previous.kept, number) end
+  end
+
   -- takeWriteFailed poll (#312): the engine could not write the scratch
   -- take of one of the slot's recordings (a full card, a folder it cannot
   -- make). The magnitude is record number * NUM_BUFFERS + slot index. Lua
@@ -1081,17 +1108,16 @@ return function(S)
     -- A retained previous take can have the maximum ID just after a wrap.
     -- Each destination below must independently own this exact number.
     if number < 1 then return end
-    local ending = buffer.ending_take
-    if ending and ending.take.number == number then
-      ending.take.write_failed = true
-      forget_take_path(ending.previous, number)
+    local rollback = buffer.load_rollback
+    if rollback then
+      if rollback.take and rollback.take.number == number then rollback.take.write_failed = true end
+      forget_displaced_take_path(rollback.previous, number)
     end
     local previous = S.lib.record.scratch_write_failed(slot, number)
     forget_take_path(previous, number)
     forget_take_path(buffer.kept_state, number)
     for _, load in ipairs(buffer.pending_loads) do
-      forget_take_path(load.previous, number)
-      forget_take_path(load.previous.kept, number)
+      forget_displaced_take_path(load.previous, number)
     end
     if buffer.recording then
       if number ~= buffer.records_sent then
@@ -1182,8 +1208,8 @@ return function(S)
     -- sent before the engine had the slot's newest load (#578)
     if load_number ~= buffer.loads_sent % BUFFER_STATE_LOADS then return end
     if (buffer.finishing or settled_replacement(buffer)) and not S.lib.record.accepts_finishing_length(slot, seconds) then return end
-    if buffer.ending_take then
-      buffer.ending_take.seconds = seconds
+    if buffer.load_rollback then
+      buffer.load_rollback.seconds = seconds
       local latest = buffer.pending_loads[#buffer.pending_loads]
       if seconds == 0 and latest and latest.number == buffer.loads_sent then latest.zero = true end
     end
@@ -1289,7 +1315,7 @@ return function(S)
     local load_number = math.floor(load_and_emptied / 2)
     if not valid_buffer_slot(slot) then return end
     local buffer = S.buffers[slot]
-    local returned, file = rejected_ending_load(buffer, load_number, emptied)
+    local returned, file = rejected_load_span(buffer, load_number, emptied)
     local pending = buffer.pending_loads
     local found = nil
     for index, load in ipairs(pending) do
@@ -1353,7 +1379,7 @@ return function(S)
           buffer.seconds = file.seconds
           S.lib.scan.slot_length_changed(slot)
         end
-      elseif buffer.ending_take and not buffer.ending_take.applied and #pending == 0 then
+      elseif buffer.load_rollback and not buffer.load_rollback.applied and #pending == 0 then
         -- All tracked files refused, but at least one older outcome is
         -- unknown. A length cannot identify whose PCM it is.
         apply_buffer_state(slot, empty_buffer_state("unverified"))
@@ -1722,7 +1748,7 @@ return function(S)
     if buffer.loaded then return "loaded" end
     -- The file was refused; the server may have finished the interrupted
     -- replacement. Its numbered cancellation is what releases the slot.
-    if buffer.ending_take and buffer.ending_take.applied then return "unsettled" end
+    if buffer.load_rollback and buffer.load_rollback.applied then return "unsettled" end
     if buffer.settled_empty and buffer.settled_empty ~= "take" then return "unsettled" end
     if buffer.missing_path then return "missing" end
     return "empty"
@@ -1776,7 +1802,7 @@ return function(S)
     if not slot then return end
     cancel_start_reload(slot)
     local buffer = S.buffers[slot]
-    buffer.ending_take = nil
+    buffer.load_rollback = nil
     buffer.settings_take_number = nil
     buffer.take_unsaved = false  -- the new take's own scratch file is to come
     buffer.awaiting_zero = false
