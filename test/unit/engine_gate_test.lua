@@ -1249,6 +1249,33 @@ test("a check carries Lua's running voices in its mask's bits 9 to 15 (#1420)", 
   assert_equal(mask % 512, 0, "the ack's mask below them, untouched")
 end)
 
+test("a lost load survives a lost check answer until it is reloaded or superseded (#1551)", function()
+  local path = h.test_dir .. "/fixtures/factory_tool/audio/tone.wav"
+  for _, next_command in ipairs({"none", "load", "clear", "record"}) do
+    local context, S = gate_state(true)
+    context.clock.run_for(4)
+    context.clear_engine_calls()
+    context.lose_engine_call("loadBuffer")
+    context.engine_answers_checks = false
+    load_buffer(4, path)
+    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+    assert_equal(math.floor(context.engine_commands_area.answer / 512) % 256, 8, "first answer reported slot four")
+    if next_command == "load" then
+      load_buffer(4, path, 0.25)
+    elseif next_command == "clear" then
+      engine.clearBuffer(3)
+    elseif next_command == "record" then
+      engine.recordBuffer(3, 1, 1, 0, 0, 0, 0, 0, 0)
+    end
+    context.engine_answers_checks = true
+    context.clock.run_for(6)
+    local received = named(context, "loadBuffer")
+    local expected = (next_command == "none" or next_command == "load") and 1 or 0
+    assert_equal(#received, expected, next_command .. ": exactly the intended load reached the engine")
+    if next_command == "load" then assert_equal(received[1][3], 0.25, "the later load wins") end
+  end
+end)
+
 test("a final check with a pending start follows its judgment without another player command (#1550)", function()
   for _, lost in ipairs({true, false}) do
     local context, S, gate = gate_state(true)

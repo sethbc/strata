@@ -56,6 +56,8 @@
         state[\baseline] = Array.fill(count, 0);
         state[\lastNumber] = nil;
         state[\lastDiff] = nil;
+        state[\pendingSlots] = 0;
+        state[\slotAnswer] = nil;
         state[\answer] = 0.0;
     }
 
@@ -90,6 +92,12 @@
         if (state.isNil or: { state[\taken].isNil }) { ^this };
         bucket = this.commandBucket(name, msg);
         state[\taken][bucket] = (state[\taken][bucket] + 1) % this.commandCountModulus;
+        // A newer mutation supersedes this slot's retained missing-load report.
+        if ((bucket == (numVoices + 1)) and: { state[\pendingSlots] != 0 }
+            and: { #[\loadBuffer, \clearBuffer, \stopRecord, \recordBuffer, \recordBufferRequest].includes(name) }
+            and: { this.validBuffer(msg[1]) }) {
+            state[\pendingSlots] = state[\pendingSlots].setBit(msg[1], false);
+        };
     }
 
     addCheckCommands {
@@ -138,6 +146,9 @@
             if (this.voiceRunDiffers(voice, running)) { differ = differ | (1 << voice) };
             if (running and: { pending.not }) { pending = this.voiceStartPending(voice) };
         });
+        // Lua handles the slot bits of every matching answer independently
+        // of its bucket repairs. An older acknowledgement consumes nothing.
+        slots = if (ack == state[\slotAnswer]) { 0 } { state[\pendingSlots] };
         numBuffers.do({ arg slot;
             var loads = msg[4 + count + slot];
             if ((bufferLoads[slot] % modulus) != loads) {
@@ -145,6 +156,10 @@
                 slots = slots | (1 << slot);
             };
         });
+        state[\pendingSlots] = slots;
+        // After a wrap, a check can itself have the number of its older
+        // acknowledgement. Its repetition cannot prove receipt of this answer.
+        state[\slotAnswer] = if (number != ack) { number };
         state[\lastNumber] = number;
         state[\lastDiff] = diff;
         state[\answer] = (((number % (this.commandCheckNumbers + 1)) << (count + numBuffers)) | (slots << count) | differ).asFloat;
