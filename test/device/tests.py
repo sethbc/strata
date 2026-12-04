@@ -10829,8 +10829,9 @@ h.remove_tree(h.data_root)
         from unittest.mock import Mock, patch
         import rig as rig_module
 
-        for keep, interrupt, gap in (("", False, False), ("1", False, False), ("", True, False), ("", False, True)):
-            with tempfile.TemporaryDirectory() as tmp, self.subTest(keep=keep, interrupt=interrupt, gap=gap):
+        for keep, interrupt, fault in (("", False, None), ("1", False, None), ("", True, None),
+                                       ("", False, "marker gap"), ("", False, "clock reversal")):
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(keep=keep, interrupt=interrupt, fault=fault):
                 root = Path(tmp)
                 rig = rig_module.Rig("offline.invalid", tmp, results_path=str(root / "RESULTS.md"))
                 remote = root / "remote.wav"
@@ -10842,12 +10843,15 @@ h.remove_tree(h.data_root)
                     capture.update(timing_method="JACK frame marker", server_nodes=nodes, fdn_after=222)
                     capture["frame_clock"] = {"record":{"id":capture["id"], "nodes":nodes, "period":64,
                                                         "rate":2000, "xruns":0, "observations":{}}}
+                    if fault == "clock reversal" and capture["wav"] == "rt-normal.wav":
+                        capture["frame_clock"]["record"]["observations"]["frozen"] = [
+                            [200, 212, 0], [24000, 24012, 1], [300, 312, 0]]
                     yield "timing:frames"
                 def start(seconds, name, ports):
                     frames = seconds * 2000
                     marker = [0.] * frames
                     for i in range(0, frames - 20, 64):
-                        if gap and name == "rt-normal" and i == 640:
+                        if fault == "marker gap" and name == "rt-normal" and i == 640:
                             continue
                         marker[i:i+21] = [-.75] + [.125 + b/512 for b in bytes.fromhex(current["id"]) + i.to_bytes(4,"big")]
                     wm.write_wav(str(remote), 2000, [[.1]*frames, [-.1]*frames, marker])
@@ -10885,7 +10889,7 @@ h.remove_tree(h.data_root)
                         self.assertEqual(section16.reverb_transitions(rig), 0)
                 for wav, original in originals.items():
                     path = root / "16" / (wav + ".wav")
-                    if keep or interrupt or (gap and wav == "rt-normal"):
+                    if keep or interrupt or (fault and wav == "rt-normal"):
                         self.assertEqual(path.read_bytes(), original)
                     else:
                         self.assertFalse(path.exists())
