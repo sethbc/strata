@@ -1075,7 +1075,7 @@ return function(S)
     -- it right after "canceled") says what the take left: audio means it had
     -- not prepared the slot, which is as it was before the take
     if buffer.kept_state ~= nil and settle_kept_state(slot, has_audio) then changed = true end
-    if buffer.recording and S.lib.record.slot_reported(slot, seconds) then changed = true end
+    if S.lib.record.slot_reported(slot, seconds) then changed = true end
     -- A change in the length or the publication outcome invalidates the
     -- cached overview, even for a replacement of the same length (#1187);
     -- another change with audio (a dub's slot now loaded) only rereads it
