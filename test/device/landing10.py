@@ -9,6 +9,7 @@ import glob
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import time
 import uuid
@@ -185,48 +186,88 @@ def reload_capture_id(out, origin):
     return hashlib.sha256(source).hexdigest()
 
 
-def post_reload_soak(rig, out, previous, what):
-    """Return a soak linked to the reloads, or a uniquely identifiable historical pair."""
-    from rig import kept_versions
-    runs = rig.read_json("runs.json", {})
-    origin = runs.get("L10/reloads.json") or {}
-    candidates = [SOAK_PATH] + [path for _, path in reversed(kept_versions(rig.out, SOAK_PATH))]
-    if not out:
+def read_capture(rig, path, runs):
+    """Return the parsed observation and the fingerprint of the very bytes parsed."""
+    try:
+        raw = Path(rig.out, path).read_bytes()
+        data = json.loads(raw)
+    except (OSError, ValueError, UnicodeError):
         return None, None
-    capture_id = reload_capture_id(out, origin)
-    for path in candidates:
-        soak = rig.read_json(path, None)
-        if (isinstance(soak, dict) and soak.get("reload_capture_id") == capture_id
-                and (runs.get(path) or {}).get("commit") == origin.get("commit")):
-            return path, soak
-    if out.get("capture_id"):
+    if not isinstance(data, dict):
         return None, None
+    run = runs.get(path) or {}
+    return data, {"sha256": hashlib.sha256(raw).hexdigest(), "commit": run.get("commit"), "date": run.get("date")}
 
-    # A previously published row can additionally identify a soak recorded
-    # later than its reloads. Do not use its date for different reload figures.
-    date = origin.get("date")
-    if not date:
-        return None, None
-    if (previous.get("what", "").startswith(what + ". Soak:") and previous.get("commit") == origin.get("commit")
-            and previous.get("date", "") >= date):
-        date = previous["date"]
-    matches = [path for path, run in runs.items() if (path == SOAK_PATH or SOAK_ARCHIVE.fullmatch(path))
-               and run.get("commit") == origin.get("commit") and run.get("date") == date]
-    if len(matches) == 1 and matches[0] in candidates:
-        soak = rig.read_json(matches[0], None)
-        if isinstance(soak, dict) and not soak.get("reload_capture_id"):
-            return matches[0], soak
-    return None, None
+
+def historical_paths(runs, name, origin):
+    """Count even displaced captures which the copy omitted but the ledger still records."""
+    stem, ext = os.path.splitext(name)
+    archive = re.compile(re.escape(stem) + r"-\d{8}-\d{6}(?:-\d+)?" + re.escape(ext))
+    return [p for p, run in runs.items() if (p == name or archive.fullmatch(p))
+            and run.get("commit") == origin.get("commit") and run.get("date") == origin.get("date")]
+
+
+def post_reload_soak(rig, out, previous, what, runs, origin):
+    """Select the soak actually observed with these reloads, including a displaced capture."""
+    from rig import kept_versions
+    previous_ids = previous.get("capture_ids") or {}
+    old = previous_ids.get("soak") if previous_ids.get("reloads") == origin else None
+    reload_id = reload_capture_id(out, runs.get("L10/reloads.json") or {})
+    candidates = [SOAK_PATH] + [path for _, path in reversed(kept_versions(rig.out, SOAK_PATH))]
+    linked, historical = [], {}
+    for path in candidates:
+        data, identity = read_capture(rig, path, runs)
+        if data is None or identity["commit"] != origin["commit"]:
+            continue
+        row = (path, data, identity)
+        if data.get("reload_capture_id") == reload_id:
+            linked.append(row)
+        elif not data.get("reload_capture_id"):
+            historical[path] = row
+
+    if linked:
+        path, _, newest = linked[0]
+        if not old or old == newest:
+            return linked[0]
+        prior = next((row for row in linked if row[2] == old), None)
+        # A later linked soak can supersede the one already reported. Within
+        # one ledger minute its displacement to an archive supplies the order.
+        if ((newest["date"] and old.get("date") and newest["date"] > old["date"])
+                or (path == SOAK_PATH and prior and newest["date"] == old.get("date"))):
+            return linked[0]
+        return prior
+    if out.get("capture_id"):
+        return None
+
+    if old:
+        return next((row for row in historical.values() if row[2] == old), None)
+    # For an untagged historical pair, each side must be the *only* capture
+    # of that commit and date. In particular another reload can displace
+    # this one while the same minute's soak still occupies its current path.
+    if not origin["date"] or len(historical_paths(runs, "L10/reloads.json", origin)) != 1:
+        return None
+    soak_origin = dict(origin)
+    if (not previous_ids and previous.get("what", "").startswith(what + ". Soak:")
+            and previous.get("commit") == origin["commit"] and previous.get("date", "") >= origin["date"]):
+        soak_origin["date"] = previous["date"]
+    matches = historical_paths(runs, SOAK_PATH, soak_origin)
+    return historical.get(matches[0]) if len(matches) == 1 else None
 
 
 def verdict_1387(rig, verdict, what, reloads=None):
     """Combine this reload capture and its own crash observation."""
     previous = rig.read_json("verdicts.json", {}).get("#1387", {})
-    path, summary = post_reload_soak(rig, reloads or {}, previous, what)
+    runs = rig.read_json("runs.json", {})
+    source, origin = read_capture(rig, "L10/reloads.json", runs)
+    selected = post_reload_soak(rig, source, previous, what, runs, origin) if source and source == reloads else None
+    path, summary, soak_id = selected or (None, None, None)
     if summary is None:
         cited = [path.strip() for path in previous.get("evidence", "").split(",")]
         old_soak = next((p for p in cited if p == SOAK_PATH or SOAK_ARCHIVE.fullmatch(p)), None)
-        if previous.get("verdict") == judge.FAILED and old_soak:
+        prior_origin = (previous.get("capture_ids") or {}).get("reloads")
+        same = (prior_origin == origin if prior_origin else
+                origin and len(historical_paths(runs, "L10/reloads.json", origin)) == 1)
+        if previous.get("verdict") == judge.FAILED and old_soak and same:
             if verdict == judge.FAILED:
                 rig.log("#1387: reloads independently failed: " + what)
             rig.log("#1387: no %s matching its cited observation; keeping the previous verdict" % old_soak)
@@ -238,7 +279,8 @@ def verdict_1387(rig, verdict, what, reloads=None):
     soak_verdict, soak_what = judge.soak_crash(summary)
     combined = next(level for level in (judge.FAILED, judge.NOT_YET, judge.PASSED) if level in (verdict, soak_verdict))
     rig.verdict("#1387", combined, "%s. Soak: %s" % (what, soak_what),
-                evidence="L10/reloads.json, %s, L10/sclang-*.txt" % path, judged_from=["L10/reloads.json", path])
+                evidence="L10/reloads.json, %s, L10/sclang-*.txt" % path, judged_from=["L10/reloads.json", path],
+                capture_ids={"reloads": origin, "soak": soak_id})
 
 
 FLASH_WATCH_S = 25

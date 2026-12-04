@@ -102,7 +102,7 @@ class Rig:
         os.makedirs(path, exist_ok=True)
         return path
 
-    def verdict(self, item, verdict, what, evidence="", override=None, judged_from=None, kept=None):
+    def verdict(self, item, verdict, what, evidence="", override=None, judged_from=None, kept=None, capture_ids=None):
         """One item's verdict into verdicts.json, then RESULTS.md written
         again (and copied beside the evidence). A step computes its verdict
         from its evidence; one typed by hand (rig.sh verdict) is an
@@ -113,7 +113,7 @@ class Rig:
         # `kept`: what a rejudge carries over from the verdict it replaces (the
         # broken engine and the in-band counts its run read), never counted again
         kept = kept or {}
-        extra = {}
+        extra = {"capture_ids": capture_ids} if capture_ids else {}
         if verdict == judge.FAILED and what.startswith(judge.UNDER_PROXY):
             extra["proxy_only"] = True  # RESULTS.md counts it apart from the real device's failures
         broken = kept.get("engine_broken") or (list(self.engine_broken) if self.engine_broken else None)

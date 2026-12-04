@@ -4684,6 +4684,57 @@ class Landing10(unittest.TestCase):
                 self.assertIn("sclang restarted", row["what"])
                 self.assertEqual(row["evidence"], "L10/soak.json")
 
+    def test_legacy_soak_cannot_certify_a_second_reload_in_the_same_minute(self):
+        import rejudge
+        from rig import Rig
+        run = {"commit": "aaa", "date": "2026-12-03 15:01"}
+        for ids in (["1"], ["1", "3"]):
+            with self.subTest(ids=ids), tempfile.TemporaryDirectory() as folder:
+                r = Rig("offline.invalid", folder)
+                out = self.reload_out(matron_faults=[], before=dict(free_s="none", alloc_s="none", load_s="none"))
+                out["reloads"] *= 25
+                out["times"] *= 25
+                out["count"] = 50
+                r.save_json("L10", "reloads", dict(out, tag="A"), run=run)
+                r.save_json("L10", "soak", {"pids": {"sclang": ids, "scsynth": ["2"], "matron": ["4"]}}, run=run)
+                rejudge.rejudge(r, only=["#1387"])
+                r.save_json("L10", "reloads", dict(out, tag="B"), run=run)
+                rejudge.rejudge(r, only=["#1387"])
+                row = r.read_json("verdicts.json", {})["#1387"]
+                self.assertEqual(row["verdict"], judge.NOT_YET)
+                self.assertNotIn("L10/soak.json", row["evidence"])
+
+    def test_an_older_linked_soak_cannot_substitute_for_a_lost_newer_crash(self):
+        import hashlib
+        import rejudge
+        from pathlib import Path
+        from rig import Rig
+        a = {"commit": "aaaa", "date": "2026-12-03 15:01"}
+        for date in ("2026-12-03 15:01", "2026-12-03 16:01"):
+            with self.subTest(date=date), tempfile.TemporaryDirectory() as folder:
+                r = Rig("offline.invalid", folder)
+                out = self.reload_out(matron_faults=[], before=dict(free_s="none", alloc_s="none", load_s="none"))
+                out["reloads"] *= 25
+                out["times"] *= 25
+                out.update(count=50, capture_id="a" * 32)
+                reloads = Path(r.save_json("L10", "reloads", out, run=a))
+                clean = {"pids": {key: ["1"] for key in judge.SOAK_PROCESSES}, "reload_capture_id": out["capture_id"]}
+                r.save_json("L10", "soak", clean, run=a)
+                dirty = dict(clean, pids=dict(clean["pids"], sclang=["1", "3"]))
+                newest = Path(r.save_json("L10", "soak", dirty, run=dict(a, date=date)))
+                rejudge.rejudge(r, only=["#1387"])
+                row = r.read_json("verdicts.json", {})["#1387"]
+                self.assertEqual(row["verdict"], judge.FAILED)
+                self.assertEqual(row["capture_ids"]["soak"]["sha256"], hashlib.sha256(newest.read_bytes()).hexdigest())
+                newest.unlink()
+                rejudge.rejudge(r, only=["#1387"])
+                self.assertEqual(r.read_json("verdicts.json", {})["#1387"], row)
+                self.assertEqual(row["capture_ids"]["reloads"]["sha256"], hashlib.sha256(reloads.read_bytes()).hexdigest())
+                # An actual later clean capture of these same reloads is eligible.
+                r.save_json("L10", "soak", dict(clean, minutes=35), run=dict(a, date="2026-12-03 17:01"))
+                rejudge.rejudge(r, only=["#1387"])
+                self.assertEqual(r.read_json("verdicts.json", {})["#1387"]["verdict"], judge.PASSED)
+
     def test_post_reload_soak_follows_its_reload_capture_across_reruns(self):
         from pathlib import Path
         from rig import Rig
