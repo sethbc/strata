@@ -364,6 +364,7 @@ return function(S)
       -- Restoration can have rebound the old sample. The next real zero
       -- or crossing must unbind it, even on a threshold-only take.
       take.unbound = nil
+      take.armed_audio = buffer.loaded
     end
     settled_takes[slot] = nil
     takes[slot] = take

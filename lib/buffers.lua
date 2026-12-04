@@ -1060,6 +1060,18 @@ return function(S)
     -- it right after "canceled") says what the take left: audio means it had
     -- not prepared the slot, which is as it was before the take
     if buffer.kept_state ~= nil and settle_kept_state(slot, has_audio) then changed = true end
+    -- An armed receipt can precede the first authoritative length after a
+    -- loss verdict. Its replacement still owns the previous state until
+    -- the engine starts recording. A positive length plays that audio;
+    -- preparation's zero releases it, in either poll order (#1646).
+    local armed = S.lib.record.state(slot)
+    if armed and armed.lost and armed.phase == "armed" and armed.kind == "take" and armed.armed_audio ~= has_audio then
+      local finishing_since = buffer.finishing and buffer.confirm_since
+      apply_buffer_state(slot, has_audio and armed.previous or empty_buffer_state(false))
+      if finishing_since then buffer.confirm_since = finishing_since end
+      armed.armed_audio, armed.unbound = has_audio, not has_audio
+      changed = true
+    end
     if buffer.recording and S.lib.record.slot_reported(slot, seconds) then changed = true end
     -- A change in the length or the publication outcome invalidates the
     -- cached overview, even for a replacement of the same length (#1187);
