@@ -6,8 +6,8 @@ fault; and a soak's samples summarized (Python's standard library only).
     python3 test/device/consoles.py scan <console.txt> ...
 
 A norns serves matron's REPL (port 5555) and sclang's (5556) through
-nng's bus protocol, which hands every output line to every connected
-client: Listener keeps one connection open and writes each line to a file
+nng's bus protocol. Listener keeps one connection open, assembles output
+lines across WebSocket messages and writes each line to a file
 with its time. See docs/notes/test-harness/device-rig.md.
 """
 import os
@@ -219,6 +219,26 @@ class Listener:
             self.write(handle, "rig-console: stopped")
 
     def read_until_stopped(self, sock, reader, handle):
+        tail = bytearray()
+        previous_cr = False
+        try:
+            for message in self.messages_until_stopped(sock, reader):
+                if not message:
+                    continue
+                if previous_cr and message.startswith(b"\n"):
+                    message = message[1:]
+                previous_cr = message.endswith(b"\r")
+                for part in message.splitlines(keepends=True):
+                    tail.extend(part)
+                    if part.endswith((b"\r", b"\n")):
+                        self.write(handle, tail.decode("utf-8", "replace"))
+                        tail.clear()
+        finally:
+            if tail:
+                self.write(handle, tail.decode("utf-8", "replace"))
+        self.write(handle, "rig-console: drained")
+
+    def messages_until_stopped(self, sock, reader):
         message = b""
         fragmented = False
         token = None
@@ -245,13 +265,12 @@ class Listener:
                 if payload == token:
                     if fragmented:
                         raise ConnectionError("final pong during a fragmented message")
-                    self.write(handle, "rig-console: drained")
                     return
             else:
                 message += payload
                 fragmented = not final
                 if final:
-                    self.write(handle, message.decode("utf-8", "replace"))
+                    yield message
                     message = b""
 
 
