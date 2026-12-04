@@ -580,3 +580,38 @@ class SlicedLink(unittest.TestCase):
             verdict = rig.read_json("verdicts.json", {})["12.2"]
             self.assertEqual(verdict["verdict"], "NOT YET")
             self.assertIn("initial clock interrupted", verdict["what"])
+
+    def test_peer_boundary_tempos_must_be_finite_and_match_before_scoring_audio(self):
+        from unittest.mock import patch
+        import sliced_link as s
+
+        record = self.joined_capture()
+        folder = Path(record["capture"])
+        path = "/capture/sliced-link-" + folder.name + ".wav"
+        source = dict(sha256=s.SOURCE_SHA256)
+        loaded = dict(source, frames=96000, path=path)
+        ident = "d" * 32
+        device = dict(record["device_to_peer"]["device"], bpm=90)
+        peer = dict(record["device_to_peer"]["peer"], bpm=90, playing=True)
+        take = dict(mode="stretch", bpm=90, id=ident, before=dict(source, capture_id=folder.name, path=path),
+                    timing=dict(capture_id=ident), recorder_errors=[], peer_before=peer, peer_after=peer,
+                    device_clock_before=device, device_clock_after=device, peer_monitor={}, recorded_interval=[])
+        for endpoint in ("peer_before", "peer_after"):
+            for bpm in (90.009, 90.02, float("nan"), float("inf"), float("-inf")):
+                with self.subTest(endpoint=endpoint, bpm=bpm), patch.object(s, "peer_coverage", return_value=False) as monitor:
+                    arm = s.measure_arm(folder, dict(take, **{endpoint: dict(peer, bpm=bpm)}), source, loaded)
+                    if bpm == 90.009:
+                        monitor.assert_called_once()
+                    else:
+                        monitor.assert_not_called()
+                        self.assertEqual(arm["detail"], "unqualified LinkHut clock")
+
+    def test_a_nonfinite_detached_peer_cannot_establish_the_tempo_challenge(self):
+        import sliced_link as s
+
+        record = self.joined_capture()
+        self.assertTrue(s.qualified_setup(record))
+        for bpm in (float("-inf"), float("inf"), float("nan"), True, "120", None):
+            detached = record["detached"]
+            peer = dict(detached["peer"], bpm=bpm)
+            self.assertFalse(s.qualified_setup(dict(record, detached=dict(detached, peer=peer))))
