@@ -1354,6 +1354,92 @@ test("a checked file's own positive before the new arm needs an outcome, even at
   end
 end)
 
+test("a canceled arm inherits an ending take whose terminal straddles its refused file (#1757)", function()
+  for _, order in ipairs({"EWRCL", "RECLW", "RCLWE", "CLEWR", "REWCL"}) do
+    local c = load_strata(); finish_startup(c)
+    local S = local_value("S"); local b = S.buffers[1]
+    params:set("clock_tempo", 111); params:set("record_sync", 3)
+    record_buffer(1); late_report(c, 1, 1); record_buffer(1)
+    local original = b.records_sent
+    load_buffer(1, c.audio_dir .. "refused.wav")
+    local file = b.loads_sent
+    local function ended() c.polls.fire("recordState", -(original * 4 + 2) * 8) end
+    local function failed() c.polls.fire("takeWriteFailed", -original * 8) end
+    if order == "EWRCL" then ended(); failed() end
+    params:set("clock_tempo", 135); params:set("record_threshold", 3); record_buffer(1)
+    local actions = {
+      E = ended, W = failed, R = function() c.polls.fire("bufferLoadFailed", file * 16) end,
+      C = function() late_report(c, 1, 0); record_buffer(1); late_report(c, 1, 3) end,
+      L = function() slot_report(c, 1, 0.39) end,
+    }
+    for event in order:gmatch(".") do actions[event]() end
+    assert_equal(b.take_number, original, order); assert_equal(b.seconds, 0.39)
+    assert_true(b.take_unsaved and b.loaded and S.lib.samples.is_bound(1))
+    assert_equal(S.lib.samples.tempo(1), 111); assert_equal(b.path, nil)
+    assert_equal(params:get("buf1_file"), _path.audio); assert_true(not S.lib.buffers.is_free(1))
+    save_buffers_to_disk(); assert_equal(c.tab.load(c.data_dir .. "strata/buffers.data").paths[1], "")
+  end
+end)
+
+test("an ending take keeps its previously edited sample when a refused file and arm give it back (#1757)", function()
+  local c = load_strata(); finish_startup(c)
+  local S = local_value("S"); local b = S.buffers[1]
+  record_buffer(1); late_report(c, 1, 1); record_buffer(1); slot_report(c, 1, 0.5)
+  assert_true(b.loaded and S.lib.samples.set(1, "tempo", 93))
+  local old = b.records_sent
+  load_buffer(1, c.audio_dir .. "missing.wav")
+  c.polls.fire("recordState", -(old * 4 + 2) * 8)
+  params:set("record_sync", 3); record_buffer(1); late_report(c, 1, 0)
+  c.polls.fire("bufferLoadFailed", b.loads_sent * 16)
+  record_buffer(1); late_report(c, 1, 3)
+  assert_true(not S.lib.buffers.is_free(1), "waiting for the canceled arm's final length")
+  slot_report(c, 1, 0.5)
+  assert_equal(b.take_number, old); assert_equal(b.path, scratch_take_path(1))
+  assert_equal(S.lib.samples.tempo(1), 93)
+  c.polls.fire("takeWriteFailed", -old * 8)
+  assert_equal(b.path, nil); assert_true(b.take_unsaved)
+  assert_true(S.lib.samples.set(1, "tempo", 97))
+  c.polls.fire("recordState", -(old * 4 + 2) * 8); slot_report(c, 1, 0.5)
+  assert_equal(S.lib.samples.tempo(1), 97)
+end)
+
+test("partial proof of an ending recording reserves RAM and honors superseding owners (#1757)", function()
+  for _, action in ipairs({"missing end", "missing refusal", "foreign cancellation", "no audio", "new file", "new recording", "clear"}) do
+    local c = load_strata(); finish_startup(c)
+    local S = local_value("S"); local b = S.buffers[1]
+    record_buffer(1); late_report(c, 1, 1); record_buffer(1)
+    local old = b.records_sent
+    load_buffer(1, c.audio_dir .. "missing.wav")
+    local load = b.loads_sent
+    if action ~= "missing end" then c.polls.fire("recordState", -(old * 4 + 2) * 8) end
+    params:set("record_sync", 3); record_buffer(1); late_report(c, 1, 0)
+    if action ~= "missing refusal" then c.polls.fire("bufferLoadFailed", load * 16) end
+    if action == "new recording" then
+      late_report(c, 1, 1); record_buffer(1); slot_report(c, 1, 1); late_report(c, 1, 2)
+    else
+      record_buffer(1)
+      if action == "foreign cancellation" then c.polls.fire("recordState", -((b.records_sent + 1) * 4 + 3) * 8)
+      else late_report(c, 1, 3) end
+      slot_report(c, 1, action == "no audio" and 0 or 0.5)
+      if action == "new file" then
+        load_buffer(1, c.audio_dir .. "valid.wav"); slot_report(c, 1, 0); slot_report(c, 1, 1)
+      elseif action == "clear" then clear_buffer(1) end
+    end
+    c.polls.fire("recordState", (old * 4 + 2) * 8); c.polls.fire("takeWriteFailed", -old * 8)
+    if action == "missing end" or action == "missing refusal" then
+      assert_equal(S.lib.buffers.status(1), "unsettled"); assert_equal(b.path, nil)
+      assert_true(not S.lib.samples.is_bound(1)); assert_true(not S.lib.buffers.is_free(1))
+    elseif action == "foreign cancellation" then
+      assert_equal(S.lib.buffers.status(1), "finishing"); assert_true(not S.lib.samples.is_bound(1))
+      assert_equal(b.path, nil); save_buffers_to_disk()
+      assert_equal(c.tab.load(c.data_dir .. "strata/buffers.data").paths[1], "")
+    elseif action == "new recording" then
+      assert_equal(b.take_number, b.records_sent); assert_equal(b.path, scratch_take_path(1))
+    elseif action == "new file" then assert_equal(b.path, c.audio_dir .. "valid.wav")
+    else assert_true(S.lib.buffers.is_free(1)); assert_equal(b.take_number, nil) end
+  end
+end)
+
 test("two refused files on either side of an arm return the proven predecessor (#1739)", function()
   for _, order in ipairs({"ACLB", "BCLA", "LABC", "BACL"}) do
     local c = load_strata(); finish_startup(c)
