@@ -347,8 +347,8 @@ test("a take's end on a transients slot analyzes again; a load does not", functi
   record_buffer(1)
   local number = S.buffers[1].records_sent
   local function record_state(state) return ((number * 4) + state) * 8 end
-  context.polls.fire("recordState", record_state(1))
-  context.polls.fire("recordState", record_state(2))
+  context.polls.fire("recordState", -(record_state(1)))
+  context.polls.fire("recordState", -(record_state(2)))
   params:set("record_feedback", 0)
   assert_equal(S.lib.slices.candidates(1), nil, "the old audio's candidates dropped")
   assert_equal(S.lib.samples.settings(1).mode, 3, "the take keeps the file's transients")

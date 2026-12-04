@@ -209,7 +209,7 @@
     // recordBuffer commands from 1, as in recordState. 0.0 before any
     // report names record 0, never sent
     takeWriteFailedValue { arg index, number;
-        ^((number * numBuffers) + index).asFloat
+        ^(((number.abs * numBuffers) + index) * number.sign).asFloat
     }
 
     // The tap group and its first node, and the reply that says a recording
@@ -254,7 +254,7 @@
     // ((record number * 4) + state) * numBuffers + slot index; state 0 armed,
     // 1 recording, 2 ended and kept, 3 canceled
     recordStateValue { arg index, number, state;
-        ^(((number * 4) + state) * numBuffers + index).asFloat
+        ^((((number.abs * 4) + state) * numBuffers + index) * number.sign).asFloat
     }
 
     reportRecordState { arg index, number, state;
@@ -490,6 +490,10 @@
         // The nine-argument command still allocates its own next number.
         number = requestNumber ?? { (state[\recordCounts][index] % this.maxRecordNumber) + 1 };
         state[\recordCounts][index] = number;
+        // A superseded legacy take can have the same numeric ID as the
+        // new request. Its positive polls must remain distinct throughout
+        // asynchronous arming, completion and scratch writing.
+        if (requestNumber.notNil) { number = number.neg };
         frames = (seconds * server.sampleRate).round.asInteger.clip(0, buffersL[index].numFrames);
         if (frames < 1) { ^this };
         // long enough for its two 5 ms fades (\strataRecord's one-shot release)

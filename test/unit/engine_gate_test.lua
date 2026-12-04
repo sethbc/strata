@@ -1419,7 +1419,7 @@ test("a recording the engine reported is not ended by the buffers' bucket (#1391
   record_buffer(2)
   local number = S.buffers[2].records_sent
   -- the engine heard it: its "recording" report (state 1)
-  context.polls.fire("recordState", ((number * 4) + 1) * S.constants.NUM_BUFFERS + 1)
+  context.polls.fire("recordState", -(((number * 4) + 1) * S.constants.NUM_BUFFERS + 1))
   context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
   answer(context, last_check(context)[1], 0, 256)
   context.clock.run_for(0.2)

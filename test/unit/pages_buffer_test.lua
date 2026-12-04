@@ -1521,7 +1521,7 @@ test("a loaded file named empty shows its name; a slot with nothing shows -", fu
   assert_equal(slot_row_text(context, rows[3]), "3 pad missing", "a remembered file missing on start (#877)")
   -- a dub into an empty slot is take 2 once it has a length (#400)
   params:set("record_feedback", 50)
-  record_buffer(2); context.polls.fire("recordState", (1 * 4 + 1) * 8 + 1)
+  record_buffer(2); context.polls.fire("recordState", -((1 * 4 + 1) * 8 + 1))
   redraw()
   assert_equal(slot_row_text(context, rows[2]), "2 - DUB", "nothing to name yet")
   context.polls.fire("bufferState", context.polls.buffer_state_value(2, 0, 4)); redraw()
@@ -1708,7 +1708,7 @@ test("K3 records, stops and cancels while armed; the hint follows", function()
   assert_equal(#context.calls_named("stopRecord"), 1, "K3 again cancels the armed recording")
   assert_equal(context.calls_named("stopRecord")[1].args[1], 0)
   redraw(); assert_equal(hint_text(context), "K2:ld/clr K3:...", "while the take finishes")
-  context.polls.fire("recordState", (1 * 4 + 3) * 8 + 0)   -- canceled
+  context.polls.fire("recordState", -((1 * 4 + 3) * 8 + 0))   -- canceled
   redraw(); assert_equal(hint_text(context), "K2:ld/clr K3:rec")
   params:set("record_threshold", 1)
   tap(3); redraw()

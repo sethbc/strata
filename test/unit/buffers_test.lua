@@ -545,9 +545,9 @@ test("a failed load while a synced replace take waits puts back what the slot ho
   local S = local_value("S")
   load_buffer(5, "/tmp/a.wav"); state_report(context, 5, 1, 0.5)
   params:set("record_sync", 3)
-  record_buffer(5); context.polls.fire("recordState", 36)           -- armed (record 1, slot 5)
+  record_buffer(5); context.polls.fire("recordState", -36)           -- armed (record 1, slot 5)
   load_buffer(5, "/tmp/missing.wav")                                -- load 2
-  context.polls.fire("recordState", 60)                             -- canceled
+  context.polls.fire("recordState", -60)                             -- canceled
   state_report(context, 5, 2, 0.5)                         -- the slot as the take left it
   context.polls.fire("bufferLoadFailed", load_failed_value(5, 2))
   state_report(context, 5, 2, 0.5)                         -- the periodic report
@@ -556,10 +556,10 @@ test("a failed load while a synced replace take waits puts back what the slot ho
   assert_equal(S.lib.buffers.status(5), "loaded")
   -- the engine had prepared the slot (0 s): the take left it empty
   load_buffer(6, "/tmp/b.wav"); state_report(context, 6, 1, 0.5)
-  record_buffer(6); context.polls.fire("recordState", 37)
+  record_buffer(6); context.polls.fire("recordState", -37)
   state_report(context, 6, 1, 0)                           -- prepared
   load_buffer(6, "/tmp/missing.wav")
-  context.polls.fire("recordState", 61); state_report(context, 6, 2, 0)
+  context.polls.fire("recordState", -61); state_report(context, 6, 2, 0)
   context.polls.fire("bufferLoadFailed", load_failed_value(6, 2))
   assert_equal(buffers[6].name, "empty"); assert_equal(buffers[6].path, nil); assert_true(not buffers[6].loaded)
   assert_equal(buffers[6].settled_empty, "take", "a take that had completed would still be adopted")
@@ -574,20 +574,20 @@ test("a failed load right after K3 cancels a synced take, before its canceled re
   local S = local_value("S")
   load_buffer(4, "/tmp/a.wav"); state_report(context, 4, 1, 8)
   params:set("record_sync", 3)
-  record_buffer(4); context.polls.fire("recordState", 35)           -- armed (record 1, slot 4)
+  record_buffer(4); context.polls.fire("recordState", -35)           -- armed (record 1, slot 4)
   record_buffer(4)                                                  -- K3: the cancel is on its way
   load_buffer(4, "/tmp/missing.wav")                                -- load 2, before the cancel's report
-  context.polls.fire("recordState", 59); state_report(context, 4, 2, 8)
+  context.polls.fire("recordState", -59); state_report(context, 4, 2, 8)
   context.polls.fire("bufferLoadFailed", load_failed_value(4, 2))
   state_report(context, 4, 2, 8)                           -- the periodic report
   assert_equal(buffers[4].name, "a.wav", "not take 4"); assert_equal(buffers[4].path, "/tmp/a.wav")
   assert_true(buffers[4].loaded); assert_equal(S.lib.buffers.status(4), "loaded")
   -- the engine had prepared the slot (0 s after the cancel): empty
   load_buffer(6, "/tmp/b.wav"); state_report(context, 6, 1, 8)
-  record_buffer(6); context.polls.fire("recordState", 37)
+  record_buffer(6); context.polls.fire("recordState", -37)
   state_report(context, 6, 1, 0)                           -- prepared
   record_buffer(6); load_buffer(6, "/tmp/missing.wav")
-  context.polls.fire("recordState", 61); state_report(context, 6, 2, 0)
+  context.polls.fire("recordState", -61); state_report(context, 6, 2, 0)
   context.polls.fire("bufferLoadFailed", load_failed_value(6, 2))
   assert_equal(buffers[6].name, "empty"); assert_equal(buffers[6].path, nil); assert_true(not buffers[6].loaded)
 end)
@@ -1994,11 +1994,11 @@ test("a long file that fails its check while a synced take waits puts the slot b
   context.audio.files["/tmp/long.wav"] = {2, 48000 * 120, 48000}    -- 120 s: checked
   load_buffer(1, "/tmp/old.wav"); state_report(context, 1, 1, 8)
   params:set("record_sync", 3)
-  record_buffer(1); context.polls.fire("recordState", 32)
+  record_buffer(1); context.polls.fire("recordState", -32)
   load_buffer(1, "/tmp/long.wav")                                    -- load 2
   assert_equal(buffers[1].checking_from, 8, "the check waits from the engine's 8 s, not a 0 Lua wrote")
   -- the command's cancel, its length under load 1 (load 2 is in its check, #983)
-  context.polls.fire("recordState", 56); state_report(context, 1, 1, 8)
+  context.polls.fire("recordState", -56); state_report(context, 1, 1, 8)
   assert_equal(S.lib.buffers.status(1), "loading", "the kept length does not end the check")
   -- the check's rejection reports the length the cancel left under load 2, then fails
   state_report(context, 1, 2, 8)
@@ -2012,9 +2012,9 @@ test("a long file that fails its check while a synced take waits puts the slot b
   local pending = context.clock.pending_count()
   load_buffer(2, "/tmp/long.wav")
   assert_equal(buffers[2].checking_from, 8)
-  record_buffer(2); context.polls.fire("recordState", 33)
+  record_buffer(2); context.polls.fire("recordState", -33)
   record_buffer(2)                                                   -- K3 before the bar
-  context.polls.fire("recordState", 57); state_report(context, 2, 2, 8)
+  context.polls.fire("recordState", -57); state_report(context, 2, 2, 8)
   assert_equal(buffers[2].name, "old.wav"); assert_equal(buffers[2].path, "/tmp/old.wav"); assert_true(buffers[2].loaded)
   assert_equal(buffers[2].checking_from, nil, "no check pending"); assert_equal(buffers[2].confirm_since, nil)
   assert_equal(context.clock.pending_count(), pending, "no check fallback left")
@@ -2024,9 +2024,9 @@ test("a long file that fails its check while a synced take waits puts the slot b
   context.audio.files["/tmp/long2.wav"] = {2, 48000 * 90, 48000}
   load_buffer(3, "/tmp/old.wav"); state_report(context, 3, 1, 8)
   load_buffer(3, "/tmp/long.wav"); load_buffer(3, "/tmp/long2.wav")
-  record_buffer(3); context.polls.fire("recordState", 34)
+  record_buffer(3); context.polls.fire("recordState", -34)
   record_buffer(3)
-  context.polls.fire("recordState", 58); state_report(context, 3, 3, 8)
+  context.polls.fire("recordState", -58); state_report(context, 3, 3, 8)
   assert_equal(buffers[3].name, "old.wav", "not a load the take superseded"); assert_true(buffers[3].loaded)
   assert_equal(buffers[3].checking_from, nil); assert_equal(S.lib.buffers.status(3), "loaded")
   -- #983: a replace take armed by a threshold (prepared at its send: 0 s),
@@ -2036,7 +2036,7 @@ test("a long file that fails its check while a synced take waits puts the slot b
   -- moment, then fails: the prepared take had emptied the slot, so it
   -- comes back empty, its take still adoptable
   local function record_report(slot, state)
-    context.polls.fire("recordState", (buffers[slot].records_sent * 4 + state) * local_value("NUM_BUFFERS") + slot - 1)
+    context.polls.fire("recordState", -((buffers[slot].records_sent * 4 + state) * local_value("NUM_BUFFERS") + slot - 1))
   end
   load_buffer(4, "/tmp/old.wav"); state_report(context, 4, 1, 8)
   params:set("record_sync", 1); params:set("record_threshold", 2)
@@ -2403,7 +2403,7 @@ test("a dub that starts inside the start reload's wait leaves the start at what 
   assert_equal(buffers[1].start, 0, "the file still plays from 0")
   context.clock.run_for(1)
   assert_equal(#context.calls_named("loadBuffer"), 0, "no reload")
-  context.polls.fire("recordState", 56)   -- the dub is canceled
+  context.polls.fire("recordState", -56)   -- the dub is canceled
   assert_equal(buffers[1].start, 0)
 end)
 
@@ -2500,14 +2500,14 @@ test("the busy edges: an armed take and a finishing take refuse, an ended dub sa
   context = loaded_context()
   params:set("record_feedback", 0)
   record_buffer(1)
-  context.polls.fire("recordState", record_report(1, 2))
+  context.polls.fire("recordState", -(record_report(1, 2)))
   assert_true(local_value("buffers")[1].finishing, "the ended take is finishing")
   refuses(context, 1)
   -- a dub that just ended is take 1: saved
   context = loaded_context()
   params:set("record_feedback", 50)
   record_buffer(1)
-  context.polls.fire("recordState", record_report(1, 2))
+  context.polls.fire("recordState", -(record_report(1, 2)))
   assert_equal(local_value("buffers")[1].name, "take 1")
   assert_true(not local_value("buffers")[1].recording)
   for _, save in ipairs({save_buffer, save_buffer_loop}) do
@@ -2624,12 +2624,12 @@ test("status names what a slot holds, one answer for every reader", function()
   params:set("record_feedback", 50); params:set("record_threshold", 6)
   record_buffer(1)
   assert_equal(status(1), "armed")
-  context.polls.fire("recordState", 40)   -- slot 1's first recording starts
+  context.polls.fire("recordState", -40)   -- slot 1's first recording starts
   assert_equal(status(1), "dub")
   params:set("record_loop", 2)
   record_buffer(4)
   assert_equal(status(4), "armed")
-  context.polls.fire("recordState", 43)   -- slot 4's first recording starts
+  context.polls.fire("recordState", -43)   -- slot 4's first recording starts
   assert_equal(status(4), "loop")
   -- an armed replace take stopped with K3 finishes, whatever its phase
   params:set("record_feedback", 0); params:set("record_loop", 1)
@@ -2637,7 +2637,7 @@ test("status names what a slot holds, one answer for every reader", function()
   assert_equal(status(5), "armed")
   record_buffer(5)
   assert_equal(status(5), "finishing", "K3 on an armed take: finishing before its canceled report")
-  context.polls.fire("recordState", 60)   -- slot 5's first recording is canceled
+  context.polls.fire("recordState", -60)   -- slot 5's first recording is canceled
   assert_equal(status(5), "empty"); assert_true(is_free(5))
   every_slot_has_a_status()
   -- a remembered file missing at start
@@ -2978,8 +2978,8 @@ end)
 
 -- takeWriteFailed (#312): the engine could not write a recording's scratch
 -- take. value = record number * 8 + slot index (engine index), as a float
-local function take_write_failed_value(slot, number) return number * 8.0 + (slot - 1) end
-local function take_state_value(number, state, slot) return ((number * 4) + state) * 8.0 + (slot - 1) end
+local function take_write_failed_value(slot, number) return -(number * 8.0 + (slot - 1)) end
+local function take_state_value(number, state, slot) return -(((number * 4) + state) * 8.0 + (slot - 1)) end
 
 test("a scratch take that cannot be written forgets its path and flashes (#312)", function()
   local subdir = "take-not-written-" .. math.random(1, 1e9)
@@ -3075,7 +3075,7 @@ test("a retained previous take can lose its scratch write across the request wra
   assert_equal(b.records_sent, 1)
   c.polls.fire("takeWriteFailed", take_write_failed_value(3, 524287))
   record_buffer(3)
-  c.polls.fire("recordState", (1 * 4 + 3) * 8 + 2)
+  c.polls.fire("recordState", -((1 * 4 + 3) * 8 + 2))
   state_report(c, 3, b.loads_sent, 4)
   assert_equal(b.take_number, 524287)
   assert_equal(b.path, nil)
@@ -3922,7 +3922,7 @@ test("a given-back check that canceled a take and is rejected leaves nothing of 
   assert_equal(positions.bank(1, 1), 2, "grid 1 shows voice 1's bank 2")
   local record = S.lib.samples.settings(1)
   local function record_report(state)
-    context.polls.fire("recordState", (buffers[1].records_sent * 4 + state) * NUM_BUFFERS)
+    context.polls.fire("recordState", -((buffers[1].records_sent * 4 + state) * NUM_BUFFERS))
   end
   params:set("record_sync", 3)
   record_buffer(1); record_report(0)                                 -- armed, unprepared
@@ -3989,10 +3989,10 @@ test("a given-back check's rejection gives its failure the length its cancel lef
   context.audio.files["/tmp/long1.wav"] = {2, 48000 * 120, 48000}
   load_buffer(1, "/tmp/a.wav"); state_report(context, 1, 1, 4)
   params:set("record_sync", 3)
-  record_buffer(1); context.polls.fire("recordState", (buffers[1].records_sent * 4) * NUM_BUFFERS)
+  record_buffer(1); context.polls.fire("recordState", -((buffers[1].records_sent * 4) * NUM_BUFFERS))
   load_buffer(1, "/tmp/long1.wav")                                   -- load 2, checked
   state_report(context, 1, 1, 0)                                     -- the preparation, under load 1
-  context.polls.fire("recordState", (buffers[1].records_sent * 4 + 3) * NUM_BUFFERS)
+  context.polls.fire("recordState", -((buffers[1].records_sent * 4 + 3) * NUM_BUFFERS))
   state_report(context, 1, 1, 0)                                     -- the cancel's length, under load 1
   load_buffer(1, "/tmp/bad.wav")                                     -- load 3
   context.polls.fire("bufferLoadFailed", load_failed_value(1, 3))

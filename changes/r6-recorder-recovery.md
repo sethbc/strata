@@ -4,3 +4,4 @@
 - An older take keeps its unsaved warning if its scratch write fails as the next recording number wraps (#1624).
 - A file load that fails just after a recording ends leaves the completed take playable, and an immediate overdub starts on its recorded audio, even if its node-end report was lost (#1556).
 - A synced threshold recording waits for sound at or after its beat. An earlier hit no longer starts or cancels the take (#1566).
+- A recording from an external controller and a scripted take with the same number each keep their own state and scratch-write reports (#1625).

@@ -207,7 +207,7 @@ end)
 
 -- 3.3 record settings, synced takes and playable recordings
 
-local function record_state_value(number, state, slot) return ((number * 4) + state) * 8 + (slot - 1) end
+local function record_state_value(number, state, slot) return -(((number * 4) + state) * 8 + (slot - 1)) end
 local function S_record_state(slot) return local_value("S").lib.record.state(slot) end
 local function recording_calls(context) return context.calls_named("recordBufferRequest") end
 
@@ -333,7 +333,7 @@ test("a synced length that does not fit is the whole beats that do, as BUFFER sh
     redraw()
     assert_true(h.screen_shows(context, case.beats .. "b max"), case.bpm .. " BPM: the field names the same beats")
     record_buffer(1)   -- stop, then the engine's canceled report ends it
-    context.polls.fire("recordState", ((S.buffers[1].records_sent * 4) + 3) * 8)
+    context.polls.fire("recordState", -(((S.buffers[1].records_sent * 4) + 3) * 8))
   end
   -- beats that fit are sent whole; under a beat the take is a slot long
   params:set("clock_tempo", 100); params:set("record_beats", 16); context.clock.run_for(1)
@@ -354,7 +354,7 @@ test("K3 while armed or recording sends stopRecord", function()
   params:set("record_sync", 3)
   context.clear_engine_calls(); record_buffer(1)
   assert_equal(#recording_calls(context), 1)
-  context.polls.fire("recordState", 32)
+  context.polls.fire("recordState", -32)
   assert_equal(S_record_state(1).phase, "armed")
   record_buffer(1)
   assert_equal(#context.calls_named("stopRecord"), 1); assert_equal(context.calls_named("stopRecord")[1].args[1], 0)
@@ -404,10 +404,10 @@ test("a replace take canceled after the engine prepared its slot leaves it empty
   local buffers = local_value("buffers")
   load_buffer(1, "/tmp/a.wav"); context.polls.fire("bufferState", context.polls.buffer_state_value(1, 1, 8))
   params:set("record_sync", 3)
-  record_buffer(1); context.polls.fire("recordState", 32)
+  record_buffer(1); context.polls.fire("recordState", -32)
   context.polls.fire("bufferState", context.polls.buffer_state_value(1, 1, 0))  -- the engine prepared the slot: 0 s
   record_buffer(1)                                -- K3: canceled
-  context.polls.fire("recordState", 56); context.polls.fire("bufferState", context.polls.buffer_state_value(1, 1, 0))
+  context.polls.fire("recordState", -56); context.polls.fire("bufferState", context.polls.buffer_state_value(1, 1, 0))
   assert_equal(buffers[1].name, "empty"); assert_true(not buffers[1].loaded); assert_true(not buffers[1].recording)
   assert_equal(buffers[1].path, nil); assert_equal(local_value("S").lib.buffers.status(1), "empty")
   context.polls.fire("bufferState", context.polls.buffer_state_value(1, 1, 8))  -- a later report of audio puts nothing back
@@ -419,7 +419,7 @@ test("a canceled playable recording keeps its slot", function()
   local buffers = local_value("buffers")
   load_buffer(2, "/tmp/b.wav"); context.polls.fire("bufferState", context.polls.buffer_state_value(2, 1, 6))
   params:set("record_feedback", 50)
-  record_buffer(2); context.polls.fire("recordState", 33); context.polls.fire("recordState", 57)
+  record_buffer(2); context.polls.fire("recordState", -33); context.polls.fire("recordState", -57)
   assert_equal(buffers[2].name, "b.wav"); assert_true(buffers[2].loaded); assert_equal(buffers[2].seconds, 6)
   assert_true(not buffers[2].recording)
 end)
@@ -430,11 +430,11 @@ test("a synced replace take canceled before the engine prepared its slot puts th
   local S = local_value("S")
   load_buffer(1, "/tmp/a.wav"); context.polls.fire("bufferState", context.polls.buffer_state_value(1, 1, 0.5))
   params:set("record_sync", 3)
-  record_buffer(1); context.polls.fire("recordState", 32)
+  record_buffer(1); context.polls.fire("recordState", -32)
   assert_equal(buffers[1].seconds, 0.5, "the slot keeps its length until the engine prepares it")
   assert_equal(S.lib.buffers.status(1), "armed")
   record_buffer(1)                                -- K3 again before the bar
-  context.polls.fire("recordState", 56); context.polls.fire("bufferState", context.polls.buffer_state_value(1, 1, 0.5))
+  context.polls.fire("recordState", -56); context.polls.fire("bufferState", context.polls.buffer_state_value(1, 1, 0.5))
   assert_equal(buffers[1].name, "a.wav"); assert_true(buffers[1].loaded); assert_equal(buffers[1].path, "/tmp/a.wav")
   assert_equal(params:get("buf1_file"), "/tmp/a.wav", "the file param shows it again")
   assert_equal(S.lib.buffers.status(1), "loaded")
@@ -447,13 +447,13 @@ test("a periodic report of the old audio between K3 and the canceled report neve
   local S = local_value("S")
   load_buffer(1, "/tmp/a.wav"); context.polls.fire("bufferState", context.polls.buffer_state_value(1, 1, 8))
   params:set("record_sync", 3)
-  record_buffer(1); context.polls.fire("recordState", 32)
+  record_buffer(1); context.polls.fire("recordState", -32)
   record_buffer(1)                                -- K3: the stop is on its way
   context.polls.fire("bufferState", context.polls.buffer_state_value(1, 1, 8))  -- a periodic report, sent before the engine canceled
   assert_true(buffers[1].name ~= "take 1", "not a take: " .. tostring(buffers[1].name))
   assert_true(buffers[1].path ~= scratch_take_path(1), "nor its path")
   assert_equal(S.lib.buffers.status(1), "finishing", "still waiting for the canceled report")
-  context.polls.fire("recordState", 56); context.polls.fire("bufferState", context.polls.buffer_state_value(1, 1, 8))
+  context.polls.fire("recordState", -56); context.polls.fire("bufferState", context.polls.buffer_state_value(1, 1, 8))
   assert_equal(buffers[1].name, "a.wav"); assert_equal(buffers[1].path, "/tmp/a.wav"); assert_true(buffers[1].loaded)
 end)
 
@@ -544,14 +544,14 @@ test("any_recording and any_armed follow every slot", function()
   local context = load_strata(); finish_startup(context)
   local record = local_value("S").lib.record
   params:set("record_sync", 3)
-  record_buffer(1); context.polls.fire("recordState", 32)
+  record_buffer(1); context.polls.fire("recordState", -32)
   assert_true(record.any_armed()); assert_true(not record.any_recording())
   params:set("record_sync", 1)
-  record_buffer(2); context.polls.fire("recordState", 41)
+  record_buffer(2); context.polls.fire("recordState", -41)
   assert_true(record.any_armed()); assert_true(record.any_recording())
   context.polls.fire("recordState", record_state_value(1, 3, 1))
   assert_true(not record.any_armed(), "slot 1's cancel ends its arming")
-  context.polls.fire("recordState", 57)
+  context.polls.fire("recordState", -57)
   assert_true(not record.any_recording(), "slot 2's cancel ends its recording")
 end)
 
@@ -591,7 +591,7 @@ test("a canceled dub keeps the file's start, rate and length", function()
   local buffers = local_value("buffers")
   arm_dub_over_long_file(context)
   record_buffer(1)                                -- K3 again: the armed dub is canceled
-  context.polls.fire("recordState", 56)
+  context.polls.fire("recordState", -56)
   assert_equal(buffers[1].start, 12); assert_equal(buffers[1].file_seconds, 60)
   assert_equal(buffers[1].sample_rate, 48000); assert_equal(buffers[1].path, DUB_FILE)
   assert_equal(buffers[1].recording, false)
@@ -601,7 +601,7 @@ test("a dub that ends becomes take n with start 0 and no file length", function(
   local context = load_strata(); finish_startup(context)
   local buffers = local_value("buffers")
   arm_dub_over_long_file(context)
-  context.polls.fire("recordState", 40); context.polls.fire("recordState", 48)
+  context.polls.fire("recordState", -40); context.polls.fire("recordState", -48)
   assert_equal(buffers[1].name, "take 1"); assert_equal(buffers[1].start, 0)
   assert_equal(buffers[1].file_seconds, nil); assert_equal(buffers[1].sample_rate, nil)
 end)
@@ -744,7 +744,7 @@ test("a takeWriteFailed before a recording dub's fallback leaves the slot with n
   local number = buffers[1].records_sent
   context.polls.fire("recordState", record_state_value(number, 1, 1))  -- recording
   record_buffer(1)                                                     -- K3; "ended" is lost
-  context.polls.fire("takeWriteFailed", number * 8.0 + 0)              -- the scratch write failed
+  context.polls.fire("takeWriteFailed", -(number * 8.0 + 0))              -- the scratch write failed
   context.clock.run_for(S.lib.buffers.BUFFER_SETTLE.fallback_seconds + 0.2)
   assert_equal(S.lib.buffers.status(1), "loaded", "it plays")
   assert_equal(buffers[1].name, "take 1")
@@ -1235,6 +1235,25 @@ test("a take revived before any length report is not put back by a later report 
   assert_true(not S.lib.samples.is_bound(2), "and the old file's settings are not bound again")
 end)
 
+test("a legacy take with the same number cannot cancel or mark a numbered take unsaved (#1625)", function()
+  local c = load_strata(); finish_startup(c)
+  local S = local_value("S")
+  local slot = 3
+  engine.recordBuffer(2, 4, 1, 0, 0, 0.25, 0, 0, util.time() % 1000)
+  params:set("record_threshold", 3)
+  record_buffer(slot)
+  local number = c.calls_named("recordBufferRequest")[1].args[10]
+  assert_equal(number, 1)
+  c.polls.fire("recordState", -record_state_value(1, 3, slot)) -- legacy cancellation is positive
+  c.polls.fire("takeWriteFailed", number * 8 + slot - 1)
+  assert_equal(S.lib.record.state(slot).phase, "armed")
+  assert_true(not S.buffers[slot].take_unsaved)
+  c.polls.fire("recordState", record_state_value(number, 1, slot))
+  assert_equal(S.lib.record.state(slot).phase, "recording")
+  c.polls.fire("recordState", record_state_value(number, 3, slot))
+  assert_equal(S.lib.record.state(slot), nil)
+end)
+
 test("a take whose recordBuffer was lost settles as lost and stays so (#1414)", function()
   local context, S = take_in_the_gap()
   local buffers = S.buffers
@@ -1281,7 +1300,7 @@ test("after a lost recording, subsequent takes carry their own poll numbers (#15
     slot_report(context, slot, 1)
     context.polls.fire("recordState", record_state_value(last.args[10], 2, slot))
     assert_equal(S.lib.record.state(slot), nil)
-    context.polls.fire("takeWriteFailed", last.args[10] * S.constants.NUM_BUFFERS + slot - 1)
+    context.polls.fire("takeWriteFailed", -(last.args[10] * S.constants.NUM_BUFFERS + slot - 1))
     assert_true(S.buffers[slot].take_unsaved, "failed scratch write belongs to the completed take")
   end
   assert_equal(#context.calls_named("recordBufferRequest"), 3, "the lost recording is never replayed")

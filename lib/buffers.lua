@@ -947,8 +947,11 @@ return function(S)
   -- Match the recording that owns each copy of the RAM audio. An armed
   -- recording can still be canceled, giving an older take back.
   local function take_write_failed(value)
-    if type(value) ~= "number" or value ~= value or value < 0 or value == math.huge
+    -- Only numbered requests have negative reports. The positive poll of
+    -- a legacy caller may carry the very same slot and request number.
+    if type(value) ~= "number" or value ~= value or value >= 0 or value == -math.huge
       or value ~= math.floor(value) then return end
+    value = -value
     local slot = math.floor(value % NUM_BUFFERS) + 1
     local number = math.floor(value / NUM_BUFFERS)
     if not valid_buffer_slot(slot) then return end

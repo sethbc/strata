@@ -29,7 +29,7 @@ local function report(context, seconds, load_number)
   context.polls.fire("bufferState", context.polls.buffer_state_value(SLOT, load_number or buffer().loads_sent, seconds))
 end
 local function record_report(context, state)
-  context.polls.fire("recordState", ((buffer().records_sent * 4) + state) * num_buffers() + SLOT - 1)
+  context.polls.fire("recordState", -(((buffer().records_sent * 4) + state) * num_buffers() + SLOT - 1))
 end
 local function load_failed(context, load_number, emptied)
   context.polls.fire("bufferLoadFailed", (load_number * 2 + (emptied and 1 or 0)) * num_buffers() + SLOT - 1)
@@ -268,7 +268,7 @@ local EVENTS = {
     load_failed(context, context.forgotten_load or LOST_LOAD, context.forgotten_emptied)
   end,
   ["takeWriteFailed"] = function(context)
-    context.polls.fire("takeWriteFailed", buffer().records_sent * num_buffers() + SLOT - 1)
+    context.polls.fire("takeWriteFailed", -(buffer().records_sent * num_buffers() + SLOT - 1))
   end,
   ["the fallback"] = function(context) wake(context, "fallback") end,
   ["the notice"] = function(context) wake(context, "notice") end,
