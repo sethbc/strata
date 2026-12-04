@@ -137,6 +137,56 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def offset_result(offsets, period):
+    if abs(offsets["wrong"] - offsets["beat"] - round(DISPLACE * RATE)) > 2 * period:
+        return "displaced control unresolved"
+    if any(abs(offsets[key]) > period for key in ("beat", "bar")):
+        return "outside one block"
+    return "aligned"
+
+
+def measure_clock(data, channels, clock_name):
+    offsets = {}
+    period = data["block_frames"]
+    if type(period) is not int or not 0 < period < RATE * DISPLACE / 2:
+        raise ValueError("unread server block size")
+    for name, quantum, shift in (("wrong", 1, DISPLACE), ("beat", 1, 0), ("bar", 4, 0)):
+        trial = data["trials"][name]
+        fields = ("sync", "threshold", "source", "beat_seconds", "arm_beat", "target", "shift",
+                  "server_lead", "arm_wall", "target_beat", "target_wall", "target_beat_seconds")
+        if any(type(trial[key]) not in (int, float) or not math.isfinite(trial[key]) for key in fields):
+            raise ValueError("nonfinite or untyped clock reading for " + name)
+        if (trial["clock"] != clock_name or trial["sync"] != (2 if quantum == 1 else 3)
+                or not 0 < trial["beat_seconds"] or trial["shift"] != shift
+                or not 0.1 < trial["arm_beat"] % 4 < 0.5
+                or trial["target"] != (math.floor(trial["arm_beat"] / quantum) + 1) * quantum
+                or trial["server_lead"] <= 0 or trial["server_lead"] >= 4
+                or any(type(trial[key]) is not int for key in ("source", "threshold", "sync"))
+                or trial["source"] != 2 or trial["threshold"] != 1):
+            raise ValueError("clock, source or marker schedule unread for " + name)
+        if (not 0 <= trial["arm_wall"] < 1000 or not 0 <= trial["target_wall"] < 1000
+                or not 0 < trial["target_beat_seconds"] or not 0 < trial["beat_seconds"]):
+            raise ValueError("clock readings outside their range")
+        elapsed = (trial["target_wall"] - trial["arm_wall"]) % 1000
+        predicted = (trial["target"] - trial["arm_beat"]) * trial["beat_seconds"]
+        wake_late = (trial["target_beat"] - trial["target"]) * trial["target_beat_seconds"]
+        if abs(wake_late) > period / RATE or abs(elapsed - wake_late - predicted) > period / RATE:
+            return judge.NOT_YET, "%s phase moved or boundary wake was late: expected %.6f s, observed %.6f s" % (
+                name, predicted, elapsed - wake_late)
+        values = [marker_offset(c, RATE) for c in channels(name)]
+        if None in values or values[0] != values[1]:
+            raise ValueError("no unique stereo marker pair in " + name)
+        offsets[name] = values[0]
+    result = offset_result(offsets, period)
+    text = "%s beat %+d, bar %+d frames (marker minus expected), displaced control %+d; server block %d" % (
+        clock_name, offsets["beat"], offsets["bar"], offsets["wrong"], period)
+    if result == "displaced control unresolved":
+        return judge.NOT_YET, "deliberately displaced marker did not measure its displacement: %s" % offsets
+    if result == "outside one block":
+        return judge.FAILED, text
+    return judge.PASSED, text
+
+
 def assess(rig, data, item):
     """Recompute from the identified run's unmodified WAVs, including its controls."""
     try:
@@ -171,44 +221,10 @@ def assess(rig, data, item):
             return audio
 
         if item == "8.3":
-            offsets = {}
-            period = data["block_frames"]
-            if type(period) is not int or not 0 < period < RATE * DISPLACE / 2:
-                raise ValueError("unread server block size")
-            for name, quantum, shift in (("wrong", 1, DISPLACE), ("beat", 1, 0), ("bar", 4, 0)):
-                trial = data["trials"][name]
-                fields = ("sync", "threshold", "source", "beat_seconds", "arm_beat", "target", "shift",
-                          "server_lead", "arm_wall", "target_beat", "target_wall", "target_beat_seconds")
-                if any(type(trial[key]) not in (int, float) or not math.isfinite(trial[key]) for key in fields):
-                    raise ValueError("nonfinite or untyped clock reading for " + name)
-                if (trial["clock"] != "internal" or trial["sync"] != (2 if quantum == 1 else 3)
-                        or not 0 < trial["beat_seconds"] or trial["shift"] != shift
-                        or not 0.1 < trial["arm_beat"] % 4 < 0.5
-                        or trial["target"] != (math.floor(trial["arm_beat"] / quantum) + 1) * quantum
-                        or trial["server_lead"] <= 0 or trial["server_lead"] >= 4
-                        or any(type(trial[key]) is not int for key in ("source", "threshold", "sync"))
-                        or trial["source"] != 2 or trial["threshold"] != 1):
-                    raise ValueError("clock, source or marker schedule unread for " + name)
-                if (not 0 <= trial["arm_wall"] < 1000 or not 0 <= trial["target_wall"] < 1000
-                        or not 0 < trial["target_beat_seconds"] or not 0 < trial["beat_seconds"]):
-                    raise ValueError("clock readings outside their range")
-                elapsed = (trial["target_wall"] - trial["arm_wall"]) % 1000
-                predicted = (trial["target"] - trial["arm_beat"]) * trial["beat_seconds"]
-                wake_late = (trial["target_beat"] - trial["target"]) * trial["target_beat_seconds"]
-                if abs(wake_late) > period / RATE or abs(elapsed - wake_late - predicted) > period / RATE:
-                    return judge.NOT_YET, "%s phase moved or boundary wake was late: expected %.6f s, observed %.6f s" % (
-                        name, predicted, elapsed - wake_late)
-                values = [marker_offset(c, RATE) for c in channels(name)]
-                if None in values or values[0] != values[1]:
-                    raise ValueError("no unique stereo marker pair in " + name)
-                offsets[name] = values[0]
-            if abs(offsets["wrong"] - offsets["beat"] - round(DISPLACE * RATE)) > 2 * period:
-                return judge.NOT_YET, "deliberately displaced marker did not measure its displacement: %s" % offsets
-            text = "internal beat %+d, bar %+d frames (marker minus expected), displaced control %+d; server block %d" % (
-                offsets["beat"], offsets["bar"], offsets["wrong"], period)
-            if any(abs(offsets[key]) > period for key in ("beat", "bar")):
-                return judge.FAILED, text
-            return judge.NOT_YET, text + "; internal aligned within one scheduling block; Link needs a second peer"
+            verdict, text = measure_clock(data, channels, "internal")
+            if verdict == judge.PASSED:
+                return judge.NOT_YET, text + "; internal aligned within one scheduling block; Link needs a second peer"
+            return verdict, text
 
         xruns = data["input_xruns"]
         if not isinstance(xruns, dict) or any(type(xruns.get(key)) is not int or xruns[key] != 0

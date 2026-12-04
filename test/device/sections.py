@@ -407,7 +407,9 @@ import technique5  # noqa: E402
 STEPS["proof5"] = technique5.proof
 
 import section8_timing  # noqa: E402
+import link_clock  # noqa: E402
 
+STEPS["link_clock"] = link_clock.link_clock
 STEPS["record_timing"] = section8_timing.record_timing
 
 import section1388  # noqa: E402
@@ -467,7 +469,7 @@ COUNTED = frozenset(("first_run", "tour_stop", "each_set", "cm3", "halo", "prese
 # put back after (late.quiet_strata). Every other step is named in
 # LEAVE_PLAYING: it plays a set its own way, reloads the script or measures
 # no sound. A new step must be in one of the two (a test checks)
-QUIET = frozenset(("file_start", "record_timing", "pitch_44k", "karplus_level", "type_costs", "late_load_start", "late_take", "freeze_hold",
+QUIET = frozenset(("file_start", "record_timing", "link_clock", "pitch_44k", "karplus_level", "type_costs", "late_load_start", "late_take", "freeze_hold",
                    "loop_region", "variation", "filter_sends", "reverb_hold", "reverb_moves"))
 LEAVE_PLAYING = frozenset(("transients_time", "setup_slot_length", "record_load", "reverb_transitions", "reverb_cost", "reverb_standard", "proof", "rejudge_soak", "take_save", "long_save", "restored", "save_latency",
                            "first_run", "each_set", "judge_each_set", "tour_stop", "cm3", "halo", "preset_reload",
