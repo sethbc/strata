@@ -208,7 +208,7 @@ SLOT_SETTLE_S = 5  # acquisition deadline for outstanding reads and peaks-file w
 SLOT_FIELDS = ("pid", "instance", "loads", "changes", "superseded", "frames",
                "checks", "deferred", "snapshots", "peaks", "take")
 SLOT_STATE = r"""{ var e=Crone.engine, i=%d, b=e.areaState[\buffers];
-    var snapshots=b[\snapshots].count({ |path| path.split($.).last.split($-).first == i.asString });
+    var snapshots=b[\snapshots].keys.count({ |key| key.split($.).last.split($-).first == i.asString });
     [thisProcess.pid, e.instanceTag, e.bufferLoads[i], e.slotChanges[i], e.loadsSuperseded(i), e.bufferFrames[i],
      b[\checks][i].size, b[\deferredLoads][i].notNil.binaryValue, snapshots,
      e.areaState[\waveform][\pendingActions][i].notNil.binaryValue,
