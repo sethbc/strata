@@ -121,10 +121,11 @@ return function(S)
   -- through the send budget (X22, fix round 2): counted, and under
   -- deferrable writes (a morph, a macro, a gesture, a transition: the freq
   -- filter runs in their sets) a continuous send that waits in the budget
-  -- with the newest note when the window or the gate has no room. Its key,
-  -- "scale note <voice>", is no param id and never starts v<i>_, so a voice
-  -- sync's forgetting leaves it (the sync sends scaleNote itself)
-  local function scale_key(voice_idx) return "scale note " .. voice_idx end
+  -- with the newest note when the window or the gate has no room. The voice
+  -- prefix lets a start or full sync drop the waiting note before sending
+  -- the reference for the pitch it plays (#1567). The space keeps the key
+  -- distinct from every registered voice param.
+  local function scale_key(voice_idx) return "v" .. voice_idx .. "_scale note" end
   for voice_idx = 1, NUM_VOICES do
     S.lib.engine_sync.add_voice_sender(voice_idx, scale_key(voice_idx), function(note)
       engine.setGrainParam(voice_idx - 1, "scaleNote", note)
