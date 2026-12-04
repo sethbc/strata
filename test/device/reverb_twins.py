@@ -45,9 +45,18 @@ def capture(rig, capture_id):
     filenames = ["scores.scd", GRAPH + ".scsyndef"] + [case + ext for case in CASES for ext in (".osc", ".wav")]
     record = {"kind": PROOF, "capture": capture_id, "unit": rig.host, "commit": rig.this_run().get("commit"), "cases": {}}
     try:
-        counts = section16.live_tree(rig) or {}
-        if counts.get(GRAPH) != 1:
-            raise ValueError("a single live high-tier FDN was not observed")
+        tree = section16.live_tree(rig)
+        record["live_tree"] = tree
+        engine_root, reply = tree.get("root"), tree.get("reply")
+        counts = section16.scoped_tree(engine_root, reply)
+        if counts is None:
+            header = re.match(r"/g_queryTree\.reply 0 (\d+)\b", reply or "")
+            if header and header[1] != str(engine_root):
+                raise ValueError(f"tree root {header[1]} differs from engine root {engine_root}")
+            raise ValueError("engine tree unread")
+        fdns = counts.get(GRAPH, 0)
+        if fdns != 1:
+            raise ValueError(f"observed {fdns} live high-tier FDNs in engine root {engine_root}")
         folder = device.ssh("mktemp -d " + shlex.quote(root + "/fdn-twins.XXXXXXXX")).strip()
         if not re.fullmatch(re.escape(root) + r"/fdn-twins\.[A-Za-z0-9]{8}", folder):
             folder = None
