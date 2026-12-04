@@ -1240,6 +1240,173 @@ local function settled_source(c, ram)
   return path, 0.25
 end
 
+for _, when in ipairs({"before arm receipt", "after cancel", "after length"}) do
+  test("an armed replacement inherits prior load refusals " .. when .. " (#1737)", function()
+    for _, count in ipairs({1, 7}) do
+      local c = load_strata(); finish_startup(c)
+      local S = local_value("S"); local b = S.buffers[1]
+      settled_source(c, true)
+      local original = b.take_number
+      assert_true(S.lib.samples.set(1, "tempo", 111))
+      for i = 1, count do load_buffer(1, c.audio_dir .. "rejected-" .. i .. ".wav") end
+      params:set("record_sync", 3); params:set("record_threshold", 3)
+      record_buffer(1)
+      local function refuse()
+        for n = b.loads_sent, b.loads_sent - count + 1, -1 do
+          c.polls.fire("bufferLoadFailed", n * 16)
+        end
+      end
+      if when == "before arm receipt" then refuse() end
+      late_report(c, 1, 0); record_buffer(1); late_report(c, 1, 3)
+      if when == "after cancel" then refuse() end
+      slot_report(c, 1, 0.5)
+      if when == "after length" then
+        assert_equal(S.lib.buffers.status(1), "unsettled")
+        assert_equal(b.path, nil); assert_true(not S.lib.buffers.is_free(1))
+        refuse()
+      end
+      assert_equal(b.path, nil); assert_equal(b.take_number, original)
+      assert_true(b.take_unsaved and b.loaded and S.lib.samples.is_bound(1))
+      assert_equal(S.lib.samples.tempo(1), 111)
+      assert_equal(params:get("buf1_file"), _path.audio); assert_equal(b.seconds, 0.5)
+      save_buffers_to_disk()
+      assert_equal(c.tab.load(c.data_dir .. "strata/buffers.data").paths[1], "")
+    end
+  end)
+end
+
+test("a refusal retracts its readable selection while an earlier load is undecided (#1737)", function()
+  for _, arrival in ipairs({"before provisional loss", "after re-arm", "after cancel"}) do
+    local c = load_strata(); finish_startup(c)
+    local S = local_value("S"); local b = S.buffers[1]
+    local path = c.audio_dir .. "same.wav"
+    c.audio.files[path] = {2, 16 * 32000, 32000}
+    load_buffer(1, path, 0.125); slot_report(c, 1, 0); slot_report(c, 1, 3)
+    load_buffer(1, c.audio_dir .. "unconfirmed.wav")
+    load_buffer(1, path, 0.375); slot_report(c, 1, 3)
+    params:set("record_sync", 3); params:set("record_threshold", 3)
+    record_buffer(1)
+    local rejected = b.loads_sent * 16
+    if arrival == "before provisional loss" then c.polls.fire("bufferLoadFailed", rejected) end
+    assert_true(S.lib.record.recording_lost(1))
+    late_report(c, 1, 0)
+    if arrival == "after re-arm" then c.polls.fire("bufferLoadFailed", rejected) end
+    record_buffer(1); late_report(c, 1, 3); slot_report(c, 1, 3)
+    if arrival == "after cancel" then c.polls.fire("bufferLoadFailed", rejected) end
+    assert_equal(S.lib.buffers.status(1), "unsettled")
+    assert_equal(b.path, nil); assert_true(not S.lib.samples.is_bound(1))
+    save_buffers_to_disk(); assert_equal(c.tab.load(c.data_dir .. "strata/buffers.data").paths[1], "")
+    c.polls.fire("bufferLoadFailed", rejected - 16)
+    assert_equal(b.path, path); assert_equal(b.sent_start, 0.125); assert_true(S.lib.samples.is_bound(1))
+  end
+end)
+
+test("a delayed replacement supersedes a long file check but still resolves earlier short loads (#1737)", function()
+  for _, arrival in ipairs({"before command", "after arm", "after length"}) do
+    h.write_performance_active({tier = "high", buffer_seconds = 300, max_grains = 128,
+      history_seconds = 60, reason = "high: setting"})
+    local c = load_strata(); finish_startup(c)
+    local S = local_value("S"); local b = S.buffers[1]
+    settled_source(c, true)
+    local original = b.take_number
+    assert_true(S.lib.samples.set(1, "tempo", 109))
+    load_buffer(1, c.audio_dir .. "missing.wav")
+    local missing = b.loads_sent
+    for i = 1, 2 do
+      local path = c.audio_dir .. "long-" .. i .. ".wav"
+      c.audio.files[path] = {2, 48000 * 120, 48000}
+      load_buffer(1, path); assert_equal(b.checking_load, b.loads_sent)
+    end
+    params:set("record_sync", 3); params:set("record_threshold", 3)
+    if arrival == "before command" then c.polls.fire("bufferLoadFailed", missing * 16) end
+    record_buffer(1); late_report(c, 1, 0)
+    if arrival == "after arm" then c.polls.fire("bufferLoadFailed", missing * 16) end
+    record_buffer(1); late_report(c, 1, 3); slot_report(c, 1, 0.5)
+    if arrival == "after length" then
+      assert_equal(S.lib.buffers.status(1), "unsettled")
+      c.polls.fire("bufferLoadFailed", missing * 16)
+    end
+    assert_equal(b.take_number, original); assert_true(b.take_unsaved and S.lib.samples.is_bound(1))
+    assert_equal(S.lib.samples.tempo(1), 109); assert_equal(b.path, nil)
+    save_buffers_to_disk(); assert_equal(c.tab.load(c.data_dir .. "strata/buffers.data").paths[1], "")
+  end
+end)
+
+test("a checked file's own positive before the new arm needs an outcome, even at the old duration (#1737)", function()
+  for _, seconds in ipairs({0.5, 32}) do
+    h.write_performance_active({tier = "high", buffer_seconds = 300, max_grains = 128,
+      history_seconds = 60, reason = "high: setting"})
+    local c = load_strata(); finish_startup(c)
+    local S = local_value("S"); local b = S.buffers[1]
+    settled_source(c, true)
+    load_buffer(1, c.audio_dir .. "short-missing.wav")
+    local short = b.loads_sent
+    local long = c.audio_dir .. "long.wav"
+    c.audio.files[long] = {2, 33 * 32000, 32000}
+    load_buffer(1, long, 1); slot_report(c, 1, seconds)
+    params:set("record_sync", 3); params:set("record_threshold", 3)
+    record_buffer(1); late_report(c, 1, 0); record_buffer(1); late_report(c, 1, 3)
+    c.polls.fire("bufferLoadFailed", short * 16); slot_report(c, 1, seconds)
+    assert_equal(S.lib.buffers.status(1), "unsettled"); assert_equal(b.take_number, nil)
+    assert_true(not S.lib.samples.is_bound(1)); assert_equal(b.path, nil)
+    c.polls.fire("bufferLoadFailed", b.loads_sent * 16); slot_report(c, 1, 0.5)
+    assert_equal(b.take_number, 1); assert_true(b.take_unsaved and S.lib.samples.is_bound(1))
+  end
+end)
+
+test("a confirmed file keeps its start and sample rate across an arm and earlier refusals (#1737)", function()
+  local c = load_strata(); finish_startup(c)
+  local S = local_value("S"); local b = S.buffers[1]
+  settled_source(c, true)
+  local path = c.audio_dir .. "selected.wav"
+  c.audio.files[path] = {2, 32 * 32000, 32000}
+  load_buffer(1, path, 0.125); slot_report(c, 1, 0); slot_report(c, 1, 2)
+  assert_true(S.lib.samples.set(1, "tempo", 93))
+  local accepted, refused_loads = b.loads_sent, 7
+  for i = 1, refused_loads do load_buffer(1, c.audio_dir .. "refused-" .. i .. ".wav") end
+  params:set("record_sync", 3); params:set("record_threshold", 3)
+  record_buffer(1)
+  for i = 1, refused_loads do c.polls.fire("bufferLoadFailed", (accepted + i) * 16) end
+  late_report(c, 1, 0); record_buffer(1); late_report(c, 1, 3); slot_report(c, 1, 2)
+  assert_equal(b.path, path); assert_equal(params:get("buf1_file"), path)
+  assert_equal(b.sent_start, 0.125); assert_equal(b.sample_rate, 32000)
+  assert_equal(b.take_number, nil); assert_true(not b.take_unsaved)
+  assert_true(S.lib.samples.is_bound(1)); assert_equal(S.lib.samples.tempo(1), 93)
+  save_buffers_to_disk(); assert_equal(c.tab.load(c.data_dir .. "strata/buffers.data").paths[1], path)
+end)
+
+test("a predecessor's refusal cannot claim a crossed take, explicit successor or prepared empty slot (#1737)", function()
+  for _, successor in ipairs({"crossing", "kept with missed crossing", "prepared cancel", "new file", "clear"}) do
+    local c = load_strata(); finish_startup(c)
+    local S = local_value("S"); local b = S.buffers[1]
+    settled_source(c, true)
+    load_buffer(1, c.audio_dir .. "refused.wav")
+    local refusal = b.loads_sent * 16
+    params:set("record_sync", 3); params:set("record_threshold", 3)
+    record_buffer(1); late_report(c, 1, 0)
+    if successor == "crossing" or successor == "kept with missed crossing" then
+      slot_report(c, 1, 0)
+      if successor == "crossing" then late_report(c, 1, 1) end
+      slot_report(c, 1, 2); late_report(c, 1, 2); slot_report(c, 1, 2)
+      c.clock.run_for(S.lib.buffers.BUFFER_SETTLE.confirm_seconds + 0.01); slot_report(c, 1, 2)
+    elseif successor == "prepared cancel" then
+      record_buffer(1); late_report(c, 1, 3); slot_report(c, 1, 0)
+    elseif successor == "new file" then
+      load_buffer(1, c.audio_dir .. "new.wav"); slot_report(c, 1, 0); slot_report(c, 1, 2)
+    else
+      clear_buffer(1)
+    end
+    c.polls.fire("bufferLoadFailed", refusal)
+    if successor == "crossing" or successor == "kept with missed crossing" then
+      assert_equal(b.take_number, b.records_sent); assert_equal(b.path, scratch_take_path(1))
+    elseif successor == "new file" then
+      assert_equal(b.path, c.audio_dir .. "new.wav")
+    else
+      assert_true(S.lib.buffers.is_free(1)); assert_true(not S.lib.samples.is_bound(1))
+    end
+  end
+end)
+
 for _, ram in ipairs({false, true}) do
   for _, reverse in ipairs({false, true}) do
     test("a settled " .. (ram and "RAM take" or "file") .. " outlives 25 refused loads "
