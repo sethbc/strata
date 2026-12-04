@@ -468,66 +468,104 @@ def sweep_then_freeze(rig, mode):
     return found[-1] if found else None
 
 
-def spectral_sweeps(rig):
-    """4.1's spectral half (see judge.freeze_hold): grains spread over the
-    whole voice ring (spread 1) holding a 300-700 Hz sweep; frozen
-    spectral, each 1 s window's pitch stays (one spectrum written over the
-    ring), frozen hold the ring's sweep is replayed. The buzz rule read on
-    each spectral hold, and once with a buzz injected over it."""
-    sets(rig, v1_grain_spread=1, v1_buf_scan=RING_SCAN)
+def spectral_buzz_proof(rig, out):
+    """Finish the recording even when the in-flight buzz injection is interrupted."""
+    name = "freeze-spectral-buzz-proof"
+    handle = rig.record_start(6, name + "-" + out["capture"])
+    handle["complete_take"] = True
+    errors = []
+    try:
+        time.sleep(0.5)
+        rig.device.sc(BUZZ, wait=1)
+    except BaseException as error:
+        errors.append(error)
+    injected = not errors
+    try:
+        local, _ = rig.record_finish(handle, SECTION, keep=True)
+    except BaseException as error:
+        errors.append(error)
+        local = handle.get("fetched_wav")
+    try:
+        if local:
+            try:
+                rate, channels = wavmeasure.read_wav(local, complete_seconds=6, expected_channels=2)
+            except Exception as error:
+                capture_wav(rig, out, name, local, incomplete=error)
+                raise
+            capture_wav(rig, out, name, local)
+            if injected:
+                out["spectral"]["line_proof"] = line(channels[0][int(2.5 * rate):int(5.5 * rate)], rate, skip=0)
+        elif handle.get("unqualified_wav"):
+            capture_wav(rig, out, name, handle["unqualified_wav"], incomplete=errors[-1])
+    except BaseException as error:
+        errors.append(error)
+    if len(errors) > 1:
+        raise errors[0] from errors[1]
+    if errors:
+        raise errors[0]
+
+
+def spectral_sweeps(rig, out):
+    """Save each mode and recording as it is measured, including sweeps completed before a later interruption."""
     trials = []
-    for trial in range(judge.SPECTRAL_TRIALS):
+    only = {}
+    spectral = out["spectral"] = {"trials": trials, "only_spectral": only, "max_band_db": []}
+    modes = set()
+
+    def spectral_mode():
         mode = sweep_then_freeze(rig, MODE_SPECTRAL)
+        modes.add(mode)
+        wrong = sorted(m for m in modes if m is not None and m != "spectral")
+        spectral["mode"] = "/".join(wrong) if wrong else (None if None in modes else "spectral")
+        return mode
+
+    sets(rig, v1_grain_spread=1, v1_buf_scan=RING_SCAN)
+    for trial in range(judge.SPECTRAL_TRIALS):
+        mode = spectral_mode()
         time.sleep(SPECTRAL_FILL_S)
-        rate, channels, summary = take(rig, 6, "freeze-spectral-%d" % (trial + 1))
-        pitches, levels = window_dominants(channels[0], rate)
-        held = channels[0][int(1.5 * rate):]
-        trials.append({"mode": mode, "hz": pitches, "fft_window_db": levels,
-                       "ratio": pitch_ratio(pitches, harmonic=True), "clicks": clicks_of(summary),
-                       "buzz": buzz(channels[0], rate), "line": line(channels[0], rate),
-                       "max_band_db": round(wavmeasure.spectral_drift(held, rate, span_db=10)["max_band_db"], 2)})
-    handle = rig.record_start(6, "freeze-spectral-buzz-proof")
-    time.sleep(0.5)
-    rig.device.sc(BUZZ, wait=1)
-    local, _ = rig.record_finish(handle, SECTION, keep=True)
-    rate, channels = wavmeasure.read_wav(local)
-    if not os.environ.get("RIG_KEEP_WAVS"):
-        os.remove(local)
-    proof = line(channels[0][int(2.5 * rate):int(5.5 * rate)], rate, skip=0)  # inside the injected 6 s
-    hold_mode = sweep_then_freeze(rig, MODE_HOLD)
-    rate, channels, _ = take(rig, 6, "freeze-spectral-hold-mode")
-    pitches, hold_db = window_dominants(channels[0], rate)
-    # the hold as a player leaves it (no scan): its clicks are the item's; the scanned holds' are told (their read
-    # point crosses the spectral writer's head once a ring length of travel)
+        with measured_take(rig, 6, "freeze-spectral-%d" % (trial + 1), out, summarize=True) as (rate, channels, summary):
+            reading = {"mode": mode}
+            trials.append(reading)
+            if summary is not None:
+                reading["clicks"] = clicks_of(summary)
+                spectral["scan_clicks"] = sum(t["clicks"] for t in trials)
+            pitches, levels = window_dominants(channels[0], rate)
+            reading.update(hz=pitches, fft_window_db=levels, ratio=pitch_ratio(pitches, harmonic=True))
+            if reading["ratio"] is not None:
+                only["spectral_ratio"] = max(t["ratio"] for t in trials if t["ratio"] is not None)
+            reading["line"] = line(channels[0], rate)
+            spectral["line"] = max((t["line"] for t in trials), key=lambda value: value[0])
+            reading["buzz"] = buzz(channels[0], rate)
+            spectral["buzz"] = max((t["buzz"] for t in trials), key=lambda value: value[0])
+            held = channels[0][int(1.5 * rate):]
+            reading["max_band_db"] = round(wavmeasure.spectral_drift(held, rate, span_db=10)["max_band_db"], 2)
+            spectral["max_band_db"].append(reading["max_band_db"])
+    spectral_buzz_proof(rig, out)
+    only["hold_mode_read"] = sweep_then_freeze(rig, MODE_HOLD)
+    with measured_take(rig, 6, "freeze-spectral-hold-mode", out) as (rate, channels, _):
+        pitches, spectral["hold_fft_db"] = window_dominants(channels[0], rate)
+        only.update(hold_ratio=pitch_ratio(pitches, harmonic=True), hold_hz=pitches)
+    # Scanned holds cross the writer head. Only the unscanned hold supplies the player's click count.
     sets(rig, v1_buf_scan=0)
-    unscanned_mode = sweep_then_freeze(rig, MODE_SPECTRAL)
+    mode = spectral_mode()
     time.sleep(1)
-    rate, channels, summary = take(rig, 6, "freeze-spectral-unscanned")
-    _, unscanned_db = window_dominants(channels[0], rate)
-    unscanned = {"fft_window_db": unscanned_db, "mode": unscanned_mode, "clicks": clicks_of(summary), "line": line(channels[0], rate)}
+    with measured_take(rig, 6, "freeze-spectral-unscanned", out, summarize=True) as (rate, channels, summary):
+        unscanned = spectral["unscanned"] = {"mode": mode, "scanned": False}
+        if summary is not None:
+            unscanned["clicks"] = spectral["clicks"] = clicks_of(summary)
+        trials.append(unscanned)
+        _, unscanned["fft_window_db"] = window_dominants(channels[0], rate)
+        unscanned["line"] = line(channels[0], rate)
+        spectral["line"] = max(spectral["line"], unscanned["line"], key=lambda value: value[0])
     sets(rig, v1_freeze=0, v1_freeze_mode=MODE_HOLD, v1_grain_spread=0, v1_buf_scan=0)
-    trials.append(dict(unscanned, scanned=False))
-    modes = sorted(set(t["mode"] for t in trials), key=str)
-    worst_buzz = max((t["buzz"] for t in trials if "buzz" in t), key=lambda b: b[0])
-    worst_line = max((t["line"] for t in trials), key=lambda b: b[0])
-    scanned = [t for t in trials if t.get("scanned", True)]
-    return {"trials": trials, "mode": modes[0] if len(modes) == 1 else "/".join(str(m) for m in modes),
-            "scan_clicks": sum(t["clicks"] for t in scanned), "unscanned": unscanned,
-            "hold_fft_db": hold_db,
-            "only_spectral": {"spectral_ratio": max((t["ratio"] for t in scanned if t["ratio"] is not None), default=None),
-                              "hold_ratio": pitch_ratio(pitches, harmonic=True),
-                              "hold_hz": pitches, "hold_mode_read": hold_mode},
-            "clicks": unscanned["clicks"], "buzz": worst_buzz, "line": worst_line, "line_proof": proof,
-            "max_band_db": [t["max_band_db"] for t in scanned]}
 
 
 def freeze_hold(rig):
     """4.1 (see judge.freeze_hold)."""
-    files = signals(rig)
-    tier = rig.device.lua_value("rig.state().performance.tier")
-    out = {"f1": F1, "f2": F2, "tier": tier}
-    rig.listen(SECTION)
-    with measurement(rig, out, "4.1", "freeze-hold", judge.freeze_hold):
+    capture = dict(rig.this_run(), capture=uuid.uuid4().hex)
+    out = {"f1": F1, "f2": F2, "capture": capture["capture"], "recordings": {}}
+    with measurement(rig, out, "4.1", "freeze-hold", judge.freeze_hold, capture=capture, prepare=signals) as files:
+        tier = out["tier"] = rig.device.lua_value("rig.state().performance.tier")
         # 100 grains a second: the grains' own rate stays above am_line's band (15-80 Hz), so a line there is a buzz
         voice_plain(rig, source=1, type=TYPE_WAVE, freq=F1, grain_density=100)
         rig.report("toggle_voice(1); rig.status()", "status")
@@ -536,35 +574,40 @@ def freeze_hold(rig):
         time.sleep(2)
         sets(rig, v1_freq=F2)
         time.sleep(1)
-        rate, channels, control = take(rig, 4.5, "freeze-synth-control")
-        out["synth"] = {"control": series(channels[0], rate), "control_hz": tone_hz(channels[0], rate)}
+        with measured_take(rig, 4.5, "freeze-synth-control", out) as (rate, channels, _):
+            synth = out["synth"] = {"control": series(channels[0], rate)}
+            synth["control_hz"] = tone_hz(channels[0], rate)
         sets(rig, v1_freq=F1)
         time.sleep(4.5)  # the voice ring (4 s) holds only f1
         sets(rig, v1_freeze=1)
         time.sleep(0.5)
         sets(rig, v1_freq=F2)
         time.sleep(0.5)
-        rate, channels, summary = take(rig, 5, "freeze-synth")
-        out["synth"].update(frozen=series(channels[0], rate), frozen_hz=tone_hz(channels[0], rate),
-                            clicks=clicks_of(summary), buzz=buzz(channels[0], rate))
+        with measured_take(rig, 5, "freeze-synth", out, summarize=True) as (rate, channels, summary):
+            if summary is not None:
+                synth["clicks"] = clicks_of(summary)
+            synth["frozen"] = series(channels[0], rate)
+            synth["frozen_hz"] = tone_hz(channels[0], rate)
+            synth["buzz"] = buzz(channels[0], rate)
         sets(rig, v1_freeze=0, v1_freq=F1)
         out["spectral"] = None
         if tier == "high":
-            out["spectral"] = spectral_sweeps(rig)
+            spectral_sweeps(rig, out)
         rig.report("rig.stop_all(); rig.status()", "status")
         out["buffer_seconds"] = load(rig, files["sweep"])
         voice_plain(rig, source=BUFFER_SOURCE, grain_spread=0, buf_scan=1)
         rig.report("toggle_voice(1); rig.status()", "status")
         time.sleep(1)
-        rate, channels, control = take(rig, 6, "freeze-buffer-control")
-        moving, moving_db = window_dominants(channels[0], rate)
+        with measured_take(rig, 6, "freeze-buffer-control", out) as (rate, channels, _):
+            moving, moving_db = window_dominants(channels[0], rate)
+            buffer = out["buffer"] = {"control_hz": moving, "control_fft_db": moving_db, "control_ratio": pitch_ratio(moving)}
         sets(rig, v1_freeze=1)
         time.sleep(0.5)
-        rate, channels, summary = take(rig, 6, "freeze-buffer")
-        held, held_db = window_dominants(channels[0], rate)
-        out["buffer"] = {"control_hz": moving, "frozen_hz": held, "control_fft_db": moving_db, "frozen_fft_db": held_db,
-                         "control_ratio": pitch_ratio(moving),
-                         "frozen_ratio": pitch_ratio(held), "clicks": clicks_of(summary)}
+        with measured_take(rig, 6, "freeze-buffer", out, summarize=True) as (rate, channels, summary):
+            if summary is not None:
+                buffer["clicks"] = clicks_of(summary)
+            held, held_db = window_dominants(channels[0], rate)
+            buffer.update(frozen_hz=held, frozen_fft_db=held_db, frozen_ratio=pitch_ratio(held))
         sets(rig, v1_freeze=0)
     return 0
 
