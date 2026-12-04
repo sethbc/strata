@@ -1193,6 +1193,7 @@ def load_gap_1404(runs):
     parts, problems, owed = [], [], []
     for length in (16, 60, 300):
         judged, why, loads, violations = 0, [], 0, 0
+        failures_before = len(problems)
         for run in fixed.get((length, "full"), []) + fixed.get((length, "legacy full"), []):
             gaps = [t["gap_s"] for t in run.get("trials") or []]
             decodes = sorted(run.get("decodes_s") or [])
@@ -1211,9 +1212,12 @@ def load_gap_1404(runs):
             elif bound is None:
                 why.append("a run with no decode timed")
             else:
-                judged += 1
-                loads += len(gaps)
-                violations += sum(gap >= bound for gap in gaps)
+                if load_cpu_mode(run) == "full":
+                    judged += 1
+                    loads += len(gaps)
+                    violations += sum(gap >= bound for gap in gaps)
+                else:
+                    why.append("historical full-speed flag only")
                 if max(gaps) >= bound:
                     problems.append("%d s: sclang served no command for %.0f ms (bound %.0f ms)" % (
                         length, max(gaps) * 1000, bound * 1000))
@@ -1223,7 +1227,7 @@ def load_gap_1404(runs):
             owed.append(loads_short("%d s" % length, loads))
         elif violations:
             parts.append("%d s: %d of %d loads reached or exceeded the gap bound" % (length, violations, loads))
-        else:
+        elif len(problems) == failures_before:
             parts.append("%d s: %d loads judged rule out a gap over the bound at more than %.1f %% of loads at %.0f %%"
                          % (length, loads, ruled_out_rate(loads) * 100, RULE_OUT_CONFIDENCE * 100))
     parts += ["before the fix (%s), %s s: %s ms" % (BEFORE_1388_COMMIT, run["slot_seconds"],
