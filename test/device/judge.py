@@ -3370,7 +3370,8 @@ def reverb_cpu_window(case, index):
         return absent, None
     previous = baseline
     for i, s in enumerate(samples, 1):
-        if not all(number(s.get(k)) for k in ("elapsed", "scsynth_cpu", "jack_cpu")):
+        if (not all(number(s.get(k)) for k in ("elapsed", "scsynth_cpu", "jack_cpu"))
+                or s["jack_cpu"] < 0 or s["scsynth_cpu"] < 0):
             return absent, None
         if s.get("scsynth_pid") != pid:
             return "CPU process identity changed in " + label, None
@@ -3408,6 +3409,10 @@ def reverb_cost(out):
     windows = out.get("windows") or []
     import section16
     paired, process_ids, graphs, roots = [], set(), [], set()
+    voices = {"strataKarplus": 7, "strataGrainRing": 7, "strataVoiceMix": 7, "strataReverbFDN": 1}
+    # CPU_SETUP enables delay and FDN, with all seven synth paths and no extra notes or modulation routes.
+    workload = dict(voices, strataDelay=1, strataFastOffsets=1, strataFilter=3, strataInput=1,
+                    strataMaster=1, strataMod=7, strataOutRingWrite=7, strataRingWrite=8, strataTapPreMaster=1)
     previous_end = None
     for index, case in enumerate(windows):
         samples = case.get("samples") or []
@@ -3422,13 +3427,20 @@ def reverb_cost(out):
         if xruns:
             r.failed.append("%d xruns in CPU window %d" % (xruns,index+1))
         state = case.get("frozen")
-        if state not in (0, 1):
+        requested = state in (0, 1)
+        if not requested:
             r.pending.append("CPU freeze state unread")
-            continue
-        endpoints_ok = True
+        label = "CPU window %d" % (index + 1)
+        endpoints_ok = requested
         for when in ("before", "after"):
-            if not r.state("CPU window %d %s" % (index+1, when), case.get(when), state, 0):
-                endpoints_ok = False
+            reading = case.get(when) or {}
+            if not requested and reading.get("lua") in (0, 1) and reading.get("engine") in (0, 1):
+                if reading["lua"] != reading["engine"]:
+                    r.failed.append("%s %s Lua and engine freeze readbacks disagree" % (label, when))
+            for key, expected in (("lua", state), ("engine", state), ("bypass", 0)):
+                if (requested or key == "bypass") and not r.check(
+                        "%s %s %s" % (label, when, key), [reading.get(key)], lambda n: n == expected):
+                    endpoints_ok = False
             if local_window:
                 graph = case.get("graph_" + when) or {}
                 tree = section16.scoped_tree(graph.get("root"),graph.get("reply"))
@@ -3441,9 +3453,24 @@ def reverb_cost(out):
                 endpoints_ok = False
                 r.pending.append("seven-voice server tree unread")
             else:
-                for name, count in (("strataKarplus", 7), ("strataGrainRing", 7), ("strataVoiceMix", 7), ("strataReverbFDN", 1)):
-                    if not r.check("CPU graph " + name, [tree.get(name, 0)], lambda n: n == count):
+                # Only the engine-root reply identifies all and only this workload's nodes.
+                expected_tree = workload if local_window else voices
+                names = sorted(tree.keys() | workload.keys()) if local_window else voices
+                for name in names:
+                    if not r.check("CPU graph " + name, [tree.get(name, 0)], lambda n: n == expected_tree.get(name, 0)):
                         endpoints_ok = False
+        if not requested:
+            continue
+        if local_window:
+            # A witnessed wrong state stands even when another CPU reading is absent.
+            baseline = case.get("baseline") or {}
+            if baseline.get("lua_freeze") is not None and baseline["lua_freeze"] != state:
+                r.failed.append(label + " started with the wrong Lua freeze state")
+            for second, sample in enumerate(samples, 1):
+                actual = sample.get("lua_freeze")
+                if actual is not None and actual != state:
+                    r.failed.append("%s sample %d read Lua freeze %s, requested %s" % (label, second, actual, state))
+                    break
         reason, identity = reverb_cpu_window(case, index+1)
         if reason:
             r.pending.append(reason)

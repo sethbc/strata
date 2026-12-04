@@ -7991,14 +7991,18 @@ dofile("test/device/driver.lua")
         self.assertEqual(verdict,judge.FAILED)
         self.assertIn("8 xruns",detail)
 
-    def test_local_cpu_pairs_require_the_observed_proc_intervals_process_and_counter(self):
-        import copy
+    def qualified_cpu_pairs(self, extra=None):
         out={"board":"Raspberry Pi 4", "tier":"high","restored":True,"faults":[],
              "windows":[self.cpu_case(i) for i in (0,1,1,0,0,1)]}
         for index,w in enumerate(out["windows"]):
             freeze=w["frozen"]
             base=100+index*23
-            names=[k for k,n in w["tree_before"].items() for _ in range(n)]
+            # The Strata subtree of the seven-voice physical Landing 14/17 snapshots.
+            graph = dict(w["tree_before"], strataDelay=1, strataFastOffsets=1, strataFilter=3,
+                         strataInput=1, strataMaster=1, strataMod=7, strataOutRingWrite=7,
+                         strataRingWrite=8, strataTapPreMaster=1)
+            graph.update(extra or {})
+            names=[k for k,n in graph.items() for _ in range(n)]
             raw="/g_queryTree.reply 0 31 %d " % len(names) + " ".join("%d -1 %s" % (j+90,k) for j,k in enumerate(names))
             w["graph_before"]=w["graph_after"]={"root":31,"reply":raw}
             w.update(sampling="matron-clock",before_xruns=0,window_xruns=0,competing_reads=0,competing_xruns=0,
@@ -8007,6 +8011,60 @@ dofile("test/device/driver.lua")
             for i,s in enumerate(w["samples"],1):
                 s.update(start_ticks=31,uptime=base+i,read_end=base+i,ticks=200+i*(31+freeze),lua_freeze=freeze)
                 del s["xruns"]
+        return out
+
+    def test_paired_cpu_workload_includes_persistent_support_and_excludes_extra_synths(self):
+        physical = self.qualified_cpu_pairs()
+        _, detail = judge.reverb_cost(physical)
+        for field in ("JACK", "scsynth"):
+            self.assertIn(field + " paired changes", detail)
+        for change in ({"strataGrainBuf": 1}, {"strataEnvelope": 1}, {"strataFilter": 4}, {"strataDelay": 0}):
+            for missing_cpu in (False, True):
+                with self.subTest(change=change, missing_cpu=missing_cpu):
+                    out = self.qualified_cpu_pairs(change)
+                    if missing_cpu:
+                        del out["windows"][0]["samples"][0]["jack_cpu"]
+                    verdict, detail = judge.reverb_cost(out)
+                    self.assertEqual(verdict, judge.FAILED, detail)
+                    self.assertIn(next(iter(change)), detail)
+                    self.assertNotIn("paired changes", detail)
+
+    def test_freeze_cost_retains_measurements_when_an_independent_field_is_absent(self):
+        for issue in ("endpoint", "unknown request", "graph", "sample", "baseline"):
+            with self.subTest(issue=issue):
+                out = self.qualified_cpu_pairs()
+                window = out["windows"][1]
+                if issue == "endpoint":
+                    window["before"].update(engine=0, lua=None)
+                elif issue == "unknown request":
+                    del window["frozen"]
+                    window["before"].update(engine=0)
+                elif issue == "graph":
+                    del window["frozen"]
+                    graph = dict(window["graph_after"])
+                    graph["reply"] = graph["reply"].replace("strataKarplus", "strataOther")
+                    window["graph_after"] = graph
+                else:
+                    observation = window["baseline"] if issue == "baseline" else window["samples"][-1]
+                    observation["lua_freeze"] = 0
+                    del window["samples"][0]["scsynth_cpu"]
+                verdict, text = judge.reverb_cost(out)
+                self.assertEqual(verdict, judge.FAILED, text)
+                self.assertNotIn("paired changes", text)
+                self.assertIn("unmeasured", text)
+
+    def test_freeze_cost_rejects_negative_cpu_while_zero_is_a_reading(self):
+        for value in (-1, 0):
+            out = self.qualified_cpu_pairs()
+            for sample in out["windows"][0]["samples"]:
+                sample["jack_cpu"] = value
+            _, text = judge.reverb_cost(out)
+            self.assertEqual("JACK paired changes" in text, value == 0, text)
+            self.assertEqual("scsynth paired changes" in text, value == 0, text)
+
+    def test_local_cpu_pairs_require_the_observed_proc_intervals_process_and_counter(self):
+        import copy
+        out = self.qualified_cpu_pairs()
         self.assertIn("JACK paired changes",judge.reverb_cost(out)[1])
         for field,value in (("read_end",115.7),("ticks",1),("scsynth_cpu",98),("start_ticks",77),("lua_freeze",0)):
             broken=copy.deepcopy(out)
