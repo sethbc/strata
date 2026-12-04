@@ -4662,6 +4662,28 @@ class Landing10(unittest.TestCase):
             row = r.read_json("verdicts.json", {})["#1387"]
             self.assertIn("L10/soak.json", row["evidence"])
 
+    def test_post_reload_soak_can_prove_a_crash_before_any_reload_series(self):
+        import landing10
+        import rejudge
+        from rig import Rig
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            r.load_script = lambda: None
+            dirty = {"minutes": 30, "pids": {"sclang": ["1", "3"], "scsynth": ["2"], "matron": ["4"]}}
+            def capture(rig, *args, **kwargs):
+                rig.save_json("L10", "soak", dirty)
+            with patch("sections.soak", side_effect=capture):
+                landing10.soak_after_reload(r)
+            for replay in (False, True):
+                if replay:
+                    r.write_json_atomic("verdicts.json", {})
+                    rejudge.rejudge(r, only=["#1387"])
+                row = r.read_json("verdicts.json", {})["#1387"]
+                self.assertEqual(row["verdict"], judge.FAILED)
+                self.assertIn("sclang restarted", row["what"])
+                self.assertEqual(row["evidence"], "L10/soak.json")
+
     def test_post_reload_soak_follows_its_reload_capture_across_reruns(self):
         from pathlib import Path
         from rig import Rig
