@@ -6096,6 +6096,35 @@ class LateStarts(unittest.TestCase):
                 self.assertEqual(trial["audio"]["wav"], trial["wav"])
                 self.assertIs(errors.first, cleanup_error)
 
+    def test_1751_a_refused_gap_preserves_an_independently_measured_empty_tail(self):
+        from unittest.mock import Mock, patch
+        import rejudge
+        import rig as rigmod
+
+        out = self.primed_run()
+        gap = next(t for t in out["trials"] if (t["mode"], t["kind"]) == ("one shot", "gap"))
+        empty = next(t for t in out["trials"] if t["kind"] == "empty")
+        with patch.object(late, "wait_status", return_value=None):
+            refused = late.load_trial(Mock(), "one shot", "gap", "/tmp/unused.wav")
+        self.assertEqual(refused["reason"], "slot never read empty")
+        out["trials"][out["trials"].index(gap)] = refused
+
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline", folder, results_path=os.path.join(folder, "RESULTS.md"))
+            for tail, expected in ((-110, judge.NOT_YET), (-20, judge.FAILED)):
+                empty["audio"]["tail_db"] = tail
+                for trials in (out["trials"], list(reversed(out["trials"]))):
+                    with self.subTest(tail=tail, first=trials[0]["token"]):
+                        observed = dict(out, trials=trials)
+                        status, detail = judge.late_load_start(observed)
+                        self.assertEqual(status, expected, detail)
+                        rig.save_json("late", "late-load-start", observed)
+                        rejudge.rejudge(rig, ["#1379"])
+                        row = rig.read_json("verdicts.json", {})["#1379"]
+                        self.assertEqual(row["verdict"], expected, row)
+                        if expected == judge.FAILED:
+                            self.assertIn("wrap empty", detail)
+
     def test_1724_an_interrupted_run_keeps_a_measured_trial_failure(self):
         out = self.primed_run()
         empty = next(t for t in out["trials"] if t["kind"] == "empty")
