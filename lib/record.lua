@@ -483,7 +483,7 @@ return function(S)
       local pending_file = not buffer.load_reported_audio and (buffer.confirm_since ~= nil or buffer.checking_load ~= nil
         or buffer.settled_empty == "load" or buffer.settled_empty == "restore")
       takes[slot] = {number = buffer.records_sent, kind = playable and "playable" or "take",
-        phase = armed and "armed" or "recording", started_at = (not armed) and util.time() or nil,
+        tempo = synced_tempos[slot], phase = armed and "armed" or "recording", started_at = (not armed) and util.time() or nil,
         seconds = seconds, loop = loop, previous = previous, pending_file = pending_file,
         had_predecessor = pending_file or buffer.loaded or buffer.seconds > 0,
         known_predecessor = not pending_file, previous_seconds = buffer.seconds}
@@ -684,10 +684,10 @@ return function(S)
     local state_code = rest % 4
     local number = math.floor(rest / 4)
     local buffer = S.buffers[slot]
+    if buffer and (state_code == STATE_ENDED or state_code == STATE_CANCELED) then
+      S.lib.buffers.displaced_take_terminal(slot, number, state_code == STATE_ENDED)
+    end
     if buffer and not takes[slot] then
-      if state_code == STATE_ENDED or state_code == STATE_CANCELED then
-        S.lib.buffers.displaced_take_terminal(slot, number, state_code == STATE_ENDED)
-      end
       recover_retained_take(slot, number, state_code)
     end
     local take = takes[slot]
