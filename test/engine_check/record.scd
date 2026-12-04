@@ -315,7 +315,7 @@ test.("record: failed load or overdub just after an actual end", {
     };
     thisProcess.replaceOSCRecvFunc(dispatcher, filter);
     protect {
-        [\natural, \lostArm].do({ arg mode;
+        [\natural, \lostArm, \stopped, \stoppedLoop, \thresholdStop].do({ arg mode;
             var stopped = [\stopped, \stoppedLoop, \thresholdStop].includes(mode), looping = mode == \stoppedLoop;
             var threshold = if (mode == \thresholdStop) { 0.1 } { 0 };
             [false, true].do({ arg blackout;
