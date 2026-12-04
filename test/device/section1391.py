@@ -406,7 +406,7 @@ def count_proof(rig, paced="600", lossy="6000"):
     before = repairs(rig)
     out = with_counting(rig, body)  # its put-back repairs the lossy burst's global difference
     out["repairs_after_put_back"] = repairs(rig) - before
-    rig.save_json(SECTION, "count-proof", out)
+    rig.save_json(SECTION, "count-proof", dict(out, engine_broken=rig.engine_broken))
     rig.log("#1391 count proof: %s" % judge.count_proof(out)[1])
     return judgment(rig)
 
@@ -422,7 +422,7 @@ def gated(rig, events=",".join(judge.GATE_EVENTS)):
         out = with_counting(rig, lambda found: {"settings": found, "events": events_run(rig, labels)})
     finally:
         rig.quiet()
-    rig.save_json(SECTION, "gated", out)
+    rig.save_json(SECTION, "gated", dict(out, engine_broken=rig.engine_broken))
     return judgment(rig)
 
 
@@ -459,7 +459,7 @@ def unpaced(rig):
         out = with_counting(rig, body)
     finally:
         rig.quiet()
-    rig.save_json(SECTION, "unpaced", out)
+    rig.save_json(SECTION, "unpaced", dict(out, engine_broken=rig.engine_broken))
     return judgment(rig)
 
 
@@ -774,7 +774,7 @@ def silent_voices(rig, trials="5", window=str(UNPACED_WINDOW)):
         rig.report("rig.stop_all(); rig.status()", "status")
         return out
     with_counting(rig, body)
-    rig.save_json(SECTION, "silent-voices", out)
+    rig.save_json(SECTION, "silent-voices", dict(out, engine_broken=rig.engine_broken))
     return judgment(rig)
 
 
@@ -806,44 +806,75 @@ def gate_evidence(rig, names, runs):
 
 
 def judgment(rig, report_dependencies=False):
-    """Read the newest complete measurement, keeping an earlier verdict
-    and its own proof when a later commit has pending trials."""
+    """Choose the newest decisive measurement from one device commit.
+    Pending trials leave an earlier measured result in place."""
+    import rejudge
     core = ("count-proof", "gated", "unpaced")
+    governing = core + ("silent-voices",)
     diagnostic = ("raw-loss", "lateness", "silent-voices", "hook-cost")
     runs = rig.read_json("runs.json", {})
+    previous = rig.read_json("verdicts.json", {}).get("#1391")
+    if previous and not previous.get("evidence_ids"):
+        # Old rows list the tell-only files as evidence but were dated from
+        # the governing files. Use that same group for the legacy match.
+        told = tuple(os.path.join(SECTION, name) for name in diagnostic if name not in governing)
+        cited = [path.strip() for path in previous.get("evidence", "").split(",")]
+        previous = dict(previous, evidence=", ".join(path for path in cited if not path.startswith(told)))
     latest, by_commit, order = gate_evidence(rig, core + diagnostic, runs)
 
     def judge_saved(paths):
         data = {name: rig.read_json(path, None) for name, path in paths.items()}
         commits = {name: runs.get(paths[name], {}).get("commit") for name in core if name in paths}
-        return judge.gate_1391(data.get("count-proof"), data.get("gated"), data.get("unpaced"),
-                               raw=data.get("raw-loss"), lateness=data.get("lateness"),
-                               silent=data.get("silent-voices"), hooks=data.get("hook-cost"),
-                               evidence_commits=commits)
+        verdict, what = judge.gate_1391(data.get("count-proof"), data.get("gated"), data.get("unpaced"),
+                                        raw=data.get("raw-loss"), lateness=data.get("lateness"),
+                                        silent=data.get("silent-voices"), hooks=data.get("hook-cost"),
+                                        evidence_commits=commits)
+        if verdict == judge.FAILED and (len(set(commits.values())) != 1 or None in commits.values()):
+            verdict = judge.NOT_YET
+            what = "the confirmation needs one recorded device commit: " + ", ".join(
+                "%s %s" % (name, commit or "unrecorded") for name, commit in commits.items())
+        judged_from = [paths[name] for name in governing if name in paths]
+        kept = rejudge.capture_observations(rig, previous, judged_from, pooled=True)
+        if kept is not None and not kept.get("engine_broken"):
+            # A live preflight can belong to a different step or commit.
+            # Only probes saved with the selected governing files apply.
+            kept["engine_broken"] = None
+            for name in governing:
+                broken = (data.get(name) or {}).get("engine_broken")
+                if broken:
+                    kept["engine_broken"] = broken
+                    identity = runs.get(paths[name], {})
+                    probe_id = identity.get("file_id") or identity.get("capture")
+                    if probe_id:
+                        kept["probe_ids"] = [probe_id]
+                    break
+        return verdict, what, judged_from, kept
 
     def core_trials_in_order(paths):
-        return sorted((order[paths[name]] for name in core), reverse=True)
+        return sorted((order[paths[name]] for name in core if name in paths), reverse=True)
 
-    complete = [paths for paths in by_commit.values() if all(name in paths for name in core)]
+    candidates = [paths for paths in by_commit.values() if any(name in paths for name in core)]
     selected = None
-    for paths in sorted(complete, key=core_trials_in_order, reverse=True):
-        verdict, what = judge_saved(paths)
-        if verdict != judge.NOT_YET:
-            selected = paths, verdict, what
+    for paths in sorted(candidates, key=core_trials_in_order, reverse=True):
+        verdict, what, judged_from, kept = judge_saved(paths)
+        row = paths, verdict, what, judged_from, kept
+        if verdict != judge.NOT_YET or (kept and kept.get("engine_broken")):
+            selected = row
             break
-        if selected is None:
-            selected = paths, verdict, what
+        if selected is None and all(name in paths for name in core):
+            selected = row
     if selected is None:
-        # No same-commit set is complete. Report which primary evidence
-        # is missing or mixed, and keep other commits' figures out of it.
+        # No decisive or complete set. Report missing/mixed primary
+        # evidence, but qualify a loss only against its own commit.
         paths = {name: latest[name] for name in core if name in latest}
         commits = {runs.get(path, {}).get("commit") for path in paths.values()}
-        if len(commits) == 1:
-            paths.update({name: path for name, path in by_commit.get(next(iter(commits)), {}).items()
-                          if name in diagnostic})
+        if len(commits) == 1 and None not in commits:
+            paths = by_commit[next(iter(commits))]
         selected = paths, *judge_saved(paths)
 
-    paths, verdict, what = selected
+    paths, verdict, what, judged_from, kept = selected
+    if kept is None:
+        return 0
     if report_dependencies:
         for name in diagnostic:
             if name in paths:
@@ -852,6 +883,5 @@ def judgment(rig, report_dependencies=False):
                 rig.log("rejudge #1391: no %s/%s.json for the selected measurement, so judged without it" %
                         (SECTION, name))
     files = [paths[name] for name in core + diagnostic if name in paths]
-    judged_from = [paths[name] for name in core + ("silent-voices",) if name in paths]
-    rig.verdict("#1391", verdict, what, evidence=", ".join(files), judged_from=judged_from)
+    rig.verdict("#1391", verdict, what, evidence=", ".join(files), judged_from=judged_from, kept=kept)
     return 0
