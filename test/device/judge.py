@@ -3881,7 +3881,8 @@ def filter_sends(out):
 
 # #1391: the engine gate on the device. The events its gate-on run must
 # hold (section1391.gated), each by its label
-GATE_EVENTS = ("set load (cuts)", "set load (tide)", "fast source switches", "all seven at once")
+GATE_SWITCH_EVENTS = ("fast source switches", "all seven at once")
+GATE_EVENTS = ("set load (cuts)", "set load (tide)", *GATE_SWITCH_EVENTS)
 
 
 # Run-time readbacks for the confirmed bucket (ENGINE_GATE) and the
@@ -3955,9 +3956,10 @@ GATE_SETTLED_READS = 3
 GATE_FIELDS = ("source", "type", "running", "voice_synth")
 
 
-def gate_voice_readings(reads, count):
+def gate_voice_readings(reads, count, require_synths=False):
     """Intersect observed differences across every prescribed pair. A well-formed
-    prefix can establish its own mismatch, but cannot qualify the absent voices."""
+    prefix can establish its own mismatch, but cannot qualify the absent voices.
+    Switch endpoints also require both sides to show a running synth source."""
     complete = isinstance(reads, (list, tuple)) and len(reads) == count
     differences = None
     for pair in reads if isinstance(reads, (list, tuple)) else ():
@@ -3971,6 +3973,9 @@ def gate_voice_readings(reads, count):
                 complete = False
                 continue
             complete = complete and set(mine) == set(GATE_FIELDS[:3]) and set(theirs) == set(GATE_FIELDS)
+            if require_synths:
+                complete = (complete and mine.get("source") == theirs.get("source") == 0
+                            and mine.get("running") == theirs.get("running") == theirs.get("voice_synth") == 1)
             expected = dict(mine)
             if type(mine.get("source")) is int and mine.get("running") in (0, 1):
                 expected["voice_synth"] = int(mine["running"] == 1 and mine["source"] == 0)
@@ -4012,16 +4017,21 @@ def gate_workload(event, applied=True):
     fast = name == "fast source switches"
     if result.get("completed") != ([70] if fast else [2, 12, 1]):
         return False
-    if not applied:
-        return True
+    # Source choices also change on a stopped voice. Both endpoints of these workloads are synths.
+    for reads, count in ((result.get("start_voices"), 1), (event.get("reads"), GATE_SETTLED_READS)):
+        if not gate_voice_readings(reads, count, require_synths=True)[0]:
+            return False
     expected = [0, 1, 9, 11, 0, 1, 9, 11, 0, 1, 0] if fast else [0, 1, 11, 0]
     for voice in range(1, GATE_VOICES + 1):
         history = by_voice(result.get("source_history"), voice)
-        if not isinstance(history, list) or any(not isinstance(row, list) or len(row) != 4
-                                               or type(row[0]) is not int for row in history):
+        if not isinstance(history, list) or not history:
             return False
+        for row in history:
+            if (not isinstance(row, list) or len(row) != 6 or type(row[0]) is not int
+                    or any(type(flag) is not int for flag in row[4:]) or row[4:] != [1, int(row[0] == 0)]):
+                return False
         sources = [row[0] for i, row in enumerate(history) if not i or row[0] != history[i-1][0]]
-        if sources != expected:
+        if applied and sources != expected:
             return False
     return True
 
@@ -4047,6 +4057,9 @@ def gate_deadline(event):
         complete, differences = gate_voice_readings([sample], 1)
         match = complete and not differences
         qualified = qualified and complete
+        if complete and event.get("event") in GATE_SWITCH_EVENTS:
+            # These commands switch sources on voices that stay active, ending on synth.
+            qualified = qualified and all(v["source"] == 0 and v["running"] == 1 for v in sample[0])
         if bounds[1] <= drain[0] + 3:
             early = match
         elif bounds[0] >= drain[1] + 3:
@@ -4205,7 +4218,9 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
             name = event["event"]
             if name not in required or not gate_workload(event, applied=False):
                 pending.append("unpaced workload unconfirmed: %s" % name)
-                continue
+                if name not in GATE_SWITCH_EVENTS:
+                    continue
+                # Missing switch setup cannot erase the measured counts or timed differences.
             timed, detail = gate_deadline(event)
             texts.append("unpaced %s: %s" % (name, detail))
             if timed == FAILED:

@@ -10272,8 +10272,134 @@ run(%r); run(%r); assert(rig.gate_switch_run==nil and cancelled==1)
                         scene={"scene": "1", "name": "opening"}, first_scene="opening")
         fast = label == "fast source switches"
         sequence = [0,1,9,11,0,1,9,11,0,1,0] if fast else [0,1,11,0]
-        return dict(watch_armed=True, completed=[70] if fast else [2, 12, 1],
-                    source_history={v: [[source, .2, i, i] for i,source in enumerate(sequence)] for v in range(1,8)})
+        return dict(watch_armed=True, start_voices=self.raw_voices([], 1), completed=[70] if fast else [2, 12, 1],
+                    source_history={v: [[source, .2, i, i, 1, int(source == 0)] for i, source in enumerate(sequence)]
+                                    for v in range(1, 8)})
+
+    def test_switch_workloads_replay_running_voices_across_the_switches(self):
+        from unittest.mock import Mock, patch
+        from rig import Rig
+        import rejudge
+        for fast, label in ((True, "fast source switches"), (False, "all seven at once")):
+            for active in (0, 1):
+                with self.subTest(label=label, active=active), tempfile.TemporaryDirectory() as folder:
+                    rig = Rig("offline.invalid", folder)
+                    rig.device = Mock()
+                    history = self.workload(label)["source_history"]
+                    if not active:
+                        for rows in history.values():
+                            for entry in rows:
+                                entry[4:] = [0, 0]
+                    changed = False
+                    read_nodes = False
+
+                    def lua(chunk, wait, until):
+                        nonlocal changed
+                        if until == "rig-voices-lua":
+                            self.assertFalse(changed)
+                            return "rig-voices-lua " + " ".join(["0,0,%d" % active] * 7)
+                        if until in ("rig: switches done", "rig-at-once"):
+                            changed = True
+                            return until if fast else "rig-at-once 7"
+                        return until
+
+                    def sc(chunk, wait, until):
+                        nonlocal read_nodes
+                        if until == "rig-source-watch-on":
+                            read_nodes = chunk == section7.source_watch(include_nodes=True)
+                        if until == "rig-voices-sc":
+                            self.assertFalse(changed)
+                            return "rig-voices-sc " + " ".join(["0,0,%d,%d" % (active, active)] * 7)
+                        if until == "rig-source-history-end":
+                            self.assertTrue(changed)
+                            width = 6 if read_nodes else 4
+                            rows = ["rig-source-row %d %s" % (v, ",".join(":".join(map(str, r[:width])) for r in entries))
+                                    for v, entries in history.items()]
+                            return "\n".join(rows + [until])
+                        return until
+
+                    rig.device.lua.side_effect = lua
+                    rig.device.sc.side_effect = sc
+                    with patch.object(rig, "report"), patch.object(section1391.time, "sleep"):
+                        result = section1391.switch_workload(rig, fast)
+                    self.assertEqual(result["source_history"], {str(v): rows for v, rows in history.items()})
+                    paced = self.gated()
+                    event = next(e for e in paced["events"] if e["event"] == label)
+                    event["result"] = result
+                    for mine, theirs in event["reads"]:
+                        for a, b in zip(mine, theirs):
+                            a["running"] = b["running"] = b["voice_synth"] = active
+                    for name, data in (("gated", paced), ("count-proof", self.proof()), ("unpaced", self.unpaced())):
+                        rig.save_json("1391", name, data, run={"commit": "aaaa", "date": "2026-12-03 10:00"})
+                    rejudge.rejudge(rig, only=["#1391"])
+                    row = rig.read_json("verdicts.json", {})["#1391"]
+                    self.assertEqual(row["verdict"], judge.PASSED if active else judge.NOT_YET, row["what"])
+                    saved = rig.read_json("1391/gated.json", {})["events"]
+                    self.assertEqual(next(e for e in saved if e["event"] == label)["result"]["start_voices"],
+                                     event["reads"][:1])
+
+    def test_switch_setup_and_settled_reads_require_all_seven_active_on_their_synths(self):
+        for label in judge.GATE_SWITCH_EVENTS:
+            for which in ("gated", "unpaced"):
+                for when, field in (("start", "missing"), ("start", "source"), ("start", "running"),
+                                    ("start", "voice_synth"), ("settled", "running")):
+                    with self.subTest(label=label, which=which, when=when, field=field):
+                        paced, opened = self.gated(), self.unpaced()
+                        row = next(e for e in (paced if which == "gated" else opened)["events"] if e["event"] == label)
+                        if field == "missing":
+                            del row["result"]["start_voices"]
+                        else:
+                            reads = row["result"]["start_voices"] if when == "start" else row["reads"]
+                            mine, theirs = self.voice_rows()
+                            reads[-1] = [mine, theirs]
+                            if field == "source":
+                                mine[-1]["source"] = theirs[-1]["source"] = 1
+                                theirs[-1]["voice_synth"] = 0
+                            elif field == "running":
+                                mine[-1]["running"] = theirs[-1]["running"] = theirs[-1]["voice_synth"] = 0
+                            else:
+                                theirs[-1]["voice_synth"] = 0
+                        verdict, what = judge.gate_1391(self.proof(), paced, opened)
+                        self.assertEqual(verdict, judge.NOT_YET, what)
+
+    def test_running_endpoints_do_not_qualify_a_stopped_or_unobserved_switch(self):
+        for name in judge.GATE_SWITCH_EVENTS:
+            for which in ("gated", "unpaced"):
+                for observed in ([1, .2, 2, 2, 0, 0], [1, .2, 2, 2, 1, 1], [1, .2, 2, 2]):
+                    with self.subTest(name=name, which=which, observed=observed):
+                        paced, opened = self.gated(), self.unpaced()
+                        row = next(e for e in (paced if which == "gated" else opened)["events"] if e["event"] == name)
+                        row["result"]["source_history"][7][1] = observed
+                        self.assertFalse(judge.gate_workload(row, applied=which == "gated"))
+                        verdict, why = judge.gate_1391(self.proof(), paced, opened)
+                        self.assertEqual(verdict, judge.NOT_YET, why)
+
+    def test_unpaced_switch_recovery_needs_the_running_voices_at_the_deadline(self):
+        for label in judge.GATE_SWITCH_EVENTS:
+            opened = self.unpaced()
+            event = next(e for e in opened["events"] if e["event"] == label)
+            mine, theirs = self.voice_rows()
+            mine[-1]["running"] = theirs[-1]["running"] = theirs[-1]["voice_synth"] = 0
+            event["reads_3s"][1] = [mine, theirs]
+            verdict, why = judge.gate_1391(self.proof(), self.gated(), opened)
+            self.assertEqual(verdict, judge.NOT_YET, why)
+
+    def test_unqualified_switch_keeps_independent_losses_and_repair_failures(self):
+        for label in judge.GATE_SWITCH_EVENTS:
+            paced = self.gated(**{label: {"lost": 2}})
+            row = next(e for e in paced["events"] if e["event"] == label)
+            del row["result"]["start_voices"]
+            verdict, what = judge.gate_1391(self.proof(), paced, self.unpaced())
+            self.assertEqual(verdict, judge.FAILED, what)
+            self.assertIn("2 commands lost", what)
+            opened = self.unpaced()
+            row = next(e for e in opened["events"] if e["event"] == label)
+            del row["result"]["start_voices"]
+            row["reads_3s"][1] = self.raw_voices([{"voice": 7, "field": "running", "engine": 0}], 1)[0]
+            verdict, what = judge.gate_1391(self.proof(), self.gated(), opened)
+            self.assertEqual(verdict, judge.FAILED, what)
+            self.assertIn("voice 7", what)
+            self.assertIn("900 commands lost", what)
 
     def test_targeted_event_keeps_a_proven_loss_with_other_workloads_missing(self):
         paced = self.gated(**{"set load (cuts)": {"lost": 2}})

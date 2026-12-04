@@ -286,9 +286,10 @@ def switch_workload(rig, fast, repair_read=False):
     time.sleep(3 if fast else 2)
     dispatch_times = []
     try:
-        reply = rig.device.sc(section7.SOURCE_WATCH, wait=3, until="rig-source-watch-on")
+        reply = rig.device.sc(section7.source_watch(include_nodes=True), wait=3, until="rig-source-watch-on")
         if "rig-source-watch-on" not in reply.splitlines():
             return {"watch_armed": False}
+        start_voices = read_voices(rig, reads=1)
         if fast and repair_read:
             completed = timed_fast_switches(rig, dispatch_times)
         elif fast:
@@ -298,8 +299,8 @@ def switch_workload(rig, fast, repair_read=False):
             completed = at_once_changes(rig, dispatch_times)
         time.sleep(.1)  # allow the 50 ms observer to see the final synth source
         reply = rig.device.sc(section7.SOURCE_READ, wait=3, until="rig-source-history-end")
-        history = section7.source_changes(reply) if "rig-source-history-end" in reply.splitlines() else {}
-        result = dict(watch_armed=True, completed=completed, source_history=history)
+        history = section7.source_changes(reply, include_nodes=True) if "rig-source-history-end" in reply.splitlines() else {}
+        result = dict(watch_armed=True, start_voices=start_voices, completed=completed, source_history=history)
         if dispatch_times:
             result["last_dispatch_after"] = dispatch_times[-1]
         return result
