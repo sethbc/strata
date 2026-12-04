@@ -8896,6 +8896,78 @@ class Section16(unittest.TestCase):
                         if failed_arm != "normal":
                             self.assertIn("new sound was heard", verdict["what"])
 
+    def test_public_interrupted_live_triplets_keep_only_this_attempts_finished_arms(self):
+        from unittest.mock import Mock, patch
+        import rejudge
+        import rig as rigmod
+
+        for item, name, collect in (("16.1", "reverb-hold", section16.reverb_hold),
+                                    ("16.2", "reverb-moves", section16.reverb_moves)):
+            with tempfile.TemporaryDirectory() as folder:
+                rig = rigmod.Rig("offline", folder, results_path=os.path.join(folder, "R.md"))
+                prior_captures = set()
+                # Retry the same case, interrupting progressively earlier each time.
+                for stop in ("after", "delayed", "unchanged", "between", "normal"):
+                    with self.subTest(item=item, stop=stop):
+                        finished = []
+                        interrupt = KeyboardInterrupt(stop)
+
+                        def acquire(_, trial, kind, shimmer):
+                            if kind == stop:
+                                raise interrupt
+                            result = []
+                            for side in (0, 1):
+                                live = self.live(shimmer, side)
+                                controls = live.pop("controls")
+                                reading = live if kind == "normal" else controls[kind]
+                                if item == "16.1" and kind == "normal" and not side:
+                                    reading["clicks"] = 1  # deliberately counted fault
+                                result.append(dict(reading, trial=trial, recording=trial + "-" + stop))
+                            finished.append(kind)
+                            return result
+
+                        def sleep(seconds):
+                            if ((stop == "between" and finished == ["normal"]) or
+                                    (stop == "after" and finished == ["normal", "unchanged", "delayed"])):
+                                raise interrupt
+
+                        restore = Mock(side_effect=norns.RigError("restore unanswered"))
+                        with patch.object(rig, "listen"), patch.object(rig, "quiet", return_value=([], [])) as quiet, \
+                                patch("reverb_twins.capture", side_effect=interrupt), patch.object(section16.time, "sleep", sleep), patch.multiple(
+                                    section16, begin=Mock(return_value={}), end=restore, sets=Mock(),
+                                    unfrozen_tail=Mock(return_value=[{}, {}]), frozen_hold=Mock(return_value=[{}, {}]),
+                                    small_reference_state=Mock(return_value={}), held_shown=Mock(return_value={}),
+                                    frozen_events=Mock(return_value={"clock": {}, "channels": [{}, {}]}),
+                                    released_live=acquire), self.assertRaises(KeyboardInterrupt) as raised:
+                            collect(rig)
+                        self.assertIs(raised.exception, interrupt)
+                        restore.assert_called_once()
+                        quiet.assert_called_once()
+                        saved = rig.read_json("16/" + name + ".json", {})
+                        self.assertIn("restore: restore unanswered", saved["acquisition_errors"])
+                        capture = saved["live_captures"]["0" if item == "16.1" else "new_sound"]
+                        self.assertNotIn(capture, prior_captures)
+                        prior_captures.add(capture)
+                        for side, row in enumerate((saved, saved["right_channel"])):
+                            normal = (row["shimmers"]["0"].get("live", {}) if item == "16.1"
+                                      else row.get("new_sound", {}).get("take", {}))
+                            if not finished:
+                                self.assertFalse(normal)
+                                continue
+                            self.assertEqual(set(normal.get("controls", {})), set(finished[1:]))
+                            for kind in finished:
+                                arm = normal if kind == "normal" else normal["controls"][kind]
+                                self.assertEqual((arm["kind"], arm["capture"], arm["channel"]), (kind, capture, side))
+                                self.assertEqual(arm["recording"], arm["trial"] + "-" + stop)
+                        expected = judge.FAILED if finished and item == "16.1" else judge.NOT_YET
+                        for replay in (False, True):
+                            if replay:
+                                rejudge.rejudge(rig, only=[item])
+                            verdict = rig.read_json("verdicts.json", {})[item]
+                            self.assertEqual(verdict["verdict"], expected, verdict)
+                            if expected == judge.FAILED:
+                                self.assertIn("live take has 1 click", verdict["what"])
+
     def test_partial_stereo_controls_preserve_the_other_return_and_measured_leakage(self):
         from unittest.mock import patch
         actual = [self.live(), self.live()]
@@ -9281,7 +9353,9 @@ class Section16(unittest.TestCase):
                         patch.object(section16.time, "sleep"), patch.multiple(
                             section16, begin=Mock(return_value={}), end=Mock(), sets=Mock(),
                             unfrozen_tail=Mock(return_value=refs), frozen_hold=Mock(side_effect=[[trial, trial], held]),
-                            live_with_controls=lambda rig, name, shimmer, capture: [self.live(shimmer, i, capture) for i in (0, 1)],
+                            released_live=lambda rig, name, kind, shimmer: [
+                                self.live(shimmer, i) if kind == "normal" else self.live(shimmer, i)["controls"][kind]
+                                for i in (0, 1)],
                             click_proof=Mock(return_value=[proof, proof])):
                     section16.reverb_hold(capture)
                 saved = capture.read_json("16/reverb-hold.json", {})
@@ -9492,8 +9566,9 @@ class Section16(unittest.TestCase):
                         section16, begin=Mock(return_value={}), end=Mock(), sets=Mock(), unfrozen_tail=tails,
                         read_stage=lambda _, key, value: value,
                         held_shown=Mock(return_value=self.moves()["held"]), frozen_events=stage_capture,
-                        live_with_controls=lambda _, name, shimmer, capture: [
-                            self.live(shimmer, 0, capture), dict(self.live(shimmer, 1, capture), grid=dict(self.live()["grid"], back_s=[4.5, 5]))]):
+                        released_live=lambda _, name, kind, shimmer: [
+                            self.live(shimmer, 0), dict(self.live(shimmer, 1), grid=dict(self.live()["grid"], back_s=[4.5, 5]))
+                        ] if kind == "normal" else [self.live(shimmer, i)["controls"][kind] for i in (0, 1)]):
                 section16.reverb_moves(capture)
             saved = capture.read_json("16/reverb-moves.json", {})
             for i, channel in enumerate((saved, saved["right_channel"])):
