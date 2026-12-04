@@ -5945,6 +5945,80 @@ h.remove_tree(h.data_root)
 
 
 class LateStarts(unittest.TestCase):
+    def test_1752_readable_console_fault_survives_the_other_listeners_stop_error(self):
+        from unittest.mock import Mock, patch
+        import rejudge
+        import rig as rigmod
+
+        capture = self.primed_run()
+        rows = {(trial["mode"], trial["kind"]): trial for trial in capture["trials"]}
+        crash = "Segmentation fault in controlled observation"
+        notice = "strata: loaded late reader controls"
+        for message, error, missing, expected in (
+                (notice, None, False, judge.PASSED),
+                (crash, None, False, judge.FAILED),
+                (notice, TimeoutError("stop timed out"), False, judge.NOT_YET),
+                (crash, TimeoutError("stop timed out"), False, judge.FAILED),
+                (notice, KeyboardInterrupt("stop interrupted"), True, judge.NOT_YET),
+                (crash, KeyboardInterrupt("stop interrupted"), True, judge.FAILED)):
+            with self.subTest(message=message, error=error, missing=missing), tempfile.TemporaryDirectory() as folder:
+                rig = rigmod.Rig("offline", folder, results_path=os.path.join(folder, "RESULTS.md"))
+                listeners = []
+
+                def listen(section):
+                    rig.console_start = time.time() - 1
+                    for name, port in (("matron", norns.LUA_PORT), ("sclang", norns.SC_PORT)):
+                        path = rig.evidence_path(section, name + ".txt")
+                        listener = Mock(port=port, path=path)
+                        listeners.append(listener)
+                        if missing and name == "sclang":
+                            listener.stop.side_effect = [error, TimeoutError("retry timed out")]
+                            continue
+                        with open(path, "w") as log:
+                            log.write(f"{rig.console_start - 1:.9f} rig-console: listening to offline:{port}\n")
+                            if name == "matron":
+                                log.write(f"{rig.console_start + .1:.9f} {message}\n")
+
+                        def stop(current=listener):
+                            if error and current.port == norns.SC_PORT and current.stop.call_count == 1:
+                                raise error
+                            with open(current.path, "a") as log:
+                                log.write(f"{time.time():.9f} rig-console: drained\n"
+                                          f"{time.time():.9f} rig-console: stopped\n")
+                        listener.stop.side_effect = stop
+                    rig.listeners = listeners.copy()
+
+                end, controls = Mock(), Mock()
+                with patch.multiple(rig.device, lua_value=lambda e: "8" if "late_reader_slot" in e else "true",
+                                    send=Mock(), ssh=Mock()), patch.multiple(section4, begin=Mock(return_value={}),
+                                    end=end, voice_plain=Mock()), patch.multiple(late, probe_signal=Mock(),
+                                    saved_params=lambda *_: {}, apply_probe_controls=controls,
+                                    load_trial=lambda r, mode, kind, *_: rows[mode, kind]), \
+                        patch.multiple(rig, listen=listen, this_run=lambda: capture["run"]):
+                    if error:
+                        with self.assertRaises(type(error)) as caught:
+                            late.late_load_start(rig)
+                        self.assertIs(caught.exception, error)
+                    else:
+                        self.assertEqual(late.late_load_start(rig), 0)
+                end.assert_called_once()
+                self.assertEqual(controls.call_count, 2)
+                self.assertEqual([listener.stop.call_count for listener in listeners], [1, 2 if error else 1])
+                self.assertEqual(rig.listeners, listeners[1:] if missing else [])
+                out = rig.read_json("late/late-load-start.json", {})
+                self.assertCountEqual(out["trials"], capture["trials"])
+                self.assertEqual(out.get("faults"), [["matron.txt", "crash", crash]] if message == crash else [])
+                self.assertEqual("console_error" in out, bool(error))
+                window, = out["console_coverage"]
+                self.assertEqual(window["matron"], "observed")
+                if missing:
+                    self.assertIn("unreadable", window["sclang"])
+                else:
+                    self.assertEqual(window["sclang"], "observed")
+                self.assertEqual(rig.read_json("verdicts.json", {})["#1379"]["verdict"], expected)
+                rejudge.rejudge(rig, ["#1379"])
+                self.assertEqual(rig.read_json("verdicts.json", {})["#1379"]["verdict"], expected)
+
     def test_1731_both_listener_stop_errors_survive_in_the_late_reader_evidence(self):
         from unittest.mock import Mock, patch
         import rejudge
@@ -6010,7 +6084,7 @@ class LateStarts(unittest.TestCase):
                     with self.subTest(action=action, restore=restore, console=console), tempfile.TemporaryDirectory() as folder:
                         rig = rigmod.Rig("unconnected", folder, results_path=os.path.join(folder, "RESULTS.md"))
                         failures = {"action": action, "console": console}
-                        def quiet(out):
+                        def quiet(out, *, preserve_faults):
                             out["console_coverage"] = capture["console_coverage"]
                             if failures["console"]:
                                 raise failures["console"]
