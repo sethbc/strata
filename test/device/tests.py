@@ -9329,6 +9329,108 @@ class Honesty(unittest.TestCase):
                 self.assertEqual((row["verdict"], row.get("engine_broken")), (judge.FAILED, list(r.engine_broken)))
                 self.assertNotIn("counts", row)
 
+    def test_pre_id_grouped_graph_follows_unique_selected_inputs(self):
+        from rig import Rig
+        import rejudge
+
+        a = {"commit": "aaa", "date": "2026-12-01 10:00"}
+        b = {"commit": "bbb", "date": "2026-12-02 12:00"}
+        samples = [{"t": 1, "xruns": 0}, {"t": 2, "xruns": 0}]
+        for item in ("17.4", "6.1"):
+            with self.subTest(item=item), tempfile.TemporaryDirectory() as folder:
+                r = Rig("offline.invalid", folder)
+                if item == "17.4":
+                    r.save_json("17", "each-set-pi4", Judges().each_set_out(), run=a)
+                    paths = ["17/each-set-pi4.json"]
+                else:
+                    r.save_json("6", "soak", Judges().soak_summary(), run=a)
+                    r.save_json("6", "soak-samples", samples, run=a)
+                    paths = ["6/soak.json", "6/soak-samples.json"]
+                ledger = r.read_json("runs.json", {})
+                for run in ledger.values():
+                    del run["file_id"]
+                r.write_json_atomic("runs.json", ledger)
+                r.engine_broken = ("old failure", "probe.txt")
+                r.counting = lambda: {"lua_sent": 5, "sclang_received": 5}
+                r.verdict(item, judge.PASSED, "original", evidence=", ".join(paths))
+                if item == "17.4":
+                    r.save_json("17", "each-set-cm3-proxy", Judges().cm3_out(), run=b)
+                else:
+                    r.save_json("6", "soak-samples", samples, run=b)
+                for _ in range(2):
+                    rejudge.rejudge(r, only=[item])
+                    row = r.read_json("verdicts.json", {})[item]
+                    self.assertEqual((row["verdict"], row.get("engine_broken")), (judge.FAILED, list(r.engine_broken)))
+                    self.assertEqual(row.get("counts"), None if item == "17.4" else r.counting())
+                if item == "17.4":
+                    r.save_json("17", "each-set-pi4", Judges().each_set_out(), run=a)
+                else:
+                    r.save_json("6", "soak", Judges().soak_summary(), run=b)
+                rejudge.rejudge(r, only=[item])
+                row = r.read_json("verdicts.json", {})[item]
+                self.assertNotIn("engine_broken", row)
+                self.assertIn(row["verdict"], (judge.PROXY, judge.PASSED))
+
+    def test_factory_each_tiers_failed_probe_survives_replacement_of_its_partner(self):
+        from rig import Rig
+        import rejudge
+
+        for healthy in ("pi4", "cm3-proxy"):
+            with self.subTest(healthy=healthy), tempfile.TemporaryDirectory() as folder:
+                r = Rig("offline.invalid", folder)
+                captures = {"pi4": Judges().each_set_out(), "cm3-proxy": Judges().cm3_out()}
+                r.counting = lambda: {"lua_sent": 5, "sclang_received": 5}
+                for tier, data in captures.items():
+                    r.engine_broken = ("missing stage", tier + "-probe.txt")
+                    r.save_json("17", "each-set-" + tier, data)
+                    section17.judge_each_set(r)
+                r.engine_broken = None
+                r.save_json("17", "each-set-" + healthy, captures[healthy])
+                for _ in range(2):
+                    rejudge.rejudge(r, only=["17.4"])
+                    row = r.read_json("verdicts.json", {})["17.4"]
+                    other = next(tier for tier in captures if tier != healthy)
+                    self.assertEqual((row["verdict"], row.get("engine_broken")),
+                                     (judge.FAILED, ["missing stage", other + "-probe.txt"]))
+
+    def test_ambiguous_pre_id_factory_versions_do_not_supply_a_probe(self):
+        import rejudge
+        from rig import Rig
+
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            a = {"commit": "aaa", "date": "2026-12-01 10:00"}
+            r.save_json("17", "each-set-pi4", Judges().each_set_out(), run=a)
+            r.engine_broken = ("old failure", "probe.txt")
+            r.write_json_atomic("runs.json", {"17/each-set-pi4.json": a})
+            r.verdict("17.4", judge.PASSED, "original", evidence="17/each-set-pi4.json")
+            r.save_json("17", "each-set-pi4", Judges().each_set_out(), run=a)
+            r.save_json("17", "each-set-cm3-proxy", Judges().cm3_out(), run=a)
+            rejudge.rejudge(r, only=["17.4"])
+            row = r.read_json("verdicts.json", {})["17.4"]
+            self.assertEqual(row["verdict"], judge.PROXY)
+            self.assertNotIn("engine_broken", row)
+
+    def test_old_solo_factory_probe_outlasts_a_new_partners_separate_failure(self):
+        import rejudge
+        from rig import Rig
+
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            a = {"commit": "aaa", "date": "2026-12-01 10:00"}
+            r.save_json("17", "each-set-pi4", Judges().each_set_out(), run=a)
+            r.write_json_atomic("runs.json", {"17/each-set-pi4.json": a})
+            r.engine_broken = ("Pi failed", "pi.txt")
+            r.verdict("17.4", judge.PASSED, "original", evidence="17/each-set-pi4.json")
+            r.engine_broken = ("CM3 failed", "cm3.txt")
+            r.counting = lambda: {"lua_sent": 9, "sclang_received": 9}
+            r.save_json("17", "each-set-cm3-proxy", Judges().cm3_out(), run=dict(a, engine_broken=r.engine_broken))
+            section17.judge_each_set(r)
+            r.save_json("17", "each-set-cm3-proxy", Judges().cm3_out(), run=dict(a, engine_broken=None))
+            rejudge.rejudge(r, only=["17.4"])
+            row = r.read_json("verdicts.json", {})["17.4"]
+            self.assertEqual((row["verdict"], row.get("engine_broken")), (judge.FAILED, ["Pi failed", "pi.txt"]))
+
     def test_ambiguous_historical_captures_leave_the_old_verdict_in_place(self):
         import rejudge
         import rig as rigmod
