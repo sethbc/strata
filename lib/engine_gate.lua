@@ -414,11 +414,14 @@ return function(S)
   -- it is on the wire ahead of it)
   local function send_check()
     check.number = check.number % GATE.check_numbers + 1
-    local loads = {}
-    for slot = 1, NUM_BUFFERS do loads[slot] = S.buffers[slot].loads_sent % GATE.count_modulus end
+    local loads, takes = {}, {}
+    for slot = 1, NUM_BUFFERS do
+      loads[slot] = S.buffers[slot].loads_sent % GATE.count_modulus
+      takes[slot] = S.lib.record.state(slot)
+    end
     local retries = check.outstanding and check.outstanding.retries + 1 or 0
     check.outstanding = {number = check.number, sent_at = util.time(), total = check.total,
-      span_end = #buffer_span, one_shot_end = #one_shot_span, retries = retries, loads = loads}
+      span_end = #buffer_span, one_shot_end = #one_shot_span, retries = retries, loads = loads, takes = takes}
     check.due = nil
     -- number, ack, ack mask with Lua's running voices above it (#1420: a
     -- voice the engine runs otherwise differs), the counts by bucket (the
@@ -515,7 +518,7 @@ return function(S)
   -- again (each a no-op where it arrived: the slot already empty, no
   -- recording to stop); a load's own slot bit says whether it arrived
   -- (M.answered). analyzeBuffer's owner sends it again past its timeout
-  local function report_buffers(span_end)
+  local function report_buffers(span_end, takes)
     local names, ended = {}, {}
     for index = 1, span_end do
       local command = buffer_span[index]
@@ -525,7 +528,7 @@ return function(S)
         S.lib.buffers.save_lost(slot, command.args[5])
       elseif slot and command.name == "recordBuffer" and not ended[slot] then
         ended[slot] = true
-        S.lib.record.recording_lost(slot)
+        if takes[slot] and takes[slot] == S.lib.record.state(slot) then S.lib.record.recording_lost(slot) end
       elseif slot and latest_buffer_command(slot) == command and command.name == "clearBuffer" then
         engine.clearBuffer(slot - 1)
       elseif slot and latest_buffer_command(slot) == command and command.name == "stopRecord" then
@@ -573,7 +576,7 @@ return function(S)
         end
         ack = ack + 2 ^ (bucket - 1)
       elseif bucket == BUFFER_BUCKET then
-        report_buffers(outstanding.span_end)
+        report_buffers(outstanding.span_end, outstanding.takes)
         ack = ack + 2 ^ (bucket - 1)
       elseif done >= GATE.repairs_per_check then
         left = true

@@ -1449,6 +1449,40 @@ local function fill_gate(context, S)
   assert_true(S.lib.engine_gate.waiting() > 0, "the next submission must queue")
 end
 
+for _, queued in ipairs({false, true}) do
+  test("a late buffer mismatch leaves a newer " .. (queued and "queued" or "delivered") .. " take and its timer alone (#1558)", function()
+    local context, S = gate_state(true)
+    context.clock.run_for(2)
+    h.show_page("BUFFER")
+    enc(2, 4) -- select slot 5
+    context.engine_answers_checks = false
+    h.tap(3)
+    record_buffer(6) -- a covered unreported take in another slot
+    context.lose_engine_call("analyzeBuffer")
+    engine.analyzeBuffer(0)
+    local reply = withheld_buffer_answer(context, S, queued)
+    if queued then fill_gate(context, S) end
+    clear_buffer(5)
+    h.tap(3) -- a new take in the same slot, after the check (or its retry)
+    assert_equal(S.buffers[5].records_sent, 2, "K3 started a second take")
+    local timer = S.buffer_record_clocks[5]
+    assert_true(timer ~= nil, "take 2 has a timer")
+    context.engine_answers_checks = true
+    context.polls.fire("commandCheck", reply)
+    assert_true(S.buffers[5].recording, "take 2 still records")
+    assert_equal(S.buffer_record_clocks[5], timer, "the same timer still runs")
+    assert_true(not S.buffers[6].recording, "the unreported take covered in slot 6 settled as lost")
+    context.polls.fire("recordState", ((1 * 4 + 1) * S.constants.NUM_BUFFERS) + 5)
+    assert_true(S.buffers[6].recording, "that take's late start still revives it")
+    h.tap(3)
+    context.clock.run_for(0.2)
+    local stops = named(context, "stopRecord")
+    assert_equal(#stops, 1, "the next K3 stopped take 2")
+    assert_equal(stops[1][1], 4, "the stop reached slot 5")
+    assert_equal(S.buffers[5].records_sent, 2, "there was no third recording")
+  end)
+end
+
 for _, older in ipairs({"clearBuffer", "stopRecord"}) do
   for _, newer in ipairs({"loadBuffer", "clearBuffer", "recordBuffer"}) do
     test("a late " .. older .. " repair preserves the queued " .. newer .. " on its slot (#1557)", function()
