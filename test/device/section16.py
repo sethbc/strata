@@ -1194,11 +1194,12 @@ def live_tree(rig):
         Crone.server.sendMsg('/g_queryTree',root,0);
     }.value)""" % token
     reply = rig.device.sc(code, wait=5, until=token)
-    for line in reply.splitlines():
+    # A closed REPL can leave the last synth name half received.
+    for line in reply.split("\n")[:-1]:
         if line.startswith(token):
             root, _, raw = line[len(token):].partition(" ")
             if root.isdigit():
-                return {"root":int(root), "reply":raw}
+                return {"root":int(root), "reply":raw.rstrip("\r")}
     return {}
 
 

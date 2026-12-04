@@ -161,16 +161,51 @@ def clip_summary(path):
             "db": quietest, "seconds": len(channel)/rate}
 
 
+def wait_startup(rig):
+    # The startup clock clears itself when it makes its last voice decision.
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        value = rig.device.lua_value("STARTUP.clock==nil", wait=3)
+        if value == "true":
+            return
+        if value != "false":
+            raise norns.RigError("unreadable Strata startup clock")
+        time.sleep(0.1)
+    raise norns.RigError("Strata startup did not finish before preset preparation")
+
+
+def quiet_for_preset(rig):
+    wait_startup(rig)
+    late.quiet_strata(rig)
+    registry = rig.device.sc_value('Crone.engine.voiceTypeDefs.join(" ") ++ " END"',
+                                mark="preset-defs-" + uuid.uuid4().hex + ": ").split()
+    names = registry[:-1]
+    if registry[-1:] != ["END"] or "strataWave" not in names or not all(re.fullmatch(r"strata\w+", name) for name in names):
+        raise norns.RigError("unreadable Strata voice definitions")
+    sources = set(names) | {"strataGrainRing", "strataGrainBuf"}
+    began = time.monotonic()
+    while time.monotonic() - began < 25:  # the previous voices keep their own release times
+        if rig.device.lua_value("rig.state().lib.engine_gate.waiting()", wait=3) == "0":
+            tree = section16.live_tree(rig)
+            counts = section16.scoped_tree(tree.get("root"), tree.get("reply"))
+            if not counts or counts.get("strataVoiceMix") != 7:
+                raise norns.RigError("missing complete seven-stage Strata server tree")
+            if not sources.intersection(counts):
+                return {"root": tree["root"], "seconds": time.monotonic() - began, "synths": counts}
+        time.sleep(0.2)
+    raise norns.RigError("Strata voice or grain output did not drain before preset preparation")
+
+
 def measure(rig, out, folder):
     name, slot = out["preset"], out["slot"]
     action = lambda line: section16.lua_action(rig, line)
-    late.quiet_strata(rig)
+    out["quiet_before_save"] = quiet_for_preset(rig)
     action('rig.preset_probe.prepare(440,false); rig.state().preset_trial=' + json.dumps(name) + ';')
     out.update(read(rig, 'rig.preset_probe.save(%d,"%s")' % (slot, name)))
     rig.load_script()
     install(rig)
     out["fresh"] = rig.device.lua_value("rig.state().preset_trial==nil") == "true"
-    late.quiet_strata(rig)
+    out["quiet_after_reload"] = quiet_for_preset(rig)
     action("rig.preset_probe.prepare(220,true);")
     out["listed"] = read(rig, "rig.preset_probe.list(%d)" % slot)
     out["before"] = read(rig, "rig.preset_probe.snapshot()")
@@ -217,6 +252,7 @@ def restore(rig, out, kept, state, original, library, ui):
         if state is not None:
             rig.load_script()
             install(rig)
+            wait_startup(rig)
             section16.restore_case_state(rig, state)
             section16.lua_action(rig, "local S=rig.state(); S.selected_voice=%d; "
                                  "S.lib.pages_voice.place_cursor(%d); S.main_field=%d; S.cursors.scene=%d; "
@@ -264,6 +300,7 @@ def voice_preset(rig):
     kept = state = None
     try:
         install(rig)
+        wait_startup(rig)
         library = read(rig, "rig.preset_probe.library()")
         if not isinstance(library, list) or len(library) != 64 or False not in library:
             raise norns.RigError("no confirmed empty voice preset slot")
