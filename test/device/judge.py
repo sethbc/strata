@@ -3979,6 +3979,12 @@ def fdn_channel(record, channel):
         return channels[channel]
 
 
+def fdn_score_text(db):
+    if db != RINGING_DB and round(db, 1) == RINGING_DB:
+        return "%s%g" % ("<" if db < RINGING_DB else ">", RINGING_DB)
+    return "%.1f" % db
+
+
 def filter_sends(out):
     """4.4: white noise through each filter type (per-Hz levels below,
     around and above the cutoff; off flat, the proof); each voice tried's
@@ -4057,24 +4063,34 @@ def filter_sends(out):
         proof = fdn.get("proof_tail") if ringing_proof else None
         for channel, side in enumerate(("left", "right")):
             readings = [fdn_channel(tail, channel) for tail in tails]
-            observed = [reading["ringing_db"] for reading in readings if measurable_tail(reading)]
+            observed = [(reading["ringing_db"], reading.get("ringing_db_unrounded") is True)
+                        for reading in readings if measurable_tail(reading)]
             control = fdn_channel(proof, channel)
             if len(observed) < FDN_TRIALS or len(observed) != len(tails):
                 pending.append("the %s FDN return needs three full audible %.1f s tails with recording headroom" % (side, FDN_TAIL_S))
-            calibration = control["ringing_db"] if measurable_tail(control) else None
-            if calibration is None:
+            calibration, proof_unrounded = None, False
+            if measurable_tail(control):
+                calibration = control["ringing_db"]
+                proof_unrounded = control.get("ringing_db_unrounded") is True
+            else:
                 pending.append("the %s FDN return needs an audible ringing proof with recording headroom" % side)
                 if channel == 0 and ringing_proof:
                     calibration = fdn.get("proof_ringing_db")
             # Older summaries can still witness a failed left tail or a blind proof.
-            worst = max(observed, default=fdn.get("ringing_db") if channel == 0 and ringing_proof else None)
+            summary = fdn.get("ringing_db") if channel == 0 and ringing_proof else None
+            # At equal scores an unrounded crossing is conclusive.
+            worst, unrounded = max(observed, default=(summary, False))
             if worst is not None:
-                parts.append("the %s FDN tail: narrowest peak %.1f dB over its neighborhood" % (side, worst))
-                if worst >= RINGING_DB:
+                parts.append("the %s FDN tail: narrowest peak %s dB over its neighborhood" % (side, fdn_score_text(worst)))
+                if worst == RINGING_DB and not unrounded:
+                    pending.append("the %s FDN tail was rounded to %g dB" % (side, RINGING_DB))
+                elif worst >= RINGING_DB:
                     problems.append("the %s FDN tail rings" % side)
             if calibration is not None:
-                parts.append("its %s ringing proof: %.1f dB" % (side, calibration))
-                if calibration < RINGING_DB:
+                parts.append("its %s ringing proof: %s dB" % (side, fdn_score_text(calibration)))
+                if calibration == RINGING_DB and not proof_unrounded:
+                    pending.append("the %s FDN ringing proof was rounded to %g dB" % (side, RINGING_DB))
+                elif calibration < RINGING_DB:
                     problems.append("the measure is blind: the %s proof did not read as ringing" % side)
     elif fdn.get("tier") == "standard":
         parts.append("no FDN on standard")
