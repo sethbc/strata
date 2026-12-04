@@ -9193,6 +9193,142 @@ class Honesty(unittest.TestCase):
                 after = rig.read_json("verdicts.json", {})["8.11"]
                 self.assertEqual((after["verdict"], after.get("engine_broken")), (judge.FAILED, list(rig.engine_broken)))
 
+    def test_soak_replay_matches_the_graph_to_its_original_inputs(self):
+        import hashlib
+        import rejudge
+        from pathlib import Path
+        from rig import Rig
+
+        samples = [{"t": 1, "xruns": 0}, {"t": 2, "xruns": 0}]
+        run = {"commit": "same", "date": "2026-12-03 12:00"}
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            original = Path(r.save_json("6", "soak-samples", samples, run=run))
+            summary = dict(Judges().soak_summary(), samples_sha256=hashlib.sha256(original.read_bytes()).hexdigest())
+            r.save_json("6", "soak", summary, run=run)
+            r.engine_broken = ("missing voice 5", "6/probe.txt")
+            r.verdict("6.1", *judge.soak(summary), evidence="6/soak.json, 6/soak-samples.json")
+            r.save_json("6", "soak-samples", [{"t": 3, "xruns": 0}], run=run)
+            archive = next(original.parent.glob("soak-samples-*.json"))
+            replay = Rig("offline.invalid", folder)
+            for _ in range(2):
+                rejudge.rejudge(replay, only=["6.1"])
+                row = replay.read_json("verdicts.json", {})["6.1"]
+                self.assertEqual((row["verdict"], row.get("engine_broken")), (judge.FAILED, list(r.engine_broken)))
+                self.assertEqual(set(row["evidence_ids"]), {"6/soak.json", "6/" + archive.name})
+            archive.unlink()
+            rejudge.rejudge(replay, only=["6.1"])
+            row = replay.read_json("verdicts.json", {})["6.1"]
+            self.assertEqual(row["verdict"], judge.NOT_YET)
+            self.assertNotIn("engine_broken", row)
+            r.save_json("6", "soak", dict(summary, pids={"sclang": ["1", "2"]}), run=run)
+            rejudge.rejudge(replay, only=["6.1"])
+            row = replay.read_json("verdicts.json", {})["6.1"]
+            self.assertEqual(row["verdict"], judge.FAILED)
+            self.assertIn("sclang restarted", row["what"])
+            self.assertNotIn("engine_broken", row)
+
+    def test_historical_soak_replay_matches_its_summary_only_probe(self):
+        import rejudge
+        from rig import Rig
+
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            run = {"commit": "same", "date": "2026-12-03 12:00"}
+            r.save_json("6", "soak", Judges().soak_summary(), run=run)
+            r.save_json("6", "soak-samples", [{"t": 1, "xruns": 0}, {"t": 2, "xruns": 0}], run=run)
+            r.engine_broken = ("missing voice 5", "6/probe.txt")
+            evidence = "6/soak.json, 6/soak-samples.json, 6/soak-rejudged.json"
+            r.verdict("6.1", judge.PASSED, "previous replay", evidence=evidence, judged_from="6/soak.json")
+            replay = Rig("offline.invalid", folder)
+            rejudge.rejudge(replay, only=["6.1"])
+            row = replay.read_json("verdicts.json", {})["6.1"]
+            self.assertEqual((row["verdict"], row.get("engine_broken")), (judge.FAILED, list(r.engine_broken)))
+            r.save_json("6", "soak", Judges().soak_summary(), run=run)
+            rejudge.rejudge(replay, only=["6.1"])
+            row = replay.read_json("verdicts.json", {})["6.1"]
+            self.assertEqual(row["verdict"], judge.PASSED)
+            self.assertNotIn("engine_broken", row)
+
+    def test_factory_replay_keeps_observations_only_with_their_tier_pair(self):
+        import rejudge
+        from rig import Rig
+
+        items = ("17.4", "17.6", "17.7")
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            run = {"commit": "same", "date": "2026-12-03 12:00"}
+            r.save_json("17", "each-set-pi4", Judges().each_set_out(), run=run)
+            r.save_json("17", "each-set-cm3-proxy", Judges().cm3_out(), run=run)
+            r.engine_broken = ("missing voice 5", "17/probe.txt")
+            r.counting = lambda: {"sclang_received": 8, "lua_sent": 8}
+            section17.judge_each_set(r)
+            replay = Rig("offline.invalid", folder)
+            rejudge.rejudge(replay, only=items)
+            rows = replay.read_json("verdicts.json", {})
+            for item in items:
+                self.assertEqual((rows[item]["verdict"], rows[item].get("engine_broken"), rows[item].get("counts")),
+                                 (judge.FAILED, list(r.engine_broken), r.counting()))
+            r.save_json("17", "each-set-cm3-proxy", Judges().cm3_out(), run=run)
+            rejudge.rejudge(replay, only=items)
+            rows = replay.read_json("verdicts.json", {})
+            self.assertEqual([rows[item]["verdict"] for item in items], [judge.PROXY, judge.NOT_YET, judge.NOT_YET])
+            for item in items:
+                self.assertNotIn("engine_broken", rows[item])
+                self.assertNotIn("counts", rows[item])
+
+            section17.judge_each_set(r)
+            os.remove(os.path.join(folder, "17", "each-set-pi4.json"))
+            rejudge.rejudge(replay, only=items)
+            rows = replay.read_json("verdicts.json", {})
+            for item in items:
+                self.assertEqual(rows[item]["verdict"], judge.NOT_YET)
+                self.assertNotIn("engine_broken", rows[item])
+
+    def test_second_live_factory_tier_keeps_first_tiers_probe_and_uses_new_counts(self):
+        from rig import Rig
+
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            r.save_json("17", "each-set-pi4", Judges().each_set_out())
+            r.engine_broken = ("missing mix", "17/pi4-probe.txt")
+            r.counting = lambda: {"lua_sent": 5, "sclang_received": 5}
+            section17.judge_each_set(r)
+            first = r.read_json("verdicts.json", {})["17.4"]
+            r.save_json("17", "each-set-cm3-proxy", Judges().cm3_out())
+            r.engine_broken = None
+            r.counting = lambda: {"lua_sent": 12, "sclang_received": 12}
+            section17.judge_each_set(r)
+            row = r.read_json("verdicts.json", {})["17.4"]
+            self.assertEqual((row["verdict"], row.get("engine_broken"), row["counts"]),
+                             (judge.FAILED, first["engine_broken"], r.counting()))
+            self.assertEqual(row["probe_ids"], list(first["evidence_ids"].values()))
+            r.save_json("17", "each-set-pi4", Judges().each_set_out())
+            section17.judge_each_set(r)
+            row = r.read_json("verdicts.json", {})["17.4"]
+            self.assertEqual(row["verdict"], judge.PROXY)
+            self.assertNotIn("engine_broken", row)
+
+    def test_factory_probe_stays_on_an_identified_tier_when_its_partner_lacks_an_id(self):
+        import rejudge
+        from rig import Rig
+
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            r.save_json("17", "each-set-pi4", Judges().each_set_out())
+            r.engine_broken = ("missing mix", "17/pi4-probe.txt")
+            r.counting = lambda: {"lua_sent": 5, "sclang_received": 5}
+            section17.judge_each_set(r)
+            r.save_json("17", "each-set-cm3-proxy", Judges().cm3_out())
+            ledger = r.read_json("runs.json", {})
+            del ledger["17/each-set-cm3-proxy.json"]["file_id"]
+            r.write_json_atomic("runs.json", ledger)
+            for _ in range(2):
+                rejudge.rejudge(r, only=["17.4"])
+                row = r.read_json("verdicts.json", {})["17.4"]
+                self.assertEqual((row["verdict"], row.get("engine_broken")), (judge.FAILED, list(r.engine_broken)))
+                self.assertNotIn("counts", row)
+
     def test_ambiguous_historical_captures_leave_the_old_verdict_in_place(self):
         import rejudge
         import rig as rigmod

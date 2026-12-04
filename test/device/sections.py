@@ -362,8 +362,10 @@ def rejudge_soak(rig, section="6"):
         what += "; " + message
     rig.save_json(section, "soak-rejudged", {"xruns": summary.get("xruns"), "verdict": verdict, "what": what},
                   run=rig.run_of(soak_file, soak_file))
-    evidence.append(os.path.join(section, "soak-rejudged.json"))
-    rig.verdict("6.1", verdict, what, evidence=", ".join(evidence), judged_from=soak_file)
+    import rejudge
+    derived = os.path.join(section, "soak-rejudged.json")
+    kept = rejudge.grouped_observations(rig, "6.1", evidence, summary=soak_file, derived=derived)
+    rig.verdict("6.1", verdict, what, evidence=", ".join(evidence + [derived]), judged_from=evidence, kept=kept)
     return 0
 
 
