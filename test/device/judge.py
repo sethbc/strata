@@ -3977,15 +3977,20 @@ BYPASS_EFFECTS = ("delay", "reverb")  # each return measured alone (dry 0) befor
 BYPASS_BACK_DB = 6.0  # a lifted bypass brings its return back within this of its level before
 
 
+def finite_fdn_reading(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
 def measurable_tail(tail):
-    if not tail or any(tail.get(key) is None for key in ("seconds", "rms_db", "ringing_db")):
+    if not tail or not all(finite_fdn_reading(tail.get(key)) for key in ("seconds", "rms_db", "ringing_db")):
         return False
     if "capture_peak_db" in tail:  # earlier takes retained only the tail levels
         peak = tail["capture_peak_db"]
-        if type(peak) not in (float, int) or not math.isfinite(peak) or peak > FDN_CAPTURE_MAX_DB:
+        if not finite_fdn_reading(peak) or peak > FDN_CAPTURE_MAX_DB:
             return False
+    levels = tail.get("frame_db") or []
     return (tail["seconds"] >= FDN_TAIL_S and tail["rms_db"] >= wavmeasure.MEASURABLE_DB
-            and wavmeasure.tail_frames_audible(tail.get("frame_db") or []))
+            and all(finite_fdn_reading(level) for level in levels) and wavmeasure.tail_frames_audible(levels))
 
 
 def fdn_channel(record, channel):
@@ -4058,7 +4063,7 @@ def filter_sends(out):
     if fdn.get("tier") == "high" and not ringing_proof:
         pending.append("the FDN's tail (a ringing proof is missing or was a steady tone: the %.0f dB line has "
                        "never read a ringing tail)" % RINGING_DB)
-        if fdn.get("ringing_db") is not None:
+        if finite_fdn_reading(fdn.get("ringing_db")):
             parts.append("the FDN's tail: narrowest peak %.1f dB over its neighborhood" % fdn["ringing_db"])
     bypass = out.get("bypass") or {}
     clicks, control = bypass.get("clicks"), bypass.get("control_clicks")
@@ -4101,13 +4106,13 @@ def filter_sends(out):
             summary = fdn.get("ringing_db") if channel == 0 and ringing_proof else None
             # At equal scores an unrounded crossing is conclusive.
             worst, unrounded = max(observed, default=(summary, False))
-            if worst is not None:
+            if finite_fdn_reading(worst):
                 parts.append("the %s FDN tail: narrowest peak %s dB over its neighborhood" % (side, fdn_score_text(worst)))
                 if worst == RINGING_DB and not unrounded:
                     pending.append("the %s FDN tail was rounded to %g dB" % (side, RINGING_DB))
                 elif worst >= RINGING_DB:
                     problems.append("the %s FDN tail rings" % side)
-            if calibration is not None:
+            if finite_fdn_reading(calibration):
                 parts.append("its %s ringing proof: %s dB" % (side, fdn_score_text(calibration)))
                 if calibration == RINGING_DB and not proof_unrounded:
                     pending.append("the %s FDN ringing proof was rounded to %g dB" % (side, RINGING_DB))
