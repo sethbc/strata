@@ -232,6 +232,10 @@ def rests_on(rig, item, evidence):
     """Whether the item's verdict now (if any) rests on this evidence file:
     a verdict a step judged from something else (a refusal) is left alone."""
     entry = rig.read_json("verdicts.json", {}).get(item)
+    if item == "12.3" and evidence in ("12/transients-16.json", "12/transients-300.json"):
+        import section12
+        if section12.recoverable_pending(entry):
+            return True
     return entry is None or evidence in (entry.get("evidence") or "")
 
 
