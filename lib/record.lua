@@ -124,6 +124,8 @@ return function(S)
         buffer.seconds = seconds
         S.lib.scan.slot_length_changed(slot)  -- #1336
         S.lib.buffers.settle_kept_state(slot)
+        take.stop_estimated = true
+        settled_takes[slot] = take
       else
         settle_buffer_slot(slot)  -- (its end_take keeps the take, #1395)
       end
@@ -229,6 +231,7 @@ return function(S)
   -- plays, is not restored and can be saved. Loaded when its last known
   -- length is above 0
   local function end_playable(slot)
+    local take = takes[slot]
     local buffer = S.buffers[slot]
     M.cancel_timer(slot)
     takes[slot] = nil
@@ -245,7 +248,10 @@ return function(S)
     -- recorded over (a synced one's tempo the clock's at its start);
     -- bound only when it holds audio, since the binding names the audio
     -- that plays (#975: a dub of an empty slot that ends from 0 s)
-    S.lib.samples.take_from_file(slot, M.synced_tempo(slot))
+    if not take.settings_adopted then
+      S.lib.samples.take_from_file(slot, M.synced_tempo(slot))
+      take.settings_adopted = true
+    end
     if buffer.loaded then S.lib.samples.bind(slot) else S.lib.samples.unbind(slot) end
   end
 
@@ -258,7 +264,7 @@ return function(S)
     buffer.recording = false
     buffer.finishing = false
     buffer.confirm_since = nil
-    if take.kind == "take" then
+    if take.kind == "take" or take.stop_estimated then
       -- empty, unless the engine's next bufferState report (sent right
       -- after this one) shows audio: the take had not prepared the slot,
       -- and buffer_state_changed puts back what it replaced
@@ -294,9 +300,15 @@ return function(S)
     if M.clock_role(slot) == "fallback" then return end
     M.run_slot_clock(slot, "fallback", BUFFER_SETTLE.fallback_seconds, function()
       if takes[slot] ~= take or not S.buffers[slot].recording then return end
-      if take.phase == "armed" then S.buffers[slot].take_unsaved = true end
+      if take.phase == "armed" then
+        take.stop_estimated = true
+        if take.previous and take.previous.take_number then
+          take.previous_settings = S.lib.samples.snapshot(slot)
+        end
+        S.buffers[slot].take_unsaved = true
+      end
       end_playable(slot)
-      if take.phase == "recording" then settled_takes[slot] = take end
+      settled_takes[slot] = take
       S.lib.buffers.display_changed()
     end)
   end
@@ -305,11 +317,11 @@ return function(S)
   -- fallback or a lost-command verdict restored before the real crossing.
   local function adopt_recording_audio(slot, take, ended)
     local buffer = S.buffers[slot]
-    local recovered = take.lost or take.recovered_armed
+    local recovered = take.lost or take.recovered_armed or take.stop_estimated
     if recovered then
       -- what the verdict put back, or would put back at the next report,
       -- is no longer the slot's: the engine records into it
-      take.lost, take.recovered_armed = nil, nil
+      take.lost, take.recovered_armed, take.stop_estimated = nil, nil, nil
       buffer.kept_state = nil
       S.lib.buffers.recording_started(slot, take.kind == "playable")
       buffer.take_unsaved = take.write_failed == true
@@ -346,10 +358,17 @@ return function(S)
     -- (a take settled as lost left no take_number: only a load, a clear
     -- or a new recording, each of which forgets it, ends its following)
     if not take or take.ended or take.number ~= number or number ~= buffer.records_sent or buffer.recording
-      or (buffer.take_number ~= number and not take.lost) then return nil end
+      or (buffer.take_number ~= number and not take.lost and not take.stop_estimated) then return nil end
     -- A normal fallback/length already adopted the audio and its settings.
     -- The first genuine terminal retires it without binding it a second time.
-    if state_code == STATE_CANCELED or (state_code == STATE_ENDED and not take.lost) then
+    if state_code == STATE_CANCELED or (state_code == STATE_ENDED and not take.lost and not take.stop_estimated) then
+      if take.stop_estimated then
+        if take.kind == "playable" and take.previous and take.previous.take_number then
+          S.lib.samples.drop_own(slot)
+          S.lib.samples.restore_own(slot, take.previous_settings)
+        end
+        cancel_recording(slot, take)
+      end
       settled_takes[slot] = nil
       return nil
     end
@@ -431,7 +450,8 @@ return function(S)
       end
       -- what a replace take replaces, put back if it is canceled before the
       -- engine prepares its slot (taken before anything below changes it)
-      local previous = (not playable) and S.lib.buffers.state_before_take(slot) or nil
+      local armed = delay > 0 or threshold > 0
+      local previous = (not playable or armed) and S.lib.buffers.state_before_take(slot) or nil
       -- last, the wall clock modulo 1000 s at the send (a float32 keeps
       -- about 61 us there): the engine starts a synced take delay after it,
       -- however long the command waits for a busy sclang (#565)
@@ -442,7 +462,6 @@ return function(S)
       synced_tempos[slot] = params:get("record_sync") > 1
         and S.lib.samples.SAMPLES.seconds_per_minute / S.lib.params_setup.beat_seconds_now() or nil
       buffer.records_sent = number
-      local armed = delay > 0 or threshold > 0
       local pending_file = not buffer.load_reported_audio and (buffer.confirm_since ~= nil or buffer.checking_load ~= nil
         or buffer.settled_empty == "load" or buffer.settled_empty == "restore")
       takes[slot] = {number = buffer.records_sent, kind = playable and "playable" or "take",
@@ -653,7 +672,7 @@ return function(S)
         start_take_timer(slot, take.seconds)
       end
     elseif state_code == STATE_ENDED then
-      if take.lost or take.recovered_armed or (take.kind == "take" and take.phase == "armed") then
+      if take.lost or take.recovered_armed or take.stop_estimated or (take.kind == "take" and take.phase == "armed") then
         adopt_recording_audio(slot, take, true)
       end
       -- A kept terminal proves the take crossed. Only its length can still
