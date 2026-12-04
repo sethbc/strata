@@ -510,8 +510,16 @@
         }) {
             // a recording queued before it is canceled (the later command wins)
             ending[\queued] !? { arg queued; this.reportRecordState(index, queued[\number], 3) };
-            queued = (number: number, start: {
-                this.areaCall(\beginRecording, index, number, frames, level, feedback, source, threshold, loop, delay, startAt)
+            queued = (number: number, start: { arg replacingLive = false;
+                if ((queued[\stopPending] == true) and: { replacingLive.not }) {
+                    // The previous node had ended. Stop only cancels the
+                    // waiting replacement; there is no new audio to stop.
+                    this.reportRecordState(index, number, 3);
+                    this.bufferChanged(index);
+                } {
+                    this.areaCall(\beginRecording, index, number, frames, level, feedback, source, threshold, loop, delay, startAt);
+                    if (queued[\stopPending] == true) { this.areaCall(\stopRecordSlot, index) };
+                };
             });
             ending[\queued] = queued;
             if (recordSynths[index].notNil) {
@@ -520,7 +528,7 @@
                     // starts its queue only after publishing the kept take.
                     if ((recordSynths[index] === ending[\synth]) and: { ending[\queued] === queued }) {
                         ending[\queued] = nil;
-                        queued[\start].value;
+                        queued[\start].value(true);
                     };
                 });
             };
@@ -1017,9 +1025,16 @@
         // behind it (#966) is canceled: the take ends as it would have, and
         // the slot's length follows the cancel, as for one waiting (row 6)
         if (take.notNil and: { take[\queued].notNil }) {
-            this.reportRecordState(index, take[\queued][\number], 3);
-            take[\queued] = nil;
-            this.bufferChanged(index);
+            if (this.takeEnding(index)) {
+                this.reportRecordState(index, take[\queued][\number], 3);
+                take[\queued] = nil;
+                this.bufferChanged(index);
+            } {
+                // Apply the two incoming commands in their arrival order
+                // once the server distinguishes a live node from its lost
+                // end. A live predecessor must still be superseded (#1631).
+                take[\queued][\stopPending] = true;
+            };
             ^this
         };
         if (take.isNil or: { recordSynths[index].isNil }) { ^this };

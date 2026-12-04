@@ -386,6 +386,28 @@ test.("record: a prior rejected load cannot cancel a newer take with an equal nu
     });
 });
 
+test.("record: overdub and stop retain their order after an early or a late threshold crossing", {
+    var slot = 4;
+    [false, true].do({ arg late;
+        var before = nowReports.value, take, source, rows, first, next;
+        record.(slot, 0.6, 1, 0, 0, 0.1);
+        take = state[\takes][slot];
+        if (late) { 0.65.wait } { h.waitFor({ take[\sent] == true }) };
+        source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
+        h.waitFor({ take[\started] });
+        record.(slot, 0.2, 1, 1);
+        h.command(\stopRecord, slot);
+        h.waitFor({ state[\takes][slot].isNil }); h.awaitSync;
+        h.waitFor({ reportsFor.(slot, before).size >= 4 });
+        rows = reportsFor.(slot, before);
+        first = rows.select({ arg row; row[1] == take[\number] }).collect(_[2]);
+        next = rows.select({ arg row; row[1] == (take[\number] + 1) }).collect(_[2]);
+        check.(first == [0, 1, 3] and: { next == [3] } and: { engine.bufferFrames[slot] == 0 },
+            "record: overdub then stop, late crossing %, first %, next %, frames %".format(late, first, next, engine.bufferFrames[slot]));
+        source.free; reset.(slot);
+    });
+});
+
 test.("record: input records the input bus", {
     var marked = Synth(\strataCheckMarked, [\out, engine.inputBus], inputSynth, \addBefore);
     h.awaitSync;
