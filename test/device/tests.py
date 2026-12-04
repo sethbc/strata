@@ -8255,6 +8255,23 @@ class Honesty(unittest.TestCase):
                                    "reason": "", "proof": ""}]
         self.assertTrue(rule_log_problems(current, pinned_thresholds(), bare))
 
+    def test_text_only_probe_survives_all_count_formats(self):
+        import rejudge
+        import rig as rigmod
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline.invalid", folder)
+            rig.save_json("3", "pitch-44k", {"tone48": {"dominant_hz": 440}, "tone44": {"dominant_hz": 440}})
+            broken = "engine broken: missing mix (3/probe.txt); the step's own reading: PASSED: in tune"
+            for counts in (None, {"lua_sent": 10, "sclang_received": 9}, {"lua_sent": 10, "sclang_received": 10}):
+                with self.subTest(counts=counts):
+                    text, _ = judge.with_counts(broken, counts)
+                    rig.write_json_atomic("verdicts.json", {"3.2": {"verdict": "FAILED", "what": text,
+                                                                    "evidence": "3/pitch-44k.json"}})
+                    rejudge.rejudge(rig, only=["3.2"])
+                    row = rig.read_json("verdicts.json", {})["3.2"]
+                    self.assertEqual((row["verdict"], row.get("engine_broken"), row["counts"]),
+                                     ("FAILED", ["missing mix", "3/probe.txt"], counts))
+
     def test_rejudge_writes_the_verdicts_again_from_the_saved_evidence_with_no_device(self):
         import rig as rigmod
         import rejudge
