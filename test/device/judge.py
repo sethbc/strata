@@ -4129,9 +4129,11 @@ def gate_deadline(event):
 
 def gate_event_text(event):
     complete, wrong = gate_voice_evidence(event)
-    return "%s: %s of %s lost, %s repairs, %d voices differing%s" % (
+    rise = event.get("df20_rise")
+    return "%s: %s of %s lost, %s repairs, %d voices differing%s, DF20 %s" % (
         event["event"], counts_lost(event), event.get("lua_sent"), event.get("repairs"),
-        len({m["voice"] for m in wrong}), "" if complete else ", incomplete voices")
+        len({m["voice"] for m in wrong}), "" if complete else ", incomplete voices",
+        "+%s" % rise if rise is not None else "unread")
 
 
 def hook_losses(hooks, with_hooks):
