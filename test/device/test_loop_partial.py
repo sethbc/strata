@@ -103,6 +103,86 @@ class LoopPartial(unittest.TestCase):
         self.assertIn(self.previous, earlier)
         self.assertTrue(any(out.get("forward", {}).get("inside") == 0.0 for out in earlier))
 
+    def test_public_replay_replaces_prior_pass_with_measured_quarter_despite_unread_sibling(self):
+        record, _, error = self.recording(1200)
+        with self.assertRaises(OSError) as caught:
+            self.run_loop(record)
+        self.assertIs(caught.exception, error)
+        failed = self.r.read_json("4/loop-region.json", {})
+        self.assertEqual(failed["forward"]["tones"], {"1200": 33})
+        self.r.save_json("4", "loop-region", self.previous)
+        rejudge.rejudge(self.r, ["4.2"])
+        failed["reverse"] = {"onsets": None, "inside": None}
+        self.r.save_json("4", "loop-region", failed)
+        rejudge.rejudge(self.r, ["4.2"])
+        row = self.r.read_json("verdicts.json", {})["4.2"]
+        self.assertEqual(row["verdict"], judge.FAILED)
+        self.assertIn("0 % of 33", row["what"])
+
+    def test_malformed_quarters_short_and_escape_neither_pass_nor_hide_other_failures(self):
+        for invalid in (None, [], "unknown", True, False, -1, 2.5, float("inf"), float("nan")):
+            for name in ("forward", "reverse", "proof"):
+                with self.subTest(name=name, invalid=invalid):
+                    self.assertEqual(judge.loop_region(dict(self.previous, **{name: {"onsets": invalid, "inside": 0}}))[0],
+                                     judge.NOT_YET)
+            for arm in ("short", "escape"):
+                damaged = {"onsets": 60, "outside": invalid}
+                if arm == "short":
+                    damaged = dict(self.previous["short"], reverse=damaged)
+                data = dict(self.previous, **{arm: damaged})
+                with self.subTest(arm=arm, invalid=invalid):
+                    self.assertEqual(judge.loop_region(data)[0], judge.NOT_YET)
+                    self.assertEqual(judge.loop_region(dict(data, forward=self.escaped))[0], judge.FAILED)
+        for invalid in (True, "0", -0.1, 1.01, float("nan"), float("inf")):
+            self.assertEqual(judge.loop_region(dict(self.previous, reverse={"onsets": 60, "inside": invalid}))[0],
+                             judge.NOT_YET)
+        for damaged in ({"onsets": 50, "outside": 51}, {"outside": 30}, {"onsets": -1, "outside": 0}):
+            self.assertEqual(judge.loop_region(dict(self.previous, short=damaged))[0], judge.NOT_YET)
+        self.assertEqual(judge.loop_region(dict(self.previous, short={"onsets": 20, "outside": 2}))[0], judge.FAILED)
+        self.assertEqual(judge.loop_region(dict(self.previous, spill={"forward": {"600": None}, "reverse": []}))[0],
+                         judge.PASSED)
+
+    def test_exact_grain_counts_decide_a_rounded_quarter_or_blind_proof(self):
+        for count, tagged in ((56, 53), (999, 949), (20, 19)):
+            below = tagged / count < judge.LOOP_INSIDE
+            row = {"onsets": count, "inside": 0.95, "tones": {"600": tagged, "other": count - tagged}}
+            for name in ("forward", "reverse", "proof"):
+                with self.subTest(name=name, tagged=tagged, count=count):
+                    failed = below if name != "proof" else not below
+                    self.assertEqual(judge.loop_region(dict(self.previous, **{name: row}))[0],
+                                     judge.FAILED if failed else judge.PASSED)
+
+        summary = {"onsets": 56, "inside": 0.95}
+        self.assertEqual(judge.loop_region(dict(self.previous, forward=summary))[0], judge.PASSED)
+        self.assertEqual(judge.loop_region(dict(self.previous, proof=summary))[0], judge.FAILED)
+
+    def test_escape_series_and_legacy_totals(self):
+        for count in (3, 6):
+            rows = [self.escaped] * count
+            archive = {"takes": rows, "onsets": 60 * count, "outside": 60 * count, "over": 0.04}
+            self.assertEqual(judge.loop_region(dict(self.previous, escape=archive))[0], judge.PASSED)
+            current = dict(archive, expected_takes=count)
+            for malformed in (dict(current, takes=None), dict(current, takes=rows[:-1]),
+                              dict(current, takes=[None, *rows[1:]]), dict(current, expected_takes=False),
+                              dict(current, over="4%")):
+                self.assertEqual(judge.loop_region(dict(self.previous, escape=malformed))[0], judge.NOT_YET)
+                self.assertEqual(judge.loop_region(dict(self.previous, escape=malformed, reverse=self.escaped))[0],
+                                 judge.FAILED)
+            self.assertEqual(judge.loop_region(dict(self.previous, escape=dict(current, onsets=None)))[0], judge.PASSED)
+        # A producer may retain only the region-tone count and the measured fraction.
+        reduced = {"onsets": 60, "tones": {"600": 30}, "inside": 0.5}
+        self.assertEqual(judge.loop_region(dict(self.previous, escape={"takes": [reduced] * 3}))[0], judge.PASSED)
+        contradicted = dict(reduced, inside=1.0)
+        self.assertEqual(judge.loop_region(dict(self.previous, escape={"takes": [contradicted] * 3}))[0],
+                         judge.NOT_YET)
+        for wrong in (dict(self.inside, tones={"unread": 60}), dict(self.inside, tones={"1200": 60}),
+                      dict(self.inside, tones={"600": True, "other": 59})):
+            candidate = {"onsets": 360, "outside": 0, "expected_takes": 6, "takes": [wrong] * 6}
+            self.assertEqual(judge.loop_region(dict(self.previous, escape=candidate))[0], judge.NOT_YET)
+            self.assertEqual(judge.loop_region(dict(self.previous, reverse=wrong))[0], judge.NOT_YET)
+        blind = dict(takes=[self.inside] * 6, expected_takes=6)
+        self.assertEqual(judge.loop_region(dict(self.previous, escape=blind))[0], judge.FAILED)
+
     def test_first_transfer_interrupted_retains_source_cleanup_and_listener_errors(self):
         source = KeyboardInterrupt()
         restore = OSError("parameters still pending")
