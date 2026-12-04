@@ -1241,6 +1241,10 @@ def excess_load_xruns(pool):
     return bool(shams) and sum(pool["loads"]) * len(shams) > sum(shams) * len(pool["loads"])
 
 
+def load_proxy_1388(run, mode):
+    return mode == "600 MHz" and run.get("slot_seconds") in (16, "16") and run.get("tier") == "standard"
+
+
 def load_xruns_1388(runs):
     """#1388: no more xruns at the loads of a 16 s and a 60 s slot with
     voices playing than at the shams (every call of a load trial but the
@@ -1279,7 +1283,7 @@ def load_xruns_1388(runs):
             continue
         others = []
         for run in group:
-            if mode == "600 MHz" and run.get("slot_seconds") in (16, "16") and run.get("tier") == "standard":
+            if load_proxy_1388(run, mode):
                 proxy_runs.append(run)
             else:
                 others.append(run)

@@ -8347,6 +8347,28 @@ class Honesty(unittest.TestCase):
             self.assertNotIn("#1404", rejudge.rejudge(rig))
             self.assertEqual(rig.read_json("verdicts.json", {})["#1404"], before)
 
+    def test_raw_load_graph_fault_follows_only_qualified_cpu_conditions(self):
+        import rejudge
+        import rig as rigmod
+        case = Technique6()
+        for suspect, expected in ((case.load_gaps(16), {"#1388", "#1404"}),
+                                  (case.load_gaps(300), {"#1404"}),
+                                  (case.proxy(), {"#1388"}),
+                                  (dict(case.proxy(), tier="high"), set()),
+                                  (dict(case.proxy(), core_limits_khz=[300000] * 4), set())):
+            with self.subTest(suspect=suspect["slot_seconds"], expected=expected), tempfile.TemporaryDirectory() as folder:
+                rig = rigmod.Rig("offline.invalid", folder)
+                for seconds in (16, 60, 300):
+                    rig.save_json("1388", "load-gaps-high-%ds-a" % seconds, case.load_gaps(seconds))
+                rig.save_json("1388", "load-gaps-standard-16s-600mhz-a", case.proxy())
+                suspect["engine_broken"] = ["missing mix", "probe/failed.txt"]
+                rig.save_json("1388", "load-gaps-case-%ds-b" % suspect["slot_seconds"], suspect)
+                rejudge.rejudge(rig, only=["#1388", "#1404"])
+                rows = rig.read_json("verdicts.json", {})
+                self.assertEqual({item for item, row in rows.items() if row["verdict"] == judge.FAILED}, expected)
+                for item in expected:
+                    self.assertEqual(rows[item]["engine_broken"], suspect["engine_broken"])
+
     def test_pooled_replay_keeps_its_failed_probe_and_ignores_an_unrelated_probe(self):
         import rejudge
         import rig as rigmod
