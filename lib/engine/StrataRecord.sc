@@ -376,10 +376,16 @@
     // The server can calculate a timestamped block ahead of the clock.
     takeMayHaveEnded { arg index;
         var take = areaState[\record][\takes][index], server = context.server;
-        ^take.notNil and: { recordSynths[index].notNil } and: { take[\sent] == true } and: { take[\stopping].not }
-        and: { take[\loop] == 0 } and: {
-            thisThread.seconds + server.latency + (2 * server.options.blockSize / server.sampleRate)
-                >= (take[\startAt] + (take[\frames] / server.sampleRate))
+        var block = server.options.blockSize / server.sampleRate;
+        if (take.isNil or: { recordSynths[index].isNil } or: { take[\sent] != true }) { ^false };
+        // The start report itself can have been lost. For a one-shot the
+        // earliest completion is still bounded by the scheduled start.
+        // A genuinely live stop fade is superseded immediately; once it
+        // may have completed check the node, even for a stopped loop.
+        ^((take[\loop] == 0) and: {
+            thisThread.seconds + server.latency + (2 * block) >= (take[\startAt] + (take[\frames] / server.sampleRate))
+        }) or: {
+            take[\stopAt].notNil and: { Main.elapsedTime >= (take[\stopAt] + this.recordFadeSeconds - block) }
         }
     }
 
@@ -499,8 +505,9 @@
         // long enough for its two 5 ms fades (\strataRecord's one-shot release)
         frames = frames.max((2 * this.recordFadeSeconds * server.sampleRate).ceil.asInteger).min(buffersL[index].numFrames);
         ending = state[\takes][index];
-        if ((bufferFrames[index] == 0) and: { (feedback > 0) or: { loop > 0 } }
-            and: { this.takeEnding(index) or: { this.takeMayHaveEnded(index) } }) {
+        if (((feedback > 0) or: { loop > 0 }) and: {
+            (this.takeEnding(index) and: { bufferFrames[index] == 0 }) or: { this.takeMayHaveEnded(index) }
+        }) {
             // a recording queued before it is canceled (the later command wins)
             ending[\queued] !? { arg queued; this.reportRecordState(index, queued[\number], 3) };
             queued = (number: number, start: {
@@ -1033,6 +1040,7 @@
             ^this
         };
         take[\stopping] = true;
+        take[\stopAt] = Main.elapsedTime;
         this.clearTakeCheck(take);
         // no second run for a stopped take (#981)
         this.forgetTakeStart(take);
