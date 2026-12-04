@@ -3959,34 +3959,46 @@ def filter_sends(out):
     send at 0; no click at bypass toggles beyond the untoggled control; on
     high, the FDN's tail free of narrow peaks (the proof: a resonant burst
     into the send bus leaves one)."""
-    problems, parts = [], []
+    problems, parts, pending = [], [], []
     filters = out.get("filters") or {}
-    measured = all(k in filters for k in ("lowpass", "highpass", "bandpass", "off"))
-    low, high, band, off = (filters.get(k) for k in ("lowpass", "highpass", "bandpass", "off"))
-    if not measured:
-        pass
-    elif low["low"] - low["high"] < FILTER_SLOPE_DB:
-        problems.append("the lowpass does not cut")
-    if measured and high["high"] - high["low"] < FILTER_SLOPE_DB:
-        problems.append("the highpass does not cut")
-    if measured and band["mid"] - max(band["low"], band["high"]) < BAND_PEAK_DB:
-        problems.append("the bandpass does not pass a band")
-    if measured and max(off.values()) - min(off.values()) > FLAT_DB:
-        problems.append("the measure is blind: unfiltered noise did not read flat")
-    if measured:
-        parts.append("lowpass low-high %.1f dB, highpass high-low %.1f dB, bandpass over its sides %.1f dB, off within "
-                 "%.1f dB" % (low["low"] - low["high"], high["high"] - high["low"],
-                              band["mid"] - max(band["low"], band["high"]), max(off.values()) - min(off.values())))
-    for voice, sends in sorted((out.get("sends") or {}).items()):
+    for name, upper, lower, minimum in (("lowpass", "low", "high", FILTER_SLOPE_DB),
+                                        ("highpass", "high", "low", FILTER_SLOPE_DB),
+                                        ("bandpass", "mid", None, BAND_PEAK_DB)):
+        bands = filters.get(name) or {}
+        sides = (lower,) if lower else ("low", "high")
+        if any(bands.get(key) is None for key in (upper, *sides)):
+            pending.append("the filters (%s not measured)" % name)
+            continue
+        delta = bands[upper] - max(bands[side] for side in sides)
+        parts.append("%s %s %.1f dB" % (name, upper + "-" + lower if lower else "over its sides", delta))
+        if delta < minimum:
+            problems.append("the %s %s" % (name, "does not cut" if lower else "does not pass a band"))
+    off = filters.get("off") or {}
+    if all(off.get(k) is not None for k in ("low", "mid", "high")):
+        spread = max(off.values()) - min(off.values())
+        parts.append("off within %.1f dB" % spread)
+        if spread > FLAT_DB:
+            problems.append("the measure is blind: unfiltered noise did not read flat")
+    else:
+        pending.append("the unfiltered noise (not measured)")
+    voices = out.get("sends") or {}
+    if not voices:
+        pending.append("the sends (no send tried)")
+    elif not {"1", "7"}.issubset(voices):
+        pending.append("the sends need both voices 1 and 7")
+    for voice, sends in sorted(voices.items()):
         for name in ("delay", "reverb"):
-            if sends[name] < LATE_SILENT_DB or sends[name + "_off"] >= LATE_SILENT_DB:
-                problems.append("voice %s's %s send does not work (%.1f dB, %.1f dB at 0)" % (
-                    voice, name, sends[name], sends[name + "_off"]))
-        parts.append("voice %s: delay %.1f dB, reverb %.1f dB (each silent at 0)" % (voice, sends["delay"],
-                                                                                      sends["reverb"]))
+            on, off = sends.get(name), sends.get(name + "_off")
+            if on is None or off is None:
+                pending.append("voice %s's %s send needs both levels" % (voice, name))
+            if on is not None and on < LATE_SILENT_DB:
+                problems.append("voice %s's %s send is silent at %.1f dB" % (voice, name, on))
+            if off is not None and off >= LATE_SILENT_DB:
+                problems.append("voice %s's %s send still sounds (%.1f dB at 0)" % (voice, name, off))
+        if all(k in sends for k in ("delay", "delay_off", "reverb", "reverb_off")):
+            parts.append("voice %s: delay %.1f dB, reverb %.1f dB (%.1f and %.1f dB at 0)" % (
+                voice, sends["delay"], sends["reverb"], sends["delay_off"], sends["reverb_off"]))
     judged = list(parts)
-    pending = ([] if measured else ["the filters (not measured)"]) + (
-        [] if out.get("sends") else ["the sends (no send tried)"])
     fdn = out.get("fdn") or {}
     ringing_proof = fdn.get("proof_kind") == "rings"
     if fdn.get("tier") == "high" and not ringing_proof:
@@ -3994,30 +4006,25 @@ def filter_sends(out):
                        "never read a ringing tail)" % RINGING_DB)
         if fdn.get("ringing_db") is not None:
             parts.append("the FDN's tail: narrowest peak %.1f dB over its neighborhood" % fdn["ringing_db"])
-    bypass = out.get("bypass")
-    if bypass is None:
-        pending.append("the bypass toggles (not measured)")
-    else:
-        parts.append("%d bypass toggles: %d clicks (untoggled: %d)" % (bypass["toggles"], bypass["clicks"],
-                                                                      bypass["control_clicks"]))
-    returns = (bypass or {}).get("returns") or {}
-    if bypass is None:
-        pass
-    elif not all(name in returns for name in BYPASS_EFFECTS):
-        pending.append("the bypass toggles (never shown to act: a no-op bypass would pass \"no click\")")
-    else:
-        failed = []
-        for name in BYPASS_EFFECTS:
-            levels = returns[name]
-            parts.append("%s's return %.1f dB, bypassed %.1f dB, lifted %.1f dB" % (
-                name, levels["before"], levels["bypassed"], levels["after"]))
-            if (levels["bypassed"] >= LATE_SILENT_DB or levels["before"] < LATE_SILENT_DB
-                    or abs(levels["after"] - levels["before"]) > BYPASS_BACK_DB):
-                failed.append(name)
-        if failed:
-            problems.append("the bypass toggles did not silence and bring back the returns (%s)" % ", ".join(failed))
-        if bypass["clicks"] > bypass["control_clicks"]:
+    bypass = out.get("bypass") or {}
+    clicks, control = bypass.get("clicks"), bypass.get("control_clicks")
+    if clicks is not None and control is not None:
+        parts.append("%s bypass toggles: %d clicks (untoggled: %d)" % (bypass.get("toggles"), clicks, control))
+        if clicks > control:
             problems.append("a bypass toggle clicks")
+    if clicks is None or control is None or bypass.get("toggles") != 4:
+        pending.append("the bypass toggles (not measured)")
+    returns = bypass.get("returns") or {}
+    for name in BYPASS_EFFECTS:
+        levels = returns.get(name) or {}
+        before, muted, after = (levels.get(k) for k in ("before", "bypassed", "after"))
+        if None in (before, muted, after):
+            pending.append("the bypass toggles (%s return never shown to act)" % name)
+        else:
+            parts.append("%s's return %.1f dB, bypassed %.1f dB, lifted %.1f dB" % (name, before, muted, after))
+        if ((muted is not None and muted >= LATE_SILENT_DB) or (before is not None and before < LATE_SILENT_DB)
+                or (after is not None and before is not None and abs(after - before) > BYPASS_BACK_DB)):
+            problems.append("the bypass toggles did not silence and bring back the %s return" % name)
     if fdn.get("tier") == "high":
         tails = fdn.get("tails") or []
         proof = fdn.get("proof_tail") if ringing_proof else None
@@ -4046,7 +4053,9 @@ def filter_sends(out):
         parts.append("no FDN on standard")
     elif fdn.get("tier") != "high":
         pending.append("the FDN run or the standard tier needs to be observed")
-    what = "; ".join(parts)
+    errors = out.get("acquisition_errors") or []
+    pending.extend(errors)
+    what = "; ".join(parts + errors)
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
     if pending:

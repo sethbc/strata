@@ -706,6 +706,7 @@ class Rig:
         handle["process"].wait(timeout=handle["seconds"] + 60)
         local = self.evidence_path(section, handle["name"] + ".wav")
         self.device.fetch(handle["remote"], local)
+        handle["fetched_wav"] = local
         self.device.ssh("rm -f -- %s" % handle["remote"])
         summary = None
         if analyze:

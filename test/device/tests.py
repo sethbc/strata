@@ -7243,6 +7243,123 @@ class Section4(unittest.TestCase):
             out["filters"], off={"low": -40.0, "mid": -50.0, "high": -80.0})))[1])
 
 
+    def test_4_4_public_partial_capture_replaces_the_previous_pass(self):
+        from unittest.mock import Mock, patch
+        import rig as rig_module
+        import rejudge
+
+        source_tail = section4.fdn_tail
+        for failure, flat, restore_error, verdict in (
+                (None, False, False, judge.PASSED),
+                (None, False, True, judge.NOT_YET),
+                ("marker", True, True, judge.FAILED),
+                ("marker", False, False, judge.NOT_YET),
+                ("remove", False, False, judge.NOT_YET),
+                ("wait", False, False, judge.NOT_YET)):
+            with self.subTest(failure=failure, flat=flat), tempfile.TemporaryDirectory() as folder:
+                fixture = self.filter_sends_controls()
+                r = rig_module.Rig("offline.invalid", folder)
+                stereo = {"start_s": 1.3, "channels": [
+                    {"seconds": 1.7, "rms_db": -56, "ringing_db": 8, "frame_db": [-56] * 8}] * 2}
+                proof = dict(stereo, channels=[dict(c, ringing_db=25) for c in stereo["channels"]])
+                fixture["fdn"].update(tails=[stereo] * 3, proof_kind="rings", proof_tail=proof)
+                levels = {"before": -40, "bypassed": -150, "after": -40}
+                fixture["bypass"]["returns"] = {effect: levels for effect in judge.BYPASS_EFFECTS}
+                r.save_json("4", "filter-sends", fixture)
+                r.verdict("4.4", *judge.filter_sends(fixture), evidence="4/filter-sends.json")
+
+                failed_name = "fdn-ringing_db-3"
+                old_wav = r.evidence_path("4", failed_name + ".wav")
+                with open(old_wav, "wb") as f:
+                    f.write(b"previous capture")
+                summary = {"channels": [{"clicks": []}] * 2}
+
+                def take(_, seconds, name):
+                    if name.startswith("filter-"):
+                        value = fixture["filters"][name[7:]]
+                        if name == "filter-lowpass" and flat:
+                            value = dict(value, low=value["high"])
+                    elif name.startswith("send-"):
+                        _, voice, key = name.split("-")
+                        value = fixture["sends"][voice][key]
+                    elif name == "bypass-control":
+                        value = None
+                    else:
+                        value = levels[name.split("-")[-1]]
+                    return 48000, [value], summary
+
+                def fdn(rig, name, *args, **kwargs):
+                    if name == failed_name and failure:
+                        return source_tail(rig, name, *args, **kwargs)
+                    return proof if "proof" in name else stereo
+
+                def record_start(seconds, name):
+                    proc = Mock()
+                    if name == failed_name and failure == "wait":
+                        proc.wait.side_effect = TimeoutError("recorder wait failed")
+                    return dict(name=name, seconds=seconds, remote=name, started=0, process=proc)
+
+                finish = r.record_finish
+                def record_finish(handle, *args, **kwargs):
+                    if handle["name"] == "bypass-toggles":
+                        return None, summary
+                    return finish(handle, *args, **kwargs)
+
+                def fetch(remote, local):
+                    with open(local, "wb") as f:
+                        f.write(b"current capture")
+
+                restore = Mock(side_effect=OSError("restore refused") if restore_error else None)
+                with patch.multiple(section4, begin=lambda _: {}, end=restore, load=Mock(), take=take,
+                                    signals=lambda _: dict(noise="noise", c4="c4"), fdn_tail=fdn,
+                                    per_hz_bands=lambda samples, rate: samples, level_db=lambda c, rate: c[0]), \
+                     patch.multiple(r, listen=Mock(), quiet=Mock(return_value=([], [])), report=Mock(),
+                                    record_start=record_start, record_finish=record_finish), \
+                     patch.multiple(r.device, lua_value=Mock(return_value="high"), sc=Mock(return_value=""),
+                                    fetch=fetch, ssh=Mock(side_effect=OSError("rm refused") if failure == "remove" else None)), \
+                     patch.object(section4.time, "sleep"):
+                    if failure:
+                        with self.assertRaisesRegex(norns.RigError, failed_name):
+                            section4.filter_sends(r)
+                    elif restore_error:
+                        with self.assertRaisesRegex(OSError, "restore refused"):
+                            section4.filter_sends(r)
+                    else:
+                        section4.filter_sends(r)
+                    r.quiet.assert_called_once()
+                    restore.assert_called_once()
+                current = r.read_json("4/filter-sends.json", {})
+                self.assertEqual(r.read_json("verdicts.json", {})["4.4"]["verdict"], verdict)
+                rejudge.rejudge(r, "4.4")
+                self.assertEqual(r.read_json("verdicts.json", {})["4.4"]["verdict"], verdict)
+                self.assertEqual(len(current["fdn"]["tails"]), 2 if failure else 3)
+                if failure:
+                    failed = current["fdn"]["failed_take"]
+                    self.assertEqual(failed["name"], failed_name)
+                    if failure == "wait":
+                        self.assertNotIn("wav", failed)
+                    else:
+                        self.assertEqual(failed["wav"], failed_name + ".wav")
+                        with open(old_wav, "rb") as f:
+                            self.assertEqual(f.read(), b"current capture")
+                    if restore_error:
+                        self.assertIn("restore refused", str(current["acquisition_errors"]))
+
+    def test_4_4_partial_measurements_can_show_a_failure(self):
+        cases = [
+            ({"filters": {"lowpass": {"low": -50, "high": -50}}}, "lowpass"),
+            ({"sends": {"1": {"delay_off": -30}}}, "-30.0 dB at 0"),
+            ({"sends": {"3": {"delay_off": -35}}}, "voice 3"),
+            ({"sends": {"7": {"reverb": -150}}}, "reverb"),
+            ({"bypass": {"clicks": 2, "control_clicks": 0, "toggles": 4}}, "clicks"),
+            ({"bypass": {"returns": {"delay": {"before": -150}}}}, "delay"),
+            ({"bypass": {"returns": {"delay": {"before": -40, "after": -70}}}}, "delay"),
+        ]
+        for partial, part in cases:
+            verdict, detail = judge.filter_sends(partial)
+            self.assertEqual(verdict, judge.FAILED, detail)
+            self.assertIn(part, detail)
+
     def test_4_4_ringing_checks_each_return_in_the_same_burst_window(self):
         from unittest.mock import Mock, patch
         rate = 16000
