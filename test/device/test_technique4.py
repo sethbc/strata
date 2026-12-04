@@ -2,6 +2,7 @@
 import copy
 import hashlib
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -217,14 +218,37 @@ class Provenance(unittest.TestCase):
             proof.lua_call(rig,"restore",{})
 
     def test_unversioned_runner_and_unknown_product_are_rejected(self):
-        source = dict(product=proof.startup.git("rev-parse","HEAD").decode().strip(),
-                      rig=proof.startup.git("rev-parse","HEAD").decode().strip())
-        with patch.dict(proof.PROOF_FILES, {"transport_sha256":"midi_alsa.py"}, clear=True):
-            source["transport_sha256"] = hashlib.sha256(proof.startup.git("show",source["rig"]+":test/device/midi_alsa.py")).hexdigest()
-            proof.check_git_sources(source)
-            for changed in (dict(product="0"*40),dict(transport_sha256="1"*64)):
-                with self.assertRaises(ValueError):
-                    proof.check_git_sources(dict(source,**changed))
+        with tempfile.TemporaryDirectory() as folder:
+            device = Path(folder, "test", "device")
+            device.mkdir(parents=True)
+            # startup.git locates its checkout relative to startup.py. Run its
+            # real Git commands against an independent history, even in CI's
+            # single-commit checkout.
+            with patch.object(proof.startup, "__file__", str(device / "startup.py")):
+                git = proof.startup.git
+                git("init", "-q", "--object-format=sha1")
+                git("config", "user.email", "fixture@example.invalid")
+                git("config", "user.name", "provenance fixture")
+                git("config", "commit.gpgSign", "false")
+                git("commit", "-qm", "before fix", "--allow-empty")
+                old = git("rev-parse", "HEAD").decode().strip()
+                git("commit", "-qm", "fixed product", "--allow-empty")
+                fixed = git("rev-parse", "HEAD").decode().strip()
+                hashes = {}
+                for key, name in proof.PROOF_FILES.items():
+                    blob = (name + "\n").encode()
+                    (device / name).write_bytes(blob)
+                    hashes[key] = hashlib.sha256(blob).hexdigest()
+                git("add", "test/device")
+                git("commit", "-qm", "versioned proof files")
+                head = git("rev-parse", "HEAD").decode().strip()
+                source = dict(hashes, product=head, rig=head)
+                with patch.object(proof, "FIXED", fixed):
+                    proof.check_git_sources(source)
+                    for changed in (dict(product=old), dict(product="0"*40), dict(rig=fixed),
+                                    *({key: "0"*64} for key in hashes)):
+                        with self.subTest(changed=changed), self.assertRaises(ValueError):
+                            proof.check_git_sources(dict(source, **changed))
 
     def test_generic_file_terminator_does_not_authenticate_loaded_driver(self):
         rig = Mock()
