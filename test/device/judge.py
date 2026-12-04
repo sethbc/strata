@@ -2509,7 +2509,7 @@ def with_restore_status(judge_audio):
     def judge(out):
         result, detail = judge_audio(out)
         if isinstance(out, dict):
-            for stage in ("restore", "console"):
+            for stage in ("acquisition", "restore", "console"):
                 error = out.get(stage + "_error")
                 if error:
                     detail += "; " + stage + ": " + str(error)
@@ -3860,14 +3860,9 @@ def loop_region(out):
         parts.append("0.5 s grains play on past the region's end as designed (%s)" % "; ".join(
             "%s: %s" % (name, ", ".join("%s Hz %.1f dB" % kv for kv in sorted(levels.items())))
             for name, levels in sorted(spill.items())))
-    short, escape = out.get("short"), out.get("escape")
-    if short is None or escape is None:
-        what = "; ".join(parts)
-        if problems:
-            return FAILED, "; ".join(problems) + ". " + what
-        return NOT_YET, ("not calibrated: the %d %% line is looser than the measure, and edge starts are a small "
-                         "share of a quarter's grains; owed: a short region and a few-percent escape proof (the notes' "
-                         "Open findings). Figures: %s" % (round(LOOP_INSIDE * 100), what))
+    if out.get("short") is None or out.get("escape") is None:
+        pending.append("not calibrated: need a short region and a few-percent escape proof")
+    short, escape = out.get("short") or {}, out.get("escape") or {}
     outside = 0
     for name in ("forward", "reverse"):
         result = short.get(name) or {}
@@ -3879,7 +3874,9 @@ def loop_region(out):
             parts.append("short %s: %d of %d grains began outside" % (name, escaped, onsets))
     if max(outside, short.get("outside", 0)) > SHORT_OUTSIDE:
         problems.append("grains of the short region began outside it")
-    if escape.get("onsets", 0) < SHORT_MIN_ONSETS or escape.get("outside") is None:
+    if "expected_takes" in escape and len(escape.get("takes", [])) != escape["expected_takes"]:
+        pending.append("the escape proof needs all %d takes" % escape["expected_takes"])
+    elif escape.get("onsets", 0) < SHORT_MIN_ONSETS or escape.get("outside") is None:
         pending.append("the escape proof needs %d measured grains" % SHORT_MIN_ONSETS)
     else:
         parts.append("a region %d %% too long: %d of %d grains began outside" % (

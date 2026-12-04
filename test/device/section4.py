@@ -225,38 +225,67 @@ def end(rig, kept, finish_slot=None):
     norns.put_back_files(rig, kept["files"])
 
 
+def error_detail(error):
+    details = []
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        details.append(str(error) or type(error).__name__)
+        error = error.__cause__
+    return "; ".join(details)
+
+
 @contextmanager
-def measurement(rig, out, item, name, judge_audio):
-    """Save a completed measurement even when its restoration raises."""
-    kept = begin(rig)
+def measurement(rig, out, item, name, judge_audio, *, capture=None, prepare=None):
+    """Close the observation and restore the fixture. A partial-aware judge can publish a stopped capture."""
+    errors = []
+    kept = None
+    # Existing callers enter with their listeners running. A prepared capture
+    # stages its signals before either opening listeners or touching the player.
+    listening = prepare is None
     try:
-        yield
-    except BaseException as source_error:
+        prepared = None
+        if prepare is not None:
+            prepared = prepare(rig)
+            rig.listen(SECTION)
+            listening = True
+        kept = begin(rig)
+        yield prepared
+    except BaseException as error:
+        out["acquisition_error"] = error_detail(error)
+        errors.append(error)
+
+    if kept is not None:
         try:
             end(rig, kept)
-        except BaseException as restore_error:
-            raise source_error from restore_error
-        raise
-    errors = []
-    try:
-        end(rig, kept)
-    except BaseException as error:
-        out["restore_error"] = str(error) or type(error).__name__
-        errors.append(error)
-    try:
-        out["consoles"], out["faults"] = rig.quiet(out)
-    except BaseException as error:
-        out["console_error"] = str(error) or type(error).__name__
-        errors.append(error)
-    try:
-        rig.save_json(SECTION, name, out)
-        rig.verdict(item, *judge_audio(out), evidence=SECTION + "/" + name + ".json")
-    except BaseException as error:
-        if errors:
-            raise errors[0] from error
-        raise
+        except BaseException as error:
+            out["restore_error"] = error_detail(error)
+            errors.append(error)
+    if listening:
+        try:
+            out["consoles"], out["faults"] = rig.quiet(out)
+        except BaseException as error:
+            out["console_error"] = error_detail(error)
+            errors.append(error)
+    if capture is not None or "acquisition_error" not in out:
+        try:
+            rig.save_json(SECTION, name, out, run=capture)
+            rig.verdict(item, *judge_audio(out), evidence=SECTION + "/" + name + ".json")
+        except BaseException as error:
+            errors.append(error)
+    if len(errors) > 1:
+        raise errors[0] from errors[1]
     if errors:
         raise errors[0]
+    # Keep interrupted, failed and pending recordings under their original names.
+    # The published result also incorporates engine probes and command counts.
+    if capture is None or os.environ.get("RIG_KEEP_WAVS"):
+        return
+    verdict = rig.read_json("verdicts.json", {}).get(item, {})
+    if (verdict.get("verdict") == judge.PASSED
+            and verdict.get("evidence_ids", {}).get(SECTION + "/" + name + ".json") == capture["capture"]):
+        for receipt in out["recordings"].values():
+            os.remove(os.path.join(rig.out, receipt["path"]))
 
 
 def voice_plain(rig, voice=1, source=None, **values):
@@ -280,13 +309,86 @@ def sets(rig, **values):
     rig.report("".join('params:set("%s", %s); ' % (k, v) for k, v in values.items()) + "rig.status()", "status")
 
 
-def take(rig, seconds, name):
-    """Strata's output for `seconds`: (rate, channels, summary); the WAV is removed."""
-    local, summary = rig.record(seconds, name, SECTION, keep=True)
-    rate, channels = wavmeasure.read_wav(local)
-    if not os.environ.get("RIG_KEEP_WAVS"):  # kept only to look into a surprise
-        os.remove(local)
+def capture_wav(rig, capture_record, name, local, *, incomplete=None):
+    """Bind a completed take to its capture before the next acoustic measurement."""
+    from section8_timing import digest
+    receipt = {"path": os.path.relpath(local, rig.out), "size": os.path.getsize(local), "sha256": digest(local)}
+    if incomplete is None:
+        capture_record["recordings"][name] = receipt
+    else:
+        receipt["reason"] = error_detail(incomplete)
+        capture_record.setdefault("incomplete_recordings", {})[name] = receipt
+    return receipt
+
+
+def take(rig, seconds, name, capture_record=None):
+    """Read a take. A capture that owns its WAVs decides when it is safe to discard them."""
+    if capture_record is None:
+        local, summary = rig.record(seconds, name, SECTION, keep=True)
+        rate, channels = wavmeasure.read_wav(local)
+        if not os.environ.get("RIG_KEEP_WAVS"):
+            os.remove(local)
+    else:
+        from rig import ENGINE_OUT
+        # jack_rec accepts whole seconds. Keep the raw take, but score only
+        # the requested interval on both normal and interrupted transfers.
+        handle = rig.record_start(math.ceil(seconds), name + "-" + capture_record["capture"])
+        handle.update(complete_take=True, measurement_seconds=seconds)
+        expected = handle.get("channels", len(ENGINE_OUT))
+
+        def read_capture(local):
+            try:
+                decoded = wavmeasure.read_wav(local, measurement_seconds=seconds, expected_channels=expected)
+            except BaseException as error:
+                capture_wav(rig, capture_record, name, local, incomplete=error)
+                raise
+            receipt = capture_wav(rig, capture_record, name, local)
+            receipt["expected_channels"] = expected
+            return decoded
+
+        try:
+            local, summary = rig.record_finish(handle, SECTION, keep=True)
+        except BaseException as source:
+            # Fetch can succeed before recorder cleanup or its audio summary fails.
+            try:
+                if handle.get("fetched_wav"):
+                    read_capture(handle["fetched_wav"])
+                elif handle.get("unqualified_wav"):
+                    capture_wav(rig, capture_record, name, handle["unqualified_wav"], incomplete=source)
+            except BaseException as error:
+                raise source from error
+            raise
+        rate, channels = read_capture(local)
     return rate, channels, summary
+
+
+@contextmanager
+def measured_take(rig, seconds, name, capture_record, *, summarize=False):
+    """Measure a fully fetched WAV before propagating a later recorder error."""
+    try:
+        reading = take(rig, seconds, name, capture_record)
+    except BaseException as source:
+        receipt = capture_record["recordings"].get(name)
+        if not receipt:
+            raise
+        try:
+            from section8_timing import digest
+            path = os.path.join(rig.out, receipt["path"])
+            if os.path.getsize(path) != receipt["size"] or digest(path) != receipt["sha256"]:
+                raise ValueError("fetched WAV differs from its capture receipt")
+            rate, channels = wavmeasure.read_wav(path, measurement_seconds=seconds,
+                                                 expected_channels=receipt.get("expected_channels"))
+            summary = None
+            if summarize:
+                try:
+                    summary = wavmeasure.analyze(channels, rate)
+                except Exception as error:
+                    receipt["summary_error"] = error_detail(error)
+            yield rate, channels, summary
+        except BaseException as reading_error:
+            raise source from reading_error
+        raise
+    yield reading
 
 
 def clicks_of(summary):
@@ -494,10 +596,9 @@ ESCAPE_OVER, ESCAPE_TAKES = 0.04, 6  # the escape proof's region this much too l
 
 def loop_region(rig):
     """4.2 (see judge.loop_region)."""
-    files = signals(rig)
-    out = {"spill": {}}
-    rig.listen(SECTION)
-    with measurement(rig, out, "4.2", "loop-region", judge.loop_region):
+    capture = dict(rig.this_run(), capture=uuid.uuid4().hex)
+    out = {"spill": {}, "capture": capture["capture"], "recordings": {}}
+    with measurement(rig, out, "4.2", "loop-region", judge.loop_region, capture=capture, prepare=signals) as files:
         out["buffer_seconds"] = load(rig, files["tones"])
         voice_plain(rig, source=BUFFER_SOURCE, grain_size=0.05, grain_density=10, grain_spread=1, buf_scan=1,
                     loop_length=0.25, loop_start=0.25)
@@ -506,8 +607,8 @@ def loop_region(rig):
                              ("proof", {"v1_reverse": 0, "v1_loop_length": 0.3})):
             sets(rig, **values)
             time.sleep(1)
-            rate, channels, _ = take(rig, 7.5, "loop-" + name)
-            out[name] = onset_tones(channels[0][int(1.5 * rate):], rate)
+            with measured_take(rig, 7.5, "loop-" + name, out) as (rate, channels, _):
+                out[name] = onset_tones(channels[0][int(1.5 * rate):], rate)
         # a short region (SHORT_S) at a tone's edge, every grain an edge grain: forward from the 300|600 Hz
         # boundary (a start before it begins on 300 Hz), reversed up to the 600|1200 Hz boundary (a start past
         # it begins on 1200 Hz)
@@ -518,32 +619,32 @@ def loop_region(rig):
             sets(rig, v1_loop_start=start)
             time.sleep(1)
             region = [rig.device.lua_value('params:get("v1_loop_%s")' % key) for key in ("start", "length")]
-            rate, channels, _ = take(rig, 7.5, "loop-short-" + name)
-            result = onset_tones(channels[0][int(1.5 * rate):], rate)
-            result.update(region=region, outside=result["onsets"] - result["tones"].get("600", 0))
-            out["short"][name] = result
-            out["short"]["onsets"] += result["onsets"]
-            out["short"]["outside"] += result["outside"]
+            with measured_take(rig, 7.5, "loop-short-" + name, out) as (rate, channels, _):
+                result = onset_tones(channels[0][int(1.5 * rate):], rate)
+                result.update(region=region, outside=result["onsets"] - result["tones"].get("600", 0))
+                out["short"][name] = result
+                out["short"]["onsets"] += result["onsets"]
+                out["short"]["outside"] += result["outside"]
         # the escape proof: the region 4 % too long (into the 1200 Hz quarter), forward, over ESCAPE_TAKES takes
         sets(rig, v1_reverse=0, v1_loop_length=0.25)
         sets(rig, v1_loop_start=0.25, v1_loop_length=0.25 * (1 + ESCAPE_OVER))
         time.sleep(1)
-        out["escape"] = {"over": ESCAPE_OVER, "onsets": 0, "outside": 0, "takes": [],
+        out["escape"] = {"over": ESCAPE_OVER, "onsets": 0, "outside": 0, "takes": [], "expected_takes": ESCAPE_TAKES,
                          "region": [rig.device.lua_value('params:get("v1_loop_%s")' % key) for key in ("start", "length")]}
         for trial in range(ESCAPE_TAKES):
-            rate, channels, _ = take(rig, 7.5, "loop-escape-%d" % (trial + 1))
-            result = onset_tones(channels[0][int(1.5 * rate):], rate)
-            out["escape"]["takes"].append(result)
-            out["escape"]["onsets"] += result["onsets"]
-            out["escape"]["outside"] += result["onsets"] - result["tones"].get("600", 0)
+            with measured_take(rig, 7.5, "loop-escape-%d" % (trial + 1), out) as (rate, channels, _):
+                result = onset_tones(channels[0][int(1.5 * rate):], rate)
+                out["escape"]["takes"].append(result)
+                out["escape"]["onsets"] += result["onsets"]
+                out["escape"]["outside"] += result["onsets"] - result["tones"].get("600", 0)
         # long grains, told: they play on past the region (as designed)
         sets(rig, v1_loop_length=0.25)
         sets(rig, v1_loop_start=0.25, v1_grain_size=0.5, v1_grain_density=20)
         for name, reverse in (("forward", 0), ("reverse", 100)):
             sets(rig, v1_reverse=reverse)
             time.sleep(1)
-            rate, channels, _ = take(rig, 5.5, "loop-spill-" + name)
-            out["spill"][name] = tone_bands(channels[0], rate)
+            with measured_take(rig, 5.5, "loop-spill-" + name, out) as (rate, channels, _):
+                out["spill"][name] = tone_bands(channels[0], rate)
     return 0
 
 

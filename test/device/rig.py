@@ -713,22 +713,52 @@ class Rig:
         process = subprocess.Popen(["ssh", "-n", "-o", "BatchMode=yes", self.device.target, command],
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=isolate_signals)
         return {"process": process, "remote": remote, "name": safe, "seconds": seconds, "started": time.time(),
-                "raw_source": source}
+                "raw_source": source, "channels": len(ports or ENGINE_OUT)}
 
     def record_finish(self, handle, section, keep=False, analyze=True):
-        handle["process"].wait(timeout=handle["seconds"] + 60)
+        exit_code = handle["process"].wait(timeout=handle["seconds"] + 60)
         if handle.get("raw_source") is not None:
             import reverb_raw
             local = reverb_raw.archive(self, handle["raw_source"], section)
             handle["fetched_wav"] = local
+            complete = False
         else:
+            complete = handle.get("complete_take")
             local = self.evidence_path(section, handle["name"] + ".wav")
-            self.device.fetch(handle["remote"], local)
+            expected_channels = handle.get("channels", len(ENGINE_OUT) if complete else None)
+            interval = (dict(measurement_seconds=handle.get("measurement_seconds", handle["seconds"])) if complete
+                        else dict(complete_seconds=handle["seconds"]))
+            interval["expected_channels"] = expected_channels
+            try:
+                self.device.fetch(handle["remote"], local)
+            except BaseException as transfer_error:
+                # rsync may publish its final name and then lose the reply. evidence_path
+                # already moved any older file aside; only a whole new take can qualify.
+                if not os.path.islink(local) and os.path.isfile(local):
+                    try:
+                        wavmeasure.read_wav(local, **interval)
+                    except BaseException as check_error:
+                        raise transfer_error from check_error
+                    handle["fetched_wav"] = local
+                raise
+            if complete:
+                try:
+                    rate, channels = wavmeasure.read_wav(local, **interval)
+                except Exception as validation_error:
+                    handle["unqualified_wav"] = local
+                    try:
+                        self.device.ssh("rm -f -- %s" % handle["remote"])
+                    except BaseException as cleanup_error:
+                        raise validation_error from cleanup_error
+                    raise
             handle["fetched_wav"] = local
             self.device.ssh("rm -f -- %s" % handle["remote"])
+            if complete and isinstance(exit_code, int) and exit_code != 0:
+                raise norns.RigError("recorder exited with status %d" % exit_code)
         summary = None
         if analyze:
-            rate, channels = wavmeasure.read_wav(local)
+            if not complete:
+                rate, channels = wavmeasure.read_wav(local)
             summary = wavmeasure.analyze(channels, rate)
             summary["started"] = handle["started"]
             self.save_json(section, handle["name"], summary)
@@ -741,10 +771,30 @@ class Rig:
         return self.record_finish(self.record_start(seconds, name, ports), section, keep=keep)
 
     # ------------------------------------------------------------ consoles and samples
+    def stop_listeners(self):
+        """Give each listener a stop attempt before retrying those still owned."""
+        errors = []
+        for _ in range(2):
+            pending = []
+            for listener in self.listeners:
+                try:
+                    listener.stop()
+                except BaseException as error:
+                    pending.append(listener)
+                    errors.append(error)
+            self.listeners = pending
+            if not pending:
+                break
+        if len(errors) > 1:
+            raise errors[0] from norns.RigError("; ".join(str(e) or type(e).__name__ for e in errors[1:]))
+        if errors:
+            raise errors[0]
+
     def listen(self, section):
         """Both consoles captured to the section's folder until quiet()."""
         stamp = time.strftime("%H%M%S")
-        self.listeners = []
+        if self.listeners:
+            self.stop_listeners()
         try:
             for name, port in (("matron", norns.LUA_PORT), ("sclang", norns.SC_PORT)):
                 listener = consoles.Listener(self.host, port, self.evidence_path(section, "%s-%s.txt" % (name, stamp)))
@@ -752,10 +802,11 @@ class Rig:
                 listener.start()
             time.sleep(1.5)
             self.console_start = time.time()
-        except BaseException:
-            listeners, self.listeners = self.listeners, []
-            for listener in listeners:
-                listener.stop()
+        except BaseException as source:
+            try:
+                self.stop_listeners()
+            except BaseException as error:
+                raise source from error
             raise
         return [listener.path for listener in self.listeners]
 
@@ -787,10 +838,14 @@ class Rig:
         end = time.time()
         window = {"start": getattr(self, "console_start", None), "end": end,
                   "matron": "listener missing", "sclang": "listener missing", "logs": {}}
-        for listener in self.listeners:
-            listener.stop()
-        paths = [listener.path for listener in self.listeners]
-        listeners, self.listeners = self.listeners, []
+        listeners = self.listeners
+        paths = [listener.path for listener in listeners]
+        try:
+            self.stop_listeners()
+        except BaseException:
+            if observation is not None:
+                observation["consoles"] = paths
+            raise
         found = []
         for listener in listeners:
             path = listener.path
