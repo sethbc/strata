@@ -3765,8 +3765,10 @@ function stubs.install(options)
       bucket = command_spec.num_voices + 1
     end
     commands_area.taken[bucket] = (commands_area.taken[bucket] + 1) % command_spec.command_count_modulus
-    if name == "loadBuffer" or name == "clearBuffer" or name == "stopRecord"
-      or name == "recordBuffer" or name == "recordBufferRequest" then
+    -- Both recording commands have passed their argument checks here. An
+    -- accepted take needs at least one rounded frame at norns' 48 kHz.
+    local starts_take = (name == "recordBuffer" or name == "recordBufferRequest") and float32(args[2]) * 48000 >= 0.5
+    if name == "loadBuffer" or name == "clearBuffer" or name == "stopRecord" or starts_take then
       commands_area.pending_slots[args[1]] = nil
     end
     if name == "loadBuffer" then commands_area.loads[args[1]] = commands_area.loads[args[1]] + 1 end
