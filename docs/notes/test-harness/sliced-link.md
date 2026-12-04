@@ -2,7 +2,7 @@
 
 - Start Strata on a future Link bar, and use the observed launch to select the recorded downbeat. Retain both ends of the recording.
 - Qualify the independent metronome, both Strata output channels, the applied slice sequence and the two JACK clocks for every scored minute.
-- Restore the original instrument, Link clock, empty slot 8 and side files. Retain the original snapshot until recovery verifies it.
+- Restore the original instrument, Link clock, empty slot 8 and side files. Retain the original snapshot until recovery verifies it. A retry checks for player edits before it writes any instrument setting.
 - Rejudge from the original WAVs and observations. A workstation control or an unqualified take leaves the device check open.
 
 ## Record section 12.2
@@ -19,6 +19,8 @@ Allow about seven minutes for the four recordings and calibration, plus time to 
 
 
 The source's eight eighth notes have distinct sustained pitches (336, 400, 480, 576, 672, 800, 960 and 1152 Hz), and a 2550 Hz attack and 3310 Hz tail. Voice 1 plays them in order at root 60. The collector reads the actual controls, slot, allocated note, region, transport and reader, and monitors the independent LinkHut throughout each take. Every host and device JACK block contributes a run-specific frame stamp. A separate same-cycle pulse capture checks each auxiliary channel and a timed round trip bounds the clock conversion on both sides of each event. The timing receipt includes the playback latency of the tapped ports, the observed record and playback routes, period and xrun observations.
+
+If instrument restoration fails partway through, Matron records the settings at the interruption. Recovery can resume while those settings still match. A later edit keeps the capture owner and backups in place and the restoration unverified. If Matron restarts and loses the partial readback, recovery can confirm an already restored instrument. A missing terminal receipt after a completed restore requires only verification and receipt publication.
 
 ## Read or replay
 

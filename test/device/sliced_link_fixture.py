@@ -343,8 +343,9 @@ class Fixture:
                 require(state in ("owned", "empty"), "unconfirmed fixture ownership")
                 if self.recover_clock is not None:
                     self.recover_clock(rig, origin.parent, self.token)
+                retry = checkpoint(origin, "restore-authorized")
                 authorized = checkpoint(origin, "restore-authorized", publish=state == "owned")
-                invoke(rig, "restore", self.token, self.remote, snapshot, int(authorized))
+                invoke(rig, "restore", self.token, self.remote, snapshot, int(authorized), int(retry))
                 require(matron_restored(rig.device, self.token), "Matron did not acknowledge restoration")
             checkpoint(origin, "instrument-restored", publish=True)
             # Subsequent cleanup can fail after the instrument is back in the
