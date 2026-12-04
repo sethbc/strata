@@ -154,6 +154,59 @@ class GateInterop(unittest.TestCase):
                 for row in self.results():
                     self.assertEqual((row["commit"], row["verdict"]), (self.old["commit"], judge.PASSED))
 
+    def historical_graph(self, legacy=False):
+        self.complete(self.old)
+        if legacy:
+            ledger = self.rig.read_json("runs.json", {})
+            self.rig.write_json_atomic("runs.json", {path: self.old for path in ledger})
+        self.rig.engine_broken = self.probe
+        self.rig.verdict("#1391", judge.PASSED, "historical gate reading",
+                         "1391/count-proof.json, 1391/gated.json, 1391/unpaced.json")
+        self.rig.engine_broken = None
+
+    def test_a_historical_graph_returns_after_an_intervening_loss_on_another_commit(self):
+        self.historical_graph()
+        for row in self.results():
+            self.assertEqual(row["verdict"], judge.FAILED)
+        old_ids = set(row["evidence_ids"].values())
+        self.save("count-proof", self.trials.proof(), self.new)
+        self.save("gated", self.trials.gated(**{"set load (cuts)": {"lost": 2}}), self.new)
+        for row in self.results():
+            self.assertEqual((row["commit"], row["verdict"]), (self.new["commit"], judge.FAILED))
+            self.assertIn("2 commands lost", row["what"])
+            self.assertNotIn("engine_broken", row)
+        self.save("gated", self.trials.gated(), self.new)
+        for row in self.results():
+            self.assertEqual((row["commit"], row["verdict"]), (self.old["commit"], judge.FAILED))
+            self.assertEqual(row.get("engine_broken"), list(self.probe))
+            self.assertEqual(set(row["probe_ids"]), old_ids)
+
+    def test_pre_id_graph_follows_a_uniquely_recorded_archive(self):
+        self.historical_graph(legacy=True)
+        self.save("count-proof", self.trials.proof(), self.new)
+        for row in self.results():
+            self.assertEqual((row["commit"], row["verdict"]), (self.old["commit"], judge.FAILED))
+            self.assertEqual(row.get("engine_broken"), list(self.probe))
+            self.assertNotIn("probe_ids", row)
+            self.assertRegex(row["evidence"], r"1391/count-proof-\d{8}-\d{6}")
+
+    def test_pre_id_graph_with_two_matching_archives_stays_unresolved(self):
+        self.historical_graph(legacy=True)
+        self.save("count-proof", self.trials.proof(), self.old)
+        self.save("count-proof", self.trials.proof(), self.new)
+        before = self.rig.read_json("verdicts.json", {})["#1391"]
+        replay = rig.Rig("offline.invalid", self.rig.out)
+        self.assertEqual(rejudge.rejudge(replay, only=["#1391"]), [])
+        self.assertEqual(replay.read_json("verdicts.json", {})["#1391"], before)
+
+    def test_ambiguous_old_graph_cannot_hide_a_new_independent_paced_loss(self):
+        self.historical_graph(legacy=True)
+        self.save("gated", self.trials.gated(**{"set load (cuts)": {"lost": 2}}), self.old)
+        for row in self.results():
+            self.assertEqual(row["verdict"], judge.FAILED)
+            self.assertIn("2 commands lost", row["what"])
+            self.assertNotIn("engine_broken", row)
+
     def test_a_partial_loss_cannot_use_a_proof_with_unknown_or_different_commit(self):
         for commit in (None, self.old["commit"]):
             with self.subTest(commit=commit):
