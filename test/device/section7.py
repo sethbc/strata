@@ -54,7 +54,11 @@ SWITCHES = switches_command()
 # Observe the applied engine state during the unchanged Lua switch clock.
 # The requested ten rounds plus the return to synth fit in eleven samples
 # per voice; a twelfth distinct state is enough to disqualify the run.
-SOURCE_WATCH = r"""(
+def source_watch(include_nodes=False):
+    # Read the engine's own synth handles only when adding a history entry.
+    nodes = (", e.synths[e.grainKey(v)].notNil.binaryValue, e.synths[e.voiceKey(v)].notNil.binaryValue"
+             if include_nodes else "")
+    return r"""(
 ~rigSourceWatch.tryPerform(\stop);
 ~rigSourceHistory = Array.fill(7, { List.new(12) });
 ~rigSourceWatch = Routine({
@@ -65,14 +69,17 @@ SOURCE_WATCH = r"""(
             var source = e.grainSource[v], size = e.grainControls[v][\grainSize];
             if ((history.size < 12) and: { history.isEmpty or: {
                 (history.last[0] != source) or: { history.last[1] != size }
-            } }) { history.add([source, size, (previous * 1000).floor.asInteger, (now * 1000).ceil.asInteger]) };
+            } }) { history.add([source, size, (previous * 1000).floor.asInteger, (now * 1000).ceil.asInteger%s]) };
         };
         previous = now;
         0.05.wait
     }
 }).play(SystemClock);
 "rig-source-watch-on".postln;
-)"""
+)""" % nodes
+
+
+SOURCE_WATCH = source_watch()
 SOURCE_READ = r"""(
 ~rigSourceHistory.do { arg history, v;
     ("rig-source-row " ++ (v+1) ++ " " ++ history.collect({ arg entry; entry.join(":") }).join(",")).postln;
@@ -82,12 +89,17 @@ SOURCE_READ = r"""(
 SOURCE_OFF = '~rigSourceWatch.tryPerform(\\stop); ~rigSourceWatch = nil; ~rigSourceHistory = nil; "rig-source-off".postln;'
 
 
-def source_changes(text):
+def source_changes(text, include_nodes=False):
     changes = {}
     for voice, history in re.findall(r"^rig-source-row (\d+) (.*)$", text, re.M):
         try:
-            changes[voice] = [[int(source), float(size), int(lower), int(upper)] for source, size, lower, upper in
-                              (entry.split(":") for entry in history.strip().split(","))]
+            rows = []
+            for entry in history.strip().split(","):
+                source, size, lower, upper, *nodes = entry.split(":")
+                if len(nodes) != (2 if include_nodes else 0):
+                    raise ValueError("unexpected source history fields")
+                rows.append([int(source), float(size), int(lower), int(upper), *map(int, nodes)])
+            changes[voice] = rows
         except ValueError:
             changes[voice] = []
     return changes
