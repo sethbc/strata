@@ -39,9 +39,9 @@ return function(S)
   -- if the engine reports audio. confirm_since is the util.time() of the
   -- change awaiting that report (nil = settled); restoring marks a load from
   -- load_buffers_from_disk until it settles, with or without audio;
-  -- settled_empty is "take", "load" or "restore" when that settled without
-  -- audio (a later report of audio adopts it: a slow take or file read, and a
-  -- restore then counts in buffers_restored), else false;
+  -- settled_empty identifies a take, playable recording, load or restore
+  -- awaiting audio. "kept take" distinguishes a replacement the engine
+  -- confirmed from a "take" that only settled empty by timeout;
   -- missing_path is a remembered file that was not found on start (kept in
   -- buffers.data). records_sent is the slot's current numbered recording request
   -- (lib/record.lua). loads_sent counts the slot's loadBuffer commands (the
@@ -193,6 +193,10 @@ return function(S)
     S.lib.samples.bind(slot)
   end
 
+  local function empty_replacement(take)
+    return take and take.ended and "kept take" or "take"
+  end
+
   -- Settle a take or load awaiting the engine (confirm_since set) from the
   -- slot's seconds (confirm_buffer_audio). Without audio a take leaves the slot
   -- empty and a load is not loaded (keeping its name); settled_empty records
@@ -202,6 +206,7 @@ return function(S)
   function settle_buffer_slot(slot)
     local buffer = S.buffers[slot]
     local is_take = buffer.finishing
+    local take = is_take and S.lib.record.state(slot)
     buffer.confirm_since = nil
     buffer.awaiting_zero = false
     if is_take then
@@ -214,7 +219,11 @@ return function(S)
       confirm_buffer_audio(slot, is_take)
     else
       buffer.loaded = false
-      buffer.settled_empty = is_take and "take" or (buffer.restoring and "restore" or "load")
+      if is_take then
+        buffer.settled_empty = empty_replacement(take)
+      else
+        buffer.settled_empty = buffer.restoring and "restore" or "load"
+      end
       buffer.restoring = false
       if is_take then
         buffer.name = "empty"
@@ -314,8 +323,8 @@ return function(S)
   -- shown state and the buf<n>_file param. A replace take recording (or
   -- waiting for the engine) has nothing to put back: the engine cancels it
   -- when the load fails and the take had emptied the slot, so the slot
-  -- becomes empty, settled_empty "take" so that a take that had already
-  -- completed is still adopted from the engine's report. A replace take
+  -- accepts the later audio report. A confirmed end preserves the reservation
+  -- even if the new load fails before the duration fallback. A replace take
   -- still armed (also one K3 has stopped, finishing until its "canceled"
   -- report: it never recorded) may not have prepared its slot (a synced take
   -- keeps it playing until just before its start), so the state is decided
@@ -333,7 +342,7 @@ return function(S)
         return {after_cancel = true, kept = record_state.previous,
           take_number = buffer.records_sent, take_unsaved = buffer.take_unsaved}
       end
-      return empty_buffer_state("take", buffer.records_sent, buffer.take_unsaved)
+      return empty_buffer_state(empty_replacement(record_state), buffer.records_sent, buffer.take_unsaved)
     end
     return M.shown_state(slot)
   end
@@ -1009,6 +1018,10 @@ return function(S)
     buffer_display_changed()
   end
 
+  local function settled_replacement(buffer)
+    return buffer.settled_empty == "take" or buffer.settled_empty == "kept take"
+  end
+
   -- bufferState poll: one slot per message, (load number * (NUM_BUFFERS +
   -- 1) + slot index) * BUFFER_STATE_STRIDE + seconds (#578). The load
   -- number is the loadBuffer commands the engine had received for the slot
@@ -1073,7 +1086,7 @@ return function(S)
     end
     -- sent before the engine had the slot's newest load (#578)
     if load_number ~= buffer.loads_sent % BUFFER_STATE_LOADS then return end
-    if (buffer.finishing or buffer.settled_empty == "take") and not S.lib.record.accepts_finishing_length(slot, seconds) then return end
+    if (buffer.finishing or settled_replacement(buffer)) and not S.lib.record.accepts_finishing_length(slot, seconds) then return end
     if seconds > 0 then buffer.load_reported_audio = true end
     local changed = buffer.seconds ~= seconds
     local overview_changed = changed or buffer.peaks_unavailable ~= peaks_unavailable
@@ -1134,7 +1147,7 @@ return function(S)
       settle_buffer_slot(slot)
       changed = true
     elseif has_audio and buffer.settled_empty then
-      confirm_buffer_audio(slot, buffer.settled_empty == "take")
+      confirm_buffer_audio(slot, settled_replacement(buffer))
       changed = true
     end
     -- the periodic poll repeats unchanged values: redraw only on a change
@@ -1589,7 +1602,7 @@ return function(S)
     end
     if buffer.confirm_since ~= nil then return "loading" end
     if buffer.loaded then return "loaded" end
-    if buffer.settled_empty == "load" or buffer.settled_empty == "restore" or buffer.settled_empty == "playable" then return "unsettled" end
+    if buffer.settled_empty and buffer.settled_empty ~= "take" then return "unsettled" end
     if buffer.missing_path then return "missing" end
     return "empty"
   end

@@ -371,6 +371,12 @@ return function(S)
       and not take.stop_estimated and not dub_awaits_audio
       and not (take.kind == "take" and buffer.loaded and buffer.seconds == 0 and not take.crossing_heard)
       and not lacks_recorded_length(take, buffer.seconds)) then
+      if state_code == STATE_ENDED and take.kind == "take" and buffer.settled_empty == "take" then
+        -- An earlier duration fallback projected this slot empty. Keep the
+        -- engine-confirmed audio reserved until its positive length arrives.
+        buffer.settled_empty = "kept take"
+        S.lib.buffers.display_changed()
+      end
       if take.stop_estimated then
         if take.kind == "playable" and take.previous and take.previous.take_number then
           S.lib.samples.drop_own(slot)

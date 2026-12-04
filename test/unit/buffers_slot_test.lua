@@ -772,7 +772,8 @@ for _, state in ipairs({"empty", "loading", "loading, no load tracked", "loading
     "loading, restoring, no load tracked, audio known", "loaded", "unsettled"}) do
   late_reports(ROWS, state)
 end
-late_reports(ROWS, "empty, adoptable", {"recordState ended", "recordState canceled"})
+late_reports(ROWS, "empty, adoptable", {"recordState canceled"})
+ROWS[#ROWS + 1] = {"empty, adoptable", "recordState ended", "unsettled", check = no_clock}
 ROWS[#ROWS + 1] = {"empty, adoptable", "recordState recording", "recording"}
 
 -- The cells that cannot happen, each with its reason
