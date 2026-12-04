@@ -2802,11 +2802,14 @@ class ReverbObservations:
             self.pending.append(label + " unread")
         elif not predicate(*values):
             self.failed.append(label + " failed (%s)" % ", ".join(map(str, values)))
+        else:
+            return True
+        return False
 
     def state(self, label, reading, frozen, bypass):
         reading = reading or {}
         values = [reading.get(k) for k in ("lua", "engine", "bypass")]
-        self.check(label, values, lambda a, b, c: (a, b, c) == (frozen, frozen, bypass))
+        return self.check(label, values, lambda a, b, c: (a, b, c) == (frozen, frozen, bypass))
 
     def feedback(self, out):
         route = out.get("feedback") or {}
@@ -3020,8 +3023,10 @@ def reverb_cost(out):
         if state not in (0, 1):
             r.pending.append("CPU freeze state unread")
             continue
+        endpoints_ok = True
         for when in ("before", "after"):
-            r.state("CPU window %d %s" % (index+1, when), case.get(when), state, 0)
+            if not r.state("CPU window %d %s" % (index+1, when), case.get(when), state, 0):
+                endpoints_ok = False
             if local_window:
                 graph = case.get("graph_" + when) or {}
                 tree = section16.scoped_tree(graph.get("root"),graph.get("reply"))
@@ -3031,10 +3036,12 @@ def reverb_cost(out):
                 tree = case.get("tree_" + when)
             graphs.append(tree)
             if tree is None:
+                endpoints_ok = False
                 r.pending.append("seven-voice server tree unread")
             else:
                 for name, count in (("strataKarplus", 7), ("strataGrainRing", 7), ("strataVoiceMix", 7), ("strataReverbFDN", 1)):
-                    r.check("CPU graph " + name, [tree.get(name, 0)], lambda n: n == count)
+                    if not r.check("CPU graph " + name, [tree.get(name, 0)], lambda n: n == count):
+                        endpoints_ok = False
         reason, identity = reverb_cpu_window(case, index+1)
         if reason:
             r.pending.append(reason)
@@ -3045,8 +3052,13 @@ def reverb_cost(out):
                 continue
             previous_end = case["ended"]
         process_ids.add(identity)
+        if not local_window:
+            r.pending.append("legacy CPU window %d lacks device-clock and counter edges" % (index+1))
+            continue
+        if xruns or not endpoints_ok:
+            continue
         paired.append((state, median(s["jack_cpu"] for s in samples), median(s["scsynth_cpu"] for s in samples)))
-    if len(process_ids) > 1:
+    if len({pid for pid, start in process_ids}) > 1 or len({start for pid, start in process_ids if start is not None}) > 1:
         r.failed.append("scsynth process changed between CPU windows")
     matched = len(graphs) == 12 and graphs[0] and len(roots) <= 1 and all(tree == graphs[0] for tree in graphs)
     if graphs and not matched:
@@ -3063,10 +3075,12 @@ def reverb_cost(out):
         r.pending.append("CPU margin awaits device calibration")
     else:
         r.pending.append("three matched frozen/unfrozen pairs unmeasured")
-    r.check("configured RT pool (KB)", [out.get("rt_pool_kb")], lambda n: n == 8192)
-    r.state("pool freeze", out.get("pool_state"), 1, 0)
-    r.check("both shimmer loops enabled", [out.get("shimmers")], lambda x: x == [1, 1])
-    r.check("scatter on all voices and destinations", [out.get("scatter_channels")], lambda n: n == 35)
+    pool_controls = [
+        r.check("configured RT pool (KB)", [out.get("rt_pool_kb")], lambda n: n == 8192),
+        r.state("pool freeze", out.get("pool_state"), 1, 0),
+        r.check("both shimmer loops enabled", [out.get("shimmers")], lambda x: x == [1, 1]),
+        r.check("scatter on all voices and destinations", [out.get("scatter_channels")], lambda n: n == 35),
+    ]
     for when in ("before", "after"):
         memory = out.get("memory_" + when + "_switch")
         if memory:
@@ -3085,21 +3099,22 @@ def reverb_cost(out):
         gap = round(times[1]-times[0], 6) if len(times)==2 and all(type(t) in (int,float) for t in times) else None
         if gap is None or not 0.19 <= gap <= 0.21:
             r.pending.append("200 ms source-switch interval unconfirmed (observed %s s)" % gap)
-        if (gap is not None and 0.19 <= gap <= 0.21 and all(observed.get(k) is True for k in ("switch_confirmed", "pause_ack", "resume_ack", "groups_resumed"))
+        if (gap is not None and 0.19 <= gap <= 0.21 and section16.pool_resumed(observed)
+                and all(observed.get(k) is True for k in ("switch_confirmed", "pause_ack", "resume_ack"))
                 and not observed.get("error") and (not roots or roots == {root})):
             counts = section16.scoped_tree(root,raw)
             if counts is not None:
                 counts["strataFastLfo"] = sum(counts.get("strataFastLfo" + shape, 0) for shape in
                                                ("Sine","Tri","Square","Up","Down","Sah","Smooth","Drunk"))
                 trees.append(counts)
-        if not observed.get("groups_resumed") or not observed.get("resume_ack"):
+        if not section16.pool_resumed(observed):
             r.pending.append("pool source groups' resumption unconfirmed")
     if not trees:
         r.pending.append("pool allocation graph unread")
     elif any(all(tree.get(k, 0) == n for k, n in required.items()) for tree in trees):
         if observed is None:
             r.pending.append("legacy pool counts lack the scoped raw server reply")
-        else:
+        elif all(pool_controls):
             r.told.append("simultaneous allocation graph observed in configured %s KB" % out.get("rt_pool_kb"))
     else:
         def present(tree):

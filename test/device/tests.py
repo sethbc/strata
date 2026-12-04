@@ -6627,6 +6627,10 @@ dofile("test/device/driver.lua")
             broken=copy.deepcopy(out)
             mutate(broken["windows"])
             self.assertNotIn("JACK paired changes",judge.reverb_cost(broken)[1])
+        for when,field,value in (("before","engine",0),("after","bypass",1),("before","engine",None)):
+            broken=copy.deepcopy(out)
+            broken["windows"][1][when][field]=value
+            self.assertNotIn("JACK paired changes",judge.reverb_cost(broken)[1])
         case=out["windows"][1]
         case.update(competing_reads=1,competing_xruns=11)
         verdict,detail=judge.reverb_cost(out)
@@ -6639,13 +6643,40 @@ dofile("test/device/driver.lua")
                "restored": True, "faults": [], "rt_pool_kb": 8192}
         v, text = judge.reverb_cost(out)
         self.assertEqual(v, judge.NOT_YET)
-        self.assertIn("JACK", text)
-        self.assertIn("scsynth", text)
+        self.assertIn("legacy", text)
+        self.assertNotIn("paired changes", text)
         self.assertIn("pool", text)
         self.assertIn("pair", judge.reverb_cost(dict(out, windows=out["windows"][:4]))[1])
         out["windows"][1]["tree_after"] = {"strataReverbFDN": 1}
         self.assertEqual(judge.reverb_cost(out)[0], judge.FAILED)
         self.assertEqual(judge.reverb_cost({})[0], judge.NOT_YET)
+
+    def test_unverified_endpoint_or_xruns_withhold_cpu_pair_statistics(self):
+        import copy
+        base={"tier":"high","board":"Raspberry Pi 4","windows":[self.cpu_case(i) for i in (0,1,1,0,0,1)]}
+        for change in (lambda w:w["before"].update(engine=0),lambda w:w["before"].pop("engine"),
+                       lambda w:w["after"].update(bypass=1),lambda w:w["samples"][0].update(xruns=3)):
+            out=copy.deepcopy(base)
+            change(out["windows"][1])
+            self.assertNotIn("paired changes",judge.reverb_cost(out)[1])
+        for w in base["windows"]:
+            w["tree_before"]["strataKarplus"]=6
+        self.assertNotIn("paired changes",judge.reverb_cost(base)[1])
+
+    def test_a_timed_out_pool_fetch_keeps_recovery_after_the_initial_resume(self):
+        from unittest.mock import Mock,patch
+        rig=Mock()
+        rig.quiet.return_value=([],[])
+        provisional={"resume_ack":True,"groups_resumed":True}
+        with patch.object(section16,"identify",return_value={"tier":"high","board":"Raspberry Pi 4"}), \
+                patch.object(section16,"save_case_state",return_value="/private"), patch.object(section16,"quiet_case"), \
+                patch.object(section16,"restore_case_state"), patch.object(section16,"remove_case_files") as remove:
+            for flags in ({},{"done":False,"final_resume_ack":True},{"done":True,"final_resume_ack":False}):
+                def measure(_,folder,out):
+                    out["pool_observation"]=dict(provisional,**flags)
+                section16.run_case(rig,"16.4","reverb-cost","high",measure,judge.reverb_cost)
+                self.assertIs(rig.save_json.call_args.args[-1]["restored"],False)
+                remove.assert_not_called()
 
     def test_saved_state_is_restored_after_a_failed_measurement_and_kept_if_restore_fails(self):
         from unittest.mock import patch
@@ -6684,11 +6715,15 @@ dofile("test/device/driver.lua")
             return "/g_queryTree.reply 0 %d %d %s" % (root,len(defs),
                 " ".join("%d -1 %s" % (200+i,name) for i,name in enumerate(defs)))
         watch = {"root":31,"held":raw(31,names),"running":raw(31,names),"pause_ack":True,
-                 "resume_ack":True,"groups_resumed":True,"switch_confirmed":True,"switch_times":[7,7.2]}
-        out = {"tier":"high","board":"Raspberry Pi 4","windows":[],"pool_observation":watch}
+                 "resume_ack":True,"groups_resumed":True,"done":True,"final_resume_ack":True,
+                 "switch_confirmed":True,"switch_times":[7,7.2]}
+        out = {"tier":"high","board":"Raspberry Pi 4","windows":[],"pool_observation":watch,
+             "pool_state":self.reading(1),"shimmers":[1,1],"scatter_channels":35,"rt_pool_kb":8192}
         self.assertIn("simultaneous allocation graph observed",judge.reverb_cost(out)[1])
+        for field,value in (("pool_state",self.reading(0)),("shimmers",[0,1]),("rt_pool_kb",None),("scatter_channels",7)):
+            self.assertNotIn("simultaneous allocation graph observed",judge.reverb_cost(dict(out,**{field:value}))[1])
         for changes in ({"running":raw(31,names[1:])},{"running":raw(1,names)},{"running":raw(31,names+["strataKarplus"])},{"groups_resumed":False},
-                        {"resume_ack":False},{"switch_confirmed":False},{"switch_times":[7,7.53]},{"running":watch["running"]+" 333 -1 extra"}):
+                        {"resume_ack":False},{"done":False},{"final_resume_ack":False},{"switch_confirmed":False},{"switch_times":[7,7.53]},{"running":watch["running"]+" 333 -1 extra"}):
             with self.subTest(changes=list(changes)):
                 self.assertNotIn("simultaneous allocation graph observed",
                                  judge.reverb_cost(dict(out,pool_observation=dict(watch,**changes)))[1])

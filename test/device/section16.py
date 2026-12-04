@@ -809,7 +809,7 @@ def run_case(rig, item, name, tier, measure, judge_case):
                 try:
                     restore_case_state(rig, folder)
                     pool = out.get("pool_observation")
-                    if pool is not None and not (pool.get("resume_ack") and pool.get("groups_resumed")):
+                    if pool is not None and not pool_resumed(pool):
                         raise RuntimeError("pool source groups' resumption unconfirmed; inspect the server and retained PSET")
                     remove_case_files(rig, folder)
                     out["restored"] = True
@@ -1218,6 +1218,11 @@ params:set("scatter_depth",20); params:set("scatter",1)
 POOL_NODES = ("strataKarplus", "strataGrainBuf", "strataGrainRing", "strataRingWriteSpectral",
               "strataEnvelope", "strataScatter", "strataVoiceMix", "strataReverbFDN",
               "strataFastLfo", "strataDelay", "strataOutRingWrite")
+def pool_resumed(observation):
+    """Retirement needs the release after the device watchdog and a finished observer."""
+    return all(observation.get(k) is True for k in ("resume_ack", "groups_resumed", "final_resume_ack", "done"))
+
+
 def pool_trees(rig):
     """Keep the held tree for diagnosis and the running tree for the allocator check."""
     token = uuid.uuid4().hex
@@ -1254,7 +1259,7 @@ def pool_trees(rig):
             if(s.notNil and: {s[\tag]==%s}) {
                 if(%s) {s[\cancel]=true};
                 while {s[\done]!=true and: {Main.elapsedTime<until}} {0.02.wait};
-                [\root,\pause_ack,\resume_ack,\groups_resumed,\error].do { |k| ("%s "++k++" "++s[k]).postln };
+                [\root,\pause_ack,\resume_ack,\groups_resumed,\final_resume_ack,\done,\error].do { |k| ("%s "++k++" "++s[k]).postln };
                 [\held,\running].do { |k| s[k] !? { |msg| ("%s "++k++" "++msg.join(" ")).postln } };
                 if(s[\done]==true) {~strataRig16Pool=nil};
             };
@@ -1264,7 +1269,7 @@ def pool_trees(rig):
         for line in reply.splitlines():
             if line.startswith(token + " "):
                 _, key, value = line.split(" ", 2)
-                if key in ("pause_ack", "resume_ack", "groups_resumed"):
+                if key in ("pause_ack", "resume_ack", "groups_resumed", "final_resume_ack", "done"):
                     out[key] = value == "true"
                 elif key == "root" and value.isdigit():
                     out[key] = int(value)
