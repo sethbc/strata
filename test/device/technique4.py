@@ -463,22 +463,27 @@ def proof(rig):
                               "rig": startup.git("rev-parse", "HEAD").decode().strip()}
         for key, name in PROOF_FILES.items():
             with open(os.path.join(HERE, name), "rb") as stream:
-                evidence["source"][key] = hashlib.sha256(stream.read()).hexdigest()
+                contents = stream.read()
+                evidence["source"][key] = hashlib.sha256(contents).hexdigest()
+                if key == "transport_sha256":
+                    helper = contents.decode("utf-8")
         check_git_sources(evidence["source"])
         record = {"version": 1, "token": token, "commit": source, "source":evidence["source"], "health": health}
-        folder = folder_for(record)
-        rig.device.ssh("mkdir -m 700 -- " + folder)
-        rig.device.send(os.path.join(HERE, "midi_alsa.py"), folder + "/midi_alsa.py")
-        require_helper(rig, record)
         matron_driver(rig, token, evidence["source"]["matron_driver_sha256"])
-        record.update(before=system_state(rig), alsa=topology(rig, record), lua=lua_call(rig, "snapshot"),
-                      outside=startup.snapshot_outside(rig.device))
+        # The same inspected bytes will be installed after these admission checks.
+        inspect = "python3 -B -c " + shlex.quote(helper) + " inspect"
+        record.update(before=system_state(rig), alsa=json.loads(rig.device.ssh(inspect, timeout=12)),
+                      lua=lua_call(rig, "snapshot"), outside=startup.snapshot_outside(rig.device))
         evidence["original"] = record
         require(not record["alsa"]["subscriptions"] and str(record["alsa"]["pid"]) == record["before"]["matron"].split()[0],
                 "Matron virtual endpoint is busy or its PID differs")
         allowed = lua_call(rig, "check", record["lua"])
         require(allowed is True, "MIDI preflight: " + str(allowed))
         validate_original(record)
+        folder = folder_for(record)
+        rig.device.ssh("mkdir -m 700 -- " + folder)
+        rig.device.send(os.path.join(HERE, "midi_alsa.py"), folder + "/midi_alsa.py")
+        require_helper(rig, record)
         create_record(rig, record)
         try:
             for case in CASES:
