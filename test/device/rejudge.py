@@ -19,6 +19,7 @@ import re
 
 import judge
 import section8_timing
+import section13
 
 
 # These four raw records and their reference files predate run IDs. A
@@ -87,6 +88,7 @@ ENTRIES = [
     plain("3.3", "3/long-save.json", judge.long_save),
     plain("3.4", "3/restored.json", judge.restored),
     plain("4.1", "4/freeze-hold.json", judge.freeze_hold),
+    ("13.8", "13/voice-preset.json", section13.rejudge),
     plain("16.1", "16/reverb-hold.json", judge.reverb_hold),
     plain("16.2", "16/reverb-moves.json", judge.reverb_moves),
     plain("16.3", "16/reverb-transitions.json", judge.reverb_transitions),

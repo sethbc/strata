@@ -8973,5 +8973,144 @@ def landing_number(name):
     return int(found.group(1) or 1)
 
 
+class VoicePresetRoundTrip(unittest.TestCase):
+    def fixture(self):
+        name = "P123456"
+        sound = lambda hz: {"type": "wave", "values": {"freq": hz, "pan": 0.12}}
+        snap = lambda hz, label: {"active": True, "voice": 1, "source": 1,
+                                  "sound": sound(hz), "name": label}
+        observations = {"slot": 4, "preset": name, "voice": 1, "empty": "04 --",
+                        "entry": "preset 04 name", "typed": name, "saved": name,
+                        "listed": "04 " + name, "fresh": True, "restored": True,
+                        "stored_sound": sound(440), "before": snap(220, ""), "loaded": snap(440, name),
+                        "undone": snap(220, ""), "load_at": 51, "undo_at": 53}
+        observations["audio"] = {phase: {"hz": hz, "db": -25, "seconds": 1.0}
+                                 for phase, hz in (("before", 220), ("loaded", 440), ("undone", 220))}
+        return observations
+
+    def test_complete_requires_normal_controls_restart_audio_and_real_undo(self):
+        import section13
+        out = self.fixture()
+        self.assertEqual(section13.judge_roundtrip(out)[0], judge.PASSED)
+        for key in ["entry", "typed", "fresh", "listed", "empty", "restored"]:
+            with self.subTest(key=key):
+                self.assertNotEqual(section13.judge_roundtrip(dict(out, **{key: None}))[0], judge.PASSED)
+        for phase in ["before", "loaded", "undone"]:
+            changed = self.fixture()
+            changed[phase]["active"] = False
+            self.assertEqual(section13.judge_roundtrip(changed)[0], judge.FAILED)
+            changed = self.fixture()
+            changed["audio"][phase]["hz"] = 330
+            self.assertEqual(section13.judge_roundtrip(changed)[0], judge.FAILED)
+        out["undone"]["sound"]["values"]["pan"] = -0.5
+        self.assertEqual(section13.judge_roundtrip(out)[0], judge.FAILED)
+        self.assertNotEqual(section13.judge_roundtrip(dict(self.fixture(), undo_at=56.001))[0], judge.PASSED)
+
+    def test_restart_refuses_unrecoverable_audio_and_inflight_buffers(self):
+        import section13
+        import subprocess
+        program = r"""
+local b = {status="empty", pending_loads={}}
+local gesture="empty"
+local fill=0
+params={get=function() return fill end}
+local S = {constants={NUM_GESTURES=1}, lib={voice_presets={}, gestures={state=function() return gesture end}, buffers={
+  start_reload_clocks={}, status=function() return b.status end, saving=function() return b.saving end
+}}, buffers={b}}
+rig={state=function() return S end, page=function() return "MAIN" end}
+util={file_exists=function(path) return path=="/audio/loop.wav" end}
+dofile(arg[1])
+local ready=rig.preset_probe.check_restart
+assert(type(ready)=="function", "missing restart preflight")
+ready()
+b.status="loaded"; b.loaded=true; b.take_unsaved=true
+assert(not pcall(ready),"RAM-only take would be lost")
+b.take_unsaved=false; b.path="/audio/missing.wav"
+assert(not pcall(ready),"missing backing file")
+b.path="/audio/loop.wav"; b.pending_loads={{number=1}}; ready()
+b.saving=true; assert(not pcall(ready)); b.saving=false
+b.status="loading"; assert(not pcall(ready)); b.status="unsettled"; assert(not pcall(ready))
+b.status="empty"; b.awaiting_zero=true; assert(not pcall(ready)); b.awaiting_zero=false
+for _,v in ipairs({"recording","playing"}) do gesture=v; assert(not pcall(ready)) end
+gesture="stopped"; ready()
+fill=1; assert(not pcall(ready)); fill=0
+S.lib.buffers.start_reload_clocks[1]=10; assert(not pcall(ready)); S.lib.buffers.start_reload_clocks[1]=nil
+b.pending_loads={}; rig.page=function() return "SEQ" end; assert(not pcall(ready))
+"""
+        done = subprocess.run(["lua", "-", section13.DRIVER], input=program, text=True, capture_output=True, timeout=10)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_restore_verifies_an_initially_absent_library_with_the_real_transaction(self):
+        import section13
+        from pathlib import Path
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            folder = root / section13.DATA
+            folder.mkdir(parents=True)
+            (root / norns.RIG_AUDIO).mkdir(parents=True)
+            rig = SimpleNamespace(device=DeviceFiles().shell_device(home), out=home)
+            kept = norns.keep_files(rig, [(section13.DATA, n) for n in section13.LIBRARY])
+            (folder / "voices.data").write_text("only the trial wrote this file")
+            out = {}
+            section13.restore(rig, out, kept, None, {}, [], {})
+            self.assertEqual(out, {"restored": True})
+            self.assertEqual(list(folder.iterdir()), [])
+            self.assertTrue(kept.finished)
+
+    def test_failed_checksum_verification_retains_the_original_files(self):
+        from unittest.mock import Mock, patch
+        import section13
+        out = {}
+        with patch.object(norns, "put_back_files") as files, patch.object(section17, "data_sums", side_effect=OSError("unreadable")):
+            section13.restore(Mock(), out, object(), None, {}, [], {})
+        self.assertFalse(out["restored"])
+        self.assertTrue(all(call.kwargs["retain_original"] for call in files.call_args_list))
+
+    def test_disk_cleanup_runs_when_script_restore_fails_and_keeps_originals(self):
+        from unittest.mock import Mock, patch
+        import section13
+        out, rig = {}, Mock()
+        rig.load_script.side_effect = RuntimeError("lost restart reply")
+        with patch.object(norns, "put_back_files") as files, patch.object(section16, "remove_case_files") as discard:
+            section13.restore(rig, out, object(), "/private", {}, [], {"voice": 1, "cursor": 2})
+        self.assertFalse(out["restored"])
+        self.assertIn("lost restart reply", out["restore_error"])
+        self.assertEqual([call.kwargs["retain_original"] for call in files.call_args_list], [True, True])
+        discard.assert_not_called()
+
+    def test_rejudge_requires_each_original_wav_and_detects_changed_sound(self):
+        import hashlib
+        import wave
+        from pathlib import Path
+        from types import SimpleNamespace
+        import section13
+        out=self.fixture()
+        token = "123456" + "0"*26
+        out["folder"] = "13/preset-" + token
+        with tempfile.TemporaryDirectory() as temp:
+            rig = SimpleNamespace(out=temp)
+            folder=Path(temp, out["folder"])
+            folder.mkdir(parents=True)
+            paths=[]
+            for phase,hz in zip(section13.PHASES, section13.HZ):
+                path = folder / (token + "-" + phase + ".wav")
+                with wave.open(str(path), "wb") as w:
+                    w.setparams((2,2,48000,0,"NONE","not compressed"))
+                    w.writeframes(b"".join(struct.pack("<hh", *(2 * [int(8000 * math.sin(i*hz*2*math.pi/48000))]))
+                                           for i in range(48000)))
+                out["audio"][phase] = section13.clip_summary(path)
+                paths.append(path)
+            self.assertEqual(section13.rejudge(rig, out)[0], judge.PASSED)
+            paths[1].write_bytes(paths[0].read_bytes())
+            self.assertEqual(section13.rejudge(rig, out)[0], judge.NOT_YET)
+            out["audio"]["loaded"]["sha256"] = hashlib.sha256(paths[1].read_bytes()).hexdigest()
+            self.assertEqual(section13.rejudge(rig, out)[0], judge.FAILED)
+            paths[2].write_bytes(b"RIFF\x00\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01")
+            out["audio"]["undone"]["sha256"] = hashlib.sha256(paths[2].read_bytes()).hexdigest()
+            self.assertEqual(section13.rejudge(rig, out)[0], judge.FAILED)
+            paths[2].unlink()
+            self.assertEqual(section13.rejudge(rig, out)[0], judge.FAILED)
+
 if __name__ == "__main__":
     unittest.main()

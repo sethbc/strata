@@ -445,6 +445,10 @@ import trace1391  # noqa: E402
 
 STEPS.update({"socket_trace": trace1391.socket_trace})
 
+import section13  # noqa: E402
+
+STEPS["voice_preset"] = section13.voice_preset
+
 import section12  # noqa: E402
 
 STEPS["transients_time"] = section12.transients_time
@@ -471,7 +475,7 @@ COUNTED = frozenset(("first_run", "tour_stop", "each_set", "cm3", "halo", "prese
 # no sound. A new step must be in one of the two (a test checks)
 QUIET = frozenset(("file_start", "record_timing", "link_clock", "pitch_44k", "karplus_level", "type_costs", "late_load_start", "late_take", "freeze_hold",
                    "loop_region", "variation", "filter_sends", "reverb_hold", "reverb_moves"))
-LEAVE_PLAYING = frozenset(("transients_time", "setup_slot_length", "record_load", "reverb_transitions", "reverb_cost", "reverb_standard", "proof", "rejudge_soak", "take_save", "long_save", "restored", "save_latency",
+LEAVE_PLAYING = frozenset(("voice_preset", "transients_time", "setup_slot_length", "record_load", "reverb_transitions", "reverb_cost", "reverb_standard", "proof", "rejudge_soak", "take_save", "long_save", "restored", "save_latency",
                            "first_run", "each_set", "judge_each_set", "tour_stop", "cm3", "halo", "preset_reload",
                            "drops_by_event", "load_xruns", "lost_replies", "recorder_cost", "proof3", "proof4", "judge_proof4", "proof5", "proof6",
                            "restore", "save_take", "tier", "load_steps", "judge_load_steps", "socket_buffers",
