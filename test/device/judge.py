@@ -3017,12 +3017,12 @@ def stereo_reverb(out, judge_channel):
     # Earlier summaries have left-channel spectra and tails; their click counts can include either output.
     historical = "right_channel" not in out
     label = "recorded" if historical else "left"
-    status, detail = judge_channel(out)
+    status, detail = judge_channel(dict(out, fdn_side=0))
     right = out.get("right_channel")
     if not right:
         return (FAILED if status == FAILED else NOT_YET), label + ": " + detail + "; right: acoustic output unread"
-    shared = {k: out[k] for k in ("stage_clocks", "held", "faults", "small_reference_state") if k in out}
-    other_status, other_detail = judge_channel(dict(right, **shared))
+    shared = {k: out[k] for k in ("stage_clocks", "held", "faults", "small_reference_state", "matched_fdn", "fdn_capture") if k in out}
+    other_status, other_detail = judge_channel(dict(right, fdn_side=1, **shared))
     states = (status, other_status)
     overall = FAILED if FAILED in states else NOT_YET if NOT_YET in states else PASSED
     return overall, "left: " + detail + "; right: " + other_detail
@@ -3101,14 +3101,10 @@ def moved_channel_verdict(out):
     frozen, control = size.get("frozen_change"), size.get("control_change")
     if all(placed["size"]) and measured(frozen, "level_db", "tilt_db"):
         parts.append("size 0.8 to 0.3 frozen: level %+.2f dB, tilt %+.2f dB" % (frozen["level_db"], frozen["tilt_db"]))
-        if abs(frozen["level_db"]) > SAME_DB or abs(frozen["tilt_db"]) > SAME_DB:
-            problems.append("the size turned while frozen changed the tail")
     elif all(placed["size"]):
         short.append("frozen size unread")
     if all(placed["size_control"]) and measured(control, "level_db", "tilt_db"):
         parts.append("size unfrozen: level %+.2f dB, tilt %+.2f dB" % (control["level_db"], control["tilt_db"]))
-        if abs(control["level_db"]) <= SAME_DB and abs(control["tilt_db"]) <= SAME_DB:
-            problems.append("the size measure is blind: the unfrozen reverb did not change")
     elif all(placed["size_control"]):
         short.append("unfrozen size unread")
     released, big, small = (size.get(k) for k in ("release_tail_s", "tail_at_size_s", "tail_at_small_s"))
@@ -3151,22 +3147,20 @@ def moved_channel_verdict(out):
             parts.append("FX %s: %s" % (state, " ".join(row)))
     tilt, level = damp.get("tilt"), damp.get("level")
     base, dark, bright, back, shifted = placed["damp"]
-    for key, window, direction in (("0.9", dark, -1), ("0.1", bright, 1)):
+    for key, window in (("0.9", dark), ("0.1", bright)):
         if base and window and measured(tilt, "0.5", key):
-            move = direction * (tilt[key] - tilt["0.5"])
             parts.append("damp %s frozen: tilt %.2f dB (at 0.5, %.2f)" % (key, tilt[key], tilt["0.5"]))
-            if move < DAMP_MOVE_DB:
-                problems.append("damp %s did not %s the frozen tail" % (key, "darken" if direction < 0 else "brighten"))
         else:
             short.append("damp %s comparison unread" % key)
     for label, values in (("tilt", tilt), ("level", level)):
         if base and back and measured(values, "0.5", "back"):
             change = values["back"] - values["0.5"]
             parts.append("back at damp 0.5: %s %+.2f dB" % (label, change))
-            if abs(change) > SAME_DB:
-                problems.append("back at its damp, the frozen tail's %s is not as before" % label)
         else:
             short.append("return to damp 0.5: %s unread" % label)
+    import reverb_twins
+    reverb_twins.assess(out.get("matched_fdn"), out.get("fdn_capture"), out.get("fdn_side", 0),
+                        placed, SAME_DB, DAMP_MOVE_DB, problems, parts, short)
     frozen, control = shimmer.get("frozen_change"), shimmer.get("control_change")
     if back and shifted and measured(frozen, "level_db", "band_db"):
         parts.append("shimmer 1 frozen: level %+.2f dB, bands %.2f dB" % (frozen["level_db"], frozen["band_db"]))
