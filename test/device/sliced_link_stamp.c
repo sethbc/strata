@@ -66,7 +66,7 @@ static client *jack;
 static port *stamp, *cal;
 static unsigned char nonce[16];
 static uint32_t sequence, table[256];
-static _Atomic unsigned revision, xruns, pulse_frame, stopped;
+static _Atomic unsigned revision, xruns, pulse_frame, pulse_scheduled, stopped;
 static volatile sig_atomic_t interrupted;
 
 static int changed(void *unused) {
@@ -106,6 +106,21 @@ static void put(unsigned char *dest, uint64_t value, int count) {
         value >>= 8;
     }
 }
+static void schedule_pulse(frames at) {
+    atomic_store(&pulse_frame, at);
+    atomic_store(&pulse_scheduled, 1);
+}
+static void emit_pulse(float *samples, frames frame, frames n) {
+    if (atomic_load(&pulse_scheduled)) {
+        frames at = atomic_load(&pulse_frame);
+        for (unsigned i = 0; i < n; i++) {
+            unsigned off = frame + i - at;
+            if (off < 16)
+                samples[i] = (nonce[off] & 1) ? 0.5f : -0.5f;
+        }
+    }
+}
+
 static int process(frames n, void *unused) {
     (void)unused;
     float *out = jack_port_get_buffer(stamp, n), *sync = jack_port_get_buffer(cal, n);
@@ -133,14 +148,7 @@ static int process(frames n, void *unused) {
     out[0] = -0.75f;
     for (int i = 0; i < 60; i++)
         out[i + 1] = (1024 + 64 * bytes[i]) / 32768.0f;
-    unsigned at = atomic_load(&pulse_frame);
-    if (at) {
-        for (unsigned i = 0; i < n; i++) {
-            unsigned off = frame + i - at;
-            if (off < 16)
-                sync[i] = (nonce[off] & 1) ? 0.5f : -0.5f;
-        }
-    }
+    emit_pulse(sync, frame, n);
     return 0;
 }
 
@@ -250,7 +258,7 @@ int main(int argc, char **argv) {
             graph();
         else if (op == 'C') {
             frames at = jack_frame_time(jack) + jack_get_sample_rate(jack) / 3;
-            atomic_store(&pulse_frame, at);
+            schedule_pulse(at);
             printf("%u", at);
         } else if (op == 'X') {
             puts("closing");

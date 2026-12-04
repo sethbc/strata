@@ -9,6 +9,7 @@ import io
 import json
 import sys
 import signal
+import shutil
 import wave
 import os
 from pathlib import Path
@@ -37,7 +38,7 @@ def stamps(nonce, base, start_us, blocks=360, period=64, rev=7, xrun_at=None, ju
         body = struct.pack(
             "<16s6I2Q",
             bytes.fromhex(nonce),
-            base + i * period,
+            (base + i * period) % (1 << 32),
             i + 1,
             rev,
             xruns,
@@ -63,6 +64,41 @@ class TimeMath(unittest.TestCase):
         with self.assertRaises(ValueError):
             timing.Bridge([[2, 9, 4], [5, 8, 6]])
 
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"), "requires Linux C compiler")
+    def test_native_pulse_at_zero_and_across_rollover(self):
+        driver = r"""
+#define main stamp_main
+#include "sliced_link_stamp.c"
+#undef main
+int main(void) {
+    const frames targets[] = {0, UINT32_MAX - 3};
+    for (unsigned i = 0; i < sizeof(nonce); i++) nonce[i] = i;
+    for (unsigned trial = 0; trial < 3; trial++) {
+        frames at = trial ? targets[trial - 1] : 0;
+        if (trial) schedule_pulse(at);
+        for (unsigned block = 0; block < 2; block++) {
+            frames frame = block ? 0 : UINT32_MAX - 63;
+            float samples[64] = {0};
+            emit_pulse(samples, frame, 64);
+            for (unsigned i = 0; i < 64; i++) {
+                frames offset = frame + i - at;
+                float expected = trial && offset < 16 ? (offset & 1 ? 0.5f : -0.5f) : 0;
+                if (samples[i] != expected) return 1;
+            }
+        }
+    }
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            executable = new_evidence(Path(folder) / "pulse-test")
+            subprocess.run(
+                ["cc", "-std=c11", "-ffunction-sections", "-Wl,--gc-sections", "-I", str(timing.SOURCE.parent),
+                 "-x", "c", "-", "-o", str(executable)],
+                input=driver, text=True, check=True, capture_output=True,
+            )
+            subprocess.run([str(executable)], check=True)
+
     def test_capture_rejects_wrong_nonce_crc_gaps_and_mid_capture_xruns(self):
         nonce = "ab" * 16
         data = stamps(nonce, 640, 2000000, blocks=8)
@@ -82,7 +118,7 @@ class TimeMath(unittest.TestCase):
                 timing.StampTrack(changed, "01" * 16 if corrupt == "nonce" else nonce, 48000)
 
 
-def timeline_inputs(capture="offset-and-asymmetry"):
+def timeline_inputs(capture="offset-and-asymmetry", *, recording_frame=640, calibration_frame=64):
     timing_data = {
         "schema": 1,
         "capture_id": capture,
@@ -125,7 +161,7 @@ def timeline_inputs(capture="offset-and-asymmetry"):
             at = {"before": 900000, "cal": 1100000, "capture": start + 20000}[kind]
             return dict(revision=rev, end_revision=rev, at_us=at, rate=48000, period=64, xruns=8, ports=ports)
 
-        cal_aux = stamps(nonce, 64, 1000000, blocks=750, rev=4)
+        cal_aux = stamps(nonce, calibration_frame, 1000000, blocks=750, rev=4)
         pulse = [0] * 48000
         pulse[16000:16016] = [16384 if x & 1 else -16384 for x in bytes.fromhex(nonce)]
         interleaved = array.array("h")
@@ -142,7 +178,7 @@ def timeline_inputs(capture="offset-and-asymmetry"):
             "sha256": hashlib.sha256(raw).hexdigest(),
             "wav_zlib": base64.b64encode(zlib.compress(raw)).decode(),
             "graph": graph("cal"),
-            "pulse_frame": 64 + 16000,
+            "pulse_frame": (calibration_frame + 16000) % (1 << 32),
         }
         timing_data["endpoints"][side] = {
             "nonce": nonce,
@@ -155,7 +191,7 @@ def timeline_inputs(capture="offset-and-asymmetry"):
             "graphs": {"7": graph("capture")},
         }
         timing_data["endpoints"][side]["after"]["at_us"] = 5000000
-        samples.append(stamps(nonce, 640, 2000000 + (1234567 if side == "device" else 0)))
+        samples.append(stamps(nonce, recording_frame, 2000000 + (1234567 if side == "device" else 0)))
     bind_probes(timing_data)
     return timing_data, samples
 
@@ -190,6 +226,32 @@ class TimelineControls(unittest.TestCase):
             self.assertGreaterEqual(b, frame - i * 64)
         with self.assertRaises(ValueError):
             t.device_frame_bounds((h[0] - 30000, h[1]))
+
+    def test_native_frame_wrap_keeps_both_clocks_and_calibration(self):
+        limit = 1 << 32
+        ordinary, controls = timeline_inputs()
+        wrapped, samples = timeline_inputs(recording_frame=limit - 64 * 4, calibration_frame=limit - 16000)
+        baseline = timing.Timeline(ordinary, *controls)
+        measured = timing.Timeline(wrapped, *samples)
+        self.assertEqual(measured.host_presentation(8000), baseline.host_presentation(8000))
+        for channel in (0, 1):
+            self.assertEqual(measured.device_presentation(8000, channel), baseline.device_presentation(8000, channel))
+        endpoint = wrapped["endpoints"]["device"]
+        calibration = endpoint["calibration"]
+        self.assertEqual(calibration["pulse_frame"], 0)
+        for invalid in (-limit, limit, 0.0, False, limit - 16001, 64):
+            with self.subTest(pulse_frame=invalid), self.assertRaises(ValueError):
+                timing._calibration(dict(calibration, pulse_frame=invalid), endpoint["nonce"], 48000)
+
+    def test_native_frame_wrap_requires_exact_next_block(self):
+        nonce = "ab" * 16
+        limit = 1 << 32
+        before = stamps(nonce, limit - 128, 1000000, blocks=2)
+        for invalid in (64, limit - 64, limit - 128):
+            # Keep consecutive sequence numbers and timestamps across the splice.
+            after = stamps(nonce, invalid - 128, 1000000, blocks=4)[128:]
+            with self.subTest(frame=invalid), self.assertRaisesRegex(ValueError, "discontinuous JACK frames"):
+                timing.StampTrack(before + after, nonce, 48000)
 
     def test_graphs_bridge_and_interrupt_must_belong_to_the_same_take(self):
         for fault in (
