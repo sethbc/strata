@@ -88,15 +88,23 @@ return function(S)
   -- still sounding goes silent within the mute's 20 ms (the one exception
   -- to "param actions reach the engine only while a voice runs" besides
   -- the source; it creates no node)
-  local function send_changed_mutes()
+  -- With no send, count the same changes for admission to the send budget.
+  local function changed_mutes(send)
+    local count = 0
     for voice_idx = 1, S.constants.NUM_VOICES do
       local value = mute_value(voice_idx)
       if (sent_mute[voice_idx] or 0) ~= value then
-        sent_mute[voice_idx] = value
-        engine.setGrainParam(voice_idx - 1, "voiceMute", value)
+        count = count + 1
+        if send then
+          sent_mute[voice_idx] = value
+          engine.setGrainParam(voice_idx - 1, "voiceMute", value)
+        end
       end
     end
+    return count
   end
+
+  local function send_changed_mutes() changed_mutes(true) end
 
   -- 3.6's silence hooks (S.registry.silence_change, read at each call): the
   -- answer of silenced(voice) the module last told them, per voice (false
@@ -186,7 +194,7 @@ return function(S)
       -- mute and solo send the effective mute (not a grain key: that sends
       -- a stored value as it is) to the voices whose answer changed
       for _, key in ipairs({"mute", "solo"}) do
-        S.engine_senders["v" .. voice_idx .. "_" .. key] = send_changed_mutes
+        S.lib.engine_sync.add_counted_sender("v" .. voice_idx .. "_" .. key, send_changed_mutes, changed_mutes)
       end
     end,
     -- the voice sync (the voice may not be marked running yet): the
