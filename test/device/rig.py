@@ -912,6 +912,17 @@ def legacy_member_path(out, path):
     return os.path.join(*parts)
 
 
+def load_gaps_saved_start(out, member):
+    """The writer began saving the pre-trial run and engine_broken together
+    (#1576). Earlier files and load-xruns have only the save minute."""
+    try:
+        with open(os.path.join(out, member), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and "engine_broken" in data
+
+
 def legacy_recurrence_file(out, path, issue, at, runs, new_path):
     member = legacy_member_path(out, path) if "*" not in path else None
     if member is None:
@@ -930,20 +941,20 @@ def legacy_recurrence_file(out, path, issue, at, runs, new_path):
         member = next((name for closed, name in versions if stamp <= closed), member)
     if member == new_path:
         return None
-    if pending_name and member == path:
-        return member
-    if not os.path.exists(os.path.join(out, member)):
+    if not (pending_name and member == path) and not os.path.exists(os.path.join(out, member)):
         return None
-    # A recorded run that began after a post-write observation rules out the
-    # sole surviving file. Filesystem times can instead be those of a copy.
-    # Older indexes kept a moved directory's members under its logical path.
-    date = runs.get(member, runs.get(path, {})).get("date")
-    if date and at and not pre_close:
-        try:
-            if time.strptime(date, "%Y-%m-%d %H:%M") > time.strptime(at, "%Y-%m-%d %H:%M:%S"):
-                return None
-        except ValueError:
-            pass
+    # Older indexes kept directory members under their logical paths. A dated
+    # file within that directory has its own run, independent of the new file.
+    record = runs.get(member, {})
+    if not record and os.path.basename(member) == os.path.basename(path):
+        record = runs.get(path, {})
+    date = record.get("date") if isinstance(record, dict) else None
+    try:
+        later = date and at and time.strptime(date, "%Y-%m-%d %H:%M") > time.strptime(at, "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        later = False
+    if later and (not pre_close or (path.startswith("1388/load-gaps-") and load_gaps_saved_start(out, member))):
+        return None
     return member
 
 
