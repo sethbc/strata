@@ -506,9 +506,14 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
     // a slot a voice reads, at the server rate, so its recording is playable
     // (the head guard runs in that voice's grain synths); a loop recording
     // of the pre-master bus
-    var recordSlot = 0;
-    var startRecording = { command.(\recordBuffer, recordSlot, 8.0, 1.0, 0, 1, 0, 1, 0) };
-    var recordingRunning = { h.waitFor({ target.recordSynths[recordSlot].notNil and: { target.recordSynths[recordSlot].isPlaying } }, 3) };
+    var recordSlot = 0, recordingID;
+    var startRecording = {
+        var started;
+        command.(\recordBuffer, recordSlot, 8.0, 1.0, 0, 1, 0, 1, 0);
+        started = h.waitFor({ target.recordSynths[recordSlot].notNil and: { target.recordSynths[recordSlot].isPlaying } }, 3);
+        recordingID = if (started) { target.recordSynths[recordSlot].nodeID };
+        check.(started, "memory: % slot % starts its pre-master loop recording before the floor".format(target.tier, recordSlot));
+    };
     var stopRecording = { command.(\stopRecord, recordSlot); h.waitFor({ target.recordSynths[recordSlot].isNil }, 3) };
     // Just after the recording's peaks refresh (every peakRefreshSeconds),
     // so the last switch and the probes fall between two refreshes: a margin
@@ -582,7 +587,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
                 singleID.(target.fadingSynths[voice]), singleID.(target.cuttingSynths[voice])]
         })
     };
-    var probeHeadroom = { arg label, scenario = "worst case", count, report, cutBound, allBuffer = false;
+    var probeHeadroom = { arg label, scenario = "worst case", count, report, cutBound, allBuffer = false, oneRecording = false;
         var cutting = target.numVoices.collect({ arg voice; target.cuttingSynths[voice].asArray.collect(_.nodeID) }).flatten
             ++ noteCutting.value.collect(_.nodeID);
         var holds = cutting.collect({ server.nextNodeID }), resumedAt, wasHeld = voicesHeld;
@@ -604,7 +609,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
                 Synth(\strataCheckMemProbe, [\out, probeBus.index + index], target.processGroup, \addToTail)
             });
         });
-        flood = floodStart.(if (allBuffer) { target.context.xg });
+        flood = floodStart.(if (allBuffer or: { oneRecording }) { target.context.xg });
         // which cutting synths still exist, asked once the flood is in and
         // at least two fades after the groups ran again, so a cut synth the
         // holds missed (or one the engine freed early) is gone by then:
@@ -625,6 +630,13 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
                 .format(target.tier, scenario, if (workloadOK) { "" } {
                     " (IDs by voice [live, fading, cutting] %, server grains %)".format(roles, grains.asArray.sort)
                 }));
+        };
+        if (oneRecording) {
+            var recorders = flood[2].select({ arg def; def == \strataRecord }).keys;
+            var recordingOK = recordingID.notNil and: { recorders == Set[recordingID] };
+            check.(recordingOK, "memory: % % holds slot %'s strataRecord % at the flood (server recorders %)"
+                .format(target.tier, scenario, recordSlot, recordingID, recorders.asArray.sort));
+            workloadOK = workloadOK and: { recordingOK };
         };
         values = h.readBus(probeBus).keep(count);
         fits = workloadOK and: { values.size == count } and: { values.every({ arg value; value > 0.5 }) };
@@ -722,7 +734,6 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         command.(\loadBuffer, recordSlot, rateFilePath, 0);
         h.waitFor({ target.bufferFrames[recordSlot] == (server.sampleRate.round.asInteger) }, 3);
         startRecording.value;
-        recordingRunning.value;
         startAll.value;
         h.awaitSync; 0.2.wait;
         sourceSteps.do({ arg sourceOf, step;
@@ -734,14 +745,13 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         target.numVoices.do({ arg voice; command.(\voiceOff, voice) });
         startAll.value;
         engage.value(command);
-        probeHeadroom.("seven voices at grain size 0.5, switched 0.2 s apart and restarted, one recording", "worst case with a recording");
+        probeHeadroom.("seven voices at grain size 0.5, switched 0.2 s apart and restarted, one recording", "worst case with a recording", oneRecording: true);
         stopRecording.value;
         h.stopAllVoices(target);
         command.(\clearBuffer, recordSlot); h.awaitSync;
         command.(\loadBuffer, recordSlot, rateFilePath, 0);
         h.waitFor({ target.bufferFrames[recordSlot] == (server.sampleRate.round.asInteger) }, 3);
         startRecording.value;
-        recordingRunning.value;
         target.numVoices.do({ arg voice; command.(\setGrainSource, voice, slotOf.(voice, 0)) });
         startAll.value;
         h.awaitSync; 0.2.wait;
@@ -750,7 +760,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
             target.numVoices.do({ arg voice; command.(\setGrainSource, voice, slotOf.(voice, step + 1)) });
         });
         engage.value(command);
-        probeHeadroom.("seven voices at grain size 0.5, each switched between three slots 0.2 s apart, one recording", "all-buffer worst case with a recording", allBuffer: true);
+        probeHeadroom.("seven voices at grain size 0.5, each switched between three slots 0.2 s apart, one recording", "all-buffer worst case with a recording", allBuffer: true, oneRecording: true);
         stopRecording.value;
         h.stopAllVoices(target);
         command.(\clearBuffer, recordSlot); h.awaitSync;
