@@ -43,7 +43,7 @@ return function(S)
   -- audio (a later report of audio adopts it: a slow take or file read, and a
   -- restore then counts in buffers_restored), else false;
   -- missing_path is a remembered file that was not found on start (kept in
-  -- buffers.data). records_sent counts the slot's recordBuffer commands
+  -- buffers.data). records_sent is the slot's current numbered recording request
   -- (lib/record.lua). loads_sent counts the slot's loadBuffer commands (the
   -- engine counts them too and names one in its bufferLoadFailed report);
   -- pending_loads holds the newest of them, oldest first, each with the state
@@ -942,8 +942,8 @@ return function(S)
 
   -- takeWriteFailed poll (#312): the engine could not write the scratch
   -- take of one of the slot's recordings (a full card, a folder it cannot
-  -- make). value = record number * NUM_BUFFERS + slot index; the engine and
-  -- record_buffer count a slot's recordings alike, from 1 (records_sent).
+  -- make). The magnitude is record number * NUM_BUFFERS + slot index. Lua
+  -- assigns the number (records_sent); its requests have negative reports.
   -- Match the recording that owns each copy of the RAM audio. An armed
   -- recording can still be canceled, giving an older take back.
   local function take_write_failed(value)
