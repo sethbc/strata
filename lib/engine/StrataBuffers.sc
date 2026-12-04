@@ -544,8 +544,8 @@
     // also makes the load's peaks (one FloatArray), which become the slot's
     // only if the load takes effect (applyLoad).
     loadSlot { arg index, path, start = 0, load, change;
-        var file, frames, sampleRate, decodes, damaged, startFrame, slotFrames, peaks, snapshot, canceled = false, decode, begin, superseded = false;
-        var current = { superseded.not and: { if (change.isNil) { load > this.loadsSuperseded(index) } { slotChanges[index] == change } } };
+        var file, frames, sampleRate, decodes, damaged, startFrame, slotFrames, peaks, snapshot, canceled = false, decode, begin, take;
+        var current = { if (change.isNil) { load > this.loadsSuperseded(index) } { slotChanges[index] == change } };
         var failedLoad = { arg reason;
             if (change.isNil) { this.areaCall(\rejectLoad, index, load, reason, canceled) } {
                 this.areaCall(\reportFailedLoadRead, index, load, change, reason)
@@ -555,6 +555,11 @@
         if (load.isNil) {
             bufferLoads[index] = bufferLoads[index] + 1;
             load = bufferLoads[index];
+            // A playable replacement waiting for a tree may have to cancel
+            // a live predecessor. This newer load cancels both in that case.
+            // An already-ended predecessor still publishes its real frames.
+            take = areaState[\record][\takes][index];
+            if (take.notNil and: { take[\queued].notNil }) { take[\queued][\loadPending] = true };
         };
         file = SoundFile.openRead(path.standardizePath);
         if (file.isNil) { ^failedLoad.("cannot read sound file " ++ path) };
@@ -643,13 +648,7 @@
             decode.play(SystemClock);
         };
         if (this.takeMayHaveEnded(index)) {
-            var take = areaState[\record][\takes][index], queued = take[\queued];
-            this.areaCall(\resolveTakeEnd, index, take, {
-                // A new recording may still be queued behind this take
-                // and have no slot change yet. The older load cannot erase it.
-                superseded = take[\queued] !== queued;
-                begin.value;
-            });
+            this.areaCall(\resolveTakeEnd, index, areaState[\record][\takes][index], begin);
         } { begin.value };
     }
 
@@ -914,14 +913,20 @@
     // (every load sent so far unless given) can no longer take effect
     // (loadsSuperseded): a long file still in its check is dropped.
     slotChanged { arg index, throughLoad;
-        var superseded = areaState[\buffers][\loadsSuperseded], pending = areaState[\buffers][\deferredLoads][index];
         slotChanges[index] = slotChanges[index] + 1;
         stopReplies[index] = nil;
-        superseded[index] = superseded[index].max(throughLoad ? bufferLoads[index]);
+        this.supersedeSlotLoads(index, throughLoad ? bufferLoads[index]);
+        ^slotChanges[index]
+    }
+
+    // A queued record takes precedence over older loads at its command.
+    // When it eventually starts it cannot erase a load that arrived later.
+    supersedeSlotLoads { arg index, throughLoad;
+        var superseded = areaState[\buffers][\loadsSuperseded], pending = areaState[\buffers][\deferredLoads][index];
+        superseded[index] = superseded[index].max(throughLoad);
         if (pending.notNil and: { pending[0] <= superseded[index] }) {
             areaState[\buffers][\deferredLoads].removeAt(index);
         };
-        ^slotChanges[index]
     }
 
     // Empty a slot: it reads 0 frames at once (the voices reading it fade
