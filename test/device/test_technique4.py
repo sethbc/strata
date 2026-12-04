@@ -1,6 +1,11 @@
 """Virtual MIDI proof controls and durable recovery, without MIDI hardware."""
+from contextlib import ExitStack
 import copy
 import hashlib
+import json
+import shlex
+import shutil
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -44,6 +49,117 @@ class WheelReceipts(unittest.TestCase):
 
 
 class Recovery(unittest.TestCase):
+    def admission_device(self, original):
+        """Use a temporary device home for the actual shell, upload and journal operations."""
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        (home / proof.ROOT).mkdir(parents=True)
+        (home / proof.ROOT / "existing").touch()
+        peer, lua = original["alsa"], original["lua"]
+        rig = Mock(engine_broken=False)
+        rig.probe_engine.return_value = original["health"]
+
+        def ssh(command, **options):
+            if command.endswith(" inspect"):
+                return json.dumps(peer)
+            return subprocess.run(["sh", "-c", command], cwd=home, check=True,
+                                  text=True, capture_output=True).stdout
+
+        def driver(_rig, token, digest):
+            lua["driver"] = dict(token=token, sha256=digest)
+
+        rig.device.ssh.side_effect = ssh
+        rig.device.send.side_effect = lambda source, dest: shutil.copyfile(source, home / dest)
+        for target, name, value in [(proof, "installed_ref", original["commit"]),
+                                    (proof, "check_git_sources", None),
+                                    (proof, "system_state", original["before"]),
+                                    (proof.startup, "snapshot_outside", original["outside"])]:
+            stack.enter_context(patch.object(target, name, return_value=value))
+        stack.enter_context(patch.object(proof, "matron_driver", side_effect=driver))
+        stack.enter_context(patch.object(proof, "lua_call", side_effect=lambda _rig, method, *args:
+                                      lua if method == "snapshot" else True))
+        return rig, home
+
+    @staticmethod
+    def inventory(home):
+        return {str(p.relative_to(home)): p.read_bytes() if p.is_file() else None for p in home.rglob("*")}
+
+    def test_busy_pi4_endpoint_creates_no_files_on_either_refusal_then_admits_a_clean_retry(self):
+        # Landing 18 physical run 20261204T031421Z-OZtoo0, including both live routes.
+        busy = [["129:0", "130:0"], ["130:0", "129:1"]]
+        Evidence.setUpClass()
+        original = copy.deepcopy(Evidence.evidence["original"])
+        original["alsa"].update(target="130:0", pid=21210, client_name="Client-130",
+                                port_name="Virtual RawMIDI", caps=127, subscriptions=copy.deepcopy(busy))
+        original["before"]["matron"] = "21210 2378670"
+        original["lua"]["instance"] = original["before"]["boot"] + "/21210/2378670/table: 0x791100"
+        rig, home = self.admission_device(original)
+        initial = self.inventory(home)
+
+        def admitted(_rig, record, case, evidence):
+            self.assertEqual(proof.read_record(rig), record)
+            proof.require_helper(rig, record)
+            self.assertEqual(record["alsa"]["subscriptions"], [])
+
+        with patch.object(proof, "run_case", side_effect=admitted) as trial, \
+                patch.object(proof, "restore", return_value={"differences": []}):
+            for _ in range(2):
+                self.assertEqual(proof.proof(rig), 1)
+                measured = rig.save_json.call_args.args[-1]
+                self.assertIn("endpoint is busy", measured["error"])
+                self.assertEqual(measured["original"]["alsa"]["subscriptions"], busy)
+                self.assertEqual(measured["cases"], {})
+                trial.assert_not_called()
+                self.assertEqual(self.inventory(home), initial)
+            helper = (Path(proof.HERE) / "midi_alsa.py").read_text()
+            inspections = [call.args[0] for call in rig.device.ssh.call_args_list if call.args[0].endswith(" inspect")]
+            self.assertEqual([shlex.split(command) for command in inspections],
+                             [["python3", "-B", "-c", helper, "inspect"]] * 2)
+            rig.device.send.assert_not_called()
+            original["alsa"]["subscriptions"] = []
+            proof.proof(rig)
+            self.assertEqual(trial.call_count, len(proof.CASES))
+            self.assertIsNone(proof.read_record(rig))
+
+    def test_mkdir_collision_and_lost_publication_reply_preserve_existing_files_and_journal(self):
+        Evidence.setUpClass()
+        rig, home = self.admission_device(copy.deepcopy(Evidence.evidence["original"]))
+        token = "a" * 32
+        foreign = home / proof.ROOT / ("midi4-" + token)
+        foreign.mkdir()
+        (foreign / "midi_alsa.py").touch()
+        initial = self.inventory(home)
+        with patch.object(proof.uuid, "uuid4", return_value=Mock(hex=token)), patch.object(proof, "run_case") as trial:
+            self.assertEqual(proof.proof(rig), 1)
+            self.assertIn("mkdir", rig.save_json.call_args.args[-1]["error"])
+            trial.assert_not_called()
+            rig.device.send.assert_not_called()
+            self.assertEqual(self.inventory(home), initial)
+
+        ssh = rig.device.ssh.side_effect
+        def lose_reply(command, **options):
+            result = ssh(command, **options)
+            if command.startswith("ln -- "):
+                raise TimeoutError("publication reply lost")
+            return result
+        rig.device.ssh.side_effect = lose_reply
+        with patch.object(proof, "run_case") as trial:
+            self.assertEqual(proof.proof(rig), 1)
+            self.assertEqual(rig.save_json.call_args.args[-1]["error"], "publication reply lost")
+            journal = proof.read_record(rig)
+            self.assertTrue((home / proof.JOURNAL).samefile(home / proof.folder_for(journal) / "original.json"))
+            retained = self.inventory(home)
+            self.assertEqual(proof.proof(rig), 1)
+            self.assertIn("earlier MIDI transaction", rig.save_json.call_args.args[-1]["error"])
+            self.assertEqual(self.inventory(home), retained)
+            trial.assert_not_called()
+        with patch.object(proof, "restore", return_value={"differences": []}) as restored:
+            proof.recover(rig)
+            restored.assert_called_once_with(rig, journal, interrupted=True)
+            self.assertIsNone(proof.read_record(rig))
+            self.assertEqual((foreign / "midi_alsa.py").read_bytes(), b"")
+
     def test_changed_boot_keeps_journal_and_never_writes_the_old_state(self):
         rig = Mock()
         Evidence.setUpClass()
