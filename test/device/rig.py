@@ -368,12 +368,21 @@ class Rig:
         state, made with O_EXCL (bash's noclobber); a second rig refuses
         with one line naming the holder. end_run removes it."""
         owner = "%s pid %d since %s" % (socket.gethostname(), os.getpid(), time.strftime("%Y-%m-%d %H:%M:%S"))
-        reply = self.device.ssh("mkdir -p %s && (set -C; echo '%s' > %s) 2>/dev/null && echo locked || cat -- %s" % (
-            RIG_AUDIO, owner.replace("'", ""), LOCK_ON_DEVICE, LOCK_ON_DEVICE)).strip()
-        if reply != "locked":
+        import technique4
+        reply = self.device.ssh("mkdir -p %s && (set -C; echo '%s' > %s) 2>/dev/null && "
+                                "{ echo locked; if test -e %s || test -L %s; then echo midi4-active; fi; } || cat -- %s" % (
+                                    RIG_AUDIO, owner.replace("'", ""), LOCK_ON_DEVICE, technique4.JOURNAL,
+                                    technique4.JOURNAL, LOCK_ON_DEVICE)).strip()
+        if reply not in ("locked", "locked\nmidi4-active"):
             raise norns.RigError("another rig run holds %s (%s); if none is running, remove that file by name"
                                  % (LOCK_ON_DEVICE, reply.replace("\n", " ")))
         self.locked = True
+        if reply.endswith("midi4-active"):
+            try:
+                technique4.recover(self)
+            except BaseException:
+                self.release_lock()
+                raise
 
     def release_lock(self):
         if getattr(self, "locked", False):

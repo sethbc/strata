@@ -135,7 +135,7 @@ test("device virtual MIDI: only the selected load channels count and every last 
     c.clock.run_for(0.04)
     local e=m.evidence()
     eq(e.sequence_errors,0)
-    for voice=1,7 do
+    for voice=1,h.voice_count() do
       local last=(9*37+voice*997)%16384
       eq(e.received[voice],voice<=count and 10 or 0)
       eq(e.last_wheel[voice],voice<=count and last or -1)
@@ -175,9 +175,9 @@ test("device virtual MIDI: opens, disabled checks, missing wrappers and competin
   local printed
   local print_saved=print
   print=function(line) printed=line end
-  local encoded=pcall(m.emit,m.snapshot())
+  local encoded=pcall(m.emit,m.snapshot(),"fixture ")
   print=print_saved
-  ok(encoded and printed:find("rig-midi ",1,true))
+  ok(encoded and printed:find("fixture ",1,true))
   gate.settings.commands_per_window=100
   gate.settings.refill_per_window=41
   refused()

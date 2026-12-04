@@ -64,7 +64,7 @@ local function encode(value)
   return "{" .. table.concat(parts, ",") .. "}"
 end
 
-function M.emit(value) print("rig-midi " .. encode(value)) end
+function M.emit(value, marker) print(marker .. encode(value)) end
 
 local function virtual()
   local found
