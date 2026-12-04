@@ -263,13 +263,15 @@ end
 local function schedule(t)
   t.cues = t.cues + 1
   if t.cues ~= 1 then return end
-  osc.send_crone("/rig/midi4/start", {t.nonce})
+  -- core/osc.lua passes arguments in position two; Matron reads position three.
+  local prefix = "/rig/midi4/" .. t.nonce
+  osc.send_crone(prefix .. "/start")
   local beat, seconds = clock.get_beats(), clock.get_beat_sec()
   t.clock = S.lib.clocks.run(function(handle)
     for step = 1, 76 do
       local deadline = beat + (0.3 + (step-1)*0.0625)/seconds
       if not handle.sleep(math.max(0, (deadline - clock.get_beats())*seconds)) then return end
-      osc.send_crone("/rig/midi4/step", {t.nonce,step})
+      osc.send_crone(prefix .. "/step/" .. step)
       for k = 1, 40 do engine.retrigger((k-1)%7, (step*40+k)/8192) end
       t.steps = step
       peak(t)

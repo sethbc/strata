@@ -61,9 +61,15 @@ test("device virtual MIDI: one real cue clocks all 3040 marked hits; no cue cloc
   c.clock.run_for(0.4)
   eq(m.evidence().steps, 0)
   c.clear_engine_calls()
+  -- Matron's OSC binding drops the optional second Lua argument (#1632).
+  local paths = {}
+  osc.send_crone = function(path) paths[#paths + 1] = path end
   c.midi.send(before.slots[1], {type="note_on", ch=8, note=60, vel=96})
   c.clock.run_for(5.4)
   local e = m.evidence()
+  eq(#paths, 77)
+  eq(paths[1], "/rig/midi4/work/start")
+  for step = 1, 76 do eq(paths[step + 1], "/rig/midi4/work/step/" .. step) end
   eq(e.cues, 1); eq(e.steps, 76); eq(e.received[1], 0)
   local hits = c.calls_named("retrigger")
   eq(#hits, 3040); eq(hits[1].args[2], 41/8192); eq(hits[3040].args[2], 3080/8192)

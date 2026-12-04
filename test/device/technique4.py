@@ -331,13 +331,15 @@ def recover(rig):
 
 def start_observer(rig, token, nonce):
     # Only the authenticated cue opens a bounded, in-memory capture. No console work per hit.
-    cmd = '''(var rows = List.new(6000), enabled = false, overflow = false, fn;
+    require(re.fullmatch("[a-f0-9]{32}", nonce), "invalid MIDI marker nonce")
+    cmd = '''(var rows = List.new(6000), enabled = false, overflow = false, fn, steps = IdentityDictionary.new(76);
+    76.do({ |i| steps[("/rig/midi4/%(nonce)s/step/" ++ (i+1)).asSymbol] = i+1 });
     fn = { |msg| var path = msg[0], row, at = Main.elapsedTime;
-      if((path == '/rig/midi4/start') and: {msg[1].asString == "%(nonce)s"}, {
+      if((path == '/rig/midi4/%(nonce)s/start') and: {msg.size == 1}, {
         enabled = true; row = ["start", at]
       });
       if(enabled, {
-        if((path == '/rig/midi4/step') and: {msg[1].asString == "%(nonce)s"}, {row = ["step", at, msg[2]]});
+        if((msg.size == 1) and: {steps.includesKey(path)}, {row = ["step", at, steps[path]]});
         if(path == '/command/retrigger', {row = ["hit", at, msg[1], msg[2]]});
         if((path == '/command/setVoiceParam') and: {msg[2].asString == "bend"}, {row = ["bend", at, msg[1], msg[3]]});
         if(row.notNil, {if(rows.size < 6000, {rows.add(row)}, {overflow = true})})
