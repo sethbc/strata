@@ -203,6 +203,9 @@ def covered():
 
 COUNTS_LOST = re.compile(r"#1391: (\d+) of (\d+) engine commands lost")
 COUNTS_NONE_LOST = re.compile(r"In-band counts: (\d+) of (\d+) engine commands received")
+COUNT_PREFIX = re.compile(r"^(?:in-band counts unread \(not known whether #1391\); |"
+                          r"#1391: \d+ of \d+ engine commands lost in this step "
+                          r"\(whether this verdict comes from them is not shown\)\. )")
 BROKEN = re.compile(r"^engine broken: (.*) \(([^()]*)\); the step's own reading: ")
 
 
@@ -213,8 +216,9 @@ def carried(entry):
     entry = entry or {}
     kept = {k: entry[k] for k in ("engine_broken", "counted", "counts") if k in entry}
     what = entry.get("what") or ""
-    if "engine_broken" not in kept and BROKEN.search(what):
-        kept["engine_broken"] = list(BROKEN.search(what).groups())
+    broken = BROKEN.match(COUNT_PREFIX.sub("", what))
+    if "engine_broken" not in kept and broken:
+        kept["engine_broken"] = list(broken.groups())
     if "counted" not in kept:
         lost, whole = COUNTS_LOST.search(what), COUNTS_NONE_LOST.search(what)
         if lost:
