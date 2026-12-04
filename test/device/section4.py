@@ -532,25 +532,42 @@ FDN_BURST = (r"{ |ring| var b = EnvGen.ar(Env([0, 1, 1, 0], [0.002, 1.2, 0.002])
              r"(WhiteNoise.ar(0.58) * b) + (SinOsc.ar(1000) * ring * r) }")
 
 
-def fdn_tail(rig, name, ring=0):
+def record_during(rig, seconds, name, action, keep=False, attempt=None):
+    """Finish the recorder once, retaining the raw take if its stimulus is interrupted."""
+    handle = rig.record_start(seconds, name)
+    local = None
+    try:
+        try:
+            action()
+        except BaseException as source_error:
+            try:
+                local, _ = rig.record_finish(handle, SECTION, keep=True, analyze=False)
+            except BaseException as capture_error:
+                raise source_error from capture_error
+            raise
+        local, summary = rig.record_finish(handle, SECTION, keep=keep)
+        return local, summary
+    finally:
+        if attempt is not None:
+            # Removal or analysis can fail after this recorder's fetch succeeds.
+            fetched = local or (handle.get("fetched_wav") if isinstance(handle, dict) else None)
+            if fetched:
+                attempt["wav"] = os.path.basename(fetched)
+
+
+def fdn_tail(rig, name, ring=0, attempt=None):
     """Keep the raw take, its full-scale peaks and the same tail window on both returns."""
     token = uuid.uuid4().hex
     ended = "rig-fdn-ended-" + token
     burst = (r'{ Out.ar(Crone.engine.mixBus(\reverbSend).index, (%s.value(%s)) ! 2); '
              r'Silent.ar }.play(RootNode(Crone.server), 0, nil, \addToHead)'
              r'.onFree({ ("rig-fdn-ended-" ++ "%s").postln });') % (FDN_BURST, ring, token)
-    handle = rig.record_start(6, name)
-    try:
+    def play():
         time.sleep(1)
         if ended not in rig.device.sc(burst, wait=5, until=ended):
             raise norns.RigError("FDN burst end unobserved for " + name)
-    except BaseException as source_error:
-        try:
-            rig.record_finish(handle, SECTION, keep=True, analyze=False)
-        except Exception as capture_error:
-            raise source_error from capture_error
-        raise
-    local, _ = rig.record_finish(handle, SECTION, keep=True)
+
+    local, _ = record_during(rig, 6, name, play, keep=True, attempt=attempt)
     rate, channels = wavmeasure.read_wav(local)
     channels = channels[:2]
     start = burst_tail_start(channels, rate)
@@ -568,7 +585,6 @@ def bypass_returns(rig):
     """Each effect's return alone (voice 1's dry at 0, only that send):
     its level before the bypass, bypassed (after its fade) and lifted
     again; the C4 tone in buffer 8."""
-    result = {}
     for name in judge.BYPASS_EFFECTS:
         other = "reverb" if name == "delay" else "delay"
         rig.report("rig.stop_all(); rig.status()", "status")
@@ -577,85 +593,126 @@ def bypass_returns(rig):
         sets(rig, **{name + "_mix": 1, other + "_mix": 0, name + "_bypass": 0})
         rig.report("toggle_voice(1); rig.status()", "status")
         time.sleep(2)
-        levels = {}
         for phase, bypassed in (("before", 1), ("bypassed", 0), ("after", None)):
             rate, channels, _ = take(rig, 4, "bypass-%s-%s" % (name, phase))
-            levels[phase] = level_db(channels, rate)
+            yield name, phase, level_db(channels, rate)
             if bypassed is not None:
                 sets(rig, **{name + "_bypass": bypassed})
                 time.sleep(2)  # its fade and, lifted, the node made again and filled
-        result[name] = levels
     sets(rig, delay_mix=0.5, reverb_mix=0.5)
-    return result
+
+
+def measure_filter_sends(rig, out, files):
+    load(rig, files["noise"])
+    sets(rig, delay_mix=0, reverb_mix=0)
+    voice_plain(rig, source=BUFFER_SOURCE, grain_spread=1, filter_freq=1000, filter_mix=1)
+    rig.report("toggle_voice(1); rig.status()", "status")
+    for name, values in (("lowpass", {"v1_filter_type": 1}), ("highpass", {"v1_filter_type": 2}),
+                         ("bandpass", {"v1_filter_type": 3}), ("off", {"v1_filter_mix": 0})):
+        sets(rig, **values)
+        time.sleep(1)
+        rate, channels, _ = take(rig, 5, "filter-" + name)
+        out["filters"][name] = per_hz_bands(channels[0], rate)
+    rig.report("rig.stop_all(); rig.status()", "status")
+    sets(rig, delay_feedback=0, delay_time=0.25)
+    for voice in (1, 7):
+        time.sleep(5)  # what sounded before has gone
+        voice_plain(rig, voice=voice, source=BUFFER_SOURCE, dry=0, delay_send=0, reverb_send=0)
+        result = out["sends"].setdefault(str(voice), {})
+        rig.report("toggle_voice(%d); rig.status()" % voice, "status")
+        for name, values in (("delay_off", {"delay_mix": 1}), ("delay", {"v%d_delay_send" % voice: 1}),
+                             ("reverb_off", {"v%d_delay_send" % voice: 0, "delay_mix": 0, "reverb_mix": 1}),
+                             ("reverb", {"v%d_reverb_send" % voice: 1})):
+            sets(rig, **values)
+            time.sleep(1)
+            rate, channels, _ = take(rig, 4, "send-%d-%s" % (voice, name))
+            result[name] = level_db(channels, rate)
+        sets(rig, reverb_mix=0, **{"v%d_mute" % voice: 1 if voice != 1 else 0})
+        rig.report("rig.stop_all(); rig.status()", "status")
+    # bypass: a C4 tone through both effects, untoggled, then each bypass on and off
+    load(rig, files["c4"])
+    voice_plain(rig, source=BUFFER_SOURCE)
+    sets(rig, delay_mix=0.5, reverb_mix=0.5, delay_feedback=0.3)
+    rig.report("toggle_voice(1); rig.status()", "status")
+    time.sleep(2)
+    _, _, summary = take(rig, 8, "bypass-control")
+    bypass = out["bypass"] = {"control_clicks": clicks_of(summary), "toggles": 0, "returns": {}}
+    def toggle():
+        time.sleep(2.5)
+        for effect in ("delay_bypass", "reverb_bypass"):
+            for value in (1, 0):
+                sets(rig, **{effect: value})
+                bypass["toggles"] += 1
+                time.sleep(1)
+
+    _, summary = record_during(rig, 9, "bypass-toggles", toggle)
+    bypass["clicks"] = clicks_of(summary)
+    for effect, phase, level in bypass_returns(rig):
+        bypass["returns"].setdefault(effect, {})[phase] = level
+    rig.report("rig.stop_all(); rig.status()", "status")
+    fdn = out["fdn"]
+    if fdn["tier"] == "high":
+        # Reproduce the default FDN room and damping regardless of the player's previous scene.
+        sets(rig, delay_mix=0, reverb_mix=1, reverb_size=0.8, reverb_damp=0.5)
+        fdn["tails"] = []
+        for trial in range(judge.FDN_TRIALS):
+            time.sleep(5)  # the tail before has gone
+            fdn["tails"].append(measure_fdn_take(rig, fdn, "fdn-ringing_db-%d" % (trial + 1)))
+        time.sleep(5)
+        fdn["proof_tail"] = measure_fdn_take(rig, fdn, "fdn-proof_ringing_db", ring=0.20)
+        fdn["proof_kind"] = "rings"
+
+
+def measure_fdn_take(rig, fdn, name, ring=0):
+    attempt = {"name": name, "ring_amp": ring}
+    try:
+        return fdn_tail(rig, name, ring=ring, attempt=attempt)
+    except BaseException:
+        fdn["failed_take"] = attempt
+        raise
 
 
 def filter_sends(rig):
-    """4.4 (see judge.filter_sends)."""
-    files = signals(rig)
-    tier = rig.device.lua_value("rig.state().performance.tier")
-    out = {"filters": {}, "sends": {}, "fdn": {"tier": tier}}
-    rig.listen(SECTION)
-    kept = begin(rig)
+    """Save this run's evidence after cleanup, including on interruption."""
+    out = {"filters": {}, "sends": {}, "fdn": {}}
+    errors = []
+    kept = None
+    listening = False
+
+    def remember(stage, error):
+        errors.append(error)
+        detail = str(error) or type(error).__name__
+        if error.__cause__ is not None:
+            detail += " (" + str(error.__cause__) + ")"
+        out.setdefault("acquisition_errors", []).append(stage + ": " + detail)
+
     try:
-        load(rig, files["noise"])
-        sets(rig, delay_mix=0, reverb_mix=0)
-        voice_plain(rig, source=BUFFER_SOURCE, grain_spread=1, filter_freq=1000, filter_mix=1)
-        rig.report("toggle_voice(1); rig.status()", "status")
-        for name, values in (("lowpass", {"v1_filter_type": 1}), ("highpass", {"v1_filter_type": 2}),
-                             ("bandpass", {"v1_filter_type": 3}), ("off", {"v1_filter_mix": 0})):
-            sets(rig, **values)
-            time.sleep(1)
-            rate, channels, _ = take(rig, 5, "filter-" + name)
-            out["filters"][name] = per_hz_bands(channels[0], rate)
-        rig.report("rig.stop_all(); rig.status()", "status")
-        sets(rig, delay_feedback=0, delay_time=0.25)
-        for voice in (1, 7):
-            time.sleep(5)  # what sounded before has gone
-            voice_plain(rig, voice=voice, source=BUFFER_SOURCE, dry=0, delay_send=0, reverb_send=0)
-            result = {}
-            rig.report("toggle_voice(%d); rig.status()" % voice, "status")
-            for name, values in (("delay_off", {"delay_mix": 1}), ("delay", {"v%d_delay_send" % voice: 1}),
-                                 ("reverb_off", {"v%d_delay_send" % voice: 0, "delay_mix": 0, "reverb_mix": 1}),
-                                 ("reverb", {"v%d_reverb_send" % voice: 1})):
-                sets(rig, **values)
-                time.sleep(1)
-                rate, channels, _ = take(rig, 4, "send-%d-%s" % (voice, name))
-                result[name] = level_db(channels, rate)
-            out["sends"][str(voice)] = result
-            sets(rig, reverb_mix=0, **{"v%d_mute" % voice: 1 if voice != 1 else 0})
-            rig.report("rig.stop_all(); rig.status()", "status")
-        # bypass: a C4 tone through both effects, untoggled, then each bypass on and off
-        load(rig, files["c4"])
-        voice_plain(rig, source=BUFFER_SOURCE)
-        sets(rig, delay_mix=0.5, reverb_mix=0.5, delay_feedback=0.3)
-        rig.report("toggle_voice(1); rig.status()", "status")
-        time.sleep(2)
-        _, _, summary = take(rig, 8, "bypass-control")
-        control = clicks_of(summary)
-        handle = rig.record_start(9, "bypass-toggles")
-        time.sleep(2.5)
-        for bypass in ("delay_bypass", "reverb_bypass"):
-            for value in (1, 0):
-                sets(rig, **{bypass: value})
-                time.sleep(1)
-        _, summary = rig.record_finish(handle, SECTION)
-        out["bypass"] = {"clicks": clicks_of(summary), "control_clicks": control, "toggles": 4,
-                         "returns": bypass_returns(rig)}
-        rig.report("rig.stop_all(); rig.status()", "status")
-        if tier == "high":
-            # Reproduce the default FDN room and damping regardless of the player's previous scene.
-            sets(rig, delay_mix=0, reverb_mix=1, reverb_size=0.8, reverb_damp=0.5)
-            trials = []
-            for trial in range(judge.FDN_TRIALS):
-                time.sleep(5)  # the tail before has gone
-                trials.append(fdn_tail(rig, "fdn-ringing_db-%d" % (trial + 1)))
-            out["fdn"]["tails"] = trials
-            time.sleep(5)
-            out["fdn"]["proof_tail"] = fdn_tail(rig, "fdn-proof_ringing_db", ring=0.20)
-            out["fdn"]["proof_kind"] = "rings"
-    finally:
-        end(rig, kept)
-    out["consoles"], out["faults"] = rig.quiet()
-    rig.save_json(SECTION, "filter-sends", out)
-    rig.verdict("4.4", *judge.filter_sends(out), evidence="4/filter-sends.json")
+        files = signals(rig)
+        out["fdn"]["tier"] = rig.device.lua_value("rig.state().performance.tier")
+        rig.listen(SECTION)
+        listening = True
+        kept = begin(rig)
+        measure_filter_sends(rig, out, files)
+    except BaseException as error:
+        remember("acquisition", error)
+
+    if kept is not None:
+        try:
+            end(rig, kept)
+        except BaseException as error:
+            remember("restore", error)
+    if listening:
+        try:
+            out["consoles"], out["faults"] = rig.quiet()
+        except BaseException as error:
+            remember("console", error)
+    try:
+        rig.save_json(SECTION, "filter-sends", out)
+        rig.verdict("4.4", *judge.filter_sends(out), evidence="4/filter-sends.json")
+    except BaseException as error:
+        if errors:
+            raise errors[0] from error
+        raise
+    if errors:
+        raise errors[0]
     return 0
