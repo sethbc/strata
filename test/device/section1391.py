@@ -806,6 +806,26 @@ def gate_evidence(rig, names, runs):
     return latest, by_commit, order
 
 
+def historical_gate_graph(rig, entry, paths, runs):
+    """Match an older verdict's graph to its entire original pool unless
+    that verdict already identified the individual capture that saw it."""
+    import rejudge
+    from landing10 import historical_paths
+
+    if not entry or (entry.get("commit") and entry["commit"] != rig.run_of("", paths)["commit"]):
+        return {}
+    if not entry.get("evidence_ids") and entry.get("commit") and entry.get("date"):
+        cited = []
+        for path in entry["evidence"].split(", "):
+            matches = historical_paths(runs, path, entry)
+            if len(matches) > 1 and set(matches).intersection(paths):
+                rig.log("rejudge #1391: indistinguishable historical captures of " + path)
+                return None
+            cited.append(matches[0] if len(matches) == 1 else path)
+        entry = dict(entry, evidence=", ".join(cited))
+    return rejudge.capture_observations(rig, entry, paths, pooled=True)
+
+
 def judgment(rig, report_dependencies=False):
     """Choose the newest decisive measurement from one device commit.
     Pending trials leave an earlier measured result in place."""
@@ -821,6 +841,14 @@ def judgment(rig, report_dependencies=False):
         told = tuple(os.path.join(SECTION, name) for name in diagnostic if name not in governing)
         cited = [path.strip() for path in previous.get("evidence", "").split(",")]
         previous = dict(previous, evidence=", ".join(path for path in cited if not path.startswith(told)))
+    # Raw files written before graph capture have only their original
+    # verdict as a witness. Keep that binding when a different cohort wins.
+    binding = (previous or {}).get("capture_ids", {}).get("historical_graph")
+    observed = rejudge.carried(previous)
+    if not binding and observed.get("engine_broken"):
+        binding = {key: previous[key] for key in ("evidence", "evidence_ids", "probe_ids", "commit", "date")
+                   if key in previous}
+        binding["engine_broken"] = observed["engine_broken"]
     latest, by_commit, order = gate_evidence(rig, core + diagnostic, runs)
 
     def judge_saved(paths):
@@ -836,7 +864,10 @@ def judgment(rig, report_dependencies=False):
                 "%s %s" % (name, commit or "unrecorded") for name, commit in commits.items())
         judged_from = [paths[name] for name in governing if name in paths]
         kept = rejudge.capture_observations(rig, previous, judged_from, pooled=True)
-        if kept is not None and not kept.get("engine_broken"):
+        graph = historical_gate_graph(rig, binding, judged_from, runs)
+        ambiguous = graph is None or kept is None
+        kept = {} if ambiguous else dict(kept, **graph)
+        if not kept.get("engine_broken"):
             # A live preflight can belong to a different step or commit.
             # Only probes saved with the selected governing files apply.
             kept["engine_broken"] = None
@@ -849,6 +880,8 @@ def judgment(rig, report_dependencies=False):
                     if probe_id:
                         kept["probe_ids"] = [probe_id]
                     break
+        if ambiguous and verdict != judge.FAILED and not kept["engine_broken"]:
+            kept = None
         return verdict, what, judged_from, kept
 
     def core_trials_in_order(paths):
@@ -884,5 +917,6 @@ def judgment(rig, report_dependencies=False):
                 rig.log("rejudge #1391: no %s/%s.json for the selected measurement, so judged without it" %
                         (SECTION, name))
     files = [paths[name] for name in core + diagnostic if name in paths]
-    rig.verdict("#1391", verdict, what, evidence=", ".join(files), judged_from=judged_from, kept=kept)
+    rig.verdict("#1391", verdict, what, evidence=", ".join(files), judged_from=judged_from, kept=kept,
+                capture_ids={"historical_graph": binding} if binding else None)
     return 0
