@@ -4039,7 +4039,10 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
                  min(hooked), max(hooked), len(hooked), min(spread or [0]), max(spread or [0])))
             if hooked else "the run-to-run spread not measured"))
     if lateness:
-        told.append("a step's hit behind a seven-voice recall: %s" % lateness.get("text"))
+        detail = lateness.get("text") or "unread"
+        if lateness.get("measurement") != "arrival_phase":
+            detail = "legacy grid phase; whole-step delay ambiguous: " + detail.replace("latest hit", "phase offset")
+        told.append("seven-voice recall arrivals: " + detail)
     if spread:
         told.append("the rig's counting hooks' cost: 7.3's switches lost %s without the hooks and %s with them, by "
                     "the engine's own count (hook-cost.json)" % (spread, hook_losses(hooks, True)))

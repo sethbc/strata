@@ -37,7 +37,7 @@ def parse_voices(reply, tag):
     return rows
 
 
-BASELINE_S, AFTER_S, EARLY_S = 4.0, 1.0, 0.01
+BASELINE_S, AFTER_S = 4.0, 1.0
 
 
 def bucket_gaps(before, after):
@@ -53,12 +53,8 @@ def unseen_voices(gaps, mismatches):
     return sorted({m["voice"] for m in mismatches if m["voice"] is not None and not gaps[m["voice"] - 1]})
 
 
-def hit_lateness(times, mark, period, baseline_s=BASELINE_S, after_s=AFTER_S, early_s=EARLY_S):
-    """Hits' arrival times in sclang against the step grid the hits of the
-    `baseline_s` before `mark` keep (their median phase): the spread of
-    those hits about it, and how late each hit of the `after_s` after the
-    mark lands (0 to a period; within `early_s` of a period reads as a
-    hit slightly early). None without four hits before the mark."""
+def hit_lateness(times, mark, period, baseline_s=BASELINE_S, after_s=AFTER_S):
+    """Phase relative to the baseline grid. Arrivals carry no originating step ordinal."""
     before = sorted(t for t in times if mark - baseline_s <= t < mark)
     if len(before) < 4:
         return None
@@ -69,12 +65,9 @@ def hit_lateness(times, mark, period, baseline_s=BASELINE_S, after_s=AFTER_S, ea
     offsets = sorted(offset(t, before[0]) for t in before)
     reference = before[0] + offsets[len(offsets) // 2]
     spread = max(abs(offset(t, reference)) for t in before)
-    late = []
-    for t in sorted(t for t in times if mark <= t < mark + after_s):
-        value = (t - reference) % period
-        late.append(value - period if value > period - early_s else value)
-    return {"baseline_hits": len(before), "baseline_spread_s": round(spread, 4), "hits_after": len(late),
-            "late_s": [round(x, 4) for x in late], "max_late_s": round(max(late), 4) if late else None}
+    phases = [round(offset(t, reference), 4) for t in sorted(times) if mark <= t < mark + after_s]
+    return {"baseline_hits": len(before), "baseline_spread_s": round(spread, 4), "hits_after": len(phases),
+            "phase_offsets_s": phases, "max_abs_phase_s": max(map(abs, phases), default=None)}
 
 
 def voice_mismatches(reads, count=judge.GATE_SETTLED_READS):
@@ -663,10 +656,11 @@ def recall_lateness(rig, bursts="8"):
         out["hits"] = len(times)
         return out
     with_counting(rig, body)
-    lates = [b["max_late_s"] for b in out["bursts"] if b.get("max_late_s") is not None]
-    out["text"] = ("at %d BPM, 1/8 steps: the latest hit within %.0f s after each burst %s ms, the grid's own spread "
-                   "before it %s ms" % (BPM, AFTER_S, [round(x * 1000, 1) for x in lates],
-                                        [round(b.get("baseline_spread_s", 0) * 1000, 1) for b in out["bursts"]]))
+    phases = [b.get("max_abs_phase_s") for b in out["bursts"]]
+    out["measurement"] = "arrival_phase"
+    out["text"] = ("at %d BPM, 1/8 steps: maximum absolute arrival phase offset per burst %s ms; "
+                   "whole-step delay and missing hits are ambiguous without originating step IDs"
+                   % (BPM, [round(x * 1000, 1) if x is not None else None for x in phases]))
     if not out["put_back"]["verified"]:
         out["text"] += "; script put-back unverified"
     rig.save_json(SECTION, "lateness", out)

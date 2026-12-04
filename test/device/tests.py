@@ -9667,10 +9667,24 @@ run(%r); run(%r); assert(rig.gate_switch_run==nil and cancelled==1)
         # the burst holds the next two steps' hits back 40 and 20 ms, then the grid again
         after = [mark + 0.075 + 0.04, mark + 0.075 + period + 0.02, mark + 0.075 + 2 * period]
         out = section1391.hit_lateness(before + after, mark, period)
-        self.assertAlmostEqual(out["max_late_s"], 0.04, delta=0.002)  # within the grid's own jitter
+        self.assertAlmostEqual(out["max_abs_phase_s"], 0.04, delta=0.002)  # within the grid's own jitter
         self.assertLessEqual(out["baseline_spread_s"], 0.0031)
         self.assertEqual(out["hits_after"], 3)
         self.assertIsNone(section1391.hit_lateness(after, mark, period))  # no grid before the mark
+
+    def test_recall_phase_does_not_assign_an_ambiguous_hit_to_a_step(self):
+        period = .25
+        before = [period * i for i in range(12)]
+        for delay, phase in ((.249, -.001), (.250, 0), (.251, .001)):
+            after = [3 + period * i + delay for i in range(4)]
+            for arrivals in (after, after[1:]):
+                measured = section1391.hit_lateness(before + arrivals, 2.99, period)
+                self.assertIsNone(measured.get("max_late_s"))
+                self.assertEqual(measured["phase_offsets_s"], [phase] * (len(arrivals) - 1))
+        _, text = judge.gate_1391(self.proof(), self.gated(), self.unpaced(),
+                                  lateness={"text": "the latest hit 0 ms"})
+        self.assertIn("whole-step delay", text)
+        self.assertNotIn("latest hit 0 ms", text)
 
     def test_a_silent_voice_is_unseen_when_its_own_bucket_lost_nothing(self):
         before = ([10, 10, 10, 10, 10, 10, 10, 5, 0], [10, 10, 10, 10, 10, 10, 10, 5, 0])
