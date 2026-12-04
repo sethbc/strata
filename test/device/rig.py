@@ -692,24 +692,40 @@ class Rig:
             json.dump(result, handle, indent=1)
         return result
 
-    def record_start(self, seconds, name, ports=None, *, isolate_signals=False):
+    def record_start(self, seconds, name, ports=None, *, isolate_signals=False, raw_capture=None):
         """A recording of the unit's output started (jack_rec, in the
         background); record_finish fetches and measures it. A separately
         owned session keeps terminal interrupts from ending SSH's wait for jack_rec."""
         safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in name)
-        remote = "%s/%s.wav" % (RIG_AUDIO, safe)
-        command = "mkdir -p %s && rm -f -- %s && timeout %d jack_rec -f %s -d %s %s" % (
-            RIG_AUDIO, remote, int(seconds) + 20, remote, ("%.2f" % seconds), " ".join(ports or ENGINE_OUT))
+        source = None
+        if raw_capture is None:
+            remote = "%s/%s.wav" % (RIG_AUDIO, safe)
+            prepare = "mkdir -p %s && rm -f -- %s" % (RIG_AUDIO, remote)
+        else:
+            import reverb_raw
+            source = reverb_raw.reserve(self, RIG_AUDIO, safe, seconds, raw_capture)
+            remote = source["remote"]
+            prepare = reverb_raw.owned(source)
+        command = "%s && timeout %d jack_rec -f %s -d %s %s" % (
+            prepare, int(seconds) + 20, remote, ("%.2f" % seconds), " ".join(ports or ENGINE_OUT))
+        if source:
+            command = reverb_raw.with_exit_receipt(command, source)
         process = subprocess.Popen(["ssh", "-n", "-o", "BatchMode=yes", self.device.target, command],
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=isolate_signals)
-        return {"process": process, "remote": remote, "name": safe, "seconds": seconds, "started": time.time()}
+        return {"process": process, "remote": remote, "name": safe, "seconds": seconds, "started": time.time(),
+                "raw_source": source}
 
     def record_finish(self, handle, section, keep=False, analyze=True):
         handle["process"].wait(timeout=handle["seconds"] + 60)
-        local = self.evidence_path(section, handle["name"] + ".wav")
-        self.device.fetch(handle["remote"], local)
-        handle["fetched_wav"] = local
-        self.device.ssh("rm -f -- %s" % handle["remote"])
+        if handle.get("raw_source") is not None:
+            import reverb_raw
+            local = reverb_raw.archive(self, handle["raw_source"], section)
+            handle["fetched_wav"] = local
+        else:
+            local = self.evidence_path(section, handle["name"] + ".wav")
+            self.device.fetch(handle["remote"], local)
+            handle["fetched_wav"] = local
+            self.device.ssh("rm -f -- %s" % handle["remote"])
         summary = None
         if analyze:
             rate, channels = wavmeasure.read_wav(local)
