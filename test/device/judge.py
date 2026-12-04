@@ -2904,7 +2904,7 @@ def missing(out, keys):
     return [key for key in keys if out.get(key) in (None, {}, [])]
 
 
-def judge_live(live, label, problems, short):
+def judge_live(live, label, problems, short, shimmer):
     """Require a command-timed take before interpreting the entry or the live windows."""
     import sections
     import wavmeasure
@@ -2928,34 +2928,34 @@ def judge_live(live, label, problems, short):
     scan = live.get("b_scan") or {}
     if any(scan.get(k) is None for k in ("frozen_peak_rise_db", "live_floor_rise_db", "back_s")):
         short.append(label + ": B's band was not read continuously across the closed and released intervals")
-    else:
-        if scan["frozen_peak_rise_db"] > SAME_BAND_DB:
-            problems.append("%s: a burst of the new sound was heard before release (%+.2f dB)" %
-                            (label, scan["frozen_peak_rise_db"]))
-        if scan["live_floor_rise_db"] <= SAME_BAND_DB:
-            problems.append(label + ": the new sound measure is blind: the live reference includes a weak B band")
+    if scan.get("frozen_peak_rise_db") is not None and scan["frozen_peak_rise_db"] > SAME_BAND_DB:
+        problems.append("%s: a burst of the new sound was heard before release (%+.2f dB)" %
+                        (label, scan["frozen_peak_rise_db"]))
+    if scan.get("live_floor_rise_db") is not None and scan["live_floor_rise_db"] <= SAME_BAND_DB:
+        problems.append(label + ": the new sound measure is blind: the live reference includes a weak B band")
     entered, window = live.get("entered_s"), live.get("entry_window_s")
-    if entered is None or window is None or live.get("frozen_distance_db") is None:
-        short.append(label + ": new sound's entry not found or its return to the live reverb unread")
-        return
-    if entered + window < release - error:
+    if entered is None or window is None:
+        short.append(label + ": new sound's entry not found")
+    elif entered + window < release - error:
         problems.append(label + ": the new sound entered before the release command")
-    if live["frozen_distance_db"] <= LIVE_CLOSE_DB:
+    if live.get("frozen_distance_db") is None:
+        short.append(label + ": the frozen-to-live distance was not read")
+    elif live["frozen_distance_db"] <= LIVE_CLOSE_DB:
         problems.append(label + ": the live measure is blind: the frozen tail read as the live reverb")
-    if live.get("live_spread_db") is None:
-        short.append(label + ": the live reference spread was not read")
-    elif live["live_spread_db"] > LIVE_CLOSE_DB:
-        problems.append(label + ": the live reference varies beyond its own limit")
-    back = live.get("back_s")
-    if back is not None and scan.get("back_s") is not None:
-        back = max(back, scan["back_s"])
-    if back is None or back - error > LIVE_BACK_S or entered - release - error > LIVE_BACK_S:
-        problems.append(label + ": not back to the live reverb within %g s of the release command" % LIVE_BACK_S)
-    elif back + error > LIVE_BACK_S or entered - release + error > LIVE_BACK_S:
-        short.append(label + ": clock uncertainty crosses the live return deadline")
+    gap = scan.get("after_deadline_missing") or {}
+    if (gap.get("start_s", 0) > release + error + LIVE_BACK_S and gap.get("end_s", 0) > gap["start_s"]
+            and gap.get("rise_db") is not None and gap["rise_db"] <= SAME_BAND_DB):
+        problems.append(label + ": B fell back to its pre-B level after the return deadline")
+    if entered is not None and entered - release - error > LIVE_BACK_S:
+        problems.append(label + ": B did not return within %g s of release" % LIVE_BACK_S)
+    elif entered is not None and entered - release + error > LIVE_BACK_S:
+        short.append(label + ": clock uncertainty crosses the B return deadline")
+    import live_return
+    live_return.judge_return(live, label, problems, short, shimmer)
 
 
-def judge_held_trial(trial, label, problems, parts, short):
+def judge_held_trial(trial, shimmer, problems, parts, short):
+    label = "shimmer %s" % shimmer
     hold, control, live = (trial.get(k) or {} for k in ("hold", "control", "live"))
     seconds = hold.get("seconds")
     if seconds is None or seconds < HOLD_SECONDS:
@@ -3006,9 +3006,9 @@ def judge_held_trial(trial, label, problems, parts, short):
         if not normal or not normal / TAIL_RATIO <= released <= normal * TAIL_RATIO:
             problems.append(label + ": released with nothing playing, not a normal tail")
     if live:
-        judge_live(live, label, problems, short)
+        judge_live(live, label, problems, short, shimmer)
         if live.get("back_s") is not None:
-            parts.append("%s: return to the live reverb %.2f s" % (label, live["back_s"]))
+            parts.append("%s: nominal return to the live reverb %.2f s" % (label, live["back_s"]))
     else:
         short.append(label + ": live release unread")
 
@@ -3056,7 +3056,7 @@ def held_channel_verdict(out):
     for key in ("0", "1"):
         label = "shimmer " + key
         if shimmers.get(key):
-            judge_held_trial(shimmers[key], label, problems, parts, short)
+            judge_held_trial(shimmers[key], int(key), problems, parts, short)
         else:
             short.append(label + ": trial unread")
     if unfiled(out.get("faults")):
@@ -3181,7 +3181,7 @@ def moved_channel_verdict(out):
     elif all(placed["shimmer_control"]):
         short.append("unfrozen shimmer unread")
     live = (out.get("new_sound") or {}).get("take") or {}
-    judge_live(live, "new sound", problems, short)
+    judge_live(live, "new sound", problems, short, 0)
     if live.get("frozen_rise_db") is not None and live.get("live_rise_db") is not None:
         parts.append("a new sound's band frozen %+.2f dB (released: %+.2f dB)" %
                      (live["frozen_rise_db"], live["live_rise_db"]))

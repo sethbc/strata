@@ -31,6 +31,7 @@ FIXTURES = os.path.join(HERE, "..", "fixtures", "device_rig")
 
 import consoles  # noqa: E402
 import judge  # noqa: E402
+import live_return  # noqa: E402
 import late  # noqa: E402
 import link_peer  # noqa: E402
 import norns  # noqa: E402
@@ -7332,20 +7333,46 @@ class Section16(unittest.TestCase):
         self.assertIsNone(section16.back_seconds([9.0, 8.0, 2.0, 7.0], 0.5, 6.0))
         self.assertIsNone(section16.back_seconds([], 0.5, 6.0))
 
-    def live(self):
-        return {"clock_pair_s": [1, 2], "clock_error_s": 0, "closing_pair_s": [23, 24], "b_s": 6.5, "release_s": 11.5, "entered_s": 11.5, "entry_window_s": 0.128,
+    def live(self, shimmer=0):
+        base = {"clock_pair_s": [1, 2], "clock_error_s": 0, "closing_pair_s": [23, 24], "b_s": 6.5, "release_s": 11.5, "entered_s": 11.5, "entry_window_s": 0.128,
                 "back_s": 1.5, "live_spread_db": 1.0, "frozen_distance_db": 30.0,
                 "b_scan": {"frozen_peak_rise_db": 0.3, "live_floor_rise_db": 34, "back_s": 1.5},
                 "frozen_rise_db": 0.3, "live_rise_db": 35.0, "clicks": 0}
+
+        base["b_scan"]["live_floor_dbfs"] = -35
+        base.update(command_times_s={"opening": [1, 1], "closing": [23, 23], "b": [6.5, 6.5], "release": [11.5, 11.5]},
+                    grid={"release_s": [11.5, 11.5], "placements": 1, "windows": 31, "b_placements": 1, "b_windows": 100, "spread_db": [1, 1], "back_s": [1, 1.5], "b_back_s": [1, 1.5]},
+                    observed={"initial_frozen": 0, "a_playing": 1, "a_stopped": 1, "b_playing": 1, "hold": 1, "release": 0},
+                    setup={"board": "Pi fixture", "host": "norns", "tier": "high", "size": .8, "damp": .5, "shimmer": shimmer, "requested_shimmer": shimmer, "voices": "true"},
+                    kind="normal", flat_tops=0)
+        sham = dict(base, kind="unchanged", entered_s=6.5, observed=dict(base["observed"], hold=0),
+                    b_scan=dict(base["b_scan"], frozen_peak_rise_db=34, settled_floor_rise_db=30, settled_floor_dbfs=-38))
+        late = dict(base, kind="delayed", entered_s=15.55, grid=dict(base["grid"], back_s=[4, 4.5], b_back_s=[4, 4.5]),
+                    observed=dict(base["observed"], release=1, delayed=0),
+                    command_times_s=dict(base["command_times_s"], delayed=[15.5,15.5]))
+        return dict(base, controls={"unchanged": sham, "delayed": late})
+
+    def test_a_varying_live_reference_without_matched_controls_is_unread(self):
+        actual = self.live()
+        actual.update(live_spread_db=6.4955, back_s=None, clock_error_s=.05917, controls={})
+        for judge_case in (lambda a: judge.reverb_hold(self.hold(live=a)),
+                           lambda a: judge.reverb_moves(self.moves(new_sound={"take": a}))):
+            verdict, reason = judge_case(actual)
+            self.assertEqual(verdict, judge.NOT_YET, reason)
+            self.assertIn("control", reason)
+            actual["frozen_rise_db"] = 9
+            self.assertEqual(judge_case(actual)[0], judge.FAILED)
+            actual["frozen_rise_db"] = .3
 
     def test_live_windows_stay_on_the_command_when_the_new_sound_is_early_or_late(self):
         rate = 16000
         for enters, expected in ((7, judge.FAILED), (18, judge.FAILED), (12, judge.PASSED)):
             signal = [0.2 * math.sin(2 * math.pi * (220 if n < enters * rate else 990) * n / rate)
                       for n in range(26 * rate)]
-            live = section16.live_figures(signal, rate, {"clock_pair_s": [1, 2], "clock_error_s": 0, "closing_pair_s": [23, 24], "b_s": 6.5,
-                                                        "release_s": 11.5, "clicks": 0})
-            self.assertEqual(judge.reverb_hold(self.hold(live=live))[0], expected, live)
+            live = section16.live_figures(signal, rate, self.live())
+            hold = self.hold()
+            hold["shimmers"]["0"]["live"] = live
+            self.assertEqual(judge.reverb_hold(hold)[0], expected, live)
             self.assertEqual(judge.reverb_moves(self.moves(new_sound={"take": live}))[0], expected, live)
         old = self.hold()
         del old["shimmers"]["0"]["live"]["clock_pair_s"]
@@ -7380,9 +7407,144 @@ class Section16(unittest.TestCase):
                 marks = [(t, 0.05) for t in rig.markers]
                 return 16000, [[], []], {"channels": [{"clicks": marks + [(10 + i / 10, 0.1) for i in range(n)]}
                                                 for n in (left, right)]}
-            with patch.object(section16, "time", clock), patch.object(section16, "finish_channels", finish):
+            with patch.object(section16, "time", clock), patch.object(section16, "finish_channels", finish), \
+                    patch.object(section16, "live_setup", return_value={}), \
+                    patch.object(section16, "read_stage", side_effect=lambda _, key, value: value):
                 live = section16.released_live(rig, "fixture")
                 self.assertEqual([channel["clicks"] for channel in live], [left, right])
+
+    def test_release_controls_need_matching_setup_active_sham_and_late_readback(self):
+        import copy
+        for kind, key, value in (("unchanged", "setup", dict(self.live()["setup"], shimmer=1)),
+                                 ("unchanged", "observed", dict(self.live()["controls"]["unchanged"]["observed"], initial_frozen=1)),
+                                 ("unchanged", "flat_tops", 1), ("unchanged", "entered_s", None),
+                                 ("unchanged", "b_scan", {"live_floor_rise_db": 40, "frozen_peak_rise_db": .3}),
+                                 ("delayed", "observed", {"release": 1}), ("delayed", "grid", self.live()["grid"]),
+                                 ("delayed", "clock_pair_s", [1.4, 2.4])):
+            live = copy.deepcopy(self.live())
+            live["controls"][kind][key] = value
+            self.assertEqual(judge.reverb_moves(self.moves(new_sound={"take": live}))[0], judge.NOT_YET, (kind,key))
+            live["frozen_rise_db"] = 12
+            self.assertEqual(judge.reverb_moves(self.moves(new_sound={"take": live}))[0], judge.FAILED)
+
+    def test_each_return_triplet_must_match_the_enclosing_shimmer(self):
+        import copy
+        for expected in (0, 1):
+            actual = copy.deepcopy(self.live())
+            for row in (actual, *actual["controls"].values()):
+                row["setup"].update(requested_shimmer=1 - expected, shimmer=1 - expected)
+            if expected == 0:
+                verdict = lambda: judge.reverb_moves(self.moves(new_sound={"take": actual}))
+            else:
+                hold = self.hold()
+                hold["shimmers"]["1"]["live"] = actual
+                verdict = lambda: judge.reverb_hold(hold)
+            self.assertEqual(verdict()[0], judge.NOT_YET)
+            actual["frozen_rise_db"] = 9
+            self.assertEqual(verdict()[0], judge.FAILED)
+
+    def test_an_unchanged_b_band_can_cross_its_relative_deadline_without_losing_b(self):
+        import copy
+        live = copy.deepcopy(self.live())
+        for row in (live, live["controls"]["unchanged"]):
+            row["b_scan"]["back_s"] = 3.9604
+            row["grid"]["b_back_s"] = [3.85, 3.961]
+        verdict, reason = judge.reverb_moves(self.moves(new_sound={"take": live}))
+        self.assertEqual(verdict, judge.NOT_YET, reason)
+        live["b_scan"]["after_deadline_missing"] = {"start_s": 15.4, "end_s": 15.48, "rise_db": 0.5}
+        verdict, reason = judge.reverb_moves(self.moves(new_sound={"take": live}))
+        self.assertEqual(verdict, judge.FAILED, reason)
+
+    def test_grid_includes_a_reference_possible_only_inside_the_clock_bracket(self):
+        from unittest.mock import patch
+        rate = 8192
+        def spectrum(samples, rate, start, end):
+            return {"bands_db": [{16.5: -6.1, 19.: 4.}.get(start, 0)]}
+        with patch.object(section16, "figures", spectrum):
+            def grid(lo, hi):
+                return live_return.clock_grid(range(21 * rate), rate, [lo, hi])
+            for point in (11.45, 11.55):
+                self.assertLess(grid(point, point)["spread_db"][1], 6)
+            interval = grid(11.45, 11.55)
+            self.assertGreater(interval["spread_db"][1], 6)
+            self.assertLess(interval["spread_db"][0], 6)
+
+    def test_matched_live_collector_drives_normal_unchanged_and_delayed_audio(self):
+        from unittest.mock import patch
+        class Clock:
+            now = 0.0
+            def monotonic(self): return self.now
+            def sleep(self, seconds): self.now += seconds
+            time = monotonic
+
+        class Rig:
+            def __init__(self):
+                self.clock = Clock()
+                self.device = self
+                self.frozen = 0
+                self.voices = set()
+            def record_start(self, seconds, name):
+                self.start = self.clock.now
+                self.commands, self.marks = [], []
+                return seconds
+            def report(self, code, *_):
+                if "toggle_voice" in code:
+                    self.voices.add(int(re.search(r"toggle_voice\((\d+)", code)[1]))
+                elif "rig.stop_all" in code:
+                    self.voices.clear()
+                elif "reverb_freeze" in code:
+                    self.frozen = int(re.search(r'reverb_freeze", (\d)', code)[1])
+                self.commands.append((self.clock.now - self.start, 7 in self.voices and not self.frozen))
+            def sc(self, code, **kwargs):
+                t = self.clock.now - self.start
+                self.marks += [(t, .05), (t + 1, .05)]
+                self.clock.sleep(1.05)
+                return "rig-clock-ended"
+            def read(self, _, name, value):
+                return {"frozen": self.frozen, "playing": int(1 in self.voices),
+                        "stopped": int(1 not in self.voices), "b_playing": int(7 in self.voices)}[name]
+            def finish(self, _, seconds):
+                rate = 8192
+                start = next(t for t, heard in self.commands if heard)
+                signal = [.2 * math.sin(2 * math.pi * (990 if n >= start * rate else 220) * n / rate)
+                          for n in range(seconds * rate)]
+                return rate, [signal, [x / 2 for x in signal]], {"channels": [{"clicks": self.marks} for _ in range(2)]}
+
+        rig = Rig()
+        with patch.object(section16, "time", rig.clock), patch.object(section16, "read_stage", rig.read), \
+                patch.object(section16, "live_setup", return_value=self.live()["setup"]), \
+                patch.object(section16, "finish_channels", rig.finish):
+            takes = section16.live_with_controls(rig, "fixture", 0)
+        left, right = json.loads(json.dumps(takes))
+        for channel in (left, right):
+            for kind, row in [("normal", channel), *channel["controls"].items()]:
+                self.assertIsNotNone(live_return.instrument(row, kind), row)
+            self.assertGreater(channel["controls"]["delayed"]["grid"]["back_s"][0], judge.LIVE_BACK_S)
+        for kind in ("unchanged", "delayed"):
+            lscan, rscan = (c["controls"][kind]["b_scan"] for c in (left, right))
+            self.assertAlmostEqual(lscan["live_floor_dbfs"] - rscan["live_floor_dbfs"], 6.02, places=2)
+        moves = self.moves(new_sound={"take": left})
+        moves["right_channel"]["new_sound"] = {"take": right}
+        status, reason = judge.reverb_moves(moves)
+        self.assertEqual(status, judge.PASSED, reason)
+
+    def test_partial_stereo_controls_preserve_the_other_return_and_measured_leakage(self):
+        from unittest.mock import patch
+        actual = [self.live(), self.live()]
+        controls = actual[0]["controls"], actual[1]["controls"]
+        for reading in actual:
+            del reading["controls"]
+        with patch.object(section16.time, "sleep"), patch.object(section16, "released_live", side_effect=[
+                actual, [c["unchanged"] for c in controls], [controls[0]["delayed"]]]):
+            left, right = section16.live_with_controls(None, "fixture", 0)
+        moves = self.moves(new_sound={"take": left})
+        moves["right_channel"]["new_sound"] = {"take": right}
+        verdict, reason = judge.reverb_moves(moves)
+        self.assertEqual(verdict, judge.NOT_YET, reason)
+        self.assertNotIn("unqualified", reason.split("; right: ")[0])
+        self.assertIn("unqualified", reason.split("; right: ")[1])
+        right["frozen_rise_db"] = 10
+        self.assertEqual(judge.reverb_moves(moves)[0], judge.FAILED)
 
     def test_b_bursts_at_the_start_middle_and_end_of_the_closed_gate_are_heard(self):
         rate = 16000
@@ -7487,7 +7649,7 @@ class Section16(unittest.TestCase):
         rig = Mock()
         rig.quiet.return_value = [], []
         with patch.multiple(section16, begin=lambda r: {}, end=lambda r: None, sets=Mock(), frozen_events=stages,
-                            held_shown=Mock(return_value={}), released_live=Mock(return_value=[{}, {}]),
+                            held_shown=Mock(return_value={}), live_with_controls=Mock(return_value=[{}, {}]),
                             unfrozen_tail=reference, read_stage=read), patch.object(section16.time, "sleep"):
             section16.reverb_moves(rig)
         out = rig.save_json.call_args.args[2]
@@ -7655,12 +7817,13 @@ class Section16(unittest.TestCase):
                  "control": {"tail_s": 1.7, "cut": False, "hold": {"seconds": 1.5, "level_per_min": -1500.0,
                                                                     "tilt_per_min": 300.0}},
                  "live": self.live()}
-        changed = {}
+        shimmer_on = dict(trial, live=self.live(shimmer=1))
+        right_shimmers = {"0": copy.deepcopy(trial), "1": copy.deepcopy(shimmer_on)}
         for key, value in change.items():
-            changed[key] = dict(trial[key], **value) if isinstance(value, dict) else value
+            shimmer_on[key] = dict(shimmer_on[key], **value) if isinstance(value, dict) else value
         proof = {"pair": True, "amplitude": 0.05, "clicks": [[2, 0.05], [3, 0.05]]}
-        right = {"shimmers": {key: copy.deepcopy(trial) for key in ("0", "1")}, "click_proof": copy.deepcopy(proof)}
-        return {"console_coverage": observed_consoles(), "shimmers": {"0": trial, "1": dict(trial, **changed)}, "click_proof": proof,
+        right = {"shimmers": right_shimmers, "click_proof": copy.deepcopy(proof)}
+        return {"console_coverage": observed_consoles(), "shimmers": {"0": trial, "1": shimmer_on}, "click_proof": proof,
                 "right_channel": right, "faults": []}
 
     def test_16_1_a_minute_s_hold_with_clean_edges_and_normal_tails_passes(self):
@@ -7673,8 +7836,7 @@ class Section16(unittest.TestCase):
                               (dict(clicks=2), "click"),
                               (dict(release_cut=True), "normal tail"),
                               (dict(release_tail_s=6.0), "normal tail"),
-                              (dict(live={"back_s": 4.5}), "live reverb"),
-                              (dict(live={"back_s": None}), "live reverb"),
+                              (dict(live={"grid": dict(self.live()["grid"], back_s=[4, 4.5])}), "live reverb"),
                               (dict(control={"hold": {"seconds": 1.5, "level_per_min": 0.2, "tilt_per_min": 0.1}}),
                                "blind"),
                               (dict(live={"frozen_distance_db": 1.0}), "blind")):
@@ -7751,7 +7913,7 @@ class Section16(unittest.TestCase):
                         patch.object(section16.time, "sleep"), patch.multiple(
                             section16, begin=Mock(return_value={}), end=Mock(), sets=Mock(),
                             unfrozen_tail=Mock(return_value=refs), frozen_hold=Mock(side_effect=[[trial, trial], held]),
-                            released_live=Mock(return_value=[trial["live"], trial["live"]]),
+                            live_with_controls=lambda rig, name, shimmer: [self.live(shimmer), self.live(shimmer)],
                             click_proof=Mock(return_value=[proof, proof])):
                     section16.reverb_hold(capture)
                 saved = capture.read_json("16/reverb-hold.json", {})
@@ -7935,7 +8097,7 @@ class Section16(unittest.TestCase):
                         section16, begin=Mock(return_value={}), end=Mock(), sets=Mock(), unfrozen_tail=tails,
                         read_stage=lambda _, key, value: value,
                         held_shown=Mock(return_value=self.moves()["held"]), frozen_events=stage_capture,
-                        released_live=Mock(return_value=[self.live(), dict(self.live(), back_s=5)])):
+                        live_with_controls=Mock(return_value=[self.live(), dict(self.live(), grid=dict(self.live()["grid"], back_s=[4.5, 5]))])):
                 section16.reverb_moves(capture)
             saved = capture.read_json("16/reverb-moves.json", {})
             for i, channel in enumerate((saved, saved["right_channel"])):
