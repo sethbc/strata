@@ -797,27 +797,48 @@ def lost_replies_report(out):
 SOAK_PROCESSES = ("matron", "sclang", "scsynth")  # a soak reads each one's pid throughout
 
 
-def pids_unread(summary):
-    """The processes whose pid a soak never read: whether one restarted is
-    not known."""
-    pids = summary.get("pids") or {}
-    return [name for name in SOAK_PROCESSES if not pids.get(name)]
-
-
-def pids_text(summary):
-    return ", ".join("%s %s" % (name, pids[0] if pids else "not read")
-                     for name, pids in sorted((summary.get("pids") or {}).items())) or "none read"
+def soak_pids(summary):
+    """Both soak checks use the PID sets saved by sections.soak. Their order
+    says nothing about when a process was absent or changed PID."""
+    problems, unread, details = [], [], []
+    pids = summary.get("pids")
+    if not isinstance(pids, dict):
+        pids = {}
+    for name in SOAK_PROCESSES:
+        readings = pids.get(name)
+        if not isinstance(readings, list):
+            readings = []
+        live = set()
+        absent = False
+        missing = not readings
+        for pid in readings:
+            if pid == "none":
+                absent = True
+            elif re.fullmatch(r"0*[1-9][0-9]*", str(pid)):
+                live.add(str(pid).lstrip("0"))
+            else:
+                missing = True
+        observations = sorted(live)
+        if len(live) > 1:
+            problems.append("%s restarted (%s)" % (name, ", ".join(observations)))
+        if absent:
+            problems.append("%s absent at a sample" % name)
+            observations.append("absent")
+        if missing:
+            unread.append(name)
+            observations.append("not read")
+        details.append("%s %s" % (name, "/".join(observations)))
+    text = ", ".join(details)
+    if not problems and not unread:
+        text = "one pid each (%s)" % text
+    return problems, unread, text
 
 
 def soak(summary):
     """6.1: no crash or restart (one pid each), no unfiled console fault,
     no listen silent or with a dropout or zero run, no xrun of Strata's
     own (those in no rig event's window)."""
-    problems = []
-    unread = pids_unread(summary)
-    restarted = [name for name, pids in (summary.get("pids") or {}).items() if len(set(pids)) > 1]
-    if restarted:
-        problems.append("a process restarted or crashed: %s" % restarted)
+    problems, unread, pid_text = soak_pids(summary)
     problems += ["a console fault: " + line for line in unfiled(summary.get("faults"))]
     for index, listen in enumerate(summary.get("listens") or []):
         for kind in ("silent", "dropouts", "zero_runs", "clicks"):
@@ -832,9 +853,9 @@ def soak(summary):
     growth = (summary.get("rss_growth_kb") or {}).get("matron_lua")
     xrun_text = ("xruns %d of Strata's own and %d charged to the recorder" % (xruns["strata"], xruns["rig"])
                  if "strata" in xruns and "rig" in xruns else "xruns not measured")
-    what = ("%.0f min: one pid each (%s), %d listens clean, %s, "
+    what = ("%.0f min: %s, %d listens clean, %s, "
             "matron's Lua heap grew %s KB; %s" % (
-                summary.get("minutes", 0), pids_text(summary),
+                summary.get("minutes", 0), pid_text,
                 len(summary.get("listens") or []), xrun_text,
                 "%.0f" % growth if growth is not None else "not read", faults_text(summary.get("faults"), console_gaps(summary))))
     if unread and not problems:
@@ -2243,12 +2264,10 @@ def soak_crash(summary):
     """#1386/#1387's soak after a reload: no collector error or crash (one
     pid each, no fault line, filed or not: a collector error is a fault
     line); its xruns are #1388's, told, not judged."""
-    problems = ["%s restarted (%s)" % (name, ", ".join(sorted(set(pids))))
-                for name, pids in sorted((summary.get("pids") or {}).items()) if len(set(pids)) > 1]
+    problems, unread, pid_text = soak_pids(summary)
     problems += ["a console fault: %s" % fault[-1][:160] for fault in summary.get("faults") or []]
-    unread = pids_unread(summary)
     what = "%.0f min after a reload: %s; %s xruns of Strata's own (#1388, not judged here)" % (
-        summary.get("minutes", 0), "one pid each" if not problems and not unread else pids_text(summary),
+        summary.get("minutes", 0), pid_text,
         (summary.get("xruns") or {}).get("strata", 0))
     if console_gaps(summary):
         what += "; " + "; ".join(console_gaps(summary))

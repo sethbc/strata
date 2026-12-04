@@ -2280,6 +2280,65 @@ class Judges(unittest.TestCase):
                 "xruns": {"strata": 0, "rig": 4}, "events": [{"t": 1, "load_s": 1.2, "save_s": 1.3}],
                 "minutes": 32.0, "rss_growth_kb": {"matron_lua": 10}}
 
+    def test_soak_reports_each_absent_process_from_the_sampler(self):
+        import rig as rig_module
+        from unittest.mock import Mock, patch
+        for process, shell_name in (("matron", "norns"), ("scsynth", "scsynth"), ("sclang", "sclang")):
+            with self.subTest(process=process):
+                rig = Mock()
+                rows = ["100.00 10.00"]
+                for name, pid in (("norns", "11"), ("scsynth", "22"), ("sclang", "33")):
+                    rows.append(name + (" none 0 0" if name == shell_name else " %s 10 20" % pid))
+                rig.device.ssh.return_value = "\n".join(rows + ["45000"])
+                rig.device.lua_value.return_value = "128"
+                rig.report.return_value = {"cpu": "1", "xruns": "0"}
+                rig.sample.side_effect = lambda: rig_module.Rig.sample(rig)
+                rig.quiet.return_value = ([], [])
+                with patch("section3.make_signals"), patch("section3.saved_paths_before"), patch("section3.remove_new_saves"):
+                    sections.soak(rig, 0, loads=0, set_key=None)
+                summary = rig.save_json.call_args.args[2]
+                self.assertEqual(summary["pids"][process], ["none"])
+                self.assertEqual(summary["verdict"], judge.FAILED)
+                for check in (judge.soak, judge.soak_crash):
+                    verdict, what = check(dict(summary, listens=self.soak_summary()["listens"]))
+                    self.assertEqual(verdict, judge.FAILED, what)
+                    self.assertIn(process + " absent", what)
+                    self.assertNotIn("one pid each", what)
+
+    def test_soak_pid_evidence_distinguishes_unread_absent_and_restarted(self):
+        for check in (judge.soak, judge.soak_crash):
+            for readings, status, reason in (
+                    ([], judge.NOT_YET, "not read"), ([None], judge.NOT_YET, "not read"),
+                    (["unknown"], judge.NOT_YET, "not read"), (["2", "unknown"], judge.NOT_YET, "not read"),
+                    (["2", 2], judge.PASSED, "one pid each"),
+                    (["2", "none"], judge.FAILED, "sclang absent"),
+                    ([2, "3"], judge.FAILED, "sclang restarted")):
+                with self.subTest(check=check.__name__, readings=readings):
+                    summary = self.soak_summary()
+                    summary["pids"]["sclang"] = readings
+                    verdict, what = check(summary)
+                    self.assertEqual(verdict, status, what)
+                    self.assertIn(reason, what)
+                    if "none" in readings:
+                        self.assertNotIn("restarted", what)
+            summary = self.soak_summary()
+            summary["pids"] = {"matron": [], "scsynth": ["none"], "sclang": ["1", "2"]}
+            verdict, what = check(summary)
+            self.assertEqual(verdict, judge.FAILED, what)
+            self.assertIn("scsynth absent", what)
+            self.assertIn("sclang restarted", what)
+
+    def test_an_unread_pid_map_preserves_an_independent_console_fault(self):
+        for check in (judge.soak, judge.soak_crash):
+            for pids in (["unread"], "unread"):
+                summary = dict(self.soak_summary(), pids=pids)
+                with self.subTest(check=check.__name__, pids=pids):
+                    self.assertEqual(check(summary)[0], judge.NOT_YET)
+                    summary["faults"] = [["sclang.txt", "sclang error", "ERROR: receiver is nil"]]
+                    verdict, what = check(summary)
+                    self.assertEqual(verdict, judge.FAILED, what)
+                    self.assertIn("ERROR: receiver is nil", what)
+
     def test_6_1_passes_only_with_no_crash_no_silence_and_no_xrun_of_strata_s_own(self):
         self.assertEqual(judge.soak(self.soak_summary())[0], "PASSED")
         crashed = dict(self.soak_summary(), pids={"sclang": ["1", "9"], "scsynth": ["2"], "matron": ["3"]})
