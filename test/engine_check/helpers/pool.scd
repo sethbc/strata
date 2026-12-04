@@ -24,7 +24,10 @@ var requireNodes = { arg group, expected, stage;
 // everything sent before it, the reserve included)
 var floodStart = { arg censusGroup;
     var bus = Bus.control(server, floodCount + 1), group, reserve, allocations, receipt, census;
-    var ids = floodCount.collect({ server.nextNodeID });
+    // A census follows the allocations in this packet. Give its probes
+    // server-assigned negative IDs so their /n_go burst cannot bury the
+    // tree reply. Each probe reports on its own bus and frees with its group.
+    var ids = floodCount.collect({ if (censusGroup.isNil) { server.nextNodeID } { -1 } });
     h.syncCommands("a flood's group, zeroed bus and reserve", {
         group = Group.tail(parent.value);
         bus.setAll(0);

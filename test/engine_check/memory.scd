@@ -80,7 +80,7 @@ var checkUnmarkedCensus = {
 // graph both ways, near a small-probe boundary (#1622).
 var checkCensusHeadroom = {
     var group = Group.tail(engine.processGroup), bus = Bus.control(server, 1);
-    var plain, marked, again, flood;
+    var plain, marked, again, flood, probeIDs;
     h.syncCommands("stationary census workload", {
         162.do({ Synth(\strataCheckTick, [\out, bus.index], group) });
     });
@@ -89,6 +89,9 @@ var checkCensusHeadroom = {
         flood = floodStart.(engine.context.xg);
         marked = floodResult.(flood);
         again = floodResult.(floodStart.value);
+        probeIDs = flood[2].select({ arg def; def == \strataCheckPoolProbe }).keys;
+        check.((probeIDs.size == marked) and: { probeIDs.every(_ < 0) },
+            "memory: the server census saw all % allocated small probes with anonymous IDs (#1637)".format(marked));
         check.((plain == marked) and: { plain == again } and: { flood[2].values.count(_ == \strataCheckTick) == 162 },
             "memory: the allocation census takes no small probe from a stationary workload (plain %, census %, plain %)"
                 .format(plain, marked, again));
