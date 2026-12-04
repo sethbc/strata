@@ -965,7 +965,8 @@ fork {
     if (done.value) {"rig16-engine-released TOKEN".postln} {"rig16-engine-incomplete TOKEN".postln}
 };
 )"""
-TOGGLES = """clock.run(function()
+# Matron prints expression results. Start the clock as a statement so its handle stays local.
+TOGGLES = """local _ = clock.run(function()
   local events={}; local started=util.time()
   print("rig16-begin TOKEN")
   for i=1,10 do
