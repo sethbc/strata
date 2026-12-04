@@ -3,7 +3,9 @@ and its proof: each technique shown failing on a broken input before it is
 used for a verdict. Each step is a function of a Rig (rig.py); STEPS maps
 `rig.sh step <name>` to it. See docs/notes/test-harness/device-rig.md.
 """
+import hashlib
 import json
+from pathlib import Path
 import os
 import re
 import time
@@ -281,7 +283,9 @@ def soak(rig, minutes, loads=3, section="6", set_key="tide", sample_every=10.0, 
                                                                                                "sclang")}})
     verdict, what = judge.soak(summary)
     summary["verdict"] = verdict
-    rig.write_evidence(section, "soak-samples.json", json.dumps(samples))
+    sample_text = json.dumps(samples)
+    summary["samples_sha256"] = hashlib.sha256(sample_text.encode("utf-8")).hexdigest()
+    rig.write_evidence(section, "soak-samples.json", sample_text)
     rig.save_json(section, "soak", summary)
     rig.log("soak: %s %s" % (verdict, json.dumps({k: summary[k] for k in ("pids", "jack_cpu_max", "xruns", "temp_max",
                                                                          "df20_rise", "cpu_max", "rss_growth_kb")})))
@@ -300,22 +304,63 @@ def recording_edges(summary):
     return [(start, end - tail) for start, end in summary.get("recordings") or []]
 
 
+def soak_sample_file(rig, section, summary):
+    """Find the capture bound to this summary, including a displaced archive."""
+    from rig import kept_versions
+    name = os.path.join(section, "soak-samples.json")
+    candidates = [name] + [path for _, path in kept_versions(rig.out, name)]
+    digest = summary.get("samples_sha256")
+    if digest is not None:
+        for path in candidates:
+            try:
+                if hashlib.sha256(Path(rig.out, path).read_bytes()).hexdigest() == digest:
+                    return path
+            except OSError:
+                continue
+        return None
+    # Historical summaries have neither an ID nor a digest. Require one
+    # unambiguous recorded commit and date, including missing archived files.
+    runs = rig.read_json("runs.json", {})
+    origin = runs.get(os.path.join(section, "soak.json")) or {}
+    if not origin.get("commit") or not origin.get("date"):
+        return None
+    archive = re.compile(re.escape(name[:-5]) + r"-\d{8}-\d{6}(?:-\d+)?\.json")
+    matches = [path for path, run in runs.items() if (path == name or archive.fullmatch(path))
+               and run.get("commit") == origin["commit"] and run.get("date") == origin["date"]]
+    if len(matches) == 1 and matches[0] in candidates and os.path.isfile(os.path.join(rig.out, matches[0])):
+        return matches[0]
+
+
 def rejudge_soak(rig, section="6"):
-    """6.1 judged again from a soak's saved samples and recordings (the
-    step itself does nothing on the device): the xruns attributed as
-    consoles.attribute_xruns now does."""
-    summary = rig.read_json(os.path.join(section, "soak.json"), None)
-    samples = rig.read_json(os.path.join(section, "soak-samples.json"), None)
-    if summary is None or samples is None:
-        raise norns.RigError("no soak in %s/ to judge again" % section)
-    good = [s for s in samples if "error" not in s]
-    summary["xruns"] = consoles.attribute_xruns(good, recording_edges(summary))
-    verdict, what = judge.soak(summary)
+    """Reattribute the xruns from the summary's own raw sample intervals."""
     soak_file = os.path.join(section, "soak.json")
-    rig.save_json(section, "soak-rejudged", {"xruns": summary["xruns"], "verdict": verdict, "what": what},
+    summary = rig.read_json(soak_file, None)
+    if summary is None:
+        raise norns.RigError("no soak in %s/ to judge again" % section)
+    path = soak_sample_file(rig, section, summary)
+    samples = rig.read_json(path, None) if path else None
+    evidence = [soak_file]
+    if path:
+        evidence.append(path)
+    if isinstance(samples, list):
+        good = [s for s in samples if isinstance(s, dict) and "error" not in s and
+                isinstance(s.get("t"), (int, float)) and isinstance(s.get("xruns"), int)]
+    else:
+        good = []
+    if len(good) >= 2:
+        summary["xruns"] = consoles.attribute_xruns(good, recording_edges(summary))
+        verdict, what = judge.soak(summary)
+    else:
+        message = "no usable matching %s/soak-samples.json for this soak" % section
+        rig.log("6.1: " + message)
+        verdict, what = judge.soak(summary)
+        if verdict != judge.FAILED:
+            verdict = judge.NOT_YET
+        what += "; " + message
+    rig.save_json(section, "soak-rejudged", {"xruns": summary.get("xruns"), "verdict": verdict, "what": what},
                   run=rig.run_of(soak_file, soak_file))
-    rig.verdict("6.1", verdict, what, evidence="6/soak.json, 6/soak-samples.json, 6/soak-rejudged.json",
-                judged_from=soak_file)
+    evidence.append(os.path.join(section, "soak-rejudged.json"))
+    rig.verdict("6.1", verdict, what, evidence=", ".join(evidence), judged_from=soak_file)
     return 0
 
 
