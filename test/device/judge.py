@@ -2252,7 +2252,7 @@ def late_reader_measure(trial, primed=False):
         pre_roll = audio.get("pre_roll_db")
         if not isinstance(pre_roll, list) or len(pre_roll) != 2 or not all(late_number(db) for db in pre_roll):
             return "no complete stereo pre-roll measurement", None
-        if max(pre_roll) >= LATE_SILENT_DB:
+        if max(*pre_roll, audio["before_db"]) >= LATE_SILENT_DB:
             return "the preloaded reader was not silent on both channels before the first start", None
     if audio["before_db"] >= LATE_SILENT_DB:
         problems.append("the pre-roll was audible")

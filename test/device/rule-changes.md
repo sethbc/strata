@@ -16,6 +16,7 @@ rows of 2026-12-02 below make those verdicts NOT YET until each is calibrated ag
 
 | Date | Rule | Old | New | Reason | Proof rerun |
 |---|---|---|---|---|---|
+| 2026-12-03 | `late_reader_measure` | the primed gap rejects audible 50 ms pre-roll windows, but treats an audible 200 ms reading as a failure | either audible pre-roll reading leaves the primed gap unqualified | #1537 | distributed bursts raise the 200 ms reading above the floor while both 50 ms maxima remain below. The current gap is NOT YET and schema 2 retains its FAILED verdict. |
 | 2026-12-03 | `late_reader_measure` | the gap trial shows the new reader at zero frames | the current capture also measures a separate muted reader on the primed slot and the ordered reload before the new reader | #1537 | a missing reload, a wrong or unmuted helper, an already live tested reader, a late start and an audible window in either pre-roll channel each leave the gap unqualified. |
 | 2026-12-03 | `LATE_PRE_ROLL_WINDOW_MS` | none | 50 | five grains at the 100 Hz cadence; the loudest window on each side catches an intermittent helper leak | #1537: insert a right-only tone early or just before the first marker. Both leave the trial NOT YET. |
 | 2026-12-03 | `setup_slot_length` | the note text appears in the call log | its expected glyphs must also be lit at its indented position, and the prior cursor and scroll must be restored | #1455, #1457 | matching frames with the glyphs absent or partly erased fail; the actual SETUP scroll survives the check. |
