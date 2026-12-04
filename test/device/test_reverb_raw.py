@@ -132,6 +132,137 @@ class ReverbRaw(unittest.TestCase):
                     self.assertFalse(device.exists())
                     self.assertEqual(local.read_bytes(), original.read_bytes())
 
+    def test_fresh_recovery_after_device_files_unlink_and_directory_remains(self):
+        for leg in ('rt-normal', 'rt-toggles'):
+            for fault in ('nonempty', 'interrupted'):
+                with self.subTest(leg=leg, fault=fault), ExitStack() as stack:
+                    rig, original = self.rig_fixture(stack)
+                    handle = rig.record_start(10, leg, raw_capture=dict(id='c'*32))
+                    self.addCleanup(handle['process'].stdout.close)
+                    rig.device.fetch = shutil.copyfile
+                    self.assertEqual(handle['process'].wait(timeout=5), 0)
+                    remote_dir = Path(handle['remote']).parent
+                    if fault == 'nonempty':
+                        marker = driver.new_evidence(remote_dir / 'unrelated')
+                        marker.write_bytes(b'keep me')
+                    else:
+                        # Interrupt the actual release shell after rm and before rmdir.
+                        ssh = rig.device.ssh
+                        def interrupt(command):
+                            return ssh(command.replace('&& rmdir -- ', '&& kill -TERM $$ && rmdir -- '))
+                        stack.enter_context(patch.object(rig.device, 'ssh', side_effect=interrupt))
+                    with self.assertRaises(driver.norns.RigError):
+                        rig.record_finish(handle, '16', keep=True, analyze=False)
+                    self.assertEqual(sorted(p.name for p in remote_dir.iterdir()),
+                                     ['unrelated'] if fault == 'nonempty' else [])
+                    directory = Path(rig.out, '16')
+                    registration = next(directory.glob('*-source.json'))
+                    for _ in range(2):
+                        src = json.loads(registration.read_text())
+                        restarted = driver.Rig('offline.invalid', rig.out)
+                        saved = Path(reverb_raw.archive(restarted, src, '16'))
+                        self.assertTrue(saved.samefile(directory / src['local_owner']))
+                        self.assertEqual(saved.read_bytes(), original.read_bytes())
+                        self.assertTrue(src['release_directory_remaining'])
+                    if fault == 'nonempty':
+                        self.assertEqual(marker.read_bytes(), b'keep me')
+                    self.assertTrue(remote_dir.is_dir())
+
+    def test_remaining_directory_needs_unoccupied_device_names_and_verified_local_evidence(self):
+        with ExitStack() as stack:
+            rig, original = self.rig_fixture(stack)
+            h = rig.record_start(10, 'rt-normal', raw_capture=dict(id='d'*32))
+            self.addCleanup(h['process'].stdout.close)
+            rig.device.fetch = shutil.copyfile
+            folder = Path(h['remote']).parent
+            foreign = driver.new_evidence(folder / 'foreign')
+            foreign.write_bytes(b'foreign')
+            with self.assertRaises(driver.norns.RigError):
+                rig.record_finish(h, '16', keep=True, analyze=False)
+            directory = Path(rig.out, '16')
+            source = json.loads(next(directory.glob('*-source.json')).read_text())
+            local, witness = [directory / source[k] for k in ('local', 'local_owner')]
+            closed = next(directory.glob('*-closed.json'))
+            def recover():
+                return reverb_raw.archive(driver.Rig('offline.invalid', rig.out), source, '16')
+            for entry in (source['remote'], source['owner'], source['owner']+'.exit', source['owner']+'.exit.part'):
+                path = Path(entry)
+                for symlink in (False, True):
+                    if symlink:
+                        path.symlink_to(folder / 'missing')
+                    else:
+                        driver.new_evidence(path).write_bytes(b'foreign')
+                    with self.assertRaises(driver.norns.RigError):
+                        recover()
+                    self.assertTrue(os.path.lexists(path))
+                    path.unlink()
+            witness.rename(witness.with_suffix('.saved'))
+            with self.assertRaises((ValueError, OSError, driver.norns.RigError)):
+                recover()
+            witness.with_suffix('.saved').rename(witness)
+            local.rename(local.with_suffix('.saved'))
+            shutil.copyfile(witness, local)
+            with self.assertRaises(FileExistsError):
+                recover()
+            local.unlink()
+            local.with_suffix('.saved').rename(local)
+            closed.rename(closed.with_suffix('.saved'))
+            with self.assertRaises((OSError, ValueError)):
+                recover()
+            closed.symlink_to(closed.with_suffix('.saved'))
+            with self.assertRaises(OSError):
+                recover()
+            closed.unlink()
+            original_close = json.loads(closed.with_suffix('.saved').read_text())
+            for changed in (dict(target='wrong'), dict(sha256='0'*64), dict(size=0), dict(returncode=None)):
+                driver.new_evidence(closed).write_text(json.dumps(dict(original_close, **changed)))
+                with self.assertRaises(ValueError):
+                    recover()
+                closed.unlink()
+            closed.with_suffix('.saved').rename(closed)
+            self.assertEqual(Path(recover()).read_bytes(), original.read_bytes())
+            # Keep both names on the original inode while damaging its contents.
+            with local.open('r+b') as wav:
+                wav.write(b'X')
+            with self.assertRaises(ValueError):
+                recover()
+            self.assertEqual(foreign.read_bytes(), b'foreign')
+
+    def test_owned_close_file_cannot_claim_its_device_files_were_released(self):
+        for leg in ('rt-normal', 'rt-toggles'):
+            with self.subTest(leg=leg), ExitStack() as stack:
+                rig, original = self.rig_fixture(stack)
+                handle = rig.record_start(10, leg, raw_capture=dict(id='e'*32))
+                self.addCleanup(handle['process'].stdout.close)
+                rig.device.fetch = shutil.copyfile
+                ssh = rig.device.ssh
+                def stop_before_release(command):
+                    if '&& rmdir --' in command:
+                        raise OSError('interrupted before unlink')
+                    return ssh(command)
+                with patch.object(rig.device, 'ssh', side_effect=stop_before_release), \
+                        self.assertRaisesRegex(OSError, 'before unlink'):
+                    rig.record_finish(handle, '16', keep=True, analyze=False)
+                directory = Path(rig.out, '16')
+                registered = json.loads(next(directory.glob('*-source.json')).read_text())
+                done = Path(registered['owner'] + '.exit')
+                real_close = done.read_bytes()
+                for forged in (b'directory-remains', b'released', b'close', b'garbled'):
+                    with done.open('r+b') as file:
+                        file.seek(0)
+                        file.write(forged + b'\n')
+                        file.truncate()
+                    with self.subTest(forged=forged), self.assertRaises(driver.norns.RigError):
+                        reverb_raw.archive(driver.Rig('offline.invalid', rig.out), registered.copy(), '16')
+                    self.assertTrue(Path(registered['remote']).samefile(registered['owner']))
+                with done.open('r+b') as file:
+                    file.write(real_close)
+                    file.truncate()
+                saved = reverb_raw.archive(driver.Rig('offline.invalid', rig.out), registered, '16')
+                self.assertEqual(Path(saved).read_bytes(), original.read_bytes())
+                self.assertFalse(Path(registered['remote']).parent.exists())
+                self.assertNotIn('release_directory_remaining', registered)
+
     def test_interrupted_close_receipt_is_repaired_before_device_release(self):
         for legacy_partial in (False, True):
             with self.subTest(legacy_partial=legacy_partial), ExitStack() as stack:
