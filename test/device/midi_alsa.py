@@ -125,7 +125,13 @@ def executable(pid):
         return None
 
 
-def choose_target(ports, read_exe=executable):
+def choose_target(ports, read_exe=executable, *, norns_home=None):
+    # norns-main.service runs ws-wrapper with this child executable. Its
+    # matron_main opens the built-in duplex raw MIDI "virtual" backend.
+    home = Path.home() if norns_home is None else Path(norns_home)
+    if not home.is_absolute() or ".." in home.parts:
+        raise ValueError("expected the absolute home of the device user")
+    expected_exe = str(home / "norns/build/norns/norns")
     candidates = []
     for port in ports:
         if (port["caps"] & DUPLEX_CAPS) != DUPLEX_CAPS:
@@ -133,11 +139,11 @@ def choose_target(ports, read_exe=executable):
         if "Virtual RawMIDI" not in (port["client_name"], port["port_name"]):
             continue
         exe = read_exe(port["pid"])
-        if exe and Path(exe).name == "matron":
+        if exe == expected_exe:
             candidates.append(dict(port, exe=exe))
     if len(candidates) != 1:
-        raise ValueError("expected one duplex Virtual RawMIDI endpoint owned by a live matron, found %d" %
-                         len(candidates))
+        raise ValueError("expected one duplex Virtual RawMIDI endpoint owned by %s, found %d" %
+                         (expected_exe, len(candidates)))
     return candidates[0]
 
 
@@ -333,9 +339,9 @@ def collect(seq, rows, clock):
             rows.append(dict(row, ns=clock()))
 
 
-def exercise(seq, case, nonce, clock=time.monotonic_ns, sleep=time.sleep, captured=None):
+def exercise(seq, case, nonce, clock=time.monotonic_ns, sleep=time.sleep, captured=None, start_ns=None):
     captured = [] if captured is None else captured
-    start = clock()
+    start = clock() if start_ns is None else start_ns
     sent = []
 
     def wait(until):
@@ -360,7 +366,7 @@ def trial_folder(name, root=RIG_ROOT):
     path, root = Path(name).absolute(), Path(root).absolute()
     if path.resolve() != path or root not in path.parents or not path.is_dir() or path.stat().st_uid != os.getuid():
         raise ValueError("trial needs an owned directory below the rig audio folder, without symlinks")
-    if any(os.path.lexists(str(path / filename)) for filename in ("ready.json", "transport.json", "go")):
+    if any(os.path.lexists(str(path / filename)) for filename in ("ready.json", "started.json", "transport.json", "go")):
         raise ValueError("trial output directory was already used")
     return path
 
@@ -396,7 +402,9 @@ def trial(folder, target, case, nonce):
             marker = (folder / "go").lstat()
             if not stat.S_ISREG(marker.st_mode) or marker.st_uid != os.getuid() or marker.st_size != 0:
                 raise ValueError("invalid go marker")
-            result = exercise(seq, case, nonce, captured=captured)
+            start = time.monotonic_ns()
+            publish(folder / "started.json", dict(case=case, nonce=nonce, target=target, start_ns=start))
+            result = exercise(seq, case, nonce, captured=captured, start_ns=start)
             after = seq.loss_counts(target)
             result["loss_before"], result["loss_after"] = before, after
             if before != after:
