@@ -4083,6 +4083,22 @@ class Technique6(unittest.TestCase):
         self.assertEqual(verdict, judge.PASSED, what)
         self.assertIn("rule out an xrun at more than 9.8 % of loads at 95 %", what)
 
+    def test_xrun_rate_bound_is_only_reported_for_a_clean_length(self):
+        n = judge.MIN_LOADS_1388
+        verdict, text = judge.load_xruns_1388([self.load_gaps(16, xruns=[1] * n, shams=[1] * n),
+                                              self.load_gaps(60), self.proxy()])
+        self.assertEqual(verdict, judge.PASSED, text)
+        self.assertIn("%d xruns at %d loads" % (n, n), text)
+        self.assertEqual(text.count("rule out an xrun"), 1)
+
+    def test_gap_rate_bound_is_only_reported_for_a_clean_length(self):
+        n = judge.MIN_LOADS_1388
+        verdict, text = judge.load_gap_1404([self.load_gaps(16, gaps=[0.5] * n), self.load_gaps(60),
+                                            self.load_gaps(300)])
+        self.assertEqual(verdict, judge.FAILED, text)
+        self.assertNotIn("16 s: %d loads judged rule out" % n, text)
+        self.assertEqual(text.count("rule out a gap"), 2)
+
     def test_1388_without_the_cm3_proxy_s_figure_is_not_yet_and_says_so(self):
         verdict, what = judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60)])
         self.assertEqual(verdict, judge.NOT_YET, what)
