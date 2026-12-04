@@ -7017,6 +7017,137 @@ class Section4(unittest.TestCase):
             out[key] = dict(out[key], **value) if isinstance(value, dict) else value
         return out
 
+    def test_freeze_measurement_keeps_the_drained_peers_fault_through_live_and_replay(self):
+        from contextlib import ExitStack
+        from unittest.mock import Mock, patch
+        import rejudge
+        import rig
+        import socket
+        import threading
+
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        run = rig.Rig("loopback", workspace.name, results_path=os.path.join(workspace.name, "RESULTS.md"))
+        prior = self.freeze(tier="standard", spectral=None)
+        run.save_json("4", "freeze-hold", prior)
+        run.verdict("4.1", *judge.freeze_hold(prior), evidence="4/freeze-hold.json")
+        for fault_name, interrupted in (("matron", True), ("sclang", True), (None, True),
+                                        ("matron", False), (None, False)):
+            with self.subTest(fault=fault_name, interrupt=interrupted), ExitStack() as stack:
+                evidence = self.freeze(tier="standard", spectral=None)
+                del evidence["console_coverage"], evidence["faults"]
+                clients, threads, ports = {}, [], {"matron": norns.LUA_PORT, "sclang": norns.SC_PORT}
+
+                def peer(sock, name):
+                    _, opcode, token = consoles.repl.read_frame(sock)
+                    if opcode == consoles.repl.OPCODE_PING:
+                        if fault_name == name:
+                            consoles.repl.send_frame(sock, consoles.repl.OPCODE_TEXT, b"Segmentation fault during freeze\n")
+                        consoles.repl.send_frame(sock, consoles.repl.OPCODE_PONG, token)
+
+                for name, port in ports.items():
+                    client, server = socket.socketpair()
+                    clients[port] = stack.enter_context(client)
+                    stack.enter_context(server)
+                    server.settimeout(5)
+                    thread = threading.Thread(target=peer, args=(server, name), daemon=True)
+                    thread.start()
+                    threads.append(thread)
+                stack.enter_context(patch.object(consoles.socket, "create_connection", side_effect=lambda addr, **kw: clients[addr[1]]))
+                stack.enter_context(patch.object(consoles.repl, "handshake", return_value=b""))
+                stack.enter_context(patch.multiple(section4, begin=Mock(return_value={}), end=Mock()))
+                run.listen("4")
+                interrupt = KeyboardInterrupt("stop interrupted")
+                if interrupted:
+                    stopped = run.listeners[0 if fault_name == "sclang" else 1]
+                    stop = stopped.stop
+                    def stop_on_retry():
+                        stopped.stop = stop
+                        raise interrupt
+                    stopped.stop = stop_on_retry
+                    with self.assertRaises(KeyboardInterrupt) as caught:
+                        with section4.measurement(run, evidence, "4.1", "freeze-hold", judge.freeze_hold):
+                            pass
+                    self.assertIs(caught.exception, interrupt)
+                else:
+                    with section4.measurement(run, evidence, "4.1", "freeze-hold", judge.freeze_hold):
+                        pass
+                for thread in threads:
+                    thread.join(4)
+                    self.assertFalse(thread.is_alive())
+                result = run.read_json("4/freeze-hold.json", {})
+                self.assertEqual(run.listeners, [])
+                window, = result["console_coverage"]
+                self.assertEqual((window["matron"], window["sclang"]), ("observed", "observed"))
+                expected = judge.FAILED if fault_name else judge.NOT_YET if interrupted else judge.PASSED
+                if fault_name:
+                    path = window["logs"][fault_name]
+                    self.assertEqual(result["faults"], [[os.path.basename(path), "crash", "Segmentation fault during freeze"]])
+                else:
+                    self.assertEqual(result["faults"], [])
+                self.assertEqual(run.read_json("verdicts.json", {})["4.1"]["verdict"], expected)
+                rejudge.rejudge(run, ["4.1"])
+                self.assertEqual(run.read_json("verdicts.json", {})["4.1"]["verdict"], expected)
+
+    def test_section4_peer_read_error_cannot_mask_a_stop_interrupt_or_hide_a_later_fault(self):
+        from unittest.mock import Mock, patch
+        import rig
+        with tempfile.TemporaryDirectory() as folder:
+            run = rig.Rig("loopback", folder, results_path=os.path.join(folder, "RESULTS.md"))
+            run.console_start = 2
+            interrupted = KeyboardInterrupt("matron stop")
+            matron = Mock(port=norns.LUA_PORT, path=os.path.join(folder, "4/matron.txt"))
+            matron.stop.side_effect = [interrupted, None]
+            sclang = Mock(port=norns.SC_PORT, path=os.path.join(folder, "4/sclang.txt"))
+            run.listeners = [matron, sclang]
+            out = {}
+            lines = ["1.0 rig-console: listening to loopback:%d" % norns.SC_PORT, "3.0 Segmentation fault"]
+            faults = [("sclang.txt", "crash", "Segmentation fault")]
+            with patch.object(run, "read_console_log", side_effect=[ValueError("matron read failed"), (lines, faults)]), \
+                 patch("time.time", return_value=4), self.assertRaises(KeyboardInterrupt) as caught:
+                run.quiet(out, preserve_faults=True)
+            self.assertIs(caught.exception, interrupted)
+            self.assertEqual(out["faults"], faults)
+            self.assertIn("matron read failed", out["console_read_errors"][0])
+            self.assertNotEqual(out["console_coverage"][0]["sclang"], "observed")
+
+    def test_section4_retains_listener_ownership_and_counts_each_recurrence_once(self):
+        from unittest.mock import Mock, patch
+        import rig
+        with tempfile.TemporaryDirectory() as folder:
+            run = rig.Rig("loopback", folder, results_path=os.path.join(folder, "RESULTS.md"))
+            run.console_start = 2
+            path = run.evidence_path("4", "sclang-current.txt")
+            current = Mock(port=norns.SC_PORT, path=path)
+            absent = Mock(port=norns.LUA_PORT, path=os.path.join(folder, "4/missing.txt"))
+            original = KeyboardInterrupt("matron close")
+            absent.stop.side_effect = [original, TimeoutError("matron still owned")]
+            current.stop.side_effect = [TimeoutError("sclang close"), TimeoutError("sclang still owned")]
+            run.listeners = [absent, current]
+            recurrence = "3.5 ERROR: not loaded: the scenes in no PSET could not be kept\n"
+            with open(path, "w") as handle:
+                handle.write("1.0 rig-console: listening to loopback:%d\n" % norns.SC_PORT + recurrence * 2)
+            out = {}
+            with patch("time.time", return_value=4), self.assertRaises(KeyboardInterrupt) as caught:
+                run.quiet(out, preserve_faults=True)
+            self.assertIs(caught.exception, original)
+            self.assertIn("sclang close", str(original.__cause__))
+            self.assertEqual(run.listeners, [absent, current])
+            window, = out["console_coverage"]
+            self.assertIn("unreadable", window["matron"])
+            self.assertNotEqual(window["sclang"], "observed")
+            self.assertEqual(len(out["faults"]), 2)
+            self.assertEqual(judge.unfiled(out["faults"]), [])
+            self.assertEqual(len(run.read_json("recurrences.json", {})["#1385"]), 2)
+            with open(path, "a") as handle:
+                handle.write(recurrence + "5.0 rig-console: drained\n5.1 rig-console: stopped\n")
+            for listener in run.listeners:
+                listener.stop.side_effect = None
+            with patch("time.time", return_value=4):
+                run.quiet()
+            self.assertEqual(len(run.read_json("recurrences.json", {})["#1385"]), 3)
+            self.assertEqual(run.listeners, [])
+
     def test_4_1_freeze_holds_on_a_synth_and_a_buffer_voice_and_spectral_holds_smoothly(self):
         # the spectral half as phase 2 measured it (no mode read back, no test only spectral passes): NOT YET,
         # the synth and buffer halves judged in the text (review finding 2)
