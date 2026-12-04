@@ -41,3 +41,5 @@ Last updated 2026-12-03 for landing 19 of 4.0's final review (voice pacing, buff
 - **Where the 4.0 work stood at the last change of controller**, and what comes next: `docs/handover.md`.
 - **The order and scope of the coming releases:** `ROADMAP.md`.
 - **Decisions taken during development**, each with what it costs if wrong: docs/decisions/, one file per release line (`docs/decisions/README.md`).
+
+The Landing 16 small reverb reference had a verified left-channel fall at 3.85 s and a 0.45 s decay to −40 dB (#1554).
