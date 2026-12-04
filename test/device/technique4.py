@@ -575,8 +575,10 @@ def check_matron(case, nonce, trial, original):
                 "Matron input fingerprint differs")
         if rows:
             ratio = 2 ** (((expected["input"][1][1] + 128 * expected["input"][1][2]) - 8192) / 8192 / 6)
-            require(rows[0]["held"] is True and rows[0]["active"] is True and rows[-1]["held"] is False and
-                    math.isclose(rows[1]["bend"], ratio, rel_tol=1e-6), "Strata did not play/bend/release the input")
+            for row, (event, playing) in zip(rows, (("note-on", True), ("bend", True), ("note-off", False))):
+                require(row.get("held") is playing and row.get("active") is playing,
+                        "Strata's held or playing state differs after input " + event)
+            require(math.isclose(rows[1]["bend"], ratio, rel_tol=1e-6), "Strata did not bend the input")
         return {}
     if case.startswith("out"):
         require(info["fired"] is True, "Strata did not fire the output stimulus")

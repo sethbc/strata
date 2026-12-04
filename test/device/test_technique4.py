@@ -282,6 +282,24 @@ class Evidence(unittest.TestCase):
         self.build = patch.object(proof, "check_git_sources").start()
         self.addCleanup(patch.stopall)
 
+    def test_input_voice_is_held_and_playing_until_note_off(self):
+        import judge
+        saved = copy.deepcopy(self.evidence)
+        rows = saved["cases"]["in_on"]["matron"]["input"]
+        for row, expected in zip(rows, (True, True, False)):
+            for field in ("active", "held"):
+                for wrong in (not expected, int(expected), None):
+                    with self.subTest(message=row["bytes"], field=field, value=wrong):
+                        if wrong is None:
+                            del row[field]
+                        else:
+                            row[field] = wrong
+                        proved, result = judge.virtual_midi(saved)
+                        self.assertFalse(proved)
+                        self.assertEqual(result["software_loopback"], "NOT YET")
+                    row[field] = expected
+        self.assertTrue(judge.virtual_midi(saved)[0])
+
     def test_incomplete_original_matching_its_own_readbacks_fails_closed(self):
         for key in ("ports","params","gate","instance"):
             sample = copy.deepcopy(self.evidence)
