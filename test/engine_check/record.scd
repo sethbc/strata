@@ -1499,6 +1499,34 @@ test.("record: a synced replace take keeps its slot playing until bufferFadeWait
             results.add(number);
         };
         protect {
+            // A file whose initial header is usable can still fail during
+            // its yielding check. Lose only the preceding recorder's end.
+            {
+                var take, ended = false, source, dispatcher = OSCFunc.defaultDispatcher;
+                var filter = { arg msg, time, addr, port;
+                    if ((addr == server.addr) and: { msg[0] == '/n_end' } and: { take.notNil }
+                        and: { msg[1] == take[\synth].nodeID }) {
+                        ended = true;
+                    } { dispatcher.value(msg, time, addr, port) };
+                };
+                thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+                protect {
+                    source = Synth(\strataCheckLevelSource, [\out, other.inputBus, \level, 0.5], other.inputSynth, \addBefore);
+                    h.awaitSync;
+                    h.commandTo(other, \recordBuffer, slot, 0.12, 1, 0, 0, 0, 0, 0);
+                    take = otherState[\takes][slot];
+                    h.waitFor({ ended });
+                    other.loadCheckFaultHook = { Error("injected long-file read failure").throw };
+                    h.commandTo(other, \loadBuffer, slot, longPath, 0);
+                    h.waitFor({ otherState[\takes][slot].isNil and: { other.areaState[\buffers][\checks][slot].isEmpty } });
+                    check.(other.bufferFrames[slot] == take[\frames] and: { (h.bufferSample(other.buffersL[slot], 1500)-0.5).abs < 0.001 },
+                        "record: a rejected long load preserves the length and samples of a take with a lost end");
+                } {
+                    thisProcess.replaceOSCRecvFunc(filter, dispatcher);
+                    other.loadCheckFaultHook = nil;
+                    source !? { source.free };
+                };
+            }.value;
             longRow.(16, "a replace take ending; a long good file, the take completing during the check", \ending,
                 ['length 0.05', 'ended 0', 'length 0.0', 'length 17.0'], longFrames,
                 {
