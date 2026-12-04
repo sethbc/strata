@@ -360,8 +360,11 @@ return function(S)
     if not take or take.ended or take.number ~= number or number ~= buffer.records_sent or buffer.recording
       or (buffer.take_number ~= number and not take.lost and not take.stop_estimated) then return nil end
     -- A normal fallback/length already adopted the audio and its settings.
-    -- The first genuine terminal retires it without binding it a second time.
-    if state_code == STATE_CANCELED or (state_code == STATE_ENDED and not take.lost and not take.stop_estimated) then
+    -- A dub estimated empty still needs its kept receipt to claim the slot
+    -- while its final length is in flight. Loaded audio keeps its settings.
+    local dub_awaits_audio = take.kind == "playable" and not buffer.loaded
+    if state_code == STATE_CANCELED or (state_code == STATE_ENDED and not take.lost
+      and not take.stop_estimated and not dub_awaits_audio) then
       if take.stop_estimated then
         if take.kind == "playable" and take.previous and take.previous.take_number then
           S.lib.samples.drop_own(slot)
