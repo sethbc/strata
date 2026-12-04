@@ -47,6 +47,7 @@ import section8  # noqa: E402
 import sections  # noqa: E402
 import startup  # noqa: E402
 from test_gate_interop import GateInterop  # noqa: E402
+from test_link_entry import LinkEntry  # noqa: E402
 from test_midi_alsa import Transport  # noqa: E402
 from test_technique4 import Evidence, Provenance, Recovery, WheelReceipts  # noqa: E402
 import trace1391  # noqa: E402

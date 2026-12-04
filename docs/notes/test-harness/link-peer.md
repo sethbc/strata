@@ -1,5 +1,6 @@
 ## Must not break
 
+- All device Link modes check for stopped voices, patterns and tour and a finished scene fade. A busy instrument keeps playing through a refused attempt.
 - A join needs measurements from both independent endpoints and a disconnected control.
 - The workstation control reads actual JACK output. Device capture restores the clock and slot and saves its own evidence.
 - A workstation metronome recording covers the external reference only. The sliced Strata output remains a device measurement.
@@ -52,7 +53,10 @@ Use the allocated hardware slot. Start a workstation JACK server on the same
 machine that runs the rig, with two playback ports and no other LinkHut client.
 The workstation and norns must share a network permitting Link multicast. LinkHut discovers active interfaces automatically.
 Start with norns on its internal clock and keep other Link clients off that
-network for the duration. Start with slot 8 empty for the recording trial.
+network for the duration. Stop all voices, patterns and the scene tour, and let any
+fade finish before starting. Use an empty slot 8 for the recording trial. The
+reference trial checks for `jack_rec` and the workstation peer’s output port
+before switching the instrument to Link.
 
 ```sh
 # In a subshell so the named JACK server is private to this run.
