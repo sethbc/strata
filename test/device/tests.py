@@ -1811,7 +1811,8 @@ class Judges(unittest.TestCase):
         scene = {"silent": False, "rms_db": [-20.0, -21.0], "peak_db": [-9.5, -10.0], "flat_tops": [0, 0],
                  "clicks": [0, 0], "dropouts": [0, 0], "zero_runs": [0, 0]}
         entry = {"console_coverage": observed_consoles(), "faults": [], "scenes": [1, 2],
-                 "patterns_on": "true", "still": {1: scene, 2: scene}, "steps": {1: scene, 2: scene}}
+                 "patterns_on": "true", "still": {n:dict(scene, capture=[{"scene":str(n),"patterns":"false"}]*2) for n in (1, 2)},
+                 "steps": {1: scene, 2: scene}}
         out = {key: dict(entry, console=["scenes loaded from /home/we/dust/code/strata/factory/%s/set.scenes.data" % key],
                          first_scene_name=key + " one", ends_on={"scene": "1", "name": key + " one"})
                for key in ("tide", "cuts", "mirror", "chime")}
@@ -2060,6 +2061,22 @@ class Judges(unittest.TestCase):
         del boards["factory norns"]
         self.assertEqual(judge.lost_replies_report(summary)[0], judge.FAILED)
 
+    def test_factory_scene_listens_required(self):
+        sets = self.each_set_out()
+        tiers = {"Pi 4": sets, "CM3 proxy": self.cm3_out()}
+        wrong = self.each_set_out()
+        wrong["cuts"]["still"][2] = dict(wrong["cuts"]["still"][2], capture=[
+            {"scene":"1","patterns":"false"}, {"scene":"1","patterns":"false"}])
+        self.assertEqual(judge.each_set(dict(tiers, **{"Pi 4":wrong}))["17.4"][0], judge.NOT_YET)
+        wrong["cuts"]["still"][2]["silent"] = True
+        self.assertEqual(judge.each_set(dict(tiers, **{"Pi 4":wrong}))["17.4"][0], judge.NOT_YET)
+        del wrong["cuts"]["still"][2]["capture"]
+        self.assertEqual(judge.each_set(dict(tiers, **{"Pi 4":wrong}))["17.4"][0], judge.NOT_YET)
+        del sets["cuts"]["still"][2]
+        self.assertEqual(judge.each_set(tiers)["17.4"][0], judge.NOT_YET)
+        sets["cuts"]["still"][1]["silent"] = True
+        self.assertEqual(judge.each_set(tiers)["17.4"][0], judge.FAILED)
+
     def test_socket_reading_requires_an_unambiguous_kernel_row_per_port(self):
         from unittest.mock import Mock
         batch = Mock()
@@ -2270,7 +2287,7 @@ class EmptyEvidence(unittest.TestCase):
                     "patterns_on": "true", "install": {"second_copied_nothing": True}, "freeze_modes_hold": True,
                     "tier": "standard", "cpu_limited": True, "refused": [],
                     "console": ["scenes loaded from /x/factory/%s/set.scenes.data" % key],
-                    "still": {"1": {"rms_db": [-20, -20], "peak_db": [-10, -10]}},
+                    "scenes": [1], "still": {"1": {"capture":[{"scene":"1", "patterns":"false"}]*2, "silent": False, "rms_db": [-20, -20], "peak_db": [-10, -10]}},
                     "steps": {"1": {"rms_db": [-20, -20], "peak_db": [-10, -10], "clicks": [0, 0]}}}
         whole = {key: entry(key) for key in judge.EACH_SET_KEYS}
         self.assertEqual(judge.each_set({"Pi 4": whole, "CM3 proxy": whole})["17.4"][0], judge.PROXY)

@@ -574,13 +574,30 @@ def each_set(outs):
                     items["17.4"].append("%s %s: refused %s" % (tier, key, refusals))
                 elif reading != []:
                     unmeasured["17.4"].append("%s %s: load refusals not read" % (tier, key))
-            for slot, sound in (entry.get("still") or {}).items():
-                if sound.get("silent"):
-                    items["17.4"].append("%s %s scene %s silent when recalled" % (tier, key, slot))
+            scenes = entry.get("scenes")
+            still_by_slot = {str(slot): sound for slot, sound in (entry.get("still") or {}).items()}
+            if not isinstance(scenes, list) or not scenes:
+                unmeasured["17.4"].append("%s %s: populated scenes unread" % (tier, key))
+            else:
+                for slot in scenes:
+                    heard = still_by_slot.get(str(slot))
+                    if not isinstance(heard, dict) or type(heard.get("silent")) is not bool:
+                        unmeasured["17.4"].append("%s %s scene %s: stopped-pattern silence unread" % (tier, key, slot))
+                        continue
+                    capture = heard.get("capture")
+                    if (not isinstance(capture, list) or len(capture) != 2 or
+                            not all(isinstance(row, dict) and str(row.get("scene")) == str(slot)
+                                    and row.get("patterns") == "false" for row in capture)):
+                        unmeasured["17.4"].append("%s %s scene %s: stopped-pattern recall unconfirmed" % (tier, key, slot))
+                    elif heard["silent"]:
+                        items["17.4"].append("%s %s scene %s silent when recalled" % (tier, key, slot))
+            for slot, sound in still_by_slot.items():
+                if not isinstance(sound, dict):
+                    continue
                 items["17.6"] += ["%s %s scene %s: %s" % (tier, key, slot, p) for p in scene_problems(sound)]
             for slot, sound in (entry.get("steps") or {}).items():
                 items["17.7"] += ["%s %s scene %s with steps: %s" % (tier, key, slot, p) for p in scene_problems(sound)]
-            still = list((entry.get("still") or {}).values())
+            still = [s for s in still_by_slot.values() if isinstance(s, dict)]
             steps = list((entry.get("steps") or {}).values())
             figures["17.4"].append("%s %s: ends on %s, scenes %s, %s" % (
                 tier, key, (entry.get("ends_on") or {}).get("scene"), entry.get("scenes"), faults_text(faults, gaps)))
