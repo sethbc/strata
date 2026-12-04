@@ -554,18 +554,23 @@
         var file, frames, sampleRate, decodes, damaged, startFrame, slotFrames, peaks, snapshot, canceled = false, decode, begin, checks, take;
         var current = { if (change.isNil) { load > this.loadsSuperseded(index) } { slotChanges[index] == change } };
         var failedLoad = { arg reason;
-            if (change.isNil) { this.areaCall(\rejectLoad, index, load, reason, canceled) } {
-                this.areaCall(\reportFailedLoadRead, index, load, change, reason)
+            case
+            { change.notNil } { this.areaCall(\reportFailedLoadRead, index, load, change, reason) }
+            { checks.notNil } {
+                // A long check already handled its original recording at
+                // begin. A queued successor may have started during decode.
+                this.finishRejectedLoad(index, load, reason, canceled, false)
             }
+            { this.areaCall(\rejectLoad, index, load, reason, canceled) }
         };
         if (this.validBuffer(index).not) { ^this };
+        take = areaState[\record][\takes][index];
         if (load.isNil) {
             bufferLoads[index] = bufferLoads[index] + 1;
             load = bufferLoads[index];
             // A playable replacement waiting for a tree may have to cancel
             // a live predecessor. This newer load cancels both in that case.
             // An already-ended predecessor still publishes its real frames.
-            take = areaState[\record][\takes][index];
             if (take.notNil and: { take[\queued].notNil }) { take[\queued][\loadPending] = true };
         };
         file = SoundFile.openRead(path.standardizePath);
@@ -649,7 +654,8 @@
         });
         begin = {
             checks[load] = true;
-            if (current.value and: { this.slotRecording(index) } and: { this.takeEnding(index).not }) {
+            if (current.value and: { areaState[\record][\takes][index] === take }
+                and: { this.slotRecording(index) } and: { this.takeEnding(index).not }) {
                 canceled = true;
                 this.cancelSlotRecording(index, load - 1);
             };
@@ -663,7 +669,7 @@
                     this.areaCall(\removeLoadSnapshot, snapshot[\path]);
                 };
             };
-            this.areaCall(\resolveTakeEnd, index, areaState[\record][\takes][index], begin);
+            this.areaCall(\resolveTakeEnd, index, take, begin);
         } { begin.value };
     }
 
