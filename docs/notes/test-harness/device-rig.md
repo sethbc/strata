@@ -124,7 +124,7 @@ Every name in `sections.STEPS` (a test holds this table to it). Arguments are po
 | `backups_and_restore` | | #1385 (the backup names giving way) and #1389 (restore after three sets). |
 | `judge_backups` | | Offline: #1385 again from `L10/backups.json` and its matron console. |
 | `pixels` | | #1377 and #1380: real screenshots against their replay, independent stub redraws, MAIN's type gap and SCENES' cursor (needs norns' font). |
-| `late_load_start` | `[modes=wrap,one shot]` | #1379: a voice started while its slot loads. The completed trials and any acquisition, restore and console errors remain in `late/late-load-start.json`. Console cleanup records each reported listener timeout, including a failed retry. The step raises its first error after cleanup. Counted. |
+| `late_load_start` | `[modes=wrap,one shot]` | #1379: a voice started while its slot loads. The completed trials and any acquisition, restore and console errors remain in `late/late-load-start.json`. A uniquely identified trial can establish a measured failure even when another trial records a refusal. A pass requires all six trials. Console cleanup records each reported listener timeout, including a failed retry. The step raises its first error after cleanup. Counted. |
 | `late_take` | | #1382: a take whose fallback settles the slot first. Counted. |
 | `freeze_hold` | | 4.1. Counted. |
 | `loop_region` | | 4.2. Counted. |

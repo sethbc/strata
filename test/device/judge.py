@@ -2753,7 +2753,6 @@ def late_reader_trials(out):
         return NOT_YET, "no run provenance or source WAV for the late reader trials"
     if not isinstance(trials, list):
         return NOT_YET, "unrecognized late reader trials"
-    interrupted = bool(out.get("action_error") or out.get("restore_error") or out.get("console_error"))
     incomplete = None
     # An unread trial still claims its mode, kind and token. Check identity before
     # measurements so a later duplicate cannot lend its sibling a verdict.
@@ -2769,28 +2768,20 @@ def late_reader_trials(out):
     for trial, (key, token) in zip(trials, identities):
         if key not in needed or not token or key_counts[key] != 1 or token_counts[token] != 1:
             incomplete = "unmatched or repeated late reader trial"
-            if not interrupted:
-                return NOT_YET, incomplete
             continue
         try:
             reason, result = late_reader_measure(trial, primed=out.get("schema") == 3)
         except (KeyError, TypeError, ValueError, IndexError, OverflowError):
-            if not interrupted:
-                return NOT_YET, "missing or unreadable late reader evidence"
             incomplete = "missing or unreadable late reader evidence"
             continue
         if reason:
             incomplete = "%s %s: %s" % (*key, reason)
-            if not interrupted:
-                return NOT_YET, incomplete
             continue
         measured[key] = result
     problems = ["%s %s: %s" % (*key, ", ".join(result["problems"])) for key, result in measured.items()
                 if result["problems"]]
     if set(measured) != needed:
         incomplete = incomplete or "the two modes and all late reader controls are required"
-        if not interrupted:
-            return NOT_YET, incomplete
 
     for mode in LATE_MODES:
         if (mode, "gap") not in measured or (mode, "loaded") not in measured:
