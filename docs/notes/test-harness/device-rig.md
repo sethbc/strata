@@ -278,3 +278,5 @@ The run log names the private recovery directory before changes begin. Cleanup r
 The unpaced gate check brackets the drain between the last observed nonempty queue or the start of the final workload dispatch, and the first observed empty queue, on the workstation’s monotonic clock. When a long switch clock is still running just before its final seven sends, that observation narrows the lower bound. It reads both engines before, at and after the three-second deadline. A match read only after the deadline leaves recovery timing open. A mismatch observed wholly after it remains a failure even if a later read matches.
 
 Recall arrivals carry no originating step number. Their signed offsets from the nearest grid line show phase in seconds. Whole-step delays or missing arrivals cannot be identified from this clock.
+
+The recall diagnostic saves all seven active flags with its transport and parameters. Put-back toggles each changed voice and verifies its flag before discarding the snapshot. An older recovery snapshot lacking the mask stays available for inspection.

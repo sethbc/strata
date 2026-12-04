@@ -489,11 +489,11 @@ LATENESS_STOP = 'if rig.state().pattern_playing then pattern_toggle() end; rig.s
 # step's level of all seven voices, and whether the patterns played
 LATENESS_GLOBALS = ("clock_tempo", "scene_sequencer_enabled")
 LATENESS_VOICE_KEYS = ("source", "seq_length", "seq_division", "seq_swing")
-LATENESS_KEEP = ('local S = rig.state(); rig_kept1391 = {params = {}, levels = {}, playing = S.pattern_playing and true '
+LATENESS_KEEP = ('local S = rig.state(); rig_kept1391 = {params = {}, levels = {}, active = {}, playing = S.pattern_playing and true '
                  'or false}; local ids = {%s}; for v = 1, %d do for _, key in ipairs({%s}) do '
                  'ids[#ids + 1] = "v" .. v .. "_" .. key end end; '
                  'for _, id in ipairs(ids) do rig_kept1391.params[id] = params:get(id) end; '
-                 'for v = 1, %d do rig_kept1391.levels[v] = {}; for s = 1, %d do '
+                 'for v = 1, %d do rig_kept1391.active[v] = S.voices[v].active; rig_kept1391.levels[v] = {}; for s = 1, %d do '
                  'rig_kept1391.levels[v][s] = S.patterns[v][s] end end; print("rig-kept1391 " .. #ids)')
 # the patterns stopped if they were not playing, the levels, the sources
 # before the other params (sorted), then the patterns started again if
@@ -506,7 +506,9 @@ LATENESS_PUT_BACK = ('local k, n = rig_kept1391, 0; if k then local S = rig.stat
                      'table.sort(ids, function(a, b) local ra, rb = a:match("_source$") and 0 or 1, '
                      'b:match("_source$") and 0 or 1; if ra ~= rb then return ra < rb end; return a < b end); '
                      'for _, id in ipairs(ids) do params:set(id, k.params[id]) end; n = #ids; '
-                     'if k.playing and not S.pattern_playing then pattern_toggle() end end; '
+                     'if k.playing and not S.pattern_playing then pattern_toggle() end; '
+                     'for v, active in ipairs(k.active or {}) do '
+                     'if S.voices[v].active ~= active then toggle_voice(v) end end end; '
                      'print("rig-put1391 " .. n)')
 LATENESS_FORGET = 'rig_kept1391 = nil; print("rig-forgot1391")'
 
@@ -526,7 +528,9 @@ LATENESS_STATE = ('local S, k, parts = rig.state(), %s, {}; '
                   'if k then patterns, playing = k.levels, k.playing end; '
                   'for _, id in ipairs({%s}) do parts[#parts + 1] = id .. "=" .. tostring(value(id)) end; '
                   'parts[#parts + 1] = "playing=" .. tostring(playing and true or false); '
-                  'for v = 1, %d do for _, key in ipairs({%s}) do local id = "v" .. v .. "_" .. key; '
+                  'for v = 1, %d do local active; if k then if k.active then active = k.active[v] end '
+                  'else active = S.voices[v].active end; parts[#parts + 1] = "v" .. v .. "_active=" .. tostring(active); '
+                  'for _, key in ipairs({%s}) do local id = "v" .. v .. "_" .. key; '
                   'parts[#parts + 1] = id .. "=" .. tostring(value(id)) end; local levels = {}; '
                   'for s = 1, %d do levels[s] = tostring(patterns[v][s]) end; '
                   'parts[#parts + 1] = "v" .. v .. "_levels=" .. table.concat(levels, ",") end; '
@@ -548,11 +552,11 @@ def parse_state(line):
 def state_differences(before, after):
     """The changed or unread fields in a complete comparison."""
     fields = (*LATENESS_GLOBALS, "playing", *("v%d_%s" % (voice, key) for voice in range(1, VOICES + 1)
-                                             for key in (*LATENESS_VOICE_KEYS, "levels")))
+                                             for key in (*LATENESS_VOICE_KEYS, "levels", "active")))
 
     def read_value(state, key):
         value = state.get(key)
-        if key == "playing":
+        if key == "playing" or key.endswith("_active"):
             return value if value in ("true", "false") else None
         readings = value.split(",") if value else []
         length = LATENESS_STEPS if key.endswith("_levels") else 1
@@ -617,13 +621,21 @@ def recall_lateness(rig, bursts="8"):
         # Verify a killed run's put-back against its kept state before the next snapshot can replace it.
         kept = read_state(rig, kept=True)
         if kept is not None:
+            if state_differences(kept, kept):
+                raise norns.RigError("#1391 prior snapshot incomplete; retained for recovery")
             recovered = restore_lateness(rig, kept)
             if not recovered["verified"]:
                 raise norns.RigError("#1391 prior put-back unverified: " + "; ".join(recovered["differences"]))
         before = read_state(rig)
+        if state_differences(before, before):
+            raise norns.RigError("#1391 lateness: incomplete initial state")
         reply = rig.device.lua(lateness_keep(), wait=5, until="rig-kept1391 ")
         if not any(line.startswith("rig-kept1391 ") for line in reply.splitlines()):
             raise norns.RigError("#1391 lateness: the keep was not confirmed")
+        kept = read_state(rig, kept=True)
+        if not kept or state_differences(kept, kept):
+            raise norns.RigError("#1391 lateness: saved state unread; retained for recovery")
+        before = kept
         try:
             rig.device.sc(SC_HITS_ON, wait=3, until="rig-hits on")
             try:
