@@ -213,14 +213,14 @@ class LateErrors:
         self.observation = observation
         self.first = None
 
-    def remember(self, stage, operation, error):
+    def remember(self, stage, operation, error, detail=None):
         if error is self.first:
             return
         if self.first is None:
             self.first = error
         key = stage + "_error"
-        message = "%s: %s" % (operation, repr(error))
-        if error.__cause__ is not None:
+        message = "%s: %s" % (operation, detail or repr(error))
+        if not detail and error.__cause__ is not None:
             from section4 import error_detail
             message += "; caused by " + error_detail(error.__cause__)
         previous = self.observation.get(key)
@@ -370,7 +370,10 @@ def late_load_start(rig, modes="wrap,one shot"):
             errors.remember("action", "acquire trials", error)
         finally:
             if kept is not None:
-                errors.attempt("restore", "restore player and files", section4.end, rig, kept, finish_slot=finish_slot)
+                try:
+                    section4.end(rig, kept, finish_slot=finish_slot)
+                except BaseException as error:
+                    errors.remember("restore", "restore player and files", error, kept.get("cleanup_errors"))
 
     try:
         rig.save_json(SECTION, "late-load-start", out)

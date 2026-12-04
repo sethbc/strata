@@ -53,7 +53,7 @@ class FreezePartial(unittest.TestCase):
                 self.assertEqual(row["verdict"], expected, row["what"])
                 return row["what"]
 
-            with patch.multiple(section4, signals=lambda _: {"sweep": "test.wav"}, begin=Mock(),
+            with patch.multiple(section4, signals=lambda _: {"sweep": "test.wav"}, begin=lambda *_: {},
                                 end=restore, load=Mock(return_value=16), sets=Mock(), voice_plain=Mock()), \
                     patch.object(section4.time, "sleep"), patch.object(rig.device, "lua_value", return_value="standard"), \
                     patch.multiple(rig, listen=Mock(), quiet=quiet, record_finish=finish, report=Mock(),
@@ -174,7 +174,7 @@ class FreezePartial(unittest.TestCase):
                 handle["fetched_wav"] = path
                 raise failure
 
-            with patch.multiple(section4, signals=lambda _: {"sweep": "test.wav"}, begin=Mock(), end=Mock(),
+            with patch.multiple(section4, signals=lambda _: {"sweep": "test.wav"}, begin=lambda *_: {}, end=Mock(),
                                 sets=Mock(), voice_plain=Mock()), patch.object(section4.time, "sleep"), \
                     patch.object(rig.device, "lua_value", return_value="standard"), \
                     patch.multiple(rig, listen=Mock(), quiet=Mock(return_value=([], [])), report=Mock(),

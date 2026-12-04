@@ -6180,7 +6180,7 @@ end
                     "0.8" if "master_density" in expr else "1")
                 rig.this_run.return_value = {"commit": "test", "date": "2026-12-03"}
                 rig.quiet.return_value = ([], [])
-                with patch.object(section4, "begin"), patch.object(section4, "end"), \
+                with patch.object(section4, "begin", return_value={}), patch.object(section4, "end"), \
                         patch.object(section4, "voice_plain"), patch.object(late, "probe_signal"), \
                         patch.object(late, "load_trial", side_effect=KeyboardInterrupt):
                     with self.assertRaises(KeyboardInterrupt):
@@ -7721,11 +7721,96 @@ local ok,err=pcall(verify); h.remove_tree(h.data_root); assert(ok,err)
                                             text=True, capture_output=True, timeout=30)
                     self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_completed_variation_keeps_both_cleanup_errors_and_recoverable_originals(self):
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+        import rejudge
+        import rig as rig_module
+
+        for mode in ("success", "stop", "restore", "both", "both_acoustic_failure"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                audio = root / norns.RIG_AUDIO
+                audio.mkdir(parents=True)
+                slot = root / "buffers.data"
+                slot.write_text("player original")
+                run = rig_module.Rig("offline", str(root / "ledger"), results_path=str(root / "RESULTS.md"))
+                run.device.ssh = DeviceFiles().shell_device(folder).ssh
+                stop_error = KeyboardInterrupt("operator interrupted")
+                restore_error = TimeoutError("device timed out")
+                stop_fails = mode == "stop" or mode.startswith("both")
+                restore_fails = mode == "restore" or mode.startswith("both")
+                attempts = []
+
+                def report(command, kind):
+                    if command == "rig.stop_all(); clear_buffer(8); rig.status()" and stop_fails:
+                        raise stop_error
+
+                def receive(command, wait, until):
+                    if until == "rig-kept":
+                        return "rig-kept 287"
+                    self.assertTrue(until.startswith("rig-put-"))
+                    attempts.append(command)
+                    if restore_fails and len(attempts) == 1:
+                        raise restore_error
+                    return until + " 287"
+
+                rising = 0.2 if mode == "both_acoustic_failure" else 0.95
+                def quantize(_, setting, out):
+                    out["quantize"][setting] = {"by_take": [{"grains": 20, "in_key": 20 if setting == "on" else 8}] * 3}
+                    out["grain_hz"][setting] = []
+
+                files = {name: name for name in ("chirps", "chirps-rev", "c4")}
+                with patch.object(late, "KEPT", [(folder, slot.name)]), patch.object(run.device, "lua", side_effect=receive), \
+                     patch.multiple(run, listen=Mock(), report=report, quiet=Mock(return_value=([], []))), \
+                     patch.multiple(section4, signals=lambda _: files, load=lambda *_: slot.write_text("workload"),
+                                    voice_plain=Mock(), sets=Mock(), take=lambda *_: (100, [[]], {}),
+                                    file_rising=Mock(side_effect=[0.9, 0.1]), quantize_takes=quantize), \
+                     patch.multiple(wm, frame_peaks=Mock(return_value=[]), rising_fraction=Mock(side_effect=[rising, 0.05, 0.3]),
+                                    pitch_spread=Mock(side_effect=[0.1, 3.5]), in_scale_fraction=Mock(side_effect=[0.45, 0.97])), \
+                     patch.object(section4.time, "sleep"):
+                    if mode == "success":
+                        self.assertEqual(section4.variation(run), 0)
+                    else:
+                        with self.assertRaises(BaseException) as caught:
+                            section4.variation(run)
+                        self.assertIs(caught.exception, stop_error if stop_fails else restore_error)
+                        if stop_fails and restore_fails:
+                            self.assertIs(caught.exception.__cause__, restore_error)
+                    self.assertEqual(len(attempts), 1)
+                    evidence = run.read_json("4/variation.json", {})
+                    self.assertEqual(evidence["rising"]["0"], rising)
+                    for failed, error in ((stop_fails, stop_error), (restore_fails, restore_error)):
+                        if failed:
+                            self.assertIn(str(error), evidence["restore_error"])
+                    if stop_fails and restore_fails:
+                        self.assertIn("slot cleanup", evidence["restore_error"])
+                        self.assertIn("parameter restore", evidence["restore_error"])
+                    expected = judge.PASSED if mode == "success" else (
+                        judge.FAILED if mode == "both_acoustic_failure" else judge.NOT_YET)
+                    self.assertEqual(run.read_json("verdicts.json", {})["4.3"]["verdict"], expected)
+                    self.assertEqual(rejudge.rejudge(run, ["4.3"]), ["4.3"])
+                    self.assertEqual(run.read_json("verdicts.json", {})["4.3"]["verdict"], expected)
+                    if mode != "success":
+                        self.assertEqual((audio / "kept-files.active" / "0").read_text(), "player original")
+                        self.assertEqual(slot.read_text(), "workload")
+                        # Another collector recovers the previous owner's exact snapshot first.
+                        journal, = Path(run.out).glob(".kept-files-*")
+                        phase, owner, token, count = journal.read_text().split()
+                        self.assertEqual((phase, owner, count), ("started", "section4", "287"))
+                        later = norns.keep_files(run, [])
+                        self.assertEqual(len(attempts), 2)
+                        for command in attempts:
+                            self.assertIn('local token = "%s"' % token, command)
+                        norns.put_back_files(run, later)
+                    self.assertEqual(slot.read_text(), "player original")
+                    self.assertFalse((audio / "kept-files.active").exists())
+
     def test_loop_acquisition_error_survives_a_failed_restore(self):
         from unittest.mock import Mock, patch
         source = OSError("original loop load failed")
         restore = norns.RigError("loop restoration unconfirmed")
-        with patch.multiple(section4, signals=lambda _: {"tones": "tone"}, begin=Mock(),
+        with patch.multiple(section4, signals=lambda _: {"tones": "tone"}, begin=lambda *_: {},
                             load=Mock(side_effect=source), end=Mock(side_effect=restore)):
             with self.assertRaises(OSError) as caught:
                 section4.loop_region(Mock(this_run=Mock(return_value={})))
@@ -7742,7 +7827,7 @@ local ok,err=pcall(verify); h.remove_tree(h.data_root); assert(ok,err)
                 good = {"onsets": 60, "tones": {"600": 60}, "inside": 1.0}
                 bad = {"onsets": 60, "tones": {"600": 30}, "inside": 0.5}
                 rows = [bad if broken else good, good, bad, good, good] + [bad] * section4.ESCAPE_TAKES
-                with patch.multiple(section4, signals=lambda _: {"tones": "tone"}, begin=Mock(), load=lambda *a: [16],
+                with patch.multiple(section4, signals=lambda _: {"tones": "tone"}, begin=lambda _: {}, load=lambda *a: [16],
                                     sets=Mock(), voice_plain=Mock(), take=lambda *a: (100, [[]], {}),
                                     onset_tones=Mock(side_effect=rows), tone_bands=lambda *a: {"300": 30, "600": 40, "1200": 30},
                                     end=Mock(side_effect=norns.RigError("restore lost") if broken else None)), \
