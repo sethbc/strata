@@ -2823,7 +2823,9 @@ FLOOR_BUZZ = -150.0
 
 
 def series_margin(levels):
-    return levels["f1_db"] - levels["f2_db"]
+    if isinstance(levels, dict) and all(late_number(levels.get(k)) for k in ("f1_db", "f2_db")):
+        return levels["f1_db"] - levels["f2_db"]
+    return None
 
 
 SPECTRAL_ONLY_RATIO = 1.05  # a spectral freeze on a sweep: its window pitches within 5 % (it holds one spectrum)
@@ -2835,7 +2837,8 @@ PITCH_WINDOWS = 4  # full seconds in a 6 s take after the recorder's 1.5 s start
 
 
 def audible_windows(levels):
-    return bool(levels and len(levels) >= PITCH_WINDOWS and all(db is not None and db >= LATE_SILENT_DB for db in levels))
+    return (isinstance(levels, list) and len(levels) >= PITCH_WINDOWS
+            and all(late_number(db) and db >= LATE_SILENT_DB for db in levels))
 
 
 @with_restore_status
@@ -2850,35 +2853,64 @@ def freeze_hold(out):
     them the row is NOT YET with the spectral figures told (the device-rig notes'
     Open findings: a level that holds when the amp falls cannot tell spectral from hold,
     the amp being applied before the ring)."""
-    problems, parts = [], []
-    f1, f2 = out["f1"], out["f2"]
-    synth = out["synth"]
-    held, moved = series_margin(synth["frozen"]), series_margin(synth["control"])
-    parts.append("synth voice frozen at %g Hz then retuned to %g Hz: %g Hz's own partials %.1f dB over %g Hz's "
-                 "(unfrozen: %.1f dB)" % (f1, f2, f1, held, f2, moved))
-    if held < SERIES_MARGIN_DB:
+    def record(value):
+        return value if isinstance(value, dict) else {}
+
+    def number(value):
+        return value if late_number(value) else None
+
+    def measured_pair(value):
+        return isinstance(value, (list, tuple)) and len(value) == 2 and all(late_number(x) for x in value)
+
+    def click_count(value):
+        return type(value) is int and value >= 0
+
+    problems, parts, pending = [], [], []
+    out = record(out)
+    f1, f2 = number(out.get("f1")), number(out.get("f2"))
+    if f1 is None or f2 is None:
+        pending.append("the commanded synth frequencies were unread")
+    synth, buffer = record(out.get("synth")), record(out.get("buffer"))
+    margins = {}
+    for name in ("frozen", "control"):
+        margin = series_margin(synth.get(name))
+        if margin is None:
+            pending.append("the synth %s partials were unread" % name)
+        else:
+            margins[name] = margin
+    held, moved = margins.get("frozen"), margins.get("control")
+    if held is not None and moved is not None and f1 is not None and f2 is not None:
+        parts.append("synth voice frozen at %g Hz then retuned to %g Hz: %g Hz's own partials %.1f dB over %g Hz's "
+                     "(unfrozen: %.1f dB)" % (f1, f2, f1, held, f2, moved))
+    else:
+        parts.extend("synth %s partials margin %.1f dB" % pair for pair in margins.items())
+    if held is not None and held < SERIES_MARGIN_DB:
         problems.append("the frozen synth voice did not hold")
-    if moved > -SERIES_MARGIN_DB:
+    if moved is not None and moved > -SERIES_MARGIN_DB:
         problems.append("the measure is blind: the unfrozen control did not follow the retune")
-    buffer = out["buffer"]
-    pending = []
     if not all(audible_windows(buffer.get(key)) for key in ("frozen_fft_db", "control_fft_db")):
         pending.append("the buffer hold and control each need four audible 1 s windows")
-    frozen, control = buffer.get("frozen_ratio"), buffer.get("control_ratio")
+    frozen, control = number(buffer.get("frozen_ratio")), number(buffer.get("control_ratio"))
     if frozen is not None and control is not None:
         parts.append("buffer voice frozen on a sweep: its 1 s pitches within x%.3f (unfrozen: x%.2f)" % (frozen, control))
-        if frozen > HOLD_RATIO:
-            problems.append("the frozen buffer voice did not hold")
-        if control < MOVE_RATIO:
-            problems.append("the measure is blind: the unfrozen buffer voice did not move")
     else:
         pending.append("the buffer pitch ratio was unread")
-    clicks = sum((part or {}).get("clicks", 0) for part in (synth, buffer))
-    parts.append("%d click%s" % (clicks, "" if clicks == 1 else "s"))
-    if clicks:
-        problems.append("clicks in the holds")
+    if frozen is not None and frozen > HOLD_RATIO:
+        problems.append("the frozen buffer voice did not hold")
+    if control is not None and control < MOVE_RATIO:
+        problems.append("the measure is blind: the unfrozen buffer voice did not move")
+    observed_clicks = [part["clicks"] for part in (synth, buffer) if click_count(part.get("clicks"))]
+    if observed_clicks:
+        clicks = sum(observed_clicks)
+        parts.append("%d click%s" % (clicks, "" if clicks == 1 else "s"))
+        if clicks:
+            problems.append("clicks in the holds")
+    if len(observed_clicks) != 2:
+        pending.append("incomplete click readings from the synth and buffer holds")
     spectral = out.get("spectral")
-    if not spectral:
+    if spectral is not None and not isinstance(spectral, dict):
+        pending.append("the spectral run was unread")
+    elif not spectral:
         if out.get("tier") == "standard":
             parts.append("no spectral freeze on standard")
         else:
@@ -2886,7 +2918,7 @@ def freeze_hold(out):
     elif "only_spectral" not in spectral:
         told = ["its level moved %s dB when the voice's amp fell (unfrozen: %s dB)" % (
             spectral.get("level_change_db"), spectral.get("control_change_db"))]
-        if spectral.get("buzz"):
+        if measured_pair(spectral.get("buzz")):
             told.append("its strongest amplitude modulation %s dB at %s Hz (the line %.0f dB unproven)" % (
                 spectral["buzz"][0], spectral["buzz"][1], BUZZ_DB))
         if spectral.get("max_band_db") is not None:
@@ -2895,54 +2927,59 @@ def freeze_hold(out):
                    "the ring, so a frozen hold keeps its level too), the mode was not read back, and the buzz "
                    "line has no proof that buzzes; told: " + "; ".join(told))
     else:
-        mode, only = spectral.get("mode"), spectral["only_spectral"]
-        scanned = [trial for trial in spectral.get("trials", []) if trial.get("scanned", True)]
+        mode, only = spectral.get("mode"), record(spectral["only_spectral"])
+        trials = spectral.get("trials")
+        scanned = [record(trial) for trial in trials if record(trial).get("scanned", True)] if isinstance(trials, list) else []
         windows = [trial.get("fft_window_db") for trial in scanned]
-        windows.extend([spectral.get("hold_fft_db"), (spectral.get("unscanned") or {}).get("fft_window_db")])
+        windows.extend([spectral.get("hold_fft_db"), record(spectral.get("unscanned")).get("fft_window_db")])
         if len(scanned) < SPECTRAL_TRIALS or not all(audible_windows(levels) for levels in windows):
             pending.append("the three spectral sweeps, the hold control and the unscanned hold each need four audible 1 s windows")
-        if mode != "spectral":
+        if not isinstance(mode, str) or not mode:
+            pending.append("the spectral mode was unread")
+        elif mode != "spectral":
             problems.append("the mode read back %s, not spectral" % mode)
-        frozen, control = only.get("spectral_ratio"), only.get("hold_ratio")
+        frozen, control = number(only.get("spectral_ratio")), number(only.get("hold_ratio"))
         if frozen is None or control is None:
             pending.append("the spectral or control pitch ratio was unread")
         else:
             parts.append("spectral freeze (mode read back: %s) on a sweep: its 1 s pitches within x%.3f (frozen in hold "
                          "mode: x%.2f)" % (mode, frozen, control))
-            if frozen > SPECTRAL_ONLY_RATIO:
-                problems.append("the spectral freeze did not hold one spectrum")
-            if control < SPECTRAL_HOLD_MOVES:
-                problems.append("the measure is blind: hold mode on the sweep did not move")
-        if spectral.get("clicks"):
+        if frozen is not None and frozen > SPECTRAL_ONLY_RATIO:
+            problems.append("the spectral freeze did not hold one spectrum")
+        if control is not None and control < SPECTRAL_HOLD_MOVES:
+            problems.append("the measure is blind: hold mode on the sweep did not move")
+        if not click_count(spectral.get("clicks")):
+            pending.append("the unscanned spectral click count was unread")
+        elif spectral["clicks"]:
             problems.append("clicks in the spectral hold")
-        if spectral.get("scan_clicks") is not None:
+        if click_count(spectral.get("scan_clicks")):
             parts.append("%d clicks in the scanned holds (told, not judged: the unscanned hold is the player's)"
                          % spectral["scan_clicks"])
         line, proof = spectral.get("line"), spectral.get("line_proof")
-        if spectral.get("buzz"):
+        if measured_pair(spectral.get("buzz")):
             parts.append("its amplitude modulation's band maximum %.1f dB at %g Hz (told)" % tuple(spectral["buzz"]))
-        if not line:
+        if not measured_pair(line):
             pending.append("not yet: the spectral hold's buzz (no modulation line read)")
         else:
             parts.append("its strongest modulation line stands %.1f dB at %g Hz (the line %.0f dB)" % (
                 line[0], line[1], BUZZ_LINE_DB))
             if line[0] >= BUZZ_LINE_DB:
                 problems.append("the spectral hold buzzes")
-            if not proof or len(proof) != 2 or None in proof:
-                pending.append("not yet: the buzz line (never shown failing on an injected buzz)")
-            else:
-                parts.append("an injected 10 %% buzz at %g Hz stands %.1f dB at %g Hz" % (BUZZ_PROOF_HZ, proof[0], proof[1]))
-                if abs(proof[1] - BUZZ_PROOF_HZ) > BUZZ_STEP_HZ:
-                    problems.append("the measure is blind: the calibration peak missed the injected frequency")
-                if proof[0] < BUZZ_LINE_DB:
-                    problems.append("the measure is blind: an injected buzz did not stand over the line")
+        if not measured_pair(proof):
+            pending.append("not yet: the buzz line (never shown failing on an injected buzz)")
+        else:
+            parts.append("an injected 10 %% buzz at %g Hz stands %.1f dB at %g Hz" % (BUZZ_PROOF_HZ, proof[0], proof[1]))
+            if abs(proof[1] - BUZZ_PROOF_HZ) > BUZZ_STEP_HZ:
+                problems.append("the measure is blind: the calibration peak missed the injected frequency")
+            if proof[0] < BUZZ_LINE_DB:
+                problems.append("the measure is blind: an injected buzz did not stand over the line")
     if unfiled(out.get("faults")):
         problems.append("unfiled console faults")
-    what = "; ".join(parts) + "; " + faults_text(out.get("faults"), console_gaps(out))
+    what = "; ".join(parts + [faults_text(out.get("faults"), console_gaps(out))])
     if problems:
-        return FAILED, "; ".join(problems) + ". " + what
+        return FAILED, "; ".join(problems) + ". " + "; ".join([what] + pending)
     if pending:
-        return NOT_YET, "judged: " + what + "; " + "; ".join(pending)
+        return NOT_YET, "judged: " + "; ".join([what] + pending)
     return console_status(out, PASSED), what
 
 
