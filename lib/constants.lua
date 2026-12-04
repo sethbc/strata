@@ -425,7 +425,7 @@ return {
     voice_commands = {"voiceOn", "voiceOff", "retrigger", "setVoiceParam", "setGrainParam", "setGrainSource",
       "setVoiceType", "setModSource", "setModAmpAmt", "setModFreqAmt", "setModSpeed", "setFastOffset", "noteOn",
       "noteOff", "noteExpression", "noteRegion", "syncScan"},
-    buffer_commands = {"loadBuffer", "recordBuffer", "recordBufferRequest", "clearBuffer", "stopRecord", "saveBuffer",
+    buffer_commands = {"loadBuffer", "recordBuffer", "recordBufferRequest", "recordBufferAfterLoad", "clearBuffer", "stopRecord", "saveBuffer",
       "saveBufferRequest", "analyzeBuffer"},
     uncounted_commands = {"checkCommands", "requestSaveResult", "bindSaveResults"},
     -- global commands a repair never sends again (a clear sent late empties
