@@ -2020,6 +2020,31 @@ test("a parallel run fails and names a process that crashes, a file that does no
   h.remove_tree(dir)
 end)
 
+test("parallel dispatch sends the selected device rig first and keeps the other files in weight order", function()
+  local files = {
+    "device_rig_test.lua", "structure_test.lua", "ui_layout_test.lua",
+    "mutation_test.lua", "buffers_slot_test.lua", "ui_layout_pages_2_test.lua",
+  }
+  local fixtures = {}
+  for _, name in ipairs(files) do fixtures[name] = RUNNER.passing(name, 1) end
+  local dir = RUNNER.tree("dispatch-order", fixtures)
+  -- Observe xargs' input: worker completions can arrive in a different order.
+  local queue = dir .. "/queue"
+  h.write_text(dir .. "/xargs", '#!/bin/sh\nexport PATH="${PATH#*:}"\ntee ' .. h.shell_quote(queue) .. ' | xargs "$@"\n')
+  os.execute("chmod +x " .. h.shell_quote(dir .. "/xargs"))
+  local function check(filter, expected)
+    local output, status, folder = RUNNER.run({ "--dir", dir, "--jobs", "4", filter },
+      { env = "PATH=" .. h.shell_quote(dir) .. ':"$PATH" ' })
+    RUNNER.check(output, status, folder, 0, filter or "all files")
+    local file = assert(io.open(queue))
+    local dispatched = file:read("*a"); file:close()
+    assert_equal(dispatched, table.concat(expected, "\n") .. "\n", "files sent to the worker pool")
+  end
+  check(nil, files)
+  check("ui_layout", { "ui_layout_test.lua", "ui_layout_pages_2_test.lua" })
+  h.remove_tree(dir)
+end)
+
 test("a parallel run fails when no file matches, and when a file is reported by no process or by two", function()
   local dir = RUNNER.three_files("accounting")
   local output, status, folder = RUNNER.run({ "--dir", dir, "--jobs", "3", "no_file_has_this" })
