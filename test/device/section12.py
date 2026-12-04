@@ -14,6 +14,7 @@ import time
 import consoles
 import judge
 import norns
+from rig import SC_CLEAR_ONSET_OBSERVER
 import section3
 import section7
 import section1388
@@ -484,7 +485,7 @@ print('rig-onset-restored '..(k.load_started and 'cleared' or 'untouched'))
 # Matron util.time() uses gettimeofday; Date.gmtime.rawSeconds uses the
 # same Linux realtime clock (SC 3.13 PyrUnixPrim.cpp). Keep a bracket for
 # each musical delivery so a slow or preempted sample remains visible.
-RECEIPTS_ON = r"""
+RECEIPTS_ON = SC_CLEAR_ONSET_OBSERVER + r"""
 ~rigOnsetReceipts = List.new(%d);
 ~rigOnsetFn = { |msg|
     var path=msg[0], kind, value=0, left, sc, right;
@@ -509,9 +510,7 @@ RECEIPTS_READ = r"""
     }).join(" ")).postln });
 ("rig-onset-end " ++ ~rigOnsetReceipts.size).postln
 """
-RECEIPTS_OFF = (
-    r"""thisProcess.removeOSCRecvFunc(~rigOnsetFn); ~rigOnsetFn=nil; ~rigOnsetReceipts=nil; "rig-onset-off".postln"""
-)
+RECEIPTS_OFF = SC_CLEAR_ONSET_OBSERVER + '"rig-onset-off".postln'
 
 
 def read_receipts(reply):

@@ -61,12 +61,18 @@ LOCK_ON_DEVICE = RIG_AUDIO + "/rig.lock"
 # mixer, its reverb and compressor: a gap or a click of Strata's reads
 # there as it is, where norns' reverb fills a gap and rings after a click),
 # or crone's output (what reaches the jacks)
-# A killed run's routine and receive function in sclang, removed at every
+# Shared with Section 12.3's install and ordinary teardown. Remove the
+# registered callback while its handle still refers to that function.
+SC_CLEAR_ONSET_OBSERVER = (
+    '~rigOnsetFn !? { thisProcess.removeOSCRecvFunc(~rigOnsetFn) }; '
+    '~rigOnsetFn = nil; ~rigOnsetReceipts = nil; ~rigOnsetLfo = nil; '
+)
+# A killed run's routine and receive functions in sclang, removed at every
 # run's start (preflight): section1388's ~rigTicker (a routine waking every
-# millisecond) and section1391's ~rigHitFunc with its list
+# millisecond), section1391's ~rigHitFunc and section12's observer and lists
 SC_LEFTOVERS_OFF = ('~rigTicker !? { ~rigTicker.stop }; ~rigTicker = nil; '
                     '~rigHitFunc !? { thisProcess.removeOSCRecvFunc(~rigHitFunc) }; ~rigHitFunc = nil; ~rigHits = nil; '
-                    'postln("rig-leftovers off")')
+                    + SC_CLEAR_ONSET_OBSERVER + 'postln("rig-leftovers off")')
 ENGINE_OUT = ["SuperCollider:out_1", "SuperCollider:out_2"]
 CRONE_OUT = ["crone:output_1", "crone:output_2"]
 
