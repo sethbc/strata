@@ -1582,7 +1582,7 @@ return function(S)
     end
     if buffer.confirm_since ~= nil then return "loading" end
     if buffer.loaded then return "loaded" end
-    if buffer.settled_empty == "load" or buffer.settled_empty == "restore" then return "unsettled" end
+    if buffer.settled_empty == "load" or buffer.settled_empty == "restore" or buffer.settled_empty == "playable" then return "unsettled" end
     if buffer.missing_path then return "missing" end
     return "empty"
   end
