@@ -46,6 +46,7 @@ import section7  # noqa: E402
 import section8  # noqa: E402
 import sections  # noqa: E402
 import startup  # noqa: E402
+from test_toggle_frames import ToggleFrames  # noqa: E402
 from test_gate_interop import GateInterop  # noqa: E402
 from test_legacy_recurrences import LegacyRecurrences  # noqa: E402
 from test_live_interrupt import LiveInterrupt  # noqa: E402
@@ -10211,6 +10212,115 @@ h.remove_tree(h.data_root)
             self.assertEqual(capture.get("drive_after"), self.toggle_drive_reading(False))
             self.assertEqual(capture["applied"], {"frozen": 0, "stopped": 1})
             self.assertIn(("frozen", end), queried)
+
+    def test_marked_recording_keeps_its_original_bytes_and_archives_them_on_retry_after_failure(self):
+        from contextlib import contextmanager
+        from unittest.mock import Mock, patch
+        from pathlib import Path
+        import rig as rig_module
+
+        @contextmanager
+        def observed(_, capture):
+            capture["frame_clock"] = {}
+            yield "timing:frames"
+
+        for phase, error in (("analyze", OSError), ("save", OSError), ("save", KeyboardInterrupt),
+                             ("marker", OSError), ("tails", KeyboardInterrupt)):
+            with self.subTest(phase=phase, error=error), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                remote = folder / "remote.wav"
+                wm.write_wav(str(remote), 2000, [[.1]*200, [-.1]*200, [0]*200])
+                original = remote.read_bytes()
+                rig = rig_module.Rig("offline.invalid", tmp, results_path=str(folder / "RESULTS.md"))
+                rig.device.fetch = shutil.copyfile
+                rig.device.ssh = lambda _: remote.unlink()
+                handle = dict(seconds=10, name="rt-normal", remote=str(remote), process=Mock(), started=0)
+                rig.record_start = Mock(return_value=handle)
+                target, name = {"analyze": (wm, "analyze"), "save": (rig, "save_json"),
+                                "marker": (section16.toggle_frames, "marker_blocks"),
+                                "tails": (section16, "stereo_tails")}[phase]
+                with patch.dict(os.environ, {"RIG_KEEP_WAVS": ""}), patch.object(target, name, side_effect=error("interrupted")), \
+                     patch.multiple(section16, play=Mock(), stop=Mock(), toggle_readbacks=Mock(), toggle_drive=Mock()), \
+                     patch.object(section16.time, "sleep"), patch.object(section16.toggle_frames, "observe", observed):
+                    with self.assertRaises(error):
+                        section16.toggle_tail_take(rig, {}, {"id":"a"*32}, "reference", "rt-normal", 10)
+                self.assertFalse(remote.exists())
+                fetched = folder / "16" / "rt-normal.wav"
+                self.assertTrue(fetched.exists(), phase)
+                self.assertEqual(fetched.read_bytes(), original)
+                wm.write_wav(str(remote), 2000, [[.2]*200, [-.2]*200, [0]*200])
+                replacement = remote.read_bytes()
+                rig.record_finish(handle, "16", keep=True, analyze=False)
+                kept, = fetched.parent.glob("rt-normal-*.wav")
+                self.assertEqual(kept.read_bytes(), original)
+                self.assertEqual(fetched.read_bytes(), replacement)
+
+    def test_successful_marked_wavs_follow_retention_policy_only_after_the_case_is_saved(self):
+        from contextlib import contextmanager
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+        import rig as rig_module
+
+        for keep, interrupt, gap in (("", False, False), ("1", False, False), ("", True, False), ("", False, True)):
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(keep=keep, interrupt=interrupt, gap=gap):
+                root = Path(tmp)
+                rig = rig_module.Rig("offline.invalid", tmp, results_path=str(root / "RESULTS.md"))
+                remote = root / "remote.wav"
+                current, originals = {}, {}
+                @contextmanager
+                def observe(_, capture):
+                    current["id"] = capture["id"]
+                    nodes = [111, 222]
+                    capture.update(timing_method="JACK frame marker", server_nodes=nodes, fdn_after=222)
+                    capture["frame_clock"] = {"record":{"id":capture["id"], "nodes":nodes, "period":64,
+                                                        "rate":2000, "xruns":0, "observations":{}}}
+                    yield "timing:frames"
+                def start(seconds, name, ports):
+                    frames = seconds * 2000
+                    marker = [0.] * frames
+                    for i in range(0, frames - 20, 64):
+                        if gap and name == "rt-normal" and i == 640:
+                            continue
+                        marker[i:i+21] = [-.75] + [.125 + b/512 for b in bytes.fromhex(current["id"]) + i.to_bytes(4,"big")]
+                    wm.write_wav(str(remote), 2000, [[.1]*frames, [-.1]*frames, marker])
+                    originals[name] = remote.read_bytes()
+                    process = Mock()
+                    process.wait.return_value = 0
+                    return dict(seconds=seconds, name=name, remote=str(remote), process=process, started=0)
+                rig.record_start = start
+                rig.device.fetch = shutil.copyfile
+                rig.device.ssh = lambda _: remote.unlink()
+                rig.listen, rig.quiet, rig.verdict = Mock(), Mock(return_value=([],[])), Mock()
+                save = rig.save_json
+                def publish(section, name, data):
+                    if name == "reverb-transitions":
+                        self.assertEqual(len(originals), 2)
+                        for wav, original in originals.items():
+                            self.assertEqual((root / "16" / (wav + ".wav")).read_bytes(), original)
+                        if interrupt:
+                            raise KeyboardInterrupt()
+                    save(section, name, data)
+                rig.save_json = publish
+                def measure(device, folder, out, completed):
+                    out["toggles"] = {}
+                    section16.toggle_case(device, out["toggles"], completed)
+                with patch.dict(os.environ, {"RIG_KEEP_WAVS":keep}), patch.object(section16.time, "sleep"), \
+                     patch.object(section16.toggle_frames, "observe", observe), \
+                     patch.multiple(section16, identify=lambda r:{"tier":"high"}, save_case_state=Mock(return_value="temp"),
+                                    quiet_case=Mock(), restore_case_state=Mock(), remove_case_files=Mock(), read_toggle_console=Mock(),
+                                    measure_transitions=measure, play=Mock(), stop=Mock(), run_toggle_sequence=Mock(),
+                                    toggle_readbacks=Mock(return_value={}), toggle_drive=Mock(return_value={})):
+                    if interrupt:
+                        with self.assertRaises(KeyboardInterrupt):
+                            section16.reverb_transitions(rig)
+                    else:
+                        self.assertEqual(section16.reverb_transitions(rig), 0)
+                for wav, original in originals.items():
+                    path = root / "16" / (wav + ".wav")
+                    if keep or interrupt or (gap and wav == "rt-normal"):
+                        self.assertEqual(path.read_bytes(), original)
+                    else:
+                        self.assertFalse(path.exists())
 
     def test_toggle_comparison_places_each_tail_and_distinguishes_a_late_sustained_return(self):
         import copy

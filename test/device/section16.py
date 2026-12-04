@@ -21,6 +21,7 @@ import uuid
 
 import judge
 import live_return
+import toggle_frames
 import norns
 import section4
 import wavmeasure
@@ -1406,34 +1407,60 @@ def toggle_tail_take(rig, out, capture, leg, wav, seconds):
     time.sleep(3)
     capture["before"] = toggle_readbacks(rig, dict(TOGGLE_SETTINGS, playing=1))
     capture["drive_before"] = toggle_drive(rig)
-    started = time.monotonic()
-    handle = rig.record_start(seconds, wav)
+    handle = None
     try:
-        if leg == "released":
-            time.sleep(3)
-            run_toggle_sequence(rig, out, capture)
-        else:
-            time.sleep(4)
-            before = time.monotonic()
-            stop(rig)
-            capture["applied"] = toggle_readbacks(rig, {"stopped": 1, "frozen": 0})
-            capture["action_s"] = [before, time.monotonic()]
+        with toggle_frames.observe(rig, capture) as port:
+            started = time.monotonic()
+            if port:
+                import rig as rig_driver
+                handle = rig.record_start(seconds, wav, ports=[*rig_driver.ENGINE_OUT, port])
+            else:
+                handle = rig.record_start(seconds, wav)
+            try:
+                if leg == "released":
+                    time.sleep(3)
+                    run_toggle_sequence(rig, out, capture)
+                else:
+                    time.sleep(4)
+                    before = time.monotonic()
+                    stop(rig)
+                    capture["applied"] = toggle_readbacks(rig, {"stopped": 1, "frozen": 0})
+                    capture["action_s"] = [before, time.monotonic()]
+            finally:
+                capture["returncode"] = handle["process"].wait(timeout=seconds + 60)
+                capture["recorder_s"] = [started, time.monotonic()]
     finally:
-        # Bound the actual WAV by recorder launch and exit, before transfer and analysis.
-        capture["returncode"] = handle["process"].wait(timeout=seconds + 60)
-        capture["recorder_s"] = [started, time.monotonic()]
-        capture["after"] = toggle_readbacks(rig, dict(TOGGLE_SETTINGS, stopped=1))
-        capture["drive_after"] = toggle_drive(rig)
-        rate, channels, summary = finish_channels(rig, handle)
-        capture["rate"] = rate
-        capture["frames"] = len(channels[0]) if len(channels) == 2 and len(channels[0]) == len(channels[1]) else None
-        out[leg + "_channels"] = [dict(row, capture=capture["id"], channel=i)
-                                  for i, row in enumerate(stereo_tails(channels, rate))]
-        if leg == "released":
-            out["clicks"] = section4.clicks_of(summary)
+        if handle is not None:
+            capture["after"] = toggle_readbacks(rig, dict(TOGGLE_SETTINGS, stopped=1))
+            capture["drive_after"] = toggle_drive(rig)
+            rate, channels, summary = finish_toggle_channels(rig, handle) if port else finish_channels(rig, handle)
+            if port:
+                capture["frame_clock"]["marker"] = (toggle_frames.marker_blocks(channels[2],capture["id"])
+                                                     if len(channels) == 3 else None)
+            music = channels[:2]
+            capture["rate"] = rate
+            capture["frames"] = len(music[0]) if len(music) == 2 and len(music[0]) == len(music[1]) else None
+            out[leg + "_channels"] = [dict(row, capture=capture["id"], channel=i)
+                                      for i, row in enumerate(stereo_tails(music, rate))]
+            if leg == "released":
+                out["clicks"] = section4.clicks_of(summary)
+    if port and toggle_frames.recorded_origin(capture) is not None:
+        return handle["fetched_wav"]
 
 
-def toggle_case(rig, out=None):
+def finish_toggle_channels(rig, handle):
+    path, _ = rig.record_finish(handle, SECTION, keep=True, analyze=False)
+    # The remote copy is already gone. Keep the fetched file until all the
+    # stereo and marker evidence has been measured and the case has published.
+    handle["fetched_wav"] = path
+    rate, channels = wavmeasure.read_wav(path)
+    summary = wavmeasure.analyze(channels[:2], rate)
+    summary["started"] = handle["started"]
+    rig.save_json(SECTION, handle["name"], summary)
+    return rate, channels, summary
+
+
+def toggle_case(rig, out=None, completed_wavs=None):
     import secrets
     if out is None:
         out = {}
@@ -1444,7 +1471,9 @@ def toggle_case(rig, out=None):
         capture = {"id": uuid.uuid4().hex, "case": out["console_token"], "wav": wav + ".wav"}
         out[leg + "_capture"] = capture
         try:
-            toggle_tail_take(rig, out, capture, leg, wav, seconds)
+            saved = toggle_tail_take(rig, out, capture, leg, wav, seconds)
+            if saved and completed_wavs is not None:
+                completed_wavs.append(saved)
         except CAPTURE_ERRORS as error:
             capture["error"] = str(error)
             if leg == "reference":
@@ -1543,7 +1572,7 @@ def read_toggle_console(out):
     toggles["console"] = toggle_console(streams.get("matron", ()), streams.get("sclang", ()), token)
 
 
-def measure_transitions(rig, folder, out):
+def measure_transitions(rig, folder, out, completed_wavs=None):
     start_case_audio(rig)
     # Use private absolute paths: ParamSet executes the real save/read hooks
     # and writes all side files beside each PSET without reserving a user number.
@@ -1574,11 +1603,18 @@ def measure_transitions(rig, folder, out):
         sets(rig, reverb_freeze=0, reverb_bypass=0)
         time.sleep(3)
     out["toggles"] = {}
-    toggle_case(rig, out["toggles"])
+    toggle_case(rig, out["toggles"], completed_wavs)
 
 
 def reverb_transitions(rig):
-    return run_case(rig, "16.3", "reverb-transitions", "high", measure_transitions, judge.reverb_transitions)
+    completed_wavs = []
+    def measure(device, folder, out):
+        measure_transitions(device, folder, out, completed_wavs)
+    result = run_case(rig, "16.3", "reverb-transitions", "high", measure, judge.reverb_transitions)
+    if not os.environ.get("RIG_KEEP_WAVS"):
+        for path in completed_wavs:
+            os.remove(path)
+    return result
 
 
 # The selected row is identified by the script's own row record. The text
