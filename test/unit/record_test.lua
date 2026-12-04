@@ -1333,7 +1333,7 @@ test("an armed receipt revives its lost take until stop, crossing or supersessio
 end)
 
 test("revived armed replacements preserve their prior audio, rollback and sample binding", function()
-  for _, mode in ipairs({"arm_first", "failure_before_length", "failure_before_arm", "failure_after_arm"}) do
+  for _, mode in ipairs({"arm_first", "failure_before_length", "failure_before_arm", "failure_after_arm", "threshold_zero"}) do
     local c = load_strata({paced_engine = true})
     finish_startup(c); c.clock.run_for(1)
     local S, slot = local_value("S"), 2
