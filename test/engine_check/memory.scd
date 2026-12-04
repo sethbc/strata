@@ -502,7 +502,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
     var sourceSteps = [{ arg voice; voice + 1 }, { target.numBuffers + 1 }, { 0 }];
     var slotOf = { arg voice, step; ((voice + step) % target.numBuffers) + 1 };
     var probeBus = Bus.control(server, probeCount), figures = List.new;
-    var recordingProbes = 12, recordingsStarted;
+    var recordingProbes = 12, recordingsStarted, recordingIDs;
     // six engine LFOs on six voices (smooth and drunk, the shapes with the
     // most UGens, at 20 Hz) and scatter on every voice and destination,
     // running through every scenario (3.4: design §3.6, §13), and 3.7's
@@ -611,7 +611,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
                 singleID.(target.fadingSynths[voice]), singleID.(target.cuttingSynths[voice])]
         })
     };
-    var probeHeadroom = { arg label, scenario = "worst case", count, report, cutBound, allBuffer = false, oneRecording = false;
+    var probeHeadroom = { arg label, scenario = "worst case", count, report, cutBound, allBuffer = false, expectedRecorderIDs;
         var cutting = target.numVoices.collect({ arg voice; target.cuttingSynths[voice].asArray.collect(_.nodeID) }).flatten
             ++ noteCutting.value.collect(_.nodeID);
         var holds = cutting.collect({ server.nextNodeID }), resumedAt, wasHeld = voicesHeld;
@@ -633,7 +633,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
                 Synth(\strataCheckMemProbe, [\out, probeBus.index + index], target.processGroup, \addToTail)
             });
         });
-        flood = floodStart.(if (allBuffer or: { oneRecording }) { target.context.xg });
+        flood = floodStart.(if (allBuffer or: { expectedRecorderIDs.notNil }) { target.context.xg });
         // which cutting synths still exist, asked once the flood is in and
         // at least two fades after the groups ran again, so a cut synth the
         // holds missed (or one the engine freed early) is gone by then:
@@ -655,11 +655,12 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
                     " (IDs by voice [live, fading, cutting] %, server grains %)".format(roles, grains.asArray.sort)
                 }));
         };
-        if (oneRecording) {
+        if (expectedRecorderIDs.notNil) {
             var recorders = flood[2].select({ arg def; def == \strataRecord }).keys;
-            var recordingOK = recordingID.notNil and: { recorders == Set[recordingID] };
-            check.(recordingOK, "memory: % % holds slot %'s strataRecord % at the flood (server recorders %)"
-                .format(target.tier, scenario, recordSlot, recordingID, recorders.asArray.sort));
+            var expected = expectedRecorderIDs.reject(_.isNil).as(Set);
+            var recordingOK = (expected.size == expectedRecorderIDs.size) and: { recorders == expected };
+            check.(recordingOK, "memory: % % holds the intended strataRecord IDs at the flood (slot order %, server recorders %)"
+                .format(target.tier, scenario, expectedRecorderIDs, recorders.asArray.sort));
             workloadOK = workloadOK and: { recordingOK };
         };
         values = h.readBus(probeBus).keep(count);
@@ -769,7 +770,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         target.numVoices.do({ arg voice; command.(\voiceOff, voice) });
         startAll.value;
         engage.value(command);
-        probeHeadroom.("seven voices at grain size 0.5, switched 0.2 s apart and restarted, one recording", "worst case with a recording", oneRecording: true);
+        probeHeadroom.("seven voices at grain size 0.5, switched 0.2 s apart and restarted, one recording", "worst case with a recording", expectedRecorderIDs: [recordingID]);
         stopRecording.value;
         h.stopAllVoices(target);
         command.(\clearBuffer, recordSlot); h.awaitSync;
@@ -784,7 +785,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
             target.numVoices.do({ arg voice; command.(\setGrainSource, voice, slotOf.(voice, step + 1)) });
         });
         engage.value(command);
-        probeHeadroom.("seven voices at grain size 0.5, each switched between three slots 0.2 s apart, one recording", "all-buffer worst case with a recording", allBuffer: true, oneRecording: true);
+        probeHeadroom.("seven voices at grain size 0.5, each switched between three slots 0.2 s apart, one recording", "all-buffer worst case with a recording", allBuffer: true, expectedRecorderIDs: [recordingID]);
         stopRecording.value;
         h.stopAllVoices(target);
         command.(\clearBuffer, recordSlot); h.awaitSync;
@@ -792,6 +793,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         // scenario), one per source kind
         target.numBuffers.do({ arg slot; command.(\recordBuffer, slot, 8.0, 1.0, 0, recordingSources[slot], 0, 0, 0) });
         recordingsStarted = h.waitFor({ target.recordSynths.every({ arg synth; synth.notNil and: { synth.isPlaying } }) }, 3);
+        recordingIDs = recordingSources.size.collect({ arg slot; target.recordSynths[slot] !? (_.nodeID) });
         startAll.value;
         h.awaitSync; 0.2.wait;
         sourceSteps.do({ arg sourceOf, step;
@@ -803,12 +805,10 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         target.numVoices.do({ arg voice; command.(\voiceOff, voice) });
         startAll.value;
         engage.value(command);
-        probeHeadroom.("seven voices at grain size 0.5, switched 0.2 s apart and restarted, eight slots recording", nil, recordingProbes,
+        probeHeadroom.("seven voices at grain size 0.5, switched 0.2 s apart and restarted, eight slots recording", "eight-recording worst case", recordingProbes,
             { arg fits, freeKB, smallProbes;
-                recordingFits.add([target.tier, fits and: { recordingsStarted }
-                    and: { target.recordSynths.every({ arg synth; synth.notNil and: { synth.isPlaying } }) }, freeKB.round(10),
-                    recordingProbes, smallProbes]);
-            });
+                recordingFits.add([target.tier, fits and: { recordingsStarted }, freeKB.round(10), recordingProbes, smallProbes]);
+            }, expectedRecorderIDs: recordingIDs);
         target.numBuffers.do({ arg slot; command.(\clearBuffer, slot) });
         h.stopAllVoices(target);
         // 3.5's pool cases, the pool full (16 extra notes). The all-buffer
