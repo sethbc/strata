@@ -220,6 +220,83 @@ var checkFilePitch = {
     probe.free; pitchBus.free;
 };
 
+// A read can throw before sending its OSC packet. The other channel may
+// already be queued. Check its real PCM and the numbered client outcomes
+// both when this load keeps the slot and when a newer one takes it.
+var checkRejectedRead = { arg rejected, replace;
+    var target = h.startEngine, slot = 0, left = target.buffersL[0], right = target.buffersR[0];
+    var failures, states, known, late, receipt, previousId, ack, filter, keeper;
+    var hold = (rejected == \right) and: { replace.not }, dispatcher = OSCFunc.defaultDispatcher;
+    var attempted = List.new(2), watchers, wrap, escaped = false, load, pcm, frameState, settled;
+    var replacement = scratchRoot +/+ "after-rejected-read.wav";
+    watchers = { AbstractResponderFunc.allEnabled.values.asArray.flatten.select({ arg f;
+        f.isKindOf(OSCFunc) and: { ['/synced', '/fail'].includes(f.path) }
+    }).asSet };
+    wrap = { arg buffer, side; (bufnum: buffer.bufnum, numFrames: buffer.numFrames, zero: { buffer.zero },
+        readNoUpdate: { arg self ... args;
+            attempted.add(side);
+            if (side == rejected) { Error("read submission rejected by fixture").throw };
+            buffer.performList(\readNoUpdate, args)
+        }) };
+    h.commandTo(target, \loadBuffer, slot, stereoPath, 0); h.awaitLoad(slot, target); h.awaitSync;
+    known = watchers.value;
+    failures = loadFailures.value.size; states = bufferStateValues.value.size;
+    target.buffersL[slot] = wrap.(left, \left); target.buffersR[slot] = wrap.(right, \right);
+    if (hold) {
+        previousId = UniqueID.id;
+        keeper = OSCFunc({}, '/strataCheckRejectedRead', server.addr);
+        filter = { arg msg, time, addr, port;
+            if ((msg[0] == '/synced') and: { addr == server.addr } and: { msg[1] > previousId }
+                and: { ack.isNil or: { msg[1] == ack.first[1] } }) {
+                ack = [msg, time, addr, port]
+            } { dispatcher.value(msg, time, addr, port) }
+        };
+        thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+    };
+    protect {
+        try { h.commandTo(target, \loadBuffer, slot, monoPath, 0) } { escaped = true };
+        if (hold) {
+            var pending = escaped.not and: { waitFor.({ ack.notNil }) };
+            var files = snapshotFilesOf.(target);
+            check.(pending and: { files.size == 1 } and: { target.areaState[\buffers][\snapshots].size == 1 }
+                and: { files.first.beginsWith(target.scratchDir) or: { memoryHeld.(target) > 0 } }
+                and: { loadFailures.value.size == failures } and: { bufferSample.(left, 100).round(0.001) == 0.4 },
+                "buffers: the rejected right read retains the accepted left read's snapshot and claim until its server barrier answers (#1610)");
+        };
+    } {
+        target.buffersL[slot] = left; target.buffersR[slot] = right;
+        if (hold) {
+            thisProcess.replaceOSCRecvFunc(filter, dispatcher); keeper.free;
+            ack !? { dispatcher.valueArray(ack) };
+        };
+    };
+    load = target.bufferLoads[slot]; receipt = target.bufferLoadFailedValue(slot, load, replace.not);
+    if (replace) {
+        h.writeTestFile(replacement, 32000, 8000, [-0.25, 0.625]);
+        h.commandTo(target, \loadBuffer, slot, replacement, 0); h.awaitLoad(slot, target);
+    };
+    settled = waitFor.({ loadFailures.value.size > failures });
+    h.awaitSync;
+    pcm = [bufferSample.(left, 100), bufferSample.(right, 100)].collect(_.round(0.001));
+    late = watchers.value.difference(known);
+    frameState = if (replace) {
+        var expected = target.bufferStateReport(slot, 0.25, load + 1);
+        var reports = bufferStateValues.value.drop(states);
+        (target.bufferFrames[slot] == 8000) and: { target.bufferSampleRates[slot] == 32000 }
+            and: { pcm == [-0.25, 0.625] } and: { reports.includesEqual(expected) }
+    } {
+        (target.bufferFrames[slot] == 0) and: { target.bufferSampleRates[slot] == server.sampleRate } and: { pcm == [0, 0] }
+    };
+    check.(settled and: { escaped.not } and: { attempted.asArray == if (rejected == \left) { [\left] } { [\left, \right] } }
+        and: { loadFailures.value.drop(failures) == [receipt] } and: { frameState } and: { late.isEmpty }
+        and: { target.areaState[\buffers][\snapshots].isEmpty } and: { snapshotFilesOf.(target).isEmpty }
+        and: { memoryHeld.(target) == 0 },
+        "buffers: rejected % read, replacement %, keeps correct PCM, receipts and no responders or snapshot (#1610; escaped %, PCM %, failures %, leaked %)"
+            .format(rejected, replace, escaped, pcm, loadFailures.value.drop(failures), late.collect(_.path)));
+    late.do(_.free);
+    h.freeEngine(target);
+};
+
 // Two back-to-back loads into a slot no voice plays both read at once: a
 // /fail for the first one's file (simulated here, as the server sends it)
 // fails only that load, never the second one's good read of another file.
@@ -1623,6 +1700,7 @@ check.(engine.bufferFrames[4] == 11025 and: { (bufferSample.(engine.buffersL[4],
     "a missing or unreadable file leaves the slot unchanged");
 checkLoadFailureReports.(textPath, stereoPath);
 checkReadFailureMatching.(stereoPath, monoPath);
+checkRejectedRead.(\left, false); checkRejectedRead.(\right, false); checkRejectedRead.(\right, true);
 checkBadLoadsDuringRecording.(textPath, stereoPath);
 checkLoadRateWithLength.value;
 checkMemoryScratch.value;
