@@ -219,16 +219,61 @@ def counted_event(rig, label, action, repair_read=False):
     return event
 
 
-def all_at_once(rig):
-    """All seven voices running on their synths, then each of
-    SOURCES_AT_ONCE given to all seven in one chunk, 1.5 s apart."""
+def start_switch_voices(rig):
     rig.report('rig.mute_all(false); for v = 1, %d do params:set("v" .. v .. "_source", 1) end; rig.start_all(); '
                'rig.status()' % VOICES, "status")
-    time.sleep(2)
+
+
+def at_once_changes(rig):
+    completed = []
     for source in SOURCES_AT_ONCE:
-        rig.device.lua('for v = 1, %d do params:set("v" .. v .. "_source", %d) end; print("rig-at-once")'
-                       % (VOICES, source), wait=5, until="rig-at-once")
+        reply = rig.device.lua('local n=0; for v=1,%d do local id="v"..v.."_source"; params:set(id,%d); '
+                               'if params:get(id)==%d then n=n+1 end end; print("rig-at-once "..n)'
+                               % (VOICES, source, source), wait=5, until="rig-at-once")
+        if re.search(r"^rig-at-once 7\s*$", reply, re.M):
+            completed.append(source)
         time.sleep(1.5)
+    return completed
+
+
+def all_at_once(rig):
+    """All seven running on synths, then each of SOURCES_AT_ONCE to all seven in one chunk."""
+    start_switch_voices(rig)
+    time.sleep(2)
+    return at_once_changes(rig)
+
+
+def switch_workload(rig, fast):
+    import section7
+    start_switch_voices(rig)
+    time.sleep(3 if fast else 2)
+    try:
+        reply = rig.device.sc(section7.SOURCE_WATCH, wait=3, until="rig-source-watch-on")
+        if "rig-source-watch-on" not in reply.splitlines():
+            return {"watch_armed": False}
+        if fast:
+            reply = rig.device.lua(section7.SWITCHES, wait=20, until="rig: switches done")
+            completed = [70] if re.search(r"^rig: switches done\s*$", reply, re.M) else []
+        else:
+            completed = at_once_changes(rig)
+        time.sleep(.1)  # allow the 50 ms observer to see the final synth source
+        reply = rig.device.sc(section7.SOURCE_READ, wait=3, until="rig-source-history-end")
+        history = section7.source_changes(reply) if "rig-source-history-end" in reply.splitlines() else {}
+        return dict(watch_armed=True, completed=completed, source_history=history)
+    finally:
+        rig.device.sc(section7.SOURCE_OFF, wait=3, until="rig-source-off")
+
+
+def factory_workload(rig, key):
+    import section17
+    expected = section17.first_scene_name(rig, key)
+    text = ('local f=rig.state().lib.factory; local ok=f.load("%s"); print("rig-load-accepted "..tostring(ok)); '
+            'clock.run(function() for i=1,360 do if not f.loading() then break end; clock.sleep(.5) end; '
+            'print("rig-load-end "..tostring(not f.loading())) end)' % key)
+    reply = rig.device.lua(text, wait=185, until="rig-load-end")
+    return dict(accepted=bool(re.search(r"^rig-load-accepted true\s*$", reply, re.M)),
+                completed=bool(re.search(r"^rig-load-end true\s*$", reply, re.M)),
+                loaded_sets=judge.loaded_sets(reply.splitlines()), first_scene=expected, scene=rig.scene())
 
 
 def events_run(rig, labels, repair_read=False):
@@ -239,13 +284,13 @@ def events_run(rig, labels, repair_read=False):
     for label in labels:
         if label.startswith("set load ("):
             key = label[len("set load ("):-1]
-            out.append(counted_event(rig, label, lambda: section17.load_set(rig, key), repair_read))
+            out.append(counted_event(rig, label, lambda: factory_workload(rig, key), repair_read))
         elif label == "fast source switches":
             late.quiet_strata(rig)
-            out.append(counted_event(rig, label, lambda: section17.switches(rig), repair_read))
+            out.append(counted_event(rig, label, lambda: switch_workload(rig, True), repair_read))
         elif label == "all seven at once":
             late.quiet_strata(rig)
-            out.append(counted_event(rig, label, lambda: all_at_once(rig), repair_read))
+            out.append(counted_event(rig, label, lambda: switch_workload(rig, False), repair_read))
         else:
             raise norns.RigError("no event %s (events: %s)" % (label, ", ".join(judge.GATE_EVENTS)))
         rig.report("rig.stop_all(); rig.status()", "status")

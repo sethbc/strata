@@ -9172,7 +9172,7 @@ print("sent " .. sent .. ", waiting " .. gate.waiting())
 
     def event(self, name, lost=0, repairs=0, mismatches=()):
         return {"event": name, "lua_sent": 500, "sclang_received": 500 - lost, "repairs": repairs,
-                "mismatches": list(mismatches), "reads": self.raw_voices(mismatches, 3), "seconds": 1.0,
+                "mismatches": list(mismatches), "reads": self.raw_voices(mismatches, 3), "result": self.workload(name), "seconds": 1.0,
                 "lua_names": {"setGrainParam": 500}, "sclang_names": {"setGrainParam": 500 - lost}}
 
     def gated(self, **changes):
@@ -9185,6 +9185,53 @@ print("sent " .. sent .. ", waiting " .. gate.waiting())
         return {"settings": {"window": 100000, "refill": 100000, "checks": True},
                 "events": [dict(self.event("set load (cuts)", lost=lost, repairs=repairs),
                                 mismatches_3s=list(mismatches_3s), reads_3s=self.raw_voices(mismatches_3s, 2))]}
+
+    def test_gate_needs_each_actual_workload_even_when_background_counts_balance(self):
+        import copy
+        for label in judge.GATE_EVENTS:
+            paced = self.gated()
+            row = next(e for e in paced["events"] if e["event"] == label)
+            row["result"] = 1.5
+            self.assertEqual(judge.gate_1391(self.proof(), paced, self.unpaced())[0], judge.NOT_YET, label)
+            if label.startswith("set load"):
+                for key, value in (("accepted", False), ("loaded_sets", ["other"]), ("scene", {"scene": "1", "name": "wrong"}),
+                                   ("scene", {"scene": "2", "name": "opening"})):
+                    result = self.workload(label)
+                    result[key] = value
+                    row["result"] = result
+                    self.assertEqual(judge.gate_1391(self.proof(), paced, self.unpaced())[0], judge.NOT_YET)
+            else:
+                for key in ("completed", "source_history"):
+                    result = copy.deepcopy(self.workload(label))
+                    if key == "completed":
+                        result[key] = []
+                    else:
+                        result[key][7].pop()
+                    row["result"] = result
+                    self.assertEqual(judge.gate_1391(self.proof(), paced, self.unpaced())[0], judge.NOT_YET)
+
+    def test_switch_workload_requires_a_fresh_watcher_before_dispatch(self):
+        from unittest.mock import Mock, patch
+        for reply in ("", "ERROR: retained watch", "irrelevant rig-source-watch-on"):
+            rig = Mock()
+            rig.device.sc.side_effect = [reply, "rig-source-off"]
+            with patch.object(section1391.time, "sleep"):
+                result = section1391.switch_workload(rig, True)
+            rig.device.lua.assert_not_called()
+            self.assertFalse(judge.gate_workload(dict(event="fast source switches", result=result)))
+        row = self.event("fast source switches")
+        row["result"].pop("watch_armed")
+        self.assertFalse(judge.gate_workload(row))
+
+    def workload(self, label):
+        if label.startswith("set load"):
+            key = label[10:-1]
+            return dict(accepted=True, completed=True, loaded_sets=[key],
+                        scene={"scene": "1", "name": "opening"}, first_scene="opening")
+        fast = label == "fast source switches"
+        sequence = [0,1,9,11,0,1,9,11,0,1,0] if fast else [0,1,11,0]
+        return dict(watch_armed=True, completed=[70] if fast else [2, 12, 1],
+                    source_history={v: [[source, .2, i, i] for i,source in enumerate(sequence)] for v in range(1,8)})
 
     def test_targeted_event_keeps_a_proven_loss_with_other_workloads_missing(self):
         paced = self.gated(**{"set load (cuts)": {"lost": 2}})
