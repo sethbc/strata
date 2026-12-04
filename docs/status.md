@@ -1,6 +1,6 @@
 # Strata development status
 
-Last updated 2026-12-03 for landing 23 of 4.0's final review (device checks, player-state restoration and evidence replay). This file is the hand-off between machines and sessions: what is open, and the limits to plan around. Keep it to that, and update it at the end of each piece of work: a pull request that closes an open item removes its line, and a release updates the first section.
+Last updated 2026-12-04 for landing 24 of 4.0's final review (Karplus attack and level, reverb measurements and historical device evidence). This file is the hand-off between machines and sessions: what is open, and the limits to plan around. Keep it to that, and update it at the end of each piece of work: a pull request that closes an open item removes its line, and a release updates the first section.
 
 ## Where things are
 
