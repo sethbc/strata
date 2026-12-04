@@ -547,7 +547,7 @@ return function(S)
   -- The commandCheck poll: the answer to the outstanding check (any other
   -- is late and ignored)
   function M.answered(value)
-    local number, slots, differ = decode(value)
+    local number, slots, differ = decode(math.abs(value))
     local outstanding = check.outstanding
     if not outstanding or number ~= outstanding.number then return end
     check.outstanding = nil
@@ -599,7 +599,8 @@ return function(S)
       end
     end
     check.ack = {number = number, mask = ack}
-    if left or check.total ~= outstanding.total then
+    -- A negative answer asks for another census after a live start is judged.
+    if value < 0 or left or check.total ~= outstanding.total then
       check.due = util.time() + GATE.check_seconds
       ensure_check_clock()
     end

@@ -1249,6 +1249,55 @@ test("a check carries Lua's running voices in its mask's bits 9 to 15 (#1420)", 
   assert_equal(mask % 512, 0, "the ack's mask below them, untouched")
 end)
 
+test("a final check with a pending start follows its judgment without another player command (#1550)", function()
+  for _, lost in ipairs({true, false}) do
+    local context, S, gate = gate_state(true)
+    if S.voices[1].active then toggle_voice(1) end
+    context.clock.run_for(4)
+    context.clear_engine_calls()
+    engine.setGrainParam(1, "grainProb", 0.5)
+    context.clock.run_for(0.85)
+    toggle_voice(1)
+    context.engine_answers_checks = false
+    context.clock.run_for(0.25)
+    local first = last_check(context)
+    assert_true(first ~= nil, "the already scheduled check covered the new start")
+    local repairs = gate.repairs()
+    context.polls.fire("commandCheck", -context.engine_commands_area.answer)
+    assert_equal(gate.state().outstanding, nil, "a pending response acknowledges this number")
+    assert_equal(gate.repairs(), repairs, "uncertainty does not restart a voice")
+    if lost then context.engine_voice_dies(0) end
+    context.engine_answers_checks = true
+    context.clock.run_for(5)
+    assert_true(context.engine_commands_area.running[0], "the idle voice is running after judgment")
+    assert_equal(gate.repairs(), repairs + (lost and 1 or 0), "only a missing voice needs one repair")
+    assert_equal(gate.state().check, false, "a settled check goes idle")
+  end
+end)
+
+test("a pending answer preserves a settled buffer mismatch and its acknowledgement (#1550)", function()
+  local context, S, gate = gate_state(true)
+  context.clock.run_for(4)
+  context.clear_engine_calls()
+  context.engine_answers_checks = false
+  context.lose_engine_call("loadBuffer")
+  load_buffer(4, h.test_dir .. "/fixtures/factory_tool/audio/tone.wav")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local first = last_check(context)
+  local response = context.engine_commands_area.answer
+  context.polls.fire("commandCheck", -(response + 131072))
+  assert_equal(gate.state().outstanding, first[1], "a different number stays ignored")
+  context.polls.fire("commandCheck", -response)
+  assert_equal(#named(context, "loadBuffer"), 1, "the reported load is recovered")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  local follow = last_check(context)
+  assert_equal(follow[2], first[1], "the matching pending answer is acknowledged")
+  assert_equal(follow[3] % 512, 256, "the buffers bucket is acknowledged")
+  cleanup()
+  context.polls.fire("commandCheck", -response)
+  assert_equal(gate.state().check, false, "late pending answers cannot revive the cleaned-up clock")
+end)
+
 test("a voice the engine holds dead while Lua runs it differs, and its repair's voiceOn restores it (#1420)", function()
   local context, S, gate = gate_state(true)
   if not S.voices[1].active then S.lib.engine_sync.start_voice(1) end

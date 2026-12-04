@@ -1098,7 +1098,7 @@ var checkRunsCompared = { arg voice;
     var found = (baseline: state[\baseline].copy, lastNumber: state[\lastNumber], lastDiff: state[\lastDiff].copy, answer: state[\answer]);
     var ngo = NodeWatcher.newFrom(server).responders.detect({ arg each; each.path == '/n_go' });
     var source = engine.grainSource[voice], type = engine.voiceType(voice), wasRunning = engine.voiceRunning(voice);
-    var otherType = (type + 1) % engine.numVoiceTypes, number = 0, misread = List.new, answer, dead, restored;
+    var otherType = (type + 1) % engine.numVoiceTypes, number = 0, misread = List.new, answer, dead, restored, packet, late;
     // the check's differ bit for voice, Lua holding it running or not
     var differs = { arg luaRuns;
         var taken = engine.commandsTaken, counts, loads;
@@ -1106,7 +1106,7 @@ var checkRunsCompared = { arg voice;
         loads = engine.bufferLoads.collect({ arg each; each % modulus });
         number = number % 127 + 1;
         engine.checkCommands([\checkCommands, number, 0, if (luaRuns) { 1 << (count + voice) } { 0 }] ++ counts ++ loads);
-        ((state[\answer].asInteger >> voice) & 1) == 1
+        ((state[\answer].abs.asInteger >> voice) & 1) == 1
     };
     var moment = { arg what, luaRuns, function;
         function.value;
@@ -1136,19 +1136,23 @@ var checkRunsCompared = { arg voice;
         ngo.disable;
         protect {
             moment.(\lostStart, true, { command.(\voiceOff, voice); command.(\setGrainSource, voice, 11); command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0) });
+            late = engine.synths[engine.grainKey(voice)];
+            check.(state[\answer] < 0, "lifecycle: a running start awaiting its notification requests a follow-up check (#1550)");
             0.1.wait;
         } { ngo.enable };
         // past the starts' judgment: kept, and still no difference
         ((2 * engine.startConfirmWait) + 0.25).wait;
         moment.(\lostStartJudged, true, {});
+        check.((state[\answer] > 0) and: { engine.synths[engine.grainKey(voice)] === late },
+            "lifecycle: the ordered tree confirms the same synth after a missing start notification (#1550)");
+        command.(\voiceOff, voice);
         command.(\setGrainSource, voice, 0);
-        h.awaitSync; 0.6.wait;
-        // the engine forgets the voice's grain synth, as a judgment of a
-        // start the server lacks does (out of synths, then endFailedStart)
+        packet = server.makeBundle(false, { command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0) });
         dead = engine.synths[engine.grainKey(voice)];
-        engine.synths.removeAt(engine.grainKey(voice));
-        engine.endFailedStart(dead);
-        h.awaitSync;
+        server.sendBundle(nil, *packet.reject({ arg msg; (msg[0] == 9) and: { msg[2] == dead.nodeID } }));
+        differs.(true);
+        check.(state[\answer] < 0, "lifecycle: the final check keeps auditing a start before its grain creation is judged (#1550)");
+        h.waitFor({ engine.synths[engine.grainKey(voice)].isNil }, 3);
         answer = [differs.(true), differs.(false)];
         command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0);  // the repair's voiceOn
         h.awaitSync; 0.6.wait; h.awaitSync;
