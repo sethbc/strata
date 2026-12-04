@@ -88,6 +88,8 @@ Each type's own parameters, by the names the VOICE page's synth section, MAIN an
 
 **Karplus**
 
+In 4.0 the string plays about 12 dB louder at the same amp. This also raises its level in saved patches and scenes, including its sends and its effect as a crossmod source. To recover the old string level, start with a quarter of its former amp.
+
 | param | range | default | what it does |
 |---|---|---|---|
 | `freq` | 20-2000 Hz | 200 | The string's pitch |

@@ -406,7 +406,8 @@
             // nothing from 30 Hz up loses more than 0.3
             sig = this.subsonicBlock(sig);
 
-            sig = Balance2.ar(sig[0], sig[1], pan);
+            // +12.04 dB after the strings and DC blocker (#1350).
+            sig = Balance2.ar(sig[0], sig[1], pan, 4);
             sig = LPF.ar(sig, 4000);  // Gentle high-frequency roll-off
 
             Out.ar(out, sig * env * modAmp);

@@ -26,7 +26,7 @@ If the set cannot load, voices 1 and 2 start as usual. A first run happens only 
 
 Only `cuts` has samples. `mirror` uses the norns' audio input in three of its scenes, and `chime`'s last scene is made for a MIDI keyboard; every scene of every set sounds as soon as it is recalled, with the patterns stopped and nothing plugged in.
 
-Since 4.0 the karplus voice no longer leaves a DC offset in its output. How loud it plays beside the other voice types is still being settled by ear, so the balance between the voices of a set may still change before the sets are final.
+In 4.0 the karplus voice loses its DC offset and its plucks play about 12 dB louder. Sets and saved scenes using karplus inherit the new level, including the signal it sends to effects or uses to modulate another voice.
 
 ### tide
 
