@@ -1599,7 +1599,18 @@ def record_load(out, item):
         tagged = [s for s in during if type(s.get("switch")) is int and 1 <= s["switch"] <= len(plan)
                   and number(s.get("at"))]
         loads = [s["cpu"] for s in tagged if number(s.get("cpu")) and s["cpu"] >= 0]
-        xruns = sum(s["xruns"] for s in tagged if type(s.get("xruns")) is int and s["xruns"] >= 0)
+        xrun_reads = {}
+        for s in tagged:
+            if type(s.get("xruns")) is int and s["xruns"] >= 0:
+                # A repeated report of the same dwell adds no second count.
+                k = s["switch"]
+                xrun_reads[k] = max(xrun_reads.get(k, 0), s["xruns"])
+        xruns = sum(xrun_reads.values())
+        xrun_detail = "%d xruns" % xruns
+        if not xrun_reads:
+            xrun_detail = "xruns unmeasured"
+        elif len(xrun_reads) < len(plan):
+            xrun_detail += " observed across %d/%d dwell ends" % (len(xrun_reads), len(plan))
         cpu = max(loads, default=None)
         # The first reading precedes the switch clock. Subsequent dwell
         # times are quantized by the meter, one sample at each endpoint.
@@ -1608,6 +1619,8 @@ def record_load(out, item):
             reason = "fast applied switches on the meter clock"
             if covered:
                 reason += " (observed at %d dwell ends: %.1f%% peak JACK, %d xruns)" % (len(plan), cpu, xruns)
+            elif len(xrun_reads) < len(plan):
+                reason += " (" + xrun_detail + ")"
             return missing(reason)
         fault = allocation(case)
         if n and item == "8.2" and fault:
@@ -1643,13 +1656,18 @@ def record_load(out, item):
         if (not number(matron_ms) or matron_ms <= 0 or wakes <= 0 or
                 not number(case.get("gap_s")) or case["gap_s"] <= 0):
             missing("matron and sclang wake gaps")
+        load_failure = item == "8.1" and ((cpu is not None and cpu >= PI4_CPU_BOUND) or xruns > 0)
         if not covered:
-            missing("CPU coverage from inside the switches")
-        if cpu is not None:
+            reason = "CPU coverage from inside the switches"
+            if len(xrun_reads) < len(plan) and not load_failure:
+                reason += " (" + xrun_detail + ")"
+            missing(reason)
+        else:
             notes.append("%s: %.1f%% peak JACK, %d xruns; sclang gap %s s, matron %s ms" %
                          (label, cpu, xruns, case.get("gap_s"), matron_ms))
-        if item == "8.1" and ((cpu is not None and cpu >= PI4_CPU_BOUND) or xruns):
-            (errors if n else incomplete).append("%s: observed CPU %s%%, %d xruns" % (label, cpu, xruns))
+        if load_failure:
+            cpu_detail = "observed CPU %s%%" % cpu if cpu is not None else "CPU unmeasured"
+            (errors if n else incomplete).append("%s: %s, %s" % (label, cpu_detail, xrun_detail))
         if baseline_fault:
             return  # the zero-writer audio is unusable as a voice-level reference
         groups = []

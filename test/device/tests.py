@@ -3523,6 +3523,27 @@ class RecordingLoad(unittest.TestCase):
             del during[27]
             self.assertEqual(judge.record_load(out, "8.1")[0], "FAILED")
 
+    def test_recording_load_reports_xruns_only_for_measured_dwells(self):
+        for count, reading, cpu, verdict, expected in (
+                (0, 0, 100, judge.FAILED, "xruns unmeasured"),
+                (1, 0, 50, judge.NOT_YET, "0 xruns observed across 1/228 dwell ends"),
+                (1, 3, 50, judge.FAILED, "3 xruns observed across 1/228 dwell ends"),
+                (228, 0, 100, judge.FAILED, "observed CPU 100%, 0 xruns.")):
+            with self.subTest(count=count, reading=reading, cpu=cpu):
+                out = self.run_data()
+                dwells = out["cases"]["1"]["cpu_during"][1:-1]
+                dwells[0]["cpu"] = cpu
+                dwells[0]["xruns"] = reading
+                for row in dwells[count:]:
+                    del row["xruns"]
+                result, detail = judge.record_load(out, "8.1")
+                self.assertEqual(result, verdict, detail)
+                self.assertIn(expected, detail)
+                if cpu == 100:
+                    self.assertIn("observed CPU 100%", detail)
+                if not count:
+                    self.assertNotIn("0 xruns", detail)
+
     def test_absent_voice4_reads_do_not_erase_sustained_silence_on_voice1(self):
         for missing in ("levels", "postfade"):
             out = self.run_data()
