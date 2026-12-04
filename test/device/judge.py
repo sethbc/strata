@@ -506,8 +506,14 @@ def each_set(outs):
             elif "CM3" in tier and (entry.get("tier") != "standard" or not entry.get("cpu_limited")):
                 items["17.4"].append("%s %s: the proxy did not hold (tier %s, CPU limited %s)" % (
                     tier, key, entry.get("tier"), entry.get("cpu_limited")))
-            if "CM3" in tier and entry.get("refused"):
-                items["17.4"].append("%s %s: refused %s" % (tier, key, entry["refused"]))
+            if "CM3" in tier:
+                reading = entry.get("refused")
+                refusals = ([line for line in reading if isinstance(line, str) and line.strip()]
+                            if isinstance(reading, list) else [])
+                if refusals:
+                    items["17.4"].append("%s %s: refused %s" % (tier, key, refusals))
+                elif reading != []:
+                    unmeasured["17.4"].append("%s %s: load refusals not read" % (tier, key))
             for slot, sound in (entry.get("still") or {}).items():
                 if sound.get("silent"):
                     items["17.4"].append("%s %s scene %s silent when recalled" % (tier, key, slot))
