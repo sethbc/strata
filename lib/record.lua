@@ -351,23 +351,17 @@ return function(S)
     if not take or take.number ~= number or number ~= buffer.records_sent or buffer.recording
       or (buffer.take_number ~= number and not take.lost) then return nil end
     if armed and (not take.lost or take.phase ~= "armed" or take.stopped) then return nil end
-    if armed and take.kind == "take" then
-      -- The loss verdict blanked the slot while awaiting a length. If a
-      -- length has arrived, the buffer already shows it. Otherwise use the
-      -- last known length to restore what was playing before that verdict.
-      if buffer.kept_state then
-        buffer.seconds = take.lost_seconds
-        S.lib.scan.slot_length_changed(slot)
-        S.lib.buffers.settle_kept_state(slot)
-      end
-      -- Restoration can have rebound the old sample. The next real zero
-      -- or crossing must unbind it, even on a threshold-only take.
-      take.unbound = nil
-      take.armed_audio = buffer.loaded
-    end
     if armed then
       take.lost = nil
       take.recovered_armed = true
+      -- The verdict temporarily zeroed the display. An outstanding
+      -- rollback means no subsequent length has been received yet.
+      if buffer.kept_state then
+        buffer.kept_state = nil
+        buffer.seconds = take.lost_seconds
+        S.lib.scan.slot_length_changed(slot)
+      end
+      S.lib.buffers.update_recovered_arm(slot, take)
     end
     settled_takes[slot] = nil
     takes[slot] = take
@@ -552,9 +546,10 @@ return function(S)
   function M.slot_reported(slot, seconds)
     local state = takes[slot]
     local buffer = S.buffers[slot]
+    local changed = S.lib.buffers.update_recovered_arm(slot, state)
     -- a replace take's slot emptied: its old audio no longer plays
     if state and state.kind == "take" and seconds <= 0 then take_started(slot, state) end
-    if not (state and state.kind == "playable" and seconds > 0 and not buffer.loaded) then return false end
+    if not (state and state.kind == "playable" and seconds > 0 and not buffer.loaded) then return changed end
     buffer.loaded = true
     if buffer.path == nil then buffer.name = "take " .. slot end
     return true

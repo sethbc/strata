@@ -412,6 +412,21 @@ return function(S)
     end
   end
 
+  -- A recovered replace take retains its rollback audio until the crossing.
+  -- The latest length says whether that audio still plays. Run at the arm
+  -- and on later length reports, once per change between audio and zero.
+  function M.update_recovered_arm(slot, take)
+    if not take or not take.recovered_armed or take.phase ~= "armed" or take.kind ~= "take" then return false end
+    local buffer = S.buffers[slot]
+    local has_audio = buffer.seconds > 0
+    if take.armed_audio == has_audio then return false end
+    local finishing_since = buffer.finishing and buffer.confirm_since
+    apply_buffer_state(slot, has_audio and take.previous or empty_buffer_state(false))
+    if finishing_since then buffer.confirm_since = finishing_since end
+    take.armed_audio, take.unbound = has_audio, not has_audio
+    return true
+  end
+
   -- What a canceled replace take kept (kept_state) is decided by the slot's
   -- length (#311): audio means the take never prepared the slot, which is
   -- put back as it was; none means the take had emptied it, which stays
@@ -1060,18 +1075,6 @@ return function(S)
     -- it right after "canceled") says what the take left: audio means it had
     -- not prepared the slot, which is as it was before the take
     if buffer.kept_state ~= nil and settle_kept_state(slot, has_audio) then changed = true end
-    -- An armed receipt can precede the first authoritative length after a
-    -- loss verdict. Its replacement still owns the previous state until
-    -- the engine starts recording. A positive length plays that audio;
-    -- preparation's zero releases it, in either poll order (#1646).
-    local armed = S.lib.record.state(slot)
-    if armed and armed.recovered_armed and armed.phase == "armed" and armed.kind == "take" and armed.armed_audio ~= has_audio then
-      local finishing_since = buffer.finishing and buffer.confirm_since
-      apply_buffer_state(slot, has_audio and armed.previous or empty_buffer_state(false))
-      if finishing_since then buffer.confirm_since = finishing_since end
-      armed.armed_audio, armed.unbound = has_audio, not has_audio
-      changed = true
-    end
     if buffer.recording and S.lib.record.slot_reported(slot, seconds) then changed = true end
     -- A change in the length or the publication outcome invalidates the
     -- cached overview, even for a replacement of the same length (#1187);

@@ -1451,6 +1451,26 @@ test("superseding a recovered recording forgets every delayed receipt for that g
   end
 end)
 
+test("the revived threshold slot immediately reflects the last of several pre-arm lengths", function()
+  for _, lengths in ipairs({{3, 0}, {0, 3}, {3, 0, 3}, {0, 3, 0}}) do
+    local c, S = take_in_the_gap()
+    local slot, b = 2, S.buffers[2]
+    params:set("record_threshold", 3); record_buffer(slot)
+    local number = b.records_sent
+    c.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+    answer_buffers_differ(c, S)
+    for _, seconds in ipairs(lengths) do slot_report(c, slot, seconds) end
+    c.polls.fire("recordState", record_state_value(number, 0, slot))
+    local last = lengths[#lengths]
+    assert_equal(S.lib.record.state(slot).phase, "armed")
+    assert_equal(S.lib.record.clock_role(slot), nil)
+    assert_equal(b.seconds, last)
+    assert_equal(b.loaded, last > 0); assert_equal(S.lib.samples.is_bound(slot), last > 0)
+    assert_equal(b.path, last > 0 and "/tmp/a.wav" or nil)
+    assert_equal(table.concat(h.check_invariants(), "; "), "")
+  end
+end)
+
 test("a take whose recordBuffer was lost settles as lost and stays so (#1414)", function()
   local context, S = take_in_the_gap()
   local buffers = S.buffers
