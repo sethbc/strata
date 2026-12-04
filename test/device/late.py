@@ -326,7 +326,7 @@ def late_load_start(rig, modes="wrap,one shot"):
             raise norns.RigError("late reader cleanup incomplete; originals retained: %s" % state)
 
     def save_consoles():
-        out["consoles"], out["faults"] = rig.quiet(out)
+        out["consoles"], out["faults"] = rig.quiet(out, preserve_faults=True)
 
     errors = LateErrors(out)
     kept = None
