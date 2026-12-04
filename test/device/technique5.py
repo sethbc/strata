@@ -5,6 +5,7 @@ import re
 import secrets
 import time
 
+import judge
 import norns
 import screens
 
@@ -338,9 +339,11 @@ def proof(rig):
             if not p["proved"]:
                 break
     finally:
-        out["consoles"], out["faults"] = rig.quiet()
+        out["consoles"], out["faults"] = rig.quiet(out)
+        gaps = judge.console_gaps(out)
         out["proved"] = (len(out["fixtures"]) == 7 and all(f["proved"] for f in out["fixtures"])
-                         and not out["faults"])
+                         and not gaps and not out["faults"])
         rig.save_json(SECTION, "technique5-proof", out)
-    rig.log("technique 5 digital input and LED frames: %s" % ("proved" if out["proved"] else "NOT proved"))
+    rig.log("technique 5 digital input and LED frames: %s; %s" % (
+        "proved" if out["proved"] else "NOT proved", judge.faults_text(out["faults"], gaps)))
     return 0 if out["proved"] else 1

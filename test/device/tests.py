@@ -3318,6 +3318,46 @@ class RecordingLoad(unittest.TestCase):
 
 
 class VportProof(unittest.TestCase):
+    def test_proof_requires_both_consoles_through_all_seven_fixtures(self):
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+        import norns
+        import rig as rigmod
+        import technique5 as t
+
+        for case in ("covered", "no listeners", "missing sclang", "sclang gap", "console fault"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
+                rig = rigmod.Rig("offline", folder)
+                rig.write_json_atomic("expected.json", {"commit": "test", "set_aside": True})
+                rig.device = Mock()
+                rig.device.lua_value.return_value = "true"
+                rig.console_start = 10
+                ports = [] if case == "no listeners" else [norns.LUA_PORT, norns.SC_PORT]
+                for port in ports:
+                    if case == "missing sclang" and port == norns.SC_PORT:
+                        continue
+                    path = Path(folder, str(port) + ".txt")
+                    lines = ["9 rig-console: listening to offline:%d" % port]
+                    if port == norns.SC_PORT and case == "sclang gap":
+                        lines.extend(["12 rig-console: lost", "13 rig-console: listening to offline:%d" % port])
+                    if port == norns.SC_PORT and case == "console fault":
+                        lines.append("12 alloc failed")
+                    path.write_text("\n".join(lines + ["21 rig-console: drained"]), encoding="utf-8")
+                    rig.listeners.append(Mock(port=port, path=str(path)))
+                with (patch.object(rig, "listen"), patch.object(t, "recover"),
+                      patch.object(t, "collect", side_effect=[{"token": str(i), "proved": True} for i in range(7)]),
+                      patch.object(rigmod.time, "time", return_value=20)):
+                    status = t.proof(rig)
+                out = rig.read_json("proof5/technique5-proof.json", {})
+                self.assertEqual(status, 0 if case == "covered" else 1)
+                self.assertIs(out["proved"], case == "covered")
+                self.assertEqual(len(out["fixtures"]), 7)
+                self.assertTrue(all(packet["proved"] for packet in out["fixtures"]))
+                self.assertEqual(bool(out["faults"]), case == "console fault")
+                self.assertEqual(out["console_coverage"][0]["start"], 10)
+                self.assertEqual(out["console_coverage"][0]["end"], 20)
+                self.assertEqual(bool(judge.console_gaps(out)), case not in ("covered", "console fault"))
+
     def test_markers_require_the_exact_asymmetric_cells_and_three_refreshes(self):
         import technique5 as t
         for kind, w, h in [("grid", 8, 16), ("arc", 64, 4)]:
