@@ -9751,11 +9751,12 @@ for v = 1, 7 do
 end
 params = {get = function(_, id) assert(values[id] ~= nil, "no param " .. id); return values[id] end,
           set = function(_, id, value) assert(values[id] ~= nil, "no param " .. id); values[id] = value end}
-local S = {pattern_playing = %s, patterns = {}, lib = {sequencer = {}}}
-for v = 1, 7 do S.patterns[v] = {}; for s = 1, 16 do S.patterns[v][s] = (v + s) %% 4 end end
+local S = {pattern_playing = %s, patterns = {}, voices = {}, lib = {sequencer = {}}}
+for v = 1, 7 do S.voices[v] = {active = v == 3}; S.patterns[v] = {}; for s = 1, 16 do S.patterns[v][s] = (v + s) %% 4 end end
 S.lib.sequencer.set_level = function(v, s, level) S.patterns[v][s] = level end
-function pattern_toggle() S.pattern_playing = not S.pattern_playing end
-rig = {state = function() return S end, status = function() end, stop_all = function() end}
+function toggle_voice(v) S.voices[v].active = not S.voices[v].active end
+function pattern_toggle() S.pattern_playing = not S.pattern_playing; if S.pattern_playing then S.voices[1].active = true end end
+rig = {state = function() return S end, status = function() end, stop_all = function() for v=1,7 do if S.voices[v].active then toggle_voice(v) end end end}
 clock = {run = function(f) f() end, sync = function() end, sleep = function() end}
 osc = {send_crone = function() end}
 local function snapshot()
@@ -9764,6 +9765,7 @@ local function snapshot()
   table.sort(ids)
   for _, id in ipairs(ids) do out[#out + 1] = id .. "=" .. tostring(values[id]) end
   for v = 1, 7 do out[#out + 1] = table.concat(S.patterns[v], ",") end
+  for v = 1, 7 do out[#out+1] = tostring(S.voices[v].active) end
   out[#out + 1] = tostring(S.pattern_playing)
   return table.concat(out, " ")
 end
@@ -9819,11 +9821,12 @@ for v = 1, 7 do
 end
 params = {get = function(_, id) assert(values[id] ~= nil, "no param " .. id); return values[id] end,
           set = function(_, id, value) assert(values[id] ~= nil, "no param " .. id); values[id] = value end}
-local S = {pattern_playing = false, patterns = {}, lib = {sequencer = {}}}
-for v = 1, 7 do S.patterns[v] = {}; for s = 1, 16 do S.patterns[v][s] = (v + s) %% 4 end end
+local S = {pattern_playing = false, patterns = {}, voices = {}, lib = {sequencer = {}}}
+for v = 1, 7 do S.voices[v] = {active = v == 3}; S.patterns[v] = {}; for s = 1, 16 do S.patterns[v][s] = (v + s) %% 4 end end
 S.lib.sequencer.set_level = function(v, s, level) S.patterns[v][s] = level end
-function pattern_toggle() S.pattern_playing = not S.pattern_playing end
-rig = {state = function() return S end, status = function() end, stop_all = function() end}
+function toggle_voice(v) S.voices[v].active = not S.voices[v].active end
+function pattern_toggle() S.pattern_playing = not S.pattern_playing; if S.pattern_playing then S.voices[1].active = true end end
+rig = {state = function() return S end, status = function() end, stop_all = function() for v=1,7 do if S.voices[v].active then toggle_voice(v) end end end}
 local function run(text) assert(load(text))() end
 run(%r)
 run(%r)
@@ -9840,7 +9843,9 @@ run(%r)
         self.assertEqual(before["clock_tempo"], "90")
         self.assertEqual(before["v3_levels"], ",".join(str((3 + s) % 4) for s in range(1, 17)))
         self.assertEqual(before["playing"], "false")
-        self.assertEqual(len(before), 3 + 7 * 5)
+        self.assertEqual(before["v3_active"], "true")
+        self.assertEqual(before["v7_active"], "false")
+        self.assertEqual(len(before), 3 + 7 * 6)
         self.assertEqual(section1391.state_differences(before, after), [])
         differences = section1391.state_differences(before, during)
         self.assertIn("clock_tempo: 90 before, %d after" % section1391.BPM, differences)
@@ -9862,7 +9867,7 @@ run(%r)
         before = {"clock_tempo": "90", "scene_sequencer_enabled": "1", "playing": "false"}
         for voice in range(1, 8):
             before.update({"v%d_%s" % (voice, key): value for key, value in
-                           (("source", str(voice)), ("seq_length", "16"), ("seq_division", "3"), ("seq_swing", "55"),
+                           (("active", "true" if voice == 3 else "false"), ("source", str(voice)), ("seq_length", "16"), ("seq_division", "3"), ("seq_swing", "55"),
                             ("levels", ",".join(["10"] * 16)))})
         for after, verified in (({}, False), (dict(before, clock_tempo="120"), False), (before, True)):
             with self.subTest(verified=verified, after_tempo=after.get("clock_tempo")):

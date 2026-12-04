@@ -4,3 +4,4 @@
 - The gate rig verifies the requested factory loads and source-switch workloads (#1596).
 - Preserve a late voice repair witnessed after the gate deadline and require a complete match before it (#1595).
 - Report recall arrival phase and identify the uncertainty of a whole-step delay (#1597).
+- Restore and verify each manually running voice after the recall diagnostic and interrupted recovery (#1598).
