@@ -48,7 +48,10 @@ def change(rig, text):
     rig.report(text + "; rig.status()", "status")
 
 
-def device_tempo(rig, bpm):
+def device_tempo(rig, bpm, clock_owner=None):
+    if clock_owner is not None:
+        clock_owner.change({"clock_tempo": bpm})
+        return
     change(rig, 'params:set("clock_tempo",%d)' % bpm)
 
 
@@ -78,13 +81,25 @@ def marker_takes(rig, out, folder):
 
 
 def link_clock(rig, mode="peer"):
-    if mode not in ("peer", "record", "reference"):
-        raise norns.RigError("link_clock takes peer, record or reference")
+    if mode == "sliced":
+        import sliced_link
+        return sliced_link.run(rig, run_clock)
+    return run_clock(rig, mode)
+
+
+def link_binary(mode):
+    if mode not in ("peer", "record", "reference", "sliced"):
+        raise norns.RigError("link_clock takes peer, record, reference or sliced")
     binary = os.environ.get("STRATA_LINK_HUT")
     if not binary or not Path(binary).is_file() or not os.access(binary, os.X_OK):
         raise norns.RigError("STRATA_LINK_HUT must name the pinned workstation JACK LinkHut")
-    if mode == "reference" and not shutil.which("jack_rec"):
+    if mode in ("reference", "sliced") and not shutil.which("jack_rec"):
         raise norns.RigError("the reference requires jack_rec on the workstation")
+    return binary
+
+
+def run_clock(rig, mode, *, run_id=None, capture=None, clock_owner=None):
+    binary = link_binary(mode)
     idle = ('rig.state().lib.sequencer.play_state() == "stopped" and not rig.state().scene_sequencer_enabled '
             'and not rig.state().scene_transition_active and rig.running() == "0000000"')
     if rig.device.lua_value(idle) != "true":
@@ -100,12 +115,12 @@ def link_clock(rig, mode="peer"):
     serial = rig.device.ssh("tr -d '\\0' </proc/device-tree/serial-number").strip()
     if not re.fullmatch(r"[0-9a-fA-F]{8,32}", serial) or not int(serial, 16):
         raise norns.RigError("missing device serial")
-    out = dict(rig.this_run(), capture=uuid.uuid4().hex, mode=mode, initial=initial, files={}, trials={},
+    out = dict(rig.this_run(), capture=run_id or uuid.uuid4().hex, mode=mode, initial=initial, files={}, trials={},
                model=section7.board_model(rig), hardware=hashlib.sha256(serial.lower().encode()).hexdigest(),
                engine_broken=list(rig.engine_broken) if rig.engine_broken else None,
                binary_sha256=timing.digest(binary), restored=False)
     context = timing.run_context(out)
-    folder = "link/" + out["capture"]
+    folder = ("12/sliced-link/" if mode == "sliced" else "link/") + out["capture"]
     old = late.saved_params(rig, CLOCK)
     out["original_clock_params"] = old
     try:
@@ -119,24 +134,35 @@ def link_clock(rig, mode="peer"):
             time.sleep(3)
             out["alone"] = peer.wait(peers=0)
             peer.key("a", enabled=False, peers=0)
-            if mode == "reference" and "LinkHut:out_1" not in subprocess.check_output(
+            if mode in ("reference", "sliced") and "LinkHut:out_1" not in subprocess.check_output(
                     ["jack_lsp"], text=True).splitlines():
                 raise norns.RigError("LinkHut:out_1 is unavailable for the reference recording")
-            cleanup.callback(late.restore_params, rig, old)
-            change(rig, 'params:set("link_start_stop_sync",1); params:set("link_quantum",4); params:set("clock_source",3)')
+            if clock_owner is None:
+                cleanup.callback(late.restore_params, rig, old)
+                change(rig, 'params:set("link_start_stop_sync",1); params:set("link_quantum",4); params:set("clock_source",3)')
+            else:
+                import sliced_clock_owner
+                clock_owner.begin(old)
+                cleanup.callback(sliced_clock_owner.recover, rig, clock_owner.directory, clock_owner.token)
+                clock_owner.change({"link_start_stop_sync": 1, "link_quantum": 4, "clock_source": 3},
+                                   extra_tempos=(120,))
             time.sleep(2)
             challenge = secrets.choice(range(101, 117))
-            device_tempo(rig, challenge)
+            device_tempo(rig, challenge, clock_owner)
             time.sleep(.5)
             out["detached"] = dict(device=read(rig), peer=peer.wait(peers=0, enabled=False, bpm=120))
             if (out["detached"]["device"]["source"] != "link" or out["detached"]["device"]["peers"] != 0
                     or abs(out["detached"]["device"]["bpm"] - challenge) >= .01):
                 raise norns.RigError("unexpected independent peer before workstation join")
+            if clock_owner is not None:
+                clock_owner.allow({"clock_tempo": 120})
             peer.key("a", enabled=True, peers=1)
-            device_tempo(rig, 120)
+            device_tempo(rig, 120, clock_owner)
             peer.wait(bpm=120, peers=1)
-            device_tempo(rig, challenge)
+            device_tempo(rig, challenge, clock_owner)
             out["device_to_peer"] = dict(device=await_device(rig, challenge), peer=peer.wait(bpm=challenge, peers=1))
+            if clock_owner is not None:
+                clock_owner.allow({"clock_tempo": challenge+1})
             peer.key("e", bpm=challenge+1, peers=1)
             out["peer_to_device"] = dict(device=await_device(rig, challenge+1), peer=peer.wait(bpm=challenge+1, peers=1))
             if mode == "record":
@@ -147,6 +173,8 @@ def link_clock(rig, mode="peer"):
                     out["raw_markers"] = marker_takes(rig, out, folder)
                 out["after_takes"] = dict(device=await_device(rig, 120), peer=peer.wait(bpm=120, peers=1))
                 out["marker_measurement"] = out["raw_markers"]
+            if mode == "sliced":
+                capture(peer, out, folder, context)
             if mode == "reference":
                 peer.key(" ", playing=True, peers=1)
                 out["reference"] = []
