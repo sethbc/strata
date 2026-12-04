@@ -8,6 +8,7 @@ has its proof (a control the measure must tell apart). Voice 1's and voice
 files and the tour and patterns are put back."""
 import math
 import os
+import re
 import time
 import uuid
 
@@ -68,16 +69,91 @@ def signals(rig):
             for name in ("sweep", "tones", "chirps", "chirps-rev", "c4", "noise")}
 
 
+# Keep the setup separate from parameter edit actions. In particular, the mute
+# action ends sounding IO notes and the FX actions can discard a player's undo.
+SETUP = """
+local S, changed = rig.state(), {}
+local function write(id, value, voice, mute)
+  -- Even a silent norns control set echoes its mapping. Keep the player's
+  -- mapping intact while setting this measurement's internal parameter.
+  local maps = norns.pmap and norns.pmap.data
+  local mapping = maps and maps[id]
+  if mapping then maps[id] = nil end
+  local ok, err = pcall(params.set, params, id, value, true)
+  if mapping then maps[id] = mapping end
+  if not ok then error(err) end
+  if voice then S.voices[voice].values.mute = mute end
+  send_param_to_engine(id, value)
+end
+rig_undo_setup4 = function()
+  local errors = {}
+  for i = #changed, 1, -1 do
+    local row = changed[i]
+    local ok, err = pcall(function()
+      local current = params:get(row.id)
+      if current == row.target or current == row.before then
+        write(row.id, row.before, row.voice, row.mute)
+      end
+    end)
+    if ok then table.remove(changed, i) else errors[#errors + 1] = tostring(err) end
+  end
+  update_voice_list()
+  assert(#errors == 0, table.concat(errors, ", "))
+  rig_undo_setup4 = nil
+end
+local function set(id, target, voice)
+  local before = params:get(id)
+  if before == target then return end
+  changed[#changed + 1] = {id=id, before=before, target=target, voice=voice,
+    mute=voice and S.voices[voice].values.mute}
+  write(id, target, voice, target)
+end
+for v = 2, 7 do set("v" .. v .. "_mute", 1, v) end
+for _, id in ipairs({"drift_amount", "filter_mix", "shimmer_delay", "shimmer_reverb", "delay_mix", "reverb_mix"}) do
+  set(id, 0)
+end
+update_voice_list()
+"""
+
+
 def begin(rig, files=None):
-    """The step's state kept and voice 1 alone; returns what end() needs."""
-    reply = rig.device.lua(KEEP % ", ".join('["%s"] = true' % g for g in GLOBALS), wait=5, until="rig-kept")
-    if "rig-kept" not in reply:
-        raise RuntimeError("the params were not kept: %r" % reply[-200:])
-    kept = {"files": norns.keep_files(rig, late.KEPT if files is None else files)}  # (the tour and the patterns: sections.QUIET)
-    rig.report('for v = 2, 7 do params:set("v" .. v .. "_mute", 1) end; params:set("drift_amount", 0); '
-               'params:set("filter_mix", 0); params:set("shimmer_delay", 0); params:set("shimmer_reverb", 0); '
-               'params:set("delay_mix", 0); params:set("reverb_mix", 0); rig.status()', "status")
-    return kept
+    """Keep the caller's full snapshot and own each provisional setup write before sending it."""
+    token = uuid.uuid4().hex
+    # A previous aborted setup can have an outstanding restore. Finish it
+    # before replacing its snapshot. The file workload starts only after begin.
+    prepare = 'if rig_undo_setup4 then rig_undo_setup4() end; '
+    reply = rig.device.lua(prepare + KEEP % ", ".join('["%s"] = true' % g for g in GLOBALS),
+                           wait=5, until="rig-kept")
+    if not any(re.fullmatch(r"rig-kept [1-9][0-9]*", line.strip()) for line in reply.splitlines()):
+        raise norns.RigError("the params were not kept: %r" % reply[-200:])
+    # Keep the verified file backup in its prepared phase until the first
+    # slot workload can begin. Recovery during setup must leave live files alone.
+    kept = norns.keep_files(rig, late.KEPT if files is None else files, defer_workload=True)
+    try:
+        kind = "section4-setup-" + token
+        rig.report(SETUP + 'rig.say("section4-setup-" .. "%s", {})' % token, kind)
+        norns.file_workload_phase(kept, "started")
+        return {"files": kept}
+    except BaseException as source_error:
+        marker = "rig-setup-restored " + token
+        restore = ('if rig_undo_setup4 then rig_undo_setup4() end; rig_kept4, rig_kept4_centers = nil, nil; '
+                   'print("rig-setup-restored " .. "%s")') % token
+        failures = []
+        try:
+            reply = rig.device.lua(restore, wait=10, until=marker)
+            if marker not in (line.strip() for line in reply.splitlines()):
+                raise norns.RigError("Section 4 setup restoration unconfirmed")
+        except BaseException as error:
+            failures.append(str(error) or type(error).__name__)
+        try:
+            # Even a lost reply to releasing the file workload cannot have
+            # started that workload: the caller has not received these files.
+            norns.discard_unused_files(rig, kept)
+        except BaseException as error:
+            failures.append(str(error) or type(error).__name__)
+        if failures:
+            raise source_error from norns.RigError("; ".join(failures))
+        raise
 
 
 def end(rig, kept, finish_slot=None):
@@ -89,7 +165,7 @@ def end(rig, kept, finish_slot=None):
             rig.report("rig.stop_all(); rig.status()", "status")
             finish_slot()
     finally:
-        rig.device.lua(PUT_BACK, wait=10, until="rig-put")
+        rig.device.lua(PUT_BACK + "; rig_undo_setup4 = nil", wait=10, until="rig-put")
     norns.put_back_files(rig, kept["files"])
 
 

@@ -6046,7 +6046,7 @@ assert(ok, err)
 
                 def send(chunk, **kwargs):
                     chunks.append(chunk)
-                    return "rig-kept"
+                    return "rig-kept 230"
 
                 def report(chunk, label):
                     if label.startswith("offset-cleanup-"):
@@ -6056,6 +6056,7 @@ assert(ok, err)
                 rig.device.lua.side_effect = send
                 rig.report.side_effect = report
                 with patch.object(norns, "keep_files", return_value=[]), patch.object(norns, "put_back_files"), \
+                        patch.object(norns, "file_workload_phase"), \
                         patch.object(late, "probe_signal"), patch.object(late, "load_trial", return_value={},
                                    side_effect=KeyboardInterrupt if interrupted else None), \
                         patch.object(judge, "late_load_start", return_value=("NOT YET", "")):
@@ -7173,6 +7174,116 @@ class Section4(unittest.TestCase):
             by_take, pitches = section4.quantize_takes(Mock(), "on")
         self.assertEqual(by_take, [{"grains": 2, "in_key": 1}, {"grains": 0, "in_key": 0}, {"grains": 1, "in_key": 1}])
         self.assertEqual(pitches, [261.6, 277.2, 261.6])
+
+    @unittest.skipUnless(shutil.which("lua"), "the native norns parameter fixture needs Lua")
+    def test_setup_ack_rollback_preserves_the_working_player_and_slot(self):
+        from pathlib import Path
+        import subprocess
+        from unittest.mock import Mock, patch
+        import rig as rig_module
+
+        for stage in ("before", "partial", "lost_ack", "file_backup", "release", "success"):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                r = rig_module.Rig("offline.invalid", str(root / "ledger"))
+                shell = DeviceFiles().shell_device(folder)
+                (root / norns.RIG_AUDIO).mkdir(parents=True)
+                slot = root / "slot.wav"
+                slot.write_bytes(b"player sample")
+                inode = slot.stat().st_ino
+                program = ["""
+arg[0]="test/run.lua"; package.path="test/?.lua;"..package.path
+local h=require("helpers"); local c=h.load_strata(); h.finish_startup(c)
+rig=dofile("test/device/driver.lua"); local S=rig.state()
+if not S.voices[2].active then toggle_voice(2) end; params:set("reverb_mix",0.47); params:set("filter_mix",0.25)
+S.fx_last_mix.filter=0.88; S.buffers[8].seconds=4
+local original_undo={values={v2_mute=0, reverb_mix=0.47}}; S.undo=original_undo
+local silence_events=0; S.register_silence_change(function() silence_events=silence_events+1 end)
+rig.status=function() end
+local mapping={value=19,echo=true}; norns.pmap={data={reverb_mix=mapping}}
+local set=params.set
+params.set=function(p,id,...)
+  if id=="reverb_mix" and norns.pmap.data[id] then mapping.value=99 end
+  return set(p,id,...)
+end
+"""]
+
+                def lua(code, wait, until):
+                    if stage == "before":
+                        raise norns.RigError("snapshot refused")
+                    program.append("do " + code + " end")
+                    return until if until.startswith("rig-setup-restored") else until + " 230"
+
+                def report(code, kind):
+                    if stage == "partial":
+                        program.append("do local set=params.set; params.set=function(p,id,...) "
+                                       "if id=='v4_mute' then error('third write refused') end; return set(p,id,...) end; "
+                                       "assert(not pcall(function() " + code + " end)); params.set=set end")
+                    else:
+                        program.append("do " + code + " end")
+                    if stage in ("partial", "lost_ack"):
+                        slot.write_bytes(b"new player sample")
+                        raise norns.RigError("setup acknowledgment lost")
+
+                def files(command, *args, **kwargs):
+                    if stage == "file_backup":
+                        raise norns.RigError("backup refused")
+                    return shell.ssh(command, *args, **kwargs)
+
+                publish_phase = norns.file_workload_phase
+                def phase(kept, value):
+                    publish_phase(kept, value)
+                    if stage == "release" and value == "started":
+                        slot.write_bytes(b"new player sample")
+                        raise norns.RigError("release interrupted")
+
+                with patch.object(norns, "file_workload_phase", side_effect=phase), \
+                     patch.object(r.device, "lua", side_effect=lua), patch.object(r.device, "ssh", side_effect=files), \
+                     patch.object(r, "report", side_effect=report), patch.object(r.device, "lua_value", return_value="high"), \
+                     patch.object(r, "listen"), patch.object(r, "quiet", return_value=([], [])) as quiet, \
+                     patch.object(section4, "signals", return_value={}), patch.object(section4.late, "KEPT", [(folder, slot.name)]):
+                    entries = [(folder, slot.name)]
+                    if stage == "success":
+                        kept = section4.begin(r, files=entries)
+                        program.append('assert(params:get("v2_mute")==1 and params:get("reverb_mix")==0 '
+                                       'and S.voices[2].values.mute==1 and S.voices[2].active)')
+                        slot.write_bytes(b"measured sample")
+                        norns.put_back_files(r, kept["files"])
+                    else:
+                        with self.assertRaises(norns.RigError):
+                            section4.filter_sends(r)
+                        quiet.assert_called_once()
+                        self.assertEqual(r.read_json("verdicts.json", {})["4.4"]["verdict"], judge.NOT_YET)
+                        program.append('assert(params:get("v2_mute")==0 and S.voices[2].values.mute==0, "mute")\n'
+                                       'assert(math.abs(params:get("reverb_mix")-0.47)<0.0001, "reverb")')
+                        self.assertEqual(inode, slot.stat().st_ino)
+                    expected = b"new player sample" if stage in ("partial", "lost_ack", "release") else b"player sample"
+                    self.assertEqual(slot.read_bytes(), expected)
+                    self.assertFalse((root / norns.RIG_AUDIO / "kept-files.active").exists())
+                program.append('assert(S.voices[2].active and S.buffers[8].seconds==4, "voice or slot")\n'
+                               'assert(S.undo==original_undo and S.fx_last_mix.filter==0.88, "undo or FX memory")\n'
+                               'assert(silence_events==0, "player note was released")\n'
+                               'assert(norns.pmap.data.reverb_mix==mapping and mapping.value==19, "mapping")')
+                result = subprocess.run(["lua", "-"], input="\n".join(program), text=True, capture_output=True,
+                                        cwd=os.path.join(HERE, "../.."))
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_setup_reports_both_the_failed_command_and_its_failed_rollback(self):
+        from unittest.mock import Mock, patch
+        rig = Mock()
+        for recovery in (OSError("socket closed"), "no restore receipt"):
+            original = norns.RigError("acknowledgment lost")
+            rig.report.side_effect = original
+            rig.device.lua.side_effect = ["rig-kept 230", recovery]
+            with patch.object(norns, "keep_files", return_value=Mock()), \
+                 patch.object(norns, "discard_unused_files", side_effect=OSError("discard refused")) as discard, \
+                 self.assertRaises(norns.RigError) as caught:
+                section4.begin(rig)
+            discard.assert_called_once()
+            self.assertIs(caught.exception, original)
+            reason = "socket closed" if isinstance(recovery, OSError) else "restoration unconfirmed"
+            self.assertIn(reason, str(caught.exception.__cause__))
+            self.assertIn("discard refused", str(caught.exception.__cause__))
 
     def filter_sends_controls(self):
         return {"filters": {"lowpass": {"low": -40.0, "mid": -50.0, "high": -80.0},
@@ -13143,7 +13254,7 @@ class DeviceFiles(unittest.TestCase):
     def test_callers_do_not_begin_workloads_or_apply_cpu_limits_after_an_unconfirmed_backup(self):
         from unittest.mock import Mock, patch
         rig = Mock()
-        rig.device.lua.return_value = "rig-kept"
+        rig.device.lua.return_value = "rig-kept 230"
         rig.device.ssh.side_effect = norns.RigError("unconfirmed backup")
         rig.this_run.return_value = {"commit": "a" * 40}
         rig.status.return_value = {"tier": "high", "slot_seconds": 300}
@@ -13416,7 +13527,7 @@ VERDICTS_BY_VARIABLE = {
 }
 EVIDENCE_WRITERS_ALLOWED = {
     "kept_file.py": {"publish", "command", "restore_one"},  # remote originals and their transaction manifest
-    "norns.py": {"keep_files"},  # the host journal for an acknowledged file backup before its workload begins
+    "norns.py": {"keep_files", "file_workload_phase"},  # the host journal for a verified backup and its workload
     "rig.py": {"Rig.log", "Rig.write_json_atomic", "Rig.write_results", "Rig.publish", "new_evidence",
                "keep_earlier", "Rig.write_evidence"},
     "screens.py": {"write_png", "side_by_side", "lua_screen_output", "main"},
