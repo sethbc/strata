@@ -7449,6 +7449,53 @@ dofile("test/device/driver.lua")
         self.assertTrue(what.startswith(judge.UNDER_PROXY))
         self.assertFalse(judge.reverb_standard(dict(out,board="Raspberry Pi Compute Module 3"))[1].startswith(judge.UNDER_PROXY))
 
+    def test_toggle_clock_is_quiet_and_numeric_script_output_reaches_the_verdict(self):
+        import subprocess
+        from unittest.mock import Mock
+
+        device = norns.Device("offline.invalid")
+        device.repl = Mock(side_effect=lambda port, lang, text, wait, until: text)
+        wire = device.lua(section16.TOGGLES.replace("TOKEN", "trial"))
+        script = """
+arg[0] = "test/toggle_test.lua"
+package.path = "test/?.lua;" .. package.path
+local h = require("helpers")
+h.finish_startup(h.load_strata())
+local rig = dofile("test/device/driver.lua")
+local start = util.time()
+print = function(value) h.real_print(string.format("%.3f %s", util.time()-start, tostring(value))) end
+if chatter then
+  local stop = rig.stop_all
+  rig.stop_all = function() print(907); stop() end
+end
+-- Matron prints returned values before the new clock wakes from its first sleep.
+local compile = loadstring or load
+load = compile
+local wire = WIRE
+local chunk = compile("return "..wire..";") or assert(compile(wire))
+local result = chunk()
+if result ~= nil then print(result) end
+clock.run_for(2)
+h.remove_tree(h.data_root)
+"""
+        script = script.replace("WIRE", norns.repl.lua_string(wire.encode()))
+        observer = ["-0.1 rig16-watch trial", "2.1 rig16-engine-released trial"]
+        runners = [runner for runner in ("lua", "luajit") if shutil.which(runner)]
+        self.assertTrue(runners, "the toggle REPL regression needs Lua")
+        for runner in runners:
+            for chatter, expected in (("false", []), ("true", ["907"])):
+                with self.subTest(runner=runner, chatter=chatter):
+                    run = subprocess.run([runner, "-"], input="chatter="+chatter+"\n"+script,
+                                         cwd=os.path.join(HERE, "..", ".."), text=True, capture_output=True,
+                                         env=screens.lua_environment(), timeout=30, check=True)
+                    observed = section16.toggle_console(run.stdout.splitlines(), observer, "trial")
+                    self.assertTrue(observed["complete"], run.stdout)
+                    self.assertAlmostEqual(observed["end"]-observed["start"], 1.8, delta=.02)
+                    self.assertEqual([line for _, _, line in observed["unexpected"]], expected)
+                    case = self.transitions()
+                    case["toggles"]["console"] = observed
+                    self.assertEqual(judge.reverb_transitions(case)[0], judge.FAILED if expected else judge.NOT_YET)
+
     def test_marked_console_chatter_and_gaps_are_independent(self):
         token = "9421ace"
         lua = ["1 rig16-begin "+token,"1.01 <ok>","1.02 ","3 rig16-end "+token]
