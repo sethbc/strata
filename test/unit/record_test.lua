@@ -1042,6 +1042,98 @@ test("a kept dub of an empty slot binds its final length in either receipt order
   end
 end)
 
+test("folder fill protects confirmed replacements across their duration fallback (#1701)", function()
+  for _, terminal_first in ipairs({false, true}) do
+    for _, failed_first in ipairs({false, true}) do
+      local c = load_strata(); finish_startup(c)
+      local S, slot = local_value("S"), 1
+      local b = S.buffers[slot]
+      params:set("record_sync", 2); params:set("record_beats", 1); params:set("record_threshold", 2)
+      record_buffer(slot)
+      local number = b.records_sent
+      local function state(code) c.polls.fire("recordState", record_state_value(number, code, slot)) end
+      local function fail_write() c.polls.fire("takeWriteFailed", -number * S.constants.NUM_BUFFERS) end
+      state(1)
+      if failed_first then fail_write() end
+      if terminal_first then state(2) end
+      c.clock.run_for(S.lib.record.take_length().seconds + S.lib.buffers.BUFFER_SETTLE.fallback_seconds + 0.2)
+      if not terminal_first then
+        assert_true(S.lib.buffers.is_free(slot), "a timeout on its own cannot prove a kept recording")
+        state(2)
+      end
+      if not failed_first then fail_write() end
+      slot_report(c, slot, 0)
+      c.clock.run_for(2 * S.lib.buffers.BUFFER_SETTLE.fallback_seconds)
+      local dir = c.audio_dir .. "pending/"
+      util.make_dir(dir); assert(io.open(dir .. "one.wav", "wb")):close()
+      S.lib.files.note_chosen(dir .. "one.wav"); S.buffer_page.slot = slot
+      c.clear_engine_calls(); S.lib.files.fill_empty(); c.clock.run_for(0.1)
+      assert_equal(c.calls_named("loadBuffer")[1].args[1], 1, "automatic fill skips the only RAM copy")
+      assert_equal(S.lib.record.clock_role(slot), nil, "durable ownership requires no retry clock")
+      slot_report(c, slot, 0.5)
+      assert_equal(b.take_number, number); assert_equal(b.path, nil)
+      assert_true(b.loaded and b.take_unsaved and S.lib.samples.is_bound(slot))
+      assert_equal(b.seconds, 0.5)
+    end
+  end
+end)
+
+test("a rejected explicit load restores a replacement already confirmed by the engine (#1701)", function()
+  for _, after_fallback in ipairs({false, true}) do
+    local c = load_strata(); finish_startup(c)
+    local S, slot = local_value("S"), 1
+    params:set("record_sync", 2); params:set("record_threshold", 2)
+    record_buffer(slot)
+    local b, number = S.buffers[slot], S.buffers[slot].records_sent
+    c.polls.fire("recordState", record_state_value(number, 1, slot))
+    c.polls.fire("recordState", record_state_value(number, 2, slot))
+    c.polls.fire("takeWriteFailed", -number * S.constants.NUM_BUFFERS)
+    if after_fallback then c.clock.run_for(S.lib.buffers.BUFFER_SETTLE.fallback_seconds + 0.1) end
+    load_buffer(slot, "/tmp/rejected.wav")
+    c.polls.fire("bufferLoadFailed", b.loads_sent * 2 * S.constants.NUM_BUFFERS)
+    assert_equal(S.lib.buffers.status(slot), "unsettled")
+    slot_report(c, slot, 0.5)
+    assert_true(b.loaded and b.take_unsaved and S.lib.samples.is_bound(slot))
+    assert_equal(b.take_number, number); assert_equal(b.path, nil)
+  end
+end)
+
+test("a waiting kept replacement yields only to its owner or an explicit successor (#1701)", function()
+  for _, action in ipairs({"clear", "load", "record", "cancel", "formerly canceled"}) do
+    local c = load_strata(); finish_startup(c)
+    local S, slot = local_value("S"), 1
+    local b = S.buffers[slot]
+    params:set("record_sync", 2); params:set("record_threshold", 2)
+    record_buffer(slot)
+    local number = b.records_sent
+    local function state(code) c.polls.fire("recordState", record_state_value(number, code, slot)) end
+    if action == "formerly canceled" then
+      state(0); record_buffer(slot); state(3); slot_report(c, slot, 0)
+      state(2)
+      assert_true(S.lib.buffers.is_free(slot), "late kept receipt cannot revive an actual cancellation")
+    else
+      state(1); state(2)
+      c.clock.run_for(S.lib.buffers.BUFFER_SETTLE.fallback_seconds + 0.1)
+      assert_equal(S.lib.buffers.status(slot), "unsettled")
+      if action == "clear" then clear_buffer(slot)
+      elseif action == "load" then load_buffer(slot, "/tmp/explicit.wav")
+      elseif action == "record" then record_buffer(slot)
+      else state(3) end
+      state(1); state(2)
+      if action == "clear" then assert_true(S.lib.buffers.is_free(slot))
+      elseif action == "load" then
+        slot_report(c, slot, 0); slot_report(c, slot, 1)
+        assert_equal(b.path, "/tmp/explicit.wav")
+      elseif action == "record" then assert_equal(S.lib.record.state(slot).number, number + 1)
+      else
+        assert_equal(S.lib.buffers.status(slot), "unsettled")
+        slot_report(c, slot, 0.5); assert_equal(b.path, scratch_take_path(slot))
+        assert_true(b.loaded and S.lib.samples.is_bound(slot))
+      end
+    end
+  end
+end)
+
 test("an ended dub after its duration timeout protects its audio until the final length (#1695)", function()
   for _, length_first in ipairs({false, true}) do
     local c = load_strata(); finish_startup(c)

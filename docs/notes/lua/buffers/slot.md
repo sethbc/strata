@@ -56,7 +56,7 @@ The engine's rows of a recording (`docs/notes/engine/record.md`, The state table
 | `empty, adoptable` | `clear_buffer` | `empty` | `clearBuffer`; the tracked loads forgotten; unbound |
 | `empty, adoptable` | `record_buffer` | `recording` | a replace take, sent at once: unbound, its timer runs, the tracked loads forgotten |
 | `empty, adoptable` | `recordState recording` | `recording` | a late start, followed (#1395) |
-| `empty, adoptable` | `recordState ended` | `empty, adoptable` | ignored: the take has settled |
+| `empty, adoptable` | `recordState ended` | `unsettled` | kept replacement reserved until its length arrives |
 | `empty, adoptable` | `recordState canceled` | `empty, adoptable` | ignored: the take has settled (a K3 before its arming reply, settled by a 0 s report or its fallback before the cancel arrived) |
 | `empty, adoptable` | `bufferState audio` | `loaded` | the late take is adopted: `take <n>`, bound |
 | `empty, adoptable` | `bufferState 0 s` | `empty, adoptable` | nothing |
@@ -304,15 +304,15 @@ The engine's rows of a recording (`docs/notes/engine/record.md`, The state table
 | `finishing, recorded` | `load_buffer` | `loading` | the take and its fallback end; `loadBuffer` |
 | `finishing, recorded` | `clear_buffer` | `empty` | `clearBuffer`: the take ends (engine row 13); unbound |
 | `finishing, recorded` | `record_buffer` | `finishing, recorded` | ignored while it waits for the engine |
-| `finishing, recorded` | `recordState recording` | `recording` | a late start: it records again (#1395) |
+| `finishing, recorded` | `recordState recording` | `recording` | late start resumes recording (#1395); ignored after ENDED |
 | `finishing, recorded` | `recordState ended` | `finishing, recorded` | with no length known yet, nothing settles |
 | `finishing, recorded` | `recordState canceled` | `empty, kept state awaited` | the stop found it not yet started (engine rows 6, 7): empty, keeping what it replaced |
 | `finishing, recorded` | `bufferState audio` | `loaded` | the take's length: settled, `take <n>` on the scratch path, bound |
-| `finishing, recorded` | `bufferState 0 s` | `finishing, recorded` | inside `confirm_seconds`: nothing (a later 0 s settles it empty, adoptable) |
+| `finishing, recorded` | `bufferState 0 s` | `finishing, recorded` | inside `confirm_seconds`: unchanged. Later zero: adoptable, or unsettled after ENDED |
 | `finishing, recorded` | `another load's number` | `finishing, recorded` | ignored (#578) |
 | `finishing, recorded` | `bufferLoadFailed untracked` | `finishing, recorded` | ignored: untracked |
 | `finishing, recorded` | `takeWriteFailed` | `finishing, recorded` | `take_unsaved`: it settles with no path |
-| `finishing, recorded` | `the fallback` | `empty, adoptable` | settled from the last known length, 0 s: empty, adoptable |
+| `finishing, recorded` | `the fallback` | `empty, adoptable` | zero: adoptable, or unsettled after a confirmed ENDED |
 | `finishing, stopped armed` | `load_buffer` | `loading, zero awaited` | the take and its fallback end; `previous` is `{after_cancel, kept}`; it waits for its 0 s |
 | `finishing, stopped armed` | `clear_buffer` | `empty` | `clearBuffer`: the take ends (engine row 13); unbound |
 | `finishing, stopped armed` | `record_buffer` | `finishing, stopped armed` | ignored while it waits for the engine |
