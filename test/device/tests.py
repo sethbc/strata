@@ -12311,7 +12311,7 @@ class VoicePresetRoundTrip(unittest.TestCase):
         observations = {"slot": 4, "preset": name, "voice": 1, "empty": "04 --",
                         "entry": "preset 04 name", "typed": name, "saved": name,
                         "listed": "04 " + name, "fresh": True, "restored": True,
-                        "stored_sound": sound(440), "before": snap(220, ""), "loaded": snap(440, name),
+                        "stored_sound": sound(440), "before": snap(220, ""), "pre_load": snap(220, ""), "loaded": snap(440, name),
                         "undone": snap(220, ""), "load_at": 51, "undo_at": 53}
         observations["audio"] = {phase: {"hz": hz, "db": -25, "seconds": 1.0}
                                  for phase, hz in (("before", 220), ("loaded", 440), ("undone", 220))}
@@ -12334,6 +12334,57 @@ class VoicePresetRoundTrip(unittest.TestCase):
         out["undone"]["sound"]["values"]["pan"] = -0.5
         self.assertEqual(section13.judge_roundtrip(out)[0], judge.FAILED)
         self.assertNotEqual(section13.judge_roundtrip(dict(self.fixture(), undo_at=56.001))[0], judge.PASSED)
+
+    def test_drifting_voice_undo_uses_the_complete_sound_at_the_load_key(self):
+        import section13
+        out = self.fixture()
+        out["before"]["sound"]["values"]["grain_pitch"] = 0.99963
+        for sound in (out["stored_sound"], out["loaded"]["sound"]):
+            sound["values"]["grain_pitch"] = 1
+        for phase in ("pre_load", "undone"):
+            out[phase]["sound"]["values"]["grain_pitch"] = 0.99510
+        self.assertEqual(section13.judge_roundtrip(out)[0], judge.PASSED)
+        out["undone"]["sound"]["values"]["grain_pitch"] = 0.99963
+        self.assertEqual(section13.judge_roundtrip(out)[0], judge.FAILED)
+        out["undone"]["sound"]["values"]["grain_pitch"] = 0.99510
+        out["pre_load"]["name"] = "prior"
+        self.assertEqual(section13.judge_roundtrip(out)[0], judge.FAILED)
+        out["pre_load"] = None
+        self.assertEqual(section13.judge_roundtrip(out)[0], judge.NOT_YET)
+        del out["pre_load"]
+        self.assertEqual(section13.judge_roundtrip(out)[0], judge.FAILED, "the old measured mismatch survives")
+        out["before"] = out["undone"]
+        self.assertEqual(section13.judge_roundtrip(out)[0], judge.NOT_YET, "old evidence lacks a K3 reference")
+
+    def test_incomplete_or_wrong_voice_at_the_key_cannot_certify_undo(self):
+        import section13
+        out = self.fixture()
+        del out["pre_load"]["sound"]["values"]["pan"]
+        del out["undone"]["sound"]["values"]["pan"]
+        self.assertEqual(section13.judge_roundtrip(out)[0], judge.NOT_YET)
+        for key, wrong in (("voice", 2), ("active", False), ("source", 2)):
+            out = self.fixture()
+            out["pre_load"][key] = wrong
+            self.assertEqual(section13.judge_roundtrip(out)[0], judge.FAILED)
+
+    def test_undo_reports_observed_mismatches_and_missing_fields_independently(self):
+        import section13
+        for missing in ("voice", "active", "source", "name", "pan"):
+            out = self.fixture()
+            if missing == "pan":
+                del out["pre_load"]["sound"]["values"]["pan"]
+            else:
+                del out["pre_load"][missing]
+            with self.subTest(missing=missing):
+                self.assertEqual(section13.judge_roundtrip(out)[0], judge.NOT_YET)
+        out = self.fixture()
+        for phase in ("before", "pre_load", "undone"):
+            del out[phase]["sound"]["values"]["pan"]
+        self.assertEqual(section13.judge_roundtrip(out)[0], judge.NOT_YET)
+        out = self.fixture()
+        del out["pre_load"]["name"]
+        out["undone"]["sound"]["values"]["pan"] = -0.5
+        self.assertEqual(section13.judge_roundtrip(out)[0], judge.FAILED)
 
     def test_restart_refuses_unrecoverable_audio_and_inflight_buffers(self):
         import section13
