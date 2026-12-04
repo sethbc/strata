@@ -46,6 +46,7 @@ import section7  # noqa: E402
 import section8  # noqa: E402
 import sections  # noqa: E402
 import startup  # noqa: E402
+from test_reverb_raw import ReverbRaw  # noqa: E402
 from test_toggle_frames import ToggleFrames  # noqa: E402
 from test_gate_interop import GateInterop  # noqa: E402
 from test_legacy_recurrences import LegacyRecurrences  # noqa: E402
@@ -10191,7 +10192,7 @@ h.remove_tree(h.data_root)
         clock, rig = Clock(), Mock()
         starts = {}
         broken = None
-        def record(seconds, name):
+        def record(seconds, name, **kwargs):
             if name == broken:
                 raise OSError("missing recording " + name)
             starts[name] = clock.now
@@ -10313,8 +10314,10 @@ h.remove_tree(h.data_root)
         from unittest.mock import Mock, patch
         import rig as rig_module
 
-        for keep, interrupt, gap in (("", False, False), ("1", False, False), ("", True, False), ("", False, True)):
-            with tempfile.TemporaryDirectory() as tmp, self.subTest(keep=keep, interrupt=interrupt, gap=gap):
+        for keep, interrupt, fault in (("", False, ""), ("1", False, ""), ("", True, ""),
+                                       ("", False, "gap"), ("", False, "short"), ("", False, "exit"),
+                                       ("", False, "foreign")):
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(keep=keep, interrupt=interrupt, fault=fault):
                 root = Path(tmp)
                 rig = rig_module.Rig("offline.invalid", tmp, results_path=str(root / "RESULTS.md"))
                 remote = root / "remote.wav"
@@ -10327,17 +10330,17 @@ h.remove_tree(h.data_root)
                     capture["frame_clock"] = {"record":{"id":capture["id"], "nodes":nodes, "period":64,
                                                         "rate":2000, "xruns":0, "observations":{}}}
                     yield "timing:frames"
-                def start(seconds, name, ports):
-                    frames = seconds * 2000
+                def start(seconds, name, ports, **kwargs):
+                    frames = (2 if fault == "short" and name == "rt-normal" else seconds) * 2000
                     marker = [0.] * frames
                     for i in range(0, frames - 20, 64):
-                        if gap and name == "rt-normal" and i == 640:
+                        if fault == "gap" and name == "rt-normal" and i == 640:
                             continue
                         marker[i:i+21] = [-.75] + [.125 + b/512 for b in bytes.fromhex(current["id"]) + i.to_bytes(4,"big")]
                     wm.write_wav(str(remote), 2000, [[.1]*frames, [-.1]*frames, marker])
                     originals[name] = remote.read_bytes()
                     process = Mock()
-                    process.wait.return_value = 0
+                    process.wait.return_value = 9 if fault == "exit" and name == "rt-normal" else 0
                     return dict(seconds=seconds, name=name, remote=str(remote), process=process, started=0)
                 rig.record_start = start
                 rig.device.fetch = shutil.copyfile
@@ -10352,6 +10355,10 @@ h.remove_tree(h.data_root)
                         if interrupt:
                             raise KeyboardInterrupt()
                     save(section, name, data)
+                    if fault == "foreign" and name == "reverb-transitions":
+                        ref = root / "16/rt-normal.wav"
+                        ref.rename(root / "original.wav")
+                        ref.write_bytes(b"unrelated recording")
                 rig.save_json = publish
                 def measure(device, folder, out, completed):
                     out["toggles"] = {}
@@ -10369,7 +10376,9 @@ h.remove_tree(h.data_root)
                         self.assertEqual(section16.reverb_transitions(rig), 0)
                 for wav, original in originals.items():
                     path = root / "16" / (wav + ".wav")
-                    if keep or interrupt or (gap and wav == "rt-normal"):
+                    if fault == "foreign" and wav == "rt-normal":
+                        self.assertEqual(path.read_bytes(), b"unrelated recording")
+                    elif keep or interrupt or (fault and wav == "rt-normal"):
                         self.assertEqual(path.read_bytes(), original)
                     else:
                         self.assertFalse(path.exists())
