@@ -1,6 +1,15 @@
 -- The phase 3 Matron driver through norns' MIDI dispatch and Strata's real entry points.
 return function(h)
 local test, eq, ok = h.test, h.assert_equal, h.assert_true
+local token, digest = string.rep("a",32), string.rep("1",64)
+local function load_driver(load_token, load_digest)
+  local file = assert(io.open(h.repo_root .. "/test/device/midi_proof.lua"))
+  local code = file:read("*a")
+  file:close()
+  local prefix = string.format("local proof_load={token=%q,sha256=%q}\n",load_token,load_digest)
+  return assert((loadstring or load)(prefix .. code))()
+end
+
 local function prepared()
   local c = h.load_strata({paced_engine = true})
   h.finish_startup(c)
@@ -11,7 +20,7 @@ local function prepared()
   midi.vports[16].name = "none"
   midi.update_devices()
   rig.state().lib.io_ports.reconcile()
-  local m = assert(loadfile(h.repo_root .. "/test/device/midi_proof.lua"))()
+  local m = load_driver(token,digest)
   local original = m.snapshot()
   eq(m.check(original), true)
   return c, m, original, d
@@ -89,16 +98,17 @@ test("device virtual MIDI: pre-existing per-controller pressure and negotiated r
   eq(pcall(m.setup, before, "in_on","test",71,93), false)
 end)
 
-test("device virtual MIDI: an interrupted bind can be restored with the persisted original and reloaded driver", function()
+test("device virtual MIDI: an interrupted bind retains the original driver and its journal identity", function()
   local _,m,before = prepared()
   local update = midi.update_devices
   midi.update_devices = function() error("interrupted between the name assignment and update_devices") end
   eq(pcall(m.setup,before,"in_on","test",71,93),false)
   eq(midi.vports[before.slots[1]].name,"virtual")
   midi.update_devices = update
-  local reloaded = assert(loadfile(h.repo_root .. "/test/device/midi_proof.lua"))()
-  eq(reloaded,m)
-  ok(m.restore(before))
+  eq(pcall(load_driver,string.rep("b",32),digest),false)
+  eq(rig_midi,m)
+  eq(rig_midi.identity().token,before.driver.token)
+  ok(rig_midi.restore(before))
   eq(midi.vports[before.slots[1]].name,"none")
 end)
 
@@ -208,5 +218,84 @@ test("device virtual MIDI: raw handlers and system clock bypasses refuse without
   params:set("clock_source",2)
   ok(m.check(m.snapshot())~=true)
   eq(midi.vports[original.slots[1]].name,"none")
+end)
+test("device virtual MIDI: a fresh load replaces an idle driver and acknowledges its own token and source", function()
+  local _,first,before=prepared()
+  local nonce,sha=string.rep("b",32),string.rep("2",64)
+  local printed={}
+  local saved=print
+  print=function(line) printed[#printed+1]=line end
+  local loaded,second=pcall(load_driver,nonce,sha)
+  print=saved
+  ok(loaded)
+  ok(second~=first)
+  eq(printed[#printed],"rig-midi-loaded "..nonce.." "..sha)
+  eq(second.identity().token,nonce)
+  eq(second.snapshot().driver.sha256,sha)
+  eq(second.snapshot().gate.wrapped,true)
+  ok(second.check(before)~=true)
+  eq(pcall(second.restore,before),false)
+  eq(pcall(first.setup,before,"in_on","old",60,96),false)
+end)
+
+test("device virtual MIDI: only Strata may own the selected disconnected input before a trial", function()
+  local _,m,before=prepared()
+  local selected=before.params.midi_device
+  local ports=rig.state().lib.io_ports
+  local v=midi.vports[selected]
+  local dispatcher=v.event
+  local foreign=function() end
+  v.event=foreign
+  ok(m.check(m.snapshot())~=true)
+  eq(v.event,foreign)
+  v.event=dispatcher
+  ports.listen(selected,"second",foreign)
+  ok(m.check(m.snapshot())~=true)
+  ports.unlisten(selected,"second")
+  ports.listen(selected,"midi_in",foreign)
+  ok(m.check(m.snapshot())~=true)
+  ports.listen(selected,"midi_in",midi_event)
+  eq(m.check(m.snapshot()),true)
+  eq(before.ports[selected].listeners[1].name,"midi_in")
+  eq(before.ports[selected].listeners[1].callback,tostring(midi_event))
+end)
+
+test("device virtual MIDI: restore checks identity and order on both touched input ports before writing", function()
+  local _,m,before=prepared()
+  local selected,temporary=before.params.midi_device,before.slots[1]
+  local ports=rig.state().lib.io_ports
+  local v=midi.vports[selected]
+  local dispatcher=v.event
+  local foreign=function() end
+  m.setup(before,"in_on","restore",60,96)
+  v.event=foreign
+  eq(pcall(m.restore,before),false)
+  eq(v.event,foreign); eq(params:get("midi_device"),temporary)
+  v.event=nil
+  ports.listen(selected,"another",foreign)
+  eq(pcall(m.restore,before),false)
+  eq(params:get("midi_device"),temporary)
+  ports.unlisten(selected,"another")
+  ports.listen(temporary,"midi_in",foreign)
+  eq(pcall(m.restore,before),false)
+  ports.listen(temporary,"midi_in",midi_event)
+  local function registered()
+    for i=1,128 do
+      local key,state=debug.getupvalue(ports.listen,i)
+      if key=="state" then return state.listeners[temporary].fns["rig proof4"] end
+    end
+  end
+  local observer=registered()
+  ports.listen(temporary,"rig proof4",foreign)
+  eq(pcall(m.stop),false)
+  eq(registered(),foreign)
+  ports.listen(temporary,"rig proof4",observer)
+  ports.unlisten(temporary,"midi_in")
+  ports.listen(temporary,"midi_in",midi_event)
+  eq(pcall(m.restore,before),false)
+  ports.unlisten(temporary,"rig proof4")
+  ports.listen(temporary,"rig proof4",observer)
+  ok(m.restore(before))
+  eq(v.event,dispatcher)
 end)
 end

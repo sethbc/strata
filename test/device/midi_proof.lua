@@ -2,13 +2,31 @@
 -- is assigned, to one disposable vport at a time. The host owns the ALSA
 -- subscriptions, device lock, durable snapshot and the independent SC probe.
 local S = assert(rig.state(), "Strata is not loaded")
--- Re-sending the file during host recovery must keep the active trial.
-if rig_midi and rig_midi.script == S then return rig_midi end
+-- The host prepends the transaction token and the digest of this exact
+-- source. Recovery uses the surviving driver, never a newly loaded copy.
+assert(type(proof_load) == "table" and type(proof_load.token) == "string" and #proof_load.token == 32
+  and proof_load.token:match("^%x+$") and type(proof_load.sha256) == "string" and #proof_load.sha256 == 64
+  and proof_load.sha256:match("^%x+$"), "missing MIDI driver load identity")
+if rig_midi and rig_midi.script == S and rig_midi.in_trial then
+  assert(not rig_midi.in_trial(), "active MIDI trial requires the original driver")
+end
+local token, digest = proof_load.token, proof_load.sha256
 local M = {script = S}
 local midi_core = package.loaded["core/midi"] or midi
 local ports = S.lib.io_ports
 local listener = "rig proof4"
 local trial
+local function current()
+  assert(rig_midi == M and rig.state() == S, "script or MIDI driver instance changed")
+end
+
+function M.identity()
+  current()
+  return {token=token, sha256=digest}
+end
+
+function M.in_trial() return trial ~= nil end
+
 local function proc_line(path)
   local f = assert(io.open(path, "r"))
   local line = assert(f:read("*l"))
@@ -83,6 +101,19 @@ local function field(fn, wanted)
   error("MIDI driver source mismatch: missing " .. wanted)
 end
 
+local port_state = field(ports.listen, "state")
+
+-- Compare both layers of norns dispatch. A named listener can be replaced
+-- without altering its name, position or the vport's dispatcher.
+local function owns_listeners(port, input, observer)
+  local set = port_state.listeners[port]
+  local event = midi_core.vports[port].event
+  if not input then return set == nil and event == nil end
+  return set and event == port_state.dispatchers[port] and event ~= nil and set.names[1] == "midi_in"
+    and set.fns.midi_in == midi_event and #set.names == (observer and 2 or 1)
+    and (not observer or (set.names[2] == listener and set.fns[listener] == observer))
+end
+
 local function controller_at_rest()
   local mpe = S.lib.mpe
   local kept = field(mpe.reset_ranges, "state")
@@ -125,8 +156,8 @@ local function budget_value(value)
 end
 
 function M.snapshot()
-  assert(rig.state() == S, "script instance changed")
-  local snap = {instance=instance, slots={}, ports={}, params={}, voices={}, bend={}, problems={}}
+  current()
+  local snap = {instance=instance, driver=M.identity(), slots={}, ports={}, params={}, voices={}, bend={}, problems={}}
   local function problem(msg) snap.problems[#snap.problems+1] = msg end
   for _, id in ipairs(param_ids) do snap.params[id] = params:get(id) end
   local dev = virtual()
@@ -159,16 +190,26 @@ function M.snapshot()
     local v = midi_core.vports[p]
     local port = {name=v.name, device=v.device and v.device.name or "", id=v.device and v.device.id or -1,
       clock=params:get("clock_midi_out_" .. p), owner=ports.owner(p) or "", handled=ports.device_handled(p),
-      listener=v.event and tostring(v.event) or ""}
+      listener=v.event and tostring(v.event) or "", listeners={}}
+    local set = port_state.listeners[p]
+    if set then
+      for i, name in ipairs(set.names) do
+        port.listeners[i] = {name=name, callback=tostring(set.fns[name])}
+      end
+    end
     snap.ports[p] = port
     if port.clock ~= 0 then problem("MIDI clock output enabled on port " .. p) end
     if #snap.slots < 2 and not v.device and v.name == "none" and not v.event and port.owner == ""
-        and not disallowed[p] and port.clock == 0 and p ~= snap.params.midi_device then
+        and owns_listeners(p, false) and not disallowed[p] and port.clock == 0 and p ~= snap.params.midi_device then
       snap.slots[#snap.slots+1] = p
     end
   end
   if #snap.slots ~= 2 then problem("two unassigned, unclaimed vports required") end
-  if midi_core.vports[snap.params.midi_device].device then problem("selected MIDI input is in use") end
+  local selected = snap.params.midi_device
+  if midi_core.vports[selected].device or ports.owner(selected) or S.midi_device ~= midi_core.vports[selected]
+      or field(attach_midi, "listening_port") ~= selected or not owns_listeners(selected, true) then
+    problem("selected MIDI input must be disconnected with only the Strata input listener")
+  end
   if snap.params.clock_crow_out ~= 1 then problem("crow clock output enabled") end
   if snap.params.clock_source ~= 1 then problem("internal clock required") end
   if S.pattern_playing or S.scene_transition_active or S.morph_clock then problem("sequencer or transition active") end
@@ -194,18 +235,22 @@ function M.snapshot()
     if params:get("cc_out"..k.."_source") ~= 1 then problem("MIDI CC output configured") end
   end
   local gate = S.lib.engine_gate
-  local settings = gate.settings
-  snap.gate = {burst=budget_value(settings.commands_per_window), refill=budget_value(settings.refill_per_window),
-    checks=settings.checks}
+  local budget = gate.settings
+  snap.gate = {burst=budget_value(budget.commands_per_window), refill=budget_value(budget.refill_per_window),
+    checks=budget.checks, wrapped=live_gate(gate)}
   if snap.gate.burst ~= 100 or snap.gate.refill ~= 40 or snap.gate.checks ~= true then
     problem("engine gate requires burst 100, refill 40 and checks enabled")
   end
-  if not live_gate(gate) then problem("engine command table is not fully wrapped") end
+  if not snap.gate.wrapped then problem("engine command table is not fully wrapped") end
   return snap
 end
 
 function M.check(snapshot)
   if type(snapshot) ~= "table" or snapshot.instance ~= instance then return "script instance mismatch" end
+  current()
+  if type(snapshot.driver) ~= "table" or snapshot.driver.token ~= token or snapshot.driver.sha256 ~= digest then
+    return "MIDI driver load identity mismatch"
+  end
   if snapshot.problems[1] then return snapshot.problems[1] end
   if S.lib.engine_gate.waiting() ~= 0 then return "engine commands are queued" end
   return true
@@ -278,6 +323,8 @@ function M.setup(original, case, nonce, note, velocity)
   local t = {original=encode(original), case=case, nonce=nonce, port=port, note=note, velocity=velocity,
     received=seven(0), last_wheel=seven(-1), sequence_errors=0, input={}, steps=0, queue_peak=0, cues=0, fired=false, overflow=false}
   t.endpoint = virtual()
+  t.original_input = original.params.midi_device
+  t.input_callback = midi_event
   trial = t  -- the journal and this ownership record precede every change
   midi_core.vports[port].name = "virtual"
   midi_core.update_devices()
@@ -290,7 +337,8 @@ function M.setup(original, case, nonce, note, velocity)
     -- The observer is registered after midi_in to read the key state left
     -- by this exact message. Matron delivers a device handler before both;
     -- a device with one was rejected in the preflight.
-    ports.listen(port, listener, function(bytes) observe(t, bytes) end)
+    t.observer = function(bytes) observe(t, bytes) end
+    ports.listen(port, listener, t.observer)
     if case:sub(1,1) == "w" then
       for v=1,7 do toggle_voice(v) end
     end
@@ -329,13 +377,24 @@ function M.evidence()
     received=t.received, last_wheel=t.last_wheel, sequence_errors=t.sequence_errors, bend=bend, input=t.input, fired=t.fired, overflow=t.overflow}
 end
 
+local function check_input_owners(t)
+  local selected = params:get("midi_device")
+  local at_home = selected == t.original_input
+  assert(at_home or (selected == t.port and t.case:sub(1,3) ~= "out"), "MIDI input route changed")
+  assert(S.midi_device == midi_core.vports[selected] and field(attach_midi, "listening_port") == selected
+    and midi_event == t.input_callback, "Strata input callback or port changed")
+  assert(owns_listeners(t.original_input, at_home), "original port raw handler or listeners changed")
+  assert(owns_listeners(t.port, not at_home, t.observer), "test port raw handler or listeners changed")
+end
+
 function M.stop()
-  assert(rig.state() == S, "script instance changed")
+  current()
   local t = trial
   if t then
+    check_input_owners(t)
     S.lib.clocks.stop(t.clock)
     t.clock = nil
-    ports.unlisten(t.port,listener)
+    if t.observer then ports.unlisten(t.port,listener); t.observer = nil end
   end
   return true
 end
@@ -351,12 +410,6 @@ function M.restore(original)
   assert(t.original == encode(original), "journal disagrees with active trial")
   local dev = virtual()
   assert(dev == t.endpoint and dev.id == original.virtual_id and not dev.event, "virtual device changed")
-  local port_state = field(ports.listen, "state")
-  local event = midi_core.vports[t.port].event
-  assert(event == nil or event == port_state.dispatchers[t.port], "test port raw handler changed")
-  for _, name in ipairs(port_state.listeners[t.port] and port_state.listeners[t.port].names or {}) do
-    assert(name == listener or (name == "midi_in" and t.case:sub(1,3) ~= "out"), "test port listener changed")
-  end
   for p, port in ipairs(now.ports) do
     local prev = original.ports[p]
     if p == t.port then
@@ -405,4 +458,5 @@ function M.restore(original)
 end
 
 rig_midi = M
+print("rig-midi-loaded " .. token .. " " .. digest)
 return M
