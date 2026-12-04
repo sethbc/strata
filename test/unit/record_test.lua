@@ -1292,6 +1292,46 @@ test("a revived replace takes ownership of its rate, length and scratch outcome 
   end
 end)
 
+test("an armed receipt revives its lost take until stop, crossing or supersession (#1569)", function()
+  for _, mode in ipairs({"stop", "cross", "clear", "load", "new"}) do
+    local c, S = take_in_the_gap()
+    params:set("record_threshold", 3)
+    params:set("record_feedback", 50)
+    record_buffer(2)
+    local b, number = S.buffers[2], S.buffers[2].records_sent
+    c.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+    answer_buffers_differ(c, S)
+    assert_equal(S.lib.record.state(2), nil, "the gate has retired the take")
+    if mode == "clear" then clear_buffer(2) end
+    if mode == "load" then load_buffer(2, "/tmp/next.wav") end
+    if mode == "new" then record_buffer(2) end
+    c.polls.fire("recordState", record_state_value(number, 0, 2))
+    if mode == "stop" or mode == "cross" then
+      assert_equal(S.lib.buffers.status(2), "armed")
+      assert_equal(S.lib.record.clock_role(2), nil, "no duration timer before the threshold")
+      assert_equal(b.path, "/tmp/a.wav", "the existing audio still plays")
+      if mode == "stop" then
+        c.clear_engine_calls(); record_buffer(2); c.clock.run_for(0.1)
+        assert_equal(#c.calls_named("stopRecord"), 1)
+        assert_equal(#c.calls_named("recordBufferRequest"), 0)
+        c.polls.fire("recordState", record_state_value(number, 3, 2))
+        assert_equal(S.lib.record.state(2), nil)
+        assert_equal(b.path, "/tmp/a.wav")
+      else
+        c.polls.fire("recordState", record_state_value(number, 1, 2))
+        assert_equal(S.lib.buffers.status(2), "dub")
+        assert_equal(S.lib.record.clock_role(2), "take")
+        c.polls.fire("recordState", record_state_value(number, 2, 2))
+        assert_equal(b.path, scratch_take_path(2))
+      end
+    elseif mode == "new" then
+      assert_equal(S.lib.record.state(2).number, number + 1)
+    else
+      assert_equal(S.lib.record.state(2), nil, "the superseded arm is stale")
+    end
+  end
+end)
+
 test("a take whose recordBuffer was lost settles as lost and stays so (#1414)", function()
   local context, S = take_in_the_gap()
   local buffers = S.buffers

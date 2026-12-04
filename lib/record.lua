@@ -301,33 +301,10 @@ return function(S)
     end)
   end
 
-  -- A "recording" report of a take that has settled (#1382, #1395): since
-  -- #1369 the engine starts a take only once a sync after the slot's
-  -- zeroing answers, with no overall limit, so on a server far behind a
-  -- take with no delay can start after Lua has settled the slot: a
-  -- replace take by its fallback (its length and
-  -- BUFFER_SETTLE.fallback_seconds from the send) or by a 0 s report once
-  -- its length has run out, a dub by its fallback. It is followed while
-  -- the slot holds what that take left (take_number), whatever length it
-  -- settled from (a stale report's included): a load or a clear since
-  -- clears take_number, and the engine reports a take's own length only
-  -- at its end, after its "recording" report, so none follows that.
-  -- The engine records real audio, so Lua follows it rather than refusing
-  -- it: the take is the slot's again, recording (a replace take's slot
-  -- empty, as the engine's is; a dub's with no path until its "ended"),
-  -- and the report's own branch then starts its timer, or, for a take K3
-  -- had stopped, its fallback (finishing). Returns the take, or nil when
-  -- the report is not of the slot's settled take
-  local function follow_late_start(slot, number)
-    local take = settled_takes[slot]
+  -- The engine now records into this slot. Replace the metadata that a
+  -- fallback or a lost-command verdict restored before the real crossing.
+  local function adopt_recording_audio(slot, take)
     local buffer = S.buffers[slot]
-    -- (a take settled as lost left no take_number: only a load, a clear
-    -- or a new recording, each of which forgets it, ends its following)
-    if not take or take.number ~= number or number ~= buffer.records_sent or buffer.recording
-      or (buffer.take_number ~= number and not take.lost) then return nil end
-    settled_takes[slot] = nil
-    takes[slot] = take
-    buffer.recording = true
     if take.lost then
       -- what the verdict put back, or would put back at the next report,
       -- is no longer the slot's: the engine records into it
@@ -348,6 +325,38 @@ return function(S)
     else
       buffer.loaded, buffer.path = buffer.seconds > 0, nil
     end
+  end
+
+  -- A "recording" report of a take that has settled (#1382, #1395): since
+  -- #1369 the engine starts a take only once a sync after the slot's
+  -- zeroing answers, with no overall limit, so on a server far behind a
+  -- take with no delay can start after Lua has settled the slot: a
+  -- replace take by its fallback (its length and
+  -- BUFFER_SETTLE.fallback_seconds from the send) or by a 0 s report once
+  -- its length has run out, a dub by its fallback. It is followed while
+  -- the slot holds what that take left (take_number), whatever length it
+  -- settled from (a stale report's included): a load or a clear since
+  -- clears take_number, and the engine reports a take's own length only
+  -- at its end, after its "recording" report, so none follows that.
+  -- The engine records real audio, so Lua follows it rather than refusing
+  -- it: the take is the slot's again, recording (a replace take's slot
+  -- empty, as the engine's is; a dub's with no path until its "ended"),
+  -- and the report's own branch then starts its timer, or, for a take K3
+  -- had stopped, its fallback (finishing). Returns the take, or nil when
+  -- the report is not of the slot's settled take
+  local function follow_late_start(slot, number, armed)
+    local take = settled_takes[slot]
+    local buffer = S.buffers[slot]
+    -- (a take settled as lost left no take_number: only a load, a clear
+    -- or a new recording, each of which forgets it, ends its following)
+    if not take or take.number ~= number or number ~= buffer.records_sent or buffer.recording
+      or (buffer.take_number ~= number and not take.lost) then return nil end
+    if armed and (not take.lost or take.phase ~= "armed" or take.stopped) then return nil end
+    settled_takes[slot] = nil
+    takes[slot] = take
+    buffer.recording = true
+    -- Arming alone does not change what was playing or start a timer.
+    if not armed then adopt_recording_audio(slot, take) end
     return take
   end
 
@@ -549,7 +558,9 @@ return function(S)
     local state_code = rest % 4
     local number = math.floor(rest / 4)
     local buffer = S.buffers[slot]
-    if buffer and state_code == STATE_RECORDING and not takes[slot] then follow_late_start(slot, number) end
+    if buffer and not takes[slot] and (state_code == STATE_RECORDING or state_code == STATE_ARMED) then
+      follow_late_start(slot, number, state_code == STATE_ARMED)
+    end
     local take = takes[slot]
     if not buffer or not take or not buffer.recording or number ~= buffer.records_sent or take.number ~= number then
       return
@@ -558,6 +569,7 @@ return function(S)
     if state_code == STATE_ARMED then
       if take.phase ~= "recording" then take.phase = "armed" end
     elseif state_code == STATE_RECORDING then
+      if take.lost then adopt_recording_audio(slot, take) end
       take.phase = "recording"
       take.started_at = util.time()
       take_started(slot, take)
