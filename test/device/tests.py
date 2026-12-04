@@ -8499,6 +8499,97 @@ class Section16(unittest.TestCase):
                 live = section16.released_live(rig, "fixture")
             self.assertEqual([channel["clicks"] for channel in live], list(extra))
 
+    def test_live_source_uses_a_fixed_harmonic_wave_and_checks_its_actual_parameters(self):
+        from unittest.mock import Mock, patch
+        rig = Mock()
+        rig.device.lua.return_value = "rig-kept"
+        with patch.object(section16.section4, "voice_plain") as plain:
+            section16.begin(rig)
+        b = plain.call_args_list[0].kwargs
+        self.assertEqual(b["type"], section16.section4.TYPE_WAVE)
+        for key, expected in (("morph", .43), ("morphDepth", 0), ("detune", 0),
+                              ("grain_spread", 0), ("pan_wander", 0)):
+            self.assertEqual(b[key], expected)
+        with patch.object(section16, "identify", return_value={}), patch.object(section16, "read_stage"):
+            setup = section16.live_setup(rig, 0)
+        self.assertEqual(setup["b_source"], "fixed-wave")
+        check = rig.device.lua_value.call_args.args[0]
+        for key in ("type", "morph", "morphDepth", "detune", "grain_spread", "pan_wander"):
+            self.assertIn('params:get("v7_%s") - %g' % (key, b[key]), check)
+
+    def test_broadband_reference_follows_the_delayed_opening_but_return_uses_nominal_release(self):
+        # B's fundamental returns promptly after the actual opening. A second harmonic takes 2 s
+        # to settle there, or 4 s on a defective normal arm. A varying reference stays unread.
+        class HarmonicRig(self.LiveRig):
+            def __init__(self, fault=None):
+                super().__init__()
+                self.fault = fault
+
+            def record_start(self, seconds, name, *, isolate_signals=False):
+                self.name = name.rsplit("-", 1)[0]
+                return super().record_start(seconds, name, isolate_signals=isolate_signals)
+
+            def finish(self, rig, seconds):
+                rate, channels, summary = super().finish(rig, seconds)
+                opened = next(t for t, heard in self.commands if heard)
+                unchanged = self.name.endswith("-unchanged")
+                delay = 4 if self.name == "fixture" and self.fault == "slow" else 2
+                for side, samples in enumerate(channels):
+                    for n in range(int((opened + delay) * rate), len(samples)):
+                        t = n / rate
+                        amp = .01 if unchanged and self.fault == "varying" and int(t * 2) % 2 else .1
+                        samples[n] += amp / (side + 1) * math.sin(2 * math.pi * 1980 * t)
+                return rate, channels, summary
+
+        for fault, expected in ((None, judge.PASSED), ("slow", judge.FAILED), ("varying", judge.NOT_YET)):
+            rig = HarmonicRig(fault)
+            setup = dict(self.live()["setup"], b_source="fixed-wave")
+            with rig.patches(setup):
+                rows = section16.live_with_controls(rig, "fixture", 0, self.live()["capture"])
+            left, right = json.loads(json.dumps(rows))
+            moves = self.moves(new_sound={"take": left})
+            moves["right_channel"]["new_sound"] = {"take": right}
+            status, reason = judge.reverb_moves(moves)
+            self.assertEqual(expected, status, reason)
+            for row in (left, right):
+                late = row["controls"]["delayed"]
+                times = late["command_times_s"]
+                delay = times["delayed"][1] - times["release"][0]
+                self.assertEqual(late["grid"]["broadband_reference_s"], [delay + 5, delay + 8])
+                self.assertGreater(live_return.instrument(late, "delayed")[0], 3)
+                self.assertLess(late["release_s"] + delay + 8, late["closing_pair_s"][0] - .3)
+                late["grid"]["broadband_reference_s"] = [5, 8]
+                self.assertIsNone(live_return.instrument(late, "delayed"))
+            if fault == "slow":
+                self.assertIn("broadband not back", reason)
+            elif fault == "varying":
+                self.assertIn("broadband return unqualified", reason)
+
+    def test_reference_probe_keeps_only_scoped_concurrent_dry_and_wet_observations(self):
+        import reverb_clock
+        from unittest.mock import Mock
+        rig = Mock()
+        # Four channel groups of five envelope readings on each server reply.
+        levels = " ".join(str(i) for i in range(20))
+        def reply(code, wait, until):
+            token = until.removesuffix("-end")
+            return "\n".join([token+"-other 1 "+levels, token+" 1 "+levels,
+                              token+" 2 incomplete", token+" 2 "+levels])
+        rig.device.sc.side_effect = reply
+        result = reverb_clock.source_spectrum(rig)
+        self.assertEqual(result["frames"], [[1]+list(range(20)), [2]+list(range(20))])
+        self.assertIn("error", result)
+        self.assertEqual(result["bands_hz"], [220, 990, 1980, 3960, 7920])
+        self.assertLessEqual(*result["times"])
+        code = rig.device.sc.call_args.args[0]
+        for guard in ("reverbSendPost", "reverbReturn", "In.ar", "argTemplate:[id]",
+                      "doneAction:2", "reader.free", "'/d_free'"):
+            self.assertIn(guard, code)
+
+    def test_fixed_wave_precondition_rejects_a_still_running_b_voice(self):
+        tree = {"root": 1001, "reply": "/g_queryTree.reply 0 1001 2 1200 -1 strataReverbFDN 1201 -1 strataWave"}
+        self.assertEqual(section16.live_voice_present(tree), 1)
+
     def test_matched_live_collector_drives_normal_unchanged_and_delayed_audio(self):
         rig = self.LiveRig()
         with rig.patches(self.live()["setup"]):
