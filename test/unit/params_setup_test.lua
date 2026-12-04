@@ -380,6 +380,26 @@ test("the tempo handler is installed once and cleanup restores only its own (#48
   assert_equal(clock.tempo_change_handler, later_handler, "cleanup keeps a handler installed after the script's")
 end)
 
+test("a PSET reader gives back its results and an error leaves manual Karplus selection working", function()
+  local previous_read
+  local context = load_strata({before_init = function()
+    previous_read = function(_, name)
+      if name == "bad" then error("read failed") end
+      return 3, nil, 5
+    end
+    params.read = previous_read
+  end})
+  finish_startup(context)
+  local first, second, third = params:read("ok")
+  assert_equal(first, 3); assert_equal(second, nil); assert_equal(third, 5)
+  local ok, err = pcall(function() params:read("bad") end)
+  assert_true(not ok and tostring(err):find("read failed", 1, true), "the original error propagates")
+  local_value("S").lib.types.set(1, "karplus")
+  assert_near(params:get("v1_attack"), 0.01, 1e-9, "the failed read left the scope")
+  cleanup()
+  assert_equal(params.read, previous_read, "the previous reader is back")
+end)
+
 test("fx params drive setFilter/setDelay and live in scenes", function()
   local context = load_strata(); context.clear_engine_calls()
   params:set("filter_type", 3); params:set("filter_freq", 1200); params:set("filter_mix", 1)

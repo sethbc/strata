@@ -1200,22 +1200,96 @@ test("attack and release default to each voice's times of 3.4", function()
   end
 end)
 
-test("attack and release keep the voice's values across a type change; their defaults are the default type's envelope",
-    function()
+test("a hand switch into Karplus sends its attack before the live synth and notes are replaced", function()
   local context = load_strata()
   local S = started(context)
   params:set("v1_attack", 1.5)
+  params:set("v1_release", 7)
+  local types = S.lib.types
+  local karplus = types.record("karplus")
+  types.turn(1, karplus.index - types.of(1).index)
+  assert_near(params:get("v1_attack"), 1.5, 1e-9, "the pending turn leaves the sound alone")
   context.clear_engine_calls()
-  params:set("v1_type", S.lib.types.record("karplus").index)
-  assert_near(params:get("v1_attack"), 1.5, 1e-9, "the attack the voice had")
-  assert_near(params:get("v1_release"), default_envelope(S, 1).release, 1e-9, "the release its own default")
-  assert_true(default_envelope(S, 1).release ~= S.lib.types.record("karplus").envelope.release,
-    "not the new type's")
-  local sent = {}
-  for _, call in ipairs(context.calls_named("setVoiceParam")) do sent[call.args[2]] = call.args[3] end
-  assert_near(sent.attackTime, 1.5, 1e-9, "the running voice's sync sends its attack to the new type's synth")
-  assert_equal(params:lookup_param("v1_attack").controlspec.default, default_envelope(S, 1).attack,
-    "the attack's default is the default type's")
+  types.flush(1)
+  assert_near(params:get("v1_attack"), 0.01, 1e-9, "the new pluck's attack")
+  assert_near(S.voices[1].values.attack, 0.01, 1e-9, "stored for subsequent notes")
+  assert_near(params:get("v1_release"), 7, 1e-9, "the player's release")
+  local attack
+  for _, call in ipairs(context.engine_calls) do
+    if call.name == "setVoiceParam" and call.args[1] == 0 and call.args[2] == "attackTime" then attack = call.args[3] end
+    if call.name == "setVoiceType" and call.args[1] == 0 then break end
+  end
+  assert_equal(#context.calls_named("setVoiceType"), 1, "one replacement")
+  assert_near(attack or -1, 0.01, 1e-9, "available when the replacement starts")
+  params:set("v1_attack", 2)
+  types.set(1, "karplus")
+  params:lookup_param("v1_type"):bang()
+  assert_near(params:get("v1_attack"), 2, 1e-9, "reselecting or re-sending the type keeps an edit")
+  types.set(1, "fm")
+  assert_near(params:get("v1_attack"), 2, 1e-9, "switching away keeps the attack")
+end)
+
+test("a stopped voice starts with the Karplus attack after a direct type change", function()
+  local context = load_strata()
+  local S = started(context)
+  params:set("v3_attack", 3.25)
+  context.clear_engine_calls()
+  params:set("v3_type", S.lib.types.record("karplus").index)
+  assert_near(params:get("v3_attack"), 0.01, 1e-9, "stored while stopped")
+  assert_equal(#context.calls_named("setVoiceParam"), 0, "no attack sent while stopped")
+  context.clear_engine_calls()
+  toggle_voice(3)
+  local attack
+  for _, call in ipairs(context.calls_named("setVoiceParam")) do
+    if call.args[1] == 2 and call.args[2] == "attackTime" then attack = call.args[3] end
+  end
+  assert_near(attack or -1, 0.01, 1e-9, "the next start")
+end)
+
+test("a scene, a voice preset and its undo restore the saved Karplus attack", function()
+  local context = load_strata()
+  local S = started(context)
+  local presets, types = S.lib.voice_presets, S.lib.types
+  types.set(1, "karplus")
+  params:set("v1_attack", 1.5)
+  capture_scene(1)
+  assert_true(presets.save(1, 1, "slow pluck"), "save Karplus")
+  assert_true(presets.save(2, 2, "fm"), "save another type")
+  types.set(1, "fm")
+  params:set("v1_attack", 3)
+  recall_scene(1, 0)
+  assert_near(params:get("v1_attack"), 1.5, 1e-9, "the scene's attack")
+  assert_true(presets.load(1, 2), "leave Karplus")
+  assert_true(S.lib.mutation.undo(), "undo the load")
+  assert_near(params:get("v1_attack"), 1.5, 1e-9, "undo's attack")
+  types.set(1, "fm")
+  assert_true(presets.load(1, 1), "load Karplus")
+  assert_near(params:get("v1_attack"), 1.5, 1e-9, "the voice preset's attack")
+end)
+
+test("a PSET's explicit Karplus attack survives either file order and a silent read", function()
+  local context = load_strata({ data_subdir = "karplus_attack_read" })
+  local S = started(context)
+  local path = context.data_dir .. "karplus.pset"
+  local type_line = '"v1_type": ' .. S.lib.types.record("karplus").index
+  local attack_line = '"v1_attack": 1.5'
+  for _, silent in ipairs({false, true}) do
+    for _, lines in ipairs({{type_line, attack_line}, {attack_line, type_line}}) do
+      S.lib.types.set(1, "fm")
+      params:set("v1_attack", 3)
+      h.write_text(path, table.concat(lines, "\n") .. "\n")
+      context.clear_engine_calls()
+      params:read(path, silent)
+      for _, call in ipairs(context.calls_named("setVoiceParam")) do
+        if call.args[1] == 0 and call.args[2] == "attackTime" then
+          assert_true(call.args[3] > 1, "the load never injects a fast attack into the running voice")
+        end
+      end
+      assert_equal(S.voices[1].name, "karplus")
+      assert_near(S.voices[1].values.attack, 1.5, 1e-9, "the saved attack")
+      assert_near(params:get("v1_attack"), 1.5, 1e-9, "the displayed attack")
+    end
+  end
 end)
 
 test("they reach the engine as attackTime and releaseTime, at a turn and at a start", function()

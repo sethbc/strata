@@ -96,11 +96,6 @@ return function(S)
     previous_tempo_change_handler = nil
   end
 
-  -- cleanup()'s first step
-  S.register_cleanup(S.constants.CLEANUP_ORDER.tempo_handler, function()
-    restore_tempo_change_handler()
-  end)
-
   -- The tempo (BPM) to show for the clock right after a change, for the
   -- 256's tempo flash (#383, #567): the clock_tempo param on the internal
   -- clock and Link, which a tempo key sets (the internal clock reports a
@@ -151,6 +146,31 @@ return function(S)
   -- line still sets it, and a factory set never does: FACTORY.rig)
   local pset = {number_params = {}, record_params = {}, text_defaults = {}, read_changed = {},
     kept = {scene_confirm_seconds = true}}
+
+  -- A saved type carries its saved envelope. norns calls the individual
+  -- param actions before action_read, so the scope covers the read itself,
+  -- including its migration and silent replay. Factory sets use the same
+  -- scope for their synchronous application of sound params.
+  local function finish_saved_params(previous, ok, ...)
+    M.applying_saved_params = previous
+    if not ok then error((...), 0) end
+    return ...
+  end
+
+  function M.apply_saved_params(fn, ...)
+    local previous = M.applying_saved_params
+    M.applying_saved_params = true
+    return finish_saved_params(previous, pcall(fn, ...))
+  end
+
+  function pset.read(self, ...)
+    return M.apply_saved_params(pset.previous_read, self, ...)
+  end
+
+  S.register_cleanup(S.constants.CLEANUP_ORDER.tempo_handler, function()
+    restore_tempo_change_handler()
+    if params.read == pset.read then params.read = pset.own_read end
+  end)
 
   -- The text a PSET read gives text param id when the file has no line for
   -- it (3.8: tuning_name and tuning_tones, lib/tuning.lua); a text param
@@ -348,6 +368,10 @@ return function(S)
   -- the read's silent flag (a hook that sets params honors it). norns clears
   -- the three with the script's params, so no cleanup step is needed
   function pset.install_actions()
+    if params.read ~= pset.read then
+      pset.previous_read, pset.own_read = params.read, rawget(params, "read")
+      params.read = pset.read
+    end
     params.action_read = function(filename, silent, number)
       local order = silent and {} or nil
       M.migrate_read_pset(filename, silent, order)

@@ -826,6 +826,21 @@ test("audio installs once; a new version installs beside the old", function()
   assert_equal(marked(context), 2)
 end)
 
+test("a factory set can load a slow Karplus attack on a running voice", function()
+  local context, S = session({prepare = function(dir)
+    write_set_file(dir, "set.params", set_params({'"v1_type": 6', '"v1_attack": 2.5'}))
+  end})
+  context.clear_engine_calls()
+  assert_true(factory().load("dusk")); run_load(context)
+  assert_equal(S.voices[1].name, "karplus")
+  assert_near(S.voices[1].values.attack, 2.5, 1e-9)
+  for _, call in ipairs(context.calls_named("setVoiceParam")) do
+    if call.args[1] == 0 and call.args[2] == "attackTime" then
+      assert_true(call.args[3] > 1, "the factory load never injects the hand switch’s fast attack")
+    end
+  end
+end)
+
 test("the allow side covers 3.8's sound params and skips the holds", function()
   -- the sound ids on this base that 3.8 added (2a's shimmer and 1d's input
   -- channel add theirs when they land; 3a's reverb freeze was cut from 3.8

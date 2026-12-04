@@ -3818,6 +3818,32 @@ class VportProof(unittest.TestCase):
 class Technique6(unittest.TestCase):
     """The standard tier forced and the CM3 proxy (section7.py)."""
 
+    @unittest.skipUnless(shutil.which("lua"), "the type sweep uses the Lua parameter actions")
+    def test_type_costs_preserves_each_voices_attack_across_the_sweep_and_restore(self):
+        import subprocess
+        from unittest.mock import Mock, patch
+        rig = Mock()
+        rig.device.lua_value.side_effect = ["resonator,karplus", "1:1,2:1,3:1,4:1,5:1,6:1,7:1", "1", "6", "6"]
+        rig.quiet.return_value = ([], [])
+        with patch.object(section7, "limit_cpus", return_value=True), patch.object(section7, "cpus_limited", return_value=True), \
+                patch.object(section7, "xrun_count", side_effect=[0, 1, 0, 0, 0, 1]), patch.object(section7.time, "sleep"):
+            section7.type_costs(rig)
+        commands = [call.args[0] for call in rig.report.call_args_list]
+        start = """
+arg[0] = "test/type_costs_test.lua"
+package.path = "test/?.lua;" .. package.path
+local h = require("helpers")
+local context = h.load_strata()
+h.finish_startup(context)
+rig = dofile("test/device/driver.lua")
+for v = 1, 7 do params:set("v" .. v .. "_attack", v + 1) end
+"""
+        check = 'for v = 1, 7 do assert(math.abs(params:get("v" .. v .. "_attack") - (v + 1)) < 1e-8) end'
+        program = start + "\n".join(command + "\n" + check for command in commands) + "\nh.remove_tree(h.data_root)"
+        run = subprocess.run(["lua", "-"], cwd=os.path.join(HERE, "..", ".."), input=program, text=True,
+                             capture_output=True, timeout=30, env=screens.lua_environment())
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
     def test_the_cpu_limit_holds_only_when_every_core_is_at_or_under_it(self):
         self.assertTrue(startup.cpu_limited([["performance", 600000]] * 4, 600000))
         self.assertFalse(startup.cpu_limited([["performance", 600000]] * 3 + [["performance", 1500000]], 600000))
