@@ -1226,39 +1226,149 @@ TOGGLES = """local _ = clock.run(function()
 end)"""
 
 
-def toggle_case(rig):
-    import secrets
-    token = secrets.token_hex(8)
-    control = unfrozen_tail(rig, "rt-normal", stereo=True)
-    time.sleep(4)
-    play(rig, 1)
-    time.sleep(3)
-    handle = rig.record_start(12, "rt-toggles")
-    out = {"reference_channels": control, "console_token": token}
+TOGGLE_SETTINGS = {"size": SIZE, "damp": DAMP, "shimmer": 0, "frozen": 0}
+
+
+def toggle_readbacks(rig, expected):
+    observed = {}
+    for control, value in expected.items():
+        try:
+            observed[control] = read_stage(rig, control, value)
+        except CAPTURE_ERRORS:
+            observed[control] = None
+    return observed
+
+
+# Query the actual voice, mix and effects nodes. The OSC responder is bounded
+# even when a node vanishes before it answers. Each reply names its take edge.
+TOGGLE_DRIVE = r"""(
+var e=Crone.engine, server=e.context.server, mark="%s", pending=Dictionary.new, observer, read;
+var state={ |key, value| (mark ++ " " ++ key ++ " " ++ value).postln };
+read={ |key, node, controls|
+    if (node.isNil) { state.(key, "absent") } {
+        pending[node.nodeID]=[key, node.defName, controls];
+        server.sendMsg(*(['/s_get', node.nodeID] ++ controls));
+    }
+};
+observer=OSCFunc({ |msg|
+    var row=pending[msg[1]];
+    if (row.notNil and: { msg[2,4..] == row[2] }) {
+        state.(row[0], ([row[1]] ++ msg[3,5..]).join(" "));
+        pending.removeAt(msg[1]);
+    }
+}, '/n_set', server.addr);
+state.("running", 7.collect({ |i| e.voiceRunning(i).binaryValue }).join(""));
+state.("source", e.grainSource[0]);
+state.("extra", e.extraNoteRecords.count({ |r| r[\synth].notNil or: { r[\cutting].notNil } }));
+read.("voice", e.synths[e.voiceKey(0)], #[gate, freq]);
+read.("stage", e.synths[e.voiceMixKey(0)], #[voiceMute, dry, delaySend, reverbSend]);
+read.("reverb", e.synths[\reverb], #[mix]);
+read.("delay", e.synths[\delay], #[mix]);
+SystemClock.sched(1, { observer.free; (mark ++ " done").postln; nil });
+)"""
+
+
+def toggle_drive(rig):
+    mark = "rig16-drive-" + uuid.uuid4().hex
+    done = mark + " done"
     try:
-        time.sleep(3)
-        start_marker = "rig16-watch " + token
+        lines = rig.device.sc(TOGGLE_DRIVE % mark, wait=4, until=done).splitlines()
+        rows = {}
+        for line in lines:
+            if line.startswith(mark + " ") and line != done:
+                key, *values = line[len(mark) + 1:].split()
+                if key in rows:
+                    return {}
+                if key == "running":
+                    rows[key] = values[0]
+                elif key in ("extra", "source"):
+                    rows[key] = int(values[0])
+                else:
+                    rows[key] = [values[0], *map(float, values[1:])]
+        return rows if done in lines else {}
+    except (CAPTURE_ERRORS + (IndexError,)):
+        return {}
+
+
+def run_toggle_sequence(rig, out, capture):
+    token = out["console_token"]
+    start_marker = "rig16-watch " + token
+    try:
         ready = rig.device.sc(TOGGLE_WATCH % token, wait=4, until=start_marker)
         if not any(line.strip() == start_marker for line in ready.splitlines()):
             raise RuntimeError("engine toggle watcher did not start")
+        before = time.monotonic()
         reply = rig.device.lua(TOGGLES.replace("TOKEN",token), wait=6, until="rig16-toggles ")
         for line in reply.splitlines():
             if line.startswith("rig16-toggles "):
                 out["events"] = json.loads(line[len("rig16-toggles "):])
         rig.device.sc(TOGGLE_CLOSE.replace("TOKEN", token), wait=4, until="rig16-engine-")
+        capture["applied"] = toggle_readbacks(rig, {"frozen": 0, "stopped": 1})
+        capture["action_s"] = [before, time.monotonic()]
         time.sleep(.25)
         raw = rig.device.sc_value('~strataRig16Watch.collect({ |p| p.join(",") }).asArray.join(";")')
         out["engine_events"] = [[float(t), int(f)] for t, f in (entry.split(",") for entry in raw.split(";") if entry)]
         out["end"] = freeze_reading(rig)
     finally:
+        rig.device.sc('~strataRig16Routine !? { ~strataRig16Routine.stop }; '
+                      '~strataRig16Routine=nil; ~strataRig16Watch=nil; "rig16-removed".postln',
+                      wait=4, until="rig16-removed")
+
+
+def toggle_tail_take(rig, out, capture, leg, wav, seconds):
+    play(rig, 1)
+    time.sleep(3)
+    capture["before"] = toggle_readbacks(rig, dict(TOGGLE_SETTINGS, playing=1))
+    capture["drive_before"] = toggle_drive(rig)
+    started = time.monotonic()
+    handle = rig.record_start(seconds, wav)
+    try:
+        if leg == "released":
+            time.sleep(3)
+            run_toggle_sequence(rig, out, capture)
+        else:
+            time.sleep(4)
+            before = time.monotonic()
+            stop(rig)
+            capture["applied"] = toggle_readbacks(rig, {"stopped": 1, "frozen": 0})
+            capture["action_s"] = [before, time.monotonic()]
+    finally:
+        # Bound the actual WAV by recorder launch and exit, before transfer and analysis.
+        capture["returncode"] = handle["process"].wait(timeout=seconds + 60)
+        capture["recorder_s"] = [started, time.monotonic()]
+        capture["after"] = toggle_readbacks(rig, dict(TOGGLE_SETTINGS, stopped=1))
+        capture["drive_after"] = toggle_drive(rig)
+        rate, channels, summary = finish_channels(rig, handle)
+        capture["rate"] = rate
+        capture["frames"] = len(channels[0]) if len(channels) == 2 and len(channels[0]) == len(channels[1]) else None
+        out[leg + "_channels"] = [dict(row, capture=capture["id"], channel=i)
+                                  for i, row in enumerate(stereo_tails(channels, rate))]
+        if leg == "released":
+            out["clicks"] = section4.clicks_of(summary)
+
+
+def toggle_case(rig, out=None):
+    import secrets
+    if out is None:
+        out = {}
+    out["console_token"] = secrets.token_hex(8)
+    for leg, wav, seconds in (("reference", "rt-normal", 10), ("released", "rt-toggles", 12)):
+        if leg == "released":
+            time.sleep(4)
+        capture = {"id": uuid.uuid4().hex, "case": out["console_token"], "wav": wav + ".wav"}
+        out[leg + "_capture"] = capture
         try:
-            rig.device.sc('~strataRig16Routine !? { ~strataRig16Routine.stop }; '
-                          '~strataRig16Routine=nil; ~strataRig16Watch=nil; "rig16-removed".postln',
-                          wait=4, until="rig16-removed")
-        finally:
-            rate, channels, summary = finish_channels(rig, handle)
-    out["released_channels"] = stereo_tails(channels, rate)
-    out["clicks"] = section4.clicks_of(summary)
+            toggle_tail_take(rig, out, capture, leg, wav, seconds)
+        except CAPTURE_ERRORS as error:
+            capture["error"] = str(error)
+            if leg == "reference":
+                # A recorder can fail after play but before the ordinary stop.
+                stop(rig)
+                sets(rig, reverb_freeze=0, reverb_bypass=0)
+                capture["reset"] = toggle_readbacks(rig, {"stopped": 1, "frozen": 0})
+                if capture["reset"] != {"stopped": 1, "frozen": 0}:
+                    out["released_capture"] = {"error": "source stop or reverb reset unconfirmed"}
+                    break
     return out
 
 
@@ -1377,7 +1487,8 @@ def measure_transitions(rig, folder, out):
         out["psets"].append(read)
         sets(rig, reverb_freeze=0, reverb_bypass=0)
         time.sleep(3)
-    out["toggles"] = toggle_case(rig)
+    out["toggles"] = {}
+    toggle_case(rig, out["toggles"])
 
 
 def reverb_transitions(rig):

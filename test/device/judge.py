@@ -3291,7 +3291,125 @@ class ReverbObservations:
                 "; ".join(self.failed + self.pending + self.told))
 
 
-def check_toggle_tails(r, toggles):
+def toggle_drive_matches(reading, playing):
+    import section16
+    if not isinstance(reading, dict) or reading.get("running") != ("1000000" if playing else "0000000"):
+        return False
+    if not all(section16.matches(reading.get(k), 0) for k in ("source", "extra")):
+        return False
+    expected = {"voice": ["strataSaw", 1, section16.A_HZ] if playing else ["absent"],
+                "stage": ["strataVoiceMix", 0, 0, 0, 1], "reverb": ["strataReverbFDN", 1]}
+    if reading.get("delay") != ["absent"]:
+        expected["delay"] = ["strataDelay", 0]
+    for name, (synth, *controls) in expected.items():
+        row = reading.get(name)
+        if (not isinstance(row, list) or len(row) != 1 + len(controls) or row[0] != synth
+                or not all(section16.matches(a, b) for a, b in zip(row[1:], controls))):
+            return False
+    return True
+
+
+def toggle_action_bounds(capture, leg, case):
+    """Bound the action in WAV seconds using recorder launch, process exit and actual frame count."""
+    import section16
+    if not isinstance(capture, dict) or not case or capture.get("case") != case:
+        return None
+    wav = "rt-toggles.wav" if leg == "released" else "rt-normal.wav"
+    if (capture.get("wav") != wav or not capture.get("id") or type(capture.get("returncode")) is not int
+            or capture["returncode"] != 0):
+        return None
+    for key, expected in (("before", dict(section16.TOGGLE_SETTINGS, playing=1)),
+                          ("applied", {"frozen": 0, "stopped": 1}),
+                          ("after", dict(section16.TOGGLE_SETTINGS, stopped=1))):
+        values = capture.get(key)
+        if not isinstance(values, dict) or not all(section16.matches(values.get(k), v) for k, v in expected.items()):
+            return None
+    rate, frames = capture.get("rate"), capture.get("frames")
+    if type(rate) is not int or rate <= 0 or type(frames) is not int or frames <= 0:
+        return None
+    if frames != (12 if leg == "released" else 10) * rate or capture.get("error"):
+        return None
+    if not toggle_drive_matches(capture.get("drive_before"), True) or not toggle_drive_matches(capture.get("drive_after"), False):
+        return None
+    duration = frames / rate
+    recording, action = capture.get("recorder_s"), capture.get("action_s")
+    if not section16.ordered(recording) or not section16.ordered(action):
+        return None
+    start, end = recording
+    if end - start < duration or not start <= action[0] <= action[1] <= end:
+        return None
+    # SSH startup and exit, and any time the recorder missed, widen these bounds.
+    earliest, latest = action[0] - (end - duration), action[1] - start
+    if 0 <= earliest <= latest <= duration:
+        return earliest, latest
+
+
+def toggle_decay_profiles(r, toggles, transitions_verified):
+    import section16
+    import tail_reference
+    profiles = [[], []]
+    limit = -40 + TAIL_REBOUND_DB
+    for leg in ("released", "reference"):
+        capture = toggles.get(leg + "_capture")
+        if isinstance(capture, dict) and capture.get("error"):
+            r.pending.append("%s recording: %s" % (leg, capture["error"]))
+        bounds = toggle_action_bounds(capture, leg, toggles.get("console_token"))
+        if bounds:
+            r.told.append("%s applied action within WAV %.3f to %.3f s" % (leg, *bounds))
+        else:
+            r.told.append("%s recorder timing and engine endpoints unverified" % leg)
+        rows = toggles.get(leg + "_channels")
+        if not isinstance(rows, list):
+            continue
+        for i, (side, row) in enumerate(zip(("left", "right"), rows)):
+            if not isinstance(row, dict):
+                continue
+            profile = tail_reference.profile(row.get("after"), limit)
+            fall = row.get("fall_s")
+            if profile is None or not section16.number(fall):
+                continue
+            label = "%s %s" % (leg, side)
+            if profile["crossing"] is None:
+                r.told.append("%s: WAV fall %.3f s, no -40 dB crossing in %.3f s from %.2f dBFS, final %.2f dBFS" %
+                              (label, fall, profile["duration"], profile["reference"], profile["final"]))
+                continue
+            crossing = fall + profile["crossing"]
+            step, count = profile["step"], len(profile["levels"])
+            active = profile["exceeding"]
+            last = ", last at WAV %.3f s" % (crossing + active[-1] * step) if active else ""
+            r.told.append("%s: WAV fall %.3f s (reference %.2f dBFS), -40 dB at %.3f s, envelope ends %.3f s; "
+                          "peak %.2f dB relative (%.2f dBFS) at WAV %.3f s, %d windows in %d runs above %g dB, "
+                          "longest %.3f s%s" % (label, fall, profile["reference"], crossing, fall + count * step,
+                          profile["peak"] - profile["reference"], profile["peak"], crossing + profile["peak_time"],
+                          len(active), profile["runs"], limit, profile["longest"], last))
+            if not bounds or fall < bounds[1] or not transitions_verified or len(rows) != 2:
+                continue
+            rate, frames = capture["rate"], capture["frames"]
+            window = max(1, int(rate * 10 / 1000))
+            if (row.get("capture") == capture["id"] and type(row.get("channel")) is int and row["channel"] == i
+                    and row.get("seconds") == frames / rate and frames / rate >= 9.5
+                    and section16.number(row.get("early_db")) and row["early_db"] >= LATE_SILENT_DB
+                    and step == window / rate and count == (frames - int(fall * rate)) // window
+                    and round(profile["crossing"], 3) == row.get("tail_s")
+                    and profile["windows"] * step >= TAIL_WATCH_S):
+                profile["take"] = capture["id"]
+                profiles[i].append(profile)
+    for side, pair in zip(("left", "right"), profiles):
+        if len(pair) != 2 or pair[0]["step"] != pair[1]["step"] or pair[0]["take"] == pair[1]["take"]:
+            r.told.append("%s toggle/ordinary decay comparison unverified" % side)
+            continue
+        released, ordinary = pair
+        step = released["step"]
+        common = min(len(p["levels"]) for p in pair)
+        watch = min(p["windows"] for p in pair)
+        excess = [sum(index < watch for index in p["exceeding"]) for p in pair]
+        difference = tail_reference.relative_mean_square(released, common) - tail_reference.relative_mean_square(ordinary, common)
+        r.told.append("matched %s: released minus ordinary %+d windows above %g dB over the common %.3f s "
+                      "after each crossing, relative mean-square level %+.2f dB over the common %.3f s from each fall" %
+                      (side, excess[0] - excess[1], limit, watch * step, difference, common * step))
+
+
+def check_toggle_tails(r, toggles, transitions_verified):
     previous = len(r.pending) + len(r.failed)
     pair = {}
     for name in ("released", "reference"):
@@ -3327,6 +3445,8 @@ def check_toggle_tails(r, toggles):
         peak = (toggles.get(name) or {}).get("peak_db")
         if peak is not None and peak > -40 + TAIL_REBOUND_DB:
             r.failed.append(name + " recorded tail rebounded")
+
+    toggle_decay_profiles(r, toggles, transitions_verified)
 
 
 def check_toggle_output(r, console):
@@ -3374,6 +3494,7 @@ def reverb_transitions(out):
                 lambda before, after: before >= LATE_SILENT_DB and
                 (after < LATE_SILENT_DB if b else after >= LATE_SILENT_DB and abs(after - before) <= SAME_DB))
     toggles = out.get("toggles") or {}
+    previous = len(r.pending) + len(r.failed)
     for field, label in (("events", "param"), ("engine_events", "engine")):
         events = toggles.get(field)
         if events is None:
@@ -3387,8 +3508,9 @@ def reverb_transitions(out):
         else:
             r.told.append("ten %s toggles in %.3f s" % (label, events[-1][0]-events[0][0]))
     r.state("last release", toggles.get("end"), 0, 0)
+    transitions_verified = len(r.pending) + len(r.failed) == previous
     r.check("toggle clicks", [toggles.get("clicks")], lambda n: n == 0)
-    check_toggle_tails(r, toggles)
+    check_toggle_tails(r, toggles, transitions_verified)
     check_toggle_output(r, toggles.get("console") or {})
     r.feedback(out)
     r.pending.append("physical controller toggles and mapped LED feedback unmeasured")
