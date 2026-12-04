@@ -433,12 +433,12 @@ test("an armed slot's key lights 11", function()
     assert_equal(pane.led(SLOT_X + 3, 1), 2, arrangement .. ": empty")
     pane.tap(SLOT_X + 3, 1)
     -- the engine reports take 1 of slot 3 armed: ((1 * 4) + 0) * 8 + 2
-    context.polls.fire("recordState", ((1 * 4) + 0) * 8 + 2)
+    context.polls.fire("recordState", -(((1 * 4) + 0) * 8 + 2))
     assert_equal(S.lib.record.state(3).phase, "armed")
     grid_redraw()
     assert_equal(pane.led(SLOT_X + 3, 1), 11, arrangement .. ": armed")
     -- and recording: ((1 * 4) + 1) * 8 + 2
-    context.polls.fire("recordState", ((1 * 4) + 1) * 8 + 2)
+    context.polls.fire("recordState", -(((1 * 4) + 1) * 8 + 2))
     grid_redraw()
     assert_equal(pane.led(SLOT_X + 3, 1), 15, arrangement .. ": recording")
   end, {side = 2, only = SLOT_X + 1})
@@ -471,13 +471,13 @@ test("a finished take's record key goes from 15 to 8, a cleared slot's to 2, a c
     params:set("record_sync", 3)
     pane.tap(SLOT_X + 3, 1)
     -- the engine reports take 1 of slot 3 armed: ((1 * 4) + 0) * 8 + 2
-    context.polls.fire("recordState", ((1 * 4) + 0) * 8 + 2)
+    context.polls.fire("recordState", -(((1 * 4) + 0) * 8 + 2))
     grid_redraw()
     assert_equal(pane.led(SLOT_X + 3, 1), 11, arrangement .. ": armed")
     -- and canceled: ((1 * 4) + 3) * 8 + 2. A canceled replace take shows
     -- the slot empty until the engine's next length report puts back what
     -- it kept (#311's state table)
-    context.polls.fire("recordState", ((1 * 4) + 3) * 8 + 2)
+    context.polls.fire("recordState", -(((1 * 4) + 3) * 8 + 2))
     grid_redraw()
     assert_equal(pane.led(SLOT_X + 3, 1), 2, arrangement .. ": canceled: empty until the engine reports")
     context.polls.fire("bufferState", context.polls.buffer_state_value(3, 1, 12.5))

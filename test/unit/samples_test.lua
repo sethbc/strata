@@ -37,7 +37,7 @@ local function settle_take(context, slot, seconds)
   assert_equal(local_value("S").buffers[slot].name, "take " .. slot)
 end
 
-local function record_state_value(number, state, slot) return ((number * 4) + state) * 8 + (slot - 1) end
+local function record_state_value(number, state, slot) return -(((number * 4) + state) * 8 + (slot - 1)) end
 
 -- An overdub of the slot that records and ends
 local function overdub(context, slot)

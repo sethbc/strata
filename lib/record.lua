@@ -528,8 +528,11 @@ return function(S)
   -- slot names the take "take 3.0" and its file param "buf3.0_file" (#300).
   local STATE_ARMED, STATE_RECORDING, STATE_ENDED, STATE_CANCELED = 0, 1, 2, 3
   local function record_state_changed(value)
-    if type(value) ~= "number" or value ~= value or value < 0 or value == math.huge
+    -- Only numbered requests have negative reports. The positive poll of
+    -- a legacy caller may carry the very same slot and request number.
+    if type(value) ~= "number" or value ~= value or value >= 0 or value == -math.huge
       or value ~= math.floor(value) then return end
+    value = -value
     local slot = math.floor(value % NUM_BUFFERS) + 1
     local rest = math.floor(value / NUM_BUFFERS)
     local state_code = rest % 4

@@ -468,6 +468,7 @@ SESSION_TAKE_SLOT = 8
 SESSION_TAKE_WAIT_S = 16.0
 SESSION_TAKE_POLL_S = 0.25
 RECORD_PHASES = ("armed", "recording", "ended", "canceled")
+MAX_RECORD_NUMBER = 2**24 // (len(RECORD_PHASES) * RECORD_POLL_SLOTS) - 1
 
 
 def session_take(rig):
@@ -476,7 +477,7 @@ def session_take(rig):
     kept = {name: rig.device.lua_value('params:get("%s")' % name) for name in RECORD_PARAMS}
     slot = SESSION_TAKE_SLOT
     try:
-        number = int(rig.device.lua_value("rig.state().buffers[%d].records_sent" % slot)) + 1
+        number = int(rig.device.lua_value("rig.state().buffers[%d].records_sent" % slot)) % MAX_RECORD_NUMBER + 1
     except (ValueError, rig_module.norns.RigError):
         return {"number": None, "states": []}
     states = []
@@ -491,10 +492,10 @@ def session_take(rig):
                                                 wait=SESSION_TAKE_POLL_S))
             except (ValueError, rig_module.norns.RigError):
                 value = 0  # unread
-            # recordState: ((number * 4) + phase) * numBuffers + zero-based slot
-            report, index = divmod(value, RECORD_POLL_SLOTS)
+            # The magnitude carries the slot, phase and number. Only a numbered start reports negative values.
+            report, index = divmod(-value, RECORD_POLL_SLOTS)
             reported_number, phase = divmod(report, len(RECORD_PHASES))
-            if index == slot - 1 and reported_number == number:
+            if value < 0 and index == slot - 1 and reported_number == number:
                 state = RECORD_PHASES[phase]
                 if not states or states[-1] != state:
                     states.append(state)

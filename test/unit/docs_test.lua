@@ -285,6 +285,8 @@ local function engine_value_method(name)
       if selector == "asFloat" or selector == "asInteger" then
         assert_true(type(value) == "number", name .. ": ." .. selector .. " of a number")
         return selector == "asInteger" and (value >= 0 and math.floor(value) or -math.floor(-value)) or value
+      elseif selector == "abs" then return math.abs(value)
+      elseif selector == "sign" then return value > 0 and 1 or (value < 0 and -1 or 0)
       elseif selector == "binaryValue" then
         assert_true(type(value) == "boolean", name .. ": .binaryValue of a Boolean")
         return value and 1 or 0
@@ -340,9 +342,9 @@ test("the engine's event polls decode in Lua's handlers (#459)", function()
   params:set("record_sync", 3)
   record_buffer(3)
   assert_equal(S.lib.record.state(3).phase, "armed")
-  context.polls.fire("recordState", record_state_value(2, 6, 1))
+  context.polls.fire("recordState", record_state_value(2, -6, 1))
   assert_equal(S.lib.record.state(3) and S.lib.record.state(3).phase, "recording", "recordState: recording")
-  context.polls.fire("recordState", record_state_value(2, 6, 3))
+  context.polls.fire("recordState", record_state_value(2, -6, 3))
   assert_equal(buffers[3].recording, false, "recordState: canceled")
   -- bufferLoadFailed: slot 5's second load failed, its third emptied the slot
   load_buffer(5, "/tmp/a.wav"); context.polls.fire("bufferState", context.polls.buffer_state_value(5, 1, 4))

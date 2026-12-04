@@ -271,11 +271,25 @@ check.(CronePollRegistry.getPollFromName(\recordState).notNil, "record: the reco
 h.command(\clearBuffer, 0); h.awaitSync;
 
 // ---- the record sources ------------------------------------------------
+test.("record: a legacy cancellation and a numbered start may use the same number", {
+    var slot=5, begin=nowReports.value, number=state[\recordCounts][slot]+1, states, legacy, tagged;
+    record.(slot, 0.4, 1, 0, 0, 0.9);
+    h.command(\recordBufferRequest, slot, 0.4, 1, 0, 0, 0.8, 0, 0, -1, number);
+    record.(slot, 0.4, 1, 0, 0, 0.9);
+    h.command(\clearBuffer, slot);
+    h.waitFor({ h.pollValues(\recordState).size >= (begin+6) }, 2);
+    states = h.pollValues(\recordState).drop(begin);
+    legacy = { arg n, code; ((n*4+code)*engine.numBuffers)+slot };
+    tagged = { arg n, code; legacy.(n,code).neg };
+    check.(states == [legacy.(number,0),legacy.(number,3),tagged.(number,0),tagged.(number,3),
+        legacy.(number+1,0),legacy.(number+1,3)], "record: each caller owns its arm and its real superseded cancellation, got %".format(states));
+});
+
 test.("record: the engine preserves the sender's request number across a missed take", {
     var slot = 6, begin = nowReports.value, other = state[\recordCounts][7], number = engine.maxRecordNumber;
     h.command(\recordBufferRequest, slot, 0.045, 1, 0, 0, 0, 0, 0, -1, number);
     waitDone.(slot);
-    check.(reportsFor.(slot, begin).collect({ arg row; row.copyRange(1, 2) }) == [[number, 1], [number, 2]],
+    check.(h.pollValues(\recordState).drop(begin) == [1, 2].collect({ arg code; (((number*4+code)*engine.numBuffers)+slot).neg }),
         "record: crossing and completion echo the largest exact sender ID");
     begin = nowReports.value;
     record.(slot, 0.045);
@@ -2177,6 +2191,25 @@ test.("record: a take's peaks file is in place when its length is reported, then
 // cannot make) is reported on takeWriteFailed with its record number
 // (record number * numBuffers + slot index), once its write has ended; a
 // take that is written reports nothing
+test.("record: numbered scratch failure and cancellation retain the last float32 slot and state bits", {
+    var slot = engine.numBuffers-1, number = engine.maxRecordNumber, saved = engine.scratchDir;
+    var failures = { h.pollValues(\takeWriteFailed) }, start = failures.value.size, mark;
+    protect {
+        engine.scratchDir = h.textPath +/+ "scratch/";
+        h.command(\recordBufferRequest, slot, 0.05, 1, 0, 0, 0, 0, 0, -1, number);
+        waitDone.(slot);
+        h.waitFor({ failures.value.size > start }, 3);
+        check.(failures.value.drop(start) == [((number*engine.numBuffers)+slot).neg],
+            "record: numbered scratch failure has the sender's ID and slot in the signed poll");
+        mark = nowReports.value;
+        h.command(\recordBufferRequest, slot, 0.1, 1, 0, 0, 1, 0, 0.3, -1, number);
+        h.command(\clearBuffer, slot);
+        h.waitFor({ h.pollValues(\recordState).size >= (mark+2) });
+        check.(h.pollValues(\recordState).drop(mark).last == -16777215,
+            "record: ID 524287 cancellation on slot eight is exactly -16777215");
+    } { engine.scratchDir = saved; reset.(slot) };
+});
+
 test.("record: a scratch take that cannot be written is reported with its record number", {
     var slot = 2, frames = (0.2 * sampleRate).round.asInteger, saved = engine.scratchDir, start, number, first, second, takePath, written;
     var failures = { h.pollValues(\takeWriteFailed) };

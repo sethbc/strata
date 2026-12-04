@@ -4689,12 +4689,13 @@ class Section17(unittest.TestCase):
                 self.now += seconds
 
         class Device:
-            def __init__(self, reports):
+            def __init__(self, reports, previous=3):
+                self.previous = previous
                 self.reports = chain(reports, repeat("0"))
 
             def lua_value(self, expression):
                 if "records_sent" in expression:
-                    return "3"
+                    return str(self.previous)
                 if "buffers.status" in expression:
                     return "loaded"
                 return "1"
@@ -4710,19 +4711,24 @@ class Section17(unittest.TestCase):
             def report(self, command, _kind):
                 self.commands.append(command)
 
-        # Slot 8, take 4: 143 records, 151 ends, 159 cancels. Slot 7 and take 3 do
+        # Slot 8, take 4: -143 records, -151 ends, -159 cancels. Slot 7 and take 3 do
         # not prove that this event recorded anything, even with slot 8 already loaded.
-        for reports, states in ((["119", "127", "142", "150"], []),
-                                (["143"], ["recording"]),
-                                (["151"], ["ended"]),
-                                (["143", "159"], ["recording", "canceled"]),
-                                (["143", "143", "151"], ["recording", "ended"])):
+        for reports, states in ((["-119", "-127", "-142", "-150", "143", "151"], []),
+                                (["-143"], ["recording"]),
+                                (["-151"], ["ended"]),
+                                (["-143", "-159"], ["recording", "canceled"]),
+                                (["-143", "-143", "-151"], ["recording", "ended"])):
             with self.subTest(reports=reports), patch.object(section17, "time", Clock()):
                 rig = Rig(reports)
                 take = section17.session_take(rig)
                 self.assertEqual(take, {"number": 4, "states": states})
                 self.assertIn('params:set("record_source", 1);', rig.commands[-1])
                 self.assertIn('rig.goto_page("MAIN")', rig.commands[-1])
+
+        with patch.object(section17, "time", Clock()):
+            rig = Rig(["-47", "-55"])
+            rig.device.previous = section17.MAX_RECORD_NUMBER
+            self.assertEqual(section17.session_take(rig), {"number": 1, "states": ["recording", "ended"]})
 
     def test_the_time_into_a_dwell_counts_from_the_last_landing(self):
         polls = [{"t": 0.0, "scene": "3", "fading": "false"}, {"t": 1.0, "scene": "3", "fading": "true"},
