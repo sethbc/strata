@@ -243,6 +243,19 @@ def rests_on(rig, item, evidence):
     return entry is None or evidence in [path.strip() for path in (entry.get("evidence") or "").split(",")]
 
 
+def pooled_observations(entry, ids, observed, original_complete=True, current_complete=True):
+    """The original probe's IDs may be a subset. Counts describe the whole selection."""
+    current = set(ids.values())
+    previous = set(entry["evidence_ids"].values())
+    required = set(entry.get("probe_ids") or previous)
+    kept = {}
+    if observed.get("engine_broken") and required <= current and (original_complete or entry.get("probe_ids")):
+        kept.update(engine_broken=observed["engine_broken"], probe_ids=sorted(required))
+    if original_complete and current_complete and current == previous:
+        kept.update({key: observed[key] for key in ("counted", "counts") if key in observed})
+    return kept
+
+
 def capture_observations(rig, entry, paths, pooled=False):
     """Match the old counts and probe to the inputs selected for this judgment."""
     observed = carried(entry)
@@ -255,17 +268,7 @@ def capture_observations(rig, entry, paths, pooled=False):
         rig.log("rejudge: missing capture identity for %s; retaining its historical verdict" % entry.get("evidence"))
         return None
     if previous and pooled:
-        # keep_earlier can move an input to a dated name. Its ID travels
-        # with it. A historic aggregate fault belongs to its original pool.
-        current_ids = set(ids.values())
-        required = set(entry.get("probe_ids") or previous.values())
-        if observed.get("engine_broken") and required <= current_ids:
-            graph = {"engine_broken": observed["engine_broken"], "probe_ids": sorted(required)}
-        else:
-            graph = {}
-        if current_ids == set(previous.values()):
-            graph.update({key: observed[key] for key in ("counted", "counts") if key in observed})
-        return graph
+        return pooled_observations(entry, ids, observed)
     if previous:
         if not all(ids.get(path) and ids[path] == previous.get(path) for path in paths):
             return {}
@@ -288,9 +291,31 @@ def capture_observations(rig, entry, paths, pooled=False):
                 name = os.path.relpath(match, rig.out)
                 if archive.fullmatch(name) and (not entry.get("date") or not ledger.get(name, {}).get("date")
                                                 or ledger[name]["date"] == entry["date"]):
-                    rig.log("rejudge: %s has indistinguishable historical captures; retaining its verdict" % path)
+                    rig.log("rejudge: %s has indistinguishable historical captures" % path)
                     return None
     return observed
+
+
+def grouped_observations(rig, item, paths, summary=None, derived=None):
+    """Carry observations from the original raw inputs of a soak or factory row."""
+    before = rig.read_json("verdicts.json", {}).get(item)
+    if not before:
+        return {}
+    cited = [p.strip() for p in before.get("evidence", "").split(",") if p.strip() and "*" not in p]
+    stored = before.get("evidence_ids", {})
+    if derived in cited:
+        cited.remove(derived)
+        # Earlier soak rejudgments dated their verdict by the summary alone.
+        if set(stored) == {summary}:
+            cited = [summary]
+    if stored:
+        ids = rig.run_of("", paths, include_ids=True).get("evidence_ids", {})
+        return pooled_observations(before, ids, carried(before), original_complete=set(stored) == set(cited),
+                                   current_complete=set(ids) == set(paths))
+    if not before.get("commit") or not before.get("date") or set(cited) != set(paths):
+        return {}
+    before = dict(before, evidence=", ".join(cited))
+    return capture_observations(rig, before, paths, pooled=True) or {}
 
 
 class SelectedRows:

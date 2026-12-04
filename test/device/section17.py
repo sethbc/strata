@@ -1068,8 +1068,11 @@ def judge_each_set(rig):
     import rejudge
     files = ["17/each-set-%s.json" % s for s, t in TIERS.items() if t in outs]
     for item, (verdict, what) in judge.each_set(outs).items():
-        # judged again with no step running (rejudge): the counts its run read are carried over
-        kept = None if rig.counting else rejudge.carried(rig.read_json("verdicts.json", {}).get(item))
+        kept = rejudge.grouped_observations(rig, item, files)
+        if rig.counting:
+            # The new tier supplies its own counts and any new probe. A failed
+            # probe from the other tier still applies while that capture is used.
+            kept = {} if rig.engine_broken else {k: v for k, v in kept.items() if k in ("engine_broken", "probe_ids")}
         rig.verdict(item, verdict, what, evidence=", ".join(files), judged_from=files, kept=kept)
 
 
