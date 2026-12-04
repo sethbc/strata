@@ -36,3 +36,5 @@
 `lib/buffers.lua` keeps the slots, loads, clears, saves, the polls' decoding, `settle_buffer_slot` and `confirm_buffer_audio`; it exposes `S.lib.buffers.display_changed()` and `S.lib.buffers.recording_started(slot, playable)` (`record_buffer` calls it after sending).
 
 While a revived replace take is armed, a positive slot-length report still identifies the preceding playable audio. A zero report announces preparation and removes its sample binding. Either report can arrive before the armed receipt or after it. A real crossing transfers ownership to the take, and cancellation settles the preceding audio from the engine's length (#1646).
+
+A real armed receipt ends the lost verdict for that generation. A later load, clear or recording discards both the active and retained take. Only ordinary settlement of the same replace take retains it for a delayed start (#1647).

@@ -61,14 +61,13 @@ return function(S)
   -- settle of a replace take, a load, a clear): its clock ends and its
   -- record goes (#903; a dub's end and a cancel forget it here: before
   -- 3.9 a superseded take's stayed, hidden only by M.state's gate)
-  function M.end_take(slot)
+  function M.end_take(slot, keep_settled)
     M.cancel_timer(slot)
     local take = takes[slot]
     takes[slot] = nil
-    -- a replace take, whatever ended it: follow_late_start follows it
-    -- only while the slot still holds what it left (take_number: a load
-    -- or a clear clears it), #1395
-    settled_takes[slot] = (take and take.kind == "take") and take or nil
+    -- Only settlement can keep the take for a delayed start. Explicit
+    -- load/clear supersession forgets both the active and retired take.
+    settled_takes[slot] = (keep_settled and take and take.kind == "take") and take or nil
   end
 
   -- Run the slot's clock in `role`: the one it held ends first; `seconds`
@@ -305,10 +304,10 @@ return function(S)
   -- fallback or a lost-command verdict restored before the real crossing.
   local function adopt_recording_audio(slot, take)
     local buffer = S.buffers[slot]
-    if take.lost then
+    if take.lost or take.recovered_armed then
       -- what the verdict put back, or would put back at the next report,
       -- is no longer the slot's: the engine records into it
-      take.lost = nil
+      take.lost, take.recovered_armed = nil, nil
       buffer.kept_state = nil
       S.lib.buffers.recording_started(slot, take.kind == "playable")
       buffer.take_unsaved = take.write_failed == true
@@ -365,6 +364,10 @@ return function(S)
       -- or crossing must unbind it, even on a threshold-only take.
       take.unbound = nil
       take.armed_audio = buffer.loaded
+    end
+    if armed then
+      take.lost = nil
+      take.recovered_armed = true
     end
     settled_takes[slot] = nil
     takes[slot] = take
@@ -586,7 +589,7 @@ return function(S)
     if state_code == STATE_ARMED then
       if take.phase ~= "recording" then take.phase = "armed" end
     elseif state_code == STATE_RECORDING then
-      if take.lost then adopt_recording_audio(slot, take) end
+      if take.recovered_armed then adopt_recording_audio(slot, take) end
       take.phase = "recording"
       take.started_at = util.time()
       take_started(slot, take)

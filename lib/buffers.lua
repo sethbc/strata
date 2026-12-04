@@ -203,7 +203,7 @@ return function(S)
     buffer.awaiting_zero = false
     if is_take then
       buffer.take_number = buffer.records_sent
-      S.lib.record.end_take(slot)
+      S.lib.record.end_take(slot, true)
       buffer.finishing = false
       buffer.recording = false
     end
@@ -1065,7 +1065,7 @@ return function(S)
     -- the engine starts recording. A positive length plays that audio;
     -- preparation's zero releases it, in either poll order (#1646).
     local armed = S.lib.record.state(slot)
-    if armed and armed.lost and armed.phase == "armed" and armed.kind == "take" and armed.armed_audio ~= has_audio then
+    if armed and armed.recovered_armed and armed.phase == "armed" and armed.kind == "take" and armed.armed_audio ~= has_audio then
       local finishing_since = buffer.finishing and buffer.confirm_since
       apply_buffer_state(slot, has_audio and armed.previous or empty_buffer_state(false))
       if finishing_since then buffer.confirm_since = finishing_since end
