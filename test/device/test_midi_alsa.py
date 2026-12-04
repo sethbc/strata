@@ -34,7 +34,7 @@ class FakeSequencer:
         self.sink = "130:1"
 
     def inspect(self):
-        return {"target": "128:0", "caps": midi.DUPLEX_CAPS, "pid": 42, "exe": "/norns/build/matron",
+        return {"target": "128:0", "caps": midi.DUPLEX_CAPS, "pid": 42, "exe": "/home/we/norns/build/norns/norns",
                 "client_name": "Virtual RawMIDI", "port_name": "Virtual RawMIDI",
                 "subscriptions": sorted(self.links)}
 
@@ -72,14 +72,24 @@ class Transport(unittest.TestCase):
         with self.assertRaises(ValueError):
             midi.prepare(FakeSequencer(), "77:0", "in_on", NONCE)
 
-    def test_peer_identity_requires_unique_matron_pid_and_duplex_port(self):
+    def test_peer_identity_requires_unique_norns_binary_pid_and_duplex_port(self):
         row = {"target": "128:0", "pid": 31, "client_name": "Virtual RawMIDI",
                "port_name": "Virtual RawMIDI", "caps": midi.DUPLEX_CAPS}
-        exe = lambda pid: {31: "/norns/build/matron", 32: "/usr/bin/other"}.get(pid)
+        exe = lambda pid: {31: str(Path.home() / "norns/build/norns/norns"), 32: "/opt/other/build/norns/norns"}.get(pid)
         self.assertEqual(midi.choose_target([dict(row, pid=32), row], exe)["pid"], 31)
         for invalid in ([], [dict(row, pid=32)], [dict(row, caps=1)], [row, dict(row, target="128:1")]):
             with self.assertRaises(ValueError):
                 midi.choose_target(invalid, exe)
+
+    def test_replay_uses_recorded_device_home_and_rejects_legacy_or_wrapper_process(self):
+        row = {"target": "128:0", "pid": 31, "client_name": "Virtual RawMIDI",
+               "port_name": "Virtual RawMIDI", "caps": midi.DUPLEX_CAPS}
+        for home in ("/home/pi", "/home/we"):
+            exe = home + "/norns/build/norns/norns"
+            self.assertEqual(midi.choose_target([row], lambda _: exe, norns_home=home)["exe"], exe)
+            for wrong in ("matron/matron", "ws-wrapper/ws-wrapper", "other/norns"):
+                with self.assertRaises(ValueError):
+                    midi.choose_target([row], lambda _: home + "/norns/build/" + wrong, norns_home=home)
 
     def test_workload_deadlines_and_finals_and_exact_raw_messages(self):
         for voices in (0, 1, 7):
@@ -158,6 +168,35 @@ class Transport(unittest.TestCase):
                              [[seq.source, "128:0"]])
             self.assertIs(json.loads((folder / "transport.json").read_text())["ok"], False)
             self.assertFalse(seq.links)
+
+    def test_started_receipt_identifies_exercise_clock_origin_before_output_collection(self):
+        class ContextSequencer(FakeSequencer):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.links.clear()
+
+            def loss_counts(self, _target):
+                return {"capture": 0, "peer": 0}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            seq, clock = ContextSequencer(), Clock()
+            exercise = midi.exercise
+            def exercise_after_receipt(*args, **kwargs):
+                started = json.loads((folder / "started.json").read_text())
+                self.assertEqual(started, {"nonce": NONCE, "case": "out_on", "target": "128:0",
+                                           "start_ns": kwargs["start_ns"]})
+                clock.now = started["start_ns"]
+                return exercise(*args, clock=clock.read, sleep=clock.sleep, **kwargs)
+            with patch.object(midi, "Sequencer", return_value=seq), \
+                    patch.object(midi.time, "sleep", side_effect=lambda _: (folder / "go").touch()), \
+                    patch.object(midi, "exercise", exercise_after_receipt):
+                midi.trial(folder, "128:0", "out_on", NONCE)
+            result = json.loads((folder / "transport.json").read_text())
+            self.assertEqual(result["start_ns"], json.loads((folder / "started.json").read_text())["start_ns"])
+            self.assertGreaterEqual(result["end_ns"] - result["start_ns"], 3_000_000_000)
 
     def test_loss_counts_must_match_before_and_after(self):
         class Lossy(FakeSequencer):
