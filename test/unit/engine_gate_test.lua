@@ -1426,6 +1426,74 @@ test("a recording the engine reported is not ended by the buffers' bucket (#1391
   assert_true(S.lib.ui_flash.text("header") ~= "buf 2 rec lost", "no flash")
 end)
 
+-- Keep the engine's real mismatch private until the player submits another command.
+local function withheld_buffer_answer(context, S, retry)
+  local gate = S.constants.ENGINE_GATE
+  context.clock.run_for(gate.check_seconds + 0.05)
+  local answer = context.engine_commands_area.answer
+  assert_equal(answer % 512, 256, "only the buffer bucket differs")
+  if retry then
+    context.clock.run_for(gate.reply_seconds)
+    local retried = context.engine_commands_area.answer
+    assert_true(answer ~= retried, "the retry has a new check number")
+    assert_equal(retried % 512, 256, "the unacknowledged loss still differs")
+    context.polls.fire("commandCheck", answer)
+    assert_equal(S.lib.engine_gate.state().outstanding, last_check(context)[1], "the old reply is ignored")
+    answer = retried
+  end
+  return answer
+end
+
+local function fill_gate(context, S)
+  for _ = 1, S.constants.ENGINE_GATE.commands_per_window + 1 do engine.retrigger(0, 1) end
+  assert_true(S.lib.engine_gate.waiting() > 0, "the next submission must queue")
+end
+
+for _, older in ipairs({"clearBuffer", "stopRecord"}) do
+  for _, newer in ipairs({"loadBuffer", "clearBuffer", "recordBuffer"}) do
+    test("a late " .. older .. " repair preserves the queued " .. newer .. " on its slot (#1557)", function()
+      local context, S = gate_state(true)
+      context.clock.run_for(2)
+      if older == "stopRecord" then
+        params:set("record_threshold", 2)
+        record_buffer(5)
+        context.clock.run_for(2) -- the first take belongs to an earlier, answered check
+      end
+      context.engine_answers_checks = false
+      context.lose_engine_call(older)
+      if older == "stopRecord" then
+        record_buffer(5)
+        -- The armed take canceled before the next press, so K3 can start another.
+        context.polls.fire("recordState", ((1 * 4 + 3) * S.constants.NUM_BUFFERS) + 4)
+      else
+        clear_buffer(5)
+      end
+      assert_equal(context.lost_engine_calls[1].name, older, "the first slot operation was dropped")
+      context.lose_engine_call("clearBuffer")
+      clear_buffer(6) -- independently needs its repair in the very same span
+      local reply = withheld_buffer_answer(context, S, newer == "recordBuffer")
+      context.clear_engine_calls()
+      fill_gate(context, S)
+      if newer == "loadBuffer" then load_buffer(5, h.test_dir .. "/fixtures/factory_tool/audio/tone.wav")
+      elseif newer == "clearBuffer" then clear_buffer(5)
+      else record_buffer(5) end
+      assert_equal(#named(context, newer), 0, "the newer operation has not reached the wire")
+      context.engine_answers_checks = true
+      context.polls.fire("commandCheck", reply)
+      context.clock.run_for(2)
+      local slot_operations = {}
+      for _, call in ipairs(context.engine_calls) do
+        if call.args[1] == 4 and S.lib.engine_gate.bucket_of(call.name, 4) == S.lib.engine_gate.BUFFER_BUCKET then
+          slot_operations[#slot_operations + 1] = call.name
+        end
+      end
+      assert_equal(table.concat(slot_operations, ","), newer, "only the newer slot operation reaches the wire")
+      local clears = named(context, "clearBuffer")
+      assert_equal(clears[#clears][1], 5, "slot 6's current clear was repaired")
+    end)
+  end
+end
+
 test("a clearBuffer or stopRecord that is its slot's last buffer command is sent again when the buffers differ (#1391)", function()
   local context, S, gate = gate_state()
   settle_checks(context, S)
