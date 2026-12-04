@@ -217,13 +217,14 @@ end)
 
 -- Seven already running synth voices, with their settings accepted by an
 -- actual stub-engine command check and a prepared buffer source.
-local function switch_hit_fixture(before_init)
+local function switch_hit_fixture(before_init, configure_voice)
   local context, S, gate = gate_state(true, before_init)
   S.drift_metro:stop()
   local synth = S.constants.SOURCE_SYNTH
   for voice = 1, S.constants.NUM_VOICES do
     params:set("v" .. voice .. "_source", synth)
     if not S.voices[voice].active then toggle_voice(voice) end
+    if configure_voice then configure_voice(voice) end
   end
   load_buffer(1, h.test_dir .. "/fixtures/factory_tool/audio/tone.wav")
   context.polls.fire("bufferState", context.polls.buffer_state_value(1, S.buffers[1].loads_sent, 1))
@@ -235,8 +236,9 @@ local function switch_hit_fixture(before_init)
   assert_equal(state.due, nil)
   assert_equal(state.outstanding, nil)
   assert_equal(gate.repairs(), 0)
+  local before_switch = context.engine_calls
   context.clear_engine_calls()
-  return context, S, gate
+  return context, S, gate, before_switch
 end
 
 local function grain_writes(context, voice, param)
@@ -248,7 +250,16 @@ local function grain_writes(context, voice, param)
 end
 
 test("a real seven-voice source switch leaves one step hit within four refills (#1527)", function()
-  local context, S, gate = switch_hit_fixture()
+  local function configure_voice(voice)
+    local prefix = "v" .. voice .. "_"
+    params:set(prefix .. "filter_freq", 500 + 300 * voice)
+    params:set(prefix .. "filter_mix", voice / 10)
+    params:set(prefix .. "amp", voice / 10)
+    params:set(prefix .. "seq_gate_floor", voice / 10)
+    params:set(prefix .. "grain_prob", 10 * voice)
+    params:set(prefix .. "mod_amp_amt_1", voice / 10)
+  end
+  local context, S, gate, heard = switch_hit_fixture(nil, configure_voice)
   local burst, refill, window = gate.settings.commands_per_window, gate.settings.refill_per_window,
     S.constants.ENGINE_GATE.window_seconds
   local buf = S.constants.SOURCE_SYNTH + 1
@@ -272,9 +283,39 @@ test("a real seven-voice source switch leaves one step hit within four refills (
     assert_equal(#grain_writes(context, voice, "filterFreq"), 1, "the persistent stage is refreshed")
   end
   assert_equal(gate.waiting(), 0)
+  local switched = context.engine_calls
+  context.clear_engine_calls()
   context.clock.run_for(1.5)
   assert_equal(gate.repairs(), 0)
   assert_equal(#context.lost_engine_calls, 0)
+
+  -- Include the confirmed setup for controls inherited by the new synth. A
+  -- second identical switch through the original engine functions sends the
+  -- full reference without the gate's reuse or wire implementation (#1573).
+  for _, call in ipairs(switched) do heard[#heard + 1] = call end
+  local full, _, unpaced = switch_hit_fixture(nil, configure_voice)
+  unpaced.uninstall()
+  for voice = 1, S.constants.NUM_VOICES do params:set("v" .. voice .. "_source", buf) end
+  for voice = 1, S.constants.NUM_VOICES do
+    local expected = h.engine_state_for_voice(full.engine_calls, voice - 1)
+    local actual = h.engine_state_for_voice(heard, voice - 1)
+    local refreshed = h.engine_state_for_voice(switched, voice - 1)
+    -- The persistent stage also has named controls in its voiceMixMod hook.
+    -- Compare these against the switch alone, even when the old value matches.
+    for _, key in ipairs({"filterType", "filterFreq", "filterRes", "filterMix", "dry", "delaySend", "reverbSend",
+        "voiceMute", "seqGate", "gateSeconds", "gateRelease", "gateFloor"}) do
+      assert_equal(refreshed.grain[key], expected.grain[key], "voice " .. voice .. " stage " .. key)
+    end
+    assert_equal(refreshed.voice.amp, expected.voice.amp, "voice " .. voice .. " stage amp")
+    for _, group in ipairs({"grain", "voice", "source", "amp_amt", "freq_amt"}) do
+      for key, value in pairs(expected[group]) do
+        local wire = (group == "source" or group == "amp_amt") and refreshed or actual
+        assert_equal(wire[group][key], value, "voice " .. voice .. " " .. group .. " " .. key)
+      end
+    end
+    assert_equal(refreshed.speed, expected.speed, "voice " .. voice .. " modulation speed")
+    assert_equal(actual.grain.filterFreq, params:get("v" .. voice .. "_filter_freq"), "stored cutoff")
+  end
 end)
 
 test("a custom voice sync named bend keeps its wire send (#1527)", function()
