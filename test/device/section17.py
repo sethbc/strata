@@ -1095,7 +1095,9 @@ def each_set(rig, keys=",".join(SETS), tier="pi4"):
             for slot in slots:
                 scene = rig.report("recall_scene(%d, 0); rig.scene()" % slot, "scene")
                 time.sleep(3)
+                capture_start = rig.scene()
                 sound = scene_sound(rig, "%s-s%d-%s" % (key, slot, "steps" if playing else "still"))
+                sound["capture"] = [capture_start, rig.scene()]
                 sound["name"], sound["running"] = scene.get("name"), scene.get("running")
                 entry.setdefault("steps" if playing else "still", {})[slot] = sound
             if playing:
