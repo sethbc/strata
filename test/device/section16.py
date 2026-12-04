@@ -497,8 +497,10 @@ def read_live_arm(rig, handle, started, out):
             reset()
 
 
-def live_with_controls(rig, name, shimmer, capture):
-    arms = {}
+def live_with_controls(rig, name, shimmer, capture, destinations=None, key="live"):
+    """Attach each arm to the case's output rows before starting its next control."""
+    if destinations is None:
+        destinations = [{}, {}]
     for kind in ("normal", "unchanged", "delayed"):
         if kind != "normal":
             time.sleep(4)
@@ -513,12 +515,14 @@ def live_with_controls(rig, name, shimmer, capture):
             except CAPTURE_ERRORS as cleanup:
                 message += "; resetting the arm: " + str(cleanup)
             readings = [{"read_error": message}, {"read_error": message}]
-        arms[kind] = [dict(row, capture=capture, channel=i) for i, row in enumerate(readings)]
-    result = []
-    for i in range(max(map(len, arms.values()))):
-        reading = returned(arms["normal"], i)
-        result.append(dict(reading, controls={kind: returned(arms[kind], i) for kind in ("unchanged", "delayed")}))
-    return result
+        for i, source in enumerate(readings):
+            reading = dict(source, capture=capture, channel=i)
+            if kind == "normal":
+                destinations[i][key] = dict(reading, controls={})
+            else:
+                channel = destinations[i].setdefault(key, {})
+                channel.setdefault("controls", {})[kind] = reading
+    return [row.get(key, {}) for row in destinations]
 
 
 def finish_reverb_case(rig, out, name, item, verdict, restore):
@@ -589,9 +593,8 @@ def reverb_hold(rig):
             time.sleep(4)
             capture = uuid.uuid4().hex
             out["live_captures"][shimmer] = capture
-            live = live_with_controls(rig, "rf-live-s" + shimmer, int(shimmer), capture)
-            for i, row in enumerate(rows):
-                row["shimmers"][shimmer]["live"] = returned(live, i)
+            trials = [row["shimmers"][shimmer] for row in rows]
+            live_with_controls(rig, "rf-live-s" + shimmer, int(shimmer), capture, trials)
         sets(rig, shimmer_reverb=0)
         time.sleep(4)
         proof = click_proof(rig)
@@ -929,9 +932,9 @@ def reverb_moves(rig):
         time.sleep(6)
         live_capture = uuid.uuid4().hex
         out["live_captures"] = {"new_sound": live_capture}
-        live = live_with_controls(rig, "rm-new-sound", 0, live_capture)
-        for i, row in enumerate(rows):
-            row["new_sound"] = {"take": returned(live, i)}
+        for row in rows:
+            row["new_sound"] = {}
+        live_with_controls(rig, "rm-new-sound", 0, live_capture, [row["new_sound"] for row in rows], "take")
         out["matched_fdn"] = reverb_twins.capture(rig, capture["capture"])
     except CAPTURE_ERRORS as error:
         out.setdefault("acquisition_errors", []).append(str(error))
