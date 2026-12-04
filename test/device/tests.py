@@ -7997,37 +7997,62 @@ class Section16(unittest.TestCase):
         del old["new_sound"]["take"]
         self.assertEqual(judge.reverb_moves(old)[0], judge.NOT_YET)
 
-    def test_live_collector_counts_extra_clicks_on_either_channel(self):
-        from unittest.mock import patch
+    def test_partial_live_clock_keeps_command_receipts_and_each_channels_clicks(self):
+        rig = self.LiveRig(missing_left=True)
+        with rig.patches():
+            left, right = section16.released_live(rig, "fixture", "delayed")
+        for row, count in ((left, 3), (right, 4)):
+            self.assertIn("detected_clicks_s", row)
+            self.assertEqual(len(row["detected_clicks_s"]), count)
+            self.assertEqual(set(row["command_times_s"]), {"opening", "b", "release", "delayed", "closing"})
+            self.assertEqual(row["observed"]["delayed"], 0)
+        self.assertNotIn("grid", left)
+        self.assertIn("grid", right)
+        self.assertIsNone(left["detected_pairs_s"]["closing"])
+        self.assertIsNotNone(right["detected_pairs_s"]["closing"])
+        self.assertEqual(rig.voices, set())
 
-        class Clock:
-            now = 0.0
-            def monotonic(self): return self.now
-            def sleep(self, seconds): self.now += seconds
-            time = monotonic
+    def test_live_endpoint_keeps_a_partially_observed_command_and_resets_the_arm(self):
+        rig = self.LiveRig(abort=True)
+        original = rig.finish
+        def finish(*args):
+            self.assertFalse(rig.voices, "arm must stop before blocking on WAV transfer")
+            return original(*args)
+        rig.finish = finish
+        with rig.patches():
+            rows = section16.released_live(rig, "fixture")
+        for row in rows:
+            self.assertIn("release read lost", row["read_error"])
+            self.assertEqual(row["observed"]["before_release"], 1)
+            self.assertIsNone(row["observed"]["release"])
+            self.assertIn("release", row["command_times_s"])
+            self.assertIn("b", row["command_times_s"])
+        self.assertFalse(rig.frozen)
+        self.assertFalse(rig.voices)
 
-        class Rig:
-            def __init__(self, clock):
-                self.device, self.clock, self.markers = self, clock, []
-            def record_start(self, *args): return None
-            def report(self, *args): pass
-            def sc(self, *args, **kwargs):
-                self.markers.extend((self.clock.now, self.clock.now + 1))
-                self.clock.sleep(1.05)
-                return "rig-clock-ended\n"
+    def test_running_server_saw_disqualifies_b_even_if_the_engine_handle_was_removed(self):
+        rig = self.LiveRig()
+        sc = rig.sc
+        def stray(code, wait, until):
+            reply = sc(code, wait, until)
+            if until.startswith("rig16-tree-"):
+                return reply.replace("1001 1 ", "1001 2 ") + " 1201 -1 strataSaw"
+            return reply
+        rig.sc = stray
+        with rig.patches():
+            row = section16.released_live(rig, "fixture")[0]
+        self.assertEqual(row["observed"]["before_b"], 1)
+        self.assertNotIn("b_scan", row)
 
-        for left, right in ((0, 0), (1, 0), (0, 1), (4, 4)):
-            clock = Clock()
-            rig = Rig(clock)
-            def finish(*args):
-                marks = [(t, 0.05) for t in rig.markers]
-                return 16000, [[], []], {"channels": [{"clicks": marks + [(10 + i / 10, 0.1) for i in range(n)]}
-                                                for n in (left, right)]}
-            with patch.object(section16, "time", clock), patch.object(section16, "finish_channels", finish), \
-                    patch.object(section16, "live_setup", return_value={}), \
-                    patch.object(section16, "read_stage", side_effect=lambda _, key, value: value):
-                live = section16.released_live(rig, "fixture")
-                self.assertEqual([channel["clicks"] for channel in live], [left, right])
+    def test_live_endpoint_wide_commands_keep_the_wave_unplaced(self):
+        for event in ("b", "release", "delayed"):
+            rig = self.LiveRig(wide=event)
+            with rig.patches():
+                row = section16.released_live(rig, "fixture", "delayed")[0]
+            lo, hi = row["command_times_s"][event]
+            self.assertGreater(hi - lo, .2)
+            self.assertIsNotNone(row["closing_pair_s"])
+            self.assertNotIn("b_scan", row)
 
     def test_release_controls_need_matching_setup_active_sham_and_late_readback(self):
         import copy
@@ -8085,51 +8110,101 @@ class Section16(unittest.TestCase):
             self.assertGreater(interval["spread_db"][1], 6)
             self.assertLess(interval["spread_db"][0], 6)
 
-    def test_matched_live_collector_drives_normal_unchanged_and_delayed_audio(self):
-        from unittest.mock import patch
+    class LiveRig:
+        """Loopback REPLs hear the commands. Two long network legs surround each endpoint observation."""
         class Clock:
-            now = 0.0
+            def __init__(self): self.now = 0.
             def monotonic(self): return self.now
+            def monotonic_ns(self): return int(self.now * 1e9)
             def sleep(self, seconds): self.now += seconds
             time = monotonic
 
-        class Rig:
-            def __init__(self):
-                self.clock = Clock()
-                self.device = self
-                self.frozen = 0
-                self.voices = set()
-            def record_start(self, seconds, name):
-                self.start = self.clock.now
-                self.commands, self.marks = [], []
-                return seconds
-            def report(self, code, *_):
-                if "toggle_voice" in code:
-                    self.voices.add(int(re.search(r"toggle_voice\((\d+)", code)[1]))
-                elif "rig.stop_all" in code:
-                    self.voices.clear()
-                elif "reverb_freeze" in code:
-                    self.frozen = int(re.search(r'reverb_freeze", (\d)', code)[1])
-                self.commands.append((self.clock.now - self.start, 7 in self.voices and not self.frozen))
-            def sc(self, code, **kwargs):
-                t = self.clock.now - self.start
-                self.marks += [(t, .05), (t + 1, .05)]
-                self.clock.sleep(1.05)
-                return "rig-clock-ended"
-            def read(self, _, name, value):
-                return {"frozen": self.frozen, "playing": int(1 in self.voices),
-                        "stopped": int(1 not in self.voices), "b_playing": int(7 in self.voices)}[name]
-            def finish(self, _, seconds):
-                rate = 8192
-                start = next(t for t, heard in self.commands if heard)
-                signal = [.2 * math.sin(2 * math.pi * (990 if n >= start * rate else 220) * n / rate)
-                          for n in range(seconds * rate)]
-                return rate, [signal, [x / 2 for x in signal]], {"channels": [{"clicks": self.marks} for _ in range(2)]}
+        def __init__(self, missing_left=False, abort=False, wide=None, leaked=False, extra=(0, 0)):
+            self.clock, self.device, self.frozen, self.voices = self.Clock(), self, 0, set()
+            self.action, self.reads = None, 0
+            self.missing_left, self.abort, self.wide, self.leaked, self.extra = missing_left, abort, wide, leaked, extra
 
-        rig = Rig()
-        with patch.object(section16, "time", rig.clock), patch.object(section16, "read_stage", rig.read), \
-                patch.object(section16, "live_setup", return_value=self.live()["setup"]), \
-                patch.object(section16, "finish_channels", rig.finish):
+        def record_start(self, seconds, name):
+            self.start = self.clock.now
+            self.commands, self.marks = [], []
+            return seconds
+
+        def report(self, code, *_):
+            if "toggle_voice" in code:
+                self.voices.add(int(re.search(r"toggle_voice\((\d+)", code)[1]))
+            if "rig.stop_all" in code:
+                self.voices.clear()
+            if "reverb_freeze" in code:
+                self.frozen = int(re.search(r'reverb_freeze", (\d)', code)[1])
+            self.commands.append((self.clock.now - self.start, 7 in self.voices and (not self.frozen or self.leaked)))
+
+        def lua(self, code, wait, until):
+            self.report(code)
+            return until
+
+        def sc(self, code, wait, until):
+            if until.startswith("rig16-tree-"):
+                self.reads += 1
+                return until + "1001 /g_queryTree.reply 0 1001 1 1200 -1 strataReverbFDN"
+            if until.startswith("rig-stage-"):
+                self.reads += 1
+                if self.action and self.reads == 2 and self.action == self.wide:
+                    self.clock.sleep(.25)
+                if self.action == "release" and self.reads == 2 and self.abort:
+                    raise norns.RigError("release read lost")
+                if "voiceKey(6)" in code and r"control=\gate" in code:
+                    value = int(7 in self.voices)
+                elif r"control=\frozen" in code:
+                    value = self.frozen
+                else:
+                    value = int((1 in self.voices) != (".not.binaryValue" in code))
+                return until + str(value)
+            if "sendMsg('/s_new'" in code:
+                t = self.clock.now - self.start
+                self.marks += [(t, .5), (t + 1, .5)]
+                self.clock.sleep(1.02)
+            return until
+
+        def ssh(self, command, **kw):
+            import reverb_clock
+            self.action, before, after = command.split()[-3:]
+            self.reads = 0
+            self.clock.sleep(.16)
+            result = reverb_clock.measure(self, self.action, int(before), int(after))
+            self.clock.sleep(.16)
+            self.action = None
+            return json.dumps(result)
+
+        def finish(self, _, seconds):
+            rate = 8192
+            start = next((t for t, heard in self.commands if heard), seconds)
+            signal = [.2 * math.sin(2 * math.pi * (990 if n >= start * rate else 220) * n / rate)
+                      for n in range(seconds * rate)]
+            return rate, [signal, [x / 2 for x in signal]], {"channels": [
+                {"clicks": [m for i, m in enumerate(self.marks) if not (self.missing_left and side == 0 and i == 2)]
+                 + [(10 + i / 10, .1) for i in range(self.extra[side])]} for side in (0, 1)]}
+
+        def patches(self, setup=None):
+            from contextlib import ExitStack
+            from unittest.mock import patch
+            import reverb_clock
+            stack = ExitStack()
+            stack.enter_context(patch.object(section16, "time", self.clock))
+            stack.enter_context(patch.object(reverb_clock, "time", self.clock))
+            stack.enter_context(patch.object(section16, "live_setup", return_value=setup or {}))
+            stack.enter_context(patch.object(section16, "finish_channels", self.finish))
+            return stack
+
+    def test_live_collector_counts_extra_clicks_on_either_channel(self):
+        for extra in ((0, 0), (1, 0), (0, 1), (4, 4)):
+            rig = self.LiveRig(extra=extra)
+            with rig.patches():
+                live = section16.released_live(rig, "fixture")
+            self.assertEqual([channel["clicks"] for channel in live], list(extra))
+
+    def test_matched_live_collector_drives_normal_unchanged_and_delayed_audio(self):
+        rig = self.LiveRig()
+        with rig.patches(self.live()["setup"]):
             takes = section16.live_with_controls(rig, "fixture", 0, self.live()["capture"])
         left, right = json.loads(json.dumps(takes))
         for side, channel in enumerate((left, right)):
@@ -8144,6 +8219,98 @@ class Section16(unittest.TestCase):
         moves["right_channel"]["new_sound"] = {"take": right}
         status, reason = judge.reverb_moves(moves)
         self.assertEqual(status, judge.PASSED, reason)
+
+    def test_endpoint_clock_preserves_a_measured_leak_and_rejects_a_wrong_before_state(self):
+        rig = self.LiveRig(leaked=True)
+        with rig.patches(self.live()["setup"]):
+            left, right = section16.live_with_controls(rig, "fixture", 0, self.live()["capture"])
+        moves = self.moves(new_sound={"take": left})
+        moves["right_channel"]["new_sound"] = {"take": right}
+        status, reason = judge.reverb_moves(moves)
+        self.assertEqual(status, judge.FAILED, reason)
+        self.assertIn("before release", reason)
+        take = self.live()
+        take.update(clock_source="device-monotonic")
+        self.assertIsNone(live_return.instrument(take, "normal"))
+
+    @unittest.skipUnless(shutil.which("sclang"), "requires local sclang")
+    def test_withheld_live_marker_and_control_replies_retire_their_osc_readers(self):
+        import reverb_clock
+        import socket
+        import subprocess
+        from pathlib import Path
+        from unittest.mock import Mock
+        rig = Mock()
+        rig.device.sc.side_effect = norns.RigError("no device")
+        code = []
+        for key in ("b_gate", "frozen"):
+            with self.assertRaises(norns.RigError):
+                section16.read_stage(rig, key, 1)
+            code.append(rig.device.sc.call_args.args[0])
+        code.extend(expr % "fixture-ack" for expr in (reverb_clock.MARKER_DEF, reverb_clock.MARKER_PLAY))
+        # Hold the UDP port open without answering. No scsynth or device is needed.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sink, tempfile.TemporaryDirectory() as folder:
+            sink.bind(("127.0.0.1", 0))
+            requests = ";\n".join(c.replace("Crone.server", "~testServer").replace("Crone.engine", "~testEngine")
+                                  for c in code)
+            program = Path(folder, "withheld.scd")
+            program.write_text(r"""(
+                var n, baseline, count={OSCFunc.allFuncProxies.values.collect(_.size).sum};
+                ~testServer=Server(\rig16Lost,NetAddr("127.0.0.1",%d));
+                n=Synth.basicNew(\fixture,~testServer,12345);
+                ~testEngine=(synths:(voice:n,reverb:n),voiceKey:{\voice});
+                n.register; n.unregister;
+                baseline=count.value;
+                %s;
+                SystemClock.sched(5,{ [\retained,count.value-baseline].postln; 0.exit; nil });
+            )""" % (sink.getsockname()[1], requests))
+            env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QTWEBENGINE_DISABLE_SANDBOX="1")
+            run = subprocess.run(["sclang", "-D", "-u", "0", str(program)], env=env, text=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
+            self.assertEqual(run.returncode, 0, run.stdout)
+            self.assertRegex(run.stdout, r"\[\s*retained,\s*0\s*\]")
+
+    def test_live_endpoint_places_each_channel_from_its_own_detected_pair(self):
+        rig = self.LiveRig()
+        original = rig.finish
+        def finish(*args):
+            rate, channels, summary = original(*args)
+            summary["channels"][1]["clicks"] = [(t + .004, v) for t, v in summary["channels"][1]["clicks"]]
+            return rate, channels, summary
+        rig.finish = finish
+        with rig.patches():
+            left, right = section16.released_live(rig, "fixture")
+        self.assertAlmostEqual(right["release_s"] - left["release_s"], .004)
+
+    def test_one_missing_closing_click_preserves_the_other_channels_measured_failure(self):
+        for missing, leaked, expected in ((0, False, judge.NOT_YET), (0, True, judge.FAILED), (1, True, judge.FAILED)):
+            rig = self.LiveRig(leaked=leaked)
+            original = rig.finish
+            def finish(*args):
+                rate, channels, summary = original(*args)
+                if rig.voices and len(rig.marks) == 4:
+                    summary["channels"][missing]["clicks"].pop(2)
+                return rate, channels, summary
+            rig.finish = finish
+            with rig.patches(self.live()["setup"]):
+                left, right = section16.live_with_controls(rig, "fixture", 0, self.live()["capture"])
+            moves = self.moves(new_sound={"take": left})
+            moves["right_channel"]["new_sound"] = {"take": right}
+            status, reason = judge.reverb_moves(moves)
+            self.assertEqual(status, expected, reason)
+            self.assertIn("b_scan", (left, right)[1-missing])
+            self.assertNotIn("b_scan", (left, right)[missing])
+
+    def test_endpoint_replay_checks_the_raw_brackets_before_scoring_a_reported_leak_or_click(self):
+        for key, value in (("frozen_rise_db", 18), ("clicks", 1)):
+            take = self.live()
+            take[key] = value
+            take.update(clock_source="device-monotonic", stereo_clock=True,
+                        before_b_tree={"root": 1001, "reply": "/g_queryTree.reply 0 1001 1 1200 -1 strataReverbFDN"})
+            take["observed"].update(opening=1, closing=1, before_b=0, before_release=1)
+            self.assertEqual(judge.reverb_hold(self.hold_with_live(take))[0], judge.FAILED)
+            take["command_times_s"]["release"] = [11.35, 11.65]
+            self.assertEqual(judge.reverb_hold(self.hold_with_live(take))[0], judge.NOT_YET)
 
     def test_rejudge_requires_the_live_triplets_own_capture_and_channel(self):
         import rejudge
@@ -8798,7 +8965,7 @@ class Section16(unittest.TestCase):
                     if ".not" in code:
                         value = 1 - value
                 else:
-                    key = code.split("get(\\")[1].split(",")[0]
+                    key = re.search(r"control=\\(\w+)", code)[1]
                     value = self.state[key]
                     if self.commands and self.commands[-1][1:] == self.missed and self.missed[0] == key:
                         return ""

@@ -317,82 +317,120 @@ def live_setup(rig, shimmer):
     return setup
 
 
+def live_event(rig, out, action, before=0, after=1):
+    # Only this SSH exchange crosses the network. The helper times its two
+    # local REPLs on the device's monotonic clock, also used for both marks.
+    reply = rig.device.ssh("python3 -B dust/code/strata/test/device/reverb_clock.py %s %d %d"
+                           % (action, before, after), timeout=25)
+    event = json.loads(reply)
+    out["command_times_s"][action] = event["times"]
+    observed = out["observed"]
+    if action == "b":
+        out["before_b_tree"] = event.get("tree")
+    if action not in ("opening", "closing"):
+        observed["before_" + action] = event["before"]
+    observed["b_playing" if action == "b" else action] = event["after"]
+    if event.get("error"):
+        raise norns.RigError(action + ": " + event["error"])
+
+
+def live_channels(out, rate, channels, summary, pre_roll):
+    import sections
+
+    def pairs(start, end):
+        return [sections.pair_found([(t, v) for t, v in click_times(summary, i) or [] if start <= t <= end])
+                for i in range(2)]
+
+    def stereo(found):
+        return all(found) and all(abs(a - b) <= sections.PLACE_TOLERANCE_S for a, b in zip(*found))
+
+    times = out["command_times_s"]
+    opening, closing = times.get("opening"), times.get("closing")
+    first, last = pairs(0, pre_roll), [None, None]
+    if any(first) and ordered(opening) and ordered(closing):
+        expected = closing[0] - opening[0] + next(p[0] for p in first if p)
+        last = pairs(expected - 1, expected + 2)
+    readings = []
+    for i in range(2):
+        clicks = click_times(summary, i)
+        row = dict(out, detected_clicks_s=[t for t, _ in clicks] if clicks is not None else None,
+                   detected_pairs_s={"opening": first[i], "closing": last[i]},
+                   stereo_clock=bool(stereo(first) and stereo(last)),
+                   clock_pair_s=first[i] if not all(first) or stereo(first) else None,
+                   closing_pair_s=last[i] if not all(last) or stereo(last) else None)
+        readings.append(row)
+        placed = live_return.placement(row)
+        if not placed or i >= len(channels):
+            continue
+        b, release, error = placed
+        row["clock_error_s"] = error
+        if error > wavmeasure.RISE_WINDOW_MS / 1000:
+            continue
+        row.update(b_s=sum(b) / 2, release_s=sum(release) / 2)
+        row["clicks"] = sum(all(abs(t - m) > sections.PLACE_TOLERANCE_S for m in first[i] + last[i])
+                            for t, _ in clicks)
+        musical = channels[i][:int((last[i][0] - RELEASE_GUARD_S) * rate)]
+        row.update(live_figures(musical, rate, row))
+    return readings
+
+
 def released_live(rig, name, kind="normal", shimmer=0):
-    """Bracket the device commands on a clock tied to both ends of the
-    recording by a pair of clicks. B keeps playing until the take ends."""
-    setup = live_setup(rig, shimmer)
+    """Measure the two marks and each B/release command on the same device clock."""
     observed = {}
+    out = {"kind": kind, "setup": live_setup(rig, shimmer), "clock_source": "device-monotonic",
+           "observed": observed, "command_times_s": {}}
     started = time.monotonic()
     handle = rig.record_start(38, name)
-    time.sleep(3)
-    opening = time_marker(rig)
-    time.sleep(0.5)
-    pre_roll = time.monotonic() - started
-    observed["initial_frozen"] = read_stage(rig, "frozen", 0)
-    play(rig, 1)
-    time.sleep(3)
-    observed["a_playing"] = read_stage(rig, "playing", 1)
-    frozen = int(kind != "unchanged")
-    sets(rig, reverb_freeze=frozen)
-    observed["hold"] = read_stage(rig, "frozen", frozen)
-    time.sleep(0.5)
-    stop(rig)
-    observed["a_stopped"] = read_stage(rig, "stopped", 1)
-    time.sleep(3)
-    b_start = time.monotonic()
-    play(rig, 7)
-    observed["b_playing"] = read_stage(rig, "b_playing", 1)
-    b_end = time.monotonic()
-    time.sleep(5)
-    release_start = time.monotonic()
-    held = int(kind == "delayed")
-    sets(rig, reverb_freeze=held)
-    observed["release"] = read_stage(rig, "frozen", held)
-    release_end = time.monotonic()
-    if held:
-        time.sleep(4)
-        delayed_start = time.monotonic()
-        sets(rig, reverb_freeze=0)
-        observed["delayed"] = read_stage(rig, "frozen", 0)
-        delayed_end = time.monotonic()
-    time.sleep(max(0, release_end + LIVE_REF_S[1] + 2 - time.monotonic()))
-    closing = time_marker(rig)
-    rate, channels, summary = finish_channels(rig, handle)
-    stop(rig)
-    first = clock_pair(summary, pre_roll)
-    out = {"clock_pair_s": first, "setup": setup, "observed": observed, "kind": kind}
-    if not first or not opening or not closing:
-        return [dict(out) for _ in channels[:2]]
-    # Initially place the closing marker with the opening clock, and allow
-    # a second either side in which to find it. Its timing must then agree.
-    expected = closing[0] - opening[0] + first[0]
-    last = clock_pair(summary, expected + 2, start=expected - 1)
-    out["closing_pair_s"] = last
-    if not last:
-        return [dict(out) for _ in channels[:2]]
-    origins = clock_origin(first, opening, last, closing)
-    out["command_times_s"] = {name: [a - started, b - started] for name, (a, b) in (
-        ("opening", opening), ("b", (b_start, b_end)), ("release", (release_start, release_end)), ("closing", closing))}
-    if held:
-        out["command_times_s"]["delayed"] = [delayed_start - started, delayed_end - started]
-    if origins is None:
-        return [dict(out) for _ in channels[:2]]
-    origin = sum(origins) / 2
-    error = (origins[1] - origins[0] + max(b_end - b_start, release_end - release_start)) / 2
-    out["clock_error_s"] = error
-    if (error > wavmeasure.RISE_WINDOW_MS / 1000 or observed["b_playing"] != 1
-            or observed["hold"] != frozen or observed["release"] != held):
-        return [dict(out) for _ in channels[:2]]
-    import sections
-    marks = first + last
-    out.update(b_s=(b_start + b_end) / 2 - origin, release_s=(release_start + release_end) / 2 - origin)
-    readings = []
-    for i, samples in enumerate(channels[:2]):
-        times = click_times(summary, i)
-        clicks = None if times is None else sum(all(abs(t - mark) > sections.PLACE_TOLERANCE_S for mark in marks)
-                                                for t, _ in times)
-        readings.append(live_figures(samples[:int((last[0] - RELEASE_GUARD_S) * rate)], rate, dict(out, clicks=clicks)))
-    return readings
+    pre_roll = 0
+    closed = False
+
+    def reset():
+        try:
+            rig.report('rig.stop_all(); params:set("reverb_freeze", 0); rig.status()', "status")
+        except CAPTURE_ERRORS as error:
+            out["read_error"] = (out.get("read_error", "") + " resetting the arm: " + str(error)).strip()
+
+    try:
+        time.sleep(3)
+        live_event(rig, out, "opening")
+        time.sleep(0.5)
+        pre_roll = time.monotonic() - started
+        observed["initial_frozen"] = read_stage(rig, "frozen", 0)
+        play(rig, 1)
+        time.sleep(3)
+        observed["a_playing"] = read_stage(rig, "playing", 1)
+        frozen = int(kind != "unchanged")
+        sets(rig, reverb_freeze=frozen)
+        observed["hold"] = read_stage(rig, "frozen", frozen)
+        time.sleep(0.5)
+        stop(rig)
+        observed["a_stopped"] = read_stage(rig, "stopped", 1)
+        time.sleep(3)
+        live_event(rig, out, "b", 0, 1)
+        time.sleep(5)
+        held = int(kind == "delayed")
+        live_event(rig, out, "release", frozen, held)
+        close_after = time.monotonic() + LIVE_REF_S[1] + 2
+        if held:
+            time.sleep(4)
+            live_event(rig, out, "delayed", 1, 0)
+        time.sleep(max(0, close_after - time.monotonic()))
+        live_event(rig, out, "closing")
+        closed = True
+    except CAPTURE_ERRORS as error:
+        out["read_error"] = str(error)
+    finally:
+        if not closed:
+            reset()
+    try:
+        rate, channels, summary = finish_channels(rig, handle)
+    except CAPTURE_ERRORS as error:
+        out["read_error"] = (out.get("read_error", "") + " WAV: " + str(error)).strip()
+        rate, channels, summary = 0, [], {"channels": []}
+    finally:
+        if closed:
+            reset()
+    return live_channels(out, rate, channels, summary, pre_roll)
 
 
 def live_with_controls(rig, name, shimmer, capture):
@@ -619,8 +657,16 @@ def read_stage(rig, name, value):
         invert = ".not" if name == "stopped" else ""
         read = 'postln("%s" ++ Crone.engine.voiceRunning(%d)%s.binaryValue)' % (mark, 6 if name == "b_playing" else 0, invert)
     else:
-        read = ('Crone.engine.synths[\\reverb].do({ |node| '
-                'node.get(\\%s, { |v| ("%s" ++ v).postln }) })' % (name, mark))
+        key, control = (r"e.voiceKey(6)", "gate") if name == "b_gate" else (r"\reverb", name)
+        read = r"""({
+            var e=Crone.engine, n=e.synths[%s], s=Crone.server, reader, control=\%s;
+            if(n.notNil) {
+                reader=OSCFunc({ |msg| ("%s" ++ msg[3]).postln }, '/n_set', s.addr,
+                    argTemplate:[n.nodeID,control]).oneShot;
+                SystemClock.sched(2,{reader.free;nil});
+                s.sendMsg('/s_get',n.nodeID,control)
+            } { "%sunread".postln }
+        }.value)""" % (key, control, mark, mark)
     # The OSC from matron can reach the engine after the first query.
     deadline = time.monotonic() + 2
     observed = None
@@ -1056,6 +1102,12 @@ def scoped_tree(root, raw):
     if type(root) is int and root > 0 and isinstance(raw,str) and raw.startswith("/g_queryTree.reply 0 %d " % root):
         return tree_counts("rig-tree " + raw)
     return None
+
+
+def saw_present(tree):
+    counts = scoped_tree(tree.get("root"), tree.get("reply")) if isinstance(tree, dict) else None
+    if counts and counts.get("strataReverbFDN") == 1:
+        return int(counts.get("strataSaw", 0) > 0)
 
 
 def live_tree(rig):

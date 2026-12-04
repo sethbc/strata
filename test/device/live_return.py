@@ -15,8 +15,21 @@ def controls_of(take):
     return {kind: record(controls.get(kind)) for kind in ("unchanged", "delayed")}
 
 
-def bounds(take):
-    """Recover the original union of the agreeing marker-origin brackets."""
+def endpoint_states(take):
+    kind = take.get("kind")
+    held = int(kind == "delayed")
+    frozen = int(kind != "unchanged")
+    states = {"opening": 1, "closing": 1, "initial_frozen": 0, "a_playing": 1, "a_stopped": 1, "hold": frozen,
+              "before_b": 0, "b_playing": 1, "before_release": frozen, "release": held}
+    if held:
+        states.update(before_delayed=1, delayed=0)
+    import section16
+    observed = record(take.get("observed"))
+    return section16.saw_present(take.get("before_b_tree")) == 0 and all(observed.get(k) == v for k, v in states.items())
+
+
+def placement(take):
+    """Map the actual command brackets onto the recording, retaining their full uncertainty."""
     import section16
     import sections
     times = record(take.get("command_times_s"))
@@ -32,6 +45,23 @@ def bounds(take):
     if not first[1] < b[0] <= b[1] < r[0] <= r[1] < last[0]:
         return
     error = max(b[1] - b[0], r[1] - r[0]) / 2
+    if "clock_source" in take:
+        if take["clock_source"] != "device-monotonic" or not endpoint_states(take):
+            return
+        if take.get("kind") == "delayed":
+            delayed = times.get("delayed")
+            if not section16.ordered(delayed) or not times["release"][1] < delayed[0] <= delayed[1] < times["closing"][0]:
+                return
+            error = max(error, (delayed[1] - delayed[0] + origin[1] - origin[0]) / 2)
+    return b, r, error
+
+
+def bounds(take):
+    import section16
+    placed = placement(take)
+    if not placed:
+        return
+    b, r, error = placed
     if error > wavmeasure.RISE_WINDOW_MS / 1000 or not all(
             section16.matches(take.get(key), value) for key, value in
             (("clock_error_s", error), ("b_s", sum(b) / 2), ("release_s", sum(r) / 2))):
