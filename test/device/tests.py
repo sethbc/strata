@@ -8973,24 +8973,53 @@ class Gate1391(unittest.TestCase):
     def lua_and_engine(self, engine_source=0, engine_running=1, voice_synth=1):
         lua = [{"source": 0, "type": 0, "running": 1}]
         engine = [{"source": engine_source, "type": 0, "running": engine_running, "voice_synth": voice_synth}]
-        return lua, engine
+        good_lua, good_engine = self.voice_rows()
+        return lua + good_lua[1:], engine + good_engine[1:]
 
     def test_a_voice_differs_only_when_it_differs_in_every_read(self):
         same = self.lua_and_engine()
         wrong = self.lua_and_engine(engine_source=1, voice_synth=0)
-        self.assertEqual(section1391.voice_mismatches([same, same]), [])
+        self.assertEqual(section1391.voice_mismatches([same, same], 2), [])
         # a read taken while a command was in flight differs once: not a mismatch
-        self.assertEqual(section1391.voice_mismatches([wrong, same]), [])
+        self.assertEqual(section1391.voice_mismatches([wrong, same], 2), [])
         # on a buffer in the engine while Lua shows its synth: the source and the missing voice synth
-        self.assertEqual(section1391.voice_mismatches([wrong, wrong]),
+        self.assertEqual(section1391.voice_mismatches([wrong, wrong], 2),
                          [{"voice": 1, "field": "source", "lua": 0, "engine": 1},
                           {"voice": 1, "field": "voice_synth", "lua": 1, "engine": 0}])
         # a running synth-source voice with no voice synth (#1391's silent voice)
         silent = self.lua_and_engine(voice_synth=0)
-        self.assertEqual(section1391.voice_mismatches([silent, silent]),
+        self.assertEqual(section1391.voice_mismatches([silent, silent], 2),
                          [{"voice": 1, "field": "voice_synth", "lua": 1, "engine": 0}])
         self.assertEqual(section1391.voice_mismatches([]), [{"voice": None, "field": "no read", "lua": None,
                                                               "engine": None}])
+
+    def test_gate_replays_all_three_seven_voice_readings_even_with_cached_match(self):
+        import copy
+        mine, theirs = self.voice_rows()
+        paced = self.gated()
+        row = paced["events"][0]
+        for raw in ([[mine, theirs[:1]]] * 3, [[mine, theirs]] * 2,
+                    [[mine, [*theirs[:-1], {"source": 0}]]] * 3, [[mine, theirs], [None, None], [mine, theirs]]):
+            row["reads"] = copy.deepcopy(raw)
+            self.assertEqual(judge.gate_1391(self.proof(), paced, self.unpaced())[0], judge.NOT_YET)
+        partial = copy.deepcopy(theirs[:-1])
+        partial[0]["voice_synth"] = 0
+        row["reads"] = [[mine,partial]] * 3
+        self.assertEqual(judge.gate_1391(self.proof(), paced, self.unpaced())[0], judge.FAILED)
+
+    def voice_rows(self):
+        return ([{"source":0, "type":0,"running":1} for _ in range(7)],
+                [{"source":0, "type":0,"running":1,"voice_synth":1} for _ in range(7)])
+
+    def test_old_one_read_mismatch_summary_cannot_establish_a_persistent_fault(self):
+        wrong = {"voice": 1, "field": "running", "lua": 1, "engine": 0}
+        gate = self.gated()
+        gate["events"][0].update(reads=self.raw_voices([wrong], 1), mismatches=[wrong])
+        self.assertEqual(judge.gate_1391(self.proof(), gate, self.unpaced())[0], judge.NOT_YET)
+        gate["events"][0]["reads"] = self.raw_voices([wrong], 3)
+        for mine, theirs in gate["events"][0]["reads"]:
+            del theirs[-1]
+        self.assertEqual(judge.gate_1391(self.proof(), gate, self.unpaced())[0], judge.FAILED)
 
     def gate_device(self, clamp_refill=False):
         from unittest.mock import Mock
@@ -9135,9 +9164,15 @@ print("sent " .. sent .. ", waiting " .. gate.waiting())
         self.assertFalse(judge.count_proof(self.proof(df20=10))[0])  # the socket dropped fewer than were lost
         self.assertFalse(judge.count_proof(None)[0])
 
+    def raw_voices(self, wrong, count):
+        mine, theirs = self.voice_rows()
+        for mismatch in wrong:
+            theirs[mismatch["voice"]-1][mismatch["field"]] = mismatch["engine"]
+        return [[mine, theirs] for _ in range(count)]
+
     def event(self, name, lost=0, repairs=0, mismatches=()):
         return {"event": name, "lua_sent": 500, "sclang_received": 500 - lost, "repairs": repairs,
-                "mismatches": list(mismatches), "seconds": 1.0,
+                "mismatches": list(mismatches), "reads": self.raw_voices(mismatches, 3), "seconds": 1.0,
                 "lua_names": {"setGrainParam": 500}, "sclang_names": {"setGrainParam": 500 - lost}}
 
     def gated(self, **changes):
@@ -9149,7 +9184,7 @@ print("sent " .. sent .. ", waiting " .. gate.waiting())
     def unpaced(self, lost=300, repairs=4, mismatches_3s=()):
         return {"settings": {"window": 100000, "refill": 100000, "checks": True},
                 "events": [dict(self.event("set load (cuts)", lost=lost, repairs=repairs),
-                                mismatches_3s=list(mismatches_3s))]}
+                                mismatches_3s=list(mismatches_3s), reads_3s=self.raw_voices(mismatches_3s, 2))]}
 
     def test_targeted_event_keeps_a_proven_loss_with_other_workloads_missing(self):
         paced = self.gated(**{"set load (cuts)": {"lost": 2}})
@@ -9175,7 +9210,7 @@ print("sent " .. sent .. ", waiting " .. gate.waiting())
         wrong = [{"voice": v, "field": "running", "lua": 1, "engine": 0} for v in sorted(set(unseen) | set(differing))]
         return {"window": 100000, "settings": {"window": 100000, "refill": 100000, "checks": True},
                 "trials": [{"gaps": [0, 0, 0, 20, 30, 40, 50, 0, 0], "repairs": 2,
-                                              "mismatches": wrong, "unseen": list(unseen)}]}
+                                              "mismatches": wrong, "reads": self.raw_voices(wrong, 3), "unseen": list(unseen)}]}
 
     def test_1391_fails_on_a_voice_the_check_cannot_see_and_tells_every_part_when_it_fails(self):
         raw = {"windows": [{"window": 50, "events": [self.event("set load (cuts)", lost=3)]}]}
@@ -9244,8 +9279,8 @@ print("sent " .. sent .. ", waiting " .. gate.waiting())
                     self.assertIn("refill", what)
 
     def test_missing_event_measurements_withhold_the_new_gate_verdict(self):
-        for target, field in (("gated", "repairs"), ("gated", "mismatches"), ("gated", "sclang_received"),
-                              ("unpaced", "mismatches_3s"), ("unpaced", "repairs")):
+        for target, field in (("gated", "repairs"), ("gated", "reads"), ("gated", "sclang_received"),
+                              ("unpaced", "reads_3s"), ("unpaced", "repairs")):
             with self.subTest(target=target, field=field):
                 gated, unpaced = self.gated(), self.unpaced()
                 del (gated if target == "gated" else unpaced)["events"][0][field]
@@ -9253,6 +9288,7 @@ print("sent " .. sent .. ", waiting " .. gate.waiting())
 
     def test_an_unread_silent_voice_trial_cannot_confirm_or_fail_the_gate(self):
         silent = self.silent()
+        silent["trials"][0]["reads"] = []
         silent["trials"][0]["mismatches"] = section1391.voice_mismatches([])
         verdict, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced(), silent=silent)
         self.assertEqual(verdict, judge.NOT_YET, what)

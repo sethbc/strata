@@ -3852,14 +3852,56 @@ def count_proof(proof):
     return not problems, ("; ".join(problems) + ". " + text) if problems else text
 
 
+GATE_VOICES = 7
+GATE_SETTLED_READS = 3
+GATE_FIELDS = ("source", "type", "running", "voice_synth")
+
+
+def gate_voice_readings(reads, count):
+    """Intersect observed differences across every prescribed pair. A well-formed
+    prefix can establish its own mismatch, but cannot qualify the absent voices."""
+    complete = isinstance(reads, (list, tuple)) and len(reads) == count
+    differences = None
+    for pair in reads if isinstance(reads, (list, tuple)) else ():
+        hits = {}
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            pair = (None, None)
+        lua, engine = (side if isinstance(side, (list, tuple)) else [] for side in pair)
+        complete = complete and len(lua) == len(engine) == GATE_VOICES
+        for v, (mine, theirs) in enumerate(zip(lua[:GATE_VOICES], engine[:GATE_VOICES]), 1):
+            if not isinstance(mine, dict) or not isinstance(theirs, dict):
+                complete = False
+                continue
+            complete = complete and set(mine) == set(GATE_FIELDS[:3]) and set(theirs) == set(GATE_FIELDS)
+            expected = dict(mine)
+            if type(mine.get("source")) is int and mine.get("running") in (0, 1):
+                expected["voice_synth"] = int(mine["running"] == 1 and mine["source"] == 0)
+            for field in GATE_FIELDS:
+                a, b = expected.get(field), theirs.get(field)
+                if type(a) is not int or type(b) is not int or (field in ("running", "voice_synth") and
+                                                                (a not in (0, 1) or b not in (0, 1))):
+                    complete = False
+                elif a != b:
+                    hits[(v, field)] = dict(voice=v, field=field, lua=a, engine=b)
+        differences = hits if differences is None else {key: value for key, value in hits.items() if key in differences}
+    wrong = [differences[key] for key in sorted(differences or {})] if isinstance(reads, (list,tuple)) and len(reads) == count else []
+    return complete, wrong
+
+
+def gate_voice_evidence(event, reads="reads", summary="mismatches", count=GATE_SETTLED_READS):
+    # Historical mismatch summaries can have been computed from a single surviving read.
+    return gate_voice_readings(event.get(reads), count)
+
+
 def gate_voices_read(mismatches):
     return mismatches is not None and all(m.get("voice") is not None for m in mismatches)
 
 
 def gate_event_text(event):
-    return "%s: %s of %s lost, %s repairs, %d voices differing" % (
+    complete, wrong = gate_voice_evidence(event)
+    return "%s: %s of %s lost, %s repairs, %d voices differing%s" % (
         event["event"], counts_lost(event), event.get("lua_sent"), event.get("repairs"),
-        len(event.get("mismatches") or []))
+        len({m["voice"] for m in wrong}), "" if complete else ", incomplete voices")
 
 
 def hook_losses(hooks, with_hooks):
@@ -3963,10 +4005,10 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
             pending.append("%s: repairs unread" % name)
         elif event["repairs"]:
             problems.append("%s: %d repairs" % (name, event["repairs"]))
-        wrong = event.get("mismatches")
-        if not gate_voices_read(wrong):
+        complete, wrong = gate_voice_evidence(event)
+        if not complete:
             pending.append("%s: voices unread" % name)
-        elif wrong:
+        if wrong:
             problems.append("%s: the engine's voices differ from Lua's: %s" % (name, wrong))
     texts = ["with the gate on: " + "; ".join(gate_event_text(events[name]) for name in present)]
     sent = sum(events[name].get("lua_sent") or 0 for name in present)
@@ -3979,13 +4021,13 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
         pending.append("the unpaced run (the repairs) not made")
     else:
         unread = [e["event"] for e in events_open if counts_lost(e) is None or not e.get("lua_sent")
-                  or e.get("repairs") is None or not gate_voices_read(e.get("mismatches_3s"))]
+                  or e.get("repairs") is None or not gate_voice_evidence(e, "reads_3s", "mismatches_3s", 2)[0]]
         if unread:
             pending.append("unpaced: counts, repairs or voices unread for %s" % ", ".join(unread))
         else:
             unpaced_lost = sum(counts_lost(e) for e in events_open)
             unpaced_repairs = sum(e["repairs"] for e in events_open)
-            unpaced_wrong = [m for e in events_open for m in e["mismatches_3s"]]
+            unpaced_wrong = [m for e in events_open for m in gate_voice_evidence(e, "reads_3s", "mismatches_3s", 2)[1]]
             texts.append("unpaced: %d commands lost, %d repairs, %d voices differing 3 s after%s" % (
                 unpaced_lost, unpaced_repairs, len(unpaced_wrong), " %s" % unpaced_wrong if unpaced_wrong else ""))
             if unpaced_lost <= 0:
@@ -4004,12 +4046,12 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
     if silent and silent.get("trials"):
         texts.append("window %s, all seven at once %d times" % (silent["window"], len(silent["trials"])))
         for index, trial in enumerate(silent["trials"], 1):
-            wrong = trial.get("mismatches")
+            complete, wrong = gate_voice_evidence(trial)
             gaps, repairs, unseen = trial.get("gaps"), trial.get("repairs"), trial.get("unseen")
             readings = {"gaps": gaps, "repairs": repairs, "unseen": unseen}
             missing = [name for name, value in readings.items() if value is None]
-            voices = sorted({m["voice"] for m in wrong}) if gate_voices_read(wrong) else None
-            if voices is None:
+            voices = sorted({m["voice"] for m in wrong})
+            if not complete:
                 missing.append("voices")
             if missing:
                 pending.append("trial %d of all seven at once: unread %s" % (index, ", ".join(missing)))

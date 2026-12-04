@@ -27,7 +27,14 @@ def parse_voices(reply, tag):
     if not found:
         return None
     keys = ("source", "type", "running", "voice_synth")
-    return [dict(zip(keys, (int(x) for x in voice.split(",")))) for voice in found[-1].split()]
+    rows = []
+    for voice in found[-1].split():
+        fields = voice.split(",")
+        try:
+            rows.append(dict(zip(keys, map(int, fields))) if len(fields) <= len(keys) else None)
+        except ValueError:
+            rows.append(None)
+    return rows
 
 
 BASELINE_S, AFTER_S, EARLY_S = 4.0, 1.0, 0.01
@@ -70,25 +77,11 @@ def hit_lateness(times, mark, period, baseline_s=BASELINE_S, after_s=AFTER_S, ea
             "late_s": [round(x, 4) for x in late], "max_late_s": round(max(late), 4) if late else None}
 
 
-def voice_mismatches(reads):
-    """The voices whose engine state differs from Lua's in every read
-    (`reads`: [(lua, engine), ...], each parse_voices' list): the source,
-    the type, whether it runs, and whether a running synth-source voice
-    has its voice synth. A read taken while a command was in flight
-    differs once and is not a mismatch."""
-    if not reads:
-        return [{"voice": None, "field": "no read", "lua": None, "engine": None}]
-    seen = None
-    for lua, engine in reads:
-        found = {}
-        for index, (mine, theirs) in enumerate(zip(lua, engine)):
-            expected = dict(mine, voice_synth=int(bool(mine["running"]) and mine["source"] == 0))
-            for field in ("source", "type", "running", "voice_synth"):
-                if field in theirs and expected[field] != theirs[field]:
-                    found[(index + 1, field)] = (expected[field], theirs[field])
-        seen = found if seen is None else {key: found[key] for key in seen if key in found}
-    return [{"voice": voice, "field": field, "lua": seen[(voice, field)][0], "engine": seen[(voice, field)][1]}
-            for voice, field in sorted(seen)]
+def voice_mismatches(reads, count=judge.GATE_SETTLED_READS):
+    complete, wrong = judge.gate_voice_readings(reads, count)
+    if not complete:
+        wrong.append({"voice": None, "field": "no read", "lua": None, "engine": None})
+    return wrong
 
 
 def parse_hits(reply):
@@ -187,8 +180,7 @@ def read_voices(rig, reads=3, gap=1.0):
             time.sleep(gap)
         lua = parse_voices(rig.device.lua(LUA_VOICES, wait=3, until="rig-voices-lua"), "rig-voices-lua")
         engine = parse_voices(rig.device.sc(SC_VOICES, wait=3, until="rig-voices-sc"), "rig-voices-sc")
-        if lua and engine:
-            out.append((lua, engine))
+        out.append((lua, engine))
     return out
 
 
@@ -212,7 +204,7 @@ def counted_event(rig, label, action, repair_read=False):
     if repair_read:
         time.sleep(REPAIR_S)
         reads = read_voices(rig, reads=2, gap=0.5)
-        event["mismatches_3s"] = voice_mismatches(reads)
+        event["mismatches_3s"] = voice_mismatches(reads, 2)
         event["reads_3s"] = [list(pair) for pair in reads]
     time.sleep(max(0.0, SETTLE_S - (time.time() - settled)))
     counts = section17.read_counts(rig) or {"lua_sent": None, "sclang_received": None}
