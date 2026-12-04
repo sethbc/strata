@@ -6233,6 +6233,51 @@ class Section8(unittest.TestCase):
     # valid frames, active checks, deferred load, live snapshots, peaks writer, take.
     empty_slot = "91,7,2,5,2,0,0,0,0,0,0"
 
+    @unittest.skipUnless(shutil.which("sclang"), "requires local sclang")
+    def test_slot_query_counts_only_the_requested_slots_live_snapshots(self):
+        import subprocess
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        rig = SimpleNamespace(device=norns.Device("fixture"))
+        # openLoadSnapshot keys end in .<zero-based slot>-<load>. A single
+        # snapshot may own several files, including its interleaved stage.
+        fixture = r"""
+            var snapshots = Dictionary.new, zeros = 0 ! 8;
+            var engine = (instanceTag: 14, bufferLoads: zeros, slotChanges: zeros,
+                loadsSuperseded: { 0 }, bufferFrames: zeros, slotRecording: { false },
+                takeEnding: { false }, areaState: (
+                    buffers: (checks: Array.newClear(8), deferredLoads: Array.newClear(8),
+                        snapshots: snapshots),
+                    waveform: (pendingActions: Array.newClear(8))));
+        """
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder, "slot.scd")
+            def local_sc(command, wait, until):
+                command = command.replace("Crone.engine", "engine")
+                program.write_text("(\n" + fixture + """
+                    %s.do({ |suffix|
+                        var key = "/scratch.vol/strata-load-207-14." ++ suffix;
+                        snapshots[key] = List[key ++ "-L.part", key ++ "-R.part", key ++ "-LR.part"];
+                    });
+                    try { %s; 0.exit } { |err| err.reportError; 1.exit };
+                )""" % (json.dumps(suffixes), command))
+                env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QTWEBENGINE_DISABLE_SANDBOX="1")
+                run = subprocess.run(["sclang", "-D", "-u", "0", str(program)], env=env,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=25)
+                self.assertEqual(run.returncode, 0, run.stdout)
+                return run.stdout
+
+            live = ["7-3", "7-4", "6-1"]
+            with patch.object(rig.device, "sc", side_effect=local_sc):
+                for suffixes, slot, expected in ((live, 8, 2), (live, 7, 1), (live, 1, 0), ([], 8, 0)):
+                    with self.subTest(suffixes=suffixes, slot=slot):
+                        state = {}
+                        section8.read_slot(rig, slot, state)
+                        self.assertEqual(state["snapshots"], expected)
+                        self.assertEqual(section8.empty_engine_slot(state), expected == 0)
+
     def test_a_divergent_or_busy_engine_slot_is_never_used(self):
         from unittest.mock import Mock, patch
         for field in (5, 6, 7, 8, 9, 10):
