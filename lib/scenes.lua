@@ -813,9 +813,9 @@ return function(S)
           local stepped, step_error = xpcall(function()
             fade_step_setting = true
             -- the step's values go through the send budget, as morph's do
-            -- (#1413): coalesced per engine value, at most 30 a gate
-            -- window, so the hits keep the gate's other 70 and a value the
-            -- window cannot take goes later with its newest step's value
+            -- (#1413): one pending value per key, within the continuous
+            -- budget and the gate's room above its hit floor. A value
+            -- that waits goes later with its newest step's value
             -- (the last step's after the landing, which sends at once only
             -- what it changes). Without it two scenes apart everywhere
             -- queued 3000 commands in the gate and held a hit 0.3 s
