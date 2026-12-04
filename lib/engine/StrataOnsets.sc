@@ -126,7 +126,6 @@
     runOnsetPass { arg index, count, change, frames, tempPaths, claimed = 0, sent = true;
         var rate = bufferSampleRates[index], strengths, picks, handedOff = false, synced, pending = this.pendingTempWrites;
         var current = { this.onsetPassCurrent(index, count, change) };
-        var deleteTemporary = { tempPaths.do({ arg path; try { if (File.exists(path)) { File.delete(path) } } }) };
         try {
             // the server's temporary writes done; a give-up fails the
             // analysis (#1352): its temporaries may still be half written
@@ -134,12 +133,6 @@
                 this.fileSyncSeconds(frames, rate));
             if (synced) { this.confirmTempWrites(pending) };
             if (sent and: { synced } and: { current.value }) { strengths = this.onsetStrengths(tempPaths, frames, current) };
-            // a give-up: a queued /b_write may still make them, so they
-            // stay known and their room held (#1404: memoryScratchOrphan)
-            if (synced == false) {
-                this.memoryScratchOrphan(tempPaths, claimed);
-                this.reapMemoryOrphans;
-            } { deleteTemporary.value };
             if (strengths.notNil and: { current.value }) {
                 picks = this.pickOnsets(strengths, ((this.onsetGapSeconds * rate) / this.onsetHopFrames).ceil.asInteger);
                 handedOff = this.areaCall(\writeOnsetsFile, index, count, frames, rate, picks, change);
@@ -147,11 +140,7 @@
         } { arg error;
             postln("strata: cannot analyze buffer % (%)".format(index + 1, error.class.name));
         };
-        if (synced != false) {
-            deleteTemporary.value;
-            this.releaseTempWrite;
-            if (claimed > 0) { this.memoryScratchRelease(claimed, tempPaths[0]) };
-        };
+        this.finishTempWrite(tempPaths, claimed, synced);
         if (handedOff.not) { this.reportOnsets(index, count, true) };
     }
 

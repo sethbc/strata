@@ -334,11 +334,35 @@
 
     // A server write may still be queued, or open and growing even after
     // unlink. Transfer its credit to the same owner across script reloads.
-    memoryScratchOrphan { arg paths, bytes;
+    memoryScratchOrphan { arg paths, bytes, confirmed = false, claim;
         var memory = areaState[\files][\memory];
-        memory[\orphans].add((paths: paths, bytes: bytes, since: Main.elapsedTime, server: context.server));
+        memory[\orphans].add((paths: paths, bytes: bytes, claim: claim ? paths[0],
+            confirmed: confirmed, since: Main.elapsedTime, server: context.server));
         this.releaseTempWrite;
         this.areaCall(\scheduleOrphanCleanup);
+    }
+
+    // Paths still owed after one cleanup attempt. An answered fence rules
+    // out later writes, so each confirmed path drops out once it is gone.
+    remainingTempFiles { arg paths;
+        ^paths.reject({ arg path;
+            try { (File.type(path) == \not_found) or: { File.delete(path) } } == true
+        })
+    }
+
+    finishTempWrite { arg paths, bytes, synced;
+        var remaining = this.remainingTempFiles(paths);
+        if (synced == true) {
+            if (remaining.isEmpty) {
+                if (bytes > 0) { this.memoryScratchRelease(bytes, paths[0]) };
+                this.releaseTempWrite;
+            } {
+                this.memoryScratchOrphan(remaining, bytes, true, paths[0]);
+            };
+        } {
+            // A queued write may still create either name after unlink.
+            this.memoryScratchOrphan(paths, bytes);
+        };
     }
 
     // No OSC polling. One timer per sclang collects late files even after
@@ -384,13 +408,11 @@
         if (scratchWork.isNil) { ^this };
         scratchWork[\owners].values.do({ arg owner;
             owner[\orphans].copy.do({ arg orphan;
-                var gone = true;
-                orphan[\paths].do({ arg path;
-                    if (try { (File.type(path) == \not_found) or: { File.delete(path) } } != true) { gone = false };
-                });
-                if (gone and: { (orphan[\confirmed] == true) or: { (Main.elapsedTime - orphan[\since]) >= stalePartAge } }) {
+                var remaining = this.remainingTempFiles(orphan[\paths]);
+                if (orphan[\confirmed]) { orphan[\paths] = remaining };
+                if (remaining.isEmpty and: { (orphan[\confirmed] == true) or: { (Main.elapsedTime - orphan[\since]) >= stalePartAge } }) {
                     owner[\orphans].remove(orphan);
-                    if (orphan[\bytes] > 0) { this.memoryScratchRelease(orphan[\bytes], orphan[\paths][0], owner) };
+                    if (orphan[\bytes] > 0) { this.memoryScratchRelease(orphan[\bytes], orphan[\claim], owner) };
                 };
             });
             this.forgetRetiredScratch(owner);
@@ -1053,7 +1075,7 @@
             // the memory folder, and its stale sweep spares a live pid's files
             (tempDir ? Platform.defaultTempDir) +/+ "strata-buf%-%-%-%.wav".format(index + 1, thisProcess.pid, token, side)
         });
-        if (tempDir.notNil) { this.rememberMemoryFiles(tempPaths[0], tempBytes, tempPaths) };
+        if (tempDir.notNil) { this.rememberMemoryFiles(tempPaths[0], tempBytes, tempPaths) } { tempBytes = 0 };
         partPath = path ++ "." ++ token ++ ".part";
         sent = try {
             buffersL[index].write(tempPaths[0], "wav", "float", frames, firstFrame);
@@ -1073,7 +1095,13 @@
             // which reports; never deleted or reported here after that.
             // newest: it passed the newest-write check, so it reports even
             // after its writeGenerations entry has gone
-            var pending = this.pendingTempWrites, written, folder, handedOff = false, record, newest = false, waitStart, synced, orphaned = false;
+            var pending = this.pendingTempWrites, written, folder, handedOff = false, record, newest = false, waitStart, synced;
+            var cleaned = false, cleanChannels = {
+                if (cleaned.not) {
+                    this.finishTempWrite(tempPaths, tempBytes, synced);
+                    cleaned = true;
+                };
+            };
             try {
                 // the server's temporary writes done; a give-up fails the
                 // write (#1352): its temporaries may still be half written
@@ -1083,15 +1111,7 @@
                 written = sent and: { synced } and: { current.value } and: {
                     this.interleaveFiles(tempPaths, partPath, sampleRate, current, frames, openFiles)
                 };
-                // Even when the second send threw, the server can still
-                // create the first channel after a sync timeout (#1488).
-                if (synced == false) {
-                    this.memoryScratchOrphan(tempPaths, if (tempDir.notNil) { tempBytes } { 0 });
-                    orphaned = true;
-                    this.reapMemoryOrphans;
-                } {
-                    tempPaths.do(deleteIfThere);
-                };
+                cleanChannels.value;
                 // an older write's rename to this path still under way (the
                 // mover's, or a subprocess's): wait for it, so renames land in
                 // write order whatever carries them (a newer one by subprocess
@@ -1142,7 +1162,6 @@
                 // check injects this.
                 postln("strata: cannot write % (%)".format(path, error.class.name));
                 openFiles.do({ arg file; try { if (file.notNil and: { file.isOpen }) { file.close } } });
-                tempPaths.do(deleteIfThere);
                 // no rename scheduled: nothing else will report
                 if (handedOff.not) {
                     deleteIfThere.(partPath);
@@ -1153,12 +1172,7 @@
                 };
             };
             wavPreparations = wavPreparations - 1;
-            // its temporary files are deleted by now, whichever way it ended
-            // (a give-up's stay held: memoryScratchOrphan)
-            if (orphaned.not) {
-                this.releaseTempWrite;
-                if (tempDir.notNil) { this.memoryScratchRelease(tempBytes, tempPaths[0]) };
-            };
+            cleanChannels.value; // also after an error that preceded cleanup
             // The successor invalidated this generation before handoff.
             // Its own WAV and publication record belong to it exclusively.
             if (reportSuperseded and: { newest.not }) { finish.(false) };
