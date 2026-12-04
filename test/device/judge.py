@@ -4,6 +4,7 @@ text naming the figures the verdict rests on. A verdict the rig cannot
 compute is typed by hand only as an override (rig.sh verdict --override).
 See docs/notes/test-harness/device-rig.md (Verdicts).
 """
+from collections import Counter
 import math
 import re
 import struct
@@ -2507,6 +2508,11 @@ def late_load_start(out):
         return NOT_YET, "unrecognized late reader evidence"
     if out.get("schema") in (2, 3):
         result, detail = late_reader_trials(out)
+        for stage in ("action", "restore", "console"):
+            if out.get(stage + "_error"):
+                detail += "; %s: %s" % (stage, out[stage + "_error"])
+                if result != FAILED:
+                    result = NOT_YET
         faults = out.get("faults")
         if not isinstance(faults, list) or not all(isinstance(fault, (list, tuple)) and len(fault) == 3
                                                   and isinstance(fault[2], str) for fault in faults):
@@ -2730,31 +2736,55 @@ def late_reader_trials(out):
         return NOT_YET, "no run provenance or source WAV for the late reader trials"
     if not isinstance(trials, list):
         return NOT_YET, "unrecognized late reader trials"
-    measured, tokens = {}, set()
+    interrupted = bool(out.get("action_error") or out.get("restore_error") or out.get("console_error"))
+    incomplete = None
+    # An unread trial still claims its mode, kind and token. Check identity before
+    # measurements so a later duplicate cannot lend its sibling a verdict.
+    identities = []
     for trial in trials:
+        row = trial if isinstance(trial, dict) else {}
+        mode, kind, token = (row.get(field) for field in ("mode", "kind", "token"))
+        key = (mode, kind) if isinstance(mode, str) and isinstance(kind, str) else None
+        identities.append((key, token if isinstance(token, str) and token else None))
+    key_counts = Counter(key for key, _ in identities)
+    token_counts = Counter(token for _, token in identities)
+    measured = {}
+    for trial, (key, token) in zip(trials, identities):
+        if key not in needed or not token or key_counts[key] != 1 or token_counts[token] != 1:
+            incomplete = "unmatched or repeated late reader trial"
+            if not interrupted:
+                return NOT_YET, incomplete
+            continue
         try:
-            key = trial["mode"], trial["kind"]
-            token = trial["token"]
-            if key not in needed or key in measured or token in tokens:
-                return NOT_YET, "unmatched or repeated late reader trial"
             reason, result = late_reader_measure(trial, primed=out.get("schema") == 3)
         except (KeyError, TypeError, ValueError, IndexError, OverflowError):
-            return NOT_YET, "missing or unreadable late reader evidence"
+            if not interrupted:
+                return NOT_YET, "missing or unreadable late reader evidence"
+            incomplete = "missing or unreadable late reader evidence"
+            continue
         if reason:
-            return NOT_YET, "%s %s: %s" % (*key, reason)
+            incomplete = "%s %s: %s" % (*key, reason)
+            if not interrupted:
+                return NOT_YET, incomplete
+            continue
         measured[key] = result
-        tokens.add(token)
-    if set(measured) != needed:
-        return NOT_YET, "the two modes and all late reader controls are required"
-
     problems = ["%s %s: %s" % (*key, ", ".join(result["problems"])) for key, result in measured.items()
                 if result["problems"]]
+    if set(measured) != needed:
+        incomplete = incomplete or "the two modes and all late reader controls are required"
+        if not interrupted:
+            return NOT_YET, incomplete
+
     for mode in LATE_MODES:
+        if (mode, "gap") not in measured or (mode, "loaded") not in measured:
+            continue
         gap, control = (measured[(mode, kind)]["levels"] for kind in ("gap", "loaded"))
         if max(abs(a - b) for a, b in zip(gap[:4], control[:4])) > LATE_MATCH_DB:
             problems.append("%s: the gap reader differed from the loaded control by more than %.1f dB" % (mode, LATE_MATCH_DB))
     if problems:
         return FAILED, "; ".join(problems)
+    if incomplete:
+        return NOT_YET, incomplete
     return PASSED, ("both readers started on their load's zero report at zero engine frames; the WAV's marked quarter tones "
                     "followed Lua across 2 s; the one shot exhausted and wrap continued; empty and held controls proved the measure")
 
