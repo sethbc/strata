@@ -1012,6 +1012,65 @@ test("a replace take whose recording report arrives while its fallback waits rec
   assert_equal(buffers[1].path, scratch_take_path(1)); assert_equal(state.clock, nil); assert_equal(state.phase, nil)
 end)
 
+test("a kept dub of an empty slot binds its final length in either receipt order (#1690)", function()
+  for _, loss in ipairs({false, true}) do
+    for _, length_first in ipairs({false, true}) do
+      for _, write_failed in ipairs({false, true}) do
+        local c = load_strata(); finish_startup(c)
+        local S, slot = local_value("S"), 2
+        local b = S.buffers[slot]
+        params:set("record_threshold", 2); params:set("record_feedback", 50)
+        record_buffer(slot)
+        local number = b.records_sent
+        if loss then assert_true(S.lib.record.recording_lost(slot)) end
+        if length_first then slot_report(c, slot, 2) end
+        c.polls.fire("recordState", record_state_value(number, 2, slot))
+        if write_failed then c.polls.fire("takeWriteFailed", -(number * 8 + slot - 1)) end
+        if not length_first then
+          assert_true(not b.loaded and not S.lib.samples.is_bound(slot))
+          slot_report(c, slot, 2)
+        end
+        assert_equal(b.seconds, 2); assert_equal(b.take_number, number)
+        assert_equal(b.name, "take 2")
+        assert_equal(b.path, not write_failed and scratch_take_path(slot) or nil)
+        assert_equal(b.take_unsaved, write_failed)
+        assert_true(b.loaded and S.lib.samples.is_bound(slot))
+        assert_equal(S.lib.record.state(slot), nil)
+        assert_equal(S.lib.record.clock_role(slot), nil)
+      end
+    end
+  end
+end)
+
+test("a late playable length respects cancellation, clear, load and a newer recording (#1690)", function()
+  for _, action in ipairs({"cancel", "clear", "load", "record"}) do
+    local c = load_strata(); finish_startup(c)
+    local S, slot = local_value("S"), 2
+    local b = S.buffers[slot]
+    params:set("record_feedback", 50); params:set("record_threshold", 2)
+    record_buffer(slot)
+    local old = b.records_sent
+    c.polls.fire("recordState", record_state_value(old, action == "cancel" and 3 or 2, slot))
+    if action == "clear" then clear_buffer(slot)
+    elseif action == "load" then load_buffer(slot, "/tmp/new.wav")
+    elseif action == "record" then params:set("record_feedback", 0); record_buffer(slot) end
+    local next_owner = S.lib.record.state(slot)
+    c.polls.fire("recordState", record_state_value(old, 2, slot))
+    slot_report(c, slot, 2)
+    if action == "load" then
+      assert_equal(b.path, "/tmp/new.wav")
+    elseif action == "record" then
+      assert_equal(S.lib.record.state(slot), next_owner)
+      assert_equal(next_owner.number, old + 1)
+      assert_true(not S.lib.samples.is_bound(slot))
+    else
+      assert_true(not b.loaded and not S.lib.samples.is_bound(slot), action)
+      assert_equal(b.path, nil, action)
+      assert_true(b.take_number ~= old, action)
+    end
+  end
+end)
+
 test("a dub of an empty slot whose recording report arrives while its fallback waits records its length from the report (#1395)", function()
   local context = load_strata(); finish_startup(context); h.show_page("BUFFER")
   local S = local_value("S")
