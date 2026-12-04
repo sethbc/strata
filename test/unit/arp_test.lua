@@ -674,6 +674,59 @@ test("seven voices given an eight-key chord in one step send six voices' lists, 
   assert_equal(lists(), 0, "none at the step after")
 end)
 
+test("every pending voice gets its newest whole list under sustained changes (#1570)", function()
+  local context = load_strata({paced_engine = true})
+  finish_startup(context)
+  local S = local_value("S")
+  local voices, list_size = S.constants.NUM_VOICES, S.lib.arp.ARP.max_steps + 1
+  local gate = S.lib.engine_gate
+  gate.settings.checks = false
+  context.clock.run_for(1)
+  for voice = 1, voices do
+    if not S.voices[voice].active then toggle_voice(voice) end
+    params:set("v" .. voice .. "_arp", mode("up"))
+    params:set("v" .. voice .. "_freq", 220)
+  end
+  local function play(voice, pitch)
+    S.lib.notes.play(voice, {owner = "seq", key = 1, pitch = pitch, velocity = 0.5, extra_only = true,
+      set_own = function() end})
+  end
+  context.clock.run_for(1)
+  play(voices, 69)
+  context.clock.run_for(0.1)
+  assert_equal(#S.lib.arp.held(voices), 1, "the last voice has a held chord tone")
+  S.lib.notes.release(voices, "seq", 1)
+
+  local last = {}
+  for voice = 1, voices do last[voice] = 0 end
+  -- Six new chords and the seventh voice's release compete for about three
+  -- lists a tick. An older pitch which missed its turn must never be played.
+  for step = 1, 96 do
+    context.clear_engine_calls()
+    for voice = 1, voices - 1 do play(voice, 60 + step % 24) end
+    context.clock.run_for(1 / 48)
+    for voice = 1, voices do
+      local sends = list_sends(context, voice)
+      if sends > 0 then
+        assert_equal(sends, list_size, "one whole list for the voice")
+        assert_list(context, voice, S.lib.arp.list(voice, S.lib.variation.interval_set(voice)), "the newest list")
+        if voice == voices then assert_equal(last[voice], 0, "the single release is sent once") end
+        last[voice] = step
+      end
+      if voice ~= voices or last[voice] == 0 then
+        assert_true(step - last[voice] < 3, "voice " .. voice .. " still waiting at tick " .. step)
+      end
+    end
+    assert_true(gate.state().tokens >= S.constants.ENGINE_GATE.hit_floor, "the hit floor stays free")
+    assert_equal(gate.waiting(), 0, "no list entered the waiting queue")
+  end
+  context.clock.run_for(0.1)
+  context.clear_engine_calls()
+  play(voices, 72)
+  context.clock.run_for(1 / 48)
+  assert_equal(list_sends(context, voices), list_size, "one voice under light load sends on the next step")
+end)
+
 test("a key held again at its pitch sends no list; a restarted voice's start still sends its list", function()
   local context, S = started()
   params:set("v1_arp", mode("up"))
