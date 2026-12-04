@@ -637,6 +637,11 @@ def type_costs(rig, seconds="15"):
     out = {"tier": status.get("tier"), "slot_seconds": status.get("slot_seconds"), "seconds": seconds,
            "cpu_limited": cpus_limited(rig), "single": {}, "saved": saved}
 
+    def measure_params(commands):
+        # Each type gets the same attack. Restoring a custom Karplus keeps it too.
+        rig.report('rig.state().lib.params_setup.apply_saved_params(function() ' + commands + ' end); rig.status()',
+                   "status")
+
     def window_xruns():
         time.sleep(3)
         xrun_count(rig)
@@ -647,22 +652,22 @@ def type_costs(rig, seconds="15"):
                    'rig.status()', "status")
         for key in keys:
             index = rig.device.lua_value('rig.state().lib.types.record("%s").index' % key)
-            rig.report('params:set("v1_type", %s); rig.status()' % index, "status")
+            measure_params('params:set("v1_type", %s)' % index)
             rig.report("toggle_voice(1); rig.status()", "status")
             out["single"][key] = window_xruns()
             rig.report("rig.stop_all(); rig.status()", "status")
             time.sleep(2.5)  # its release ends
         cheapest = min(out["single"], key=lambda key: (out["single"][key], key))
         index = rig.device.lua_value('rig.state().lib.types.record("%s").index' % cheapest)
-        rig.report('for v = 1, %d do params:set("v" .. v .. "_type", %s); params:set("v" .. v .. "_source", 1) end; '
-                   'rig.start_all(); rig.status()' % (VOICES, index), "status")
+        measure_params('for v = 1, %d do params:set("v" .. v .. "_type", %s); params:set("v" .. v .. "_source", 1) end'
+                       % (VOICES, index))
+        rig.report("rig.start_all(); rig.status()", "status")
         out["seven"] = {"key": cheapest, "xruns": window_xruns()}
         out["cpu_limited"] = out["cpu_limited"] and cpus_limited(rig)
     finally:
-        rig.report("rig.stop_all(); " + " ".join(
+        measure_params("rig.stop_all(); " + " ".join(
             'params:set("v%d_type", %s); params:set("v%d_source", %s);' % (
-                v + 1, pair.split(":")[0], v + 1, pair.split(":")[1]) for v, pair in enumerate(saved))
-                   + " rig.status()", "status")
+                v + 1, pair.split(":")[0], v + 1, pair.split(":")[1]) for v, pair in enumerate(saved)))
     out["consoles"], out["faults"] = rig.quiet()
     rig.save_json("1392", "type-costs", out)
     rig.verdict("#1392", *judge.type_costs(out), evidence="1392/type-costs.json")

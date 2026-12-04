@@ -465,7 +465,7 @@ return function(S)
       -- step 4 begins: a running scene fade ends where it is, so none of
       -- its later steps or its landing sets params over the set's (#859)
       cancel_scene_transition()
-      apply_params(set, lines, installed, missing)
+      S.lib.params_setup.apply_saved_params(apply_params, set, lines, installed, missing)
       local scenes_before = S.scenes
       read_side_files(set)
       recalled = recall_first_scene(scenes_before)

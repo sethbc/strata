@@ -974,7 +974,7 @@ PLUCK_WINDOW_MS = 300
 RECORD_S, VOICE_FROM_S, VOICE_FOR_S = 11, 3, 7.5
 
 
-ATTACK_S = 0.01  # karplus's own attack (a type switch keeps the voice's: #1393)
+ATTACK_S = 0.01  # the same fast attack on all three types
 
 
 def pluck_mean(windows):

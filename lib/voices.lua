@@ -217,6 +217,12 @@ return function(S)
     local function type_changed(voice_idx, index)
       local record = S.lib.types.list()[index]
       S.lib.types.cancel(voice_idx)
+      -- The live replacement and its notes take the attack the engine
+      -- holds at setVoiceType. A recall supplies its own envelope.
+      if record.key == "karplus" and S.voices[voice_idx].name ~= record.key
+          and not S.lib.scenes.setting() and not S.lib.params_setup.applying_saved_params then
+        params:set("v" .. voice_idx .. "_attack", record.envelope.attack)
+      end
       take_type(voice_idx, record)
       show_type_keys(voice_idx)
       if _menu and _menu.rebuild_params then _menu.rebuild_params() end
