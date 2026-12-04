@@ -448,10 +448,10 @@ test("capturing the scene a transition fades to keeps the fade's target (#48)", 
 end)
 
 -- #1413: a transition's steps set their values inside deferrable, so its
--- sends are coalesced per engine value and held to the send budget (30 a
--- 20 ms window), as the morph's are; the hits keep the gate's other 70.
+-- sends are coalesced per engine value. They share the continuous budget
+-- and leave the gate's hit floor available, as the morph's sends do.
 -- Two scenes whose every voice control differs, all seven voices running,
--- at the gate's own window: before the fix a 0.5 s fade sent 5429
+-- on the old 100-command fixed window: before #1413 a 0.5 s fade sent 5429
 -- commands, 3028 waited in the gate at once, a step's hit sent halfway
 -- waited about 330 ms and the last value landed at about 1.1 s
 

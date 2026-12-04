@@ -2842,11 +2842,11 @@ end)
 
 -- #1404: a load's snapshot (and a save's or an onset pass's temporary float
 -- files) is staged in the memory folder when it has room, so the SD card is
--- never asked to write a file that lives seconds. Whether the folder is
--- Strata's own and how much room it has is asked once, at the engine's
--- start, of an asynchronous shell (unixCmd with an action); a load, a save
--- and a removal only do arithmetic and an lstat, never a shell
-test("a load's snapshot is staged in the memory folder with no shell in the load (#1404)", function()
+-- spared these short-lived writes. The ordinary claim uses no shell.
+-- At startup, or when an accepted folder or its marker disappears, one
+-- asynchronous shell checks the folder. The latter claim uses storage
+-- immediately. The lost-folder test below checks how recovery is started.
+test("ordinary loads, saves and onset passes claim memory scratch without a shell (#1404)", function()
   local bodies = {}
   local names = { "openLoadSnapshot", "removeLoadSnapshot", "memoryScratchClaim", "memoryScratchRelease",
     "memoryScratchShort", "loadSnapshotBytes", "writeSlot", "analyzeSlot", "measureMemoryScratch" }
@@ -2858,7 +2858,7 @@ test("a load's snapshot is staged in the memory folder with no shell in the load
     "memoryScratchShort", "loadSnapshotBytes", "writeSlot", "analyzeSlot" }) do
     local body = stubs.strip_sc_comments(bodies[name] or "")
     assert_true(not body:find("systemCmd") and not body:find("unixCmd") and not body:find("Pipe"),
-      name .. " runs no shell")
+      name .. " does not start a shell directly")
   end
   assert_true((bodies.openLoadSnapshot or ""):find("this%.memoryScratchClaim%(") ~= nil,
     "openLoadSnapshot asks the memory folder for room first")
