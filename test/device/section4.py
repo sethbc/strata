@@ -497,16 +497,25 @@ def level_db(channels, rate, skip=1.5):
     return round(max(wavmeasure.passage_db(c[int(skip * rate):]) for c in channels[:2]), 2)
 
 
-def burst_tail(samples, rate):
-    """The tail after a burst: from 0.3 s after the last 50 ms window within
-    3 dB of the loudest, for 1.7 s."""
-    levels, size = wavmeasure.window_levels(samples, rate, 50.0)
-    if not levels:
-        return []
-    loudest = max(levels)
-    last = max(i for i, level in enumerate(levels) if level >= loudest - 3)
-    start = (last + 1) * size + int(0.3 * rate)
-    return samples[start:start + int(judge.FDN_TAIL_S * rate)]
+def burst_tail_start(channels, rate):
+    """Find one end of the stereo burst: the last 50 ms window on either
+    return within 3 dB of the loudest. Skip 0.3 s to reach its tail."""
+    windows = [wavmeasure.window_levels(samples, rate, 50.0) for samples in channels]
+    loudest = max((max(levels) for levels, _ in windows if levels), default=None)
+    if loudest is None or loudest == wavmeasure.FLOOR_DB:
+        return None
+    burst_end = max((i + 1) * size for levels, size in windows for i, level in enumerate(levels)
+                    if level >= loudest - 3)
+    return burst_end + int(0.3 * rate)
+
+
+def tail_reading(tail, rate):
+    mean = sum(tail) / len(tail) if tail else 0.0
+    audio = [x - mean for x in tail]
+    reading = {"seconds": len(tail) / rate, "rms_db": round(wavmeasure.passage_db(audio), 2)}
+    ringing = wavmeasure.tail_ringing(audio, rate, evidence=reading)
+    reading["ringing_db"] = round(ringing, 2) if ringing is not None else None
+    return reading
 
 
 # 4.4's proof of the ringing measure: 1.2 s of noise, then a 1 kHz resonance
@@ -532,13 +541,13 @@ def fdn_tail(rig, name, start, stop):
     rate, channels = wavmeasure.read_wav(local)
     if not os.environ.get("RIG_KEEP_WAVS"):
         os.remove(local)
-    tail = burst_tail(channels[0], rate)
-    mean = sum(tail) / len(tail) if tail else 0.0
-    audio = [x - mean for x in tail]
-    reading = {"seconds": len(tail) / rate, "rms_db": round(wavmeasure.passage_db(audio), 2)}
-    ringing = wavmeasure.tail_ringing(audio, rate, evidence=reading)
-    reading["ringing_db"] = round(ringing, 2) if ringing is not None else None
-    return reading
+    channels = channels[:2]
+    start_frame = burst_tail_start(channels, rate)
+    if start_frame is None:
+        return {"start_s": None, "channels": []}
+    end_frame = start_frame + int(judge.FDN_TAIL_S * rate)
+    return {"start_s": start_frame / rate,
+            "channels": [tail_reading(samples[start_frame:end_frame], rate) for samples in channels]}
 
 
 def bypass_returns(rig):
