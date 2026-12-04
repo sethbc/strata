@@ -1379,6 +1379,45 @@ test("revived armed replacements preserve their prior audio, rollback and sample
   end
 end)
 
+test("a revived armed replacement follows positive and zero lengths on either side of the arm (#1646)", function()
+  for _, sync in ipairs({1, 3}) do
+    for _, seconds in ipairs({0, 3}) do
+      for _, arm_first in ipairs({false, true}) do
+        local c, S = take_in_the_gap()
+        local slot, path = 2, "/tmp/previous44.wav"
+        c.audio.files[path] = {2, 3 * 44100, 44100}
+        load_buffer(slot, path); slot_report(c, slot, 3)
+        c.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+        local checks = c.calls_named("checkCommands")
+        c.polls.fire("commandCheck", checks[#checks].args[1] * 131072)
+        params:set("record_sync", sync); params:set("record_threshold", 3)
+        record_buffer(slot)
+        local b, number = S.buffers[slot], S.buffers[slot].records_sent
+        c.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+        answer_buffers_differ(c, S)
+        if arm_first then c.polls.fire("recordState", record_state_value(number, 0, slot)) end
+        slot_report(c, slot, seconds)
+        if not arm_first then c.polls.fire("recordState", record_state_value(number, 0, slot)) end
+        assert_equal(S.lib.record.state(slot).phase, "armed")
+        assert_equal(S.lib.record.clock_role(slot), nil)
+        assert_equal(b.seconds, seconds)
+        assert_equal(b.loaded, seconds > 0)
+        assert_equal(S.lib.samples.is_bound(slot), seconds > 0)
+        assert_equal(b.path, seconds > 0 and path or nil)
+        if seconds > 0 then assert_equal(b.sample_rate, 44100) end
+        c.clear_engine_calls(); record_buffer(slot); c.clock.run_for(0.05)
+        assert_equal(#c.calls_named("stopRecord"), 1)
+        c.polls.fire("recordState", record_state_value(number, 3, slot)); slot_report(c, slot, seconds)
+        assert_equal(S.lib.record.state(slot), nil)
+        assert_equal(b.loaded, seconds > 0)
+        assert_equal(b.path, seconds > 0 and path or nil)
+        assert_equal(S.lib.record.clock_role(slot), nil)
+        assert_equal(table.concat(h.check_invariants(), "; "), "")
+      end
+    end
+  end
+end)
+
 test("a take whose recordBuffer was lost settles as lost and stays so (#1414)", function()
   local context, S = take_in_the_gap()
   local buffers = S.buffers

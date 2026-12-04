@@ -34,3 +34,5 @@
 - its tests: `test/unit/record_test.lua`, with #904's "a playable recording with no recordState settles after the fallback", "a dub that runs to its length with no report settles after the fallback", "an armed dub's fallback settles as an unsaved take", "a takeWriteFailed before a recording dub's fallback leaves the slot with no path" and #870's "a role's clock is not taken for another's" and "the take timer stopped as its wake is posted: no clock error, and nothing more happens".
 
 `lib/buffers.lua` keeps the slots, loads, clears, saves, the polls' decoding, `settle_buffer_slot` and `confirm_buffer_audio`; it exposes `S.lib.buffers.display_changed()` and `S.lib.buffers.recording_started(slot, playable)` (`record_buffer` calls it after sending).
+
+While a revived replace take is armed, a positive slot-length report still identifies the preceding playable audio. A zero report announces preparation and removes its sample binding. Either report can arrive before the armed receipt or after it. A real crossing transfers ownership to the take, and cancellation settles the preceding audio from the engine's length (#1646).
