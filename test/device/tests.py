@@ -4577,6 +4577,31 @@ local folder="/private"
 
 
 class Landing10(unittest.TestCase):
+    def test_missing_post_reload_soak_keeps_a_measured_crash(self):
+        import rejudge
+        from pathlib import Path
+        from rig import Rig
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            r.device = None
+            reloads = self.reload_out(matron_faults=[], before=dict(free_s="none", alloc_s="none", load_s="none"))
+            reloads["reloads"] *= 25
+            reloads["times"] *= 25
+            reloads["count"] = 50
+            r.save_json("L10", "reloads", reloads)
+            soak = {"pids": {"sclang": ["1", "3"], "scsynth": ["2"], "matron": ["4"]}, "minutes": 30}
+            file = Path(r.save_json("L10", "soak", soak))
+            rejudge.rejudge(r, only=["#1387"])
+            saved = r.read_json("verdicts.json", {})["#1387"]
+            self.assertEqual(saved["verdict"], judge.FAILED)
+            file.unlink()
+            rejudge.rejudge(r, only=["#1387"])
+            self.assertEqual(r.read_json("verdicts.json", {})["#1387"], saved)
+            self.assertIn("no L10/soak.json", Path(r.log_path).read_text())
+            r.save_json("L10", "soak", soak)
+            rejudge.rejudge(r, only=["#1387"])
+            self.assertEqual(r.read_json("verdicts.json", {})["#1387"]["what"], saved["what"])
+
     """The device checks the fixes for #1377, #1380 and #1384 to #1389 owe (landing10.py)."""
 
     CONSOLE = ["100.000 free engine: an Engine_Strata", "100.000 CroneEngine.free", "100.400 a CroneAudioContext",
