@@ -197,7 +197,7 @@ local function interpreter()
 end
 
 -- Run `names` in `jobs` processes at once, each file in its own (xargs -P,
--- heaviest first), each writing its output and report under the run's
+-- device rig first, then by weight), each writing its output and report under the run's
 -- folder: the exit status
 local function run_parallel(names, jobs)
   local started = os.time()
@@ -218,6 +218,15 @@ local function run_parallel(names, jobs)
   assert(file:close())
 
   local queue = h.heaviest_first(names)
+  -- The device rig runs the full Python suite. Give it the first worker
+  -- after shard selection, preserving the weight order of the other files.
+  for i, name in ipairs(queue) do
+    if name == "device_rig_test.lua" then
+      table.remove(queue, i)
+      table.insert(queue, 1, name)
+      break
+    end
+  end
   local expected, reported = {}, {}
   for _, name in ipairs(names) do expected[name] = true end
   local tests, failures, recap = 0, 0, {}
