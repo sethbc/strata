@@ -428,6 +428,80 @@ return function(S)
     end
   end
 
+  -- All intervening loads left the slot as it was. A confirmed take can
+  -- now use a real duration observed under any of those loads. A fallback
+  -- may have bound the predecessor's length before the first request.
+  local function apply_load_rollback(slot, ending, state)
+    local buffer, take = S.buffers[slot], ending.take
+    if ending.kept then
+      local was_bound = state.loaded and state.take_number == take.number
+      local seconds = ending.seconds
+      if seconds == nil then seconds = was_bound and ending.before_seconds or 0 end
+      local qualified = S.lib.record.kept_length_after_load(slot, take, seconds) and seconds > 0
+      if not (was_bound and qualified) then
+        state = empty_buffer_state("kept take", take.number, take.write_failed)
+      end
+      apply_buffer_state(slot, state)
+      local shown = qualified and seconds or 0
+      if buffer.seconds ~= shown then
+        buffer.seconds = shown
+        S.lib.scan.slot_length_changed(slot)
+      end
+      if qualified and not was_bound then confirm_buffer_audio(slot, true) end
+    else
+      apply_buffer_state(slot, state)
+    end
+    ending.applied = true
+    if ending.kept ~= nil then buffer.ending_take = nil end
+  end
+
+  function M.displaced_take_terminal(slot, number, kept)
+    local ending = S.buffers[slot].ending_take
+    if not ending or ending.take.number ~= number or ending.kept ~= nil then return end
+    ending.kept = kept
+    if ending.applied then
+      if kept then
+        apply_load_rollback(slot, ending, M.shown_state(slot))
+      else
+        S.buffers[slot].ending_take = nil
+      end
+      buffer_display_changed()
+    end
+  end
+
+  -- Store contiguous ranges of *different* no-change failures. A later
+  -- request may have taken effect unless the entire span was rejected.
+  -- A fragmented span has the same fixed memory bound as ordinary loads.
+  local function rejected_ending_load(buffer, number, emptied)
+    local ending = buffer.ending_take
+    if not ending or ending.applied or number < ending.first or number > buffer.loads_sent then return end
+    if emptied then buffer.ending_take = nil; return end
+    if ending.file and number == ending.file.number then ending.file = nil end
+    local first, last = number, number
+    for i = #ending.rejected, 1, -1 do
+      local range = ending.rejected[i]
+      if number >= range[1] and number <= range[2] then return end
+      if number == range[1] - 1 or number == range[2] + 1 then
+        first, last = math.min(first, range[1]), math.max(last, range[2])
+        table.remove(ending.rejected, i)
+      end
+    end
+    table.insert(ending.rejected, {first, last})
+    if #ending.rejected > BUFFER_SETTLE.tracked_loads then
+      -- Keep the newest intervals. They can still certify a subsequently
+      -- witnessed file even if an older refusal has been forgotten.
+      local oldest = 1
+      for i, range in ipairs(ending.rejected) do
+        if range[1] < ending.rejected[oldest][1] then oldest = i end
+      end
+      table.remove(ending.rejected, oldest)
+    end
+    if last == buffer.loads_sent then
+      if first == ending.first then return ending end
+      if ending.file and first == ending.file.number + 1 then return nil, ending.file end
+    end
+  end
+
   -- A recovered replace take retains its rollback audio until the crossing.
   -- The latest length says whether that audio still plays. Run at the arm
   -- and on later length reports, once per change between audio and zero.
@@ -576,6 +650,15 @@ return function(S)
     -- load's state would give back) is never dropped while it is, and does
     -- not count in the bound: its failure must end its check (#980). The
     -- list holds those and at most tracked_loads others
+    local previous = buffer_state_before_load(slot)
+    local ending = buffer.ending_take
+    local latest = buffer.pending_loads[#buffer.pending_loads]
+    if ending and latest and latest.number == buffer.loads_sent and latest.zero and previous.loaded
+      and previous.path == latest.path and previous.confirm_since == nil and buffer.load_reported_audio then
+      -- Remember the published successor even if later requests evict its
+      -- ordinary rollback entry. A failure naming this file invalidates it.
+      ending.file = {number = latest.number, state = previous, seconds = buffer.seconds}
+    end
     buffer.loads_sent = buffer.loads_sent + 1
     buffer.load_reported_audio = false
     -- (the oldest other goes, one at a time, until fewer than tracked_loads
@@ -595,7 +678,13 @@ return function(S)
       if others < BUFFER_SETTLE.tracked_loads then break end
       table.remove(buffer.pending_loads, oldest)
     end
-    table.insert(buffer.pending_loads, {number = buffer.loads_sent, path = path, previous = buffer_state_before_load(slot)})
+    local take = S.lib.record.replacement_before_load(slot)
+    if take or (ending and ending.applied) then
+      take = take or ending.take
+      buffer.ending_take = {take = take, kept = take.ended, previous = previous,
+        before_seconds = buffer.seconds, first = buffer.loads_sent, rejected = {}}
+    end
+    table.insert(buffer.pending_loads, {number = buffer.loads_sent, path = path, previous = previous})
     -- loading cancels a recording in progress in the engine
     S.lib.record.end_take(slot)
     cancel_start_reload(slot)
@@ -644,6 +733,7 @@ return function(S)
     engine.clearBuffer(slot - 1)
     set_buffer_file_param(slot, _path.audio)
     local buffer = S.buffers[slot]
+    buffer.ending_take = nil
     buffer.name = "empty"
     buffer.loaded = false
     buffer.recording = false
@@ -991,6 +1081,11 @@ return function(S)
     -- A retained previous take can have the maximum ID just after a wrap.
     -- Each destination below must independently own this exact number.
     if number < 1 then return end
+    local ending = buffer.ending_take
+    if ending and ending.take.number == number then
+      ending.take.write_failed = true
+      forget_take_path(ending.previous, number)
+    end
     local previous = S.lib.record.scratch_write_failed(slot, number)
     forget_take_path(previous, number)
     forget_take_path(buffer.kept_state, number)
@@ -1087,6 +1182,11 @@ return function(S)
     -- sent before the engine had the slot's newest load (#578)
     if load_number ~= buffer.loads_sent % BUFFER_STATE_LOADS then return end
     if (buffer.finishing or settled_replacement(buffer)) and not S.lib.record.accepts_finishing_length(slot, seconds) then return end
+    if buffer.ending_take then
+      buffer.ending_take.seconds = seconds
+      local latest = buffer.pending_loads[#buffer.pending_loads]
+      if seconds == 0 and latest and latest.number == buffer.loads_sent then latest.zero = true end
+    end
     if seconds > 0 then buffer.load_reported_audio = true end
     local changed = buffer.seconds ~= seconds
     local overview_changed = changed or buffer.peaks_unavailable ~= peaks_unavailable
@@ -1146,7 +1246,7 @@ return function(S)
       and (has_audio or util.time() - buffer.confirm_since >= BUFFER_SETTLE.confirm_seconds) then
       settle_buffer_slot(slot)
       changed = true
-    elseif has_audio and buffer.settled_empty then
+    elseif has_audio and buffer.settled_empty and buffer.settled_empty ~= "unverified" then
       confirm_buffer_audio(slot, settled_replacement(buffer))
       changed = true
     end
@@ -1189,6 +1289,7 @@ return function(S)
     local load_number = math.floor(load_and_emptied / 2)
     if not valid_buffer_slot(slot) then return end
     local buffer = S.buffers[slot]
+    local returned, file = rejected_ending_load(buffer, load_number, emptied)
     local pending = buffer.pending_loads
     local found = nil
     for index, load in ipairs(pending) do
@@ -1232,6 +1333,9 @@ return function(S)
       heir = pending[found]
     elseif below_oldest then
       failed, left, heir = {path = next_load.previous.path}, empty_buffer_state(false), next_load
+    elseif returned or file then
+      -- The entry aged out, but its exact receipt finished a known span.
+      left = returned and returned.previous or file.state
     elseif #pending == 0 and (forgotten_restore or forgotten_load) then
       failed, left = {path = buffer.path}, empty_buffer_state(false)
     else
@@ -1241,13 +1345,27 @@ return function(S)
       heir.previous = left
     else
       -- buffers_restored needs no undo: a restore loads into a slot that is empty at start, so no report of old audio counted it
-      apply_buffer_state(slot, left)
+      if returned then
+        apply_load_rollback(slot, returned, resolve_previous(slot, returned.previous))
+      elseif file then
+        apply_buffer_state(slot, file.state)
+        if buffer.seconds ~= file.seconds then
+          buffer.seconds = file.seconds
+          S.lib.scan.slot_length_changed(slot)
+        end
+      elseif buffer.ending_take and not buffer.ending_take.applied and #pending == 0 then
+        -- All tracked files refused, but at least one older outcome is
+        -- unknown. A length cannot identify whose PCM it is.
+        apply_buffer_state(slot, empty_buffer_state("unverified"))
+      else
+        apply_buffer_state(slot, left)
+      end
       -- an earlier load still being checked: its notice starts again; a
       -- state with no check keeps no notice of the failed one (2a's review)
       if buffer.checking_load then start_check_notice(slot, buffer.checking_load)
       elseif S.lib.record.clock_role(slot) == "notice" then cancel_buffer_recording_timer(slot) end
     end
-    print("buffer " .. slot .. ": cannot load " .. failed.path .. " (missing, unreadable, empty or damaged)"
+    print("buffer " .. slot .. ": cannot load " .. (failed and failed.path or "requested file") .. " (missing, unreadable, empty or damaged)"
       .. (emptied and "; the buffer is now empty" or ""))
     header_flash("buf " .. slot .. " load failed")  -- a failure: on every page (#878)
     buffer_display_changed()
@@ -1602,6 +1720,9 @@ return function(S)
     end
     if buffer.confirm_since ~= nil then return "loading" end
     if buffer.loaded then return "loaded" end
+    -- The file was refused; the server may have finished the interrupted
+    -- replacement. Its numbered cancellation is what releases the slot.
+    if buffer.ending_take and buffer.ending_take.applied then return "unsettled" end
     if buffer.settled_empty and buffer.settled_empty ~= "take" then return "unsettled" end
     if buffer.missing_path then return "missing" end
     return "empty"
@@ -1655,6 +1776,7 @@ return function(S)
     if not slot then return end
     cancel_start_reload(slot)
     local buffer = S.buffers[slot]
+    buffer.ending_take = nil
     buffer.settings_take_number = nil
     buffer.take_unsaved = false  -- the new take's own scratch file is to come
     buffer.awaiting_zero = false
