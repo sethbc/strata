@@ -436,11 +436,37 @@ return function(S)
     end
   end
 
+  -- The post-arm files all refused. A matching cancellation and current
+  -- length identify what survived only once the pre-arm files also resolve.
+  local function settle_refused_arm(slot, rollback)
+    local arm = rollback.arm
+    local state
+    if rollback.kept == false and rollback.seconds ~= nil then
+      if rollback.seconds == 0 then
+        state = empty_buffer_state(false)
+        S.buffers[slot].load_rollback = nil
+      elseif arm.known then
+        state = arm.take.previous
+        if arm.complete then S.buffers[slot].load_rollback = nil end
+      end
+    end
+    state = state or arm.unverified
+    if arm.shown == state then return false end
+    arm.shown = state
+    apply_buffer_state(slot, state)
+    return true
+  end
+
   -- All intervening loads left the slot as it was. A confirmed take can
   -- now use a real duration observed under any of those loads. A fallback
   -- may have bound the predecessor's length before the first request.
   local function apply_load_rollback(slot, rollback, state)
     local buffer, take = S.buffers[slot], rollback.take
+    if rollback.arm and not rollback.kept then
+      rollback.applied = true
+      settle_refused_arm(slot, rollback)
+      return
+    end
     if rollback.kept then
       local was_bound = state.loaded and state.take_number == take.number
       local seconds = rollback.seconds
@@ -473,8 +499,9 @@ return function(S)
     local rollback = S.buffers[slot].load_rollback
     if not rollback or not rollback.take or rollback.take.number ~= number or rollback.kept ~= nil then return end
     rollback.kept = kept
+    if kept then rollback.arm = nil end
     if rollback.applied then
-      if kept then
+      if kept or rollback.arm then
         apply_load_rollback(slot, rollback, M.shown_state(slot))
       else
         S.buffers[slot].load_rollback = nil
@@ -497,7 +524,7 @@ return function(S)
     if emptied then
       -- No earlier owner can survive an explicit empty. Keep the bounded
       -- receipts for later loads: they may still give this empty slot back.
-      rollback.take, rollback.kept = nil, nil
+      rollback.take, rollback.kept, rollback.arm = nil, nil, nil
       rollback.previous, rollback.before_seconds = empty_buffer_state(false), 0
       rollback.first = number
       if rollback.file and rollback.file.number <= number then rollback.file = nil end
@@ -683,6 +710,7 @@ return function(S)
     -- load's state would give back) is never dropped while it is, and does
     -- not count in the bound: its failure must end its check (#980). The
     -- list holds those and at most tracked_loads others
+    local previous_arm = buffer.arm_loads
     buffer.arm_loads = nil
     local previous = buffer_state_before_load(slot)
     local rollback = buffer.load_rollback
@@ -719,6 +747,13 @@ return function(S)
       take = take or (rollback and rollback.take)
       buffer.load_rollback = {take = take, kept = take and take.ended, previous = previous,
         before_seconds = buffer.seconds, first = buffer.loads_sent, rejected = {}}
+      if previous_arm and take == previous_arm.take and previous.after_cancel then
+        -- At most one pre-arm span (rooted in settled audio) and one
+        -- post-arm span. The earlier receipts name only loads before this one.
+        previous_arm.last = buffer.loads_sent - 1
+        previous_arm.unverified = empty_buffer_state("unverified")
+        buffer.load_rollback.arm = previous_arm
+      end
     end
     table.insert(buffer.pending_loads, {number = buffer.loads_sent, path = path, previous = previous})
     -- loading cancels a recording in progress in the engine
@@ -1130,6 +1165,10 @@ return function(S)
       if rollback.take and rollback.take.number == number then rollback.take.write_failed = true end
       forget_displaced_take_path(rollback.previous, number)
     end
+    if rollback and rollback.arm then
+      forget_take_path(rollback.arm.loads.previous, number)
+      forget_take_path(rollback.arm.take.previous, number)
+    end
     local previous = S.lib.record.scratch_write_failed(slot, number)
     forget_take_path(previous, number)
     forget_take_path(buffer.kept_state, number)
@@ -1245,6 +1284,10 @@ return function(S)
     buffer.seconds = seconds
     if changed then S.lib.scan.slot_length_changed(slot) end  -- #1336
     local has_audio = seconds > 0
+    local rollback = buffer.load_rollback
+    if rollback and rollback.arm and rollback.applied then
+      if settle_refused_arm(slot, rollback) then changed = true end
+    end
     -- the first report after a replace take was canceled (the engine sends
     -- it right after "canceled") says what the take left: audio means it had
     -- not prepared the slot, which is as it was before the take
@@ -1340,8 +1383,9 @@ return function(S)
     local load_number = math.floor(load_and_emptied / 2)
     if not valid_buffer_slot(slot) then return end
     local buffer = S.buffers[slot]
-    local arm = buffer.arm_loads
-    if arm then
+    local rollback = buffer.load_rollback
+    local arm = buffer.arm_loads or (rollback and rollback.arm)
+    if arm and (not arm.last or load_number <= arm.last) then
       -- This refusal belongs to a file sent before the arm. Only its
       -- cancellation can give the old audio back to the displayed slot.
       local returned, file = rejected_load_span(arm.loads, arm.last_load, load_number, emptied)
@@ -1354,7 +1398,10 @@ return function(S)
         arm.file_number, arm.reported_file = file and file.number, nil
         if buffer.kept_state == arm.take.previous then buffer.kept_state = state end
         arm.take.previous = state
-        if arm.restored then
+        arm.known, arm.complete = returned ~= nil or file ~= nil, returned ~= nil
+        if rollback and rollback.arm == arm then
+          if rollback.applied and settle_refused_arm(slot, rollback) then buffer_display_changed() end
+        elseif arm.restored then
           apply_buffer_state(slot, state)
           buffer_display_changed()
         elseif S.lib.record.state(slot) == arm.take and arm.take.recovered_armed then
@@ -1880,6 +1927,7 @@ return function(S)
         take.previous = returned.previous
       elseif file then
         take.previous, arm.file_number = file.state, file.number
+        arm.known = true
       else
         if not buffer.checking_load and buffer.load_reported_audio and take.previous.sample_rate then
           arm.reported_file = take.previous
