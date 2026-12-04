@@ -361,6 +361,9 @@ return function(S)
         S.lib.scan.slot_length_changed(slot)
         S.lib.buffers.settle_kept_state(slot)
       end
+      -- Restoration can have rebound the old sample. The next real zero
+      -- or crossing must unbind it, even on a threshold-only take.
+      take.unbound = nil
     end
     settled_takes[slot] = nil
     takes[slot] = take
