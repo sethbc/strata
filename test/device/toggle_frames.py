@@ -39,8 +39,9 @@ def frame_origin(capture, marker, record):
             or capture.get("id") != marker.get("id") or capture["id"] != record.get("id")
             or not isinstance(nodes, list) or len(nodes) != 2 or nodes[0] == nodes[1]
             or not all(type(n) is int and n > 0 for n in nodes) or nodes != record.get("nodes")
+            or not all(type(n) is int for n in record["nodes"])
             or type(capture.get("fdn_after")) is not int or capture["fdn_after"] != nodes[1]
-            or type(rate) is not int or rate <= 0 or rate != record.get("rate")
+            or type(rate) is not int or rate <= 0 or type(record.get("rate")) is not int or rate != record["rate"]
             or type(frames) is not int or frames <= 0 or record.get("error")
             or type(period) is not int or period < 21 or type(record.get("xruns")) is not int or record["xruns"] != 0):
         return None
@@ -60,6 +61,18 @@ def frame_origin(capture, marker, record):
     return counter - start
 
 
+def ordered_observations(rows):
+    if not isinstance(rows, list):
+        return False
+    last_reply = 0
+    for row in rows:
+        if (not isinstance(row, list) or len(row) != 3 or not all(type(n) is int for n in row)
+                or not last_reply <= row[0] <= row[1] or row[2] not in (0, 1)):
+            return False
+        last_reply = row[1]
+    return True
+
+
 def transition_frames(observations, origin, frames, period, expected):
     """Bound a change from the last old read's send to the first new read's reply.
     Pad one JACK cycle on each side for the ordering of clients in a graph cycle."""
@@ -68,10 +81,6 @@ def transition_frames(observations, origin, frames, period, expected):
     transitions, states = [], []
     previous, first_reply = None, None
     for row in observations:
-        if (not isinstance(row, list) or len(row) != 3 or not all(type(x) is int for x in row)
-                or row[2] not in (0, 1) or not 0 <= row[0] <= row[1]
-                or (previous is not None and row[0] < previous[1])):
-            return None
         if row[0] - origin - period < 0 or row[1] - origin + period > frames:
             continue
         if first_reply is None:
@@ -91,6 +100,11 @@ def recorded_origin(capture):
         return None
     marker, record = clock.get("marker"), clock.get("record")
     if not isinstance(marker, dict) or not isinstance(record, dict):
+        return None
+    # The observer runs before and after jack_rec. Only frames inside the
+    # take bound an event, but every reply must precede the next request.
+    streams = record.get("observations")
+    if not isinstance(streams, dict) or not all(ordered_observations(rows) for rows in streams.values()):
         return None
     return frame_origin(capture, marker, record)
 

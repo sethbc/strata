@@ -42,7 +42,7 @@ class ToggleFrames(unittest.TestCase):
         import section16
         self.assertTrue(hasattr(section16, 'toggle_frames'), "no recorder-frame anchor in the collector")
         for fault in ('marker_id', 'record_id', 'missing_block', 'drifting_clock', 'wrong_node', 'underrun',
-                      'no_stop', 'wrong_ninth', 'late_stop', 'missing_reference', 'replaced_return', 'clock_error'):
+                      'node_type', 'rate_type', 'no_stop', 'wrong_ninth', 'late_stop', 'missing_reference', 'replaced_return', 'clock_error'):
             with self.subTest(fault=fault):
                 c = self.fixture(); marker, record = c['frame_clock'].values()
                 if fault == 'marker_id': marker['id'] = '0' * 32
@@ -50,6 +50,8 @@ class ToggleFrames(unittest.TestCase):
                 if fault == 'missing_block': marker['blocks'].pop(215)
                 if fault == 'drifting_clock': marker['blocks'][200][1] += 10
                 if fault == 'wrong_node': record['nodes'] = [4444,2222]
+                if fault == 'node_type': record['nodes'] = [1111.,2222.]
+                if fault == 'rate_type': record['rate'] = 48000.
                 if fault == 'underrun': record['xruns'] = 1
                 if fault == 'replaced_return': c['fdn_after'] = 3333
                 if fault == 'clock_error': c['frame_clock']['error'] = 'truncated origin receipt'
@@ -61,6 +63,29 @@ class ToggleFrames(unittest.TestCase):
                     for row in record['observations']['gate']: row[0] += 20000; row[1] += 20000
                 if fault == 'missing_reference': del c['frame_clock']['marker']
                 self.assertIsNone(section16.toggle_frames.event_frames(c, 'released'))
+
+    def test_full_observation_order_includes_frames_outside_the_recording(self):
+        import toggle_frames as frames
+        for released in (False, True):
+            leg = 'released' if released else 'reference'
+            capture = self.fixture(released)
+            origin = frames.recorded_origin(capture)
+            end = origin + capture['frames']
+            bounds = frames.event_frames(capture, leg)
+            self.assertIsNotNone(bounds)
+            for control in ('gate', 'frozen'):
+                with self.subTest(leg=leg, control=control):
+                    marked = copy.deepcopy(capture)
+                    rows = marked['frame_clock']['record']['observations'][control]
+                    # Legitimate pre/post observations have different states.
+                    rows.insert(0, [origin - 500, origin - 490, 1 - rows[0][2]])
+                    rows.append([end + 500, end + 510, 1 - rows[-1][2]])
+                    self.assertEqual(frames.event_frames(marked, leg), bounds)
+                    rows.append([end + 509, end + 520, 1])  # overlaps the previous off-WAV reply
+                    self.assertIsNone(frames.event_frames(marked, leg))
+                    rows.pop()
+                    rows.insert(len(rows) // 2, [end + 200, end + 210, 1])
+                    self.assertIsNone(frames.event_frames(marked, leg))
 
     def test_ordinary_frozen_observations_cover_the_stop(self):
         import section16
@@ -117,6 +142,19 @@ class ToggleFrames(unittest.TestCase):
         self.assertNotIn('matched left:',result)
         self.assertIn('ninth stop',result)
         self.assertIn('tenth release',result)
+        # Only the reference's acquisition order changes. The independently
+        # measurable rebound must survive loss of its timing comparison.
+        broken = copy.deepcopy(case)
+        clock = broken['toggles']['reference_capture']['frame_clock']['record']
+        rows = clock['observations']['frozen']
+        rows.insert(len(rows) // 2, [1000000, 1000012, 1])
+        status, report = evaluate(None, broken)
+        self.assertEqual(status, judge.FAILED)
+        self.assertIn('reference frame timing unverified', report)
+        self.assertIn('reference right: WAV fall', report)
+        self.assertIn('tenth release at WAV frames', report)
+        self.assertNotIn('ordinary stop at WAV frames', report)
+        self.assertNotIn('matched right:', report)
         for fault in ('case', 'failed', 'leg', 'domain', 'duplicate', 'trace', 'missing_toggles', 'different_epoch'):
             broken = copy.deepcopy(case)
             observations = broken['toggles']
@@ -135,9 +173,9 @@ class ToggleFrames(unittest.TestCase):
                 self.assertNotIn('released left fall after stop', report)
                 if fault == 'trace':
                     self.assertIn('released right fall after release', report)
-                    self.assertIn('ninth stop at WAV frames',report)
+                    self.assertIn('ninth stop at WAV frames', report)
                 else:
-                    self.assertNotIn('ninth stop at WAV frames',report)
+                    self.assertNotIn('ninth stop at WAV frames', report)
         c=toggles['released_capture']
         c['frame_clock']['marker']['id'] = 'b' * 32
         c['action_s'][1]=14.8  # even a permissive host estimate cannot certify this marked take
