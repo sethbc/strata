@@ -4637,6 +4637,65 @@ local folder="/private"
 
 
 class Landing10(unittest.TestCase):
+    def test_live_post_reload_soak_binds_even_a_legacy_reload_file(self):
+        import landing10
+        import section3
+        from rig import Rig
+        from unittest.mock import Mock, patch
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            r.device = Mock()
+            r.device.lua_value.return_value = "false"
+            r.scene = lambda: {"scene": "1", "running": "1111111"}
+            r.load_script = r.listen = r.report = lambda *args: None
+            r.quiet = lambda: ([], [])
+            r.sample = lambda: dict(t=1, sclang_pid="1", scsynth_pid="2", matron_pid="3")
+            r.write_json_atomic("expected.json", {"commit": "aaaaaaaa"})
+            old = self.reload_out(matron_faults=[], before=dict(free_s="none", alloc_s="none", load_s="none"))
+            r.save_json("L10", "reloads", old, run={"commit": "aaaaaaaa", "date": "2026-11-30 10:00"})
+            with patch.object(section3, "make_signals", return_value={}), \
+                    patch.object(section3, "saved_paths_before", return_value=[]), \
+                    patch.object(section3, "remove_new_saves", return_value=[]):
+                landing10.soak_after_reload(r, "0")
+            raw = r.read_json("L10/soak.json", {})
+            self.assertTrue(raw.get("reload_capture_id"))
+            row = r.read_json("verdicts.json", {})["#1387"]
+            self.assertIn("L10/soak.json", row["evidence"])
+
+    def test_post_reload_soak_follows_its_reload_capture_across_reruns(self):
+        from pathlib import Path
+        from rig import Rig
+        import rejudge
+        dirty = {"pids": {"sclang": ["1", "3"], "scsynth": ["2"], "matron": ["4"]}, "minutes": 30}
+        clean = dict(dirty, pids={key: ["1"] for key in judge.SOAK_PROCESSES})
+        a = {"commit": "aaaaaaaa", "date": "2026-12-03 12:01"}
+        for b in [dict(a, commit="bbbbbbbb", date="2026-12-03 13:02"), dict(a, date="2026-12-03 13:02")]:
+            with self.subTest(b=b), tempfile.TemporaryDirectory() as folder:
+                r = Rig("offline.invalid", folder)
+                reloads = self.reload_out(matron_faults=[], before=dict(free_s="none", alloc_s="none", load_s="none"))
+                reloads["reloads"] *= 25
+                reloads["times"] *= 25
+                reloads["count"] = 50
+                r.save_json("L10", "reloads", reloads, run=a)
+                r.save_json("L10", "soak", dirty, run=a)
+                def replay():
+                    rejudge.rejudge(r, only=["#1387"])
+                    return r.read_json("verdicts.json", {})["#1387"]
+                original = replay()
+                self.assertEqual(original["verdict"], judge.FAILED)
+                r.save_json("L10", "soak", clean, run=b)
+                archive = next(Path(folder, "L10").glob("soak-*.json"))
+                again = replay()
+                self.assertEqual((again["commit"], again["what"]), (a["commit"], original["what"]))
+                self.assertIn(archive.name, again["evidence"])
+                archive.unlink()
+                self.assertEqual(replay(), again)
+                # A new linked pair, including a repeat on the very same commit/minute.
+                r.save_json("L10", "reloads", dict(reloads, capture_id="b" * 32), run=b)
+                r.save_json("L10", "soak", dict(clean, reload_capture_id="b" * 32), run=b)
+                new = replay()
+                self.assertEqual((new["verdict"], new["commit"]), (judge.PASSED, b["commit"]))
+
     def test_missing_post_reload_soak_never_hides_a_new_reload_failure_or_certifies_a_pass(self):
         import landing10
         from rig import Rig

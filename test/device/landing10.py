@@ -6,9 +6,12 @@ with all nine backup names taken, twice; #1389: device.sh restore after a
 set-aside session that loaded four sets) and `pixels` (#1377/#1380: page
 states' screenshots against the render of the same frame's draw calls)."""
 import glob
+import hashlib
+import json
 import os
 import re
 import time
+import uuid
 
 import consoles
 import judge
@@ -118,7 +121,7 @@ def reloads(rig, count="50"):
         _, faults = rig.quiet(observation)
     sclang = stamped(paths[1])
     matron_faults = [(kind, line) for kind, line in consoles.scan(stamped(paths[0]))]
-    out = {**observation, "count": count, "first_had_engine": first_had_engine, "reloads": rows, "times": judge.engine_times(sclang),
+    out = {**observation, "capture_id": uuid.uuid4().hex, "count": count, "first_had_engine": first_had_engine, "reloads": rows, "times": judge.engine_times(sclang),
            "missing_lines": [line for line in sclang if MISSING.search(line)],
            "unfinished_lines": [line for line in sclang if UNFINISHED.search(line)],
            "matron_faults": matron_faults, "faults": faults, "consoles": paths, "before": times_before(rig)}
@@ -135,7 +138,7 @@ def judge_reloads(rig):
     seen, loads, after = before_1386(out, rig.read_json("recurrences.json", {}))
     rig.verdict("#1386", *judge.reproduced_1386(out, seen, loads, after=after),
                 evidence="L10/reloads.json, L10/sclang-*.txt")
-    verdict_1387(rig, verdict, what)
+    verdict_1387(rig, verdict, what, out)
     rig.verdict("#1384", *judge.reload_errors([tuple(f) for f in out["matron_faults"]], out["count"],
                                                gaps=judge.console_gaps(out, names=("matron",))),
                 evidence="L10/reloads.json, L10/matron-*.txt")
@@ -147,9 +150,11 @@ def soak_after_reload(rig, minutes="30"):
     loads): no collector error or crash (one pid each, no fault line),
     added to #1387's reloads verdict (FAILED if either fails)."""
     import sections
-    rig.load_script()
-    sections.soak(rig, float(minutes), loads=0, section=SECTION)
     out = rig.read_json(os.path.join(SECTION, "reloads.json"), None)
+    origin = rig.read_json("runs.json", {}).get("L10/reloads.json", {})
+    capture_id = reload_capture_id(out, origin) if out else None
+    rig.load_script()
+    sections.soak(rig, float(minutes), loads=0, section=SECTION, reload_capture_id=capture_id)
     if out is None:
         verdict_1387(rig, "NOT YET", "no reloads")
     else:
@@ -157,27 +162,73 @@ def soak_after_reload(rig, minutes="30"):
     return 0
 
 
-def verdict_1387(rig, verdict, what):
-    """#1387: the reloads' reading, and the soak after a reload's when it
-    ran (FAILED if either fails)."""
-    summary = rig.read_json(os.path.join(SECTION, "soak.json"), None)
+SOAK_PATH = "L10/soak.json"
+SOAK_ARCHIVE = re.compile(r"L10/soak-\d{8}-\d{6}(?:-\d+)?\.json")
+
+
+def reload_capture_id(out, origin):
+    if out.get("capture_id"):
+        return out["capture_id"]
+    # A new soak can still be explicitly attached to an older reload file
+    # without changing it. Include its recorded origin in the content digest.
+    source = json.dumps([origin, out], sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(source).hexdigest()
+
+
+def post_reload_soak(rig, out, previous, what):
+    """Return a soak linked to the reloads, or a uniquely identifiable historical pair."""
+    from rig import kept_versions
+    runs = rig.read_json("runs.json", {})
+    origin = runs.get("L10/reloads.json") or {}
+    candidates = [SOAK_PATH] + [path for _, path in reversed(kept_versions(rig.out, SOAK_PATH))]
+    if not out:
+        return None, None
+    capture_id = reload_capture_id(out, origin)
+    for path in candidates:
+        soak = rig.read_json(path, None)
+        if (isinstance(soak, dict) and soak.get("reload_capture_id") == capture_id
+                and (runs.get(path) or {}).get("commit") == origin.get("commit")):
+            return path, soak
+    if out.get("capture_id"):
+        return None, None
+
+    # A previously published row can additionally identify a soak recorded
+    # later than its reloads. Do not use its date for different reload figures.
+    date = origin.get("date")
+    if not date:
+        return None, None
+    if (previous.get("what", "").startswith(what + ". Soak:") and previous.get("commit") == origin.get("commit")
+            and previous.get("date", "") >= date):
+        date = previous["date"]
+    matches = [path for path, run in runs.items() if (path == SOAK_PATH or SOAK_ARCHIVE.fullmatch(path))
+               and run.get("commit") == origin.get("commit") and run.get("date") == date]
+    if len(matches) == 1 and matches[0] in candidates:
+        soak = rig.read_json(matches[0], None)
+        if isinstance(soak, dict) and not soak.get("reload_capture_id"):
+            return matches[0], soak
+    return None, None
+
+
+def verdict_1387(rig, verdict, what, reloads=None):
+    """Combine this reload capture and its own crash observation."""
+    previous = rig.read_json("verdicts.json", {}).get("#1387", {})
+    path, summary = post_reload_soak(rig, reloads or {}, previous, what)
     if summary is None:
-        previous = rig.read_json("verdicts.json", {}).get("#1387", {})
         cited = [path.strip() for path in previous.get("evidence", "").split(",")]
-        if previous.get("verdict") == judge.FAILED and "L10/soak.json" in cited:
+        old_soak = next((p for p in cited if p == SOAK_PATH or SOAK_ARCHIVE.fullmatch(p)), None)
+        if previous.get("verdict") == judge.FAILED and old_soak:
             if verdict == judge.FAILED:
                 rig.log("#1387: reloads independently failed: " + what)
-            rig.log("#1387: no L10/soak.json to replay its cited observation; keeping the previous verdict")
+            rig.log("#1387: no %s matching its cited observation; keeping the previous verdict" % old_soak)
             return
-        rig.log("#1387: no L10/soak.json")
+        rig.log("#1387: no L10/soak.json matching these reloads")
         rig.verdict("#1387", judge.FAILED if verdict == judge.FAILED else judge.NOT_YET,
                     what + ". Soak: not yet", evidence="L10/reloads.json, L10/sclang-*.txt")
         return
     soak_verdict, soak_what = judge.soak_crash(summary)
     combined = next(level for level in (judge.FAILED, judge.NOT_YET, judge.PASSED) if level in (verdict, soak_verdict))
     rig.verdict("#1387", combined, "%s. Soak: %s" % (what, soak_what),
-                evidence="L10/reloads.json, L10/soak.json, L10/sclang-*.txt")
-    return 0
+                evidence="L10/reloads.json, %s, L10/sclang-*.txt" % path, judged_from=["L10/reloads.json", path])
 
 
 FLASH_WATCH_S = 25
