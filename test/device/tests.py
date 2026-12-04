@@ -7407,6 +7407,151 @@ class Section16(unittest.TestCase):
         self.assertGreater(live["b_scan"]["back_s"], 3)
         self.assertEqual(judge.reverb_hold(self.hold(live=live))[0], judge.FAILED)
 
+    def test_matched_whole_tail_retains_short_and_sustained_returns_and_their_absolute_levels(self):
+        import rejudge
+        # Use complete 10 ms periods. After the -40 dB crossing both returns can
+        # have the same peak, even though one comes back much later and lasts.
+        rate = 1000
+        def trace(reference_dbfs, late):
+            envelope = [0] * 10 + [-0.99 * i for i in range(42)] + [-50] * 200
+            envelope[54] = -34
+            if late:
+                envelope[132:182] = [-34] * 50
+            samples = [10 ** ((reference_dbfs + db) / 20) * (-1) ** n for db in envelope for n in range(10)]
+            return wm.tail(samples, rate, 0.1)["after_crossing"]
+        out = self.moves()
+        state = {"frozen": 0, "size": .3, "damp": .5, "shimmer": 0}
+        out["small_reference_state"] = {"before": state, "after": dict(state), "clock": self.stage_clock("small_reference")}
+        out["size"].update(released_after=trace(-30, True), small_after=trace(-40, False),
+                           release_tail_s=.41, tail_at_small_s=.41)
+        out["size"]["released_after"]["fall_wav_s"] = 12
+        out["size"]["small_after"]["fall_wav_s"] = 12
+        run = next(rule for item, _, rule in rejudge.ENTRIES if item == "16.2")
+        verdict, detail = run(None, json.loads(json.dumps(out)))
+        self.assertEqual(verdict, judge.FAILED, detail)
+        self.assertIn("matched size 0.3", detail)
+        self.assertIn("51 windows in 2 runs", detail)
+        self.assertIn("longest 0.500 s", detail)
+        self.assertIn("last at 1.300 s", detail)
+        self.assertIn("-64.00 dBFS", detail)
+        self.assertIn("-74.00 dBFS", detail)
+        self.assertIn("1 window in 1 run", detail)
+        self.assertIn("+50 windows above", detail)
+        self.assertIn("mean-square level difference over the common 2.420 s from the fall", detail)
+        self.assertIn("small_after rebounded", detail)
+        for key in ("released_after", "small_after"):
+            levels = out["size"][key]["trace"]["levels_dbfs"]
+            out["size"][key]["trace"]["levels_dbfs"] = levels[35:]
+            verdict, detail = run(None, out)
+            self.assertEqual(verdict, judge.FAILED)
+            self.assertNotIn("matched size 0.3", detail, key)
+            out["size"][key]["trace"]["levels_dbfs"] = levels
+        for wrong_origin in (3.1, 3.85, None):
+            out["size"]["small_after"]["fall_wav_s"] = wrong_origin
+            self.assertNotIn("matched size 0.3", run(None, out)[1])
+        out["size"]["small_after"]["fall_wav_s"] = 12
+        for early_or_ambiguous in (6, 11.00):
+            out["size"]["released_after"]["fall_wav_s"] = early_or_ambiguous
+            self.assertNotIn("matched size 0.3", run(None, out)[1])
+        out["size"]["released_after"]["fall_wav_s"] = 12
+        out["small_reference_state"]["after"]["size"] = .8
+        verdict, detail = run(None, out)
+        self.assertEqual(verdict, judge.FAILED, detail)
+        self.assertNotIn("matched size 0.3", detail)
+        self.assertIn("size 0.3 comparison unverified", detail)
+        self.assertIn("51 windows in 2 runs", detail)
+        out["small_reference_state"]["after"]["size"] = .3
+        out["stage_clocks"]["size"]["events"][-1][1] = None
+        self.assertNotIn("matched size 0.3", run(None, out)[1])
+        out["stage_clocks"]["size"] = self.stage_clock("size")
+        # A truncated saved envelope cannot be compared using the original watch duration.
+        out["size"]["small_after"]["trace"]["levels_dbfs"].pop()
+        self.assertNotIn("matched size 0.3", run(None, out)[1])
+        del out["size"]["small_after"]
+        self.assertIn("released_after rebounded", judge.reverb_moves(out)[1])
+
+    def test_ordinary_reference_node_readbacks_bracket_the_small_take_in_normal_collection(self):
+        from unittest.mock import Mock, patch
+        calls = []
+        def read(_, key, value):
+            calls.append(key)
+            return value
+        def reference(_, name):
+            calls.append(name)
+            return [{}, {}]
+        def stages(_, name, kind):
+            if kind == "small_reference":
+                calls.append(name)
+            channel = {"figures": [None] * (5 if kind == "damp" else 2), "clicks": 0, "after": {"fall_wav_s": 12}}
+            return dict(channel, clock=self.stage_clock(kind), channels=[channel, channel])
+        rig = Mock()
+        rig.quiet.return_value = [], []
+        with patch.multiple(section16, begin=lambda r: {}, end=lambda r: None, sets=Mock(), frozen_events=stages,
+                            held_shown=Mock(return_value={}), released_live=Mock(return_value=[{}, {}]),
+                            unfrozen_tail=reference, read_stage=read), patch.object(section16.time, "sleep"):
+            section16.reverb_moves(rig)
+        out = rig.save_json.call_args.args[2]
+        self.assertEqual(calls, ["rm-tail", "frozen", "size", "damp", "shimmer", "rm-tail-small",
+                                 "frozen", "size", "damp", "shimmer"])
+        self.assertTrue(section16.matched_small_reference(out))
+
+    def test_each_acoustic_fall_is_placed_against_its_own_marked_release_or_stop(self):
+        from unittest.mock import Mock, patch
+        class Clock:
+            now = 100.
+            def monotonic(self): return self.now
+            def sleep(self, delay): self.now += delay
+        for kind, after_action in (("size", False), ("small_reference", False), ("size", True), ("small_reference", True)):
+            clock = Clock()
+            zero = clock.now
+            marks, changes = [], []
+            def marker(rig):
+                start = clock.now
+                marks.extend([(start - zero, .05), (start + 1 - zero, .05)])
+                clock.sleep(1.1)
+                return (start, start + .05)
+            def set_control(rig, **values):
+                changes.append((values, clock.now - zero))
+            def finish(rig, seconds):
+                rate = 4000
+                action = {"reverb_freeze": 0} if kind == "size" else {"stopped": 1}
+                applied = next(t for value, t in changes if value == action)
+                decay = applied + .3 if after_action else applied - 3
+                samples = [.1 * math.cos(math.tau * 250 * i / rate) * 10 ** -max(0, i/rate-decay)
+                           for i in range(seconds * rate)]
+                return rate, [samples, samples], {"channels": [{"clicks": marks}] * 2}
+            rig = Mock()
+            rig.record_start.side_effect = lambda sec, name: sec
+            with patch.multiple(section16, time=clock, time_marker=marker, sets=set_control, finish_channels=finish,
+                                read_stage=lambda rig, name, expected: expected, play=Mock(),
+                                stop=lambda rig: set_control(rig, stopped=1)):
+                capture = section16.frozen_events(rig, "fixture", kind)
+                take = dict(capture["channels"][0], clock=capture["clock"])
+            out = self.moves()
+            # Hold the other capture fixed at a verified post-action fall.
+            verified = dict(take["after"], fall_wav_s=12)
+            out["size"].update(released_after=verified, small_after=verified,
+                               release_tail_s=take["tail_s"], tail_at_small_s=take["tail_s"])
+            state = {"size": .3, "frozen": 0, "shimmer": 0, "damp": .5}
+            out["small_reference_state"] = {"before": state, "after": state, "clock": self.stage_clock("small_reference")}
+            if kind == "size":
+                out["stage_clocks"]["size"] = take["clock"]
+                out["size"]["released_after"] = take["after"]
+            else:
+                out["small_reference_state"]["clock"] = take["clock"]
+                out["size"]["small_after"] = take["after"]
+            self.assertEqual("matched size 0.3" in judge.reverb_moves(out)[1], after_action, kind)
+
+    def test_whole_tail_with_no_crossing_keeps_its_duration_and_final_absolute_level(self):
+        rate = 1000
+        tail = wm.tail([.1] * 100 + [.02] * 3000, rate, .1)
+        out = self.moves(size={"released_after": tail["after_crossing"], "release_tail_s": None})
+        verdict, detail = judge.reverb_moves(out)
+        self.assertEqual(verdict, judge.NOT_YET, detail)
+        self.assertIn("released tail: no -40 dB crossing in 3.000 s", detail)
+        self.assertIn("final -33.98 dBFS", detail)
+        self.assertIn("size 0.3 comparison unverified", detail)
+
     def test_a_tail_that_recovers_after_minus_40_fails_the_size_glide(self):
         rate = 8000
         def sample(n):
@@ -7766,6 +7911,8 @@ class Section16(unittest.TestCase):
         import rejudge
         import rig as rigmod
         def stage_capture(rig, name, kind):
+            if kind == "small_reference":
+                return {"clock": self.stage_clock(kind), "channels": tails(rig, name)}
             channels = []
             for side in range(2):
                 base = {"level_db": -20, "tilt_db": -10, "bands_db": [-20, -18]}
@@ -7786,6 +7933,7 @@ class Section16(unittest.TestCase):
             with patch.object(capture, "listen"), patch.object(capture, "quiet", return_value=([], [])), \
                     patch.object(section16.time, "sleep"), patch.multiple(
                         section16, begin=Mock(return_value={}), end=Mock(), sets=Mock(), unfrozen_tail=tails,
+                        read_stage=lambda _, key, value: value,
                         held_shown=Mock(return_value=self.moves()["held"]), frozen_events=stage_capture,
                         released_live=Mock(return_value=[self.live(), dict(self.live(), back_s=5)])):
                 section16.reverb_moves(capture)
@@ -7834,6 +7982,11 @@ class Section16(unittest.TestCase):
 
     @staticmethod
     def stage_clock(kind):
+        if kind == "small_reference":
+            clock = Section16.stage_clock("size")
+            clock["baseline"]["size"] = .3
+            clock["events"] = [["stopped", 1, [4.9, 5.0]]]
+            return clock
         settings = {"size": [("frozen", 1), ("stopped", 1), ("size", .3), ("frozen", 0)],
                     "damp": [("frozen", 1), ("stopped", 1), ("damp", .9), ("damp", .1), ("damp", .5),
                              ("shimmer", 1), ("frozen", 0)],
