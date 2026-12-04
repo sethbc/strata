@@ -815,9 +815,25 @@ def historical_gate_graph(rig, entry, paths, runs):
     if not entry or (entry.get("commit") and entry["commit"] != rig.run_of("", paths)["commit"]):
         return {}
     if not entry.get("evidence_ids") and entry.get("commit") and entry.get("date"):
-        cited = []
+        # run_of dates a pool by its latest input. Include older members
+        # on the same commit, including ledger entries omitted in a copy.
+        by_date = {}
+        for path, run in runs.items():
+            date = run.get("date")
+            if path.startswith(SECTION + "/") and run.get("commit") == entry["commit"] and date and date <= entry["date"]:
+                by_date.setdefault(date, {})[path] = run
+        choices = {}
         for path in entry["evidence"].split(", "):
-            matches = historical_paths(runs, path, entry)
+            choices[path] = [match for date, ledger in by_date.items()
+                             for match in historical_paths(ledger, path, dict(entry, date=date))]
+        latest = [path for path, options in choices.items()
+                  if any(runs[name]["date"] == entry["date"] for name in options)]
+        if len(latest) == 1:
+            # Only this member can account for the recorded date of the verdict.
+            path = latest[0]
+            choices[path] = [name for name in choices[path] if runs[name]["date"] == entry["date"]]
+        cited = []
+        for path, matches in choices.items():
             if len(matches) > 1 and set(matches).intersection(paths):
                 rig.log("rejudge #1391: indistinguishable historical captures of " + path)
                 return None
