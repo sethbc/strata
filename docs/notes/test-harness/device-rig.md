@@ -149,7 +149,7 @@ Every name in `sections.STEPS` (a test holds this table to it). Arguments are po
 
 Every command writes its evidence under the output folder, a folder per section (`17/`, `3/`, `6/`, `1276/`, `proof/`), and its log to `rig.log` there. A verdict (`Rig.verdict`) goes into `verdicts.json` and rewrites RESULTS.md beside the evidence (and at `--results <path>` when given), one row for every open item of #6 (`test/fixtures/device_rig/issue6.md`, the issue's text when the rig was built): PASSED, FAILED, PROXY or NOT DONE, or NOT YET for an item not run or half done; then a row for each check outside #6 (a key `#<issue>`) and the recurrences of filed findings.
 
-A recurrence names the observed file version through its ID in `evidence-ids.json`. When an xrun is counted before the load trial finishes, the rig saves the measurements already made under `1388/recurrences/`. A later run can reuse the ordinary filename. A historical recurrence with an ambiguous archived version keeps its count and records the unresolved filename in `recurrences.json`.
+A recurrence names the observed file version through its ID in `evidence-ids.json`. When an xrun is counted before the load trial finishes, the rig saves the measurements already made under `1388/recurrences/`. A later run can reuse the ordinary filename. A historical recurrence follows its evidence when the enclosing folder moves to a unique dated archive. If the member is missing, its run began after the observation, or several folder versions could hold it, the recurrence keeps its count and records the unresolved filename in `recurrences.json`.
 
 ## How it works
 
