@@ -78,6 +78,11 @@ def recover_files(rig, previous):
     except OSError as error:
         raise RigError("backup owner receipt unread at %s; originals left in place" % journal) from error
     token = previous["token"]
+    section4_phase = re.fullmatch(r"(prepared|started) section4 ([0-9a-f]{32}) ([1-9][0-9]*)", phase)
+    if section4_phase:
+        import section4
+        phase, snapshot, count = section4_phase.groups()
+        section4.restore_parameters(rig, snapshot, int(count), started=phase == "started")
     if phase == "prepared":
         if file_transaction(rig, "discard", token=token) != token:
             raise RigError("discard of an unstarted backup was not confirmed")
