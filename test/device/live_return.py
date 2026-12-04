@@ -25,7 +25,8 @@ def endpoint_states(take):
         states.update(before_delayed=1, delayed=0)
     import section16
     observed = record(take.get("observed"))
-    return section16.saw_present(take.get("before_b_tree")) == 0 and all(observed.get(k) == v for k, v in states.items())
+    fixed = record(take.get("setup")).get("b_source") == "fixed-wave"
+    return section16.live_voice_present(take.get("before_b_tree"), fixed) == 0 and all(observed.get(k) == v for k, v in states.items())
 
 
 def placement(take):
@@ -95,7 +96,19 @@ def grid_ranges(rate, lo, hi, width, reference_s, read_window, compare):
             "back_s": [min(x[1] for x in results), max(x[2] for x in results)]}
 
 
-def clock_grid(samples, rate, release):
+def broadband_reference(take):
+    """Seconds from nominal release, fixed by command receipts before looking at audio."""
+    import section16
+    if "b_source" not in record(take.get("setup")):
+        return None  # original saw captures used the nominal 5–8 s reference
+    delay = 0
+    if take.get("kind") == "delayed":
+        times = take["command_times_s"]  # placement already checked both brackets
+        delay = times["delayed"][1] - times["release"][0]
+    return [delay + edge for edge in section16.LIVE_REF_S]
+
+
+def clock_grid(samples, rate, release, broadband_reference_s=None):
     """Fixed half-second spectra and overlapping B-band FFTs on the WAV sample clock."""
     import judge
     import section16
@@ -111,10 +124,13 @@ def clock_grid(samples, rate, release):
             return wavmeasure.band_change_db(spectra[s], mean, keep_level=True)
         return max(distance(s) for s in reference), [s for s in before if distance(s) > judge.LIVE_CLOSE_DB]
 
-    grid = grid_ranges(rate, lo, hi, width, section16.LIVE_REF_S,
-                       lambda s: section16.figures(samples, rate, s / rate, (s + width) / rate), broadband)
-    if not grid:
-        return
+    reference = broadband_reference_s or section16.LIVE_REF_S
+    grid = {}
+    if hi + round(reference[1] * rate) <= len(samples):
+        grid = grid_ranges(rate, lo, hi, width, reference,
+                           lambda s: section16.figures(samples, rate, s / rate, (s + width) / rate), broadband) or {}
+        if broadband_reference_s is not None:
+            grid["broadband_reference_s"] = reference
     size = wavmeasure.band_rise_fft_size(int(rate * wavmeasure.RISE_WINDOW_MS / 2000))
     def b_level(s):
         return wavmeasure.bands_of(wavmeasure.power_spectrum(samples, s, size), rate, [section16.B_BAND], size)[0]
@@ -139,6 +155,13 @@ def instrument(take, kind, key="back_s"):
     scan = record(take.get("b_scan"))
     if not release or grid.get("release_s") != release or not section16.ordered(grid.get(key)):
         return
+    if "b_source" in setup:
+        if setup["b_source"] != "fixed-wave" or take.get("clock_source") != "device-monotonic":
+            return
+        if key == "back_s":
+            reference = broadband_reference(take)
+            if grid.get("broadband_reference_s") != reference or release[1] + reference[1] > take["closing_pair_s"][0] - section16.RELEASE_GUARD_S:
+                return
     counts = ("windows", "placements") if key == "back_s" else ("b_windows", "b_placements")
     if not all(isinstance(grid.get(k), int) and grid[k] > 0 for k in counts):
         return

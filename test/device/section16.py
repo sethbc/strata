@@ -1,6 +1,6 @@
 """Section 16 of #6 (the high tier's reverb freeze), by ear (`step
 reverb_hold`, 16.1, and `reverb_moves`, 16.2): voice 1 a saw at 220 Hz
-(sound A) and voice 7 a saw at 990 Hz (sound B, between A's harmonics),
+(sound A) and voice 7 a fixed harmonic wave at 990 Hz (sound B, between A's harmonics),
 each with its dry level at 0 and only its reverb send, so Strata's output
 is the reverb's return alone; the other voices muted, the scene tour and
 the patterns stopped. Recorded stereo click pairs bracket the live take's
@@ -31,6 +31,9 @@ OPERATOR_INTERRUPTS = (KeyboardInterrupt, SystemExit)  # Ctrl-C and Rig's SIGTER
 GLOBALS = section4.GLOBALS + ("reverb_damp", "reverb_freeze")
 TYPE_SAW = 11
 A_HZ, B_HZ = 220.0, 990.0
+# A fixed harmonic stack near the eight-harmonic table. Keep B's grain
+# reads in phase and its stereo position fixed through each comparison.
+B_SOURCE = dict(type=section4.TYPE_WAVE, morph=.43, morphDepth=0, detune=0, grain_spread=0, pan_wander=0)
 B_BAND = (970.0, 1010.0)  # B's fundamental; A's harmonics are 880 and 1100 Hz
 SIZE, DAMP, SMALL_SIZE = 0.8, 0.5, 0.3
 HOLD_S = 60.0  # 16.1: frozen for a minute
@@ -69,7 +72,7 @@ def begin(rig):
                'params:set("reverb_mix", 1); params:set("reverb_size", %g); params:set("reverb_damp", %g); '
                'rig.status()' % (SIZE, DAMP), "status")
     # B first: voice_plain stops every voice
-    section4.voice_plain(rig, voice=7, source=1, type=TYPE_SAW, freq=B_HZ, dry=0, delay_send=0, reverb_send=1)
+    section4.voice_plain(rig, voice=7, source=1, **B_SOURCE, freq=B_HZ, dry=0, delay_send=0, reverb_send=1)
     section4.voice_plain(rig, voice=1, source=1, type=TYPE_SAW, freq=A_HZ, dry=0, delay_send=0, reverb_send=1)
     out = {"voices": {str(v): {key: rig.device.lua_value('params:string("v%d_%s")' % (v, key))
                                for key in ("type", "freq", "source", "dry", "reverb_send", "mute")} for v in (1, 7)},
@@ -273,7 +276,7 @@ def live_figures(samples, rate, out):
     fft = wavmeasure.band_rise_fft_size(int(rate * wavmeasure.RISE_WINDOW_MS / 1000))
     release_bounds = live_return.bounds(out)
     if release_bounds:
-        out["grid"] = live_return.clock_grid(samples, rate, release_bounds)
+        out["grid"] = live_return.clock_grid(samples, rate, release_bounds, live_return.broadband_reference(out))
         out["flat_tops"] = wavmeasure.flat_tops(samples[int(start * rate):])["runs"]
     return dict(out, b_scan=scan, entered_s=None if entered is None else round(start + entered, 3), entry_window_s=fft / rate,
                 back_s=back_seconds(distances, LIVE_STEP_S, judge.LIVE_CLOSE_DB),
@@ -314,8 +317,9 @@ def live_setup(rig, shimmer):
     for key, value in (("size", SIZE), ("damp", DAMP), ("shimmer", shimmer)):
         setup[key] = read_stage(rig, key, value)
     checks = ['math.abs(params:get("v%d_%s") - %g) < 0.000001' % (v, key, val)
-              for v, hz in ((1, A_HZ), (7, B_HZ)) for key, val in
-              (("freq", hz), ("type", TYPE_SAW), ("source", 1), ("dry", 0), ("reverb_send", 1), ("mute", 0))]
+              for v, settings in ((1, dict(type=TYPE_SAW, freq=A_HZ)), (7, dict(B_SOURCE, freq=B_HZ)))
+              for key, val in dict(settings, source=1, dry=0, delay_send=0, reverb_send=1, mute=0).items()]
+    setup["b_source"] = "fixed-wave"
     setup["voices"] = rig.device.lua_value(" and ".join(checks))
     return setup
 
@@ -416,7 +420,7 @@ def released_live(rig, name, kind="normal", shimmer=0):
     out = {"trial": name, "kind": kind, "setup": live_setup(rig, shimmer),
            "clock_source": "device-monotonic", "observed": {}, "command_times_s": {}}
     started = time.monotonic()
-    handle = rig.record_start(38, name + "-" + uuid.uuid4().hex, isolate_signals=True)
+    handle = rig.record_start(50 if kind == "delayed" else 43, name + "-" + uuid.uuid4().hex, isolate_signals=True)
     out["recording"] = handle["name"]
     try:
         return read_live_arm(rig, handle, started, out)
@@ -459,10 +463,17 @@ def read_live_arm(rig, handle, started, out):
         time.sleep(5)
         held = int(kind == "delayed")
         live_event(rig, out, "release", frozen, held)
-        close_after = time.monotonic() + LIVE_REF_S[1] + 2
         if held:
             time.sleep(4)
             live_event(rig, out, "delayed", 1, 0)
+        close_after = time.monotonic() + LIVE_REF_S[1] + 2
+        if out["setup"].get("b_source") == "fixed-wave":
+            time.sleep(4)
+            try:
+                reply = rig.device.ssh("python3 -B dust/code/strata/test/device/reverb_clock.py spectrum 0 0", timeout=9)
+                out["source_spectrum"] = json.loads(reply)
+            except CAPTURE_ERRORS as error:
+                out["source_spectrum"] = {"error": str(error)}
         time.sleep(max(0, close_after - time.monotonic()))
         live_event(rig, out, "closing")
         closed = True
@@ -1178,10 +1189,10 @@ def scoped_tree(root, raw):
     return None
 
 
-def saw_present(tree):
+def live_voice_present(tree, include_wave=True):
     counts = scoped_tree(tree.get("root"), tree.get("reply")) if isinstance(tree, dict) else None
     if counts and counts.get("strataReverbFDN") == 1:
-        return int(counts.get("strataSaw", 0) > 0)
+        return int(counts.get("strataSaw", 0) > 0 or (include_wave and counts.get("strataWave", 0) > 0))
 
 
 def live_tree(rig):
