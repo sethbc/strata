@@ -79,6 +79,150 @@ c.clock.run_for(0.4)
 assert(f.snapshot(token,path)==original)
 """)
 
+    def test_public_recovery_after_partial_and_terminal_restore(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+
+        import rig
+        import sliced_link_fixture as fixture
+
+        # Matron stays up while a fresh workstation Rig opens a different archive.
+        server = BOOT + """
+path = os.getenv('FIXTURE_SOURCE')
+_G.sliced_setup = function()
+  local saved=f.snapshot(token,path)
+  params:set('clock_source',3); peers=1
+  load_source(); f.prepare(token,'stretch',120,'trial'); released(saved)
+  return true
+end
+local set=params.set
+local execute=os.execute
+local clear=clear_buffer
+_G.fail_at = function(point)
+  clear_buffer=function(slot)
+    if point=='slot' then error('interrupted slot clear') end
+    return clear(slot)
+  end
+  params.set=function(self,id,...)
+    if point=='partial' and id=='v1_follow' then error('interrupted follow restore') end
+    return set(self,id,...)
+  end
+  os.execute=function(command)
+    if point=='marker' and command:match('^ln %-%-') then return 1 end
+    return execute(command)
+  end
+  return true
+end
+_G.reset_sample = function() return S.lib.samples.store_file(path,{}) end
+_G.player_pan = function(value) params:set('v1_pan',value); return params:get('v1_pan') end
+_G.rig=rig
+params:set('v1_pan',-.4)
+for command in io.lines() do
+  local ok,value=pcall(assert((loadstring or load)('return '..command)))
+  io.write(rig.encode_json({ok=ok,value=tostring(value)})..'\\n'); io.stdout:flush()
+end
+h.remove_tree(h.data_root)
+"""
+        for phase in ("partial", "marker", "slot"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                token = "a" * 32
+                source = home / fixture.norns.RIG_AUDIO / ("sliced-link-" + token + ".wav")
+                source.parent.mkdir(parents=True)
+                (home / fixture.DATA).mkdir(parents=True)
+                with subprocess.Popen(["lua", "-e", server], cwd=ROOT, text=True,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      env=dict(os.environ, FIXTURE_SOURCE=str(source))) as matron:
+                    class Device:
+                        def ssh(self, command, **kwargs):
+                            return subprocess.check_output(["sh", "-c", command], cwd=home,
+                                                           stderr=subprocess.PIPE, text=True)
+
+                        def lua_file(self, path):
+                            pass  # The server has already loaded this exact driver.
+
+                        def lua_value(self, expression, **kwargs):
+                            matron.stdin.write(expression + "\n")
+                            matron.stdin.flush()
+                            row = json.loads(matron.stdout.readline())
+                            if not row["ok"]:
+                                raise fixture.norns.RigError(row["value"])
+                            return row["value"]
+
+                    device = Device()
+                    first = rig.Rig("offline", str(home / "original"))
+                    retry = rig.Rig("offline", str(home / "another-output"))
+                    first.device = retry.device = device
+                    try:
+                        with patch.object(fixture.norns, "home", return_value=directory), \
+                             patch.object(fixture.section12, "wait_empty"), \
+                             patch.object(fixture, "wait_writers"), \
+                             patch.object(fixture, "wait_idle_reader", return_value={}):
+                            with self.assertRaisesRegex(fixture.norns.RigError,
+                                                        'interrupted follow|receipt not confirmed|interrupted slot clear'):
+                                with fixture.Fixture(first, token):
+                                    device.lua_value("sliced_setup()")
+                                    device.lua_value(f"fail_at('{phase}')")
+                            device.lua_value("fail_at(nil)")
+                            owner = fixture.read_owner(device)
+                            self.assertIsNotNone(owner)
+                            if phase == "slot":
+                                self.assertEqual(device.lua_value("rig.state().lib.samples.settings(8).key"), "nil")
+                                for field, value in (("key", 72), ("normalize", True)):
+                                    encoded = json.dumps(value)
+                                    device.lua_value(f"rig.state().lib.samples.set(8,'{field}',{encoded})")
+                                    with self.assertRaisesRegex(fixture.norns.RigError, "slot 8"):
+                                        fixture.recover(retry)
+                                    self.assertEqual(device.lua_value(f"rig.state().lib.samples.settings(8).{field}"),
+                                                     encoded)
+                                    self.assertEqual(fixture.read_owner(device), owner)
+                                    device.lua_value("reset_sample()")
+                                self.assertEqual(device.lua_value("rig.state().lib.slices.set_markers(8,{0,24000},true)"),
+                                                 "true")
+                                with self.assertRaisesRegex(fixture.norns.RigError, "slot 8"):
+                                    fixture.recover(retry)
+                                self.assertEqual(device.lua_value("rig.state().lib.slices.markers(8)[2]"), "24000")
+                                device.lua_value("reset_sample()")
+                                self.assertTrue(fixture.recover(retry)["verified"])
+                                self.assertIsNone(fixture.read_owner(device))
+                                continue
+                            self.assertEqual(float(device.lua_value("params:get('v1_pan')")), -.4)
+                            # Returning to the fixture's own pan (0) is also a later edit.
+                            for edited in (.7, 0):
+                                device.lua_value(f"player_pan({edited})")
+                                with self.assertRaisesRegex(fixture.norns.RigError, "v1_pan"):
+                                    fixture.recover(retry)
+                                self.assertEqual(float(device.lua_value("params:get('v1_pan')")), edited)
+                                self.assertEqual(fixture.read_owner(device), owner)
+                            device.lua_value("player_pan(-.4)")
+                            if phase == "partial":
+                                # Follow was still the fixture's Stretch value at the interruption.
+                                device.lua_value("params:set('v1_follow',3)")
+                                with self.assertRaisesRegex(fixture.norns.RigError, "v1_follow"):
+                                    fixture.recover(retry)
+                                self.assertEqual(int(device.lua_value("params:get('v1_follow')")), 3)
+                                self.assertEqual(fixture.read_owner(device), owner)
+                                device.lua_value("params:set('v1_follow',2)")
+                            self.assertTrue(fixture.recover(retry)["verified"])
+                            self.assertIsNone(fixture.read_owner(device))
+                    finally:
+                        matron.stdin.close()
+
+    def test_shared_source_keeps_the_players_bound_sample(self):
+        self.execute("""
+local saved=f.snapshot(token,path)
+params:set('clock_source',3); peers=1; load_source(); f.prepare(token,'stretch',120,'trial')
+released(saved)
+load_buffer(7,path)
+c.polls.fire('bufferState',c.polls.buffer_state_value(7,S.buffers[7].loads_sent,2))
+assert(S.lib.samples.set(7,'key',73))
+assert(not pcall(f.restore,token,path,saved))
+assert(S.lib.samples.settings(7).key==73 and S.buffers[7].path==path and S.buffers[8].path==path)
+clear_buffer(7)
+assert(f.restore(token,path,saved))
+""")
+
     def test_refusal_and_interrupted_load_and_arm(self):
         self.execute("""
 local original=f.snapshot(token,path)
@@ -122,6 +266,22 @@ params:set('clock_tempo',120)
 -- The host lost the restore reply and never persisted its local acknowledgement.
 assert(not pcall(reloaded.restore,token,path,original,1))
 assert(math.abs(params:get('v1_pan')-.6)<1e-7)
+""")
+
+    def test_retry_without_partial_readback_only_verifies(self):
+        self.execute("""
+params:set('v1_pan',-.4); local saved=f.snapshot(token,path)
+params:set('clock_source',3); peers=1; load_source(); f.prepare(token,'stretch',120,'trial')
+S.lib.samples.store_file(path,{}); clear_buffer(8); c.clock.run_for(.5)
+rig_sliced_link=nil; released(saved)
+-- The host had already authorized rollback. A new Matron lacks a record
+-- of which writes landed, even if the current pan equals a fixture value.
+local recovered=dofile('test/device/sliced_link_fixture.lua')
+for _,pan in ipairs({.7,0}) do
+  params:set('v1_pan',pan)
+  assert(not pcall(recovered.restore,token,path,saved,1,1))
+  assert(math.abs(params:get('v1_pan')-pan)<1e-7)
+end
 """)
 
     def test_retry_after_clear_with_lost_matron_owner(self):
