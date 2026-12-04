@@ -220,6 +220,9 @@ class LateErrors:
             self.first = error
         key = stage + "_error"
         message = "%s: %s" % (operation, repr(error))
+        if error.__cause__ is not None:
+            from section4 import error_detail
+            message += "; caused by " + error_detail(error.__cause__)
         previous = self.observation.get(key)
         self.observation[key] = previous + "; " + message if previous else message
 
