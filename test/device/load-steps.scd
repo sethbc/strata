@@ -49,7 +49,7 @@
         var e = ~loadSteps[\e], frames = ~loadSteps[\frames].value, file = SoundFile.openRead(~loadSteps[\path]);
         var atOnce = frames <= e.loadCheckAtOnceFrames, snapshot, peaks = FloatArray.newClear(e.waveformPoints);
         if (file.isNil) { Error("load steps: cannot read " ++ ~loadSteps[\path]).throw };
-        snapshot = e.openLoadSnapshot(~loadSteps[\slot], 900000 + 1000.rand, file.numChannels, file.sampleRate, atOnce);
+        snapshot = e.openLoadSnapshot(~loadSteps[\slot], 900000 + 1000.rand, file.numChannels, file.sampleRate, atOnce, frames);
         if (snapshot.isNil or: { snapshot == \busy }) { file.close; Error("load steps: no snapshot: " ++ snapshot).throw };
         ~loadSteps[\snapshot] = snapshot;
         file.seek(0, 0);
