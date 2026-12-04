@@ -3134,6 +3134,8 @@ def moved_channel_verdict(out):
             problems.append("size tail %s rebounded to %.2f dB after reaching -40 dB" % (key, after["peak_db"]))
         if after.get("peak_db") is None or after.get("seconds", 0) < TAIL_WATCH_S:
             short.append("size tail %s was not observed for %g s after -40 dB" % (key, TAIL_WATCH_S))
+    import tail_reference
+    parts.extend(tail_reference.describe(size, section16.matched_small_reference(out), -40 + TAIL_REBOUND_DB, TAIL_WATCH_S))
     if size.get("clicks") is None:
         short.append("size release clicks unread")
     elif size["clicks"]:

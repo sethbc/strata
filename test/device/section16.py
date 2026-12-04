@@ -441,16 +441,23 @@ def matches(value, expected):
     return number(value) and abs(value - expected) <= 1e-6  # OSC float versus the requested setting
 
 
+def stage_recipe(kind):
+    if kind == "small_reference":
+        # Same ordinary drive as unfrozen_tail: three seconds settling, then four before stop.
+        return [(4, "stopped", 1)], dict(STAGE_BASELINE, size=SMALL_SIZE)
+    return STAGES[kind], STAGE_BASELINE
+
+
 def stage_windows(clock, kind):
     """WAV intervals guaranteed inside each applied stage for every admissible clock origin."""
     import sections
-    stages = STAGES[kind]
+    stages, expected_baseline = stage_recipe(kind)
     first_stage = 1 if kind in ("size", "damp") else 0
     spans = [None] * (len(stages) - first_stage - 1)
     if not isinstance(clock, dict) or not number(clock.get("rate")) or clock["rate"] <= 0:
         return spans, False
     baseline = clock.get("baseline")
-    if not isinstance(baseline, dict) or not all(matches(baseline.get(k), v) for k, v in STAGE_BASELINE.items()):
+    if not isinstance(baseline, dict) or not all(matches(baseline.get(k), v) for k, v in expected_baseline.items()):
         return spans, False
     if not number(clock.get("duration_s")):
         return spans, False
@@ -524,9 +531,41 @@ def read_stage(rig, name, value):
     return observed if number(observed) else None
 
 
+SMALL_REFERENCE = {"frozen": 0, "size": SMALL_SIZE, "damp": DAMP, "shimmer": 0}
+
+
+def small_reference_state(rig):
+    return {key: read_stage(rig, key, value) for key, value in SMALL_REFERENCE.items()}
+
+
+def matched_small_reference(out):
+    """Both edges of the ordinary take and the marked frozen take agree on the release settings."""
+    state = out.get("small_reference_state")
+    if not isinstance(state, dict):
+        return False
+    for edge in ("before", "after"):
+        actual = state.get(edge)
+        if not isinstance(actual, dict) or not all(matches(actual.get(k), v) for k, v in SMALL_REFERENCE.items()):
+            return False
+    clocks = out.get("stage_clocks") or {}
+    size = out.get("size") or {}
+    for kind, clock, key in (("size", clocks.get("size") if isinstance(clocks, dict) else None, "released_after"),
+                             ("small_reference", state.get("clock"), "small_after")):
+        if not stage_windows(clock, kind)[1]:
+            return False
+        # The final event is the release or the ordinary voice stop. A fall
+        # overlapping its uncertainty could still precede the applied action.
+        origin = clock_origin(*clock["opening"], *clock["closing"])
+        latest = clock["events"][-1][2][1] - origin[0]
+        fall = (size.get(key) or {}).get("fall_wav_s")
+        if not number(fall) or not latest <= fall < clock["closing"][0][0] - RELEASE_GUARD_S:
+            return False
+    return True
+
+
 def frozen_events(rig, name, kind):
     """Use two stereo marker pairs and verified commands for frozen and live size/shimmer comparisons."""
-    stages = STAGES[kind]
+    stages, expected_baseline = stage_recipe(kind)
     started = time.monotonic()
     # The archived size take observed another 10.74 s after its -40 dB crossing.
     tail_watch = 14 if kind == "size" else 8
@@ -537,7 +576,7 @@ def frozen_events(rig, name, kind):
     time.sleep(3)  # leave the musical attack outside the marker search even with a late recorder
     play(rig, 1)
     time.sleep(3)
-    baseline = {key: read_stage(rig, key, value) for key, value in STAGE_BASELINE.items()}
+    baseline = {key: read_stage(rig, key, value) for key, value in expected_baseline.items()}
     start = time.monotonic()
     events = []
     for offset, control, value in stages:
@@ -578,12 +617,14 @@ def stage_channel(samples, rate, spans, first, last, kind, clicks):
     if first and last:
         marks = first + last
         out["clicks"] = sum(all(abs(t - mark) > sections.PLACE_TOLERANCE_S for mark in marks) for t, _ in clicks)
-        if kind == "size":
+        if kind in ("size", "small_reference"):
             # Acoustic fall measures decay only. Exclude the calibration impulses.
-            music = samples[math.ceil((first[1] + RELEASE_GUARD_S) * rate):int((last[0] - RELEASE_GUARD_S) * rate)]
+            first_frame = math.ceil((first[1] + RELEASE_GUARD_S) * rate)
+            music = samples[first_frame:int((last[0] - RELEASE_GUARD_S) * rate)]
             fall = wavmeasure.fall_start(music, rate)
             if fall is not None:
                 tail = wavmeasure.tail(music, rate, fall)
+                tail["after_crossing"]["fall_wav_s"] = (first_frame + int(fall * rate)) / rate
                 out.update(tail_s=tail_seconds(tail), cut=tail["cut"], drop_db=round(tail["max_drop_db"], 2),
                            after=tail["after_crossing"])
     return out
@@ -610,14 +651,17 @@ def reverb_moves(rig):
         control = frozen_events(rig, "rm-size-control", "size_control")
         out["stage_clocks"]["size_control"] = control["clock"]
         time.sleep(4)
-        tail_at_small = unfrozen_tail(rig, "rm-tail-small")
+        out["small_reference_state"] = {"before": small_reference_state(rig)}
+        tail_at_small = frozen_events(rig, "rm-tail-small", "small_reference")
+        out["small_reference_state"]["clock"] = tail_at_small["clock"]
+        out["small_reference_state"]["after"] = small_reference_state(rig)
         sets(rig, reverb_size=SIZE)
         time.sleep(6)
         taken = frozen_events(rig, "rm-size", "size")
         out["stage_clocks"]["size"] = taken["clock"]
         for i, row in enumerate(rows):
             size_control, held = returned(control["channels"], i), returned(taken["channels"], i)
-            large, small = returned(tail_at_size, i), returned(tail_at_small, i)
+            large, small = returned(tail_at_size, i), returned(tail_at_small["channels"], i)
             row["size"] = {"frozen_change": stage_change(held.get("figures", [])),
                            "control_change": stage_change(size_control.get("figures", [])),
                            "release_tail_s": held.get("tail_s"), "release_cut": held.get("cut"),
