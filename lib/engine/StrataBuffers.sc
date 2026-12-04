@@ -770,8 +770,12 @@
                 confirmations = ids.collect({ arg id;
                     OSCFunc({ successes.add(id) }, '/synced', context.server.addr, argTemplate: [id]).oneShot
                 });
-                buffersL[index].readNoUpdate(paths.first, 0, frames, 0, false, ['/sync', ids[0]]);
-                buffersR[index].readNoUpdate(paths.last, 0, frames, 0, false, ['/sync', ids[1]]);
+                // A local send can fail after the other channel was queued.
+                // Keep the snapshot and responders through the same barrier.
+                try {
+                    buffersL[index].readNoUpdate(paths.first, 0, frames, 0, false, ['/sync', ids[0]]);
+                    buffersR[index].readNoUpdate(paths.last, 0, frames, 0, false, ['/sync', ids[1]]);
+                } { readFailed = true };
             };
             fork({
                 // answered once both reads are done (after any /fail). A
