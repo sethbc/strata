@@ -186,7 +186,10 @@ return function(S)
     -- 3.7: the slot's settings are what it holds now (a replace take's
     -- start with none: it recorded over the slot's own; a synced one with
     -- the clock's tempo at its start)
-    if is_take then S.lib.samples.start_take(slot, S.lib.record.synced_tempo(slot)) end
+    if is_take and (not buffer.take_number or buffer.settings_take_number ~= buffer.take_number) then
+      S.lib.samples.start_take(slot, S.lib.record.synced_tempo(slot))
+      buffer.settings_take_number = buffer.take_number
+    end
     S.lib.samples.bind(slot)
   end
 
@@ -216,7 +219,11 @@ return function(S)
       if is_take then
         buffer.name = "empty"
         buffer.path = nil
-        S.lib.samples.drop_own(slot)
+        -- A terminal can re-open duration confirmation on this same number.
+        -- Its previously bound record still owns the player's accepted edits.
+        if not buffer.take_number or buffer.settings_take_number ~= buffer.take_number then
+          S.lib.samples.drop_own(slot)
+        end
       end
       S.lib.samples.unbind(slot)
     end
@@ -1635,6 +1642,7 @@ return function(S)
     if not slot then return end
     cancel_start_reload(slot)
     local buffer = S.buffers[slot]
+    buffer.settings_take_number = nil
     buffer.take_unsaved = false  -- the new take's own scratch file is to come
     buffer.awaiting_zero = false
     if not playable then
