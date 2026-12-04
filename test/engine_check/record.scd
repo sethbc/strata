@@ -1563,6 +1563,40 @@ test.("record: with a delay and a threshold, arming begins at the delay and the 
     check.((head == -1) and: { written == 0 } and: { engine.bufferFrames[0] == count } and: { marker.inclusivelyBetween(464, 640) },
         "record: with a delay and a threshold, arming begins at the delay and the level starts the take (head during the wait %, sample %, crossing at frame %)".format(head, written, marker));
 });
+test.("threshold ignores a signal which ends before its synced start", {
+    var slot = 2, path = writeLevelFile.("threshold.wav", 0.5, 0.3);
+    [-12, -36].do({ arg db;
+        [false, true].do({ arg preSignal;
+            var source, start = nowReports.value, take, waiting, before, after, lead, early, value, captured;
+            h.command(\loadBuffer, slot, path, 0); h.awaitLoad(slot);
+            if (preSignal) {
+                source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.9], inputSynth, \addBefore);
+            };
+            h.awaitSync;
+            record.(slot, 0.15, 1, 0.5, 0, db.dbamp, 0, 0.5);
+            take = state[\takes][slot];
+            h.waitFor({ take[\sent] == true }, 1);
+            h.awaitSync; 0.015.wait;
+            source !? { source.free }; h.awaitSync;
+            lead = take[\startAt] - thisThread.seconds;
+            (lead + 0.04).max(0).wait;
+            early = [take[\started], h.readBusValue(engine.recordFrameBuses[slot]), h.readBus(state[\headBuses][slot])];
+            (take[\startAt] - thisThread.seconds + 0.75).max(0).wait;
+            waiting = (state[\takes][slot] === take) and: { take[\started].not };
+            before = reportsFor.(slot, start).collect(_[2]);
+            value = h.bufferSample(engine.buffersL[slot], 1000);
+            source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.9], inputSynth, \addBefore);
+            h.waitFor({ state[\takes][slot].isNil }, 2); 0.02.wait;
+            captured = h.bufferSample(engine.buffersL[slot], 1000);
+            after = reportsFor.(slot, start).collect(_[2]);
+            check.(waiting and: { before == [0] } and: { after == [0, 1, 2] } and: { lead > 0.05 } and: { (value - 0.3).abs < 0.001 } and: { (captured - 1.05).abs < 0.002 },
+                "threshold %dB, early signal %, ended %s before beat: early %, pre-crossing states %, sample %, crossed sample %, final %"
+                .format(db, preSignal, lead, early, before, value, captured, after));
+            source.free; reset.(slot);
+        });
+    });
+});
+
 test.("record: a delay shorter than the preparation starts the take when it is done and posts how late", {
     var path = writeLevelFile.("playing.wav", 1, 0.3), start, states;
     h.command(\loadBuffer, 4, path, 0);
