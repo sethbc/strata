@@ -205,8 +205,8 @@
     takeWriteFailedPoll { ^areaState[\record][\writeFailedPoll] }
 
     // One float (matron's /poll/value is typed "if"): record number *
-    // numBuffers + slot index; the record number counts the slot's
-    // recordBuffer commands from 1, as in recordState. 0.0 before any
+    // numBuffers + slot index in magnitude. A legacy take reports positive,
+    // a numbered take negative, as in recordState. 0.0 before any
     // report names record 0, never sent
     takeWriteFailedValue { arg index, number;
         ^(((number.abs * numBuffers) + index) * number.sign).asFloat

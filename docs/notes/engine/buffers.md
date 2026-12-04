@@ -27,7 +27,7 @@
 
 ## The polls' encodings
 
-Each of the eight polls (engine → Lua, one row each below) carries one float. A slot's engine `index` is 0-based (Lua slot `index + 1`). For polls that name a command, the engine and Lua count from 1 per slot. The table uses `load` for `bufferLoads` (Lua's `loads_sent`), `save` for `bufferSaves` (`saves_sent`), `record` for `recordCounts` (`records_sent`) and `count` for the slot's `analyzeBuffer` commands (`analyses` in both).
+Each of the eight polls (engine → Lua, one row each below) carries one float. A slot's engine `index` is 0-based (Lua slot `index + 1`). The table uses `load` for the slot’s load count, `save` for its save number and `count` for its analysis count. For a normal recording, `record` is the sender’s `records_sent` ID passed in `recordBufferRequest`. The engine echoes that ID. A legacy `recordBuffer` allocates the next ID on the engine.
 
 | Poll | Sent | Value (engine function) | The rest |
 |---|---|---|---|
@@ -41,6 +41,8 @@ Each of the eight polls (engine → Lua, one row each below) carries one float. 
 | `commandCheck` (#1391) | once per well-formed `checkCommands`, not periodic | `number * 2^17 + slots * 2^9 + buckets`: check number modulo `(commandCheckNumbers + 1)`. A slot bit means the engine adopted Lua’s load count. A bucket bit means the engine/Lua count difference changed from its acknowledged baseline. A voice bucket also sets its bit when the engine and Lua disagree on whether that voice is running, even if the counts agree | `docs/notes/engine/structure.md` (Commands); Lua: `docs/notes/lua/engine-gate.md` |
 
 For the five polls from `bufferLoadFailed` through `takeWriteFailed`, use the absolute magnitude for the two recording polls; `index = value % numBuffers` and `rest = floor(value / numBuffers)`. For reports with an `emptied` or `failed` flag, `rest % 2` is the flag and `floor(rest / 2)` is the command number. For `recordState`, the state is `rest % 4` and the record number is `floor(rest / 4)`. For `takeWriteFailed`, the record number is `rest`. For `freezeEnded`, Lua's voice is `value % numVoices + 1` and the count is `floor(value / numVoices)`. See Polls above for `bufferState`.
+
+A rejected load near a recorder’s possible end checks its node before canceling it, including when a long file enters its yielding decode. A newer take or queued overdub supersedes the deferred cancellation even when request numbers have equal magnitudes (#1628, #1629).
 
 ## Buffer slots
 
