@@ -520,12 +520,19 @@
     // neighbor started since this query, only the next tree can place us
     // relative to it. This also orders neighbors recreated on this reply.
     missingWriterPlace { arg voice, ids, query;
-        var keys = this.ringWriterKeys, born = areaState[\freeze][\writerQueries], index = voice + 1, node;
+        var keys = this.ringWriterKeys, state = areaState[\freeze], index = voice + 1;
         while { index < keys.size } {
-            node = synths[keys[index]];
-            if (node.notNil) {
-                if ((index < numVoices) and: { born[index] >= query }) { ^nil };
+            var node = synths[keys[index]], entry;
+            if (index < numVoices) {
+                if (state[\writerQueries][index] >= query) { ^nil };
+                entry = state[\writerStarts][index];
+            };
+            // A failed replace leaves its predecessor at the same place.
+            // The input writer has no replacement history.
+            while { node.notNil } {
                 if (ids.includes(node.nodeID)) { ^node };
+                node = entry !? { entry[\old] };
+                entry = entry !? { entry[\before] };
             };
             index = index + 1;
         };
