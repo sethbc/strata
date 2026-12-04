@@ -275,7 +275,7 @@ def measurement(rig, out, item, name, judge_audio, *, capture=None, prepare=None
             errors.append(error)
     if listening:
         try:
-            out["consoles"], out["faults"] = rig.quiet(out)
+            out["consoles"], out["faults"] = rig.quiet(out, preserve_faults=True)
         except BaseException as error:
             out["console_error"] = error_detail(error)
             errors.append(error)
@@ -1022,7 +1022,7 @@ def filter_sends(rig):
             remember("restore", error)
     if listening:
         try:
-            out["consoles"], out["faults"] = rig.quiet()
+            out["consoles"], out["faults"] = rig.quiet(out, preserve_faults=True)
         except BaseException as error:
             remember("console", error)
     try:

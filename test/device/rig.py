@@ -834,34 +834,61 @@ class Rig:
             else:
                 yield key
 
-    def quiet(self, observation=None):
-        end = time.time()
-        window = {"start": getattr(self, "console_start", None), "end": end,
+    def collect_console_log(self, listener, window, found, partial):
+        """Record this listener's readable lines independently of its coverage."""
+        name = "matron" if listener.port == norns.LUA_PORT else "sclang"
+        relative = os.path.relpath(listener.path, self.out)
+        window["logs"][name] = relative
+        try:
+            lines, faults = self.read_console_log(listener.path)
+        except OSError as error:
+            window[name] = "unreadable log: %s" % error
+            return
+        found.extend(faults)
+        if partial is not None:
+            partial["faults"] = found
+        coverage = consoles.window_coverage(lines, window["start"], window["end"], self.host, listener.port)
+        if partial is not None and coverage == "observed":
+            if listener in self.listeners or lines[-1].partition(" ")[2] != "rig-console: stopped":
+                coverage = "listener stop unconfirmed"
+        window[name] = coverage
+        # A retained listener may be scanned again after it stops.
+        for issue, line in self.unfiled_console_recurrences(relative, lines):
+            self.recurrence(issue, line, relative)
+
+    def quiet(self, observation=None, *, preserve_faults=False):
+        """Stop both listeners. Section 4 also publishes readable evidence on failure."""
+        window = {"start": getattr(self, "console_start", None), "end": time.time(),
                   "matron": "listener missing", "sclang": "listener missing", "logs": {}}
         listeners = self.listeners
         paths = [listener.path for listener in listeners]
+        partial = observation if preserve_faults else None
+        first_error = None
         try:
             self.stop_listeners()
-        except BaseException:
+        except BaseException as error:
             if observation is not None:
                 observation["consoles"] = paths
-            raise
+            if partial is None:
+                raise
+            first_error = error
+
         found = []
         for listener in listeners:
-            path = listener.path
-            name = "matron" if listener.port == norns.LUA_PORT else "sclang"
-            window["logs"][name] = os.path.relpath(path, self.out)
             try:
-                lines, faults = self.read_console_log(path)
-            except OSError as error:
-                window[name] = "unreadable log: %s" % error
-                continue
-            window[name] = consoles.window_coverage(lines, window["start"], end, self.host, listener.port)
-            found.extend(faults)
-            for issue, line in consoles.recurrences(lines):
-                self.recurrence(issue, line[:200], os.path.relpath(path, self.out))
+                self.collect_console_log(listener, window, found, partial)
+            except BaseException as error:
+                if partial is None:
+                    raise
+                detail = str(error) or type(error).__name__
+                partial.setdefault("console_read_errors", []).append("%s: %s" % (listener.path, detail))
+                if first_error is None:
+                    first_error = error
         if observation is not None:
             observation.setdefault("console_coverage", []).append(window)
+        if first_error is not None:
+            observation["consoles"] = paths
+            raise first_error
         return paths, found
 
     def sample(self, previous=None, read_audio=True):
