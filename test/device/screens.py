@@ -140,6 +140,16 @@ def primitives(calls):
     return boxes
 
 
+MARK_BOX = (100, 52, 105, 55)  # driver.lua, rig.capture
+
+
+def mark_levels(before, after, render):
+    """Row-major levels at the injected box on the same redraw, before and after paint."""
+    x0, y0, x1, y1 = MARK_BOX
+    return {key: [frame[y][x] for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)]
+            for key, frame in (("before", before), ("after", after), ("render", render))}
+
+
 def level_at(image, x, y):
     return image[y][x] if 0 <= x < WIDTH and 0 <= y < HEIGHT else 0
 

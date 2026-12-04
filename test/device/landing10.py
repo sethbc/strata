@@ -114,10 +114,11 @@ def reloads(rig, count="50"):
             rows.append({"df20_before": before, "df20_after": df20(rig), "missing": probe["missing"],
                          "voices": probe["voices"], "nodes": probe.get("nodes") or [], "load_s": rig.last_load_s})
     finally:
-        _, faults = rig.quiet()
+        observation = {}
+        _, faults = rig.quiet(observation)
     sclang = stamped(paths[1])
     matron_faults = [(kind, line) for kind, line in consoles.scan(stamped(paths[0]))]
-    out = {"count": count, "first_had_engine": first_had_engine, "reloads": rows, "times": judge.engine_times(sclang),
+    out = {**observation, "count": count, "first_had_engine": first_had_engine, "reloads": rows, "times": judge.engine_times(sclang),
            "missing_lines": [line for line in sclang if MISSING.search(line)],
            "unfinished_lines": [line for line in sclang if UNFINISHED.search(line)],
            "matron_faults": matron_faults, "faults": faults, "consoles": paths, "before": times_before(rig)}
@@ -135,7 +136,8 @@ def judge_reloads(rig):
     rig.verdict("#1386", *judge.reproduced_1386(out, seen, loads, after=after),
                 evidence="L10/reloads.json, L10/sclang-*.txt")
     verdict_1387(rig, verdict, what)
-    rig.verdict("#1384", *judge.reload_errors([tuple(f) for f in out["matron_faults"]], out["count"]),
+    rig.verdict("#1384", *judge.reload_errors([tuple(f) for f in out["matron_faults"]], out["count"],
+                                               gaps=judge.console_gaps(out, names=("matron",))),
                 evidence="L10/reloads.json, L10/matron-*.txt")
     return 0
 
@@ -356,7 +358,7 @@ def pixels(rig):
         rig.lua('rig.goto_page("MAIN")', wait=1.0)
         time.sleep(0.5)
         marked = rig.capture("l10-marked", SECTION, "marked", mark=True)
-        proof = {k: marked[k] for k in ("explained_pixels", "unexplained", "flagged", "folder")}
+        proof = {k: marked[k] for k in ("explained_pixels", "unexplained", "flagged", "folder", "mark")}
         for state, setup in PIXEL_STATES:
             rig.lua(setup, wait=1.0)
             time.sleep(0.5)

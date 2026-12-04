@@ -226,6 +226,68 @@ test("device rig: the file offset action yields in its clock and returns the req
   assert_equal(b.loads_sent, before + 1, "a changed slot cannot receive the second load")
 end)
 
+test("device rig: full sample settings survive the late reader and its refused interruption (#1589)", function()
+  local context = load_strata()
+  finish_startup(context)
+  local rig = load_driver()
+  local S = rig.state()
+  local size = S.lib.samples.SAMPLES.max_files
+  for i = 1, size do
+    assert_true(S.lib.samples.store_file(context.audio_dir .. i .. ".wav", {tempo = 60 + i % 150}))
+  end
+  local disk = S.lib.scenes.scene_data_dir .. "samples.data"
+  context.clock.run_for(0.15)
+  local prior = h.file_text(disk)
+  local path = context.audio_dir .. "late-reader-signal.wav"
+  local before = S.buffer_polls.state.callback
+  for _, kind in ipairs({"loaded", "gap"}) do
+    local ok = pcall(assert(loadfile(repo .. "/test/device/late_start.lua")), "token", kind, path, {})
+    if S.buffers[8].loads_sent > 0 then
+      context.polls.fire("bufferState", context.polls.buffer_state_value(8, S.buffers[8].loads_sent, 2))
+      if rig.late_reader then rig.late_reader.stop() end
+      clear_buffer(8)
+    end
+    context.clock.run_for(0.15)
+    assert_equal(h.file_text(disk), prior, "oldest settings survived the attempted bind")
+    assert_true(not ok and not S.lib.samples.is_bound(8), "reject before binding")
+    assert_true(S.buffer_polls.state.callback == before and not rig.late_reader, "refusal installed no observer")
+  end
+  load_buffer(1, context.audio_dir .. "1.wav")
+  context.polls.fire("bufferState", context.polls.buffer_state_value(1, S.buffers[1].loads_sent, 4))
+  assert_equal(S.lib.samples.tempo(1), 61, "oldest entry survived in memory")
+end)
+
+test("device rig: a late reader fits the last free record and restores a completed or interrupted bind", function()
+  local context = load_strata()
+  finish_startup(context)
+  local rig = load_driver()
+  local S = rig.state()
+  for i = 1, S.lib.samples.SAMPLES.max_files - 1 do
+    assert_true(S.lib.samples.store_file(context.audio_dir .. i .. ".wav", {tempo = 60 + i % 150}))
+  end
+  context.clock.run_for(0.15)
+  local disk = S.lib.scenes.scene_data_dir .. "samples.data"
+  local before = h.file_text(disk)
+  local path = context.audio_dir .. "late-reader-signal.wav"
+  local reader = assert(loadfile(repo .. "/test/device/late_start.lua"))
+  for _, complete in ipairs({false, true}) do
+    assert_true(rig.late_reader_slot(path, true), "one available entry")
+    reader("token", "loaded", path, {})
+    if complete then
+      context.polls.fire("bufferState", context.polls.buffer_state_value(8, S.buffers[8].loads_sent, 2))
+      assert_true(S.lib.samples.is_bound(8))
+      assert_true(rig.late_reader_slot(path, false), "gap reload reuses its own entry")
+    end
+    rig.late_reader.stop()
+    rig.late_reader = nil
+    clear_buffer(8)
+    assert_true(rig.release_file_start_samples(path))
+    context.clock.run_for(0.15)
+    assert_equal(h.file_text(disk), before)
+    assert_true(rig.late_reader_slot(path, true))
+  end
+end)
+
 test("device rig: a full sample registry cannot lose a file to the file-start step (#1453)", function()
   local context = load_strata()
   finish_startup(context)
@@ -419,8 +481,14 @@ test("device rig: a capture writes the frame's calls beside its screenshot, and 
   local context = load_strata()
   finish_startup(context)
   local rig = load_driver()
-  local exported = {}
-  screen.export_screenshot = function(name) exported[#exported + 1] = name end
+  local exported, queued = {}, false
+  local update, extents = screen.update, screen.text_extents
+  screen.update = function(...) queued = true; return update(...) end
+  screen.text_extents = function(text) queued = false; return extents(text) end
+  screen.export_screenshot = function(name)
+    assert_true(not queued, "screenshot read the surface before its queued drawing finished")
+    exported[#exported + 1] = name
+  end
   local folder = h.data_root .. "device-rig-capture/"
   os.execute("mkdir -p " .. shell_quote(folder))
   norns.state.data = folder
@@ -433,6 +501,8 @@ test("device rig: a capture writes the frame's calls beside its screenshot, and 
   assert_true(text:find('"page":"MAIN"', 1, true) ~= nil and text:find('"state":"plain"', 1, true) ~= nil, text:sub(1, 200))
   local drawn = #context.screen.rects
   rig.capture("rig-b", "marked", true)
+  assert_equal(table.concat(exported, " "), "rig-a rig-b-before rig-b")
+  screen.update, screen.text_extents = update, extents
   assert_equal(#context.screen.rects, drawn + 1, "the mark is painted after the recorded frame")
   local mark = context.screen.rects[#context.screen.rects]
   assert_equal(table.concat({mark.x, mark.y, mark.w, mark.h, tostring(mark.filled)}, " "), "100 52 6 4 true")

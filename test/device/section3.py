@@ -92,7 +92,7 @@ def take_save(rig):
     reply = rig.device.lua("print('rig-wait')", wait=8, until="rig: flashes")
     out["flashes"] = [line for line in reply.splitlines() if line.startswith("rig: flashes")]
     out["after_shot"] = rig.capture("take-saved", SECTION)
-    out["consoles"], out["faults"] = rig.quiet()
+    out["consoles"], out["faults"] = rig.quiet(out)
     out["flashes"] = console_flashes(out["consoles"][0])
     out["saves"] = remove_new_saves(rig, before)
     for key in ("before", "recording", "saving_shot", "after_shot"):
@@ -135,7 +135,7 @@ def pitch_44k(rig):
                 params[name] = "n/a"
         out[key]["params"] = params
     rig.report("rig.stop_all(); rig.status()", "status")
-    out["consoles"], out["faults"] = rig.quiet()
+    out["consoles"], out["faults"] = rig.quiet(out)
     rig.save_json(SECTION, "pitch-44k", out)
     rig.log("pitch: %s" % json.dumps({k: out[k] for k in ("tone48", "tone44")}))
     rig.verdict("3.2", *judge.pitch(out), evidence="3/pitch-44k.json")
@@ -180,7 +180,7 @@ def long_save(rig):
         time.sleep(0.25)
     out["save_polled_done_s"] = round(time.time() - saved_at, 2)
     time.sleep(4)
-    out["consoles"], out["faults"] = rig.quiet()
+    out["consoles"], out["faults"] = rig.quiet(out)
     out["flashes"] = console_flashes(out["consoles"][0])
     with open(out["consoles"][0], encoding="utf-8", errors="replace") as handle:
         out["gaps"] = [line.split("rig: gaps", 1)[1].strip() for line in handle if "rig: gaps" in line]
@@ -211,7 +211,7 @@ def restored(rig):
         out["setup_texts"] = [t["text"] for t in json.load(handle)["texts"]]
     out["setup_flagged"] = shot["flagged"]
     rig.report('rig.goto_page("MAIN"); rig.status()', "status")
-    out["consoles"], out["faults"] = rig.quiet()
+    out["consoles"], out["faults"] = rig.quiet(out)
     rig.save_json(SECTION, "restored", out)
     rig.log("restored: %s; SETUP: %s" % (out["after"], [t for t in out["setup_texts"] if "restor" in t]))
     rig.verdict("3.4", *judge.restored(out), evidence="3/restored.json, 3/sclang-*.txt")

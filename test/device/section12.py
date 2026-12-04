@@ -485,7 +485,10 @@ def read_consoles(paths):
             complete = False
         if markers and markers[0][1] == "onset-console-start":
             end = markers[1][0] if len(markers) > 1 else len(lines)
-            for kind, line in consoles.scan(lines[markers[0][0] + 1 : end]):
+            observed = lines[markers[0][0] + 1 : end]
+            if any(line.startswith("rig-console:") for line in observed):
+                complete = False
+            for kind, line in consoles.scan(observed):
                 faults.append([os.path.basename(path), kind, line])
     return complete, faults
 

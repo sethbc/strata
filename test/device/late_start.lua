@@ -3,6 +3,7 @@
 local token, kind, path, offsets = ...
 local S = rig.state()
 local slot, voice = 8, 1
+assert(rig.late_reader_slot(path, false))
 local poll = assert(S.buffer_polls.state)
 local before = assert(poll.callback)
 local result = {token = token, samples = {}}
