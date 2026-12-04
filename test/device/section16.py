@@ -837,29 +837,49 @@ def small_reference_state(rig):
     return {key: read_stage(rig, key, value) for key, value in SMALL_REFERENCE.items()}
 
 
-def matched_small_reference(out):
-    """Both edges of the ordinary take and the marked frozen take agree on the release settings."""
+def placed_tail_fall(clock, kind, after):
+    """The fall follows the confirmed release or stop and precedes the closing marker."""
+    if not stage_windows(clock, kind)[1] or not isinstance(after, dict):
+        return False
+    origin = clock_origin(*clock["opening"], *clock["closing"])
+    latest = clock["events"][-1][2][1] - origin[0]
+    fall = after.get("fall_wav_s")
+    return number(fall) and latest <= fall < clock["closing"][0][0] - RELEASE_GUARD_S
+
+
+def unmarked_size_capture(out):
+    """Recognize a pre-#1555 summary across the whole case before judging either output."""
+    if any(key in out for key in ("small_reference_state", "large_reference", "fdn_capture",
+                                  "matched_fdn", "live_captures")):
+        return False
+    for row in (out, out.get("right_channel")):
+        size = row.get("size") if isinstance(row, dict) else None
+        if not isinstance(size, dict):
+            continue
+        if "large_capture" in size:
+            return False
+        for key in ("released_after", "small_after", "large_after"):
+            after = size.get(key)
+            if isinstance(after, dict) and ("fall_wav_s" in after or "trace" in after):
+                return False
+    return True
+
+
+def size_tail_placements(out):
+    size = out.get("size")
+    if not isinstance(size, dict):
+        return False, False
+    clocks = out.get("stage_clocks")
+    release = placed_tail_fall(clocks.get("size") if isinstance(clocks, dict) else None,
+                               "size", size.get("released_after"))
     state = out.get("small_reference_state")
     if not isinstance(state, dict):
-        return False
+        return release, False
     for edge in ("before", "after"):
         actual = state.get(edge)
         if not isinstance(actual, dict) or not all(matches(actual.get(k), v) for k, v in SMALL_REFERENCE.items()):
-            return False
-    clocks = out.get("stage_clocks") or {}
-    size = out.get("size") or {}
-    for kind, clock, key in (("size", clocks.get("size") if isinstance(clocks, dict) else None, "released_after"),
-                             ("small_reference", state.get("clock"), "small_after")):
-        if not stage_windows(clock, kind)[1]:
-            return False
-        # The final event is the release or the ordinary voice stop. A fall
-        # overlapping its uncertainty could still precede the applied action.
-        origin = clock_origin(*clock["opening"], *clock["closing"])
-        latest = clock["events"][-1][2][1] - origin[0]
-        fall = (size.get(key) or {}).get("fall_wav_s")
-        if not number(fall) or not latest <= fall < clock["closing"][0][0] - RELEASE_GUARD_S:
-            return False
-    return True
+            return release, False
+    return release, placed_tail_fall(state.get("clock"), "small_reference", size.get("small_after"))
 
 
 def frozen_events(rig, name, kind):
