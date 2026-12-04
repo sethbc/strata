@@ -3949,11 +3949,11 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
                 "; ".join(told))
     events = {e["event"]: e for e in (gated or {}).get("events", [])}
     missing = [name for name in GATE_EVENTS if name not in events]
-    if missing:
-        return NOT_YET, "not run with the gate on: %s; %s" % (", ".join(missing), "; ".join(
-            gate_event_text(events[name]) for name in GATE_EVENTS if name in events))
     problems, pending = [], []
-    for name in GATE_EVENTS:
+    if missing:
+        pending.append("not run with the gate on: " + ", ".join(missing))
+    present = [name for name in GATE_EVENTS if name in events]
+    for name in present:
         event = events[name]
         if counts_lost(event) is None or not event.get("lua_sent"):
             pending.append("%s: counts unread" % name)
@@ -3968,8 +3968,8 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
             pending.append("%s: voices unread" % name)
         elif wrong:
             problems.append("%s: the engine's voices differ from Lua's: %s" % (name, wrong))
-    texts = ["with the gate on: " + "; ".join(gate_event_text(events[name]) for name in GATE_EVENTS)]
-    sent = sum(events[name].get("lua_sent") or 0 for name in GATE_EVENTS)
+    texts = ["with the gate on: " + "; ".join(gate_event_text(events[name]) for name in present)]
+    sent = sum(events[name].get("lua_sent") or 0 for name in present)
     if not problems and not pending:
         texts.append("one trial of each event: %d commands with none lost rule out a loss at more than %.2f %% of "
                      "commands at %.0f %% (commands lost one by one; a loss bunched in one moment is not ruled out "
