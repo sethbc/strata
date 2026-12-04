@@ -1587,7 +1587,7 @@ for _, queued in ipairs({false, true}) do
     assert_true(S.buffers[5].recording, "take 2 still records")
     assert_equal(S.buffer_record_clocks[5], timer, "the same timer still runs")
     assert_true(not S.buffers[6].recording, "the unreported take covered in slot 6 settled as lost")
-    context.polls.fire("recordState", ((1 * 4 + 1) * S.constants.NUM_BUFFERS) + 5)
+    context.polls.fire("recordState", -((1 * 4 + 1) * S.constants.NUM_BUFFERS + 5))
     assert_true(S.buffers[6].recording, "that take's late start still revives it")
     h.tap(3)
     context.clock.run_for(0.2)
@@ -1649,7 +1649,7 @@ test("a pending save keeps its receipt and the slot's prior stop gets its retry 
   record_buffer(5)
   local reply = withheld_buffer_answer(context, S, false)
   -- The engine can finish independently. A now-playable slot accepts a save.
-  context.polls.fire("recordState", ((1 * 4 + 2) * S.constants.NUM_BUFFERS) + 4)
+  context.polls.fire("recordState", -((1 * 4 + 2) * S.constants.NUM_BUFFERS + 4))
   fill_gate(context, S)
   assert_true(save_buffer(5), "the player saved the finished slot")
   context.engine_answers_checks = true
@@ -1677,7 +1677,7 @@ for _, older in ipairs({"clearBuffer", "stopRecord"}) do
       if older == "stopRecord" then
         record_buffer(5)
         -- The armed take canceled before the next press, so K3 can start another.
-        context.polls.fire("recordState", ((1 * 4 + 3) * S.constants.NUM_BUFFERS) + 4)
+        context.polls.fire("recordState", -((1 * 4 + 3) * S.constants.NUM_BUFFERS + 4))
         params:set("record_threshold", 1)
       else
         clear_buffer(5)
