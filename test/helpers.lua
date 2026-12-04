@@ -1953,7 +1953,7 @@ local function stale_unit_weights(names, weights)
 end
 
 -- `names` heaviest first (unit_file_seconds, then the name): the order the
--- shards are dealt in and a parallel run starts its processes in
+-- shards are dealt in, and the starting order for the parallel dispatch queue
 local function heaviest_first(names)
   local sorted = {}
   for index, name in ipairs(names) do sorted[index] = name end
