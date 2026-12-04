@@ -4099,6 +4099,18 @@ class Technique6(unittest.TestCase):
         self.assertNotIn("16 s: %d loads judged rule out" % n, text)
         self.assertEqual(text.count("rule out a gap"), 2)
 
+    def test_proxy_requires_the_measured_standard_tier_16_second_run(self):
+        full = [self.load_gaps(16), self.load_gaps(60)]
+        for seconds, tier, limited in ((300, "high", True), (16, "high", True),
+                                       (60, "standard", True), (16, None, True),
+                                       (16, "standard", "false")):
+            wrong = dict(self.load_gaps(seconds, limited=True), tier=tier, cpu_limited=limited)
+            with self.subTest(seconds=seconds, tier=tier, limited=limited):
+                self.assertEqual(judge.load_xruns_1388(full + [wrong])[0], judge.NOT_YET)
+                verdict, text = judge.load_xruns_1388(full + [wrong, self.proxy()])
+                self.assertEqual(verdict, judge.PASSED, text)
+                self.assertIn("119 xruns at 3 loads", text)
+
     def test_1388_without_the_cm3_proxy_s_figure_is_not_yet_and_says_so(self):
         verdict, what = judge.load_xruns_1388([self.load_gaps(16), self.load_gaps(60)])
         self.assertEqual(verdict, judge.NOT_YET, what)

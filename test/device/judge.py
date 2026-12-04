@@ -1090,7 +1090,7 @@ def load_xruns_1388(runs):
     load: the rig's own background), every run of a commit known to hold
     the fix pooled at each length (judge.FIX_1388_COMMITS; a run of any
     other commit or none is not counted, and keeps the row NOT YET), and
-    the CM3 proxy's figure given (a fixed run with the cores limited: told,
+    the CM3 proxy's figure given (a fixed standard/16 s run with the cores limited: told,
     not judged, as #1388's acceptance asks). The loads fail when their
     xruns pass the shams' pooled count scaled to the loads' number: the
     shams and quiet spans measured the background at none (rule-changes.md),
@@ -1116,15 +1116,22 @@ def load_xruns_1388(runs):
             over.append("%d s slots: %d xrun%s at %d loads against %d at %d shams" % (
                 length, sum(pool["loads"]), "" if sum(pool["loads"]) == 1 else "s", len(pool["loads"]),
                 sum(pool["shams"]), len(pool["shams"])))
+    proxy_runs = []
     for (length, limited), group in sorted(fixed.items()):
-        if not limited and length not in (16, 60):
-            parts.append(pooled_text("%d s slots (told)" % length, pooled_loads(group)))
-    proxy = [(length, group) for (length, limited), group in sorted(fixed.items()) if limited]
-    proxy = [(length, pooled_loads(group)) for length, group in proxy]
-    proxy = [(length, pool) for length, pool in proxy if pool["loads"]]
-    if proxy:
-        parts += ["the CM3 proxy's figure, %s (told, not judged: %s)" % (pooled_text("%d s slots" % length, pool),
-                                                                          CM3_PROXY) for length, pool in proxy]
+        if not limited:
+            if length not in (16, 60):
+                parts.append(pooled_text("%d s slots (told)" % length, pooled_loads(group)))
+            continue
+        for run in group:
+            if (run.get("slot_seconds") in (16, "16") and run.get("tier") == "standard"
+                    and run.get("cpu_limited") is True):
+                proxy_runs.append(run)
+            else:
+                parts.append(pooled_text("%s tier, %s s slots (outside the proxy conditions)" %
+                                         (run.get("tier") or "unread", run["slot_seconds"]), pooled_loads([run])))
+    proxy = pooled_loads(proxy_runs)
+    if proxy["loads"]:
+        parts.append("the CM3 proxy's figure, %s (told, not judged: %s)" % (pooled_text("16 s slots", proxy), CM3_PROXY))
     else:
         owed.append("the CM3 proxy's figure not given (`step tier standard 16`, then `step load_gaps 3 600` on a "
                     "fixed commit)")
