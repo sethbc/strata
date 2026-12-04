@@ -1249,6 +1249,24 @@ test("a check carries Lua's running voices in its mask's bits 9 to 15 (#1420)", 
   assert_equal(mask % 512, 0, "the ack's mask below them, untouched")
 end)
 
+test("a check number skips a still outstanding acknowledgment on wrap (#1639)", function()
+  local context, S = gate_state()
+  settle_checks(context, S)
+  local timing = S.constants.ENGINE_GATE
+  -- A short cycle reaches wrap with the same schedule of unanswered checks.
+  timing.check_numbers = 4
+  context.clear_engine_calls()
+  for _ = 1, 3 do
+    engine.setMasterDrift(0.25)
+    context.clock.run_for(timing.check_seconds + (timing.check_retries + 1) * timing.reply_seconds + 0.1)
+  end
+  local checks = named(context, "checkCommands")
+  assert_true(#checks > timing.check_numbers, "passed through a complete cycle")
+  for _, args in ipairs(checks) do
+    assert_true(args[1] ~= args[2], "a new reply must be distinguishable from its old ack " .. args[2])
+  end
+end)
+
 test("a lost load survives a lost check answer until it is reloaded or superseded (#1551)", function()
   local path = h.test_dir .. "/fixtures/factory_tool/audio/tone.wav"
   for _, next_command in ipairs({"none", "load", "clear", "record"}) do

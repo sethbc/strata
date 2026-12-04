@@ -891,7 +891,7 @@ var checkCommandCounts = {
     // areaState[\commands] as found: put back at the end, so a later area's
     // counts start where this one found them
     var foundState = (taken: state[\taken].copy, baseline: state[\baseline].copy, lastNumber: state[\lastNumber],
-        lastDiff: state[\lastDiff].copy, pendingSlots: state[\pendingSlots], slotAnswer: state[\slotAnswer], answer: state[\answer]);
+        lastDiff: state[\lastDiff].copy, pendingSlots: state[\pendingSlots], answer: state[\answer]);
     // voice 2's grain controls as found: the counted setGrainParam below is
     // put back, so a later area (variation's grainProb check) finds them so
     var foundControls = engine.grainControls[2].copy, foundLoads = engine.bufferLoads.copy;
@@ -953,7 +953,7 @@ var checkCommandCounts = {
     // areaState[\commands] put back, and seen back
     state[\taken] = foundState[\taken].copy; state[\baseline] = foundState[\baseline].copy;
     state[\lastNumber] = foundState[\lastNumber]; state[\lastDiff] = foundState[\lastDiff].copy;
-    state[\pendingSlots] = foundState[\pendingSlots]; state[\slotAnswer] = foundState[\slotAnswer];
+    state[\pendingSlots] = foundState[\pendingSlots];
     state[\answer] = foundState[\answer];
     expect.(\takenBack, engine.commandsTaken, foundState[\taken]);
     expect.(\baselineBack, state[\baseline], foundState[\baseline]);

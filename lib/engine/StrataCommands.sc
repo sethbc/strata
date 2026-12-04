@@ -47,8 +47,9 @@
 
     // areaState[\commands]: \buckets (commandBuckets), \taken (the commands
     // taken per bucket), \baseline (per bucket, the difference the last
-    // acknowledged repair left), \lastNumber and \lastDiff (the last check's
-    // number and differences), \answer (its answer), \poll
+    // acknowledged repair left), \lastNumber (the answer eligible for an
+    // ack), \lastDiff (that check's differences), \pendingSlots (adopted
+    // loads awaiting a receipt), \answer (the published value), \poll
     allocCommandState {
         var state = areaState[\commands], count = numVoices + 2;
         state[\buckets] = this.commandBuckets;
@@ -57,7 +58,6 @@
         state[\lastNumber] = nil;
         state[\lastDiff] = nil;
         state[\pendingSlots] = 0;
-        state[\slotAnswer] = nil;
         state[\answer] = 0.0;
     }
 
@@ -135,7 +135,11 @@
         };
         number = msg[1]; ack = msg[2]; ackMask = msg[3] & ((1 << count) - 1); luaRuns = msg[3] >> count;
         diff = Array.fill(count, { arg bucket; (msg[4 + bucket] - state[\taken][bucket]) % modulus });
-        if (state[\lastNumber].notNil and: { ack == state[\lastNumber] }) {
+        slots = state[\pendingSlots];
+        if (ack == state[\lastNumber]) {
+            // Lua handles the slot bits of every matching answer independently
+            // of the buckets it repaired. The same receipt identifies both.
+            slots = 0;
             count.do({ arg bucket;
                 if (((ackMask >> bucket) & 1) == 1) { state[\baseline][bucket] = state[\lastDiff][bucket] };
             });
@@ -148,9 +152,6 @@
             if (this.voiceRunDiffers(voice, running)) { differ = differ | (1 << voice) };
             if (running and: { pending.not }) { pending = this.voiceStartPending(voice) };
         });
-        // Lua handles the slot bits of every matching answer independently
-        // of its bucket repairs. An older acknowledgement consumes nothing.
-        slots = if (ack == state[\slotAnswer]) { 0 } { state[\pendingSlots] };
         numBuffers.do({ arg slot;
             var loads = msg[4 + count + slot];
             if ((bufferLoads[slot] % modulus) != loads) {
@@ -161,8 +162,7 @@
         state[\pendingSlots] = slots;
         // After a wrap, a check can itself have the number of its older
         // acknowledgement. Its repetition cannot prove receipt of this answer.
-        state[\slotAnswer] = if (number != ack) { number };
-        state[\lastNumber] = number;
+        state[\lastNumber] = if (number != ack) { number };
         state[\lastDiff] = diff;
         state[\answer] = (((number % (this.commandCheckNumbers + 1)) << (count + numBuffers)) | (slots << count) | differ).asFloat;
         if (pending) { state[\answer] = state[\answer].neg };

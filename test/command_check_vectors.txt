@@ -52,3 +52,17 @@
 # an acknowledgment (bit 0) beside a running bit (voice 1): the ack moves
 # voice 1's baseline (the same difference), the running bit still differs
 3 2 513 | -1 0 2 0 0 0 0 1 1 | 0 0 0 0 0 0 0 0 | 1 0
+# An older repair of a voice, global and buffers was acknowledged at 4.
+4 3 0 | 0 0 2 0 0 0 0 2 2 | 0 0 0 0 0 0 0 0 | 385 0
+5 4 385 | 0 0 2 0 0 0 0 2 2 | 0 0 0 0 0 0 0 0 | 0 0
+127 4 385 | 0 0 2 0 0 0 0 2 2 | 0 0 0 0 0 0 0 0 | 0 0
+# After wrap all three differ again and two slot loads were missed.
+# The first answer was lost. Ack 4 still belongs to the earlier repair.
+4 4 385 | 1 0 2 0 0 0 0 3 4 | 1 1 0 0 0 0 0 0 | 385 3
+5 4 385 | 1 0 2 0 0 0 0 3 4 | 1 1 0 0 0 0 0 0 | 385 3
+# A fresh ack of 5 advances only the two repaired buckets and the slots.
+6 5 129 | 1 0 2 0 0 0 0 3 4 | 1 1 0 0 0 0 0 0 | 256 0
+7 6 256 | 1 0 2 0 0 0 0 3 4 | 1 1 0 0 0 0 0 0 | 0 0
+# Put the two slots' counts back as the structure check found them.
+8 7 0 | 1 0 2 0 0 0 0 3 4 | 0 0 0 0 0 0 0 0 | 0 3
+9 8 0 | 1 0 2 0 0 0 0 3 4 | 0 0 0 0 0 0 0 0 | 0 0
