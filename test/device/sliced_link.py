@@ -33,6 +33,14 @@ def verified_path(folder, receipt):
     return path
 
 
+def finite_bpm(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def bpm_matches(value, expected):
+    return finite_bpm(value) and abs(value - expected) < 0.01
+
+
 def peer_coverage(monitor, bpm, interval):
     rows = monitor.get("rows") or []
     if (
@@ -54,8 +62,7 @@ def peer_coverage(monitor, bpm, interval):
             or row.get("playing") is not True
             or row.get("peers") != 1
             or row.get("quantum") != 4
-            or abs(row["bpm"] - bpm) >= 0.01
-            or not math.isfinite(row["bpm"])
+            or not bpm_matches(row["bpm"], bpm)
         ):
             return False
         before = at
@@ -129,7 +136,7 @@ def qualified_setup(data):
                 row["enabled"] is True
                 and row["peers"] == 1
                 and row["quantum"] == 4
-                and abs(row["bpm"] - bpm) < 0.01
+                and bpm_matches(row["bpm"], bpm)
             )
 
         detached = data["detached"]
@@ -154,6 +161,7 @@ def qualified_setup(data):
             and detached["peer"]["enabled"] is False
             and detached["peer"]["peers"] == 0
             and 101 - 0.01 <= bpm <= 116 + 0.01
+            and finite_bpm(detached["peer"]["bpm"])
             and abs(detached["peer"]["bpm"] - bpm) > 1
             and link_clock.matched(outbound["device"], bpm)
             and peer(outbound["peer"], bpm)
@@ -471,7 +479,7 @@ def measure_arm(folder, take, source=None, loaded=None):
                 or peer.get("playing") is not True
                 or peer.get("quantum") != 4
                 or peer.get("peers") != 1
-                or abs(peer["bpm"] - bpm) >= 0.01
+                or not bpm_matches(peer["bpm"], bpm)
             ):
                 raise ValueError("unqualified LinkHut clock")
         if not peer_coverage(take["peer_monitor"], bpm, take["recorded_interval"]):
