@@ -40,8 +40,9 @@ class FreezePartial(unittest.TestCase):
                 wavmeasure.write_wav(path, rate, [audio, audio])
                 return path, {"channels": [{"clicks": []}, {"clicks": []}]}
 
-            def close(out):
+            def close(out, *, preserve_faults):
                 from tests import observed_consoles
+                self.assertTrue(preserve_faults)
                 out["console_coverage"] = observed_consoles()
                 return [], []
             quiet.side_effect = close
