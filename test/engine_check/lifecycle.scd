@@ -798,6 +798,36 @@ var checkNodeBookkeeping = { arg voice;
     };
 };
 
+// Both replacement starts fail. Voice 0 has no predecessor left, and
+// voice 1 must keep its original node. Judge them in each order against
+// real server trees. Drive the judgments explicitly to keep scheduling
+// from deciding which answer reaches the engine first.
+var checkAdjacentWriterOrder = { arg target;
+    var starts = target.areaState[\freeze][\writerStarts];
+    [[1, 0], [0, 1]].do({ arg order;
+        var original = [target.ringWriterFor(0), target.ringWriterFor(1)], expected, actual;
+        server.sendMsg('/n_free', original[0].nodeID); h.awaitSync;
+        server.makeBundle(false, {
+            2.do({ arg voice;
+                target.replaceRingWriter(voice, \strataRingWrite, target.granBuses[voice]);
+                starts[voice][\judge].stop;
+                starts[voice][\judge] = nil;
+            });
+        });
+        order.do({ arg voice;
+            target.judgeWriterStart(voice, starts[voice]);
+            check.(h.waitFor({ starts[voice].isNil }, 2),
+                "lifecycle: adjacent writer % settles in judgment order % (#1548)".format(voice, order));
+        });
+        expected = target.ringWriterKeys.collect({ arg key; target.synths[key].nodeID });
+        actual = h.synthTree(target.voiceGroup).select({ arg node; node.def == \strataRingWrite }).collect(_.id);
+        check.(target.ringWriterFor(0) !== original[0] and: { target.ringWriterFor(1) === original[1] }
+            and: { actual == expected },
+            "lifecycle: adjacent failed starts keep the surviving writer and restore voice order % (#1548; expected %, got %)"
+                .format(order, expected, actual));
+    });
+};
+
 // Recreate every missing voice writer on the same judgment. Teardown of
 // this engine must also forget uncreated nodes in its next writer chain.
 var checkWriterOrderAndFree = {
@@ -805,6 +835,7 @@ var checkWriterOrderAndFree = {
     var writers = { h.synthTree(group).select({ arg node; node.def == \strataRingWrite }).collect(_.id) };
     var registered = { ids.count({ arg id; NodeWatcher.all[server.name].nodes[id].notNil }) };
     var foreign = engine.ringWriterFor(0), before;
+    checkAdjacentWriterOrder.(target);
     target.numVoices.do({ arg voice; server.sendMsg('/n_free', target.ringWriterFor(voice).nodeID) });
     h.awaitSync;
     server.makeBundle(false, {
