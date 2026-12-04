@@ -129,21 +129,39 @@ def _archive(rig, source, registered, section, stem, directory):
         raise FileExistsError(witness)
     if existing and (os.path.islink(local) or not pinned or not os.path.samefile(local, witness)):
         raise FileExistsError(local)
-    fingerprint = rig.device.ssh(f'if test ! -e {folder} && test ! -L {folder}; then echo released; '
-                                  f'else {guard} && cat -- {done}; fi').split()
+    def absent(path):
+        return f'test ! -e {path} && test ! -L {path}'
+
+    unlinked = ' && '.join(absent(path) for path in (remote, owner, done, done + '.part'))
+    # A failed rmdir can leave a directory after all registered links are gone.
+    # It may now contain someone else's files. No retry may remove that directory.
+    # Only the shell selects the first field. Bytes read from .exit always follow 'close'.
+    reply = rig.device.ssh(
+        f'if {absent(folder)}; then echo released; '
+        f'elif test ! -L {folder} && test -d {folder} && test -x {folder}; then '
+        f'if {unlinked}; then echo directory-remains; '
+        f'else {guard} && test ! -L {done} && test -f {done} && echo close && cat -- {done}; fi; '
+        f'else exit 1; fi').split()
+    local_only = reply in (['released'], ['directory-remains'])
     closed_path = os.path.join(directory, stem + '-closed.json')
-    if fingerprint == ['released']:
+    if local_only:
         if not pinned:
             raise RigError('device source missing without a verified local recording')
+        if os.path.islink(closed_path) or not os.path.isfile(closed_path):
+            raise FileNotFoundError(closed_path)
         with open(closed_path, 'rb') as receipt:
             closed = json.load(receipt)
-        if any(closed.get(key) != value for key, value in registered.items()):
+        if not isinstance(closed, dict) or any(key not in closed or closed[key] != value
+                                                for key, value in registered.items()):
             raise ValueError('close receipt belongs to another recording')
+        if (type(closed.get('returncode')) is not int or closed['returncode'] < 0
+                or type(closed.get('size')) is not int or not isinstance(closed.get('sha256'), str)):
+            raise ValueError('invalid stored recorder close receipt')
     else:
-        if (len(fingerprint) != 4 or not fingerprint[0].isdigit() or not fingerprint[1].isdigit()
-                or not re.fullmatch('[0-9a-f]{64}', fingerprint[2])):
+        if (len(reply) != 5 or reply[0] != 'close' or not reply[1].isdigit() or not reply[2].isdigit()
+                or not re.fullmatch('[0-9a-f]{64}', reply[3]) or reply[4] != '-'):
             raise RigError('could not fingerprint the owned transition recording')
-        closed = dict(registered, returncode=int(fingerprint[0]), size=int(fingerprint[1]), sha256=fingerprint[2])
+        closed = dict(registered, returncode=int(reply[1]), size=int(reply[2]), sha256=reply[3])
         _confirm_close(rig, section, stem, closed_path, closed)
         if not pinned:
             partial = rig.evidence_path(section, stem + '.part')
@@ -161,8 +179,12 @@ def _archive(rig, source, registered, section, stem, directory):
     _sync(closed_path)
     _sync(directory)
     source.update(returncode=closed['returncode'], size=closed['size'], sha256=closed['sha256'], transferred=True)
-    if fingerprint != ['released']:
+    if not local_only:
         digest = closed['sha256']
         rig.device.ssh(f'{guard} && test "$(sha256sum < {remote})" = "{digest}  -" && '
                        f'rm -- {remote} {owner} {done} && rmdir -- {folder}')
+    if reply == ['directory-remains']:
+        source['release_directory_remaining'] = True
+    else:
+        source.pop('release_directory_remaining', None)
     return local
