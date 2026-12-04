@@ -284,6 +284,8 @@ def soak(rig, minutes, loads=3, section="6", set_key="tide", sample_every=10.0, 
                                                                                                "sclang")}})
     verdict, what = judge.soak(summary)
     summary["verdict"] = verdict
+    if section == "L10":
+        summary["engine_broken"] = rig.engine_broken
     if reload_capture_id:
         summary["reload_capture_id"] = reload_capture_id
     sample_text = json.dumps(samples)

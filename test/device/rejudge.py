@@ -363,6 +363,23 @@ def grouped_observations(rig, item, paths, summary=None, derived=None):
     return observed
 
 
+def capture_probe(rig, item, paths, sources, live_source):
+    """The engine observation of a selected capture, including a uniquely matched older verdict."""
+    if isinstance(rig, SelectedRows) and item not in rig.items:
+        return {}
+    for path, data in sources.items():
+        graph = data.get("engine_broken")
+        if not graph and path == live_source:
+            graph = rig.engine_broken
+        if isinstance(graph, (list, tuple)) and len(graph) == 2 and all(isinstance(s, str) for s in graph):
+            ids = rig.run_of("", [path], include_ids=True).get("evidence_ids", {})
+            return {"engine_broken": list(graph), "probe_ids": list(ids.values()), "probe_on_pass": True}
+    kept = grouped_observations(rig, item, paths)
+    # These judgments retain a pending reading with its probe on live runs.
+    kept.update(engine_broken=kept.get("engine_broken"), probe_on_pass=True)
+    return kept
+
+
 class SelectedRows:
     """Run an existing group judge while allowing only its selected rows to be written."""
     def __init__(self, rig, items):

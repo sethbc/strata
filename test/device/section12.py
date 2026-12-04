@@ -649,13 +649,17 @@ def recoverable_pending(entry):
             and not entry.get("override") and entry.get("what") == row({})[1])
 
 
-def judgment(rig):
+def judgment(rig, live_source=None):
     """A duration measured on a different commit cannot complete this commit's pair."""
+    import rejudge
     runs = rig.read_json("runs.json", {})
+    sources = {}
     trials, files, partial = {}, {}, []
     for seconds in DURATIONS:
         name = "12/transients-%d.json" % seconds
         trial = rig.read_json(name, None)
+        if isinstance(trial, dict):
+            sources[name] = trial
         if not isinstance(trial, dict) or type(trial.get("started_ns")) is not int:
             if trial is not None or os.path.isfile(os.path.join(rig.out, name)):
                 partial.append(name)
@@ -686,7 +690,11 @@ def judgment(rig):
     commit = latest.get("commit")
     same = {s: t for s, t in trials.items() if t["commit"] == commit}
     evidence = [f for s in same for f in files[s]] or partial
-    rig.verdict("12.3", *judge.transients_time(same), evidence=", ".join(evidence))
+    selected = {name: trial for name, trial in sources.items() if name in evidence}
+    if live_source is None and len(selected) == 1:
+        live_source = next(iter(selected))
+    rig.verdict("12.3", *judge.transients_time(same), evidence=", ".join(evidence),
+                kept=rejudge.capture_probe(rig, "12.3", evidence, selected, live_source))
     return 0
 
 
@@ -773,8 +781,9 @@ def transients_time(rig):
             out["fixture_path"] = path
             raise
         finally:
+            out["engine_broken"] = rig.engine_broken
             rig.save_json(SECTION, "transients-%d" % seconds, out)
-            judgment(rig)
+            judgment(rig, live_source="12/transients-%d.json" % seconds)
     return 0
 
 
