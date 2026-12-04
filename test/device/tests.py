@@ -49,6 +49,7 @@ import startup  # noqa: E402
 from test_variation_partial import VariationPartial  # noqa: E402
 from test_reverb_raw import ReverbRaw  # noqa: E402
 from test_large_reference import LargeReference  # noqa: E402
+from test_tail_step import TailStep  # noqa: E402
 from test_toggle_frames import ToggleFrames  # noqa: E402
 from test_gate_interop import GateInterop  # noqa: E402
 from test_freeze_partial import FreezePartial  # noqa: E402
@@ -10002,7 +10003,7 @@ class Section16(unittest.TestCase):
         out = rig.save_json.call_args.args[2]
         self.assertEqual(calls, ["rm-tail", "frozen", "size", "damp", "shimmer", "rm-tail-small",
                                  "frozen", "size", "damp", "shimmer"])
-        self.assertTrue(section16.matched_small_reference(out))
+        self.assertEqual(section16.size_tail_placements(out), (True, True))
 
     def test_each_acoustic_fall_is_placed_against_its_own_marked_release_or_stop(self):
         from unittest.mock import Mock, patch
@@ -10335,6 +10336,10 @@ class Section16(unittest.TestCase):
         out["fdn_capture"] = self.fdn_capture()
         out["stage_clocks"] = {kind: self.stage_clock(kind) for kind in
                                ("size", "damp", "size_control", "shimmer_control")}
+        out["small_reference_state"] = {"before": dict(section16.SMALL_REFERENCE), "after": dict(section16.SMALL_REFERENCE),
+                                        "clock": self.stage_clock("small_reference")}
+        out["size"]["small_after"]["fall_wav_s"] = 6.6
+        out["size"]["released_after"]["fall_wav_s"] = 13.6
         out["right_channel"] = copy.deepcopy({k: out[k] for k in ("size", "damp", "shimmer")})
         out["right_channel"]["new_sound"] = {"take": self.live(side=1)}
         out["live_captures"] = {"new_sound": self.live()["capture"]}

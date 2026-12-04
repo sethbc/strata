@@ -3212,13 +3212,15 @@ def held_channel_verdict(out):
 
 
 def reverb_moves(out, large_reference=()):
+    import section16
+    unmarked = section16.unmarked_size_capture(out)
     def verdict(channel):
         side = channel["fdn_side"]
-        return moved_channel_verdict(channel, large_reference[side] if side < len(large_reference) else {})
+        return moved_channel_verdict(channel, large_reference[side] if side < len(large_reference) else {}, unmarked)
     return stereo_reverb(out, verdict)
 
 
-def moved_channel_verdict(out, reference):
+def moved_channel_verdict(out, reference, unmarked):
     """16.2, frozen: a size turned changes neither level nor tilt beyond
     SAME_DB (unfrozen, the same turn does: the proof) and takes effect at
     the release with no click (a shorter tail than at 0.8); FX's size row
@@ -3261,7 +3263,7 @@ def moved_channel_verdict(out, reference):
     if not qualified:
         short.append("ordinary 0.8 stop timing unverified")
     if any(size.get(k) is None for k in ("release_tail_s", "release_cut", "tail_at_size_s", "reference_cut",
-                                        "tail_at_small_s", "small_cut", "release_drop_db", "small_drop_db")):
+                                        "tail_at_small_s", "small_cut")):
         short.append("the released tail or its unfrozen size references were not read")
     if qualified and all(v is not None for v in (released, big, small)):
         parts.append("released tail %.2f s to -40 dB (unfrozen %.2f s from the acoustic fall at 0.8, %.2f s at 0.3)" % (
@@ -3269,11 +3271,17 @@ def moved_channel_verdict(out, reference):
     if size.get("small_cut") or (qualified and
             (size.get("reference_cut") or small is not None and big is not None and not 0 < small < big)):
         problems.append("the size references did not show two normal tails, shorter at 0.3")
-    if size.get("release_drop_db") is not None and size.get("small_drop_db") is not None:
-        parts.append("largest 10 ms level drop %.2f dB (unfrozen at 0.3, %.2f dB)" % (
-            size["release_drop_db"], size["small_drop_db"]))
-        if max(size["release_drop_db"], size["small_drop_db"]) >= TAIL_STEP_DB:
-            problems.append("the size turn or its reference had an abrupt step during the decay")
+    release_placed, small_placed = section16.size_tail_placements(out)
+    # Before marked ordinary stops (#1555), the judge used the two drops together.
+    legacy_pair = unmarked and measured(size, "release_drop_db", "small_drop_db")
+    for label, drop, placed_fall in (("released", size.get("release_drop_db"), release_placed),
+                                     ("ordinary 0.3", size.get("small_drop_db"), small_placed)):
+        if not section16.number(drop) or not (placed_fall or legacy_pair):
+            short.append(label + " 10 ms tail drop unverified")
+            continue
+        parts.append("%s tail: largest 10 ms level drop %.2f dB" % (label, drop))
+        if drop >= TAIL_STEP_DB:
+            problems.append("the %s tail had an abrupt step during the decay" % label)
     if small is not None and released is not None and (
             not small / TAIL_RATIO <= released <= small * TAIL_RATIO or
             (qualified and big is not None and abs(released - small) >= abs(released - big))):
@@ -3285,7 +3293,7 @@ def moved_channel_verdict(out, reference):
         if after.get("peak_db") is None or after.get("seconds", 0) < TAIL_WATCH_S:
             short.append("size tail %s was not observed for %g s after -40 dB" % (key, TAIL_WATCH_S))
     import tail_reference
-    parts.extend(tail_reference.describe(size, section16.matched_small_reference(out), -40 + TAIL_REBOUND_DB,
+    parts.extend(tail_reference.describe(size, release_placed and small_placed, -40 + TAIL_REBOUND_DB,
                                          TAIL_WATCH_S, large_placed=qualified))
     if size.get("clicks") is None:
         short.append("size release clicks unread")
