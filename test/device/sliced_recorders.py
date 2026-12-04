@@ -80,7 +80,7 @@ def _lock(handle, operation, seconds):
 
 
 def _record(wav, seconds, ports):
-    if not 1 <= seconds <= 90 or not 1 <= len(ports) <= 3:
+    if not 1 <= seconds <= 90 or not 1 <= len(ports) <= 5:
         raise ValueError("unexpected duration or port count")
     poll = select.poll()
     poll.register(sys.stdin.fileno(), select.POLLIN | select.POLLHUP | select.POLLERR)
@@ -346,7 +346,7 @@ def recover_owned_recorders(rig, original_dir, capture_id):
 @contextmanager
 def recordings(rig, folder, context, pair, take, save):
     """Capture both endpoint WAVs and journal independent transfer outcomes."""
-    from rig import ENGINE_OUT
+    from sliced_presentation import ENGINE, OUTPUT
 
     ident = take["id"]
     capture = Path(folder).name
@@ -355,7 +355,7 @@ def recordings(rig, folder, context, pair, take, save):
         raise ValueError("unexpected recorder capture or take")
     files, errors = {}, []
     take.update(files=files, recorder_errors=errors,
-                ports=dict(host=["LinkHut:out_1", pair.host_port], device=[*ENGINE_OUT, pair.device_port]))
+                ports=dict(host=["LinkHut:out_1", pair.host_port], device=[*ENGINE, *OUTPUT, pair.device_port]))
     start = time.monotonic()
     processes, paths = {}, {}
     save("recorder-ports")
