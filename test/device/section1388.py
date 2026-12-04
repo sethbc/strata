@@ -301,16 +301,16 @@ def judge_load_gaps(rig):
         kept = rejudge.capture_observations(rig, previous.get(item), files, pooled=True)
         if kept is None or kept.get("engine_broken"):
             return kept
-        for (length, limited), cohort in fixed.items():
-            measured = (limited or length in (16, 60)) if item == "#1388" else (not limited and length in (16, 60, 300))
-            if measured:
-                for run in cohort:
-                    if run.get("engine_broken"):
-                        kept["engine_broken"] = run["engine_broken"]
-                        ids = rig.run_of(run["file"], include_ids=True).get("evidence_ids", {})
-                        if ids:
-                            kept["probe_ids"] = list(ids.values())
-                        return kept
+        for (length, mode), cohort in fixed.items():
+            lengths = (16, 60) if item == "#1388" else (16, 60, 300)
+            full = mode in ("full", "legacy full") and length in lengths
+            for run in cohort:
+                if run.get("engine_broken") and (full or (item == "#1388" and judge.load_proxy_1388(run, mode))):
+                    kept["engine_broken"] = run["engine_broken"]
+                    ids = rig.run_of(run["file"], include_ids=True).get("evidence_ids", {})
+                    if ids:
+                        kept["probe_ids"] = list(ids.values())
+                    return kept
         if any("engine_broken" in run for run in runs):
             # Live collection already saved the probe with its own run.
             kept["engine_broken"] = None
