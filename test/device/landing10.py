@@ -133,6 +133,8 @@ def judge_reloads(rig):
     """The reloads' verdicts from L10/reloads.json: #1386 and #1387 (one
     reading for both; the soak after a reload adds to #1387's), #1384."""
     out = rig.read_json(os.path.join(SECTION, "reloads.json"), None)
+    if out is None:
+        return soak_without_reloads(rig)
     verdict, what = judge.reloads(out)
     what += "; " + before_text(out["before"])
     seen, loads, after = before_1386(out, rig.read_json("recurrences.json", {}))
@@ -155,15 +157,23 @@ def soak_after_reload(rig, minutes="30"):
     capture_id = reload_capture_id(out, origin) if out else None
     rig.load_script()
     sections.soak(rig, float(minutes), loads=0, section=SECTION, reload_capture_id=capture_id)
-    if out is None:
-        verdict_1387(rig, "NOT YET", "no reloads")
-    else:
-        judge_reloads(rig)
-    return 0
+    return judge_reloads(rig)
 
 
 SOAK_PATH = "L10/soak.json"
 SOAK_ARCHIVE = re.compile(r"L10/soak-\d{8}-\d{6}(?:-\d+)?\.json")
+
+
+def soak_without_reloads(rig):
+    summary = rig.read_json(SOAK_PATH, None)
+    rig.log("#1387: no L10/reloads.json")
+    if summary is not None:
+        verdict, what = judge.soak_crash(summary)
+        previous = rig.read_json("verdicts.json", {}).get("#1387", {})
+        if verdict == judge.FAILED or previous.get("verdict") != judge.FAILED:
+            rig.verdict("#1387", judge.FAILED if verdict == judge.FAILED else judge.NOT_YET,
+                        "no L10/reloads.json. Soak: " + what, evidence=SOAK_PATH)
+    return 0
 
 
 def reload_capture_id(out, origin):

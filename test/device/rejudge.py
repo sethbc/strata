@@ -161,7 +161,7 @@ GROUPS = [
      lambda rig: section8_timing.judgments(rig, "8.5")),
     (("12.3",), ("12/transients-16.json", "12/transients-300.json"), transients_group),
     (("17.4", "17.6", "17.7"), ("17/each-set-pi4.json", "17/each-set-cm3-proxy.json"), each_set_group),
-    (("#1386", "#1387", "#1384"), ("L10/reloads.json",), reloads_group),
+    (("#1386", "#1387", "#1384"), ("L10/reloads.json", "L10/soak.json"), reloads_group),
     (("6.1",), ("6/soak.json",), soak_group),
     (("#1388", "#1404"), ("1388/load-gaps-*.json",), load_gaps_group),
     (("#1391",), ("1391/count-proof.json", "1391/gated.json", "1391/unpaced.json",
