@@ -1691,9 +1691,9 @@ class Judges(unittest.TestCase):
                          judge.PROXY)
 
     def cm3_out(self):
-        out = self.each_set_out()
-        for key in out:
-            out[key] = dict(out[key], tier="standard", cpu_limited=True, refused=[])
+        # Every set's refusal scan was read, including those with no refusals.
+        out = {key: dict(entry, tier="standard", cpu_limited=True, refused=[])
+               for key, entry in self.each_set_out().items()}
         out["mirror"]["freeze_modes_hold"] = True
         return out
 
@@ -1719,12 +1719,13 @@ class Judges(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             stand = Stand(folder)
-            for slug in ("pi4", "cm3-proxy"):
+            for slug, evidence in (("pi4", self.each_set_out()), ("cm3-proxy", self.cm3_out())):
                 with open(os.path.join(stand.folder("17"), "each-set-%s.json" % slug), "w") as handle:
-                    json.dump(self.each_set_out(), handle)
+                    json.dump(evidence, handle)
             section17.judge_each_set(stand)
         items = {item: (verdict, evidence) for item, verdict, evidence in stand.given}
         self.assertEqual(set(items), {"17.4", "17.6", "17.7"})
+        self.assertEqual(items["17.4"][0], judge.PROXY)
         self.assertIn("17/each-set-cm3-proxy.json", items["17.4"][1])
 
     def test_17_4_with_one_tier_done_is_not_yet_and_a_fault_fails_it(self):
@@ -1738,16 +1739,51 @@ class Judges(unittest.TestCase):
         both = judge.each_set({"Pi 4": self.each_set_out(), "CM3 proxy": cm3})
         self.assertEqual(both["17.4"][0], "PROXY")
 
-    def cm3_out(self):
-        cm3 = {key: dict(entry, tier="standard", cpu_limited=True) for key, entry in self.each_set_out().items()}
-        cm3["mirror"] = dict(cm3["mirror"], freeze_modes_hold=True)
-        return cm3
-
     def test_17_4_s_cm3_half_fails_when_the_proxy_did_not_hold(self):
         for change in ({"tier": "high"}, {"cpu_limited": False}, {"refused": ["factory: tide: the line for x is refused"]}):
             cm3 = self.cm3_out()
             cm3["tide"] = dict(cm3["tide"], **change)
             self.assertEqual(judge.each_set({"Pi 4": self.each_set_out(), "CM3 proxy": cm3})["17.4"][0], "FAILED", change)
+
+    def test_17_4_distinguishes_unread_cm3_refusals_from_an_empty_scan(self):
+        pi4 = self.each_set_out()
+        for key in self.cm3_out():
+            with self.subTest(key=key):
+                cm3 = self.cm3_out()
+                cm3[key].pop("refused", None)
+                verdict, what = judge.each_set({"Pi 4": pi4, "CM3 proxy": cm3})["17.4"]
+                self.assertEqual(verdict, judge.NOT_YET, what)
+                self.assertIn("CM3 proxy %s: load refusals not read" % key, what)
+        cm3 = self.cm3_out()
+        cm3["tide"]["refused"] = None
+        result = judge.each_set({"Pi 4": pi4, "CM3 proxy": cm3})["17.4"]
+        self.assertEqual(result[0], judge.NOT_YET, result[1])
+
+        cm3["tide"]["refused"] = []
+        result = judge.each_set({"Pi 4": pi4, "CM3 proxy": cm3})["17.4"]
+        self.assertEqual(result[0], judge.PROXY, result[1])
+
+    def test_17_4_blank_or_unread_cm3_refusal_entries_leave_the_scan_unread(self):
+        pi4 = self.each_set_out()
+        for refused in ([None], [""], ["  "], [False], {}):
+            with self.subTest(refused=refused):
+                cm3 = self.cm3_out()
+                cm3["tide"]["refused"] = refused
+                verdict, what = judge.each_set({"Pi 4": pi4, "CM3 proxy": cm3})["17.4"]
+                self.assertEqual(verdict, judge.NOT_YET, what)
+                self.assertIn("CM3 proxy tide: load refusals not read", what)
+
+    def test_17_4_observed_cm3_refusal_fails_even_when_other_evidence_was_unread(self):
+        line = "factory: tide: the line for v1_x is refused (no param)"
+        pi4 = self.each_set_out()
+        for refused in ([line], [None, "", line]):
+            with self.subTest(refused=refused):
+                cm3 = self.cm3_out()
+                cm3["tide"]["refused"] = refused
+                cm3["cuts"].pop("refused", None)
+                verdict, what = judge.each_set({"Pi 4": pi4, "CM3 proxy": cm3})["17.4"]
+                self.assertEqual(verdict, judge.FAILED, what)
+                self.assertIn("refused %s" % [line], what)
 
     def test_a_set_s_refused_and_skipped_lines_are_picked_from_its_console(self):
         lines = ["factory: loaded tide", "factory: tide: the line for v1_x is refused (no param)",
@@ -1907,7 +1943,7 @@ class EmptyEvidence(unittest.TestCase):
         def entry(key):
             return {"ends_on": {"scene": "1", "name": key + " one"}, "first_scene_name": key + " one",
                     "patterns_on": "true", "install": {"second_copied_nothing": True}, "freeze_modes_hold": True,
-                    "tier": "standard", "cpu_limited": True,
+                    "tier": "standard", "cpu_limited": True, "refused": [],
                     "console": ["scenes loaded from /x/factory/%s/set.scenes.data" % key],
                     "still": {"1": {"rms_db": [-20, -20], "peak_db": [-10, -10]}},
                     "steps": {"1": {"rms_db": [-20, -20], "peak_db": [-10, -10], "clicks": [0, 0]}}}
