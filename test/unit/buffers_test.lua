@@ -3868,7 +3868,7 @@ test("a forgotten load's failure is spliced only into the load sent right after 
   assert_equal(buffers[2].pending_loads[1].number, 2, "(b): the take emptied the list; the next load is the oldest")
   context.polls.fire("bufferLoadFailed", load_failed_value(2, 1, true))
   context.polls.fire("bufferLoadFailed", load_failed_value(2, 2))
-  assert_equal(S.lib.buffers.status(2), "empty", "(b): the missing file's failure gives back the take's empty slot")
+  assert_equal(S.lib.buffers.status(2), "unsettled", "(b): the stopped take awaits its outcome before Fill")
   assert_equal(buffers[2].settled_empty, "take", "(b): adoptable")
   state_report(context, 2, buffers[2].loads_sent, 2)
   assert_equal(S.lib.buffers.status(2), "loaded", "(b): the take completed: adopted")
