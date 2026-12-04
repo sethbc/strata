@@ -367,6 +367,33 @@
         ^areaState[\record][\takes][index].notNil and: { recordSynths[index].isNil }
     }
 
+    // A one-shot can have freed before its real /n_end is dispatched.
+    // Before its earliest possible end, preserve synchronous supersession.
+    // The server can calculate a timestamped block ahead of the clock.
+    takeMayHaveEnded { arg index;
+        var take = areaState[\record][\takes][index], server = context.server;
+        ^take.notNil and: { recordSynths[index].notNil } and: { take[\started] } and: { take[\stopping].not }
+        and: { take[\loop] == 0 } and: {
+            thisThread.seconds + server.latency + (2 * server.options.blockSize / server.sampleRate)
+                >= (take[\startAt] + (take[\frames] / server.sampleRate))
+        }
+    }
+
+    // Resolve ownership before a rejected load or a playable recording
+    // can discard a one-shot. If the tree is unavailable, end at the real
+    // frame count as the watchdog does. A subsequent change always wins.
+    resolveTakeEnd { arg index, take, after;
+        var change = take[\change], synth = take[\synth];
+        this.askTree({ arg ids;
+            if ((recordSynths[index] === synth) and: { slotChanges[index] == change }
+                and: { ids.isNil or: { ids.includes(synth.nodeID).not } }) {
+                if (ids.isNil) { take[\stopping] = true };
+                this.endFailedStart(synth);
+            };
+            after.value;
+        });
+    }
+
     // A load cancels the slot's recording: it never completes, and the slot
     // is left as the take left it: untouched before its preparation (a
     // synced replace take still waiting, a playable recording), empty after
@@ -450,7 +477,7 @@
     // (\queued: its record number and its start), the take completes in
     // full, and endTake then starts it, judged on the take's frames.
     recordSlot { arg index, seconds, level, feedback = 0, source = 0, threshold = 0, loop = 0, delay = 0, sent, requestNumber;
-        var state, server = context.server, frames, number, ending, now = thisThread.seconds, startAt;
+        var state, server = context.server, frames, number, ending, queued, now = thisThread.seconds, startAt;
         if (this.validBuffer(index).not) { ^this };
         // delay after the send, never more than delay after now (read first,
         // before the work below)
@@ -464,12 +491,24 @@
         // long enough for its two 5 ms fades (\strataRecord's one-shot release)
         frames = frames.max((2 * this.recordFadeSeconds * server.sampleRate).ceil.asInteger).min(buffersL[index].numFrames);
         ending = state[\takes][index];
-        if (this.takeEnding(index) and: { bufferFrames[index] == 0 } and: { (feedback > 0) or: { loop > 0 } }) {
+        if ((bufferFrames[index] == 0) and: { (feedback > 0) or: { loop > 0 } }
+            and: { this.takeEnding(index) or: { this.takeMayHaveEnded(index) } }) {
             // a recording queued before it is canceled (the later command wins)
             ending[\queued] !? { arg queued; this.reportRecordState(index, queued[\number], 3) };
-            ending[\queued] = (number: number, start: {
+            queued = (number: number, start: {
                 this.areaCall(\beginRecording, index, number, frames, level, feedback, source, threshold, loop, delay, startAt)
             });
+            ending[\queued] = queued;
+            if (recordSynths[index].notNil) {
+                this.areaCall(\resolveTakeEnd, index, ending, {
+                    // A genuinely live node is replaced. A completed node
+                    // starts its queue only after publishing the kept take.
+                    if ((recordSynths[index] === ending[\synth]) and: { ending[\queued] === queued }) {
+                        ending[\queued] = nil;
+                        queued[\start].value;
+                    };
+                });
+            };
             ^this
         };
         this.areaCall(\beginRecording, index, number, frames, level, feedback, source, threshold, loop, delay, startAt);
@@ -949,7 +988,7 @@
         // a take that is ending has nothing to stop, but a recording queued
         // behind it (#966) is canceled: the take ends as it would have, and
         // the slot's length follows the cancel, as for one waiting (row 6)
-        if (this.takeEnding(index) and: { take[\queued].notNil }) {
+        if (take.notNil and: { take[\queued].notNil }) {
             this.reportRecordState(index, take[\queued][\number], 3);
             take[\queued] = nil;
             this.bufferChanged(index);
