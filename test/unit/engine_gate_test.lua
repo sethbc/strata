@@ -1483,11 +1483,75 @@ for _, queued in ipairs({false, true}) do
   end)
 end
 
+for _, lost in ipairs({"loadBuffer", "stopRecord"}) do
+  for _, partial in ipairs({false, true}) do
+    test("a queued analysis preserves a lost " .. lost .. (partial and " after a partial flush" or " before the flush") .. " (#1621)", function()
+      local context, S = gate_state(true)
+      local slot, path = 5, h.test_dir .. "/fixtures/factory_tool/audio/tone.wav"
+      loaded_slot(context, S, slot)
+      if lost == "stopRecord" then
+        params:set("record_loop", 2)
+        record_buffer(slot)
+        context.clock.run_for(2)
+      end
+      context.clear_engine_calls()
+      context.engine_answers_checks = false
+      context.lose_engine_call(lost)
+      if lost == "stopRecord" then record_buffer(slot) else load_buffer(slot, path, 0.05) end
+      local reply = withheld_buffer_answer(context, S, false)
+      fill_gate(context, S)
+      assert_true(S.lib.slices.analyze(slot), "analysis accepted for the selected slot")
+      if partial then
+        for _ = 1, 2 * S.constants.ENGINE_GATE.refill_per_window do engine.retrigger(0, 1) end
+        context.clock.run_for(S.constants.ENGINE_GATE.window_seconds)
+        assert_equal(#named(context, "analyzeBuffer"), 1, "the analysis reached the wire")
+        assert_true(S.lib.engine_gate.waiting() > 0, "the burst is still draining")
+      end
+      context.engine_answers_checks = true
+      context.polls.fire("commandCheck", reply)
+      context.clock.run_for(2)
+      assert_equal(#named(context, "analyzeBuffer"), 1, "one analysis")
+      local repairs = named(context, lost)
+      assert_equal(#repairs, 1, "the current mutation was repaired once")
+      assert_equal(repairs[1][1], slot - 1, "the original slot")
+      if lost == "loadBuffer" then
+        assert_equal(repairs[1][2], path, "the original file")
+        assert_equal(repairs[1][3], 0.05, "the original start")
+      end
+    end)
+  end
+end
+
+test("a pending save keeps its receipt and the slot's prior stop gets its retry (#1621)", function()
+  local context, S = gate_state(true)
+  loaded_slot(context, S, 5)
+  params:set("record_loop", 2)
+  record_buffer(5)
+  context.clock.run_for(2)
+  context.clear_engine_calls()
+  context.engine_answers_checks = false
+  context.lose_engine_call("stopRecord")
+  record_buffer(5)
+  local reply = withheld_buffer_answer(context, S, false)
+  -- The engine can finish independently. A now-playable slot accepts a save.
+  context.polls.fire("recordState", ((1 * 4 + 2) * S.constants.NUM_BUFFERS) + 4)
+  fill_gate(context, S)
+  assert_true(save_buffer(5), "the player saved the finished slot")
+  context.engine_answers_checks = true
+  context.polls.fire("commandCheck", reply)
+  context.clock.run_for(0.2)
+  assert_equal(#named(context, "saveBufferRequest"), 1, "one save reached the engine")
+  assert_true(S.lib.buffers.saving(5), "the unrelated loss did not settle the later save")
+  assert_equal(#named(context, "stopRecord"), 1, "the current stop was retried")
+end)
+
 for _, older in ipairs({"clearBuffer", "stopRecord"}) do
-  for _, newer in ipairs({"loadBuffer", "clearBuffer", "recordBuffer"}) do
+  for _, newer in ipairs({"loadBuffer", "clearBuffer", "record"}) do
     test("a late " .. older .. " repair preserves the queued " .. newer .. " on its slot (#1557)", function()
       local context, S = gate_state(true)
       context.clock.run_for(2)
+      params:set("record_duration", 8)
+      params:set("record_level", 1)
       if older == "stopRecord" then
         params:set("record_threshold", 2)
         record_buffer(5)
@@ -1499,29 +1563,47 @@ for _, older in ipairs({"clearBuffer", "stopRecord"}) do
         record_buffer(5)
         -- The armed take canceled before the next press, so K3 can start another.
         context.polls.fire("recordState", ((1 * 4 + 3) * S.constants.NUM_BUFFERS) + 4)
+        params:set("record_threshold", 1)
       else
         clear_buffer(5)
       end
       assert_equal(context.lost_engine_calls[1].name, older, "the first slot operation was dropped")
       context.lose_engine_call("clearBuffer")
       clear_buffer(6) -- independently needs its repair in the very same span
-      local reply = withheld_buffer_answer(context, S, newer == "recordBuffer")
+      local reply = withheld_buffer_answer(context, S, newer == "record")
       context.clear_engine_calls()
       fill_gate(context, S)
-      if newer == "loadBuffer" then load_buffer(5, h.test_dir .. "/fixtures/factory_tool/audio/tone.wav")
+      local path = h.test_dir .. "/fixtures/factory_tool/audio/tone.wav"
+      local sent = util.time() % 1000
+      if newer == "loadBuffer" then load_buffer(5, path)
       elseif newer == "clearBuffer" then clear_buffer(5)
       else record_buffer(5) end
-      assert_equal(#named(context, newer), 0, "the newer operation has not reached the wire")
+      assert_equal(#named(context, "recordBuffer") + #named(context, "recordBufferRequest")
+        + #named(context, "clearBuffer") + #named(context, "loadBuffer"), 0, "the newer operation waits")
       context.engine_answers_checks = true
       context.polls.fire("commandCheck", reply)
       context.clock.run_for(2)
       local slot_operations = {}
       for _, call in ipairs(context.engine_calls) do
         if call.args[1] == 4 and S.lib.engine_gate.bucket_of(call.name, 4) == S.lib.engine_gate.BUFFER_BUCKET then
-          slot_operations[#slot_operations + 1] = call.name
+          slot_operations[#slot_operations + 1] = call
         end
       end
-      assert_equal(table.concat(slot_operations, ","), newer, "only the newer slot operation reaches the wire")
+      assert_equal(#slot_operations, 1, "only the newer slot operation reaches the wire")
+      local call = slot_operations[1]
+      if newer == "record" then
+        assert_true(call.name == "recordBuffer" or call.name == "recordBufferRequest", "one recording start")
+        local expected = {4, 8, 1, 0, 0, 0, 0, 0, sent}
+        if call.name == "recordBufferRequest" then expected[10] = older == "stopRecord" and 2 or 1 end
+        assert_equal(#call.args, #expected, "recording arguments")
+        for n, value in ipairs(expected) do assert_equal(call.args[n], value, "recording argument " .. n) end
+      else
+        assert_equal(call.name, newer, "the player's command")
+        if newer == "loadBuffer" then
+          assert_equal(call.args[2], path, "the selected file")
+          assert_equal(call.args[3], 0, "from the start")
+        end
+      end
       local clears = named(context, "clearBuffer")
       assert_equal(clears[#clears][1], 5, "slot 6's current clear was repaired")
     end)
