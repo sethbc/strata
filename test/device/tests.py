@@ -48,6 +48,7 @@ import sections  # noqa: E402
 import startup  # noqa: E402
 from test_gate_interop import GateInterop  # noqa: E402
 from test_legacy_recurrences import LegacyRecurrences  # noqa: E402
+from test_live_interrupt import LiveInterrupt  # noqa: E402
 from test_link_entry import LinkEntry  # noqa: E402
 from test_midi_alsa import Transport  # noqa: E402
 from test_technique4 import Evidence, Provenance, Recovery, WheelReceipts  # noqa: E402
@@ -8309,10 +8310,10 @@ class Section16(unittest.TestCase):
             self.action, self.reads = None, 0
             self.missing_left, self.abort, self.wide, self.leaked, self.extra = missing_left, abort, wide, leaked, extra
 
-        def record_start(self, seconds, name):
+        def record_start(self, seconds, name, *, isolate_signals=False):
             self.start = self.clock.now
             self.commands, self.marks = [], []
-            return seconds
+            return {"name": name, "seconds": seconds}
 
         def report(self, code, *_):
             if "toggle_voice" in code:
@@ -8370,14 +8371,14 @@ class Section16(unittest.TestCase):
                  + [(10 + i / 10, .1) for i in range(self.extra[side])]} for side in (0, 1)]}
 
         def patches(self, setup=None):
-            from contextlib import ExitStack
+            from contextlib import ExitStack, nullcontext
             from unittest.mock import patch
             import reverb_clock
             stack = ExitStack()
             stack.enter_context(patch.object(section16, "time", self.clock))
             stack.enter_context(patch.object(reverb_clock, "time", self.clock))
             stack.enter_context(patch.object(section16, "live_setup", return_value=setup or {}))
-            stack.enter_context(patch.object(section16, "finish_channels", self.finish))
+            stack.enter_context(patch.object(section16, "live_wav", lambda rig, handle: nullcontext(self.finish(rig, handle["seconds"]))))
             return stack
 
     def test_live_collector_counts_extra_clicks_on_either_channel(self):
