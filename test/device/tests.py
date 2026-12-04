@@ -2098,7 +2098,7 @@ class Judges(unittest.TestCase):
 
     def test_partial_restored_slot_lengths(self):
         slots = {"6":"loaded","7":"loaded"}
-        out = dict(before=slots, after=slots, seconds_before={"6":.0078125,"7":20}, setup_texts=["buffers: 2 restored"])
+        out = dict(console_coverage=observed_consoles(), before=slots, after=slots, seconds_before={"6":.0078125,"7":20}, setup_texts=["buffers: 2 restored"])
         for lengths, verdict in (({"7":20},judge.NOT_DONE), ({"6":.0078125},judge.NOT_DONE),
                                  ({"6":0,"7":20},judge.FAILED), ({"7":2},judge.FAILED),
                                  ({"6":.0078125,"7":20},judge.PASSED)):
@@ -4586,6 +4586,9 @@ class Section17(unittest.TestCase):
                                  capture_output=True, text=True, timeout=5)
             return run.stdout
         rig.device.lua_value.side_effect = device.lua_value
+        def counter_ack(command, *, wait, until):
+            return until
+        rig.device.lua.side_effect = rig.device.sc.side_effect = counter_ack
         def count(owner, label, action, *, evidence_key):
             return {"event":label, evidence_key:action()}
         events = []
@@ -4799,7 +4802,10 @@ class Landing10(unittest.TestCase):
             r.device.lua_value.return_value = "false"
             r.scene = lambda: {"scene": "1", "running": "1111111"}
             r.load_script = r.listen = r.report = lambda *args: None
-            r.quiet = lambda: ([], [])
+            def quiet(observation):
+                observation["console_coverage"] = observed_consoles()
+                return [], []
+            r.quiet = quiet
             r.sample = lambda: dict(t=1, sclang_pid="1", scsynth_pid="2", matron_pid="3")
             r.write_json_atomic("expected.json", {"commit": "aaaaaaaa"})
             old = self.reload_out(matron_faults=[], before=dict(free_s="none", alloc_s="none", load_s="none"))
@@ -4869,7 +4875,8 @@ class Landing10(unittest.TestCase):
                 out["times"] *= 25
                 out.update(count=50, capture_id="a" * 32)
                 reloads = Path(r.save_json("L10", "reloads", out, run=a))
-                clean = {"pids": {key: ["1"] for key in judge.SOAK_PROCESSES}, "reload_capture_id": out["capture_id"]}
+                clean = {"pids": {key: ["1"] for key in judge.SOAK_PROCESSES}, "reload_capture_id": out["capture_id"],
+                         "console_coverage": observed_consoles()}
                 r.save_json("L10", "soak", clean, run=a)
                 dirty = dict(clean, pids=dict(clean["pids"], sclang=["1", "3"]))
                 newest = Path(r.save_json("L10", "soak", dirty, run=dict(a, date=date)))
@@ -4891,7 +4898,7 @@ class Landing10(unittest.TestCase):
         from rig import Rig
         import rejudge
         dirty = {"pids": {"sclang": ["1", "3"], "scsynth": ["2"], "matron": ["4"]}, "minutes": 30}
-        clean = dict(dirty, pids={key: ["1"] for key in judge.SOAK_PROCESSES})
+        clean = dict(dirty, pids={key: ["1"] for key in judge.SOAK_PROCESSES}, console_coverage=observed_consoles())
         a = {"commit": "aaaaaaaa", "date": "2026-12-03 12:01"}
         for b in [dict(a, commit="bbbbbbbb", date="2026-12-03 13:02"), dict(a, date="2026-12-03 13:02")]:
             with self.subTest(b=b), tempfile.TemporaryDirectory() as folder:
