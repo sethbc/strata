@@ -4,6 +4,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import time
 import uuid
@@ -82,6 +83,14 @@ def link_clock(rig, mode="peer"):
     binary = os.environ.get("STRATA_LINK_HUT")
     if not binary or not Path(binary).is_file() or not os.access(binary, os.X_OK):
         raise norns.RigError("STRATA_LINK_HUT must name the pinned workstation JACK LinkHut")
+    if mode == "reference" and not shutil.which("jack_rec"):
+        raise norns.RigError("the reference requires jack_rec on the workstation")
+    idle = ('rig.state().lib.sequencer.play_state() == "stopped" and not rig.state().scene_sequencer_enabled '
+            'and not rig.state().scene_transition_active and rig.running() == "0000000"')
+    if rig.device.lua_value(idle) != "true":
+        raise norns.RigError("Link needs an idle instrument: stop the voices, sequencer and tour and finish the fade")
+    if mode == "record" and not re.fullmatch(r"false empty 0(?:\.0+)?", rig.device.lua_value(late.STATE)):
+        raise norns.RigError("slot 8 must be empty for the Link takes")
     initial = read(rig)
     if initial["source"] != "internal" or initial["peers"] != 0:
         raise norns.RigError("start on internal clock, disconnected from Link")
@@ -110,6 +119,9 @@ def link_clock(rig, mode="peer"):
             time.sleep(3)
             out["alone"] = peer.wait(peers=0)
             peer.key("a", enabled=False, peers=0)
+            if mode == "reference" and "LinkHut:out_1" not in subprocess.check_output(
+                    ["jack_lsp"], text=True).splitlines():
+                raise norns.RigError("LinkHut:out_1 is unavailable for the reference recording")
             cleanup.callback(late.restore_params, rig, old)
             change(rig, 'params:set("link_start_stop_sync",1); params:set("link_quantum",4); params:set("clock_source",3)')
             time.sleep(2)
