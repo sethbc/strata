@@ -4418,6 +4418,20 @@ assert(ok, err)
         del trial["audio"]["pre_roll_db"]
         self.assertEqual(judge.late_load_start(out)[0], "NOT YET")
 
+    def test_1537_an_audible_200_ms_reading_disqualifies_a_primed_gap(self):
+        out = self.primed_run()
+        audio = out["trials"][0]["audio"]
+        audio["before_db"] = -69.295
+        audio["pre_roll_db"] = [-70.265, -150.0]
+        result, detail = judge.late_load_start(out)
+        self.assertEqual(result, "NOT YET", detail)
+        self.assertIn("not silent", detail)
+
+        out["schema"] = 2
+        result, detail = judge.late_load_start(out)
+        self.assertEqual(result, "FAILED", detail)
+        self.assertIn("pre-roll was audible", detail)
+
     def test_1379_requires_measured_phase_end_and_a_broken_control(self):
         out = self.observed_run()
         verdict, what = judge.late_load_start(out)
