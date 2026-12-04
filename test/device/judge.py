@@ -2955,6 +2955,64 @@ def judge_live(live, label, problems, short):
         short.append(label + ": clock uncertainty crosses the live return deadline")
 
 
+def judge_held_trial(trial, label, problems, parts, short):
+    hold, control, live = (trial.get(k) or {} for k in ("hold", "control", "live"))
+    seconds = hold.get("seconds")
+    if seconds is None or seconds < HOLD_SECONDS:
+        short.append("%s: held minute unmeasured or shorter than %g s" % (label, HOLD_SECONDS))
+    else:
+        for feature, limit, fault in (("level", HOLD_LEVEL_DB, "fades (or grows)"),
+                                      ("tilt", HOLD_TILT_DB, "brightens or dulls")):
+            slope = hold.get(feature + "_per_min")
+            if slope is None:
+                short.append("%s: held %s trend unread" % (label, feature))
+            else:
+                parts.append("%s: %.0f s frozen, %s %+.2f dB per minute" % (label, seconds, feature, slope))
+                if abs(slope) > limit:
+                    problems.append("%s: the frozen tail %s" % (label, fault))
+    for feature, limit in (("level", HOLD_LEVEL_RANGE_DB), ("tilt", HOLD_TILT_RANGE_DB)):
+        span = hold.get(feature + "_range_db")
+        if span is None:
+            short.append("%s: the held %s range was not read" % (label, feature))
+        else:
+            parts.append("%s: frozen %s range %.2f dB" % (label, feature, span))
+            if span > limit:
+                problems.append("%s: frozen %s moved more than %g dB during the hold" % (label, feature, limit))
+
+    slope = (control.get("hold") or {}).get("level_per_min")
+    if slope is None:
+        short.append(label + ": unfrozen hold sensitivity unread")
+    else:
+        parts.append("%s: unfrozen level trend %+.0f dB per minute" % (label, slope))
+        if abs(slope) <= HOLD_LEVEL_DB:
+            problems.append(label + ": the hold measure is blind: the unfrozen tail did not fade")
+    for take, count in (("frozen", trial.get("clicks")), ("live", live.get("clicks"))):
+        if count is None:
+            short.append("%s: %s take's clicks were not read" % (label, take))
+        elif count:
+            problems.append("%s: %s take has %d click(s)" % (label, take, count))
+        else:
+            parts.append("%s: %s take has 0 clicks" % (label, take))
+
+    cut, released, normal = trial.get("release_cut"), trial.get("release_tail_s"), control.get("tail_s")
+    if cut is None:
+        short.append(label + ": release cut unread")
+    elif cut:
+        problems.append(label + ": the release cut instead of a normal tail")
+    if released is None or normal is None:
+        short.append(label + ": released or unfrozen tail duration unread")
+    else:
+        parts.append("%s: released tail %.2f s to -40 dB (unfrozen %.2f s)" % (label, released, normal))
+        if not normal or not normal / TAIL_RATIO <= released <= normal * TAIL_RATIO:
+            problems.append(label + ": released with nothing playing, not a normal tail")
+    if live:
+        judge_live(live, label, problems, short)
+        if live.get("back_s") is not None:
+            parts.append("%s: return to the live reverb %.2f s" % (label, live["back_s"]))
+    else:
+        short.append(label + ": live release unread")
+
+
 def reverb_hold(out):
     """16.1: the reverb (size 0.8, damp 0.5) frozen on a sound, the sound
     stopped: over the minute its level and tilt trend under HOLD_LEVEL_DB
@@ -2966,65 +3024,27 @@ def reverb_hold(out):
     live reverb by LIVE_BACK_S (the frozen tail beyond it, the proof);
     each at shimmer 0 and 1."""
     shimmers = out.get("shimmers") or {}
-    absent = [s for s in ("0", "1") if not shimmers.get(s)]
-    if absent or not out.get("click_proof"):
-        return NOT_YET, "not measured: %s" % ", ".join(["shimmer %s" % s for s in absent] +
-                                                        ([] if out.get("click_proof") else ["the click proof"]))
     problems, parts, short = [], [], []
-    proof = out["click_proof"]
+    proof = out.get("click_proof") or {}
     import sections
     clicks = proof.get("clicks")
-    found = sections.pair_found(clicks or [])
-    parts.append("a %g-scale click pair injected over a frozen tail %s" % (
-        proof.get("amplitude", 0), "found 1 s apart" if found else "not found"))
     if clicks is None:
         short.append("the click proof lacks its observed times")
-    elif not found:
+    elif not sections.pair_found(clicks):
         problems.append("the click measure is blind: the injected pair was not found")
+    else:
+        parts.append("a %g-scale click pair injected over a frozen tail found 1 s apart" % proof.get("amplitude", 0))
     for key in ("0", "1"):
-        trial, label = shimmers[key], "shimmer %s" % key
-        hold, control, live = trial.get("hold") or {}, trial.get("control") or {}, trial.get("live") or {}
-        lacking = missing(trial, ("hold", "control", "live")) + [k for k in ("release_tail_s", "release_cut", "clicks")
-                                                                 if trial.get(k) is None]
-        lacking += [] if control.get("tail_s") is not None else ["the unfrozen tail"]
-        if lacking or hold.get("seconds", 0) < HOLD_SECONDS:
-            short.append("%s: %s" % (label, "lacks " + ", ".join(lacking) if lacking else
-                                     "held %.0f s of the %.0f judged" % (hold.get("seconds", 0), HOLD_SECONDS)))
-            continue
-        chold = control.get("hold") or {}
-        parts.append("%s: %.0f s frozen, level %+.2f dB and tilt %+.2f dB a minute (unfrozen tail: %+.0f and %+.0f); "
-                     "%d click%s; released tail %.2f s to -40 dB (unfrozen %.2f s); return to the live reverb: %s" % (
-                         label, hold["seconds"], hold["level_per_min"], hold["tilt_per_min"],
-                         chold.get("level_per_min", 0), chold.get("tilt_per_min", 0), trial["clicks"],
-                         "" if trial["clicks"] == 1 else "s", trial["release_tail_s"], control.get("tail_s", 0),
-                         "%.2f s" % live["back_s"] if live.get("back_s") is not None else "unmeasured or unreached"))
-        if abs(hold["level_per_min"]) > HOLD_LEVEL_DB:
-            problems.append("%s: the frozen tail fades (or grows)" % label)
-        if abs(hold["tilt_per_min"]) > HOLD_TILT_DB:
-            problems.append("%s: the frozen tail brightens or dulls" % label)
-        if abs(chold.get("level_per_min", 0)) <= HOLD_LEVEL_DB:
-            problems.append("%s: the hold measure is blind: the unfrozen tail did not fade" % label)
-        if live.get("clicks") is None:
-            short.append("%s: live take's clicks were not read" % label)
-        if trial["clicks"] or live.get("clicks"):
-            problems.append("%s: a click at the freeze, in the hold or at a release" % label)
-        tail_s, normal = trial["release_tail_s"], control.get("tail_s") or 0
-        if trial.get("release_cut") or not normal or not (normal / TAIL_RATIO <= tail_s <= normal * TAIL_RATIO):
-            problems.append("%s: released with nothing playing, not a normal tail" % label)
-        for feature, limit in (("level", HOLD_LEVEL_RANGE_DB), ("tilt", HOLD_TILT_RANGE_DB)):
-            span = hold.get(feature + "_range_db")
-            if span is None:
-                short.append("%s: the held %s range was not read" % (label, feature))
-            else:
-                parts.append("%s: frozen %s range %.2f dB" % (label, feature, span))
-                if span > limit:
-                    problems.append("%s: frozen %s moved more than %g dB during the hold" % (label, feature, limit))
-        judge_live(live, label, problems, short)
+        label = "shimmer " + key
+        if shimmers.get(key):
+            judge_held_trial(shimmers[key], label, problems, parts, short)
+        else:
+            short.append(label + ": trial unread")
     if unfiled(out.get("faults")):
         problems.append("unfiled console faults")
     what = "; ".join(parts) + "; " + faults_text(out.get("faults"), console_gaps(out))
     if problems:
-        return FAILED, "; ".join(problems) + ". " + what
+        return FAILED, "; ".join(problems + short) + ". " + what
     if short:
         return NOT_YET, "not yet: " + "; ".join(short) + ". " + what
     return console_status(out, PASSED), what

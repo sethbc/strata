@@ -7537,6 +7537,28 @@ class Section16(unittest.TestCase):
         out["click_proof"] = {"pair": False, "amplitude": 0.05, "clicks": []}
         self.assertIn("blind", judge.reverb_hold(out)[1])
 
+    def test_16_1_reports_independent_faults_with_incomplete_trials(self):
+        for missing in ("release_tail_s", "live", "other shimmer", "click proof"):
+            for broken in (False, True):
+                with self.subTest(missing=missing, broken=broken):
+                    out = self.hold()
+                    trial = out["shimmers"]["1"]
+                    if broken:
+                        trial["clicks"] = 2
+                        trial["hold"] = dict(trial["hold"], level_range_db=30)
+                    if missing == "click proof":
+                        del out["click_proof"]
+                    elif missing == "other shimmer":
+                        del out["shimmers"]["0"]
+                    else:
+                        del trial[missing]
+                    verdict, reason = judge.reverb_hold(out)
+                    self.assertEqual(verdict, judge.FAILED if broken else judge.NOT_YET, reason)
+                    for marker in (("click", "frozen level moved") if broken else ()):
+                        self.assertIn(marker, reason)
+                    self.assertIn({"other shimmer": "shimmer 0", "release_tail_s": "tail",
+                                   "click proof": "proof", "live": "live"}[missing], reason)
+
     def test_16_1_short_or_missing_evidence_is_not_yet(self):
         self.assertEqual(judge.reverb_hold(self.hold(hold={"seconds": 20.0}))[0], judge.NOT_YET)
         out = self.hold()
