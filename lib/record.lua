@@ -352,6 +352,16 @@ return function(S)
     if not take or take.number ~= number or number ~= buffer.records_sent or buffer.recording
       or (buffer.take_number ~= number and not take.lost) then return nil end
     if armed and (not take.lost or take.phase ~= "armed" or take.stopped) then return nil end
+    if armed and take.kind == "take" then
+      -- The loss verdict blanked the slot while awaiting a length. If a
+      -- length has arrived, the buffer already shows it. Otherwise use the
+      -- last known length to restore what was playing before that verdict.
+      if buffer.kept_state then
+        buffer.seconds = take.lost_seconds
+        S.lib.scan.slot_length_changed(slot)
+        S.lib.buffers.settle_kept_state(slot)
+      end
+    end
     settled_takes[slot] = nil
     takes[slot] = take
     buffer.recording = true
@@ -470,6 +480,7 @@ return function(S)
     local buffer, take = S.buffers[slot], takes[slot]
     if not buffer or not take or take.heard or take.number ~= buffer.records_sent then return false end
     if not buffer.recording and not buffer.finishing then return false end
+    take.lost_seconds = buffer.seconds
     cancel_recording(slot, take)
     -- the verdict may come before the take's first report (#1414: a take
     -- with no delay reports first at "recording", after its slot's fade
