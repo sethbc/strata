@@ -859,7 +859,9 @@ def keep_earlier(path):
     return target
 
 
-KEPT_STAMP = re.compile(r"-(\d{8}-\d{6})(?:-\d+)?$")
+KEPT_SUFFIX = r"-(\d{8}-\d{6})(?:-\d+)?"
+KEPT_STAMP = re.compile(KEPT_SUFFIX + "$")
+KEPT_DIRECTORY_SUFFIXES = re.compile("(?:%s)+" % KEPT_SUFFIX)
 
 
 def kept_versions(out, relative):
@@ -892,6 +894,10 @@ def archive_index_entries(out, index, relative, moved):
     return bool(names)
 
 
+def directory_version(name, original):
+    return name == original or (name.startswith(original) and KEPT_DIRECTORY_SUFFIXES.fullmatch(name[len(original):]))
+
+
 def legacy_member_path(out, path):
     """Follow each parent through keep_earlier's directory renames while its
     generation is unique. A later directory at the same name can hold an
@@ -900,9 +906,7 @@ def legacy_member_path(out, path):
     folder = ""
     for index, part in enumerate(parts[:-1]):
         with os.scandir(os.path.join(out, folder)) as entries:
-            choices = [entry.name for entry in entries if entry.name.startswith(part)
-                       and (entry.name == part or KEPT_STAMP.fullmatch(entry.name[len(part):]))
-                       and entry.is_dir()]
+            choices = [entry.name for entry in entries if directory_version(entry.name, part) and entry.is_dir()]
         if len(choices) > 1:
             return None
         if not choices:
@@ -929,8 +933,10 @@ def legacy_recurrence_file(out, path, issue, at, runs, new_path):
         return None
     versions = kept_versions(out, member)
     # Only these load trials logged the observation before the file closed.
-    pre_close = issue == "#1388" and path.startswith(("1388/load-gaps-", "1388/load-xruns-"))
-    pending_name = pre_close and not KEPT_STAMP.search(os.path.splitext(os.path.basename(path))[0])
+    section, name = os.path.split(path)
+    load_name = name if issue == "#1388" and directory_version(section, "1388") else ""
+    pre_close = load_name.startswith(("load-gaps-", "load-xruns-"))
+    pending_name = pre_close and not KEPT_STAMP.search(os.path.splitext(name)[0])
     if versions:
         if not pending_name:
             return None
@@ -941,7 +947,9 @@ def legacy_recurrence_file(out, path, issue, at, runs, new_path):
         member = next((name for closed, name in versions if stamp <= closed), member)
     if member == new_path:
         return None
-    if not (pending_name and member == path) and not os.path.exists(os.path.join(out, member)):
+    # A settled section can no longer write a missing member.
+    awaiting_write = section == "1388" and pending_name and member == path
+    if not awaiting_write and not os.path.exists(os.path.join(out, member)):
         return None
     # Older indexes kept directory members under their logical paths. A dated
     # file within that directory has its own run, independent of the new file.
@@ -953,7 +961,7 @@ def legacy_recurrence_file(out, path, issue, at, runs, new_path):
         later = date and at and time.strptime(date, "%Y-%m-%d %H:%M") > time.strptime(at, "%Y-%m-%d %H:%M:%S")
     except (TypeError, ValueError):
         later = False
-    if later and (not pre_close or (path.startswith("1388/load-gaps-") and load_gaps_saved_start(out, member))):
+    if later and (not pre_close or (load_name.startswith("load-gaps-") and load_gaps_saved_start(out, member))):
         return None
     return member
 
