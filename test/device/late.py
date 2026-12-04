@@ -329,7 +329,7 @@ def late_load_start(rig, modes="wrap,one shot"):
             try:
                 section4.end(rig, kept, finish_slot=finish_slot)
             except BaseException as error:
-                out["restore_error"] = str(error) or type(error).__name__
+                out["restore_error"] = kept.get("cleanup_errors") or str(error) or type(error).__name__
                 raise
     rig.verdict("#1379", *judge.late_load_start(out), evidence="late/late-load-start.json")
     return 0
