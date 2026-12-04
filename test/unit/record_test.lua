@@ -1550,6 +1550,98 @@ test("the first genuine end preserves edits to a replacement already bound by it
   end
 end)
 
+local function stopped_recovered_arm(playable)
+  local c, S = take_in_the_gap()
+  local path, slot = "/tmp/original.wav", 2
+  local rate = playable and 48000 or 44100
+  c.audio.files[path] = {2, rate * 3, rate}
+  load_buffer(slot, path); slot_report(c, slot, 0); slot_report(c, slot, 3)
+  assert_true(S.lib.samples.set(slot, "tempo", 123))
+  c.clock.run_for(1)
+  local checks = c.calls_named("checkCommands")
+  c.polls.fire("commandCheck", checks[#checks].args[1] * 131072)
+  params:set("record_threshold", 2)
+  if playable then params:set("record_feedback", 50) end
+  c.lose_engine_call("analyzeBuffer"); engine.analyzeBuffer(0)
+  record_buffer(slot)
+  local b = S.buffers[slot]
+  local number = b.records_sent
+  local function receipt(code) c.polls.fire("recordState", record_state_value(number, code, slot)) end
+  c.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  assert_equal(c.engine_commands_area.answer % 512, 256)
+  c.polls.fire("commandCheck", c.engine_commands_area.answer)
+  receipt(0); record_buffer(slot)  -- K3 stops this armed owner
+  return c, S, b, number, receipt
+end
+
+test("a genuine kept receipt can settle a stopped arm after its local fallback (#1692)", function()
+  for _, playable in ipairs({false, true}) do
+    for _, late in ipairs({false, true}) do
+      for _, failed in ipairs({false, true}) do
+        local c, S, b, number, receipt = stopped_recovered_arm(playable)
+        if late then c.clock.run_for(S.lib.buffers.BUFFER_SETTLE.fallback_seconds + 0.05) end
+        if failed then c.polls.fire("takeWriteFailed", -(number * 8 + 1)) end
+        slot_report(c, 2, 0); slot_report(c, 2, 1); receipt(2)
+        assert_equal(b.take_number, number)
+        assert_equal(b.path, not failed and scratch_take_path(2) or nil)
+        assert_equal(b.take_unsaved, failed)
+        assert_equal(b.seconds, 1); assert_true(b.loaded and S.lib.samples.is_bound(2))
+        assert_equal(S.lib.record.state(2), nil)
+      end
+    end
+  end
+end)
+
+test("a late authoritative dub outcome keeps the right sample tempo after a stop estimate (#1692)", function()
+  for _, canceled in ipairs({false, true}) do
+    for _, late in ipairs({false, true}) do
+      local c = load_strata(); finish_startup(c)
+      local S, slot = local_value("S"), 2
+      local b = S.buffers[slot]
+      local function state(code) c.polls.fire("recordState", record_state_value(b.records_sent, code, slot)) end
+      if canceled then
+        record_buffer(slot); state(1); slot_report(c, slot, 1); state(2)
+        assert_true(S.lib.samples.set(slot, "tempo", 111))
+      end
+      local prior = b.take_number
+      params:set("record_sync", 2); params:set("record_feedback", 50); params:set("record_threshold", 2)
+      record_buffer(slot)
+      local tempo = S.lib.samples.SAMPLES.seconds_per_minute / S.lib.params_setup.beat_seconds_now()
+      assert_true(S.lib.record.recording_lost(slot))
+      state(0); record_buffer(slot)
+      if late then c.clock.run_for(S.lib.buffers.BUFFER_SETTLE.fallback_seconds + 0.05) end
+      if canceled then state(3); slot_report(c, slot, 1)
+      else slot_report(c, slot, 1); state(2) end
+      assert_equal(b.take_number, canceled and prior or b.records_sent)
+      assert_equal(b.path, scratch_take_path(slot)); assert_true(S.lib.samples.is_bound(slot))
+      assert_equal(S.lib.samples.tempo(slot), canceled and 111 or tempo)
+    end
+  end
+end)
+
+test("an actual cancellation or superseding command retires the estimated stop (#1692)", function()
+  for _, playable in ipairs({false, true}) do
+    for _, action in ipairs({"cancel", "clear", "load", "new"}) do
+      local c, S, b, number, receipt = stopped_recovered_arm(playable)
+      c.clock.run_for(S.lib.buffers.BUFFER_SETTLE.fallback_seconds + 0.05)
+      if action == "cancel" then receipt(3); slot_report(c, 2, 3)
+      elseif action == "clear" then clear_buffer(2); slot_report(c, 2, 0)
+      elseif action == "load" then load_buffer(2, "/tmp/new.wav"); slot_report(c, 2, 0); slot_report(c, 2, 2)
+      else record_buffer(2) end
+      local path, owner = b.path, S.lib.record.state(2)
+      receipt(2); receipt(1)
+      assert_equal(b.path, path, action)
+      assert_equal(S.lib.record.state(2), owner, action)
+      if action == "cancel" then
+        assert_equal(b.path, "/tmp/original.wav")
+        assert_equal(S.lib.samples.tempo(2), 123)
+      elseif action == "clear" then assert_true(not b.loaded)
+      elseif action == "load" then assert_equal(b.path, "/tmp/new.wav")
+      else assert_equal(owner.number, number + 1) end
+    end
+  end
+end)
+
 test("a kept take reclaims only its own scratch failure on either side of its terminal receipt (#1685)", function()
   for _, order in ipairs({"failure first", "ended first", "other request"}) do
     local c, S, b, number, receipt = lost_threshold_take()
