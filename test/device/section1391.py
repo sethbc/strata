@@ -712,7 +712,7 @@ def gate_evidence(rig, names, runs):
     return latest, by_commit, order
 
 
-def judgment(rig):
+def judgment(rig, report_dependencies=False):
     """Read the newest complete measurement, keeping an earlier verdict
     and its own proof when a later commit has pending trials."""
     core = ("count-proof", "gated", "unpaced")
@@ -751,6 +751,13 @@ def judgment(rig):
         selected = paths, *judge_saved(paths)
 
     paths, verdict, what = selected
+    if report_dependencies:
+        for name in diagnostic:
+            if name in paths:
+                rig.log("rejudge #1391: using " + paths[name])
+            else:
+                rig.log("rejudge #1391: no %s/%s.json for the selected measurement, so judged without it" %
+                        (SECTION, name))
     files = [paths[name] for name in core + diagnostic if name in paths]
     judged_from = [paths[name] for name in core + ("silent-voices",) if name in paths]
     rig.verdict("#1391", verdict, what, evidence=", ".join(files), judged_from=judged_from)

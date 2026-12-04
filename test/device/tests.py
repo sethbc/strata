@@ -7958,6 +7958,8 @@ class Honesty(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             r = rigmod.Rig("device.invalid", folder, results_path=os.path.join(folder, "R.md"))
             r.save_json("7", "seven-synths", {"tier": "standard", "cpu_limited": True})
+            # Both files belong to one measured device commit.
+            r.write_json_atomic("expected.json", {"commit": "aa1234"})
             r.save_json("1391", "count-proof", {})
             r.save_json("1391", "hook-cost", {"runs": []})
             rejudge.rejudge(r, only=["7.2", "#1391"])
@@ -8358,6 +8360,33 @@ class Counting(unittest.TestCase):
 
 
 class Gate1391(unittest.TestCase):
+    def test_replay_logs_only_diagnostics_missing_from_the_selected_commit(self):
+        from pathlib import Path
+        import rejudge
+        from rig import Rig
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            a = {"commit": "aaaa", "date": "2026-12-03 10:00"}
+            b = dict(a, commit="bbbb")
+            for name, data in [("count-proof", self.proof()), ("unpaced", self.unpaced()),
+                               ("gated", self.gated()), ("silent-voices", self.silent(differing=[2]))]:
+                r.save_json("1391", name, data, run=a)
+            path = Path(r.save_json("1391", "silent-voices", self.silent(), run=b))
+            path.unlink()
+            r.save_json("1391", "hook-cost", {"runs": []}, run=b)
+            rejudge.rejudge(r, only=["#1391"])
+            row = r.read_json("verdicts.json", {})["#1391"]
+            archive = next(Path(folder, "1391").glob("silent-voices-*.json"))
+            self.assertEqual(row["verdict"], judge.FAILED)
+            self.assertIn(archive.name, row["evidence"])
+            log = Path(r.log_path).read_text()
+            self.assertIn(archive.name, log)
+            self.assertNotIn("no 1391/silent-voices.json", log)
+            self.assertIn("no 1391/hook-cost.json", log)
+
+    """#1391's device check: the gate's counts, repairs and the engine's
+    voices against Lua's."""
+
 
     def test_each_side_s_voices_are_read_from_its_line(self):
         lua = section1391.parse_voices("x\nrig-voices-lua 0,0,1 1,2,0\n", "rig-voices-lua")

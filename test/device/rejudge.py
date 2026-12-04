@@ -150,7 +150,7 @@ def load_gaps_group(rig):
 
 def gate_group(rig):
     import section1391
-    section1391.judgment(rig)
+    section1391.judgment(rig, report_dependencies=True)
 
 
 # (items, the files any one of which the judge reads, the judge)
@@ -177,7 +177,6 @@ AUXILIARY = {
     # the times before the fix: every sclang console outside L10/ (landing10.times_before), rig.log's marks
     # and the recurrences
     "#1386": ("[!L]*/sclang-*.txt", "rig.log", "recurrences.json"),
-    "#1391": ("1391/raw-loss.json", "1391/lateness.json", "1391/silent-voices.json", "1391/hook-cost.json"),
 }
 
 
