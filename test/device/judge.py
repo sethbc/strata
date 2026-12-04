@@ -702,10 +702,12 @@ def soak(summary):
         problems.append("%d xruns of Strata's own (the recorder's measured cost is none: "
                         "xruns/recorder-cost*.json)" % xruns["strata"])
     growth = (summary.get("rss_growth_kb") or {}).get("matron_lua")
-    what = ("%.0f min: one pid each (%s), %d listens clean, xruns %d of Strata's own and %d charged to the recorder, "
+    xrun_text = ("xruns %d of Strata's own and %d charged to the recorder" % (xruns["strata"], xruns["rig"])
+                 if "strata" in xruns and "rig" in xruns else "xruns not measured")
+    what = ("%.0f min: one pid each (%s), %d listens clean, %s, "
             "matron's Lua heap grew %s KB; %s" % (
                 summary.get("minutes", 0), pids_text(summary),
-                len(summary.get("listens") or []), xruns.get("strata", 0), xruns.get("rig", 0),
+                len(summary.get("listens") or []), xrun_text,
                 "%.0f" % growth if growth is not None else "not read", faults_text(summary.get("faults"), console_gaps(summary))))
     if unread and not problems:
         return NOT_YET, "the pids of %s not read: whether a process restarted is not known. %s" % (

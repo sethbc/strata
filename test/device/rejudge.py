@@ -178,7 +178,6 @@ AUXILIARY = {
     # and the recurrences
     "#1386": ("[!L]*/sclang-*.txt", "rig.log", "recurrences.json"),
     "#1391": ("1391/raw-loss.json", "1391/lateness.json", "1391/silent-voices.json", "1391/hook-cost.json"),
-    "6.1": ("6/soak-samples.json",),
 }
 
 

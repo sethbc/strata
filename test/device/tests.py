@@ -2100,6 +2100,21 @@ class Judges(unittest.TestCase):
             self.assertEqual(row["verdict"], judge.FAILED)
             self.assertIn("7 xruns", row["what"])
 
+    def test_incomplete_soak_does_not_abort_selected_gate_or_claim_zero_xruns(self):
+        import rejudge
+        from pathlib import Path
+        from rig import Rig
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            r.save_json("6", "soak", {})
+            r.save_json("1391", "count-proof", {})
+            self.assertEqual(set(rejudge.rejudge(r, only=["6.1", "#1391"])), {"6.1", "#1391"})
+            row = r.read_json("verdicts.json", {})["6.1"]
+            self.assertEqual(row["verdict"], judge.NOT_YET)
+            self.assertNotIn("xruns 0 of Strata", row["what"])
+            self.assertIn("soak-samples.json", Path(r.log_path).read_text())
+            self.assertIn("xruns 0 of Strata", judge.soak({"xruns": {"strata": 0, "rig": 0}})[1])
+
     def test_an_older_soak_s_windows_ended_3_s_after_the_recording(self):
         self.assertEqual(sections.recording_edges({"recordings": [[10.0, 28.0]]}), [(10.0, 25.0)])
         self.assertEqual(sections.recording_edges({"recordings": [[10.0, 25.0]], "recordings_kind": "start-stop"}),
@@ -8343,8 +8358,6 @@ class Counting(unittest.TestCase):
 
 
 class Gate1391(unittest.TestCase):
-    """#1391's device check: the gate's counts, repairs and the engine's
-    voices against Lua's."""
 
     def test_each_side_s_voices_are_read_from_its_line(self):
         lua = section1391.parse_voices("x\nrig-voices-lua 0,0,1 1,2,0\n", "rig-voices-lua")
