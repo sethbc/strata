@@ -865,11 +865,13 @@
     // the checked load: bufferStateLoad names one before it while it is
     // checked, the newest after
     rejectLoad { arg index, load, reason, canceled = false;
-        var state = areaState[\record], number = state[\recordCounts][index];
+        var state = areaState[\record], take = state[\takes][index], change = slotChanges[index], queued;
         if (this.takeMayHaveEnded(index)) {
-            this.areaCall(\resolveTakeEnd, index, state[\takes][index], {
+            queued = take[\queued];
+            this.areaCall(\resolveTakeEnd, index, take, {
                 this.areaCall(\finishRejectedLoad, index, load, reason, canceled,
-                    (state[\recordCounts][index] == number) and: { bufferLoads[index] == load });
+                    (state[\takes][index] === take) and: { slotChanges[index] == change } and: { take[\queued] === queued }
+                    and: { bufferLoads[index] == load });
             });
         } { this.finishRejectedLoad(index, load, reason, canceled) };
     }
