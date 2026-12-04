@@ -46,6 +46,7 @@ import section7  # noqa: E402
 import section8  # noqa: E402
 import sections  # noqa: E402
 import startup  # noqa: E402
+from test_gate_interop import GateInterop  # noqa: E402
 from test_midi_alsa import Transport  # noqa: E402
 from test_technique4 import Evidence, Provenance, Recovery, WheelReceipts  # noqa: E402
 import trace1391  # noqa: E402
@@ -10048,6 +10049,7 @@ print("sent " .. sent .. ", waiting " .. gate.waiting())
         clock.monotonic.side_effect = clock.time.side_effect = lambda: now[0]
         clock.sleep.side_effect = lambda delay: now.__setitem__(0, now[0] + delay)
         rig = Mock()
+        rig.device.lua.side_effect = lambda code, **kwargs: re.search(r'print\("(rig-zeroed [0-9a-f]{32})"\)', code)[1]
         rig.device.lua_value.return_value = "0"
         wrong = [{"voice": 7, "field": "running", "lua": 1, "engine": 0}]
 
