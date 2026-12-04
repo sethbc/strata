@@ -78,7 +78,7 @@
             (watchdog - Main.elapsedTime).max(0).wait;
             id = UniqueID.next; ack = false;
             server.sendBundle(nil, run.(1), ['/sync', id]);
-            state[\resume_ack] = await.({ack},0.4);
+            state[\final_resume_ack] = await.({ack},0.4);
         };
         [trees, receipts, offReader, onReader].do(_.free);
         state[\done] = true;
