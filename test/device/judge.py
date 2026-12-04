@@ -2953,8 +2953,13 @@ def judge_live(live, label, problems, short, shimmer, capture, side):
     import sections
     import wavmeasure
     for mode, reading in [("normal", live), *live_return.controls_of(live).items()]:
+        if "clock_source" in reading and reading.get("stereo_clock") is not True:
+            short.append("%s: %s stereo clock incomplete" % (label, mode))
         if reading.get("read_error"):
             short.append("%s: %s take unread (%s)" % (label, mode, reading["read_error"]))
+    if "clock_source" in live and not live_return.bounds(live):
+        short.append(label + ": device clock or server state unconfirmed for the new sound and release")
+        return
     pair = live.get("clock_pair_s") or []
     closing = live.get("closing_pair_s") or []
     error = live.get("clock_error_s")
@@ -3034,7 +3039,8 @@ def judge_held_trial(trial, shimmer, problems, parts, short, capture, side):
         parts.append("%s: unfrozen level trend %+.0f dB per minute" % (label, slope))
         if abs(slope) <= HOLD_LEVEL_DB:
             problems.append(label + ": the hold measure is blind: the unfrozen tail did not fade")
-    for take, count in (("frozen", trial.get("clicks")), ("live", live.get("clicks"))):
+    live_clicks = live.get("clicks") if "clock_source" not in live or live_return.bounds(live) else None
+    for take, count in (("frozen", trial.get("clicks")), ("live", live_clicks)):
         if count is None:
             short.append("%s: %s take's clicks were not read" % (label, take))
         elif count:
