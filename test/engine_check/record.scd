@@ -386,25 +386,29 @@ test.("record: a prior rejected load cannot cancel a newer take with an equal nu
     });
 });
 
-test.("record: overdub and stop retain their order after an early or a late threshold crossing", {
+test.("record: overdub followed by stop, clear or a bad load retains the command order", {
     var slot = 4;
     [false, true].do({ arg late;
-        var before = nowReports.value, take, source, rows, first, next;
-        record.(slot, 0.6, 1, 0, 0, 0.1);
-        take = state[\takes][slot];
-        if (late) { 0.65.wait } { h.waitFor({ take[\sent] == true }) };
-        source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
-        h.waitFor({ take[\started] });
-        record.(slot, 0.2, 1, 1);
-        h.command(\stopRecord, slot);
-        h.waitFor({ state[\takes][slot].isNil }); h.awaitSync;
-        h.waitFor({ reportsFor.(slot, before).size >= 4 });
-        rows = reportsFor.(slot, before);
-        first = rows.select({ arg row; row[1] == take[\number] }).collect(_[2]);
-        next = rows.select({ arg row; row[1] == (take[\number] + 1) }).collect(_[2]);
-        check.(first == [0, 1, 3] and: { next == [3] } and: { engine.bufferFrames[slot] == 0 },
-            "record: overdub then stop, late crossing %, first %, next %, frames %".format(late, first, next, engine.bufferFrames[slot]));
-        source.free; reset.(slot);
+        [\stopRecord, \clearBuffer, \loadBuffer].do({ arg nextCommand;
+            var before = nowReports.value, take, source, rows, first, next;
+            record.(slot, 0.6, 1, 0, 0, 0.1);
+            take = state[\takes][slot];
+            if (late) { 0.65.wait } { h.waitFor({ take[\sent] == true }) };
+            source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
+            h.waitFor({ take[\started] });
+            record.(slot, 0.2, 1, 1);
+            if (nextCommand == \loadBuffer) { h.command(nextCommand, slot, h.tempDir +/+ "missing-ordered.wav", 0) } {
+                h.command(nextCommand, slot);
+            };
+            h.waitFor({ state[\takes][slot].isNil }); h.awaitSync;
+            h.waitFor({ reportsFor.(slot, before).size >= 4 });
+            rows = reportsFor.(slot, before);
+            first = rows.select({ arg row; row[1] == take[\number] }).collect(_[2]);
+            next = rows.select({ arg row; row[1] == (take[\number] + 1) }).collect(_[2]);
+            check.(first == [0, 1, 3] and: { next == [3] } and: { engine.bufferFrames[slot] == 0 },
+                "record: overdub then %, late crossing %, first %, next %, frames %".format(nextCommand, late, first, next, engine.bufferFrames[slot]));
+            source.free; reset.(slot);
+        });
     });
 });
 
@@ -1570,6 +1574,22 @@ test.("record: a synced replace take keeps its slot playing until bufferFadeWait
                     source !? { source.free };
                 };
             }.value;
+            [false, true].do({ arg late;
+                var take, source, sample;
+                h.commandTo(other, \clearBuffer, slot);
+                h.commandTo(other, \recordBuffer, slot, 0.6, 1, 0, 0, 0.1, 0, 0);
+                take = otherState[\takes][slot];
+                if (late) { 0.65.wait } { soon.({ take[\sent] == true }) };
+                source = Synth(\strataCheckLevelSource, [\out, other.inputBus, \level, 0.5], other.inputSynth, \addBefore);
+                soon.({ take[\started] });
+                h.commandTo(other, \recordBuffer, slot, 0.2, 1, 1, 0, 0, 0, 0);
+                h.commandTo(other, \loadBuffer, slot, longPath, 0);
+                soon.({ other.bufferFrames[slot] == longFrames });
+                sample = h.bufferSample(other.buffersL[slot], 1500);
+                check.(other.bufferFrames[slot] == longFrames and: { (sample - 0.3).abs < 0.001 },
+                    "record: long file after queued overdub, late crossing %, frames %, sample %".format(late, other.bufferFrames[slot], sample));
+                source.free;
+            });
             longRow.(16, "a replace take ending; a long good file, the take completing during the check", \ending,
                 ['length 0.05', 'ended 0', 'length 0.0', 'length 17.0'], longFrames,
                 {

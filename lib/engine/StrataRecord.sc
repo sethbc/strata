@@ -487,7 +487,7 @@
     // (\queued: its record number and its start), the take completes in
     // full, and endTake then starts it, judged on the take's frames.
     recordSlot { arg index, seconds, level, feedback = 0, source = 0, threshold = 0, loop = 0, delay = 0, sent, requestNumber;
-        var state, server = context.server, frames, number, ending, queued, now = thisThread.seconds, startAt;
+        var state, server = context.server, frames, number, ending, queued, throughLoad, now = thisThread.seconds, startAt;
         if (this.validBuffer(index).not) { ^this };
         // delay after the send, never more than delay after now (read first,
         // before the work below)
@@ -504,6 +504,8 @@
         if (frames < 1) { ^this };
         // long enough for its two 5 ms fades (\strataRecord's one-shot release)
         frames = frames.max((2 * this.recordFadeSeconds * server.sampleRate).ceil.asInteger).min(buffersL[index].numFrames);
+        throughLoad = bufferLoads[index];
+        this.supersedeSlotLoads(index, throughLoad);
         ending = state[\takes][index];
         if (((feedback > 0) or: { loop > 0 }) and: {
             (this.takeEnding(index) and: { bufferFrames[index] == 0 }) or: { this.takeMayHaveEnded(index) }
@@ -517,7 +519,7 @@
                     this.reportRecordState(index, number, 3);
                     this.bufferChanged(index);
                 } {
-                    this.areaCall(\beginRecording, index, number, frames, level, feedback, source, threshold, loop, delay, startAt);
+                    this.areaCall(\beginRecording, index, number, frames, level, feedback, source, threshold, loop, delay, startAt, throughLoad);
                     if (queued[\stopPending] == true) { this.areaCall(\stopRecordSlot, index) };
                 };
             });
@@ -526,7 +528,8 @@
                 this.areaCall(\resolveTakeEnd, index, ending, {
                     // A genuinely live node is replaced. A completed node
                     // starts its queue only after publishing the kept take.
-                    if ((recordSynths[index] === ending[\synth]) and: { ending[\queued] === queued }) {
+                    if ((recordSynths[index] === ending[\synth]) and: { ending[\queued] === queued }
+                        and: { queued[\loadPending] != true }) {
                         ending[\queued] = nil;
                         queued[\start].value(true);
                     };
@@ -534,17 +537,17 @@
             };
             ^this
         };
-        this.areaCall(\beginRecording, index, number, frames, level, feedback, source, threshold, loop, delay, startAt);
+        this.areaCall(\beginRecording, index, number, frames, level, feedback, source, threshold, loop, delay, startAt, throughLoad);
     }
 
     // The rest of recordSlot, at its command or, for a recording queued
     // behind an ending take (#966), once that take has ended (endTake):
     // what was recording is canceled, the kind is judged on what the slot
     // holds now, and the take is prepared at once or before its start
-    beginRecording { arg index, number, frames, level, feedback, source, threshold, loop, delay, startAt;
+    beginRecording { arg index, number, frames, level, feedback, source, threshold, loop, delay, startAt, throughLoad;
         var state = areaState[\record], server = context.server, change, take, playable, prepareAt, now = thisThread.seconds;
         this.stopRecording(index);
-        change = this.slotChanged(index);
+        change = this.slotChanged(index, throughLoad);
         // (a slot's rate describes its audio, so only a slot holding audio is
         // judged by it, #374: every step that empties a slot sets the
         // server's rate, but a load's last step takes the file's rate while
