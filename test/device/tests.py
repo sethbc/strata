@@ -8333,7 +8333,7 @@ class Section16(unittest.TestCase):
         def stray(code, wait, until):
             reply = sc(code, wait, until)
             if until.startswith("rig16-tree-"):
-                return reply.replace("1001 1 ", "1001 2 ") + " 1201 -1 strataSaw"
+                return reply.rstrip("\n").replace("1001 1 ", "1001 2 ") + " 1201 -1 strataSaw\n"
             return reply
         rig.sc = stray
         with rig.patches():
@@ -8442,7 +8442,7 @@ class Section16(unittest.TestCase):
         def sc(self, code, wait, until):
             if until.startswith("rig16-tree-"):
                 self.reads += 1
-                return until + "1001 /g_queryTree.reply 0 1001 1 1200 -1 strataReverbFDN"
+                return until + "1001 /g_queryTree.reply 0 1001 1 1200 -1 strataReverbFDN\n"
             if until.startswith("rig-stage-"):
                 self.reads += 1
                 if self.action and self.reads == 2 and self.action == self.wide:
@@ -9483,7 +9483,7 @@ class Section16(unittest.TestCase):
                 (1001, raw.replace("strataDelay", "strataReverbFDN"), "observed 2 live high-tier FDNs")):
             with self.subTest(root=root, reply=reply):
                 rig = Mock(host="unit-test")
-                rig.device.sc.side_effect = lambda code, wait, until: f"{until}{root} {reply}"
+                rig.device.sc.side_effect = lambda code, wait, until: f"{until}{root} {reply}\n"
                 row = reverb_twins.capture(rig, "d" * 32)
                 self.assertIn(reason, row["unread"])
                 self.assertEqual(row["live_tree"], {"root": root, "reply": reply})
@@ -9500,7 +9500,7 @@ class Section16(unittest.TestCase):
         rig.device.ssh.side_effect = [folder, norns.RigError("cleanup connection lost")]
         rig.device.send.side_effect = norns.RigError("score upload unavailable")
         raw = "/g_queryTree.reply 0 1001 1 1012 2 1018 -1 strataDelay 1071 -1 strataReverbFDN"
-        rig.device.sc.side_effect = lambda code, wait, until: until + "1001 " + raw
+        rig.device.sc.side_effect = lambda code, wait, until: until + "1001 " + raw + "\n"
         row = reverb_twins.capture(rig, "d" * 32)
         self.assertEqual(row["unread"], "score upload unavailable")
         self.assertEqual(row["live_tree"], {"root": 1001, "reply": raw})
@@ -13640,6 +13640,112 @@ class VoicePresetRoundTrip(unittest.TestCase):
         observations["audio"] = {phase: {"hz": hz, "db": -25, "seconds": 1.0}
                                  for phase, hz in (("before", 220), ("loaded", 440), ("undone", 220))}
         return observations
+
+    def test_measure_waits_for_both_startups_and_the_last_releasing_node(self):
+        from unittest.mock import Mock, patch
+        import section13
+        now, reload_at, stopped_at = 0, 0, None
+        preparations = []
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def restart():
+            nonlocal reload_at, stopped_at
+            reload_at, stopped_at = now, None
+
+        def stop(rig):
+            nonlocal stopped_at
+            # A stop before the delayed voice starts cannot release it.
+            if now >= reload_at + 0.5:
+                stopped_at = now
+
+        def tree(rig):
+            names = ["strataVoiceMix"] * 7
+            if now >= reload_at + 0.5 and (stopped_at is None or now < stopped_at + 10):
+                names.append("strataFM")
+            if stopped_at is not None and now < stopped_at + 10.2:
+                names.append("strataGrainRing")
+            return {"root": 10, "reply": "/g_queryTree.reply 0 10 %d " % len(names) +
+                    " ".join("%d -1 %s" % (20+i, name) for i, name in enumerate(names))}
+
+        def prepare(rig, command):
+            preparations.append(now - reload_at)
+            self.assertGreaterEqual(preparations[-1], 10.7, "startup V2 can still sound")
+            if "prepare(220" in command:
+                raise StopIteration("both normal preparations reached")
+
+        rig = Mock()
+        def observe(expr, **kwargs):
+            if expr == "STARTUP.clock==nil":
+                return "true" if now >= reload_at + 0.5 else "false"
+            if "waiting()" in expr:
+                return "0"
+            return "true"
+        rig.device.lua_value.side_effect = observe
+        rig.device.sc_value.return_value = "strataWave strataFM END"
+        rig.load_script.side_effect = restart
+        with patch.object(section13.time, "sleep", side_effect=advance), \
+                patch.object(section13.time, "monotonic", side_effect=lambda: now), \
+                patch.object(section13.late, "quiet_strata", side_effect=stop), \
+                patch.object(section16, "live_tree", side_effect=tree), \
+                patch.object(section16, "lua_action", side_effect=prepare), \
+                patch.object(section13, "read", return_value={}), patch.object(section13, "install"):
+            with self.assertRaisesRegex(StopIteration, "both normal preparations reached"):
+                section13.measure(rig, {"preset": "P123456", "slot": 1}, "trial")
+        self.assertEqual(len(preparations), 2)
+
+    def test_preset_isolation_refuses_incomplete_or_unsettled_observations(self):
+        from unittest.mock import Mock, patch
+        import section13
+        stages = " ".join("%d -1 strataVoiceMix" % i for i in range(21,28))
+        healthy = "/g_queryTree.reply 0 10 7 " + stages
+        for startup, queued, raw, error in (
+                ("false", "0", healthy, "startup did not finish"),
+                ("nil", "0", healthy, "unreadable Strata startup"),
+                ("true", "1", healthy, "did not drain"),
+                ("true", "0", healthy.replace("0 10 ", "0 12 "), "seven-stage"),
+                ("true", "0", healthy.replace("0 10 7", "0 10 8"), "seven-stage"),
+                ("true", "0", healthy.replace("0 10 7", "0 10 8") + " 39 -1 strataWave", "did not drain")):
+            with self.subTest(error=error, raw=raw):
+                rig, now = Mock(), [0]
+                rig.device.lua_value.side_effect = lambda expr, **kw: startup if "STARTUP" in expr else queued
+                rig.device.sc_value.return_value = "strataWave strataFM END"
+                with patch.object(section13.time, "monotonic", side_effect=lambda: now[0]), \
+                        patch.object(section13.time, "sleep", side_effect=lambda s: now.__setitem__(0, now[0] + s)), \
+                        patch.object(section13.late, "quiet_strata"), \
+                        patch.object(section16, "live_tree", return_value={"root": 10, "reply": raw}), \
+                        patch.object(section16, "lua_action") as action:
+                    with self.assertRaisesRegex(norns.RigError, error):
+                        section13.measure(rig, {"slot": 1, "preset": "P123456"}, "trial")
+                    action.assert_not_called()
+                self.assertLess(now[0], 26)
+
+    def test_truncated_voice_registry_cannot_hide_a_releasing_saw(self):
+        from unittest.mock import Mock, patch
+        import section13
+        rig = Mock()
+        rig.device.lua_value.side_effect = lambda expr, **kw: "true" if "STARTUP" in expr else "0"
+        # The socket ended after a complete name, before strataSaw and the final marker.
+        rig.device.sc_value.return_value = "strataResonator strataFM strataFolder strataWave"
+        tree = {"root": 10, "reply": "/g_queryTree.reply 0 10 8 " +
+                " ".join("%d -1 strataVoiceMix" % i for i in range(21,28)) + " 42 -1 strataSaw"}
+        with patch.object(section13.late, "quiet_strata"), patch.object(section16, "live_tree", return_value=tree):
+            with self.assertRaisesRegex(norns.RigError, "voice definitions"):
+                section13.quiet_for_preset(rig)
+
+    def test_partial_last_node_name_is_not_a_quiet_engine_tree(self):
+        from unittest.mock import Mock, patch
+        import section13
+        rig = Mock()
+        rig.device.lua_value.side_effect = lambda expr, **kw: "true" if "STARTUP" in expr else "0"
+        rig.device.sc_value.return_value = "strataWave strataSaw END"
+        prefix = "10 /g_queryTree.reply 0 10 8 " + " ".join("%d -1 strataVoiceMix" % i for i in range(21,28))
+        rig.device.sc.side_effect = lambda code, wait, until: until + prefix + " 42 -1 strataSa"
+        with patch.object(section13.late, "quiet_strata"):
+            with self.assertRaisesRegex(norns.RigError, "seven-stage"):
+                section13.quiet_for_preset(rig)
 
     def test_complete_requires_normal_controls_restart_audio_and_real_undo(self):
         import section13
