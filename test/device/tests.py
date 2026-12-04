@@ -10374,6 +10374,33 @@ run(%r); run(%r); assert(rig.gate_switch_run==nil and cancelled==1)
                         verdict, why = judge.gate_1391(self.proof(), paced, opened)
                         self.assertEqual(verdict, judge.NOT_YET, why)
 
+    def test_unpaced_switches_must_reach_a_requested_new_source_on_every_running_voice(self):
+        for label in judge.GATE_SWITCH_EVENTS:
+            for coverage, want in (("none", judge.NOT_YET), ("six", judge.NOT_YET), ("unrequested", judge.NOT_YET),
+                                   ("extra change", judge.NOT_YET), ("repeated sequence", judge.NOT_YET),
+                                   ("partial delivery", judge.PASSED)):
+                with self.subTest(label=label, coverage=coverage):
+                    opened = self.unpaced(lost=0, repairs=0)
+                    # A separate measured set-load loss already exercises the global repair control.
+                    opened["events"][0].update(self.event("set load (cuts)", lost=3, repairs=1))
+                    event = next(e for e in opened["events"] if e["event"] == label)
+                    if coverage == "partial delivery":
+                        event.update(self.event(label, lost=1, repairs=1))
+                    for voice, rows in event["result"]["source_history"].items():
+                        # The opening synth, one applied buffer change, and the return.
+                        rows[:] = [rows[0], rows[1], rows[-1]]
+                        if coverage == "none" or (voice == 7 and coverage == "six"):
+                            rows[:] = rows[:1]
+                        elif voice == 7 and coverage == "unrequested":
+                            rows[1][0] = 8
+                        elif voice == 7 and coverage == "extra change":
+                            rows.insert(2, [8, .2, 2, 2, 1, 0])
+                        elif voice == 7 and coverage == "repeated sequence":
+                            rows.extend([rows[1], rows[-1]] * 3)
+                    verdict, why = judge.gate_1391(self.proof(), self.gated(), opened)
+                    self.assertEqual(verdict, want, why)
+                    self.assertIn("%d commands lost" % (4 if coverage == "partial delivery" else 3), why)
+
     def test_unpaced_switch_recovery_needs_the_running_voices_at_the_deadline(self):
         for label in judge.GATE_SWITCH_EVENTS:
             opened = self.unpaced()

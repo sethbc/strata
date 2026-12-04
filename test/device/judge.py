@@ -4033,6 +4033,12 @@ def gate_workload(event, applied=True):
         sources = [row[0] for i, row in enumerate(history) if not i or row[0] != history[i-1][0]]
         if applied and sources != expected:
             return False
+        if not applied:
+            # Each observed source consumes its place in the dispatch order. Loss can skip places,
+            # but a voice seen only on its initial synth has shown no applied switch.
+            remaining = iter(expected)
+            if not any(sources) or not all(source in remaining for source in sources):
+                return False
     return True
 
 
