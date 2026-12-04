@@ -26,6 +26,7 @@ given). Commands:
 
 See docs/notes/test-harness/device-rig.md.
 """
+from collections import Counter
 import argparse
 import base64
 import json
@@ -742,6 +743,30 @@ class Rig:
             raise
         return [listener.path for listener in self.listeners]
 
+    def read_console_log(self, path):
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().splitlines()
+        faults = [(os.path.basename(path), kind, line + (" " + judge.PROBE_SAW_1386 if self.saw_1386 and
+                                                         "/s_new Group" in line else ""))
+                  for kind, line in consoles.scan(lines)]
+        return lines, faults
+
+    def unfiled_console_recurrences(self, relative, lines):
+        """Occurrences in this log version still missing after quiet() was interrupted."""
+        matches = consoles.recurrences(lines)
+        if not matches:
+            return
+        version = self.read_json("evidence-ids.json", {}).get(relative)
+        reference = {"path": relative, "id": version}
+        filed = Counter((issue, entry.get("what")) for issue, entries in self.read_json("recurrences.json", {}).items()
+                        for entry in entries if version and reference in entry.get("files", []))
+        for issue, line in matches:
+            key = (issue, line[:200])
+            if filed[key]:
+                filed[key] -= 1
+            else:
+                yield key
+
     def quiet(self, observation=None):
         end = time.time()
         window = {"start": getattr(self, "console_start", None), "end": end,
@@ -756,15 +781,12 @@ class Rig:
             name = "matron" if listener.port == norns.LUA_PORT else "sclang"
             window["logs"][name] = os.path.relpath(path, self.out)
             try:
-                with open(path, encoding="utf-8", errors="replace") as handle:
-                    lines = handle.read().splitlines()
+                lines, faults = self.read_console_log(path)
             except OSError as error:
                 window[name] = "unreadable log: %s" % error
                 continue
             window[name] = consoles.window_coverage(lines, window["start"], end, self.host, listener.port)
-            found += [(os.path.basename(path), kind, line + (" " + judge.PROBE_SAW_1386 if self.saw_1386 and
-                                                              "/s_new Group" in line else ""))
-                      for kind, line in consoles.scan(lines)]
+            found.extend(faults)
             for issue, line in consoles.recurrences(lines):
                 self.recurrence(issue, line[:200], os.path.relpath(path, self.out))
         if observation is not None:
