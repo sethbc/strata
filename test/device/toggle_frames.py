@@ -155,19 +155,31 @@ CAPTURE_ERRORS = (OSError, ValueError, subprocess.TimeoutExpired, norns.RigError
 
 def retire(rig, folder, launched, clock):
     """Only remove the directory after a launched observer confirms its exit."""
-    try:
-        if launched:
-            raw = rig.device.ssh("cd %s && touch stop && for i in $(seq 1 50); do test -f done && break; "
-                                 "sleep .05; done; test -f done && { tail -n 1 stream 2>/dev/null || echo null; }" % folder)
-            try:
-                clock["record"] = json.loads(raw)
-            except ValueError:
-                clock["error"] = "unread device timing receipt"
-        rig.device.ssh("cd %s && rm -f -- stop stream done log probe.py && cd .. && rmdir %s" %
-                       (folder, folder.rsplit("/", 1)[1]))
-        clock.pop("recovery_folder", None)
-    except CAPTURE_ERRORS as error:
-        clock["cleanup_error"] = str(error)
+    if launched:
+        raw = rig.device.ssh("cd %s && touch stop && for i in $(seq 1 50); do test -f done && break; "
+                             "sleep .05; done; test -f done && { tail -n 1 stream 2>/dev/null || echo null; }" % folder)
+        try:
+            clock["record"] = json.loads(raw)
+        except ValueError:
+            clock["error"] = "unread device timing receipt"
+    rig.device.ssh("cd %s && rm -f -- stop stream done log probe.py && cd .. && rmdir %s" %
+                   (folder, folder.rsplit("/", 1)[1]))
+    clock.pop("recovery_folder", None)
+
+
+def observer_exit(clock, field, action):
+    """Record a cleanup failure. ExitStack supplies the exception already in flight."""
+    def finish(exc_type, exc, traceback):
+        try:
+            action()
+        except BaseException as error:
+            name = type(error).__name__
+            clock[field] = f"{name}: {error}" if str(error) else name
+            if field == "fdn_after_error":
+                clock["error"] = clock[field]
+            if exc_type is None and not isinstance(error, CAPTURE_ERRORS):
+                raise
+    return finish
 
 
 @contextmanager
@@ -191,7 +203,7 @@ def observe(rig, capture):
             capture["server_nodes"] = [voice, fdn]
             clock["recovery_folder"] = folder
             rig.device.ssh("mkdir " + folder)
-            cleanup.callback(lambda: retire(rig, folder, launched, clock))
+            cleanup.push(observer_exit(clock, "cleanup_error", lambda: retire(rig, folder, launched, clock)))
             rig.device.send(str(Path(__file__).with_name("toggle_frame_probe.py")), folder + "/probe.py")
             launched = True  # A lost SSH acknowledgement can still leave the process running.
             rig.device.ssh("(cd %s && timeout 55 python3 -u probe.py %s %d %d %d >stream 2>log; echo $? >done) "
@@ -203,11 +215,11 @@ def observe(rig, capture):
             port = ready
         except CAPTURE_ERRORS as error:
             clock["error"] = str(error)
-        try:
-            yield port
-        finally:
-            if port:
-                try:
-                    capture["fdn_after"] = int(rig.device.sc_value(r"Crone.engine.synths[\reverb].nodeID"))
-                except CAPTURE_ERRORS as error:
-                    clock["error"] = str(error)
+        if port:
+            capture.pop("fdn_after", None)
+
+            def read_fdn():
+                capture["fdn_after"] = int(rig.device.sc_value(r"Crone.engine.synths[\reverb].nodeID"))
+
+            cleanup.push(observer_exit(clock, "fdn_after_error", read_fdn))
+        yield port
