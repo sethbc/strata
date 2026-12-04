@@ -190,6 +190,37 @@ class GateInterop(unittest.TestCase):
             self.assertNotIn("probe_ids", row)
             self.assertRegex(row["evidence"], r"1391/count-proof-\d{8}-\d{6}")
 
+    def test_pre_id_gate_date_is_the_latest_date_in_its_group(self):
+        self.complete(self.old)
+        ledger = self.rig.read_json("runs.json", {})
+        for index, path in enumerate(sorted(ledger)):
+            ledger[path] = dict(self.old, date="2026-12-02 10:0%d" % index)
+        self.rig.write_json_atomic("runs.json", ledger)
+        self.rig.engine_broken = self.probe
+        self.rig.verdict("#1391", judge.PASSED, "historical gate reading", ", ".join(ledger))
+        self.rig.engine_broken = None
+        self.save("count-proof", self.trials.proof(), self.new)
+        for row in self.results():
+            self.assertEqual((row["commit"], row["verdict"]), (self.old["commit"], judge.FAILED))
+            self.assertEqual(row.get("engine_broken"), list(self.probe))
+
+    def test_pre_id_group_date_can_identify_its_only_later_member(self):
+        self.complete(self.old)
+        later = dict(self.old, date="2026-12-02 10:01")
+        self.save("count-proof", self.trials.proof(), later)
+        ledger = self.rig.read_json("runs.json", {})
+        for run in ledger.values():
+            del run["file_id"]
+        self.rig.write_json_atomic("runs.json", ledger)
+        self.rig.engine_broken = self.probe
+        self.rig.verdict("#1391", judge.PASSED, "historical gate reading",
+                         "1391/count-proof.json, 1391/gated.json, 1391/unpaced.json")
+        self.rig.engine_broken = None
+        self.save("count-proof", self.trials.proof(), self.new)
+        for row in self.results():
+            self.assertEqual((row["commit"], row["verdict"]), (self.old["commit"], judge.FAILED))
+            self.assertEqual(row.get("engine_broken"), list(self.probe))
+
     def test_pre_id_graph_with_two_matching_archives_stays_unresolved(self):
         self.historical_graph(legacy=True)
         self.save("count-proof", self.trials.proof(), self.old)
