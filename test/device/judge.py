@@ -4062,14 +4062,14 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
             return NOT_YET, "the confirmation needs one recorded device commit: %s. %s" % (
                 ", ".join("%s %s" % (name, value or "unrecorded") for name, value in evidence_commits.items()),
                 "; ".join(told))
-    events = {e["event"]: e for e in (gated or {}).get("events", [])}
-    missing = [name for name in GATE_EVENTS if name not in events]
+    events = [e for e in (gated or {}).get("events", []) if e["event"] in GATE_EVENTS]
+    present = {e["event"] for e in events}
+    missing = [name for name in GATE_EVENTS if name not in present]
     problems, pending = [], []
     if missing:
         pending.append("not run with the gate on: " + ", ".join(missing))
-    present = [name for name in GATE_EVENTS if name in events]
-    for name in present:
-        event = events[name]
+    for event in events:
+        name = event["event"]
         if not gate_workload(event):
             pending.append("%s: named workload unconfirmed" % name)
         if counts_lost(event) is None or not event.get("lua_sent"):
@@ -4085,12 +4085,13 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
             pending.append("%s: voices unread" % name)
         if wrong:
             problems.append("%s: the engine's voices differ from Lua's: %s" % (name, wrong))
-    texts = ["with the gate on: " + "; ".join(gate_event_text(events[name]) for name in present)]
-    sent = sum(events[name].get("lua_sent") or 0 for name in present)
+    texts = ["with the gate on: " + "; ".join(gate_event_text(event) for event in events)]
+    sent = sum(event.get("lua_sent") or 0 for event in events)
     if not problems and not pending:
-        texts.append("one trial of each event: %d commands with none lost rule out a loss at more than %.2f %% of "
+        trials = "one trial of each event" if len(events) == len(present) else "%d trials" % len(events)
+        texts.append("%s: %d commands with none lost rule out a loss at more than %.2f %% of "
                      "commands at %.0f %% (commands lost one by one; a loss bunched in one moment is not ruled out "
-                     "by one trial)" % (sent, ruled_out_rate(sent) * 100, RULE_OUT_CONFIDENCE * 100))
+                     "by these observations)" % (trials, sent, ruled_out_rate(sent) * 100, RULE_OUT_CONFIDENCE * 100))
     events_open = (unpaced or {}).get("events")
     if not events_open:
         pending.append("the unpaced run (the repairs) not made")
