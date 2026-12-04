@@ -46,6 +46,7 @@ import section7  # noqa: E402
 import section8  # noqa: E402
 import sections  # noqa: E402
 import startup  # noqa: E402
+from test_variation_partial import VariationPartial  # noqa: E402
 from test_reverb_raw import ReverbRaw  # noqa: E402
 from test_toggle_frames import ToggleFrames  # noqa: E402
 from test_gate_interop import GateInterop  # noqa: E402
@@ -7182,10 +7183,13 @@ class Section4(unittest.TestCase):
         self.assertEqual(judge.variation({k: v for k, v in calibrated.items() if k != "quantize"})[0], "NOT YET")
 
     def test_4_3_collector_keeps_the_grains_each_take_supplies(self):
+        from contextlib import nullcontext
         from unittest.mock import Mock, patch
-        with patch.object(section4, "take", return_value=(8000, [[]], {})), patch.object(
+        with patch.object(section4, "measured_take", side_effect=lambda *args: nullcontext((8000, [[]], {}))), patch.object(
                 section4, "grain_pitches", side_effect=[[261.63, 277.18], [], [261.63]]):
-            by_take, pitches = section4.quantize_takes(Mock(), "on")
+            out = {"quantize": {}, "grain_hz": {}}
+            section4.quantize_takes(Mock(), "on", out)
+            by_take, pitches = out["quantize"]["on"]["by_take"], out["grain_hz"]["on"]
         self.assertEqual(by_take, [{"grains": 2, "in_key": 1}, {"grains": 0, "in_key": 0}, {"grains": 1, "in_key": 1}])
         self.assertEqual(pitches, [261.6, 277.2, 261.6])
 
