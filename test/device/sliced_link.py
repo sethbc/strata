@@ -1,5 +1,6 @@
 """Section 12.2: the actual sliced Strata output and the separate, recorded LinkHut metronome."""
 
+from collections import Counter
 import math
 import time
 from pathlib import Path
@@ -61,7 +62,10 @@ def peer_coverage(monitor, bpm, interval):
 
 def combine_arms(results):
     """A measured failure survives an absent companion. Each repitched slice must sound lower."""
-    by_arm = {(r["mode"], r["bpm"]): r for r in results}
+    by_arm = {}
+    for row in results:
+        if row["channels"]:
+            by_arm.setdefault((row["mode"], row["bpm"]), []).append(row["channels"])
     problems = [
         f"{r['mode']} {r['bpm']}: {r.get('detail', 'audio fault')}"
         for r in results
@@ -77,10 +81,11 @@ def combine_arms(results):
             for r in results
         )
     )
-    stretch = by_arm.get(("stretch", 90), {}).get("channels", [])
-    repitch = by_arm.get(("repitch", 90), {}).get("channels", [])
+    stretch = by_arm.get(("stretch", 90), [])
+    repitch = by_arm.get(("repitch", 90), [])
+    paired_channels = zip(stretch[0], repitch[0]) if len(stretch) == len(repitch) == 1 else ()
     ratios = []
-    for channel, (left, right) in enumerate(zip(stretch, repitch), 1):
+    for channel, (left, right) in enumerate(paired_channels, 1):
         if len(left["steps"]) != 180 or len(right["steps"]) != 180:
             continue
         failures = []
@@ -160,7 +165,7 @@ def qualified_run(data):
             and data["fixture_restoration"]["capture_id"] == data["capture"]
             and all(data["fixture_restoration"][key] is True for key in ("verified", "instrument", "files"))
         )
-    except (KeyError, TypeError, ValueError):
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
         return False
 
 
@@ -444,9 +449,32 @@ def measure_arm(folder, take, source=None, loaded=None):
         result["verdict"] = "FAILED" if "FAILED" in states else "NOT YET" if "NOT YET" in states else "PASSED"
         faults = [problem for r in result["channels"] for problem in (*r["problems"], *r["pending"])]
         result["detail"] = "; ".join(faults[:5]) if faults else "both recorded channels qualified"
-    except (ValueError, KeyError, IndexError, TypeError, OSError) as error:
+    except (AttributeError, ValueError, KeyError, IndexError, TypeError, OSError, OverflowError) as error:
         result["detail"] = str(error)
     return result
+
+
+def measure_takes(folder, takes, source, loaded):
+    if not isinstance(takes, list):
+        raise ValueError("missing list of sliced takes")
+    ids = [t.get("id") if isinstance(t, dict) else None for t in takes]
+    counts = Counter(ident for ident in ids if isinstance(ident, str))
+    arms = []
+    for take, ident in zip(takes, ids):
+        arm = (take.get("mode"), take.get("bpm")) if isinstance(take, dict) else (None, None)
+        if arm not in ARMS:
+            arm = (None, None)
+        if not isinstance(ident, str) or not re.fullmatch(r"[0-9a-f]{32}", ident):
+            reason = "missing or invalid take identity"
+        elif counts[ident] > 1:
+            reason = "duplicate take identity"
+        elif arm == (None, None):
+            reason = "unknown sliced arm"
+        else:
+            arms.append(measure_arm(folder, take, source, loaded))
+            continue
+        arms.append(dict(mode=arm[0], bpm=arm[1], verdict="NOT YET", detail=reason, channels=[]))
+    return arms
 
 
 def evaluate(folder, data, provenance):
@@ -464,10 +492,7 @@ def evaluate(folder, data, provenance):
         if source["name"] != "source.wav" or source["sha256"] != SOURCE_SHA256:
             raise ValueError("unrecognized sliced source")
         verified_path(folder, source)
-        takes = data["takes"]
-        if len({t["id"] for t in takes}) != len(takes):
-            raise ValueError("duplicate take identity")
-        arms = [measure_arm(folder, t, source, data.get("source_load")) for t in takes]
+        arms = measure_takes(folder, data["takes"], source, data.get("source_load"))
         verdict, what = combine_arms(arms)
         if verdict == "NOT YET":
             what += ". " + "; ".join(
@@ -487,15 +512,29 @@ def judgment(rig, live_path=None):
     records = []
     for path in sorted(root.glob("12/sliced-link/*/final.json")):
         relative = path.relative_to(root).as_posix()
-        data = rig.read_json(relative, {})
-        verdict, what, arms = evaluate(path.parent, data, runs.get(relative))
+        try:
+            data = rig.read_json(relative, {})
+            if not isinstance(data, dict):
+                raise ValueError("expected a capture object")
+        except (OSError, ValueError, RecursionError) as exc:
+            data = {}
+            verdict, what, arms = "NOT YET", f"unreadable sliced capture: {exc}", []
+        else:
+            verdict, what, arms = evaluate(path.parent, data, runs.get(relative))
+        origin = runs.get(relative)
+        header = data if (
+            isinstance(origin, dict)
+            and data.get("capture") == path.parent.name
+            and all(isinstance(data.get(k), str) and data[k] == origin.get(k)
+                    for k in ("capture", "commit", "date", "hardware", "model"))
+        ) else {}
         receipt = dict(
             path=relative,
-            capture=data.get("capture"),
-            board=board(data.get("model")),
-            date=data.get("date") or "",
-            commit=data.get("commit"),
-            hardware=data.get("hardware"),
+            capture=header.get("capture"),
+            board=board(header.get("model")),
+            date=header.get("date", ""),
+            commit=header.get("commit"),
+            hardware=header.get("hardware"),
             verdict=verdict,
             what=what,
         )
@@ -518,7 +557,7 @@ def judgment(rig, live_path=None):
             "Pi 4 shield capture required for 4.0; " + last["what"],
             last["path"],
             judged_from=[last["path"]],
-            capture_ids=[last["capture"]],
+            capture_ids=[last["capture"]] if last["capture"] else [],
         )
         return
     measured = [r for r in pi4 if r["verdict"] != "NOT YET"]
