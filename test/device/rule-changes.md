@@ -227,3 +227,4 @@ rows of 2026-12-02 below make those verdicts NOT YET until each is calibrated ag
 | 2026-12-04 | `GATE_SETTLED_READS` | none | 3 | #1594, require each scheduled settled reading | A missing reply in one of the three samples leaves the comparison pending. |
 | 2026-12-04 | #1594 | Nonempty voice prefixes could qualify | Require all raw voice pairs, fields and observations; retain established discrepancies | Round 6 device rig review | Offline regression and matched controls |
 | 2026-12-04 | #1596 | Balanced background counts could qualify missing workloads | Require actual load acceptance and first scene, switch receipts and per-voice source history | Round 6 device rig review | Offline regression and matched controls |
+| 2026-12-04 | #1595 | Two reads after three seconds intersected their differences | Time each read independently against the drain interval | Round 6 device rig review | Offline regression and matched controls |

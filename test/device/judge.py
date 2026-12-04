@@ -3888,9 +3888,9 @@ def gate_voice_readings(reads, count):
     return complete, wrong
 
 
-def gate_voice_evidence(event, reads="reads", summary="mismatches", count=GATE_SETTLED_READS):
+def gate_voice_evidence(event):
     # Historical mismatch summaries can have been computed from a single surviving read.
-    return gate_voice_readings(event.get(reads), count)
+    return gate_voice_readings(event.get("reads"), GATE_SETTLED_READS)
 
 
 def gate_voices_read(mismatches):
@@ -3926,6 +3926,45 @@ def gate_workload(event, applied=True):
         if sources != expected:
             return False
     return True
+
+
+def gate_deadline(event):
+    """Compare each acquisition separately against three seconds from the observed drain."""
+    def interval(value):
+        return (isinstance(value, (list, tuple)) and len(value) == 2
+                and all(type(x) in (float, int) and math.isfinite(x) for x in value) and value[0] <= value[1])
+
+    drain, samples, times = (event.get(key) for key in ("drain_observed", "reads_3s", "read_times_3s"))
+    if (not interval(drain) or not isinstance(samples, list) or not isinstance(times, list)
+            or len(samples) != len(times) or not times):
+        return NOT_YET, "repair timing unread"
+    early, after, later_match = False, False, False
+    qualified = len(samples) == 3
+    wrong = set()
+    previous = drain[1]
+    for sample, bounds in zip(samples, times):
+        if not interval(bounds) or bounds[0] < previous:
+            return NOT_YET, "repair observation times incomplete or out of order"
+        previous = bounds[1]
+        complete, differences = gate_voice_readings([sample], 1)
+        match = complete and not differences
+        qualified = qualified and complete
+        if bounds[1] <= drain[0] + 3:
+            early = match
+        elif bounds[0] >= drain[1] + 3:
+            after = after or match
+            if differences:
+                wrong.update(m["voice"] for m in differences)
+            if wrong and match:
+                later_match = True
+        elif differences:
+            qualified = False  # the differing acquisition could have landed after the deadline
+    if wrong:
+        return FAILED, "%s differed after 3 s%s" % (
+            ", ".join("voice %d" % v for v in sorted(wrong)), " and later matched" if later_match else "")
+    if qualified and early and after:
+        return PASSED, "matched before and after 3 s"
+    return NOT_YET, "recovery by 3 s not established by complete readings on both sides"
 
 
 def gate_event_text(event):
@@ -4053,20 +4092,33 @@ def gate_1391(proof, gated, unpaced, raw=None, lateness=None, silent=None, hooks
     if not events_open:
         pending.append("the unpaced run (the repairs) not made")
     else:
-        unread = [e["event"] for e in events_open if counts_lost(e) is None or not e.get("lua_sent")
-                  or e.get("repairs") is None or not gate_workload(e, applied=False)
-                  or not gate_voice_evidence(e, "reads_3s", "mismatches_3s", 2)[0]]
-        if unread:
-            pending.append("unpaced: counts, repairs or voices unread for %s" % ", ".join(unread))
-        else:
-            unpaced_lost = sum(counts_lost(e) for e in events_open)
-            unpaced_repairs = sum(e["repairs"] for e in events_open)
-            unpaced_wrong = [m for e in events_open for m in gate_voice_evidence(e, "reads_3s", "mismatches_3s", 2)[1]]
-            texts.append("unpaced: %d commands lost, %d repairs, %d voices differing 3 s after%s" % (
-                unpaced_lost, unpaced_repairs, len(unpaced_wrong), " %s" % unpaced_wrong if unpaced_wrong else ""))
-            if unpaced_lost <= 0:
+        required = ("set load (cuts)", "fast source switches", "all seven at once")
+        missing = set(required) - {e["event"] for e in events_open}
+        if missing:
+            pending.append("unpaced workloads missing: " + ", ".join(sorted(missing)))
+        totals = []
+        for event in events_open:
+            name = event["event"]
+            if name not in required or not gate_workload(event, applied=False):
+                pending.append("unpaced workload unconfirmed: %s" % name)
+                continue
+            timed, detail = gate_deadline(event)
+            texts.append("unpaced %s: %s" % (name, detail))
+            if timed == FAILED:
+                problems.append(detail)
+            elif timed == NOT_YET:
+                pending.append(detail)
+            lost, repaired = counts_lost(event), event.get("repairs")
+            if lost is None or not event.get("lua_sent") or repaired is None:
+                pending.append("unpaced: counts or repairs unread for %s" % name)
+            else:
+                totals.append((lost, repaired))
+        if totals:
+            lost, repaired = map(sum, zip(*totals))
+            texts.append("unpaced: %d commands lost, %d repairs" % (lost, repaired))
+            if lost <= 0:
                 pending.append("the unpaced run lost nothing, so no repair was shown")
-            elif not unpaced_repairs or unpaced_wrong:
+            elif not repaired and len(totals) == len(events_open) and not missing:
                 problems.append("the checks did not repair the unpaced run's loss in 3 s")
     if silent and silent.get("trials"):
         window = silent.get("window")

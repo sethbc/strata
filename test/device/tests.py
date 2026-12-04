@@ -9182,9 +9182,56 @@ print("sent " .. sent .. ", waiting " .. gate.waiting())
         return {"settings": {"window": 100, "refill": 40, "checks": True}, "events": events}
 
     def unpaced(self, lost=300, repairs=4, mismatches_3s=()):
-        return {"settings": {"window": 100000, "refill": 100000, "checks": True},
-                "events": [dict(self.event("set load (cuts)", lost=lost, repairs=repairs),
-                                mismatches_3s=list(mismatches_3s), reads_3s=self.raw_voices(mismatches_3s, 2))]}
+        rows = []
+        for label in ("set load (cuts)", "fast source switches", "all seven at once"):
+            rows.append(dict(self.event(label, lost=lost, repairs=repairs), reads_3s=self.raw_voices(mismatches_3s, 3),
+                             drain_observed=[1, 1.01], read_times_3s=[[3.50, 3.51], [4.02, 4.03], [4.52, 4.53]]))
+        return {"settings": {"window": 100000, "refill": 100000, "checks": True}, "events": rows}
+
+    def test_repair_deadline_exposes_late_recovery_and_requires_an_early_confirmation(self):
+        wrong = {"voice": 7, "field": "running", "lua": 1, "engine": 0}
+        opened = self.unpaced()
+        event = opened["events"][0]
+        event["reads_3s"][1] = self.raw_voices([wrong], 1)[0]
+        verdict, why = judge.gate_1391(self.proof(), self.gated(), opened)
+        self.assertEqual(verdict, judge.FAILED, why)
+        self.assertIn("voice 7", why)
+        self.assertIn("later matched", why)
+        event["read_times_3s"][1] = [4.001, 4.03]
+        self.assertEqual(judge.gate_1391(self.proof(), self.gated(), opened)[0], judge.NOT_YET)
+        event["reads_3s"][1] = ([], [])
+        self.assertEqual(judge.gate_1391(self.proof(), self.gated(), opened)[0], judge.NOT_YET)
+        event["reads_3s"] = self.raw_voices([], 3)
+        for bounds in ([[4.005, 4.012], [4.02, 4.03], [4.52, 4.53]], [], [[3.5,3.51],[3.4,3.41],[4.52,4.53]]):
+            event["read_times_3s"] = bounds
+            self.assertEqual(judge.gate_1391(self.proof(), self.gated(), opened)[0], judge.NOT_YET)
+        opened = self.unpaced()
+        opened["events"].pop()
+        self.assertEqual(judge.gate_1391(self.proof(), self.gated(), opened)[0], judge.NOT_YET)
+
+    def test_first_empty_poll_cannot_date_a_queue_that_drained_during_the_action(self):
+        from unittest.mock import Mock, patch
+        import section17
+        now = [0.0]
+        clock = Mock()
+        clock.monotonic.side_effect = clock.time.side_effect = lambda: now[0]
+        clock.sleep.side_effect = lambda delay: now.__setitem__(0, now[0] + delay)
+        rig = Mock()
+        rig.device.lua_value.return_value = "0"
+        wrong = [{"voice": 7, "field": "running", "lua": 1, "engine": 0}]
+
+        def action():
+            clock.sleep(1.5)  # the last simultaneous switch drained before its dwell
+            return self.workload("all seven at once")
+
+        with patch.object(section1391, "time", clock), patch.object(section1391, "repairs", side_effect=[0, 1]), \
+                patch.object(section17, "drops", return_value={"DF20": 0}), \
+                patch.object(section17, "read_counts", return_value=self.event("all seven at once")), \
+                patch.object(section1391, "read_voices",
+                             side_effect=lambda rig, reads=3, gap=1: self.raw_voices(wrong if now[0] < 3.6 else [], reads)):
+            row = section1391.counted_event(rig, "all seven at once", action, repair_read=True)
+        self.assertEqual(row["drain_observed"], [0.0, 1.5])
+        self.assertNotEqual(judge.gate_deadline(row)[0], judge.PASSED)
 
     def test_gate_needs_each_actual_workload_even_when_background_counts_balance(self):
         import copy
@@ -9222,6 +9269,32 @@ print("sent " .. sent .. ", waiting " .. gate.waiting())
         row = self.event("fast source switches")
         row["result"].pop("watch_armed")
         self.assertFalse(judge.gate_workload(row))
+
+    def test_timed_fast_switches_brackets_the_actual_final_dispatch_and_closes_interrupted_clocks(self):
+        from unittest.mock import Mock, patch
+        rig, times = Mock(), []
+        now = [10.0]
+        clock = Mock()
+        clock.monotonic.side_effect = lambda: now[0]
+        clock.sleep.side_effect = lambda delay: now.__setitem__(0, now[0] + delay)
+        rig.device.lua.side_effect = ["rig-switch-clock-started", "rig-switch-clock-closed"]
+        rig.device.lua_value.side_effect = ["false", "true"]
+        with patch.object(section1391, "time", clock):
+            self.assertEqual(section1391.timed_fast_switches(rig, times), [70])
+        self.assertGreater(times[-1], 19)
+        start, stop = [call.args[0] for call in rig.device.lua.call_args_list]
+        lua = """
+rig = {}; local worker, n, cancelled = nil, 0, 0
+clock = {run=function(f) worker=f; return 12 end, sleep=function() end,
+         cancel=function(id) assert(id==12); cancelled=cancelled+1 end}
+params = {set=function() n=n+1 end}
+local function run(s) assert(load(s))() end
+run(%r); assert(not rig.gate_switch_run.done); worker(); assert(rig.gate_switch_run.done and n==77)
+run(%r); assert(rig.gate_switch_run==nil and cancelled==0)
+run(%r); run(%r); assert(rig.gate_switch_run==nil and cancelled==1)
+""" % (start, stop, start, stop)
+        status, output = self.run_lua(lua)
+        self.assertEqual(status, 0, output)
 
     def workload(self, label):
         if label.startswith("set load"):
