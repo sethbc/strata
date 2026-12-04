@@ -1418,6 +1418,39 @@ test("a revived armed replacement follows positive and zero lengths on either si
   end
 end)
 
+test("superseding a recovered recording forgets every delayed receipt for that generation", function()
+  for _, phase in ipairs({"armed", "zero", "positive", "recording", "canceled", "ended"}) do
+    for _, change in ipairs({"load", "clear", "new"}) do
+      local c, S = take_in_the_gap()
+      local slot = 2
+      params:set("record_threshold", 3); record_buffer(slot)
+      local b, number = S.buffers[slot], S.buffers[slot].records_sent
+      c.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+      answer_buffers_differ(c, S)
+      local function report(code) c.polls.fire("recordState", record_state_value(number, code, slot)) end
+      report(0)
+      if phase == "zero" or phase == "positive" then slot_report(c, slot, phase == "zero" and 0 or 3) end
+      if phase == "canceled" then report(3); slot_report(c, slot, 0) end
+      if phase == "ended" or phase == "recording" then report(1) end
+      if phase == "ended" then slot_report(c, slot, 1); report(2) end
+      if change == "new" then
+        if S.lib.record.state(slot) then record_buffer(slot); report(3); slot_report(c, slot, 0) end
+        record_buffer(slot)
+      elseif change == "clear" then clear_buffer(slot)
+      else load_buffer(slot, "/tmp/next.wav") end
+      local owner, role = S.lib.record.state(slot), S.lib.record.clock_role(slot)
+      local path, seconds, loaded = b.path, b.seconds, b.loaded
+      for _, code in ipairs({1, 0, 2, 3, 1}) do
+        report(code)
+        assert_equal(S.lib.record.state(slot), owner, phase .. "/" .. change)
+        assert_equal(S.lib.record.clock_role(slot), role)
+        assert_equal(b.path, path); assert_equal(b.seconds, seconds); assert_equal(b.loaded, loaded)
+      end
+      if owner then assert_equal(owner.number, number + 1) end
+    end
+  end
+end)
+
 test("a take whose recordBuffer was lost settles as lost and stays so (#1414)", function()
   local context, S = take_in_the_gap()
   local buffers = S.buffers
