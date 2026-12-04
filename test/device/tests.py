@@ -9151,6 +9151,16 @@ print("sent " .. sent .. ", waiting " .. gate.waiting())
                 "events": [dict(self.event("set load (cuts)", lost=lost, repairs=repairs),
                                 mismatches_3s=list(mismatches_3s))]}
 
+    def test_targeted_event_keeps_a_proven_loss_with_other_workloads_missing(self):
+        paced = self.gated(**{"set load (cuts)": {"lost": 2}})
+        paced["events"] = paced["events"][:1]
+        verdict, why = judge.gate_1391(self.proof(), paced, self.unpaced())
+        self.assertEqual(verdict, judge.FAILED, why)
+        self.assertIn("2 commands lost", why)
+        self.assertIn("not run", why)
+        paced["events"][0]["sclang_received"] += 2
+        self.assertEqual(judge.gate_1391(self.proof(), paced, self.unpaced())[0], judge.NOT_YET)
+
     def test_1391_passes_with_nothing_lost_no_repair_and_the_engine_s_voices_lua_s(self):
         verdict, what = judge.gate_1391(self.proof(), self.gated(), self.unpaced())
         self.assertEqual(verdict, judge.PASSED, what)
