@@ -274,3 +274,64 @@ class ToggleFrames(unittest.TestCase):
                     with toggle_frames.observe(rig,c): self.fail('interrupt was lost')
                 self.assertTrue(any('touch stop' in command for command in commands))
             self.assertTrue(any('rmdir' in command for command in commands))
+
+    def test_real_observer_preserves_the_first_error_and_each_cleanup_receipt(self):
+        from unittest.mock import Mock
+        import toggle_frames
+        action_error = OSError('toggle failed')
+        endpoint_error = KeyboardInterrupt('endpoint interrupted')
+        exit_error = SystemExit(129)
+        original_interrupt = KeyboardInterrupt('first interrupt')
+        cases = (
+            (None, None, None, None),
+            (action_error, None, None, action_error),
+            (action_error, endpoint_error, None, action_error),
+            (original_interrupt, None, exit_error, original_interrupt),
+            (action_error, endpoint_error, exit_error, action_error),
+            (None, endpoint_error, exit_error, endpoint_error),
+            (None, None, exit_error, exit_error),
+            (None, OSError('endpoint unavailable'), None, None),
+        )
+        for action, endpoint, retirement, expected in cases:
+            with self.subTest(action=action, endpoint=endpoint, retirement=retirement):
+                capture = {'id': 'a' * 32}
+                rig = Mock()
+                rig.device.sc_value.side_effect = ['57110 31 32 strataSaw strataReverbFDN', endpoint or '32']
+                seen = []
+                def ssh(command):
+                    seen.append(command)
+                    if 'sed -n' in command:
+                        return 'strata16-' + 'a' * 16 + ':frames'
+                    if 'touch stop' in command:
+                        if retirement is not None:
+                            raise retirement
+                        return '{"observations":{"gate":[[21,22,0]]}}'
+                    return ''
+                rig.device.ssh.side_effect = ssh
+                raised = None
+                try:
+                    with toggle_frames.observe(rig, capture) as port:
+                        self.assertTrue(port)
+                        capture['returncode'] = 0
+                        if action is not None:
+                            raise action
+                except BaseException as error:
+                    raised = error
+                self.assertIs(raised, expected)
+                clock = capture['frame_clock']
+                self.assertEqual(capture['returncode'], 0)
+                self.assertTrue(any('touch stop' in command for command in seen))
+                self.assertEqual(any('rmdir' in command for command in seen), retirement is None)
+                if endpoint is None:
+                    self.assertEqual(capture['fdn_after'], 32)
+                else:
+                    self.assertNotIn('fdn_after', capture)
+                    self.assertIn(str(endpoint), clock['fdn_after_error'])
+                    self.assertIn(type(endpoint).__name__, clock['fdn_after_error'])
+                if retirement is None:
+                    self.assertEqual(clock['record']['observations']['gate'], [[21,22,0]])
+                    self.assertNotIn('recovery_folder', clock)
+                else:
+                    self.assertIn(str(retirement), clock['cleanup_error'])
+                    self.assertIn(type(retirement).__name__, clock['cleanup_error'])
+                    self.assertTrue(clock['recovery_folder'].endswith(capture['id']))
