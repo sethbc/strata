@@ -108,7 +108,8 @@ class Rig:
         os.makedirs(path, exist_ok=True)
         return path
 
-    def verdict(self, item, verdict, what, evidence="", override=None, judged_from=None, kept=None, capture_ids=None):
+    def verdict(self, item, verdict, what, evidence="", override=None, judged_from=None, kept=None, capture_ids=None,
+                readings=None):
         """One item's verdict into verdicts.json, then RESULTS.md written
         again (and copied beside the evidence). A step computes its verdict
         from its evidence; one typed by hand (rig.sh verdict) is an
@@ -120,6 +121,8 @@ class Rig:
         # broken engine and the in-band counts its run read), never counted again
         kept = kept or {}
         extra = {"capture_ids": capture_ids} if capture_ids else {}
+        if readings:
+            extra["readings"] = readings
         if verdict == judge.FAILED and what.startswith(judge.UNDER_PROXY):
             extra["proxy_only"] = True  # RESULTS.md counts it apart from the real device's failures
         broken = kept.get("engine_broken", list(self.engine_broken) if self.engine_broken else None)
@@ -127,7 +130,8 @@ class Rig:
             extra["engine_broken"] = broken
             if kept.get("probe_ids"):
                 extra["probe_ids"] = kept["probe_ids"]
-        if broken and not override and (verdict in (judge.PASSED, judge.PROXY) or kept.get("engine_broken")):
+        retained_failure = kept.get("engine_broken") and not kept.get("probe_on_pass")
+        if broken and not override and (verdict in (judge.PASSED, judge.PROXY) or retained_failure):
             what = "engine broken: %s (%s); the step's own reading: %s: %s" % (broken[0], broken[1], verdict, what)
             verdict = "FAILED"
         if (self.counting or kept.get("counted")) and not override:

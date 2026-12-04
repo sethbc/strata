@@ -4991,6 +4991,170 @@ class Landing10(unittest.TestCase):
                 self.assertIn("sclang restarted", row["what"])
                 self.assertEqual(row["evidence"], "L10/soak.json")
 
+    def test_reload_graph_survives_selected_replay_only_for_its_capture(self):
+        import landing10
+        import rejudge
+        from rig import Rig
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy), tempfile.TemporaryDirectory() as folder:
+                r = Rig("offline.invalid", folder)
+                run = {"commit": "aaa", "date": "2026-12-03 12:00"}
+                out = self.reload_out(capture_id="A", matron_faults=[],
+                                      before=dict(free_s="0", alloc_s="0", load_s="0", loads=2,
+                                                  cutoff="2026-12-03 11:00:00"))
+                r.save_json("L10", "reloads", out, run=run)
+                soak = {"minutes": 30, "reload_capture_id": "A", "console_coverage": observed_consoles(),
+                        "pids": {key: ["1"] for key in judge.SOAK_PROCESSES}}
+                r.save_json("L10", "soak", soak, run=run)
+                r.write_json_atomic("recurrences.json", {"#1386": [{"at": "2026-12-01 01:00:00"}]})
+                r.note_probe(startup.parse_probe("rig-probe t1 engine=1 voices=7 missing= nodes=master", "t1"),
+                             "probe/master.txt")
+                landing10.judge_reloads(r)
+                items = ("#1384", "#1386", "#1387")
+                rows = r.read_json("verdicts.json", {})
+                for item in items:
+                    self.assertEqual((rows[item]["verdict"], rows[item]["engine_broken"]),
+                                     (judge.FAILED, list(r.engine_broken)))
+                if legacy:
+                    for row in rows.values():
+                        row.pop("evidence_ids", None)
+                        row.pop("probe_ids", None)
+                    r.write_json_atomic("verdicts.json", rows)
+                    ledger = r.read_json("runs.json", {})
+                    for record in ledger.values():
+                        record.pop("file_id", None)
+                    r.write_json_atomic("runs.json", ledger)
+                for _ in range(2):
+                    for item in items:
+                        self.assertEqual(rejudge.rejudge(r, only=[item]), [item])
+                        row = r.read_json("verdicts.json", {})[item]
+                        self.assertEqual((row["verdict"], row.get("engine_broken")),
+                                         (judge.FAILED, list(r.engine_broken)))
+                r.save_json("L10", "reloads", dict(out, capture_id="B"), run=run)
+                r.save_json("L10", "soak", dict(soak, reload_capture_id="B"), run=run)
+                rejudge.rejudge(r, only=items)
+                for item in items:
+                    row = r.read_json("verdicts.json", {})[item]
+                    self.assertEqual(row["verdict"], judge.PASSED)
+                    self.assertNotIn("engine_broken", row)
+                r.write_json_atomic("recurrences.json", {"#1386": [{"at": "2026-12-03 12:00:01",
+                                                                     "what": "voice 4 missing", "evidence": "probe"}]})
+                rejudge.rejudge(r, only=["#1386"])
+                row = r.read_json("verdicts.json", {})["#1386"]
+                self.assertEqual(row["verdict"], judge.FAILED)
+                self.assertIn("voice 4 missing", row["what"])
+                self.assertNotIn("engine_broken", row)
+
+    def test_omitted_recurrence_ledger_keeps_an_observed_failure_only_on_its_reload(self):
+        import landing10
+        import rejudge
+        from rig import Rig
+        for historical in (True, False):
+            with self.subTest(historical=historical), tempfile.TemporaryDirectory() as folder:
+                r = Rig("offline.invalid", folder)
+                run = {"commit": "aaa", "date": "2026-12-03 12:00"}
+                out = self.reload_out(matron_faults=[], before=dict(free_s="0", alloc_s="0", load_s="0",
+                                                                    cutoff="2026-12-03 11:00:00", loads=2))
+                r.save_json("L10", "reloads", out, run=run)
+                when = "2026-12-01 00:00:00" if historical else "2026-12-03 12:00:00"
+                r.write_json_atomic("recurrences.json", {"#1386": [{"at": when, "what": "missing mix stage"}]})
+                if historical:
+                    r.engine_broken = ("missing master", "probe/master.txt")
+                landing10.judge_reloads(r)
+                old = r.read_json("verdicts.json", {})["#1386"]
+                self.assertEqual(old["verdict"], judge.FAILED)
+                os.remove(os.path.join(folder, "recurrences.json"))
+                for _ in range(2):
+                    rejudge.rejudge(r, only=["#1386"])
+                    self.assertEqual(r.read_json("verdicts.json", {})["#1386"], old)
+                r.save_json("L10", "reloads", out, run=run)
+                rejudge.rejudge(r, only=["#1386"])
+                row = r.read_json("verdicts.json", {})["#1386"]
+                self.assertEqual(row["verdict"], judge.NOT_DONE)
+                self.assertNotIn("engine_broken", row)
+
+    def test_soak_probe_belongs_only_to_the_linked_soak(self):
+        import landing10
+        import rejudge
+        from rig import Rig
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            r.write_json_atomic("expected.json", {"commit": "aaa"})
+            out = self.reload_out(capture_id="A", matron_faults=[],
+                                  before=dict(free_s="0", alloc_s="0", load_s="0", loads=2,
+                                              cutoff="2026-12-03 11:00:00"))
+            r.save_json("L10", "reloads", out)
+            soak = {"minutes": 30, "console_coverage": observed_consoles(),
+                    "pids": {key: ["1"] for key in judge.SOAK_PROCESSES}, "reload_capture_id": "A"}
+            def load():
+                r.note_probe(startup.parse_probe("rig-probe t1 engine=1 voices=7 missing= nodes=master", "t1"),
+                             "probe/soak.txt")
+            r.load_script = load
+            with patch("sections.soak", side_effect=lambda *args, **kw: r.save_json("L10", "soak", soak)):
+                landing10.soak_after_reload(r)
+            for _ in range(2):
+                rows = r.read_json("verdicts.json", {})
+                self.assertEqual(rows["#1387"]["probe_ids"], [rows["#1387"]["evidence_ids"]["L10/soak.json"]])
+                self.assertNotIn("engine_broken", rows["#1384"])
+                self.assertNotIn("engine_broken", rows["#1386"])
+                rejudge.rejudge(r, only=["#1384", "#1386", "#1387"])
+            os.remove(os.path.join(folder, "L10/reloads.json"))
+            rejudge.rejudge(r, only=["#1387"])
+            self.assertEqual(r.read_json("verdicts.json", {})["#1387"]["verdict"], judge.FAILED)
+            r.save_json("L10", "soak", dict(soak, reload_capture_id="B"))
+            rejudge.rejudge(r, only=["#1387"])
+            row = r.read_json("verdicts.json", {})["#1387"]
+            self.assertEqual(row["verdict"], judge.NOT_YET)
+            self.assertNotIn("engine_broken", row)
+
+    def test_an_unrelated_soak_cannot_clear_an_omitted_reloads_measured_failure(self):
+        import rejudge
+        from rig import Rig
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            run = {"commit": "aaa", "date": "2026-12-03 12:00"}
+            raw = self.reload_out(capture_id="A", matron_faults=[], before=dict(free_s="0", alloc_s="0", load_s="0"))
+            raw["reloads"][1]["df20_after"] = 9
+            soak = {"minutes": 30, "pids": {key: ["1"] for key in judge.SOAK_PROCESSES},
+                    "console_coverage": observed_consoles(), "reload_capture_id": "A"}
+            r.save_json("L10", "reloads", raw, run=run)
+            r.save_json("L10", "soak", soak, run=run)
+            rejudge.rejudge(r, only=["#1387"])
+            old = r.read_json("verdicts.json", {})["#1387"]
+            self.assertIn("DF20 5 to 9", old["what"])
+            os.remove(os.path.join(folder, "L10/reloads.json"))
+            r.save_json("L10", "soak", dict(soak, reload_capture_id="B"), run=run)
+            rejudge.rejudge(r, only=["#1387"])
+            self.assertEqual(r.read_json("verdicts.json", {})["#1387"], old)
+
+    def test_replaying_a_pre_id_reload_keeps_both_generations_of_explicit_soak_links(self):
+        import landing10
+        import rejudge
+        from rig import Rig
+        for link_before_id in (True, False):
+            with self.subTest(link_before_id=link_before_id), tempfile.TemporaryDirectory() as folder:
+                r = Rig("offline.invalid", folder)
+                run = {"commit": "aaa", "date": "2026-12-03 12:00"}
+                out = self.reload_out(matron_faults=[], before=dict(free_s="0", alloc_s="0", load_s="0"))
+                r.save_json("L10", "reloads", out, run=run)
+                r.write_json_atomic("runs.json", {"L10/reloads.json": run})
+                r.engine_broken = ("missing master", "probe/master.txt")
+                r.verdict("#1384", judge.PASSED, "old reading", evidence="L10/reloads.json, L10/matron-*.txt")
+                r.engine_broken = None
+                if not link_before_id:
+                    rejudge.rejudge(r, only=["#1384"])
+                origin = r.read_json("runs.json", {})["L10/reloads.json"]
+                soak = {"minutes": 30, "reload_capture_id": landing10.reload_capture_id(out, origin),
+                        "pids": {key: ["1"] for key in judge.SOAK_PROCESSES}, "console_coverage": observed_consoles()}
+                r.save_json("L10", "soak", soak, run=dict(run, date="2026-12-03 13:00"))
+                for _ in range(2):
+                    rejudge.rejudge(r, only=["#1384"])
+                    rejudge.rejudge(r, only=["#1387"])
+                    row = r.read_json("verdicts.json", {})["#1387"]
+                    self.assertEqual(row["verdict"], judge.PASSED)
+                    self.assertIn("L10/soak.json", row["evidence"])
+
     def test_legacy_soak_cannot_certify_a_second_reload_in_the_same_minute(self):
         import rejudge
         from rig import Rig
@@ -7443,6 +7607,48 @@ h.remove_tree(h.data_root)
             with section12.observer(device, "start", "observer on", "stop", "observer off"):
                 self.fail("unconfirmed observer allowed a trial")
         self.assertEqual([c.args[0] for c in device.sc.call_args_list], ["start", "stop"])
+
+    def test_pending_transients_keep_the_observed_graph_on_its_duration(self):
+        import rejudge
+        import section12
+        from rig import Rig
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            run = {"commit": "aaa", "date": "2026-12-03 12:00"}
+            trial = {"started_ns": 100, "commit": "aaa"}
+            r.save_json("12", "transients-16", trial, run=run)
+            r.note_probe(startup.parse_probe("rig-probe t1 engine=1 voices=7 missing= nodes=master", "t1"),
+                         "probe/master.txt")
+            graph = list(r.engine_broken)
+            section12.judgment(r)
+            replay = Rig("offline.invalid", folder)
+            for seconds in (None, 300, 16):
+                if seconds:
+                    r.save_json("12", "transients-%d" % seconds, dict(trial, started_ns=seconds), run=run)
+                for _ in range(2):
+                    rejudge.rejudge(replay, only=["12.3"])
+                    row = r.read_json("verdicts.json", {})["12.3"]
+                    self.assertEqual(row["verdict"], judge.NOT_YET)
+                    self.assertEqual(row.get("engine_broken"), None if seconds == 16 else graph)
+
+    def test_transient_xruns_survive_an_omitted_console_and_an_unrelated_probe(self):
+        import rejudge
+        import section12
+        from rig import Rig
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            run = {"commit": "aaa", "date": "2026-12-03 12:00"}
+            trial = dict(self.capture(), started_ns=100, commit="aaa", xruns=3)
+            r.save_json("12", "transients-16", trial, run=run)
+            r.note_probe(startup.parse_probe("rig-probe t1 engine=1 voices=7 missing= nodes=master", "t1"),
+                         "probe/master.txt")
+            section12.judgment(r)
+            r.save_json("12", "transients-16", trial, run=run)
+            rejudge.rejudge(r, only=["12.3"])
+            row = r.read_json("verdicts.json", {})["12.3"]
+            self.assertEqual(row["verdict"], judge.FAILED)
+            self.assertIn("analysis xruns 3", row["what"])
+            self.assertNotIn("engine_broken", row)
 
     def test_partial_transient_evidence_can_be_rejudged_after_repair(self):
         import rejudge
