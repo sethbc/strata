@@ -365,6 +365,27 @@ test.("record: an interfering command still cancels a genuinely live replace tak
     });
 });
 
+test.("record: a prior rejected load cannot cancel a newer take with an equal number", {
+    var slot = 3;
+    [false, true].do({ arg sameNumber;
+        var first, number, mark = nowReports.value, states;
+        record.(slot, 0.4);
+        first = state[\takes][slot];
+        number = first[\number];
+        h.waitFor({ first[\started] and: { engine.takeMayHaveEnded(slot) } });
+        h.command(\loadBuffer, slot, h.tempDir +/+ "missing-race.wav", 0);
+        h.command(\recordBufferRequest, slot, 0.15, 1, 0, 0, 0, 0, 0, -1, if (sameNumber) { number } { number+1 });
+        waitDone.(slot);
+        h.waitFor({ h.pollValues(\recordState).drop(mark).count({ arg v; v < 0 }) >= 2 });
+        states = h.pollValues(\recordState).drop(mark).select({ arg v; v < 0 }).collect({ arg v;
+            (v.abs.round.asInteger div: engine.numBuffers) % 4
+        });
+        check.(states == [1, 2] and: { engine.bufferFrames[slot] == (0.15 * sampleRate).round },
+            "record: pending rejected load leaves later numbered take alone, same number %, states %".format(sameNumber, states));
+        reset.(slot);
+    });
+});
+
 test.("record: input records the input bus", {
     var marked = Synth(\strataCheckMarked, [\out, engine.inputBus], inputSynth, \addBefore);
     h.awaitSync;
