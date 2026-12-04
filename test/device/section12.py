@@ -17,7 +17,6 @@ import norns
 import section3
 import section7
 import section1388
-import section1391
 
 SECTION = "12"
 DURATIONS = (16, 300)
@@ -94,6 +93,65 @@ def aligned_windows(data, marks, streams):
             if any(bisect_left(times, left) != bisect_right(times, right) for times in streams):
                 return False
     return True
+
+
+RECEIPT_LIMIT = 16384
+EDGE_NAMES = ("analysis-start", "analysis-end", "reference-start", "reference-end")
+
+
+def local_trace(data, elapsed):
+    """Assign each command receipt to the editor’s Unix-time interval on the same Pi."""
+    receipts, sent = data.get("receipts"), data.get("sent")
+    start, end = data.get("reference_began"), data.get("reference_ended")
+    if (data.get("clock_source") != "linux-realtime" or not isinstance(receipts, list)
+            or type(data.get("receipt_count")) is not int or len(receipts) != data["receipt_count"]
+            or not 1 <= len(receipts) < RECEIPT_LIMIT
+            or not isinstance(sent, list) or len(sent) != 4 or not all(map(number, sent))
+            or not number(start) or not number(end)
+            or not sent[0] <= data["began"] < data["ended"] <= sent[1] < sent[2] <= start < end <= sent[3]
+            or end < start + elapsed):
+        return None
+    edges = (data["began"], data["ended"], start, start + elapsed)
+    # gettimeofday truncates matron’s sample to microseconds. Include that
+    # tick and the representation of both epoch timestamps in comparisons.
+    precision = 1e-6 + 2 * math.ulp(end)
+    previous_wall = previous_sc = -math.inf
+    offset_low, offset_high = -math.inf, math.inf
+    markers, hits, updates = [], [], []
+    for receipt in receipts:
+        if not isinstance(receipt, list) or len(receipt) != 5 or not all(map(number, receipt[1:])):
+            return None
+        kind, left, sc, right, value = receipt
+        if not previous_wall <= left <= right or sc <= previous_sc:
+            return None
+        previous_wall, previous_sc = right, sc
+        # Read realtime immediately on either side of Main.elapsedTime. All
+        # samples must allow a common offset throughout this particular run.
+        offset_low = max(offset_low, left - sc - precision)
+        offset_high = min(offset_high, right - sc + precision)
+        if kind in EDGE_NAMES:
+            markers.append((kind, left, right))
+        elif kind in ("hit", "update"):
+            # Even a single overlapping receipt makes its membership and
+            # one of the flanking intervals uncertain. Withhold both windows.
+            if any(left - precision <= edge <= right + precision for edge in edges):
+                return None
+            if kind == "hit":
+                hits.append(sc)
+            else:
+                updates.append([sc, value])
+        else:
+            return None
+    if offset_low > offset_high or tuple(row[0] for row in markers) != EDGE_NAMES:
+        return None
+    for i, (_, left, right) in enumerate(markers):
+        if right + precision < sent[i] or (i < 3 and right + precision >= sent[i + 1]):
+            return None
+    # Every offset in this intersection assigns exactly the same musical
+    # commands. The markers witness acquisition; OSC transit is outside
+    # the editor clock. Gap lengths use the original Main.elapsedTime.
+    offset = (offset_low + offset_high) / 2
+    return [edge - offset for edge in edges], hits, updates
 
 
 def drift_period(data, marks, updates):
@@ -197,7 +255,14 @@ def inspect_trial(data, duration):
     if not all(number(data.get(k)) for k in ("began", "ended")) or data["ended"] <= data["began"]:
         return incomplete("editor timing missing")
     elapsed = data["ended"] - data["began"]
-    marks, hits, updates = data.get("marks"), data.get("hits"), data.get("updates")
+    local_clock = "clock_source" in data or "receipts" in data or "receipt_count" in data
+    if local_clock:
+        trace = local_trace(data, elapsed)
+        if trace is None:
+            return incomplete("local command receipts do not establish unique analysis and reference windows")
+        marks, hits, updates = trace
+    else:
+        marks, hits, updates = data.get("marks"), data.get("hits"), data.get("updates")
     if (
         not isinstance(marks, list)
         or len(marks) != 4
@@ -211,7 +276,7 @@ def inspect_trial(data, duration):
     for seq in [marks, hits, update_times]:
         if len(seq) < 2 or not all(map(number, seq)) or any(b <= a for a, b in zip(seq, seq[1:])):
             return incomplete("empty or unordered clock trace")
-    if not aligned_windows(data, marks, (hits, update_times)):
+    if not local_clock and not aligned_windows(data, marks, (hits, update_times)):
         return incomplete("clock windows do not match the editor pass and its reference")
     if not (
         type(xruns) is int
@@ -333,8 +398,8 @@ load_buffer(k.slot,k.path)
 print('rig-onset-setup')
 """
 
-# Same matron monotonic clock for editor action and completion; SC receives
-# a marker at each window boundary. Fetching /b_info, console reads and SSH
+# Matron timestamps the editor action and completion on Linux realtime.
+# SC receives a marker at each window boundary. Fetching /b_info, console reads and SSH
 # latency do not enter either duration. Empty candidate lists are valid.
 MEASURE = """
 local S,k=rig.state(),rig_onset
@@ -346,9 +411,9 @@ local function report()
 end
 local r={sent={},drift_stimulus={base=params:get('drift_amount'),shape=params:string('strata_lfo1_shape'),tick_hz=S.lib.lfos.LFO.step_hz,
   rate=params:get('strata_lfo1_rate'),depth=params:get('strata_lfo1_depth'),offset=params:get('strata_lfo1_offset')}}
-local function mark()
+local function mark(name)
   r.sent[#r.sent+1]=util.time()
-  osc.send_crone('/rig/mark')
+  osc.send_crone('/rig/onset/'..name)
 end
 k.reading=r
 assert(ed.open(slot))
@@ -362,7 +427,7 @@ k.watch=clock.run(function()
   while S.lib.sequencer.play_state()=='armed' do clock.sleep(0.025) end
   assert(S.pattern_playing)
   clock.sleep(1)
-  mark()
+  mark('analysis-start')
   _norns.audio_get_xrun_count()
   r.began=util.time()
   ed.turn_row('mode',2)
@@ -372,16 +437,18 @@ k.watch=clock.run(function()
     if not sl.analyzing(slot) then r.ended=util.time() end
   end
   r.xruns=_norns.audio_get_xrun_count()
-  mark()
+  mark('analysis-end')
   if not r.ended then report(); return end
   clock.sleep(0.1)
   local held=sl.candidates(slot)
   r.candidates=held and #held.frames or nil
-  mark()
+  mark('reference-start')
   _norns.audio_get_xrun_count()
+  r.reference_began=util.time()
   clock.sleep(r.ended-r.began)
+  r.reference_ended=util.time()
   r.reference_xruns=_norns.audio_get_xrun_count()
-  mark()
+  mark('reference-end')
   clock.sleep(3)
   report()
 end)
@@ -414,16 +481,50 @@ assert(S.matrix[17].dest==k.home and S.lib.buffers.status(k.slot)=='empty' and r
 print('rig-onset-restored '..(k.load_started and 'cleared' or 'untouched'))
 """
 
-DRIFT_ON = r"""~rigOnsetLfo = List.new(16384);
-~rigOnsetFn = { |msg| if(msg[0] == '/command/setMasterDrift' and: { ~rigOnsetLfo.size < 16384 }) {
- ~rigOnsetLfo.add([Main.elapsedTime,msg[1]]) } };
-thisProcess.addOSCRecvFunc(~rigOnsetFn); "rig-onset-drift-on".postln"""
-DRIFT_READ = r"""~rigOnsetLfo.clump(48).do({ |rows|
- ("rig-onset-updates " ++ rows.collect({ |row| row.join(":") }).join(" ")).postln });
-("rig-onset-end " ++ ~rigOnsetLfo.size).postln"""
-DRIFT_OFF = (
-    r"""thisProcess.removeOSCRecvFunc(~rigOnsetFn); ~rigOnsetFn=nil; ~rigOnsetLfo=nil; "rig-onset-off".postln"""
+# Matron util.time() uses gettimeofday; Date.gmtime.rawSeconds uses the
+# same Linux realtime clock (SC 3.13 PyrUnixPrim.cpp). Keep a bracket for
+# each musical delivery so a slow or preempted sample remains visible.
+RECEIPTS_ON = r"""
+~rigOnsetReceipts = List.new(%d);
+~rigOnsetFn = { |msg|
+    var path=msg[0], kind, value=0, left, sc, right;
+    kind=switch(path,
+        '/command/retrigger', { if(msg[1] == 0) { "hit" } },
+        '/command/setMasterDrift', { value=msg[1]; "update" },
+        '/rig/onset/analysis-start', { "analysis-start" },
+        '/rig/onset/analysis-end', { "analysis-end" },
+        '/rig/onset/reference-start', { "reference-start" },
+        '/rig/onset/reference-end', { "reference-end" }, { nil });
+    if(kind.notNil and: { ~rigOnsetReceipts.size < %d }) {
+        left=Date.gmtime.rawSeconds; sc=Main.elapsedTime; right=Date.gmtime.rawSeconds;
+        ~rigOnsetReceipts.add([kind,left,sc,right,value])
+    }
+};
+thisProcess.addOSCRecvFunc(~rigOnsetFn); "rig-onset-clock-on".postln
+""" % (RECEIPT_LIMIT, RECEIPT_LIMIT)
+RECEIPTS_READ = r"""
+~rigOnsetReceipts.clump(24).do({ |rows|
+    ("rig-onset-receipts " ++ rows.collect({ |row|
+        row[0] ++ ":" ++ row.copyRange(1,4).collect({ |x| x.asFloat.asStringPrec(17) }).join(":")
+    }).join(" ")).postln });
+("rig-onset-end " ++ ~rigOnsetReceipts.size).postln
+"""
+RECEIPTS_OFF = (
+    r"""thisProcess.removeOSCRecvFunc(~rigOnsetFn); ~rigOnsetFn=nil; ~rigOnsetReceipts=nil; "rig-onset-off".postln"""
 )
+
+
+def read_receipts(reply):
+    receipts = []
+    for line in reply.splitlines():
+        if line.startswith("rig-onset-receipts "):
+            for item in line.split()[1:]:
+                kind, left, sc, right, value = item.split(":")
+                receipts.append([kind, float(left), float(sc), float(right), float(value)])
+    count = int(reply_line(reply, "rig-onset-end "))
+    if not 0 < count < RECEIPT_LIMIT or len(receipts) != count:
+        raise norns.RigError("truncated onset clock receipt trace")
+    return receipts, count
 
 
 def reply_line(reply, prefix):
@@ -513,15 +614,6 @@ def observer(device, start, started, stop, stopped):
         reply_line(device.sc(stop, until=stopped), stopped)
 
 
-def clock_bridge(device):
-    matron_time = "string.format('%.9f',util.time())"
-    return [
-        float(device.lua_value(matron_time)),
-        float(device.sc_value("Main.elapsedTime.asStringPrec(16)")),
-        float(device.lua_value(matron_time)),
-    ]
-
-
 def capture(rig, out, slot):
     out["loaded_seconds"], _ = section3.wait_loaded(rig, slot, limit=400)
     out["before"], out["frames"], out["rate"], _ = engine_state(rig, slot)
@@ -530,11 +622,8 @@ def capture(rig, out, slot):
     try:
         rig.listen("12/transients-%d-%d" % (out["seconds"], out["started_ns"]))
         console_mark(rig, "start")
-        with (
-            observer(rig.device, section1391.SC_HITS_ON, "rig-hits on", section1391.SC_HITS_OFF, "rig-hits off"),
-            observer(rig.device, DRIFT_ON, "rig-onset-drift-on", DRIFT_OFF, "rig-onset-off"),
-        ):
-            out["bridges"] = [clock_bridge(rig.device)]
+        out["clock_source"] = "linux-realtime"
+        with observer(rig.device, RECEIPTS_ON, "rig-onset-clock-on", RECEIPTS_OFF, "rig-onset-off"):
             out.update(
                 json.loads(
                     script(
@@ -545,24 +634,9 @@ def capture(rig, out, slot):
                     )
                 )
             )
-            out["bridges"].append(clock_bridge(rig.device))
             out["after"], _, _, out["poll"] = engine_state(rig, slot)
-            reply = rig.device.sc(section1391.SC_HITS_READ, wait=10, until="rig-hits-end ")
-            hits = section1391.parse_hits(reply)
-            if len(hits) != int(reply_line(reply, "rig-hits-end ")) or len(hits) >= section1391.HITS_HELD:
-                raise norns.RigError("truncated hit trace")
-            out["marks"] = [t for key, t in hits if key == "mark"]
-            out["hits"] = [t for key, t in hits if key == "retrigger"]
-            drift = rig.device.sc(DRIFT_READ, wait=15, until="rig-onset-end ")
-            pairs = [
-                item
-                for line in drift.splitlines()
-                if line.startswith("rig-onset-updates ")
-                for item in line.split()[1:]
-            ]
-            out["updates"] = [list(map(float, pair.split(":"))) for pair in pairs]
-            if len(pairs) != int(reply_line(drift, "rig-onset-end ")) or len(pairs) >= 16384:
-                raise norns.RigError("truncated modulation trace")
+            reply = rig.device.sc(RECEIPTS_READ, wait=15, until="rig-onset-end ")
+            out["receipts"], out["receipt_count"] = read_receipts(reply)
         console_mark(rig, "end")
     finally:
         paths, _ = rig.quiet()

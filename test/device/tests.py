@@ -6858,6 +6858,70 @@ class Section12(unittest.TestCase):
             restored=True,
         )
 
+    def receipt_capture(self, seconds=16):
+        run = self.capture(seconds)
+        # Same-host Unix time, microsecond matron resolution. The OSC marker
+        # can arrive after a musical event that actually fell inside the pass.
+        offset = 1796000000.0
+        edges = [10.5, 11.5, 11.75, 12.75]
+        run.update(clock_source="linux-realtime", began=offset+edges[0], ended=offset+edges[1],
+                   reference_began=offset+edges[2], reference_ended=offset+edges[3],
+                   sent=[offset+t for t in edges])
+        rows = [("hit", t, 0) for t in run.pop("hits")]
+        rows += [("update", t, v) for t, v in run.pop("updates")]
+        rows += [(phase, t+0.012, 0) for phase, t in zip(("analysis-start", "analysis-end", "reference-start", "reference-end"), edges)]
+        rows.sort(key=lambda r: r[1])
+        # Different musical commands may be adjacent in one engine burst.
+        receipts = []
+        previous = 0
+        for kind, t, value in rows:
+            t = max(t, previous+0.00002)
+            receipts.append([kind, offset+t-0.000002, t, offset+t+0.000002, value])
+            previous = t
+        run.pop("marks")
+        run.pop("bridges")
+        run.update(receipts=receipts, receipt_count=len(receipts))
+        return run
+
+    def test_local_receipts_qualify_the_editor_and_equal_reference_on_the_actual_command_clock(self):
+        import section12
+        expected = section12.inspect_trial(self.capture(), 16)
+        run = self.receipt_capture()
+        result = section12.inspect_trial(run, 16)
+        self.assertEqual(result["state"], "measured", result)
+        for phase in ("analysis", "reference"):
+            for stream in ("hits", "updates"):
+                self.assertEqual(result[phase][stream]["events"], expected[phase][stream]["events"])
+                self.assertEqual(result[phase][stream]["missed_periods"], 0)
+        dropped = next(r for r in run["receipts"] if r[0]=="update" and 10.7 < r[2] < 10.8)
+        run["receipts"].remove(dropped)
+        run["receipt_count"] -= 1
+        self.assertEqual(section12.inspect_trial(run, 16)["analysis"]["updates"]["missed_periods"], 1)
+
+    def test_local_receipts_withhold_ambiguous_or_incomplete_clock_assignments(self):
+        import section12
+        run = self.receipt_capture()
+        for fault in ("boundary", "missing end", "inconsistent clocks", "short reference", "truncated", "wrong version"):
+            with self.subTest(fault=fault):
+                data = json.loads(json.dumps(run))
+                if fault=="boundary":
+                    next(r for r in data["receipts"] if r[0]=="update" and r[2] > 10.5)[1] = data["began"]
+                elif fault=="missing end":
+                    data["receipts"] = [r for r in data["receipts"] if r[0]!="analysis-end"]
+                    data["receipt_count"] -= 1
+                elif fault=="inconsistent clocks":
+                    data["receipts"][-1][2] += 0.003
+                elif fault=="short reference":
+                    data["reference_ended"] -= 0.1
+                elif fault=="truncated":
+                    data["receipt_count"] += 1
+                elif fault=="wrong version":
+                    data["clock_source"] = "unknown"
+                result = section12.inspect_trial(data, 16)
+                self.assertEqual(result["state"], "incomplete")
+                self.assertEqual(result["elapsed_s"], 1)
+                self.assertNotIn("analysis", result)
+
     @unittest.skipUnless(shutil.which("lua"), "the fixture stimulus needs Lua")
     def test_1546_real_fixture_emits_drift_across_full_cycles_and_detects_one_lost_command(self):
         import section12
@@ -6914,7 +6978,10 @@ for i=1,6*hz do
   end
   c.clear_engine_calls()
 end
-assert(rig_onset.reading.ended and #rig_onset.reading.sent==4 and rig_onset.reading.candidates==1)
+local captured=rig_onset.reading
+assert(captured.ended and #captured.sent==4 and captured.candidates==1)
+assert(captured.sent[3]<=captured.reference_began and captured.reference_ended<=captured.sent[4])
+assert(captured.reference_ended-captured.reference_began+1e-9>=captured.ended-captured.began)
 h.real_print(rig.encode_json({trace=trace,stimulus=rig_onset.reading.drift_stimulus,lost=#c.lost_engine_calls,hz=hz}))
 h.remove_tree(h.data_root)
 """
@@ -7138,7 +7205,8 @@ h.remove_tree(h.data_root)
             records, runs = {}, {}
             for seconds, began, commit in ((16, 10, "old"), (300, 20, "new")):
                 name = "12/transients-%d.json" % seconds
-                run = dict(self.capture(seconds), commit=commit, started_ns=began)
+                run = dict(self.receipt_capture(seconds) if commit == "new" else self.capture(seconds),
+                           commit=commit, started_ns=began)
                 run["consoles"] = []
                 for kind in ("matron", "sclang"):
                     path = "12/transients-%d-%d/%s-123456.txt" % (seconds, began, kind)
