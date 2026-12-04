@@ -114,7 +114,7 @@
     // 2^(numVoices + 2) + buckets, one float32 (at most 2^24)
     checkCommands { arg msg;
         var state = areaState[\commands], count = numVoices + 2, modulus = this.commandCountModulus;
-        var number, ack, ackMask, luaRuns, diff, differ = 0, slots = 0;
+        var number, ack, ackMask, luaRuns, diff, differ = 0, slots = 0, pending = false;
         if (msg.size < (4 + count + numBuffers)) {
             "Strata: checkCommands needs % values, got %".format(3 + count + numBuffers, msg.size - 1).postln;
             ^this
@@ -134,7 +134,9 @@
             if (diff[bucket] != state[\baseline][bucket]) { differ = differ | (1 << bucket) };
         });
         numVoices.do({ arg voice;
-            if (this.voiceRunDiffers(voice, ((luaRuns >> voice) & 1) == 1)) { differ = differ | (1 << voice) };
+            var running = ((luaRuns >> voice) & 1) == 1;
+            if (this.voiceRunDiffers(voice, running)) { differ = differ | (1 << voice) };
+            if (running and: { pending.not }) { pending = this.voiceStartPending(voice) };
         });
         numBuffers.do({ arg slot;
             var loads = msg[4 + count + slot];
@@ -146,9 +148,19 @@
         state[\lastNumber] = number;
         state[\lastDiff] = diff;
         state[\answer] = (((number % (this.commandCheckNumbers + 1)) << (count + numBuffers)) | (slots << count) | differ).asFloat;
+        if (pending) { state[\answer] = state[\answer].neg };
         state[\poll] !? { arg poll; poll.update(state[\answer]) };
         // Reconcile watched ends and unresolved starts against a fresh tree (#1421).
         this.rejudgeOnCheck;
+    }
+
+    // A match before a live start's ordered judgment is provisional (#1550).
+    // Only the voice's own current synths determine its running state.
+    voiceStartPending { arg voice;
+        ^[this.voiceKey(voice), this.grainKey(voice), this.modKey(voice)].any({ arg key;
+            var synth = synths[key];
+            synth.notNil and: { this.unconfirmedStarts[synth].notNil or: { this.unjudgedStarts[synth].notNil } }
+        })
     }
 
     // Whether the engine's voice runs otherwise than Lua holds (#1420).
