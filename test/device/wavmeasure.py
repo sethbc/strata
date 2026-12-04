@@ -23,6 +23,7 @@ docs/notes/test-harness/device-rig.md):
 - a tail that rings or is cut (tail).
 """
 import argparse
+import bisect
 import cmath
 import json
 import math
@@ -773,16 +774,17 @@ def fall_start(samples, rate, fall_db=FALL_DB, window_ms=FALL_WINDOW_MS):
     which every later one is fall_db under the median level of the
     windows before it; None when the file ends without such a fall."""
     levels, size = window_levels(samples, rate, window_ms)
-    index = len(levels) - 1
-    while index > 0:
-        before = sorted(levels[:index])
-        if levels[index] >= before[len(before) // 2] - fall_db:
-            break
-        index -= 1
-    index += 1
-    if index >= len(levels) - 1 or index <= 1:
-        return None
-    return index * size / rate
+    # Compare the rest of the take to the level *before each candidate*.
+    # A later quiet gap must not become the baseline for a later resurgence.
+    highest = levels.copy()
+    for i in range(len(highest) - 2, -1, -1):
+        highest[i] = max(highest[i], highest[i + 1])
+    prior = []
+    for i in range(len(levels) - 1):
+        if i >= 2 and highest[i] < prior[len(prior) // 2] - fall_db:
+            return i * size / rate
+        bisect.insort(prior, levels[i])
+    return None
 
 
 RISE_DB = 10.0  # a band's rise: it stays this far over its median before from there on

@@ -7231,6 +7231,33 @@ class Section16(unittest.TestCase):
         self.assertAlmostEqual(wm.fall_start(signal, RATE), 5.0, delta=0.15)  # where it is 3 dB down
         self.assertIsNone(wm.fall_start(sine(300, 4.0, amp=0.2), RATE))
 
+    def test_silent_padding_preserves_a_measured_fall_and_later_rebound(self):
+        signal = decaying(3, 2, 0.45)
+        # A short resurgence well below the held level but above the -40 dB crossing.
+        signal.extend(sine(300, 0.1, amp=0.015))
+        signal.extend([0.0] * (RATE // 5))
+        start = wm.fall_start(signal, RATE)
+        self.assertIsNotNone(start)
+        padded = signal + [0.0] * (6 * RATE)
+        self.assertEqual(wm.fall_start(padded, RATE), start)
+        original, longer = (wm.tail(samples, RATE, start) for samples in (signal, padded))
+        self.assertEqual(longer["seconds_to_minus_40_db"], original["seconds_to_minus_40_db"])
+        self.assertEqual(longer["after_crossing"]["peak_db"], original["after_crossing"]["peak_db"])
+        self.assertGreater(longer["after_crossing"]["peak_db"], -37)
+        self.assertAlmostEqual(longer["after_crossing"]["seconds"] - original["after_crossing"]["seconds"], 6)
+        self.assertIsNone(wm.fall_start([0.0] * (8 * RATE), RATE))
+
+    def test_a_short_rebound_after_a_long_quiet_gap_remains_measured_when_padded(self):
+        signal = decaying(3, 2, 60 / 55, freq=400)
+        signal += [0.0] * (5 * RATE)
+        signal += sine(400, .03, amp=.2 * 10 ** (-16 / 20))
+        start = wm.fall_start(signal, RATE)
+        self.assertIsNotNone(start)
+        for padding in (.02, 8):
+            padded = signal + [0.0] * int(padding * RATE)
+            self.assertEqual(wm.fall_start(padded, RATE), start)
+            self.assertGreater(wm.tail(padded, RATE, start)["after_crossing"]["peak_db"], -17)
+
     def test_a_band_rise_is_found_where_a_tone_enters(self):
         base = sine(220, 6.0, amp=0.2)
         entering = sine(990, 6.0, amp=0.1)
