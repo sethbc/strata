@@ -2013,6 +2013,91 @@ class Judges(unittest.TestCase):
                                         "each, no console fault, every listen sounding); the FAILED is #1388's xruns "
                                         "alone: 42 xruns of Strata's own"), what)
 
+    def test_17_8_workloads_belong_to_each_boards_socket_lifetime(self):
+        import copy
+        boards = {}
+        for i, board in enumerate(("Pi 4", "factory norns")):
+            source = {"commit": "a"*40, "model": ("Raspberry Pi 4 Model B" if i == 0 else "Raspberry Pi Compute Module 3 Plus"), "boot": "12345678-1234-1234-1234-%012d" % i,
+                      "DF16": "100", "DF20": "102"}
+            events = [{"event": event, "df20_rise": 0, "observed": True}
+                      for event in ("buffer load", "buffer save", "freezes", "scene changes")]
+            events[0]["loaded"] = dict(number=2, prior=1, seconds=8.0, status="loaded", requested="/rig/long.wav",
+                                       path="/rig/long.wav", tracked=2)
+            events[1].update(requested="/home/we/dust/audio/strata/new-buf8-2.wav",
+                             saved=["dust/audio/strata/new-buf8-2.wav"])
+            events[2]["freeze"] = dict(tier="standard", active=True, voice=["none","holdSynth","none"])
+            events[3]["landed"] = ["2","3","1"]
+            events.append({"event": "recording", "df20_rise": 0, "take": {"number": 2, "states": ["recording", "ended"]}})
+            boards[board] = {"source": source, "counts": {"DF16": 0, "DF20": 0},
+                             "workload": {"source": source.copy(), "events": events, "synced_lines": []}}
+        summary = {"commit":"a"*40,"boards": boards}
+        self.assertEqual(judge.lost_replies_report(summary)[0], judge.PASSED)
+        for idx, key, value in ((0,"path","/rig/old.wav"), (0,"tracked",1),
+                                (2,"active",False), (2,"voice",["none","none","none"]), (2,"tier","high")):
+            rejected = copy.deepcopy(summary)
+            event = rejected["boards"]["Pi 4"]["workload"]["events"][idx]
+            event["loaded" if idx == 0 else "freeze"][key] = value
+            self.assertEqual(judge.lost_replies_report(rejected)[0], judge.NOT_YET)
+        high = copy.deepcopy(summary)
+        high["boards"]["Pi 4"]["workload"]["events"][2]["freeze"].update(tier="high", reverb=["0","1","0"])
+        self.assertEqual(judge.lost_replies_report(high)[0], judge.PASSED)
+        mixed_builds = copy.deepcopy(summary)
+        factory = mixed_builds["boards"]["factory norns"]
+        factory["source"]["commit"] = factory["workload"]["source"]["commit"] = "b"*40
+        self.assertEqual(judge.lost_replies_report(mixed_builds)[0], judge.NOT_YET)
+        different_save = copy.deepcopy(summary)
+        different_save["boards"]["Pi 4"]["workload"]["events"][1]["requested"] = "/home/we/dust/audio/strata/other-buf8.wav"
+        self.assertEqual(judge.lost_replies_report(different_save)[0], judge.NOT_YET)
+        for i in range(5):
+            partial = copy.deepcopy(summary)
+            del partial["boards"]["Pi 4"]["workload"]["events"][i]
+            self.assertEqual(judge.lost_replies_report(partial)[0], judge.NOT_YET)
+        for change in ({"commit": "b"*40}, {"DF16": "101"}):
+            mixed = copy.deepcopy(summary)
+            mixed["boards"]["factory norns"]["workload"]["source"].update(change)
+            self.assertEqual(judge.lost_replies_report(mixed)[0], judge.NOT_YET)
+        boards["Pi 4"]["workload"]["events"][1]["df20_rise"] = 2
+        del boards["factory norns"]
+        self.assertEqual(judge.lost_replies_report(summary)[0], judge.FAILED)
+
+    def test_socket_reading_requires_an_unambiguous_kernel_row_per_port(self):
+        from unittest.mock import Mock
+        batch = Mock()
+        batch.this_run.return_value = {"commit":"58aa3225"}
+        rows = ("12345678-1234-1234-1234-123456789abc\nRaspberry Pi 4 Model B Rev 1.1\n"
+                "0100007F:DF20 453 0\n00000000:DF16 455 3\n")
+        batch.device.ssh.return_value = rows
+        source, counts = section17.socket_reading(batch)
+        self.assertEqual(counts, {"DF16": 3, "DF20": 0})
+        self.assertTrue(judge.socket_source(source))
+        self.assertEqual(source["DF16"], "455")
+        batch.device.ssh.return_value = rows + "00000000:DF20 456 1\n"
+        source, counts = section17.socket_reading(batch)
+        self.assertEqual(counts, {"DF16":3})
+        self.assertFalse(judge.socket_source(source))
+
+    def test_session_summary_never_imports_other_socket_lifetimes_or_console_files(self):
+        from unittest.mock import patch
+        import rig, rejudge
+        with tempfile.TemporaryDirectory() as folder:
+            batch = rig.Rig("unused.invalid", folder)
+            source = {"model":"Raspberry Pi 4 Model B Rev 1.1","commit":"bbbbbbbb",
+                      "boot":"12345678-1234-1234-1234-123456789123","DF20":"432","DF16":"433"}
+            batch.write_json_atomic("expected.json", {"commit":source["commit"]})
+            batch.write_evidence("6","sclang-010101.txt","1.0 no /synced from the server within 3 s")
+            for stale in ({"commit":"aaaaaaaa"}, {"DF20":"431"}):
+                work = {"source":dict(source,**stale), "events":[{"event":"recording","df20_rise":9}],
+                        "synced_lines":["foreign console line"]}
+                batch.save_json("17","session-workload",work)
+                with patch.object(section17,"socket_reading",return_value=(source, {"DF16":0,"DF20":0})):
+                    section17.lost_replies(batch)
+                old = batch.read_json("verdicts.json",{})["17.8"]
+                self.assertEqual(old["verdict"],judge.NOT_YET)
+                self.assertNotIn("foreign",old["what"]); self.assertNotIn("within 3 s",old["what"])
+                rejudge.rejudge(batch,only=["17.8"])
+                new = batch.read_json("verdicts.json",{})["17.8"]
+                self.assertEqual((old["commit"],old["what"]),(new["commit"],new["what"]))
+
     def test_17_8_fails_when_sclang_lost_replies(self):
         verdict, what = judge.lost_replies({"Pi 4": {"DF16": 0, "DF20": 22}}, synced_lines=[])
         self.assertEqual(verdict, "FAILED")
@@ -2031,7 +2116,7 @@ class Judges(unittest.TestCase):
                 self.assertEqual(verdict, judge.NOT_YET, what)
                 self.assertIn("start and end", what)
         complete = {"event": "recording", "take": {"number": 4, "states": ["recording", "ended"]}, "df20_rise": 0}
-        self.assertEqual(judge.lost_replies(counts, [], events=[complete])[0], judge.PASSED)
+        self.assertEqual(judge.lost_replies(counts, [], events=[complete])[0], judge.NOT_YET)
 
     def test_17_8_distinguishes_zero_socket_counts_from_unread_counts(self):
         good = {"DF16": 0, "DF20": 0}
@@ -2042,7 +2127,7 @@ class Judges(unittest.TestCase):
                 self.assertEqual(verdict, judge.NOT_YET, what)
                 self.assertIn("Pi 4", what.split("owed: ")[1])
         self.assertEqual(judge.lost_replies({"Pi 4": {}, "factory norns": {}}, [], events=[event])[0], judge.NOT_YET)
-        self.assertEqual(judge.lost_replies({"Pi 4": good, "factory norns": good}, [], events=[event])[0], judge.PASSED)
+        self.assertEqual(judge.lost_replies({"Pi 4": good, "factory norns": good}, [], events=[event])[0], judge.NOT_YET)
         self.assertEqual(judge.lost_replies({"Pi 4": {"DF20": 1}, "factory norns": {}}, [], events=[event])[0],
                          judge.FAILED)
 
@@ -4445,17 +4530,39 @@ class Section17(unittest.TestCase):
         self.assertEqual(starts["counts"], {"1": 2, "2": 1, "3": 1})
         self.assertIsNone(section17.voice_starts(["nothing"]))
 
-    def test_the_no_synced_lines_are_gathered_from_every_console_capture(self):
+    @unittest.skipUnless(shutil.which("lua"), "needs Lua for the norns value protocol")
+    def test_rejected_load_returns_a_value_and_the_next_event_is_measured(self):
+        import section3, subprocess
+        from unittest.mock import Mock, patch
+        rig = Mock()
+        device = norns.Device("unused.invalid")
+        def local_lua(text, **kwargs):
+            setup = 'rig={state=function() return {buffers={[8]={loads_sent=2,path="/old.wav",pending_loads={}}}} end}; '
+            run = subprocess.run(["sh","-c","ulimit -v 4000000; exec lua -"], input=setup + text,
+                                 capture_output=True, text=True, timeout=5)
+            return run.stdout
+        rig.device.lua_value.side_effect = device.lua_value
+        def count(owner, label, action, *, evidence_key):
+            return {"event":label, evidence_key:action()}
+        events = []
+        with patch.object(device,"lua",side_effect=local_lua), patch.object(section17,"counted",side_effect=count), \
+                patch.object(section3,"make_signals",return_value={"long":"/new.wav"}), \
+                patch.object(section3,"wait_loaded",return_value=(4,"loaded")), patch.object(section3,"saved_paths_before",return_value=set()), \
+                patch.object(section3,"remove_new_saves"), patch.object(section17,"session_scenes",return_value=["2","3","1"]):
+            section17.collect_events(rig,["load","scenes"],events)
+        self.assertIsNone(events[0]["loaded"]["tracked"])
+        self.assertEqual(events[1]["landed"], ["2","3","1"])
+
+    def test_no_synced_lines_only_between_observed_session_boundaries(self):
         with tempfile.TemporaryDirectory() as folder:
-            os.makedirs(os.path.join(folder, "3"))
-            with open(os.path.join(folder, "3", "sclang-010101.txt"), "w") as handle:
-                handle.write("1.0 strata: load slot 3: no /synced from the server within 2 s; asking again\n"
-                             "1.1 something else\n")
-            with open(os.path.join(folder, "3", "matron-010101.txt"), "w") as handle:
-                handle.write("1.0 nothing\n")
-            self.assertEqual(section17.synced_lines(folder),
-                             ["3/sclang-010101.txt: strata: load slot 3: no /synced from the server within 2 s; "
-                              "asking again"])
+            paths = [os.path.join(folder, name) for name in ("sclang.txt", "matron.txt")]
+            for path in paths:
+                with open(path, "w") as handle:
+                    handle.write("1.0 stale: no /synced from the server within 1 s\n2.0 begin\n"
+                                 "3.0 current: no /synced from the server within 2 s\n4.0 end\n")
+            self.assertEqual(section17.workload_console(folder, paths, "begin", "end"),
+                             [os.path.basename(p) + ": current: no /synced from the server within 2 s" for p in paths])
+            self.assertIsNone(section17.workload_console(folder, paths, "old", "end"))
 
     def test_the_session_take_checks_the_new_slot_eight_engine_reports(self):
         from itertools import chain, repeat

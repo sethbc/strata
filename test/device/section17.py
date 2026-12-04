@@ -113,34 +113,65 @@ def data_sums(rig, folder="dust/data/strata"):
 NO_SYNCED = re.compile(r"no \S+ from the server within")
 
 
-def synced_lines(out):
-    """Every `no ... from the server within` line in the console captures
-    under the evidence folder `out` (17.8's lines to copy), each with its file."""
-    found = []
-    for folder, _, files in sorted(os.walk(out)):
-        for name in sorted(files):
-            if not (name.startswith(("sclang-", "matron-")) and name.endswith(".txt")):
-                continue
-            path = os.path.join(folder, name)
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                for line in handle:
-                    text = line.rstrip("\n").split(" ", 1)[-1]
-                    if NO_SYNCED.search(text):
-                        found.append("%s: %s" % (os.path.relpath(path, out), text))
-    return found
+def socket_reading(rig):
+    """Read each UDP socket's inode and cumulative count from the same row."""
+    if rig.device is None:
+        return {}, {}
+    text = rig.device.ssh("cat /proc/sys/kernel/random/boot_id && tr -d '\\000' </proc/device-tree/model && echo && "
+                          "awk '$2 ~ /:(DF16|DF20)$/ {print $2, $10, $NF}' /proc/net/udp")
+    lines = text.splitlines()
+    if len(lines) < 2:
+        return {}, {}
+    source = {"boot": lines[0], "model": lines[1], "commit": rig.this_run()["commit"]}
+    counts, seen = {}, set()
+    for line in lines[2:]:
+        address, inode, value = line.split()
+        port = address.rsplit(":", 1)[-1]
+        if port in seen:
+            source.pop(port, None)
+            counts.pop(port, None)
+        elif inode.isdecimal() and int(inode) > 0 and value.isdecimal():
+            source[port], counts[port] = inode, int(value)
+        seen.add(port)
+    return source, counts
+
+
+def console_mark(rig, marker):
+    rig.device.lua('print("%s")' % marker, until=marker)
+    rig.device.sc('"%s".postln' % marker, until=marker)
+
+
+def workload_console(root, paths, start, end):
+    """Read only the marked span on each continuously attached console."""
+    result = []
+    if len(paths) != 2:
+        return None
+    for path in paths:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            lines = [line.rstrip("\n").partition(" ")[2] for line in handle]
+        if lines.count(start) != 1 or lines.count(end) != 1 or lines.index(start) >= lines.index(end):
+            return None
+        span = lines[lines.index(start)+1:lines.index(end)]
+        if any(line.startswith("rig-console:") for line in span):
+            return None
+        result.extend("%s: %s" % (os.path.relpath(path, root), line) for line in span if NO_SYNCED.search(line))
+    return result
 
 
 def lost_replies(rig):
-    """17.8 on this norns: the dropped datagrams at sclang's (DF20) and
-    scsynth's (DF16) sockets now, after the session's loads, saves,
-    recordings, freezes and scene changes, and every no-/synced line the
-    consoles caught; the factory norns' half is owed."""
-    counts = {"Pi 4": drops(rig)}
-    lines = synced_lines(rig.out)
-    events = rig.read_json(os.path.join(SECTION, "drops-by-event.json"), [])
-    rig.save_json(SECTION, "lost-replies", {"counts": counts, "synced_lines": lines, "events": events})
-    rig.verdict("17.8", *judge.lost_replies(counts, lines, events=events),
-                evidence="17/lost-replies.json, 17/drops-by-event.json")
+    """Qualify the workload only when the terminal reading identifies the same sockets."""
+    source, counts = socket_reading(rig)
+    board = judge.socket_board(source)
+    previous = rig.read_json("17/lost-replies.json", {})
+    boards = {name: row for name, row in (previous.get("boards") or {}).items()
+              if name != board and (row.get("source") or {}).get("commit") == source.get("commit")}
+    work = rig.read_json("17/session-workload.json", {})
+    if not judge.socket_source(source) or work.get("source") != source:
+        work = {}
+    boards[board] = {"source": source, "counts": counts, "workload": work}
+    report = {"commit": source.get("commit"), "boards": boards, "synced_lines": work.get("synced_lines") or []}
+    rig.save_json(SECTION, "lost-replies", report)
+    rig.verdict("17.8", *judge.lost_replies_report(report), evidence="17/lost-replies.json")
     return 0
 
 
@@ -344,16 +375,36 @@ def drops_by_event(rig, events="reload,reload,reload,save,save"):
     rise and the engine commands lost on the way, appended to
     17/drops-by-event.json; switches: 7.3's fast source switches. Run as
     `rig.sh counts <events>` (#1391's fix checks with it)."""
-    import section3
     labels = event_labels(events)
     out = rig.read_json(os.path.join(SECTION, "drops-by-event.json"), [])
-    if labels and labels[0] == "restart":
-        # 17.8's session: sclang restarted, so its socket's counters start again; this file holds it alone
-        rig.restart()
+    if not labels or labels[0] != "restart":
+        return collect_events(rig, labels, out)
+    rig.restart()
+    source, _ = socket_reading(rig)
+    marker = "rig-session-" + uuid.uuid4().hex
+    paths = rig.listen(SECTION)
+    out = []
+    try:
+        console_mark(rig, marker)
         rig.load_script()
-        out = [{"event": "restart and script load", "df20_rise": drops(rig).get("DF20"),
-                "at": time.strftime("%H:%M:%S"), "lua_sent": None, "sclang_received": None}]
-        labels = labels[1:]
+        out.append({"event": "restart and script load", "df20_rise": drops(rig).get("DF20"),
+                    "at": time.strftime("%H:%M:%S"), "lua_sent": None, "sclang_received": None})
+        return collect_events(rig, labels[1:], out)
+    finally:
+        # Keep completed events even when a later operation or console read failed.
+        try:
+            console_mark(rig, marker + "-end")
+        finally:
+            rig.quiet()
+            terminal, _ = socket_reading(rig)
+            if terminal == source:
+                rig.save_json(SECTION, "session-workload", {
+                    "source": source, "events": out, "consoles": [os.path.relpath(p, rig.out) for p in paths],
+                    "synced_lines": workload_console(rig.out, paths, marker, marker + "-end")})
+
+
+def collect_events(rig, labels, out):
+    import section3
     before = section3.saved_paths_before(rig)
     with ExitStack() as cleanup:
         cleanup.callback(section3.remove_new_saves, rig, before)
@@ -369,20 +420,41 @@ def drops_by_event(rig, events="reload,reload,reload,save,save"):
                 if rig.device.lua_value("rig.state().lib.buffers.status(8)") != "loaded":
                     rig.report('load_buffer(8, "%s"); rig.status()' % section3.make_signals(rig)["tone48"], "status")
                     section3.wait_loaded(rig, 8)
-                out.append(counted(rig, "buffer save", lambda: rig.report("save_buffer(8); rig.status()", "status")))
+                saved_before = section3.saved_paths_before(rig)
+                def save():
+                    return rig.device.lua_value('(function() if not save_buffer(8) then return "" end '
+                                                'local pending = rig.state().buffers[8].pending_saves; '
+                                                'return pending[#pending].path end)()')
+                event = counted(rig, "buffer save", save, evidence_key="requested")
+                event["saved"] = sorted(section3.saved_paths_before(rig) - saved_before)
+                out.append(event)
             elif label.startswith("set:"):
                 key = label.split(":", 1)[1]
                 out.append(counted(rig, "set load (%s)" % key, lambda: load_set(rig, key)))
             elif label == "load":
                 path = section3.make_signals(rig)["long"]
-                out.append(counted(rig, "buffer load", lambda: (
-                    rig.report('load_buffer(8, "%s"); rig.status()' % path, "status"), section3.wait_loaded(rig, 8))))
+                def load():
+                    prior = rig.device.lua_value("rig.state().buffers[8].loads_sent")
+                    rig.report('load_buffer(8, "%s"); rig.status()' % path, "status")
+                    try:
+                        seconds, status = section3.wait_loaded(rig, 8)
+                    except rig_module.norns.RigError as err:
+                        return {"prior":int(prior), "requested":path, "unread":str(err)}
+                    now = rig.device.lua_value("rig.state().buffers[8].loads_sent")
+                    confirmed = rig.device.lua_value("rig.state().buffers[8].path")
+                    tracked = rig.device.lua_value('(function() local b = rig.state().buffers[8]; '
+                                                   'for _, load in ipairs(b.pending_loads) do '
+                                                   'if load.number == b.loads_sent and load.path == b.path then '
+                                                   'return load.number end end; return nil end)()')
+                    return {"prior": int(prior), "number": int(now), "seconds": seconds, "status": status,
+                            "requested":path, "path":confirmed, "tracked":int(tracked) if tracked.isdecimal() else None}
+                out.append(counted(rig, "buffer load", load, evidence_key="loaded"))
             elif label == "take":
                 out.append(counted(rig, "recording", lambda: session_take(rig), evidence_key="take"))
             elif label == "freeze":
-                out.append(counted(rig, "freezes", lambda: session_freezes(rig)))
+                out.append(counted(rig, "freezes", lambda: session_freezes(rig), evidence_key="freeze"))
             elif label == "scenes":
-                out.append(counted(rig, "scene changes", lambda: session_scenes(rig)))
+                out.append(counted(rig, "scene changes", lambda: session_scenes(rig), evidence_key="landed"))
             rig.save_json(SECTION, "drops-by-event", out)
     return 0
 
@@ -438,22 +510,38 @@ def session_take(rig):
 def session_freezes(rig):
     """Voice 1 started and frozen, then released; the reverb frozen, then
     released; the voice stopped."""
-    rig.report("toggle_voice(1); rig.status()", "status")
-    for name in ("v1_freeze", "reverb_freeze"):
-        time.sleep(2)
-        rig.report('params:set("%s", 1); rig.status()' % name, "status")
-        time.sleep(2)
-        rig.report('params:set("%s", 0); rig.status()' % name, "status")
-    rig.report("rig.stop_all(); rig.status()", "status")
+    status = rig.report("if not rig.state().voices[1].active then toggle_voice(1) end; rig.status()", "status")
+    tier = status.get("tier")
+    observed = {"tier":tier, "active":(status.get("running") or "").startswith("1")}
+    targets = [("v1_freeze", "voice", "Crone.engine.freezeKind(0)")]
+    if tier == "high":
+        targets.append(("reverb_freeze", "reverb", r"Crone.engine.areaState[\effects][\controls][\reverb][\frozen].asInteger"))
+    try:
+        for param, key, state in targets:
+            observed[key] = []
+            for value in (0, 1, 0):
+                rig.report('params:set("%s", %d); rig.status()' % (param,value), "status")
+                time.sleep(2)
+                marker = "rig-freeze-" + uuid.uuid4().hex + " "
+                observed[key].append(rig.device.sc_value(state, mark=marker))
+    finally:
+        release = 'params:set("v1_freeze", 0); '
+        if tier == "high":
+            release += 'params:set("reverb_freeze", 0); '
+        rig.report(release + "rig.stop_all(); rig.status()", "status")
+    return observed
 
 
 SESSION_SCENES = (2, 3, 1)  # 17.8's scene changes, each recalled SESSION_SCENE_S after the last
 
 
 def session_scenes(rig):
+    landed = []
     for scene in SESSION_SCENES:
         rig.report("recall_scene(%d); rig.status()" % scene, "status")
         time.sleep(SESSION_SCENE_S)
+        landed.append(rig.scene().get("scene"))
+    return landed
 
 
 SESSION_SCENE_S = 4.0
