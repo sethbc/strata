@@ -115,15 +115,16 @@ function probe.snapshot()
 end
 
 function probe.apply(undo)
-  local at
+  local at, pre_load
   if undo then
     rig.press(2) -- the picker stays open after a load; back to VOICE
     assert(rig.page() == "VOICE" and not S.lib.ui_voice_picker.is_open())
     rig.alt_press(2)
     at = util.time() -- include the release that commits undo
   else
+    pre_load = probe.snapshot() -- the active voice can drift throughout the earlier WAV
     at = util.time() -- bracket the press that commits the load
     rig.press(3)
   end
-  return {at=at, state=probe.snapshot()}
+  return {at=at, pre_load=pre_load, state=probe.snapshot()}
 end

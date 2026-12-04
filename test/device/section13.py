@@ -90,8 +90,39 @@ def judge_roundtrip(out):
             missing.append("saved sound")
         elif not same_sound(loaded["sound"], out["stored_sound"]) or loaded.get("name") != name:
             failed.append("loaded preset contents or name")
-    if timely and isinstance(before, dict) and isinstance(undone, dict) and (not same_sound(before.get("sound"), undone.get("sound")) or before.get("name") != undone.get("name")):
-        failed.append("undo sound or name")
+    historical = "pre_load" not in out
+    reference = before if historical else out.get("pre_load")
+    if historical or not isinstance(reference, dict):
+        missing.append("voice at the K3 load")
+    if isinstance(reference, dict):
+        if not historical:
+            for key, expected in (("voice", 1), ("active", True), ("source", 1)):
+                if reference.get(key) is None:
+                    missing.append("K3 " + key)
+                elif reference[key] != expected or (key == "active" and reference[key] is not True):
+                    failed.append("K3 " + key)
+        if timely and isinstance(undone, dict):
+            # All four snapshots use the wave voice. Its saved and loaded
+            # values can also reveal a key omitted on both sides of undo.
+            known = set()
+            for sound in [out.get("stored_sound")] + [
+                    state.get("sound") for state in (before, loaded, reference, undone) if isinstance(state, dict)]:
+                if isinstance(sound, dict) and isinstance(sound.get("values"), dict):
+                    known.update(sound["values"])
+            left, right = (s["sound"] if isinstance(s.get("sound"), dict) else {} for s in (reference, undone))
+            for a, b in ((reference.get("name"), undone.get("name")), (left.get("type"), right.get("type"))):
+                if not isinstance(a, str) or not isinstance(b, str):
+                    missing.append("undo name or type")
+                elif a != b:
+                    failed.append("undo name or type")
+            av, bv = (s["values"] if isinstance(s.get("values"), dict) else {} for s in (left, right))
+            if not known:
+                missing.append("undo parameters")
+            for key in sorted(known):
+                if not finite(av.get(key)) or not finite(bv.get(key)):
+                    missing.append("undo " + key)
+                elif not math.isclose(av[key], bv[key], rel_tol=1e-8, abs_tol=1e-8):
+                    failed.append(("original early-snapshot undo " if historical else "undo ") + key)
     if out.get("error"):
         missing.append(out["error"])
     if failed:
@@ -156,7 +187,7 @@ def measure(rig, out, folder):
     try:
         out["audio"]["before"] = finish_clip(rig, start("before"), folder)
         loaded = read(rig, "rig.preset_probe.apply(false)")
-        out["loaded"], out["load_at"] = loaded["state"], loaded["at"]
+        out["pre_load"], out["loaded"], out["load_at"] = loaded["pre_load"], loaded["state"], loaded["at"]
         time.sleep(0.2)
         handle = start("loaded")
         # Release the UI undo before paying the SSH fetch and spectrum-analysis cost.
@@ -229,7 +260,7 @@ def restore(rig, out, kept, state, original, library, ui):
 def voice_preset(rig):
     token = uuid.uuid4().hex
     folder = "13/preset-" + token
-    out = {"preset": "P"+token[:6].upper(), "voice": 1, "folder": folder}
+    out = {"preset": "P"+token[:6].upper(), "voice": 1, "folder": folder, "pre_load": None}
     kept = state = None
     try:
         install(rig)

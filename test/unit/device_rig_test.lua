@@ -34,6 +34,30 @@ local function load_driver()
   return chunk()
 end
 
+test("device rig: a preset undo compares against the playing voice at its load key", function()
+  local c = load_strata()
+  finish_startup(c)
+  local rig = load_driver()
+  assert(loadfile(repo .. "/test/device/voice_preset.lua"))()
+  local probe, S = rig.preset_probe, rig.state()
+  probe.prepare(440, false)
+  assert_true(S.lib.voice_presets.save(1, 4, "P123456"))
+  probe.prepare(220, true)
+  assert_equal(probe.list(4), "04 P123456")
+  local early = probe.snapshot()
+  math.randomseed(138)
+  for _ = 1, 30 do c.clock.run_for(0.1); S.drift_metro.event() end
+  local at_key = probe.snapshot()
+  assert_true(math.abs(early.sound.values.grain_pitch - at_key.sound.values.grain_pitch) > 1e-8)
+  local loaded = probe.apply(false)
+  assert_true(loaded.pre_load ~= nil, "the K3 callback retained its complete starting sound")
+  assert_equal(loaded.pre_load.sound.values.grain_pitch, at_key.sound.values.grain_pitch)
+  c.clock.run_for(1.9)
+  local undone = probe.apply(true)
+  assert_equal(undone.state.name, at_key.name)
+  for name, value in pairs(at_key.sound.values) do h.assert_near(undone.state.sound.values[name], value, 1e-8) end
+end)
+
 -- Exercise the actual chunks the section 16 collectors send to matron.
 local function reverb_chunk(name)
   local command = "cd " .. shell_quote(repo .. "/test/device") .. " && python3 -B -c "
