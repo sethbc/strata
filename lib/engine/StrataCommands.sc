@@ -29,7 +29,7 @@
         #[\voiceOn, \voiceOff, \retrigger, \setVoiceParam, \setGrainParam, \setGrainSource, \setVoiceType,
             \setModSource, \setModAmpAmt, \setModFreqAmt, \setModSpeed, \setFastOffset, \noteOn, \noteOff,
             \noteExpression, \noteRegion, \syncScan].do({ arg name; buckets[name] = \voice });
-        #[\loadBuffer, \recordBuffer, \clearBuffer, \stopRecord, \saveBuffer, \saveBufferRequest,
+        #[\loadBuffer, \recordBuffer, \recordBufferRequest, \clearBuffer, \stopRecord, \saveBuffer, \saveBufferRequest,
             \analyzeBuffer].do({ arg name; buckets[name] = \buffers });
         #[\checkCommands, \requestSaveResult, \bindSaveResults].do({ arg name; buckets[name] = \none });
         ^buckets

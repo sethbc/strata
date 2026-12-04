@@ -8,6 +8,8 @@
 return function(S)
   local M = {}
   local NUM_BUFFERS = S.constants.NUM_BUFFERS
+  -- All four record states in all eight slots fit exactly in a float32.
+  local MAX_RECORD_NUMBER = math.floor(2^24 / (4 * NUM_BUFFERS)) - 1
   local BUFFER_SETTLE = S.lib.buffers.BUFFER_SETTLE
 
   -- per slot: the id of the slot's one clock (the tests and the cleanup
@@ -406,11 +408,12 @@ return function(S)
       -- about 61 us there): the engine starts a synced take delay after it,
       -- however long the command waits for a busy sclang (#565)
       settled_takes[slot] = nil
-      engine.recordBuffer(slot - 1, seconds, params:get("record_level"), feedback, params:get("record_source") - 1,
-        threshold, loop and 1 or 0, delay, util.time() % 1000)
+      local number = buffer.records_sent % MAX_RECORD_NUMBER + 1
+      engine.recordBufferRequest(slot - 1, seconds, params:get("record_level"), feedback, params:get("record_source") - 1,
+        threshold, loop and 1 or 0, delay, util.time() % 1000, number)
       synced_tempos[slot] = params:get("record_sync") > 1
         and S.lib.samples.SAMPLES.seconds_per_minute / S.lib.params_setup.beat_seconds_now() or nil
-      buffer.records_sent = buffer.records_sent + 1
+      buffer.records_sent = number
       local armed = delay > 0 or threshold > 0
       takes[slot] = {number = buffer.records_sent, kind = playable and "playable" or "take",
         phase = armed and "armed" or "recording", started_at = (not armed) and util.time() or nil,
@@ -520,7 +523,7 @@ return function(S)
   -- recordState poll: value = ((record number * 4) + state) * NUM_BUFFERS +
   -- slot index; state 0 armed, 1 recording, 2 ended and kept, 3 canceled.
   -- Only the slot's newest recording's reports act, in whatever order they
-  -- arrive (records_sent counts them as the engine does). matron hands every
+  -- arrive (the engine echoes the sender's number). matron hands every
   -- poll value over as a float, so the slot is floored: on Lua 5.3 a float
   -- slot names the take "take 3.0" and its file param "buf3.0_file" (#300).
   local STATE_ARMED, STATE_RECORDING, STATE_ENDED, STATE_CANCELED = 0, 1, 2, 3

@@ -399,7 +399,7 @@ test("side 2's keys record and clear slots 1-8", function()
   each_arrangement(function(context, S, pane, arrangement)
     local NUM_BUFFERS = S.constants.NUM_BUFFERS
     pane.tap(SLOT_X + 5, 1)
-    assert_equal(context.calls_named("recordBuffer")[1].args[1], 4, arrangement .. ": line 1, column 13 records slot 5")
+    assert_equal(context.calls_named("recordBufferRequest")[1].args[1], 4, arrangement .. ": line 1, column 13 records slot 5")
     assert_equal(pane.led(SLOT_X + 5, 1), 15, arrangement .. ": lit while it records")
     pane.tap(SLOT_X + 5, 1)
     assert_equal(#context.calls_named("stopRecord"), 1, arrangement .. ": a second press stops it early")
@@ -422,7 +422,7 @@ test("side 2's keys record and clear slots 1-8", function()
     assert_equal(pane.led(SLOT_X + 3, 1), 2, arrangement .. ": empty")
     context.clear_engine_calls()
     for y = 3, S.constants.NUM_VOICES do pane.tap(SLOT_X + 1, y) end
-    assert_equal(#context.calls_named("recordBuffer") + #context.calls_named("clearBuffer"), 0,
+    assert_equal(#context.calls_named("recordBufferRequest") + #context.calls_named("clearBuffer"), 0,
       arrangement .. ": lines 3-7 of the slots do nothing")
   end, {side = 2, only = SLOT_X + 1})
 end)

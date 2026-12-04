@@ -68,7 +68,7 @@ test("a slot that is not a whole number sends nothing and raises nothing; 3.0 is
     assert_true(save_buffer(3.0), "a save of slot 3")
     assert_equal(context.calls_named("saveBufferRequest")[1].args[1], 2)
     record_buffer(3.0)
-    assert_equal(context.calls_named("recordBuffer")[1].args[1], 2)
+    assert_equal(context.calls_named("recordBufferRequest")[1].args[1], 2)
     clear_buffer(3.0)
     assert_equal(context.calls_named("clearBuffer")[1].args[1], 2)
     assert_equal(params:get("buf3_file"), _path.audio)
@@ -79,7 +79,7 @@ end)
 test("buffer triggers call the engine and track recording state", function()
   local context = load_strata(); finish_startup(context)  -- finish init's start-up coroutine
   params:set("record_duration", 2); params:set("buf3_record", 1)
-  local call = context.calls_named("recordBuffer")[1]
+  local call = context.calls_named("recordBufferRequest")[1]
   assert_equal(call.args[1], 2); assert_near(call.args[2], 2, 1e-9); assert_near(call.args[3], 1, 1e-9)
   assert_true(local_value("buffers")[3].recording)
   wake_buffer_clock(context, 3); assert_true(local_value("buffers")[3].recording, "finishing until the engine reports")
@@ -167,7 +167,7 @@ test("a take or a load is confirmed by the engine's bufferState report", functio
   assert_true(not buffers[4].recording, "settled"); assert_true(not buffers[4].loaded, "nothing captured: empty")
   assert_equal(buffers[4].name, "empty"); assert_equal(buffers[4].path, nil)
   context.clear_engine_calls(); record_buffer(4)
-  assert_equal(#context.calls_named("recordBuffer"), 1, "an empty slot records again")
+  assert_equal(#context.calls_named("recordBufferRequest"), 1, "an empty slot records again")
 
   -- a file load shows its name at once; 0 s after the settle time clears loaded
   load_buffer(5, "/tmp/unreadable.wav")
@@ -525,7 +525,7 @@ test("a late or duplicate load failure report never undoes a later load, clear o
   context.set_time(10); state_report(context, 8, 1, 0)
   assert_equal(buffers[8].name, "empty", "still empty")
   context.clear_engine_calls(); record_buffer(8)
-  assert_equal(#context.calls_named("recordBuffer"), 1, "K3 records again")
+  assert_equal(#context.calls_named("recordBufferRequest"), 1, "K3 records again")
   -- ... unless its take had completed: the engine's report of it is adopted
   record_buffer(4); wake_buffer_clock(context, 4)     -- the timer ends; the engine has the take
   load_buffer(4, "/tmp/w.wav")

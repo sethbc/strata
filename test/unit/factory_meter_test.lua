@@ -63,7 +63,7 @@ end
 -- The commands that read or write a file or record: a set's sound never
 -- needs one, and a scene's block never holds one
 local FILE_COMMANDS = {"loadBuffer", "saveBuffer", "saveBufferRequest", "bindSaveResults", "requestSaveResult",
-  "recordBuffer", "stopRecord", "clearBuffer", "analyzeBuffer"}
+  "recordBuffer", "recordBufferRequest", "stopRecord", "clearBuffer", "analyzeBuffer"}
 
 test("a scene's log starts its running voices and names no rig command", function()
   with_meter(function(s)
