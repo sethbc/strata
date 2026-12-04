@@ -7525,6 +7525,59 @@ end
         self.assertIn("left FDN tail was rounded", text)
         self.assertIn("left FDN ringing proof was rounded", text)
 
+    def test_4_4_nonfinite_fdn_measurements_live_and_archived(self):
+        import rejudge
+        replay = next(rule for item, _, rule in rejudge.ENTRIES if item == "4.4")
+        out = self.filter_sends_controls()
+        out["bypass"]["returns"] = {name: {"before": -40, "bypassed": -150, "after": -40}
+                                    for name in judge.BYPASS_EFFECTS}
+        tail = {"seconds": 1.7, "rms_db": -30, "frame_db": [-30] * 8, "ringing_db": 8,
+                "ringing_db_unrounded": True}
+        stereo = {"start_s": 1.25, "channels": [tail, tail]}
+        proof = dict(stereo, channels=[dict(tail, ringing_db=22)] * 2)
+        clean = {"tier": "high", "proof_kind": "rings", "tails": [stereo] * 3, "proof_tail": proof}
+
+        def check(fdn, expected, detail):
+            evidence = dict(out, fdn=fdn)
+            archived = json.loads(json.dumps(evidence))
+            for verdict, text in (judge.filter_sends(evidence), replay(None, archived)):
+                self.assertEqual(verdict, expected, text)
+                self.assertIn(detail, text)
+
+        def replace(record, channel, **fields):
+            channels = list(record["channels"])
+            channels[channel] = dict(channels[channel], **fields)
+            return dict(record, channels=channels)
+
+        for channel, side in enumerate(("left", "right")):
+            for bad in (float("nan"), float("inf"), float("-inf")):
+                invalid = replace(stereo, channel, ringing_db=bad)
+                ringing = replace(stereo, channel, ringing_db=22)
+                with self.subTest(side=side, bad=bad):
+                    check(dict(clean, tails=[stereo, invalid, stereo]), judge.NOT_YET,
+                          f"the {side} FDN return needs three")
+                    check(dict(clean, proof_tail=replace(proof, channel, ringing_db=bad)), judge.NOT_YET,
+                          f"the {side} FDN return needs an audible ringing proof")
+                    for tails in ([invalid, ringing, stereo], [ringing, invalid, stereo]):
+                        check(dict(clean, tails=tails), judge.FAILED, f"the {side} FDN tail rings")
+                    other_side = ("right", "left")[channel]
+                    other = replace(stereo, 1 - channel, ringing_db=22)
+                    check(dict(clean, tails=[invalid, other, stereo]), judge.FAILED,
+                          f"the {other_side} FDN tail rings")
+                    for key, value in (("seconds", bad), ("rms_db", bad), ("frame_db", [-30] * 7 + [bad])):
+                        check(dict(clean, proof_tail=replace(proof, channel, **{key: value})), judge.NOT_YET,
+                              f"the {side} FDN return needs an audible ringing proof")
+
+        # A pre-stereo scalar can establish a fault only when its score was measured.
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(summary=bad):
+                check(dict(tier="high", proof_kind="rings", ringing_db=bad, proof_ringing_db=bad),
+                      judge.NOT_YET, "left FDN return needs")
+                check(dict(tier="high", proof_kind="rings", ringing_db=22, proof_ringing_db=bad),
+                      judge.FAILED, "the left FDN tail rings")
+                check(dict(tier="high", proof_kind="rings", ringing_db=bad, proof_ringing_db=8),
+                      judge.FAILED, "the left proof did not read as ringing")
+
     def test_4_4_ringing_checks_each_return_in_the_same_burst_window(self):
         from unittest.mock import Mock, patch
         rate = 16000
