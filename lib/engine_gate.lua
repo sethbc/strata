@@ -409,6 +409,8 @@ return function(S)
   -- it is on the wire ahead of it)
   local function send_check()
     check.number = check.number % GATE.check_numbers + 1
+    -- After a wrap, the old ack must differ from this answer's own number.
+    if check.number == check.ack.number then check.number = check.number % GATE.check_numbers + 1 end
     local loads, takes = {}, {}
     for slot = 1, NUM_BUFFERS do
       loads[slot] = S.buffers[slot].loads_sent % GATE.count_modulus

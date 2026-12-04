@@ -3778,7 +3778,8 @@ function stubs.install(options)
     local ack_mask, lua_runs = args[3] % 2 ^ bucket_count, math.floor(args[3] / 2 ^ bucket_count)
     local diff, differ, slots = {}, 0, 0
     for bucket = 0, bucket_count - 1 do diff[bucket] = (args[4 + bucket] - commands_area.taken[bucket]) % modulus end
-    if commands_area.last_number ~= nil and ack == commands_area.last_number then
+    if ack == commands_area.last_number then
+      commands_area.pending_slots = {}
       for bucket = 0, bucket_count - 1 do
         if math.floor(ack_mask / 2 ^ bucket) % 2 == 1 then commands_area.baseline[bucket] = commands_area.last_diff[bucket] end
       end
@@ -3788,7 +3789,6 @@ function stubs.install(options)
         and (math.floor(lua_runs / 2 ^ bucket) % 2 == 1) ~= commands_area.running[bucket]
       if diff[bucket] ~= commands_area.baseline[bucket] or runs_differ then differ = differ + 2 ^ bucket end
     end
-    if ack == commands_area.slot_answer then commands_area.pending_slots = {} end
     for slot = 0, command_spec.num_buffers - 1 do
       local loads = args[4 + bucket_count + slot]
       if commands_area.loads[slot] % modulus ~= loads then
@@ -3797,8 +3797,8 @@ function stubs.install(options)
       end
       if commands_area.pending_slots[slot] then slots = slots + 2 ^ slot end
     end
-    commands_area.slot_answer = number ~= ack and number or nil
-    commands_area.last_number, commands_area.last_diff = number, diff
+    commands_area.last_number = number ~= ack and number or nil
+    commands_area.last_diff = diff
     local value = (number % (command_spec.command_check_numbers + 1)) * 2 ^ (bucket_count + command_spec.num_buffers)
       + slots * 2 ^ bucket_count + differ
     commands_area.answer = value
