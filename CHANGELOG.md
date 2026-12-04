@@ -1,5 +1,523 @@
 # Strata Changelog
 
+## Version 4.0.0 - 2026-12-04
+
+Four factory sets bring 22 scenes to SETUP. A fresh installation starts Tide’s automated six-scene tour. Cuts supplies three rendered samples for loops and slices, Mirror explores live input and voice feedback, and Chime plays pitched Karplus notes. Existing player data follows the usual startup path.
+
+### Upgrade notes
+
+- Choose SYSTEM > RESTART on norns after updating so SuperCollider compiles the engine changes.
+- Karplus plucks gain +12.04 dB before the master. To rebalance an existing sound, try a quarter of its previous Karplus amp. Switching into Karplus selects a 10 ms attack. Explicitly edited or recalled attacks remain part of the patch.
+- With dense seven-voice patches on the Pi 4, start at a 100 ms grain size, 20 grains/s and master density 1. Seven voices at 500 ms and 100 grains/s can overload the audio deadline. The high-tier reverb can emphasize a narrow band briefly or rise again as its tail decays. [Source-switch measurements](https://github.com/sethbc/strata/issues/1534#issuecomment-7423796478), [reverb measurements](https://github.com/sethbc/strata/issues/1705).
+- Stretch can pull some notes away from the intended pitch when a sliced phrase changes tempo. The tested eight-slice phrase preserved its pitch contour at 120 BPM. At 90 BPM one slice consistently fell outside its pitch band. At 160 BPM the 400 and 480 Hz slices moved close to 433 and 440 Hz. For that phrase, use 120 BPM when exact pitch matters. At Repitch 90 BPM the first seven slices transposed as expected. The last slice had competing peaks near 812 and 912 Hz around the intended 864 Hz. Four matched renders sounded identical sample for sample with the v3.9.0 grain engine. Absolute full-minute Link timing remains unqualified on this capture. [Physical capture](https://github.com/sethbc/strata/issues/1768).
+
+### Added
+
+- Archived the v3.9.0 state-machine audit, its reproduction cases and the follow-up fixes.
+- The device rig checks the engine gate on a norns (#1391): its counts proven on a known burst and kept by command name, each set load and source-switch burst with the gate on, the raw loss at three window sizes, the repairs with the window opened, a step's lateness behind a seven-voice switch, and voices the check cannot see.
+- The device rig measures each load's xruns and sclang's longest wait at 16, 60 and 300 s slots (#1388, #1404), its wait measure first shown seeing an injected stall.
+- The device rig traces sclang's socket on a norns (#1391, #1420): every datagram into and out of it captured on the loopback before the socket, its queue and drops, and when sclang read and handled each message, then the engine's record of each voice; its proof accounts for every datagram of a burst that overflows the socket.
+- A device rig for developers (`test/device/rig.sh`): runs the hardware check on a real norns with nobody at it, through the REPLs, recordings of its output and screenshots, and writes a result for every item, each computed from its evidence; on demand only, never in the suites or CI.
+- The design for 4.0: four factory sets (`tide`, `cuts`, `mirror`, `chime`), how they are built and tuned, and the steps to the release (`docs/design/4.0-design.md`).
+- A test pins device.sh mirror's refusal of an unsafe source: empty, `/`, a colon, not a folder (#1324).
+- A device helper for contributors, `tools/factory/device.sh`: pushes a commit and draft factory sets to a norns, restarts its services, pulls a tuned preset and its audio, sends Lua or SuperCollider code to its REPL, and sets the data folder aside for the first-run check and restores it (ending the running script first, and refusing, with a message, whenever it cannot finish safely), touching only Strata's own folders.
+- `test/hardware/preset_reload.lua`, the on-device measurement of reloading the current preset with 0, 8 or 16 scenes (#1272), which runs only while the data folder is set aside.
+- The scene meter takes `--runs <n>` (up to 10): it measures the set that many times and prints each scene's mean level with its quietest and loudest run, since a single reading moves by several dB between runs.
+- The scene meter, a drafting aid for the factory sets: `lua tools/factory/lib/meter.lua <factory dir> <key> [--tier high|standard] [--seconds 20]` plays each scene of a built set into the real engine on a silent server and prints its peak, RMS, left and right RMS, eight octave bands and whether the master's limiter worked. A row is marked `tail` when the effects before it had not rung out (the delay is then cleared), and `steps` when the scene's patterns were playing, which the meter cannot follow; normalized slots play at the gain a norns gives them.
+- The engine check's launcher runs the script `STRATA_ENGINE_CHECK_SCRIPT` names when it is set (the meter's), `test/engine_check.scd` otherwise.
+- The factory tool's `pack` and `amend` commands for contributors: `pack` turns a PSET saved on a high-tier norns (pulled with `tools/factory/device.sh pull`) into a factory set, refusing a slot that starts past 0, holds a take, or plays a file other than the set's rendered sample; `amend` loads a set, runs a script on it and writes it back, refusing changed audio under a version a release tag already holds.
+- The factory tool renders its samples headless from seeded SuperCollider scripts (`tools/factory/render.sh`), with the three samples of the cuts set (a beat, a phrase in A minor and a looping stereo texture) and a small WAV reader for their length, format and peak.
+- The draft recipe for the `chime` factory set (`tools/factory/lib/sets/chime.lua`): five scenes in the ji normal tuning (bells, choir, ladder, drone, hands) showing scale masks, step notes, three-note chords and the arpeggiator. The build tool makes a draft set from it for tuning on a norns; it does not ship as a set yet.
+- A draft recipe for the cuts factory set (`tools/factory/lib/sets/cuts.lua`): six scenes (loop, shuffle, halves, melt, dust, turn) of a sliced beat, a phrase and a texture played by the sequencer, each over a bed of its buffers, with the chain prepared over scenes 1 to 4 and left off.
+- The factory tool's draft recipe for the `mirror` set (`tools/factory/lib/sets/mirror.lua`): five scenes of voices reading the input and each other (`halo`, `listen`, `smear`, `loopback`, `trail`), each sounding with nothing plugged in, its one voice loop and the delay held under unity gain; built off-device for tuning by ear.
+- The draft recipe of `tide`, the first-run factory set (tools/factory/lib/sets/tide.lua): six synth-drone scenes, `low tide`, `glass`, `breath`, `swell`, `undertow` and `open water`, toured by the scene sequencer, for tuning by ear before it ships.
+- A test checks every factory set the repository ships (`test/unit/factory_sets_test.lua`): each loads clean on the standard and the high tier and keeps the sets' rules, all their audio together stays under 8 MB, and the first-run set has no audio and turns the scene sequencer on. With no `factory/` folder yet it runs over zero sets and says so; it also breaks the tool's fixture set once a rule to prove the rule checker catches each.
+- A user page for the factory sets (`docs/user/factory-sets.md`): what a set is, how to load one, what a load changes and keeps, the first run (how to stop `tide`'s tour and load another set), what each of `tide`, `cuts`, `mirror` and `chime` shows and has to try, and where the freezes and the play key are. README's index and quick start and SETUP's page point at it.
+- The factory build tool for contributors (`lua tools/factory/lib/factory.lua build` and `verify`): it runs a set's recipe in the real script on the test stubs, writes the set through the script's own save code, and checks that it loads clean on both performance tiers and keeps the factory sets' rules.
+- The factory build tool checks a toured set's fades (#1346): for a set whose scene sequencer is on, every step its chances allow (next, previous and random, the wrap included) fails a voice that changes type while it runs (a cut) and a voice that stops at the step whose values move during the fade, naming each value so it can be copied back exactly. `build`, `pack` and `amend` fail on it like the other rules.
+- A regression test checks that transient analysis reports reach the correct buffer slot and request when the engine reports success or failure (#1126).
+- The device helper's `take-saves <new dir>` copies the save measurement's WAVs (which now land in `dust/audio/strata/save-latency/`) to the workstation and removes exactly those from the device, by name (#1363).
+- The device rig can exercise all four grid layouts and a four-ring arc through norns and save the LED levels Strata submits for each gesture.
+- The device rig can pair norns with a workstation Link metronome, measure Link-synced beat and bar recordings and capture the external reference at three tempos.
+- The device rig measures transient analysis on full 16 s and 300 s Pi 4 buffers while a pattern and LFO play.
+- The device rig can measure CPU, dropouts, allocation errors and individual voices on a Pi 4 while seven voices switch sources with one and then eight loop recordings running.
+- The device rig measures internal beat and bar recording starts against timed clicks and compares threshold-recorded drum attacks with their source.
+- The device rig measures high-tier reverb bypass, PSET reads and ten fast freeze changes, compares seven-voice CPU and samples the worst-case allocation graph, and checks the standard-tier refusal and its FX row. The results keep unmeasured controller, CPU-margin and CM3 comparisons open.
+- Reverb checks preserve the exact scene on restoration, measure both return channels, capture console output during the toggles and distinguish hardware proxy failures.
+- The device rig checks SETUP's high-tier slot length and measures a 300-second file's start change on a Pi 4, including audio at the new offset and engine responsiveness.
+- The device rig can record and rejudge the sliced Strata output against an independent Ableton Link metronome for section 12.2, including the 90 BPM Repitch comparison (#1708, #6).
+- The device rig can launch an eight-slice score on a future Link bar, record the note regions Strata actually dispatched and restore the original instrument and files after an interrupted take (#1708).
+- Section 12.2 can replay the sequencer’s sliced-loop command trace through the production grain, mix, filter and master graphs. Four tempo and pitch combinations and six deliberately altered controls retain stereo audio, engine control readbacks and the actual server block for each hit.
+- The device rig can measure relative JACK playback time for the workstation Link metronome and the two Strata outputs, with their recording connections, latency ranges and clock uncertainty retained for replay.
+- The device rig can prove both directions of virtual MIDI, measure the last hit of a marked step received by sclang under one and seven pitch wheels against an idle-wheel control, and check restoration after an interrupted run.
+- The device rig can check that a named voice preset survives a Strata restart, loads into a playing voice and can be undone from VOICE within five seconds (#6, 13.8).
+- Added regression checks for WAV saves across a SuperCollider restart, simultaneous buffer saves with different outcomes, and delayed save notifications after a script reload.
+
+### Changed
+
+- Parallel Lua test runs start the device rig's Python suite first on its assigned shard (#1749).
+- The device rig's notes give #1404's cause on a norns: a 300 s load's snapshot passes the kernel's dirty threshold, the SD card starts writing it out, and sclang waits behind that write-out in the snapshot's delete or a cold source's reads.
+- The device rig's lateness step reads the script before and after its put-back and records any difference, and 17.4 now matches a set's first scene whose name holds a space.
+- The device rig measures section 4 of the hardware check again with proofs that act: each effect's bypass silences its return and brings it back, the FDN's tail is judged against a tail that really rings, the spectral freeze is told from the hold freeze on a sweep and its buzz line is shown failing on an injected buzz, reverse and quantize are read against reference chirps and per grain, and the loop region is read on a short region and against a region a few percent too long.
+- The device rig's 3.3 row needs 60 s or more of the long file in its slot and enough encoder turns during the save, and its lost-replies count can follow a whole session from a restart.
+- The device rig measures section 16 of the hardware check's reverb freeze: a minute's hold at shimmer 0 and 1 (its level and brightness trends against an unfrozen tail, its clicks against a small injected pair, the released tail against an unfrozen one) and, built but not yet run on a device, what moves while frozen (size, damp, shimmer, FX's `held`, a new sound).
+- The reverb-freeze checks place the release command against a recorded clock, check for brief leaks and interruptions, verify and exclude the timing marks on each channel, judge excursions during the held minute, and check the released size decay through the end of the recording and both displayed size rows.
+- The factory helper (`tools/factory/device.sh`) logs in as `$STRATA_NORNS_USER` when it is set (norns' own `we` otherwise), as the device rig does.
+- The roadmap no longer plans a pre-4.0 release: the review's fixes ship in 4.0.0.
+- Loading a factory set now ends on the set's first scene: its lowest-numbered scene is recalled at once (no fade, not held for quantize actions), so its voices and its tempo take over; a set without readable scenes recalls nothing.
+- A first-run factory load starts the set's first scene instead of voices 1 and 2; voices 1 and 2 still start when no set loads.
+- Recorded the engine check's 27 area times again from CI (1988 s in all, the slowest shard 369 s), raised its default timeout from 3000 s to 3300 s, and made its docs test hold the default at 1.5 times the areas' sum plus 150 s (#1296).
+- `mirror`'s recipe clears every step in its baseline, as the other recipes do, so no scene depends on the order the recipe builds them in; the built set is unchanged (#1361).
+- Engine check: the filtered log shows each sync's retry (a `sync <area>: ... retry /sync` line), so a run shows how often a reply was lost and survived (#1353).
+- The `clock.lua:62: bad argument #1 to 'resume'` line maiden can still print after Strata is loaded again is explained in the Troubleshooting section of the technical page: it is norns' own, any script can show it, and it is harmless (#1384).
+- A handover note for the 4.0 release work (`docs/handover.md`): what is on main, the branches not yet landed, the next steps and where the ledgers are.
+- Karplus plucks have four times their previous amplitude (+12.04 dB) before the master. Existing patches and scenes with Karplus also send more level to the grains, effects and crossmod. To rebalance a saved sound, start at a quarter of its former Karplus amp and adjust by ear, especially with strong crossmod or accents. Dense, loud plucks can reach the master limiter sooner.
+- Updated the local engine-check timing estimates from all 27 areas on SuperCollider 3.13. They take about 38 minutes in total, with 433 seconds of measured areas in the longest CI shard.
+- Measured all 27 engine-check areas on SuperCollider 3.13. They total 2313 seconds, with 440 seconds of areas in the longest CI shard. The local timeout rose from 3600 to 3900 seconds to retain the required margin.
+- The seven-voice source-switch regression checks the final voice, grain, mix-stage and modulation settings against a full sync alongside the existing hit deadline.
+- The device rig reports when and for how long each reverb channel rises after release, and compares it with an ordinary tail when both recordings verify their settings and timing.
+- The device rig can compare the engine gate's sustained refill at a fixed burst size and records the settings and commit used for confirmation.
+- The frozen-size check records each tail’s 10 ms levels and compares the released tail with an unfrozen take at the verified release settings. Its report distinguishes a single crossing from a sustained or returning sound.
+- The device rig places a reverb tail’s measured fall against the voice stop and the applied freeze release on the recording’s frame clock.
+- The test stubs' captured print stops at 100000 lines with an error, and workers run every Lua command under a memory cap (#1321).
+
+### Fixed
+
+- The virtual MIDI provenance test now checks real Git ancestry and proof-file hashes in shallow CI checkouts (#1651).
+- Replaying saved device measurements keeps command counts and engine probes with the captures that produced them, including historical counted verdicts and pooled load tests.
+- Rejudging one item of a group preserves the other items and their manual verdicts.
+- The device rig reports the zero-event confidence bound for pooled loads only at slot lengths with no observed xruns or gap violations (#1580).
+- The CM3 load comparison uses the standard tier with 16-second slots and a measured 600 MHz cap on all four Pi 4 cores (#1581).
+- Device soak checks report a failure when a sample finds matron, sclang, or scsynth absent, including after a reload (#1640).
+- The device rig's load-steps probe follows the load since #1388's fix and fails loudly when a file it reads is missing (#1408).
+- The engine gate's notes name the device rig's steps that set its run-time settings (#1411).
+- The device rig no longer excuses a silent voice under the CM3 proxy with another run's figure (#1406).
+- The device rig's reload check (3.4) needs buffers that held audio before, each back at its length (#1407).
+- The device rig's set-load checks (17.2, 17.4) show the named set loaded, and 17.2 finds cuts in SETUP's list by its key (#1409).
+- The device rig counts norns' own documented clock resume line apart from other errors after a reload (#1410).
+- The device rig judges #1388 and #1404 over every run of a commit known to hold the fix, each xrun at a load named with the file that holds it, #1388 needing the CM3 proxy's figure; a judge given no evidence of its check reads NOT YET, never a pass or a crash.
+- The device rig reads evidence older than a field a rule reads as a check not made (NOT YET, naming the step to rerun), never as a failure (17.2, 17.3, 17.4).
+- The device rig's lateness step (#1391) puts back the tempo, the scene sequencer, each voice's source, pattern length, division and swing, every step's level and the patterns' transport it changes; a killed run's sclang ticker and hit receiver are removed at the next run's start, and a killed run's kept state is put back before the next lateness step keeps any.
+- The device rig checks that each #1391 run recorded the gate's settings it was to run at, tells the hooks' cost, a set load's time against the window opened and that each checks-off figure is one trial, bounds #1410's resume lines by their measured rate, names each file a rejudge lacks, and reads the CM3 proxy's unread fields as NOT YET.
+- The device rig's #1388 and #1404 pass only on 29 loads at each slot length, enough to rule out a failure at one load in ten at 95 %; fewer read NOT YET with the loads held and needed. #1391's row and its count proof say what their one trial rules out.
+- The device rig's 3.4 needs each restored slot to hold more than 0 s, reads 17.3, 6.1, #1389 and 4.4 with fields missing as NOT YET, counts only norns' own clock module's resume line for #1384, and tells #1391's checks-off spread with the hooks on.
+- The engine buffer notes now list all seven polls and explain how Lua matches an onset analysis result to its request (#1114).
+- The pre-4.0 roadmap now points to the 3.2 decision that retired the list of accepted review findings.
+- The README now lists gate alongside pulse, accent and move as a sequencer step mode.
+- A held-back envelope route no longer uses up one of the step's send slots when its voice's envelope settings are edited (#1322).
+- The device helper's test asks whether a path exists the same way on every Lua, so a LuaJIT whose `os.execute` returns a number no longer fails seven tests (#1326).
+- device.sh restore says the connection failed when its removal's ssh drops, instead of blaming a late file, and its earlier-day refusal names both steps, `--kept <date>` then `--yes` (#1323).
+- The scene meter waits for a delay clear to end before it plays the next scene, so a scene that shortens the delay keeps its first echoes (#1335).
+- The scene meter fails with one line naming the slot and the file when it cannot read a normalized sample, rather than measuring it at the wrong gain (#1335).
+- The scene meter takes a gap between a long delay's echoes for sound, not silence: the output counts as silent only once it has stayed quiet for longer than the delay time (while the delay returns anything), and each reading covers the time since the last, so even a short echo is seen and leftover echoes no longer spill into the next scene's reading (#1343).
+- The factory build tool's `r.step` clears a step's notes when given an empty list, instead of refusing it, and `r.step(voice, step, 0, {clear = true})` clears everything a step held, so a chord a recipe gave a step for one scene no longer stays on it, silent, in the set's later scenes (#1328).
+- A stored bookmark on the grid returns to its steady brightness when its last key is released or its pane changes page, even while Store stays held in the other pane.
+- The engine check now reports which server reply went missing while stopping voices, freeing a test engine or cleaning up a shard. It retries a missing sync reply once and reports a failure after five seconds if the reply is still missing.
+- A silent PSET read now starts the pattern chain at the next bar when the preset enables it during playback, and cancels the next link when the preset disables it.
+- The Docker engine check reports a single run as incomplete when its log is missing, even if its saved exit status is zero.
+- The 17.4 device rig distinguishes a clean CM3 refusal scan from an unread one, and its tests use one CM3 fixture (#1530).
+- The off-device engine check reports a SuperCollider garbage collector count error and fails even when sclang completes the check.
+- MIDI notes play as usual while the norns menu covers the SCALE editor. Closing the menu lets you edit the scale by MIDI again.
+- MIDI notes play as usual while the norns menu covers ZONES. An armed range learn continues when you return within its 10-second window.
+- A running crow clock output now follows its saved division when a PSET is loaded silently.
+- Recalling a PSET silently now brings a held crow pitch into the loaded voltage range.
+- Turning off or reassigning a sounding crow gate in a silent PSET read releases the old route at recall.
+- The delay check now measures complete repeats of a frozen loop, so an uneven passage of noise can no longer cause a false release failure.
+- A hit behind a fast source switch waits for fewer commands when the replacement synths already inherit the confirmed controls.
+- SEQ now shows `chain [none]` when a running chain's range becomes empty.
+- The reverb and shimmer engine checks now identify a stalled measurement or missing server reply and end the shard early.
+- Silently loading a PSET that changes a voice's ER-301 port now releases its held notes on the old port at load time (#1110).
+- If a factory sample cannot be read completely, loading stops, keeps any installed sample and can be retried.
+- The engine check measures the delay's real-time memory over 128 nodes, in steps of about 0.13 KB, so a reading one 0.84 KB probe step high no longer fails it with nothing changed (#1294).
+- A delay time swept across the edge of a Clear's refill (by an LFO, a macro or a turned knob) no longer clicks: the delay's return and feedback fade out whenever the moving tap closes and open again only from silence (#1310).
+- The engine check's delay area lengthens the delay time inside a Clear's refill window, the case 3.9.0 replayed discarded audio in, and requires the discarded tone to stay silent (#1311).
+- The engine notes and status give the delay's, the reverbs' and Karplus's real-time memory as the memory check reads them now, older figures labeled with their release (#1295).
+- The Docker engine check's `-c` without `-n` classifies every run in the log folder, not only the first.
+- The native engine check runs, and removes its work folder, when `TMPDIR` is a relative path.
+- The gesture recorders' invariant reads a metro's `is_running` alone, as norns and the test stubs both set it.
+- MIDI release mode: a slice key held while the voice's source switches or a new file loads into its slot stops the voice again when it is the last key lifted, as a plain key does (#1287).
+- A one-shot slice note now ends where its sound does: with `pos` above 0, scanning backward, or scrubbed back past its start, it no longer holds its slot, the note cap or the voice for a whole slice after it went silent (#1288).
+- A freeze, a scan hold, an arc glide, a scan edit or modulation, a tempo follow change, a loop change or a recall that changes only the synth type, landing between two steps, or while the clock runs late, no longer moves a one-shot slice note's end or the playhead by the time since the last step: the time before the change counts at the old speed (#1302).
+- Changing a running buffer voice's synth type no longer lets go of its scan hold (a grid hold key still down, the arc's) or stops its arc glide (#1289).
+- A one-shot slice note now also ends where its sound does when a matrix routing (or a macro's LFO) moves the voice's position or the note's own position expression (MPE slide, pressure) moves it; the engine LFOs, scatter and envelopes on the position still move only the sound (#1314).
+- A slice cut stored within 10 ms of the audio's end (from 3.9.0, or made on a longer load) no longer makes every other add, delete and nudge of the file's cuts fail with `too close`; it stays and plays until it is deleted or the slices are remade.
+- A nudge never moves a slice cut against the way it was turned: a cut stored in the last 10 ms no longer jumps back when nudged toward the end, and a nudge with no room that way moves nothing and the hint row says `too close`.
+- Slice cuts stored closer than 10 ms to each other (a `samples.data` written elsewhere, or a file replaced by one at a higher sample rate) no longer make every other edit of the file's cuts fail with `too close`; they stay and play.
+- The scene overwrite confirmation time is kept when a factory set loads, or a PSET saved before the setting existed; a factory set's line for it is refused (#1291).
+- A PSET whose damaged side file could not be moved aside saves its side files again once that file is removed from the card, without loading the PSET again (#1292).
+- A factory set whose sample is there but cannot be opened stops loading and is tried again next time, as for a sample that cannot be read, instead of being reported missing and marked loaded (#1303).
+- A PSET with Windows (CRLF) line endings now loads its buffer files, by their paths without the line's carriage return (#1304).
+- An FM voice at center, its default pan, plays at 3.9.0's level again (the hard-pan fix had made it 6 dB quieter); panned hard left or right, its open side is now 6 dB louder than in 3.9.0, and the other side is silent.
+- Changing the source of an envelope routed to a fast setting while it holds a level fades that level out over 20 ms instead of stepping it, so a voice's level no longer clicks.
+- A looping envelope routed to a slow setting stays in step with the same envelope on a fast setting: both now take each cycle's few extra milliseconds as the engine does.
+- The engine check's save-restart fixture starts a writer again on fresh ports when another program took its port, and reports running out of ports as that, not as a lost save.
+- Moving an envelope routed to a fast setting to another voice or setting while it holds a level fades the setting it leaves over 20 ms instead of stepping it.
+- Moving an envelope routed to a fast setting to another voice or setting brings its level into the new setting over 20 ms instead of stepping it there.
+- Two quick changes to an envelope routed to a fast setting no longer cut the first change's fade short: the second waits for it.
+- Late overdubs in free gesture loops keep the original timing and event order. Loading a preset or live file from an earlier version also recovers loops affected by this timing error and keeps the other recorders.
+- The off-device freeze check counts frozen-ring seam crossings from the grain audio on the server, so a late read from sclang can no longer hide a crossing.
+- The structure check now catches forbidden voice-state reads in grain restart hooks registered across multiple lines.
+- On the grid’s positions page, jumping from the key where you previously held HD now releases the old scan hold.
+- A 16×16 grid releases each pane's slice correctly after a bank change. When both panes play the same slice, the second press retriggers it and the last release ends it (#1094).
+- MIDI notes played while the grid's STEP editor or the norns menu covers SLICE now leave the sample's key alone.
+- ER-301 and TELEXo gates now go low when you release the last sounding key, even if the ii bus dropped a later note.
+- A silent PSET read that changes the MIDI input port releases the old port’s notes and listens on the saved port when it is free.
+- Silently recalling a PSET now releases held note routes on voices whose Just Friends output changed. Notes already playing on Just Friends finish their own decay.
+- When the pattern chain changes scenes and then repeats, a late clock wake now plays the same pattern letter as an on-time wake.
+- Sequencer voices stay in phase when norns falls behind across a scene chain's change of step division.
+- Replacing an audio file while a buffer’s readers fade now loads the samples, length, rate and waveform from the same checked version.
+- The device rig's load probe reserves scratch space for the decoded audio, so its memory or storage choice matches a normal load (#1593).
+- The device rig sends multiline Lua to matron as one program, including reverb setup, readbacks and restoration. A failed driver load or rollback cannot borrow an earlier request’s completion.
+- The reverb rig captures the PSET and live state together and restores the original pitch and buffer-position drift centers before checking active voices. An incomplete private readback restores the original scene marker.
+- The virtual MIDI proof now records a busy endpoint’s routes and refuses the trial before creating its directory or uploading its helper (#1657).
+- Silently recalling a PSET with a different MIDI channel mode releases the old keys and routes the next note through the recalled mode.
+- The engine check's log summary counts a missing shard once even when it contains several areas (#1083).
+- A silent PSET read that changes the MPE layout now releases notes held under the old layout and honors the recalled member counts and voice ranges. Reading the same layout keeps held notes and expression (#1107).
+- Numeric tests now report a failure when a calculation or its tolerance produces NaN or infinity.
+- Silent PSET loads now switch off the previous nb route when a voice recalls another player, a missing player or `none`.
+- The Lua test harness now detects out-of-tolerance integer values even at opposite ends of the Lua 5.3 integer range (#1192).
+- Silently recalling a PSET that changes MIDI note-off behavior releases the old keys. Recalling the same behavior keeps held notes playing.
+- A delayed onset analysis can no longer replace the slice markers from a newer successful analysis.
+- On a 16×16 grid, releasing the older of two presses on the same position cell keeps the newer one available to set a loop.
+- A buffer whose waveform could not be written plays at its original gain and leaves the overview blank until current peaks are available.
+- Scrolling in the voice preset picker while holding ALT+K2 cancels the clear and preserves the presets.
+- The factory build tool writes a set's params as its first scene's (#1354): `build` and `amend` recall the set's first scene with no fade just before they save, and hold the scene sequencer through every settle, so a toured set's later scenes and its params never hold values partway through a fade; `pack` saves a pulled PSET the same way, so a set's params are its first scene's whatever the device's drift or a fade did before the save, and it says which of the device's values it replaced; `build`, `pack` and `amend` refuse a set whose params a load's recall of its first scene would still move, naming the first such line.
+- The factory build tool checks a factory folder's `index.data` by asking the loader itself (#1357), so an index the loader would refuse whole (a wrong top-level version, a key listed twice, an entry it cannot use) fails `verify`, `build`, `pack`, `amend` and the shipped-sets test.
+- The factory tool's `pack` refuses a PSET line for a param the script does not know (#1358), naming each, instead of dropping a value tuned under a param since renamed; rig and norns' own lines are still dropped quietly.
+- The factory build tool checks that every scene of a set sounds with nothing plugged in (#1360): a scene whose only active voices are muted, silent, gated shut or in triggered grain mode with the patterns stopped, read the input or an empty slot, or read only one another fails `verify`, `build`, `pack` and `amend`, naming the scene.
+- The factory build tool's smaller review findings (#1362): `build` refuses changed audio under a version a release tag holds, as `pack` and `amend` do; the tool takes a set's key pattern, file names and side files from the loader; the rules check every scene's values against the standard tier, read the scene sequencer's line as a number and report the errors their session caught; `cuts` builds in CI against silent stand-ins of its rendered samples where `sclang` is missing.
+- The factory tool's `pack` takes `--drop <pattern>` (any number of times) to drop a foreign mod's params from a pulled PSET on purpose, saying each line it drops, and refuses a pattern that would drop one of the set's own sound params (#1358).
+- The device helper's `restore` of an earlier day's kept folder runs in two steps: `restore --kept <date>` lists the data folder and prints a value, and `restore --kept <date> --confirm <value>` copies the data folder to the workstation, checks the copy and only then removes it; `--yes` no longer deletes (#1359).
+- The device helper waits for the engine to be freed and its writes to land before `set-aside` moves the data folder, says what to remove by hand when `restore` refuses a session's leftovers, reports a restore done when only the rename's reply was lost, pushes no hidden draft folder, and pulls a PSET from a device without `samples.data` or `buffers.data`; its REPL client waits for a whole answer line, and the preset reload measurement takes the kept folder's name `set-aside` prints and refuses any other (#1363).
+- SETUP's page no longer says a factory set leaves the tempo alone: the scene a load ends on sets it (#1361).
+- The factory sets' page says what `chime`'s `hands` plays with the patterns stopped and playing, what pressure does to each of its two voices, and that slide needs an MPE controller in an MPE mode (#1361).
+- The factory sets' pages say a load sets the record duration and level and leaves a held delay or reverb freeze held, what else sets `chime`'s tuning, every grain setting that can keep `mirror`'s `loopback` from dying away, that `tide`'s tour undoes a tip unless `seq` is off, and where `chime`'s `dens` and `cuts`' `chain`, `len chance` and `cond` rows are (#1361).
+- The waveform and Normalize now use the two channels Strata plays from a multichannel file. Louder unused channels no longer reduce the playback gain.
+- Normalize now applies its 16× maximum gain to very quiet, nonzero audio whose waveform rounded to silence.
+- Loading a PSET silently keeps a random sequence on its current step when its clock division changes.
+- Loading a shorter random sequence from a PSET returns playback to step 1 when the current step falls outside the new length, even if you lengthen the sequence again before the next tick.
+- The recording check now prints each peak refresh's generation count alongside its rename results.
+- The engine check's record test of the periodic buffer state waits for the new length's announcement, bounded, instead of a fixed 0.1 s, which a slow peaks mover could outlast (#1330).
+- Reclassifying a reused Docker engine-check log folder reports the latest attempt, including completed shards from an interrupted run. Overlapping launches to the same folder are refused (#1189).
+- Buffer file selections from PARAMETERS, OSC and presets now use the same safely quoted directory listing. Spaces and apostrophes work when stepping through files with E3.
+- A refused SLICE marker insertion preserves the saved cuts, including those beyond the end of a shorter load of the same file.
+- Loading a buffer file closes its slice editor. Reopen it once the load settles to edit the confirmed file. A MIDI key heard before the load stays off the replacement.
+- Saving a preset preserves an incompatible side file when its backup fails. A later save retries the backup before replacing the file.
+- Freeze changes keep the active ring writer when server notifications are lost, so unfreezing resumes recording into the voice's ring.
+- SCENES now lets you extend the time to confirm a scene overwrite from 2 seconds to 20. Set **overwrite confirm (s)** in PARAMETERS under scenes. Overwriting requires a visible prompt for the current contents of the slot.
+- The screen shows key hints, prompts and errors in a brighter shade.
+- The technical guide describes the audio and modulation paths in text alongside the signal-flow diagram.
+- A rejected buffer file selection restores its PARAMETERS value. You can save that selection in a PSET or retry the repaired file.
+- Silent PSET recall loads the files named by the preset into their slots.
+- Save and Save Loop show `buf <n> loading` while a replacement file awaits confirmation.
+- Clearing the delay again discards sound played since the last Clear. Shimmer and changes to delay time can no longer bring back cleared echoes.
+- A buffer save superseded by another writer now receives its failed receipt, freeing the slot to accept later saves (#1243).
+- The engine buffer notes describe the played channels used for the waveform and normalization (#1244).
+- Hard left and hard right now silence the opposite channel of an FM voice.
+- Held notes keep their pitch when switching from a keyed buffer through a synth to the input.
+- Changing the synth type of a playing buffer voice preserves its slice position.
+- Factory startup and set loading preserve an unreadable factory marker when its backup cannot be made.
+- The IO page’s arc speed ring shows a dim top LED when tape is stopped and fills counterclockwise in reverse.
+- Leaving Positions clears the Store light on that grid as soon as its last held Store key leaves the page.
+- The grid’s Positions page reads waveform heads and playing slices once per voice on each displayed pane.
+- Off-device tests now reproduce MIDI map feedback for number and option parameters and the precision of norns poll values.
+- The native engine check accepts relative norns paths and rejects logs with contradictory results.
+- Both engine checks fail a log holding scsynth's `*** ERROR:` line, and resolve a relative norns checkout (and the Docker check a relative log folder) from the caller's directory when `CDPATH` is set.
+- The command sync check counts grouped arguments and table constructors.
+- Serial Lua test runs report an attempted early exit, run the remaining cases and clean up their temporary files.
+- Keys held across a voice stop and restart no longer cut off the new performance or sustain it past the last new key.
+- Held MPE notes follow member bend-range edits and zone bend-range resets, including ranges recalled by a preset.
+- External MPE instruments receive bends beyond four octaves when configured for a wider range.
+- A macro row that follows a voice’s main control keeps the LFO on a fixed row when the two targets separate.
+- Editing an envelope during a note now keeps the current stage’s timing and curve on both fast and slow destinations.
+- Changing a fast envelope routing’s source clears the previous source’s tail.
+- The MOD morph rows now reuse each saved scene's validity when redrawing dense patterns (#1208).
+- Silent preset reads restore both crow inputs’ modes and voltage ranges. A deferred voltage is discarded when its jack changes role or becomes the norns clock output.
+- ER-301 and TELEXo notes get their complete set of ii messages at the queue boundary. Releasing the newest note during congestion restores the remaining note’s CV when room returns.
+- Deselecting an nb player safely retires its delayed activation even when the player has its own deactivation hook.
+- The phone and tablet TouchOSC panels show the last scene Strata confirmed, including recalls made elsewhere. CI verifies the shipped panel bytes before exercising their startup and feedback callbacks.
+- External routing choices recall the first active PSET entry in files with LF or CRLF line endings.
+- Older presets that omit a voice's quantize switch restore its saved pitch.
+- A silent PSET recall starts or stops mutations at the saved interval.
+- A silent PSET recall sets the internal clock to the saved tempo before restoring clocked controls.
+- An empty gesture recorder uses its recalled quantization for the next recording.
+- Tempo-following scans respond to modulation above the scan knob’s range. A delayed bar correction follows the current playhead and cancels when Follow turns off.
+- Replacing a slice’s source or file retires its note and pending MIDI release. A one-shot slice follows the scanner through freeze, hold and scrub, and a stationary slice releases when its key lifts.
+- Starting the pattern chain keeps live pattern edits undoable when the saved order begins on another letter.
+- A local recall sends its MIDI program change even when an incoming program change is waiting to recall the same scene.
+- Loading a scene bank or preset cancels a pending quantized scene recall.
+- An instant recall refreshes each attached grid once, including when only part of the scene could be applied.
+- Reloading the current preset checks its scenes file on disk twice but decodes and validates unchanged contents only once, reducing the time a reload holds up playback controls (#1272).
+- SLICE keeps the selected marker when a nudge reaches its limit. It shows just the playable cuts after a shorter load and retains the others for a longer reload.
+- New cuts leave at least 10 ms at the end of the audio. Selecting Equal before the waveform arrives cuts the file as soon as its length is known.
+- Changing slice mode clears any partial turn of arc ring 3 before the count or sensitivity changes.
+- Saving over a preset skips reading the contents of a side file whose size already differs from the new data.
+- Editing sample settings encodes the library once when the save timer starts and once to save the latest edits.
+- CI now uses Ubuntu’s package sources for both downloads and the final install, matching the sources used to verify cached packages (#1206).
+- Local SuperCollider test images now use pinned Ubuntu base images on Intel and ARM machines (#1207).
+- The gate report keeps a proven loss in a targeted workload when other workloads are missing (#1577).
+- The gate rig verifies all seven voices at each prescribed reading, including in archived captures (#1594).
+- The gate rig verifies the requested factory loads and source-switch workloads (#1596).
+- Preserve a late voice repair witnessed after the gate deadline and require a complete match before it (#1595).
+- Report recall arrival phase and identify the uncertainty of a whole-step delay (#1597).
+- Restore and verify each manually running voice after the recall diagnostic and interrupted recovery (#1598).
+- Keep each repeated gated workload and its observed losses in the live and replayed verdicts (#1638).
+- The Docker engine check rejects all-zero run and worker counts, including `-n 00` and `-j 00` (#1084).
+- A burst of buffer saves now keeps each accepted filename reserved until the engine reports its result. BUFFER and PARAMETERS show `save queue full` when a slot is waiting on the oldest of four requests. Other slots can still save.
+- A slow save or scratch take can no longer overwrite a newer successful WAV, including after a script reload.
+- Each successful whole-buffer save keeps its send-time sample settings, including when completion messages arrive out of order or go missing. Leaving the script lists outstanding saves as unconfirmed. Restart norns from SYSTEM after updating the engine.
+- Choosing a Scala file whose tones merge at the saved tuning's precision now keeps the previous tuning and name and shows the reason in the editor.
+- Unplugging the last grid holding a voice’s scan now resumes the scan even if Strata cannot estimate the playhead.
+- Loading a PSET silently now starts or stops the scene sequencer according to its saved switch. A sequencer that stays on keeps its place and timing.
+- The serial Lua test suite keeps discarded return values local, so a missing file returns the same result from the norns stub regardless of test order.
+- A silent preset read starts or stops the tape loop to match its saved settings. A running loop takes the saved record switch and length without moving its playheads.
+- The off-device checks now verify that recalling an unchanged control still sends its MIDI controller the mapped CC.
+- If a sample fails to load over an unsaved recording, the take stays playable and restarting Strata no longer brings back an older scratch WAV in its place.
+- Turning tape record off stops adding new sound. The recorded loop keeps playing with its feedback and wear settings.
+- The phone and tablet TouchOSC panels request Strata's current values when they open in control surface mode. Turn on OSC feedback to see the current voice states and control levels.
+- TELEXo outputs now recover their current envelope or pitch mode after a full ii queue, a crow disconnect or a change of bus leader.
+- A silent PSET load now restores attack and decay on TELEXo outputs that stay in envelope mode.
+- A silent PSET load now switches TELEXo outputs to their recalled pitch or envelope mode. Voices that still share an envelope keep it active.
+- Silently loading a PSET that changes a voice's TXo output or mode now releases its held gates on the original output at recall.
+- Setting a data file aside preserves earlier backups even when their contents cannot be read.
+- Saved scenes survive a restart and cleanup when read permission on the scenes file has been lost.
+- Loading another sample into a buffer slot keeps its waveform in sync with the audio, even if an earlier waveform write finishes late or the script reloads.
+- A silent PSET read now releases held W/ synth note targets when the voice's route changes. W/ plays out each note it has already received (#1113).
+- The Docker engine check reports a failed check, error, broken invariant, memory-cap kill or sclang crash in a log even when the container exits successfully.
+- Engine check: a sync whose reply the kernel dropped no longer hangs the buffers, performance or memory area until the run's deadline. Each sync there waits at most 5 s, asks once more after 1 s, and otherwise fails one check with a line naming what it waited for, and the area goes on (#1348).
+- Engine check: every area, the runner's setup and its paced batches sync the same bounded way, so no lost reply can hold any shard to its deadline; a unit test refuses a bare sync in any check file (#1353).
+- One reply from the audio server lost on its way to the engine no longer stops a load, a save, a recording, a transient analysis, a hold's copy or the engine's start for good: the engine asks again every second and, after a few seconds without an answer, goes on or reports the operation failed, with one line in maiden (#1352).
+- Freeing the engine while a recording runs (a script reload mid-take) no longer prints an error in maiden when the recording's synth ends just after (#1365).
+- An envelope route's change that the engine held and applied late (sclang busy) no longer lets a third change cut its 20 ms fade, which could click on an amp destination (#1340).
+- An envelope routing turned back on after its route's stop no longer holds its next move back an extra step (#1338).
+- A factory set whose sample cannot be opened stops loading even when a copy of that sample is already installed, which stays as it was, instead of loading that copy whatever its size and marking the set loaded; a sample missing from the set is skipped with its console line though a copy is installed (#1331).
+- The engine check's files area stops a save-restart fixture that misses its deadline, with the sclang and scsynth writers it started, before it goes on, so a stuck fixture no longer holds ports or keeps the run open after the check ends (#1342).
+- The karplus voice no longer leaves a DC offset in its output (#1345): each pluck's mean stayed in the string for the whole decay, eating headroom, pushing the standard tier's reverb into the master limiter, leaning panned scenes and making a level meter read the string louder than it sounds. The string's tone, decay, plucks and loudness are unchanged (its lowest note, 20 Hz, is 1.2 dB softer; nothing from 30 Hz up changes by more than 0.3 dB). Crossmod from a karplus voice changes: its mod signal read the offset as level, so patches and scenes that use a karplus voice as a mod source now modulate less, and their depth may need raising.
+- MAIN user page now names the main parameter of all twelve voice types, not only the first seven.
+- A position key, a bookmark recall or BUFFER's `bm` while one-shot slices play no longer ends them early: their passes restart with the scan the jump restarts (#1334).
+- A one-shot note and the playhead on a voice whose slot gets a new file or a take now count the time before the change at the old slot length, so the note ends where the engine's scan does (#1336).
+- A one-shot slice on a voice whose position an engine LFO or an envelope route moves now ends where the engine's level does, taking the LFO's offset and modeled value (its offset alone for a random shape) and the route's envelope into account (#1337).
+- A lifted one-shot slice no longer counts as ended early when its voice's slice region is cleared or changed while it plays (turning the slices option off, a step's slice ending): its pass restarts with the scan the change restarts (#1344).
+- A scene recall that changes only a running buffer voice's type no longer restarts its scan behind the playhead's back: the unchanged slice region is not sent again (#1347).
+- A lifted one-shot slice no longer counts as ended early when a step retriggers its voice while it plays: its pass restarts with the scan the retrigger restarts (#1347).
+- A held note on a one-shot voice switched to another slot, or from its synth to a slot, now ends where the engine's restarted note does, not early with a cut or never (#1349).
+- Development: the screen stub's rule for outlines sharing one fill now gives the true reason (#1398). Cairo lights the union of overlapping outlines by the nonzero rule. The exception: where two shapes have vertical edges at the same x over a shared stretch, it sometimes loses part of an outline's bottom edge. So the stub refuses only those fills, and stubs_test checks it against cairo's own pixels.
+- SCENES: a header flash's letters with tails (g, j, p, q, y) no longer run into the cursor box when the cursor is on the right column's first slot (#1399). That box now starts a row lower.
+- Under a burst of changes (a factory set's load, several voices switching source at once) some of the script's messages to the engine could be lost, leaving a voice on the wrong source, playing when it should have stopped, or a sample not loaded. The script now sends its messages to the engine at a pace the engine can read (a burst spreads over up to about a tenth of a second, in order), checks about a second later that the engine received every one, and sends a voice that missed any its whole set again, sends the effects and the other global settings again when one was missed, reloads a sample whose load was lost, and ends a lost recording (`buf <n> rec lost`) or save (`buf <n> save failed`) as if it had failed (#1391).
+- **Restart norns after updating** (SYSTEM > RESTART): one new engine file, `lib/engine/StrataCommands.sc`, which SuperCollider compiles only at a restart (maiden's `;restart` does not load it). No engine file was renamed or deleted.
+- A factory set or PSET load over unsaved scenes no longer refuses once all nine `scenes.data.bak` names are taken: one old backup is removed to make room (an exact copy first, else the oldest), the later ones move down a name, the new one is `.bak.9`, and the hint row says `old scenes backup removed`. The names stay in time order when one is removed by hand, a stop at any step keeps the scenes on the card, and a scenes file that could not be read, or is of an older format, is now kept as `scenes.data.kept` (`.kept.2` ...), never removed to make room (#1385).
+- Loading Strata over itself no longer prints a drift metro error (`invalid paramset index: v1_grain_pitch`) in maiden, and the `bad argument #1 to 'resume'` lines are rare (one now and then, not about six a reload): cleanup now stops every metro and clears its handler, and ends every clock, before it writes its files (#1384).
+- Texts are measured as a norns measures them (#1377): a cut name ends a pixel before its neighbor, MAIN's `~` no longer touches the voice's name, MOD's `min>max%` reads as one string, and a long MIDI device name, a long hint beside `K3:edit` or a failed step output's name on SEQ no longer runs off the screen.
+- Lines and outlines land on the pixels the layout means on a norns (#1380): SCENES' cursor box is closed on all four sides, SEQ's cells keep a clear row between voices, the dividers, BUFFER's waveform and heads, the scroll markers and the slice editor's lines no longer sit a pixel up or left, and BUFFER's left column ends 3 px before its divider. A silent stretch of BUFFER's waveform shows its center line.
+- The device helper's `restart` restarts JACK with sclang and matron and waits, in its one ssh session, until matron's and sclang's REPLs answer and scsynth is connected to crone, failing after about 90 s naming what is not up (and naming each unit's state when systemctl fails): an SSH logout on a norns removes JACK's shared memory, so a restart of sclang and matron alone left the norns without matron (#1381).
+- The device helper's `restore` now removes, by name and listed, the backups the script writes in a session (`<data file>.bak` to `.bak.9`, `scenes.data.kept` to `.kept.9`, `scenes.data.bak.dropped`) instead of refusing after the sets were loaded; any other unknown file still refuses.
+- Loading the script again could leave no sound until norns was restarted: the engine's free left hundreds of the audio server's answers for SuperCollider to read at once, and the one norns waits for could be lost. The engine now reads them as it frees and starts, area by area, and frees with none left (#1387).
+- A voice could be silent for a whole session after the script loaded (its mix stage missing, the console showing `FAILURE IN SERVER /s_new Group ... not found`): the engine now sends each group with what goes into it in one message, checks once it has started that every part of it is running, and starts any that is missing again, with a line in the console (#1386).
+- **Restart norns after updating** (SYSTEM > RESTART): one new engine file, `lib/engine/StrataPersistent.sc`, and twelve changed ones, which SuperCollider compiles only at a restart (maiden's `;restart` does not load them). No engine file was renamed or deleted.
+- The engine check's two gap reader checks in the positions area no longer depend on when sclang reads within a one-shot pass (#1401): a server-side probe, reset before the command that brings the slot's length, latches whether each voice sounded and for how long (one pass of 0.5 s), and the take records the check's tone instead of being filled afterward, so a stalled sclang on a loaded runner only reads the silence after the pass later instead of failing the shard.
+- A buffer voice started, started again, switched onto its slot, or given a note while the slot reads empty (a load before its length arrives, after a clear, during a replace take) now waits for the audio and plays from the voice's position when the length arrives, in every scan mode: a one-shot note plays its pass instead of staying silent, and a wrap or bounce scan no longer comes out at an arbitrary place; the playhead and the note's end follow it (#1379).
+- A recording started while the server is still busy with a long file job no longer comes out silent: it waits for its slot to be cleared before it starts (#1369).
+- A longer recording into a slot that already holds audio no longer shows the old waveform stretched over the new length when the engine misses a reply from the server (#1370).
+- The engine notes give the longest wait for a file job on each tier: up to 305 s with 300 s slots on high, not 21 s (#1371).
+- The engine check's area times are CI's again for every area (the voices area's 97 s with its Karplus DC check, and with this landing's new checks in structure and buffers, 2169 s in all), a docs test now holds every copy of the whole to the workflow's table, and the default timeout rises from 3300 s to 3600 s, which leaves the areas 131 s to grow (#1372, #1400).
+- The engine check's paced groups (the reverb, shimmer and freeze batches' allocations, zeroing and frees) no longer pass when their bundle is lost on its way to the server: a retry sends the whole group again when its commands are safe to send twice, and the batch goes on only once both copies have run; otherwise the batch ends with an error naming it (#1373).
+- The engine check's files area now kills every process its stopped save-restart fixture leaves in its session even once the fixture's end has been reported (a writer logging to a file kept running before), and fails when one is left (#1374).
+- An engine check that could not measure on the machine (the envelopes area's late-release check when sclang runs late in every attempt, and the files, buffers and performance areas' checks that root or a missing `/dev/full` defeat) now posts an `unmeasured` line instead of an `ok` one: it still fails nothing, but the runner, a full run's summary and the 3.13 script count them, so a check that stopped measuring shows (#1375).
+- The engine check runner's notes now give a table of its waits (what each waits for, its bound, what a give-up does and where it is used) in place of the line that said every reply goes through one helper, and a docs test holds each row to the runner (#1376).
+- A recording that the engine starts late now runs its full length from its real start: while the script waits for a recording that has already run out its time, or after it has given up and shown the buffer empty, a late start shows the buffer recording again until the recording ends, instead of empty, or as a finished take before it is written (#1395).
+- A recording that the engine starts late, after the script had given up waiting for it (a replace take, or an overdub of an empty slot, on a heavily loaded system), is now shown recording and then keeps its audio: the slot no longer shows empty while it records, and an overdub no longer ends up shown empty over the audio it recorded (#1382).
+- Loading a file into a buffer no longer drops audio (an xrun, an audible tick) while voices play on a Pi 4: the engine stages the file as one mono file a channel and reads each into its buffer with a plain read, instead of a channel-list read of a stereo file that made the server allocate a temporary of the whole slot at every load (#1388).
+- A load no longer holds the engine's commands while its staged copy is written out to the SD card: the copy is created fresh, so it is deleted after the reads without ever being written, where it was flushed when it closed and its delete waited for that (about the copy's size over the card's write speed, once a load, longer the longer the file; #1404).
+- Held extra notes on a buffer voice switched from wrap or bounce to one shot now end where the engine's one pass does, instead of holding their slots and the note pool until their keys are let go (#1367).
+- A one-shot note and the playhead on a voice whose slot reads empty for a while (a load before its length arrives, a clear, a replace take) now keep counting at the slot's last length, as the engine's scan does, instead of stalling, so the note ends where the engine's pass does (#1368).
+- A slice held as a buffer voice's own note (the slices option one) on a voice switched from wrap or bounce to one shot now plays once and ends where the engine's pass does, as a slice started in one shot does, instead of holding until its key is let go (#1378).
+- A voice's freeze could do nothing for a whole session after a script load that lost a message: the engine started a missing part of a voice again but no longer counted it as the voice's own. The engine's check of its start and the voice's own start check now agree, and the check starts again only what the engine still holds (#1396).
+- **Restart norns after updating** (SYSTEM > RESTART): two changed engine files, `lib/engine/StrataPersistent.sc` and `lib/engine/StrataFreeze.sc`, which SuperCollider compiles only at a restart (maiden's `;restart` does not load them). No engine file was added, renamed or deleted.
+- The engine buffer notes list all eight polls, the engine gate's `commandCheck` among them, and AGENTS.md says where its encoding is written (#1416).
+- The test harness notes name both engine sync tests that keep the engine gate's own window, and list `live.lua` among the command-loss reproduction's files (#1418).
+- The development status says what the device rig has run of the hardware check, lists the final review's open issues, and gives AGENTS.md's word limit and its test in place of a count that went stale (#1417).
+- A short scene crossfade between very different scenes no longer floods the engine: its values go out within the same send budget as the morph's and the LFOs', so steps and notes played during it stay on time (a 0.5 s crossfade made them up to 0.6 s late and landed after 1.1 s); the values move in coarser steps instead, and the crossfade still ends on the scene's exact values (#1413).
+- A recording that had started but not yet reported back when Strata checked its messages, with another buffer message lost at the same moment, is no longer left as lost while the engine records it: it shows as recording again once the engine reports it (#1414).
+- A running voice's source switch no longer goes silent when the server's start replies are lost under load: the engine now asks the server which synths run before it forgets a start, and keeps a start it gets no answer about until a later answer judges it (#1420).
+- The engine check now also compares whether each voice runs, so a voice the engine lost while the script shows it running is restarted by the next repair (#1420).
+- The engine gate no longer outruns the engine on a device: after a burst of 100 commands it sends 2000 a second, under sclang's ordinary rate, so the seven voices switching at once take about a third of a second; a step played just behind a seven-voice recall can land up to 0.3 s late (0.12 s before) (#1391).
+- Continuous traffic (fades, morph, LFOs, the arpeggiator, MPE expression, the drift) now gives way to a step's notes: it stays within what the engine gate refills less a reserve for steps and stops while the gate holds anything back, so under a long fade with MPE the values move more coarsely instead of the beat coming late. Steps whose own notes need more than the engine handles (about 40 commands every 20 ms, such as 102-command steps at sixteenths at 300 BPM) still land late, later the longer they last (#1391).
+- Loading a long file (300 s on the high tier) no longer holds up the engine for most of a second on a norns: the part of the file being loaded, and a save's and a transient analysis's temporary files, are kept in memory (`/dev/shm`) while there is room there, so the SD card never writes out files that live a few seconds, and on storage otherwise.
+- Moving several MIDI pitch wheels at once keeps sequencer hits on time and each voice reaches the wheel’s final pitch.
+- The engine memory check detects lost probe commands, and the memory and window checks verify group cleanup before reusing their buses.
+- A fixed-size memory measurement now identifies missing nodes before reporting a figure and verifies that cleanup emptied its group.
+- The idle FDN comparison now verifies its calibration and measured reverb before accepting the pool figure.
+- The memory and FDN checks confirm the cut holds and RT60 resources have been released before taking the next measurement.
+- The engine recovers stale grain readers and other synth records after a lost end notification. A missing start notification keeps a running mix stage or ring writer in place. If both a ring writer and its replacement are missing, the engine restores one writer in order.
+- A voice whose filter stays non-finite recovers if the engine misses its first fault report.
+- The test runner's default-job fixture now works when the outer suite sets `STRATA_TEST_JOBS` (#1508).
+- Buffer loads preserve existing temporary files whose names coincide with a load's snapshot, even when the load fails after creating one channel.
+- Concurrent loads, saves and onset analysis now reserve RAM for temporary files before their samples are written. The next engine start cleans up dead engines’ markers and older temporary files, and stalled server writes have a bounded cleanup queue.
+- A failed save now cleans up a channel whose write arrives after the server times out.
+- Onset analysis reports a failed channel submission and cleans up any audio the server writes later.
+- Script reloads now keep track of delayed writes. A failed unlink is retried, and removing a file that the server still has open keeps its RAM reserved.
+- Recordings retain their captured audio when the engine misses the threshold or end notification. A sample load reports failure if either channel fails to confirm its read.
+- Buffer saves and transient analyses keep track of temporary WAV files that could not be removed and release their memory reservation when cleanup succeeds.
+- A buffer load now reports failure if either channel read cannot be sent, clears any partial audio while the slot still belongs to that load, and preserves a newer load.
+- Switching a voice into Karplus sets its attack to 0.01 s so the first pluck is audible alongside later plucks. You can still edit the attack or recall a saved one.
+- The late-reader hardware check keeps the original interruption, cleanup diagnostics and completed trial measurements when restoring the player or closing the consoles also fails (#1724).
+- When several arpeggios change faster than the engine can receive them, each voice gets a turn to send its latest chord, including released notes.
+- Loading, clearing or recording into a buffer takes precedence over a delayed retry of an earlier clear or stop on that slot.
+- A delayed loss report for an earlier recording leaves the newer take and its timer running, so K3 still stops it.
+- Analyzing or saving a slot leaves an earlier lost load or stop eligible for its retry.
+- The final command check follows an unconfirmed voice start until judgment, so an idle voice recovers a missing synth and retains one whose start notification arrived late (#1550).
+- A lost buffer load is still recovered if its first check answer was lost. A newer load, clear or recording takes precedence (#1551).
+- New voice, global and buffer command losses remain visible across a check-number wrap until Lua acknowledges the current repair (#1639).
+- The SCENES guide explains when a crossfade lands and how expression on held notes can delay its last sound changes. The engine notes give the current command rates and identify which crossings and fade timings were measured.
+- The developer notes and CI comments correct the command-check poll bits, scratch-folder recovery, voice-start confirmation, paced tests and timeout arithmetic.
+- The eight-recording memory check now verifies that all eight intended recorder nodes are present when it measures the floor on each tier.
+- Canceling a synchronized replacement after a refused file restores the preceding finished recording, including its unsaved status and sample settings, even when its completion arrived during the file request (#1757).
+- A rejected file load now keeps a completed replacement recording safe from folder Fill while its length or scratch-write result is arriving (#1712).
+- Factory set checks require a stopped-pattern silence measurement for every populated scene.
+- A lost file at the 24-bit load-count rollover now keeps its slot report and the next file's audio in order (#1706).
+- The engine memory check verifies all 21 live, fading and cutting buffer-grain synths when it measures the all-buffer floor on either tier (#1562).
+- The single-recording memory floors now require the chosen slot’s recorder to start and remain present at the measurement (#1563).
+- The server takes its workload census after allocating the memory probes so the tree reply cannot displace a probe (#1622).
+- The memory census uses anonymous allocation probes so their start notifications cannot crowd out its workload report (#1637).
+- Changing several mutes with a scene morph preserves the engine commands reserved for the next step or chord.
+- A lost selected file is retried after a recording fails to reach the engine or is too short to start. A newer accepted recording keeps its audio (#1702).
+- Canceling a synchronized replacement after a file refusal keeps the preceding unsaved recording and its sample settings. The refused filename no longer enters the saved slot list (#1737).
+- A free-running replacement recording waits for its own duration when a queued length still describes the previous file (#1694).
+- Folder fill preserves a completed overdub when the recording timeout expired before its end and final length reports (#1695).
+- Folder fill preserves a completed replacement while its final duration is pending, including when its scratch write failed (#1701).
+- If a recording command is lost, the next take on the same buffer follows its own start, end and scratch-save reports (#1549).
+- An older take keeps its unsaved warning if its scratch write fails as the next recording number wraps (#1624).
+- A file load that fails just after a recording ends leaves the completed take playable, and an immediate overdub starts on its recorded audio, even if its node-end report was lost (#1556).
+- A synced threshold recording waits for sound at or after its beat. An earlier hit no longer starts or cancels the take (#1566).
+- A recording from an external controller and a scripted take with the same number each keep their own state and scratch-write reports (#1625).
+- Completed takes survive a missing start and end, a lost stop-fade completion and a damaged long-file load. Delayed load checks and successive overdub/stop gestures keep their original ownership and order (#1626, #1627, #1628, #1629, #1631).
+- Preserve a newer file load when a threshold recording and an overdub overlap its ownership check. Engine teardown closes long input files and their stages even while their tree reply is pending (#1635, #1636). A late decode failure leaves a queued overdub that has since started intact (#1642).
+- When a completed take’s start report was missed, the slot keeps its new recording and the next overdub or loop uses the correct audio (#1685).
+- An overdub into an empty slot remains playable when its final length arrives after the recording has ended (#1690).
+- A synced replacement waits for its own length when its end arrives before its start and length reports (#1691).
+- A stopped armed recording keeps the take the engine confirms after its local timeout (#1692).
+- Folder fill skips a completed overdub while its final length is still pending, including when its scratch write failed (#1693).
+- A rejected numbered recording request now preserves a missing buffer load, so the next command check can recover the selected file (#1689).
+- A missing directory listing leaves the factory restore check pending.
+- Buffer restoration checks distinguish a missing slot length from a measured loss of audio, including samples shorter than 10 ms.
+- A recovered take uses its own sample rate and scratch-save outcome, so the next overdub stays playable (#1568).
+- A late armed receipt restores the waiting recording and its K3 stop action (#1569).
+- Arming a recovered replace take keeps the prior audio eligible for cancellation, honors a failed scratch write, and unbinds the prior sample when the engine empties the slot (#1643, #1644, #1645).
+- A restored armed recording follows the engine's confirmed slot length regardless of whether its arm or length report arrives first (#1646).
+- A superseded armed recording can no longer revive itself over a subsequent file or clear (#1647).
+- A recovered replace take shows the latest slot length and matching sample binding as soon as it arms (#1648).
+- A voice whose ring writer must be recreated keeps its place when the next voice’s writer survives a failed replacement.
+- An unsaved recording regains its sample binding and settings when a synchronized replacement is canceled and file requests on both sides of the replacement are refused (#1739).
+- The device rig checks the loads, saves, recordings, freezes and scene changes on each board against the same sockets and console capture.
+- Quantized grains keep the current pitch reference when a voice restarts or resyncs while an earlier pitch change is waiting to reach the engine.
+- Offline replay preserves the cited post-reload crash finding when its soak is missing and identifies the missing evidence (#1618).
+- A soak now fingerprints its raw samples. Replay selects that capture or a uniquely identified historical run, including archived samples after an interrupted rerun (#1614).
+- An incomplete soak names its missing sample data and leaves other requested rows eligible for replay (#1613).
+- Gate replay names the diagnostics selected for its commit, including archived files (#1615).
+- A partial transient timing capture retains its filename, so a corrected capture can be replayed. Historical automatic pending rows can be recovered too (#1616).
+- The reverb hold and movement checks measure a delayed control’s broadband reference after its gate actually opens. They record simultaneous input and return levels to help explain an unstable reference.
+- The device rig’s file-start check now reads each slot’s recovery state while other slots have pending load snapshots.
+- The device Link checks leave manually started voices and transport alone when a trial needs an idle instrument or a workstation prerequisite is missing (#1665).
+- The device rig detects console faults even when one error line arrives in several messages.
+- The screen check credits its test mark only when the comparison flags a newly painted pixel (#1668).
+- The recording-load check reports how many dwell counters were read when xrun measurements are incomplete. A measured CPU overload or positive xrun count still fails the writer trial.
+- The late-reader device check restores the original pitch and position drift centers even when the voice had drifted before the check.
+- The device rig follows historical recurrence evidence into a dated folder and records missing or ambiguous evidence when it cannot identify the original reading.
+- Replaying the device rig’s reload, post-reload soak and transient timing checks keeps engine failures with the captures that witnessed them.
+- The device rig keeps a measured command loss when either socket drop reading is missing from a paced gate trial.
+- Device checks preserve player sample settings, verify the identity of recording directories before cleanup and keep completed recordings when a meter reply is missing.
+- The hardware report follows its evidence through reruns and checks the actual screen mark, both console streams, running voice workload and dropout detector coverage.
+- Counting steps restore transport and listeners after interruptions. Socket traces report the range of waits consistent with indistinguishable commands.
+- The grid and arc proof retains its seven fixture results and requires both consoles to cover the run before reporting an overall pass.
+- The device rig treats nonfinite FDN tail readings as missing on the affected output. Live scoring and archive replay still report a measured ringing failure from any other qualified take.
+- The device rig uses the full measured score to judge FDN ringing and flags older recordings whose rounded summary cannot resolve the 15 dB cutoff.
+- The device rig requires a numeric start time before judging a stereo reverb tail or its ringing control. A missing or malformed start leaves that take unmeasured while other measured failures still count.
+- The device rig checks both reverb outputs for metallic ringing and reports which channel failed its tail or calibration.
+- The hardware filter, send and reverb check keeps completed measurements when a later recording fails. Replaying the run shows the observed failure or the missing measurements.
+- The reverb CPU check reports observed freeze and workload mismatches even with incomplete readings, requires the complete seven-voice graph including its persistent support, and withholds paired differences when CPU readings are negative.
+- The device rig keeps the measured part of an interrupted freeze-hold check, including its recordings. Replaying the check reports any observed failure and identifies the evidence still missing.
+- The device rig measures frozen reverb size, damping and shimmer changes and their live controls inside recorded command boundaries. Older takes keep their independent tail evidence.
+- The device gate check keeps a measured command loss from a newer run and reports engine graph failures with the captures that witnessed them, including on replay.
+- The command-gate rig now checks that all seven voices are running when their sources switch. Older runs retain their measured command losses and repair failures.
+- Rejudging saved soak and factory checks keeps an engine graph failure with the captures that observed it. Replacing a factory tier clears a failure attributed to the old pair.
+- The device rig checks when the voice actually stopped before using the ordinary large reverb tail in its size comparison. Archive replay verifies the original recording and reports either output’s measured rebound.
+- The device rig and archive replay now measure the large reverb tail’s rebound from the original recording on each channel. They report disagreements with saved measurements and retain acoustic failures when stop timing is unavailable.
+- The late-reader check keeps faults from a readable console when its sibling listener fails to stop. The live result and replay report the recorded fault, and a clean interrupted run stays pending (#1752).
+- The late-reader hardware check retains both consoles’ reported cleanup failures when stopping the listeners requires a retry (#1731).
+- Send numbered late-reader samples to sclang with the regular loopback OSC API (#1535).
+- Keep the late-reader stimulus stable using the voice lock and restore the previous modulation settings (#1536).
+- Reload an already playing slot to exercise its real load gap and verify the muted helper and the new zero-frame reader independently (#1537).
+- Require device evidence of the zero-report start, scan progress and one-shot exhaustion before the rig passes the late-load check (#1450, #1451).
+- Check late-start timing from the observed start, verify the held control and recorded frequencies, and restore the rig if console or evidence setup is interrupted (#1470 to #1474, #1479).
+- Reject intermittent audio in the late-start rig's held control using short windows from its first sample through its tail (#1471).
+- The late-reader hardware check retains a measured trial failure when another trial reports that its slot never read empty (#1751).
+- The sliced Link device check keeps continuous recordings and calibration pulses when the JACK frame counter rolls over, including a pulse scheduled at frame zero.
+- The sliced Link device check records both crone outputs that feed physical playback, verifies their source against the simultaneous stereo engine recording and measures presentation against the independent metronome. An uncertain channel keeps its original audio for review.
+- Interrupting the reverb live-return check keeps the recorded WAV or its device recovery path across a retry.
+- The device rig checks the high-tier reverb's return to live sound against continuously live and deliberately delayed recordings at the same settings. Its 3 s timing check accounts for the measured command-clock uncertainty.
+- The recording-load device check keeps JACK CPU and integer xrun counts when matron prints the counts with a decimal point. Offline rejudging can recover those readings from the run’s archived matron consoles.
+- An interrupted loop-region check now reports the grains it measured, keeps their audio, and marks a clean partial run incomplete. Rejudging the evidence preserves a measured failure even when the next transfer or player restoration failed (#1723).
+- Replaying the loop-region device check keeps a measured grain failure when another reading is unreadable and clears an earlier pass on an incomplete capture.
+- The rig's input proof restores an already muted softcut mixer and completes its cleanup.
+- The transient timing check records hits and modulation updates on the same system clock as the slice editor, so it can distinguish events near the start or end of an analysis.
+- Retrying an interrupted transient timing check now counts each hit and modulation update once.
+- The transient timing rig uses a centered ramp and a complete reference cycle to distinguish missing LFO updates from tape drift reaching its limit (#1546).
+- The device check times the reverb’s live-return commands on the recorder’s clock and keeps each channel’s marker readings when a take is incomplete.
+- The hardware reverb check now uses a calibrated noise burst and retains the stereo recordings so each output’s tail can be checked for ringing.
+- The voice preset device check waits for startup voices to finish releasing before measuring the loaded and restored sounds (#1683).
+- The device rig compares CM3-proxy xruns against the idle engine measured in the same run and identifies historical comparisons when replaying older results.
+- The seven-voice proxy stress check checks the engine’s actual source switches, maximum grain size and isolated audio on each voice before giving a clean result.
+- The factory halo check verifies mirror's active voices and reader settings and checks stereo audio from the CPU measurement itself.
+- Repeated device rejudgments keep the original load trial that recorded an xrun after its entire section folder moves to a dated archive.
+- Replaying a historical device xrun keeps its count and drops a citation to a load trial whose recorded measurements began later.
+- Interrupting a reverb hold or movement check keeps the completed live readings for each output, including faults measured before the interrupted control (#1714).
+- The device rig can measure reverb decays that end in a long stretch of digital silence. It still checks the entire recorded tail for a rebound.
+- The Section 16.3 device check retains the original recording and withholds event timing when its gate or reverb clock jumps backwards, including outside the recording. Independently measured tail failures remain visible (#1720).
+- Section 16.2 retains the marked stereo readings and compares frozen size and damping changes against same-state controls of the deployed FDN.
+- Interrupting parameter restoration or console collection at the end of a reverb hold or movement check preserves the measured results and reports any unconfirmed cleanup (#1715).
+- Section 16.3 keeps the original toggle failure when the final reverb readback or observer shutdown is interrupted. Its timing record identifies each cleanup failure and retains the recovery location until shutdown is confirmed (#1730).
+- Section 16.3 can recover a verified reverb recording when the device has removed its files but its capture directory remains. Recovery preserves unrelated files in that directory.
+- Section 16.3 preserves its original reverb recordings across interrupted transfers and retries. A short recording or a nonzero recorder exit keeps the WAV for inspection even with a valid frame marker.
+- A second hardware reverb check now preserves the player’s original settings after an interrupted restore. A lost success reply also preserves edits made after the restore.
+- The rig retains measured reverb hold failures when a release, control or other trial remains unread.
+- The reverb hold and parameter checks measure both output channels and keep the channel of a measured failure when the recording is rejudged.
+- The device rig’s section 16.2 reads the live engine tree before rendering its matched reverb controls and saves the raw reply with the take.
+- The device rig verifies MAIN's type gap and SCENES' cursor edges and compares device calls with independent stub redraws (#1377, #1380).
+- The device rig requires its marked control, readable comparison counts, the required pages, and measurements tied to those frames (#1446–#1449).
+- Screen redraws retain SEQ's chain status and keep their Lua test data private. The judge checks for ink in MAIN's gap and rejects impossible region counts (#1475–#1478).
+- The hardware rig preserves the original Section 4 slot cleanup error and records a simultaneous parameter restore failure alongside the measured audio (#1732).
+- Section 4 keeps faults already recorded by either console when the other listener fails to stop. The live result and replay use the same evidence (#1734).
+- The hardware rig verifies that it restored the player’s parameters before retiring the sample-file backup. Interrupted restoration keeps completed sound measurements and can resume in matron, preserving later player edits and their pitch and position drift centers (#1713, #1725).
+- Interrupted hardware-check setup now restores the player’s mutes and effects while preserving running voices, undo and untouched sample files.
+- The file-start check protects saved sample settings and reports each cleanup result. The SETUP check verifies the visible memory or pending note and restores the original scroll position (#1453, #1455, #1456, #1457).
+- Device checks stop on an unreadable backup or missing acknowledgement and recover a confirmed original or absence before retrying (#1480).
+- File-start cleanup restores the original samples file after pending writes settle, completes the remaining restorations after an interrupt, and keeps a proved wrong offset visible alongside cleanup errors (#1453, #1456, #1487).
+- The device rig confirms a complete backup set before changing files. A failed preflight leaves later user files alone, and retrying a partial restoration preserves edits to files already restored (#1496, #1497).
+- Device-rig cleanup uses the transaction’s exact file list and preserves unrelated files after an interrupted backup or restoration (#1529).
+- Section 12.2 replay now requires finite Link peer tempo readings for the disconnected challenge and both ends of each scored take (#1746).
+- Section 12.2 recovery preserves player edits made after an interrupted instrument restore and retains the capture owner when it cannot verify the original state (#1741).
+- Section 12.2 replay keeps a measured slice failure when another capture is truncated or another take has an invalid or repeated identity (#1726).
+- Section 12.2 keeps a measured slice failure when a later take, Link disconnection or fixture restoration is interrupted. The rig records later cleanup errors and rethrows the original interruption (#1740).
+- The reverb rig uses the shared console recording for both channels when judging stereo hold and release captures (#1660).
+- The device rig reports an abrupt level drop in either marked reverb decay even when the companion recording is incomplete.
+- Section 16.3 keeps the original timing-channel WAV if analysis or publication fails, including when a gap in the recorded marker prevents the rig from placing events on the WAV clock. Retrying the step archives that recording under its usual timestamped name.
+- When the grain variation check stops during a later recording, the rig now reports the direction, pitch and scale measurements it already made. It keeps the audio for incomplete and failed runs, including after a later run passes (#1728).
+- The device preset test compares undo against the playing voice at K3, so grain-pitch drift during its earlier recording counts as part of the prior sound (#1655).
+- The reverb rig takes its 20 CPU readings on the device clock and identifies late samples, process changes and other xrun-counter readers. It retains measured xruns from incomplete windows and withholds pair statistics when the workload or freeze failed verification.
+- The Pi 4 allocation check observes one engine tree after both source groups resume. Its result records the source-switch times, the group acknowledgements and the raw running tree. Recovery is retained until the observer finishes and the final release is acknowledged.
+- The reverb toggle check keeps its own clock handle out of the matron console. Numeric messages printed by the script still fail the check.
+- The freeze rig checks for audible sound in the FFT frames of every pitch window before passing a hold.
+- The freeze rig checks that its buzz calibration finds the injected 40 Hz line.
+- The filter rig requires three reverb tails with audible FFT frames across each tail and a matching full-length calibration recording.
+- The loop rig requires enough short grains in each direction, and the quantize rig counts only recordings that supply grains.
+- The device rig now requires the engine to report a new recording starting and ending during the 17.8 session (#1435).
+- The 17.8 socket check now treats a missing counter as unread evidence (#1436).
+- The long-save check now reports insufficient encoder evidence when it observes zero turns (#1437).
+- The lateness rig verifies a complete script-state readback before clearing its recovery snapshot (#1438).
+- The Pi 4 file-start check runs each offset in matron's clock, keeps partial readings on a lost reply, and confirms the empty slot in Lua and the engine before releasing backed-up files (#1532).
+- Repeated rejected file loads preserve the file already playing or the unsaved recording in RAM, including its file selection and saved status (#1716).
+- The virtual MIDI proof now checks that the input voice keeps playing through pitch bend and stops on note-off (#1669).
+
 ## Version 3.9.0 - 2026-11-25
 
 What 3.8 delayed, in three parts. **The state machines made explicit:** a search of the whole script and engine found about 110 machines the code kept without naming them, and filed every finding (86 issues, #864-#949); each is fixed or ruled on, and so is each of the 70 issues the build found on the way (#951-#1040): stuck and lost key presses, waits that a second press could undo unseen, recordings and loads that never settled, notes that hung on a MIDI port a remote held, a crash of the audio server under bursts of spectral freezes, and states the screen and the grid never showed. **The grid's sequencer reworked:** each voice has a step mode (a voice with steps now pulses by default, or its steps move its position, pitch, size or filter and leave it there), a step's settings are lanes with lengths of their own, each voice holds four patterns with an order to walk them, and the grid gains a lane side, a step view, a loop that keeps time, a held roll and a perform side with mutes, solo and fill on every size. **The high tier's reverb freeze** (#819, cut from 3.8): the reverb's tail held for a minute and more as a wash to play over. A voice with no steps sounds as 3.8.0 did, but some old meanings change on purpose (backwards compatibility was lifted for the sequencer's rework, as 3.7's decision 18 allows before 4.0): a voice with steps pulses while the patterns play, a step's level is set on the grid's second side, and some edge cases of directions and missteps play another order; see Upgrade Notes and Sound Changes. The engine gains one command, `setReverbFreeze`, one grain param, `gateFloor`, and one file; norns needs one restart after updating. **Nothing in 3.9 has run on a device:** it is unverified until the 4.0 hardware check (#6).

@@ -6,7 +6,7 @@ Read each module's notes before changing it. The module table points to them.
 
 ## Project Overview
 
-Strata is an ambient granular soundscape generator for monome norns. The current release is 3.9.0 (see CHANGELOG.md).
+Strata is an ambient granular soundscape generator for monome norns. The current release is 4.0.0 (see CHANGELOG.md).
 
 **Where things are documented:**
 - `docs/status.md`: **read first.** The open items (with GitHub issues) and the limits to plan around. Update it at the end of each piece of work.

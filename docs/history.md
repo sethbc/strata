@@ -37,6 +37,10 @@ Each release in a paragraph: what it added and how it was built. CHANGELOG.md ha
 
 The agreed order of the next releases is `ROADMAP.md`.
 
+## Version 4.0.0 (2026-12-04)
+
+Four versioned factory sets bring 22 scenes to SETUP, from Tide’s first-run tour to Cuts’ three freely redistributable samples, Mirror’s input and feedback scenes and Chime’s playable voices. The factory tools build, pack and verify sets on both tiers. The review also brought ordered engine command delivery, recording and file ownership repairs, and a dedicated ShieldXL check. The original four sounds were accepted as prepared. Physical CM3 coverage was deferred. [4.0 decisions](decisions/4.0.md).
+
 ## Version 3.9.0 (2026-11-25)
 
 What 3.8 delayed, in three parts, each with its own design (`docs/design/3.9-state-machines-design.md`, `docs/design/3.9-grid-sequencer-design.md`, `docs/design/3.9-reverb-freeze-design.md`, each marked where the build differs). A voice with no steps sounds as 3.8.0 did; for the sequencer's rework the maintainer lifted backwards compatibility (2026-11-24), so a voice with steps pulses by default, a step's level is set on the grid's second side and a chain of 3.8 scenes in a fresh session pulses, under CHANGELOG.md's Upgrade Notes and Sound Changes. Nothing in it has run on a device: it is unverified until the 4.0 hardware check (#6, sections 14 to 16). Highlights:
@@ -273,6 +277,8 @@ Initial release with:
 - Pattern sequencer
 
 ## How each release landed
+
+- **4.0.0.** The factory loader and tools landed first, followed by the four draft recipes and the final-review fixes. The content package on top of the 4.0 recording fix brings the four approved v1 sets into the distributed tree. [4.0 design](design/4.0-design.md).
 
 The pull requests and waves of each release, as `docs/status.md` recorded them until 3.4.0. A release adds its line.
 
