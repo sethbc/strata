@@ -400,7 +400,7 @@
                 if (ids.isNil) { take[\stopping] = true };
                 this.endFailedStart(synth);
             };
-            after.value;
+            if (this.pastStop.not) { after.value };
         });
     }
 

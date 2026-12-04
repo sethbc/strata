@@ -52,7 +52,9 @@
         // bufferState report names (bufferStateLoad, #983). Nothing else
         // records it: a load rejected at once and a check still running
         // leave bufferLoads, loadsSuperseded and slotChanges alike
-        areaState[\buffers][\checks] = Array.fill(numBuffers, { IdentitySet.new });
+        // The value is true during decode. While a take's ownership is
+        // unresolved it is the action that closes this check on teardown.
+        areaState[\buffers][\checks] = Array.fill(numBuffers, { IdentityDictionary.new });
         // Per slot: its gain (3.7, design §4.4: setSlotGain's, 0-16; 1 at
         // alloc and whenever its audio is replaced: setSlotGainValue), and
         // what setSlotGain last took, for the engine check
@@ -142,7 +144,12 @@
     // has canceled the recordings first, so none completes and writes on
     // free): a slot change drops a load or zeroing still waiting for its fade
     stopBuffers {
-        numBuffers.do({ arg index; this.slotChanged(index) });
+        numBuffers.do({ arg index;
+            var checks = areaState[\buffers][\checks][index];
+            this.slotChanged(index);
+            checks.values.do({ arg owner; if (owner.isKindOf(Function)) { owner.value } });
+            checks.clear;
+        });
         inputSynth.free;
     }
 
@@ -177,7 +184,7 @@
     // load's check names the load before that one
     bufferStateLoad { arg index;
         var superseded = this.loadsSuperseded(index), first = bufferLoads[index] + 1;
-        areaState[\buffers][\checks][index].do({ arg load; if (load > superseded) { first = first.min(load) } });
+        areaState[\buffers][\checks][index].keysDo({ arg load; if (load > superseded) { first = first.min(load) } });
         ^first - 1
     }
 
@@ -544,7 +551,7 @@
     // also makes the load's peaks (one FloatArray), which become the slot's
     // only if the load takes effect (applyLoad).
     loadSlot { arg index, path, start = 0, load, change;
-        var file, frames, sampleRate, decodes, damaged, startFrame, slotFrames, peaks, snapshot, canceled = false, decode, begin, take;
+        var file, frames, sampleRate, decodes, damaged, startFrame, slotFrames, peaks, snapshot, canceled = false, decode, begin, checks, take;
         var current = { if (change.isNil) { load > this.loadsSuperseded(index) } { slotChanges[index] == change } };
         var failedLoad = { arg reason;
             if (change.isNil) { this.areaCall(\rejectLoad, index, load, reason, canceled) } {
@@ -603,7 +610,7 @@
         // length below included. Whatever the check finds, the recording is
         // over (Lua's load_buffer ends it), but for a take that is ending,
         // which completes (takeEnding, #890)
-        areaState[\buffers][\checks][index].add(load);
+        checks = areaState[\buffers][\checks][index];
         // (stops at the first chunk after something supersedes the load,
         // #375). An sclang error in the check still ends the load (#885):
         // the file closed, and a load not superseded meanwhile is rejected,
@@ -625,7 +632,7 @@
             };
             try { file.close };
             // the check has its outcome: from here the reports name it
-            areaState[\buffers][\checks][index].remove(load);
+            checks.removeAt(load);
             if (current.value and: { failed.not } and: { decodes }) {
                 if (snapshot.isNil) {
                     this.areaCall(\deferCheckedLoad, index, load, path, start)
@@ -641,6 +648,7 @@
             };
         });
         begin = {
+            checks[load] = true;
             if (current.value and: { this.slotRecording(index) } and: { this.takeEnding(index).not }) {
                 canceled = true;
                 this.cancelSlotRecording(index, load - 1);
@@ -648,6 +656,13 @@
             decode.play(SystemClock);
         };
         if (this.takeMayHaveEnded(index)) {
+            checks[load] = {
+                try { file.close };
+                snapshot !? {
+                    this.closeLoadSnapshot(snapshot);
+                    this.areaCall(\removeLoadSnapshot, snapshot[\path]);
+                };
+            };
             this.areaCall(\resolveTakeEnd, index, areaState[\record][\takes][index], begin);
         } { begin.value };
     }

@@ -1626,9 +1626,36 @@ test.("record: a synced replace take keeps its slot playing until bufferFadeWait
                 { h.commandTo(other, \loadBuffer, slot, audioPath, 0); soon.({ otherLoaded.value }); otherPhase.value },
                 { h.commandTo(other, \loadBuffer, slot, longPath, 0); h.commandTo(other, \recordBuffer, slot, 0.05, 1.0, 0.5, 0, 0, 0, 0) },
                 { 0.1.wait });
+            {
+                var held, active = false, dispatcher = OSCFunc.defaultDispatcher, before, after, waiting;
+                var countFDs = {
+                    ("ls -l /proc/" ++ thisProcess.pid ++ "/fd").unixCmdGetStdOut.split(Char.nl).count({ arg line; line.contains(longPath) })
+                };
+                var filter = { arg msg, time, addr, port;
+                    if (active and: { held.isNil } and: { addr == server.addr } and: {
+                        msg[0] == '/g_queryTree.reply' and: { msg[2] == other.context.xg.nodeID }
+                    }) { held = [msg, time, addr, port] } { dispatcher.value(msg, time, addr, port) };
+                };
+                h.commandTo(other, \clearBuffer, slot);
+                h.commandTo(other, \recordBuffer, slot, 0.12, 1, 0, 0, 0.9, 0, 0);
+                soon.({ other.takeMayHaveEnded(slot) });
+                thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+                protect {
+                    active = true; other.askTree({});
+                    soon.({ held.notNil });
+                    h.commandTo(other, \loadBuffer, slot, longPath, 0);
+                    before = if (File.exists("/proc/self/fd")) { countFDs.value };
+                    waiting = other.treeState[\next].notEmpty and: { other.areaState[\buffers][\checks][slot].notEmpty };
+                    h.freeEngine(other); active = false;
+                    held !? { dispatcher.value(*held) };
+                    after = if (before.notNil) { countFDs.value };
+                    check.(waiting and: { other.areaState[\buffers][\checks][slot].isEmpty } and: { before.isNil or: { before > 0 and: { after == 0 } } },
+                        "record: free retires a long check awaiting the next tree, waiting %, input descriptors % -> %".format(waiting, before, after));
+                } { thisProcess.replaceOSCRecvFunc(filter, dispatcher) };
+            }.value;
         } {
             other.loadCheckFaultHook = nil;
-            ("kill -CONT " ++ otherMover[\pid]).systemCmd;
+            if (other.pastStop.not) { ("kill -CONT " ++ otherMover[\pid]).systemCmd };
             h.freeEngine(other);
             File.delete(longPath);
         };
