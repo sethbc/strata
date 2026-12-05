@@ -565,8 +565,10 @@ return function(S)
       S.lib.sequencer.replace_pattern(voice_idx, entry.value)
     elseif voice_idx and entry.id == "v" .. voice_idx .. "_source" then
       local previous_source = S.voices[voice_idx].source
+      local from_frozen_synth = voice_uses_synth(voice_idx) and S.lib.freeze.is_frozen(voice_idx)
       set_scene_value(entry.id, entry.value)
       state.source_changed[voice_idx] = S.voices[voice_idx].source ~= previous_source
+        and {from_frozen_synth = from_frozen_synth}
     elseif voice_idx and entry.id == "v" .. voice_idx .. "_type" then
       -- 3.8: the type as the source: its action leaves the sync to the end.
       -- The voice's pending type choice is canceled outright: the param's
@@ -655,9 +657,13 @@ return function(S)
     -- its held extra notes follow what it now is (S.lib.notes.recall_switched:
     -- cut when it ends a frozen synth voice, rulings 58 and 59)
     for i = 1, NUM_VOICES do
-      if (state.source_changed[i] or state.type_changed[i]) and S.voices[i].active then
+      local change = state.source_changed[i]
+      if (change or state.type_changed[i]) and S.voices[i].active then
+        if change and change.from_frozen_synth and voice_uses_buffer(i) then
+          S.lib.midi_in.repitch_held_buffer(i)
+        end
         sync_voice_values_to_engine(i)
-        if state.source_changed[i] then S.lib.notes.recall_switched(i) end
+        if change then S.lib.notes.recall_switched(i) end
       end
     end
     if not applied then error(apply_error, 0) end

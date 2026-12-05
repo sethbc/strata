@@ -590,6 +590,17 @@ return function(S)
     end
   end
 
+  -- A scene moved the frozen synth's held chord onto a buffer. Its main
+  -- reader needs the key's pitch against the new file root before the sync.
+  function M.repitch_held_buffer(voice)
+    local own = S.lib.notes.slots(voice)[1]
+    if own and own.slot == 1 and own.held and own.owner == MIDI.owner
+      and S.midi_state.held[voice][own.key] == true
+      and not S.lib.engine_sync.is_overridden("v" .. voice .. "_buf_rate") then
+      own_setters[voice](own.pitch)
+    end
+  end
+
   -- One MIDI note on one voice, through the allocator (S.lib.notes.play;
   -- key channel * 128 + note, channel 1 when not given): the key's pitch in
   -- the tuning, snapped to the scale for a quantized voice
