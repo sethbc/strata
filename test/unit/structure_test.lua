@@ -2025,7 +2025,7 @@ local AREA_CALL_METHODS = { "ringGrainReader", "slotGrainReader", "recordSynthFr
   "replaceVoiceType", "switchVoiceType",
   "voiceSynthFreed", "prepareTake", "startFastLfo", "watchFastLfo", "watchFastEnv",
   "loadSlot", "clearSlot", "saveSlot", "recordSlot", "stopRecordSlot", "setEffectBypass",
-  "analyzeSlot", "runOnsetPass", "writeOnsetsFile",
+  "analyzeSlot", "runOnsetPass", "finishOnsetTemps", "writeOnsetsFile",
   "replaceBadVoiceMix", "restartVoiceMix",
   "beginRecording",
   "strataSync",
@@ -2917,7 +2917,7 @@ end)
 test("the memory folder is decided by one lstat, re-accepted when lost, and keeps a give-up's files (#1404)", function()
   local bodies = {}
   local names = { "measureMemoryScratch", "finishMemoryMeasure", "memoryScratchClaim", "memoryScratchLost",
-    "writeSlot", "runOnsetPass", "finishTempWrite", "memoryScratchOrphan", "reapMemoryOrphans" }
+    "writeSlot", "runOnsetPass", "finishOnsetTemps", "finishTempWrite", "memoryScratchOrphan", "reapMemoryOrphans" }
   for _, file in ipairs(engine_files()) do
     for _, name in ipairs(names) do bodies[name] = bodies[name] or sc_method_body(file.text, name) end
   end
@@ -2934,7 +2934,10 @@ test("the memory folder is decided by one lstat, re-accepted when lost, and keep
   local lost = stubs.strip_sc_comments(bodies.memoryScratchLost or "")
   assert_true(lost:find("areaCall%(\\measureMemoryScratch") ~= nil and not lost:find("systemCmd"),
     "a lost folder is asked of the asynchronous shell again, never a blocking one")
-  for _, name in ipairs({ "writeSlot", "runOnsetPass" }) do
+  assert_true(stubs.strip_sc_comments(bodies.runOnsetPass):find(
+    "this.areaCall(\\finishOnsetTemps, tempPaths, claimed, synced, frames, rate)", 1, true) ~= nil,
+    "the long onset cleanup receives the original paths, memory claim and fence result")
+  for _, name in ipairs({ "writeSlot", "finishOnsetTemps" }) do
     assert_true(stubs.strip_sc_comments(bodies[name] or ""):find("this%.finishTempWrite%(") ~= nil,
       name .. " accounts for its temporary writes after the fence")
   end

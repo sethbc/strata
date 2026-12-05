@@ -647,6 +647,25 @@ var checkRefusedEnding = {
 // 0.128, at or below CI's normal 0.019 in five of 14 runs), so no share of late
 // messages tells the two apart. The divisor was 1 in every normal run and
 // 2 in every faulted one.
+// Linux can spend several milliseconds freeing the last pages of the two
+// float files. The command handler returns while the same write credit is
+// still owned, and only the completed cleanup releases it.
+var checkTempRemoval = {
+    var paths = ["onset left's.wav", "onset right.wav"].collect({ arg name; scratchRoot +/+ name });
+    var before = engine.tempWritesInUse, retained;
+    paths.do({ arg path; File.use(path, "w", { arg f; f.write("test") }) });
+    check.(engine.reserveTempWrite, "onsets: reserved a credit for the cleanup control");
+    if (engine.respondsTo(\finishOnsetTemps)) {
+        engine.finishOnsetTemps(paths, 0, true, rate * (engine.standardBufferSeconds + 1), rate);
+    } {
+        engine.finishTempWrite(paths, 0, true);
+    };
+    retained = engine.tempWritesInUse == (before + 1);
+    waitFor.({ engine.tempWritesInUse == before });
+    check.(retained and: { engine.tempWritesInUse == before and: { paths.every({ arg path; File.exists(path).not }) } },
+        "onsets: long temporary removal relinquishes the command thread and holds the original credit until cleanup (#1682)");
+};
+
 var checkLong = {
     var period = [0.9] ++ Array.fill(999, 0), write, standardRun, longRun, highEngine, slot = 0;
     var shortPath = scratchRoot +/+ "onsets-16.wav", longPath = highRoot +/+ "onsets-300.wav";
@@ -745,6 +764,7 @@ body = {
         checkPublication.value;
         checkRefused.value;
         checkRefusedEnding.value;
+        checkTempRemoval.value;
         checkLong.value;
         checkOutOfRange.value;
     } { poll.stop };
