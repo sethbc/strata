@@ -2,7 +2,8 @@
 // The measured periods select a single launch displacement for both channels.
 StrataStretchAnalysis {
     *windowFrames { arg rate; ^(rate * 0.032).round.asInteger }
-    *mapFrames { ^1025 }
+    *phaseBins { ^16 }
+    *mapFrames { ^this.phaseBins.squared }
     *searchRadius { ^384 }
 
     *observation { arg samples, rate, cosineTable;
@@ -69,46 +70,47 @@ StrataStretchAnalysis {
             or: { windows.any({ arg side; side.size != 4 or: { side.any({ arg w; w.size != size }) } }) }) { ^nil };
         table = Signal.fftCosTable((size*2).nextPowerOfTwo);
         pitches = windows.collect({ arg side; this.carrier(side, rate, table, proceed) });
-        if (pitches.includes(nil)) { ^nil };
         ^pitches
     }
 
-    *phaseMap { arg pitches, rate, start, length, frames, readFrames, scan, density, proceed;
-        var high = frames - 4 - readFrames, first, last, span, effective, bins = this.mapFrames;
-        var radius = this.searchRadius, offsets, penalty, cosines, sines, result;
-        if ((scan <= 0) or: {scan == 1} or: {length <= 0} or: {density <= 0} or: { high <= 0 }) { ^nil };
-        first = start.clip(0, high);
-        last = (start + length).clip(first, high);
-        span = last - first;
-        if (span <= 0) { ^nil };
-        effective = scan * span / length;
-        if (pitches.any({ arg hz;
-            var sideband = (effective * hz) + (((1 - effective) * hz / density).round * density);
-            ((sideband / hz) - 1).abs > 0.05
-        }).not) { ^nil };
+    // Each cell averages only observed carriers. The table runs left-bin
+    // first, then right-bin. Store a displacement as a fraction of the
+    // region that the reader can actually traverse.
+    *pairedTable { arg pitches, rate, legalWidth, proceed;
+        var radius = this.searchRadius, bins = this.phaseBins, offsets, weight, cosine, sine, penalty;
+        var table = Signal.newClear(this.mapFrames), active = pitches.count(_.notNil);
+        if (legalWidth <= 0 or: {active == 0}) { ^nil };
         offsets = Signal.series((2*radius)+1, radius.neg, 1);
         penalty = 2 - ((offsets / radius).squared * 0.015);
-        cosines = pitches.collect({ arg hz; (offsets * (2pi * hz/rate)).cos });
-        sines = pitches.collect({ arg hz; (offsets * (2pi * hz/rate)).sin });
-        result = Signal.newClear(bins);
-        bins.do({ arg bin;
-            var u = bin / (bins-1), position = u*span, expected = start+(u*length/scan);
-            var difference = first + position - expected, score = penalty, targets, winner;
-            if (proceed.notNil and: { (bin % 8) == 0 } and: { proceed.value.not }) { ^nil };
-            if ((position < radius) or: { position > (span-radius) }) {
-                targets = (offsets + position).clip(0, span) - position;
-            };
-            pitches.do({ arg hz, lane;
-                var phase = 2pi * hz * difference/rate;
-                score = if (targets.notNil) {
-                    score + (((targets*(2pi*hz/rate)) + phase).cos * 0.5)
-                } {
-                    score + (cosines[lane] * (phase.cos*0.5)) - (sines[lane] * (phase.sin*0.5))
+        weight = 1 / active;
+        cosine = pitches.collect({ arg hz; hz !? { (offsets * (2pi * hz / rate)).cos } });
+        sine = pitches.collect({ arg hz; hz !? { (offsets * (2pi * hz / rate)).sin } });
+        table.size.do({ arg index;
+            var cell = [index % bins, index div: bins], score = penalty, peak, winner, best;
+            var phase = (cell + 0.5) * (2pi / bins);
+            if (proceed.notNil and: { (index % bins) == 0 } and: {proceed.value.not}) { ^nil };
+            pitches.do({ arg hz, lane; hz !? {
+                score = score + (cosine[lane] * (phase[lane].cos * weight))
+                              + (sine[lane] * (phase[lane].sin * weight));
+            } });
+            // Signal arithmetic is float32. Resolve close finalists using
+            // the measured periods in double precision, then the lower k.
+            peak = score.peak;
+            winner = score.indexOf(peak);
+            best = inf;
+            while { score[winner] >= (peak - 0.000004) } {
+                var k = winner - radius, distance = 0.015 * (k/radius).squared;
+                pitches.do({ arg hz, lane; hz !? {
+                    distance = distance + ((1 - ((k * 2pi * hz / rate) - phase[lane]).cos) * weight)
+                } });
+                if (distance < (best - 1e-13) or: {(distance - best).abs <= 1e-13 and: {k < table[index]}}) {
+                    best = distance; table[index] = k;
                 };
-            });
-            winner = score.indexOf(score.peak);
-            result[bin] = if (targets.notNil) { targets[winner] } { winner-radius } / span;
+                score[winner] = 0;
+                winner = score.indexOf(score.peak);
+            };
+            table[index] = table[index] / legalWidth;
         });
-        ^result
+        ^table
     }
 }
