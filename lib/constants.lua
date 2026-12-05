@@ -424,7 +424,7 @@ return {
     queue_warning = 1000,
     voice_commands = {"voiceOn", "voiceOff", "retrigger", "setVoiceParam", "setGrainParam", "setGrainSource",
       "setVoiceType", "setModSource", "setModAmpAmt", "setModFreqAmt", "setModSpeed", "setFastOffset", "noteOn",
-      "noteOff", "noteExpression", "noteRegion", "syncScan"},
+      "noteOff", "noteExpression", "noteRegion", "syncScan", "prepareStretch"},
     buffer_commands = {"loadBuffer", "recordBuffer", "recordBufferRequest", "recordBufferAfterLoad", "clearBuffer", "stopRecord", "saveBuffer",
       "saveBufferRequest", "analyzeBuffer"},
     uncounted_commands = {"checkCommands", "requestSaveResult", "bindSaveResults"},

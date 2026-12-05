@@ -88,6 +88,23 @@ return function(S)
     return clock_tempo() / file_tempo(voice_idx)
   end
 
+  -- The scan the buffer reader will actually receive. A full voice sync
+  -- temporarily forgets sent values; its first scan still carries the factor.
+  function M.stretch_scan(voice)
+    if not valid_voice(voice) or not voice_uses_buffer(voice) or follow_of(voice) ~= FOLLOWS.stretch
+      or M.mode(voice) ~= MODE.one_shot or not M.following(voice) then return nil end
+    local id = param_id(voice, "buf_scan")
+    local factor = S.lib.engine_sync.engine_factor(id)
+    local speed = S.engine_param_values[id] or S.voices[voice].values.buf_scan * factor
+    if not finite_positive(speed) then return nil end
+    -- Unity prewarms the source before an unannounced tempo change. A
+    -- manual scan at file tempo, or one that cancels the follow factor,
+    -- leaves the player's original placement alone.
+    if speed == 1 and factor ~= 1 then return nil end
+    if speed ~= 1 and M.ratio(voice) == 1 then return nil end
+    return speed
+  end
+
   -- The read rate's factor: the ratio clamped to rate_min-rate_max under
   -- repitch, else 1
   local function followed_rate(voice_idx)
@@ -234,6 +251,7 @@ return function(S)
   function M.engine_value_changed(id)
     local voice_idx = rate_inputs[id]
     if voice_idx then M.rate_changed(voice_idx) end
+    if S.lib.slices then S.lib.slices.stretch_value_changed(id) end
   end
 
   -- A freeze's hooks run after the change: so does the notice
@@ -256,7 +274,7 @@ return function(S)
   -- Give a voice's engine its ratio (the factor on buf_scan, which resends
   -- the scan) and its rate when they moved: the rate at once (a follow
   -- change) or through the round robin (the step hook)
-  local function settle(voice_idx, at_once)
+  local function settle(voice_idx, at_once, explicit_slice)
     local ratio, last = M.ratio(voice_idx), applied[voice_idx]
     local rate, repitch = followed_rate(voice_idx)
     if repitch ~= last.repitch then
@@ -275,6 +293,12 @@ return function(S)
         S.lib.lfos.mark_due(rate_key(voice_idx), function() send_rate(voice_idx) end)
       end
     end
+    S.lib.slices.prepare_stretch(voice_idx, explicit_slice)
+  end
+
+  -- Marker edits and a first hit can precede the next follow-clock tick.
+  function M.sync_stretch(voice, explicit_slice)
+    if valid_voice(voice) and follow_of(voice) == FOLLOWS.stretch then settle(voice, true, explicit_slice) end
   end
 
   -- The bar sync's voices: running, following, in wrap or bounce, with no

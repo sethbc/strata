@@ -439,6 +439,7 @@ function stubs.engine_spec_from_source(source)
     -- 3.5's notes (StrataNotes.sc)
     note_slots = engine_number(source, "noteSlots"),
     note_pool_max = engine_number(source, "notePoolMax"),
+    stretch_marker_limit = engine_number(source, "stretchMarkerLimit"),
     -- 3.7's envelopes (StrataEnvelopes.sc)
     num_env_routes = engine_number(source, "numEnvRoutes"),
     -- 3.8's tuning (StrataScale.sc)
@@ -862,6 +863,22 @@ local function engine_argument_checks(spec, lookup_param, buffer_seconds)
     -- continuous arguments are the engine's clips (argument_limits: start,
     -- length, phase, gain)
     noteRegion = function(args) return voice(args) or range("slot", args[2], 1, spec.note_slots - 1) end,
+    prepareStretch = function(args)
+      local problem = voice(args) or range("slot", args[2], 0, spec.num_buffers - 1)
+        or at_least("frames", args[3], 0)
+      if problem or args[3] == 0 then return problem end
+      if float32(args[4]) <= 0 then return "scan must be positive" end
+      problem = float_range("size", args[5], 0.001, 0.5) or float_range("density", args[6], 1, 200)
+      if problem then return problem end
+      local previous, count = -1, 0
+      for field in (args[7] .. ","):gmatch("([^,]*),") do
+        local frame = field:match("^%d+$") and #field <= 9 and tonumber(field)
+        count = count + 1
+        if not frame or (count == 1 and frame ~= 0) or frame <= previous or frame >= args[3]
+          or count > spec.stretch_marker_limit then return "markers must be ordered frame starts beginning at 0" end
+        previous = frame
+      end
+    end,
     syncScan = voice,
     setSlotGain = slot,
     -- 3.7's envelopes (design §7.3), each index as the engine checks it, an

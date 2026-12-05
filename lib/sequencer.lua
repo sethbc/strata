@@ -954,7 +954,7 @@ return function(S)
     -- MIDI key down). Each step's slice is a hit: it is sent even when it is
     -- the same, so its scan restarts (the chord's own note sends it through
     -- play_own, as a hit too)
-    local region = event.slice and S.lib.slices.voice_region(voice_idx, event.slice)
+    local region = event.slice and S.lib.slices.play_region(voice_idx, event.slice)
     local overlap = region and S.lib.slices.option(voice_idx) == "overlap"
     local others = (note_id or region) and other_owns_slot_1(voice_idx)
     local rings = overlap and not chord and not others and step_region_to_end[voice_idx] == true
@@ -1011,7 +1011,7 @@ return function(S)
   -- step's later hits are then the own note's
   local function take_own_slice(voice_idx, n)
     step_slices[voice_idx] = nil
-    local region = S.lib.slices.voice_region(voice_idx, n)
+    local region = S.lib.slices.play_region(voice_idx, n)
     if not region then return end
     S.lib.notes.set_own_region(voice_idx, region, true)
     step_regions[voice_idx] = region
