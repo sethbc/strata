@@ -36,6 +36,9 @@
     windowHannIndex { ^(this.windowHannShape * this.windowSkews) + this.windowSkewMiddle }
     // The bank's Buffers (consecutive bufnums), the grains area's state
     windowBank { ^areaState[\grains][\windowBank] }
+    // One sample of zero gives every unprepared slot reader a neutral offset.
+    neutralStretchMap { ^areaState[\grains][\neutralStretchMap] }
+    stretchPhaseBins { ^16 }
     // How far the outermost skews move the peak from the middle (0.5 of the
     // table): to 0.1 at skew -1, 0.9 at +1
     windowSkewReach { ^0.4 }
@@ -90,6 +93,7 @@
                 { arg buffer, index; buffer.setnMsg(0, tables[offset + index].at(keys)) }, base + offset));
         });
         areaState[\grains][\windowBank] = bank.asArray;
+        areaState[\grains][\neutralStretchMap] = Buffer.alloc(context.server, 1, 1);
         first = this.windowBank.first.bufnum;
         numVoices.do({ arg voice; grainControls[voice][\windowBank] = first });
     }
@@ -100,6 +104,7 @@
     // The bank freed in chunks of windowBankChunk, the replies read
     // between them, as at its allocation
     freeWindowBank {
+        this.neutralStretchMap !? { this.neutralStretchMap.free };
         (this.windowBank ? []).clump(this.windowBankChunk).do({ arg chunk, index;
             if (index > 0) { this.areaCall(\drainReplies, "the engine's free") };
             chunk.do({ arg buffer; buffer.free });
@@ -382,7 +387,7 @@
         right = GrainBuf.ar(2, trig, read[\dur], read[\bufR], read[\rate], read[\pos], 2,
             (panOffset + 1).clip(-1, 1), window, maxGrains);
         sig = left + right;
-        sig = Balance2.ar(sig[0], sig[1], LFNoise1.kr(2).range(c[\panSpread].neg, c[\panSpread]));
+        sig = Balance2.ar(sig[0], sig[1], LFNoise1.kr(2) * c[\panSpread]);
         sig = this.panBalance(sig, c[\pan]);
 
         ^(sig: sig, fade: env * read[\level] * c[\ringLevel].lag(0.05) * this.notePark(c[\noteGate], 0.1, grainRelease)
@@ -477,34 +482,46 @@
         ^{ arg trig, rate, dur, mode;
             var state = scan !? { this.slotScanState(scan, loopStart, loopLength) };
             var span = if (state.isNil) { this.slotSpan(loopStart, loopLength) } { [state[\first], state[\last]] };
-            var serverScale = BufRateScale.kr(bufnumL);
+            var sampleRate = SampleRate.ir, serverScale = BufRateScale.kr(bufnumL);
             var unfollowed = rate * bufRate * (bufRateScale / serverScale);
             var slotRate = if (state.isNil) { unfollowed } { unfollowed * state[\followRate] };
-            var validFrames = Gate.kr(bufFrames, bufFrames > 0);
+            var hasFrames = bufFrames > 0;
+            var validFrames = Gate.kr(bufFrames, hasFrames);
+            var guardedEnd = validFrames - grainEndMargin;
             // the rate in slot frames per output frame, signed: what the
             // loop's direction test and the head guard need (slotRate is
             // GrainBuf's argument, divided by the server's BufRateScale,
             // which outlives a clear and a recording)
             var frameRate = slotRate * serverScale;
             var readRate = frameRate.abs.max(0.001);  // never 0: the duration divides by it
-            var grainDur = dur.min((validFrames - grainEndMargin).max(0) / (readRate * SampleRate.ir));
-            var grainFrames = grainDur * SampleRate.ir * readRate;
+            var grainDur = dur.min(guardedEnd.max(0) / (readRate * sampleRate));
+            var grainFrames = grainDur * sampleRate * readRate;
             // #1379: a reader started while the slot reads 0 s has no valid
             // length yet (validFrames 0): its scan waits for one, so its pass
             // starts when the length arrives (without the factor its speed
             // would be a span of one frame, and a one shot would end its pass
             // within a block)
             var scanPhase = this.slotScanPhase(bufScan, freeze, scrubRate, scanHold, t_scanReset,
-                this.slotScanSpeed(bufRateScale, (span[1] - span[0]) * validFrames) * (validFrames > 0), state);
+                this.slotScanSpeed(bufRateScale, (span[1] - span[0]) * validFrames, sampleRate) * (validFrames > 0), state);
             var spreadDraw = TRand.ar(posSpread * -0.5, posSpread * 0.5, trig);
             var start, level;
             // (bufPos + the phase, which the position and the one-shot level share)
-            if (state.notNil) { state[\sum] = bufPos + scanPhase };
+            if (state.notNil) {
+                var bins = this.stretchPhaseBins;
+                var left = Phasor.ar(t_scanReset, (bufScan * \stretchSlopeL.kr(0)) + \stretchBaseL.kr(0), 0, bins);
+                var right = Phasor.ar(t_scanReset, (bufScan * \stretchSlopeR.kr(0)) + \stretchBaseR.kr(0), 0, bins);
+                var offset = BufRd.ar(1, \stretchPhaseMap.kr(this.neutralStretchMap.bufnum), right.floor * bins + left, 1, 1);
+                // A note played wholly at source tempo keeps its original starts.
+                // Once its tempo moves, preserve both phases until the next note.
+                var changed = RunningMax.kr(BinaryOpUGen('!=', bufScan, 1), t_scanReset);
+                state[\sum] = bufPos + scanPhase;
+                state[\correctedSum] = offset.madd(changed, state[\sum]);
+            };
             start = this.slotGrainPos(trig, bufPos, scanPhase, spreadDraw, frameRate, grainFrames, validFrames,
-                loopStart, loopLength, recHeadBus, state);
+                loopStart, loopLength, recHeadBus, state, readRate, guardedEnd);
             // silent while the slot is empty or being recorded: every
             // grain would read position 0 and loop the take's first grain
-            level = (bufFrames > 0).lag(0.05);
+            level = hasFrames.lag(0.05);
             if (state.notNil) { level = level * state[\slotGain] * this.oneShotLevel(state) };
             (bufL: bufnumL, bufR: bufnumR, rate: slotRate, dur: grainDur,
                 pos: start * (validFrames / BufFrames.kr(bufnumL)),

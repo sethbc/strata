@@ -47,11 +47,12 @@
         // "arpOn.round.clip(0, 1)" and "arpFold.round.clip(0, 1)")
         var intervalCount = vary[\intervalCount], arpOn = vary[\arpOn], arpFold = vary[\arpFold];
         var count = intervalCount.round.clip(0, 8);
-        var chance = vary[\intervalProb] * (count > 0);
+        var enabled = count > 0, length = count.max(1);
+        var chance = vary[\intervalProb] * enabled;
         // 0: no interval this grain; 1..count: that interval
-        var drawn = TIRand.ar(1, count.max(1), trig) * (TRand.ar(0, 1, trig) < chance);
+        var drawn = TIRand.ar(1, length, trig) * (TRand.ar(0, 1, trig) < chance);
         var pick = if (arpOn.isNil) { drawn } {
-            Select.ar(arpOn.round.clip(0, 1), [drawn, this.arpStep(trig, count, arpFold.round.clip(0, 1))])
+            Select.ar(arpOn.round.clip(0, 1), [drawn, this.arpStep(trig, count, arpFold.round.clip(0, 1), length, enabled)])
         };
         var interval = Select.kr(pick, [0] ++ vary[\intervals]);
         var offset = (TRand.ar(-1, 1, trig) * vary[\pitchJitter]) + interval;
@@ -79,11 +80,12 @@
     // the trigger's hold keeps at least two blocks later. So the order
     // holds, one grain late, at every density (fix round 1: the engine
     // check's arpeggio order checks)
-    arpStep { arg trig, count, fold;
-        var length = count.max(1), span = Select.kr(fold, [length, ((2 * length) - 2).max(1)]);
+    arpStep { arg trig, count, fold, knownLength, knownEnabled;
+        var length = knownLength ?? { count.max(1) }, enabled = knownEnabled ?? { count > 0 };
+        var top = length - 1, span = Select.kr(fold, [length, ((2 * length) - 2).max(1)]);
         var step = Stepper.ar(trig, 0, 0, span - 1);
-        var index = Select.ar(fold, [step, (length - 1) - (step - (length - 1)).abs]);
-        ^(index + 1) * (count > 0)
+        var index = Select.ar(fold, [step, top - (step - top).abs]);
+        ^(index + 1) * enabled
     }
 
     // A grain's pan offset, u x panJitter (u uniform in -1..1), added to

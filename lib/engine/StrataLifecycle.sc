@@ -68,7 +68,7 @@
     startGrainSynth { arg voice, target, addAction, notePairs, watch;
         var source = grainSource[voice];
         var defName = this.grainDefFor(voice);
-        var args = [\out, this.voicePathBus(voice, source)], synth;
+        var args = [\out, this.voicePathBus(voice, source)], synth, note, stretch;
 
         case
         { source == 0 } {
@@ -77,7 +77,14 @@
         }
         { source == this.inputSource } { args = args ++ [\rateLevel, 1] }
         { args = args ++ [\rateLevel, 1] ++ this.bufferSlotPairs(voice) };
-        synth = Synth(defName, args ++ this.grainControlPairs(voice) ++ (notePairs ?? { this.ownNotePairs(voice, defName) }), target, addAction);
+        note = notePairs ?? { this.ownNotePairs(voice, defName) };
+        if (defName == \strataGrainBuf) {
+            stretch = this.readyStretchInfo(voice, note);
+            args = args ++ if (stretch.notNil) { this.stretchBindingPairs(stretch, voice) }
+                { [\stretchPhaseMap, this.neutralStretchMap.bufnum] };
+        };
+        synth = Synth(defName, args ++ this.grainControlPairs(voice) ++ note, target, addAction);
+        if (stretch.notNil) { this.areaCall(\retainStretchMap, synth, stretch[\buffer]) };
         synth = if (watch.notNil) { watch.value(synth) } { this.watchVoiceSynth(voice, this.grainKey(voice), synth) };
         case
         { defName == \strataGrainBuf } { grainSlots[synth] = source - 1 }
@@ -200,8 +207,12 @@
         } {
             // with the slot as it is now: bufferChanged sends a releasing grain
             // synth bufFrames 0 only; with the ring grainControlPairs gives
-            this.sendToSynth(synths[grainKey].setMsg(\gate, 1, *(scanRestart ++ this.bufferSlotPairs(voice) ++ this.grainControlPairs(voice)
-                ++ this.ownNotePairs(voice, synths[grainKey].defName.asSymbol))));
+            {
+                var synth = synths[grainKey], note = this.ownNotePairs(voice, synth.defName.asSymbol);
+                var maps = if (scanRestart.notEmpty) { this.stretchResetPairs(voice, synth, note) } { [] };
+                this.sendToSynth(synth.setMsg(\gate, 1, *(scanRestart ++ this.bufferSlotPairs(voice) ++ this.grainControlPairs(voice)
+                    ++ note ++ maps)));
+            }.value;
             this.noteInputReader(voice, synths[grainKey]);
         };
 

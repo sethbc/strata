@@ -47,11 +47,11 @@
     // is the scan's mode and its span: a note's region in the loop's place
     // while regionLength > 0 (slotSpan), cut to the legal starts as the loop
     // is, and the position in it by the mode (slotScanPosition).
-    slotGrainPos { arg trig, bufPos, scanPhase, spreadDraw, rate, durFrames, validFrames, loopStart, loopLength, recHead, state;
+    slotGrainPos { arg trig, bufPos, scanPhase, spreadDraw, rate, durFrames, validFrames, loopStart, loopLength, recHead, state, readRate, guardedEnd;
         var reverse = rate < 0;
         var lowest = durFrames * reverse;
         // Forward grains need their travel after the start, reverse grains before it.
-        var highest = (validFrames - grainEndMargin - (durFrames - lowest)).max(lowest);
+        var highest = ((guardedEnd ?? { validFrames - grainEndMargin }) - (durFrames - lowest)).max(lowest);
         var span = if (state.isNil) { this.slotSpan(loopStart, loopLength) } { [state[\first], state[\last]] };
         // max and min, never clip: on a control-rate receiver clip is a
         // Clip.kr, which reads the audio-rate bounds once per block (the
@@ -70,7 +70,7 @@
             var regionFrame = (first + (position * (last - first))).clip(lowest, highest);
             frame = Select.ar(state[\repitchRegion], [frame, regionFrame]);
         };
-        ^this.slotHeadGuard(frame, lowest, highest, rate, durFrames, recHead) / validFrames.max(1)
+        ^this.slotHeadGuard(frame, lowest, highest, rate, durFrames, recHead, readRate) / validFrames.max(1)
     }
 
     // The span a buffer grain starts in, [first, last] fractions of the
@@ -78,10 +78,10 @@
     // > 0 (3.7: a note's region, design §3.4), the region (regionStart,
     // regionLength), each clipped 0-1, the last at most 1. Without a region
     // (nil) the loop's, as 3.6 computed it
-    slotSpan { arg loopStart, loopLength, regionStart, regionLength;
+    slotSpan { arg loopStart, loopLength, regionStart, regionLength, regionEnabled;
         var first = loopStart, length = loopLength, inRegion;
         if (regionLength.notNil) {
-            inRegion = regionLength > 0;
+            inRegion = regionEnabled ?? { regionLength > 0 };
             first = Select.kr(inRegion, [first, regionStart]);
             length = Select.kr(inRegion, [length, regionLength]);
         };

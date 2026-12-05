@@ -61,7 +61,10 @@
         var held = areaState[\notes][\slots][voice].copyToEnd(1).select({ arg record;
             (record[\state] == \live) and: { record[\synth].notNil } and: { #[\buffer, \input].includes(record[\kind]) }
         });
-        held.do({ arg record; record[\rate] = this.absoluteNoteRate(record[\note], voice) });
+        held.do({ arg record;
+            record[\rate] = this.absoluteNoteRate(record[\note], voice);
+            if (record[\kind] == \buffer and: { record[\rate] != 1 }) { this.clearReaderStretchMap(record[\synth]) };
+        });
         if (held.notEmpty) {
             this.sendToSynth(*held.collect({ arg record; record[\synth].setMsg(*this.notePitchPairs(voice, record)) }));
         };
@@ -434,7 +437,9 @@
         switch (record[\state])
         { \live } {
             this.sendToSynth(record[\synth].setMsg(*(this.notePitchPairs(voice, record) ++ this.noteAccentPairs(record)
-                ++ (if ((record[\kind] == \buffer) and: { this.oneShotVoice(voice) }) { [\t_scanReset, 1] } { [] }))));
+                ++ (if ((record[\kind] == \buffer) and: { this.oneShotVoice(voice) }) {
+                    [\t_scanReset, 1] ++ this.extraStretchResetPairs(voice, record)
+                } { [] }))));
         }
         { \releasing } {
             this.cutNote(voice, slot);
@@ -472,7 +477,8 @@
         var record = this.noteRecord(voice, slot);
         record[\region] = [start, length];
         if ((record[\state] == \live) and: { record[\synth].notNil } and: { this.grainNoteKinds.includes(record[\kind]) }) {
-            this.sendToSynth(record[\synth].setMsg(*(this.noteRegionPairs(record) ++ [\t_scanReset, 1])));
+            this.sendToSynth(record[\synth].setMsg(*(this.noteRegionPairs(record) ++ [\t_scanReset, 1]
+                ++ this.extraStretchResetPairs(voice, record))));
         };
     }
 
@@ -482,6 +488,9 @@
         var record = this.noteRecord(voice, slot);
         record[\expression] = expression;
         if (record[\synth].notNil) {
+            if (record[\kind] == \buffer and: { this.stretchExpressionMoved(expression) }) {
+                this.clearReaderStretchMap(record[\synth]);
+            };
             this.sendToSynth(record[\synth].setMsg(*this.noteExpressionPairs(record[\kind], expression)));
         };
     }
@@ -608,6 +617,7 @@
     ownNoteExpression { arg voice, expression;
         var key = this.ownNoteKey(voice);
         this.noteRecord(voice, 0)[\expression] = expression;
+        if (this.stretchExpressionMoved(expression)) { this.clearReaderStretchMap(synths[key]) };
         this.setSynth(key, *this.noteExpressionPairs(if (this.ownNoteOnGrain(voice)) { \buffer } { \voice }, expression));
     }
 

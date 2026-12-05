@@ -10,6 +10,8 @@ The slices belong to the file, as its tempo and key do ([Files](files.md)): load
 
 With a file tempo and Repitch follow, the last slice scans at the same speed as the other slices. Near the file edge, new grains start at the last position that leaves room to play their full duration.
 
+With Stretch follow and a file tempo, Strata can keep a steady pitched slice in tune when the clock moves. This applies to forward one-shot slices with centered Hann grains, fixed pitch and position, and enough steady sound to measure on both channels or on one channel when the other is silent. Strata prepares newly loaded or edited slices in the background. A note played immediately can use the original granular sound while preparation finishes. Transient, strongly modulated and unmeasurable material also uses the original sound.
+
 ## Making them
 
 A file's slices are made and edited in BUFFER's slice editor: K3 on BUFFER's `slices` field opens it for the buffer under the cursor ([BUFFER](pages/buffer.md#the-slice-editor); its arc rings: [Arc](arc.md)). Its `mode` picks one of three ways, and BUFFER's field shows the result (`eq 12`, `tr 12` or `off`):
