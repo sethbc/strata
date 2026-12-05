@@ -791,6 +791,57 @@ test("a buffer voice's own note and an extra note at one pitch play the same exa
   assert_near(notes.note_values(5, 62).rate / params:get("v5_buf_rate"), 1, 1e-9, "own = note_values at 62")
 end)
 
+-- Recall a C4 buffer while holding a chord on a frozen G3 synth. The
+-- player's first key owns the main reader. Recalling the scene is no strike.
+for _, case in ipairs({
+  {name = "held A3", first = 57}, {name = "held C4", first = 60},
+  {name = "released chord", first = 57, release = true},
+  {name = "latched chord with keys up", first = 57, latch = true},
+  {name = "held A3 with a rate override", first = 57, override = 1.5},
+}) do
+  test("frozen synth to buffer scene recall: " .. case.name, function()
+    local context = load_strata(); finish_startup(context)
+    local S = local_value("S")
+    params:set("scene_sequencer_enabled", 0)
+    params:set("midi_channel_mode", 1)
+    params:set("midi_note_off", case.latch and 1 or 2)
+    params:set("v1_type", 8)
+    params:set("v1_source", 9)
+    params:set("v1_buf_rate", 1)
+    if not S.voices[1].active then toggle_voice(1) end
+    capture_scene(16)
+    params:set("v1_source", 1)
+    params:set("v1_freq", 440 * 2 ^ ((55 - 69) / 12))
+    params:set("v1_freeze", 1)
+    assert_near(S.lib.notes.freeze_reference(1), 55, 1e-6)
+    local chord = {case.first, 62, 66, 71}
+    for _, key in ipairs(chord) do midi_event({144, key, 90}) end
+    if case.latch or case.release then
+      for _, key in ipairs(chord) do midi_event({128, key, 0}) end
+    end
+    if case.override then S.lib.engine_sync.set_base_override("v1_buf_rate", case.override) end
+    context.clear_engine_calls()
+    recall_scene(16, 0)
+    assert_equal(params:get("v1_source"), 9)
+    assert_equal(S.lib.samples.rate_root(1), 60)
+    local slots = S.lib.notes.slots(1)
+    assert_equal(#slots, case.release and 0 or #chord)
+    for i, slot in ipairs(slots) do
+      assert_equal(slot.pitch, chord[i])
+      assert_equal(slot.owner, "midi")
+    end
+    local expected = case.override or ((case.latch or case.release) and 1 or 2 ^ ((case.first - 60) / 12))
+    local played
+    for _, call in ipairs(context.calls_named("setGrainParam")) do
+      if call.args[1] == 0 and call.args[2] == "bufRate" then played = call.args[3] end
+    end
+    assert_near(played, expected, 1e-9, "the own reader's final rate")
+    assert_near(S.scenes[16].data.voices[1].values.buf_rate, 1, 1e-9, "the saved scene rate")
+    assert_equal(#context.calls_named("retrigger"), 0)
+    assert_equal(#context.calls_named("noteOn"), 0)
+  end)
+end
+
 test("a quantized voice's MIDI notes snap to the scale, in its freq or buffer rate", function()
   local context = load_strata(); finish_startup(context)
   params:set("scale", option_index("scale", "Minor Pentatonic"))  -- C, Eb, F, G, Bb

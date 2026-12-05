@@ -1,5 +1,7 @@
 ## Must not break
 
+- A source change remembers whether it left a frozen synth. Before the final sync of a running buffer voice, MIDI can apply its still-held own key against the destination file root.
+
 - Each part of the scene system has its own notes file under docs/notes/lua/scenes/ (Files, below), each opening with its own "Must not break" list; this list keeps the rules that span them. Read the file for the part you change, and this list.
 - A new captured field needs `validate_scene` coverage (and a `SCENE_GLOBAL_PARAMS` entry for a global param) and a default `fill_scene` fills (`SCENE_GLOBAL_PARAMS.default`, a voice key's from `S.lib.params_setup.voice_scene_keys`, `S.SCENE_BLOCK_DEFAULTS` or a record's `scene_defaults`), or files written before it stop loading.
 - A recall, every fade step and `apply_entries` set each param through the local `set_scene_value`: a registered field's own `set` when its record has one (3.4: a macro sets itself silently), else the local `set_scene_param`: a binary param through `set_binary_param` (`lib/ui/params.lua`), so a controller mapped to it in PARAMS > MAP follows (norns' `Binary:set` sends no CC, #538), any other through `params:set`.
