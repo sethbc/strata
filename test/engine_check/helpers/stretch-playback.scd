@@ -6,7 +6,7 @@
     var markers = [0, length, 2*length, 3*length].join(",");
     var file = SoundFile.new.headerFormat_("WAV").sampleFormat_("float").numChannels_(1).sampleRate_(rate);
     var path = h.tempDir +/+ "stretch-playback.wav", map, synth, extra, neutral = engine.neutralStretchMap.bufnum;
-    var settings = [\scanMode, 2, \bufScan, 0.75, \bufRate, 1, \posSpread, 0, \panSpread, 0, \windowShape, 0.5,
+    var settings = [\scanMode, 2, \bufScan, 0.75, \bufPos, 0, \bufRate, 1, \posSpread, 0, \panSpread, 0, \windowShape, 0.5,
         \pitchShift, 1, \grainProb, 1, \grainSize, 0.02, \grainDensity, 100];
     var capture, measured, stock, corrected, checkInfo, foreignDefault, originalMap;
     capture = {
