@@ -218,7 +218,7 @@
             intervalCount=0, intervalProb=1, quantize=0, scaleNote=60,
             loopStart=0, loopLength=1, scrubRate=0, scanHold=0, t_scanReset=0,
             noteGate=1, noteBend=1, noteAmp=1, notePos=0, noteSize=0, velocity=1, t_accent=0, noteRate=1,
-            scanMode=0, regionStart=0, regionLength=0, followRate=1, slotGain=1, t_scanSync=0, scanSyncPhase=0,
+            scanMode=0, regionStart=0, regionLength=0, followRate=1, repitchRegion=0, slotGain=1, t_scanSync=0, scanSyncPhase=0,
             windowShape=0.57, windowSkew=0, grainProb=1, overlapOn=0, grainOverlap=2, arpOn=0, arpFold=0;
             var windowBank = \windowBank.kr(this.windowBank.first.bufnum);
             var recHeadBus = \recHeadBus.kr(areaState[\record][\idleHead].index);
@@ -265,7 +265,7 @@
             intervalCount=0, intervalProb=1, quantize=0, scaleNote=60,
             loopStart=0, loopLength=1, scrubRate=0, scanHold=0, t_scanReset=0,
             noteGate=1, noteBend=1, noteAmp=1, notePos=0, noteSize=0, velocity=1, t_accent=0,
-            scanMode=0, regionStart=0, regionLength=0, followRate=1, slotGain=1, t_scanSync=0, scanSyncPhase=0,
+            scanMode=0, regionStart=0, regionLength=0, followRate=1, repitchRegion=0, slotGain=1, t_scanSync=0, scanSyncPhase=0,
             windowShape=0.57, windowSkew=0, grainProb=1, overlapOn=0, grainOverlap=2, arpOn=0, arpFold=0;
             var windowBank = \windowBank.kr(this.windowBank.first.bufnum);
             var recHeadBus = \recHeadBus.kr(areaState[\record][\idleHead].index);
@@ -273,7 +273,7 @@
             var m = this.fastModRead(fastModIn);
             // 3.7's scan controls (written on their own names: the Lua stub
             // reads the clips as the limits)
-            var scan = (scanMode: scanMode, regionStart: regionStart, regionLength: regionLength,
+            var scan = (scanMode: scanMode, regionStart: regionStart, regionLength: regionLength, repitchRegion: repitchRegion,
                 followRate: followRate.clip(0.25, 4).lag(0.05), slotGain: slotGain.clip(0, 16).lag(0.05),
                 t_scanSync: t_scanSync, scanSyncPhase: scanSyncPhase);
             var controls = (

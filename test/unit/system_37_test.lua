@@ -51,6 +51,9 @@ local NEW_COMMANDS = {"noteRegion", "syncScan", "setSlotGain", "analyzeBuffer", 
 -- one entry a line, each why beginning "<id>: "
 local RUN_VOICES = h.voice_count()
 local RUN_CALLS_ALLOWED = {
+  -- #1768: the fresh run starts only synth voices.
+  {kind = "drop", match = '^setGrainParam%(%d+, "repitchRegion",', count = 0,
+    why = "#1768: no fresh synth voice sends a buffer region follow setting"},
   -- #1091: one private save-receipt binding per session
   {kind = "drop", match = '^bindSaveResults%("' .. string.rep("%w", 24) .. '"%)$', count = 1,
     why = "#1091: a fresh run binds one session receipt before any save"},

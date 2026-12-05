@@ -119,7 +119,9 @@
     slotScanState { arg controls, loopStart, loopLength;
         var scanMode = controls[\scanMode], mode = scanMode.round.clip(0, 2);
         var span = this.slotSpan(loopStart, loopLength, controls[\regionStart], controls[\regionLength]);
-        ^(mode: mode, oneShot: mode > 1.5, first: span[0], last: span[1], followRate: controls[\followRate],
+        var repitch = controls[\repitchRegion] !? { controls[\repitchRegion] * (controls[\regionLength] > 0) };
+        ^(mode: mode, oneShot: mode > 1.5, repitchRegion: repitch ? 0,
+            first: span[0], last: span[1], followRate: controls[\followRate],
             slotGain: controls[\slotGain], t_scanSync: controls[\t_scanSync], scanSyncPhase: controls[\scanSyncPhase])
     }
 

@@ -38,12 +38,13 @@ return function(S)
 
   local function param_id(voice_idx, key) return "v" .. voice_idx .. "_" .. key end
 
-  -- The send keys of a voice's follow rate and bar sync: each holds a
+  -- The send keys of a voice's follow rate, Repitch region and bar sync: each holds a
   -- space, so no param id can be one, and starts "v<i>_", so a voice's
   -- sync and start drop a value of theirs still waiting for the budget
   -- (lib/engine_sync.lua's forget_sent_voice_values). Their engine senders
   -- are below
   local function rate_key(voice_idx) return "v" .. voice_idx .. "_follow rate" end
+  local function repitch_key(voice_idx) return "v" .. voice_idx .. "_repitch region" end
   local function sync_key(voice_idx) return "v" .. voice_idx .. "_scan sync" end
 
   local function finite_positive(value)
@@ -89,9 +90,14 @@ return function(S)
 
   -- The read rate's factor: the ratio clamped to rate_min-rate_max under
   -- repitch, else 1
+  local function followed_rate(voice_idx)
+    if not M.following(voice_idx) or follow_of(voice_idx) ~= FOLLOWS.repitch then return 1, 0 end
+    return util.clamp(M.ratio(voice_idx), FOLLOW.rate_min, FOLLOW.rate_max), 1
+  end
+
   function M.rate(voice_idx)
-    if not M.following(voice_idx) or follow_of(voice_idx) ~= FOLLOWS.repitch then return 1 end
-    return util.clamp(M.ratio(voice_idx), FOLLOW.rate_min, FOLLOW.rate_max)
+    local rate = followed_rate(voice_idx)
+    return rate
   end
 
   -- #1368: the slot length the engine's live readers scan by. While a slot
@@ -235,7 +241,7 @@ return function(S)
 
   -- What each voice's engine was last given: its scan factor and its rate
   local applied = {}
-  for voice_idx = 1, NUM_VOICES do applied[voice_idx] = {ratio = 1, rate = 1} end
+  for voice_idx = 1, NUM_VOICES do applied[voice_idx] = {ratio = 1, rate = 1, repitch = 0} end
 
   local function send_rate(voice_idx)
     S.lib.engine_sync.send_engine_value(rate_key(voice_idx), M.rate(voice_idx))
@@ -251,7 +257,12 @@ return function(S)
   -- the scan) and its rate when they moved: the rate at once (a follow
   -- change) or through the round robin (the step hook)
   local function settle(voice_idx, at_once)
-    local ratio, rate, last = M.ratio(voice_idx), M.rate(voice_idx), applied[voice_idx]
+    local ratio, last = M.ratio(voice_idx), applied[voice_idx]
+    local rate, repitch = followed_rate(voice_idx)
+    if repitch ~= last.repitch then
+      last.repitch = repitch
+      S.lib.engine_sync.send_engine_value(repitch_key(voice_idx), repitch)
+    end
     if moved(ratio, last.ratio) then
       last.ratio = ratio
       S.lib.engine_sync.set_engine_factor(SCAN.factor_key, param_id(voice_idx, "buf_scan"), ratio)
@@ -321,6 +332,9 @@ return function(S)
 
   -- The senders, each sending only while its voice runs
   for voice_idx = 1, NUM_VOICES do
+    S.lib.engine_sync.add_voice_sender(voice_idx, repitch_key(voice_idx), function(on)
+      engine.setGrainParam(voice_idx - 1, "repitchRegion", on)
+    end)
     S.lib.engine_sync.add_voice_sender(voice_idx, rate_key(voice_idx), function(rate)
       engine.setGrainParam(voice_idx - 1, SCAN.rate_engine, rate)
     end)
@@ -373,8 +387,10 @@ return function(S)
     },
     -- every voice sync carries the follow rate
     sync = function(voice_idx)
-      local rate = M.rate(voice_idx)
+      local rate, repitch = followed_rate(voice_idx)
       applied[voice_idx].rate = rate
+      applied[voice_idx].repitch = repitch
+      if voice_uses_buffer(voice_idx) then engine.setGrainParam(voice_idx - 1, "repitchRegion", repitch) end
       engine.setGrainParam(voice_idx - 1, SCAN.rate_engine, rate)
     end,
     scene_defaults = {[SCAN.mode_key] = MODE.wrap, [SCAN.follow_key] = FOLLOWS.off},
