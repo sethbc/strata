@@ -111,6 +111,8 @@ StrataStretchAnalysis {
             };
             table[index] = table[index] / legalWidth;
         });
+        // Both phase accumulators begin exactly at zero on a fresh scan.
+        table[0] = 0;
         ^table
     }
 }
