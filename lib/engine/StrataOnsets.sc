@@ -140,8 +140,30 @@
         } { arg error;
             postln("strata: cannot analyze buffer % (%)".format(index + 1, error.class.name));
         };
-        this.finishTempWrite(tempPaths, claimed, synced);
+        this.areaCall(\finishOnsetTemps, tempPaths, claimed, synced, frames, rate);
         if (handedOff.not) { this.reportOnsets(index, count, true) };
+    }
+
+    // Closing the last reference to two 300 s float files can keep sclang
+    // from dispatching OSC for an entire audio control interval (#1682).
+    // The original write credit owns this child and its files through exit,
+    // including after the engine retires. A failed unlink takes the usual
+    // residual-file path. An unconfirmed server write still needs its fence.
+    finishOnsetTemps { arg paths, bytes, synced, frames, rate;
+        var pid, finished = false, finish;
+        if ((synced != true) or: { frames <= (this.standardBufferSeconds * rate) }) {
+            ^this.finishTempWrite(paths, bytes, synced)
+        };
+        finish = {
+            if (finished.not) {
+                finished = true;
+                this.finishTempWrite(paths, bytes, synced);
+            };
+        };
+        pid = try {
+            ("exec rm -f -- " ++ paths.collect({ arg path; path.shellQuote }).join(" ")).unixCmd(finish, false)
+        };
+        if (pid.isNumber.not or: { pid <= 0 }) { finish.value };
     }
 
     // Whether a pass may take its next step: nothing changed the slot since
