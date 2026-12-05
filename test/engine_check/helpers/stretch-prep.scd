@@ -10,8 +10,8 @@
     } {
         var table = StrataStretchAnalysis.pairedTable([237.171, 311.991], 48000, 12000);
         h.check([0,1,15,16,180,255].collect({arg i; (table[i] * 12000).round.asInteger})
-            == [5,10,1,11,263,-5],
-            "buffers: the two independent carrier phases address the nearest joint offsets, left bin first");
+            == [0,10,1,11,263,-5],
+            "buffers: a zero phase starts unshifted and the two carrier phases address joint offsets, left bin first");
         neutral = engine.neutralStretchMap;
         state = engine.areaState[\buffers][\stretch];
         file = SoundFile.new.headerFormat_("WAV").sampleFormat_("float").numChannels_(1).sampleRate_(rate);
