@@ -409,6 +409,7 @@
     // A grain synth that frees reads nothing: it leaves grainSlots,
     // ringReaders and the freeze area's inputReaders
     forgetGrainReader { arg synth;
+        this.forgetStretchMap(synth);
         grainSlots.removeAt(synth);
         this.ringReaders.removeAt(synth);
         this.forgetInputReader(synth);

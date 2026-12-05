@@ -2053,4 +2053,6 @@ checkLongSlots.value;
     command.(\setGrainSource, voice, 0);
     h.awaitSync;
 }.value;
+(h.testDir +/+ "engine_check/helpers/stretch-prep.scd").load.value(h);
+
 }

@@ -38,6 +38,7 @@
         bufferSampleRates = Array.fill(numBuffers, { context.server.sampleRate });
         slotChanges = Array.fill(numBuffers, 0);
         bufferLoads = Array.fill(numBuffers, 0);
+        this.allocStretchState;
         // Each snapshot's name maps to the paths it successfully created.
         areaState[\buffers][\snapshots] = Dictionary.new;
         areaState[\buffers][\unremovedSnapshots] = Set.new;
@@ -144,6 +145,7 @@
     // has canceled the recordings first, so none completes and writes on
     // free): a slot change drops a load or zeroing still waiting for its fade
     stopBuffers {
+        this.stopStretchState;
         numBuffers.do({ arg index;
             var checks = areaState[\buffers][\checks][index];
             this.slotChanged(index);
@@ -158,6 +160,7 @@
     // until a reboot otherwise); a routine that still holds one finds its
     // files gone, removes nothing more and reports nothing past the stop
     freeBuffers {
+        this.freeStretchState;
         this.retryLoadSnapshotCleanup;
         areaState[\buffers][\snapshots].keys.do({ arg key; this.areaCall(\removeLoadSnapshot, key) });
         buffersL.do({ arg buffer; buffer.free });
@@ -938,6 +941,7 @@
     // (every load sent so far unless given) can no longer take effect
     // (loadsSuperseded): a long file still in its check is dropped.
     slotChanged { arg index, throughLoad;
+        this.invalidateStretchSlot(index);
         slotChanges[index] = slotChanges[index] + 1;
         stopReplies[index] = nil;
         this.supersedeSlotLoads(index, throughLoad ? bufferLoads[index]);

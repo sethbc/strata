@@ -144,6 +144,7 @@ Every give-up through `serverReply` posts `strata: <operation>: no <reply> from 
 
 | Site | Waits for | Bound | A give-up |
 |------|-----------|-------|-----------|
+| `stretchReadBatch` | One batch of slot windows or a complete phase-map readback | 0.25 s, or the engine’s stop | Drop the optional map. A note can use the neutral table immediately. |
 | alloc's drains (`drainAfter` after an allocState once 40 buffers or more are undrained, and after the last allocState with any; `allocWindowBank` between its chunks; #1387) | `/synced`, behind the buffers' `/b_alloc` | 5 s | "the engine's start", "going on": no more drains in the start (`drainLost`, cleared only by free's passes: the server is not answering, and each would wait its bound) |
 | a start bundle placing a node into a group an earlier bundle made (`startPersistent`, #1386) | `/synced`, behind that group's `/g_new` | 5 s | the same drain: "the engine's start", "going on" (the bundle is sent; a node whose group never came is the start's check's) |
 | alloc's sync before the commands (`alloc`, `Engine_Strata.sc`) | `/synced`, behind the defs' `/d_recv` and the areas' buffers | 5 s | "the engine's start", "going on" (the commands added, the areas started): a hang there leaves matron waiting for the engine for good |
