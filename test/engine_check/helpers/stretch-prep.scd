@@ -12,6 +12,10 @@
         h.check([0,1,15,16,180,255].collect({arg i; (table[i] * 12000).round.asInteger})
             == [0,10,1,11,263,-5],
             "buffers: a zero phase starts unshifted and the two carrier phases address joint offsets, left bin first");
+        h.check(StrataStretchAnalysis.matchesTable(Signal[0, 1], Signal[0, 1])
+            and: { StrataStretchAnalysis.matchesTable(Signal[0, 0.0/0.0], Signal[0, 1]).not }
+            and: { StrataStretchAnalysis.matchesTable(Signal[0, inf], Signal[0, 1]).not },
+            "buffers: only finite matching server samples verify a phase table");
         neutral = engine.neutralStretchMap;
         state = engine.areaState[\buffers][\stretch];
         file = SoundFile.new.headerFormat_("WAV").sampleFormat_("float").numChannels_(1).sampleRate_(rate);
@@ -75,23 +79,32 @@
         [0, 1].do({ arg silentLane;
             var lanes = [Signal.newClear(size).addSine(576, 0.3), Signal.newClear(size)];
             if (silentLane == 0) { lanes = lanes.reverse };
-            [false, true].do({ arg foreignEdge;
-                var pcm = Signal.newClear(size * 2);
-                if (foreignEdge) { lanes[silentLane][2] = 0.5 };
+            [\silent, \audibleEdge, \nanEdge, \nanWindow, \nanCarrier, \infiniteCarrier].do({ arg fault;
+                var pcm = Signal.newClear(size * 2), lane = silentLane, frame = 2;
+                var bad, buffer, actual;
                 file = SoundFile.new.headerFormat_("WAV").sampleFormat_("float").numChannels_(2).sampleRate_(rate);
                 pcm.putEach((0, 2 .. (size * 2) - 2), lanes[0]);
                 pcm.putEach((1, 3 .. (size * 2) - 1), lanes[1]);
                 file.openWrite(path); file.writeData(pcm); file.close;
                 h.command(\loadBuffer, slot, path, 0); h.awaitLoad(slot);
+                if (fault != \silent) {
+                    if ([\nanWindow, \nanCarrier, \infiniteCarrier].includes(fault)) { frame = size div: 16 };
+                    if ([\nanCarrier, \infiniteCarrier].includes(fault)) { lane = 1 - silentLane };
+                    bad = switch(fault, \audibleEdge, {0.5}, \infiniteCarrier, {inf}, {0.0/0.0});
+                    buffer = [engine.buffersL[slot], engine.buffersR[slot]][lane];
+                    server.sendMsg('/b_set', buffer.bufnum, frame, bad); h.awaitSync;
+                    actual = h.bufferSample(buffer, frame);
+                    h.check(if (bad.isNaN) {actual.isNaN} {actual == bad},
+                        "buffers: server confirms % on lane % frame %".format(fault, lane, frame));
+                };
                 engine.stretchMapInfo(slot, 0, 0.25, 0.02, 1);
                 h.waitFor({state[\running].not}, 3);
                 info = engine.stretchMapInfo(slot, 0, 0.25, 0.02, 1);
-                h.check(if (foreignEdge) { info.isNil } {
+                h.check(if (fault != \silent) { info.isNil } {
                     info.notNil and: { info[\pitches][silentLane].isNil }
                         and: { info[\cycles][0] == info[\cycles][1] }
                         and: { ((info[\cycles][0] * rate) - 576).abs < 1 }
-                }, "buffers: lane % with % receives the correct single-carrier eligibility".format(
-                    silentLane, if (foreignEdge) {"an audible leading sample"} {"verified silence"}));
+                }, "buffers: lane % with % receives the correct single-carrier eligibility".format(silentLane, fault));
             });
         });
         File.delete(path);

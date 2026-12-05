@@ -174,7 +174,7 @@
             replies = this.areaCall(\stretchReadBatch, state, requests,
                 requests.collect({ arg key; ['/b_getn'] ++ key }));
             if (replies.isNil or: {this.stretchSourceCurrent(source).not}) { ^nil };
-            if (replies.values.any({ arg samples; samples.peak != 0 })) { ^false };
+            if (replies.values.any({ arg samples; samples.peak != 0 or: {StrataStretchAnalysis.finiteSamples(samples).not} })) { ^false };
             this.yieldToCommands(this.commandGap);
         };
         ^true
@@ -226,7 +226,7 @@
         request = [buf, 0, table.size];
         reply = this.areaCall(\stretchReadBatch, state, [request],
             [(['/b_setn'] ++ request) ++ table.asArray, ['/b_getn'] ++ request]);
-        if (reply.notNil and: {this.stretchSourceCurrent(source)} and: {(reply[request]-table).peak == 0}) {
+        if (reply.notNil and: {this.stretchSourceCurrent(source)} and: {StrataStretchAnalysis.matchesTable(reply[request], table)}) {
             var measured = pitches.reject(_.isNil).first;
             entry[\info] = (buffer: entry[\buffer], pitches: pitches, width: width, length: source[5],
                 cycles: pitches.collect({ arg hz; (hz ? measured) / source[3] }));

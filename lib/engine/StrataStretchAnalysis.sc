@@ -6,6 +6,18 @@ StrataStretchAnalysis {
     *mapFrames { ^this.phaseBins.squared }
     *searchRadius { ^384 }
 
+    // Signal.peak skips NaN. A nonfinite input propagates through
+    // the native sum, including opposite infinities in one recording.
+    *finiteSamples { arg samples;
+        var sum = samples.integral;
+        ^sum.isNaN.not and: {sum.abs != inf}
+    }
+
+    *matchesTable { arg actual, expected;
+        ^actual.size == expected.size and: {this.finiteSamples(actual)}
+            and: {this.finiteSamples(expected)} and: {(actual - expected).peak == 0}
+    }
+
     *observation { arg samples, rate, cosineTable;
         var size = samples.size, limit = (rate / 80).floor.asInteger.min(size div: 2);
         var centered = samples - (samples.integral / size);
@@ -67,7 +79,7 @@ StrataStretchAnalysis {
     *carriers { arg windows, rate, proceed;
         var size = this.windowFrames(rate), table, pitches;
         if ((size < 64) or: { size > 4096 } or: { windows.size != 2 }
-            or: { windows.any({ arg side; side.size != 4 or: { side.any({ arg w; w.size != size }) } }) }) { ^nil };
+            or: { windows.any({ arg side; side.size != 4 or: { side.any({ arg w; w.size != size or: {this.finiteSamples(w).not} }) } }) }) { ^nil };
         table = Signal.fftCosTable((size*2).nextPowerOfTwo);
         pitches = windows.collect({ arg side; this.carrier(side, rate, table, proceed) });
         ^pitches
