@@ -312,14 +312,15 @@
     // block-rate tick), never interpolated: the bus reads a block-rate
     // staircase whose wrap would otherwise sweep the zone across the slot
     // during the block it wraps in.
-    slotHeadGuard { arg frame, lowest, highest, rate, durFrames, recHead;
+    slotHeadGuard { arg frame, lowest, highest, rate, durFrames, recHead, readRate;
         var inputs = In.kr(recHead, 2);
         var tick = Impulse.ar(ControlRate.ir);
         var head = Latch.ar(inputs[0], tick), length = Latch.ar(inputs[1], tick).max(1);
         var margin = this.recordGuardFrames;
-        var life = durFrames / rate.abs.max(0.001);
-        var below = margin + ((rate - 1).max(0) * life);
-        var width = (2 * margin) + ((rate - 1).abs * life);
+        var life = durFrames / (readRate ?? { rate.abs.max(0.001) });
+        var relative = rate - 1;
+        var below = margin + (relative.max(0) * life);
+        var width = (2 * margin) + (relative.abs * life);
         var edge = head - below;
         var distance = (frame - edge).wrap(0, length);
         var inZone = (head >= 0) * (frame < length) * (distance <= width);

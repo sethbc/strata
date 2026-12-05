@@ -203,6 +203,15 @@
         var held = [source, voice, destination, depth, attack, decay, sustain, release, curve, loop];
         var oldChannel, sourceChanged;
         if (state[\stopped] or: { this.pastStop }) { ^this };
+        this.stretchFastRoute(voice, destination);
+        if (place.notNil and: { place[\channel] != channel }) {
+            numVoices.do({ arg previous;
+                var first = this.fastModBlock(previous, 0);
+                if (place[\channel].inclusivelyBetween(first, first + 2)) {
+                    areaState[\positions][\stretchSettle][previous] = this.envNow + this.envChangeSeconds;
+                };
+            });
+        };
         if (place.isNil) {
             // a set that finds no place is the latest: a change held for a
             // place since forgotten is dropped

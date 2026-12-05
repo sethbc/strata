@@ -30,7 +30,8 @@
                 },
                 regionLength: { arg voice, value;
                     grainControls[voice][\regionLength] = value;
-                    this.setSynth(this.grainKey(voice), \regionLength, value, \t_scanReset, 1);
+                    this.setSynth(this.grainKey(voice), \regionLength, value, \t_scanReset, 1,
+                        *this.ownStretchResetPairs(voice));
                     areaState[\positions][\regionResets][voice] = [synths[this.grainKey(voice)], thisThread.seconds];
                     true
                 }
@@ -45,6 +46,10 @@
     allocPositionState {
         areaState[\positions][\received] = IdentityDictionary.new;
         areaState[\positions][\regionResets] = Array.newClear(numVoices);
+        areaState[\positions][\stretchRequests] = Array.newClear(numVoices);
+        areaState[\positions][\stretchOffsets] = 0 ! numVoices;
+        areaState[\positions][\stretchSettle] = 0 ! numVoices;
+        areaState[\positions][\stretchScatter] = 0;
     }
 
     // syncScan (design 3.7 §2.4): the voice's own scan phase, 0-2 in passes
@@ -54,6 +59,7 @@
     // (fastModIndicesValid, fastModValuesFinite), the phase clipped, what it
     // took recorded
     addPositionCommands {
+        this.areaCall(\addStretchPlaybackCommand);
         this.addCommand(\syncScan, "if", { arg msg;
             var voice = msg[1], phase;
             if (this.fastModIndicesValid(\syncScan, [[\voice, voice, numVoices - 1]])
@@ -68,7 +74,9 @@
     syncScan { arg voice, phase;
         var synth = synths[this.grainKey(voice)];
         if (synth.notNil and: { synth.defName.asSymbol == \strataGrainBuf }) {
-            this.setSynth(this.grainKey(voice), \scanSyncPhase, phase, \t_scanSync, 1);
+            if (phase != 0) { this.clearReaderStretchMap(synth) };
+            this.setSynth(this.grainKey(voice), \scanSyncPhase, phase, \t_scanSync, 1,
+                *(if (phase == 0) { this.ownStretchResetPairs(voice) } { [] }));
         };
     }
 
@@ -78,7 +86,7 @@
     // slice's region and hit then restart the scan once, not twice (#742)
     positionsHit { arg voice, kind;
         if ((kind == \retrigger) and: { this.oneShotVoice(voice) } and: { this.regionResetJustSent(voice).not }) {
-            this.setSynth(this.grainKey(voice), \t_scanReset, 1);
+            this.setSynth(this.grainKey(voice), \t_scanReset, 1, *this.ownStretchResetPairs(voice));
         };
     }
 
@@ -105,8 +113,8 @@
     // loop's length) in the slot's frames, at least one: bufRateScale x the
     // server's rate is the slot's frames a second, so a scan of 1 crosses
     // any span in its own length
-    slotScanSpeed { arg bufRateScale, spanFrames;
-        ^bufRateScale * SampleRate.ir / spanFrames.max(1)
+    slotScanSpeed { arg bufRateScale, spanFrames, sampleRate;
+        ^bufRateScale * (sampleRate ?? { SampleRate.ir }) / spanFrames.max(1)
     }
 
     // A buffer grain synth's 3.7 scan state, from an Event of its controls
@@ -118,8 +126,9 @@
     // they are
     slotScanState { arg controls, loopStart, loopLength;
         var scanMode = controls[\scanMode], mode = scanMode.round.clip(0, 2);
-        var span = this.slotSpan(loopStart, loopLength, controls[\regionStart], controls[\regionLength]);
-        var repitch = controls[\repitchRegion] !? { controls[\repitchRegion] * (controls[\regionLength] > 0) };
+        var regionEnabled = controls[\regionLength] !? { arg length; length > 0 };
+        var span = this.slotSpan(loopStart, loopLength, controls[\regionStart], controls[\regionLength], regionEnabled);
+        var repitch = controls[\repitchRegion] !? { controls[\repitchRegion] * regionEnabled };
         ^(mode: mode, oneShot: mode > 1.5, repitchRegion: repitch ? 0,
             first: span[0], last: span[1], followRate: controls[\followRate],
             slotGain: controls[\slotGain], t_scanSync: controls[\t_scanSync], scanSyncPhase: controls[\scanSyncPhase])
@@ -158,7 +167,7 @@
         var wrapped = (bufPos.min(this.lastLoopPosition) + scanPhase + spreadDraw).wrap(0, 1), sum, held;
         if (state.isNil) { ^wrapped };
         sum = state[\sum] ?? { bufPos + scanPhase };
-        held = (Select.ar(state[\oneShot], [sum.fold(0, 1), sum.clip(0, 1)]) + spreadDraw).clip(0, 1);
+        held = (Select.ar(state[\oneShot], [sum.fold(0, 1), (state[\correctedSum] ? sum).clip(0, 1)]) + spreadDraw).clip(0, 1);
         ^Select.ar(state[\mode], [wrapped, held, held])
     }
 
@@ -170,6 +179,6 @@
     // full level
     oneShotLevel { arg state;
         var sum = state[\sum];
-        ^(1 - (((sum > 1) + (sum < 0)) * state[\oneShot])).lag(0.005)
+        ^InRange.ar(sum, 0, 1).max(1 - state[\oneShot]).lag(0.005)
     }
 }

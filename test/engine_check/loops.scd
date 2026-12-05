@@ -462,6 +462,26 @@ reverseWith = { arg defName, settings;
     synth.free; h.awaitSync;
     level
 };
+// An explicit positive phase correction should move a normal slot grain into
+// the sounding half. The same reader without an owned map stays on silence.
+loadSlot.(1, 0, 0.5);
+{
+    var phaseMap = Buffer.alloc(server, 1025, 1);
+    var settings = [\bufPos, 0.1, \bufScan, 0, \scanMode, 2, \regionLength, 1,
+        \grainSize, 0.02, \grainDensity, 100, \posSpread, 0, \panSpread, 0];
+    var ordinary, shifted, audible;
+    h.awaitSync;
+    phaseMap.fill(0, phaseMap.numFrames, 0.55);
+    h.awaitSync;
+    ordinary = reverseWith.(\strataGrainBuf, settings);
+    audible = reverseWith.(\strataGrainBuf, settings ++ [\bufPos, 0.7]);
+    shifted = reverseWith.(\strataGrainBuf, settings ++ [\stretchPhaseMap, phaseMap.bufnum]);
+    check.(quietFor.(ordinary) and: { audible > 0.05 } and: { shifted > 0.05 },
+        "loops: the owned Stretch phase map moves grain starts, the neutral default keeps them (neutral %, shifted %, positive %)"
+        .format(ordinary, shifted, audible));
+    phaseMap.free;
+    h.awaitSync;
+}.value;
 loadSlot.(0.25);
 peak = reverseWith.(\strataCheckLoopReverseWrap, [\bufPos, 0]);
 check.(peak > 0.05, "loops: the check hears a reverse grain that crosses frame 0 (3.1's start; peak %)".format(peak));
@@ -483,4 +503,5 @@ h.awaitSync;
 privateBus.free; peakBus.free;
 File.delete(path);
 h.stopAllVoices;
+(h.testDir +/+ "engine_check/helpers/stretch-playback.scd").load.value(h);
 }

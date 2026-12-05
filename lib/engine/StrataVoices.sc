@@ -172,6 +172,7 @@
         this.addCommand(\setGrainParam, "isf", { arg msg;
             var voice = msg[1], param = msg[2].asSymbol, value = msg[3], handler;
             if (this.validVoice(voice) and: { areaState[\voices][\refusedGrainParams].includes(param).not }) {
+                this.stretchControlChanged(voice, param, grainControls[voice][param], value);
                 handler = grainParamHandlers[param];
                 if (handler.isNil or: { handler.value(voice, value) != true }) {
                     grainControls[voice][param] = value;
@@ -346,6 +347,7 @@
     setVoiceControl { arg voice, control, value;
         var pairs;
         if (this.validVoice(voice)) {
+            this.stretchControlChanged(voice, control, voiceControls[voice][control], value);
             voiceControls[voice][control] = value;
             this.setVoiceSynths(voice, control, value);
             if (grainSource[voice] != 0) {
@@ -381,7 +383,7 @@
         ^#[\out, \gate, \kill, \t_trig, \velocity, \bufnumL, \bufnumR, \bufFrames, \bufRateScale, \recHeadBus,
             \bufL, \bufR, \phaseBus, \ringLevel, \rateLevel, \envBuf, \windowBank, \fastModIn,
             \noteGate, \noteBend, \noteAmp, \noteMain, \notePos, \noteSize, \noteRate, \t_accent, \t_gate,
-            \slotGain, \t_scanSync, \scanSyncPhase, \initialDry]
+            \slotGain, \t_scanSync, \scanSyncPhase, \initialDry, \stretchPhaseMap, \stretchBaseL, \stretchBaseR, \stretchSlopeL, \stretchSlopeR]
     }
 
     // The crossmod commands' controls, one of each per slot: modBus1,

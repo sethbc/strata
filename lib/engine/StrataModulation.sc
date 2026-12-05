@@ -44,6 +44,7 @@
     // lag), scatter's; and the lag of scatter's gains (s), so a lock, an
     // unlock, a mask or a depth change glides (#610)
     fastLfoFadeSeconds { ^0.02 }
+    fastOffsetLag { ^0.05 }
     scatterFadeSeconds { ^0.5 }
     scatterGainLagSeconds { ^0.5 }
 
@@ -391,6 +392,7 @@
         var state = areaState[\modulation], place = state[\lfos][lfo], channel = this.fastModChannel(voice, 0, destination);
         var controls = [\out, channel, \rate, rate, \depth, depth, \offset, offset], oldChannel, old, fresh, phase;
         if (state[\stopped] or: { this.pastStop }) { ^this };
+        this.stretchFastRoute(voice, destination);
         if (place.isNil) {
             place = (shape: shape, channel: channel, controls: controls, running: true);
             state[\lfos][lfo] = place;
@@ -470,6 +472,7 @@
         var state = areaState[\modulation], place = state[\scatter], gains;
         if (state[\stopped] or: { this.pastStop }) { ^this };
         if (depth > 0) {
+            this.stretchScatterChanged(place.isNil, destinations, voices);
             gains = this.scatterGains(depth, destinations, voices);
             if (place.isNil) {
                 place = (rate: rate, gains: gains, running: true);
@@ -521,6 +524,7 @@
     setFastOffset { arg voice, noteSlot, destination, offset;
         var state = areaState[\modulation];
         if (state[\stopped] or: { this.pastStop }) { ^this };
+        this.stretchFastOffset(voice, destination, offset);
         this.setSynth(this.fastOffsetsKey,
             state[\offsetsIndex] + (this.fastModChannel(voice, noteSlot, destination) - this.fastModBlock(0, 0)), offset);
     }

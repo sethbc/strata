@@ -28,7 +28,7 @@
         var buckets = IdentityDictionary.new;
         #[\voiceOn, \voiceOff, \retrigger, \setVoiceParam, \setGrainParam, \setGrainSource, \setVoiceType,
             \setModSource, \setModAmpAmt, \setModFreqAmt, \setModSpeed, \setFastOffset, \noteOn, \noteOff,
-            \noteExpression, \noteRegion, \syncScan].do({ arg name; buckets[name] = \voice });
+            \noteExpression, \noteRegion, \syncScan, \prepareStretch].do({ arg name; buckets[name] = \voice });
         #[\loadBuffer, \recordBuffer, \recordBufferRequest, \recordBufferAfterLoad, \clearBuffer, \stopRecord, \saveBuffer, \saveBufferRequest,
             \analyzeBuffer].do({ arg name; buckets[name] = \buffers });
         #[\checkCommands, \requestSaveResult, \bindSaveResults].do({ arg name; buckets[name] = \none });

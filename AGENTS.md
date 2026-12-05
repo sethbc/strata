@@ -157,11 +157,12 @@ Details, and how to register each kind of record: `docs/notes/lua/state-and-voic
 | `engine.noteExpression(voice, slot, bend, amp, position, size, main)` | `"iifffff"` | Voice 0-6's slot 0-7 expression: bend ratio 0.0625-16, amp 0-2, position, size and main -1..1 half ranges. Creates no node |
 | `engine.setNotePool(size)` | `"i"` | The extra notes all voices share, 0-16 (`notePoolMax`) |
 | `engine.noteRegion(voice, slot, start, length)` | `"iiff"` | Voice 0-6's extra slot 1-7: start and length 0-1 of the valid region (length 0 = the loop) |
+| `engine.prepareStretch(voice,slot,frames,scan,grainSize,density,markers)` | `"iiifffs"` | Voice 0-6, slot 0-7, valid frames (0 clears), forward scan, 0.001-0.5s, 1-200Hz, 1-64 ascending frame markers from zero |
 | `engine.syncScan(voice, phase)` | `"if"` | Voice 0-6's own scan phase, 0-2 passes |
 | `engine.setSlotGain(slot, gain)` | `"if"` | Slot 0-7's gain, 0-16 |
 | `engine.checkCommands(number, ack, mask, v1,v2,v3,v4,v5,v6,v7,global,buffers, l1,l2,l3,l4,l5,l6,l7,l8)` | `"iiiiiiiiiiiiiiiiiiii"` | The gate's check: number 1-127, ack (0 none), its mask (9 bits) with Lua's running voices in bits 9-15 (a voice the engine runs otherwise differs), counts mod 2^24, slot loads. Answered on `commandCheck` |
 
-**Guarded commands** ignore an out-of-range index or a non-finite continuous argument with one console line; a continuous argument out of the ranges above is clipped, or ignored alike by `setTuning` and `setTuningTone` (`docs/notes/engine/modulation.md`, `docs/notes/engine/envelopes.md`, `docs/notes/engine/notes.md`, `docs/notes/engine/positions.md`, `docs/notes/engine/effects.md`, `docs/notes/engine/tuning.md`, `docs/notes/engine/onsets.md`): `setFastLfo`, `stopFastLfo`, `syncFastLfo`, `setScatter`, `setFastOffset`, `setFastEnv`, `stopFastEnv`, `noteOn`, `noteOff`, `noteExpression`, `setNotePool`, `noteRegion`, `syncScan`, `setSlotGain`, `analyzeBuffer`, `setDelay`, `setDelayFreeze`, `setReverbFreeze`, `setTuning`, `setTuningTone`, `setShimmer`.
+**Guarded commands** ignore an out-of-range index or a non-finite continuous argument with one console line; a continuous argument out of the ranges above is clipped, or ignored alike by `setTuning` and `setTuningTone` (`docs/notes/engine/modulation.md`, `docs/notes/engine/envelopes.md`, `docs/notes/engine/notes.md`, `docs/notes/engine/positions.md`, `docs/notes/engine/effects.md`, `docs/notes/engine/tuning.md`, `docs/notes/engine/onsets.md`): `setFastLfo`, `stopFastLfo`, `syncFastLfo`, `setScatter`, `setFastOffset`, `setFastEnv`, `stopFastEnv`, `noteOn`, `noteOff`, `noteExpression`, `setNotePool`, `noteRegion`, `syncScan`, `setSlotGain`, `analyzeBuffer`, `setDelay`, `setDelayFreeze`, `setReverbFreeze`, `setTuning`, `setTuningTone`, `setShimmer`, `prepareStretch`.
 
 **Polls** (engine → Lua) pack each report into one float, which Lua matches to the command it names or, for `freezeEnded`, the engine's count of the freezes it ended (`docs/notes/lua/freeze.md`): `docs/notes/engine/buffers.md` (Polls, The polls' encodings), `docs/notes/engine/record.md`, `docs/notes/lua/buffers.md`, `docs/notes/lua/record.md` and, for `commandCheck`, `docs/notes/lua/engine-gate.md`.
 
@@ -171,7 +172,7 @@ Details, and how to register each kind of record: `docs/notes/lua/state-and-voic
 
 ### Invariants that are easy to break
 
-One or two lines each: the rule, then the notes file whose "Must not break" list holds the detail, the reasons and the exceptions. Read that file before changing the code a rule names.
+Read each rule’s module notes before editing.
 
 The engine's (under docs/notes/engine/):
 - **A voice's own note never creates a node** on a step or a MIDI note (`retrigger`); an extra note creates exactly one synth in its slot, through `S.lib.notes` alone. Velocity only scales the accent envelope's `levelScale` in every voice and grain SynthDef and in `\strataVoiceMix` (Karplus's pluck impulse is the one allowance). `docs/notes/engine/voices.md`, `docs/notes/lua/notes.md`
