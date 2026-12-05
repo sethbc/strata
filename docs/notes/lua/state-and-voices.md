@@ -3,6 +3,7 @@
 - `include("lib/state")()` builds a fresh `S` on every call, so a script reload keeps nothing from the last run. Never keep a table from an earlier `S`.
 - State that more than one module uses is a field of `S` under its plain name. The tests find it by that name (`local_value`), so renaming it breaks them.
 - `S.voices` is the only source of values. The engine holds no per-voice defaults.
+- A direct switch between unsliced buffers with different file roots re-pitches an active, physically held MIDI own key before the ordinary voice sync.
 - Source tests use `voice_uses_synth(i)`, `voice_uses_buffer(i)`, `voice_uses_input(i)` and `voice_uses_voice(i)` (3.8), exactly one of which holds for a voice. Never `not voice_uses_synth` or "neither synth nor buffer" (that includes input and voice sources).
 - `init` holds no start steps of its own: after the params are added and wrapped it runs the steps modules register with `S.register_start` at a free order in `START_ORDER`. Every metro, clock, poll, device and file load starts in such a step.
 - `cleanup()` holds no steps of its own. Every metro, clock, poll and handler is stopped by a step its module registers with `S.register_cleanup` at a free order in `CLEANUP_ORDER`. Two steps never share an order (start or cleanup).

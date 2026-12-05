@@ -590,11 +590,11 @@ return function(S)
     end
   end
 
-  -- A scene moved the frozen synth's held chord onto a buffer. Its main
-  -- reader needs the key's pitch against the new file root before the sync.
+  -- The voice moved to a buffer with a new pitch reference. Keep a held
+  -- pitched key on the main reader at its note against the new file root.
   function M.repitch_held_buffer(voice)
     local own = S.lib.notes.slots(voice)[1]
-    if own and own.slot == 1 and own.held and own.owner == MIDI.owner
+    if own and own.slot == 1 and own.held and own.owner == MIDI.owner and not own.region
       and S.midi_state.held[voice][own.key] == true
       and not S.lib.engine_sync.is_overridden("v" .. voice .. "_buf_rate") then
       own_setters[voice](own.pitch)

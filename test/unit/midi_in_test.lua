@@ -842,6 +842,72 @@ for _, case in ipairs({
   end)
 end
 
+-- A direct BUFFER source edit moves the sounding reader to another
+-- file. Its tuning follows that file's marked root while the key is down.
+for _, case in ipairs({
+  {name = "held chord"}, {name = "latched chord", keys_up = true},
+  {name = "parked own note", parked = true}, {name = "no notes", empty = true},
+  {name = "step rate override", override = 1.5},
+  {name = "same file root", same_root = true},
+}) do
+  test("BUFFER E3 changes files with " .. case.name, function()
+    local context = load_strata(); finish_startup(context)
+    local S = local_value("S")
+    for slot, root in ipairs({60, case.same_root and 60 or 64}) do
+      local file = context.audio_dir .. "midi-root-" .. slot .. ".wav"
+      context.audio.register(file, {channels = 2, frames = 192000, rate = 48000})
+      load_buffer(slot, file)
+      context.polls.fire("bufferState", context.polls.buffer_state_value(slot, S.buffers[slot].loads_sent, 4))
+      assert_true(S.lib.samples.set(slot, "key", root))
+    end
+    params:set("v1_source", 2)
+    params:set("midi_channel_mode", 1)
+    params:set("midi_note_off", case.keys_up and 1 or 2)
+    local chord = {57, 62, 66, 71}
+    if not case.empty then
+      for _, key in ipairs(chord) do midi_event({144, key, 90}) end
+    elseif not S.voices[1].active then
+      toggle_voice(1)
+    end
+    if case.keys_up then
+      for _, key in ipairs(chord) do midi_event({128, key, 0}) end
+    elseif case.parked then
+      midi_event({128, chord[1], 0})
+    end
+    if case.empty or case.same_root then params:set("v1_buf_rate", 0.75) end
+    if case.override then S.lib.engine_sync.set_base_override("v1_buf_rate", case.override) end
+    local before = S.lib.notes.slots(1)
+    local saved = params:get("v1_buf_rate")
+    context.clock.run_for(0.4)
+    show_page("BUFFER"); context.clear_engine_calls()
+    enc(3, 1); context.clock.run_for(0.5)
+    assert_equal(params:get("v1_source"), 3)
+    local after = S.lib.notes.slots(1)
+    assert_equal(#after, #before)
+    for i, slot in ipairs(after) do
+      assert_equal(slot.owner, before[i].owner)
+      assert_equal(slot.key, before[i].key)
+      assert_equal(slot.pitch, before[i].pitch)
+      assert_equal(slot.held, before[i].held)
+      assert_equal(slot.parked, before[i].parked)
+    end
+    local preserve = case.keys_up or case.parked or case.empty or case.override or case.same_root
+    local rate = preserve and saved or 2 ^ ((chord[1] - 64) / 12)
+    assert_near(params:get("v1_buf_rate"), rate, 1e-9)
+    assert_near(S.lib.engine_sync.engine_base_value("v1_buf_rate"), case.override or rate, 1e-9)
+    if not preserve then
+      local sent
+      for _, call in ipairs(context.calls_named("setGrainParam")) do
+        if call.args[1] == 0 and call.args[2] == "bufRate" then sent = call.args[3] end
+      end
+      assert_near(sent, rate, 1e-9, "the new reader receives A3 against E4")
+    end
+    assert_equal(#context.calls_named("retrigger"), 0)
+    assert_equal(#context.calls_named("noteOn"), 0)
+    assert_equal(#context.calls_named("noteOff"), 0)
+  end)
+end
+
 test("a quantized voice's MIDI notes snap to the scale, in its freq or buffer rate", function()
   local context = load_strata(); finish_startup(context)
   params:set("scale", option_index("scale", "Minor Pentatonic"))  -- C, Eb, F, G, Bb
