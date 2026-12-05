@@ -50,17 +50,26 @@
     slotGrainPos { arg trig, bufPos, scanPhase, spreadDraw, rate, durFrames, validFrames, loopStart, loopLength, recHead, state;
         var reverse = rate < 0;
         var lowest = durFrames * reverse;
-        var highest = (validFrames - grainEndMargin - (durFrames * (1 - reverse))).max(lowest);
+        // Forward grains need their travel after the start, reverse grains before it.
+        var highest = (validFrames - grainEndMargin - (durFrames - lowest)).max(lowest);
         var span = if (state.isNil) { this.slotSpan(loopStart, loopLength) } { [state[\first], state[\last]] };
         // max and min, never clip: on a control-rate receiver clip is a
         // Clip.kr, which reads the audio-rate bounds once per block (the
         // grain before's)
-        var loopFirst = (span[0] * validFrames).max(lowest).min(highest);
-        var loopLast = (span[1] * validFrames).max(loopFirst).min(highest);
+        var first = span[0] * validFrames, last = span[1] * validFrames;
+        var loopFirst = first.max(lowest).min(highest);
+        var loopLast = last.max(loopFirst).min(highest);
         // bufPos 1 is the loop's last start, not its first: the position
         // stays just under 1, which the wrap maps to 0 (the scan and the
         // spread still wrap past it)
-        var frame = loopFirst + (this.slotScanPosition(bufPos, scanPhase, spreadDraw, state) * (loopLast - loopFirst));
+        var position = this.slotScanPosition(bufPos, scanPhase, spreadDraw, state);
+        var frame = loopFirst + (position * (loopLast - loopFirst));
+        if (state.notNil) {
+            // Repitch advances across the full note region at the file rate times the tempo ratio.
+            // Keep that speed up to the edge where this grain still fits.
+            var regionFrame = (first + (position * (last - first))).clip(lowest, highest);
+            frame = Select.ar(state[\repitchRegion], [frame, regionFrame]);
+        };
         ^this.slotHeadGuard(frame, lowest, highest, rate, durFrames, recHead) / validFrames.max(1)
     }
 
@@ -70,12 +79,13 @@
     // regionLength), each clipped 0-1, the last at most 1. Without a region
     // (nil) the loop's, as 3.6 computed it
     slotSpan { arg loopStart, loopLength, regionStart, regionLength;
-        var first = loopStart.clip(0, 1), length = loopLength.clip(0, 1), inRegion;
+        var first = loopStart, length = loopLength, inRegion;
         if (regionLength.notNil) {
             inRegion = regionLength > 0;
-            first = Select.kr(inRegion, [first, regionStart.clip(0, 1)]);
-            length = Select.kr(inRegion, [length, regionLength.clip(0, 1)]);
+            first = Select.kr(inRegion, [first, regionStart]);
+            length = Select.kr(inRegion, [length, regionLength]);
         };
-        ^[first, (first + length).min(1)]
+        first = first.clip(0, 1);
+        ^[first, (first + length.clip(0, 1)).min(1)]
     }
 }

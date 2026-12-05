@@ -22,6 +22,7 @@
 | `scanMode` | 0 | `scanMode.round.clip(0, 2)`: 0 wrap, 1 bounce, 2 one shot (the stub reads it as an enumeration); a retrigger's restart reads the kept value the same way (`oneShotVoice`), so an out-of-range value plays and restarts as the mode it clips to (the final review's engine Minor 4) | `setGrainParam`, voice-wide |
 | `regionStart`, `regionLength` | 0, 0 | while `regionLength` > 0 the region (each clipped 0-1) takes the loop's place (`slotSpan`, `docs/notes/engine/loops.md`); per-note controls (`perNoteGrainControls`) | the own note's: `setGrainParam` (`regionLength`'s handler: kept, then `regionLength` and `t_scanReset 1` to the own grain synth in one message); an extra note's: `noteRegion` |
 | `followRate` | 1 | the read rate × `followRate.clip(0.25, 4).lag(0.05)`, after the quantize (design §2.4) | `setGrainParam`, voice-wide, every note |
+| `repitchRegion` | 0 | 1 while the buffer voice follows a known tempo in Repitch. In each explicit note region the position follows the full span up to the grain’s safe start at a file edge | `setGrainParam`, voice-wide, every note |
 | `slotGain` | 1 | the reader's level × `slotGain.clip(0, 16).lag(0.05)` (design §4.4) | the buffers area (`setSlotGain`, `slotLengthPairs`) |
 | `t_scanSync`, `scanSyncPhase` | 0, 0 | a sync of the wrap or bounce phase to `scanSyncPhase` | `syncScan` |
 

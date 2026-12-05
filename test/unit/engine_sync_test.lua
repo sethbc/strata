@@ -2253,6 +2253,9 @@ end)
 -- changes a start message adds an entry to RUN_CALLS_ALLOWED
 -- (test/unit/system_37_test.lua) too.
 local START_CALLS_ALLOWED = {
+  -- #1768: a buffer start always specifies whether Repitch is following the file.
+  {kind = "drop", starts = {"buffer_voice_3"}, match = '^setGrainParam%(<v0>, "repitchRegion", 0%)$', count = 1,
+    why = "#1768: the test buffer start specifies ordinary region playback once"},
   -- 0d: a start sends the voice's type right after its source (design §2.2)
   {kind = "drop", match = '^setVoiceType%(<v0>, <v0>%)$', count = 1,
     why = "0d: a start sends setVoiceType, each voice on its own type, right after setGrainSource (design §2.2)"},
@@ -2330,6 +2333,14 @@ test("a voice start sends 3.7.0's messages", function()
     assert_equal(type_count, 1, label .. ": " .. type_line .. " once")
     assert_true(lines[type_at - 1]:match("^setGrainSource%(" .. (voice - 1) .. ", ") ~= nil,
       label .. ": right after setGrainSource")
+    if label == "buffer_voice_3" then
+      for index, line in ipairs(lines) do
+        if line == 'setGrainParam(2, "repitchRegion", 0)' then
+          assert_equal(lines[index - 1], 'setGrainParam(2, "scanMode", 0)', "after scan mode")
+          assert_equal(lines[index + 1], 'setGrainParam(2, "followRate", 1)', "before follow rate")
+        end
+      end
+    end
     local recorded, sent = h.allowed_call_lines(fixture[label], lines, start_allowances(label), label, voice)
     local expected, actual = start_canonical(recorded), start_canonical(sent)
     for index = 1, math.max(#expected, #actual) do

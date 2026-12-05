@@ -105,6 +105,20 @@ test("stretch scales the scan and leaves the rate", function()
   assert_equal(#grain_values(context, 0, "bufRate"), 0, "and not sent")
 end)
 
+test("repitch regions follow the selected mode even at original tempo and turn off without a file tempo", function()
+  local context, S, tempos = loaded()
+  tempos[1] = 120
+  params:set("clock_tempo", 120)
+  params:set("v1_follow", FOLLOW.repitch)
+  assert_equal(last_grain(context, 0, "repitchRegion"), 1)
+  params:set("v1_follow", FOLLOW.stretch)
+  assert_equal(last_grain(context, 0, "repitchRegion"), 0)
+  params:set("v1_follow", FOLLOW.repitch)
+  tempos[1] = nil
+  lfo_step(context, 2)
+  assert_equal(last_grain(context, 0, "repitchRegion"), 0)
+end)
+
 test("repitch scales both, and clamps the rate at 0.25 and 4", function()
   local context, S, tempos = loaded()
   tempos[1] = 120
