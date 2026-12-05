@@ -103,6 +103,123 @@ return function(S)
 
   M.playable_markers = usable
 
+  -- Regular forward grains, anchored at the slice's first frame. The
+  -- engine checks each reader's own bufRate, generation and exact region.
+  -- An own note's pitch change leaves other held readers at their own rates.
+  local stretch_controls = {buf_pos = 0, grain_pitch = 1, grain_spread = 0,
+    grain_mode = 1, grain_cloud = 1, grain_prob = 100,
+    size_jitter = 0, pitch_jitter = 0, reverse = 0, intervals = 1, arp = 1, quantize = 0}
+  local prepared, last_slot, repair = {}, {}, {}
+  local stretch_inputs, expected_values = {}, {}
+  local fast_keys = {"grain_pitch", "buf_pos", "grain_size"}
+  for voice = 1, NUM_VOICES do
+    local prefix = "v" .. voice .. "_"
+    for key, expected in pairs(stretch_controls) do
+      stretch_inputs[prefix .. key] = voice
+      expected_values[prefix .. key] = expected
+    end
+    for _, key in ipairs({"grain_shape", "grain_skew", "grain_size", "grain_density", "buf_scan"}) do
+      stretch_inputs[prefix .. key] = voice
+    end
+  end
+
+  local function modulated(voice, prefix)
+    for slot = 1, S.constants.NUM_MOD_SLOTS do
+      if engine_param_value(prefix .. "mod_source_" .. slot) > 0
+        and engine_param_value(prefix .. "mod_freq_amt_" .. slot) ~= 0 then return true end
+    end
+    for _, key in ipairs(fast_keys) do
+      if S.lib.matrix.offset(prefix .. key) ~= 0 then return true end
+    end
+    for route = 1, S.constants.MATRIX_SLOTS do
+      local id = S.lib.matrix.playing(route)
+      if id == "master_density" or stretch_inputs[id] == voice then return true end
+    end
+    for n = 1, S.constants.NUM_LFOS do
+      local place = S.lib.lfos.place(n)
+      if place == "engine" or place == "matrix" then
+        local id = S.lib.lfos.destination(n).resolve()
+        if id == "master_density" or stretch_inputs[id] == voice then return true end
+      end
+    end
+    return S.lib.scatter.affects(voice)
+  end
+
+  local function has_step_slice(voice)
+    for step, attrs in pairs(S.pattern_steps[voice]) do
+      if attrs.slice and S.patterns[voice][step] > 0 and step <= params:get("v" .. voice .. "_seq_length") then
+        return true
+      end
+    end
+    return false
+  end
+
+  local function prepare(voice, force, explicit_slice)
+    local scan = S.lib.scan.stretch_scan(voice)
+    if not scan or S.lib.freeze.is_frozen(voice) or S.lib.positions.scan_held(voice)
+      or S.lib.positions.scrub_rate(voice) ~= 0 then return false end
+    if S.voices[voice].values.slices == SLICES.off and not explicit_slice and not has_step_slice(voice) then return false end
+    local slot = voice_buffer_slot(voice)
+    if S.lib.buffers.status(slot) ~= "loaded" then return false end
+    local record = settings(slot)
+    local frames = record and record.markers and slot_frames(slot, record)
+    if not frames then return false end
+    local prefix = "v" .. voice .. "_"
+    for key, expected in pairs(stretch_controls) do
+      if engine_param_value(prefix .. key) ~= expected then return false end
+    end
+    -- The engine rounds to its 8 by 15 window bank. Its centered Hann
+    -- includes the shipped shape 0.57 and the fixture's 0.50.
+    local hann, skew_middle, shape_steps = 4, 7, 7
+    local shape = math.floor(engine_param_value(prefix .. "grain_shape") * shape_steps + 0.5)
+    local skew = math.floor((engine_param_value(prefix .. "grain_skew") + 1) * skew_middle + 0.5)
+    if shape ~= hann or skew ~= skew_middle or modulated(voice, prefix) then return false end
+    local size = engine_param_value(prefix .. "grain_size")
+    local density = engine_param_value(prefix .. "grain_density") * engine_param_value("master_density")
+    if density < 1 or density > 200 then return false end
+    local old = prepared[voice]
+    local same = not force and old and old.slot == slot and old.generation == generations[slot]
+      and old.frames == frames and old.scan == scan and old.size == size and old.density == density
+    if same and old.markers == record.markers then return true end
+    local markers = usable(slot)
+    if not markers or #markers < 2 then return false end
+    for n, frame in ipairs(markers) do markers[n] = string.format("%d", frame) end
+    local csv = table.concat(markers, ",")
+    if same and old.csv == csv then
+      old.markers = record.markers
+      return true
+    end
+    engine.prepareStretch(voice - 1, slot - 1, frames, scan, size, density, csv)
+    last_slot[voice] = slot
+    prepared[voice] = {slot = slot, generation = generations[slot], frames = frames,
+      markers = record.markers, csv = csv, scan = scan, size = size, density = density}
+    return true
+  end
+
+  function M.prepare_stretch(voice, explicit_slice)
+    if not valid_voice(voice) then return end
+    local force = repair[voice]
+    repair[voice] = nil
+    if prepare(voice, force, explicit_slice) then return end
+    if prepared[voice] or (force and last_slot[voice]) then
+      engine.prepareStretch(voice - 1, last_slot[voice] - 1, 0, 0, 0, 0, "")
+      prepared[voice] = nil
+    end
+  end
+
+  S.register_engine_resend({name = "sliced Stretch", voice = true, fn = function(voice)
+    -- resend_voice sends the source after these hooks. Its slices sync can
+    -- safely warm the replacement once that selection is on the wire.
+    repair[voice] = true
+  end})
+
+  function M.stretch_value_changed(id)
+    local voice = stretch_inputs[id]
+    if voice and prepared[voice] and expected_values[id] ~= nil and engine_param_value(id) ~= expected_values[id] then
+      M.prepare_stretch(voice)
+    end
+  end
+
   -- How many slices the slot has (0: none)
   function M.count(slot)
     local list = usable(slot)
@@ -122,6 +239,13 @@ return function(S)
     local start = list[n]
     local finish = list[n + 1] or frames
     return {start / frames, (finish - start) / frames}
+  end
+
+  -- Slots bound to the same file and offset share a settings record.
+  local function markers_changed(record)
+    for voice = 1, NUM_VOICES do
+      if settings(voice_buffer_slot(voice)) == record then S.lib.scan.sync_stretch(voice) end
+    end
   end
 
   -- Set the slot's markers: sorted, the 0 kept, none past the frames or
@@ -176,6 +300,7 @@ return function(S)
     S.lib.samples.set(slot, "frames", frames)
     S.lib.samples.set(slot, "rate", rate)
     S.lib.samples.set(slot, "edited", edited == true)
+    markers_changed(record)
     grid_redraw()
     return true
   end
@@ -256,6 +381,7 @@ return function(S)
     S.lib.samples.set(slot, "frames", nil)
     S.lib.samples.set(slot, "rate", nil)
     S.lib.samples.set(slot, "edited", false)
+    markers_changed(record)
     grid_redraw()
     return true
   end
@@ -479,6 +605,14 @@ return function(S)
     return M.region(voice_buffer_slot(voice), n)
   end
 
+  -- A real note, including the sequencer's own note, can precede the
+  -- clock's first observation of a marker or tempo edit.
+  function M.play_region(voice, n)
+    local region = M.voice_region(voice, n)
+    if region then S.lib.scan.sync_stretch(voice, true) end
+    return region
+  end
+
   -- Whether MIDI notes and a grid's row play the voice's slices
   function M.takes_notes(voice)
     return valid_voice(voice) and voice_uses_buffer(voice) and option(voice) ~= SLICES.off
@@ -494,8 +628,9 @@ return function(S)
   -- option one, or off (a step's), it is the own note. The slot it took;
   -- false for a slice that does not exist (and nothing is sent)
   function M.play(voice, n, note)
-    local region = M.voice_region(voice, n)
-    if not region or type(note) ~= "table" then return false end
+    if type(note) ~= "table" then return false end
+    local region = M.play_region(voice, n)
+    if not region then return false end
     local _, rate = S.lib.notes.pass_seconds(voice, region[2])
     local slot = S.lib.notes.play(voice, {owner = note.owner, key = note.key, pitch = S.lib.notes.own_pitch(voice),
       velocity = note.velocity, set_own = play_nothing, park = note.park, quiet = note.quiet,
@@ -568,7 +703,10 @@ return function(S)
       S.lib.params_setup.add_voice_param(voice, record, SLICES.key, {
         type = "option", name = "slices", options = SLICES.options, default = SLICES.off,
         -- the own note's slice ends with the option it was played under
-        action = function() S.lib.notes.set_own_region(voice, nil) end,
+        action = function()
+          S.lib.notes.set_own_region(voice, nil)
+          M.prepare_stretch(voice)
+        end,
       })
     end,
     -- A type edit keeps the running scan. Other syncs send the own region
@@ -576,6 +714,7 @@ return function(S)
     -- a running voice's (a source switch's, a recall's) only when the engine
     -- keeps another (#1347: a resend's regionLength restarts the own scan)
     sync = function(voice, reason)
+      if repair[voice] then M.prepare_stretch(voice) end
       if reason ~= "type" then S.lib.notes.sync_own_region(voice, S.voices[voice].active) end
     end,
     scene_defaults = {[SLICES.key] = SLICES.off},

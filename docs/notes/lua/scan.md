@@ -13,6 +13,8 @@
 
 - **Repitch at unity still has a file tempo.** A buffer sync sends `repitchRegion` alongside `followRate`. Entering or leaving Repitch or losing the file tempo updates the region rule even when the ratio stays at 1.
 
+- **Off-tempo sliced Stretch uses the effective scan.** Preparing a slice never moves the clock or changes its stored speed. Shared grain pitch or position drift withdraws the preparation. Each reader’s buffer rate is checked separately by the engine. At file tempo a unity-speed slice can prepare its source for a later tempo change while keeping the original placement. Repitch, unsupported grain controls and dynamic pitch routes retain the ordinary path. The sequencer checks a new tempo before its own slice hits, including an explicit slice with MIDI slice mapping off.
+
 ## Owns
 
 `lib/scan.lua` (`S.lib.scan`, 3.7 design §2.3, §2.4, decision 3, package 2a), included right after `lib/positions.lua`:

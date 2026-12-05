@@ -2645,6 +2645,20 @@ end)
 -- The stage's gate and mute switches are 0 or 1: the engine rounds and
 -- clips them (seqGate.round.clip(0, 1), voiceMute.round.clip(0, 1) in
 -- StrataModulation.sc), which the stub reads as their enumerations
+test("Stretch prewarm accepts ordered playable frame starts and a clear", function()
+  load_strata()
+  engine.prepareStretch(0, 0, 96000, 0.75, 0.02, 100, "0,12000,72000")
+  engine.prepareStretch(0, 0, 96000, 1.25, 0.02, 100, "0")
+  engine.prepareStretch(0, 0, 0, 0, 0, 0, "")
+  for _, markers in ipairs({"", "1", ",0", "0,", "0,7,7", "0,-2", "0,96000", "0,4.5", "0,,9"}) do
+    assert_stub_refuses("markers", "prepareStretch", 0, 0, 96000, 0.75, 0.02, 100, markers)
+  end
+  assert_stub_refuses("voice", "prepareStretch", -1, 0, 0, 0, 0, 0, "")
+  assert_stub_refuses("slot", "prepareStretch", 0, -1, 0, 0, 0, 0, "")
+  engine.prepareStretch(0, 0, 96000, 1, 0.02, 100, "0,24000")
+  assert_stub_refuses("scan", "prepareStretch", 0, 0, 96000, -1, 0.02, 100, "0")
+end)
+
 test("the stub rejects seqGate 2 and voiceMute 2", function()
   local context = load_strata()
   assert_stub_refuses("seqGate 2 is outside 0..1", "setGrainParam", 0, "seqGate", 2)
