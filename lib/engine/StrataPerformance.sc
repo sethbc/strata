@@ -271,7 +271,7 @@
 
     // Bytes of the fixed buffer sets, counted once: the delay's two lines,
     // every voice's 2-channel output ring, the window bank, the wavetable
-    // bank, shimmer's four rings and the sliced Stretch tables, 4-byte samples (13865092 at 48 kHz)
+    // bank, shimmer's four rings and the sliced Stretch tables, 4-byte samples (13766660 at 48 kHz)
     fixedBufferBytes { arg sampleRate;
         ^((2 * this.delayLineFrames) + (numVoices * 2 * this.outRingSeconds * sampleRate) + this.windowBankFrames
             + this.wavetableBankFrames + (4 * this.shimmerRingFrames)

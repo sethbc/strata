@@ -56,22 +56,24 @@
             and: { this.slotRecording(slot).not } and: { this.takeEnding(slot).not }
     }
 
-    warmStretchMap { arg slot, start, length, scan, grainSize, grainRate, density, phase;
+    // The lookup stores displacement in units of this region's legal span.
+    // Its source measurements and table do not change with tempo or density.
+    stretchMapInfo { arg slot, start, length, grainSize, grainRate;
         var state = areaState[\buffers][\stretch], source, key, current, frames, rate;
-        var limits = [start, length, scan, grainSize, grainRate, density];
+        var limits = [start, length, grainSize, grainRate];
         if (this.pastStop or: { state.isNil } or: { state[\stopped] } or: { slot.isInteger.not }
-            or: { this.validBuffer(slot).not } or: { phase != 0 } or: { scan == 1 }
+            or: { this.validBuffer(slot).not }
             or: { limits.any({ arg n; n.isNumber.not or: { n.isNaN } or: { n.abs == inf } }) }
-            or: { start < 0 } or: {length <= 0} or: { (start+length) > 1.000001 }
-            or: {scan <= 0} or: {grainSize <= 0} or: {grainRate <= 0} or: {density <= 0}) { ^this.neutralStretchMap };
+            or: { start < 0 } or: { length <= 0 } or: { (start + length) > 1.000001 }
+            or: { grainSize <= 0 } or: { grainRate <= 0 }) { ^nil };
         frames = bufferFrames[slot]; rate = bufferSampleRates[slot];
-        if ((grainRate - (rate/context.server.sampleRate)).abs > 1e-5) { ^this.neutralStretchMap };
-        if ((frames * length) < (2 * StrataStretchAnalysis.windowFrames(rate))) { ^this.neutralStretchMap };
-        source = [slot, slotChanges[slot], frames, rate, frames*start, frames*length];
-        if (this.stretchSourceCurrent(source).not) { ^this.neutralStretchMap };
-        key = [source, scan, grainSize, grainRate, density];
+        if ((grainRate - (rate / context.server.sampleRate)).abs > 1e-5) { ^nil };
+        if ((frames * length) < (2 * StrataStretchAnalysis.windowFrames(rate))) { ^nil };
+        source = [slot, slotChanges[slot], frames, rate, frames * start, frames * length];
+        if (this.stretchSourceCurrent(source).not) { ^nil };
+        key = [source, grainSize, grainRate];
         current = state[\tables].detect({ arg entry; entry[\key] == key });
-        if (current.notNil) { current[\used] = Main.elapsedTime; ^current[\buffer] };
+        if (current.notNil) { current[\used] = Main.elapsedTime; ^current[\info] };
         if (state[\active] != key and: { state[\queue].includesEqual(key).not }
             and: { state[\bypass].includesEqual(key).not } and: { state[\queue].size < this.stretchTableLimit }) {
             state[\queue].add(key);
@@ -80,7 +82,12 @@
                 fork { this.areaCall(\drainStretchRequests, state) };
             };
         };
-        ^this.neutralStretchMap
+        ^nil
+    }
+
+    warmStretchMap { arg slot, start, length, scan, grainSize, grainRate, density, phase;
+        var info = this.stretchMapInfo(slot, start, length, grainSize, grainRate);
+        ^if (info.notNil) { info[\buffer] } { this.neutralStretchMap }
     }
 
     stretchMapFor { arg slot, start, length, scan, grainSize, grainRate, density, phase;
@@ -149,8 +156,35 @@
         }) })
     }
 
+    // A silent window cannot establish a silent channel. Check the complete
+    // region plus any audio the last legal grain can reach. A very long or
+    // unavailable region receives no single-carrier correction.
+    stretchSilentLane { arg state, source, lane, first, last;
+        var pos = first, buf = [buffersL[source[0]], buffersR[source[0]]][lane].bufnum;
+        var pageFrames = 1536, batchPages = 4, maxPages = 64;
+        if ((last - first) > (pageFrames * maxPages)) { ^false };
+        while { pos < last } {
+            var requests = List.new(batchPages), replies;
+            batchPages.do({
+                if (pos < last) {
+                    var frames = pageFrames.min(last - pos);
+                    requests.add([buf, pos, frames]); pos = pos + frames;
+                }
+            });
+            replies = this.areaCall(\stretchReadBatch, state, requests,
+                requests.collect({ arg key; ['/b_getn'] ++ key }));
+            if (replies.isNil or: {this.stretchSourceCurrent(source).not}) { ^nil };
+            if (replies.values.any({ arg samples; samples.peak != 0 })) { ^false };
+            this.yieldToCommands(this.commandGap);
+        };
+        ^true
+    }
+
     buildStretchMap { arg state, key;
-        var source = key[0], features, windows, pitches, table, entry, buf, request, reply;
+        var source = key[0], features, windows, pitches, table, entry, buf, request, reply, active;
+        var readFrames = key[1] * key[2] * context.server.sampleRate;
+        var high = (source[2] - 4 - readFrames).max(0), first = source[4].min(high);
+        var last = (source[4] + source[5]).min(high), width = last - first;
         var proceed = {
             this.yieldToCommands(this.commandGap);
             state[\stopped].not and: { this.stretchSourceCurrent(source) }
@@ -161,13 +195,27 @@
             windows = this.areaCall(\stretchWindows, state, source);
             if (windows.isNil) { ^this };
             pitches = StrataStretchAnalysis.carriers(windows, source[3], proceed);
-            if (this.stretchSourceCurrent(source).not) { ^this };
+            if (this.stretchSourceCurrent(source).not or: {state[\stopped]}) { ^this };
+            features = [source, pitches, windows.collect({ arg lane; lane.every({ arg w; w.peak == 0 }) })];
             if (state[\features].size >= 64) { state[\features].removeAt(0) };
-            state[\features].add([source,pitches]);
-        } { pitches = features[1] };
-        table = pitches !? { StrataStretchAnalysis.phaseMap(pitches, source[3], source[4], source[5],
-            source[2], key[2] * key[3] * context.server.sampleRate, key[1], key[4], proceed) };
-        if (this.stretchSourceCurrent(source).not) { ^this };
+            state[\features].add(features);
+        };
+        pitches = features[1];
+        if (width > 0 and: {pitches.notNil}) {
+            active = pitches.count(_.notNil);
+            if (active == 1) {
+                var lane = pitches.indexOf(nil), silent = false;
+                if (features[2][lane]) {
+                    silent = this.areaCall(\stretchSilentLane, state, source, lane,
+                        first.floor.asInteger,
+                        (source[4] + source[5]).max(last + readFrames + 4).ceil.asInteger.min(source[2].asInteger));
+                };
+                if (silent.isNil) { ^this };
+                if (silent.not) { active = 0 };
+            };
+            if (active > 0) { table = StrataStretchAnalysis.pairedTable(pitches, source[3], width, proceed) };
+        };
+        if (this.stretchSourceCurrent(source).not or: {state[\stopped]}) { ^this };
         if (table.isNil) {
             if (state[\bypass].size >= 64) { state[\bypass].removeAt(0) };
             state[\bypass].add(key); ^this
@@ -179,6 +227,9 @@
         reply = this.areaCall(\stretchReadBatch, state, [request],
             [(['/b_setn'] ++ request) ++ table.asArray, ['/b_getn'] ++ request]);
         if (reply.notNil and: {this.stretchSourceCurrent(source)} and: {(reply[request]-table).peak == 0}) {
+            var measured = pitches.reject(_.isNil).first;
+            entry[\info] = (buffer: entry[\buffer], pitches: pitches, width: width, length: source[5],
+                cycles: pitches.collect({ arg hz; (hz ? measured) / source[3] }));
             entry[\key] = key; entry[\used] = Main.elapsedTime;
         };
     }
