@@ -92,11 +92,11 @@ check.(decide.(\high, models[\pi4], 1800000, 300)[\reason].contains("300 s -> 12
 // The release's fixed buffers, counted once (3.8: fixedBufferBytes, design
 // §0.2): the delay's two lines of 262144 frames, seven output rings of 4 s
 // a channel pair, a window bank of 122880 frames, a wavetable bank of 32768
-// and shimmer's four rings of 16384 (13733888 bytes at 48 kHz)
-check.((engine.tryPerform(\fixedBufferBytes, 48000) == 13733888)
+// and shimmer's four rings of 16384 (13865092 bytes at 48 kHz)
+check.((engine.tryPerform(\fixedBufferBytes, 48000) == 13865092)
     and: { engine.tryPerform(\fixedBufferBytes, 48000) == (((2 * 262144) + (7 * 2 * 4 * 48000) + 122880 + 32768
-        + (4 * 16384)) * 4) },
-    "performance: fixedBufferBytes at 48 kHz is 13733888 (the delay's two lines of 262144 frames, seven output rings of 4 s a channel pair, a window bank of 122880 frames, a wavetable bank of 32768 and shimmer's four rings of 16384; got %)".format(
+        + (4 * 16384) + (32 * 1025) + 1) * 4) },
+    "performance: fixedBufferBytes at 48 kHz is 13865092 (the delay's two lines of 262144 frames, seven output rings of 4 s a channel pair, a window bank of 122880 frames, a wavetable bank of 32768 and shimmer's four rings of 16384 and 32801 phase-map frames; got %)".format(
         engine.tryPerform(\fixedBufferBytes, 48000)));
 // ... its output rings' term is what the out rings area allocated (3.8,
 // package 1d; scaled to 48 kHz)
@@ -114,7 +114,7 @@ check.((engine.tryPerform(\delayLine) !? { arg line; line.collect(_.numFrames).s
 // FDN lines (sixteen buffers, 73728 frames: 294912 bytes, the high tier's
 // alone)
 check.(engine.highMemoryBytes(60, 48000) == ((8 * 2 * 60 * 48000 * 4) + (7 * 2 * 2 * 4 * 48000 * 4)
-    + (2 * (60 + 4 + 1) * 48000 * 4) + 13733888 + 294912), "performance: the high tier's memory per length (got %)".format(engine.highMemoryBytes(60, 48000)));
+    + (2 * (60 + 4 + 1) * 48000 * 4) + 13865092 + 294912), "performance: the high tier's memory per length (got %)".format(engine.highMemoryBytes(60, 48000)));
 // ... its voices' term is what the rings area allocates: every voice ring
 // and copy ring (scaled to 48 kHz)
 check.(((engine.areaState[\rings][\voiceL] ++ engine.areaState[\rings][\voiceR] ++ engine.areaState[\rings][\copyL]
