@@ -8,6 +8,8 @@ A slot's slices are up to 64 markers in its audio, the first always at its start
 
 The slices belong to the file, as its tempo and key do ([Files](files.md)): load the same file again, into any slot, and its slices come back.
 
+With a file tempo and Repitch follow, the last slice scans at the same speed as the other slices. Near the file edge, new grains start at the last position that leaves room to play their full duration.
+
 ## Making them
 
 A file's slices are made and edited in BUFFER's slice editor: K3 on BUFFER's `slices` field opens it for the buffer under the cursor ([BUFFER](pages/buffer.md#the-slice-editor); its arc rings: [Arc](arc.md)). Its `mode` picks one of three ways, and BUFFER's field shows the result (`eq 12`, `tr 12` or `off`):

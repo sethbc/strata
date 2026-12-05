@@ -59,10 +59,10 @@ SynthDef(\strataCheckLoopStarts, { arg out, t_reset = 0, validFrames = 48000, du
 // since t_reset: [lowest start, highest start, largest difference from the
 // stateless start (a fraction of the region), triggers]
 SynthDef(\strataCheckRegionStarts, { arg out, t_reset = 0, validFrames = 48000, durFrames = 4800, rate = 1,
-    bufPos = 0, bufScan = 0, posSpread = 0, loopStart = 0, loopLength = 1, scanMode = 0, regionStart = 0, regionLength = 0,
+    bufPos = 0, bufScan = 0, posSpread = 0, loopStart = 0, loopLength = 1, scanMode = 0, regionStart = 0, regionLength = 0, repitchRegion = 0,
     density = 500;
     var trig = Impulse.ar(density), reset = T2A.ar(t_reset), on = trig > 0, head = engine.areaState[\record][\idleHead].index;
-    var state = engine.slotScanState((scanMode: scanMode, regionStart: regionStart, regionLength: regionLength, followRate: 1,
+    var state = engine.slotScanState((scanMode: scanMode, regionStart: regionStart, regionLength: regionLength, followRate: 1, repitchRegion: repitchRegion,
         slotGain: 1, t_scanSync: DC.kr(0), scanSyncPhase: DC.kr(0)), loopStart, loopLength);
     var scanPhase = engine.slotScanPhase(bufScan, 0, 0, 0, reset, 1, state);
     var spreadDraw = TRand.ar(posSpread * -0.5, posSpread * 0.5, trig);
@@ -274,11 +274,29 @@ posSynth.free; h.awaitSync; posBus.free;
     check.(inside.every({ arg each; (each[2][3] > 100) and: { inRange.(each[2], 0.5 * sampleRate, 0.75 * sampleRate) } }),
         "loops: a region replaces the loop for its note (region 0.5/0.25, loop 0/1: [mode, rate, lowest and highest start of %] %)"
             .format(sampleRate, inside.collect({ arg each; [each[0], each[1], each[2][0], each[2][1]] })));
+    // A pitched slice at the file edge advances through safe frames at its
+    // requested speed. Only starts that would run out of audio hit the guard.
+    [[0.875, 0.5, 1, 90000], [0.875, 0.99, 1, 95276],
+        [0, 0.5, -1, 6000], [0, 0.01, -1, 720]].do({ arg row;
+        var readings = regionStarts.([\validFrames, 96000, \durFrames, 720, \rate, row[2],
+            \bufPos, row[1], \bufScan, 0, \posSpread, 0, \scanMode, 2,
+            \regionStart, row[0], \regionLength, 0.125, \repitchRegion, 1], 0.05);
+        check.(near.(readings[0], row[3], 0.1) and: { near.(readings[1], row[3], 0.1) },
+            "loops: file-edge slice at % and position % starts at frame % (got % to %)"
+                .format(row[0], row[1], row[3], readings[0], readings[1]));
+    });
+    {
+        var legacy = regionStarts.([\validFrames, 96000, \durFrames, 720, \rate, 1,
+            \bufPos, 0.5, \bufScan, 0, \posSpread, 0, \scanMode, 2,
+            \regionStart, 0.875, \regionLength, 0.125, \repitchRegion, 0], 0.05);
+        check.(near.(legacy[0], 89638, 0.1) and: { near.(legacy[1], 89638, 0.1) },
+            "loops: an ordinary or Stretch slice keeps its file-edge grain placement");
+    }.value;
     [[0, 1, 0.2, 0.8], [0.3, 0.4, 0.9, -1.7]].do({ arg loop;
         [1, -1].do({ arg rate;
             plain.add(regionStarts.([\validFrames, sampleRate, \durFrames, 0.05 * sampleRate, \rate, rate, \bufPos, loop[2],
                 \bufScan, loop[3], \posSpread, 1, \loopStart, loop[0], \loopLength, loop[1], \scanMode, 0,
-                \regionStart, 0.6, \regionLength, 0]));
+                \regionStart, 0.6, \regionLength, 0, \repitchRegion, 1]));
         });
     });
     check.(plain.every({ arg readings; (readings[3] > 100) and: { readings[2] < 1e-6 } }),

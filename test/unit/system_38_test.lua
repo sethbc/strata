@@ -31,6 +31,24 @@ local RUN_CALLS_ALLOWED = {
     why = "#1091: a fresh run binds one session receipt before any save"},
 }
 
+-- Keep every recorded call in order. A buffer sync adds exactly one
+-- explicit region-mode value immediately before its existing follow rate.
+local function with_buffer_repitch(lines, voice, sync_number)
+  local follow = ('setGrainParam(%d, "followRate", 1)'):format(voice)
+  local expected, seen = {}, 0
+  for _, line in ipairs(lines) do
+    if line == follow then
+      seen = seen + 1
+      if seen == sync_number then
+        expected[#expected + 1] = ('setGrainParam(%d, "repitchRegion", 0)'):format(voice)
+      end
+    end
+    expected[#expected + 1] = line
+  end
+  assert_true(seen >= sync_number, "recorded buffer follow sync exists")
+  return expected
+end
+
 -- The source param's value of a kind of RUN.other_sources
 local function source_value(C, kind)
   if kind == "buffer 1" then return C.SOURCE_SYNTH + 1 end
@@ -72,7 +90,9 @@ end
 
 test("a default start sends what 3.8.0 sent", function()
   local lines = RUN.lines()
-  local recorded, sent = h.allowed_call_lines(dofile(h.repo_root .. RUN.fixture), lines, RUN_CALLS_ALLOWED,
+  -- Engine voice 2 starts once on its synth, then once on the buffer.
+  local fixture = with_buffer_repitch(dofile(h.repo_root .. RUN.fixture), 2, 2)
+  local recorded, sent = h.allowed_call_lines(fixture, lines, RUN_CALLS_ALLOWED,
     "a default start")
   local expected, actual = h.canonical_call_lines(recorded), h.canonical_call_lines(sent)
   for index = 1, math.max(#expected, #actual) do
@@ -239,7 +259,10 @@ end
 
 -- The scene's lines against its recording, but for SCENE.allowed
 function SCENE.compare(name, lines)
-  local recorded, sent = h.allowed_call_lines(dofile(h.repo_root .. SCENE.fixture)[name], lines, SCENE.allowed, name)
+  -- Both changed voices receive a buffer sync in each recorded recall.
+  local fixture = dofile(h.repo_root .. SCENE.fixture)[name]
+  for voice = 0, 1 do fixture = with_buffer_repitch(fixture, voice, 1) end
+  local recorded, sent = h.allowed_call_lines(fixture, lines, SCENE.allowed, name)
   local expected, actual = h.canonical_call_lines(recorded), h.canonical_call_lines(sent)
   for index = 1, math.max(#expected, #actual) do
     if expected[index] ~= actual[index] then
