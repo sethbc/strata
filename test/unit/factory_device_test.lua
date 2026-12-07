@@ -1046,6 +1046,45 @@ test("set-aside refuses a kept folder that appears just before its rename, movin
   assert_true(output:find("set aside as", 1, true) == nil, "no set-aside reported: " .. output)
 end)
 
+-- a rename whose ssh exits 255 may have gone through, its reply lost: the
+-- device is asked again, as restore's rename back does (#1919)
+test("set-aside asks the device again when its rename's connection drops, and says what it found", function()
+  local kept = "dust/data/strata-kept-2026-12-01"
+  -- the rename went through and its reply was lost
+  local device = fake_device()
+  device.today("2026-12-01")
+  device.file("dust/data/strata/strata-01.pset", "mine")
+  device.ssh_reply_lost_on("mv --")
+  local output, status = device.run({ HOST, "set-aside" })
+  assert_equal(status, 0, "the data is set aside: " .. output)
+  assert_true(output:find("set aside as " .. kept, 1, true) ~= nil
+    and output:find("run restore before the session ends", 1, true) ~= nil, "says so, with the reminder: " .. output)
+  assert_true(output:find('strata_file(<scenes>, "strata-kept-2026-12-01")', 1, true) ~= nil, "and the preset reload call: " .. output)
+  assert_true(output:find("nothing was set aside", 1, true) == nil, output)
+  assert_equal(device.text(kept .. "/strata-01.pset"), "mine")
+  -- the connection dropped before the rename ran
+  local before = fake_device()
+  before.today("2026-12-01")
+  before.file("dust/data/strata/strata-01.pset", "mine")
+  before.ssh_fails_on("mv --")
+  output, status = before.run({ HOST, "set-aside" })
+  assert_true(status ~= 0 and output:find("nothing was set aside", 1, true) ~= nil, "nothing set aside: " .. output)
+  assert_true(output:find("run restore", 1, true) == nil, "no reminder to restore: " .. output)
+  assert_equal(before.text("dust/data/strata/strata-01.pset"), "mine", "the data folder is in place")
+  assert_true(not before.has(kept), "no kept folder")
+  -- the rename went through, and the device cannot be asked again
+  local unknown = fake_device()
+  unknown.today("2026-12-01")
+  unknown.file("dust/data/strata/strata-01.pset", "mine")
+  unknown.ssh_reply_lost_on("mv --")
+  unknown.ssh_fails_on("echo moved")
+  output, status = unknown.run({ HOST, "set-aside" })
+  assert_true(status ~= 0 and output:find("unknown", 1, true) ~= nil and output:find(kept, 1, true) ~= nil,
+    "the state unknown, naming the kept folder to check: " .. output)
+  assert_true(output:find("nothing was set aside", 1, true) == nil, "never that nothing was set aside: " .. output)
+  assert_true(unknown.first_call("echo moved") ~= nil, "it tried to ask: " .. table.concat(unknown.calls(), "\n"))
+end)
+
 -- The REPL's line that clears the script and asks what is loaded
 local CLEAR = "[--text=norns.script.clear()"
 
