@@ -118,13 +118,23 @@
     // The FFT buffers are the voice's \spectralBuffers (fftL, fftR), never
     // a LocalBuf: building a LocalBuf into this def corrupts sclang 3.13's
     // garbage collector (norns' version), which then aborts sclang a little
-    // later. A voice's pair serves one running node at a time: its synth
-    // freeze's writer (Synth.replace of its ring writer) or its input
-    // freeze's copy writer (startCopyWriter), and an unfreeze frees the one
-    // before the other can start. A burst of changes in one block can make
-    // and replace several of a voice's writers before any is calculated;
-    // the ones replaced never construct their units (scsynth runs a node's
-    // constructors at its first block), so they never touch the pair.
+    // later. A voice's pair serves its synth freeze's writer (Synth.replace
+    // of its ring writer) or its input freeze's copy writer
+    // (startCopyWriter), and an unfreeze replaces the one before the other
+    // starts. A burst of changes in one block can make and replace several
+    // of a voice's writers before any is calculated; the ones replaced
+    // never construct their units (scsynth runs a node's constructors at
+    // its first block), so they never touch the pair. One window runs two
+    // nodes on the pair (#1844): an unfreeze that meets a spectral ring
+    // writer still being judged (its /n_go lost, #1512) only records the
+    // plain writer it wants, so the spectral writer runs on until the
+    // judgment's tree answers, and a switch to the input with a spectral
+    // freeze inside that window starts the copy writer on the same fftL and
+    // fftR. That is safe: each node's FFT -> PV_MagFreeze -> IFFT writes the
+    // pair and reads it back within its own calculation, and scsynth
+    // calculates nodes one after another. A change that reads the pair in a
+    // later block must give the copy writer a pair of its own or make it
+    // wait for the judgment (docs/notes/engine/freeze.md).
     addFreezeDefs {
         var window = this.spectralFrames;
         if (tier != \high) { ^this };
