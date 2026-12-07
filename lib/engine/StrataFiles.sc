@@ -1018,12 +1018,14 @@
 
     // The .part names Strata gives in the audio folder and its scratch
     // folder: a save's or scratch take's part, <name>.<instanceTag>-
-    // <generation>-<wavTag>.part (wavPartToken; no wavTag before it came
-    // in), and its mover acknowledgment and failure files (.ack.part,
+    // <generation>-<wavTag>.part (wavPartToken: the wavTag is always its 32
+    // hexadecimal digits, so a player's x.12-3.part never matches, #1928),
+    // and its mover acknowledgment and failure files (.ack.part,
     // .fail.part), and a load snapshot staged in scratchDir,
-    // strata-load-<pid>-<instanceTag>.<slot>-<load>-L|R|LR.part
+    // strata-load-<pid>-<instanceTag>.<slot>-<load>-L|R|LR.part. The peaks,
+    // onsets and performance parts go to the settings folder
     strataAudioPart { arg name;
-        ^"^.+\\.[0-9]+-[0-9]+(-[0-9A-Fa-f]{32})?(\\.(ack|fail))?\\.part$".matchRegexp(name)
+        ^"^.+\\.[0-9]+-[0-9]+-[0-9A-Fa-f]{32}(\\.(ack|fail))?\\.part$".matchRegexp(name)
             or: { "^strata-load-[0-9]+-[0-9]+\\.[0-9]+-[0-9]+-(L|R|LR)\\.part$".matchRegexp(name) }
     }
 
