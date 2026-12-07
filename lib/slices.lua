@@ -168,9 +168,12 @@ return function(S)
   -- at the last look while neither ran; while one runs, a macro whose
   -- value has left that one is being moved, until the fade ends or the
   -- morph rests. A macro that only stands at a value never counts. The
-  -- look is taken every LFO step (read only), not only when a voice's
-  -- prepare reaches the macros: a macro set while every voice stopped
-  -- earlier (frozen, held) stands at its own value when a fade begins
+  -- look is also taken at every LFO step (look_at_macros, read only, from
+  -- the module's step hook), not only when a voice's prepare reaches the
+  -- macros: a macro set while every voice stopped earlier (frozen, held)
+  -- stands at its own value when a fade begins. Only a macro with a row on
+  -- some voice's Stretch input or the master density can count, so only
+  -- those are read
   local macro_still = {}
   local function macros_moving() return S.scene_transition_active or S.morph_clock end
   local function macro_moving(m)
@@ -181,10 +184,19 @@ return function(S)
     end
     return value ~= macro_still[m]
   end
-  S.lib.lfos.on_step(function()
+  local function look_at_macros()
     if macros_moving() then return end
-    for m = 1, S.constants.NUM_MACROS do macro_still[m] = params:get("macro_" .. m) end
-  end)
+    for m = 1, S.constants.NUM_MACROS do
+      for _, row in ipairs(S.lib.macros.targets(m) or {}) do
+        local main_voice = row.id:match("^v(%d+)_main$")
+        local id = main_voice and main_param_id(tonumber(main_voice)) or row.id
+        if id == "master_density" or stretch_inputs[id] then
+          macro_still[m] = params:get("macro_" .. m)
+          break
+        end
+      end
+    end
+  end
 
   local function modulated(voice, prefix)
     for slot = 1, S.constants.NUM_MOD_SLOTS do
@@ -691,6 +703,7 @@ return function(S)
   end)
 
   S.lib.lfos.on_step(function()
+    look_at_macros()
     if next(due_binds) == nil then return end
     local binds = due_binds
     due_binds = {}
