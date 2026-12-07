@@ -3,7 +3,7 @@
 # builds the SO_RCVBUF shim, the factory sets tide and cuts (with noise in
 # place of their audio), captures Lua's command stream for three bursts
 # (capture.lua), then replays each on a fresh engine whose sclang socket
-# is capped as norns' kernel caps it, and prints what arrived and whether
+# holds what norns' holds (rcvbuf.c), and prints what arrived and whether
 # the engine's voices are as Lua holds them. Then the live runs (live.lua):
 # the script in real time against a fresh engine, cuts' load and the
 # switches, with the gate's window off (LIVE_GATE_WINDOW, 0), so the socket
@@ -13,10 +13,13 @@
 #        [STRATA_SC_PORT=57800] [STRATA_LOSS_REPLY_PORT=57813]
 #        test/command_loss/run.sh <empty or earlier run folder> [path/to/norns]
 #   GATE_WINDOW: the engine gate's commands_per_window for the capture (0:
-#   Lua's stream before #1391, each burst at once); STRATA_RCVBUF: the cap
-#   on sclang's SO_RCVBUF (norns: 180224; the kernel doubles it). Linux
-#   only (LD_PRELOAD, /proc/net/udp); needs cc, lua (5.3, with luasocket
-#   for the live runs), python3 and sclang.
+#   Lua's stream before #1391, each burst at once); STRATA_RCVBUF: the
+#   receive buffer, in bytes as the kernel reports it, of every UDP socket
+#   sclang and its scsynth bind (norns: 180224, its rmem_default, since
+#   SuperCollider 3.13 sets none), whatever the sclang version asks. Each
+#   engine's socket is measured (ss) and printed; a run whose socket is not
+#   that size stops. Linux only (LD_PRELOAD, /proc/net/udp, ss); needs cc,
+#   lua (5.3, with luasocket for the live runs), python3 and sclang.
 set -u
 dir=${1:?usage: test/command_loss/run.sh <folder> [path/to/norns]}
 norns=${2:-$HOME/src/norns}
@@ -80,6 +83,20 @@ start_engine() {
   i=0
   while [ $i -lt 90 ] && [ ! -f "$dir/ready.txt" ]; do sleep 1; i=$((i + 1)); done
   [ -f "$dir/ready.txt" ] || { echo "the engine did not start: $dir/engine-$1.log" >&2; stop_engine; exit 1; }
+  check_socket "$1" || { stop_engine; exit 1; }
+}
+
+# sclang's socket, measured: the kernel's rb for its port (ready.txt) must
+# be what the shim set (STRATA_RCVBUF, even: the kernel doubles half of it).
+# A machine whose rmem_max is below half of it, or a sclang the shim does
+# not reach, gives another size, and the run stops rather than measure a
+# socket the device does not have
+check_socket() {
+  port=$(head -n 1 "$dir/ready.txt")
+  want=$(( ${STRATA_RCVBUF:-180224} / 2 * 2 ))
+  got=$(ss -uamn "sport = :$port" 2>/dev/null | sed -n 's/.*skmem:([^)]*rb\([0-9]*\).*/\1/p' | head -n 1)
+  echo "== socket $1: sclang's port $port holds ${got:-an unmeasured size} bytes (wanted $want)"
+  [ "$got" = "$want" ] || { echo "sclang's socket is not $want bytes: no run on another size" >&2; return 1; }
 }
 
 for burst in tide cuts switches; do

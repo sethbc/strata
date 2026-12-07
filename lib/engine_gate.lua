@@ -1,7 +1,8 @@
 -- lib/engine_gate.lua
 -- The engine gate (#1391), S.lib.engine_gate: every engine command goes
 -- through it, paced and in order, so a burst never fills sclang's UDP
--- socket (which drops what does not fit: 360448 bytes on norns, about 375
+-- socket (which drops what does not fit: 180224 bytes on norns, its
+-- rmem_default, since SuperCollider 3.13 sets no receive buffer; about 210
 -- datagrams). At its start step it wraps each entry of norns'
 -- engine.commands (lua/core/engine.lua: engine.<name> is that entry's
 -- func) once; cleanup puts norns' funcs back. A command goes at once while
