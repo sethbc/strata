@@ -989,8 +989,17 @@ def settle_kept_files(rig):
         rig.log("restore: a killed step's file backup (token %s) settled before the window closed"
                 % previous.get("token"))
     except norns.RigError as error:
-        rig.log("restore: a pending file backup (token %s) was not settled (%s); one kept inside this window "
-                "is never applied once it closes" % ((previous or {}).get("token", "unread"), error))
+        token = (previous or {}).get("token", "unread")
+        if previous is not None and "window" in previous and previous["window"] is None:
+            rig.log("restore: the player's own file backup (token %s, kept with no window open) waits: once this "
+                    "restore closes the window, the next step that keeps files outside a window puts them back "
+                    "(%s)" % (token, error))
+        elif previous is not None and "window" not in previous:
+            rig.log("restore: an earlier rig's file backup (token %s) records no window and is never applied: "
+                    "settle it by hand (%s)" % (token, error))
+        else:
+            rig.log("restore: a pending file backup (token %s) was not settled (%s); one kept inside this window "
+                    "is never applied once it closes" % (token, error))
 
 
 def restore_window(rig, timeout=300):

@@ -484,6 +484,67 @@ with patch.object(f.norns,'home',return_value=str(home)), patch.object(f,'invoke
                     p=subprocess.run([sys.executable, "-B","-c",body,home,phase],cwd=DRIVER.parent,
                                      text=True,capture_output=True,timeout=20)
                     self.assertEqual(p.returncode,code,p.stderr)
+    def test_a_hand_restored_window_keeps_the_player_s_files_from_the_fixture_s_put_back(self):
+        import tempfile
+        import sys
+        # #1792 round 2: the fixture killed inside the window, the settle step
+        # failed, the window restored by hand: the fixture's recovery puts
+        # nothing of the first run's over the player's files and deletes none
+        body = """
+from pathlib import Path
+import os,sys,subprocess
+from unittest.mock import patch
+import sliced_link_fixture as f
+from rig import Rig
+home=Path(sys.argv[1]); action=sys.argv[2]
+class Device:
+    def ssh(self,cmd,**options):
+        return subprocess.check_output(['sh','-c',cmd],cwd=home,text=True,stderr=subprocess.PIPE)
+    def lua_file(self,path): return ''
+    def lua_value(self,expression,**options): return '0'
+rig=Rig('offline',str(home/('first' if action=='begin' else 'next')))
+rig.device=Device()
+logged=[]
+rig.log=logged.append
+source=home/f.norns.RIG_AUDIO/('sliced-link-'+'a'*32+'.wav')
+data=home/f.DATA
+kept=home/'dust/data/strata-kept-2026-12-06'
+def invoke(rig,method,*args):
+    if method=='snapshot':return 'return {\\n}'
+    if method=='restore':
+        os.link(home/f.OWNER,str(source)+'.restored')
+        return True
+    if method in ('verify',): return True
+    if method=='quiesce': return 'owned'
+    raise AssertionError(method)
+with patch.object(f.norns,'home',return_value=str(home)), patch.object(f,'invoke',invoke), \\
+     patch.object(f.section12,'wait_empty'), patch.object(f,'wait_writers'), \\
+     patch.object(f,'engine_state',return_value={'active':False,'group':32,'stage':33,'children':[[33,'strataVoiceMix']]}):
+    if action=='begin':
+        (home/f.norns.RIG_AUDIO).mkdir(parents=True); data.mkdir(parents=True)
+        (data/'buf8.peaks').write_text('player peaks')
+        data.rename(kept); data.mkdir()  # the window: the player's folder set aside
+        (data/'buf8.onsets').write_text('first run')
+        f.Fixture(rig,'a'*32).__enter__()
+        (data/'buf8.peaks').write_text('fixture')
+        os._exit(73)
+    if action=='by-hand':  # the settle step failed; the window restored by hand
+        for name in ('buf8.peaks','buf8.onsets'): (data/name).unlink()
+        data.rmdir(); kept.rename(data)
+        sys.exit(0)
+    try: f.recover(rig)
+    except f.norns.RigError as error: print('refused:', error)
+    assert (data/'buf8.peaks').read_text()=='player peaks', 'the player peaks were changed'
+    assert not (data/'buf8.onsets').exists(), 'a first-run file was put in the player folder'
+    assert any('discarded' in line and 'strata-kept-2026-12-06' in line for line in logged), logged
+    assert f.norns.file_transaction(rig,'inspect') is None
+"""
+        with tempfile.TemporaryDirectory() as home:
+            for phase, code in (("begin", 73), ("by-hand", 0), ("recover", 0)):
+                p = subprocess.run([sys.executable, "-B", "-c", body, home, phase], cwd=DRIVER.parent,
+                                   text=True, capture_output=True, timeout=20)
+                self.assertEqual(p.returncode, code, (phase, p.stdout, p.stderr))
+
     def test_manifest_binds_source_and_owner_and_readback(self):
         from tempfile import TemporaryDirectory
         import hashlib

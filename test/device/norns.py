@@ -133,6 +133,23 @@ UNWINDOWED_BACKUP = (
     ".kept-files-%s in that run's output folder")
 
 
+# A backup of the player's own files (kept with no window open) found while
+# a window is open: never applied into the first-run folder, never discarded
+PLAYER_S_OWN_WAITS = (
+    "a backup of the player's own files (token %s, kept with no window open) waits while the set-aside window %s "
+    "is open, and every step that keeps files refuses meanwhile. To go on: close the window with `step restore`; "
+    "the next step that keeps files outside a window puts them back. By hand instead, once the window is closed: "
+    "read %s/kept-files.active/manifest.json, copy each numbered original back over its file in dust/data/strata "
+    "(and remove a file the manifest marks absent), then remove kept-files.active and the journal .kept-files-%s "
+    "in that run's output folder")
+
+
+def kept_here(rig, record):
+    """Whether a backup was kept from the data folder live now: the same
+    set-aside window, or none then and none now (#1792)."""
+    return "window" in record and record["window"] == open_window(rig)
+
+
 def recover_files(rig, previous):
     journal = owner_journal(previous)
     token = previous["token"]
@@ -143,9 +160,7 @@ def recover_files(rig, previous):
     kept_in, now = previous["window"], open_window(rig)
     if kept_in != now:
         if kept_in is None:
-            raise RigError("a backup of the player's own files (token %s) waits while the set-aside window %s "
-                           "is open: close it with `step restore`, and the next step that keeps files puts "
-                           "them back" % (token, now))
+            raise RigError(PLAYER_S_OWN_WAITS % (token, now, RIG_AUDIO, token))
         if file_transaction(rig, "discard", token=token) != token:
             raise RigError("discard of a closed window's backup was not confirmed")
         journal.unlink(missing_ok=True)
@@ -239,6 +254,14 @@ def put_back_files(rig, kept, retain_original=False, entries=None):
     if kept.finishing:
         finish()  # the last attempt might already have retired the whole manifest
     if not kept.finished:
+        # every put-back, whoever asks for it, only into the data folder its files were kept from (#1792
+        # round 2): across a window it puts back nothing and deletes nothing, and the backup stays for the
+        # next step's recovery (recover_files), which discards or keeps it waiting, logged
+        if not kept_here(rig, kept.record):
+            raise RigError("file backup %s was kept from %s, not the data folder live now (%s): nothing put back; "
+                           "the next step that keeps files settles it" % (
+                               token, kept.record.get("window", "an unrecorded folder") or "the player's folder",
+                               open_window(rig) or "the player's folder"))
         indices = [list(kept).index(entry) for entry in entries] if entries is not None else list(range(len(kept)))
         if file_transaction(rig, "restore", token=token, indices=indices, retain=retain_original) != token:
             raise RigError("file restoration not acknowledged")
