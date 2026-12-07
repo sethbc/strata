@@ -2567,6 +2567,32 @@ test("an armed receipt revives its lost take until stop, crossing or supersessio
   end
 end)
 
+-- #1884: the dub above is adopted again at "ended"; a replace take's
+-- crossing alone hands it the slot, so it is pinned here
+test("a revived armed replace take's crossing empties and unbinds its slot (#1569)", function()
+  local c, S = take_in_the_gap()
+  params:set("record_threshold", 3)
+  record_buffer(2)
+  local b, number = S.buffers[2], S.buffers[2].records_sent
+  c.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  answer_buffers_differ(c, S)
+  assert_equal(S.lib.record.state(2), nil, "the gate has retired the take")
+  slot_report(c, 2, 3)  -- the old audio still plays while the take waits
+  c.polls.fire("recordState", record_state_value(number, 0, 2))
+  assert_equal(S.lib.buffers.status(2), "armed")
+  assert_equal(b.path, "/tmp/a.wav", "the existing audio still plays")
+  assert_true(S.lib.samples.is_bound(2), "and keeps its binding")
+  c.polls.fire("recordState", record_state_value(number, 1, 2))
+  assert_equal(S.lib.buffers.status(2), "recording")
+  assert_equal(b.seconds, 0, "the engine records into an emptied slot")
+  assert_equal(b.name, "empty"); assert_equal(b.path, nil)
+  assert_equal(params:get("buf2_file"), _path.audio, "the file param is back at its folder")
+  assert_true(not b.loaded, "no file loaded")
+  assert_true(not S.lib.samples.is_bound(2), "no sample binding")
+  assert_equal(b.kept_state, nil, "nothing left to put back")
+  assert_equal(table.concat(h.check_invariants(), "; "), "", "the invariants hold")
+end)
+
 test("revived armed replacements preserve their prior audio, rollback and sample binding", function()
   for _, mode in ipairs({"arm_first", "failure_before_length", "failure_before_arm", "failure_after_arm", "threshold_zero"}) do
     local c = load_strata({paced_engine = true})
