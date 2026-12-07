@@ -15,7 +15,7 @@
 -- answered, settled after <n> clean answers" ("not settled: <k> clean
 -- answers in a row of <n> in <s> s" when the bound came first) and the
 -- engine's voices against Lua's. Needs Lua 5.3 and luasocket. Run from the
--- repo root, after run.sh built the sets and started the engine:
+-- repo root, after run.sh copied the sets and started the engine:
 --   lua test/command_loss/live.lua <dir> <cuts|switches>
 local dir, burst = assert(arg[1], "usage: live.lua <dir> <cuts|switches>"), arg[2] or "cuts"
 local socket = require("socket")

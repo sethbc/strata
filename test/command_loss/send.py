@@ -5,15 +5,14 @@ their spacing), with in-band markers, and reads the kernel's drop counter
 for sclang's socket.
 
 usage: python3 -I send.py <dir> <pre.tsv> <burst.tsv> [--label L] [--settle S]
-       python3 -I send.py --audio <dir>
-  The first sends pre.tsv paced (the state before the burst), then
+  It sends pre.tsv paced (the state before the burst), then
   /loss/zero, the burst, S seconds of settling (8), /loss/read, and prints
   one line "== L: sent, received, lost, drops", the read, and, when
   <burst>-lua.txt is there (capture.lua's), one line "voices: ..." comparing
-  each voice's source and running state in the engine with Lua's. The second
-  writes the three WAVs the factory sets tide and cuts name (noise, 48 kHz
-  stereo 16-bit: beat 5 s, phrase 8 s, air 16 s) into <dir>."""
-import os, random, socket, struct, sys, time, wave
+  each voice's source and running state in the engine with Lua's. Each
+  loadBuffer loads <dir>/audio/<the file's name> (run.sh copies cuts' audio
+  there)."""
+import os, socket, struct, sys, time
 
 def pad(b):
     return b + b"\0" * (4 - len(b) % 4)
@@ -74,22 +73,10 @@ def compare_voices(text, lua_path):
             wrong.append("voice %d synths: voice %s grain %s on source %s" % (voice + 1, voice_synth, grain_synth, source))
     return "voices: as Lua holds them" if not wrong else "voices: " + "; ".join(wrong)
 
-def write_audio(folder):
-    os.makedirs(folder, exist_ok=True)
-    noise = random.Random(1391)
-    for name, seconds in (("beat.wav", 5), ("phrase.wav", 8), ("air.wav", 16)):
-        frames = 48000 * seconds
-        with wave.open(os.path.join(folder, name), "wb") as out:
-            out.setnchannels(2); out.setsampwidth(2); out.setframerate(48000)
-            out.writeframes(b"".join(struct.pack("<hh", noise.randint(-8000, 8000), noise.randint(-8000, 8000))
-                                     for _ in range(frames)))
-
 def option(name, default):
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
 
 def main():
-    if sys.argv[1] == "--audio":
-        write_audio(sys.argv[2]); return
     folder, pre, burst = sys.argv[1], sys.argv[2], sys.argv[3]
     label, settle = option("--label", os.path.basename(burst)), float(option("--settle", "8"))
     audio = os.path.join(folder, "audio")

@@ -1,7 +1,8 @@
 #!/bin/sh
 # #1391's reproduction, on demand (docs/notes/test-harness/command-loss.md):
-# builds the SO_RCVBUF shim, the factory sets tide and cuts (with noise in
-# place of their audio), captures Lua's command stream for three bursts
+# builds the SO_RCVBUF shim, copies the shipped factory sets (factory/,
+# tide's and cuts' among them, with cuts' audio), captures Lua's command
+# stream for three bursts
 # (capture.lua), then replays each on a fresh engine whose sclang socket
 # holds what norns' holds (rcvbuf.c), and prints what arrived and whether
 # the engine's voices are as Lua holds them. Then the live runs (live.lua):
@@ -11,7 +12,7 @@
 #
 # usage: [GATE_WINDOW=100] [LIVE_GATE_WINDOW=0] [STRATA_RCVBUF=180224]
 #        [STRATA_SC_PORT=57800] [STRATA_LOSS_REPLY_PORT=57813]
-#        test/command_loss/run.sh <empty or earlier run folder> [path/to/norns]
+#        test/command_loss/run.sh <new or earlier run folder> [path/to/norns]
 #   GATE_WINDOW: the engine gate's commands_per_window for the capture (0:
 #   Lua's stream before #1391, each burst at once); STRATA_RCVBUF: the
 #   receive buffer, in bytes as the kernel reports it, of every UDP socket
@@ -33,13 +34,14 @@ real_sclang=$(command -v sclang) || { echo "no sclang on PATH" >&2; exit 1; }
 printf '#!/bin/sh\nLD_PRELOAD="%s" exec "%s" "$@"\n' "$dir/rcvbuf.so" "$real_sclang" > "$dir/sclang"
 chmod +x "$dir/sclang"
 
-if [ ! -f "$dir/factory/index.data" ]; then
-  python3 -I test/command_loss/send.py --audio "$dir/audio" || exit 1
-  for set in tide cuts; do
-    lua tools/factory/lib/factory.lua build "tools/factory/lib/sets/$set.lua" --out "$dir/factory" --audio "$dir/audio" \
-      > "$dir/build-$set.log" 2>&1 || { echo "the $set set did not build: $dir/build-$set.log" >&2; exit 1; }
-  done
-fi
+# The shipped sets (#1903: the set folders are their own source, no
+# recipe): factory/ whole into <folder>/factory, the script folder the
+# session reads them from, and cuts' audio into <folder>/audio, where
+# send.py and live.lua point each loadBuffer. Copied over each run (no
+# recursive delete, #134), so an earlier run's folder plays this tree's sets
+mkdir -p "$dir/factory" "$dir/audio" || exit 1
+cp -R factory/. "$dir/factory/" || exit 1
+cp factory/cuts/audio/*.wav "$dir/audio/" || exit 1
 ( ulimit -v 4000000; GATE_WINDOW=${GATE_WINDOW:-100} lua test/command_loss/capture.lua "$dir" ) || exit 1
 
 # Stop the engine this run started, and only it (#1412: never a pattern
