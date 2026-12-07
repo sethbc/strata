@@ -187,7 +187,8 @@ return function(S)
       and old.frames == frames and old.scan == scan and old.size == size and old.density == density
     if same and old.markers == record.markers then return true end
     local markers = usable(slot)
-    if not markers or #markers < 2 then return false end
+    -- one slice is the whole slot, a region the engine binds too (#1894)
+    if not markers or #markers == 0 then return false end
     for n, frame in ipairs(markers) do markers[n] = string.format("%d", frame) end
     local csv = table.concat(markers, ",")
     if same and old.csv == csv then
