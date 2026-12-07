@@ -332,5 +332,84 @@ class Acknowledged(unittest.TestCase):
                 rig.begin_locked()
 
 
+class RemovedOnEveryExit(unittest.TestCase):
+    """#1793: a step's sclang hook comes out on every exit after it went in."""
+
+    def setUp(self):
+        inside_window(self)
+
+    def device(self, fail):
+        """A device recording what it is sent; `fail(kind, text)` raises
+        where the step is to be cut short; each removal acknowledged."""
+        sent = []
+
+        def sc(text, wait=5.0, until=None):
+            sent.append(("sc", text))
+            fail("sc", text)
+            return until + "\n" if until else ""
+
+        def lua(text, wait=5.0, until=None):
+            sent.append(("lua", text))
+            fail("lua", text)
+            return ""
+
+        def sc_value(expression, **_):
+            sent.append(("sc_value", expression))
+            fail("sc_value", expression)
+            return "0.001"
+        device = Untouchable("device", sc=sc, lua=lua, sc_value=sc_value, ssh=lambda command, **_: "",
+                             lua_value=lambda expression, **_: "16")
+        return device, sent
+
+    def test_save_latency_removes_the_save_bench_when_a_trial_raises(self):
+        import section3
+
+        def lost_wait(kind, text):
+            if kind == "sc_value" and "writeChunkWait" in text:
+                raise norns.RigError("sclang REPL did not answer")
+
+        def lost_load(kind, text):
+            if kind == "lua" and "dofile" in text:
+                raise norns.RigError("matron REPL did not answer")
+        for fail in (lost_wait, lost_load):
+            with self.subTest(fail=fail.__name__), tempfile.TemporaryDirectory() as out:
+                device, sent = self.device(fail)
+                rig = Untouchable("rig", device=device, folder=lambda name: out,
+                                  report=lambda text, kind: {}, log=lambda *a: None)
+                with patch.object(section3, "wait_loaded", lambda rig, slot, limit=120: (1.0, "loaded")), \
+                        patch.object(section3.time, "sleep", lambda seconds: None):
+                    with self.assertRaisesRegex(norns.RigError, "did not answer"):
+                        section3.save_latency(rig, "1", "1")
+                self.assertIn(("sc", section3.ECHO_OFF), sent)
+                self.assertIn(("lua", "save_trial = nil"), sent)
+                self.assertGreater(sent.index(("sc", section3.ECHO_OFF)), sent.index(("sc", section3.ECHO_ON)))
+
+    def test_first_run_removes_its_voice_watch_when_the_load_raises(self):
+        import section17
+        with tempfile.TemporaryDirectory() as out:
+            device, sent = self.device(lambda kind, text: None)
+
+            def load_script(**_):
+                raise norns.RigError("no engine")
+            rig = Untouchable("rig", device=device, out=out, log=lambda *a: None, listen=lambda section: [],
+                              device_sh=lambda *a, **k: (0, "kept dust/data/strata-kept-2026-12-07"),
+                              write_evidence=lambda *a: None, verdict=lambda *a, **k: None,
+                              set_aside_window=lambda kept: None, save_json=lambda *a, **k: None,
+                              record_start=lambda *a, **k: {}, load_script=load_script)
+            with patch.object(section17, "drops", lambda rig: {}), \
+                    patch.object(section17, "data_sums", lambda rig, folder=None: {}), \
+                    patch.object(section17, "mark_offset", lambda rig, handle: 0.0), \
+                    patch.object(section17.time, "sleep", lambda seconds: None):
+                with self.assertRaisesRegex(norns.RigError, "no engine"):
+                    section17.first_run(rig, "10")
+            self.assertIn(("sc", section17.VOICE_WATCH_ON), sent)
+            self.assertIn(("sc", section17.VOICE_WATCH_OFF), sent)
+
+    def test_a_run_s_start_removes_a_killed_run_s_save_bench_and_voice_watch(self):
+        import rig as rig_module
+        for part in ("OSCdef.all[\\strataSaveBench]", "OSCdef.all[\\rigVoiceOn]", "writeChunkWait = 0.001"):
+            self.assertIn(part, rig_module.SC_LEFTOVERS_OFF)
+
+
 if __name__ == "__main__":
     unittest.main()

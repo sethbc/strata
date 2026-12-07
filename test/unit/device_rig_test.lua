@@ -79,6 +79,52 @@ test("device rig: the reverb cost case uses real params and matrix destinations"
   assert_equal(rig.state().matrix[16].source, "env2")
 end)
 
+-- #1793: norns' xrun counter outlives a script load, which runs the
+-- script's cleanup and then cancels every clock, the window's with it
+test("device rig: the reverb CPU window puts norns' xrun counter back from the script's cleanup", function()
+  local context = load_strata()
+  finish_startup(context)
+  load_driver()
+  local saved_norns, saved_open, strata_cleanup = rawget(_G, "_norns"), io.open, cleanup
+  local function counter() return 0 end
+  local cleaned = 0
+  local function script_cleanup() cleaned = cleaned + 1 end
+  _G._norns = {audio_get_xrun_count = counter, audio_get_cpu_load = function() return 10 end}
+  cleanup = script_cleanup
+  local files = {["/proc/uptime"] = "100.0 50.0", ["/proc/4242/stat"] = "4242 (scsynth) S " .. string.rep("1 ", 50)}
+  io.open = function(path, mode)
+    local text = files[path]
+    if text then return {read = function() return text end, close = function() end} end
+    return saved_open(path, mode)
+  end
+  local ok, err = pcall(function()
+    local running = {}
+    for id in pairs(clock.threads) do running[id] = true end
+    local window = assert(loadfile(repo .. "/test/device/reverb-cpu.lua"))()
+    window(4242, 100, 5, true, "rig-cpu ")
+    assert_true(_norns.audio_get_xrun_count ~= counter, "the window reads the counter's other readers")
+    cleanup()  -- Script.clear's call at a script load, which then cancels every clock
+    for id in pairs(clock.threads) do
+      if not running[id] then clock.cancel(id) end
+    end
+    assert_true(_norns.audio_get_xrun_count == counter, "the counter put back")
+    assert_equal(cleaned, 1)
+    assert_true(cleanup == script_cleanup, "the script's own cleanup back in place")
+    -- a window that runs to its end unhooks the cleanup as it puts the counter back
+    window = assert(loadfile(repo .. "/test/device/reverb-cpu.lua"))()
+    rig.reverb_cpu_window = nil
+    window(4242, 100, 3, true, "rig-cpu ")
+    assert_true(cleanup ~= script_cleanup, "the window's hook in place while it runs")
+    clock.run_for(10)
+    assert_true(rig.reverb_cpu_window == nil, "the window ended")
+    assert_true(_norns.audio_get_xrun_count == counter, "the counter put back at the end")
+    assert_true(cleanup == script_cleanup, "the hook gone at the end")
+    assert_equal(cleaned, 1)
+  end)
+  io.open, _G._norns, cleanup = saved_open, saved_norns, strata_cleanup
+  assert(ok, err)
+end)
+
 test("device rig: temporary reverb PSET retains live values, routing, and the current voice identity", function()
   local context=load_strata()
   finish_startup(context)

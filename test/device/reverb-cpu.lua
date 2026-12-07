@@ -25,16 +25,31 @@ return function(pid, ticks_per_second, seconds, readings, marker)
     return s
   end
   rig.reverb_cpu_window=marker
+  local out={sampling="matron-clock",samples={},ticks_per_second=ticks_per_second}
+  local counter=_norns.audio_get_xrun_count
+  out.competing_reads=0; out.competing_xruns=0
+  local function read_elsewhere(...)
+    local count=counter(...)
+    out.competing_reads=out.competing_reads+1
+    out.competing_xruns=out.competing_xruns+count
+    return count
+  end
+  -- norns' counter outlives a script load, which cancels this clock: the
+  -- script's cleanup puts it back too (#1793)
+  local function put_back()
+    if _norns.audio_get_xrun_count~=read_elsewhere then return false end
+    _norns.audio_get_xrun_count=counter
+    return true
+  end
+  local script_cleanup=cleanup
+  local cleanup_hook
+  cleanup_hook=function(...)
+    put_back()
+    if cleanup==cleanup_hook then cleanup=script_cleanup end
+    if script_cleanup then return script_cleanup(...) end
+  end
+  cleanup=cleanup_hook
   clock.run(function()
-    local out={sampling="matron-clock",samples={},ticks_per_second=ticks_per_second}
-    local counter=_norns.audio_get_xrun_count
-    out.competing_reads=0; out.competing_xruns=0
-    local function read_elsewhere(...)
-      local count=counter(...)
-      out.competing_reads=out.competing_reads+1
-      out.competing_xruns=out.competing_xruns+count
-      return count
-    end
     local ok,err=pcall(function()
       out.baseline=sample()
       out.start_before=uptime()
@@ -56,17 +71,14 @@ return function(pid, ticks_per_second, seconds, readings, marker)
     if out.before_xruns~=nil then
       local stamp,ending=pcall(uptime)
       if stamp then out.ending=ending end
-      if _norns.audio_get_xrun_count==read_elsewhere then
-        _norns.audio_get_xrun_count=counter
-      else
-        out.counter_changed=true
-      end
+      if not put_back() then out.counter_changed=true end
       local read_ok,count=pcall(counter)
       if read_ok then out.window_xruns=count end
       local timed,ended=pcall(uptime)
       if timed then out.ended=ended end
     end
     if not ok then out.error=tostring(err) end
+    if cleanup==cleanup_hook then cleanup=script_cleanup end
     rig.reverb_cpu_window=nil
     print(marker..rig.encode_json(out))
   end)
