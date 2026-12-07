@@ -76,6 +76,22 @@ test("the gate wraps each command once at the start and puts norns' funcs back a
   for name in pairs(commands) do assert_true(not gate.wraps(name), name .. "'s func is norns' again") end
 end)
 
+-- #1870: cleanup puts norns' func back only where the entry still holds
+-- Strata's wrapper (Must not break): a func replaced after the install is
+-- someone else's and stays
+test("cleanup leaves an entry whose func was replaced after the install (#1870)", function()
+  local _, _, gate = gate_state()
+  local commands = rawget(engine, "commands")
+  local wrapper = commands.setMasterDrift.func
+  local replaced = function(...) return wrapper(...) end
+  commands.setMasterDrift.func = replaced
+  assert_true(not gate.wraps("setMasterDrift"), "no longer the gate's")
+  assert_true(gate.wraps("voiceOff"), "another entry still is")
+  gate.uninstall()
+  assert_true(commands.setMasterDrift.func == replaced, "the replacement stays")
+  assert_true(not gate.wraps("voiceOff"), "the wrapped entry is norns' again")
+end)
+
 test("without norns' engine.commands the commands go out unpaced, with one console line (#1391)", function()
   local context, S, gate = gate_state()
   gate.uninstall()
@@ -479,6 +495,34 @@ test("a check goes check_seconds after a counted command, with Lua's counts and 
   answer(context, checks[1][1], 0, 0)
   context.clock.run_for(3 * S.constants.ENGINE_GATE.check_seconds)
   assert_equal(#named(context, "checkCommands"), 1, "no check without a command since")
+end)
+
+-- #1870: a check is held while commands wait (Must not break: "A check goes
+-- only while nothing waits"), so every command counted before it is on the
+-- wire ahead of it; it goes once the queue empties, and only then starts
+-- its reply timer
+test("a due check waits while commands wait, and goes once the queue empties (#1870)", function()
+  local context, S, gate = gate_state()
+  local GATE = S.constants.ENGINE_GATE
+  settle_checks(context, S)
+  mid_window(context, S)
+  gate.settings.refill_per_window = 0  -- the queue holds until the refill comes back
+  context.clear_engine_calls()
+  for _ = 1, GATE.commands_per_window + 10 do engine.setMasterDrift(0.01) end
+  assert_equal(gate.waiting(), 10, "ten wait")
+  context.clock.run_for(GATE.check_seconds + (GATE.check_retries + 2) * GATE.reply_seconds)
+  assert_equal(gate.waiting(), 10, "still waiting")
+  assert_true(gate.state().outstanding == nil and gate.state().due ~= nil, "the check is due, not sent")
+  gate.settings.refill_per_window = GATE.refill_per_window
+  context.clock.run_for(2 * GATE.window_seconds)
+  assert_equal(gate.waiting(), 0, "the queue empties")
+  local checks, last_drift = {}, 0
+  for index, call in ipairs(context.engine_calls) do
+    if call.name == "checkCommands" then checks[#checks + 1] = index end
+    if call.name == "setMasterDrift" then last_drift = index end
+  end
+  assert_equal(#checks, 1, "one check, never retried while it waited")
+  assert_true(checks[1] > last_drift, "behind every command counted before it")
 end)
 
 test("a voice whose count differs is sent a start's whole set again, once, with one console line (#1391)", function()
@@ -1202,6 +1246,27 @@ test("the window's size and the checks are settable at run time (#1391)", functi
   engine.setMasterDrift(0.01)
   context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
   assert_true(#named(context, "checkCommands") >= 1, "checks again once on")
+end)
+
+-- #1870 (On a device): with checks off, a check waiting for its answer is
+-- dropped at the check clock's next wake, so checks resume once the rig
+-- turns them on again, whether or not the old answer ever arrives
+test("a check outstanding when checks go off is dropped, and checks resume when they come back on (#1870)", function()
+  local context, S, gate = gate_state()
+  local GATE = S.constants.ENGINE_GATE
+  settle_checks(context, S)
+  context.clear_engine_calls()
+  engine.setMasterDrift(0.01)
+  context.clock.run_for(GATE.check_seconds + 0.05)
+  assert_equal(#named(context, "checkCommands"), 1, "a check sent, never answered")
+  assert_true(gate.state().outstanding ~= nil, "outstanding")
+  gate.settings.checks = false
+  context.clock.run_for(GATE.reply_seconds + 0.05)
+  assert_true(gate.state().outstanding == nil, "dropped at the clock's next wake")
+  gate.settings.checks = true
+  engine.setMasterDrift(0.01)
+  context.clock.run_for(GATE.check_seconds + 0.05)
+  assert_equal(#named(context, "checkCommands"), 2, "a new check")
 end)
 
 -- minor 17: the stub engine's checkCommands (test/norns_stubs.lua) runs the
