@@ -68,9 +68,10 @@ return function(S)
     takes[slot] = nil
     -- Only settlement can keep the take for a delayed start. Explicit
     -- load/clear supersession forgets both the active and retired take.
+    -- (A settle is a replace take's: a slot finishes only those, the
+    -- "buffer slots" invariant, #903, #1886)
     local needs_duration = take and (take.awaiting_length or S.buffers[slot].seconds == 0)
-    settled_takes[slot] = (keep_settled and take and take.kind == "take" and (not take.ended or needs_duration))
-      and take or nil
+    settled_takes[slot] = (keep_settled and take and (not take.ended or needs_duration)) and take or nil
   end
 
   -- Run the slot's clock in `role`: the one it held ends first; `seconds`
@@ -301,7 +302,8 @@ return function(S)
   start_playable_fallback = function(slot, take)
     if M.clock_role(slot) == "fallback" then return end
     M.run_slot_clock(slot, "fallback", BUFFER_SETTLE.fallback_seconds, function()
-      if takes[slot] ~= take or not S.buffers[slot].recording then return end
+      -- (a take is the slot's exactly while the slot records it, #903)
+      if takes[slot] ~= take then return end
       if take.phase == "armed" then
         take.stop_estimated = true
         if take.previous and take.previous.take_number then
@@ -361,10 +363,12 @@ return function(S)
   local function recover_retained_take(slot, number, state_code)
     local take = settled_takes[slot]
     local buffer = S.buffers[slot]
-    -- (a take settled as lost left no take_number: only a load, a clear
-    -- or a new recording, each of which forgets it, ends its following)
-    if not take or take.ended or take.number ~= number or number ~= buffer.records_sent or buffer.recording
-      or (buffer.take_number ~= number and not take.lost and not take.stop_estimated) then return nil end
+    -- Only a load, a clear or a new recording, each of which forgets the
+    -- take, ends its following (#1886): a take is kept only after the slot
+    -- stopped recording it, and record_buffer forgets it before the next;
+    -- a settle keeps an unended take with the slot's take_number, which
+    -- only a load, a clear or a new recording changes again
+    if not take or take.ended or take.number ~= number or number ~= buffer.records_sent then return nil end
     -- A normal fallback/length already adopted the audio and its settings.
     -- A dub estimated empty still needs its kept receipt to claim the slot
     -- while its final length is in flight. Loaded audio keeps its settings.
