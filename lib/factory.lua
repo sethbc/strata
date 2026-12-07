@@ -451,7 +451,9 @@ return function(S)
     S.lib.ui_flash.start("hints", text, FACTORY.stop_seconds)
   end
 
-  local function run_load(set, files, lines)
+  -- progress.applying: set once step 4 begins, so a raise the clock catches
+  -- flashes partial from there on and refused before (#1900)
+  local function run_load(set, files, lines, progress)
     clock.sleep(0)  -- the start goes on first; a first run's marker is written before any file
     local installed, missing = install(set, files)
     if not installed then
@@ -476,10 +478,12 @@ return function(S)
     -- set's scenes taken or not, a step that raises), the scenes in memory
     -- are written back before the step ends. A step that raises leaves
     -- what it applied (rolling params or side files back would run the
-    -- same actions and hooks again): the params ahead of it in menu order,
-    -- the slots set before it and, once step 5 has run, the set's scenes
-    -- live with the player's in the backup; its flash says so
+    -- same actions and hooks again): the params up to the failing one in
+    -- menu order (its value set before its action ran), the slots among
+    -- them and, once step 5 has run, the set's scenes live with the
+    -- player's in this load's backup; the clock's flash says so
     local recalled
+    progress.applying = true
     local ran, failure = pcall(function()
       -- step 4 begins: a running scene fade ends where it is, so none of
       -- its later steps or its landing sets params over the set's (#859)
@@ -495,10 +499,7 @@ return function(S)
       recalled = recall_first_scene(scenes_before)
     end)
     S.lib.scenes.autosave()
-    if not ran then
-      stopped(FACTORY.texts.partial)
-      error(failure, 0)
-    end
+    if not ran then error(failure, 0) end
     finish(set)
     return true, recalled
   end
@@ -533,8 +534,12 @@ return function(S)
     end
     local lines = M.parse_params(text)
     S.factory_clock = clock.run(function()
-      local ran, outcome, recalled = pcall(run_load, set, files, lines)
+      local progress = {applying = false}
+      local ran, outcome, recalled = pcall(run_load, set, files, lines, progress)
       S.factory_clock = nil
+      -- every raise of the load, a step's or another's, ends here and is
+      -- told on the hint row (#1900)
+      if not ran then stopped(progress.applying and FACTORY.texts.partial or FACTORY.texts.refused) end
       if on_end then on_end(ran and outcome == true, ran and recalled == true) end
       if not ran then error(outcome, 0) end
     end)
