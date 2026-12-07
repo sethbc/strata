@@ -7,3 +7,4 @@
 - The voices notes say that a voice whose start failed or whose restart was refused is reported by the engine gate's next check and repaired by Lua, not left until the player's next start (#1818).
 - The engine's list of the controls it owns explains `initialDry` and the five Stretch table controls, and the voices notes name every control that list holds (#1821).
 - The types notes describe the saw check's stereo detune direction check (#1814).
+- The notes area's notes describe which note commands bind or detach a buffer note's sliced Stretch table, and when (#1822).
