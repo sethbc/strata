@@ -12,7 +12,7 @@ Workflows for evolving textures, cross-modulation, performance, the grid's seque
 
 ## Exploring Cross-Modulation
 
-- On VOICE, press K3 until the voice's crossmod section shows (or move there with E2) (or open the PARAMETERS menu and find the voice's cross-modulation section)
+- On VOICE, press K3 until the voice's crossmod section shows, move there with E2, or open the PARAMETERS menu and find the voice's cross-modulation section
 - Each voice has 3 modulation slots that can be independently configured:
   - **Slot 1**: Set "mod source 1" to another active voice (e.g., voice 2)
   - Adjust "amp mod 1" (0.5 to 1.5 is a good starting range for amplitude modulation)
