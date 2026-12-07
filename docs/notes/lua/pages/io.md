@@ -91,7 +91,7 @@ Drawing (`IO_PAGE`): six rows at y 18-53, 7 px apart (as SETUP), values right-al
 - **K3** runs an `action` or opens a `detail`.
 - **ALT+E2** selects the voice (the `voice` section shows the selected voice's routes), the cursor kept at its place. ALT+K2 and ALT+K3 do nothing here.
 
-Hints: `E2:row E3:value K2:section` on a param or rig row, `E2:row K2:section K3:<hint>` on an action, `E2:row K2:section K3:open` on a detail, `E2:row E3:back` while the cursor's row is out of view, `E1:page` with no section; with ALT held `E2:voice`, plus `E3:fine` on a rig row or a control param. The detail list's: `E2:field E3:value K2:close`; with ALT held `E2:field`, plus `E3:fine` only when the field under its cursor turns finely, a rig row or a control param (`turns_finely`, which `io_hints` uses too; #1940): a number or option field steps whole under ALT+E3.
+Hints: `E2:row E3:value K2:section` on a param or rig row, `E2:row K2:section K3:<hint>` on an action, `E2:row K2:section K3:open` on a detail, `E2:row E3:back` while the cursor's row is out of view, `E1:page` with no section; with ALT held `E2:voice`, plus `E3:fine` on a rig row or a control param (tests: `with ALT the page's hint offers E3:fine on a rig row and a control param only (#1941)` and, for ALT+E3's fine step, `ALT+E3 steps the osc port row by 1 where E3 steps it by 10 (#1941)`). The detail list's: `E2:field E3:value K2:close`; with ALT held `E2:field`, plus `E3:fine` only when the field under its cursor turns finely, a rig row or a control param (`turns_finely`, which `io_hints` uses too; #1940): a number or option field steps whole under ALT+E3.
 
 ## Layout states
 
