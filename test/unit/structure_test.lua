@@ -1759,7 +1759,8 @@ end
 local function line_at(text, offset) return select(2, text:sub(1, offset - 1):gsub("\n", "")) + 1 end
 
 -- #1862: a rule about what a named engine method does reads the methods
--- it calls too, one level down, so the call cannot move into a helper.
+-- it calls too, one level down only, so the call cannot move into a
+-- helper; a helper of a helper is not read (docs/checks.md, The Lua tests).
 -- The engine's methods (the class's and its extensions'), { name = body },
 -- comments stripped
 local function engine_method_bodies(files)
@@ -1775,11 +1776,12 @@ local function engine_method_bodies(files)
 end
 
 -- The engine methods a body calls now: this.<m> (any space after the dot),
--- m(this, ...), this.areaCall(\m ...) and perform's \m. A function the
--- body hands on to run later (OSCFunc, OSCdef, Routine, a fork, sched,
--- defer, onFree, addDependant, unixCmd's action) is left out: what it
--- calls is not the body's doing. { name } in the body's order
-local SC_DEFERRED_FORMS = { "OSCFunc", "OSCdef", "Routine", "sched", "defer", "onFree", "addDependant", "unixCmd", "fork" }
+-- m(this, ...), this.areaCall(\m ...) and perform's \m, a fork's and a
+-- Routine's included (the body's own work, run on from it: writeSlot's
+-- save is its fork). A function kept for a later event (OSCFunc, OSCdef,
+-- sched, defer, onFree, addDependant, unixCmd's action) is left out: what
+-- it calls is not the body's doing. { name } in the body's order
+local SC_DEFERRED_FORMS = { "OSCFunc", "OSCdef", "sched", "defer", "onFree", "addDependant", "unixCmd" }
 local function engine_methods_called(body, methods)
   local code = sc_strings_blanked(body)
   local function blank(text) return (text:gsub("[^\n]", " ")) end
@@ -3169,13 +3171,20 @@ test("ordinary loads, saves and onset passes claim memory scratch without a shel
   end
   for _, name in ipairs(names) do assert_true(bodies[name] ~= nil, "the engine defines " .. name) end
   assert_equal(table.concat(claim_shells(engine_files()), "; "), "", "the claimers start no shell")
-  -- #1862: nor does a method one of them calls (a one-line helper); one
-  -- called later, from a function it hands on, is not the claim's
+  -- #1862: nor does a method one of them calls (a one-line helper), in
+  -- its own body or in a fork or Routine it runs (the save's work is
+  -- writeSlot's fork); one a kept responder calls later is not the claim's
   local planted = claim_shells({ { path = "probe.sc", text = "+ Engine_Strata {\n"
-    .. "    writeSlot { this.probeShell; Routine({ this.laterShell }).play }\n    probeShell { \"true\".unixCmd }\n"
+    .. "    writeSlot { this.probeShell; fork({ this.probeForkShell }); Routine({ this.probeRoutineShell }).play;\n"
+    .. "        OSCFunc({ this.laterShell }, '/x').oneShot }\n    probeShell { \"true\".unixCmd }\n"
+    .. "    probeForkShell { \"true\".systemCmd }\n    probeRoutineShell { \"true\".systemCmd }\n"
     .. "    laterShell { \"true\".systemCmd }\n    analyzeSlot { ^this.areaCall(\\probePipe) }\n    probePipe { ^Pipe(\"x\", \"r\") }\n}\n" } })
-  assert_equal(table.concat(planted, "; "), "writeSlot -> probeShell: unixCmd; analyzeSlot -> probePipe: Pipe",
-    "a helper a claimer calls, or calls through areaCall, is read; one a kept function calls is not")
+  assert_equal(table.concat(planted, "; "), "writeSlot -> probeShell: unixCmd; writeSlot -> probeForkShell: systemCmd; "
+    .. "writeSlot -> probeRoutineShell: systemCmd; analyzeSlot -> probePipe: Pipe",
+    "a helper a claimer calls, in its body, a fork or a Routine, or through areaCall, is read; one a kept responder calls is not")
+  local checks = assert(io.open(repo_root .. "/docs/checks.md", "r")); local checks_text = checks:read("*a"); checks:close()
+  assert_true(checks_text:find("read one level of called methods", 1, true) ~= nil,
+    "docs/checks.md tells the rules' reach: one level of called methods (#1862)")
   assert_true((bodies.openLoadSnapshot or ""):find("this%.memoryScratchClaim%(") ~= nil,
     "openLoadSnapshot asks the memory folder for room first")
   assert_true((bodies.writeSlot or ""):find("this%.memoryScratchClaim%(") ~= nil,
