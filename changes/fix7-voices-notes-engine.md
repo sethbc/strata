@@ -4,3 +4,4 @@
 - The engine check's Karplus DC check now measures the engine's own Karplus voice at the heavy damping it names: it sends damping 0.9 and excite 0.1 Hz after the voice's start, as Lua does, and reads them back from the running synth first (#1817).
 - The Karplus voice's fourfold pluck gain is a named constant, `karplusPanGain`, and the voices notes name it with the FM voice's `fmPanGain` as the only constant gains on a voice's stereo panner (#1811).
 - The voices notes list the Formant voice among the voices whose synthesis passes through the subsonic blocker (#1812).
+- The voices notes say that a voice whose start failed or whose restart was refused is reported by the engine gate's next check and repaired by Lua, not left until the player's next start (#1818).
