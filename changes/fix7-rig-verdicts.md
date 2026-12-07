@@ -3,3 +3,4 @@
 - Device rig: 6.1's soak reads NOT YET, never "0 xruns of Strata's own", when the xrun counter was never read, and the live soak and its rejudge give the same verdict on the same files (#1799).
 - Device rig: `rig.sh rejudge` and the offline judge steps leave a verdict typed by hand (`--override`) as it is instead of replacing it with the rule's (#1800).
 - Device rig: 17.1 fails when a voice of tide's first scene starts more than 5 s after the first or not at all, and reads NOT YET when the voice order was not read (#1801).
+- Device rig: 12.2 is judged from the newest Pi 4 build's captures alone, and a capture that saw the engine break reads FAILED and keeps it across `rig.sh rejudge 12.2` (#1806).
