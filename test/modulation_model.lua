@@ -547,7 +547,10 @@ end
 -- deadline independently (#1899): the longest run the settings seen since
 -- the hit allow (each time's longest, at the hit and at every compare
 -- since, as each segment latches one of them; a fade between two compares
--- moves a time between the two values seen), and a control block a
+-- moves a time between the two values seen; the times are read only
+-- there, so this assumes no time rises and falls again between two
+-- compares, as no walk op does: one edit an op, a recall sets each once,
+-- a fade moves each one way), and a control block a
 -- segment, after which every segment must have ended (the walk's voices
 -- have no gate hold). A model held above zero past it fails, as it does
 -- after a sampled end.
