@@ -245,6 +245,47 @@ test("the detail list offers E3:fine with ALT only on a field that turns finely 
   assert_equal(hint_text(context), "E2:field E3:value K2:close", "without ALT: the list's hint")
 end)
 
+test("with ALT the page's hint offers E3:fine on a rig row and a control param only (#1941)", function()
+  local context, S = loaded()
+  S.register_io_section({ name = "voice", title = "voice", rows = function()
+    return {
+      { label = "osc port", kind = "rig", key = "osc_port" },
+      { label = "rate", kind = "param", param_id = "mutation_rate", format = "%.1f s" },
+      { label = "note off", kind = "param", param_id = "midi_note_off" },
+      { label = "rescan", kind = "action", hint = "scan", run = function() end },
+    }
+  end })
+  show_page("IO")
+  local function alt_hint()
+    key(1, 1); redraw()
+    local text = hint_text(context)
+    key(1, 0)
+    return text
+  end
+  assert_equal(alt_hint(), "E2:voice E3:fine", "a rig row")
+  enc(2, 1)
+  assert_equal(alt_hint(), "E2:voice E3:fine", "a control param row")
+  enc(2, 1)
+  assert_equal(alt_hint(), "E2:voice", "an option param row steps whole")
+  enc(2, 1)
+  assert_equal(alt_hint(), "E2:voice", "an action row")
+end)
+
+test("ALT+E3 steps the osc port row by 1 where E3 steps it by 10 (#1941)", function()
+  local _, S = loaded()
+  S.register_io_section({ name = "voice", title = "voice", rows = function()
+    return { { label = "osc port", kind = "rig", key = "osc_port" } }
+  end })
+  show_page("IO")
+  local rig = S.lib.io_rig
+  local start = rig.get("osc_port")
+  enc(3, 1)
+  assert_equal(rig.get("osc_port"), start + rig.RIG.specs.osc_port.step, "E3: a whole step of 10")
+  key(1, 1); enc(3, 1); key(1, 0)
+  assert_equal(rig.get("osc_port"), start + rig.RIG.specs.osc_port.step + rig.RIG.specs.osc_port.fine_step,
+    "ALT+E3: the fine step of 1")
+end)
+
 test("ALT+E2 selects the voice", function()
   local _, S = loaded()
   plain_section(S, "voice", 2)
