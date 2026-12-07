@@ -716,9 +716,9 @@ return function(S)
     if state_code == STATE_ARMED then
       if take.phase ~= "recording" then take.phase = "armed" end
     elseif state_code == STATE_RECORDING then
-      -- (no input yet reaches this without the forgetting below, #1885: an
-      -- arm's loads are restored only after this take's cancel, and a take
-      -- revived since went through recording_started, which forgot them)
+      -- The crossing forgets the arm's loads (#1885): a refusal of a file
+      -- sent before the arm, arriving after this report, would otherwise
+      -- take buffer_load_failed's arm branch and rewrite take.previous
       buffer.arm_loads = nil
       take.crossing_heard = true
       if take.recovered_armed then adopt_recording_audio(slot, take) end
