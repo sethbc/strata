@@ -285,7 +285,7 @@ test("read bounds the bytes requested when a file grows after its size check (#1
   assert_true(requested <= #initial + 1, "read at most the measured length and one extra byte")
 end)
 
-test("scenes.data and buffers.data that hold code run none of it at start and are kept as .bak (#464)", function()
+test("scenes.data and buffers.data that hold code run none of it at start and are kept as .kept (scenes) and .bak (buffers) (#464)", function()
   local dir = data_root .. "data_files_code/strata/"
   os.execute("mkdir -p '" .. dir .. "'")
   local scenes_marker, buffers_marker = dir .. "scenes_ran", dir .. "buffers_ran"
@@ -468,7 +468,7 @@ end)
 -- whose loss costs least: the oldest copy of another kept file or of the
 -- file set aside, else the oldest (.bak, the names filling in order). The
 -- later names move down one, so .bak stays the oldest, and the file lands
--- as .bak.9, through the temporary <file><suffix>.part
+-- as .bak.9 by one rename of the file itself (no .part: the engine sweeps *.part at a start)
 local function backup_of(path, number) return path .. ".bak" .. (number > 1 and ("." .. number) or "") end
 local function fill_nine(path, texts)
   for number = 1, 9 do write_text(backup_of(path, number), texts[number] or ("backup " .. number)) end
