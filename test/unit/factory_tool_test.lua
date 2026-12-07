@@ -1788,6 +1788,25 @@ test("r.set refuses a value just past a control's range and takes the value at i
   end)
 end)
 
+test("r.set refuses a value past a control's range by less than its step, and takes an in-range value it rounds (#1904)", function()
+  with_session({tier = "high"}, function(s)
+    local r = tool("recipe").helpers(s)
+    local amp = params:lookup_param("v1_amp").controlspec
+    local top, bottom = math.max(amp.minval, amp.maxval), math.min(amp.minval, amp.maxval)
+    for _, value in ipairs({top + amp.step / 2, bottom - amp.step / 2}) do
+      local ok, message = pcall(r.set, "v1_amp", value)
+      assert_true(not ok and tostring(message):find("r.set", 1, true) ~= nil,
+        "v1_amp " .. value .. ", half a step outside, raises naming r.set: " .. tostring(message))
+    end
+    local density = params:lookup_param("v1_grain_density").controlspec
+    for _, value in ipairs({density.minval - density.step, density.maxval + density.step}) do
+      assert_true(not pcall(r.set, "v1_grain_density", value), "v1_grain_density " .. value .. ", a whole step outside, raises")
+    end
+    r.set("v1_amp", 0.123456)  -- inside the range: the control rounds it to its step
+    assert_near(params:get("v1_amp"), 0.12, 1e-9, "an in-range value is taken, rounded to the step")
+  end)
+end)
+
 test("a helper given a value the script does not take raises, naming itself", function()
   with_session({tier = "high"}, function(s)
     local r = tool("recipe").helpers(s)
