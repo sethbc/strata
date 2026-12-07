@@ -10,7 +10,7 @@
 -- it): one call a line, "time name signature args...", and
 -- <dir>/<burst>-lua.txt, what Lua holds at the burst's end: a line a voice,
 -- "voice <0-based> source <the last setGrainSource sent> running <0/1>".
--- Run from the repo root, after run.sh built the sets into <dir>/factory:
+-- Run from the repo root, after run.sh copied the sets into <dir>/factory:
 --   lua test/command_loss/capture.lua <dir>
 -- GATE_WINDOW=<n> sets the gate's commands_per_window (0: a window with
 -- room for any burst, Lua's stream before #1391); GATE_CHECKS=0 sends no check

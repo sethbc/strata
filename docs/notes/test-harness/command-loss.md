@@ -8,15 +8,19 @@
 
 ## What it does
 
-`test/command_loss/run.sh <folder> [path/to/norns]` (an absolute folder of its own: a new one, or an earlier run's, whose built sets it reuses):
+`test/command_loss/run.sh <folder> [path/to/norns]` (an absolute folder of its own: a new one, or an earlier run's):
 
 1. builds `rcvbuf.so` and an `sclang` wrapper that preloads it;
-2. writes noise WAVs for the factory sets tide and cuts (`send.py --audio`) and builds both sets into `<folder>/factory`;
+2. copies the shipped sets (#1903: the folders under `factory/` are their own source, no recipe builds them) whole into `<folder>/factory`, the script folder the session reads them from, and cuts' audio into `<folder>/audio`, where `send.py` and `live.lua` point each `loadBuffer`; copied over each run (no recursive delete), so an earlier run's folder plays the tree's sets;
 3. captures three bursts (`capture.lua`), each counted as the rig counts (from its start through 8 s after; a load: after `loading()` turns false): tide's load, cuts' load after it (three `loadBuffer` and two source switches among them), and the device rig's source switches (70 switches 150 ms apart, then all seven voices at once: 7 × 77 commands), with what Lua holds at each one's end (`<burst>-lua.txt`: each voice's last `setGrainSource` and whether it runs);
 4. for each burst, starts a fresh engine under the shim (`engine.scd`, through `test/run_engine_check.sh` with `STRATA_ENGINE_CHECK_SCRIPT`), sends the state before the burst paced, then the burst, waits 8 s and prints `== <burst>: sent, received, lost, drops` (drops: the kernel's counter for sclang's socket), each voice's state and `voices:`, the engine's per-voice source, running state and synths against Lua's (a running synth-source voice has a voice synth and a grain synth, any other source a grain synth only);
 5. the live runs (`live.lua`), each on a fresh engine: cuts' load after tide's, and the switches, with the gate's window off (`LIVE_GATE_WINDOW`, 0: each burst at once, as before #1391) and the checks on, so the socket loses and the gate's checks, answered by the engine, find the loss and repair it (#1868): `live.lua` counts the checks Lua sent and the answers to them it received, and waits until three answered checks in a row found nothing (the outstanding check's number, not negative, no bucket differing and no load missing), at most 20 s; since a check goes only after a counted command, it sends the drift's value again whenever no check is due or outstanding. Then `== live <burst> (gate off): sent, received, lost, drops, repairs, checks <n> sent, <n> answered, settled after 3 clean answers` (or `not settled: <k> clean answers in a row of 3 in 20 s`, which an engine whose answers never arrive gives with `0 answered`), the engine's voices and `voices:` as above.
 
 `GATE_WINDOW=0` captures Lua's stream as it was before #1391 (each burst at once); `GATE_WINDOW=<n>` another burst to try (the refill stays the constant's, #1391's device run); `LIVE_GATE_WINDOW=<n>` the live runs' burst; `STRATA_RCVBUF=<bytes>` another socket size (the size itself, as `ss` shows it), a smaller one standing in for a slower device.
+
+## Figures at norns' socket (x86-64, SuperCollider 3.14.1, 2026-12-07)
+
+The first run at the corrected size (#1866, #1903: the shipped sets, `STRATA_RCVBUF` unset), every engine's socket measured at 180224 bytes. The bursts are smaller than those below, since the shipped sets replaced the recipes' and #1527 leaves out confirmed controls: tide's load 159 commands, cuts' 374, the switches 2353, each replayed with the gate at 100 with nothing lost and the voices as Lua holds them. The live runs without the gate: cuts' load lost 162 of 759 at the socket (163 drops) and the checks made 6 repairs; the switches lost none of 1950; each settled after 3 clean answers (10 and 17 checks, every one answered) with the voices as Lua holds them.
 
 ## Figures (x86-64, 2026-12-02)
 
