@@ -30,7 +30,8 @@ return function(S)
   -- scan_mode's and follow's option indices
   M.MODE = {wrap = 1, bounce = 2, one_shot = 3}
   local MODE = M.MODE
-  local FOLLOWS = {off = 1, stretch = 2, repitch = 3}
+  M.FOLLOWS = {off = 1, stretch = 2, repitch = 3}
+  local FOLLOWS = M.FOLLOWS
 
   local function valid_voice(voice_idx)
     return type(voice_idx) == "number" and voice_idx >= 1 and voice_idx <= NUM_VOICES and voice_idx % 1 == 0
@@ -86,6 +87,12 @@ return function(S)
   function M.ratio(voice_idx)
     if not M.following(voice_idx) then return 1 end
     return clock_tempo() / file_tempo(voice_idx)
+  end
+
+  -- Whether a buffer voice's follow is stretch, with or without a tempo
+  -- to follow (sliced Stretch's state, #1901)
+  function M.follows_stretch(voice_idx)
+    return valid_voice(voice_idx) and voice_uses_buffer(voice_idx) and follow_of(voice_idx) == FOLLOWS.stretch
   end
 
   -- The scan the buffer reader will actually receive. A full voice sync

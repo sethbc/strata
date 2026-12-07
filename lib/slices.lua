@@ -121,8 +121,13 @@ return function(S)
   -- prepareStretch keeps (1-200 Hz, its clip: a reader outside never
   -- matches the request), and the scatter destinations that refuse a table,
   -- pitch, position and size (stretchScatterChanged's bitAnd(7))
+  -- The causes a refusal names (#1901), in prepare's order: no file or
+  -- clock tempo, a scan Stretch cannot take (not one shot, not forward),
+  -- a freeze, a scan hold or scrub, a grain control off its value, the
+  -- window, any modulation of an input, the density
   local STRETCH = {window_shapes = 8, window_skews = 15, hann_shape = 4,
-    density_min = 1, density_max = 200, scatter_destinations = 7}
+    density_min = 1, density_max = 200, scatter_destinations = 7,
+    causes = {"tempo", "scan", "frozen", "held", "grain", "window", "mod", "density"}}
   STRETCH.skew_middle = math.floor((STRETCH.window_skews - 1) / 2)
   M.STRETCH = STRETCH
   local prepared, last_slot, repair = {}, {}, {}
@@ -190,30 +195,36 @@ return function(S)
     return false
   end
 
+  -- Whether the voice is prepared, false with the cause of a refusal (a
+  -- STRETCH.causes word) for a sliced voice whose follow is stretch, false
+  -- alone for any other (#1901: VOICE's follow row shows the cause)
   local function prepare(voice, force)
-    local scan = S.lib.scan.stretch_scan(voice)
-    if not scan or S.lib.freeze.is_frozen(voice) or S.lib.positions.scan_held(voice)
-      or S.lib.positions.scrub_rate(voice) ~= 0 then return false end
+    if not S.lib.scan.follows_stretch(voice) then return false end
     -- With the option off only a step plays a slice, and every step whose
     -- slice reaches play_region is one has_step_slice finds (#1893)
     if S.voices[voice].values.slices == SLICES.off and not has_step_slice(voice) then return false end
     local slot = voice_buffer_slot(voice)
     if S.lib.buffers.status(slot) ~= "loaded" then return false end
     local record = settings(slot)
-    local frames = record and record.markers and slot_frames(slot, record)
+    local frames = record and record.markers and #record.markers > 0 and slot_frames(slot, record)
     if not frames then return false end
+    local scan = S.lib.scan.stretch_scan(voice)
+    if not scan then return false, S.lib.scan.following(voice) and "scan" or "tempo" end
+    if S.lib.freeze.is_frozen(voice) then return false, "frozen" end
+    if S.lib.positions.scan_held(voice) or S.lib.positions.scrub_rate(voice) ~= 0 then return false, "held" end
     local prefix = "v" .. voice .. "_"
     for key, expected in pairs(stretch_controls) do
-      if engine_param_value(prefix .. key) ~= expected then return false end
+      if engine_param_value(prefix .. key) ~= expected then return false, "grain" end
     end
     -- The engine rounds to its window bank (STRETCH). Its centered Hann
     -- includes the shipped shape 0.57 and the fixture's 0.50.
     local shape = math.floor(engine_param_value(prefix .. "grain_shape") * (STRETCH.window_shapes - 1) + 0.5)
     local skew = math.floor((engine_param_value(prefix .. "grain_skew") + 1) * STRETCH.skew_middle + 0.5)
-    if shape ~= STRETCH.hann_shape or skew ~= STRETCH.skew_middle or modulated(voice, prefix) then return false end
+    if shape ~= STRETCH.hann_shape or skew ~= STRETCH.skew_middle then return false, "window" end
+    if modulated(voice, prefix) then return false, "mod" end
     local size = engine_param_value(prefix .. "grain_size")
     local density = engine_param_value(prefix .. "grain_density") * engine_param_value("master_density")
-    if density < STRETCH.density_min or density > STRETCH.density_max then return false end
+    if density < STRETCH.density_min or density > STRETCH.density_max then return false, "density" end
     local old = prepared[voice]
     local same = not force and old and old.slot == slot and old.generation == generations[slot]
       and old.frames == frames and old.scan == scan and old.size == size and old.density == density
@@ -239,11 +250,30 @@ return function(S)
     return true
   end
 
+  -- Per voice: what stretch_state returns, kept where prepare_stretch
+  -- decides it; a change asks for a redraw (VOICE's follow row shows it)
+  local states, causes = {}, {}
+  local function keep_state(voice, state, cause)
+    if states[voice] == state and causes[voice] == cause then return end
+    states[voice], causes[voice] = state, cause
+    request_redraw()
+  end
+
+  -- "prepared", or "refused" and its cause (a STRETCH.causes word), for a
+  -- sliced voice whose follow is stretch, as the last prepare_stretch
+  -- found it; nil for any other voice
+  function M.stretch_state(voice)
+    if not valid_voice(voice) then return nil end
+    return states[voice], causes[voice]
+  end
+
   function M.prepare_stretch(voice)
     if not valid_voice(voice) then return end
     local force = repair[voice]
     repair[voice] = nil
-    if prepare(voice, force) then return end
+    local ok, cause = prepare(voice, force)
+    keep_state(voice, ok and "prepared" or (cause and "refused") or nil, cause)
+    if ok then return end
     if prepared[voice] or (force and last_slot[voice]) then
       engine.prepareStretch(voice - 1, last_slot[voice] - 1, 0, 0, 0, 0, "")
       prepared[voice] = nil
@@ -723,14 +753,50 @@ return function(S)
 
   local function param_id(voice) return "v" .. voice .. "_" .. SLICES.key end
 
+  -- #1901: the voice's sliced Stretch refused for its density, the
+  -- longest cause (STRETCH.causes), the cursor on its follow row: 2 s in
+  -- slot 1 with its peaks, four equal slices, the file at 120 BPM against
+  -- 90, every other condition met, after an LFO step
+  local function refused_stretch(context, voice)
+    local prefix, seconds = "v" .. voice .. "_", 2
+    load_buffer(1, "/tmp/stretch.wav")
+    context.polls.fire("bufferState", context.polls.buffer_state_value(1, S.buffers[1].loads_sent, seconds))
+    local folder = S.lib.scenes.scene_data_dir
+    util.make_dir(folder)
+    local file = io.open(folder .. "buf1.peaks", "w")
+    if file then
+      file:write(string.format("strata-peaks 1\nslot 1\nframes %d\nrate %d\ngeneration 1\npeaks %s\n",
+        seconds * SLICES.default_rate, SLICES.default_rate, string.rep("0.500 ", S.constants.WAVEFORM_POINTS)))
+      file:close()
+    end
+    context.clock.run_for(0.2)
+    params:set(prefix .. "source", S.constants.SOURCE_SYNTH + 1)
+    S.lib.samples.set(1, "mode", SLICES.equal)
+    S.lib.samples.set(1, "count", 4)
+    M.make(1)
+    params:set(param_id(voice), SLICES.one)
+    params:set("clock_tempo", 90)
+    S.lib.samples.set(1, "tempo", 120)
+    for key, value in pairs({scan_mode = S.lib.scan.MODE.one_shot, buf_scan = 1, grain_spread = 0,
+        grain_shape = 0.5, grain_size = 0.02, grain_density = 5, follow = S.lib.scan.FOLLOWS.stretch}) do
+      params:set(prefix .. key, value)
+    end
+    params:set("master_density", 0.1)
+    context.clock.advance_until(S.lfo_clock)
+    S.lib.pages_voice.place_cursor(S.lib.pages_voice.row_of(prefix .. "follow"))
+  end
+
   -- VOICE's layout tests and page renders: voices 1 and 7 on buffer 1, the
-  -- cursor on the row
+  -- cursor on the row, then the last voice's refused Stretch (above); one
+  -- setup selects the voice (ui_detent_test counts each file's sites)
   local layout_states = {}
-  for _, voice in ipairs({1, NUM_VOICES}) do
+  for _, spec in ipairs({{voice = 1}, {voice = NUM_VOICES}, {voice = NUM_VOICES, refused = true}}) do
+    local voice = spec.voice
     table.insert(layout_states, {
-      name = string.format("v%d buffer slices", voice),
-      setup = function()
+      name = string.format(spec.refused and "v%d sliced stretch refused" or "v%d buffer slices", voice),
+      setup = function(context)
         S.selected_voice = voice
+        if spec.refused then return refused_stretch(context, voice) end
         params:set("v" .. voice .. "_source", S.constants.SOURCE_SYNTH + 1)
         params:set(param_id(voice), SLICES.overlap)
         S.lib.pages_voice.place_cursor(S.lib.pages_voice.row_of(param_id(voice)))

@@ -423,6 +423,116 @@ test("a buffer voice shows scan mode and follow, and its scan as a speed", funct
   assert_equal(S.lib.pages_voice.row_of("v1_follow"), nil, "a synth voice has no follow row")
 end)
 
+-- #1901: voice 1 reads slot 1, 2 s of audio with its peaks read, cut into
+-- four equal slices played one at a time, its file at 120 BPM against the
+-- clock's 90, and set up as sliced Stretch prepares it (slices_test's
+-- stretch_ready); VOICE's cursor on its follow row, an LFO step later
+local function sliced_stretch_voice()
+  local context, S = started_voice_page()
+  load_buffer(1, context.audio_dir .. "loop.wav")
+  local function report(seconds)
+    context.polls.fire("bufferState", context.polls.buffer_state_value(1, S.buffers[1].loads_sent, seconds))
+  end
+  if S.buffers[1].awaiting_zero then report(0) end
+  report(2)
+  local folder = S.lib.scenes.scene_data_dir
+  util.make_dir(folder)
+  h.write_text(folder .. "buf1.peaks", "strata-peaks 1\nslot 1\nframes 96000\nrate 48000\ngeneration 1\npeaks "
+    .. string.rep("0.500 ", S.constants.WAVEFORM_POINTS) .. "\n")
+  context.clock.run_for(0.2)
+  params:set("v1_source", S.constants.SOURCE_SYNTH + 1)
+  assert_true(S.lib.samples.set(1, "mode", 2)); assert_true(S.lib.samples.set(1, "count", 4))
+  S.lib.slices.make(1)
+  params:set("v1_slices", 2)
+  S.locked[1] = true
+  params:set("clock_tempo", 90)
+  S.lib.samples.set(1, "tempo", 120)
+  params:set("v1_scan_mode", 3)
+  params:set("v1_buf_scan", 1)
+  params:set("v1_grain_spread", 0)
+  params:set("v1_grain_shape", 0.5)
+  params:set("v1_grain_size", 0.02)
+  params:set("v1_grain_density", 100)
+  params:set("v1_follow", 2)
+  context.clock.advance_until(S.lfo_clock)
+  put_cursor(S, "v1_follow")
+  return context, S
+end
+
+-- The follow row's value after change() and an LFO step, and whether
+-- either asked for a redraw
+local function follow_after_step(context, S, change)
+  local pages = S.constants.UI_PAGES
+  pages.screen_dirty = false
+  if change then change(S) end
+  context.clock.advance_until(S.lfo_clock)
+  local asked = pages.screen_dirty
+  context.screen.clear(); redraw()
+  local _, value = drawn_row(context, "follow")
+  return value and value.text, asked
+end
+
+test("VOICE's follow row marks a sliced Stretch voice that is not prepared, with its cause (#1901)", function()
+  local refusals = {
+    {"tempo", function(S) S.lib.samples.set(1, "tempo", nil) end},
+    {"scan", function() params:set("v1_scan_mode", 1) end},
+    {"frozen", function(S) S.lib.freeze.toggle(1) end},
+    {"held", function(S) S.lib.positions.hold_scan(1, true, "grid:1") end},
+    {"grain", function() params:set("v1_buf_pos", 0.25) end},
+    {"window", function() params:set("v1_grain_shape", 0) end},
+    {"mod", function() params:set("v1_mod_source_1", 3); params:set("v1_mod_freq_amt_1", 0.5) end},
+    {"density", function() params:set("v1_grain_density", 5); params:set("master_density", 0.1) end},
+  }
+  for _, refusal in ipairs(refusals) do
+    local context, S = sliced_stretch_voice()
+    local _, value = drawn_row(context, "follow")
+    assert_equal(value and value.text, "stretch", refusal[1] .. ": a prepared voice's row reads as before")
+    assert_equal(S.lib.slices.stretch_state(1), "prepared", refusal[1] .. ": prepared")
+    local text, asked = follow_after_step(context, S, refusal[2])
+    assert_equal(text, "stretch [" .. refusal[1] .. "]", refusal[1] .. ": the mark")
+    assert_true(asked, refusal[1] .. ": the refusal asks for a redraw")
+    local state, cause = S.lib.slices.stretch_state(1)
+    assert_equal(state, "refused", refusal[1])
+    assert_equal(cause, refusal[1], "the cause")
+    h.assert_screen_layout(context, "VOICE's follow row refused by " .. refusal[1])
+  end
+  -- the layout state of the longest cause draws it whole
+  local context, S = started_voice_page()
+  local name = string.format("v%d sliced stretch refused", S.constants.NUM_VOICES)
+  for _, state in ipairs(S.registry.pages[S.constants.UI_PAGES.index.VOICE].layout_states) do
+    if state.name == name then state.setup(context) end
+  end
+  redraw()
+  local longest = ""
+  for _, cause in ipairs(S.lib.slices.STRETCH.causes) do
+    if h.stubs.ink_width(cause) > h.stubs.ink_width(longest) then longest = cause end
+  end
+  assert_equal(select(2, S.lib.slices.stretch_state(S.constants.NUM_VOICES)), longest, name .. ": the widest cause")
+  assert_equal(select(2, drawn_row(context, "follow")).text, "stretch [" .. longest .. "]", name .. ": drawn whole")
+  h.assert_screen_layout(context, name)
+  -- a change of the state asks for a redraw where it is found, and only a
+  -- change: a second look at the same refusal asks for none
+  context, S = sliced_stretch_voice()
+  S.lib.positions.hold_scan(1, true, "grid:1")
+  local real, asked = request_redraw, 0
+  request_redraw = function() asked = asked + 1; real() end
+  S.lib.slices.prepare_stretch(1)
+  local first = asked
+  S.lib.slices.prepare_stretch(1)
+  request_redraw = real
+  assert_equal(first, 1, "the refusal found asks for a redraw")
+  assert_equal(asked, 1, "the same refusal again asks for none")
+  -- without slices, or with follow off, nothing is marked
+  context, S = sliced_stretch_voice()
+  params:set("v1_buf_pos", 0.25)
+  params:set("v1_slices", 1)
+  assert_equal(follow_after_step(context, S), "stretch", "no slices: no mark")
+  assert_equal(S.lib.slices.stretch_state(1), nil, "no slices: no state")
+  params:set("v1_follow", 1)
+  context.clock.advance_until(S.lfo_clock)
+  assert_equal(S.lib.slices.stretch_state(1), nil, "follow off: no state")
+end)
+
 test("ALT+K2 on a mapped binary VOICE row sends one CC with its default (#519)", function()
   local context = load_strata({ before_init = function() register_binary_row(local_value("S")) end })
   finish_startup(context)
