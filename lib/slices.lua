@@ -109,6 +109,11 @@ return function(S)
   local stretch_controls = {buf_pos = 0, grain_pitch = 1, grain_spread = 0,
     grain_mode = 1, grain_cloud = 1, grain_prob = 100,
     size_jitter = 0, pitch_jitter = 0, reverse = 0, intervals = 1, arp = 1, quantize = 0}
+  -- The engine's rules sliced Stretch copies (StrataStretchPlayback.sc):
+  -- scatter refuses a table only on pitch, position and size, setScatter's
+  -- destinations 0-2 (stretchScatterChanged's destinations.bitAnd(7))
+  local STRETCH = {scatter_destinations = 7}
+  M.STRETCH = STRETCH
   local prepared, last_slot, repair = {}, {}, {}
   local stretch_inputs, expected_values = {}, {}
   local fast_keys = {"grain_pitch", "buf_pos", "grain_size"}
@@ -142,7 +147,7 @@ return function(S)
         if id == "master_density" or stretch_inputs[id] == voice then return true end
       end
     end
-    return S.lib.scatter.affects(voice)
+    return S.lib.scatter.affects(voice, STRETCH.scatter_destinations)
   end
 
   local function has_step_slice(voice)

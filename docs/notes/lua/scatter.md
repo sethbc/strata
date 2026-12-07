@@ -12,7 +12,7 @@
 
 `lib/scatter.lua` (`S.lib.scatter`, 3.4, package 1e, design §6):
 - `add_params()`: the group `strata_scatter` ("scatter", `SCATTER.param_count` 8), in this order: `scatter` (binary toggle, 0), `scatter_depth` (control 0-100 %, step 1, a percent a detent, default 10, shown `10 %`), `scatter_rate` (control 0.01-1 Hz, exponential, default 0.1, shown `0.10 Hz`), `scatter_pitch` and `scatter_pos` (binary toggles, 1), `scatter_size`, `scatter_cutoff` and `scatter_amp` (binary toggles, 0). `lib/params_setup.lua`'s menu record `scatter` calls it, after the macros and morph.
-- `affects(voice_idx) -> boolean`: scatter moves the voice now (on, depth above 0, a destination enabled, the voice unlocked); false for a number that is no voice. MAIN's `~` reads it (package 2a).
+- `affects(voice_idx, destinations) -> boolean`: scatter moves the voice now (on, depth above 0, a destination enabled, the voice unlocked); false for a number that is no voice. MAIN's `~` reads it (package 2a). With `destinations` (a mask, bit d destination d, as `setScatter`'s), only an enabled destination in it counts: sliced Stretch asks about pitch, position and size alone (`S.lib.slices.STRETCH.scatter_destinations`, #1848).
 - `SCATTER`, the module's one table (the param count, the depth's and the rate's ranges and defaults, the destination toggles in bit order).
 - The engine senders of the eight params, the lock hook, the PSET hook `scatter` and the eight scene fields.
 
