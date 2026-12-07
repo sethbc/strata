@@ -32,8 +32,9 @@
     // (3.7, design §4.3: the note a slot's file plays at rate 1), kept in
     // areaState[\notes][\rootNotes], noteRateRootNote until Lua sends one. A
     // ring-stream note's kept rate is against the freeze reference instead,
-    // which only Lua holds, so a note that leaves the stream takes this from
-    // its kept note (ruling 46's note put to use). 3.9 (#1002): the note is
+    // which only Lua holds, so a held note restarted on a buffer or the
+    // input takes this from its kept note (restartNotes, ruling 46's note
+    // put to use), whatever kind it was. 3.9 (#1002): the note is
     // the pitch Lua played, clipped by noteOn only past the 24 semitones of
     // every root Lua sends (0-127: -24 to 151), where the rate clips too, so
     // at those roots this is Lua's rate exactly
@@ -41,16 +42,9 @@
         ^(2 ** ((note - areaState[\notes][\rootNotes][voice]) / 12)).clip(0.25, 4)
     }
 
-    // A ring-stream note leaving the stream at an unfreeze (notesUnfrozen):
-    // its kept rate becomes its note's (absoluteNoteRate), so a later
-    // restart on a buffer or the input plays its pitch there (#682)
-    leaveStream { arg voice, record;
-        if (record[\kind] == \stream) { record[\rate] = this.absoluteNoteRate(record[\note], voice) };
-    }
-
     // 3.9 (#958): the voice's root moved (rootNote): each held (live)
     // buffer or input extra note's kept rate becomes its kept note's
-    // against the new root (absoluteNoteRate, as a note leaving a stream),
+    // against the new root (absoluteNoteRate, as restartNotes gives it),
     // set on its synth with its pitch pairs (a buffer note's bufRate and
     // scaleNote, an input note's pitchShift) in one plain send: no node is
     // created, cut or struck. A synth voice's note (its freq) and a stream
@@ -557,8 +551,10 @@
     // the park the voice synth already holds: ruling 44, ownNoteOff and
     // ownNoteOn reach it while frozen), every ring-stream note cut and each
     // live one restarted as a voice synth at its kept freq, keeping its
-    // order, silent (ruling 45), its kept rate now its note's (leaveStream,
-    // ruling 53); a releasing one is not restarted
+    // order, silent (ruling 45); a releasing one is not restarted. Its kept
+    // rate stays as it was: a voice synth note plays its freq, and a later
+    // switch to a buffer or the input gives it its note's rate (restartNotes,
+    // ruling 53, #1246)
     notesUnfrozen { arg voice;
         this.noteRecord(voice, 0)[\rate] = 1;
         this.setSynth(this.grainKey(voice), *this.ownNotePairs(voice, \strataGrainRing));
@@ -567,7 +563,6 @@
             var record = this.noteRecord(voice, slot), wasLive = record[\state] == \live, order = record[\order];
             if ((record[\kind] == \stream) and: { record[\synth].notNil }) {
                 this.cutNote(voice, slot);
-                this.leaveStream(voice, record);
                 if (wasLive) { this.areaCall(\startNote, voice, slot, order, true) };
             };
         });
@@ -695,8 +690,8 @@
         // NOTES.note_range, the roots Lua sends, 0-127, widened by the rate's
         // 24 semitones each way, so absoluteNoteRate gives Lua's rate), freq
         // 8-20000 Hz, rate 0.25-4, velocity 0-1. The engine keeps note in
-        // the slot's record (ruling 46): a ring-stream note leaving the
-        // stream takes its rate from it (leaveStream, ruling 53); a buffer
+        // the slot's record (ruling 46): a held note restarted on a buffer
+        // or the input takes its rate from it (restartNotes, ruling 53); a buffer
         // note's scaleNote comes from the voice's reference note and its rate
         // (noteScaleNote).
         // A tuning (3.8) needs nothing here: Lua sends each note's tuned pitch

@@ -266,9 +266,9 @@ checkNoteRegion = {
 };
 
 // 3.7's rootNote (design §4.3): the note that plays rate 1, per voice (60
-// at alloc), which a ring-stream note leaving the stream for a buffer reads
-// (leaveStream): at rootNote 57 a frozen synth voice's chord switched to a
-// buffer plays note 57 at rate 1
+// at alloc), which a held note restarted on a buffer reads (restartNotes,
+// #1246): at rootNote 57 a frozen synth voice's chord switched to a buffer
+// plays note 57 at rate 1
 checkRootNote = {
     var voice = 3, pitches = [52, 57, 64], slots = [1, 2, 3], reference = 45, rates, alloc, lines = List.new;
     alloc = state[\rootNotes].copy;
@@ -376,8 +376,8 @@ checkHeldNoteRoot = {
 };
 
 // The sub-case of #958: a frozen synth voice's chord, switched to a keyed
-// slot, leaves its stream at the root the voice had (leaveStream: Lua's
-// rootNote comes after setGrainSource); once rootNote 51 arrives each note
+// slot, restarts at the root the voice had (restartNotes: Lua's rootNote
+// comes after setGrainSource); once rootNote 51 arrives each note
 // plays its pitch against 51, on the synths the switch started
 checkStreamNoteRoot = {
     var voice = 3, reference = 45, pitches = [52, 57, 64], slots = [1, 2, 3], switched, after, kept;
@@ -414,7 +414,7 @@ checkStreamNoteRoot = {
 // moved root (notesFollowRoot: the issue's example, 132 held on the input,
 // then the voice switched to a slot whose key is 110; and -5 held on a
 // buffer, then root 10), and a ring-stream note leaving its frozen voice
-// for a buffer at the voice's root (leaveStream). 3.563595 and 0.420448 are
+// for a buffer at the voice's root (restartNotes). 3.563595 and 0.420448 are
 // Lua's; from a note clipped to 0-127 the engine gave 2.669680 and 0.561231
 checkNoteRange = {
     var input = 1, buffer = 2, stream = [3, 4], high = 132, low = -5, problems = List.new, pool = state[\pool];
@@ -439,7 +439,7 @@ checkNoteRange = {
     h.awaitSync; 0.05.wait;
     agrees.("132 held on the input, switched to key 110", input, 3.563595);
     agrees.("-5 held on a buffer at root 10", buffer, 0.420448);
-    // ring-stream notes leaving their frozen voices at the voice's root (leaveStream)
+    // ring-stream notes leaving their frozen voices at the voice's root (restartNotes)
     [[stream[0], high, 110.0], [stream[1], low, 10.0]].do({ arg entry;
         command.(\setGrainParam, entry[0], \rootNote, entry[2]);
         startSynthVoice.(entry[0]);
@@ -1651,7 +1651,8 @@ checkSilentRestarts = {
 // reference (Lua's: the engine holds none), so a note that leaves the
 // stream (a frozen synth voice switched to a buffer or the input, or
 // unfrozen and then switched) takes its rate from its kept note, 2 ^ ((note
-// - 60) / 12), as Lua's note_values gives a buffer or input voice's note.
+// - 60) / 12), at the switch (restartNotes, #1246), as Lua's note_values
+// gives a buffer or input voice's note.
 // The notes go as Lua sends them: each its note, its freq and the rate for
 // the voice's state (on the frozen synth voice, 3, Sub at note 45, the
 // reference, against 45). Each case its own line: frozen, switched to
