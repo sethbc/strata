@@ -588,11 +588,16 @@ var checkFullMemoryFolder = {
             // the 3.13 container's /dev/shm is under the reserve (buffers.scd's
             // checkMemoryScratch, about 9 MB free): a budget for these files,
             // which a short round's claim must fit (a whole standard slot and
-            // 4096 frames, two float channels: tempFloatBytes, 6.2 MB)
+            // 4096 frames, two float channels: tempFloatBytes, 6.2 MB). Only
+            // there does it take the folder back itself, since a measurement
+            // of no room rightly leaves it short; the remeasure records the
+            // flag before this (#1827's review)
             budget = {
                 var need = engine.tempFloatBytes(left.numFrames + 4096) + 1048576;
-                if (memory[\room] < need) { memory[\room] = need; memory[\budget] = need };
-                if (memory[\short] == true) { memory[\short] = false };
+                if (memory[\room] < need) {
+                    memory[\room] = need; memory[\budget] = need;
+                    memory[\short] = false;
+                };
             };
             budget.value;
             command.(\loadBuffer, slot, stereoPath, 0); h.awaitLoad(slot);
@@ -600,35 +605,46 @@ var checkFullMemoryFolder = {
                 staged = folder.notNil and: { path.dirname.withTrailingSlash == folder };
                 left.write(path, *args)
             }, numFrames: left.numFrames, bufnum: left.bufnum);
+            // succeeded: true for a report of success, false for one of
+            // failure naming the command's number, nil for no such report
             attempt = { arg kind, short = false;
-                var n, count, ok, frames = engine.bufferFrames[slot];
+                var n, count, number, report, ok, frames = engine.bufferFrames[slot];
                 staged = nil;
                 if (short) { engine.bufferFrames[slot] = left.numFrames + 4096 };
-                if (kind == \save) {
+                if (kind == \saveBuffer) {
                     n = saveResults.value.size;
                     command.(\saveBuffer, slot, scratchRoot +/+ "full-memory.wav", 0, 1);
+                    number = savesSent.(slot);
                     engine.bufferFrames[slot] = frames;
                     waitFor.({ saveResults.value.size > n }, 5);
-                    ok = saveResults.value.copyToEnd(n) == [[slot, savesSent.(slot), false]];
+                    report = saveResults.value.copyToEnd(n);
+                    ok = case { report == [[slot, number, false]] } { true } { report == [[slot, number, true]] } { false };
                 } {
                     command.(\analyzeBuffer, slot);
                     engine.bufferFrames[slot] = frames;
                     count = engine.areaState[\onsets][\analyses][slot];
                     waitFor.({ [true, false].any({ arg failed; engine.bufferOnsetsPoll.value == engine.bufferOnsetsValue(slot, count, failed) }) }, 5);
-                    ok = engine.bufferOnsetsPoll.value == engine.bufferOnsetsValue(slot, count, false);
+                    ok = case { engine.bufferOnsetsPoll.value == engine.bufferOnsetsValue(slot, count, false) } { true }
+                        { engine.bufferOnsetsPoll.value == engine.bufferOnsetsValue(slot, count, true) } { false };
                 };
                 [kind, staged, ok]
             };
             // a claim past the retry time asks the shell again (and stages on
-            // storage itself); its answer takes the folder back
+            // storage itself); its answer takes the folder back when it finds
+            // room, and leaves it short when it finds none (the flag read
+            // before budget, which takes it back itself only then). Each
+            // entry: [measured, the room it found > 0, short after it,
+            // claimable again]
             remeasure = {
-                var asked = memory[\measures];
+                var asked = memory[\measures], measured, found, short;
                 memory[\retryAt] = 0;
                 engine.memoryScratchClaim(0);
-                waitFor.({ memory[\measured] == (asked + 1) });
+                measured = waitFor.({ memory[\measured] == (asked + 1) });
+                found = memory[\room] > 0;
+                short = memory[\short];
                 budget.value;
-                remeasured.add((memory[\measured] == (asked + 1))
-                    and: { engine.memoryScratchClaim(0) !? { engine.memoryScratchRelease(0); true } ? false });
+                remeasured.add([measured, found, short,
+                    engine.memoryScratchClaim(0) !? { engine.memoryScratchRelease(0); true } ? false]);
             };
             round = { arg first, second, blocked;
                 var each;
@@ -643,8 +659,13 @@ var checkFullMemoryFolder = {
                 and: { memory[\held] == held },
                 "files: a memory folder that fills after the start fails one save or analysis, then stages on storage until a fresh measurement finds room (#1827; blocked, then short, each [command, in the memory folder, succeeded]: %; held % more)".format(
                     results.asArray, memory[\held] - held));
-            check.(remeasured.size == 4 and: { remeasured.every(_.value) },
-                "files: a claim after the retry time measures the memory folder again, and its answer takes it back (#1827; %)".format(remeasured.asArray));
+            check.(remeasured.size == 4 and: { remeasured.every({ arg each;
+                    (each[0] == true) and: { each[2] == each[1].not } and: { each[3] == true } }) },
+                "files: a claim after the retry time measures the memory folder again, and its answer takes it back when it finds room (#1827; each [measured, room found, short after, claimable]: %)".format(remeasured.asArray));
+            // nothing of the attempts' left in the folder but its marker
+            check.(waitFor.({ (folder +/+ "*").pathMatch.reject({ arg path; path == memory[\marker] }).isEmpty }, 3),
+                "files: the attempts leave nothing in the memory folder but its marker (#1827; left %)".format(
+                    (folder +/+ "*").pathMatch.reject({ arg path; path == memory[\marker] }).collect(_.basename)));
         } {
             engine.buffersL[slot] = left;
             engine.bufferOnsetsPoll.stop;
