@@ -378,6 +378,10 @@
     // syncScan), and 4.0's stage dry baseline (initialDry, the mix area's:
     // the dry level's first sample, set with dry only before a voice first
     // plays, setStageDry, and at the stage's start, voiceMixArgs, #1729)
+    // and its fade flag (dryFading, the mix area's: the stage's flag
+    // setStageDry sets with each dry edit, 1 while the voice sounds, so the
+    // dry level fades over 50 ms, and 0 while it is silent, so the next
+    // sound starts at the new level from its first sample, #1835)
     // and the sliced Stretch table a buffer grain synth reads
     // (stretchPhaseMap, stretchBaseL, stretchBaseR, stretchSlopeL,
     // stretchSlopeR: bound by the Stretch playback, stretchBindingPairs,

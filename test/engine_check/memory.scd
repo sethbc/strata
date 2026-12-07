@@ -139,6 +139,12 @@ var checkMissingMeasuredNode = {
     bus.free;
 };
 
+// The stage's limit: 42 KB since 3.4 (40 in 3.3), 42.5 since 4.0's #1835
+// (the dry level's baseline and fade flag: 41.29 KB on 3.13 and 3.14.1,
+// from 40.87), about three of its 0.42 KB steps over the reading, the
+// worst cases' floors re-measured with it (docs/notes/engine/memory.md)
+var stageLimitKB = 42.5;
+
 // What one grain synth of each def takes of the pool: the small probes
 // that fit with and without twenty of them (playing grains, to a private
 // bus), so the figure is within a probe / 20 (under 1 KB)
@@ -168,20 +174,20 @@ var checkGrainSynthSizes = {
         "memory: each grain synth takes under 94 KB of the pool (% KB, by allocation probes; 3.2's copies, with their filter and sends: % KB)".format(
             [grainDefs, sizes.round(0.1)].flop.collect({ arg pair; "% %".format(*pair) }).join(", "),
             sizes32.round(0.1)));
-    // the stage's size (design 3.3 §0c.6): under 42 KB since 3.4, where 3.3
-    // kept 40. 3.4's cutoff and amp offsets, step gate and mute take it past
+    // the stage's size (design 3.3 §0c.6): under its limit, 42 KB from 3.4
+    // (3.3 kept 40) to 4.0's #1835. 3.4's cutoff and amp offsets, step gate and mute take it past
     // 40 KB, and every floor still holds with them
     // (docs/notes/engine/memory.md). Forty stages are measured, so a reading
     // moves in steps of one small probe (16.9 KB) over forty, about 0.42 KB,
     // half the grain defs' 0.85 KB (the readings, alone and in a full run, are
-    // in the notes)
+    // in the notes; the limit, stageLimitKB, above)
     stageKB = if (SynthDescLib.global.at(\strataVoiceMix).isNil) { 0 } {
         sizeOf.({ Synth(\strataVoiceMix, [\synthIn, privateBus, \otherIn, privateBus, \out, privateBus,
             \mirrorOut, privateBus, \tapOut, privateBus, \delaySendOut, privateBus.index, \reverbSendOut, privateBus.index,
             \modBus1, engine.silentBus, \modBus2, engine.silentBus, \modBus3, engine.silentBus], group) }, stages)
     };
-    check.((stageKB > 0) and: { stageKB < 42 }, "memory: a voice's mix stage takes under 42 KB of the pool (% KB, % stages measured: steps of % KB)".format(
-        stageKB.round(0.01), stages, (probeKB / stages).round(0.01)));
+    check.((stageKB > 0) and: { stageKB < stageLimitKB }, "memory: a voice's mix stage takes under % KB of the pool (% KB, % stages measured: steps of % KB)".format(
+        stageLimitKB, stageKB.round(0.01), stages, (probeKB / stages).round(0.01)));
     group.free; privateBus.free;
 };
 
@@ -238,13 +244,16 @@ var checkOutRingWriterSize = {
 // What each node of 3.4's modulation area takes of the pool (design §3.6):
 // the eight engine LFO defs, scatter and the offset node, twenty of each
 // writing a private control bus, each under its kind's limit (#615):
-// 2.3-2.9 KB, about three of the probes' 0.85 KB steps, over the kind's
-// largest reading (6.7, 42.1 and 11.0 KB; one def can read a step higher
+// 2.5-2.9 KB, about three of the probes' 0.85 KB steps, over the kind's
+// largest reading (8.4, 42.1 and 11.0 KB; one def can read a step higher
 // from one run to the next), so a def that grows by more than about two
 // steps fails here, where only the worst cases' floors guarded it before
-// (docs/notes/engine/memory.md). 3.7's envelope node (\strataEnvelope, the
-// envelopes area's) is measured beside them, under 13 KB
-var modulationLimitsKB = (lfo: 9, strataScatter: 45, strataFastOffsets: 13.5, strataEnvelope: 13);
+// (docs/notes/engine/memory.md). An engine LFO is under 11 KB since 4.0's
+// #1836 (the move's crossfade: smooth and drunk 8.4 KB, from 6.7; 9 KB
+// before), the worst cases' floors re-measured with it. 3.7's envelope
+// node (\strataEnvelope, the envelopes area's) is measured beside them,
+// under 13 KB
+var modulationLimitsKB = (lfo: 11, strataScatter: 45, strataFastOffsets: 13.5, strataEnvelope: 13);
 var checkModulationSizes = {
     var group = Group.after(engine.processGroup), controlBus = Bus.control(server, 40);
     var shapes = [\Sine, \Tri, \Square, \Up, \Down, \Sah, \Smooth, \Drunk];
