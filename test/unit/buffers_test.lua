@@ -751,6 +751,94 @@ test("a canceled replacement gives the displaced take its own scratch-write resu
   end
 end)
 
+-- #1880: four branches of the refused-load and canceled-arm rollback, each
+-- pinned by a test that fails when the branch is removed or inverted
+local function slot_one_report(context, seconds)
+  context.polls.fire("bufferState", context.polls.buffer_state_value(1, local_value("S").buffers[1].loads_sent, seconds))
+end
+local function slot_one_record_report(context, state)
+  context.polls.fire("recordState", -((local_value("S").buffers[1].records_sent * 4) + state) * 8)
+end
+
+-- rejected_load_span keeps the newest disjoint ranges past tracked_loads:
+-- the newest is the one that can still complete a run of refusals back to
+-- a file the slot witnessed (its 0 s, then its audio)
+test("past tracked_loads disjoint refusals, the newest range still returns a witnessed file (#1880)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  local buffer = S.buffers[1]
+  local limit = S.lib.buffers.BUFFER_SETTLE.tracked_loads
+  load_buffer(1, "/tmp/a.wav"); slot_one_report(context, 4)
+  local first = buffer.loads_sent + 1
+  for i = 1, 2 * limit do load_buffer(1, "/tmp/b-" .. i .. ".wav") end
+  load_buffer(1, "/tmp/witnessed.wav"); slot_one_report(context, 0); slot_one_report(context, 3)
+  local witnessed = buffer.loads_sent
+  assert_equal(S.lib.buffers.status(1), "loaded")
+  -- more loads than the slot tracks: the witnessed file's own entry ages out
+  for i = 1, limit + 1 do load_buffer(1, "/tmp/c-" .. i .. ".wav") end
+  -- every other earlier load refused: limit disjoint ranges
+  for i = 0, limit - 1 do context.polls.fire("bufferLoadFailed", load_failed_value(1, first + 2 * i)) end
+  -- then every load after the witnessed file: one more range, the newest
+  for n = witnessed + 1, buffer.loads_sent do context.polls.fire("bufferLoadFailed", load_failed_value(1, n)) end
+  assert_equal(buffer.path, "/tmp/witnessed.wav", "the witnessed file is back")
+  assert_equal(S.lib.buffers.status(1), "loaded")
+  assert_equal(buffer.seconds, 3)
+end)
+
+-- settle_refused_arm drops the load rollback once the arm is complete, so
+-- the next load roots its own rollback in what the slot holds now, never
+-- in the settled arm's take
+test("a load after a completed refused-arm settle roots its rollback in the slot as it is (#1880)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  local buffer = S.buffers[1]
+  -- an unsaved take settled at 0.5 s
+  record_buffer(1); slot_one_record_report(context, 1); record_buffer(1)
+  slot_one_report(context, 0.5); slot_one_record_report(context, 2)
+  context.polls.fire("takeWriteFailed", -buffer.records_sent * 8)
+  local original = buffer.take_number
+  -- a refused file before a synced take's arm and another after it, the arm canceled
+  load_buffer(1, context.audio_dir .. "first.wav")
+  local first = buffer.loads_sent
+  params:set("record_sync", 3); params:set("record_threshold", 3)
+  record_buffer(1); slot_one_record_report(context, 0)
+  load_buffer(1, context.audio_dir .. "second.wav")
+  context.polls.fire("bufferLoadFailed", load_failed_value(1, first))
+  slot_one_record_report(context, 3)
+  slot_one_report(context, 0.5)
+  context.polls.fire("bufferLoadFailed", load_failed_value(1, first + 1))
+  assert_equal(buffer.take_number, original, "the take is back")
+  assert_equal(buffer.load_rollback, nil, "the settled arm leaves no rollback")
+  load_buffer(1, context.audio_dir .. "third.wav")
+  local rollback = buffer.load_rollback
+  assert_true(rollback ~= nil, "the next load over the settled take keeps a rollback")
+  assert_equal(rollback.take, nil, "rooted in the slot as it is: never the canceled arm's take")
+  assert_equal(rollback.previous.take_number, original, "its previous is the take that plays")
+end)
+
+-- update_recovered_arm drops a restored mark the gate's lost verdict left:
+-- the recovered arm decides what plays from its own lengths from then on
+test("a recovered arm drops the restored mark of the verdict before it (#1880)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  local buffer = S.buffers[1]
+  local path = context.audio_dir .. "same.wav"
+  context.audio.files[path] = {2, 16 * 32000, 32000}
+  load_buffer(1, path, 0.125); slot_one_report(context, 0); slot_one_report(context, 3)
+  load_buffer(1, context.audio_dir .. "unconfirmed.wav")
+  load_buffer(1, path, 0.375); slot_one_report(context, 3)
+  params:set("record_sync", 3); params:set("record_threshold", 3)
+  record_buffer(1)
+  assert_true(S.lib.record.recording_lost(1))
+  slot_one_report(context, 3)   -- the verdict's kept state, put back on audio
+  assert_true(buffer.arm_loads ~= nil and buffer.arm_loads.restored, "restored by the length after the verdict")
+  slot_one_record_report(context, 0)   -- the take's late "armed": recovered
+  assert_equal(S.lib.buffers.status(1), "armed")
+  assert_equal(buffer.arm_loads.restored, false, "the recovered arm drops the mark")
+  slot_one_report(context, 3)
+  assert_equal(buffer.arm_loads.restored, false, "and no later length report finds it")
+end)
+
 test("a load whose server read failed leaves the slot empty, in either report order", function()
   local subdir = "failed-read-" .. math.random(1, 1e9)
   local context = load_strata({ data_subdir = subdir }); finish_startup(context)
