@@ -120,9 +120,12 @@ var checkKarplusMutants = {
 // with the RMS above karplusDCFloor (it sounds): four \strataKarplus synths
 // on private buses plucking themselves (excite) at 50 and 600 Hz with light
 // and heavy damping (0.1, 0.9), then the engine's Karplus voice (5) on its
-// voice bus, plucked by retrigger every 0.5 s (velocity 1 and 0.6) with heavy
-// damping, at 50 and at 600 Hz. Without a blocker the mean was 16-71 % of
-// the RMS in these cases; with subsonicBlock on the strings 0.4 % at most.
+// voice bus at 50 and at 600 Hz, given damping 0.9 and excite 0.1 Hz after
+// its voiceOn (as Lua sends them: voiceOn replaces voiceControls) and read
+// back from its synth before the measure (#1817), plucked by retrigger every
+// 0.5 s (velocity 1 and 0.6) besides its own pluck every 10 s. Without a
+// blocker the mean was 16-71 % of the RMS in these cases; with
+// subsonicBlock on the strings 0.4 % at most.
 var checkKarplusDC = {
     var karplusDCCeiling = 0.02, karplusDCSeconds = 6, karplusDCFloor = 1e-4;
     var silent = engine.silentBus.index, karplus = 5, saved = engine.voiceControls[karplus].copy;
@@ -148,18 +151,25 @@ var checkKarplusDC = {
     });
     group.free; h.awaitSync; levels.free; audio.free;
     [50.0, 600.0].do({ arg freq;
-        var bus = Bus.control(server, 4), probe;
+        var bus = Bus.control(server, 4), probe, controls;
         command.(\setGrainSource, karplus, 0);
+        h.awaitSync;
+        // (after voiceOn, as Lua sends a start's synth params: voiceOn
+        // replaces the voice's voiceControls, so a value sent before it
+        // never reaches the synth)
+        command.(\voiceOn, karplus, freq, 0.35, 0.0, 0.1, 10.0, 1.0);
         command.(\setVoiceParam, karplus, \damping, 0.9);
         command.(\setVoiceParam, karplus, \excite, 0.1);
-        h.awaitSync;
-        command.(\voiceOn, karplus, freq, 0.35, 0.0, 0.1, 10.0, 1.0);
         h.awaitSync; 0.5.wait;
+        controls = [\damping, \excite].collect({ arg name; engine.synths[engine.voiceKey(karplus)] !? { arg synth; h.getControl(synth, name) } });
+        check.(controls[0].notNil and: { (controls[0] - 0.9).abs < 0.0001 } and: { (controls[1] - 0.1).abs < 0.0001 },
+            "voices: the Karplus voice measured for DC at % Hz runs at damping 0.9 and excite 0.1 Hz (#1817; its synth's damping and excite %)".format(
+                freq, controls));
         probe = Synth(\strataCheckMeanRms, [\in, engine.granBuses[karplus], \out, bus.index], engine.voiceGroup, \addAfter);
         h.awaitSync;
         probe.set(\t_reset, 1);
         (karplusDCSeconds * 2).do({ arg count; command.(\retrigger, karplus, [1.0, 0.6].wrapAt(count)); 0.5.wait });
-        results.add(["plucked by retrigger at % Hz, damping 0.9".format(freq), readBus.(bus)]);
+        results.add(["plucked by retrigger at % Hz, damping 0.9, excite 0.1 Hz".format(freq), readBus.(bus)]);
         probe.free; h.awaitSync; bus.free;
         command.(\voiceOff, karplus);
         h.stopAllVoices;
