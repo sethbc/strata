@@ -101,6 +101,12 @@ function recipe.helpers(session)
     if low and type(value) == "number" and (value ~= value or value < low or value > high) then
       return "outside its range (" .. low .. " to " .. high .. ")"
     end
+    -- a number param stores a fraction as given (norns' Number:set clamps,
+    -- never rounds), and its set.params line would then be one the loader
+    -- rounds (#1906)
+    if param.t == params.tNUMBER and type(value) == "number" and value % 1 ~= 0 then
+      return "not a whole number (a number param holds whole numbers)"
+    end
     params:set(id, value)
     local got = params:get(id)
     if type(value) == "number" and type(got) == "number" then

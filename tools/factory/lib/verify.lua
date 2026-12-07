@@ -472,6 +472,10 @@ local function check_params(S, set_dir, problem)
       if value == nil or value < low or value > high then
         problem("the line " .. id .. " = " .. tostring(lines[id]) .. " is outside the standard tier's range ("
           .. low .. " to " .. high .. ")")
+      elseif param.t == params.tNUMBER and value % 1 ~= 0 then
+        -- the loader rounds it: the set would play another value (#1906)
+        problem("the line " .. id .. " = " .. tostring(lines[id]) .. " is not a whole number (a number param:"
+          .. " the load rounds it)")
       end
     end
   end
