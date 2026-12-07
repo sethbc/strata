@@ -1280,6 +1280,33 @@ for _, when in ipairs({"before arm receipt", "after cancel", "after length"}) do
   end)
 end
 
+-- The crossing forgets the arm's loads: a refusal of a file sent before the
+-- arm that comes after the take's "recording" report leaves the take's
+-- previous state alone, whichever source, report or refusal (#1885)
+test("a pre-arm load refused after the crossing leaves the recording take's previous state (#1885)", function()
+  for _, ram in ipairs({false, true}) do
+    for _, emptied in ipairs({false, true}) do
+      for _, zero in ipairs({false, true}) do
+        local c = load_strata(); finish_startup(c)
+        local S = local_value("S"); local b = S.buffers[1]
+        settled_source(c, ram)
+        load_buffer(1, c.audio_dir .. "first.wav")
+        params:set("record_sync", 3); params:set("record_threshold", 3)
+        record_buffer(1)
+        late_report(c, 1, 0); late_report(c, 1, 1)
+        if zero then slot_report(c, 1, 0) end
+        local before = S.lib.record.state(1).previous
+        assert_equal(before.name, "empty"); assert_equal(before.settled_empty, "unverified")
+        c.polls.fire("bufferLoadFailed", b.loads_sent * 16 + (emptied and 8 or 0))
+        local take = S.lib.record.state(1)
+        assert_equal(take.phase, "recording")
+        assert_true(take.previous == before)
+        assert_equal(take.previous.name, "empty")
+      end
+    end
+  end
+end)
+
 test("a refusal retracts its readable selection while an earlier load is undecided (#1737)", function()
   for _, arrival in ipairs({"before provisional loss", "after re-arm", "after cancel"}) do
     local c = load_strata(); finish_startup(c)
