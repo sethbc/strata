@@ -25,11 +25,20 @@ return function(S)
   local slot_clocks = {}
   -- per slot, while a take records: what S.lib.record.state reports
   local takes = {}
-  -- per slot: the slot's last replace take, whatever ended it (end_take:
-  -- a settle, a load, a clear), or a dub its fallback ended, kept until a
-  -- new recording or cleanup, so a late "recording" report of it is
-  -- followed while the slot still holds what that take left
-  -- (take_number; #1382, #1395, recover_retained_take)
+  -- per slot: a take kept after the slot stopped recording it, so a late
+  -- report of it is still followed (recover_retained_take; #1382, #1395)
+  -- and a rejected load or a write failure still finds it. A take enters
+  -- it in five ways: a settle of a replace take whose "ended" has not
+  -- come or whose length is still needed (end_take(slot, true)); a dub's
+  -- fallback (start_playable_fallback); the gate's loss verdict
+  -- (recording_lost, #1414); an armed replacement's stop estimate (the
+  -- fallback in finish_buffer_take, #1692); a rejected load that gives
+  -- back a completed replacement whose length is still to come
+  -- (kept_length_after_load, #1712). It is forgotten by a load or a clear
+  -- (end_take, #1647), a new recording (record_buffer), cleanup
+  -- (stop_all), its revival or a terminal that retires it
+  -- (recover_retained_take) and the acceptance of its final length
+  -- (accepts_finishing_length)
   local settled_takes = {}
   -- per slot: the clock's tempo at the start of its newest recording made
   -- with record_sync on (3.7: the take's tempo once it ends), else nil
@@ -469,8 +478,10 @@ return function(S)
         -- on every page (#878, #1027), whole within the header's room
         header_flash("buf " .. slot .. " replaced")
       end
-      -- what a replace take replaces, put back if it is canceled before the
-      -- engine prepares its slot (taken before anything below changes it)
+      -- the state before the take, put back if it is canceled before the
+      -- engine prepares its slot: for a replace take, and for any armed
+      -- recording, a dub's included, whose stop estimate its cancel gives
+      -- back (#1692) (taken before anything below changes it)
       local armed = delay > 0 or threshold > 0
       local previous, last_load
       if not playable or armed then previous, last_load = S.lib.buffers.state_before_take(slot) end
