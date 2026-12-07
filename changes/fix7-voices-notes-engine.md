@@ -8,3 +8,4 @@
 - The engine's list of the controls it owns explains `initialDry` and the five Stretch table controls, and the voices notes name every control that list holds (#1821).
 - The types notes describe the saw check's stereo detune direction check (#1814).
 - The notes area's notes describe which note commands bind or detach a buffer note's sliced Stretch table, and when (#1822).
+- The notes area's notes give its place among the engine's areas by the areas around it, and describe the failed-start check by the start's judgment (#1823).

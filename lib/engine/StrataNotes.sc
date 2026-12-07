@@ -64,8 +64,9 @@
         };
     }
 
-    // The notes area (order 170): the last in alloc's order, the first in
-    // free's, so its stop frees the note synths before the voices' groups go
+    // The notes area (order 170): after the voices area (20) in alloc's
+    // order, so its stop, which free runs in the reverse order, frees the
+    // note synths before the voices' groups go
     strataAreaNotes {
         ^(
             order: 170,
