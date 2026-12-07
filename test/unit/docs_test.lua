@@ -3476,9 +3476,38 @@ test("the download, retry and install use the manifest's Ubuntu sources in both 
 end)
 
 -- An Ubuntu tag identifies the distribution; the manifest digest fixes its contents.
+-- The base images a Dockerfile's FROM lines name that are not pinned to a
+-- full digest, and the Ubuntu release of the stage it builds: { "image" }, release
+-- (#1863: every FROM line, not the first; a later stage's name of an
+-- earlier stage needs no digest of its own, and the image is the last
+-- stage's, whose release is returned)
+local function dockerfile_bases(dockerfile)
+  local unpinned, stages, release = {}, {}, nil
+  for line in (dockerfile .. "\n"):gmatch("([^\n]*)\n") do
+    local rest = line:match("^%s*[Ff][Rr][Oo][Mm]%s+(.-)%s*$")
+    if rest then
+      local tokens = {}
+      for token in rest:gmatch("%S+") do tokens[#tokens + 1] = token end
+      local index = 1
+      while tokens[index] and tokens[index]:match("^%-%-") do index = index + 1 end
+      local image = tokens[index] or ""
+      if stages[image] ~= nil then
+        release = stages[image] or nil
+      else
+        local digest = image:match("@sha256:(%x+)$")
+        if not (digest and #digest == 64) then unpinned[#unpinned + 1] = image end
+        release = image:match("^ubuntu:(%d+%.%d+)@")
+      end
+      local alias = tokens[index + 1] and tokens[index + 1]:lower() == "as" and tokens[index + 2]
+      if alias then stages[alias] = release or false end
+    end
+  end
+  return unpinned, release
+end
+
 local function pinned_ubuntu_release(dockerfile)
-  local release, digest = dockerfile:match("\nFROM ubuntu:(%d+%.%d+)@sha256:([a-f0-9]+)\n")
-  assert_true(digest and #digest == 64, "the image pins its Ubuntu tag to a full SHA256 digest")
+  local unpinned, release = dockerfile_bases(dockerfile)
+  assert_equal(table.concat(unpinned, ", "), "", "every FROM pins its image to a full SHA256 digest")
   return release
 end
 
@@ -3493,6 +3522,12 @@ test("the 3.13 Docker image pins CI's SuperCollider and Ubuntu", function()
   assert_equal(image_version, ci_version, "test/docker/sc313/Dockerfile's SC_APT_VERSION")
   local ci_ubuntu = workflow:match("engine%-shard:.-runs%-on:%s*ubuntu%-(%S+)")
   assert_equal(pinned_ubuntu_release(dockerfile), ci_ubuntu, "the image's Ubuntu release")
+  -- #1863: every FROM is pinned, and the release is the last stage's, the one the image is
+  local digest = ("a"):rep(64)
+  local unpinned, release = dockerfile_bases("# FROM ubuntu:latest in a comment\nFROM ubuntu:24.04@sha256:" .. digest .. " AS build\n"
+    .. "from ubuntu:latest AS probe\nFROM --platform=linux/amd64 debian:12\nFROM build AS again\nFROM ubuntu:26.04@sha256:" .. digest .. "\n")
+  assert_equal(table.concat(unpinned, ", "), "ubuntu:latest, debian:12", "each unpinned base is named; a stage's name and a comment are not")
+  assert_equal(release, "26.04", "the release is the last stage's")
   local runner = read_repo_file("test/run_engine_check_313.sh")
   assert_true(runner:find("docker/sc313", 1, true) ~= nil, "the runner builds test/docker/sc313")
 end)
@@ -3685,12 +3720,32 @@ end)
 -- table states, so a package that lengthens an area moves them together
 -- (the voices area's 20 s of #1345 once reached the table's areas but none
 -- of the copies)
+-- The areas' wholes a text states (#1863): each "sum(s) to <n> s", "areas
+-- took <n> s", "total <n> s of areas" and "take <n> s in all"
+local function stated_area_wholes(text)
+  local found, wholes = {}, {}
+  for _, pattern in ipairs({ "()sums? to (%d+) s%f[^%w]", "()areas? took (%d+) s%f[^%w]", "()total (%d+) s of areas",
+      "()take (%d+) s in all" }) do
+    for offset, whole in text:gmatch(pattern) do found[#found + 1] = { offset = offset, whole = tonumber(whole) } end
+  end
+  table.sort(found, function(a, b) return a.offset < b.offset end)
+  for _, entry in ipairs(found) do wholes[#wholes + 1] = entry.whole end
+  return wholes
+end
+
 test("every copy of the engine check's area times' whole states the workflow's sum (#1372)", function()
   local _, stated = h.workflow_area_times(read_repo_file(".github/workflows/test.yml"))
   assert_true(stated ~= nil, "the workflow's table states its sum")
+  -- #1863: the sentence that states the whole is read, not any mention of the number
+  local planted = stated_area_wholes("The 27 areas take 2400 s in all (2313 s before); the areas sum to 2313 s; 90 s in all")
+  assert_equal(table.concat(planted, " "), "2400 2313", "each statement of the whole is read, an earlier figure beside it is not")
   for _, path in ipairs({ "docs/checks.md", "docs/notes/test-harness/engine-check-runner.md", "docs/notes/engine/structure.md",
       "docs/status.md", "test/run_engine_check.sh" }) do
-    assert_true(read_repo_file(path):find("%f[%d]" .. stated .. " s") ~= nil, path .. " states the areas' whole, " .. stated .. " s")
+    local wholes = stated_area_wholes(read_repo_file(path))
+    assert_true(#wholes > 0, path .. " states the areas' whole")
+    for _, whole in ipairs(wholes) do
+      assert_equal(whole, stated, path .. " states the areas' whole as the workflow's sum")
+    end
   end
 end)
 
