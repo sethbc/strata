@@ -632,44 +632,90 @@ test("a load that fails after the backup leaves the live scenes on disk", functi
   assert_equal(marked(context), nil, "nothing marked")
 end)
 
--- #1900: a load a step stops partway says so on the screen, and leaves what
--- the notes say it may: the params ahead of the failing one in menu order
--- and every slot the set names applied; the player's scenes live when the
--- step failed before the set's scenes were read, else in scenes.data.bak
--- and the set's live; nothing marked
-test("a load a step stops partway flashes set partly loaded and leaves the documented state", function()
+-- #1900: a load a param's action stops says so on the screen, and leaves
+-- what the notes say it may: the params up to the failing one in menu order
+-- (that one included: set stores its value before its action runs) and
+-- every slot the set names applied, the rest the player's; the player's
+-- scenes live (the step failed before the set's scenes were read); nothing
+-- marked
+test("a load a param's action stops flashes set partly loaded and leaves the documented state", function()
   local context, S = session({ prepare = function(dir) write_set_scenes(dir, { [2] = { 3 } }) end })
   scramble_state(4); S.lib.scenes.save(3)
   local path = live_scenes(context)
   local player_bytes, player_scenes = file_text(path), S.lib.data_files.encode(S.scenes)
+  local set_amp = S.lib.params_setup.load_default(params:lookup_param("v4_amp"))  -- the set has no v4_amp line
   params:set("v7_amp", 0.2)
   params:set("v4_amp", 0.2)  -- off the set's value, so the load runs its action
+  assert_true(math.abs(set_amp - 0.2) > 1e-6, "the set's v4_amp differs from the player's")
   local param = params:lookup_param("v4_amp")
   local real = param.action
   param.action = function() error("a probe's failing action") end
   assert_true(factory().load("dusk")); run_load(context)
   param.action = real
   assert_equal(#context.clock.take_errors(), 1, "the load raised")
-  assert_equal(S.lib.ui_flash.text("hints"), "set partly loaded", "a param: the hint row says so")
+  assert_equal(S.lib.ui_flash.text("hints"), "set partly loaded", "the hint row says so")
   assert_near(params:get("v1_grain_size"), 0.31, 1e-9, "a param ahead of the failing one is the set's")
+  assert_near(params:get("v4_amp"), set_amp, 1e-9, "the failing param itself holds the set's value")
   assert_near(params:get("v7_amp"), 0.2, 1e-9, "one after it is the player's")
   assert_equal(params:get("buf1_file"), install_dir(context) .. "pad.wav", "the slot the set names is loaded")
-  assert_equal(S.lib.data_files.encode(S.scenes), player_scenes, "a param: the player's scenes stay live")
+  assert_equal(S.lib.data_files.encode(S.scenes), player_scenes, "the player's scenes stay live")
   assert_equal(file_text(path), player_bytes, "and on disk")
-  assert_equal(marked(context), nil, "a param: nothing marked")
-  -- the recall, after the set's scenes were taken
-  S.lib.ui_flash.start("hints", nil)
+  assert_equal(marked(context), nil, "nothing marked")
+end)
+
+-- #1900, the review's round 1: a load whose recall raises, after the set's
+-- scenes were taken, leaves the set's scenes live and the player's in the
+-- backup this load made: the first free of scenes.data.bak, .bak.2, ...,
+-- named by its console line (an earlier load's .bak is left as it was)
+test("a load whose recall raises leaves the player's scenes in the backup it names", function()
+  local context, S = session({ prepare = function(dir) write_set_scenes(dir, { [2] = { 3 } }) end })
+  scramble_state(4); S.lib.scenes.save(3)
+  local path = live_scenes(context)
+  local player_bytes = file_text(path)
+  write_text(path .. ".bak", "an earlier load's backup")
   local real_recall = recall_scene
   recall_scene = function() error("a probe's failing recall") end
   local ok, why = pcall(function() assert_true(factory().load("dusk")); run_load(context) end)
   recall_scene = real_recall
   assert_true(ok, tostring(why))
   assert_equal(#context.clock.take_errors(), 1, "the recall raised")
-  assert_equal(S.lib.ui_flash.text("hints"), "set partly loaded", "the recall: the hint row says so")
-  assert_equal(S.scenes[2].populated, true, "the recall: the set's scenes are live")
+  assert_equal(S.lib.ui_flash.text("hints"), "set partly loaded", "the hint row says so")
+  assert_equal(S.scenes[2].populated, true, "the set's scenes are live")
   assert_equal(S.lib.data_files.read(path).scenes[2].populated, true, "and on disk")
-  assert_equal(file_text(path .. ".bak"), player_bytes, "the player's scenes in scenes.data.bak")
-  assert_equal(marked(context), nil, "the recall: nothing marked")
+  local kept = lines_with(context, "scenes in no PSET kept as ")
+  assert_equal(#kept, 1, "one line names this load's backup")
+  local backup = kept[1]:match("kept as (.+)$")
+  assert_equal(backup, path .. ".bak.2", "the first free name")
+  assert_equal(file_text(backup), player_bytes, "holding the player's scenes")
+  assert_equal(file_text(path .. ".bak"), "an earlier load's backup", "the earlier backup left as it was")
+  assert_equal(marked(context), nil, "nothing marked")
+end)
+
+-- #1900, the review's round 1: every exit of the load's clock after its
+-- start flashes, a raise outside the steps' own pcall included: one before
+-- step 4 (a sample's record stored) says the set did not load, one in the
+-- finish (the marker's write) that it loaded partly
+test("a load that raises before its steps or in its finish flashes on the hint row", function()
+  local context, S = session()
+  local real_store = S.lib.samples.store_file
+  S.lib.samples.store_file = function() error("a probe's failing store") end
+  local ok, why = pcall(function() assert_true(factory().load("dusk")); run_load(context) end)
+  S.lib.samples.store_file = real_store
+  assert_true(ok, tostring(why))
+  assert_equal(#context.clock.take_errors(), 1, "the store raised")
+  assert_equal(S.lib.ui_flash.text("hints"), "set not loaded", "before step 4: the set did not load")
+  S.lib.ui_flash.start("hints", nil)
+  local real_write = S.lib.data_files.write
+  S.lib.data_files.write = function(path, ...)
+    if path == context.data_dir .. "strata/factory.data" then error("a probe's failing marker write") end
+    return real_write(path, ...)
+  end
+  ok, why = pcall(function() assert_true(factory().load("dusk")); run_load(context) end)
+  S.lib.data_files.write = real_write
+  assert_true(ok, tostring(why))
+  assert_equal(#context.clock.take_errors(), 1, "the finish raised")
+  assert_equal(S.lib.ui_flash.text("hints"), "set partly loaded", "in the finish: the set is partly loaded")
+  assert_equal(marked(context), nil, "nothing marked")
 end)
 
 -- #859: a load ends a running scene fade before it sets the set's sound
