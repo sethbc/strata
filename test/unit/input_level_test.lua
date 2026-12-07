@@ -27,8 +27,12 @@ test("the source is the louder channel times the gain, clamped", function()
   assert_near(level.value(), 0.8, 1e-6, "the louder channel")
   params:set("input_follow_gain", 30)
   assert_equal(level.value(), 1, "clamped at 1")
+  -- a NaN reads 0, not a NaN for the meter nor 1 from util.clamp (whose
+  -- math.min(1, NaN) is 1) for every routing from IN (#1974)
+  context.polls.fire("amp_in_r", 0)
   context.polls.fire("amp_in_l", 0 / 0)
-  assert_true(level.value() == level.value(), "a NaN poll value never makes a NaN")
+  assert_equal(select(1, level.levels()), 0, "a NaN poll value reads 0 on the meter")
+  assert_equal(level.value(), 0, "and as the source, the other channel quiet")
 end)
 
 test("the polls run from start to cleanup, whatever page shows", function()
