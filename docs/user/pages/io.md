@@ -14,7 +14,7 @@ If a section cannot draw itself, its title shows `error` and the other sections 
 
 ## Rig settings
 
-Some rows are rig settings: they describe how your rig is wired, not a sound, so they are kept in `io.data` in Strata's data folder, not in a PSET or a scene, and only a row of this page changes them (no PSET, scene, controller, OSC message or Teletype script can). If norns cannot write the file, the row keeps its old value and the hint row flashes `setting not saved`. If the file cannot be read at start, it is kept as `io.data.bak` and every setting starts at its default.
+Some rows are rig settings: they describe how your rig is wired, not a sound, so they are kept in `io.data` in Strata's data folder, not in a PSET or a scene, and only a row of this page changes them (no PSET, scene, controller, OSC message or Teletype script can). If norns cannot write the file, the row keeps its old value and the hint row flashes `setting not saved`. If the file cannot be read at start (damaged, or from another version of Strata), it is kept as `io.data.bak` (or `.bak.2` up to `.bak.9`, when an earlier backup is there) and every setting starts at its default. If every one of those names is taken (or norns cannot move the file), the file stays where it is and Strata never writes over it: the settings start at their defaults, a row you change holds until the end of the session only, and the console says once that it is not saved. Move or delete some backups to have the settings saved again.
 
 | Setting | Values | Default | What it is |
 |---|---|---|---|

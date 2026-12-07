@@ -179,6 +179,52 @@ test("an unreadable or wrong-version io.data is set aside", function()
   assert_equal(rawget(_G, "ran_rig_data"), nil, "the file was never run")
 end)
 
+-- Fill every backup name io.data could be set aside to (#1945)
+local function with_every_backup_taken(case)
+  local write_file = with_rig_file(case)
+  return function(context)
+    write_file(context)
+    h.write_text(rig_path(context) .. ".bak", "x")
+    for number = 2, 9 do h.write_text(rig_path(context) .. ".bak." .. number, "x") end
+  end
+end
+
+test("an io.data that can be neither used nor set aside is never written over (#1945)", function()
+  -- a session that changes nothing: cleanup leaves the file byte for byte
+  local case = { version = 2, values = { ii_bus = "strata" } }
+  local context = load_strata({ before_init = with_every_backup_taken(case) })
+  finish_startup(context)
+  local S = local_value("S")
+  local rig = S.lib.io_rig
+  local before = h.file_text(rig_path(context))
+  assert_defaults(rig, "the file is not used")
+  local lines = rig_lines(context)
+  assert_equal(#lines, 1, "one line at start: " .. table.concat(lines, " | "))
+  assert_true(lines[1]:find("not moved", 1, true) ~= nil, "the line says it stays: " .. lines[1])
+  cleanup()
+  assert_equal(h.file_text(rig_path(context)), before, "cleanup leaves the file as it was")
+  assert_equal(#rig_lines(context), 1, "cleanup prints nothing more")
+  -- a set holds for the session only: the file is left alone, with one line
+  context = load_strata({ before_init = with_every_backup_taken(case) })
+  finish_startup(context)
+  rig = local_value("S").lib.io_rig
+  local heard = {}
+  rig.on_change("e16_port", function(value) heard[#heard + 1] = value end)
+  assert_equal(rig.set("e16_port", 3), true, "the set holds")
+  assert_equal(rig.get("e16_port"), 3, "for this session")
+  assert_equal(heard[1], 3, "its listeners hear it")
+  assert_equal(rig.step("e16_port", 2), true, "a step too")
+  assert_equal(rig.get("e16_port"), 5)
+  assert_equal(h.file_text(rig_path(context)), before, "the sets leave the file as it was")
+  lines = rig_lines(context)
+  assert_equal(#lines, 2, "one line for the refused saves: " .. table.concat(lines, " | "))
+  assert_true(lines[2]:find("^strata: io.data not saved") ~= nil, "naming the file: " .. lines[2])
+  assert_true(lines[2]:find("this session", 1, true) ~= nil, "saying for how long: " .. lines[2])
+  cleanup()
+  assert_equal(h.file_text(rig_path(context)), before, "and so does cleanup")
+  assert_equal(#rig_lines(context), 2, "with no further line")
+end)
+
 test("a PSET load and a scene recall change no rig setting", function()
   local context = load_strata(); finish_startup(context)
   local rig = local_value("S").lib.io_rig
