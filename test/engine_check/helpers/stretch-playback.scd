@@ -1,14 +1,27 @@
 // Exercise the public slot command and a real own/extra reader, including
 // retirement of a previously qualified region when its controls change.
+// Voice 1 (and voice 2 in the sliced slots' check) gets every control
+// readyStretchInfo reads and its controls back at the end (#1847), so no
+// check here depends on what an earlier check left on the voice.
 { arg h;
     var engine = h.engine, rate = h.server.sampleRate, voice = 1, slot = 5;
     var frames = rate.asInteger, length = (frames / 4).asInteger;
     var markers = [0, length, 2*length, 3*length].join(",");
     var file = SoundFile.new.headerFormat_("WAV").sampleFormat_("float").numChannels_(1).sampleRate_(rate);
-    var path = h.tempDir +/+ "stretch-playback.wav", map, synth, extra, neutral = engine.neutralStretchMap.bufnum;
-    var settings = [\scanMode, 2, \bufScan, 0.75, \bufPos, 0, \bufRate, 1, \posSpread, 0, \panSpread, 0.5, \windowShape, 0.5,
-        \pitchShift, 1, \grainProb, 1, \grainSize, 0.02, \grainDensity, 100];
-    var capture, measured, stock, corrected, checkInfo, foreignDefault, originalMap;
+    var path = h.tempDir +/+ "stretch-playback.wav";
+    var map, synth, extra, neutral = engine.neutralStretchMap.bufnum;
+    var saved = [1, 2].collect({ arg each; [engine.grainControls[each].copy, engine.voiceControls[each].copy] });
+    var settings, capture, measured, stock, corrected, checkInfo, foreignDefault, originalMap;
+    // Every control readyStretchInfo reads, at the value a prepared note
+    // needs; pan wander at its default (0.5, #1845)
+    settings = { arg which;
+        [\scanMode, 2, \followRate, 1, \repitchRegion, 0, \bufScan, 0.75, \bufPos, 0, \bufRate, 1, \posSpread, 0,
+            \panSpread, 0.5, \windowShape, 0.5, \windowSkew, 0, \intervalCount, 0, \freeze, 0, \scanHold, 0,
+            \scrubRate, 0, \sizeJitter, 0, \pitchJitter, 0, \reverseProb, 0, \overlapOn, 0, \grainMode, 0,
+            \quantize, 0, \arpOn, 0, \pitchShift, 1, \grainProb, 1, \grainSize, 0.02, \grainDensity, 100,
+            \regionStart, 0, \regionLength, 0].pairsDo({ arg key, value; h.command(\setGrainParam, which, key, value) });
+        h.command(\setVoiceParam, which, \bend, 1);
+    };
     capture = {
         var recorder = Buffer.alloc(h.server, 8192, 2), samples;
         var condition = Condition(false);
@@ -37,7 +50,7 @@
     file.openWrite(path); file.writeData(Signal.newClear(frames).addSine(576, 0.3)); file.close;
     h.command(\loadBuffer, slot, path, 0); h.awaitLoad(slot);
     h.command(\setGrainSource, voice, slot + 1);
-    settings.pairsDo({ arg key, value; h.command(\setGrainParam, voice, key, value) });
+    settings.(voice);
     // The server can hold a definition installed by a second engine. An
     // unprepared reader still belongs to the engine that starts it.
     foreignDefault = Buffer.alloc(h.server, 1, 1);
@@ -131,6 +144,7 @@
     h.check(h.getControl(synth, \stretchPhaseMap) == neutral and: {h.getControl(extra, \stretchPhaseMap) == neutral},
         "loops: a real density change detaches incompatible maps from both readers");
     h.command(\noteOff, voice, 1, 1); h.command(\setNotePool, 0); h.command(\voiceOff, voice);
+    h.command(\prepareStretch, voice, slot, 0, 0, 0, 0, "");
     h.command(\setGrainSource, voice, 0);
     h.command(\clearBuffer, slot); h.awaitSync;
     h.waitFor({engine.grainSlots.includesKey(synth).not and: {engine.grainSlots.includesKey(extra).not}}, 3);
@@ -148,7 +162,7 @@
         var state = engine.areaState[\buffers][\stretch], text = (0 .. count - 1).collect({ arg n; n * sliceFrames }).join(",");
         var tabled = { arg which; state[\tables].count({ arg table; table[\key].notNil and: { table[\key][0][0] == which } }) };
         var feederIdle = { h.waitFor({ state[\running].not and: { state[\queue].isEmpty } }, 120) };
-        var counts = List.new, passes, started, seconds = List.new, paths, other = engine.grainControls[2].copy;
+        var counts = List.new, passes, started, seconds = List.new, paths;
         paths = sliced.collect({ arg each, index;
             var where = h.tempDir +/+ "stretch-sliced-%.wav".format(index), channels = each[2].size;
             var pcm = Signal.newClear(total * channels);
@@ -162,7 +176,7 @@
         sliced.do({ arg each, index;
             h.command(\loadBuffer, each[1], paths[index], 0); h.awaitLoad(each[1]);
             h.command(\setGrainSource, each[0], each[1] + 1);
-            settings.pairsDo({ arg key, value; h.command(\setGrainParam, each[0], key, value) });
+            settings.(each[0]);
         });
         sliced.do({ arg each;
             started = Main.elapsedTime;
@@ -204,6 +218,9 @@
         h.awaitSync;
         engine.grainRelease.wait;
         paths.do({ arg where; File.delete(where) });
-        engine.grainControls[2] = other;
     }.value;
+    [1, 2].do({ arg each, index;
+        engine.grainControls[each] = saved[index][0];
+        engine.voiceControls[each] = saved[index][1];
+    });
 }
