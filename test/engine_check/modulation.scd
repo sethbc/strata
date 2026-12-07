@@ -681,17 +681,28 @@ checkLfoSums = {
 // channel steps from one block to the next by no more than a 20 ms ramp's
 // (0.5 x a block / 20 ms, with 5 % for rounding; the move used to step both
 // by 0.5 in one block); within 0.1 s the channel left reads 0, the one
-// entered 0.5, and the LFO has one node. The move with a new shape moves
-// on the old shape and makes the shape change once the fade has ended: its
-// entered channel is bounded over the fade (the shape change then restarts
-// the LFO on that channel as any shape change does, from 0 over its 20 ms
-// attack: printed), and the LFO ends on the new shape's node. Then
-// (#1317's case for an LFO) a second move 5 ms after the first, to voice
-// 4's amp: the first move's
-// fade stays whole (the second is held until it ends), each channel left
-// steps no more than the ramp's, and the LFO ends on voice 4's amp
+// entered 0.5, and the LFO has one node. The move with a new shape fades
+// the channel it leaves out on the old shape, writing nothing live, and
+// makes the shape change once the fade has ended, on the channel entered,
+// which then rises from 0 over the new node's 20 ms attack: no step there
+// larger than that attack's first block (curve -4: 0.119 of 0.5, which
+// every LFO start and shape change has always made; before, it was
+// stepped up on the old shape and back to 0 by the replace), and the LFO
+// ends on the new shape's node. Then (#1317's case
+// for an LFO) a second move 5 ms after the first, to voice 4's amp, the
+// first on its own shape or a new one: the first move's fade stays whole
+// (the second is held until it ends), no channel steps more than the
+// ramp's, and the LFO ends on voice 4's amp; and a stop 5 ms into a move
+// with a new shape: the channel left steps no more than the stop's release
+// with the fade allows, the channel entered never, and nothing stays
 checkLfoMove = {
     var limit = 0.5 * blockSeconds / engine.fastLfoFadeSeconds * 1.05;
+    // a new node's first block (the 20 ms ASR attack's, curve -4), which
+    // any LFO start or shape change has always made: the bound for the
+    // channel a move with a new shape enters, which its new node's attack
+    // raises; and a stop's (its release's first block, with the fade's)
+    var attack = Env.asr(engine.fastLfoFadeSeconds, 1, engine.fastLfoFadeSeconds).at(blockSeconds);
+    var attackLimit = 0.5 * attack * 1.05, stopLimit = 0.5 * (attack + (blockSeconds / engine.fastLfoFadeSeconds)) * 1.05;
     var steps = Bus.control(server, 6);
     var start = { command.(\setFastLfo, 0, 2, 4, 3, 0.003, 0.0, 0.5); h.awaitSync; 0.2.wait };
     var track = { arg channels, windows = #[1, 1, 1];
@@ -708,9 +719,10 @@ checkLfoMove = {
     h.awaitSync;
     [[3, 4, 3, "to another voice"], [2, 3, 3, "to another destination"], [3, 4, 2, "to another voice with a new shape"]].do({ arg move;
         var left = engine.fastModChannel(2, 0, 4), entered = engine.fastModChannel(move[0], 0, move[1]), tracker, values, nodes;
-        var reshaped = move[2] != 3, node;
+        var node, enteredLimit = if (move[2] != 3) { attackLimit } { limit };
         start.value;
-        // (the third channel: the entered one over the fade alone)
+        // (the third channel: the entered one over the first move's fade
+        // alone)
         tracker = track.([left, entered, entered], [1, 1, engine.fastLfoFadeSeconds + (0.5 * blockSeconds)]);
         server.makeBundle(nil, {
             tracker.set(\t_reset, 1);
@@ -720,32 +732,57 @@ checkLfoMove = {
         values = h.readBus(steps);
         nodes = lfoNodes.value;
         node = nodes.detect({ arg each; placeSynth.(0) !? { arg synth; each[\id] == synth.nodeID } ? false });
-        check.((values[0] <= limit) and: { values[2] <= limit } and: { reshaped or: { values[1] <= limit } }
+        check.((values[0] <= limit) and: { values[1] <= enteredLimit } and: { values[2] <= limit }
             and: { values[3].abs < 1e-6 } and: { (values[4] - 0.5).abs < 0.001 }
             and: { nodes.size == 1 } and: { node.notNil and: { node[\def] == lfoDefs[move[2]] } },
-            "modulation: an LFO moved % fades the channel it leaves and ramps the one it enters over 20 ms (#1836; largest steps a block, left % and entered % over the fade (% in all), against a ramp's %; then % and %, % node, of %)"
-                .format(move[3], values[0].round(0.0001), values[2].round(0.0001), values[1].round(0.0001), limit.round(0.0001),
+            "modulation: an LFO moved % fades the channel it leaves and ramps the one it enters over 20 ms (#1836; largest steps a block, left % and entered % (% over the first fade), against a ramp's % (the channel entered %); then % and %, % node, of %)"
+                .format(move[3], values[0].round(0.0001), values[1].round(0.0001), values[2].round(0.0001), limit.round(0.0001),
+                    enteredLimit.round(0.0001),
                     values[3], values[4].round(0.0001), nodes.size, node !? { node[\def] }));
         tracker.free;
         resetModulation.value;
     });
-    {
+    // (the first move with its own shape, then with a new one: square,
+    // the second move back on up)
+    [[3, ""], [2, ", the first with a new shape"]].do({ arg firstMove;
         var first = engine.fastModChannel(2, 0, 4), middle = engine.fastModChannel(3, 0, 4), last = engine.fastModChannel(4, 0, 4);
-        var tracker, values, nodes, place;
+        var tracker, values, nodes, place, node;
         start.value;
         tracker = track.([first, middle, last]);
-        server.makeBundle(nil, { tracker.set(\t_reset, 1); command.(\setFastLfo, 0, 3, 4, 3, 0.003, 0.0, 0.5) });
+        server.makeBundle(nil, { tracker.set(\t_reset, 1); command.(\setFastLfo, 0, 3, 4, firstMove[0], 0.003, 0.0, 0.5) });
         0.005.wait;
         command.(\setFastLfo, 0, 4, 4, 3, 0.003, 0.0, 0.5);
         0.15.wait; h.awaitSync;
         values = h.readBus(steps);
-        nodes = lfoNodes.value.size;
+        nodes = lfoNodes.value;
+        node = nodes.detect({ arg each; placeSynth.(0) !? { arg synth; each[\id] == synth.nodeID } ? false });
         place = state[\lfos][0];
         check.((values[0] <= limit) and: { values[1] <= limit } and: { values[2] <= limit } and: { values[3].abs < 1e-6 } and: { values[4].abs < 1e-6 }
-            and: { (values[5] - 0.5).abs < 0.001 } and: { nodes == 1 } and: { place.notNil and: { place[\channel] == last } },
-            "modulation: an LFO moved twice 5 ms apart keeps each fade whole (#1836; largest steps a block on the three channels % against a ramp's %; then %, % node, on the last channel %)"
-                .format(values.keep(3).round(0.0001), limit.round(0.0001), values.drop(3).round(0.0001), nodes,
-                    place.notNil and: { place[\channel] == last }));
+            and: { (values[5] - 0.5).abs < 0.001 } and: { nodes.size == 1 } and: { node.notNil and: { node[\def] == lfoDefs[3] } }
+            and: { place.notNil and: { place[\channel] == last } },
+            "modulation: an LFO moved twice 5 ms apart%, keeps each fade whole (#1836; largest steps a block on the three channels % against a ramp's %; then %, % node, of %, on the last channel %)"
+                .format(firstMove[1], values.keep(3).round(0.0001), limit.round(0.0001), values.drop(3).round(0.0001), nodes.size,
+                    node !? { node[\def] }, place.notNil and: { place[\channel] == last }));
+        tracker.free;
+        resetModulation.value;
+    });
+    // a stop 5 ms into a move with a new shape: the channel left fades out
+    // whole, the channel entered never steps, and no node or place stays
+    {
+        var left = engine.fastModChannel(2, 0, 4), entered = engine.fastModChannel(3, 0, 4), tracker, values, nodes;
+        start.value;
+        tracker = track.([left, entered, left]);
+        server.makeBundle(nil, { tracker.set(\t_reset, 1); command.(\setFastLfo, 0, 3, 4, 2, 0.003, 0.0, 0.5) });
+        0.005.wait;
+        command.(\stopFastLfo, 0);
+        0.15.wait; h.awaitSync;
+        values = h.readBus(steps);
+        nodes = lfoNodes.value.size;
+        check.((values[0] <= stopLimit) and: { values[1] <= limit } and: { values[3].abs < 1e-6 } and: { values[4].abs < 1e-6 }
+            and: { nodes == 0 } and: { state[\lfos][0].isNil } and: { state[\heldLfos][0].isNil },
+            "modulation: an LFO stopped 5 ms into a move with a new shape releases the channel it leaves as a stop does, never steps the one it enters and leaves nothing (#1836; largest steps a block, left % against a stop's release and the fade, %, and entered % against a ramp's %; then % and %, % nodes, place %, held %)"
+                .format(values[0].round(0.0001), stopLimit.round(0.0001), values[1].round(0.0001), limit.round(0.0001), values[3], values[4], nodes,
+                    state[\lfos][0], state[\heldLfos][0]));
         tracker.free;
         resetModulation.value;
     }.value;
