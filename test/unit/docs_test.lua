@@ -3732,7 +3732,70 @@ end)
 -- #1376: the runner's notes give a table of its waits, a row for each
 -- waiting helper the runner defines (each named as the runner names it),
 -- and no line still says that every reply goes through awaitReply
-test("the runner's notes give a row for each of the runner's waits, as the runner defines them (#1376)", function()
+-- #1857: the helpers that wait on the server are read from the runner, not
+-- listed here: every function of it whose body reaches boundedReply or
+-- awaitReply (the two that wait on a reply), directly or through another,
+-- and every h entry that calls one, is named in the table, so a helper
+-- added later fails until it has its row or its entry
+local function runner_waiting_helpers(runner)
+  local bodies, order, reaches = {}, {}, { boundedReply = true, awaitReply = true }
+  for name, brace in runner:gmatch("[%s,]([%a][%w_]*) = ()%{") do
+    local body = runner:match("^%b{}", brace)
+    if body and not bodies[name] then bodies[name] = body; order[#order + 1] = name end
+  end
+  local function calls_one(body)
+    for name in pairs(reaches) do
+      if body:find("%f[%w_]" .. name .. "%.%(") or body:find("%f[%w_]" .. name .. "%.value") then return true end
+    end
+    return false
+  end
+  local changed = true
+  while changed do
+    changed = false
+    for _, name in ipairs(order) do
+      if not reaches[name] and calls_one(bodies[name]) then reaches[name] = true; changed = true end
+    end
+  end
+  local helpers, entries, seen = {}, {}, {}
+  -- the h entries: "<name>: { arg self ... }" in the Event the areas get
+  for name, brace in runner:gmatch("\n%s+([%a][%w_]*): ()%{%s*arg self") do
+    local body = runner:match("^%b{}", brace)
+    if body and calls_one(body) and not seen[name] then seen[name] = true; entries[#entries + 1] = name end
+  end
+  -- the runner's own helpers (not the check routine, its steps or the
+  -- functions inside them, which wait only through these)
+  for _, name in ipairs(order) do
+    if reaches[name] and runner:find("\nvar " .. name .. " = {", 1, true) and not seen[name] then
+      seen[name] = true; helpers[#helpers + 1] = name
+    end
+  end
+  for _, name in ipairs(entries) do helpers[#helpers + 1] = name end
+  return helpers
+end
+
+-- the table of waits' text: its rows, from its header to its last row
+local function waits_table(notes)
+  local start = notes:find("| Helper | What it waits for |", 1, true)
+  if not start then return "" end
+  local rows = {}
+  for line in notes:sub(start):gmatch("[^\n]+") do
+    if not line:find("^%s*|") then break end
+    rows[#rows + 1] = line
+  end
+  return table.concat(rows, "\n")
+end
+
+local function unnamed_waiting_helpers(runner, notes)
+  local table_text, missing = waits_table(notes), {}
+  for _, name in ipairs(runner_waiting_helpers(runner)) do
+    if not (table_text:find("`" .. name .. "[`%(]") or table_text:find("`h%." .. name .. "[`%(]")) then
+      missing[#missing + 1] = name
+    end
+  end
+  return missing
+end
+
+test("the runner's notes give a row for each of the runner's waits, as the runner defines them (#1376, #1857)", function()
   local notes = read_repo_file("docs/notes/test-harness/engine-check-runner.md")
   local runner = read_repo_file("test/engine_check.scd")
   assert_true(notes:find("goes through `awaitReply`", 1, true) == nil, "no line says every reply goes through awaitReply")
@@ -3744,12 +3807,28 @@ test("the runner's notes give a row for each of the runner's waits, as the runne
       if runner:find("[%s,]" .. name .. " = {") then helpers[name] = true end
     end
   end
+  -- the kinds of wait each have a row of their own
   for _, name in ipairs({ "awaitReply", "boundedReply", "teardownReply", "teardownSync", "awaitSync", "setupSync", "pacedGroup",
       "measureWindows", "waitFor" }) do
     assert_true(runner:find("[%s,]" .. name .. " = {") ~= nil, "the runner defines " .. name)
     assert_true(helpers[name] == true, "the notes' table of waits has a row for " .. name)
   end
   assert_true(notes:find("\n%s*| the run's deadline |") ~= nil, "and one for the run's deadline")
+  -- #1857: every helper that waits on the server, read from the runner
+  local derived = runner_waiting_helpers(runner)
+  local found = {}
+  for _, name in ipairs(derived) do found[name] = true end
+  for _, name in ipairs({ "checkedBundle", "syncCommands", "freeCheckedBuffers", "freeCheckedGroup", "readBuffer", "bufferSample" }) do
+    assert_true(found[name] == true, "the runner's waiting helpers, read from it, include " .. name)
+  end
+  assert_equal(table.concat(unnamed_waiting_helpers(runner, notes), ", "), "",
+    "the table of waits names every helper of the runner that waits on the server")
+  -- a helper added later, reaching a wait through another, fails until named
+  local planted = runner .. "\nvar laterHelper = { arg x; checkedBundle.(\"stage\", x) };\n"
+  assert_equal(table.concat(unnamed_waiting_helpers(planted, notes), ", "), "laterHelper", "a later helper with no entry is found")
+  assert_true(notes:find("| `h.awaitSync(stage, onLost)` (`awaitSync`) |", 1, true) ~= nil
+    and not waits_table(notes):match("| `h%.awaitSync[^\n]*a batch's group free"),
+    "the awaitSync row no longer claims a batch's group free (freeCheckedGroup, a teardown that raises)")
 end)
 
 -- #1372: every copy of the area times' whole states the sum the workflow's
