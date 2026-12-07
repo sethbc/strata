@@ -5277,6 +5277,31 @@ class Landing10(unittest.TestCase):
                 self.assertIn("sclang restarted", row["what"])
                 self.assertEqual(row["evidence"], "L10/soak.json")
 
+    def test_a_live_post_reload_soak_keeps_the_hand_overrides_of_the_rows_it_does_not_measure(self):
+        # review of #1800: soak_after_reload judges #1384 and #1386 again from the saved L10/reloads.json, which
+        # it does not measure: a rejudge, which never drops a hand override; #1387, which it measures, it writes
+        import landing10
+        from pathlib import Path
+        from rig import Rig
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            r.load_script = lambda: None
+            r.save_json("L10", "reloads", self.reload_out(matron_faults=[], before=dict(
+                free_s="none", alloc_s="none", load_s="none")), run={"commit": "aaaaaaaa", "date": "2026-11-30 10:00"})
+            for item in ("#1384", "#1386", "#1387"):
+                r.verdict(item, judge.FAILED, "heard at the device", "L10/reloads.json", override="judged by ear")
+            before = r.read_json("verdicts.json", {})
+            clean = {"minutes": 30, "pids": {"sclang": ["1", "1"], "scsynth": ["2", "2"], "matron": ["4", "4"]}}
+            with patch("sections.soak", side_effect=lambda rig, *args, **kwargs: rig.save_json("L10", "soak", clean)):
+                landing10.soak_after_reload(r)
+            after = r.read_json("verdicts.json", {})
+            for item in ("#1384", "#1386"):
+                self.assertEqual(after[item], before[item], item)
+            self.assertNotIn("override", after["#1387"])  # its own step's new run replaces it
+            log = Path(r.log_path).read_text()
+            self.assertIn("step soak_after_reload #1384: a hand override (judged by ear): left as it is", log)
+
     def test_reload_graph_survives_selected_replay_only_for_its_capture(self):
         import landing10
         import rejudge
