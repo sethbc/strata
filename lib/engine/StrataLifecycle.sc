@@ -495,18 +495,22 @@
     // command (SendReplyCmd), which waits behind a queued /b_read or
     // /b_write, so the reply of a query sent before a start can come after
     // the start's judgment has begun: joined, it would free a start its
-    // snapshot predates (#1420's review). One query at a time
+    // snapshot predates (#1420's review). One query at a time. A waiter
+    // past the waiting room is answered at once with nil and a third
+    // argument, true: nothing was asked, so the nil says nothing about any
+    // node (#1810: the record area asks again; a waiter of two arguments
+    // reads it as any nil)
     askTree { arg waiter;
         var tree = this.treeState;
         case
         { tree[\gathering].notNil } {
             if (tree[\gathering].size < this.treeWaiterRoom) { tree[\gathering].add(waiter) } {
-                waiter.value(nil, tree[\queries]);
+                waiter.value(nil, tree[\queries], true);
             };
         }
         { tree[\running] } {
             if (tree[\next].size < this.treeWaiterRoom) { tree[\next].add(waiter) } {
-                waiter.value(nil, tree[\queries]);
+                waiter.value(nil, tree[\queries], true);
             };
         }
         {

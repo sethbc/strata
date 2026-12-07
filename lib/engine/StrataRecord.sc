@@ -404,12 +404,29 @@
         }
     }
 
+    // The engine's tree for a take's end (resolveTakeEnd, checkTakeEnd):
+    // action gets the node ids, or nil when the query gave up. A full
+    // waiting room asks the server nothing, so its answer says nothing
+    // about the record synth (#1810): the tree is asked again
+    // treeGatherSeconds later, until a query takes it (the room empties as
+    // each bounded query ends). Nothing more after the engine's stop
+    askTakeTree { arg action;
+        this.askTree({ arg ids, query, full = false;
+            if (full != true) { action.value(ids) } {
+                if (this.pastStop.not) {
+                    SystemClock.sched(this.treeGatherSeconds, { this.areaCall(\askTakeTree, action); nil });
+                };
+            };
+        });
+    }
+
     // Resolve ownership before a rejected load or a playable recording
-    // can discard a one-shot. If the tree is unavailable, end at the real
-    // frame count as the watchdog does. A subsequent change always wins.
+    // can discard a one-shot. If the query gives up, end at the real
+    // frame count as the watchdog does; a full waiting room is no answer
+    // and asks again (askTakeTree). A subsequent change always wins.
     resolveTakeEnd { arg index, take, after;
         var change = take[\change], synth = take[\synth];
-        this.askTree({ arg ids;
+        this.askTakeTree({ arg ids;
             if ((recordSynths[index] === synth) and: { slotChanges[index] == change }
                 and: { ids.isNil or: { ids.includes(synth.nodeID).not } }) {
                 if (ids.isNil) { take[\stopping] = true };
@@ -818,11 +835,12 @@
 
     // The one-shot's expected end, or the end of a stop fade. A tree
     // sampled after this call distinguishes late audio from a lost end.
-    // An inconclusive tree ends a confirmed take at the actual frame
-    // count, as a stop does. The local end also unregisters NodeWatcher.
+    // A query that gives up ends a confirmed take at the actual frame
+    // count, as a stop does; a full waiting room is no answer and asks
+    // again (askTakeTree, #1810). The local end also unregisters NodeWatcher.
     checkTakeEnd { arg index, take;
         var change = take[\change], synth = take[\synth];
-        this.askTree({ arg ids;
+        this.askTakeTree({ arg ids;
             if ((recordSynths[index] === synth) and: { slotChanges[index] == change }) {
                 if (ids.notNil and: { ids.includes(synth.nodeID) } and: { take[\stopping].not }) {
                     this.areaCall(\readTakeProgress, index, take);
