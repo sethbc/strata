@@ -1753,6 +1753,73 @@ end
 -- The line of an offset in a text
 local function line_at(text, offset) return select(2, text:sub(1, offset - 1):gsub("\n", "")) + 1 end
 
+-- #1862: a rule about what a named engine method does reads the methods
+-- it calls too, one level down, so the call cannot move into a helper.
+-- The engine's methods (the class's and its extensions'), { name = body },
+-- comments stripped
+local function engine_method_bodies(files)
+  local methods = {}
+  for _, file in ipairs(files) do
+    for _, block in ipairs(sc_blocks(file.text)) do
+      if block.head:find("Engine_Strata", 1, true) then
+        for _, method in ipairs(block.methods) do methods[(method.name:gsub("^%*", ""))] = method.body end
+      end
+    end
+  end
+  return methods
+end
+
+-- The engine methods a body calls now: this.<m> (any space after the dot),
+-- m(this, ...), this.areaCall(\m ...) and perform's \m. A function the
+-- body hands on to run later (OSCFunc, OSCdef, Routine, a fork, sched,
+-- defer, onFree, addDependant, unixCmd's action) is left out: what it
+-- calls is not the body's doing. { name } in the body's order
+local SC_DEFERRED_FORMS = { "OSCFunc", "OSCdef", "Routine", "sched", "defer", "onFree", "addDependant", "unixCmd", "fork" }
+local function engine_methods_called(body, methods)
+  local code = sc_strings_blanked(body)
+  local function blank(text) return (text:gsub("[^\n]", " ")) end
+  for _, name in ipairs(SC_DEFERRED_FORMS) do
+    code = code:gsub("(%f[%w_]" .. name .. "%s*)(%b())", function(head, arguments) return head .. blank(arguments) end)
+    code = code:gsub("(%b{})(%s*%.%s*" .. name .. "%f[^%w_])", function(block, tail) return blank(block) .. tail end)
+  end
+  local called, seen = {}, {}
+  local found = {}
+  for _, pattern in ipairs({ "()%f[%w_]this%s*%.%s*([%a_][%w_]*)", "()areaCall%s*%(%s*[\\']([%a_][%w_]*)",
+      "()[pP]erform%a*%s*%(%s*[\\']([%a_][%w_]*)", "()%f[%w_]([%a_][%w_]*)%s*%(%s*this%f[^%w_]" }) do
+    for offset, name in code:gmatch(pattern) do found[#found + 1] = { offset = offset, name = name } end
+  end
+  table.sort(found, function(a, b) return a.offset < b.offset end)
+  for _, call in ipairs(found) do
+    if methods[call.name] and not seen[call.name] then seen[call.name] = true; called[#called + 1] = call.name end
+  end
+  return called
+end
+
+-- The bodies a rule on the named methods reads: each named body, then each
+-- engine method one of them calls (engine_methods_called), once each:
+-- { { name, body, via } }, via "named" or "caller -> callee". strip, if
+-- given, takes text out of a named body before its calls are read
+local function bodies_with_callees(methods, names, strip)
+  local entries, seen = {}, {}
+  for _, name in ipairs(names) do
+    if methods[name] and not seen[name] then
+      seen[name] = true
+      local body = strip and strip(methods[name]) or methods[name]
+      entries[#entries + 1] = { name = name, body = body, via = name }
+    end
+  end
+  for index = 1, #entries do
+    local caller = entries[index]
+    for _, callee in ipairs(engine_methods_called(caller.body, methods)) do
+      if not seen[callee] then
+        seen[callee] = true
+        entries[#entries + 1] = { name = callee, body = methods[callee], via = caller.name .. " -> " .. callee }
+      end
+    end
+  end
+  return entries
+end
+
 test("Engine_Strata.sc defines only *new, alloc and free", function()
   local files = engine_files()
   assert_equal(files[1].path, "lib/Engine_Strata.sc")
@@ -1821,6 +1888,29 @@ local ENGINE_AREAS = { commands = 5, performance = 10, voices = 20, typeWave = 2
   scale = 80, variation = 90, loop = 100, freeze = 110, mix = 120, record = 130, outRings = 135, waveform = 140, positions = 150,
   modulation = 160, notes = 170, onsets = 180, envelopes = 190, persistent = 200 }
 
+-- #1386: an area's start makes its persistent nodes only inside
+-- startPersistent (one bundle with their groups, which the persistent
+-- area's start checks), never with a bare Synth(...) or Group call. The
+-- starts files { { path, text } } register, and where one makes a node
+-- outside that block: { "start" }
+local function start_bare_nodes(files)
+  local starts, found = {}, {}
+  for _, file in ipairs(files) do
+    for method in stubs.strip_sc_comments(file.text):gmatch("start:%s*{%s*this%.areaCall%(\\(%w+)%)%s*}") do
+      starts[#starts + 1] = method
+    end
+  end
+  local methods = engine_method_bodies(files)
+  for _, method in ipairs(starts) do assert_true(methods[method] ~= nil, method .. " is defined") end
+  -- #1862: each method a start calls outside the block is read too
+  local function outside_block(body) return (body:gsub("this%.areaCall%(\\startPersistent,%s*%b{}", "")) end
+  for _, entry in ipairs(bodies_with_callees(methods, starts, outside_block)) do
+    local bare = sc_strings_blanked(entry.body)
+    if bare:match("Synth%s*%(") or bare:match("Synth%.%a") or bare:match("Group%.%a") then found[#found + 1] = entry.via end
+  end
+  return starts, found
+end
+
 test("every engine file is named Strata*.sc and defines each strataArea method once", function()
   local files, areas, orders = engine_files(), {}, {}
   assert_true(#files > 1, "lib/engine holds the engine's areas")
@@ -1848,28 +1938,17 @@ test("every engine file is named Strata*.sc and defines each strataArea method o
     end
   end
   for area in pairs(ENGINE_AREAS) do assert_true(areas[area], "the " .. area .. " area is registered") end
-  -- #1386: an area's start makes its persistent nodes only inside
-  -- startPersistent (one bundle with their groups, which the persistent
-  -- area's start checks), never with a bare Synth(...) or Group call
-  local starts = {}
-  for index = 2, #files do
-    for method in stubs.strip_sc_comments(files[index].text):gmatch("start:%s*{%s*this%.areaCall%(\\(%w+)%)%s*}") do
-      starts[#starts + 1] = method
-    end
-  end
+  local starts, bare = start_bare_nodes(files)
   assert_true(#starts >= 8, "the areas' starts are found (" .. #starts .. ")")
-  for _, method in ipairs(starts) do
-    local body
-    for index = 2, #files do
-      local stripped = stubs.strip_sc_comments(files[index].text)
-      local at = stripped:find("\n%s*" .. method .. "%s*{")
-      body = body or (at and stripped:match("%b{}", at))
-    end
-    assert_true(body ~= nil, method .. " is defined")
-    local bare = body:gsub("this%.areaCall%(\\startPersistent,%s*%b{}", "")
-    assert_true(not bare:match("Synth%s*%(") and not bare:match("Synth%.%a") and not bare:match("Group%.%a"),
-      method .. " makes its nodes inside this.areaCall(\\startPersistent, { ... }) (#1386)")
-  end
+  assert_equal(table.concat(bare, "; "), "", "each start makes its nodes inside this.areaCall(\\startPersistent, { ... }) (#1386)")
+  -- #1862: the methods a start calls are read too, one level down
+  local planted = select(2, start_bare_nodes({ { path = "probe.sc", text = "+ Engine_Strata {\n"
+    .. "    strataAreaProbe { ^(order: 1, start: { this.areaCall(\\startProbe) }) }\n"
+    .. "    startProbe { this.probeNodes; this.areaCall(\\startPersistent, { this.keptNodes });\n"
+    .. "        OSCFunc({ this.laterNodes }, '/probe') }\n"
+    .. "    probeNodes { ^Synth(\\probe) }\n    keptNodes { ^Synth(\\kept) }\n    laterNodes { ^Synth(\\later) }\n}\n" } }))
+  assert_equal(table.concat(planted, "; "), "startProbe -> probeNodes",
+    "a helper the start calls is read; startPersistent's block and a function kept for later are not")
   -- Engine_Strata.sc registers no area of its own
   for _, block in ipairs(sc_blocks(files[1].text)) do
     for _, method in ipairs(block.methods) do assert_true(not method.name:match("^strataArea"), "no area in Engine_Strata.sc") end
@@ -2999,17 +3078,34 @@ end)
 -- it: on ext4 a truncation to zero arms auto_da_alloc, so the file's close
 -- starts writeback of the whole snapshot and the delete after the reads
 -- waits for it (CI: 51-78 ms of sclang at a 60 s load; 0.5 s at 40 MB/s)
+-- The File(...), File.new, File.open or File.use openLoadSnapshot makes,
+-- in files { { path, text } }: { "method: call" }
+local function snapshot_reservations(files)
+  local found = {}
+  -- #1862: and in each method it calls (bodies_with_callees)
+  for _, entry in ipairs(bodies_with_callees(engine_method_bodies(files), { "openLoadSnapshot" })) do
+    local body = sc_strings_blanked(entry.body)
+    if body:find("%f[%w_]File%s*%(") then found[#found + 1] = entry.via .. ": File(...)" end
+    for _, selector in ipairs({ "new", "open", "use" }) do
+      if body:find("%f[%w_]File%s*%.%s*" .. selector .. "%s*%(") then found[#found + 1] = entry.via .. ": File." .. selector end
+    end
+  end
+  return found
+end
+
 test("a load's snapshot files are created fresh, never reserved and truncated (#1388)", function()
   local open
   for _, file in ipairs(engine_files()) do
     open = open or sc_method_body(file.text, "openLoadSnapshot")
   end
   assert_true(open ~= nil, "the engine defines openLoadSnapshot")
-  assert_true(not open:find("%f[%w_]File%s*%("), "openLoadSnapshot does not reserve a snapshot with File(...)")
-  for _, selector in ipairs({ "new", "open", "use" }) do
-    assert_true(not open:find("%f[%w_]File%s*%.%s*" .. selector .. "%s*%("),
-      "openLoadSnapshot does not reserve a snapshot with File." .. selector)
-  end
+  assert_equal(table.concat(snapshot_reservations(engine_files()), "; "), "", "openLoadSnapshot reserves no snapshot with File")
+  -- #1862: and neither does a method it calls
+  local planted = snapshot_reservations({ { path = "probe.sc", text = "+ Engine_Strata {\n"
+    .. "    openLoadSnapshot { this.probeReserve; ^SoundFile.openWrite(path) }\n    probeReserve { File(\"x\", \"wx\").close }\n"
+    .. "    probeOpen { ^File.open(\"x\", \"w\") }\n}\n" } })
+  assert_equal(table.concat(planted, "; "), "openLoadSnapshot -> probeReserve: File(...)",
+    "a helper openLoadSnapshot calls is read; a method it does not call is not")
   assert_true(open:find("File%.type%s*%(%s*path%s*%)%s*==%s*\\not_found%f[^%w_]") ~= nil,
     "openLoadSnapshot creates only when the directory entry is absent")
   assert_true(open:find("SoundFile%.openWrite%(") ~= nil, "openLoadSnapshot opens its files with SoundFile.openWrite")
@@ -3021,6 +3117,21 @@ end)
 -- At startup, or when an accepted folder or its marker disappears, one
 -- asynchronous shell checks the folder. The latter claim uses storage
 -- immediately. The lost-folder test below checks how recovery is started.
+local SCRATCH_CLAIMERS = { "openLoadSnapshot", "removeLoadSnapshot", "memoryScratchClaim", "memoryScratchRelease",
+  "memoryScratchShort", "loadSnapshotBytes", "writeSlot", "analyzeSlot" }
+-- The shells the claimers start, in files { { path, text } }: { "method: call" }
+local function claim_shells(files)
+  local found = {}
+  -- #1862: and in each method they call (bodies_with_callees)
+  for _, entry in ipairs(bodies_with_callees(engine_method_bodies(files), SCRATCH_CLAIMERS)) do
+    for _, call in ipairs({ "systemCmd", "unixCmd" }) do
+      if #sc_selector_calls(entry.body, call) > 0 then found[#found + 1] = entry.via .. ": " .. call end
+    end
+    if sc_strings_blanked(entry.body):find("%f[%w_]Pipe%s*[%(%.]") then found[#found + 1] = entry.via .. ": Pipe" end
+  end
+  return found
+end
+
 test("ordinary loads, saves and onset passes claim memory scratch without a shell (#1404)", function()
   local bodies = {}
   local names = { "openLoadSnapshot", "removeLoadSnapshot", "memoryScratchClaim", "memoryScratchRelease",
@@ -3029,12 +3140,14 @@ test("ordinary loads, saves and onset passes claim memory scratch without a shel
     for _, name in ipairs(names) do bodies[name] = bodies[name] or sc_method_body(file.text, name) end
   end
   for _, name in ipairs(names) do assert_true(bodies[name] ~= nil, "the engine defines " .. name) end
-  for _, name in ipairs({ "openLoadSnapshot", "removeLoadSnapshot", "memoryScratchClaim", "memoryScratchRelease",
-    "memoryScratchShort", "loadSnapshotBytes", "writeSlot", "analyzeSlot" }) do
-    local body = stubs.strip_sc_comments(bodies[name] or "")
-    assert_true(not body:find("systemCmd") and not body:find("unixCmd") and not body:find("Pipe"),
-      name .. " does not start a shell directly")
-  end
+  assert_equal(table.concat(claim_shells(engine_files()), "; "), "", "the claimers start no shell")
+  -- #1862: nor does a method one of them calls (a one-line helper); one
+  -- called later, from a function it hands on, is not the claim's
+  local planted = claim_shells({ { path = "probe.sc", text = "+ Engine_Strata {\n"
+    .. "    writeSlot { this.probeShell; Routine({ this.laterShell }).play }\n    probeShell { \"true\".unixCmd }\n"
+    .. "    laterShell { \"true\".systemCmd }\n    analyzeSlot { ^this.areaCall(\\probePipe) }\n    probePipe { ^Pipe(\"x\", \"r\") }\n}\n" } })
+  assert_equal(table.concat(planted, "; "), "writeSlot -> probeShell: unixCmd; analyzeSlot -> probePipe: Pipe",
+    "a helper a claimer calls, or calls through areaCall, is read; one a kept function calls is not")
   assert_true((bodies.openLoadSnapshot or ""):find("this%.memoryScratchClaim%(") ~= nil,
     "openLoadSnapshot asks the memory folder for room first")
   assert_true((bodies.writeSlot or ""):find("this%.memoryScratchClaim%(") ~= nil,
