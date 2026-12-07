@@ -8,7 +8,8 @@ several items from its files (17.4, 17.6 and 17.7; #1386, #1387 and #1384;
 6.1). An item whose file is missing is skipped and said, and so is one
 whose verdict now rests on other evidence (a refusal the step judged from
 device.sh's exit, say): a rejudge never replaces a newer verdict with an
-older file's. NOT_REJUDGED names each verdict a step writes that no saved
+older file's. A verdict typed by hand (`rig.sh verdict --override`) is never
+judged again, whatever its evidence names (#1800). NOT_REJUDGED names each verdict a step writes that no saved
 file can give again, and why (a test holds every verdict to one of the
 three)."""
 import copy
@@ -252,6 +253,16 @@ def rests_on(rig, item, evidence):
     return entry is None or evidence in [path.strip() for path in (entry.get("evidence") or "").split(",")]
 
 
+def overridden(rig, item):
+    """The reason of the item's hand override (rig.sh verdict --override),
+    logged as left alone, or None: a rejudge never replaces a verdict a
+    person typed, whatever file it cites (#1800)."""
+    reason = (rig.read_json("verdicts.json", {}).get(item) or {}).get("override")
+    if reason:
+        rig.log("rejudge %s: a hand override (%s): left as it is" % (item, reason))
+    return reason
+
+
 def pooled_observations(entry, ids, observed, original_complete=True, current_complete=True):
     """The original probe's IDs may be a subset. Counts describe the whole selection."""
     current = set(ids.values())
@@ -403,6 +414,20 @@ class SelectedRows:
             self.written.append(item)
 
 
+class KeepOverrides:
+    """Run an offline judge step (`sections.OFFLINE`, saved evidence judged
+    again) while leaving every hand override as it is (#1800)."""
+    def __init__(self, rig):
+        self.rig = rig
+
+    def __getattr__(self, name):
+        return getattr(self.rig, name)
+
+    def verdict(self, item, *args, **kwargs):
+        if not overridden(self.rig, item):
+            self.rig.verdict(item, *args, **kwargs)
+
+
 def rejudge(rig, only=None):
     """Each entry and group judged again from its saved files (all, or the
     items in `only`); returns the items written. First every recurrence is
@@ -418,6 +443,8 @@ def rejudge(rig, only=None):
     done = []
     for item, evidence, run in ENTRIES:
         if only and item not in only:
+            continue
+        if overridden(rig, item):
             continue
         out = rig.read_json(evidence, None)
         if out is None:
@@ -445,6 +472,8 @@ def rejudge(rig, only=None):
         selected = []
         for item in items:
             if only and item not in only:
+                continue
+            if overridden(rig, item):
                 continue
             if any(rests_on(rig, item, path) for path in present):
                 selected.append(item)
