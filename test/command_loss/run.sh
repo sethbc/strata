@@ -37,8 +37,9 @@ chmod +x "$dir/sclang"
 # The shipped sets (#1903: the set folders are their own source, no
 # recipe): factory/ whole into <folder>/factory, the script folder the
 # session reads them from, and cuts' audio into <folder>/audio, where
-# send.py and live.lua point each loadBuffer. Copied over each run (no
-# recursive delete, #134), so an earlier run's folder plays this tree's sets
+# send.py and live.lua point each loadBuffer. Copied over each run: every
+# file of the same name is replaced, but with no recursive delete (#134) an
+# earlier run's other files stay; a new folder plays exactly these sets
 mkdir -p "$dir/factory" "$dir/audio" || exit 1
 cp -R factory/. "$dir/factory/" || exit 1
 cp factory/cuts/audio/*.wav "$dir/audio/" || exit 1
