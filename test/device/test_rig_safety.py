@@ -502,5 +502,18 @@ class MidnightWindow(unittest.TestCase):
                 self.assertIn("restore_window(rig", source.read(), module.__name__)
 
 
+class TraceAfterReload(unittest.TestCase):
+    """#1797: the trace puts a command's function back only on the OSCdef it wrapped."""
+
+    def test_the_trace_keeps_each_function_with_the_oscdef_it_wrapped(self):
+        import trace1391
+        self.assertIn("~rigTraceWrapped[key] = [def, f]", trace1391.SC_TRACE_ON)
+        # a stored function whose OSCdef was freed and made again is dropped, never written back
+        drop = trace1391.SC_TRACE_ON.index("~rigTraceWrapped.removeAt(key)")
+        self.assertLess(drop, trace1391.SC_TRACE_ON.index("OSCdef.all.keysValuesDo"))
+        self.assertNotIn("prFunc_(f)", trace1391.SC_TRACE_OFF)
+        self.assertIn("OSCdef.all[key] === pair[0]", trace1391.SC_TRACE_OFF)
+
+
 if __name__ == "__main__":
     unittest.main()
