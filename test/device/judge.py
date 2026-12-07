@@ -2398,12 +2398,14 @@ def backups_gave_way(trials):
 def restore_after_sets(out):
     """#1389: device.sh restore, after a set-aside session that loaded four
     sets, accepts the folder (the backups the loads made removed by name)
-    and puts the data folder back as it was."""
+    and puts the data folder back as it was. The kept folders left need an
+    observed listing (a list), as 17.3's `restore` does (#1583, #1804)."""
     problems = []
     if out.get("status") is not None and out.get("status") != 0:
         problems.append("restore refused (%s): %s" % (out.get("status"), (out.get("text") or "")[-200:]))
-    if out.get("kept_left"):
-        problems.append("a kept folder left: %s" % out["kept_left"])
+    kept = out.get("kept_left")
+    if isinstance(kept, list) and kept:
+        problems.append("a kept folder left: %s" % kept)
     before, restored = out.get("sums_before") or {}, out.get("sums_restored") or {}
     changed = sorted(k for k in set(before) | set(restored) if before.get(k) != restored.get(k))
     if changed:
@@ -2414,6 +2416,8 @@ def restore_after_sets(out):
         "as before set-aside (%d files)" % len(before) if not changed else "changed")
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
+    if not isinstance(kept, list):
+        return NOT_YET, "kept folder directory not read (rerun `step backups_and_restore`). " + what
     if not before:
         return NOT_YET, "no checksums of the data folder from before set-aside: nothing compared. " + what
     if out.get("status") is None:

@@ -5751,6 +5751,28 @@ class Landing10(unittest.TestCase):
         self.assertEqual(judge.restore_after_sets(dict(out, status=1, text="refused: scenes.data.bak"))[0], "FAILED")
         self.assertIn("a: 1 then 2", judge.restore_after_sets(dict(out, sums_restored={"a": "2"}))[1])
 
+    def test_1389_with_the_kept_folder_listing_unread_is_not_yet_as_17_3_is(self):
+        # #1804: the kept-folder listing is an observation; absent or not a list is not "none left" (#1583's rule)
+        out = {"status": 0, "kept_left": [], "sums_before": {"a": "1", "b": "2"}, "sums_restored": {"a": "1", "b": "2"},
+               "removed": ["scenes.data.bak"], "sets": ["tide", "cuts", "mirror", "chime"]}
+        self.assertEqual(judge.restore_after_sets(out)[0], judge.PASSED)
+        for kept in (None, "", "strata-kept-2026-12-07", {}, 0):
+            with self.subTest(kept=kept):
+                unread = dict(out, kept_left=kept)
+                verdict, what = judge.restore_after_sets(unread)
+                self.assertEqual(verdict, judge.NOT_YET, what)
+                self.assertIn("kept folder directory not read", what)
+                self.assertEqual(judge.restore({"sums_set_aside": out["sums_before"], "kept_left": kept,
+                                                "sums_restored": out["sums_restored"],
+                                                "status": {"first_run": "none"}})[0], judge.NOT_YET)
+                # a measured fault still fails with the listing unread
+                self.assertEqual(judge.restore_after_sets(dict(unread, sums_restored={"a": "9", "b": "2"}))[0],
+                                 judge.FAILED)
+        verdict, what = judge.restore_after_sets({k: v for k, v in out.items() if k != "kept_left"})
+        self.assertEqual(verdict, judge.NOT_YET, what)
+        self.assertEqual(judge.restore_after_sets(dict(out, kept_left=["dust/data/strata-kept-2026-12-07"]))[0],
+                         judge.FAILED)
+
     def test_the_soak_after_a_reload_fails_only_on_a_crash_or_a_fault_line(self):
         summary = {"console_coverage": observed_consoles(), "minutes": 30, "pids": {"matron": ["5", "5"], "sclang": ["1", "1"], "scsynth": ["2", "2"]},
                    "faults": [], "xruns": {"strata": 4, "rig": 0, "reads": 180}}

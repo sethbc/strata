@@ -127,7 +127,7 @@ Every name in `sections.STEPS` (a test holds this table to it). Arguments are po
 | `reloads` | `[count=50]` | #1386, #1387 and #1384 over that many script reloads. |
 | `judge_reloads` | | Offline: #1386, #1387 and #1384 again from `L10/reloads.json`. |
 | `soak_after_reload` | `[minutes=30]` | A soak after a reload: no crash or fault line (xruns told, #1388's); under 30 minutes NOT YET. |
-| `backups_and_restore` | | #1385 (the backup names giving way) and #1389 (restore after three sets). |
+| `backups_and_restore` | | #1385 (the backup names giving way) and #1389 (restore after three sets; NOT YET without a read listing of the kept folders, as 17.3, #1804). |
 | `judge_backups` | | Offline: #1385 again from `L10/backups.json` and its matron console. |
 | `pixels` | | #1377 and #1380: real screenshots against their replay, independent stub redraws, MAIN's type gap and SCENES' cursor (needs norns' font). |
 | `late_load_start` | `[modes=wrap,one shot]` | #1379: a voice started while its slot loads. The completed trials and any acquisition, restore and console errors remain in `late/late-load-start.json`. A uniquely identified trial can establish a measured failure even when another trial records a refusal. A pass requires all six trials. Console cleanup records each reported listener timeout, including a failed retry. The step raises its first error after cleanup. Counted. |
