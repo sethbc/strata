@@ -24,7 +24,7 @@ var heldCount, cuttingCount;
 var checkSourceSwitch, checkBufferLoad, checkInputFreeze;
 var checkFrozenNotes, checkSpectralNotes;
 var wireMessages, sentCount, startValue, checkParkThroughFreeze, checkSilentRestarts, checkOwnNoteOnAccent;
-var withheldNote, checkFailedStartRoom, checkFreedLeaveWatchers, checkRestartPitches, checkExtraNoteGate;
+var withheldNote, awaitJudged, checkFailedStartRoom, checkFreedLeaveWatchers, checkRestartPitches, checkExtraNoteGate;
 var checkNoteRegion, checkRootNote, checkLiveWithoutSynth, checkHeldNoteRoot, checkStreamNoteRoot;
 var checkNoteRange;
 
@@ -77,6 +77,22 @@ withheldNote = { arg voice, slot;
     synth = slotSynth.(voice, slot);
     server.sendBundle(nil, *bundle.reject({ arg msg; synth.notNil and: { msg[0] == 9 } and: { msg[2] == synth.nodeID } }));
     synth
+};
+// Wait, bounded, for the judgment of a note start the server never ran
+// (#1420: its timer at startConfirmWait, then startJudged on a tree the
+// server takes after it) to forget it: out of unconfirmedStarts, never
+// kept unjudged, and no longer its slot's synth. Nothing else frees it (a
+// slot's commands forget no failed start). Its own line, whose label is
+// given, fails when the wait runs out. Returns whether it was forgotten
+awaitJudged = { arg synth, voice, slot, label;
+    var timeout = engine.startConfirmWait + 3, judged;
+    judged = synth.notNil and: { h.waitFor({
+        engine.unconfirmedStarts[synth].isNil and: { engine.unjudgedStarts[synth].isNil } and: { slotSynth.(voice, slot) !== synth }
+    }, timeout) };
+    check.(judged, "notes: %: the start the server never ran is judged on its tree and leaves unconfirmedStarts and its slot within % s (#1420; in unconfirmedStarts %, kept unjudged %, still the slot's %)".format(
+        label, timeout, synth !? { engine.unconfirmedStarts[synth].notNil }, synth !? { engine.unjudgedStarts[synth].notNil },
+        synth.notNil and: { slotSynth.(voice, slot) === synth }));
+    judged
 };
 // voice on buffer slot (index slot, loaded with the stereo test file if
 // empty) at scaleNote 60 and bufRate 1, running
@@ -764,9 +780,12 @@ checkExpression = {
 
 // A note whose /s_new never reached the server (held back from the
 // command's bundle, makeBundle(false), as for a start with no room in the
-// pool: for sclang the same, with no FAILURE line) is live for the engine;
-// past startConfirmWait the slot's next noteOn forgets it and starts the
-// note, and a noteOff forgets it and does nothing. A noteOff on an empty
+// pool: for sclang the same, with no FAILURE line) is live for the engine
+// until its judgment (#1420: its timer at startConfirmWait, then
+// startJudged on the server's tree, which lacks it) frees it and empties
+// its slot; the slot's commands forget nothing. The check waits for that
+// (awaitJudged), then the slot's next noteOn starts a new synth, and a
+// noteOff finds the slot empty and does nothing. A noteOff on an empty
 // slot, released or cut, sends the server nothing it fails on (no /fail)
 checkFailedNoteStart = {
     var voice = 1, fails = List.new, watcher = OSCFunc({ arg msg; fails.add(msg.copyRange(1, 2)) }, '/fail', server.addr);
@@ -781,13 +800,13 @@ checkFailedNoteStart = {
     };
     var unstarted, restarted, onServer, forgotten;
     unstarted = withheld.(5);
-    (engine.startConfirmWait + 0.1).wait;
+    awaitJudged.(unstarted, voice, 5, "before a noteOn on its slot");
     command.(\noteOn, voice, 5, 60.0, 220.0, 1.0, 1.0);
     h.awaitSync; 0.05.wait;
     restarted = slotSynth.(voice, 5);
     onServer = restarted.notNil and: { h.synthTree(engine.voiceMixGroup(voice)).any({ arg node; node[\id] == restarted.nodeID }) };
     unstarted = withheld.(6);
-    (engine.startConfirmWait + 0.1).wait;
+    awaitJudged.(unstarted, voice, 6, "before a noteOff on its slot");
     command.(\noteOff, voice, 6, 0);
     h.awaitSync;
     forgotten = (slotState.(voice, 6) == \empty) and: { slotSynth.(voice, 6).isNil } and: { engine.unconfirmedStarts[unstarted].isNil };
@@ -1797,10 +1816,12 @@ checkOwnNoteOnAccent = {
     h.stopAllVoices;
 };
 
-// A failed note start frees its room in the pool (review item 7): past
-// startConfirmWait, makeNoteRoom forgets every unconfirmed note start before
-// it counts, whatever slot the next note takes. With a pool of 16, one start
-// that failed (on voice 3's slot 3), then sixteen notes on other slots
+// A failed note start frees its room in the pool (review item 7): it holds
+// its room until its judgment (#1420: its timer at startConfirmWait, then
+// startJudged on the server's tree) frees it and empties its slot, whatever
+// slot the next note takes; makeNoteRoom forgets nothing itself. With a
+// pool of 16, one start that failed (on voice 3's slot 3), judged (the
+// check waits for it, awaitJudged), then sixteen notes on other slots
 // (voices 1 and 2's seven, voice 3's two): all sixteen start, the server's
 // note synths are the slots' (h.noteNodesAgree), and the failed one is
 // forgotten
@@ -1813,7 +1834,7 @@ checkFailedStartRoom = {
     h.awaitSync;
     failed = withheldNote.(3, 3);
     h.awaitSync;
-    (engine.startConfirmWait + 0.1).wait;
+    awaitJudged.(failed, 3, 3, "before sixteen notes fill the pool");
     slots = (1 .. 7).collect({ arg slot; [1, slot] }) ++ (1 .. 7).collect({ arg slot; [2, slot] }) ++ [[3, 1], [3, 2]];
     withIgnoredLines.(List.new, { slots.do({ arg pair; playNote.(pair[0], pair[1], 1.0) }) });
     h.awaitSync;
@@ -1823,7 +1844,7 @@ checkFailedStartRoom = {
         and: { slotSynth.(3, 3) !== failed },
         "notes: a failed note start frees its room: after one that failed, sixteen notes all start (% of 16 started; the server's note synths the slots' %; the failed start forgotten %)".format(
             started, agree[0], engine.unconfirmedStarts[failed].isNil));
-    command.(\noteOff, 3, 3, 1);   // (a failed start a slot still held is forgotten at its slot's next command)
+    command.(\noteOff, 3, 3, 1);   // (the judged slot is empty: nothing to cut)
     h.stopAllVoices;
 };
 
@@ -1847,7 +1868,9 @@ checkFreedLeaveWatchers = {
         "notes: a note synth freed in its kill fade leaves unconfirmedStarts and the NodeWatcher (% of 5 still listed, % still a slot's cutting synth)".format(
             left.size, kept.size));
     (engine.startConfirmWait + 0.1).wait;
-    (1 .. 5).do({ arg slot; command.(\noteOff, voice, slot, 1) });   // forgets the two never-started cutting synths
+    // (the two never-started cutting synths go at their judgment, #1420; the
+    // noteOffs find their slots empty and forget nothing)
+    (1 .. 5).do({ arg slot; command.(\noteOff, voice, slot, 1) });
     h.stopAllVoices;
 };
 
