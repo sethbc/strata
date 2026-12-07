@@ -138,6 +138,50 @@ test("the modulation walk distinguishes a latched segment from a revived envelop
   assert_true(#problems > 0, "a non-looping envelope above zero past every possible duration fails")
 end)
 
+-- #1899: Lua's model held above zero after its run (one voice stuck at
+-- 0.05) fails once the longest run the settings seen since the hit allow
+-- is over, a second after a 0.205 s hit, not only 30 s on (the walk's hits
+-- come far more often); the longest run counts every setting seen since
+-- the hit, so a latched longer attack is still allowed
+test("the modulation walk fails an envelope held above zero past the longest run seen since its hit (#1899)", function()
+  local context = load_strata()
+  finish_startup(context)
+  local S = local_value("S")
+  local model = require("modulation_model").new(S.constants, h.engine_spec)
+  local calls, call = call_list()
+  context.set_time(100)
+  S.lib.engine_sync.retrigger(2, 1, "step")
+  call("retrigger", 1, 1)
+  model:feed(calls)
+  local problems = {}
+  model:compare_envelopes(S, problems)
+  assert_equal(#problems, 0, "the run has just begun")
+  local value = S.lib.envelopes.value
+  S.lib.envelopes.value = function(voice) return voice == 2 and 0.05 or value(voice) end
+  context.set_time(101)
+  model:compare_envelopes(S, problems)
+  assert_true(contains(problems, "voice 2's envelope ended and runs again"),
+    "held at 0.05 a second after a run of 0.205 s: " .. table.concat(problems, "; "))
+  -- an attack of 2 s seen since the hit (latched by its attack), then cut
+  -- back: the level may stay up for the longer run, and no longer
+  S.lib.envelopes.value = value
+  context.set_time(110)
+  params:set("v2_env_attack", 2)
+  S.lib.engine_sync.retrigger(2, 1, "step")
+  call("retrigger", 1, 1)
+  model:feed(calls)
+  params:set("v2_env_attack", 0.005)
+  S.lib.envelopes.value = function(voice) return voice == 2 and 0.05 or value(voice) end
+  problems = {}
+  context.set_time(111)
+  model:compare_envelopes(S, problems)
+  assert_equal(#problems, 0, "within the 2 s attack seen since the hit: " .. table.concat(problems, "; "))
+  context.set_time(113)
+  model:compare_envelopes(S, problems)
+  assert_true(contains(problems, "voice 2's envelope ended and runs again"),
+    "past the longest run seen since the hit: " .. table.concat(problems, "; "))
+end)
+
 -- The guards are the engine's own numbers (h.engine_spec, read from its
 -- source): a note slot is ignored past fastModNoteSlots - 1, not past 0
 test("the modulation model guards a channel's note slot by the engine's fastModNoteSlots", function()

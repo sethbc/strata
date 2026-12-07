@@ -52,6 +52,7 @@ function Model.new(constants, engine)
     note_slots = engine.fast_mod_note_slots,
     times = { constants.ENVELOPES.time_min, constants.ENVELOPES.time_max },
     lfos = {}, offsets = {}, routes = {}, scatter = nil, hits = {}, ended = {}, ended_runs = {}, read = 0, errors = {}, allowed = {},
+    seen = {}, longest = {},
     counts = { lfo_started = 0, lfo_stopped = 0, lfo_replaced = 0, lfo_moved = 0, lfo_synced = 0, offsets_sent = 0,
       routes_set = 0, routes_moved = 0, routes_stopped = 0, scatter_sent = 0, hits = 0, envelopes_ended = 0 },
   }, Model)
@@ -198,6 +199,28 @@ function RECEIVERS.setScatter(self, args)
   self.counts.scatter_sent = self.counts.scatter_sent + 1
 end
 
+-- An envelope's timed segments, each latched from the settings in force
+-- as it starts (#1233): the hold between the decay and the release is the
+-- hit's (none in the walk); each of the four takes at least a control
+-- block (docs/notes/engine/envelopes.md, The loop's period)
+local ENVELOPE_TIMES = { "attack", "decay", "release" }
+local ENVELOPE_SEGMENTS = 4
+
+-- Voice v's envelope times as its params hold them now
+local function envelope_times(voice)
+  local times = {}
+  for _, name in ipairs(ENVELOPE_TIMES) do times[name] = params:get("v" .. voice .. "_env_" .. name) end
+  return times
+end
+
+-- Each time's longer of a and b (b alone when a is nil)
+local function longer_times(a, b)
+  if not a then return b end
+  local times = {}
+  for _, name in ipairs(ENVELOPE_TIMES) do times[name] = math.max(a[name], b[name]) end
+  return times
+end
+
 -- Every call since the last feed (calls: the stub's context.engine_calls,
 -- never cleared while the model reads it). A hit is stamped with the time of
 -- the feed, which is never before the hit: an envelope looks younger here
@@ -212,6 +235,11 @@ function Model:feed(calls)
       self.hits[voice] = util.time()
       self.ended[voice] = false
       self.counts.hits = self.counts.hits + 1
+      -- the times the hit may have latched: those of the last compare
+      -- (the hit may have come before an edit since) and those now
+      if voice >= 1 and voice <= self.voice_count then
+        self.longest[voice] = longer_times(self.seen[voice], envelope_times(voice))
+      end
     end
   end
   self.read = #calls
@@ -515,20 +543,31 @@ end
 -- segment's time as it starts). The walk can change several times during
 -- one fade, between samples. A level still above zero after the latest
 -- settings' nominal end may be finishing a segment latched before that
--- edit (#1233). Check for a rise after a sampled end and enforce a hard
--- deadline independently: even the longest attack, decay and release
--- must have ended by then (the walk's voices have no gate hold).
+-- edit (#1233). Check for a rise after a sampled end and enforce a
+-- deadline independently (#1899): the longest run the settings seen since
+-- the hit allow (each time's longest, at the hit and at every compare
+-- since, as each segment latches one of them; a fade between two compares
+-- moves a time between the two values seen), and a control block a
+-- segment, after which every segment must have ended (the walk's voices
+-- have no gate hold). A model held above zero past it fails, as it does
+-- after a sampled end.
 function Model:compare_envelopes(S, problems)
   local now = util.time()
+  local block = S.lib.envelopes.CONTROL_BLOCK / S.constants.NORNS_SAMPLE_RATE
   for voice = 1, self.voice_count do
     local function env(key) return params:get("v" .. voice .. "_env_" .. key) end
+    local times = envelope_times(voice)
+    self.seen[voice] = times
     if env("loop") == 2 then
       self.hits[voice], self.ended[voice] = nil, false
     elseif self.hits[voice] then
       local run = env("attack") + env("decay") + (env("sustain") > 0 and env("release") or 0)
+      local longest = longer_times(self.longest[voice], times)
+      self.longest[voice] = longest
+      local deadline = longest.attack + longest.decay + longest.release + ENVELOPE_SEGMENTS * block
       local level = S.lib.envelopes.value(voice)
       local elapsed = now - self.hits[voice]
-      if not self.ended[voice] and ((elapsed >= run and level == 0) or elapsed >= 3 * self.times[2]) then
+      if not self.ended[voice] and ((elapsed >= run and level == 0) or elapsed >= deadline) then
         self.ended[voice], self.ended_runs[voice] = true, run
         self.counts.envelopes_ended = self.counts.envelopes_ended + 1
       end
