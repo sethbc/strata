@@ -405,14 +405,28 @@ test("a feedback edit under a synced, modulated delay sends one setDelay with th
   assert_equal(#delay_calls(context), 1, "and none after it")
 end)
 
-test("sync off under modulation sends the modulated time at once (#741)", function()
+-- The LFO runs unsynced first, so the value delivered for delay_time holds
+-- old offsets (#1961): the sends skipped while synced leave it stale, and
+-- sync off sending it (with today's offsets on top) plays a time nobody set
+test("sync off under modulation sends the modulated time at once, never the stale delivered one (#741)", function()
   local context, S = loaded()
-  synced_under_lfo(context, S)
-  lfo_step(context, 7)
+  params:set("clock_tempo", 120)
+  assert_true(S.lib.matrix.set_home(1, "delay_time"), "LFO 1's home is delay_time")
+  params:set("strata_lfo1_shape", 1); params:set("strata_lfo1_rate", 5)
+  params:set("strata_lfo1_depth", 10); params:set("strata_lfo1", 1)
+  lfo_step(context, 5)  -- unsynced: each step delivers the modulated time
+  local delivered = engine_param_value("delay_time")
+  assert_true(math.abs(delivered - params:get("delay_time")) > 1e-3, "the delivered time is a modulated one")
+  params:set("delay_sync", 1)
+  lfo_step(context, 3)
+  assert_near(engine_param_value("delay_time"), delivered, 1e-9, "synced, the modulation's sends are skipped")
+  local now = S.lib.engine_sync.with_lfo_offsets("delay_time", params:get("delay_time"))
+  assert_true(math.abs(now - S.lib.engine_sync.with_lfo_offsets("delay_time", delivered)) > 1e-3,
+    "the stale value with today's offsets is another time")
+  context.clear_engine_calls()
   params:set("delay_sync", 0)
   assert_equal(#delay_calls(context), 1, "one setDelay")
-  assert_near(last_delay(context)[1], S.lib.engine_sync.with_lfo_offsets("delay_time", params:get("delay_time")),
-    1e-9, "the time as modulated now")
+  assert_near(last_delay(context)[1], now, 1e-9, "the time as modulated now")
   local first = last_delay(context)[1]
   lfo_step(context, 3)
   assert_true(#delay_calls(context) > 1, "the next steps send the moving time")
