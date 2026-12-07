@@ -275,6 +275,96 @@ test("a dynamic pitch route, writer or pending load withdraws an old Stretch req
   assert_equal(context.calls_named("prepareStretch")[1].args[3], 0, "a load over same-sized audio is pending")
 end)
 
+-- #1891: the engine binds only a reader whose size and density match the
+-- request (readyStretchInfo), so each change re-prepares; a type edit
+-- changes neither, and a clear withdraws
+test("a size, density or master density change re-prepares; a type edit does not; a clear withdraws (#1891)", function()
+  local context, S = stretch_ready()
+  local function after(label, change)
+    context.clear_engine_calls()
+    change()
+    lfo_step(context, 2)
+    local calls = context.calls_named("prepareStretch")
+    assert_equal(#calls, label == "type" and 0 or 1, label)
+    return calls[1]
+  end
+  assert_equal(call_text(after("size", function() params:set("v1_grain_size", 0.05) end)),
+    "prepareStretch(0, 0, 96000, 0.75, 0.05, 100, 0,24000,48000,72000)", "the new size")
+  assert_equal(call_text(after("density", function() params:set("v1_grain_density", 50) end)),
+    "prepareStretch(0, 0, 96000, 0.75, 0.05, 50, 0,24000,48000,72000)", "the new density")
+  assert_equal(call_text(after("master density", function() params:set("master_density", 2) end)),
+    "prepareStretch(0, 0, 96000, 0.75, 0.05, 100, 0,24000,48000,72000)", "density x master density")
+  after("type", function() params:set("v1_type", 2) end)
+  assert_equal(call_text(after("clear", function() clear_buffer(1) end)), "prepareStretch(0, 0, 0, 0, 0, 0, 0)",
+    "a clear withdraws with frames 0")
+end)
+
+-- The engine ignores a prepareStretch it cannot use and keeps the older
+-- request (#1784), so Lua withdraws with frames 0 on every path that takes
+-- a prepared voice off its slot or out of eligibility, never counting on a
+-- mismatched request to replace the old one
+test("every way a prepared voice leaves its slot or eligibility withdraws with frames 0", function()
+  local leaves = {
+    {"source to synth", function(S) params:set("v1_source", S.constants.SOURCE_SYNTH) end},
+    {"source to input", function(S) params:set("v1_source", S.constants.SOURCE_INPUT) end},
+    {"slices option off", function() params:set("v1_slices", 1) end},
+    {"slice mode off", function(S)
+      assert_true(S.lib.samples.set(1, "mode", 1))
+      S.lib.slices.make(1)
+    end},
+    {"follow off", function() params:set("v1_follow", 1) end},
+    {"file tempo removed", function(S) S.lib.samples.set(1, "tempo", nil) end},
+    {"freeze", function(S) S.lib.freeze.toggle(1) end},
+    {"density below 1 Hz", function()
+      params:set("v1_grain_density", 5)
+      params:set("master_density", 0.1)
+    end},
+    {"crossmod frequency", function()
+      params:set("v1_mod_source_1", 3)
+      params:set("v1_mod_freq_amt_1", 0.5)
+    end},
+    {"grain position", function() params:set("v1_buf_pos", 0.25) end},
+  }
+  for _, leave in ipairs(leaves) do
+    local context, S = stretch_ready()
+    context.clear_engine_calls()
+    leave[2](S)
+    lfo_step(context, 2)
+    local calls = context.calls_named("prepareStretch")
+    assert_true(#calls > 0, leave[1] .. ": something was sent")
+    assert_equal(call_text(calls[1]), "prepareStretch(0, 0, 0, 0, 0, 0, 0)", leave[1] .. " withdraws")
+  end
+end)
+
+-- A voice moved to another prepared-eligible slot withdraws the old request
+-- first, then prepares the new slot
+test("a prepared voice switched to another eligible slot withdraws before it prepares the new one", function()
+  local context, S = stretch_ready()
+  settle_load(context, 2, context.audio_dir .. "loop.wav", 2)
+  write_peaks(2, 2); tick(context)
+  assert_equal(S.lib.slices.count(2), 4, "the same file's slices")
+  context.clear_engine_calls()
+  params:set("v1_source", S.constants.SOURCE_SYNTH + 2)
+  lfo_step(context, 2)
+  local calls = context.calls_named("prepareStretch")
+  assert_equal(#calls, 2, "a withdrawal and a request")
+  assert_equal(call_text(calls[1]), "prepareStretch(0, 0, 0, 0, 0, 0, 0)", "the old slot's request is withdrawn first")
+  assert_equal(call_text(calls[2]), "prepareStretch(0, 1, 96000, 0.75, 0.02, 100, 0,24000,48000,72000)", "then slot 2's")
+end)
+
+test("a slot of 64 equal slices sends 64 markers the engine stub accepts (#1891)", function()
+  local context, S = stretch_ready()
+  context.clear_engine_calls()
+  assert_true(S.lib.samples.set(1, "count", S.lib.slices.SLICES.max))
+  S.lib.slices.make(1)
+  assert_equal(S.lib.slices.count(1), S.lib.slices.SLICES.max)
+  local calls = context.calls_named("prepareStretch")
+  assert_equal(#calls, 1, "the new cuts prepare at once")
+  local fields = 0
+  for _ in (calls[1].args[7] .. ","):gmatch("[^,]*,") do fields = fields + 1 end
+  assert_equal(fields, S.lib.slices.SLICES.max, "one field per slice")
+end)
+
 -- #1894: the engine takes 1 to 64 markers from 0 (stretchFrameMarkers) and
 -- binds the whole slot's region, so a slot cut to one slice is prepared too
 test("a slot with one slice is prepared for Stretch with the marker 0 (#1894)", function()
