@@ -1782,12 +1782,14 @@ local function engine_method_bodies(files)
 end
 
 -- The engine methods a body calls now: this.<m> (any space after the dot),
--- m(this, ...), this.areaCall(\m ...) and perform's \m, a fork's and a
--- Routine's included (the body's own work, run on from it: writeSlot's
--- save is its fork). A function kept for a later event (OSCFunc, OSCdef,
--- sched, defer, onFree, addDependant, unixCmd's action) is left out: what
--- it calls is not the body's doing. { name } in the body's order
-local SC_DEFERRED_FORMS = { "OSCFunc", "OSCdef", "sched", "defer", "onFree", "addDependant", "unixCmd" }
+-- m(this, ...), this.areaCall(\m ...) and perform's \m, the calls of a
+-- function it puts on a clock included (a fork, a Routine, a sched, a
+-- defer: the body's own work, run on from it; writeSlot's save is its
+-- fork). A function kept for an event the body does not schedule is left
+-- out, what it calls not the body's doing: a responder's (OSCFunc,
+-- OSCdef), a node's or object's end or change (onFree, addDependant) and a
+-- shell's exit (unixCmd's action). { name } in the body's order
+local SC_DEFERRED_FORMS = { "OSCFunc", "OSCdef", "onFree", "addDependant", "unixCmd" }
 local function engine_methods_called(body, methods)
   local code = sc_strings_blanked(body)
   local function blank(text) return (text:gsub("[^\n]", " ")) end
@@ -3186,16 +3188,21 @@ test("ordinary loads, saves and onset passes claim memory scratch without a shel
   for _, name in ipairs(names) do assert_true(bodies[name] ~= nil, "the engine defines " .. name) end
   assert_equal(table.concat(claim_shells(engine_files()), "; "), "", "the claimers start no shell")
   -- #1862: nor does a method one of them calls (a one-line helper), in
-  -- its own body or in a fork or Routine it runs (the save's work is
-  -- writeSlot's fork); one a kept responder calls later is not the claim's
+  -- its own body or in a function it puts on a clock (a fork, a Routine, a
+  -- defer, a sched; the save's work is writeSlot's fork); one a kept
+  -- responder calls later is not the claim's
   local planted = claim_shells({ { path = "probe.sc", text = "+ Engine_Strata {\n"
     .. "    writeSlot { this.probeShell; fork({ this.probeForkShell }); Routine({ this.probeRoutineShell }).play;\n"
-    .. "        OSCFunc({ this.laterShell }, '/x').oneShot }\n    probeShell { \"true\".unixCmd }\n"
+    .. "        OSCFunc({ this.laterShell }, '/x').oneShot; { this.probeDeferShell }.defer;\n"
+    .. "        SystemClock.sched(0, { this.probeSchedShell; nil }) }\n    probeShell { \"true\".unixCmd }\n"
+    .. "    probeDeferShell { \"true\".systemCmd }\n    probeSchedShell { \"true\".systemCmd }\n"
     .. "    probeForkShell { \"true\".systemCmd }\n    probeRoutineShell { \"true\".systemCmd }\n"
     .. "    laterShell { \"true\".systemCmd }\n    analyzeSlot { ^this.areaCall(\\probePipe) }\n    probePipe { ^Pipe(\"x\", \"r\") }\n}\n" } })
   assert_equal(table.concat(planted, "; "), "writeSlot -> probeShell: unixCmd; writeSlot -> probeForkShell: systemCmd; "
-    .. "writeSlot -> probeRoutineShell: systemCmd; analyzeSlot -> probePipe: Pipe",
-    "a helper a claimer calls, in its body, a fork or a Routine, or through areaCall, is read; one a kept responder calls is not")
+    .. "writeSlot -> probeRoutineShell: systemCmd; writeSlot -> probeDeferShell: systemCmd; "
+    .. "writeSlot -> probeSchedShell: systemCmd; analyzeSlot -> probePipe: Pipe",
+    "a helper a claimer calls, in its body, a fork, a Routine, a defer or a sched, or through areaCall, is read; "
+    .. "one a kept responder calls is not")
   local checks = assert(io.open(repo_root .. "/docs/checks.md", "r")); local checks_text = checks:read("*a"); checks:close()
   assert_true(checks_text:find("read one level of called methods", 1, true) ~= nil,
     "docs/checks.md tells the rules' reach: one level of called methods (#1862)")
