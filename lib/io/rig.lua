@@ -45,6 +45,9 @@ return function(S)
   local listeners = {}  -- key -> {fn(value, previous), ...}
   local listener_errors = {}  -- contained_call's last message per listener
   local started = false  -- the start step has read io.data (cleanup writes only then)
+  -- io.data could be neither used nor set aside at the start: never written
+  -- over this session (#590's rule, #1945); refused_told: its one line printed
+  local blocked, refused_told = false, false
 
   local function defaults()
     local result = {}
@@ -74,8 +77,17 @@ return function(S)
     return result
   end
 
-  -- Write io.data holding these values: true, or false after one console line
+  -- Write io.data holding these values: true, or false after one console
+  -- line. Blocked, nothing is written: true, after one line a session
   local function write(with_values)
+    if blocked then
+      if not refused_told then
+        refused_told = true
+        print("strata: " .. RIG.file .. " not saved: it could not be read or moved aside at the start, so the rig "
+          .. "settings hold for this session only")
+      end
+      return true
+    end
     util.make_dir(_path.data .. "strata/")
     local written, problem = S.lib.data_files.write(rig_path(), {version = RIG.version, values = with_values})
     if not written then print("strata: " .. RIG.file .. " not saved: " .. tostring(problem)) end
@@ -90,7 +102,9 @@ return function(S)
   -- its spec; otherwise io.data is written first, and only when that
   -- worked does the value change and its listeners hear it (value,
   -- previous), each contained; true. The same value again still goes through
-  -- the write (data_files.write leaves identical bytes on disk alone) and tells nobody
+  -- the write (data_files.write leaves identical bytes on disk alone) and tells nobody.
+  -- While io.data could be neither used nor set aside the write is refused
+  -- (one line a session) and the value holds for this session only
   function M.set(key, value)
     if not valid(key, value) then return false end
     local next_values = copy(values)
@@ -163,11 +177,12 @@ return function(S)
   -- The start step: io.data (parsed, never run). No file gives the
   -- defaults; one that is unreadable, another version or holds a value out
   -- of its spec is set aside (io.data.bak, ...) with one console line and
-  -- gives the defaults. Listeners are not told: their modules read get() in
+  -- gives the defaults; one that cannot be set aside stays, never written
+  -- over this session (blocked). Listeners are not told: their modules read get() in
   -- their own start steps, which come later
   S.register_start(S.constants.START_ORDER.io_rig, function()
     values = defaults()
-    started = true
+    started, blocked, refused_told = true, false, false
     local path = rig_path()
     local value, outcome, why = S.lib.data_files.read(path)
     if value == nil and outcome == "missing" then return end
@@ -176,6 +191,7 @@ return function(S)
       local backup, failure = S.lib.data_files.set_aside(path, RIG.backup_suffix)
       print("strata: " .. RIG.file .. " not used (" .. problem .. "): the rig settings are the defaults; "
         .. (backup and ("kept as " .. backup:match("[^/]*$")) or ("not moved: " .. tostring(failure))))
+      blocked = backup == nil
       return
     end
     for _, key in ipairs(RIG.order) do
@@ -183,9 +199,10 @@ return function(S)
     end
   end)
 
-  -- The cleanup step: io.data once more, the session's last write
+  -- The cleanup step: io.data once more, the session's last write (none
+  -- when the start step never ran, or io.data is blocked: no line then)
   S.register_cleanup(S.constants.CLEANUP_ORDER.io_rig_save, function()
-    if started then write(values) end
+    if started and not blocked then write(values) end
   end)
 
   -- Every value is one of its spec's
