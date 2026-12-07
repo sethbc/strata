@@ -117,6 +117,30 @@ local function stretch_ready()
   return context, S
 end
 
+-- #1892: the engine values sliced Stretch's eligibility copies, read from
+-- the engine source: the window bank, its Hann shape and skew middle, the
+-- density prepareStretch keeps and scatter's Stretch destinations
+test("sliced Stretch's copies of engine values match the engine source (#1892)", function()
+  load_strata()
+  local STRETCH = slices().STRETCH
+  local source = h.stubs.strip_sc_comments(h.engine_sources())
+  local function method(name)
+    local value = tonumber(source:match(name .. "%s*{%s*%^%s*(%d+)%s*}"))
+    assert_true(value ~= nil, "the engine source has " .. name .. " { ^N }")
+    return value
+  end
+  assert_equal(STRETCH.window_shapes, method("windowShapes"), "windowShapes")
+  assert_equal(STRETCH.window_skews, method("windowSkews"), "windowSkews")
+  assert_equal(STRETCH.hann_shape, method("windowHannShape"), "windowHannShape")
+  assert_true(source:find("windowSkewMiddle%s*{%s*%^%s*%(this%.windowSkews%s*%-%s*1%)%s*div:%s*2%s*}") ~= nil,
+    "windowSkewMiddle is (windowSkews - 1) div: 2")
+  local low, high = source:match("density:%s*density%.clip%(%s*([%d%.]+)%s*,%s*([%d%.]+)%s*%)")
+  assert_equal(STRETCH.density_min, tonumber(low), "prepareStretch's density floor")
+  assert_equal(STRETCH.density_max, tonumber(high), "prepareStretch's density ceiling")
+  local mask = source:match("destinations%.bitAnd%((%d+)%)")
+  assert_equal(STRETCH.scatter_destinations, tonumber(mask), "stretchScatterChanged's destinations")
+end)
+
 test("sliced Stretch warms the current source before a note and reuses its marker list", function()
   local context, S = stretch_ready()
   local function calls() return context.calls_named("prepareStretch") end
