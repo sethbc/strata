@@ -98,9 +98,9 @@ var checkStaleTempFiles = {
     names.do({ arg path; File.delete(path) });
     unreadable = scratchRoot +/+ "unsearchable/";
     File.mkdir(unreadable);
-    File.use(unreadable +/+ "buf4.wav.9.part", "w", { arg text; text.write("stale") });
+    File.use(unreadable +/+ "buf4.wav.1-9.part", "w", { arg text; text.write("stale") });
     ("chmod 644 " ++ unreadable.shellQuote).systemCmd;
-    readable = try { File.mtime(unreadable +/+ "buf4.wav.9.part"); true } { false };
+    readable = try { File.mtime(unreadable +/+ "buf4.wav.1-9.part"); true } { false };
     engine.scratchDir = unreadable;
     engine.postStaleFileLine = { arg line; lines.add(line) };
     result = engine.tryPerform(\deleteStaleParts);
@@ -110,13 +110,13 @@ var checkStaleTempFiles = {
     if (readable) {
         h.notMeasured("files: deleteStaleParts leaves, posts and returns a .part file whose age it cannot read: a directory without search permission is still searchable here, as root");
     } {
-        check.(result.isKindOf(Array) and: { result.includesEqual(unreadable +/+ "buf4.wav.9.part") }
-            and: { File.exists(unreadable +/+ "buf4.wav.9.part") },
+        check.(result.isKindOf(Array) and: { result.includesEqual(unreadable +/+ "buf4.wav.1-9.part") }
+            and: { File.exists(unreadable +/+ "buf4.wav.1-9.part") },
             "deleteStaleParts leaves, posts and returns a .part file whose age it cannot read (got %)".format(result));
-        check.(lines.asArray == [("strata: cannot read when " ++ unreadable ++ "buf4.wav.9.part was last written; left in place")],
+        check.(lines.asArray == [("strata: cannot read when " ++ unreadable ++ "buf4.wav.1-9.part was last written; left in place")],
             "and posts one line naming it (got %)".format(lines));
     };
-    File.delete(unreadable +/+ "buf4.wav.9.part");
+    File.delete(unreadable +/+ "buf4.wav.1-9.part");
 };
 
 // Keep one real channel inside a nonempty directory at its temporary name,
@@ -368,24 +368,36 @@ var checkMemoryOrphans = {
 // .part files older than stalePartAge go: a fresh one may be a write still
 // running in another engine instance (a script reload in the same sclang
 // session runs alloc while the old engine writes).
+// Only the names Strata's own writes give go there (#1928): a save's or
+// scratch take's part and its mover acknowledgment and failure files, and a
+// load snapshot; a player's own .part file in the audio folder (a partial
+// download) stays, however old.
 var checkStaleParts = {
-    var info, data, savePath, file, count;
+    var info, data, savePath, file, count, hex = "0123456789ABCDEF0123456789abcdef";
+    var stale = ["buf2.wav.1-17-%.part", "buf2.wav.1-17-%.ack.part", "buf2.wav.1-18-%.fail.part"].collect(_.format(hex))
+        ++ ["strata-load-9999999999-4.2-5-L.part", "strata-load-9999999999-4.2-5-LR.part"];
+    var foreign = ["x.part", "song.wav.part", "buf2.wav.17.part"];
     info = [engine.scratchDir, engine.scratchDir.withoutTrailingSlash.dirname];
     info.do({ arg dir;
         File.mkdir(dir);
-        File.use(dir +/+ "buf2.wav.17.part", "w", { arg text; text.write("stale") });
-        ("touch -t 202001010000 " ++ (dir +/+ "buf2.wav.17.part").shellQuote).systemCmd;  // a crash long ago
-        File.use(dir +/+ "buf3.wav.5.part", "w", { arg text; text.write("running") });
+        (stale ++ foreign).do({ arg name;
+            File.use(dir +/+ name, "w", { arg text; text.write("stale") });
+            ("touch -t 202001010000 " ++ (dir +/+ name).shellQuote).systemCmd;  // a crash long ago
+        });
+        File.use(dir +/+ "buf3.wav.1-5-%.part".format(hex), "w", { arg text; text.write("running") });
         File.use(dir +/+ "keep.txt", "w", { arg text; text.write("keep") });
     });
     engine.tryPerform(\deleteStaleParts);
-    check.(info.every({ arg dir; File.exists(dir +/+ "buf2.wav.17.part").not and: { File.exists(dir +/+ "keep.txt") } }),
+    check.(info.every({ arg dir; stale.every({ arg name; File.exists(dir +/+ name).not }) and: { File.exists(dir +/+ "keep.txt") } }),
         "deleteStaleParts deletes old .part files in scratchDir and its parent, and nothing else");
-    check.(info.every({ arg dir; File.exists(dir +/+ "buf3.wav.5.part") }),
+    check.(info.every({ arg dir; foreign.every({ arg name; File.exists(dir +/+ name) }) }),
+        "files: deleteStaleParts leaves a .part file Strata did not name in scratchDir and its parent, however old (#1928; left: %)".format(
+            info.collect({ arg dir; foreign.select({ arg name; File.exists(dir +/+ name) }) })));
+    check.(info.every({ arg dir; File.exists(dir +/+ "buf3.wav.1-5-%.part".format(hex)) }),
         "deleteStaleParts keeps a fresh .part file (a write that may still be running)");
     check.(engine.respondsTo(\stalePartAge) and: { engine.stalePartAge >= 60 },
         "stalePartAge is at least a minute (%)".format(engine.tryPerform(\stalePartAge)));
-    info.do({ arg dir; ["keep.txt", "buf2.wav.17.part", "buf3.wav.5.part"].do({ arg name; File.delete(dir +/+ name) }) });
+    info.do({ arg dir; (["keep.txt", "buf3.wav.1-5-%.part".format(hex)] ++ stale ++ foreign).do({ arg name; File.delete(dir +/+ name) }) });
     checkStaleTempFiles.value;
     checkMemoryOrphans.value;
     // A write still interleaving survives deleteStaleParts, and its .part
