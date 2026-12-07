@@ -4,3 +4,4 @@
 - The factory tool's `r.set` refuses a value outside a param's range however small the overshoot, where a value past it by less than one step was clipped silently (#1904).
 - The factory tool's `r.set` refuses a fraction for a whole-number param, and its rules fail a `set.params` line holding one, which the loader would round (#1906).
 - The factory tool's `verify` no longer blames `set.params` a second time for a line the load skipped, such as one whose audio file is missing, and names a line holding no number as such rather than as out of range (#1905).
+- The factory tool's `pack` no longer falls back to a retired set recipe: a key `--out`'s index does not list is refused with how to name the set there, and the recipes test now builds only the tool's fixture recipe, with no test that could not fail (#1902).
