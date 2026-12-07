@@ -424,6 +424,32 @@ if (fields.isNil) {
                     seen, elapsed.round(0.01), lost, sample));
         };
     });
+    // A /b_write that runs only after its read gave up (scsynth's queue
+    // held past the bound) writes its file after the read deleted what was
+    // there: every message to the server held 5.5 s by a stand-in for
+    // server.addr, the read gives up at 5 s and the file appears at 5.5 s.
+    // The helper's next read deletes it, so the scratch folder holds no
+    // read's file afterward
+    {
+        var real = server.addr, lost, late, after, leftovers = { (h.tempDir +/+ "buffer-read-*.aiff").pathMatch };
+        var held = 5.5;
+        server.addr = (addr: real.addr, port: real.port, hostname: real.hostname, socket: real.socket, isLocal: real.isLocal,
+            hasBundle: false,
+            sendMsg: { arg self ... msg; SystemClock.sched(held, { real.sendMsg(*msg); nil }) },
+            sendBundle: { arg self, time ... msgs; SystemClock.sched(held, { real.sendBundle(time, *msgs); nil }) },
+            sendClumpedBundles: { arg self, time ... msgs; SystemClock.sched(held, { real.sendClumpedBundles(time, *msgs); nil }) },
+            sendRaw: { arg self, raw; SystemClock.sched(held, { real.sendRaw(raw); nil }) },
+            sendStatusMsg: { arg self; real.sendStatusMsg });
+        protect {
+            h.bufferSample(buffer, 2, "a buffer read whose /b_write runs late", { arg message; lost = message });
+        } { server.addr = real };
+        late = h.waitFor({ leftovers.value.notEmpty }, 3);
+        h.readBuffer(buffer, 0, -1, "a read after a late one");
+        after = leftovers.value;
+        check.(lost.notNil and: { late } and: { after.isEmpty },
+            "performance: a read's file written after its read gave up is deleted by the next read (#1855; gave up %, the late file there %, left after the next read %)".format(
+                lost.notNil, late, after.collect(_.basename)));
+    }.value;
     buffer.free; h.awaitSync("performance: a read's buffer freed");
 }.value;
 
