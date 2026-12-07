@@ -46,7 +46,12 @@
     // 3.7: state (slotScanState, StrataPositions.sc; nil for 3.6's starts)
     // is the scan's mode and its span: a note's region in the loop's place
     // while regionLength > 0 (slotSpan), cut to the legal starts as the loop
-    // is, and the position in it by the mode (slotScanPosition).
+    // is, and the position in it by the mode (slotScanPosition). With
+    // repitchRegion 1 (Repitch with a note region) the position moves over
+    // the whole region and only then is clipped to the legal starts.
+    // readRate (|rate|, at least 0.001) goes to the head guard; guardedEnd is
+    // the reader's validFrames - grainEndMargin, shared with its duration
+    // cap (nil, from the check-only callers, builds the same here).
     slotGrainPos { arg trig, bufPos, scanPhase, spreadDraw, rate, durFrames, validFrames, loopStart, loopLength, recHead, state, readRate, guardedEnd;
         var reverse = rate < 0;
         var lowest = durFrames * reverse;
