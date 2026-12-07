@@ -183,6 +183,7 @@ test("a stopped voice prewarms after scene recall and invalidates an equal-lengt
   assert_equal(last()[3], 96000, "original stopped buffer has a warm request")
   context.clear_engine_calls()
   settle_load(context, 1, context.audio_dir .. "loop.wav", 2)
+  tick(context) -- the peaks read: Stretch prepares on its frames
   lfo_step(context, 2)
   assert_equal(last()[3], 96000, "same file, frames and settings, new source generation")
   context.clear_engine_calls()
@@ -292,6 +293,7 @@ test("a dynamic pitch route, writer or pending load withdraws an old Stretch req
   lfo_step(context)
   assert_equal(context.calls_named("prepareStretch")[1].args[3], 0, "writer withdraws the old preparation")
   settle_load(context, 1, context.audio_dir .. "loop.wav", 2)
+  tick(context)
   lfo_step(context, 2)
   context.clear_engine_calls()
   load_buffer(1, context.audio_dir .. "other.wav")
@@ -358,6 +360,27 @@ test("every way a prepared voice leaves its slot or eligibility withdraws with f
     assert_true(#calls > 0, leave[1] .. ": something was sent")
     assert_equal(call_text(calls[1]), "prepareStretch(0, 0, 0, 0, 0, 0, 0)", leave[1] .. " withdraws")
   end
+end)
+
+-- Question 4 of F02's round 1: the engine ignores a request whose frames
+-- are not its bufferFrames. Only the peaks file's frames line is written
+-- with exactly those (writeSlotPeaks, in the action that sets them); the
+-- stored record's frames pass the 0.01 s length check up to 480 frames
+-- away, so with no peaks read the voice is not prepared on them
+test("sliced Stretch prepares only on the peaks file's frames, never the stored record's", function()
+  local context, S = stretch_ready()
+  lfo_step(context, 2)
+  assert_equal(S.lib.slices.stretch_state(1), "prepared", "prepared on the peaks file's 96000")
+  S.buffers[1].peaks_unavailable = true
+  S.lib.waveforms.stale(1); tick(context)
+  assert_equal(S.lib.waveforms.frames(1), nil, "no peaks read")
+  assert_true(S.lib.samples.set(1, "frames", 96100), "a record 100 frames off, inside the length check")
+  context.clear_engine_calls()
+  lfo_step(context, 2)
+  for _, call in ipairs(context.calls_named("prepareStretch")) do
+    assert_true(call.args[3] == 0 or call.args[3] == 96000, "no request on the record's " .. call.args[3])
+  end
+  assert_true(S.lib.slices.stretch_state(1) ~= "prepared", "not shown as prepared")
 end)
 
 -- A voice moved to another prepared-eligible slot withdraws the old request
