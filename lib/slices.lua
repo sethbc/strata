@@ -185,11 +185,13 @@ return function(S)
     return false
   end
 
-  local function prepare(voice, force, explicit_slice)
+  local function prepare(voice, force)
     local scan = S.lib.scan.stretch_scan(voice)
     if not scan or S.lib.freeze.is_frozen(voice) or S.lib.positions.scan_held(voice)
       or S.lib.positions.scrub_rate(voice) ~= 0 then return false end
-    if S.voices[voice].values.slices == SLICES.off and not explicit_slice and not has_step_slice(voice) then return false end
+    -- With the option off only a step plays a slice, and every step whose
+    -- slice reaches play_region is one has_step_slice finds (#1893)
+    if S.voices[voice].values.slices == SLICES.off and not has_step_slice(voice) then return false end
     local slot = voice_buffer_slot(voice)
     if S.lib.buffers.status(slot) ~= "loaded" then return false end
     local record = settings(slot)
@@ -232,11 +234,11 @@ return function(S)
     return true
   end
 
-  function M.prepare_stretch(voice, explicit_slice)
+  function M.prepare_stretch(voice)
     if not valid_voice(voice) then return end
     local force = repair[voice]
     repair[voice] = nil
-    if prepare(voice, force, explicit_slice) then return end
+    if prepare(voice, force) then return end
     if prepared[voice] or (force and last_slot[voice]) then
       engine.prepareStretch(voice - 1, last_slot[voice] - 1, 0, 0, 0, 0, "")
       prepared[voice] = nil
@@ -645,7 +647,7 @@ return function(S)
   -- clock's first observation of a marker or tempo edit.
   function M.play_region(voice, n)
     local region = M.voice_region(voice, n)
-    if region then S.lib.scan.sync_stretch(voice, true) end
+    if region then S.lib.scan.sync_stretch(voice) end
     return region
   end
 

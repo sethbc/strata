@@ -119,6 +119,24 @@ test("repitch regions follow the selected mode even at original tempo and turn o
   assert_equal(last_grain(context, 0, "repitchRegion"), 0)
 end)
 
+-- #1893: a voice sync carries the Repitch region rule, so a start or a
+-- repair of a Repitch voice with a file tempo never plays the plain rule
+-- until the next settle
+test("a start and a resend of a Repitch voice with a file tempo send repitchRegion 1 (#1893)", function()
+  local context, S, tempos = loaded()
+  tempos[1] = 120
+  params:set("clock_tempo", 90)
+  params:set("v1_follow", FOLLOW.repitch)
+  toggle_voice(1)
+  context.clear_engine_calls()
+  toggle_voice(1)
+  assert_true(S.voices[1].active, "voice 1 runs again")
+  assert_equal(grain_values(context, 0, "repitchRegion")[1], 1, "the start's sync sends the Repitch rule")
+  context.clear_engine_calls()
+  S.lib.engine_sync.resend_voice(1)
+  assert_equal(grain_values(context, 0, "repitchRegion")[1], 1, "the resend's sync sends it too")
+end)
+
 test("repitch scales both, and clamps the rate at 0.25 and 4", function()
   local context, S, tempos = loaded()
   tempos[1] = 120
