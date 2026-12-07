@@ -321,6 +321,33 @@ test("an eligible voice at the default pan wander is prepared (#1845)", function
   assert_equal(calls[1].args[3], 96000, "prepared at pan wander 50")
 end)
 
+-- #1895: an LFO on a macro moves its targets' engine values (a matrix fast
+-- extra on the size) and crosses 0 twice a cycle: the macro's LFO is
+-- modulation for as long as it plays, never a flip at its rate
+test("an LFO on a macro that targets the grain size withdraws Stretch once while it runs (#1895)", function()
+  local context, S = stretch_ready()
+  assert_true(S.lib.macros.set_target(1, 1, "v1_grain_size", 0.02, 0.1), "macro 1 moves v1's size")
+  params:set("macro_1", 0)
+  context.clock.run_for(0.2)
+  assert_true(S.lib.matrix.set_home(1, "macro_1"), "LFO 1's home is macro 1")
+  params:set("strata_lfo1_shape", 1)
+  params:set("strata_lfo1_rate", 10)
+  params:set("strata_lfo1_depth", 100)
+  context.clear_engine_calls()
+  params:set("strata_lfo1", 1)
+  context.clock.run_for(1)
+  local clears, prepares = 0, 0
+  for _, call in ipairs(context.calls_named("prepareStretch")) do
+    if call.args[3] == 0 then clears = clears + 1 else prepares = prepares + 1 end
+  end
+  assert_true(clears <= 1, "at most one clear in a second of a 10 Hz LFO, got " .. clears)
+  assert_equal(prepares, 0, "no preparation while the LFO runs")
+  params:set("strata_lfo1", 0)
+  lfo_step(context, 2)
+  local calls = context.calls_named("prepareStretch")
+  assert_equal(calls[#calls].args[3], 96000, "the LFO's end prepares again")
+end)
+
 test("new file tempo and markers warm before the next clock tick", function()
   local context, S = stretch_ready()
   S.lib.samples.set(1, "tempo", nil)

@@ -128,6 +128,24 @@ return function(S)
     end
   end
 
+  -- Whether id (a destination, as resolved) moves one of the voice's
+  -- Stretch inputs or the master density
+  local function moves_input(id, voice)
+    return id == "master_density" or stretch_inputs[id] == voice
+  end
+
+  -- Whether macro id (macro_<m>) targets one of the voice's Stretch inputs
+  -- or the master density (a v<i>_main row through main_param_id, as the
+  -- macro's apply resolves it)
+  local function macro_moves_input(id, voice)
+    local m = type(id) == "string" and tonumber(id:match("^macro_(%d+)$"))
+    for _, row in ipairs(m and S.lib.macros.targets(m) or {}) do
+      local main_voice = row.id:match("^v(%d+)_main$")
+      if moves_input(main_voice and main_param_id(tonumber(main_voice)) or row.id, voice) then return true end
+    end
+    return false
+  end
+
   local function modulated(voice, prefix)
     for slot = 1, S.constants.NUM_MOD_SLOTS do
       if engine_param_value(prefix .. "mod_source_" .. slot) > 0
@@ -137,14 +155,16 @@ return function(S)
       if S.lib.matrix.offset(prefix .. key) ~= 0 then return true end
     end
     for route = 1, S.constants.MATRIX_SLOTS do
-      local id = S.lib.matrix.playing(route)
-      if id == "master_density" or stretch_inputs[id] == voice then return true end
+      if moves_input(S.lib.matrix.playing(route), voice) then return true end
     end
     for n = 1, S.constants.NUM_LFOS do
       local place = S.lib.lfos.place(n)
       if place == "engine" or place == "matrix" then
-        local id = S.lib.lfos.destination(n).resolve()
-        if id == "master_density" or stretch_inputs[id] == voice then return true end
+        if moves_input(S.lib.lfos.destination(n).resolve(), voice) then return true end
+      elseif place == "direct" then
+        -- an LFO on a macro moves its targets' engine values for as long
+        -- as it plays, crossing 0 twice a cycle (#1895)
+        if macro_moves_input(S.lib.lfos.destination(n).resolve(), voice) then return true end
       end
     end
     return S.lib.scatter.affects(voice, STRETCH.scatter_destinations)
