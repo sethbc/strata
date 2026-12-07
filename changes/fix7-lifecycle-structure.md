@@ -4,3 +4,4 @@
 - The command check's per-slot record of a recording's named load (`recordedAfterLoad`) is documented, and the engine checks that drive `checkCommands` put it back as they found it (#1809).
 - The engine notes name sliced Stretch's reads (`stretchReadBatch`) beside `ringHeadFrame` as the waits on a `Condition` of their own that post no line at a give-up (#1808).
 - The engine notes and AGENTS.md say when `lib/Engine_Strata.sc` may change (a class variable for state that outlives an instance, and the generic `alloc` and `free`) and what its class variables hold (#1813).
+- The structure notes list all twelve voice-type defs and name the CI shard `modulation,freeze,envelopes,tuning,reverb` as the workflow spells it (#1816).

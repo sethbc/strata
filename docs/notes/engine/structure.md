@@ -52,19 +52,19 @@ Each area stops the voices it started. After each area the runner checks `"<area
 | effects | `test/engine_check/effects.scd` | `docs/notes/engine/effects.md` | filter, delay, reverb, master |
 | delay | `test/engine_check/delay.scd` | `docs/notes/engine/delay.md` | 3.8's delay freeze and clear: a held loop's level, band and width, the closed input, the held time, the release, the clear, the two commands and the kept `frozen`; in the `record,waveform,onsets,delay,shimmer` CI shard |
 | shimmer | `test/engine_check/shimmer.scd` | `docs/notes/engine/shimmer.md` | 3.8's shimmer: at amount 0 each effect bit for bit as before, the delay's loop and both reverbs' loops bounded at every interval, a NaN in a loop never at the output, `setShimmer` kept through a bypass, the four rings; in the `record,waveform,onsets,delay,shimmer` CI shard |
-| reverb | `test/engine_check/reverb.scd` | `docs/notes/engine/reverb.md` | 3.9's reverb freeze: the FDN's lines as buffers, unfrozen bit for bit 3.8.0's, the bar (a step under 1 dB at the freeze, the level and the band above 6 kHz held within 1 dB for 60 s, twelve settings, shimmer at 0 and 1), the closed input, the release, size and damp while frozen, the held drift, `setReverbFreeze` on both tiers, the bypass's free |
+| reverb | `test/engine_check/reverb.scd` | `docs/notes/engine/reverb.md` | 3.9's reverb freeze: the FDN's lines as buffers, unfrozen bit for bit 3.8.0's, the bar (a step under 1 dB at the freeze, the level and the band above 6 kHz held within 1 dB for 60 s, twelve settings, shimmer at 0 and 1), the closed input, the release, size and damp while frozen, the held drift, `setReverbFreeze` on both tiers, the bypass's free; in the `modulation,freeze,envelopes,tuning,reverb` CI shard |
 | mix | `test/engine_check/mix.scd` | `docs/notes/engine/mix.md` | the per-voice mix stage: equality with 3.2 on the server, its placement, values and bad-value reset |
 | performance | `test/engine_check/performance.scd` | `docs/notes/engine/performance.md` | the values a performance tier sets |
 | rings | `test/engine_check/rings.scd` | `docs/notes/engine/rings.md` | the ring writers, where ring grains read (pitch as rate, the lookback, history), the GrainBuf wrap |
 | freeze | `test/engine_check/freeze.scd` | `docs/notes/engine/freeze.md` | freeze per source, the input copy and its fade, the spectral writer |
 | variation | `test/engine_check/variation.scd` | `docs/notes/engine/variation.md` | the per-grain draws and grain quantize |
-| tuning | `test/engine_check/tuning.scd` | `docs/notes/engine/tuning.md` | 3.8's tuning table: its start, the scale's mask, other tunings, the sets it refuses, a quantized voice in 19 equal steps; about 9 s, in the `modulation,freeze,envelopes,tuning` CI shard |
+| tuning | `test/engine_check/tuning.scd` | `docs/notes/engine/tuning.md` | 3.8's tuning table: its start, the scale's mask, other tunings, the sets it refuses, a quantized voice in 19 equal steps; about 9 s, in the `modulation,freeze,envelopes,tuning,reverb` CI shard |
 | loops | `test/engine_check/loops.scd` | `docs/notes/engine/loops.md` | loop regions: where a buffer grain starts, inside the valid region |
 | record | `test/engine_check/record.scd` | `docs/notes/engine/record.md` | the record area: sources and the tap group, feedback, loop and fades, arming by level and delay, playable recordings, the head guard, recordState, the end of a take |
 | waveform | `test/engine_check/waveform.scd` | `docs/notes/engine/waveform.md` | the waveform area's peak buffers and neutral hooks |
 | positions | `test/engine_check/positions.scd` | `docs/notes/engine/positions.md` | the neutral scan phase |
-| modulation | `test/engine_check/modulation.scd` | `docs/notes/engine/modulation.md` | 3.4's fast modulation: the buses and their addressing, the five commands, the offset node, the engine LFOs' shapes and one node per LFO, scatter, each destination's offset in the grain synths and the stage, equality with 3.3's defs at 0, the stage's gate and mute (kept through a replacement and a restart); about 87 s, in the `modulation,freeze,envelopes,tuning` CI shard |
-| envelopes | `test/engine_check/envelopes.scd` | `docs/notes/engine/envelopes.md` | 3.7's envelope nodes: the two commands' checks, one node per route, the hits that fire a route, the shape, the hold, loop, depth, the zeroing; in the `modulation,freeze,envelopes,tuning` CI shard |
+| modulation | `test/engine_check/modulation.scd` | `docs/notes/engine/modulation.md` | 3.4's fast modulation: the buses and their addressing, the five commands, the offset node, the engine LFOs' shapes and one node per LFO, scatter, each destination's offset in the grain synths and the stage, equality with 3.3's defs at 0, the stage's gate and mute (kept through a replacement and a restart); about 87 s, in the `modulation,freeze,envelopes,tuning,reverb` CI shard |
+| envelopes | `test/engine_check/envelopes.scd` | `docs/notes/engine/envelopes.md` | 3.7's envelope nodes: the two commands' checks, one node per route, the hits that fire a route, the shape, the hold, loop, depth, the zeroing; in the `modulation,freeze,envelopes,tuning,reverb` CI shard |
 | notes | `test/engine_check/notes.scd` | `docs/notes/engine/notes.md` | 3.5's notes area: its order, literals and state, the four note commands' checks (signatures, clips, the ignored indices and non-finite values), and the note lifecycle (extra notes on buffer, input and synth voices, the fan-out, expression, failed starts, the park, the voice's commands, the pool's bounds); in lifecycle's CI shard |
 | onsets | `test/engine_check/onsets.scd` | `docs/notes/engine/onsets.md` | 3.7's transients pass: clicks found at their hops, the 63 kept 30 ms apart, the strengths, the file before the report, the guard, the refusals, a 300 s pass that yields; in the `record,waveform,onsets,delay,shimmer` CI shard |
 | types | `test/engine_check/types.scd` | `docs/notes/engine/types.md` | 3.8's voice types: the list and each voice's type, `setVoiceType` (the ignored arguments, a stopped, buffer or input voice recording, the cut and the start in one bundle, two voice synths at most, the notes restarted, the park, a frozen voice's ring and sound kept), `gateVoice`'s cut of a releasing synth of another type, then each `test/engine_check/types/<key>.scd`; in the `buffers,loops,types` CI shard |
@@ -104,7 +104,7 @@ Voice Bus → Mod Synth → Mod Bus → Other Voice Synths (cross-modulation, 3 
 ```
 
 Each of the 7 voices follows this path (synth source; see Audio Sources in `docs/notes/engine/grains.md` for buffer and input sources):
-1. Voice synth (strataResonator/strataFM/strataFolder/strataSub/strataPulse/strataKarplus/strataRing) outputs to its own `granBuses[i]`
+1. Voice synth (the voice's type's def, one of the twelve in `voiceTypeDefs`: SynthDef Organization, below) outputs to its own `granBuses[i]`
 2. The voice's ring writer (`strataRingWrite`) records `granBuses[i]` into the voice's ring, and the granular processor (`strataGrainRing`) reads that ring and writes the voice's synth path (see `docs/notes/engine/rings.md`; its stage, `strataVoiceMix`, filters and sends it, `docs/notes/engine/mix.md`). A buffer-sourced voice has no voice synth: `strataGrainBuf` reads its buffer pair; an input-sourced voice's `strataGrainRing` reads the input ring (written from `inputBus`). Both write the voice's other path, and only that (a grain SynthDef has one `Out`); the stage writes the other path, filtered and after the level, to `granBuses[i]` (the mirror), so crossmod keeps working, and the voice's whole output to its tap (`docs/notes/engine/record.md`)
 3. Modulation synth (`strataMod`) analyzes voice bus output (the voice synth, or the stage's mirror) and generates control signal to `modBuses[i]`
 4. Other voice synths can read from any `modBuses[i]` to modulate their amplitude and/or frequency
@@ -118,7 +118,7 @@ The command table itself is in AGENTS.md (the docs test reads it there).
 
 ## SynthDef Organization
 
-Each voice type has its own SynthDef with unique parameters:
+Each voice type has its own SynthDef with unique parameters, twelve in `voiceTypeDefs`' order (`StrataVoices.sc`; Lua registers the same types in the same order, a docs test compares them; the type records, ranges and areas: `docs/notes/engine/types.md`):
 - `\strataResonator` - DynKlank resonator bank with filtered noise
 - `\strataFM` - Two-operator FM with slow modulation
 - `\strataFolder` - Wavefolder with sine input
@@ -126,6 +126,11 @@ Each voice type has its own SynthDef with unique parameters:
 - `\strataPulse` - Pulse width modulation with resonant filtering
 - `\strataKarplus` - Karplus-Strong plucked string physical model
 - `\strataRing` - Ring modulation between two oscillators
+- `\strataWave` - Wavetable voice morphing across a bank of `waveBankSize` tables, from a sine to a bright stack (`StrataTypeWave.sc`, 3.8)
+- `\strataAdditive` - A bank of `additivePartials` sine partials with tilt, stretch, odd/even balance and a slow wander (`StrataTypeAdditive.sc`, 3.8)
+- `\strataNoise` - Pink noise and dust through a lowpass and a resonant bank at the voice's pitch (`StrataTypeNoise.sc`, 3.8)
+- `\strataSaw` - Three detuned variable saws a side through a resonant lowpass (`StrataTypeSaw.sc`, 3.8)
+- `\strataFormant` - Two `Formant` oscillators a channel at formant frequencies that move between vowels (`StrataTypeFormant.sc`, 3.8)
 
 All voice SynthDefs take `t_trig` and `velocity` controls driving an accent envelope (see Retrigger in `docs/notes/engine/voices.md`), gate their ASR through `openedGate` and multiply in `killFade(kill)` like both grain SynthDefs (see `docs/notes/engine/lifecycle.md`), and include multi-source cross-modulation inputs (3 slots):
 - `modBus1`, `modBus2`, `modBus3` - Control buses to read modulation signals from (one per slot)
