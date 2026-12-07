@@ -16,6 +16,8 @@
                 areaState[\files][\saveResults] = Array.fill(numBuffers, { Array.newClear(4) });
                 // the chunks fileDecodes has read since alloc (the check counts them)
                 areaState[\files][\decodeChunks] = 0;
+                // the long writes whose temporaries a child removed (removeLongTemps, #1828)
+                areaState[\files][\tempRemovals] = 0;
                 areaState[\files][\renames] = Dictionary.new;
                 areaState[\files][\wavTag] = File.use("/dev/urandom", "rb", { arg entropy;
                     Array.fill(4, { entropy.getInt32.asHexString }).join
@@ -372,6 +374,35 @@
         ^paths.reject({ arg path;
             try { (File.type(path) == \not_found) or: { File.delete(path) } } == true
         })
+    }
+
+    // Whether a write's temporaries go to a child (removeLongTemps): its
+    // server writes confirmed (synced) and longer than a standard slot
+    // (frames at rate: a long save, scratch take or analysis, #1828). A
+    // standard slot's, and an unconfirmed write's (which still needs its
+    // fence), are settled in the call (finishTempWrite)
+    longTempWrite { arg synced, frames, rate;
+        ^(synced == true) and: { frames > (this.standardBufferSeconds * rate) }
+    }
+
+    // A long write's two confirmed temporaries removed in a child rm, never
+    // on sclang's thread: unlinking two 57.6 MB files can hold it 9-11 ms on
+    // a Pi 4 (#1682, #1828). The child's end settles them (finishTempWrite):
+    // the write's credit and RAM claim stay held until both names are gone,
+    // and a failed unlink takes the residual-file path. tempRemovals counts
+    // the children, for the check
+    removeLongTemps { arg paths, bytes;
+        var pid, finished = false, settle = {
+            if (finished.not) {
+                finished = true;
+                this.finishTempWrite(paths, bytes, true);
+            };
+        };
+        areaState[\files][\tempRemovals] = (areaState[\files][\tempRemovals] ? 0) + 1;
+        pid = try {
+            ("exec rm -f -- " ++ paths.collect({ arg path; path.shellQuote }).join(" ")).unixCmd(settle, false)
+        };
+        if (pid.isNumber.not or: { pid <= 0 }) { settle.value };
     }
 
     finishTempWrite { arg paths, bytes, synced;
@@ -1144,7 +1175,12 @@
             var pending = this.pendingTempWrites, written, folder, handedOff = false, record, newest = false, waitStart, synced;
             var cleaned = false, cleanChannels = {
                 if (cleaned.not) {
-                    this.finishTempWrite(tempPaths, tempBytes, synced);
+                    // a long one's in a child (#1828), its credit held until both are gone
+                    if (this.longTempWrite(synced, frames, sampleRate)) {
+                        this.areaCall(\removeLongTemps, tempPaths, tempBytes);
+                    } {
+                        this.finishTempWrite(tempPaths, tempBytes, synced);
+                    };
                     cleaned = true;
                 };
             };

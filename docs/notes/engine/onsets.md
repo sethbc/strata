@@ -13,7 +13,7 @@
 - The candidates of a pass are transient: never params, scene fields or PSET values (design 3.7 §3.3).
 - **A pass's sync after the server's temporary writes is bounded** (`strataSync`, #1352; `fileSyncSeconds`): a give-up reports the analysis failed, never reads temporaries that may be half written ([lifecycle.md](lifecycle.md), Bounded waits for a server reply).
 
-- **Long analysis cleanup keeps its original write credit until the child exits.** After the server confirms its two writes, a pass longer than a standard slot removes its private float files in a subprocess. Linux can spend several milliseconds reclaiming the last pages. The callback checks both names and releases the same credit and memory claim, or keeps the residual paths for the orphan reaper. A short pass and an unconfirmed write still use the normal file cleanup directly. Marker publication and its cancellation checks run independently of the cleanup child (#1682).
+- **Long analysis cleanup keeps its original write credit until the child exits.** After the server confirms its two writes, a pass longer than a standard slot removes its private float files in a subprocess (the files area's `removeLongTemps`, which a long save and scratch take share since #1828; `finishOnsetTemps` sends a pass there when `longTempWrite` holds). Linux can spend several milliseconds reclaiming the last pages. The callback checks both names and releases the same credit and memory claim, or keeps the residual paths for the orphan reaper. A short pass and an unconfirmed write still use the normal file cleanup directly. Marker publication and its cancellation checks run independently of the cleanup child (#1682).
 
 ## Owns
 
