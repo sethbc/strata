@@ -12858,6 +12858,40 @@ postln("rig-probe kept " ++ (OSCdef.all[\\voiceOn].func === newF));
         self.assertIn("rig-probe kept true", lines, lines)
         self.assertFalse([line for line in lines if line.startswith("ERROR")], lines)
 
+    @unittest.skipUnless(shutil.which("sclang"), "no sclang on PATH")
+    def test_an_older_trace_s_bare_function_refuses_the_trace_and_wraps_nothing(self):
+        # #1797 review: an older rig stored a bare function, with no OSCdef to
+        # say whether the live function is its wrapper: refused, never wrapped again
+        from pathlib import Path
+        import socket
+        import subprocess
+        on, off = trace1391.SC_TRACE_ON, trace1391.SC_TRACE_OFF
+        program = """(
+var oldF = { arg msg; "rig-probe old".postln }, wrapper = { arg msg; "rig-probe wrapper".postln };
+OSCdef(\\voiceOn, wrapper, '/command/voiceOn');
+~rigTraceWrapped = IdentityDictionary.new; ~rigTraceWrapped[\\voiceOn] = oldF;
+%(on)s;
+postln("rig-probe untouched " ++ (OSCdef.all[\\voiceOn].func === wrapper) ++ " " ++ ((~rigTraceWrapped !? { ~rigTraceWrapped[\\voiceOn] }) === oldF));
+%(off)s;
+postln("rig-probe kept " ++ (OSCdef.all[\\voiceOn].func === wrapper) ++ " " ++ ((~rigTraceWrapped !? { ~rigTraceWrapped[\\voiceOn] }) === oldF));
+0.exit;
+)
+""" % {"on": on, "off": off}
+        with tempfile.TemporaryDirectory() as scratch:
+            path = os.path.join(scratch, "trace_older.scd")
+            Path(path).write_text(program, encoding="utf-8")
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            done = subprocess.run(["sclang", "-u", str(port), path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  env=dict(os.environ, QT_QPA_PLATFORM="offscreen"), cwd=scratch, timeout=120)
+        lines = [line for line in done.stdout.decode("utf-8", "replace").splitlines()
+                 if line.startswith(("rig-probe", "rig-trace", "ERROR"))]
+        self.assertIn("rig-trace refused: an older trace", lines, lines)
+        self.assertIn("rig-probe untouched true true", lines, lines)
+        self.assertIn("rig-probe kept true true", lines, lines)
+        self.assertFalse([line for line in lines if line.startswith("ERROR")], lines)
+
     def test_the_open_control_sends_6000_commands_in_one_window_on_the_token_bucket(self):
         from unittest.mock import Mock, patch
 

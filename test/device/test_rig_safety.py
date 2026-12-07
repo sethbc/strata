@@ -714,6 +714,30 @@ class TraceAfterReload(unittest.TestCase):
         self.assertNotIn("prFunc_(f)", trace1391.SC_TRACE_OFF)
         self.assertIn("OSCdef.all[key] === pair[0]", trace1391.SC_TRACE_OFF)
 
+    def test_an_older_trace_s_entry_refuses_the_trace_and_stays_for_the_by_hand_fix(self):
+        """#1797 review: an entry with no OSCdef (a bare function, an older
+        rig's) cannot tell a wrapper from an original: nothing is wrapped."""
+        import section1391
+        import trace1391
+        rig, sent, body = Mock(), [], Mock()
+
+        def sc(text, **_):
+            sent.append(text)
+            return "rig-trace refused: an older trace" if text == trace1391.SC_TRACE_ON else ""
+        rig.device.sc.side_effect = sc
+        with patch.object(section1391, "gate_settings", return_value={"window": 85}), \
+                patch.object(section1391, "restore_gate_settings") as restore:
+            with self.assertRaises(norns.RigError) as caught:
+                trace1391.with_trace(rig, body)
+        self.assertIn("~rigTraceWrapped = nil", str(caught.exception))
+        body.assert_not_called()
+        restore.assert_called_once()
+        self.assertEqual(sent, [trace1391.SC_TRACE_ON])  # nothing installed, so nothing taken out
+        rig.device.ssh.assert_called_once()  # the sampler still removed
+        on = trace1391.SC_TRACE_ON
+        self.assertLess(on.index("rig-trace refused"), on.index("prFunc_"))
+        self.assertIn("~rigTraceWrapped[key].isArray", trace1391.SC_TRACE_OFF)
+
 
 if __name__ == "__main__":
     unittest.main()

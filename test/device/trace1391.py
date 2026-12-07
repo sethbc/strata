@@ -477,6 +477,10 @@ def parse_state(reply):
 # SC_TRACE_OFF; K lines pair Main.elapsedTime with the wall clock
 TRACE_ROWS = 60000
 SC_TRACE_ON = (
+    # an older rig's entry (a bare function) cannot say which OSCdef it came from: refused, so no
+    # wrapper is ever wrapped again (#1797 review)
+    '((~rigTraceWrapped ? ()).values.any({ arg v; v.isArray.not })).if({ '
+    'postln("rig-trace refused: an older trace") }, { '
     '~rigTraceC = DoubleArray.newClear(%(rows)d * 5); ~rigTraceCn = 0; '
     '~rigTraceM = DoubleArray.newClear(%(rows)d * 4); ~rigTraceMn = 0; '
     '~rigTraceNames = List.new(256); ~rigTraceIx = IdentityDictionary.new; '
@@ -501,7 +505,11 @@ SC_TRACE_ON = (
     '~rigTraceM[n + 1] = if (a.isNumber) { a } { -1 }; ~rigTraceM[n + 2] = time; '
     '~rigTraceM[n + 3] = Main.elapsedTime; ~rigTraceMn = n + 4 } } }; '
     'thisProcess.removeOSCRecvFunc(~rigTraceRecv); thisProcess.addOSCRecvFunc(~rigTraceRecv); '
-    'postln("rig-trace on " ++ ~rigTraceWrapped.size)') % {"rows": TRACE_ROWS}
+    'postln("rig-trace on " ++ ~rigTraceWrapped.size) })') % {"rows": TRACE_ROWS}
+TRACE_REFUSED = ("the trace refused: an older rig's trace left its originals in sclang's ~rigTraceWrapped with "
+                 "no record of their OSCdefs, so wrapping again could wrap its wrapper. Load Strata again (a script "
+                 "load replaces every command OSCdef, wrapped or not), then in sclang's REPL ~rigTraceWrapped = nil; "
+                 "or restart norns (device.sh restart)")
 SC_ZERO = ('~rigTraceCn = 0; ~rigTraceMn = 0; ~rigTraceK = List.new(8); '
            '~rigTraceK.add([Main.elapsedTime, Date.localtime.rawSeconds]); postln("rig-trace zero")')
 SC_DUMP = (
@@ -518,7 +526,10 @@ SC_TRACE_OFF = (
     # each function back only on the OSCdef it was taken from (#1797)
     '(~rigTraceWrapped ? ()).keysValuesDo({ arg key, pair; '
     'if (pair.isArray and: { OSCdef.all[key] === pair[0] }) { pair[0].prFunc_(pair[1]) } }); '
-    '~rigTraceWrapped = nil; thisProcess.removeOSCRecvFunc(~rigTraceRecv); ~rigTraceRecv = nil; '
+    # an older rig's entries stay for the by-hand fix (TRACE_REFUSED)
+    '~rigTraceWrapped !? { ~rigTraceWrapped.keys.do({ arg key; if (~rigTraceWrapped[key].isArray) { '
+    '~rigTraceWrapped.removeAt(key) } }); if (~rigTraceWrapped.isEmpty) { ~rigTraceWrapped = nil } }; '
+    'thisProcess.removeOSCRecvFunc(~rigTraceRecv); ~rigTraceRecv = nil; '
     '~rigTraceC = nil; ~rigTraceM = nil; ~rigTraceCn = nil; ~rigTraceMn = nil; ~rigTraceNames = nil; '
     '~rigTraceIx = nil; ~rigTraceIndex = nil; ~rigTraceK = nil; postln("rig-trace off")')
 # the engine's own record of each voice after an event (#1420): source,
@@ -681,16 +692,21 @@ def with_trace(rig, body):
     found = section1391.gate_settings(rig)
     rig.device.send(os.path.join(os.path.dirname(os.path.abspath(__file__)), SAMPLER),
                     "%s/%s" % (norns.RIG_AUDIO, SAMPLER))
+    refused = False
     try:
-        rig.device.sc(SC_TRACE_ON, wait=5, until="rig-trace on")
+        reply = rig.device.sc(SC_TRACE_ON, wait=5, until="rig-trace ")
+        if any(line.startswith("rig-trace refused") for line in (reply or "").splitlines()):
+            refused = True
+            raise norns.RigError(TRACE_REFUSED)
         return body(found)
     finally:
         try:
             section1391.restore_gate_settings(rig, found)
         finally:
             try:
-                norns.sc_confirmed(rig.device, SC_TRACE_OFF, "rig-trace off",
-                                   "the trace's removal (trace1391.SC_TRACE_OFF)")
+                if not refused:  # a refusal installed nothing, and the older entries stay for the fix
+                    norns.sc_confirmed(rig.device, SC_TRACE_OFF, "rig-trace off",
+                                       "the trace's removal (trace1391.SC_TRACE_OFF)")
             finally:
                 rig.device.ssh("rm -f -- %s/%s" % (norns.RIG_AUDIO, SAMPLER))
 
