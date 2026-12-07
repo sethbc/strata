@@ -318,6 +318,29 @@ test("a stopped voice's due sends take none of a step's 12; a running voice's st
   assert_equal(S.lib.engine_sync.expected_value(stopped[1]), params:get(stopped[1]), "its values are recorded")
 end)
 
+-- #1898: a due key whose send finds, when it runs, nothing to send (it
+-- returns false: an envelope route its fade holds back, or one already
+-- carrying what its routing gives) takes none of the step's 12 slots
+test("a due send that returns false sent nothing and takes none of a step's 12 (#1898)", function()
+  local context = load_strata(); finish_startup(context)
+  local lfos = local_value("S").lib.lfos
+  local ran = {}
+  local function mark(key, result)
+    lfos.mark_due(key, function()
+      ran[#ran + 1] = key
+      return result
+    end)
+  end
+  for k = 1, 3 do mark(probe_key(k), false) end   -- first in the round robin
+  for k = 4, 16 do mark(probe_key(k)) end
+  lfo_step(context)
+  assert_equal(#ran, 15, "the three that sent nothing, then twelve that sent: " .. table.concat(ran, ", "))
+  assert_equal(ran[15], "probe 15", "the twelfth that sent is probe 15")
+  ran = {}
+  lfo_step(context)
+  assert_equal(table.concat(ran, ", "), "probe 16", "the last goes at the next step")
+end)
+
 test("an LFO on a stopped voice leaves the running voice its 12; the voice's start, then its next step (#644)", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")

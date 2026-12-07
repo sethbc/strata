@@ -384,7 +384,9 @@ return function(S)
   -- send inside S.lib.engine_sync.deferrable (it can wait for the budget).
   -- A key that reaches no engine (a stopped voice's param:
   -- S.lib.engine_sync.reaches_engine) still runs in its turn, so its value
-  -- is recorded, but takes no slot (#644)
+  -- is recorded, but takes no slot (#644); nor does a send that returns
+  -- false: it found, when it ran, nothing to send (an envelope route its
+  -- fade holds back, #1898)
   ---------------------------------------------------------------------------
   local queue = {keys = {}, known = {}, due = {}, cursor = 1}
 
@@ -399,6 +401,10 @@ return function(S)
   end
 
   local send_errors = {}  -- per key: the error its send last printed
+  -- The send the drain runs and whether it returned false (it sent
+  -- nothing), through one function made once, so a step builds no closure
+  local running = {send = nil, sent_nothing = false}
+  local function run_send() running.sent_nothing = running.send() == false end
   local function drain()
     local count = #queue.keys
     if count == 0 then return end
@@ -410,8 +416,11 @@ return function(S)
       local send = queue.due[key]
       if send then
         queue.due[key] = nil
-        if S.lib.engine_sync.reaches_engine(key) then sent = sent + 1 end
-        S.lib.ui_frame.contained_call(send_errors, key, "LFO send", S.lib.engine_sync.deferrable, send)
+        local reaches = S.lib.engine_sync.reaches_engine(key)
+        running.send, running.sent_nothing = send, false
+        S.lib.ui_frame.contained_call(send_errors, key, "LFO send", S.lib.engine_sync.deferrable, run_send)
+        running.send = nil
+        if reaches and not running.sent_nothing then sent = sent + 1 end
       end
       position = position % count + 1
     end

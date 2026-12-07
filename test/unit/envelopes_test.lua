@@ -638,6 +638,44 @@ test("a voice's envelope edit leaves a held-back route's send slot to the others
   end
 end)
 
+-- #1898: a route marked due (an edit of its source voice), then sent by
+-- the gate's global repair before the round robin drains, which starts its
+-- hold; the routing moves again, so the route's turn finds its change held
+-- back and sends nothing: it takes none of the step's twelve send slots,
+-- and twelve other keys marked in the step all go in it
+test("a route marked due, then held back by the gate's repair, leaves the step's send slots to the others (#1898)", function()
+  local context, S = loaded()
+  local resend
+  for _, record in ipairs(S.registry.engine_resend) do
+    if record.name == "envelope routes" then resend = record.fn end
+  end
+  route(S, 3, "env2", "v5_filter_freq", 50)
+  lfo_step(context, 4)
+  context.set_time(util.time() + 0.2)
+  local drained = {}
+  local function mark_probes()
+    for i = 1, 12 do
+      local key = "probe " .. i
+      S.engine_senders[key] = S.engine_senders[key] or function() end
+      S.lib.lfos.mark_due(key, function()
+        drained[#drained + 1] = key
+        S.lib.engine_sync.send_engine_value(key, i)
+      end)
+    end
+  end
+  route(S, 3, "env2", "v4_filter_freq", 50)
+  params:set("v2_env_attack", 0.3)   -- marks route 3 due, no step yet
+  resend()                            -- route 3 to voice 4 now: its hold starts
+  route(S, 3, "env2", "v6_filter_freq", 50)
+  context.clear_engine_calls()
+  mark_probes()
+  S.lib.lfos.step_now()
+  assert_equal(#drained, 12, "all twelve probe keys go in the step: " .. table.concat(drained, ", "))
+  for _, call in ipairs(context.calls_named("setFastEnv")) do
+    assert_true(call.args[1] ~= 2, "route 3 is held back: " .. call_text(call))
+  end
+end)
+
 -- The edit rides on the pending move's send after the hold, which reads the
 -- live params (the move alone forces that send; this shows what a player meets)
 test("a held-back route is sent with its edited param when its hold ends (#1322)", function()
