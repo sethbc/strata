@@ -1845,7 +1845,6 @@ checkFailedStartRoom = {
         and: { slotSynth.(3, 3) !== failed },
         "notes: a failed note start frees its room: after one that failed, sixteen notes all start (% of 16 started; the server's note synths the slots' %; the failed start forgotten %)".format(
             started, agree[0], engine.unconfirmedStarts[failed].isNil));
-    command.(\noteOff, 3, 3, 1);   // (the judged slot is empty: nothing to cut)
     h.stopAllVoices;
 };
 
