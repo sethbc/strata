@@ -4,16 +4,20 @@
 -- (the script's Lua files) and every
 -- this.addCommand(\<name>, "<sig>", ...) from the engine source,
 -- lib/Engine_Strata.sc and lib/engine/*.sc (stubs.engine_sources; skipping
--- commented-out ones), then checks that the two name sets are equal and
--- that every Lua call passes exactly as many arguments as its signature
--- declares.
+-- commented-out ones), then checks that every Lua call names a command,
+-- that every command is called but the pending ones (PENDING_COMMANDS) and
+-- the two retained external ones, saveBuffer ("isff") and recordBuffer
+-- ("ifffififf"), and that every Lua call passes exactly as many arguments
+-- as its signature declares.
 -- Any other use of `engine` is an error, because the check cannot see what
 -- it calls: engine[name](...), engine.voiceOn passed or stored without a
 -- call (local f = engine.voiceOn), engine:method(), a call without
 -- parentheses (engine.loadBuffer "x") or the engine table itself used as a
 -- value (local e = engine). Only engine.name (the engine the script loads)
--- may be read or set; a table key or function parameter named engine
--- ({ engine = 1 }, function(engine)) and #engine name no command and pass.
+-- may be read or set, and engine.commands read in COMMANDS_READER
+-- (lib/engine_gate.lua) alone; a table key or function parameter named
+-- engine ({ engine = 1 }, function(engine)) and #engine name no command and
+-- pass.
 --
 -- Standalone:  lua test/sync_check.lua   (exit status 1 on mismatch)
 -- As a module: require("sync_check").run(repo_root) -> ok, problems, summary

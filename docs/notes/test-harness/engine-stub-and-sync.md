@@ -2,9 +2,9 @@
 
 - Every engine command needs an entry in the stub's `engine_argument_checks` (an empty one when it takes no index or enumerated value), so a new command fails until its limits are decided.
 - Every parser of the engine source runs `stubs.strip_sc_comments` first, so commented-out code is never counted.
-- Call engine commands only as `engine.<name>(...)`. Any other use of the global `engine` fails the sync check, which cannot see what it calls.
+- Call engine commands only as `engine.<name>(...)`. Any other use of the global `engine` fails the sync check, which cannot see what it calls; the one exception is `lib/engine_gate.lua`'s read of `engine.commands` (`sync_check.COMMANDS_READER`).
 
-The sync check allows the retained external four-argument `saveBuffer` command. The script sends `saveBufferRequest` with its own session token and request number.
+Besides the pending commands, the sync check lets exactly two retained external commands go uncalled, each only with its own signature: the four-argument `saveBuffer` (`isff`) and the nine-argument `recordBuffer` (`ifffififf`). External controllers still send them; the script sends their numbered requests instead (`saveBufferRequest` with its own session token and request number, `recordBufferRequest` and `recordBufferAfterLoad`).
 
 ## Engine stub
 
@@ -63,9 +63,9 @@ Tests built on it:
 ## Sync check
 
 `lua test/sync_check.lua` is a static check over the script's Lua files (`strata.lua` and every `lib/**/*.lua`):
-- every `engine.<name>(...)` call has a matching `addCommand` with the same number of arguments (a grouped expression or a table constructor counts as one), and every command is used, but the pending ones;
+- every `engine.<name>(...)` call has a matching `addCommand` with the same number of arguments (a grouped expression or a table constructor counts as one), and every command is used, but the pending ones and the two retained external commands above (`saveBuffer` `isff`, `recordBuffer` `ifffififf`);
 - **pending commands** (`sync_check.PENDING_COMMANDS`, one name per line): commands the engine has before the script calls them, each from the engine change that adds it until the Lua that calls it lands (3.4's fast-modulation and 3.5's note commands were pending so, and are all called now). A pending command may go uncalled; a call of one fails the check (`<path>:<line> engine.<name> is called but still pending`), and so does a pending name the engine does not have, so the list never outlives its use: an engine change that lands a command before its caller adds its name, and the caller's change removes it. `check_sources` takes the list as its third argument (default `PENDING_COMMANDS`), and the summary counts the pending ones. Its test checks the mechanism on a two-file fixture (a script file and an engine source of its own), never on the full sources;
 - any other use of the global `engine` fails it, because the check cannot see what it calls: `engine[name](...)`, a command referenced without a call (`local f = engine.voiceOn`), `engine:x()`, a call without parentheses (`engine.loadBuffer "x"`) or the table itself as a value (`local e = engine`);
-- only `engine.name` may be read or set. A table key or function parameter named `engine` (`{ engine = 1 }`, `function(a, engine)`) and `#engine` name no command and pass.
+- only `engine.name` may be read or set, and `engine.commands` read in `lib/engine_gate.lua` alone (`sync_check.COMMANDS_READER`, #1391: the gate wraps the `func` of each entry of norns' table, so every call site stays an `engine.<name>(...)` the check sees). A table key or function parameter named `engine` (`{ engine = 1 }`, `function(a, engine)`) and `#engine` name no command and pass.
 - `sync_check.check_sources(lua_sources, sc_source)` runs it on any list of `{ path = ..., text = ... }` files and reports `<path>:<line>`. The test patches `strata.lua` with each form, and checks that a bad call in a module is reported.
 - `sync_check.check(lua_source, sc_source)` runs it on one source, reported as `strata.lua`.
