@@ -3864,6 +3864,42 @@ test("every copy of the engine check's area times' whole states the workflow's s
   end
 end)
 
+-- #1860: a full local run's time, in minutes ("about <n> minutes of areas",
+-- or an older "about <n> minutes, near an hour"), is the workflow's sum
+-- rounded to the minute, wherever it is stated
+local function stated_area_minutes(text)
+  local found, minutes = {}, {}
+  for _, pattern in ipairs({ "()about (%d+) minutes of areas", "()about (%d+) minutes, near an hour" }) do
+    for offset, value in text:gmatch(pattern) do found[#found + 1] = { offset = offset, value = tonumber(value) } end
+  end
+  table.sort(found, function(a, b) return a.offset < b.offset end)
+  for _, entry in ipairs(found) do minutes[#minutes + 1] = entry.value end
+  return minutes
+end
+
+test("every statement of a full run's minutes is the workflow's sum, rounded (#1860)", function()
+  local _, stated = h.workflow_area_times(read_repo_file(".github/workflows/test.yml"))
+  local expected = math.floor(stated / 60 + 0.5)
+  assert_equal(table.concat(stated_area_minutes("about 35 minutes, near an hour; about 39 minutes of areas; about 4 minutes"), " "),
+    "35 39", "both forms are read, any other minutes are not")
+  for _, path in ipairs({ "docs/checks.md", "docs/notes/test-harness/engine-check-runner.md", "AGENTS.md" }) do
+    local minutes = stated_area_minutes(read_repo_file(path))
+    assert_true(#minutes > 0, path .. " states a full run's minutes")
+    for _, value in ipairs(minutes) do
+      assert_equal(value, expected, path .. " states a full run's minutes as the workflow's sum (" .. stated .. " s), rounded")
+    end
+  end
+end)
+
+test("the runner's notes name only helpers the runner defines as where its check defs are added (#1860)", function()
+  local notes = read_repo_file("docs/notes/test-harness/engine-check-runner.md")
+  local runner = read_repo_file("test/engine_check.scd")
+  for name in notes:gmatch("added by `([%a][%w_]*)`") do
+    assert_true(runner:find("%f[%w_]" .. name .. "%f[^%w_]") ~= nil, "the runner defines " .. name .. ", which the notes say adds defs")
+  end
+  assert_true(notes:find("`\\strataCheckChannelPeaks`", 1, true) ~= nil, "the notes still list the check defs")
+end)
+
 -- British spellings that must not creep back in (whole words, case-insensitive).
 -- Extend this table; the list lives here, so this file is the one file not scanned.
 -- ("analyses" is left out: it is also the US plural noun.)
