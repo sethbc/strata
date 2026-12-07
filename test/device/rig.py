@@ -18,8 +18,14 @@ given). Commands:
     soak MINUTES [--loads N]            a soak: consoles, CPU, memory, xruns, drops, audio checks
     proof                               each technique shown failing on a broken input
     step NAME                           one of sections.py's steps (sections.STEPS)
+    step JUDGE_STEP --drop-override REASON --drop-items ITEM[,ITEM]
+                                        an offline judge step (sections.OFFLINE) dropping the named
+                                        rows' hand overrides on purpose, each logged
     results                             RESULTS.md written again from verdicts.json
     rejudge [ITEM ...]                  verdicts judged again from the saved evidence (no device)
+    rejudge ITEM ... --drop-override REASON
+                                        the named rows' hand overrides dropped on purpose, each
+                                        logged, and the rows judged again
     verdict ITEM VERDICT WHAT [EVIDENCE] --override REASON
                                         a verdict typed by hand, recorded as an override
     publish [SECTION]                   RESULTS.md and the evidence copied to $STRATA_RIG_COPY
@@ -1249,6 +1255,7 @@ def main():
     parser.add_argument("--keep", action="store_true")
     parser.add_argument("--loads", type=int, default=3)
     parser.add_argument("--override", help="verdict: why a verdict is typed by hand, not computed by a step")
+    parser.add_argument("--drop-items", help="an offline judge step's --drop-override: the rows, comma separated")
     parser.add_argument("--drop-override", help="rejudge ITEM ... or an offline judge step: why the hand overrides "
                                                 "of the rows it judges are dropped on purpose (logged)")
     parser.add_argument("--outside-ok", action="store_true",
@@ -1266,6 +1273,10 @@ def main():
                                    (command == "step" and rest and rest[0] in sections.OFFLINE)):
         # dropped only on purpose, for rows named or judged again from saved files, never on a run (#1800)
         parser.error("--drop-override goes with `rejudge ITEM ...` or an offline judge step only")
+    if command == "step" and bool(args.drop_override) != bool(args.drop_items) or \
+            command != "step" and args.drop_items:
+        # an offline step drops the rows named, never every row it writes (#1800)
+        parser.error("an offline judge step's --drop-override needs --drop-items ITEM[,ITEM], and only it")
     rig = Rig(args.host, args.out, args.results)
     rig.outside_ok = args.outside_ok
     if command in LOCKED:
@@ -1317,7 +1328,9 @@ def main():
     if command == "step" and rest and rest[0] in sections.OFFLINE:  # saved evidence judged again: no device
         import rejudge
         # a hand override stays (#1800), logged under the step's name
-        code = sections.STEPS[rest[0]](rejudge.KeepOverrides(rig, "step " + rest[0], drop=args.drop_override),
+        named = [item.strip() for item in (args.drop_items or "").split(",") if item.strip()]
+        code = sections.STEPS[rest[0]](rejudge.KeepOverrides(rig, "step " + rest[0], drop=args.drop_override,
+                                                             drop_items=named),
                                        *rest[1:])
         rig.publish()
         return code or 0

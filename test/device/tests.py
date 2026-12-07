@@ -5285,11 +5285,13 @@ class Landing10(unittest.TestCase):
             with patch.object(section3, "make_signals", return_value={}), \
                     patch.object(section3, "saved_paths_before", return_value=[]), \
                     patch.object(section3, "remove_new_saves", return_value=[]):
+                r.verdict("#1387", judge.FAILED, "heard at the device", "L10/reloads.json", override="by ear")
                 landing10.soak_after_reload(r, "0")
             raw = r.read_json("L10/soak.json", {})
             self.assertTrue(raw.get("reload_capture_id"))
             row = r.read_json("verdicts.json", {})["#1387"]
             self.assertIn("L10/soak.json", row["evidence"])
+            self.assertNotIn("override", row)  # #1387 rests on this soak: the step's own row (#1800)
 
     def test_post_reload_soak_can_prove_a_crash_before_any_reload_series(self):
         import landing10
@@ -5332,9 +5334,9 @@ class Landing10(unittest.TestCase):
             with patch("sections.soak", side_effect=lambda rig, *args, **kwargs: rig.save_json("L10", "soak", clean)):
                 landing10.soak_after_reload(r)
             after = r.read_json("verdicts.json", {})
-            for item in ("#1384", "#1386"):
+            # this soak binds to no reload series, so #1387 rests on the reloads alone: its override stays too
+            for item in ("#1384", "#1386", "#1387"):
                 self.assertEqual(after[item], before[item], item)
-            self.assertNotIn("override", after["#1387"])  # its own step's new run replaces it
             log = Path(r.log_path).read_text()
             self.assertIn("step soak_after_reload #1384: a hand override (judged by ear): left as it is", log)
 
@@ -9245,6 +9247,24 @@ h.remove_tree(h.data_root)
                     self.assertEqual(row["verdict"], judge.NOT_YET)
                     self.assertEqual(row.get("engine_broken"), None if seconds == 16 else graph)
 
+    def test_a_live_transient_trial_replaces_a_hand_override_only_when_12_3_rests_on_it(self):
+        # review of #1800: a live trial whose file 12.3 is not judged on (unreadable, so the verdict comes
+        # from the other duration's saved trial) is a rejudge of 12.3, which keeps a hand override
+        import section12
+        from rig import Rig
+        with tempfile.TemporaryDirectory() as folder:
+            r = Rig("offline.invalid", folder)
+            run = {"commit": "aaa", "date": "2026-12-03 12:00"}
+            r.save_json("12", "transients-300", {"started_ns": 300, "commit": "aaa"}, run=run)
+            r.verdict("12.3", judge.FAILED, "heard at the device", "12/transients-300.json", override="by ear")
+            typed = r.read_json("verdicts.json", {})["12.3"]
+            r.save_json("12", "transients-16", {"commit": "aaa", "error": "the trial stopped"}, run=run)
+            section12.judgment(r, live_source="12/transients-16.json")
+            self.assertEqual(r.read_json("verdicts.json", {})["12.3"], typed)
+            r.save_json("12", "transients-16", {"started_ns": 400, "commit": "aaa"}, run=run)
+            section12.judgment(r, live_source="12/transients-16.json")
+            self.assertNotIn("override", r.read_json("verdicts.json", {})["12.3"])
+
     def test_transient_xruns_survive_an_omitted_console_and_an_unrelated_probe(self):
         import rejudge
         import section12
@@ -12535,7 +12555,16 @@ class Honesty(unittest.TestCase):
             self.assertEqual(after["3.2"]["verdict"], judge.PASSED)
             self.assertEqual(after["6.1"], before["6.1"])  # not named
             self.assertEqual(after["9.9"], before["9.9"])  # nothing judged it again
-            self.assertEqual(run("step", "rejudge_soak", "--drop-override", "the dropout was the recorder"), 0)
+            # the usage the runner prints names both forms
+            for form in ("rejudge ITEM ... --drop-override REASON", "--drop-override REASON --drop-items ITEM"):
+                self.assertIn(form, rigmod.__doc__)
+            # an offline step drops only the rows named too (`--drop-items`), never every row it writes
+            with self.assertRaises(SystemExit):
+                run("step", "rejudge_soak", "--drop-override", "the dropout was the recorder")
+            self.assertEqual(run("step", "rejudge_soak", "--drop-override", "re-measured", "--drop-items", "3.2"), 0)
+            self.assertEqual(rig.read_json("verdicts.json", {})["6.1"], before["6.1"])
+            self.assertEqual(run("step", "rejudge_soak", "--drop-override", "the dropout was the recorder",
+                                 "--drop-items", "6.1"), 0)
             after = rig.read_json("verdicts.json", {})
             self.assertNotIn("override", after["6.1"])
             log = Path(rig.log_path).read_text()
@@ -12544,6 +12573,22 @@ class Honesty(unittest.TestCase):
             self.assertIn("rejudge 9.9: nothing judged it again from saved files: its hand override stays", log)
             self.assertIn("step rejudge_soak 6.1: the hand override (a wrong guess) dropped on purpose: "
                           "the dropout was the recorder", log)
+        # a row whose file is missing is not judged again: one line says so, never "dropped" beside it
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline.invalid", folder)
+            rig.verdict("3.2", judge.FAILED, "typed at the device", "3/pitch-44k.json", override="a wrong guess")
+            before = rig.read_json("verdicts.json", {})
+            saved = sys.argv
+            try:
+                sys.argv = ["rig.py", "--host", "device.invalid", "--out", folder, "rejudge", "3.2",
+                            "--drop-override", "re-measured"]
+                self.assertEqual(rigmod.main(), 0)
+            finally:
+                sys.argv = saved
+            self.assertEqual(rig.read_json("verdicts.json", {}), before)
+            log = Path(rig.log_path).read_text()
+            self.assertIn("rejudge 3.2: nothing judged it again from saved files: its hand override stays", log)
+            self.assertNotIn("dropped on purpose", log)
 
     def test_raw_load_graph_fault_follows_only_qualified_cpu_conditions(self):
         import rejudge
@@ -12584,6 +12629,35 @@ class Honesty(unittest.TestCase):
             for row in replay.read_json("verdicts.json", {}).values():
                 self.assertEqual(row["verdict"], "FAILED")
                 self.assertEqual(row["engine_broken"], list(rig.engine_broken))
+
+    def test_a_live_load_gaps_run_replaces_an_override_only_on_the_rows_judged_on_it(self):
+        # review of #1800: a run a row only tells (#1388's 300 s figure, #1404's CM3 proxy, the commit before
+        # the fix for both) is not what that row's verdict is judged on: a rejudge of it, keeping an override
+        import inspect
+        import rig as rigmod
+        case = Technique6()
+        for label, data, replaced in (("standard-16s-600mhz-b", case.proxy(), {"#1388"}),
+                                      ("high-300s-b", case.load_gaps(300), {"#1404"}),
+                                      ("high-16s-b", case.load_gaps(16, commit=judge.BEFORE_1388_COMMIT), set()),
+                                      ("high-16s-c", case.load_gaps(16), {"#1388", "#1404"})):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as folder:
+                rig = rigmod.Rig("offline.invalid", folder)
+                for name, run in (("high-16s-a", case.load_gaps(16)), ("high-60s-a", case.load_gaps(60)),
+                                  ("high-300s-a", case.load_gaps(300)), ("standard-16s-600mhz-a", case.proxy())):
+                    rig.save_json("1388", "load-gaps-" + name, run)
+                for item in ("#1388", "#1404"):
+                    rig.verdict(item, judge.FAILED, "heard at the device", "1388/load-gaps-high-16s-a.json",
+                                override="by ear")
+                typed = rig.read_json("verdicts.json", {})
+                rig.save_json("1388", "load-gaps-" + label, data)
+                section1388.judge_load_gaps(rig, live="1388/load-gaps-%s.json" % label)
+                rows = rig.read_json("verdicts.json", {})
+                for item in ("#1388", "#1404"):
+                    if item in replaced:
+                        self.assertNotIn("override", rows[item], item)
+                    else:
+                        self.assertEqual(rows[item], typed[item], item)
+        self.assertIn('judge_load_gaps(rig, live="%s/%s.json" % (SECTION, name))', inspect.getsource(section1388.load_gaps))
 
     def test_pooled_probe_follows_kept_captures_after_another_load(self):
         import rejudge
@@ -13395,6 +13469,43 @@ print("sent " .. sent .. ", waiting " .. gate.waiting())
             rows.append(dict(self.event(label, lost=lost, repairs=repairs), reads_3s=self.raw_voices(mismatches_3s, 3),
                              drain_observed=[1, 1.01], read_times_3s=[[3.50, 3.51], [4.02, 4.03], [4.52, 4.53]]))
         return {"settings": {"window": 100000, "refill": 100000, "checks": True}, "events": rows}
+
+    def test_a_step_replaces_a_hand_override_on_1391_only_when_its_file_is_judged(self):
+        # review of #1800: raw_loss and recall_lateness measure files #1391 tells and never judges, so the
+        # verdict they write rests on files they did not measure: a rejudge, which keeps a hand override
+        import inspect
+        from pathlib import Path
+        from unittest.mock import patch
+        from rig import Rig
+        with tempfile.TemporaryDirectory() as folder:
+            rig = Rig("offline.invalid", folder)
+            rig.write_json_atomic("expected.json", {"commit": "bbbbbbbb"})
+            for name, out in (("count-proof", self.proof()), ("unpaced", self.unpaced()), ("gated", self.gated())):
+                rig.save_json("1391", name, out)
+            rig.verdict("#1391", judge.FAILED, "heard commands lost at the device", "1391/gated.json",
+                        override="judged at the device")
+            typed = rig.read_json("verdicts.json", {})["#1391"]
+            with patch.object(norns, "require_window"), patch.object(section1391, "with_counting"):
+                section1391.raw_loss(rig)
+            self.assertEqual(rig.read_json("verdicts.json", {})["#1391"], typed)
+            rig.save_json("1391", "lateness", {"bursts": [], "text": "stand-in"})
+            section1391.judgment(rig, live=("step recall_lateness", "1391/lateness.json"))
+            self.assertEqual(rig.read_json("verdicts.json", {})["#1391"], typed)
+            log = Path(rig.log_path).read_text()
+            for step in ("raw_loss", "recall_lateness"):
+                self.assertIn("step %s #1391: a hand override (judged at the device): left as it is" % step, log)
+            # a step whose file the verdict is judged on replaces it
+            rig.save_json("1391", "gated", self.gated())
+            section1391.judgment(rig, live=("step gated", "1391/gated.json"))
+            row = rig.read_json("verdicts.json", {})["#1391"]
+            self.assertNotIn("override", row)
+            self.assertEqual(row["verdict"], judge.PASSED)
+        # each of the six steps names itself and the file it measured
+        for step, name in (("count_proof", "count-proof"), ("gated", "gated"), ("raw_loss", "raw-loss"),
+                           ("unpaced", "unpaced"), ("recall_lateness", "lateness"),
+                           ("silent_voices", "silent-voices")):
+            self.assertIn('judgment(rig, live=("step %s", "1391/%s.json"))' % (step, name),
+                          inspect.getsource(getattr(section1391, step)), step)
 
     def test_paced_collection_keeps_counted_loss_when_df20_is_unread(self):
         from contextlib import ExitStack

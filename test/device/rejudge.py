@@ -257,11 +257,12 @@ def overridden(rig, item, caller="rejudge", drop=None):
     """The reason of the item's hand override (rig.sh verdict --override),
     logged under `caller` as left alone, or None: a rejudge never replaces
     a verdict a person typed, whatever file it cites (#1800). `drop`: the
-    reason a person gave to drop it on purpose (`--drop-override`), logged,
-    and the row judged again (None returned)."""
+    reason a person gave to drop it on purpose (`--drop-override`): None
+    returned, the row judged again; the drop is logged when the row is
+    written (KeepOverrides), so a row nothing writes logs only that its
+    override stays."""
     reason = (rig.read_json("verdicts.json", {}).get(item) or {}).get("override")
     if reason and drop:
-        rig.log("%s %s: the hand override (%s) dropped on purpose: %s" % (caller, item, reason, drop))
         return None
     if reason:
         rig.log("%s %s: a hand override (%s): left as it is" % (caller, item, reason))
@@ -419,21 +420,45 @@ class SelectedRows:
             self.written.append(item)
 
 
+def rests_on_file(path, args, kwargs):
+    """Whether a Rig.verdict call's row is judged on `path`: its
+    judged_from, else its evidence (Rig.verdict's order: verdict, what,
+    evidence, override, judged_from)."""
+    evidence = kwargs.get("evidence", args[2] if len(args) > 2 else "")
+    judged = kwargs.get("judged_from", args[4] if len(args) > 4 else None)
+    names = judged if judged is not None else evidence
+    if isinstance(names, str):
+        names = names.split(",")
+    return path in [str(name).strip() for name in names or []]
+
+
 class KeepOverrides:
     """Run an offline judge step (`sections.OFFLINE`, saved evidence judged
-    again), or the part of a live step that judges rows it did not measure
-    again from saved files (`items`; all when None), while leaving every
-    hand override of them as it is, logged under `caller` (#1800)."""
-    def __init__(self, rig, caller="rejudge", items=None, drop=None):
+    again), or a live step's verdicts, while leaving every hand override as
+    it is, logged under `caller` (#1800). `measured`: the file the live step
+    measured; a row judged on it (rests_on_file) is the step's own and
+    replaced, any other is a rejudge. `items`: the rows guarded (all when
+    None). `drop` (`--drop-override`'s reason) drops the overrides of the
+    rows in `drop_items` (every row written when None: rejudge's named
+    items), each logged as it is written again."""
+    def __init__(self, rig, caller="rejudge", items=None, drop=None, measured=None, drop_items=None):
         self.rig, self.caller, self.items, self.drop = rig, caller, items, drop
+        self.measured, self.drop_items = measured, drop_items
 
     def __getattr__(self, name):
         return getattr(self.rig, name)
 
     def verdict(self, item, *args, **kwargs):
-        if (self.items is not None and item not in self.items) or not overridden(self.rig, item, self.caller,
-                                                                                 self.drop):
-            self.rig.verdict(item, *args, **kwargs)
+        guarded = self.items is None or item in self.items
+        reason = guarded and not (self.measured and rests_on_file(self.measured, args, kwargs)) and \
+            (self.rig.read_json("verdicts.json", {}).get(item) or {}).get("override")
+        if reason and self.drop and (self.drop_items is None or item in self.drop_items):
+            self.rig.log("%s %s: the hand override (%s) dropped on purpose: %s" % (self.caller, item, reason,
+                                                                                  self.drop))
+        elif reason:
+            self.rig.log("%s %s: a hand override (%s): left as it is" % (self.caller, item, reason))
+            return
+        self.rig.verdict(item, *args, **kwargs)
 
 
 def rejudge(rig, only=None, drop_override=None):
@@ -449,6 +474,8 @@ def rejudge(rig, only=None, drop_override=None):
     import rig as rig_module
     rig = copy.copy(rig)
     rig.engine_broken = rig.counting = None  # replay reads observations from saved captures
+    if drop_override:
+        rig = KeepOverrides(rig, "rejudge", drop=drop_override)  # each drop logged as its row is written
     recurrences, changed = rig_module.relocate_recurrences(rig.out, rig.read_json("recurrences.json", {}))
     if changed:
         rig.write_results(recurrences=recurrences)

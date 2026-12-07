@@ -4,6 +4,7 @@ from collections import Counter
 from contextlib import contextmanager
 from functools import partial
 import math
+import os
 import time
 from pathlib import Path
 import re
@@ -695,7 +696,13 @@ def evaluate(folder, data, provenance):
 
 
 def judgment(rig, live_path=None):
-    """Recompute one complete capture at a time; retain an identified fault on the same build."""
+    """Recompute one complete capture at a time; retain an identified fault on the same build.
+    After a live capture (`live_path`), 12.2 replaces a hand override only
+    when it is judged on that capture (#1800)."""
+    if live_path is not None:
+        import rejudge
+        rig = rejudge.KeepOverrides(rig, "step link_clock",
+                                    measured=Path(os.path.relpath(live_path, rig.out)).as_posix())
     root = Path(rig.out)
     runs = rig.read_json("runs.json", {})
     records = []

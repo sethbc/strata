@@ -419,7 +419,7 @@ def count_proof(rig, paced="600", lossy="6000"):
     out["repairs_after_put_back"] = repairs(rig) - before
     rig.save_json(SECTION, "count-proof", dict(out, engine_broken=rig.engine_broken))
     rig.log("#1391 count proof: %s" % judge.count_proof(out)[1])
-    return judgment(rig)
+    return judgment(rig, live=("step count_proof", "1391/count-proof.json"))
 
 
 def gated(rig, events=",".join(judge.GATE_EVENTS)):
@@ -436,7 +436,7 @@ def gated(rig, events=",".join(judge.GATE_EVENTS)):
     finally:
         rig.quiet()
     rig.save_json(SECTION, "gated", dict(out, engine_broken=rig.engine_broken))
-    return judgment(rig)
+    return judgment(rig, live=("step gated", "1391/gated.json"))
 
 
 def raw_loss(rig, windows=None, refills=None):
@@ -456,7 +456,7 @@ def raw_loss(rig, windows=None, refills=None):
         return out
     with_counting(rig, body)
     rig.save_json(SECTION, "raw-loss", out)
-    return judgment(rig)
+    return judgment(rig, live=("step raw_loss", "1391/raw-loss.json"))
 
 
 def unpaced(rig):
@@ -475,7 +475,7 @@ def unpaced(rig):
     finally:
         rig.quiet()
     rig.save_json(SECTION, "unpaced", dict(out, engine_broken=rig.engine_broken))
-    return judgment(rig)
+    return judgment(rig, live=("step unpaced", "1391/unpaced.json"))
 
 
 # a step's hits as sclang receives them: each retrigger and voiceOn, and the
@@ -693,7 +693,7 @@ def recall_lateness(rig, bursts="8"):
         out["text"] += "; script put-back unverified"
     rig.save_json(SECTION, "lateness", out)
     rig.log("#1391 lateness: %s" % out["text"])
-    return judgment(rig)
+    return judgment(rig, live=("step recall_lateness", "1391/lateness.json"))
 
 
 def switches_loss(rig, hooks):
@@ -791,7 +791,7 @@ def silent_voices(rig, trials="5", window=str(UNPACED_WINDOW)):
         return out
     with_counting(rig, body)
     rig.save_json(SECTION, "silent-voices", dict(out, engine_broken=rig.engine_broken))
-    return judgment(rig)
+    return judgment(rig, live=("step silent_voices", "1391/silent-voices.json"))
 
 
 def gate_evidence(rig, names, runs):
@@ -857,10 +857,15 @@ def historical_gate_graph(rig, entry, paths, runs):
     return rejudge.capture_observations(rig, entry, paths, pooled=True)
 
 
-def judgment(rig, report_dependencies=False):
+def judgment(rig, report_dependencies=False, live=None):
     """Choose the newest decisive measurement from one device commit.
-    Pending trials leave an earlier measured result in place."""
+    Pending trials leave an earlier measured result in place. `live`: (the
+    step, the file it measured); the verdict replaces a hand override only
+    when it is judged on that file (one of the governing files it rests
+    on), never after a step whose file is told, not judged (#1800)."""
     import rejudge
+    if live:
+        rig = rejudge.KeepOverrides(rig, live[0], measured=live[1])
     core = ("count-proof", "gated", "unpaced")
     governing = core + ("silent-voices",)
     diagnostic = ("raw-loss", "lateness", "silent-voices", "hook-cost")
