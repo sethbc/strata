@@ -279,6 +279,20 @@ test("steps up after an echo that looks like a step are not swallowed", function
     .. params:get("macro_1"))
 end)
 
+test("a CC that matches an echo sent longer ago than the guard is a turn (#1942)", function()
+  local context, S = loaded()
+  local _, devices = rig_with(context, S)
+  local guard = S.lib.io_controllers.CONTROLLERS.echo_guard_seconds
+  assert_near(e16_turn(context, 1, 1), 0.01, 1e-9, "a turn")
+  context.clock.run_for(0.07)
+  local ccs = split_sent(devices.e16)
+  assert_equal(#ccs, 1, "Strata echoed the macro")
+  assert_equal(ccs[1][3], 1, "as value 1, which reads as a turn up")
+  context.clock.run_for(guard + 0.05)
+  cc(context, E16_PORT, ccs[1][2], ccs[1][3], 16)
+  assert_near(params:get("macro_1"), 0.02, 1e-9, "past the guard the entry is dropped: the CC is a turn")
+end)
+
 test("a fader moves its macro only once picked up", function()
   local context, S = loaded()
   rig_with(context, S, {e16 = false, faders = true})
@@ -450,6 +464,24 @@ test("a MIDI map on a controller's CC shows as a clash", function()
   norns.pmap.rev[E16_PORT][15][102] = "v1_level"
   norns.pmap.rev[4][16][102] = "v1_level"
   assert_true(not controllers.map_clash(), "an entry for another CC, channel or port is no clash")
+end)
+
+test("a MIDI map on a fader's CC, or with hires on its CC + 32, shows as a clash (#1942)", function()
+  local context, S, controllers = loaded()
+  local rig = rig_with(context, S, {e16 = false, faders = true})
+  local controllers_section = section(S, "controllers")
+  assert_true(not controllers.map_clash(), "no map: no clash")
+  norns.pmap.rev[FADERS_PORT][1][47] = "v1_level"  -- fader 16's CC
+  assert_true(controllers.map_clash(), "a map on a fader's CC")
+  assert_equal(controllers_section.status(), "map clash")
+  norns.pmap.rev[FADERS_PORT][1][47] = nil
+  norns.pmap.rev[FADERS_PORT][1][32 + 32] = "v1_level"  -- fader 1's low byte
+  assert_true(not controllers.map_clash(), "hires off: the low-byte CCs are no clash")
+  assert_true(rig.set("faders_hires", "on"))
+  assert_true(controllers.map_clash(), "hires on: a map on a fader's CC + 32 is a clash")
+  assert_equal(controllers_section.status(), "map clash")
+  norns.pmap.rev[FADERS_PORT][1][32 + 32] = nil
+  assert_true(not controllers.map_clash(), "the map cleared: no clash")
 end)
 
 test("the section shows the settings, the faders' marks and the device's state", function()
