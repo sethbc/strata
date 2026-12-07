@@ -234,9 +234,8 @@ def phase(rig, folder, writers, case):
     finally:
         try:
             try:
-                reply = rig.device.sc(SC_OFF, wait=2, until="rig8 meter off")
-                if "rig8 meter off" not in reply.splitlines():
-                    raise norns.RigError("recording-load meter stop unacknowledged")
+                norns.sc_confirmed(rig.device, SC_OFF, "rig8 meter off",
+                                   "the recording-load meter's removal (section8_load.SC_OFF)", wait=2)
             except (OSError, norns.RigError, subprocess.TimeoutExpired) as error:
                 case["meter_stop_error"] = str(error)
                 raise
@@ -280,7 +279,7 @@ def measure(rig, out):
         rig.device.sc(SC_METER, wait=3, until="rig8 meter on")
         time.sleep(1)
     finally:
-        rig.device.sc(SC_OFF, wait=2, until="rig8 meter off")
+        norns.sc_confirmed(rig.device, SC_OFF, "rig8 meter off", "the meter's removal (section8_load.SC_OFF)", wait=2)
         paths, faults = rig.quiet()
     out["quiet_console"] = [os.path.join(folder, os.path.basename(p)) for p in paths]
     out["quiet_levels"] = [r["levels"] for r in parse_rows(read_lines(paths[1]))]
@@ -303,7 +302,7 @@ def measure(rig, out):
             out["mute_levels"].append([float(v) for v in levels.split(",")] if levels else [])
             rig.report('params:set("v%d_mute", 0); rig.status()' % voice, "status")
     finally:
-        rig.device.sc(SC_OFF, wait=2, until="rig8 meter off")
+        norns.sc_confirmed(rig.device, SC_OFF, "rig8 meter off", "the meter's removal (section8_load.SC_OFF)", wait=2)
         out["mute_console"] = [os.path.join(folder, os.path.basename(p)) for p in rig.quiet()[0]]
     # An empty slot deliberately supplies a silent replacement for voice 2.
     # The old synth is audible while fading. Require silence after /n_end.
@@ -314,7 +313,7 @@ def measure(rig, out):
         rig.report('params:set("v2_source", 9); rig.status()', "status")
         time.sleep(float(rig.device.sc_value("Crone.engine.grainRelease")) + 1)
     finally:
-        rig.device.sc(SC_OFF, wait=2, until="rig8 meter off")
+        norns.sc_confirmed(rig.device, SC_OFF, "rig8 meter off", "the meter's removal (section8_load.SC_OFF)", wait=2)
         paths, _ = rig.quiet()
         out["replacement_console"] = [os.path.join(folder, os.path.basename(p)) for p in paths]
         out["replacement_control"] = [{"source": r["sources"][1], "tails": r["tails"][1], "level": r["levels"][1]}

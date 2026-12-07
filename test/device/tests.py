@@ -3406,7 +3406,7 @@ class RecordingLoad(unittest.TestCase):
         import rig as rigmod
         import section8_load as load
 
-        for error_type, reason in ((ConnectionError, "meter reply lost"), (norns.RigError, "meter stop unacknowledged")):
+        for error_type, reason in ((ConnectionError, "meter reply lost"), (norns.RigError, "unconfirmed: no 'rig8 meter off' line")):
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as folder:
                 r = rigmod.Rig("offline", folder)
                 run = "8/record-load-fixture"
