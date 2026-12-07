@@ -42,7 +42,11 @@
 
     // areaState[\positions][\received]: what syncScan last took, for the
     // engine check; [\regionResets]: per voice, the own grain synth
-    // regionLength last restarted and when ([synth, seconds], #742)
+    // regionLength last restarted and when ([synth, seconds], #742). The
+    // sliced Stretch playback's (StrataStretchPlayback.sc): per voice, its
+    // request [\stretchRequests], its fast offset bits [\stretchOffsets]
+    // and the time it settles [\stretchSettle]; the voices scatter moves
+    // [\stretchScatter]
     allocPositionState {
         areaState[\positions][\received] = IdentityDictionary.new;
         areaState[\positions][\regionResets] = Array.newClear(numVoices);
@@ -54,7 +58,8 @@
 
     // syncScan (design 3.7 §2.4): the voice's own scan phase, 0-2 in passes
     // (wrap takes its fraction, bounce the whole), on its own grain synth when
-    // that reads a slot; nothing else. 3.5's command rules: a voice outside
+    // that reads a slot, with its Stretch table (cleared away from 0, the
+    // reset pairs at 0); nothing else. 3.5's command rules: a voice outside
     // 0..numVoices - 1 or a non-finite phase is ignored with one line
     // (fastModIndicesValid, fastModValuesFinite), the phase clipped, what it
     // took recorded
