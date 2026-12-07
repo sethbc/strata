@@ -6,7 +6,7 @@
     var markers = [0, length, 2*length, 3*length].join(",");
     var file = SoundFile.new.headerFormat_("WAV").sampleFormat_("float").numChannels_(1).sampleRate_(rate);
     var path = h.tempDir +/+ "stretch-playback.wav", map, synth, extra, neutral = engine.neutralStretchMap.bufnum;
-    var settings = [\scanMode, 2, \bufScan, 0.75, \bufPos, 0, \bufRate, 1, \posSpread, 0, \panSpread, 0, \windowShape, 0.5,
+    var settings = [\scanMode, 2, \bufScan, 0.75, \bufPos, 0, \bufRate, 1, \posSpread, 0, \panSpread, 0.5, \windowShape, 0.5,
         \pitchShift, 1, \grainProb, 1, \grainSize, 0.02, \grainDensity, 100];
     var capture, measured, stock, corrected, checkInfo, foreignDefault, originalMap;
     capture = {
@@ -62,7 +62,7 @@
     h.awaitSync;
     synth = engine.synths[engine.grainKey(voice)];
     h.check(map.bufnum != neutral and: {h.getControl(synth, \stretchPhaseMap) == map.bufnum},
-        "loops: the first own slice starts with its prewarmed table on the real source");
+        "loops: the first own slice starts with its prewarmed table on the real source, at pan wander 0.5");
     h.command(\prepareStretch, voice, slot, 0, 0, 0, 0, "");
     stock = capture.value;
     // Load the source table while following its native tempo; the actual tempo
@@ -82,7 +82,7 @@
     corrected = capture.value;
     h.check(stock.every({arg hz; (hz - 576).abs > (576 * 0.05) and: {hz > 450} })
         and: { (measured ++ corrected).every({arg hz; (hz - 576).abs < (576 * 0.05)}) },
-        "loops: real stereo output at 90 BPM stays on the source pitch; control %, unity %, corrected %".format(stock, measured, corrected));
+        "loops: real stereo output at 90 BPM and pan wander 0.5 stays on the source pitch; control %, unity %, corrected %".format(stock, measured, corrected));
     h.command(\setNotePool, 2);
     h.command(\noteRegion, voice, 1, 0.25, 0.25);
     h.command(\noteOn, voice, 1, 60, 261.626, 1, 1);
@@ -112,6 +112,13 @@
     h.awaitSync;
     h.check(h.getControl(synth, \stretchPhaseMap) == map.bufnum and: {h.getControl(extra, \stretchPhaseMap) == map.bufnum},
         "loops: anchored starts can reuse a confirmed table after the pitch offset returns to zero");
+    // Pan wander is a level after both GrainBufs: it moves no grain start
+    // or phase, so a change keeps both tables (#1845)
+    h.command(\setGrainParam, voice, \panSpread, 1);
+    h.awaitSync;
+    h.check(h.getControl(synth, \stretchPhaseMap) == map.bufnum and: {h.getControl(extra, \stretchPhaseMap) == map.bufnum},
+        "loops: a pan wander change keeps the tables of both readers");
+    h.command(\setGrainParam, voice, \panSpread, 0.5);
     h.command(\setGrainParam, voice, \rootNote, 72);
     h.awaitSync;
     h.check(h.getControl(extra, \bufRate) == 0.5 and: { h.getControl(extra, \stretchPhaseMap) == neutral }

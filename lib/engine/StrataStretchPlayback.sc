@@ -76,7 +76,9 @@
             or: { value.(\bufScan, 0) <= 0 }
             or: { (value.(\grainSize, 0.1) - request[\size]).abs > 0.00001 }
             or: { (value.(\grainDensity, 20) - request[\density]).abs > 0.00001 }
-            or: { value.(\posSpread, 0.5) != 0 or: { value.(\panSpread, 0.5) != 0 } }
+            // (pan wander, panSpread, is a level after both GrainBufs: no
+            // grain start or phase moves with it, #1845)
+            or: { value.(\posSpread, 0.5) != 0 }
             or: { (value.(\windowShape, 0.57) * (this.windowShapes - 1)).round != this.windowHannShape }
             or: { ((value.(\windowSkew, 0) + 1) * this.windowSkewMiddle).round != this.windowSkewMiddle }
             or: { value.(\intervalCount, 0) != 0 }
@@ -169,7 +171,7 @@
         if ((key == \bufScan) and: { next <= 0 }) { this.clearVoiceStretchMaps(voice) };
         if (#[\grainDensity, \grainSize, \pitchShift, \bufPos, \posSpread,
             \scanMode, \followRate, \repitchRegion, \freeze, \scrubRate, \scanHold,
-            \pitchJitter, \sizeJitter, \panSpread, \reverseProb, \quantize, \arpOn, \overlapOn,
+            \pitchJitter, \sizeJitter, \reverseProb, \quantize, \arpOn, \overlapOn,
             \grainOverlap, \grainMode, \grainProb, \windowShape, \windowSkew,
             \intervalCount, \intervalProb, \interval1, \interval2, \interval3, \interval4,
             \interval5, \interval6, \interval7, \interval8, \bend,
