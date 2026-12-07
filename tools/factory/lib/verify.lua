@@ -23,6 +23,7 @@ local REGISTRY_KEY = "factory_tool.verify"
 if package.loaded[REGISTRY_KEY] then return package.loaded[REGISTRY_KEY] end
 
 local session = dofile(here .. "session.lua")
+local recipe = dofile(here .. "recipe.lua")
 local wav = dofile(here .. "wav.lua")
 
 local verify = {}
@@ -465,17 +466,8 @@ local function check_scenes(S, set_dir, problem)
 end
 
 -- A param's range on this (the standard) tier: low, high; nil for a param
--- with none (text, file)
-local function range_of(param)
-  if param.controlspec then
-    local spec = param.controlspec
-    return math.min(spec.minval, spec.maxval), math.max(spec.minval, spec.maxval)
-  end
-  if param.t == params.tNUMBER then return param.min, param.max end
-  if param.t == params.tOPTION then return 1, param.count end
-  if param.t == params.tBINARY then return 0, 1 end
-  return nil
-end
+-- with none (text, file). r.set's own reader, so the two never drift (#1904)
+local range_of = recipe.range_of
 
 local function check_params(S, set_dir, problem)
   local text = read_bytes(set_dir .. files(S).params)

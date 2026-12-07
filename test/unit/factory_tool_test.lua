@@ -1852,6 +1852,25 @@ test("r.set refuses a value past a control's range by less than its step, and ta
   end)
 end)
 
+test("r.set and the rules read a param's range through one function, and refuse the same value (#1904)", function()
+  local recipe, verify = tool("recipe"), tool("verify")
+  assert_equal(type(recipe.range_of), "function", "recipe exports its range reader")
+  local verify_source = file_text(TOOL .. "verify.lua")
+  assert_true(not verify_source:find("function range_of", 1, true), "verify keeps no copy of its own")
+  assert_true(verify_source:find("recipe.range_of", 1, true) ~= nil, "verify reads ranges through recipe.range_of")
+  local outside
+  with_session({tier = "high"}, function(s)
+    local amp = params:lookup_param("v1_amp").controlspec
+    outside = math.max(amp.minval, amp.maxval) + amp.step / 2
+    assert_true(not pcall(recipe.helpers(s).set, "v1_amp", outside), "r.set refuses v1_amp " .. outside)
+  end)
+  local dir = built_copy("shared-range")
+  set_line(dir, "probe", "v1_amp", tostring(outside))
+  local ok, problems = verify.rules(dir, "probe", verify.index(dir))
+  assert_true(not ok and names(problems, "the line v1_amp = " .. tostring(outside) .. " is outside"),
+    "the rules refuse the same value:\n" .. listed(problems))
+end)
+
 test("r.set refuses a fraction for a whole-number param and takes a whole number in its range (#1906)", function()
   with_session({tier = "high"}, function(s)
     local r = tool("recipe").helpers(s)
