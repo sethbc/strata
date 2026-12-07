@@ -56,7 +56,9 @@ return function(S)
       arc_ring_fill(arc_port, n, param_fraction(S.lib.lfos.param_id(lfo, "depth")),
         S.lib.pages_lfo.lfo_running(lfo) and ARC_LFO.levels.running or ARC_LFO.levels.stopped)
     end
-    arc_ring_fill(arc_port, ARC_LFO.rate_ring, param_fraction(rate_param_id(S.selected_lfo)), ARC_LFO.levels.rate)
+    -- the free rate fills from 0; the clocked division (an option) is a
+    -- position, its first lighting LED 1 (arc_ring_fill_param)
+    arc_ring_fill_param(arc_port, ARC_LFO.rate_ring, rate_param_id(S.selected_lfo), ARC_LFO.levels.rate)
   end
 
   -- LFO's record (lib/pages/lfo.lua) gains its rings: arc_delta and
