@@ -1790,17 +1790,25 @@ end
 -- OSCdef), a node's or object's end or change (onFree, addDependant) and a
 -- shell's exit (unixCmd's action). { name } in the body's order
 local SC_DEFERRED_FORMS = { "OSCFunc", "OSCdef", "onFree", "addDependant", "unixCmd" }
-local function engine_methods_called(body, methods)
+-- A body with its strings and its deferred forms' functions blanked, its
+-- length and line breaks kept; and the engine-method calls read in it, by
+-- pattern with the name captured (an offset first)
+local function sc_deferred_blanked(body)
   local code = sc_strings_blanked(body)
   local function blank(text) return (text:gsub("[^\n]", " ")) end
   for _, name in ipairs(SC_DEFERRED_FORMS) do
     code = code:gsub("(%f[%w_]" .. name .. "%s*)(%b())", function(head, arguments) return head .. blank(arguments) end)
     code = code:gsub("(%b{})(%s*%.%s*" .. name .. "%f[^%w_])", function(block, tail) return blank(block) .. tail end)
   end
+  return code
+end
+local SC_METHOD_CALL_PATTERNS = { "()%f[%w_]this%s*%.%s*([%a_][%w_]*)", "()areaCall%s*%(%s*[\\']([%a_][%w_]*)",
+  "()[pP]erform%a*%s*%(%s*[\\']([%a_][%w_]*)", "()%f[%w_]([%a_][%w_]*)%s*%(%s*this%f[^%w_]" }
+local function engine_methods_called(body, methods)
+  local code = sc_deferred_blanked(body)
   local called, seen = {}, {}
   local found = {}
-  for _, pattern in ipairs({ "()%f[%w_]this%s*%.%s*([%a_][%w_]*)", "()areaCall%s*%(%s*[\\']([%a_][%w_]*)",
-      "()[pP]erform%a*%s*%(%s*[\\']([%a_][%w_]*)", "()%f[%w_]([%a_][%w_]*)%s*%(%s*this%f[^%w_]" }) do
+  for _, pattern in ipairs(SC_METHOD_CALL_PATTERNS) do
     for offset, name in code:gmatch(pattern) do found[#found + 1] = { offset = offset, name = name } end
   end
   table.sort(found, function(a, b) return a.offset < b.offset end)
@@ -3160,18 +3168,65 @@ end)
 -- #1404: a load's snapshot (and a save's or an onset pass's temporary float
 -- files) is staged in the memory folder when it has room, so the SD card is
 -- spared these short-lived writes. The ordinary claim uses no shell.
--- At startup, or when an accepted folder or its marker disappears, one
--- asynchronous shell checks the folder. The latter claim uses storage
--- immediately. The lost-folder test below checks how recovery is started.
+-- At startup, when an accepted folder or its marker disappears, or at a
+-- claim past retryAt while the folder is short (#1827), one asynchronous
+-- shell checks the folder; those claims use storage at once. The
+-- lost-folder test below checks how recovery is started.
 local SCRATCH_CLAIMERS = { "openLoadSnapshot", "removeLoadSnapshot", "memoryScratchClaim", "memoryScratchRelease",
   "memoryScratchShort", "loadSnapshotBytes", "writeSlot", "analyzeSlot" }
+-- The asynchronous shells off the ordinary claim's path: a callee's
+-- unixCmd (never its systemCmd or Pipe) is admitted when every claimer's
+-- call of it is the caller's, inside an `if` whose condition and block
+-- the branch test accepts: the short folder's retry, whose claim stages
+-- on storage (^nil, #1827), and a long write's child rm, after the write
+-- (#1828)
+local SCRATCH_SHELL_ADMISSIONS = {
+  { caller = "memoryScratchClaim", callee = "measureMemoryScratch", branch = function(condition, block)
+    return condition:find("%[\\short%]%s*==%s*true") ~= nil and block:find("%^%s*nil%s*;?%s*}$") ~= nil
+  end },
+  { caller = "writeSlot", callee = "removeLongTemps", branch = function(condition)
+    return condition:find("^%(%s*this%s*%.%s*longTempWrite%s*%b()%s*%)$") ~= nil
+  end },
+}
+-- Whether a level-one callee's unixCmd is admitted (methods { name = body })
+local function scratch_shell_admitted(methods, entry)
+  for _, admission in ipairs(SCRATCH_SHELL_ADMISSIONS) do
+    if entry.via == admission.caller .. " -> " .. admission.callee then
+      for _, claimer in ipairs(SCRATCH_CLAIMERS) do
+        local code = methods[claimer] and sc_deferred_blanked(methods[claimer]) or ""
+        local branches = {}
+        if claimer == admission.caller then
+          for start in code:gmatch("()%f[%w_]if%f[^%w_]") do
+            local condition, open, block, close = code:match("^if%s*(%b())%s*()(%b{})()", start)
+            if condition and admission.branch(condition, block) then branches[#branches + 1] = { open, close - 1 } end
+          end
+        end
+        for _, pattern in ipairs(SC_METHOD_CALL_PATTERNS) do
+          for offset, name in code:gmatch(pattern) do
+            if name == admission.callee then
+              local inside = false
+              for _, range in ipairs(branches) do inside = inside or (offset > range[1] and offset < range[2]) end
+              if not inside then return false end
+            end
+          end
+        end
+      end
+      return true
+    end
+  end
+  return false
+end
 -- The shells the claimers start, in files { { path, text } }: { "method: call" }
 local function claim_shells(files)
   local found = {}
+  local methods = engine_method_bodies(files)
   -- #1862: and in each method they call (bodies_with_callees)
-  for _, entry in ipairs(bodies_with_callees(engine_method_bodies(files), SCRATCH_CLAIMERS)) do
+  for _, entry in ipairs(bodies_with_callees(methods, SCRATCH_CLAIMERS)) do
+    local admitted = scratch_shell_admitted(methods, entry)
     for _, call in ipairs({ "systemCmd", "unixCmd" }) do
-      if #sc_selector_calls(entry.body, call) > 0 then found[#found + 1] = entry.via .. ": " .. call end
+      if #sc_selector_calls(entry.body, call) > 0 and not (call == "unixCmd" and admitted) then
+        found[#found + 1] = entry.via .. ": " .. call
+      end
     end
     if sc_strings_blanked(entry.body):find("%f[%w_]Pipe%s*[%(%.]") then found[#found + 1] = entry.via .. ": Pipe" end
   end
@@ -3203,7 +3258,45 @@ test("ordinary loads, saves and onset passes claim memory scratch without a shel
     .. "writeSlot -> probeSchedShell: systemCmd; analyzeSlot -> probePipe: Pipe",
     "a helper a claimer calls, in its body, a fork, a Routine, a defer or a sched, or through areaCall, is read; "
     .. "one a kept responder calls is not")
-  local checks = assert(io.open(repo_root .. "/docs/checks.md", "r")); local checks_text = checks:read("*a"); checks:close()
+  -- Two asynchronous shells off the ordinary claim's path are admitted,
+  -- each only where it is (#1827, #1828): measureMemoryScratch's unixCmd
+  -- from memoryScratchClaim's short-folder branch (that claim stages on
+  -- storage, ^nil) and removeLongTemps' from writeSlot behind longTempWrite
+  -- (a long write's cleanup, after the write). A systemCmd or a Pipe there,
+  -- a call outside its branch or from another claimer, and any other
+  -- helper's unixCmd stay refused
+  local function admitted_probe(claim, write, measure, remove)
+    return table.concat(claim_shells({ { path = "probe.sc", text = "+ Engine_Strata {\n"
+      .. "    memoryScratchClaim { arg bytes; " .. claim .. " }\n    writeSlot { " .. write .. " }\n"
+      .. "    measureMemoryScratch { " .. (measure or "\"x\".unixCmd({ arg code; this.finishMemoryMeasure(code) }, false)") .. " }\n"
+      .. "    removeLongTemps { arg paths, bytes; " .. (remove or "\"rm\".unixCmd({ this.finishTempWrite(paths) }, false)") .. " }\n"
+      .. "    probeLongShell { \"true\".unixCmd }\n}\n" } }), "; ")
+  end
+  local short = "if (memory.notNil and: { memory[\\short] == true }) {\n"
+    .. "        if (now >= retryAt) { this.areaCall(\\measureMemoryScratch) };\n        ^nil\n    };\n    ^folder"
+  local long = "fork({ if (cleaned.not) { if (this.longTempWrite(synced, frames, rate)) {\n"
+    .. "        this.areaCall(\\removeLongTemps, tempPaths, tempBytes) } { this.finishTempWrite(tempPaths) } } })"
+  assert_equal(admitted_probe(short, long), "",
+    "the short claim's measurement and a long write's child rm are admitted, each in its branch")
+  for _, case in ipairs({
+    { admitted_probe(short, long, nil, "\"rm\".systemCmd"), "writeSlot -> removeLongTemps: systemCmd",
+      "a systemCmd in removeLongTemps" },
+    { admitted_probe(short, long, "^Pipe(\"x\", \"r\")"), "memoryScratchClaim -> measureMemoryScratch: Pipe",
+      "a Pipe in measureMemoryScratch" },
+    { admitted_probe(short, (long:gsub("tempBytes%) }", "tempBytes); this.probeLongShell }"))),
+      "writeSlot -> probeLongShell: unixCmd", "a second unixCmd helper writeSlot calls behind longTempWrite" },
+    { admitted_probe("if (memory[\\short] == true) { ^nil }; this.areaCall(\\measureMemoryScratch); ^folder", long),
+      "memoryScratchClaim -> measureMemoryScratch: unixCmd", "measureMemoryScratch called outside the short branch" },
+    { admitted_probe("if (memory[\\short] == true) { this.areaCall(\\measureMemoryScratch) }; ^folder", long),
+      "memoryScratchClaim -> measureMemoryScratch: unixCmd", "a short branch that does not stage on storage (no ^nil)" },
+    { admitted_probe(short, long .. "; this.areaCall(\\measureMemoryScratch)"),
+      "memoryScratchClaim -> measureMemoryScratch: unixCmd", "another claimer calling measureMemoryScratch" },
+    { admitted_probe(short, "this.areaCall(\\removeLongTemps, tempPaths, tempBytes)"),
+      "writeSlot -> removeLongTemps: unixCmd", "removeLongTemps called outside longTempWrite's branch" },
+  }) do
+    assert_equal(case[1], case[2], case[3] .. " is refused")
+  end
+  local checks =assert(io.open(repo_root .. "/docs/checks.md", "r")); local checks_text = checks:read("*a"); checks:close()
   assert_true(checks_text:find("read one level of called methods", 1, true) ~= nil,
     "docs/checks.md tells the rules' reach: one level of called methods (#1862)")
   assert_true((bodies.openLoadSnapshot or ""):find("this%.memoryScratchClaim%(") ~= nil,
