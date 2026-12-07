@@ -314,6 +314,9 @@ def change_faults(near):
     return found
 
 
+SCENE_VOICES = 7  # a scene's voices, Strata's NUM_VOICES: `first_scene_active` holds one flag a voice
+
+
 def first_scene_voices(report):
     """The voices tide's first scene ran: each voice running (`running`, a
     "1" a voice, voice 1 first) at a poll on scene 1, not fading, from its
@@ -342,9 +345,11 @@ def voice_order(report):
     voice whose first voiceOn falls outside the starts' window but before
     the first scene can have ended (DWELL_S[0]: the tour's shortest dwell)
     started late, and a voice the first scene ran with no start in the
-    window did not start with the others. An order not read (`starts`
-    None, or no spread) or no poll of the first scene's voices is a check
-    not made."""
+    window did not start with the others. The voices the first scene runs
+    are the installed first-run set's scene 1 (`first_scene_active`, read
+    off the device) and every voice polled running on it. An order not
+    read (`starts` None, or no spread), no such set read or no poll of the
+    first scene's voices is a check not made."""
     starts = report.get("starts")
     if not isinstance(starts, dict) or not late_number(starts.get("spread_s")) \
             or not isinstance(starts.get("order"), list):
@@ -363,10 +368,17 @@ def voice_order(report):
         problems.append("voice%s %s started %s s after the first (outside the %s s window): not with the others" % (
             "s" if len(late) > 1 else "", ", ".join(str(v) for v, _ in late),
             "/".join(sorted({"%.1f" % at for _, at in late})), "%g" % window if window else "start"))
-    expected = first_scene_voices(report)
-    if expected is None:
+    recorded = report.get("first_scene_active")
+    listed = ({index + 1 for index, flag in enumerate(recorded) if flag == "1"}
+              if isinstance(recorded, str) and re.fullmatch(r"[01]{%d}" % SCENE_VOICES, recorded) else None)
+    if listed is None:
+        unread.append("the voices the first scene runs not read from the installed set (`first_scene_active` %r)"
+                      % (recorded,))
+    polled = first_scene_voices(report)
+    if polled is None:
         unread.append("the voices the first scene runs not read (no poll of scene 1's running voices)")
-    else:
+    expected = (listed or set()) | (polled or set())
+    if listed is not None or polled is not None:
         missing = sorted(expected - started - {voice for voice, _ in late})
         if missing:
             problems.append("voice%s %s of the first scene did not start within %s s of the first" % (
