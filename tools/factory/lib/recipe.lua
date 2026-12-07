@@ -55,16 +55,17 @@ local function whole(value) return type(value) == "number" and value == math.flo
 -- (a control stores its value rounded to it; its quantum is only an
 -- encoder turn's size), plus a small part of the value for the float
 -- error of its spec's map and unmap. It hides a clip by less than a step,
--- so the range is checked first (range_of, #1904)
+-- so the range is checked first (recipe.range_of, #1904)
 local function tolerance(param, value)
   local epsilon = 1e-9 * math.max(1, math.abs(value))
   local spec = param.controlspec
   return epsilon + (spec and spec.step or 0)
 end
 
--- A param's range, as the script clips to it: low, high; nil for a param
--- with none (text, file)
-local function range_of(param)
+-- A param's range in the open session, as the script clips to it: low,
+-- high; nil for a param with none (text, file). r.set and verify's rules
+-- both read it here, so what one refuses the other does (#1904)
+function recipe.range_of(param)
   local spec = param.controlspec
   if spec then return math.min(spec.minval, spec.maxval), math.max(spec.minval, spec.maxval) end
   if param.t == params.tNUMBER then return param.min, param.max end
@@ -97,7 +98,7 @@ function recipe.helpers(session)
     if param.t == params.tFILE then return "a file param: use r.file" end
     -- a value outside the range is refused however small the overshoot:
     -- the script would clip it, by less than the read-back's tolerance
-    local low, high = range_of(param)
+    local low, high = recipe.range_of(param)
     if low and type(value) == "number" and (value ~= value or value < low or value > high) then
       return "outside its range (" .. low .. " to " .. high .. ")"
     end
