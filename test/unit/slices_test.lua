@@ -389,6 +389,20 @@ test("a slot of 64 equal slices sends 64 markers the engine stub accepts (#1891)
   assert_equal(fields, S.lib.slices.SLICES.max, "one field per slice")
 end)
 
+-- #1893: a missing slice plays nothing and sends nothing, the preparation
+-- included, even when a tempo change since the last step would prepare
+test("a slice past the count sends no preparation; the next real slice does (#1893)", function()
+  local context, S = stretch_ready()
+  params:set("clock_tempo", 160)
+  context.clear_engine_calls()
+  assert_equal(S.lib.slices.play(1, S.lib.slices.count(1) + 1, {owner = "midi", key = "past", velocity = 1}), false)
+  assert_equal(#context.calls_named("prepareStretch"), 0, "nothing for a slice that does not exist")
+  S.lib.slices.play(1, 2, {owner = "midi", key = "real", velocity = 1})
+  local calls = context.calls_named("prepareStretch")
+  assert_equal(#calls, 1, "a real slice prepares the new tempo before its note")
+  assert_near(calls[1].args[4], 160 / 120, 1e-6)
+end)
+
 -- #1894: the engine takes 1 to 64 markers from 0 (stretchFrameMarkers) and
 -- binds the whole slot's region, so a slot cut to one slice is prepared too
 test("a slot with one slice is prepared for Stretch with the marker 0 (#1894)", function()

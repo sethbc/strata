@@ -356,6 +356,23 @@ test("a MIDI note sets the key while its row is picked, and at no other time", f
   assert_equal(settings.key, 62, "closed again: nothing")
 end)
 
+-- #1893: a bind of the edited slot that keeps its settings (a take's end)
+-- forgets a key noted before it, so the noted key never lands on the audio
+-- the bind brought
+test("a key noted before a bind of the edited slot that keeps its settings is never set (#1893)", function()
+  local context, S, fake, editor = loaded()
+  local settings = S.lib.samples.settings(1)
+  editor.open(1)
+  pick_row(editor, "key")
+  context.midi.send(1, { type = "note_on", note = 57, vel = 100, ch = 1 })
+  context.midi.send(1, { type = "note_off", note = 57, vel = 0, ch = 1 })
+  fake.bind(1)
+  assert_true(editor.is_open(), "the bind kept the settings and the editor")
+  assert_true(S.lib.samples.settings(1) == settings, "the same settings record")
+  for _ = 1, 2 do context.clock.advance_until(S.lfo_clock) end
+  assert_equal(settings.key, nil, "the key noted before the bind is forgotten")
+end)
+
 for _, overlay in ipairs({
   {name = "STEP", open = function(S) S.lib.pages_seq.open_step_editor(1, 1, 1) end,
     close = function(S) S.lib.pages_seq.close_step_editor(1) end},

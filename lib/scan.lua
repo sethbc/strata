@@ -274,7 +274,7 @@ return function(S)
   -- Give a voice's engine its ratio (the factor on buf_scan, which resends
   -- the scan) and its rate when they moved: the rate at once (a follow
   -- change) or through the round robin (the step hook)
-  local function settle(voice_idx, at_once, explicit_slice)
+  local function settle(voice_idx, at_once)
     local ratio, last = M.ratio(voice_idx), applied[voice_idx]
     local rate, repitch = followed_rate(voice_idx)
     if repitch ~= last.repitch then
@@ -293,12 +293,12 @@ return function(S)
         S.lib.lfos.mark_due(rate_key(voice_idx), function() send_rate(voice_idx) end)
       end
     end
-    S.lib.slices.prepare_stretch(voice_idx, explicit_slice)
+    S.lib.slices.prepare_stretch(voice_idx)
   end
 
   -- Marker edits and a first hit can precede the next follow-clock tick.
-  function M.sync_stretch(voice, explicit_slice)
-    if valid_voice(voice) and follow_of(voice) == FOLLOWS.stretch then settle(voice, true, explicit_slice) end
+  function M.sync_stretch(voice)
+    if valid_voice(voice) and follow_of(voice) == FOLLOWS.stretch then settle(voice, true) end
   end
 
   -- The bar sync's voices: running, following, in wrap or bounce, with no
