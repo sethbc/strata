@@ -770,16 +770,19 @@ return function(S)
     local rollback = buffer.load_rollback
     local latest = buffer.pending_loads[#buffer.pending_loads]
     -- #1875: the engine gate's repair sends a load lost at sclang's socket
-    -- again through M.reload_lost, naming it. While it is still the slot's
-    -- newest load, with no recording sent since, the lost load left the
-    -- slot as it was, as a refusal that changed nothing does: this load
+    -- again through M.reload_lost, naming it. The gate names the newest of
+    -- a check span's loads, which arrived when only an older one was lost:
+    -- one the engine has reported under its own number (reported) is
+    -- resent as a plain reload. While the named load is still the slot's
+    -- newest, unreported, with no recording sent since, it is taken as
+    -- lost: it left the slot as it was, as a refusal that changed nothing does: this load
     -- takes over its rollback state and its entry, its number counts in
     -- the rollback's refused span, and the rollback stays the one the lost
     -- load kept. A long file's check (checking_load) is the lost load's
     -- too: this load starts its own. A recording since owns the slot's
     -- rollback (recording_started), so over one this is a plain load
     local resent = lost ~= nil and latest ~= nil and latest.number == lost and lost == buffer.loads_sent
-      and latest.records == buffer.records_sent
+      and latest.records == buffer.records_sent and not latest.reported
     -- (#1876) a restore's resend is still the restore: it counts once its
     -- audio is reported, and fails as a restore does
     local restoring = resent and buffer.restoring
@@ -1362,6 +1365,10 @@ return function(S)
     end
     -- sent before the engine had the slot's newest load (#578)
     if load_number ~= buffer.loads_sent % BUFFER_STATE_LOADS then return end
+    -- the engine had the newest load, so a gate resend naming it is no
+    -- lost load's: a plain reload (#1875)
+    local newest = buffer.pending_loads[#buffer.pending_loads]
+    if newest and newest.number == buffer.loads_sent then newest.reported = true end
     if (buffer.finishing or settled_replacement(buffer)) and not S.lib.record.accepts_finishing_length(slot, seconds) then return end
     if buffer.load_rollback then
       buffer.load_rollback.seconds = seconds

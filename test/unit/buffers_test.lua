@@ -348,7 +348,7 @@ end)
 
 -- #1875: a loadBuffer lost at sclang's socket never reached the engine, so
 -- it left the slot as it was. The engine gate's repair sends it again
--- (load_buffer from lib/engine_gate.lua); if the engine refuses that
+-- (S.lib.buffers.reload_lost from lib/engine_gate.lua); if the engine refuses that
 -- reload, the slot is what it was before the lost load, in Lua and in
 -- buffers.data, never the refused file's provisional state
 local function lost_then_refused(context, slot, path)
@@ -490,6 +490,49 @@ test("a lost long-file load the gate sends again and the engine refuses leaves t
   cleanup()
   local saved = context.tab.load(context.data_dir .. "strata/buffers.data")
   assert_equal(saved.paths[1], "/tmp/old.wav", "buffers.data keeps the file that plays")
+end)
+
+-- #1875: of two loads in one check span the gate resends the newest even
+-- when only the older was lost. A newest load the engine has reported
+-- under its own number reached it, so its resend is a plain reload: a
+-- refusal keeps the file the slot holds, never the lost older one. (The
+-- orders Lua cannot tell apart are named in docs/notes/lua/buffers.md)
+local function lost_then_newer(context, slot, older, newer)
+  context.clear_engine_calls()
+  context.lose_engine_call("loadBuffer")
+  load_buffer(slot, older)
+  load_buffer(slot, newer)
+  context.clock.run_for(0.5)
+end
+
+test("the gate's resend of a reported newer load, refused, keeps the newer file (#1875)", function()
+  local subdir = "lost-older-" .. math.random(1, 1e9)
+  local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  lost_then_newer(context, 2, "/tmp/a.wav", "/tmp/b.wav")
+  -- b.wav reaches the engine and takes effect, reported under its own
+  -- number (the engine counts a lost load's successors one lower until a
+  -- check adopts Lua's count: these stand for reports sent after that)
+  state_report(context, 2, 3, 0); state_report(context, 2, 3, 6)
+  assert_equal(S.lib.buffers.status(2), "loaded")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+  local loads = context.calls_named("loadBuffer")
+  assert_equal(loads[#loads].args[2], "/tmp/b.wav", "the gate sent the newer load again")
+  state_report(context, 2, buffer.loads_sent, 6)
+  context.polls.fire("bufferLoadFailed", load_failed_value(2, buffer.loads_sent))
+  context.clock.run_for(2)
+  state_report(context, 2, buffer.loads_sent, 6)
+  assert_equal(buffer.path, "/tmp/b.wav", "the file the engine still plays")
+  assert_equal(buffer.name, "b.wav")
+  assert_true(buffer.loaded, "loaded")
+  assert_equal(S.lib.buffers.status(2), "loaded")
+  cleanup()
+  local saved = context.tab.load(context.data_dir .. "strata/buffers.data")
+  assert_equal(saved.paths[2], "/tmp/b.wav", "buffers.data names the file that plays")
 end)
 
 test("a rejected PARAMETERS file restores its PSET value and can be picked again (#1221)", function()
