@@ -670,7 +670,7 @@ test("two backups whose reads fail are no copies (#1385)", function()
   assert_true(nine_texts(path):find("abcd 4", 1, true) ~= nil, "the backup whose read failed is kept")
 end)
 
-test("a give-way whose move of the file fails leaves all nine and the file as they were (#1385)", function()
+test("a give-way whose first move fails leaves all nine and the file as they were (#1385)", function()
   local context = load_strata()
   local data_files = local_value("S").lib.data_files
   local path = context.data_dir .. "w.data"
@@ -688,6 +688,27 @@ test("a give-way whose move of the file fails leaves all nine and the file as th
   assert_equal(moved, nil); assert_equal(problem, "refused"); assert_equal(gave_way, nil)
   assert_equal(nine_texts(path), before, "all nine as they were")
   assert_equal(file_text(path), "live", "the file in place")
+end)
+
+test("a give-way whose move of the file itself fails puts all nine back, none left in .dropped (#1385)", function()
+  local context = load_strata()
+  local data_files = local_value("S").lib.data_files
+  local path = context.data_dir .. "e.data"
+  fill_nine(path, {})
+  write_text(path, "live")
+  local before = nine_texts(path)
+  local real_rename = os.rename
+  os.rename = function(from, to)
+    if from == path then return nil, "refused" end  -- the shift has run; only the file's move fails
+    return real_rename(from, to)
+  end
+  local ok, moved, problem = pcall(data_files.set_aside, path, ".bak", true)
+  os.rename = real_rename
+  assert_true(ok, tostring(moved))
+  assert_equal(moved, nil); assert_equal(problem, "refused")
+  assert_equal(nine_texts(path), before, "every backup back under its own name")
+  assert_equal(file_text(path), "live", "the file in place")
+  assert_equal(file_text(backup_of(path, 1) .. ".dropped"), nil, "the victim is not left in .dropped")
 end)
 
 -- #1385 fix round 2: a rollback stops at its first rename that fails, and
@@ -734,6 +755,63 @@ test("a give-way whose rollback fails loses no backup, and never renames onto a 
     end
     if case.after then assert_true(held.newcomer, case.name .. ": the file that took a name kept") end
   end
+end)
+
+test("a give-way's move of the file never replaces a name taken after the shift (#1385)", function()
+  local context = load_strata()
+  local data_files = local_value("S").lib.data_files
+  local path = context.data_dir .. "f.data"
+  fill_nine(path, {})
+  write_text(path, "live")
+  local real_rename = os.rename
+  os.rename = function(from, to)
+    local done, problem, code = real_rename(from, to)
+    -- after the shift's last move, a newcomer takes the name the file lands under
+    if done and from == backup_of(path, 9) and to == backup_of(path, 8) then write_text(backup_of(path, 9), "newcomer") end
+    return done, problem, code
+  end
+  local ok, moved = pcall(data_files.set_aside, path, ".bak", true)
+  os.rename = real_rename
+  assert_true(ok, tostring(moved))
+  local held = {}
+  for number = 1, 9 do
+    local text = file_text(backup_of(path, number))
+    if text then held[text] = true end
+  end
+  for _, extra_path in ipairs({ path, backup_of(path, 1) .. ".dropped" }) do
+    local text = file_text(extra_path)
+    if text then held[text] = true end
+  end
+  for number = 1, 9 do assert_true(held["backup " .. number], "backup " .. number .. " kept: " .. nine_texts(path)) end
+  assert_true(held.newcomer, "the file that took .bak.9 is kept")
+  assert_true(held.live, "the live file is kept")
+end)
+
+test("a failed move while closing a gap stops the moves and replaces no backup (#1385)", function()
+  local context = load_strata()
+  local data_files = local_value("S").lib.data_files
+  local path = context.data_dir .. "j.data"
+  fill_nine(path, {})
+  os.remove(backup_of(path, 3))
+  write_text(path, "live")
+  local real_rename = os.rename
+  os.rename = function(from, to)
+    if from == backup_of(path, 4) and to == backup_of(path, 3) then return nil, "refused" end
+    return real_rename(from, to)
+  end
+  local ok, moved = pcall(data_files.set_aside, path, ".bak", true)
+  os.rename = real_rename
+  assert_true(ok, tostring(moved))
+  local held = {}
+  for number = 1, 9 do
+    local text = file_text(backup_of(path, number))
+    if text then held[text] = true end
+  end
+  if file_text(path) then held[file_text(path)] = true end
+  for number = 1, 9 do
+    if number ~= 3 then assert_true(held["backup " .. number], "backup " .. number .. " kept: " .. nine_texts(path)) end
+  end
+  assert_true(held.live, "the live file is kept")
 end)
 
 test("setting a file aside skips unreadable backups, directories and dangling links (#1072)", function()
