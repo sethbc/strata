@@ -1490,9 +1490,10 @@ return function(S)
       -- cancellation can give the old audio back to the displayed slot.
       local returned, file = rejected_load_span(arm.loads, arm.last_load, load_number, emptied)
       -- Its own numbered refusal also retracts a provisional file when
-      -- a gap still prevents us from identifying what it replaced.
-      local refused_file = arm.file_number and load_number <= arm.last_load
-        and (load_number == arm.file_number or (emptied and load_number > arm.file_number))
+      -- a gap still prevents us from identifying what it replaced. (An
+      -- emptied refusal of a later load needs no clause here: it roots the
+      -- span at itself, so `returned` already decides it, #1880.)
+      local refused_file = arm.file_number and load_number <= arm.last_load and load_number == arm.file_number
       if returned or file or refused_file then
         local ending = returned and returned.take
         local state = (returned and not ending and returned.previous) or (file and file.state)
