@@ -79,6 +79,20 @@ local function scene_holds(value, needle, seen)
   return false
 end
 
+-- No LFO modulates id and no macro targets it (#1983): no entry of
+-- S.LFO_DESTINATIONS has it as its key or resolves to it, no LFO's home
+-- takes it, and the macros' catalog neither lists it nor lets a row hold it
+local function assert_unmodulated(S, id)
+  for _, entry in ipairs(S.LFO_DESTINATIONS) do
+    assert_true(entry.key ~= id and entry.resolve() ~= id, id .. " is not the LFO destination " .. entry.label)
+  end
+  assert_true(not S.lib.matrix.home_known(id), id .. " is no LFO's home")
+  for _, target in ipairs(S.lib.macros.target_ids()) do
+    assert_true(target ~= id, id .. " is not the macro target " .. target)
+  end
+  assert_true(not S.lib.macros.set_target(1, 1, id, 0, 1), "a macro's row refuses " .. id)
+end
+
 -- Run the clocks until the LFO clock (the delay's step hook runs in it) has stepped
 local function lfo_step(context) context.clock.advance_until(local_value("S").lfo_clock) end
 
@@ -124,9 +138,8 @@ test("delay_freeze is a binary fx param, off, never written to a PSET and never 
   assert_equal(params:get(id), 1, "a recall leaves the freeze as it is")
   assert_equal(#freeze_calls(context), 0, "and sends no setDelayFreeze")
   -- no LFO destination and no macro target
-  for _, target in ipairs(S.lib.macros.target_ids()) do
-    assert_true(target ~= id and target ~= "delay_clear", "not an LFO destination or a macro target: " .. target)
-  end
+  assert_unmodulated(S, id)
+  assert_unmodulated(S, "delay_clear")
 end)
 
 test("delay_freeze sends setDelayFreeze", function()
@@ -428,9 +441,7 @@ test("reverb_freeze is a binary in no PSET, scene, LFO destination or macro targ
   recall_scene(3, 0)
   assert_equal(params:get(id), 1, "a recall leaves the freeze as it is")
   assert_equal(#reverb_freeze_calls(context), 0, "and sends no setReverbFreeze")
-  for _, target in ipairs(S.lib.macros.target_ids()) do
-    assert_true(target ~= id, "not an LFO destination or a macro target: " .. target)
-  end
+  assert_unmodulated(S, id)
 end)
 
 -- The design's call 1: refused on the standard tier as a freeze is refused
