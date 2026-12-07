@@ -121,8 +121,11 @@ end)
 
 -- #1893: a start, a recall or a repair of a Repitch voice with a file
 -- tempo never plays the plain rule until the next LFO step: a start's and
--- a repair's voice sync carry it, and a recall that brings the voice back
--- to its buffer sends it through its grain restart's settle
+-- a repair's voice sync carry it. A recall that brings the voice back to
+-- its buffer sends it twice, through its grain restart's settle (the scan
+-- record's repitch sender, when the rule it last sent moved) and its
+-- source change's voice sync (the record's sync); the assertion pins that
+-- the recall sends it and never the plain rule, by either
 test("a start, a recall and a resend of a Repitch voice with a file tempo send repitchRegion 1 (#1893)", function()
   local context, S, tempos = loaded()
   tempos[1] = 120
@@ -139,7 +142,9 @@ test("a start, a recall and a resend of a Repitch voice with a file tempo send r
   context.clear_engine_calls()
   recall_scene(1, 0)
   assert_equal(S.voices[1].source, S.constants.SOURCE_SYNTH + 1, "the recall puts voice 1 back on buffer 1")
-  assert_equal(grain_values(context, 0, "repitchRegion")[1], 1, "the recall sends it first, before any LFO step")
+  local sent = grain_values(context, 0, "repitchRegion")
+  assert_true(#sent > 0, "the recall sends the rule, before any LFO step")
+  for index, value in ipairs(sent) do assert_equal(value, 1, "the recall's send " .. index .. " is the Repitch rule") end
   context.clear_engine_calls()
   S.lib.engine_sync.resend_voice(1)
   assert_equal(grain_values(context, 0, "repitchRegion")[1], 1, "the resend's sync sends it too")
