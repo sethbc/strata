@@ -73,6 +73,13 @@ Voice Stage ─ dry ────────── Filter ───────�
 Voice Bus → Mod Synth → Mod Bus → Other Voice Synths (cross-modulation)
 ```
 
+## Engine messages (the engine gate)
+
+Everything Strata tells the engine goes through one gate:
+- **Paced, never dropped.** Up to 100 messages go at once, then 2000 a second (40 every 20 ms), under what the engine handles. Messages beyond that wait their turn in the order sent, so a hit never overtakes the settings before it. A very long wait (1000 messages) puts one line in maiden.
+- **Lost messages are found and resent.** About a second after a burst, Strata asks the engine how many messages of each voice, of the buffers and of the global settings it received. Where the counts differ, it sends a voice's whole set, the global settings or a lost load again, so a voice can snap to its settings about a second after a heavy burst: that is the repair. A recording or save whose message was lost shows `buf <n> rec lost` or `buf <n> save failed` ([BUFFER](pages/buffer.md)).
+- **Steps can land late, within limits.** A recall that switches all seven voices at once takes about a third of a second to send, so a step played just behind it can land up to 0.3 s late. Steps whose own notes need more than about 40 messages every 20 ms (for example 102-message steps at sixteenths at 300 BPM) land late, later the longer they last: lower the tempo, the ratchets or the chord sizes. Fades, morph, LFOs, the arpeggiator, expression and the drift give way to a step's notes, so under a long fade with expression their values move more coarsely instead of the beat coming late ([SCENES](scenes.md), [Sequencer](sequencer.md)).
+
 ## Troubleshooting
 
 - **`clock.lua:62: bad argument #1 to 'resume' (thread expected)` in maiden after loading a script again**: harmless, and norns' own. A clock whose wait ends while norns is still waiting to start the reload has its wake delivered after the old script's clocks are gone, and norns prints this line once for each such clock. Strata stops its clocks at the very start of its cleanup, so this is rare (about one reload in seven on a device), but no script can prevent it entirely, since norns' own clocks do it too. Nothing is lost and nothing else happens; ignore the line.

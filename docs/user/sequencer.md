@@ -48,6 +48,8 @@ The condition is checked first and the probability drawn only if it holds. The p
 
 If a step fails to play one of Strata's own voices (a bug), the patterns stop, show stopped, and the error appears in maiden. Other things a step plays through (MIDI out and other integrations, in later versions) never stop the patterns: one that fails is named in maiden once and left out until the patterns start again, and SEQ's status line names it until then (`[targets off]`).
 
+Steps are sent to the engine through a gate that paces its messages: a step just behind a seven-voice scene recall can land up to 0.3 s late, and steps needing more than about 40 messages every 20 ms land late, later the longer they last (see [the engine gate](technical.md#engine-messages-the-engine-gate)).
+
 ## Step modes
 
 Each voice has a **step mode** (SEQ's `mode` row; the grid's mode keys, PU, MV and AC, on the patterns page's side 2 and on every line of the voices page's perform side; or PARAMETERS > the voice's extras > **seq gate**), which says what its steps do to it:
