@@ -1785,6 +1785,75 @@ test("scene recall: one full sync per voice whose source changed, after its para
   end
 end)
 
+-- #1824: a recall that switches running buffer voices from a slot of root
+-- 48 to one of root 60, voice 1 holding a chord, sends each voice's new
+-- rootNote with its switch, behind the paced gate: the engine's
+-- restartNotes reads the old root in the switch, and the held notes would
+-- play it until the rootNote came. Nothing of another voice, and none of
+-- the voice's own later entries, comes between the two
+test("a recall's source switch sends the voice's new root with it, before the rest of the recall (#1824)", function()
+  local context = load_strata({paced_engine = true}); finish_startup(context)
+  local S = local_value("S")
+  local NUM_VOICES = S.constants.NUM_VOICES
+  for slot, root in ipairs({48, 60}) do
+    local file = context.audio_dir .. "root-" .. slot .. ".wav"
+    context.audio.register(file, {channels = 2, frames = 192000, rate = 48000})
+    load_buffer(slot, file)
+    context.polls.fire("bufferState", context.polls.buffer_state_value(slot, S.buffers[slot].loads_sent, 4))
+    assert_true(S.lib.samples.set(slot, "key", root))
+  end
+  params:set("scene_sequencer_enabled", 0)
+  for voice = 1, NUM_VOICES do
+    if not S.voices[voice].active then toggle_voice(voice) end
+    params:set("v" .. voice .. "_source", 3)  -- buffer 2, root 60, in the scene
+  end
+  capture_scene(16)
+  for voice = 1, NUM_VOICES do params:set("v" .. voice .. "_source", 2) end  -- buffer 1, root 48
+  params:set("midi_channel_mode", 1)
+  for _, note in ipairs({48, 55, 60}) do midi_event({144, note, 90}) end
+  context.clock.run_for(1)
+  assert_equal(#S.lib.notes.slots(1), 3, "voice 1 holds its chord")
+  context.clear_engine_calls()
+  recall_scene(16, 0)
+  context.clock.run_for(2)
+  assert_equal(#S.lib.notes.slots(1), 3, "the chord stays held")
+  local calls = context.engine_calls
+  for voice = 1, NUM_VOICES do
+    local engine_voice, switch, root = voice - 1, nil, nil
+    for index, call in ipairs(calls) do
+      if not switch and call.name == "setGrainSource" and call.args[1] == engine_voice and call.args[2] == 2 then
+        switch = index
+      elseif switch and call.name == "setGrainParam" and call.args[1] == engine_voice and call.args[2] == "rootNote" then
+        root = index
+        assert_equal(call.args[3], 60, "voice " .. voice .. "'s first root after the switch is the new slot's")
+        break
+      end
+    end
+    assert_true(switch and root, "voice " .. voice .. " switched and got its root")
+    for index = switch + 1, root - 1 do
+      local call = calls[index]
+      local where = "voice " .. voice .. ": call " .. index .. " (" .. call.name .. ") between the switch and its root"
+      assert_true(call.name ~= "setGrainSource", where .. " is no other switch")
+      assert_true(not ((call.name == "setGrainParam" or call.name == "setVoiceParam") and call.args[1] ~= engine_voice),
+        where .. " is no other voice's")
+      assert_true(not (call.name == "setGrainParam" and call.args[2] == "bufRate"), where .. " is no rate entry")
+    end
+  end
+  -- voice 1's own note, its key (48) held, plays the key against the new
+  -- root (rate 0.5) by the voice's last entry, before voice 2's switch
+  -- (#1888's follow at each voice's end, not only after every voice's)
+  local own_rate, next_switch
+  for _, call in ipairs(calls) do
+    if call.name == "setGrainParam" and call.args[1] == 0 and call.args[2] == "bufRate" then own_rate = call.args[3] end
+    if call.name == "setGrainSource" and call.args[1] == 1 then
+      next_switch = true
+      break
+    end
+  end
+  assert_true(next_switch, "voice 2 switched")
+  assert_near(own_rate, 0.5, 1e-9, "voice 1's own reader before voice 2's switch")
+end)
+
 test("a scene recall stops a voice before switching its source (#46)", function()
   -- scenes A = voice 1 on/synth, B = off/input, C = on/buffer 1, recalled
   -- A -> B -> A -> C: only C's switch may reach a running voice. A switch

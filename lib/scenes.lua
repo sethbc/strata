@@ -565,8 +565,17 @@ return function(S)
       S.lib.sequencer.replace_pattern(voice_idx, entry.value)
     elseif voice_idx and entry.id == "v" .. voice_idx .. "_source" then
       local previous_source = S.voices[voice_idx].source
+      local previous_root = S.lib.samples.rate_root(voice_idx)
       set_scene_value(entry.id, entry.value)
       state.source_changed[voice_idx] = S.voices[voice_idx].source ~= previous_source
+      -- #1824: a running voice's switch to another root sends the root
+      -- with it (send_root_note: a stopped voice's start sends its own),
+      -- not with the sync after every entry: the engine restarts the held
+      -- notes against the root it has, so they play the old one until it
+      -- arrives
+      if state.source_changed[voice_idx] and S.lib.samples.rate_root(voice_idx) ~= previous_root then
+        S.lib.variation.send_root_note(voice_idx)
+      end
     elseif voice_idx and entry.id == "v" .. voice_idx .. "_type" then
       -- 3.8: the type as the source: its action leaves the sync to the end.
       -- The voice's pending type choice is canceled outright: the param's
@@ -642,6 +651,12 @@ return function(S)
             state.type_changed[voice_idx] = false
           end
         end
+        -- #1824: a held MIDI own key follows at the voice's last entry,
+        -- with its root just sent, not after every voice's (the follow
+        -- below finds it done)
+        if voice_idx and last_entry[voice_idx] == index then
+          S.lib.midi_in.follow_reference(voice_idx, state.source_changed[voice_idx] == true)
+        end
       end
     end, with_traceback)
     S.scene_recall_in_progress = outer_recall
@@ -653,7 +668,8 @@ return function(S)
     -- even after an error: each voice's held MIDI own key follows its source
     -- and root (#1888: S.lib.midi_in.follow_reference decides, after every
     -- entry, so a key wins over the rate of a scene that switches its
-    -- source, on one root too); a running voice whose
+    -- source, on one root too; a no-op for a voice its last entry's follow
+    -- settled); a running voice whose
     -- source switched gets its sync (of whatever was applied), so the engine
     -- never lags the Lua state; then its held extra notes follow what it now
     -- is (S.lib.notes.recall_switched: cut when it ends a frozen synth
