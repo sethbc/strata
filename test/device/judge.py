@@ -183,10 +183,12 @@ def parse_turns(turns):
     return out
 
 
-def long_save(out, slot=6):
+def long_save(out, slot=6, long_file=True):
     """3.3: the long file's save finishes in a few seconds; encoders (and
     MIDI) respond while it runs. The MIDI half is measured only when the
-    step has `midi_during_save`; without it the item stays NOT YET."""
+    step has `midi_during_save`; without it the item stays NOT YET.
+    `long_file` False: a save that judges its own take's length (7.5,
+    cm3_save), never the long file's (#1805)."""
     problems = []
     saving, saved = saving_then_saved(out.get("flashes"), slot)
     done = out.get("save_polled_done_s")
@@ -208,7 +210,9 @@ def long_save(out, slot=6):
     problems += ["a console fault: " + line for line in unfiled(out.get("faults"))]
     owed = []
     held = (out.get("loaded") or [None])[0]
-    if held is None:
+    if not long_file:
+        pass
+    elif held is None:
         owed.append("the slot's length not read")
     elif float(held) < LONG_FILE_S:
         owed.append("the slot held %g s of the long file (%g s or more needed)" % (float(held), LONG_FILE_S))
@@ -1580,19 +1584,30 @@ def cm3_save(out):
     """7.5 under the CM3 proxy: a 16 s take recorded with the patterns
     playing, then saved: `saving` then `saved`, matron answering and the
     steps' clocks not stalling (long_save's rule); NOT YET until the MIDI
-    half is measured; FAILED when the proxy did not hold."""
+    half is measured; FAILED when the proxy did not hold. The take's own
+    length (`take_seconds`, TAKE_S) is judged, never 3.3's long file; a
+    length not read is NOT YET; clean with the MIDI half, PROXY (#1805)."""
     problems = []
     if out.get("tier") != "standard" or not out.get("cpu_limited"):
         problems.append("the proxy did not hold (tier %s, CPU limited %s)" % (out.get("tier"), out.get("cpu_limited")))
-    if float(out.get("take_seconds") or 0) < TAKE_S - 0.5:
-        problems.append("the take holds %s s, not %.0f" % (out.get("take_seconds"), TAKE_S))
+    take = out.get("take_seconds")
+    try:
+        seconds = float(take) if isinstance(take, (str, int, float)) and type(take) is not bool else None
+    except ValueError:
+        seconds = None
+    if seconds is not None and not math.isfinite(seconds):
+        seconds = None
+    if seconds is not None and seconds < TAKE_S - 0.5:
+        problems.append("the take holds %s s, not %.0f" % (take, TAKE_S))
     if out.get("patterns_on") != "true":
         problems.append("the patterns were not playing")
-    verdict, what = long_save(out, slot=8)
-    what = "a %s s take with the patterns playing; %s. %s" % (out.get("take_seconds"), what, CM3_PROXY)
+    verdict, what = long_save(out, slot=8, long_file=False)
+    what = "a %s s take with the patterns playing; %s. %s" % (take, what, CM3_PROXY)
     if problems or verdict == FAILED:
         return FAILED, "; ".join(problems) + ("; " if problems else "") + what
-    return verdict, what
+    if seconds is None:
+        return NOT_YET, "not yet: the take's length not read (rerun `step save_take`). " + what
+    return PROXY if verdict == PASSED else verdict, what
 
 
 BACKGROUND_SIGMAS = 3.0  # xruns over the idle background's count by more than 3 sigma (Poisson) and one fail

@@ -112,7 +112,7 @@ Every name in `sections.STEPS` (a test holds this table to it). Arguments are po
 | `karplus_level` | `[pitches=110,330,990] [plucks=20]` | #1350: karplus's level against wave's and fm's (PROXY). |
 | `tier` | `[choice] [seconds]` | The tier setting forced (`standard 16`), or put back with no arguments. |
 | `cm3` | | 7.2 to 7.4 under the CM3 proxy. Counted. |
-| `save_take` | | 7.5 under the proxy (NOT YET until its MIDI half). |
+| `save_take` | | 7.5 under the proxy (NOT YET until its MIDI half): its own 16 s take's length (`TAKE_S`), never 3.3's long file; clean with the MIDI half, PROXY (#1805). |
 | `halo` | | 17.10: `mirror`'s first scene for a minute under the proxy. Counted. |
 | `record_load` | | 8.1 and 8.2 on the Pi 4. Seven voices switching under zero, one and eight pre-master writers. |
 | `load_xruns` | `[limit=0] [trials=3]` | #1388: the xruns of each long load into buffer 8 (limit in MHz, 0 = none). |
