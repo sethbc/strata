@@ -650,8 +650,12 @@ def recoverable_pending(entry):
 
 
 def judgment(rig, live_source=None):
-    """A duration measured on a different commit cannot complete this commit's pair."""
+    """A duration measured on a different commit cannot complete this commit's pair.
+    After a live trial (`live_source`), 12.3 replaces a hand override only
+    when it is judged on that trial (#1800)."""
     import rejudge
+    if live_source:
+        rig = rejudge.KeepOverrides(rig, "step transients_time", measured=live_source)
     runs = rig.read_json("runs.json", {})
     sources = {}
     trials, files, partial = {}, {}, []

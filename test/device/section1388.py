@@ -280,7 +280,7 @@ def load_gaps(rig, trials="3", limit="0"):
             out["consoles"], out["faults"] = rig.quiet()
     out["engine_broken"] = rig.engine_broken
     rig.save_json(SECTION, name, out, run=run)
-    return judge_load_gaps(rig)
+    return judge_load_gaps(rig, live="%s/%s.json" % (SECTION, name))
 
 
 # every load_gaps run's file: its own name, or the name rig.keep_earlier
@@ -288,10 +288,33 @@ def load_gaps(rig, trials="3", limit="0"):
 LOAD_GAPS_FILE = re.compile(r"^load-gaps-\w+-\d+s-(?:600mhz-)?\w+(?:-\d{8}-\d{6}(?:-\d+)?)?\.json$")
 
 
-def judge_load_gaps(rig):
+def rows_judged_on(runs, file):
+    """The rows (#1388, #1404) whose verdict is judged on the run saved as
+    `file` (#1800): #1388 on the fixed commit's full-speed 16 s and 60 s
+    runs and its CM3 proxy, #1404 on its full-speed 16, 60 and 300 s runs,
+    both on a run the rig cannot place (it keeps them NOT YET); a run
+    either only tells (the commit before the fix, another length or mode)
+    is not what that row is judged on."""
+    run = next((r for r in runs if r.get("file") == file), None)
+    fixed, before, _ = judge.fix_runs(runs)
+    if run is None or any(r is run for r in before):
+        return set()
+    for (length, mode), group in fixed.items():
+        if any(r is run for r in group):
+            rows = set()
+            if (length in (16, 60) and mode in ("full", "legacy full")) or judge.load_proxy_1388(run, mode):
+                rows.add("#1388")
+            if length in (16, 60, 300) and mode in ("full", "legacy full"):
+                rows.add("#1404")
+            return rows
+    return {"#1388", "#1404"}
+
+
+def judge_load_gaps(rig, live=None):
     """#1388's and #1404's rows from every 1388/load-gaps-*.json, the files
     earlier runs of the same name were moved aside to included: each judge
-    pools every run of a commit known to hold the fix."""
+    pools every run of a commit known to hold the fix. `live`: the file the
+    step just measured; a row not judged on it keeps a hand override."""
     runs, files = [], []
     for file in sorted(os.listdir(rig.folder(SECTION))):
         if LOAD_GAPS_FILE.match(file):
@@ -299,6 +322,10 @@ def judge_load_gaps(rig):
                 runs.append(dict(json.load(handle), file="%s/%s" % (SECTION, file)))
             files.append("%s/%s" % (SECTION, file))
     import rejudge
+    if live:
+        told = tuple(sorted({"#1388", "#1404"} - rows_judged_on(runs, live)))
+        if told:
+            rig = rejudge.KeepOverrides(rig, "step load_gaps", items=told)
     fixed, _, _ = judge.fix_runs(runs)
     previous = rig.read_json("verdicts.json", {})
 

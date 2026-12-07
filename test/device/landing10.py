@@ -187,10 +187,10 @@ def soak_after_reload(rig, minutes="30"):
     capture_id = reload_capture_id(out, origin) if out else None
     rig.load_script()
     sections.soak(rig, float(minutes), loads=0, section=SECTION, reload_capture_id=capture_id)
-    # #1384 and #1386 are judged again from the saved reloads, which this step does not measure: a rejudge of
-    # them, which leaves a hand override as it is (#1800); #1387, its soak's, it writes
+    # a row judged again from saved files this soak is not among (#1384 and #1386 always, #1387 when the soak
+    # binds to no reload series) is a rejudge of it, which leaves a hand override as it is (#1800)
     import rejudge
-    return judge_reloads(rejudge.KeepOverrides(rig, "step soak_after_reload", items=("#1384", "#1386")),
+    return judge_reloads(rejudge.KeepOverrides(rig, "step soak_after_reload", measured=SOAK_PATH),
                          live_source=SOAK_PATH)
 
 

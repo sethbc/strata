@@ -329,6 +329,32 @@ class SlicedLink(unittest.TestCase):
                 self.assertEqual(row["verdict"], "PASSED")
                 self.assertIn("b" * 32, row["evidence"])
 
+    def test_a_live_capture_replaces_a_hand_override_only_when_12_2_rests_on_it(self):
+        # review of #1800: a live CM3 capture leaves 12.2 judged on the Pi 4's saved capture: a rejudge, which
+        # keeps a hand override; a live Pi 4 capture 12.2 is judged on replaces it
+        import rig as rigmod
+        import sliced_link as s
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            rig = rigmod.Rig("offline.invalid", td)
+
+            def capture(board, ident, date):
+                data = dict(capture=ident * 32, model=board, hardware=ident * 64, date=date, commit="abc1234")
+                return rig.save_json("12/sliced-link/" + ident * 32, "final", data, run=data)
+
+            with patch.object(s, "evaluate", side_effect=lambda folder, data, run: ("PASSED", "observed", [])):
+                s.judgment(rig, capture("Raspberry Pi 4 Model B", "b", "2026-12-04 08:11"))
+                rig.verdict("12.2", "FAILED", "heard at the device", "12/sliced-link/%s/final.json" % ("b" * 32),
+                            override="by ear")
+                typed = rig.read_json("verdicts.json", {})["12.2"]
+                s.judgment(rig, capture("Raspberry Pi Compute Module 3 Plus Rev 1.0", "c", "2026-12-04 08:12"))
+                self.assertEqual(rig.read_json("verdicts.json", {})["12.2"], typed)
+                s.judgment(rig, capture("Raspberry Pi 4 Model B", "d", "2026-12-04 08:13"))
+                row = rig.read_json("verdicts.json", {})["12.2"]
+                self.assertNotIn("override", row)
+                self.assertIn("d" * 32, row["evidence"])
+
     def test_12_2_comes_from_the_newest_pi4_build_alone(self):
         # #1806: an older build's pass never stands in for the newest build's NOT YET
         import rig as rigmod
