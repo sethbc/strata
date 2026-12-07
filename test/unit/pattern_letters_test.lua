@@ -375,6 +375,62 @@ test("a bar's switch repaints the grid once, with the bar's step", function()
   pattern_clock_stop()
 end)
 
+-- #1965: the voice's A and B used, B with each of the five lanes at a
+-- length of its own (3 to 7) and A's lanes following, A playing
+local function letters_with_lanes(S, voice_idx)
+  local letters, lanes = S.lib.pattern_letters, S.lib.lanes
+  S.lib.sequencer.set_level(voice_idx, 1, LEVEL.A)
+  letters.switch_now(voice_idx, "B")
+  S.lib.sequencer.set_level(voice_idx, 1, LEVEL.B)
+  for index, lane in ipairs(lanes.LANES) do lanes.set_length(voice_idx, lane, index + 2) end
+  letters.switch_now(voice_idx, "A")
+end
+
+-- The grid repaints run (grid_redraw's calls) while run() runs
+local function grid_repaints(run)
+  local count, real_grid_redraw = 0, grid_redraw
+  grid_redraw = function(...) count = count + 1; return real_grid_redraw(...) end
+  local ok, problem = pcall(run)
+  grid_redraw = real_grid_redraw
+  assert(ok, problem)
+  return count
+end
+
+-- #1965: a switch's lane lengths (S.lib.lanes.set_lengths through
+-- replace_whole) repaint nothing of their own, so the bar's step stays the
+-- bar's one repaint however many lanes the switch changes
+test("a bar's switch to a letter with other lane lengths repaints the grid once (#1965)", function()
+  local context, S = setup()
+  local letters = S.lib.pattern_letters
+  letters_with_lanes(S, 1)
+  pattern_clock_start()
+  context.clock.run_for(0.5)
+  letters.switch(1, "B")
+  context.clock.run_for(BAR_SECONDS - 0.5 - 0.01)
+  local count = grid_repaints(function() context.clock.run_for(0.02) end)
+  assert_equal(letters.current(1), "B", "B from the bar")
+  assert_equal(S.lib.lanes.length(1, "gate"), 7, "with B's lane lengths")
+  assert_equal(count, 1, "one repaint for the bar's step, the five lanes' switch included")
+  pattern_clock_stop()
+end)
+
+test("seven voices' orders switching letters with other lane lengths repaint the grid once at the bar (#1965)", function()
+  local context, S = setup()
+  local letters = S.lib.pattern_letters
+  for voice_idx = 1, S.constants.NUM_VOICES do
+    letters_with_lanes(S, voice_idx)
+    letters.set_order(voice_idx, {"A", "B"})
+  end
+  pattern_clock_start()
+  context.clock.run_for(BAR_SECONDS - 0.01)
+  local count = grid_repaints(function() context.clock.run_for(0.02) end)
+  for voice_idx = 1, S.constants.NUM_VOICES do
+    assert_equal(letters.current(voice_idx), "B", "voice " .. voice_idx .. " plays B from bar 2")
+  end
+  assert_equal(count, 1, "one repaint for the bar")
+  pattern_clock_stop()
+end)
+
 test("a second tap on the waiting letter switches at once", function()
   local context, S = setup()
   local letters = S.lib.pattern_letters
@@ -611,6 +667,14 @@ test("a tap with the patterns stopped repaints the grid once", function()
   letters.switch(1, "B")
   grid_redraw = real_grid_redraw
   assert_equal(letters.current(1), "B")
+  assert_equal(count, 1, "one repaint")
+end)
+
+test("a tap with the patterns stopped to a letter with other lane lengths repaints the grid once (#1965)", function()
+  local _, S = setup()
+  letters_with_lanes(S, 1)
+  local count = grid_repaints(function() S.lib.pattern_letters.switch(1, "B") end)
+  assert_equal(S.lib.lanes.length(1, "a"), 3, "B's lane lengths")
   assert_equal(count, 1, "one repaint")
 end)
 

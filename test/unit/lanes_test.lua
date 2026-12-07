@@ -1217,6 +1217,34 @@ test("set_lengths makes a lane it names badly follow", function()
   end
 end)
 
+-- #1965: a length set by hand (set_length: the grid's LN, SEQ's len rows)
+-- repaints the grid when it changes; the whole-pattern door's set_lengths
+-- and the block's apply_block repaint nothing (their callers repaint once)
+test("set_length repaints the grid on a change; set_lengths and apply_block leave it to their callers (#1965)", function()
+  local _, S = setup()
+  local lanes = S.lib.lanes
+  local count, real_grid_redraw = 0, grid_redraw
+  grid_redraw = function(...) count = count + 1; return real_grid_redraw(...) end
+  local ok, problem = pcall(function()
+    lanes.set_length(1, "chance", 5)
+    assert_equal(count, 1, "a change repaints once")
+    lanes.set_length(1, "chance", 5)
+    assert_equal(count, 1, "the same length changes nothing and repaints nothing")
+    lanes.set_length(1, "chance", nil)
+    assert_equal(count, 2, "back to following repaints")
+    lanes.set_lengths(1, {a = 3, b = 4, chance = 5, repeats = 6, gate = 7})
+    assert_equal(lanes.length(1, "gate"), 7, "set_lengths set the five")
+    assert_equal(count, 2, "set_lengths repaints nothing")
+    local block = {}
+    for voice_idx = 1, S.constants.NUM_VOICES do block[voice_idx] = {a = 2, gate = 9} end
+    lanes.apply_block(block)
+    assert_equal(lanes.length(S.constants.NUM_VOICES, "gate"), 9, "apply_block set every voice's")
+    assert_equal(count, 2, "apply_block repaints nothing")
+  end)
+  grid_redraw = real_grid_redraw
+  assert(ok, problem)
+end)
+
 test("a free lane keeps its own position", function()
   local context, S = setup()
   every_step(S)
