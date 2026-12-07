@@ -35,6 +35,9 @@ return function(S)
     value_gap = 4,       -- the least room between a label and its value
     line_gap = 6,        -- between the voice and the section on their line
     speed_format = "%.2fx",  -- buf_scan's value: a speed (3.7)
+    -- follow's value on a sliced Stretch voice that is not prepared: the
+    -- follow and the cause (S.lib.slices.stretch_state, #1901)
+    stretch_refused_format = "%s [%s]",
     pending_level = 4,       -- the type row's pending choice (3.8)
     no_preset = "--",        -- the preset row with nothing loaded (3.8)
     -- a row whose param is not used now (interval prob while the
@@ -127,7 +130,13 @@ return function(S)
     if key == "buf_scan" then return string.format(LAYOUT.speed_format, params:get(row.param_id)) end
     -- a binary param's own string is its number (norns' Binary:string)
     if row.kind == "binary" then return params:get(row.param_id) == 1 and "on" or "off" end
-    return (params:string(row.param_id):gsub("%s+$", ""))
+    local text = params:string(row.param_id):gsub("%s+$", "")
+    if key == "follow" then
+      -- a sliced Stretch voice that is not prepared names its cause (#1901)
+      local state, cause = S.lib.slices.stretch_state(tonumber(row.param_id:match("^v(%d+)_")))
+      if state == "refused" then return string.format(LAYOUT.stretch_refused_format, text, cause) end
+    end
+    return text
   end
 
   -- The rows the arc's rings edit (voice_page_group), marked while an arc

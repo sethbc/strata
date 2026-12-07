@@ -476,6 +476,51 @@ test("an LFO on a macro that targets the grain size withdraws Stretch once while
   assert_equal(calls[#calls].args[3], 96000, "the LFO's end prepares again")
 end)
 
+-- Lua is stricter than the engine here, and on purpose: a playing
+-- modulation of the scan, the window or the density withholds sliced
+-- Stretch at any depth, though the engine binds at any bufScan above 0 and
+-- reads the window and density only when it binds, so a moving value never
+-- resends the request every step (docs/notes/lua/slices.md, #1901's
+-- conditions). Each LFO below keeps its input where the engine binds.
+local function withheld_while_playing(context, S, aim, n)
+  context.clear_engine_calls()
+  aim(S)
+  params:set("strata_lfo" .. n .. "_depth", 1)
+  params:set("strata_lfo" .. n, 1)
+  lfo_step(context, 3)
+  local calls = context.calls_named("prepareStretch")
+  assert_true(#calls > 0, "something was sent")
+  assert_equal(calls[1].args[3], 0, "the LFO's start withdraws")
+  for index = 2, #calls do assert_equal(calls[index].args[3], 0, "no preparation while it plays") end
+  local state, cause = S.lib.slices.stretch_state(1)
+  assert_equal(state .. " " .. tostring(cause), "refused mod", "VOICE names the modulation")
+end
+
+test("an LFO on the scan withholds sliced Stretch while it plays, though the engine would bind", function()
+  local context, S = stretch_ready()
+  withheld_while_playing(context, S, function() assert_true(S.lib.matrix.set_home(1, "v1_buf_scan")) end, 1)
+end)
+
+test("an LFO on the grain or master density withholds sliced Stretch while it plays, though the engine would bind",
+  function()
+  for _, id in ipairs({"v1_grain_density", "master_density"}) do
+    local context, S = stretch_ready()
+    withheld_while_playing(context, S, function() assert_true(S.lib.matrix.set_home(2, id), id) end, 2)
+  end
+end)
+
+test("an LFO on a macro that moves the window shape inside the Hann withholds sliced Stretch while it plays",
+  function()
+  local context, S = stretch_ready()
+  withheld_while_playing(context, S, function()
+    -- 0.5-0.57 rounds to the bank's Hann (STRETCH.hann_shape) everywhere
+    assert_true(S.lib.macros.set_target(1, 1, "v1_grain_shape", 0.5, 0.57), "macro 1 moves v1's shape")
+    params:set("macro_1", 0)
+    context.clock.run_for(0.2)
+    assert_true(S.lib.matrix.set_home(3, "macro_1"))
+  end, 3)
+end)
+
 test("new file tempo and markers warm before the next clock tick", function()
   local context, S = stretch_ready()
   S.lib.samples.set(1, "tempo", nil)

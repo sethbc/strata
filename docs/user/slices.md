@@ -10,7 +10,20 @@ The slices belong to the file, as its tempo and key do ([Files](files.md)): load
 
 With a file tempo and Repitch follow, the last slice scans at the same speed as the other slices. Near the file edge, new grains start at the last position that leaves room to play their full duration.
 
-With Stretch follow and a file tempo, Strata can keep a steady pitched slice in tune when the clock moves. This applies to forward one-shot slices with centered Hann grains, fixed pitch and position, and enough steady sound to measure on both channels or on one channel when the other is silent. Strata prepares newly loaded or edited slices in the background. A note played immediately can use the original granular sound while preparation finishes. Transient, strongly modulated and unmeasurable material also uses the original sound.
+With Stretch follow and a file tempo, Strata can keep a steady pitched slice in tune when the clock moves. This applies to forward one-shot slices with centered Hann grains, fixed pitch and position, and enough steady sound to measure on both channels or on one channel when the other is silent. Strata prepares newly loaded or edited slices in the background. A note played immediately can use the original granular sound while preparation finishes. Transient and unmeasurable material also uses the original sound.
+
+Every one of these conditions must hold, or the voice's slices play the original granular sound. VOICE's `follow` row then reads `stretch [<cause>]` with the first condition that fails ([VOICE](pages/voice.md)):
+
+- `tempo`: the file has a tempo and the clock gives one.
+- `scan`: `scan mode` is `one shot`, the scan runs forward, and it follows the tempo: not a scan set to cancel the follow, nor one other than `1.00x` while the clock runs at the file's tempo.
+- `frozen`: the voice is not frozen.
+- `held`: its scan is not held or scrubbed (grid, arc).
+- `grain`: grain position 0, grain pitch 1, spread 0, probability 100%, cloud 1, size and pitch jitter 0, reverse, intervals, arpeggiator and quantize off, and continuous grain mode.
+- `window`: a centered Hann window (shape near the middle, skew centered).
+- `mod`: no modulation of any depth reaches the voice's Stretch inputs: no crossmod slot with a source and a frequency amount, no matrix routing, LFO or LFO on a macro playing on its grain position, pitch, size, density, shape, skew, scan or any control under `grain`, or on master density, and no scatter on its pitch, position or size.
+- `density`: grain density times master density is between 1 and 200 Hz.
+
+The mark shows only on a voice with slices to play and follow set to `stretch`; a voice whose Stretch applies reads `stretch`.
 
 ## Making them
 
