@@ -162,7 +162,7 @@ var checkKarplusDC = {
         command.(\setVoiceParam, karplus, \excite, 0.1);
         h.awaitSync; 0.5.wait;
         controls = [\damping, \excite].collect({ arg name; engine.synths[engine.voiceKey(karplus)] !? { arg synth; h.getControl(synth, name) } });
-        check.(controls[0].notNil and: { (controls[0] - 0.9).abs < 0.0001 } and: { (controls[1] - 0.1).abs < 0.0001 },
+        check.(controls.every(_.notNil) and: { (controls[0] - 0.9).abs < 0.0001 } and: { (controls[1] - 0.1).abs < 0.0001 },
             "voices: the Karplus voice measured for DC at % Hz runs at damping 0.9 and excite 0.1 Hz (#1817; its synth's damping and excite %)".format(
                 freq, controls));
         probe = Synth(\strataCheckMeanRms, [\in, engine.granBuses[karplus], \out, bus.index], engine.voiceGroup, \addAfter);
