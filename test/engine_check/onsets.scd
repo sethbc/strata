@@ -631,16 +631,20 @@ var checkRefusedEnding = {
 // - the greatest common divisor of the differences between the sends'
 //   chunk counts is 1 (a pass that yields every n chunks gives n: 2 under
 //   a pass yielding every second chunk);
-// - no message waits more than a tenth of the pass's own chunks
-//   (backstopShare), a latency backstop only: a yield whose gap is too
-//   short for sclang's network thread lets the routine in now and then but
-//   holds its messages for most of the pass (a commandGap of 1 us: 2 sent
-//   during the chunks, one waiting 525 of about 880). The bound is a share
-//   of the chunks this pass counted, never a number of chunks: a message
-//   waits longer only when sclang's network thread misses a gap, which the
-//   machine's load decides (#1930: 13 and 21 chunks at a load of 117 and
-//   145, against a bound of 8 then; 1 on an idle machine), and a tenth
-//   keeps the fault's wait six times over the bound.
+// - no message waits more than a tenth of the pass's chunks
+//   (backstopShare), a latency backstop only. A 300 s pass counts about
+//   879 chunks whatever the load, so this is in effect a fixed bound of
+//   about 87 chunks (8 until #1930), written as a share only so it follows
+//   the pass's length. It still catches a yield whose gap is too short for
+//   sclang's network thread, which lets the routine in now and then but
+//   holds its messages for much of the pass (a commandGap of 1 us: one
+//   waiting 525 chunks once, 264 in #1930's run, three to six times the
+//   bound; the cadence and the sends during the chunks catch it too). It
+//   no longer catches a gap that holds messages 9 to 87 chunks, which the
+//   old bound of 8 did. Measured: 1 on an idle machine, 15 at a load
+//   average of 99, 13 and 21 at 117 and 145 (the last two failed the old
+//   bound on unchanged code): the bound is four times the most seen
+//   under load.
 // Why not the waits themselves: a message is mostly handled in the very
 // gap it was sent in, whatever the cadence, and waits longer only when
 // sclang's network thread misses a gap, which is thread scheduling.
