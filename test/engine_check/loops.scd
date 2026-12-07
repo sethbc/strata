@@ -503,5 +503,16 @@ h.awaitSync;
 privateBus.free; peakBus.free;
 File.delete(path);
 h.stopAllVoices;
-(h.testDir +/+ "engine_check/helpers/stretch-playback.scd").load.value(h);
+// The Stretch playback checks set every control a prepared note needs and
+// give voice 1 its controls back (#1847): run them after voice 1's window
+// skew and follow rate are left off their defaults, as an earlier check could
+{
+    var savedStretch = engine.grainControls[1].copy, left;
+    command.(\setGrainParam, 1, \windowSkew, 0.3);
+    command.(\setGrainParam, 1, \followRate, 2);
+    (h.testDir +/+ "engine_check/helpers/stretch-playback.scd").load.value(h);
+    left = [engine.grainControls[1][\windowSkew], engine.grainControls[1][\followRate]];
+    check.(left == [0.3, 2], "loops: the Stretch playback checks give voice 1 its controls back (window skew and follow rate %)".format(left));
+    engine.grainControls[1] = savedStretch;
+}.value;
 }
