@@ -4458,6 +4458,32 @@ for v = 1, 7 do params:set("v" .. v .. "_attack", v + 1) end
         self.assertEqual(judge.cm3_save(dict(out, take_seconds="4.0"))[0], "FAILED")
         self.assertEqual(judge.cm3_save(dict(out, patterns_on="false"))[0], "FAILED")
 
+    def test_7_5_judges_its_own_16_s_take_and_reads_proxy_once_clean_with_the_midi_half(self):
+        # #1805: 7.5 asks for a 16 s take, never 3.3's long file; its take's length read or NOT YET
+        out = {"console_coverage": observed_consoles(), "tier": "standard", "cpu_limited": True,
+               "take_seconds": "16.0", "patterns_on": "true",
+               "flashes": ["seen=0.00:hints:none|0.40:hints:saving_buf_8|0.90:hints:saved_buf_8"],
+               "save_polled_done_s": 0.9, "gaps": ["at_s=0.3 max_ms=20.1 wakes=300"],
+               "e2_turns_during_save": ["1:%d>%d" % (8 - i, 7 - i) for i in range(judge.MIN_SAVE_TURNS)],
+               "faults": [], "midi_during_save": {"sent": 10, "answered": 10}}
+        verdict, what = judge.cm3_save(out)
+        self.assertEqual(verdict, judge.PROXY, what)
+        self.assertNotIn("long file", what)
+        self.assertIn("a 16.0 s take", what)
+        verdict, what = judge.cm3_save({k: v for k, v in out.items() if k != "midi_during_save"})
+        self.assertEqual(verdict, judge.NOT_YET, what)
+        self.assertNotIn("long file", what)
+        for take in (None, "", "nil", "sixteen", [16.0], float("nan")):
+            with self.subTest(take=take):
+                verdict, what = judge.cm3_save(dict(out, take_seconds=take))
+                self.assertEqual(verdict, judge.NOT_YET, what)
+                self.assertIn("the take's length not read", what)
+        self.assertEqual(judge.cm3_save(dict(out, take_seconds=15.2))[0], judge.FAILED)
+        self.assertEqual(judge.cm3_save(dict(out, take_seconds=15.6))[0], judge.PROXY)
+        self.assertEqual(judge.cm3_save(dict(out, midi_during_save={"sent": 10, "answered": 9}))[0], judge.FAILED)
+        # 3.3 still owes its long file
+        self.assertIn("the slot's length not read", judge.long_save(out, slot=8)[1])
+
     def karplus_out(self):
         reading = {"loudest": {"start_s": 3.1, "rms_db": -20.0, "peak_db": -12.0}, "rms_1s_db": -22.0, "peak_db": -12.0}
         quiet = dict(reading, loudest={"start_s": 6.4, "rms_db": -31.5, "peak_db": -20.0}, peak_db=-20.0)

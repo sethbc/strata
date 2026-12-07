@@ -7,3 +7,4 @@
 - Device rig: #1382's control take proves the hold only by ending loaded with audio; an empty or unreadable control reads NOT YET and a stuck one FAILED (#1802).
 - Device rig: #1387's reloads read NOT YET when sclang's DF20 count was not read on either side of a reload, never "unchanged", and no longer raise on one side unread (#1803).
 - Device rig: #1389 reads NOT YET when the listing of the kept folders was not read, as 17.3 does (#1804).
+- Device rig: 7.5 judges its own 16 s take's length instead of 3.3's long file, so a clean take with the MIDI half reads PROXY; an unread length reads NOT YET (#1805).
