@@ -1002,16 +1002,35 @@
     // The memory folder (#1404) is swept too, of Strata's names alone
     // (memoryStalePatterns): a crash leaves its snapshots there until a
     // reboot otherwise.
+    // In scratchDir and its parent (the player's audio folder) only the
+    // names Strata's writes give (strataAudioPart, #1928): a player's own
+    // .part file there is never deleted.
     deleteStaleParts {
+        var audio = this.staleAudioDirs;
         ^this.deleteStaleFiles(this.stalePartDirs.collect({ arg dir; dir +/+ "*.part" })
-            ++ [Platform.defaultTempDir +/+ "strata-buf*-*.wav"] ++ this.memoryStalePatterns)
+            ++ [Platform.defaultTempDir +/+ "strata-buf*-*.wav"] ++ this.memoryStalePatterns, { arg path;
+                audio.includesEqual(path.dirname).not or: { this.strataAudioPart(path.basename) }
+            })
     }
 
-    // deleteStaleParts' rules over the files the patterns match
-    deleteStaleFiles { arg patterns;
+    // The .part names Strata gives in the audio folder and its scratch
+    // folder: a save's or scratch take's part, <name>.<instanceTag>-
+    // <generation>-<wavTag>.part (wavPartToken; no wavTag before it came
+    // in), and its mover acknowledgment and failure files (.ack.part,
+    // .fail.part), and a load snapshot staged in scratchDir,
+    // strata-load-<pid>-<instanceTag>.<slot>-<load>-L|R|LR.part
+    strataAudioPart { arg name;
+        ^"^.+\\.[0-9]+-[0-9]+(-[0-9A-Fa-f]{32})?(\\.(ack|fail))?\\.part$".matchRegexp(name)
+            or: { "^strata-load-[0-9]+-[0-9]+\\.[0-9]+-[0-9]+-(L|R|LR)\\.part$".matchRegexp(name) }
+    }
+
+    // deleteStaleParts' rules over the files the patterns match; owned (nil,
+    // or a function of a path) answers whether a match is a name of
+    // Strata's, asked before anything else
+    deleteStaleFiles { arg patterns, owned;
         var oldest = Date.getDate.rawSeconds - stalePartAge, unreadable = List.new;
         patterns.do({ arg pattern;
-            pattern.pathMatch.do({ arg path;
+            pattern.pathMatch.select({ arg path; owned.isNil or: { owned.value(path) } }).do({ arg path;
                 var modified = try { File.mtime(path) } {
                     // gone since pathMatch, or not (File.exists fails too
                     // when the directory cannot be searched)
@@ -1079,16 +1098,26 @@
     // paths are not standardized, since standardizePath turns "." into the
     // working directory. A folder is listed once.
     stalePartDirs {
-        var dir = scratchDir.asString, dirs, settings;
+        var dirs = this.staleAudioDirs(false), settings;
         settings = this.allocSettingsDirectory.asString;
-        if (dir.beginsWith("~")) { dir = dir.standardizePath };
         if (settings.beginsWith("~")) { settings = settings.standardizePath };
-        dir = dir.withoutTrailingSlash;
         settings = settings.withoutTrailingSlash;
-        dirs = [dir, dir.dirname];
         if (dirs.includesEqual(settings).not) { dirs = dirs.add(settings) };
         ^dirs.select({ arg each;
             each.beginsWith("/") and: { each.withoutTrailingSlash.size > 1 }
+        })
+    }
+
+    // scratchDir and its parent, the player's audio folder (with "~"
+    // expanded and no trailing slash), where the sweep deletes only
+    // Strata's names (deleteStaleParts); kept: only the absolute ones below
+    // the root, as stalePartDirs keeps
+    staleAudioDirs { arg kept = true;
+        var dir = scratchDir.asString;
+        if (dir.beginsWith("~")) { dir = dir.standardizePath };
+        dir = dir.withoutTrailingSlash;
+        ^[dir, dir.dirname].select({ arg each;
+            kept.not or: { each.beginsWith("/") and: { each.withoutTrailingSlash.size > 1 } }
         })
     }
 
