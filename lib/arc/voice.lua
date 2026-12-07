@@ -6,7 +6,8 @@
 -- step one whole value per ARC_VOICE.ticks_per_step ticks, carried under
 -- "voice:<ring>", and binary params (registered rows) the same way, as a
 -- two-value option (a step up on, a step down off; the ring dark or full).
--- The type row (3.8) steps its pending choice (S.lib.types.turn), never the param.
+-- The type row (3.8) steps its pending choice (S.lib.types.turn), never the param,
+-- and its ring shows that choice, dim, until the settle applies it (#1953).
 -- Rings past the group's last row are dark and ignore turns. Sets only the arc fields (arc_delta, arc_redraw) on VOICE's
 -- S.registry.pages record (lib/pages/voice.lua).
 
@@ -18,6 +19,7 @@ return function(S)
     ticks_per_step = 20,
     cursor_level = 15,  -- the ring of the row under the cursor
     level = 12,
+    pending_level = 4,  -- the type row's ring while its choice is pending (#1953)
   }
 
   -- The rows and the row indices rings 1-4 edit. The rows can change under
@@ -59,7 +61,12 @@ return function(S)
     for n, index in ipairs(row_indices) do
       local level = index == cursor and ARC_VOICE.cursor_level or ARC_VOICE.level
       local param_id = rows[index].param_id
-      if rows[index].kind == "binary" then
+      local pending = rows[index].kind == S.lib.ui_voice_rows.TYPE_KIND and S.lib.types.pending(S.selected_voice)
+      if pending then
+        -- the pending choice the ring is turning, dim as the screen draws
+        -- its name, until the settle applies it (#1953)
+        arc_ring_fill_position(arc_port, n, param_value_fraction(param_id, pending), ARC_VOICE.pending_level)
+      elseif rows[index].kind == "binary" then
         arc_ring_fill(arc_port, n, params:get(param_id), level)  -- off: dark; on: the whole ring
       else
         arc_ring_fill_param(arc_port, n, param_id, level)
