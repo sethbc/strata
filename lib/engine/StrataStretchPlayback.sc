@@ -34,16 +34,24 @@
         });
     }
 
+    // The guarded command's rules (#1784): frames 0 withdraws the voice's
+    // request. Otherwise the size (0.001 to grainMaxSeconds) and density (1
+    // to 200 Hz) are clipped, and the scan is taken as it is: no table
+    // depends on it, and every binding reads the reader's own bufScan
+    // (readyStretchInfo). A frame count other than the slot's, a voice not
+    // on the slot or a marker list stretchFrameMarkers rejects is ignored
+    // with one line, and the voice's request stays as it was
     prepareStretchRegions { arg voice, slot, frames, scan, size, density, text;
-        var markers, request, requests = areaState[\positions][\stretchRequests];
+        var markers, request, why, requests = areaState[\positions][\stretchRequests];
         var previous = requests[voice];
-        if (frames == bufferFrames[slot] and: { frames > 0 } and: { grainSource[voice] == (slot + 1) }
-            and: { scan > 0 } and: { size.inclusivelyBetween(0.001, this.grainMaxSeconds) }
-            and: { density.inclusivelyBetween(1, 200) }) {
-            markers = this.stretchFrameMarkers(text, frames);
-        };
-        if (markers.notNil) {
-            request = (slot: slot, change: slotChanges[slot], frames: frames, markers: markers, size: size, density: density);
+        if (frames != 0) {
+            why = case
+                { frames != bufferFrames[slot] } { "frames % are not slot %'s %".format(frames, slot, bufferFrames[slot]) }
+                { grainSource[voice] != (slot + 1) } { "voice % does not read slot %".format(voice, slot) }
+                { (markers = this.stretchFrameMarkers(text, frames)).isNil } { "markers are not 1 to % ascending frames from 0 inside the slot".format(this.stretchMarkerLimit) };
+            if (why.notNil) { this.postFastModIgnored(\prepareStretch, why); ^this };
+            request = (slot: slot, change: slotChanges[slot], frames: frames, markers: markers,
+                size: size.clip(0.001, this.grainMaxSeconds), density: density.clip(1, 200));
         };
         // Tempo is a server-side reader control. A tempo edit keeps the table
         // already playing and its two accumulated phases.
@@ -54,7 +62,7 @@
         markers.do({ arg frame, index;
             var end = markers.at(index + 1) ? frames;
             this.areaCall(\warmStretchMap, slot, frame / frames, (end - frame) / frames, scan,
-                size, this.bufferRateScale(slot), density, 0);
+                request[\size], this.bufferRateScale(slot), request[\density], 0);
         });
     }
 

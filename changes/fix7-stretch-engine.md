@@ -1,3 +1,7 @@
+### Changed
+
+- The engine's `prepareStretch` clips an out-of-range grain size or density, and ignores with a console line a frame count, voice or marker list it cannot use, keeping the voice's preparation.
+
 ### Fixed
 
 - Sliced Stretch corrects the pitch at any pan wander, the default 50 % included.
