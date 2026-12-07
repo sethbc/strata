@@ -54,12 +54,23 @@ local function whole(value) return type(value) == "number" and value == math.flo
 -- The tolerance a param's read-back of value is held to: a control's step
 -- (a control stores its value rounded to it; its quantum is only an
 -- encoder turn's size), plus a small part of the value for the float
--- error of its spec's map and unmap. A value past the range is clipped by
--- more than that, so it raises
+-- error of its spec's map and unmap. It hides a clip by less than a step,
+-- so the range is checked first (range_of, #1904)
 local function tolerance(param, value)
   local epsilon = 1e-9 * math.max(1, math.abs(value))
   local spec = param.controlspec
   return epsilon + (spec and spec.step or 0)
+end
+
+-- A param's range, as the script clips to it: low, high; nil for a param
+-- with none (text, file)
+local function range_of(param)
+  local spec = param.controlspec
+  if spec then return math.min(spec.minval, spec.maxval), math.max(spec.minval, spec.maxval) end
+  if param.t == params.tNUMBER then return param.min, param.max end
+  if param.t == params.tOPTION then return 1, param.count end
+  if param.t == params.tBINARY then return 0, 1 end
+  return nil
 end
 
 function recipe.helpers(session)
@@ -84,6 +95,12 @@ function recipe.helpers(session)
     local param = type(id) == "string" and params.lookup[id] and params:lookup_param(id)
     if not param then return "no param " .. tostring(id) end
     if param.t == params.tFILE then return "a file param: use r.file" end
+    -- a value outside the range is refused however small the overshoot:
+    -- the script would clip it, by less than the read-back's tolerance
+    local low, high = range_of(param)
+    if low and type(value) == "number" and (value ~= value or value < low or value > high) then
+      return "outside its range (" .. low .. " to " .. high .. ")"
+    end
     params:set(id, value)
     local got = params:get(id)
     if type(value) == "number" and type(got) == "number" then
