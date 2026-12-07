@@ -971,13 +971,36 @@ if (synths.isNil or: { synths['voiceMix0'].isNil }) {
 )"""
 
 
+def settle_kept_files(rig):
+    """A pending file backup recovered before a window closes: one kept in
+    this window goes back into its first-run folder; any other is left to
+    the rules of norns.recover_files, which never apply it here. Either way
+    the outcome is logged, and the restore goes on: nothing of a backup kept
+    inside the window can be applied after it."""
+    previous = None
+    try:
+        previous = norns.file_transaction(rig, "inspect")
+        if previous is None:
+            return
+        norns.recover_files(rig, previous)
+        rig.log("restore: a killed step's file backup (token %s) settled before the window closed"
+                % previous.get("token"))
+    except norns.RigError as error:
+        rig.log("restore: a pending file backup (token %s) was not settled (%s); one kept inside this window "
+                "is never applied once it closes" % ((previous or {}).get("token", "unread"), error))
+
+
 def restore_window(rig, timeout=300):
     """`device.sh restore`, closing the rig's set-aside window on a later
     day too (#1794): device.sh refuses a kept folder not dated today without
     its two-step form, which this runs only for the folder expected.json
     names (the one the rig set aside): the listing, then its value
     confirmed, which copies dust/data/strata to this workstation before it
-    restores. Returns the last status and the whole exchange."""
+    restores. Returns the last status and the whole exchange.
+    A file backup a killed step kept inside this window is settled first,
+    while its data folder is still live (put back, or discarded and logged):
+    once the window closes it is never applied (#1792 review)."""
+    settle_kept_files(rig)
     status, text = rig.device_sh("restore", timeout=timeout)
     if status == 0:
         return status, text

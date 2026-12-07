@@ -108,13 +108,57 @@ def owner_journal(record):
     return Path(folder) / (".kept-files-" + record["token"])
 
 
+def open_window(rig):
+    """The set-aside window open on the device, read from the device itself:
+    its kept folder's name, or None when the player's folder is in place."""
+    listing = rig.device.ssh("ls -d dust/data/strata-kept-* 2>/dev/null || true")
+    names = [line.strip().rsplit("/", 1)[-1] for line in listing.splitlines() if line.strip()]
+    if len(names) > 1 or any(not KEPT_FOLDER.fullmatch(name) for name in names):
+        raise RigError("cannot tell which data folder is live: the kept folders are %r" % names)
+    return names[0] if names else None
+
+
+def say(rig, text):
+    (getattr(rig, "log", None) or print)(text)
+
+
+# A backup recorded before #1792's windows: which data folder it was kept
+# from is unknown, so nothing of it is applied
+UNWINDOWED_BACKUP = (
+    "an earlier rig's file backup (%s/kept-files.active, token %s) records no set-aside window, so the rig "
+    "cannot tell whether it holds the player's files or a first run's, and puts nothing back. By hand: read its "
+    "manifest.json (each file, and whether it existed); if it was kept with no window open and dust/data/strata "
+    "is the player's folder again, copy each numbered original back over its file (and remove a file the "
+    "manifest marks absent); otherwise put nothing back. Then remove kept-files.active and the journal "
+    ".kept-files-%s in that run's output folder")
+
+
 def recover_files(rig, previous):
     journal = owner_journal(previous)
+    token = previous["token"]
+    if "window" not in previous:
+        raise RigError(UNWINDOWED_BACKUP % (RIG_AUDIO, token, token))
+    # a backup is put back only into the data folder it was kept from (#1792 review): one kept inside a
+    # window is never applied once that window has closed, and the player's own wait for theirs to return
+    kept_in, now = previous["window"], open_window(rig)
+    if kept_in != now:
+        if kept_in is None:
+            raise RigError("a backup of the player's own files (token %s) waits while the set-aside window %s "
+                           "is open: close it with `step restore`, and the next step that keeps files puts "
+                           "them back" % (token, now))
+        if file_transaction(rig, "discard", token=token) != token:
+            raise RigError("discard of a closed window's backup was not confirmed")
+        journal.unlink(missing_ok=True)
+        say(rig, "a file backup kept inside the set-aside window %s (token %s) was discarded, not put back: "
+                 "that window is closed%s. It held the first run's copies; the player's files were set aside "
+                 "meanwhile, so nothing of theirs was changed or is changed now. Check that dust/data/strata "
+                 "holds the player's files and that no first-run folder is left" %
+            (kept_in, token, " and %s is open" % now if now else ""))
+        return
     try:
         phase = journal.read_text()
     except OSError as error:
         raise RigError("backup owner receipt unread at %s; originals left in place" % journal) from error
-    token = previous["token"]
     section4_phase = re.fullmatch(r"(prepared|started) section4 ([0-9a-f]{32}) ([1-9][0-9]*)", phase)
     if section4_phase:
         import section4
@@ -122,8 +166,9 @@ def recover_files(rig, previous):
         # a script load since the run cleared matron's snapshot and the params it would put back:
         # the files still come back (#1795)
         if section4.restore_parameters(rig, snapshot, int(count), started=phase == "started", allow_lost=True):
-            rig.log("a killed Section 4 run's parameter restore (snapshot %s) was lost with a script load; "
-                    "its kept files are put back" % snapshot)
+            say(rig, "a killed Section 4 run's parameter restore (snapshot %s) was lost with a script load; its "
+                     "kept files are put back over the live ones in the same data folder, replacing whatever they "
+                     "now hold: an edit made to them since the kill is overwritten" % snapshot)
     if phase == "prepared":
         if file_transaction(rig, "discard", token=token) != token:
             raise RigError("discard of an unstarted backup was not confirmed")
@@ -159,8 +204,10 @@ def keep_files(rig, entries, defer_workload=False):
         recover_files(rig, previous)
     token = uuid.uuid4().hex
     owner = [socket.gethostname(), os.path.abspath(rig.out)]
-    record = file_transaction(rig, "prepare", token=token, owner=owner, entries=entries)
+    window = open_window(rig)  # the data folder these files are kept from
+    record = file_transaction(rig, "prepare", token=token, owner=owner, entries=entries, window=window)
     if (not isinstance(record, dict) or record.get("token") != token or record.get("owner") != owner
+            or "window" not in record or record["window"] != window
             or not isinstance(record.get("files"), list) or len(record["files"]) != len(entries)
             or any(not isinstance(row, list) or len(row) != 3 or tuple(row[:2]) != entry or type(row[2]) is not bool
                    for row, entry in zip(record["files"], entries))):
