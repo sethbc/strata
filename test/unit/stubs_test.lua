@@ -2745,6 +2745,13 @@ test("Stretch prewarm accepts ordered playable frame starts and a clear", functi
   assert_stub_refuses("slot", "prepareStretch", 0, -1, 0, 0, 0, 0, "")
   engine.prepareStretch(0, 0, 96000, 1, 0.02, 100, "0,24000")
   assert_stub_refuses("scan", "prepareStretch", 0, 0, 96000, -1, 0.02, 100, "0")
+  -- #1854: 1 to 64 markers, the engine's stretchMarkerLimit, read from its source
+  assert_equal(engine_spec.stretch_marker_limit, 64, "stretchMarkerLimit")
+  local frames = {}
+  for frame = 0, 63 do frames[#frames + 1] = tostring(frame) end
+  engine.prepareStretch(0, 0, 96000, 1, 0.02, 100, table.concat(frames, ","))
+  frames[#frames + 1] = "64"
+  assert_stub_refuses("markers", "prepareStretch", 0, 0, 96000, 1, 0.02, 100, table.concat(frames, ","))
 end)
 
 test("the stub rejects seqGate 2 and voiceMute 2", function()
