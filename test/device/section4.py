@@ -154,8 +154,12 @@ update_voice_list()
 """
 
 
-def restore_parameters(rig, token, count, started):
-    """The workstation journal decides which writes the caller could have made."""
+def restore_parameters(rig, token, count, started, allow_lost=False):
+    """The workstation journal decides which writes the caller could have made.
+    With `allow_lost` (a killed run's recovery), a matron holding no Section 4
+    snapshot at all (a script load cleared its globals, and with them the
+    params to put back) answers "lost" instead of failing (#1795); returns
+    whether the parameters were lost."""
     receipt = uuid.uuid4().hex
     if started:
         marker = "rig-put-" + receipt
@@ -163,6 +167,15 @@ def restore_parameters(rig, token, count, started):
                    'assert(rig_restored4 and rig_restored4.token == token, "snapshot was not restored"); '
                    'print("rig-put-" .. "%s" .. " " .. rig_restored4.count)') % (token, receipt)
         expected = marker + " " + str(count)
+        if allow_lost:
+            command = ('if not rig_owner4 and not rig_restore4 and not rig_restored4 then '
+                       'print("rig-put-" .. "%s" .. " lost") else %s end') % (receipt, command)
+            reply = rig.device.lua(command, wait=10, until=marker)
+            if marker + " lost" in (line.strip() for line in reply.splitlines()):
+                return True
+            if expected not in (line.strip() for line in reply.splitlines()):
+                raise norns.RigError("Section 4 parameter restoration unconfirmed: %r" % reply[-200:])
+            return False
     else:
         marker = expected = "rig-setup-restored " + receipt
         command = ('assert(not rig_owner4 or rig_owner4 == "%s", "different Section 4 snapshot"); '
@@ -173,6 +186,7 @@ def restore_parameters(rig, token, count, started):
     if expected not in (line.strip() for line in reply.splitlines()):
         raise norns.RigError("Section 4 %s restoration unconfirmed: %r" %
                              ("parameter" if started else "setup", reply[-200:]))
+    return False
 
 
 def begin(rig, files=None):
