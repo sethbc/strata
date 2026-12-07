@@ -96,4 +96,4 @@ The engine sender delivers the value it is handed, which the round robin's send 
 
 ## The engine gate's resend (#1391)
 
-The record `envelope routes` (`S.register_engine_resend`), when the engine gate finds the global bucket's count differing (`docs/notes/lua/engine-gate.md`): every route's want again through its own sender (`setFastEnv`), or `stopFastEnv` for a route that carries nothing (a no-op where no node runs), so a lost stop never leaves a node playing.
+The record `envelope routes` (`S.register_engine_resend`), when the engine gate finds the global bucket's count differing (`docs/notes/lua/engine-gate.md`): every route's want again through its own sender (`setFastEnv`), or `stopFastEnv` for a route that carries nothing (a no-op where no node runs), so a lost stop never leaves a node playing. Each goes through the send budget (`send_engine_value`, as the matrix's resend does), counted, so a value of the route still waiting in the budget, older than the repair's, is dropped and never lands after it, and `expected_value` is what the repair sent (#1897). A route the spacing holds back is left to its reconcile, which sends it once the interval is over.

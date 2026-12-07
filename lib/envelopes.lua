@@ -328,11 +328,16 @@ return function(S)
   -- no-op where no node runs), so a lost stop never leaves one playing. A
   -- route whose change the spacing holds back (#1338: a fade the engine is
   -- still in) is left to its reconcile, which sends it when the interval
-  -- is over
+  -- is over. Each goes through the budget (send_engine_value, as the
+  -- matrix's resend does), so a value of the route still waiting there,
+  -- older than the repair's, is dropped and never lands after it (#1897),
+  -- and the budget's answer is what the repair sent
   S.register_engine_resend({name = "envelope routes", fn = function()
     for k = 1, ENVELOPES.routes do
       local want = route_want(k)
-      if not held_back(k, want) then S.engine_senders[route_keys[k]](want and copy(want) or false) end
+      if not held_back(k, want) then
+        S.lib.engine_sync.send_engine_value(route_keys[k], want and copy(want) or false)
+      end
     end
   end})
 
