@@ -72,12 +72,15 @@ SC_CLEAR_ONSET_OBSERVER = (
 # run's start (preflight): section1388's ~rigTicker (a routine waking every
 # millisecond), section1391's ~rigHitFunc and section12's observer and lists;
 # section3's \strataSaveBench with the engine's writeChunkWait (the shipped
-# 0.001 again) and section17's \rigVoiceOn (#1793)
+# 0.001 again) and section17's \rigVoiceOn (#1793); section8_timing's
+# marker, \rig8mark with its SynthDef and ~rig8lead (#1796 review)
 SC_LEFTOVERS_OFF = ('~rigTicker !? { ~rigTicker.stop }; ~rigTicker = nil; '
                     '~rigHitFunc !? { thisProcess.removeOSCRecvFunc(~rigHitFunc) }; ~rigHitFunc = nil; ~rigHits = nil; '
                     + SC_CLEAR_ONSET_OBSERVER +
                     'OSCdef.all[\\strataSaveBench] !? { arg def; def.free }; '
                     'OSCdef.all[\\rigVoiceOn] !? { arg def; def.free }; '
+                    'OSCdef.all[\\rig8mark] !? { arg def; def.free; \\Crone.asClass !? { arg crone; '
+                    'crone.server.sendMsg("/d_free", "rig8mark") } }; ~rig8lead = nil; '
                     # Crone through its name: a sclang without norns' classes still compiles the line
                     '\\Crone.asClass !? { arg crone; crone.engine !? { arg engine; '
                     'if (engine.respondsTo(\\writeChunkWait_)) { engine.writeChunkWait = 0.001 } } }; '

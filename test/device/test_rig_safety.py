@@ -188,6 +188,9 @@ REMOVALS = {
     "SOURCE_OFF": "rig-source-off",
     "SC_TICK_OFF": "rig-tick off",
     "SC_LEFTOVERS_OFF": "rig-leftovers off",
+    "SC_HITS_OFF": "rig-hits off",
+    "MARK_OFF": "rig-marker-off",
+    "SC_OFF": "rig8 meter off",
 }
 # a call that checks its own acknowledgement
 OWN_CHECKS = {"section8.py stop_ticker"}
@@ -225,13 +228,18 @@ class Acknowledged(unittest.TestCase):
     def test_a_removal_whose_reply_is_lost_raises(self):
         import rig as rig_module
         import section1388
+        import section1391
         import section17
         import section3
         import section7
+        import section8_load
+        import section8_timing
         import trace1391
         texts = {"ECHO_OFF": section3.ECHO_OFF, "VOICE_WATCH_OFF": section17.VOICE_WATCH_OFF,
                  "SC_TRACE_OFF": trace1391.SC_TRACE_OFF, "SOURCE_OFF": section7.SOURCE_OFF,
-                 "SC_TICK_OFF": section1388.SC_TICK_OFF, "SC_LEFTOVERS_OFF": rig_module.SC_LEFTOVERS_OFF}
+                 "SC_TICK_OFF": section1388.SC_TICK_OFF, "SC_LEFTOVERS_OFF": rig_module.SC_LEFTOVERS_OFF,
+                 "SC_HITS_OFF": section1391.SC_HITS_OFF, "MARK_OFF": section8_timing.MARK_OFF,
+                 "SC_OFF": section8_load.SC_OFF}
         device, patches, peers = swallowing_device()
         for active in patches:
             active.start()
@@ -268,12 +276,54 @@ class Acknowledged(unittest.TestCase):
                     removal = [n for n in named if n in REMOVALS]
                     if not removal or "%s %s" % (name, function.name) in OWN_CHECKS:
                         continue
-                    helper = isinstance(call.func, ast.Attribute) and call.func.attr == "sc_confirmed"
+                    helper = isinstance(call.func, ast.Attribute) and call.func.attr == "sc_confirmed" or (
+                        isinstance(call.func, ast.Attribute) and call.func.attr == "callback" and call.args
+                        and isinstance(call.args[0], ast.Attribute) and call.args[0].attr == "sc_confirmed")
                     line = [a.value for a in call.args if isinstance(a, ast.Constant)]
                     found.append((name, function.name, removal[0]))
                     self.assertTrue(helper, "%s %s sends %s without its acknowledgement" % (name, function.name, removal[0]))
                     self.assertEqual(line[:1], [REMOVALS[removal[0]]], (name, function.name))
         self.assertGreaterEqual(len(found), 8, found)
+
+    def test_no_removal_s_reply_is_discarded(self):
+        """Every use of a removal (a module constant named *_OFF) hands the
+        reply to a call that checks it: a new removal cannot slip in."""
+        checkers = {"sc_confirmed", "confirmed", "counter_command", "observer", "reply_line"}
+        # a removal handed on in a tuple to a checker in the same function
+        handed_on = {"section17.py counting_off": "counter_command"}
+        found = []
+        for path in sorted(glob.glob(os.path.join(HERE, "*.py"))):
+            name = os.path.basename(path)
+            if name.startswith("test") or name == "tests.py":
+                continue
+            with open(path, encoding="utf-8") as handle:
+                tree = ast.parse(handle.read())
+            parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+            for node in ast.walk(tree):
+                named = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
+                if not named.endswith("_OFF") or not isinstance(getattr(node, "ctx", None), ast.Load):
+                    continue
+                function = node
+                while function is not None and not isinstance(function, ast.FunctionDef):
+                    function = parents.get(function)
+                where = "%s %s" % (name, function.name if function else "(module)")
+                found.append((where, named))
+                if where in handed_on:
+                    self.assertIn(handed_on[where], ast.unparse(function), where)
+                    continue
+                if where in OWN_CHECKS:  # reads the reply and raises without its line
+                    self.assertIn("raise norns.RigError", ast.unparse(function), where)
+                    continue
+                call = parents.get(node)
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr in ("sc", "lua"):
+                    call = parents.get(call)  # device.sc(X_OFF, ...) itself handed to a checker
+                func = getattr(call, "func", None)
+                called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+                if called == "callback" and call.args:  # stack.callback(checker, ...): run later, still checked
+                    first = call.args[0]
+                    called = first.attr if isinstance(first, ast.Attribute) else getattr(first, "id", None)
+                self.assertIn(called, checkers, "%s sends %s and discards its reply" % (where, named))
+        self.assertGreaterEqual(len(found), 12, found)
 
     def softcut(self, reply, level):
         import technique3
@@ -408,7 +458,8 @@ class RemovedOnEveryExit(unittest.TestCase):
 
     def test_a_run_s_start_removes_a_killed_run_s_save_bench_and_voice_watch(self):
         import rig as rig_module
-        for part in ("OSCdef.all[\\strataSaveBench]", "OSCdef.all[\\rigVoiceOn]", "writeChunkWait = 0.001"):
+        for part in ("OSCdef.all[\\strataSaveBench]", "OSCdef.all[\\rigVoiceOn]", "writeChunkWait = 0.001",
+                     "OSCdef.all[\\rig8mark]", "~rig8lead = nil"):
             self.assertIn(part, rig_module.SC_LEFTOVERS_OFF)
 
 

@@ -663,7 +663,8 @@ def recall_lateness(rig, bursts="8"):
                 hits = parse_hits(rig.device.sc(SC_HITS_READ, wait=10, until="rig-hits-end"))
             finally:
                 try:
-                    rig.device.sc(SC_HITS_OFF, wait=3, until="rig-hits off")
+                    norns.sc_confirmed(rig.device, SC_HITS_OFF, "rig-hits off",
+                                       "the hits' removal (section1391.SC_HITS_OFF)", wait=3)
                 finally:
                     rig.report(LATENESS_STOP, "status")
         finally:

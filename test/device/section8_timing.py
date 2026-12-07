@@ -437,7 +437,8 @@ def clear_slot(rig):
 
 def sync_capture(rig, out, folder, stack):
     out["block_frames"] = int(rig.device.sc_value("Crone.server.options.blockSize"))
-    stack.callback(rig.device.sc, MARK_OFF, wait=3, until="rig-marker-off")
+    stack.callback(norns.sc_confirmed, rig.device, MARK_OFF, "rig-marker-off",
+                   "the marker's removal (section8_timing.MARK_OFF)", wait=3)
     if "rig-marker-ready" not in rig.device.sc(MARK_ON, wait=5, until="rig-marker-ready"):
         raise norns.RigError("marker setup unread")
     stack.callback(run_lua, rig, CANCEL_CLOCK, "rig-sync-canceled")
