@@ -256,6 +256,12 @@ return function(S)
   -- is set to 1 or 0 (set_binary_param, which echoes it to a MIDI map);
   -- any other through enc_param_delta (ALT+E3 turns it finely there); a
   -- rig setting steps, and a write that fails flashes on the hint row
+  -- Whether ALT+E3 turns a row finely: a rig row (its fine step) or a
+  -- control param (enc_param_delta); a number or option param steps whole
+  local function turns_finely(row)
+    return row.kind == "rig" or (row.kind == "param" and params:lookup_param(row.param_id).t == params.tCONTROL)
+  end
+
   local function edit(row, d, fine)
     if row.kind == "param" then
       if is_binary(row) then
@@ -358,7 +364,7 @@ return function(S)
 
   -- The detail list (a detail row's K3): its label as a title, then its
   -- fields (param and rig rows), as a modal owner: E2 moves, E3 edits the
-  -- field under its cursor (ALT+E3 finely), K2 closes it
+  -- field under its cursor (ALT+E3 finely on a rig row or a control param), K2 closes it
   local function detail_rows()
     local rows = {{kind = "title", selectable = false, text = detail.label}}
     local allowed = {param = true, rig = true}
@@ -381,8 +387,12 @@ return function(S)
       detail.cursor = field_list.clamp(rows, detail.cursor)
       draw_list(rows, detail.cursor, 0)
     end,
+    -- with ALT, E3:fine only on a field that turns finely (#1940)
     hints = function(alt_held)
-      return alt_held and "E2:field E3:fine" or "E2:field E3:value K2:close"
+      if not alt_held then return "E2:field E3:value K2:close" end
+      local rows = detail_rows()
+      local row = rows[field_list.clamp(rows, detail.cursor)]
+      return (row and row.selectable and turns_finely(row)) and "E2:field E3:fine" or "E2:field"
     end,
     enc = function(n, d)
       local rows = detail_rows()
@@ -504,8 +514,7 @@ return function(S)
     local rows = M.rows()
     local row = cursor_row(rows)
     if alt_held then
-      local fine = row and not hidden(rows) and (row.kind == "rig"
-        or (row.kind == "param" and params:lookup_param(row.param_id).t == params.tCONTROL))
+      local fine = row and not hidden(rows) and turns_finely(row)
       return fine and "E2:voice E3:fine" or "E2:voice"
     end
     if #rows == 0 then return "E1:page" end

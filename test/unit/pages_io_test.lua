@@ -208,6 +208,43 @@ test("E3 edits a param row and steps a rig row; K3 runs an action and opens a de
   assert_equal(current_row(S).label, "cc 1", "on the detail's row")
 end)
 
+test("the detail list offers E3:fine with ALT only on a field that turns finely (#1940)", function()
+  local context, S = loaded()
+  S.register_io_section({ name = "voice", title = "voice", rows = function()
+    return {
+      { label = "cc 1", kind = "detail", text = function() return "ch 3" end, fields = {
+        { label = "number", kind = "param", param_id = "midi_device" },
+        { label = "mode", kind = "param", param_id = "midi_note_off" },
+        { label = "rate", kind = "param", param_id = "mutation_rate" },
+        { label = "port", kind = "rig", key = "osc_port" } } },
+    }
+  end })
+  show_page("IO")
+  tap(3)
+  assert_true(S.lib.ui_modal.top() ~= nil, "the detail is open")
+  local function alt_hint()
+    key(1, 1); redraw()
+    local text = hint_text(context)
+    key(1, 0)
+    return text
+  end
+  assert_equal(alt_hint(), "E2:field", "a number field steps whole: no E3:fine")
+  local number = params:get("midi_device")
+  key(1, 1); enc(3, 1); key(1, 0)
+  assert_equal(params:get("midi_device"), number + 1, "ALT+E3 moves it a whole step, as E3 does")
+  enc(2, 1)
+  assert_equal(alt_hint(), "E2:field", "nor an option field")
+  enc(2, 1)
+  assert_equal(alt_hint(), "E2:field E3:fine", "a control param turns finely")
+  enc(2, 1)
+  assert_equal(alt_hint(), "E2:field E3:fine", "and a rig row")
+  local port = S.lib.io_rig.get("osc_port")
+  key(1, 1); enc(3, 1); key(1, 0)
+  assert_equal(S.lib.io_rig.get("osc_port"), port + 1, "ALT+E3 steps the rig row by its fine step")
+  redraw()
+  assert_equal(hint_text(context), "E2:field E3:value K2:close", "without ALT: the list's hint")
+end)
+
 test("ALT+E2 selects the voice", function()
   local _, S = loaded()
   plain_section(S, "voice", 2)
