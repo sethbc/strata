@@ -44,7 +44,7 @@ A slot sends its source across 0 to 127 whenever the value changes, while its po
 
 Both start off; the five rows are at the end of IO's `midi` section:
 - **pc in**: a program change 0 to 15 on the `midi device` port recalls scene 1 to 16, as a scene key does (quantized when PARAMETERS > seq quantizes actions). **pc channel** picks the channel it listens on, or `any`. An empty scene does nothing, and so does any other program number.
-- **pc out**: each scene recall sends program change scene - 1 on **pc out port** and **pc out channel**. A recall a program change asked for is not sent back to the port it came from, even when it waits for the beat or bar and other scenes are recalled meanwhile. If that waiting recall never happens (another scene key replaced it), the next recall of its scene sends nothing to that port, once.
+- **pc out**: each scene recall sends program change scene - 1 on **pc out port** and **pc out channel**. A recall a program change asked for is not sent back to the port it came from, even when it waits for the beat or bar and other scenes are recalled meanwhile. A waiting recall that never happens (another scene key replaced it) leaves nothing behind: any later recall, that scene's included, sends to this port as usual.
 
 The section's title line shows `[--]` while a port some setting sends on has no device.
 
