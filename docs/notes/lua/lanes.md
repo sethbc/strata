@@ -146,9 +146,9 @@ Each state is a fresh script: voice 1 reading buffer 1 at position 0.2, length 8
 ### lane position
 - **State:** voice 1's lane A (2c): `following` (no length: `length(1, "a")` and `position(1, "a")` are nil), or free with a length of 5 and its position (the cell its next read reads): `free at 1`, `free inside` (cell 3), `free at its end` (cell 5).
 - **Invariant:** none of its own: the position is written only by `set_length` (1, or 1 when the new length is below it), `start` (1) and `advance` (`position % length + 1`), so it stays inside 1 to the length, which the table's `state_of` checks at every row ("free outside its length" is no state).
-- **Test:** `test/unit/lanes_test.lua`: "lane position: following + tick played" (one test a row), and the named tests beside them ("a free lane keeps its own position", "a free lane moves on a skipped tick", "a free chance lane is drawn at its own cell", "a free repeats lane ratchets at its own cell", "a free gate lane sets gateSeconds from its own cell", "conditions count the hits' passes whatever the lanes' lengths", "sounding is the cell last read", "the lanes block fills an old scene with no lengths, ...", "set_lengths makes a lane it names badly follow", "set_length repaints the grid on a change; set_lengths and apply_block leave it to their callers (#1965)", "a chain link applies the lane lengths, before the steps", "a recall applies the lanes block before the steps block"; and `test/unit/mutation_test.lua`'s "a chain start's undo puts the lane lengths back (2c)" and "a chain start that changes only a lane length holds its undo (2c)").
+- **Test:** `test/unit/lanes_test.lua`: "lane position: following + tick played" (one test a row), and the named tests beside them ("a free lane keeps its own position", "a free lane moves on a skipped tick", "a free chance lane is drawn at its own cell", "a free repeats lane ratchets at its own cell", "a free gate lane sets gateSeconds from its own cell", "conditions count the hits' passes whatever the lanes' lengths", "sounding is the cell last read", "the lanes block fills an old scene with no lengths, ...", "set_lengths makes a lane it names badly follow", "set_length repaints the grid on a change; set_lengths and apply_block leave it to their callers (#1965)", "a lane length change ends the voice's pattern undo; the same length leaves it" (#1971), "a chain link applies the lane lengths, before the steps", "a recall applies the lanes block before the steps block"; and `test/unit/mutation_test.lua`'s "a chain start's undo puts the lane lengths back (2c)" and "a chain start that changes only a lane length holds its undo (2c)").
 
-Each state is a fresh script, voice 1 reading buffer 1 with all sixteen steps set, the patterns started (tick 1 played, at step 1); the free states set lane A's length to 5 then (it starts at 1), then play none, two or four ticks more. The events: `tick played` (the voice's next tick), `tick skipped` (its next wake held back a step: the tick due is skipped and the next one played), `voice started` (the patterns stopped and started again: `start_position`, then tick 1), `length set` (8), `length set below` (2) and `set back to following` (nil). Each row checks the cell lane A read last (`sounding`) and the step the hits played, or the length. Two cells cannot happen: `following` + `length set below` (a following lane has no position, so no length is below it: any length starts it at 1) and `free at 1` + `length set below` (a length is at least 1).
+Each state is a fresh script, voice 1 reading buffer 1 with all sixteen steps set, the patterns started (tick 1 played, at step 1); the free states set lane A's length to 5 then (it starts at 1), then play none, two or four ticks more. The events: `tick played` (the voice's next tick), `tick skipped` (its next wake held back a step: the tick due is skipped and the next one played), `voice started` (the patterns stopped and started again: `start_position`, then tick 1), `length set` (8), `length set below` (2), `length set to cell 3` (3: the place of `free inside`, which a length equal to it keeps, #1971) and `set back to following` (nil). Each row checks the cell lane A read last (`sounding`) and the step the hits played, or the length. Two cells cannot happen: `following` + `length set below` (a following lane has no position, so no length is below it: any length starts it at 1) and `free at 1` + `length set below` (a length is at least 1).
 
 | State | Event | Next | Effect |
 |---|---|---|---|
@@ -156,23 +156,27 @@ Each state is a fresh script, voice 1 reading buffer 1 with all sixteen steps se
 | `following` | `tick skipped` | `following` | read at step 3, the step played |
 | `following` | `voice started` | `following` | read at step 1 |
 | `following` | `length set` | `free at 1` | its next read is cell 1 |
+| `following` | `length set to cell 3` | `free at 1` | 3 long, its next read is cell 1 |
 | `following` | `set back to following` | `following` | nothing |
 | `free at 1` | `tick played` | `free inside` | cell 1 read at step 2 |
 | `free at 1` | `tick skipped` | `free inside` | it moved on at the skipped tick: cell 2 read at step 3 |
 | `free at 1` | `voice started` | `free inside` | cell 1 read at step 1 |
 | `free at 1` | `length set` | `free at 1` | 8 long, still at 1 |
+| `free at 1` | `length set to cell 3` | `free at 1` | 3 long, still at 1 |
 | `free at 1` | `set back to following` | `following` | its position dropped |
 | `free inside` | `tick played` | `free inside` | cell 3 read at step 4 |
 | `free inside` | `tick skipped` | `free at its end` | cell 4 read at step 5 |
 | `free inside` | `voice started` | `free inside` | back to 1: cell 1 read at step 1 |
 | `free inside` | `length set` | `free inside` | 8 long, still at cell 3 |
 | `free inside` | `length set below` | `free at 1` | 2 is below cell 3: it wraps to 1 |
+| `free inside` | `length set to cell 3` | `free at its end` | 3 is not below cell 3: it keeps its place, now its last cell |
 | `free inside` | `set back to following` | `following` | its position dropped |
 | `free at its end` | `tick played` | `free at 1` | cell 5 read at step 6, then the wrap |
 | `free at its end` | `tick skipped` | `free inside` | it wrapped at the skipped tick: cell 1 read at step 7 |
 | `free at its end` | `voice started` | `free inside` | cell 1 read at step 1 |
 | `free at its end` | `length set` | `free inside` | 8 long, at cell 5 of 8 |
 | `free at its end` | `length set below` | `free at 1` | 2 is below cell 5: it wraps to 1 |
+| `free at its end` | `length set to cell 3` | `free at 1` | 3 is below cell 5: it wraps to 1 |
 | `free at its end` | `set back to following` | `following` | its position dropped |
 
 ## Owns
