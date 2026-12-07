@@ -1866,7 +1866,10 @@ end
 -- A variable nothing reads is a leftover (pitchShiftWindow outlived the
 -- PitchShift stage 3.2 removed, #151): every class-level variable is named
 -- again somewhere in the engine's code, but a retired one: still declared
--- since lib/Engine_Strata.sc is never edited, and used nowhere else (3.8's
+-- since lib/Engine_Strata.sc changes only for a class variable holding
+-- state that must outlive an engine instance, which areaState cannot hold,
+-- and in the generic alloc and free themselves (its header; structure.md,
+-- Registering an engine area), and used nowhere else (3.8's
 -- package 0c: voiceTypeDefs and a type per voice replace voiceSynthDefs;
 -- 1c: the window bank, areaState[\grains][\windowBank], replaces envBuffers)
 local RETIRED_ENGINE_VARIABLES = { voiceSynthDefs = true, envBuffers = true }
@@ -2438,8 +2441,10 @@ test("an area hook, strataAreas and a method that keeps a closure are called thr
   local areas_body = sc_method_body(util, "strataAreas") or ""
   assert_true(areas_body:match("this%.areaCall%(method%.name%)") and not areas_body:match("this%.perform%("),
     "lib/engine/StrataUtil.sc: strataAreas calls each area's method through this.areaCall(method.name)")
-  -- #1387's review: alloc calls strataAreas straight (lib/Engine_Strata.sc
-  -- is never edited), so a function made in strataAreas and kept (stored
+  -- #1387's review: alloc calls strataAreas straight (alloc is the generic
+  -- code of lib/Engine_Strata.sc, which changes only for a class variable
+  -- outliving an instance or in that generic alloc and free; structure.md,
+  -- Registering an engine area), so a function made in strataAreas and kept (stored
   -- in an area's Event) would keep alloc's frame and its freed caller. The
   -- direct-call scan above reads calls, not where a kept function is made:
   -- strataAreas stores no function literal (a wrapper is made in a method
@@ -3026,7 +3031,10 @@ test("a transitively marked method is caught from an engine function (#689)", fu
 end)
 
 test("the engine's own functions pass the scan (#689)", function()
-  -- lib/Engine_Strata.sc's alloc and free too, though it is never edited
+  -- lib/Engine_Strata.sc's alloc and free too: that file changes only for a
+  -- class variable holding state that must outlive an engine instance, and
+  -- in the generic alloc and free themselves (#1352 changed alloc), so they
+  -- are scanned as every engine method is
   local files = engine_files()
   local found = frame_guard.functions_deferring(files)
   assert_true(#found == 0, table.concat(found, "\n"))
