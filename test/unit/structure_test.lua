@@ -131,14 +131,40 @@ end)
 -- mention of screen.stroke, screen.line or screen.line_rel in the script's
 -- Lua files outside that file, comments and strings left out
 local DRAWING_HELPERS_FILE = "lib/ui/text.lua"
+
+-- #1861: every use of a field of the table `name` in Lua code, as
+-- name.field or name["field"] (or ['field']), where name is the table's
+-- own name (also as a field: S.lib.ui_text) or a local alias of it (local
+-- scr = screen; local t = S.lib.ui_text). Comments and other strings left
+-- out: { { offset, field } } in the text's order
+local function lua_field_uses(text, name)
+  local sanitized, uses, receivers, listed = sync_check.sanitize_lua(text), {}, { name }, { [name] = true }
+  for alias, after in sanitized:gmatch("%f[%w_]([%a_][%w_]*)%s*=%s*[%w_%.]-%f[%w_]" .. name .. "%f[^%w_]()") do
+    if not sanitized:find("^%s*[%.%[:(]", after) and not listed[alias] then
+      listed[alias] = true
+      receivers[#receivers + 1] = alias
+    end
+  end
+  for _, receiver in ipairs(receivers) do
+    for offset, field in sanitized:gmatch("()%f[%w_]" .. receiver .. "%s*%.%s*([%a_][%w_]*)") do
+      uses[#uses + 1] = { offset = offset, field = field }
+    end
+    for offset, open, close in sanitized:gmatch("()%f[%w_]" .. receiver .. "%s*%[%s*()[\"']_*[\"']()%s*%]") do
+      uses[#uses + 1] = { offset = offset, field = text:sub(open + 1, close - 2) }
+    end
+  end
+  table.sort(uses, function(a, b) return a.offset < b.offset end)
+  return uses
+end
+
 local function bare_stroke_uses(sources)
   local found = {}
   for _, source in ipairs(sources) do
     if source.path ~= DRAWING_HELPERS_FILE then
-      local sanitized = sync_check.sanitize_lua(source.text)
-      for start, name in sanitized:gmatch("()%f[%w_]screen%s*%.%s*(%a[%w_]*)%f[^%w_]") do
+      for _, use in ipairs(lua_field_uses(source.text, "screen")) do
+        local name = use.field
         if name == "stroke" or name == "line" or name == "line_rel" then
-          local line = select(2, sanitized:sub(1, start - 1):gsub("\n", "")) + 1
+          local line = select(2, source.text:sub(1, use.offset - 1):gsub("\n", "")) + 1
           table.insert(found, source.path .. ":" .. line .. " screen." .. name)
         end
       end
@@ -155,10 +181,14 @@ test("no line or outline is stroked outside the drawing helpers (#1380)", functi
     "screen.line_rel(1, 0); screen.line_width(1)",
     '-- screen.stroke() in a comment; "screen.line(1, 2)" in a string',
     "screen.fill(); screen.rect(1, 1, 2, 2); S.lib.ui_text.vline(1, 2, 3); myscreen.line(1)",
+    -- #1861: a string index and a local alias are the same calls
+    'screen["line"](1, 2); screen [ \'line_rel\' ] (1, 0); screen["fill"]()',
+    "local scr = screen; scr.stroke(); local width = screen.width; width.line = 1",
   }, "\n") }, { path = DRAWING_HELPERS_FILE, text = "screen.line(1, 2); screen.stroke()" } })
   assert_equal(table.concat(found, "; "), "lib/pages/x.lua:1 screen.line; lib/pages/x.lua:2 screen.stroke; "
-    .. "lib/pages/x.lua:3 screen.line_rel",
-    "each use is found; fills, other calls, comments, strings and the helpers' own file are not")
+    .. "lib/pages/x.lua:3 screen.line_rel; lib/pages/x.lua:6 screen.line; lib/pages/x.lua:6 screen.line_rel; "
+    .. "lib/pages/x.lua:7 screen.stroke",
+    "each use is found, a string index and an alias's too; fills, other calls, comments, strings and the helpers' own file are not")
   found = bare_stroke_uses(read_lua_sources())
   assert_equal(#found, 0, table.concat(found, "; "))
 end)
@@ -170,19 +200,35 @@ end)
 -- one caller; a new caller pins its strokes to cairo's pixels as the LFO
 -- page's are pinned, then joins this list
 local POLYLINE_CALLERS = { ["lib/pages/lfo.lua"] = 1 }
+-- The polyline calls in sources { { path, text } }: { path = count }
+local function polyline_calls(sources)
+  local calls = {}
+  for _, source in ipairs(sources) do
+    for _, use in ipairs(lua_field_uses(source.text, "ui_text")) do
+      if use.field == "polyline" then calls[source.path] = (calls[source.path] or 0) + 1 end
+    end
+  end
+  return calls
+end
+
 test("the polyline helper is the one stroke, and the LFO page its one caller (#1380)", function()
-  local strokes, calls = 0, {}
-  for _, source in ipairs(read_lua_sources()) do
+  local strokes, sources = 0, read_lua_sources()
+  for _, source in ipairs(sources) do
     local sanitized = sync_check.sanitize_lua(source.text)
     if source.path == DRAWING_HELPERS_FILE then
-      for _ in sanitized:gmatch("%f[%w_]screen%s*%.%s*stroke%f[^%w_]") do strokes = strokes + 1 end
+      for _, use in ipairs(lua_field_uses(source.text, "screen")) do
+        if use.field == "stroke" then strokes = strokes + 1 end
+      end
       local body = sanitized:match("function M%.polyline%b()(.-)\n  end\n")
       assert_true(body and body:find("screen%s*%.%s*stroke") ~= nil, "polyline strokes")
     end
-    for _ in sanitized:gmatch("%f[%w_]ui_text%s*%.%s*polyline%s*%(") do
-      calls[source.path] = (calls[source.path] or 0) + 1
-    end
   end
+  -- #1861: a call through a local alias of the helpers' table or a string index is a call
+  local probe = polyline_calls({ { path = "lib/pages/x.lua", text = table.concat({ "local t = S.lib.ui_text; t.polyline({})",
+    'S.lib.ui_text["polyline"]({}); S.lib.ui_text.polyline({})', "-- S.lib.ui_text.polyline({})",
+    "S.lib.ui_text.vline(1, 2, 3); local polyline = 1" }, "\n") } })
+  assert_equal(probe["lib/pages/x.lua"], 3, "an alias's call, a string index's and a plain call; a comment, another helper and a local are not")
+  local calls = polyline_calls(sources)
   assert_equal(strokes, 1, "one screen.stroke in " .. DRAWING_HELPERS_FILE .. ": polyline's")
   for path, count in pairs(calls) do
     assert_equal(count, POLYLINE_CALLERS[path], path .. " calls polyline (a new caller pins its strokes to cairo)")
@@ -1644,6 +1690,69 @@ local function sc_blocks(source)
   return blocks
 end
 
+-- #1861: a rule that refuses a call refuses each spelling sclang takes for
+-- it, not one alone. SC code (comments stripped) with its double-quoted
+-- strings' text and its $x characters blanked, its length and line breaks
+-- kept; a 'symbol' and a \symbol stay as they are
+local function sc_strings_blanked(code)
+  local out, index = {}, 1
+  while index <= #code do
+    local char = code:sub(index, index)
+    if char == '"' or char == "'" then
+      local finish = index + 1
+      while finish <= #code and code:sub(finish, finish) ~= char do
+        finish = finish + (code:sub(finish, finish) == "\\" and 2 or 1)
+      end
+      local inner = code:sub(index + 1, finish - 1)
+      out[#out + 1] = char .. (char == '"' and inner:gsub("[^\n]", " ") or inner) .. code:sub(finish, finish)
+      index = finish + 1
+    elseif char == "$" then
+      local width = code:sub(index + 1, index + 1) == "\\" and 2 or 1
+      out[#out + 1] = "$" .. code:sub(index + 1, index + width):gsub("[^\n]", " ")
+      index = index + 1 + width
+    else
+      out[#out + 1] = char
+      index = index + 1
+    end
+  end
+  return table.concat(out)
+end
+
+-- The calls of the method `name` in SC code (comments stripped), in each
+-- spelling sclang takes: receiver.name with any space or line break after
+-- the dot (and before its arguments), the functional form name(receiver,
+-- ...), and perform's selector (perform, performList, performMsg,
+-- tryPerform; \name or 'name'). A longer name, a symbol alone and a
+-- string's text are not calls. { { offset, after, receiver } }: after is
+-- the index past the name, receiver the word before the dot (or nil)
+local function sc_selector_calls(code, name)
+  local blanked, calls, seen = sc_strings_blanked(code), {}, {}
+  local function add(offset, after, receiver)
+    if not seen[offset] then seen[offset] = true; calls[#calls + 1] = { offset = offset, after = after, receiver = receiver } end
+  end
+  local function char_before(offset)
+    local index = offset - 1
+    while index >= 1 and blanked:sub(index, index):match("%s") do index = index - 1 end
+    return blanked:sub(index, index), index
+  end
+  for offset, after in blanked:gmatch("()%.%s*" .. name .. "%f[^%w_]()") do
+    local _, last = char_before(offset)
+    local first = last
+    while first >= 1 and blanked:sub(first, first):match("[%w_]") do first = first - 1 end
+    add(offset, after, last > first and blanked:sub(first + 1, last) or nil)
+  end
+  for offset, after in blanked:gmatch("()%f[%w_]" .. name .. "%s*%(()") do
+    local before = char_before(offset)
+    if before ~= "." and before ~= "\\" and before ~= "'" then add(offset, after - 1) end
+  end
+  for offset, after in blanked:gmatch("()%f[%a]%a*[pP]erform%a*%s*%(%s*[\\']" .. name .. "%f[^%w_]()") do add(offset, after) end
+  table.sort(calls, function(a, b) return a.offset < b.offset end)
+  return calls
+end
+
+-- The line of an offset in a text
+local function line_at(text, offset) return select(2, text:sub(1, offset - 1):gsub("\n", "")) + 1 end
+
 test("Engine_Strata.sc defines only *new, alloc and free", function()
   local files = engine_files()
   assert_equal(files[1].path, "lib/Engine_Strata.sc")
@@ -1854,13 +1963,14 @@ end)
 -- docs/notes/engine/structure.md): the unbounded calls an SC text holds
 local function unbounded_reply_waits(text)
   local found, code = {}, stubs.strip_sc_comments(text)
-  for call in code:gmatch("%.sync%f[^%w_]") do found[#found + 1] = call end
-  for call in code:gmatch("%.getn%f[^%w_]") do found[#found + 1] = call end
-  -- a get with any argument but a symbol (a Dictionary's key), or none
-  for call in code:gmatch("%.get%s*%(%s*[^\\%s]") do found[#found + 1] = call end
-  for call in code:gmatch("%.get%s*{") do found[#found + 1] = call end
-  for _, name in ipairs({ "loadToFloatArray", "getToFloatArray", "query" }) do
-    for call in code:gmatch("%." .. name .. "%f[^%w_]") do found[#found + 1] = call end
+  local blanked = sc_strings_blanked(code)
+  for _, name in ipairs({ "sync", "getn", "get", "loadToFloatArray", "getToFloatArray", "query" }) do
+    for _, call in ipairs(sc_selector_calls(code, name)) do
+      -- a get with any argument but a symbol (a Dictionary's key), or none
+      local counted = name ~= "get" or ((blanked:find("^%s*%(%s*[^\\%s]", call.after)
+        or blanked:find("^%s*{", call.after)) and not blanked:find("^%s*%(%s*\\", call.after))
+      if counted then found[#found + 1] = name .. " at line " .. line_at(code, call.offset) end
+    end
   end
   return found
 end
@@ -1871,7 +1981,13 @@ test("the engine never waits for a server reply without a bound: no sync, getn o
     "caught: Buffer's getn and Bus's get")
   local spellings = { "buffer.get(index, { arg value; });", "bus.get(action);", "bus.get();",
     "buffer.loadToFloatArray(action: { });", "buffer.getToFloatArray(0, -1, action: { });", "buffer.query({ });",
-    "buffer.query;", "buffer.getn(0, count, action);" }
+    "buffer.query;", "buffer.getn(0, count, action);",
+    -- #1861: sclang's other spellings of the same calls: the functional
+    -- form, a space or a line break after the dot or before the arguments,
+    -- and perform's symbol
+    "sync(server);", "server.\n        sync;", "server. sync;", "server.sync (nil, bundles);", "server.perform(\\sync);",
+    "server.perform('sync');", "server.tryPerform(\\sync);", "getn(buffer, 0, 64, action);", "buffer . getn(0, 1, action);",
+    "query(buffer);", "buffer.performList(\\loadToFloatArray, [0, -1]);", "bus.get ({ arg value; });", "get(bus, action);" }
   local missed = {}
   for _, spelling in ipairs(spellings) do
     if #unbounded_reply_waits(spelling) ~= 1 then missed[#missed + 1] = spelling end
@@ -1879,6 +1995,8 @@ test("the engine never waits for a server reply without a bound: no sync, getn o
   assert_equal(#missed, 0, "caught, each once: " .. table.concat(missed, " | "))
   assert_equal(#unbounded_reply_waits("this.syncScan(0, 1); this.syncFastLfo(0, 0); // server.sync\nx.get(\\key);"), 0,
     "other names, comments and a get without a callback are not waits")
+  assert_equal(#unbounded_reply_waits("this.strataSync(1); x = \\sync; \"server.sync; sync(s)\".postln; this.awaitSync(\\query);"), 0,
+    "a longer name, a symbol alone and a string's text are not waits")
   for _, file in ipairs(engine_files()) do
     local found = unbounded_reply_waits(file.text)
     assert_equal(#found, 0, file.path .. " waits without a bound: " .. table.concat(found, ", "))
@@ -1896,7 +2014,28 @@ end)
 -- its own); the rule admits the recording's repeated sync and names no
 -- one wait of another kind. Since #1420 the starts' judgments wait through
 -- serverReply (engineTree's query: runTreeQuery, askTreeNodes) where
--- serverAnswers and writerNodeIDs had Conditions and bounds of their own
+-- serverAnswers and writerNodeIDs had Conditions and bounds of their own.
+-- The waiting methods files { { path, text } } define: { name = path }
+local LIFECYCLE_WAITS = { strataSync = true, serverReply = true, bufferValues = true, busValue = true, drainReplies = true }
+-- (#1861: each spelling of a wait's call, in the methods sc_blocks bounds)
+local function waiting_methods(files)
+  local seen = {}
+  for _, file in ipairs(files) do
+    for _, block in ipairs(sc_blocks(file.text)) do
+      for _, method in ipairs(block.methods) do
+        local name, body = method.name:gsub("^%*", ""), sc_strings_blanked(method.body)
+        local calls = body:find("%f[%w_]Condition%s*%(") or body:find("%f[%w_]Condition%s*%.%s*new%f[^%w_]")
+        for callee in pairs(LIFECYCLE_WAITS) do
+          calls = calls or #sc_selector_calls(method.body, callee) > 0
+            or body:find("areaCall%s*%(%s*[\\']" .. callee .. "%f[^%w_]")
+        end
+        if calls and not LIFECYCLE_WAITS[name] and not seen[name] then seen[name] = file.path end
+      end
+    end
+  end
+  return seen
+end
+
 test("the lifecycle notes list every engine method that waits on the server, with the second free's wait (#1352, #1397)", function()
   local file = assert(io.open(repo_root .. "/docs/notes/engine/lifecycle.md", "r"))
   local notes = file:read("*a")
@@ -1906,22 +2045,21 @@ test("the lifecycle notes list every engine method that waits on the server, wit
   local rows = {}
   for row in (section .. "\n"):gmatch("\n(|[^\n]*)") do rows[#rows + 1] = row end
   local table_text = table.concat(rows, "\n")
-  local waits = { strataSync = true, serverReply = true, bufferValues = true, busValue = true, drainReplies = true }
-  local missing, seen = {}, {}
-  for _, file in ipairs(engine_files()) do
-    local current
-    for line in (stubs.strip_sc_comments(file.text) .. "\n"):gmatch("([^\n]*)\n") do
-      current = line:match("^    %*?([a-z][%w_]*) {") or current
-      local calls = line:find("Condition%(") ~= nil
-      for callee in pairs(waits) do
-        calls = calls or line:find("this%." .. callee .. "%(") or line:find("areaCall%(\\" .. callee .. "%f[^%w_]")
-      end
-      if calls and current and not waits[current] and not seen[current] then
-        seen[current] = true
-        if not table_text:find("`" .. current .. "`", 1, true) then missing[#missing + 1] = file.path .. ": " .. current end
-      end
-    end
+  -- #1861: a wait in each spelling sclang takes, in a method the parser
+  -- bounds whatever its indent
+  local probe, names = waiting_methods({ { path = "probe.sc", text = "+ Engine_Strata {\n    listed { ^1 }\n"
+    .. "    spaced { ^this.serverReply (1) }\n    functional { ^serverReply(this, 1) }\n\ttabbed { ^this.bufferValues(1) }\n"
+    .. "  twoSpaces { ^this.strataSync(1) }\n    quoted { ^this.areaCall('drainReplies') }\n"
+    .. "    made { var c = Condition.new; ^c }\n    none { ^[\\serverReply, \"this.busValue(1)\"] }\n}\n" } }), {}
+  for name in pairs(probe) do names[#names + 1] = name end
+  table.sort(names)
+  assert_equal(table.concat(names, " "), "functional made quoted spaced tabbed twoSpaces",
+    "each spelling of a wait is found in its own method; a symbol and a string are not waits")
+  local missing, seen = {}, waiting_methods(engine_files())
+  for name, path in pairs(seen) do
+    if not table_text:find("`" .. name .. "`", 1, true) then missing[#missing + 1] = path .. ": " .. name end
   end
+  table.sort(missing)
   assert_true(seen.drainAfter and seen.confirmPersistentNodes and seen.prepareTake and seen.engineTree
     and seen.runTreeQuery and seen.askTreeNodes and seen.ringHeadFrame,
     "the scan finds the waits (drainAfter, confirmPersistentNodes, prepareTake, engineTree, runTreeQuery, askTreeNodes, ringHeadFrame)")
@@ -2115,6 +2253,27 @@ local function direct_calls(path, text)
   return found
 end
 
+-- The places SC code (comments stripped) stores a function literal: { text }.
+-- #1861: an assignment of one (x = { }, x[k] = { }, x = [{ }]), an
+-- Association's value (k -> { }) and an argument of a call that keeps
+-- what it is given (put, add, insert and their kin)
+local STORING_SELECTORS = { "put", "putAll", "putPairs", "add", "addFirst", "addAll", "insert", "addAt", "atPut", "addIfNotPresent" }
+local function stored_function_literals(code)
+  local found, blanked = {}, sc_strings_blanked(code)
+  for literal in blanked:gmatch("[^=!<>]=%s*{[^\n]*") do found[#found + 1] = literal end
+  for list in blanked:gmatch("[^=!<>]=%s*(%b[])") do
+    if list:find("{", 1, true) then found[#found + 1] = list end
+  end
+  for literal in blanked:gmatch("%->%s*{[^\n]*") do found[#found + 1] = literal end
+  for _, selector in ipairs(STORING_SELECTORS) do
+    for _, call in ipairs(sc_selector_calls(blanked, selector)) do
+      local arguments = blanked:match("^%s*(%b())", call.after)
+      if arguments and arguments:find("{", 1, true) then found[#found + 1] = selector .. arguments end
+    end
+  end
+  return found
+end
+
 test("an area hook, strataAreas and a method that keeps a closure are called through areaCall (#211)", function()
   local probe = direct_calls("probe.sc", "+ Engine_Strata {\n    strataAreaProbe {\n        ^(order: 1,\n"
     .. "            addDefs: { this.addProbeDefs; [] },  // not this.areaCall\n"
@@ -2170,7 +2329,18 @@ test("an area hook, strataAreas and a method that keeps a closure are called thr
   -- direct-call scan above reads calls, not where a kept function is made:
   -- strataAreas stores no function literal (a wrapper is made in a method
   -- called through areaCall, drainingHook)
-  assert_true(not areas_body:match("=%s*{"),
+  -- #1861: a literal stored by a call (put, add, an Association) as by an
+  -- assignment; one a call runs and drops (do, an if's branch, sort) is not stored
+  local stored = {}
+  for _, case in ipairs({ { "found = { 1 };", true }, { "orders.put(\\k, { 1 });", true }, { "orders [\\k] = { 1 };", true },
+      { "found.add({ arg a; a });", true }, { "found.addFirst ({ 1 });", true }, { "orders.putAll((k: { 1 }));", true },
+      { "found.add(\\k -> { 1 });", true }, { "found = [{ 1 }];", true }, { "list.insert(0, { 1 });", true },
+      { "list.do({ arg m; m.name });", false }, { "if (a) { b } { c };", false }, { "x !? { arg h; h };", false },
+      { "^found.sort({ arg a, b; a < b }).asArray", false }, { "found.add(area);", false }, { "a = (b == c) and: { d };", false } }) do
+    if (#stored_function_literals(case[1]) > 0) ~= case[2] then stored[#stored + 1] = case[1] end
+  end
+  assert_equal(table.concat(stored, " | "), "", "the scan on each case")
+  assert_equal(table.concat(stored_function_literals(areas_body), "; "), "",
     "lib/engine/StrataUtil.sc: strataAreas stores no function literal (#211: make it in a method called through areaCall)")
   local call_body = sc_method_body(util, "areaCall") or ""
   assert_true(call_body:match("result%s*=%s*this%.performList%(selector,%s*args%)") and call_body:match("%^%s*result%s*$"),
@@ -2797,7 +2967,9 @@ end)
 -- into the buffer), and no engine file sends a channel-list read
 local function channel_list_reads(text)
   local found = {}
-  for line in (stubs.strip_sc_comments(text) .. "\n"):gmatch("([^\n]*)\n") do
+  -- #1861: a name joined from string or symbol pieces ("/b_read" ++ "Channel") is read whole
+  local joined = stubs.strip_sc_comments(text):gsub("[\"']%s*%+%+%s*[\"']", "")
+  for line in (joined .. "\n"):gmatch("([^\n]*)\n") do
     if line:find("readChannel", 1, true) then found[#found + 1] = line end
   end
   return found
@@ -2806,6 +2978,9 @@ end
 test("no engine file reads a sound file with a channel list (#1388)", function()
   assert_equal(#channel_list_reads("buffersL[i].readChannel(path, 0, n, 0, false, [0]);"), 1, "caught: Buffer.readChannel")
   assert_equal(#channel_list_reads("server.sendMsg(\"/b_readChannel\", 1, path);"), 1, "caught: the raw command")
+  -- #1861: the command's name joined from pieces
+  assert_equal(#channel_list_reads("server.sendMsg(\"/b_read\" ++ \"Channel\", 1, path);"), 1, "caught: the name joined with ++")
+  assert_equal(#channel_list_reads("server.sendMsg(\"/b_read\"\n    ++ 'Channel', 1, path);"), 1, "caught: joined over a line break")
   assert_equal(#channel_list_reads("buffersL[i].read(path, 0, n, 0, false); // not readChannel"), 0, "allowed: a plain read")
   local reads, apply = 0, nil
   for _, file in ipairs(engine_files()) do
@@ -4450,11 +4625,26 @@ end
 -- Whether code waits right after a teardown (h.freeEngine or
 -- h.stopAllVoices) on anything but the teardown barrier: Server's own sync,
 -- or h.awaitSync (#1353), which gives up without naming withheld replies
+-- (#1861: any timed wait between them, x.wait, (x).wait, wait(x) or a
+-- yield, is passed over, and each spelling of either sync counts)
 local function waits_after_teardown_unbarred(text)
-  local code = text:gsub("//[^\n]*", ""):gsub("%d[%d.]*%.wait%s*;", "")
-  code = code:gsub("h%.stopAllVoices%s*%b()", "h.stopAllVoices")
-  for _, wait in ipairs({ "server%.sync%f[%W]", "h%.awaitSync%f[%W]" }) do
-    if code:find("h%.freeEngine%s*%b()%s*;%s*" .. wait) or code:find("h%.stopAllVoices%s*;%s*" .. wait) then return true end
+  local code = sc_strings_blanked((text:gsub("//[^\n]*", "")))
+  local function timed_wait(statement)
+    for _, form in ipairs({ "^%s*[%w_%.]+%s*%.%s*(%a+)%s*$", "^%s*%b()%s*%.%s*(%a+)%s*$", "^%s*(%a+)%s*%b()%s*$" }) do
+      local selector = statement:match(form)
+      if selector == "wait" or selector == "yield" then return true end
+    end
+    return false
+  end
+  for _, teardown in ipairs({ "h%s*%.%s*freeEngine%s*%b()%s*;()", "h%s*%.%s*stopAllVoices%s*%b()%s*;()", "h%s*%.%s*stopAllVoices%s*;()" }) do
+    for after in code:gmatch(teardown) do
+      local statement = code:match("^[^;]*", after)
+      while timed_wait(statement) do
+        after = after + #statement + 1
+        statement = code:match("^[^;]*", after)
+      end
+      if #sc_selector_calls(statement, "sync") > 0 or #sc_selector_calls(statement, "awaitSync") > 0 then return true end
+    end
   end
   return false
 end
@@ -4473,6 +4663,11 @@ test("engine area teardown barriers use the bounded sync (#1119)", function()
     { "h.freeEngine(other); server.sync;", true }, { "h.stopAllVoices(engine); 0.1.wait; server.sync;", true },
     { "h.freeEngine(other); h.awaitSync;", true }, { "h.stopAllVoices; h.awaitSync(\"x\");", true },
     { "h.freeEngine(other); h.teardownSync(\"free\");", false }, { "h.stopAllVoices; command.(\\x); h.awaitSync;", false },
+    -- #1861: any wait between, and each spelling of a sync
+    { "h.freeEngine(e); (0.1).wait; h.awaitSync;", true }, { "h.freeEngine(e); gap.wait; 0.1.yield; h.awaitSync;", true },
+    { "h.freeEngine(e); wait(0.1); server.\n    sync;", true }, { "h.freeEngine(e); sync(server);", true },
+    { "h.stopAllVoices(engine); server.perform(\\sync);", true }, { "h.freeEngine(e);\n(0.2).wait;\nh .awaitSync(\"x\");", true },
+    { "h.freeEngine(e); (0.1).wait; h.teardownSync(\"free\"); server.sync;", false },
   }) do
     assert_equal(waits_after_teardown_unbarred(case[1]), case[2], "the scan on " .. case[1])
   end
@@ -4514,13 +4709,14 @@ local function code_without_comments(text)
   return table.concat(out)
 end
 
-local function bare_syncs(path)
-  local lines = {}
-  local number = 0
-  for line in (code_without_comments(read_repo_text(path)) .. "\n"):gmatch("([^\n]*)\n") do
-    number = number + 1
-    if line:find("%.sync%f[^%w_]") then table.insert(lines, path .. ":" .. number) end
+-- (#1861: each spelling of the call, and Server's bootSync, which waits as long)
+local function bare_syncs(path, text)
+  local lines, code, calls = {}, code_without_comments(text or read_repo_text(path)), {}
+  for _, name in ipairs({ "sync", "bootSync" }) do
+    for _, call in ipairs(sc_selector_calls(code, name)) do calls[#calls + 1] = call.offset end
   end
+  table.sort(calls)
+  for _, offset in ipairs(calls) do table.insert(lines, path .. ":" .. line_at(code, offset)) end
   return lines
 end
 
@@ -4543,6 +4739,11 @@ test("every engine check area and the runner sync only through h.awaitSync (#134
     "a char literal is read as one character")
   assert_true(("h.awaitSync;"):find("%.sync%f[^%w_]") == nil and ("s.sync;"):find("%.sync%f[^%w_]") ~= nil,
     "the scan passes h.awaitSync and finds s.sync")
+  -- #1861: each spelling of Server's sync, and its boot's wait
+  local planted = bare_syncs("probe.scd", table.concat({ "Routine({ sync(server);", "    server.", "    sync; server. sync;",
+    "    server.bootSync; server.perform(\\sync); s.sync (nil, x);", "    h.awaitSync; h.awaitSync(\"x\"); \"s.sync\".postln; x = \\sync; })" }, "\n"))
+  assert_equal(table.concat(planted, " "), "probe.scd:1 probe.scd:2 probe.scd:3 probe.scd:4 probe.scd:4 probe.scd:4",
+    "each spelling is found at its line; h.awaitSync, a string and a symbol are not")
 end)
 
 -- #1353: the runner's filtered log keeps a sync's retry line, as it keeps
@@ -4598,11 +4799,62 @@ end)
 -- permission root ignores) says so through h.notMeasured, never on an ok
 -- line nor a bare line: no check.(true, ...) and no posted line that says
 -- it skipped or did not measure
+-- (#1861: a message joined from strings, in parentheses or not, any form
+-- of "skip" or "not measure", and every post selector, functional too)
 local function unmeasured_passes(text)
   local found, code = {}, code_without_comments(text)
-  for _, pattern in ipairs({ "check%.?%(%s*true%s*,%s*(\"[^\"]*)", "(\"[^\"]*)\"%s*%.postln" }) do
-    for message in code:gmatch(pattern) do
-      if message:find("skipped", 1, true) or message:find("not measured", 1, true) then found[#found + 1] = message:sub(1, 90) end
+  local blanked = sc_strings_blanked(code)
+  -- the strings of an expression, joined: whether they say the check did not measure
+  local function note(expression)
+    local words = {}
+    for literal in expression:gmatch('"([^"]*)"') do words[#words + 1] = literal end
+    words = table.concat(words):lower()
+    if words:find("%f[%a]skip") or words:find("not measure", 1, true) then found[#found + 1] = words:sub(1, 90) end
+  end
+  -- the receiver of the call whose dot is at `dot`: a string or a
+  -- parenthesis, with the calls chained onto it ("x %".format(y))
+  local function receiver_before(dot)
+    local index = dot - 1
+    while true do
+      while index >= 1 and blanked:sub(index, index):match("%s") do index = index - 1 end
+      local char, start = blanked:sub(index, index), index
+      if char == '"' then
+        start = index - 1
+        while start >= 1 and not (blanked:sub(start, start) == '"' and blanked:sub(start - 1, start - 1) ~= "\\") do start = start - 1 end
+      elseif char == ")" then
+        local depth = 0
+        while start >= 1 do
+          local c = blanked:sub(start, start)
+          if c == ")" then depth = depth + 1 elseif c == "(" then depth = depth - 1 end
+          if depth == 0 then break end
+          start = start - 1
+        end
+      else
+        return code:sub(index + 1, dot - 1)
+      end
+      -- a call chained onto an earlier receiver goes on to it
+      local word_end = start - 1
+      while word_end >= 1 and blanked:sub(word_end, word_end):match("%s") do word_end = word_end - 1 end
+      local word_start = word_end
+      while word_start >= 1 and blanked:sub(word_start, word_start):match("[%w_]") do word_start = word_start - 1 end
+      local before_word = word_start
+      while before_word >= 1 and blanked:sub(before_word, before_word):match("%s") do before_word = before_word - 1 end
+      if char == ")" and word_start < word_end and blanked:sub(before_word, before_word) == "." then
+        index = before_word - 1
+      else
+        return code:sub(start, dot - 1)
+      end
+    end
+  end
+  for _, form in ipairs({ "%f[%w_]check%s*%.?%s*(%b())", "%f[%w_]check%s*%.%s*value%s*(%b())" }) do
+    for arguments in code:gmatch(form) do
+      if arguments:match("^%(%s*true%s*,") then note(arguments) end
+    end
+  end
+  for _, name in ipairs({ "postln", "post", "postf", "postcs" }) do
+    for _, call in ipairs(sc_selector_calls(code, name)) do
+      if blanked:sub(call.offset, call.offset) == "." then note(receiver_before(call.offset))
+      else note(code:match("^%s*(%b())", call.after) or "") end
     end
   end
   return found
@@ -4619,7 +4871,12 @@ test("a check that did not measure says so on an unmeasured line, never an ok on
   for _, case in ipairs({ { 'check.(true, "(skipped: still searchable here, as root)");', 1 },
       { 'h.check(true, "x: not measured, sclang ran late");', 1 }, { '"x: the flush check is skipped".postln;', 1 },
       { 'check.(true, "commands on a never-started voice do not throw (M6)");', 0 },
-      { 'h.notMeasured("x: the flush check: no /dev/full here");', 0 } }) do
+      { 'h.notMeasured("x: the flush check: no /dev/full here");', 0 },
+      -- #1861: in parentheses, another form of the word, a message joined from pieces, another post
+      { '("x: the check is skipped").postln;', 1 }, { 'h.check(true, "x: skipping, sclang ran late");', 1 },
+      { '("x: the check was " ++ "skipped").postln;', 1 }, { 'postln("x: skipped");', 1 },
+      { '"x: the check did not measure".post;', 1 }, { 'check.(true,\n    "x: " ++ "skips the stall");', 1 },
+      { '("unmeasured " ++ message).postln;', 0 }, { 'check.(ok, "x: the arpeggio skips no step");', 0 } }) do
     assert_equal(#unmeasured_passes(case[1]), case[2], "the scan on " .. case[1])
   end
   local runner = read_repo_text("test/engine_check.scd")

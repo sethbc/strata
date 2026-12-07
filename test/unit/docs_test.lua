@@ -72,6 +72,48 @@ test("sync_check lets lib/engine_gate.lua alone read engine.commands (#1391)", f
     "the whole check fails on another file's read")
 end)
 
+-- #1861: the sync check reads the global engine by its name, so the
+-- globals' table (_G.engine, _G["engine"], rawget(_G, "engine")) would
+-- reach engine.commands, or a command, past it. No script file names the
+-- engine through _G or _ENV: { "path:line ..." }
+local function global_table_engine_uses(sources)
+  local found = {}
+  for _, source in ipairs(sources) do
+    local sanitized, text, offsets = sync_check.sanitize_lua(source.text), source.text, {}
+    for _, table_name in ipairs({ "_G", "_ENV" }) do
+      local name = "%f[%w_]" .. table_name .. "%f[^%w_]%s*"
+      for offset in sanitized:gmatch("()" .. name .. "%.%s*engine%f[^%w_]") do offsets[#offsets + 1] = offset end
+      -- a string index: its text read from the source (sanitize_lua keeps every offset)
+      for offset, first, last in sanitized:gmatch("()" .. name .. "%[%s*()[\"']_*[\"']()%s*%]") do
+        local raw = text:sub(first, last - 1)
+        if (raw:match('^"(.*)"$') or raw:match("^'(.*)'$") or raw:match("^%[=*%[(.-)%]=*%]$")) == "engine" then
+          offsets[#offsets + 1] = offset
+        end
+      end
+      for offset, first, last in sanitized:gmatch("()%f[%w_]rawget%s*%(%s*" .. table_name .. "%s*,%s*()[\"']_*[\"']()") do
+        if text:sub(first + 1, last - 2) == "engine" then offsets[#offsets + 1] = offset end
+      end
+    end
+    table.sort(offsets)
+    for _, offset in ipairs(offsets) do
+      found[#found + 1] = source.path .. ":" .. (select(2, text:sub(1, offset - 1):gsub("\n", "")) + 1) .. " _G.engine"
+    end
+  end
+  return found
+end
+
+test("no script file reaches the engine through the globals' table, past the sync check (#1391, #1861)", function()
+  local planted = global_table_engine_uses({ { path = "lib/x.lua", text = table.concat({ "local c = _G.engine.commands",
+    'local d = _G["engine"].commands; _G . engine.voiceOn(1, 2, 3, 4, 5, 6, 7)', "local e = rawget(_G, 'engine')",
+    "local f = _ENV.engine; local g = _G[ [[engine]] ]",
+    '-- _G.engine.commands; local s = "_G.engine"; local t = _G.engines; local u = my_G.engine; engine.voiceOff(0)' }, "\n") } })
+  assert_equal(table.concat(planted, "; "), "lib/x.lua:1 _G.engine; lib/x.lua:2 _G.engine; lib/x.lua:2 _G.engine; "
+    .. "lib/x.lua:3 _G.engine; lib/x.lua:4 _G.engine; lib/x.lua:4 _G.engine",
+    "each way through _G or _ENV is found; a comment, a string, another name and a plain call are not")
+  local found = global_table_engine_uses(read_lua_sources())
+  assert_equal(table.concat(found, "; "), "", "the script's files reach the engine only by its name")
+end)
+
 test("sync_check accepts a table key or parameter named engine and #engine (#51)", function()
   local allowed = table.concat({
     'local t = { engine = 1 }',
@@ -1128,8 +1170,37 @@ end)
 
 -- The table of the polls' encodings, where AGENTS.md sends a reader for
 -- every poll: a row for each of the engine's addPoll calls, and the count
--- its opening sentence gives is theirs (#1416: commandCheck was left out)
+-- its opening sentence gives is theirs (#1416: commandCheck was left out).
+-- #1861: the stub reads a poll's name only from addPoll(\name or
+-- addPoll("name", so every addPoll call, in any spelling sclang takes, is
+-- one the stub reads, or a poll could go without its row: the calls the
+-- stub leaves out of source (comments stripped), { "spelling" }
+local function polls_unread(source)
+  local unread, code = {}, stubs.strip_sc_comments(source)
+  for offset in code:gmatch("()%f[%w_]addPoll%f[^%w_]") do
+    local before = code:sub(math.max(1, offset - 40), offset - 1)
+    local previous, is_call = before:match("(%S)%s*$"), nil
+    if previous == "\\" or previous == "'" then
+      is_call = before:find("[pP]erform%a*%s*%(%s*[\\']$") ~= nil  -- perform's selector; a symbol alone is no call
+    elseif previous == "." then
+      is_call = not before:find("%f[%w_]super%s*%.%s*$")  -- Strata's addPoll hands on to CroneEngine's
+    else
+      is_call = code:find("^addPoll%s*%(", offset) ~= nil  -- the functional form; addPoll { ... } defines it
+    end
+    -- the stub's two spellings (stubs.engine_polls_from_source)
+    local read = code:find("^addPoll%(%s*\\%w", offset) or code:find('^addPoll%(%s*"', offset)
+    if is_call and not read then unread[#unread + 1] = (before:match("([^\n]*)$") .. code:match("^[^\n]*", offset)):match("^%s*(.-)%s*$") end
+  end
+  return unread
+end
+
 test("the polls' encodings table in buffers.md has a row for every engine poll and counts them (#1416)", function()
+  local planted = polls_unread(table.concat({ 'this.addPoll(\\one, { 0 }, false); this.addPoll("two", { 0 });',
+    "this.addPoll('three', { 0 }); this.addPoll (\\four, { 0 }); this.addPoll(\n    \\five, { 0 }); addPoll(this, \\six, { 0 });",
+    "this.perform(\\addPoll, \\seven, { 0 }); // this.addPoll('ghost', { 0 })", "this.addPoll(name, { 0 }); x = \\addPoll;" }, "\n"))
+  assert_equal(#planted, 5, "the stub reads \\one, \"two\" and \\five; each other spelling is a poll it leaves out: "
+    .. table.concat(planted, " | "))
+  assert_equal(table.concat(polls_unread(engine_sources()), " | "), "", "every engine addPoll is one the stub reads")
   local polls = stubs.engine_polls_from_source(engine_sources())
   assert_true(#polls >= 8, "the engine's polls are read (" .. #polls .. " found)")
   local section = assert(read_repo_file("docs/notes/engine/buffers.md"):match("\n## The polls' encodings\n(.-)\n## "),
