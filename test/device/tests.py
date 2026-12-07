@@ -12561,13 +12561,27 @@ class Honesty(unittest.TestCase):
             # an offline step drops only the rows named too (`--drop-items`), never every row it writes
             with self.assertRaises(SystemExit):
                 run("step", "rejudge_soak", "--drop-override", "the dropout was the recorder")
-            self.assertEqual(run("step", "rejudge_soak", "--drop-override", "re-measured", "--drop-items", "3.2"), 0)
+            # a named row the step never writes is reported by name and the step exits non-zero (round 3)
+            self.assertNotEqual(run("step", "rejudge_soak", "--drop-override", "re-measured", "--drop-items", "3.2"),
+                                0)
             self.assertEqual(rig.read_json("verdicts.json", {})["6.1"], before["6.1"])
-            self.assertEqual(run("step", "rejudge_soak", "--drop-override", "the dropout was the recorder",
-                                 "--drop-items", "6.1"), 0)
+            self.assertEqual(rig.read_json("verdicts.json", {})["3.2"], after["3.2"])
+            self.assertIn("step rejudge_soak 3.2: named in --drop-items, but the step does not write it: "
+                          "nothing dropped", Path(rig.log_path).read_text())
+            # what the step writes is kept beside a mistyped name
+            self.assertNotEqual(run("step", "rejudge_soak", "--drop-override", "the dropout was the recorder",
+                                    "--drop-items", "6.1,9.9"), 0)
             after = rig.read_json("verdicts.json", {})
             self.assertNotIn("override", after["6.1"])
+            self.assertEqual(after["9.9"], before["9.9"])
             log = Path(rig.log_path).read_text()
+            self.assertIn("step rejudge_soak 9.9: named in --drop-items, but the step does not write it: "
+                          "nothing dropped", log)
+            self.assertNotIn("step rejudge_soak 6.1: named in --drop-items", log)
+            # a named row the step writes with no override left to drop is reported too
+            self.assertNotEqual(run("step", "rejudge_soak", "--drop-override", "again", "--drop-items", "6.1"), 0)
+            self.assertIn("step rejudge_soak 6.1: named in --drop-items, but it had no hand override: "
+                          "nothing dropped", Path(rig.log_path).read_text())
             self.assertIn("rejudge 3.2: the hand override (a wrong guess) dropped on purpose: the tone was the cable",
                           log)
             self.assertIn("rejudge 9.9: nothing judged it again from saved files: its hand override stays", log)

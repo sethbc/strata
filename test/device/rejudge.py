@@ -440,25 +440,40 @@ class KeepOverrides:
     replaced, any other is a rejudge. `items`: the rows guarded (all when
     None). `drop` (`--drop-override`'s reason) drops the overrides of the
     rows in `drop_items` (every row written when None: rejudge's named
-    items), each logged as it is written again."""
+    items), each logged as it is written again. `written` and `dropped`:
+    the rows the step wrote and those whose overrides it dropped, so a
+    named row it never dropped is reported (unreported_drops)."""
     def __init__(self, rig, caller="rejudge", items=None, drop=None, measured=None, drop_items=None):
         self.rig, self.caller, self.items, self.drop = rig, caller, items, drop
         self.measured, self.drop_items = measured, drop_items
+        self.written, self.dropped = set(), set()
 
     def __getattr__(self, name):
         return getattr(self.rig, name)
 
     def verdict(self, item, *args, **kwargs):
+        self.written.add(item)
         guarded = self.items is None or item in self.items
         reason = guarded and not (self.measured and rests_on_file(self.measured, args, kwargs)) and \
             (self.rig.read_json("verdicts.json", {}).get(item) or {}).get("override")
         if reason and self.drop and (self.drop_items is None or item in self.drop_items):
             self.rig.log("%s %s: the hand override (%s) dropped on purpose: %s" % (self.caller, item, reason,
                                                                                   self.drop))
+            self.dropped.add(item)
         elif reason:
             self.rig.log("%s %s: a hand override (%s): left as it is" % (self.caller, item, reason))
             return
         self.rig.verdict(item, *args, **kwargs)
+
+    def unreported_drops(self):
+        """Each row in `drop_items` whose override the step did not drop,
+        logged by name with why (never written, or no override to drop);
+        returns them (#1800: a mistyped item is never taken as dropped)."""
+        missed = [item for item in self.drop_items or [] if item not in self.dropped]
+        for item in missed:
+            why = "it had no hand override" if item in self.written else "the step does not write it"
+            self.rig.log("%s %s: named in --drop-items, but %s: nothing dropped" % (self.caller, item, why))
+        return missed
 
 
 def rejudge(rig, only=None, drop_override=None):

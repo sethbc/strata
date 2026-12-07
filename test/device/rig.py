@@ -20,7 +20,8 @@ given). Commands:
     step NAME                           one of sections.py's steps (sections.STEPS)
     step JUDGE_STEP --drop-override REASON --drop-items ITEM[,ITEM]
                                         an offline judge step (sections.OFFLINE) dropping the named
-                                        rows' hand overrides on purpose, each logged
+                                        rows' hand overrides on purpose, each logged; a named row
+                                        not dropped is logged by name and the exit is non-zero
     results                             RESULTS.md written again from verdicts.json
     rejudge [ITEM ...]                  verdicts judged again from the saved evidence (no device)
     rejudge ITEM ... --drop-override REASON
@@ -1329,11 +1330,12 @@ def main():
         import rejudge
         # a hand override stays (#1800), logged under the step's name
         named = [item.strip() for item in (args.drop_items or "").split(",") if item.strip()]
-        code = sections.STEPS[rest[0]](rejudge.KeepOverrides(rig, "step " + rest[0], drop=args.drop_override,
-                                                             drop_items=named),
-                                       *rest[1:])
+        keeper = rejudge.KeepOverrides(rig, "step " + rest[0], drop=args.drop_override, drop_items=named)
+        code = sections.STEPS[rest[0]](keeper, *rest[1:])
+        # a named row not dropped is reported by name, the step's own writes kept, and the exit is non-zero
+        missed = keeper.unreported_drops()
         rig.publish()
-        return code or 0
+        return code or (1 if missed else 0)
     # a run: the outside state kept (or put back), the start-up checks
     # again, and the outside state put back at the end, whatever happens
     install_signal_handlers()
