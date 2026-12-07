@@ -431,12 +431,41 @@ var checkDecodeShortfall = { arg stereoPath, longPath;
 // 16-bit, every frame in place, and posts the time it took. Its chunk wait
 // is set shorter than a chunk takes, so the interleave falls behind its
 // clock: a message sent while it runs must still be handled before it ends.
+// A confirmed write longer than a standard slot (a long save, scratch take
+// or analysis) removes its two temporary float files in a child (#1828, as
+// #1682 did for analyses): the call returns with the write's credit still
+// held, and only the child's end releases it, once both names are gone. A
+// standard slot's are removed in the call, and so are an unconfirmed
+// write's, which still waits for its fence (held as an orphan).
+var checkLongTempRemoval = {
+    var rate = server.sampleRate.asInteger, standard = engine.standardBufferSeconds * rate;
+    var paths = ["save left's.wav", "save right.wav"].collect({ arg name; scratchRoot +/+ name });
+    var make = { paths.do({ arg path; File.use(path, "w", { arg f; f.write("test") }) }) };
+    var before = engine.tempWritesInUse, children = engine.areaState[\files][\tempRemovals] ? 0, retained, shortGone;
+    make.value;
+    check.(engine.reserveTempWrite, "files: reserved a credit for the long removal check");
+    if (engine.respondsTo(\removeLongTemps)) { engine.removeLongTemps(paths, 0) } { engine.finishTempWrite(paths, 0, true) };
+    retained = engine.tempWritesInUse == (before + 1);
+    waitFor.({ engine.tempWritesInUse == before });
+    check.(retained and: { engine.tempWritesInUse == before } and: { paths.every({ arg path; File.exists(path).not }) }
+        and: { (engine.areaState[\files][\tempRemovals] ? 0) == (children + 1) }
+        and: { engine.tryPerform(\longTempWrite, true, standard + 1, rate) == true },
+        "files: a long write's temporary removal relinquishes the command thread and holds its credit until both are gone (#1828; held at return %)".format(retained));
+    make.value;
+    engine.reserveTempWrite;
+    engine.finishTempWrite(paths, 0, true);
+    shortGone = (engine.tempWritesInUse == before) and: { paths.every({ arg path; File.exists(path).not }) };
+    check.(shortGone and: { (engine.areaState[\files][\tempRemovals] ? 0) == (children + 1) }
+        and: { engine.tryPerform(\longTempWrite, true, standard, rate) == false }
+        and: { engine.tryPerform(\longTempWrite, false, standard + 1, rate) == false },
+        "files: a standard slot's or an unconfirmed write's temporaries are removed in the call (#1828)");
+};
 var checkLongSave = {
     var root = scratchRoot +/+ "long-save", rate = server.sampleRate.asInteger, frames = 60 * rate;
     var write = { arg path, text; File.use(path, "w", { arg file; file.write(text) }) };
     var ramp = { arg frame; ((frame % 1000) / 1000 - 0.5) * 0.8 };
     var other, sourcePath = root +/+ "ramp.wav", savePath = root +/+ "saved/ramp.wav", file, data, start, seconds;
-    var heard, ping, parts, partSeen, period = (0 .. 999).collect(ramp);
+    var heard, ping, parts, partSeen, period = (0 .. 999).collect(ramp), children, credits;
     File.mkdir(root);
     write.(root +/+ "performance.data", "performance high\nbuffer_seconds 60\n");
     write.(root +/+ "model", "Raspberry Pi 4 Model B Rev 1.4");
@@ -458,6 +487,8 @@ var checkLongSave = {
     other.writeChunkWait = 0.0001;
     reports = saveResults.value.size;
     start = Main.elapsedTime;
+    children = other.areaState[\files][\tempRemovals] ? 0;
+    credits = other.tempWritesInUse;
     h.commandTo(other, \saveBuffer, 0, savePath, 0, 1);
     while { parts.value.isEmpty and: { File.exists(savePath).not } and: { (Main.elapsedTime - start) < 30 } } { 0.001.wait };
     partSeen = parts.value.notEmpty;
@@ -471,6 +502,9 @@ var checkLongSave = {
     check.(partSeen and: { heard == true },
         "files: a message sent while a long save interleaves is handled before it ends (.part seen %, heard during it %)".format(
             partSeen, heard));
+    check.(waitFor.({ other.tempWritesInUse == credits }) and: { (other.areaState[\files][\tempRemovals] ? 0) == (children + 1) },
+        "files: a 60 s save removes its temporary float files in a child, and its credit returns (#1828; children %)".format(
+            (other.areaState[\files][\tempRemovals] ? 0) - children));
     file = SoundFile.openRead(savePath);
     // every frame equals the source's, read in chunks (never one 23 MB array)
     data = if (file.notNil) { h.sameFrames(file, sourcePath) } { [1, 0] };
@@ -975,6 +1009,7 @@ checkFullMemoryFolder.value;
 checkWriteFault.(\start);
 checkWriteFault.(\open);
 checkSaveOntoFolder.value;
+checkLongTempRemoval.value;
 checkLongSave.value;
 
 // saveBuffer with 0 and 1 writes what 3.2's saveBuffer wrote: the whole valid

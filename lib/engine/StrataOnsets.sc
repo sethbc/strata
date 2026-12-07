@@ -145,25 +145,15 @@
     }
 
     // Closing the last reference to two 300 s float files can keep sclang
-    // from dispatching OSC for an entire audio control interval (#1682).
-    // The original write credit owns this child and its files through exit,
-    // including after the engine retires. A failed unlink takes the usual
+    // from dispatching OSC for an entire audio control interval (#1682): a
+    // pass longer than a standard slot removes them in a child, as a long
+    // save does (the files area's removeLongTemps, #1828). The original
+    // write credit owns this child and its files through exit, including
+    // after the engine retires. A failed unlink takes the usual
     // residual-file path. An unconfirmed server write still needs its fence.
     finishOnsetTemps { arg paths, bytes, synced, frames, rate;
-        var pid, finished = false, finish;
-        if ((synced != true) or: { frames <= (this.standardBufferSeconds * rate) }) {
-            ^this.finishTempWrite(paths, bytes, synced)
-        };
-        finish = {
-            if (finished.not) {
-                finished = true;
-                this.finishTempWrite(paths, bytes, synced);
-            };
-        };
-        pid = try {
-            ("exec rm -f -- " ++ paths.collect({ arg path; path.shellQuote }).join(" ")).unixCmd(finish, false)
-        };
-        if (pid.isNumber.not or: { pid <= 0 }) { finish.value };
+        if (this.longTempWrite(synced, frames, rate)) { ^this.areaCall(\removeLongTemps, paths, bytes) };
+        ^this.finishTempWrite(paths, bytes, synced)
     }
 
     // Whether a pass may take its next step: nothing changed the slot since
