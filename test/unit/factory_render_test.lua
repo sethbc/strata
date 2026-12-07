@@ -450,13 +450,20 @@ test("the cuts samples render a second time to identical bytes", function()
 end)
 
 -- The shipped cuts samples (#1918): each factory/cuts/audio/<name>.wav is
--- the render of tools/factory/render/cuts/<name>.scd. CI has no sclang, so
--- each pair's `cksum` (CRC and bytes, POSIX) is recorded here and checked
--- everywhere; with sclang the set is rendered and compared with the
--- shipped files byte for byte. The WAVs are committed once, under the
--- set's version 1 (docs/notes/tools/factory-render.md): a changed script
--- needs a raised set version, a render (tools/factory/render.sh --all cuts
--- <dir>) copied into factory/cuts/audio/, and both lines recorded again
+-- the render of tools/factory/render/cuts/<name>.scd on SuperCollider
+-- 3.14.1 (CUTS_SC_VERSION). CI has no sclang, so each pair's `cksum` (CRC
+-- and bytes, POSIX) is recorded here and checked everywhere; with sclang
+-- 3.14.1 the set is rendered and compared with the shipped files byte for
+-- byte. 3.13.0 renders beat and phrase differently (3.14 changed EnvGen
+-- and OffsetOut, which air does not use), so on any other version that
+-- comparison is skipped.
+-- The WAVs are committed once, under the set's version 1
+-- (docs/notes/tools/factory-render.md): both lines are recorded only from
+-- one fresh render on 3.14.1, copied into factory/cuts/audio/ with a raised
+-- set version, never the script's line alone. render.sh is not recorded:
+-- it writes no sample bytes (sclang's Score.recordNRT does), and its checks
+-- are the stand-in tests' above
+local CUTS_SC_VERSION = "3.14.1"
 local SHIPPED_CUTS = h.repo_root .. "/factory/cuts/audio/"
 local CUTS_RECORD = {
   air = { script = "1770384102 2879", sample = "548472337 2304044" },
@@ -469,6 +476,14 @@ local function file_cksum(path)
   local pipe = io.popen("cksum < " .. shell_quote(path) .. " 2>/dev/null")
   local line = pipe:read("*a"); pipe:close()
   return line:match("^(%d+ %d+)")
+end
+
+-- The version `sclang -v` reports ("3.14.1"), or nil: it prints its
+-- version and exits, starting no interpreter and no server
+local function sclang_version()
+  local pipe = io.popen("sclang -v 2>/dev/null")
+  local text = pipe:read("*a"); pipe:close()
+  return text:match("sclang (%d+%.%d+%.%d+)")
 end
 
 -- The names (without extension) of a folder's files ending in `extension`, sorted
@@ -492,8 +507,9 @@ test("each shipped cuts sample is the recorded render of its script (#1918)", fu
   for name, record in pairs(CUTS_RECORD) do
     local script, sample = file_cksum(TOOL .. "render/cuts/" .. name .. ".scd"), file_cksum(SHIPPED_CUTS .. name .. ".wav")
     assert_equal(script, record.script, name .. ".scd changed since factory/cuts/audio/" .. name .. ".wav was rendered from it:"
-      .. " the WAV is committed once under the set's version, so a changed sample needs a raised version, a render"
-      .. " (tools/factory/render.sh --all cuts <dir>) and both cksums recorded here")
+      .. " the WAV is committed once under the set's version, so a changed sample needs a raised version, a fresh"
+      .. " render on sclang " .. CUTS_SC_VERSION .. " (tools/factory/render.sh --all cuts <dir>) and both cksums recorded"
+      .. " here from it")
     assert_equal(sample, record.sample, "factory/cuts/audio/" .. name .. ".wav is no longer the recorded render of "
       .. name .. ".scd")
   end
@@ -501,8 +517,14 @@ end)
 
 test("the cuts set renders to the shipped samples byte for byte (#1918)", function()
   -- one SuperCollider version's bytes (the scripts are seeded): the shipped
-  -- files equal renders on 3.14.1, and another version may differ
+  -- files are 3.14.1's renders, and 3.13.0's beat and phrase differ
   if not have_sclang("the cuts set against the shipped samples") then return end
+  local version = sclang_version()
+  if version ~= CUTS_SC_VERSION then
+    h.real_print("     skipped (sclang " .. tostring(version) .. ", not " .. CUTS_SC_VERSION
+      .. "): the cuts set against the shipped samples")
+    return
+  end
   local dir = rendered_cuts()
   for name, record in pairs(CUTS_RECORD) do
     local rendered, shipped = file_text(dir .. name .. ".wav"), file_text(SHIPPED_CUTS .. name .. ".wav")
