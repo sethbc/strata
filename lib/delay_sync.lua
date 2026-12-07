@@ -7,9 +7,10 @@
 -- DELAY.max_seconds (the engine's line), else the engine value of
 -- delay_time (synced at a tempo that gives no length, delay_time with its
 -- offsets now), so a synced delay ignores delay_time and its modulation;
--- M.playing() and M.label() for FX, the arc and the 256's fader; and the
--- LFO clock's step hook that resends the time when the tempo moves it
--- (through the round robin and the send budget). M.hold() holds a send
+-- M.playing() and M.label() for FX, the arc and the FX grid page's time
+-- fader (on any grid); and the LFO clock's step hook that resends the
+-- time when the tempo moves it (through the round robin and the send
+-- budget). M.hold() holds a send
 -- made while a scene applies, which the scene-applied hook sends once as
 -- apply_entries ends; M.sent(time) notes a send's time, and
 -- M.time_unheard() says a delay_time send would change nothing the engine
@@ -183,7 +184,8 @@ return function(S)
   end)
 
   -- sync and the division change what FX's time row, arc ring 3 and the
-  -- 256's delay fader show (a scene that sets them, S.lib.scenes.setting(),
+  -- FX grid page's time fader show (any grid showing that page,
+  -- any_fx_faders(); a scene that sets them, S.lib.scenes.setting(),
   -- redraws the grid once itself, #867)
   local function shown_changed()
     if S.lib.grid_core.any_fx_faders() and not S.lib.scenes.setting() then grid_redraw() end
