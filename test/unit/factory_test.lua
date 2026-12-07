@@ -1525,6 +1525,27 @@ test("a pending set left by a refused marker write never loads over the player's
   assert_true(not util.file_exists(live_scenes(context) .. ".bak"), "no backup made")
 end)
 
+-- #1916, the re-review: a scenes file that reads as "unreadable" or "older"
+-- is a player's scenes, set aside: a pending first run on the card never
+-- loads over it, and the kept copy keeps its bytes
+for _, case in ipairs({ { outcome = "unreadable", text = "garbage" },
+  { outcome = "older", text = h.tabutil_text({ scenes = {} }) } }) do
+  test("a pending first run never loads over a scenes file that reads as " .. case.outcome, function()
+    local first = load_strata()
+    cleanup()
+    util.make_dir(first.data_dir .. "strata/")
+    write_text(first.data_dir .. "strata/scenes.data", case.text)
+    write_text(first.data_dir .. "strata/factory.data", h.tabutil_text({ version = 1, pending = "dusk", loaded = {} }))
+    local context, S = session({ first_run = true, unstarted = true, data_subdir = folder_of(first) })
+    assert_equal(S.scene_file.start_outcome, case.outcome, "the start read the file as " .. case.outcome)
+    assert_true(not factory().loading(), case.outcome .. ": no load")
+    assert_equal(factory().first_run(), "none", case.outcome .. ": no first run")
+    assert_equal(marker(context).pending, nil, case.outcome .. ": pending cleared")
+    assert_true(S.scene_file.backup ~= nil, case.outcome .. ": the file is kept aside")
+    assert_equal(file_text(S.scene_file.backup), case.text, case.outcome .. ": its kept copy intact")
+  end)
+end
+
 -- a pin: the voices start as before 4.0
 test("a start with no first run reports none and starts voices 1 and 2", function()
   local context = session({ unstarted = true })
