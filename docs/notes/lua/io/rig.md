@@ -55,4 +55,4 @@ The design's text counts fifteen keys; its table, and this module, hold these fo
 ## Start and cleanup
 
 - The start step `io_rig` (85, after the grids and before 3.6's MIDI ports at 88 and `midi` at 90) resets every value to its default and reads `io.data`; a good file sets each key it holds (a key it leaves out keeps its default, a key no spec has is dropped). No listener is told: the modules that read a setting do it in their own start steps, which come later.
-- The cleanup step `io_rig_save` (38, with the other data files' saves, before `buffer_paths_save` 40) writes `io.data` once more, only when the start step ran and the file is not `blocked` (`"unchanged"` costs no write when nothing changed).
+- The cleanup step `io_rig_save` (38, with the other data files' saves, before `buffer_paths_save` 40) writes `io.data` once more, only when the start step ran and the file is not `blocked` (`"unchanged"` costs no write when nothing changed). So an init stopped by a step before 85 leaves a saved `io.data` as it was (#72's protection; test: "cleanup after an init stopped before the rig's start step leaves io.data as it was (#1949)").
