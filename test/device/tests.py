@@ -7046,6 +7046,32 @@ assert(ok, err)
         early = dict(late, timeline=self.timeline((0.2, True, "recording", 0.0), (2.0, False, "loaded", 1.0)))
         self.assertEqual(judge.late_take(early)[0], "NOT DONE")
 
+    def test_1382_proves_the_hold_only_by_a_control_that_ended_loaded_with_audio(self):
+        # #1382's control (sclang not held) must have started in time and ended loaded; an empty, missing,
+        # unreadable or stuck control is no proof (#1802)
+        late = {"blocked_s": 9.0, "duration_s": 1.0, "timeline": self.timeline(
+            (0.2, True, "recording", 0.0), (6.5, False, "empty", 0.0), (9.4, True, "recording", 0.0),
+            (11.0, False, "loaded", 1.0))}
+        good = {"timeline": self.timeline((0.2, True, "recording", 0.0), (2.0, False, "loaded", 1.0))}
+        self.assertEqual(judge.late_take(dict(late, control=good))[0], judge.PASSED)
+        for control, reason in ((None, "no control"), ({}, "no timeline"), ({"timeline": []}, "no timeline"),
+                                ({"error": "lua_value failed"}, "no timeline"), ("control", "no control"),
+                                ({"timeline": [{"t": 0.2, "recording": True}]}, "unreadable"),
+                                ({"timeline": [None]}, "unreadable")):
+            with self.subTest(control=control):
+                verdict, what = judge.late_take(dict(late, control=control))
+                self.assertEqual(verdict, judge.NOT_YET, what)
+                self.assertIn(reason, what)
+        stuck = {"timeline": self.timeline(*[(t, True, "recording", 0.0) for t in range(10)])}
+        lost = {"timeline": self.timeline((0.2, True, "recording", 0.0), (2.0, False, "empty", 0.0))}
+        silent = {"timeline": self.timeline((0.2, True, "recording", 0.0), (2.0, False, "loaded", 0.0))}
+        for control, reason in ((stuck, "never ended"), (lost, "did not end loaded with audio"),
+                                (silent, "did not end loaded with audio")):
+            with self.subTest(control=control):
+                verdict, what = judge.late_take(dict(late, control=control))
+                self.assertEqual(verdict, judge.FAILED, what)
+                self.assertIn(reason, what)
+
 
 class Section8(unittest.TestCase):
     def test_both_pi4_steps_are_registered_for_collection_and_offline_rejudgment(self):
