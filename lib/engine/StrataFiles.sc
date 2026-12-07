@@ -870,15 +870,13 @@
             if (decoded > 0) {
                 chunk = this.playedLoadChunk(chunk, channels, decoded);
                 peaks[bin] = peaks[bin].max(chunk.peak.min(1.0));
-                if (snapshot.notNil and: { this.writeLoadSnapshot(snapshot, chunk, decoded).not }) {
-                    Error("cannot write load snapshot").throw;
-                };
+                if (snapshot.notNil) { this.writeLoadSnapshot(snapshot, chunk, decoded) };
             };
             done = done + decoded;
             if ((decoded < wanted) and: { done < frames }) {
                 if ((frames - done) > loadShortfallFrames) { ^false };
-                if (snapshot.notNil and: { this.writeLoadSnapshot(snapshot, Signal.newClear((frames - done) * snapshot[\files].size), frames - done).not }) {
-                    Error("cannot finish load snapshot").throw;
+                if (snapshot.notNil) {
+                    this.writeLoadSnapshot(snapshot, Signal.newClear((frames - done) * snapshot[\files].size), frames - done);
                 };
                 ^true
             };
@@ -909,13 +907,18 @@
     // splitLoadSnapshot, which passes split), or split into the two mono
     // files (#1388) by copySeries, a C primitive that copies every second
     // sample into a new Signal (no index Array, no function per sample).
-    // false when a write fails
+    // It answers nothing about the write: SoundFile's writeData never says
+    // whether its frames landed (its primitive, _SFWrite, drops libsndfile's
+    // count and answers the SoundFile, in 3.13 and 3.14 alike), so a write
+    // the file system refuses (a full disk or tmpfs) is caught only by the
+    // readback of the closed files' frames (checkedLoadSnapshot,
+    // checkedLoadFiles: "load snapshot is missing or short", #1825)
     writeLoadSnapshot { arg snapshot, chunk, frames, split = false;
         var files = snapshot[\files], last = (frames * 2) - 1;
-        if (split.not and: { snapshot[\stage].notNil }) { ^snapshot[\stage].writeData(chunk) != false };
-        if (files.size < 2) { ^files[0].writeData(chunk) != false };
-        ^(files[0].writeData(chunk.copySeries(0, 2, last - 1)) != false)
-            and: { files[1].writeData(chunk.copySeries(1, 3, last)) != false }
+        if (split.not and: { snapshot[\stage].notNil }) { snapshot[\stage].writeData(chunk); ^this };
+        if (files.size < 2) { files[0].writeData(chunk); ^this };
+        files[0].writeData(chunk.copySeries(0, 2, last - 1));
+        files[1].writeData(chunk.copySeries(1, 3, last));
     }
 
     // The first frame after a load's bin (integers, so every frame is in
