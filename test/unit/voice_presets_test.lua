@@ -126,6 +126,34 @@ test("an unusable voices.data is set aside, never written over", function()
   assert_equal(blocked.preset(2), nil, "nothing saved")
 end)
 
+-- #1962: a voices.data of a version outside the floor and this build's
+-- (one written by a later release, or none this build ever wrote) is set
+-- aside whole, so a later release's library is never read as this build's
+-- and rewritten in its layout at the next save
+test("a voices.data of a later version or of version 0 is set aside whole (#1962)", function()
+  local subdir, dir = fresh_subdir("version-now")
+  local _, S0, first = loaded({ data_subdir = subdir })
+  assert_true(first.save(2, 1, "kept"), "a preset in this build's file")
+  local value = S0.lib.data_files.read(dir .. "voices.data")
+  local version = value.version
+  assert_true(type(version) == "number" and version >= 1, "this build writes its version: " .. tostring(version))
+  for _, case in ipairs({ { name = "later", version = version + 1 }, { name = "zero", version = 0 } }) do
+    local case_subdir, case_dir = fresh_subdir("version-" .. case.name)
+    value.version = case.version
+    assert_true(S0.lib.data_files.write(case_dir .. "voices.data", value), case.name .. ": written")
+    local as_written = file_text(case_dir .. "voices.data")
+    local context, _, presets = loaded({ data_subdir = case_subdir })
+    assert_equal(file_text(case_dir .. "voices.data.bak"), as_written, case.name .. ": set aside whole")
+    assert_true(not util.file_exists(case_dir .. "voices.data"), case.name .. ": nothing left in its place")
+    local said = lines_naming(context, "voices.data")
+    assert_equal(#said, 1, case.name .. ": one console line")
+    assert_true(said[1]:find("version " .. case.version, 1, true) ~= nil, case.name .. ": naming the version: " .. said[1])
+    for slot = 1, presets.VOICE_PRESETS.slots do
+      assert_equal(presets.preset(slot), nil, case.name .. ": slot " .. slot .. " is empty")
+    end
+  end
+end)
+
 
 -- Save voice from_voice's sound into slot, then rewrite the stored preset
 -- through edit(stored) and start again on the same data: the new load's
@@ -392,6 +420,44 @@ test("a write that drops a damaged preset keeps the file as read", function()
   assert_equal(table.concat(slots, " "), "1 3", "voices.data holds the two good presets")
   assert_true(presets.save(5, 4, "fourth"), "a later save")
   assert_true(not util.file_exists(dir .. "voices.data.bak.2"), "keeps no second backup")
+end)
+
+-- #1962: a stored preset whose type is no key (^[%w_]+$), or whose values
+-- are not finite numbers by string key, could never load (apply_voice
+-- refuses a non-number): each is left out as damaged, the others kept, and
+-- the next save keeps the file as read
+test("a preset with a type that is no key or a value that is no finite number is left out (#1962)", function()
+  local CASES = {
+    { name = "type with a space", edit = function(stored) stored.type = "a b" end },
+    { name = "type a number", edit = function(stored) stored.type = 7 end },
+    { name = "value a string", edit = function(stored) stored.values.grain_size = "x" end },
+    { name = "value infinite", edit = function(stored) stored.values.grain_size = math.huge end },
+    { name = "value nan", edit = function(stored) stored.values.grain_size = 0 / 0 end },
+    { name = "value by number key", edit = function(stored) stored.values[1] = 0.5 end },
+  }
+  for _, case in ipairs(CASES) do
+    local subdir, dir = fresh_subdir("damaged-" .. case.name:gsub(" ", "-"))
+    local _, S0, first = loaded({ data_subdir = subdir })
+    assert_true(first.save(2, 1, "good"), case.name .. ": a good preset")
+    assert_true(first.save(3, 2, "bad"), case.name .. ": one to damage")
+    local value = S0.lib.data_files.read(dir .. "voices.data")
+    case.edit(value.presets[2])
+    assert_true(S0.lib.data_files.write(dir .. "voices.data", value), case.name .. ": damaged")
+    local as_read = file_text(dir .. "voices.data")
+    local context, S, presets = loaded({ data_subdir = subdir })
+    local said = lines_naming(context, "voices.data")
+    assert_equal(#said, 1, case.name .. ": one console line")
+    assert_true(said[1]:find("1 damaged preset left out", 1, true) ~= nil, case.name .. ": naming it: " .. said[1])
+    assert_equal(presets.preset(2), nil, case.name .. ": the damaged preset is left out")
+    local good = presets.preset(1)
+    assert_equal(good and good.name, "good", case.name .. ": the good preset is kept")
+    assert_true(presets.save(4, 3, "third"), case.name .. ": a save into another slot")
+    assert_equal(file_text(dir .. "voices.data.bak"), as_read, case.name .. ": the file as read is kept")
+    local slots = {}
+    for slot in pairs(S.lib.data_files.read(dir .. "voices.data").presets) do slots[#slots + 1] = slot end
+    table.sort(slots)
+    assert_equal(table.concat(slots, " "), "1 3", case.name .. ": voices.data holds the good presets")
+  end
 end)
 
 test("a write that would drop a damaged preset, with no backup name free, is refused", function()
