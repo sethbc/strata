@@ -16,8 +16,8 @@
 -- outcome is first_run(), which the start-up clock waits on); the
 -- cleanup step cancels the clock and closes the list; SETUP's factory sets row opens the list
 -- (a modal owner). Fields of this module's table: FACTORY, sets, load,
--- loading, first_run, parse_params, is_rig, sound_param, open_list,
--- close_list, is_open. See docs/notes/lua/factory.md.
+-- loading, first_run, parse_params, is_rig, sound_param, is_file_name,
+-- open_list, close_list, is_open. See docs/notes/lua/factory.md.
 
 return function(S)
   local M = {}
