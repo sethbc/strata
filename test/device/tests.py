@@ -14563,6 +14563,49 @@ class DeviceFiles(unittest.TestCase):
                 norns.keep_files(rig, [("data", "a")])
             self.assertEqual(live.read_text(), "unknown origin")
 
+    def test_a_killed_section4_run_s_files_come_back_after_a_script_load(self):
+        """#1795: a script load clears matron's Section 4 snapshot (its
+        globals), so the parameter restore is lost; the kept files still
+        come back, and the loss is logged. A snapshot matron still holds
+        that is not the run's keeps the files back."""
+        from pathlib import Path
+        from types import SimpleNamespace
+        import subprocess
+        lua = shutil.which("lua") or shutil.which("luajit")
+        if not lua:
+            self.skipTest("no lua on PATH")
+        token = "b" * 32
+        for matron, restored in (("", True), ('rig_owner4 = "%s"' % ("c" * 32), False)):
+            with self.subTest(matron=matron or "after a load"), tempfile.TemporaryDirectory() as home:
+                root = Path(home)
+                (root / norns.RIG_AUDIO).mkdir(parents=True)
+                (root / "data").mkdir()
+                live = root / "data/a"
+                live.write_text("original")
+                device = self.shell_device(home)
+
+                def run(code, wait=5.0, until=None, matron=matron):
+                    done = subprocess.run([lua, "-e", matron + "\n" + code], stdout=subprocess.PIPE,
+                                          stderr=subprocess.STDOUT, timeout=30)
+                    return done.stdout.decode()
+                device.lua = run
+                logged = []
+                rig = SimpleNamespace(device=device, out=home, log=logged.append)
+                kept = norns.keep_files(rig, [("data", "a")], defer_workload=True)
+                norns.file_workload_phase(kept, "started section4 %s 3" % token)
+                live.write_text("the step's change")
+                # the run is killed here; Strata is loaded again; the next step keeps files
+                if restored:
+                    again = norns.keep_files(rig, [("data", "a")])
+                    self.assertEqual(live.read_text(), "original")
+                    self.assertTrue(any("lost with a script load" in line for line in logged), logged)
+                    norns.put_back_files(rig, again)
+                    self.assertEqual(list((root / norns.RIG_AUDIO).iterdir()), [])
+                else:
+                    with self.assertRaisesRegex(norns.RigError, "Section 4 parameter restoration unconfirmed"):
+                        norns.keep_files(rig, [("data", "a")])
+                    self.assertEqual(live.read_text(), "the step's change")
+
     def test_a_divergent_legacy_backup_cannot_overwrite_a_user_file(self):
         from pathlib import Path
         from types import SimpleNamespace

@@ -119,7 +119,11 @@ def recover_files(rig, previous):
     if section4_phase:
         import section4
         phase, snapshot, count = section4_phase.groups()
-        section4.restore_parameters(rig, snapshot, int(count), started=phase == "started")
+        # a script load since the run cleared matron's snapshot and the params it would put back:
+        # the files still come back (#1795)
+        if section4.restore_parameters(rig, snapshot, int(count), started=phase == "started", allow_lost=True):
+            rig.log("a killed Section 4 run's parameter restore (snapshot %s) was lost with a script load; "
+                    "its kept files are put back" % snapshot)
     if phase == "prepared":
         if file_transaction(rig, "discard", token=token) != token:
             raise RigError("discard of an unstarted backup was not confirmed")
