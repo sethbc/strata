@@ -1875,6 +1875,36 @@ test("the runner removes its temporary folder on every way out and fails a run w
   end
 end)
 
+-- #1852: test/cairo_fixtures.lua (the LFO waves' dump, run on demand)
+-- removes the folder helpers.lua made as it loaded, when it ends and when
+-- the dump raises. The run's os.tmpname gives a folder inside this run's
+-- own, so a folder left behind is still this run's to remove
+test("test/cairo_fixtures.lua removes its temporary folder on every way out (#1852)", function()
+  local lowest = 0
+  while arg[lowest - 1] do lowest = lowest - 1 end
+  local folder = data_root .. "cairo_fixtures_run"
+  local redirect = "os.tmpname = function() return " .. string.format("%q", folder) .. " end; "
+  local planted = 'local real_require = require; require = function(name) local module = real_require(name);'
+    .. ' if name == "helpers" then module.show_page = function() error("planted dump failure") end end;'
+    .. ' return module end'
+  local cases = {
+    { prelude = "", status = 0, says = "sine|" },
+    { prelude = planted, status = 1, says = "planted dump failure" },
+  }
+  for _, case in ipairs(cases) do
+    local command = "cd " .. h.shell_quote(repo_root) .. " && " .. h.shell_quote(arg[lowest]) .. " -e "
+      .. h.shell_quote(redirect .. case.prelude) .. " test/cairo_fixtures.lua 2>&1; echo \"exit $?\""
+    local pipe = assert(io.popen(command))
+    local output = pipe:read("*a")
+    pipe:close()
+    assert_equal(tonumber(output:match("exit (%d+)%s*$")), case.status, "the dump's exit status: " .. output)
+    assert_true(output:find(case.says, 1, true), "the output says " .. case.says .. ": " .. output)
+    local left = io.open(folder, "r")
+    if left then left:close(); h.remove_tree(folder) end
+    assert_true(not left, "the dump left no folder behind (" .. case.says .. ")")
+  end
+end)
+
 -- The parallel run and its shards (3.8's package x5). Each test builds a
 -- small tree of unit files under data_root and runs test/run.lua on it
 -- (--dir) under an interpreter, from the repository root. A run started
