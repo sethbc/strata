@@ -133,7 +133,7 @@ end)
 local DRAWING_HELPERS_FILE = "lib/ui/text.lua"
 
 -- #1861: every use of a field of the table `name` in Lua code, as
--- name.field or name["field"] (or ['field']), where name is the table's
+-- name.field, name:field or name["field"] (or ['field']), where name is the table's
 -- own name (also as a field: S.lib.ui_text) or a local alias of it (local
 -- scr = screen; local t = S.lib.ui_text). Comments and other strings left
 -- out: { { offset, field } } in the text's order
@@ -146,7 +146,8 @@ local function lua_field_uses(text, name)
     end
   end
   for _, receiver in ipairs(receivers) do
-    for offset, field in sanitized:gmatch("()%f[%w_]" .. receiver .. "%s*%.%s*([%a_][%w_]*)") do
+    -- name.field and name:field (a colon call: norns' functions ignore the extra argument)
+    for offset, field in sanitized:gmatch("()%f[%w_]" .. receiver .. "%s*[%.:]%s*([%a_][%w_]*)") do
       uses[#uses + 1] = { offset = offset, field = field }
     end
     for offset, open, close in sanitized:gmatch("()%f[%w_]" .. receiver .. "%s*%[%s*()[\"']_*[\"']()%s*%]") do
@@ -184,11 +185,15 @@ test("no line or outline is stroked outside the drawing helpers (#1380)", functi
     -- #1861: a string index and a local alias are the same calls
     'screen["line"](1, 2); screen [ \'line_rel\' ] (1, 0); screen["fill"]()',
     "local scr = screen; scr.stroke(); local width = screen.width; width.line = 1",
+    -- a colon call strokes as well (norns' functions ignore the extra argument)
+    "screen:stroke(); local s2 = screen; s2 : line(1, 2); screen:line_rel(1, 0); screen:fill(); scr:line(3, 4)",
   }, "\n") }, { path = DRAWING_HELPERS_FILE, text = "screen.line(1, 2); screen.stroke()" } })
   assert_equal(table.concat(found, "; "), "lib/pages/x.lua:1 screen.line; lib/pages/x.lua:2 screen.stroke; "
     .. "lib/pages/x.lua:3 screen.line_rel; lib/pages/x.lua:6 screen.line; lib/pages/x.lua:6 screen.line_rel; "
-    .. "lib/pages/x.lua:7 screen.stroke",
-    "each use is found, a string index and an alias's too; fills, other calls, comments, strings and the helpers' own file are not")
+    .. "lib/pages/x.lua:7 screen.stroke; lib/pages/x.lua:8 screen.stroke; lib/pages/x.lua:8 screen.line; "
+    .. "lib/pages/x.lua:8 screen.line_rel; lib/pages/x.lua:8 screen.line",
+    "each use is found, a string index's, an alias's and a colon call's too; fills, other calls, comments, strings "
+    .. "and the helpers' own file are not")
   found = bare_stroke_uses(read_lua_sources())
   assert_equal(#found, 0, table.concat(found, "; "))
 end)
@@ -226,8 +231,9 @@ test("the polyline helper is the one stroke, and the LFO page its one caller (#1
   -- #1861: a call through a local alias of the helpers' table or a string index is a call
   local probe = polyline_calls({ { path = "lib/pages/x.lua", text = table.concat({ "local t = S.lib.ui_text; t.polyline({})",
     'S.lib.ui_text["polyline"]({}); S.lib.ui_text.polyline({})', "-- S.lib.ui_text.polyline({})",
-    "S.lib.ui_text.vline(1, 2, 3); local polyline = 1" }, "\n") } })
-  assert_equal(probe["lib/pages/x.lua"], 3, "an alias's call, a string index's and a plain call; a comment, another helper and a local are not")
+    "S.lib.ui_text.vline(1, 2, 3); local polyline = 1", "S.lib.ui_text:polyline({}); t : polyline({})" }, "\n") } })
+  assert_equal(probe["lib/pages/x.lua"], 5,
+    "an alias's call, a string index's, a plain call and a colon call; a comment, another helper and a local are not")
   local calls = polyline_calls(sources)
   assert_equal(strokes, 1, "one screen.stroke in " .. DRAWING_HELPERS_FILE .. ": polyline's")
   for path, count in pairs(calls) do
