@@ -11,12 +11,13 @@ Always validate scene data before using it, so a corrupted file cannot crash the
 ```lua
 -- every slot, empty or not: name, a string of at most SCENE_NAME_MAX (12) printable ASCII characters
 -- every SCENE_GLOBAL_PARAMS id is a number (master_density, tempo, mutation_*, filter_*, delay_*, reverb_*,
---   drift_amount, and per LFO its 13 fields, S.lib.lfos.SCENE_FIELDS, the state strata_lfo<n> last);
+--   drift_amount, and per LFO its 12 fields, S.lib.lfos.SCENE_FIELDS, the state strata_lfo<n> last);
 --   an option param's value is an integer from 1 to its option count; an entry with a range
 --   ({min, max}: an LFO's controls and state) holds a value inside it
 -- data.voices: NUM_VOICES tables, each with
---   no field but active (boolean), source (integer 1..#SOURCE_OPTIONS) and values, a table holding
---   exactly the voice's scene keys (S.lib.params_setup.voice_scene_keys(i): every key, nothing else),
+--   no field but active (boolean), source (integer 1..#SOURCE_OPTIONS), type (a string naming a voice
+--   type; one this build lacks is kept, its own keys unchecked) and values, a table holding
+--   exactly the scene's own type's keys (S.lib.params_setup.voice_scene_keys(i, type): every key, nothing else),
 --   each a number; a key with a range (grain_mode 1..2, grain_cloud 1..2, mod_source_<n> 0..NUM_VOICES,
 --   a record's discrete keys) an integer inside it, a key with limits (scene_ranges) a number inside them
 -- a registered discrete global: an integer (0..1 for a binary, min..max for a number, 1..count for an option)
