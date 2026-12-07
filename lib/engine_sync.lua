@@ -738,7 +738,8 @@ return function(S)
   end
 
   -- The voice-stop hooks (S.registry.voice_stop, 3.5), run after each
-  -- engine.voiceOff the script sends, with the voice. Each is protected,
+  -- engine.voiceOff that stops a voice, with the voice (a stopped voice's
+  -- repair, resend_voice, stops none and runs none). Each is protected,
   -- as the LFO step hooks are: one that raises is printed with its
   -- traceback once per distinct message per hook (contained_call) and the
   -- next still runs, so no hook breaks a stop (its redraws, a failed
