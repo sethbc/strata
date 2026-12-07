@@ -102,12 +102,14 @@ test("the playhead resets on voiceOn, a source switch and a jump", function()
   assert_near(S.lib.playheads.position(1), 0.5, 1e-6, "a jump restarts it at the target")
 end)
 
--- #1869: the engine gate's repair of a running voice (resend_voice) sends
--- the own region again, and the engine restarts the own grain synth's scan
--- at every regionLength (or starts a new synth at 0 if it had lost it), so
--- the playhead restarts with it. A live reader is no new reader: it keeps
--- the length it holds, so a repair in a load's gap marks none waiting
-test("a repair restarts the playhead with the engine's scan, and marks no live reader waiting (#1869)", function()
+-- #1869, revised by #1929: the engine gate's repair of a running voice
+-- (resend_voice) sends the own region again when no clean check confirmed
+-- it (here: the harness runs no checks), and the engine restarts the own
+-- grain synth's scan at every regionLength, so the playhead restarts with
+-- it; a repair whose region a check confirmed restarts neither
+-- (engine_gate_test.lua's #1929 tests). A live reader is no new reader: it
+-- keeps the length it holds, so a repair in a load's gap marks none waiting
+test("a repair that resends an unconfirmed region restarts the playhead with the engine's scan, and marks no live reader waiting (#1869, #1929)", function()
   local context, S = buffer_voice()
   params:set("v1_buf_pos", 0.25)
   params:set("v1_buf_scan", 1.6)
@@ -119,6 +121,7 @@ test("a repair restarts the playhead with the engine's scan, and marks no live r
   context.clock.run_for(2)
   assert_near(S.lib.playheads.position(1), 0.45, 1e-6, "the live reader scans on at its held length")
   context.clear_engine_calls()
+  assert_true(not S.lib.engine_gate.own_region_held(1), "no check confirmed the region")
   S.lib.engine_sync.resend_voice(1)
   local restarted = false
   for _, call in ipairs(context.calls_named("setGrainParam")) do

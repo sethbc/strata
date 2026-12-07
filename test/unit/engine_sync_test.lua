@@ -210,9 +210,12 @@ local function sliced_voice(context)
 end
 
 -- Release mode holds a lifted key's stop back while its one-shot slice
--- plays to its end. A repair keeps the held-back stop; it also restarts the
--- engine's own scan (its regionLength), so the slice's pass restarts with
--- it, and the voice stops at the end of the slice the engine plays
+-- plays to its end. A repair keeps the held-back stop. Here no check has
+-- confirmed the slice's region (the harness runs none), so the repair
+-- resends it and the engine restarts its own scan (its regionLength): the
+-- slice's pass restarts with it, and the voice stops at the end of the
+-- slice the engine plays (#1929: a confirmed region is left alone,
+-- engine_gate_test.lua)
 test("a repair keeps release mode's held-back stop, and the voice stops at its slice's end (#1869)", function()
   local context = load_strata(); finish_startup(context)
   local S = sliced_voice(context)
