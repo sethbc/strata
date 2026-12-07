@@ -283,6 +283,12 @@ class Fixture:
             raise
         return self
 
+    def _kept_record(self, origin):
+        """The side-file backup's record this fixture saved at its start
+        (file-backup.json beside its receipt), or {} when there is none."""
+        path = origin.parent / "file-backup.json"
+        return json.loads(path.read_bytes()) if path.exists() else {}
+
     def _backup_rig(self):
         from types import SimpleNamespace
         return SimpleNamespace(device=self.rig.device, out=str(evidence_path(self.owner).parent))
@@ -356,6 +362,11 @@ class Fixture:
             self.restoration["engine"] = wait_idle_reader(rig)
             self.restoration["instrument"] = True
             record = norns.file_transaction(rig, "inspect")
+            # the window the side files were kept in, when it has closed since (#1795 round 3): their
+            # backup is then discarded, here or by an earlier step's recovery, and the files are the
+            # player's again, never compared with the first run's
+            kept_in = (record if record is not None else self._kept_record(origin)).get("window")
+            closed = kept_in is not None and kept_in != norns.open_window(rig)
             if record is not None:
                 require(record.get("owner") == [socket.gethostname(), str(origin.parent)]
                         and [row[:2] for row in record["files"]] == [list(r) for r in ENTRIES],
@@ -371,8 +382,15 @@ class Fixture:
                     norns.put_back_files(rig, kept)
                 else:
                     norns.recover_files(rig, record)
-            require(side_hashes(rig) == self.original["files"], "original side files differ")
-            self.restoration["files"] = True
+            if closed:
+                require(norns.file_transaction(rig, "inspect") is None, "side-file backup still pending")
+                self.restoration["files"] = "discarded"
+                rig.log("sliced Link fixture %s: its side-file backup was kept inside the set-aside window %s, "
+                        "which has closed; the backup is discarded and the side files are left as the player's "
+                        "folder holds them (not compared with the first run's)" % (self.token, kept_in))
+            else:
+                require(side_hashes(rig) == self.original["files"], "original side files differ")
+                self.restoration["files"] = True
             if self.recover_recorders is not None:
                 self.recover_recorders(rig, origin.parent, self.token)
                 self.restoration["recorders"] = True

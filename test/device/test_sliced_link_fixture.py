@@ -532,18 +532,29 @@ with patch.object(f.norns,'home',return_value=str(home)), patch.object(f,'invoke
         for name in ('buf8.peaks','buf8.onsets'): (data/name).unlink()
         data.rmdir(); kept.rename(data)
         sys.exit(0)
-    try: f.recover(rig)
-    except f.norns.RigError as error: print('refused:', error)
+    if action=='another-step':  # a later step's recovery discards the backup before the fixture's own
+        f.norns.recover_files(rig, f.norns.file_transaction(rig,'inspect'))
+        sys.exit(0)
+    # the fixture's recovery ends cleanly (#1795 round 3): its owner file and Matron's receipt retired
+    restoration=f.recover(rig)
+    assert restoration and restoration['verified'] and restoration['files']=='discarded', restoration
+    assert f.read_owner(rig.device) is None, 'the owner file was left behind'
+    assert not Path(str(source)+'.restored').exists(), 'the restore receipt was left behind'
+    assert any('sliced Link fixture' in line and 'strata-kept-2026-12-06' in line for line in logged), logged
+    assert f.recover(rig) is None
     assert (data/'buf8.peaks').read_text()=='player peaks', 'the player peaks were changed'
     assert not (data/'buf8.onsets').exists(), 'a first-run file was put in the player folder'
-    assert any('discarded' in line and 'strata-kept-2026-12-06' in line for line in logged), logged
+    assert action=='after-another' or any('discarded' in line and 'strata-kept-2026-12-06' in line
+                                          for line in logged), logged
     assert f.norns.file_transaction(rig,'inspect') is None
 """
-        with tempfile.TemporaryDirectory() as home:
-            for phase, code in (("begin", 73), ("by-hand", 0), ("recover", 0)):
-                p = subprocess.run([sys.executable, "-B", "-c", body, home, phase], cwd=DRIVER.parent,
-                                   text=True, capture_output=True, timeout=20)
-                self.assertEqual(p.returncode, code, (phase, p.stdout, p.stderr))
+        for stages in ((("begin", 73), ("by-hand", 0), ("recover", 0)),
+                       (("begin", 73), ("by-hand", 0), ("another-step", 0), ("after-another", 0))):
+            with tempfile.TemporaryDirectory() as home:
+                for phase, code in stages:
+                    p = subprocess.run([sys.executable, "-B", "-c", body, home, phase], cwd=DRIVER.parent,
+                                       text=True, capture_output=True, timeout=20)
+                    self.assertEqual(p.returncode, code, (phase, p.stdout, p.stderr))
 
     def test_manifest_binds_source_and_owner_and_readback(self):
         from tempfile import TemporaryDirectory
