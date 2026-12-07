@@ -187,11 +187,15 @@ end)
 
 -- The engine reports its slot length in every cycle of the periodic
 -- bufferState poll: a report at the running length, before a cap or after
--- one, changes nothing and prints nothing (#1975)
-test("an engine slot length equal to the running one prints nothing, before and after a cap", function()
+-- one, changes nothing, prints nothing and requests no redraw (#1975)
+test("an engine slot length equal to the running one prints nothing and requests no redraw, before and after a cap", function()
   h.write_performance_active({tier = "high", buffer_seconds = 300, max_grains = 128, history_seconds = 60})
   local context = load_strata(); h.finish_startup(context)
   local S = local_value("S")
+  -- the slot-length report reaches no other redraw (lib/buffers.lua returns
+  -- after engine_slot_seconds), so every request counted is its own
+  local redraws, real_request = 0, request_redraw
+  request_redraw = function(...) redraws = redraws + 1; return real_request(...) end
   params:set("record_duration", 200)
   local function slot_lines()
     local count = 0
@@ -201,19 +205,25 @@ test("an engine slot length equal to the running one prints nothing, before and 
     return count
   end
   local duration = params:lookup_param("record_duration")
+  redraws = 0  -- the duration's set above requests its own
   for _ = 1, 2 do context.polls.fire("bufferState", context.polls.buffer_state_value(9, 0, 300)) end
-  assert_equal(slot_lines(), 0, "the running length, before a cap: nothing printed")
+  assert_equal(redraws, 0, "the running length, before a cap: no redraw requested")
+  assert_equal(slot_lines(), 0, "and nothing printed")
   assert_equal(S.performance.buffer_seconds, 300)
   assert_equal(duration.controlspec.maxval, 300, "the record duration's maximum is unchanged")
   assert_equal(params:get("record_duration"), 200, "and the duration")
   context.polls.fire("bufferState", context.polls.buffer_state_value(9, 0, 60))  -- the cap
   assert_equal(slot_lines(), 1, "the cap's one line")
+  assert_true(redraws > 0, "the cap requests a redraw, so the count sees this path")
   params:set("record_duration", 45)
+  redraws = 0
   for _ = 1, 2 do context.polls.fire("bufferState", context.polls.buffer_state_value(9, 0, 60)) end
-  assert_equal(slot_lines(), 1, "the running length, after the cap: nothing more printed")
+  assert_equal(redraws, 0, "the running length, after the cap: no redraw requested")
+  assert_equal(slot_lines(), 1, "and nothing more printed")
   assert_equal(S.performance.buffer_seconds, 60)
   assert_equal(duration.controlspec.maxval, 60, "the record duration's maximum is unchanged")
   assert_equal(params:get("record_duration"), 45, "and the duration")
+  request_redraw = real_request
 end)
 
 test("bufferState decodes with stride 1000", function()
