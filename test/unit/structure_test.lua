@@ -3240,7 +3240,8 @@ end)
 -- one the shell accepted (its marker) switches it off and asks the shell
 -- again, asynchronously; a give-up's temporaries stay known and held
 -- The stat commands of measureMemoryScratch's script that follow a
--- symlink (-L, --dereference), and whether it decides the owner and type
+-- symlink (-L, --dereference or a prefix of it, which getopt_long takes:
+-- --d is enough), and whether it decides the owner and type
 -- with an lstat (stat -c %u:%F): { "stat ..." }, decided
 local function memory_folder_stats(script)
   local followed = {}
@@ -3248,7 +3249,8 @@ local function memory_folder_stats(script)
   for options in script:gmatch("%f[%w_]stat%f[^%w_]([^;|)\n]*)") do
     for token in options:gmatch("%S+") do
       if token == "--" then break end
-      if token == "--dereference" or token:match("^%-[^-]*L") then
+      local long = token:match("^(%-%-[%w-]+)") or ""
+      if (#long >= 3 and ("--dereference"):sub(1, #long) == long) or token:match("^%-[^-]*L") then
         followed[#followed + 1] = "stat" .. options
         break
       end
@@ -3273,9 +3275,13 @@ test("the memory folder is decided by one lstat, re-accepted when lost, and keep
   -- #1863: every stat is read, not the first that matches: one that
   -- follows a link beside a plain one is refused
   local planted = memory_folder_stats('[ "$(stat -L -c %u:%F -- "$d")" = x ]; [ "$(stat -c %u:%F:%a -- "$d")" = y ]; '
-    .. 'stat -Lc %u "$d"; stat --dereference -c %F "$d"; [ "$(stat -f -c %T -- "$d")" = tmpfs ]; [ -L "$d" ]')
-  assert_equal(#planted, 3, "-L, -Lc and --dereference are refused; -f, -c alone and the shell's [ -L ] are not: "
-    .. table.concat(planted, " | "))
+    .. 'stat -Lc %u "$d"; stat --dereference -c %F "$d"; [ "$(stat -f -c %T -- "$d")" = tmpfs ]; [ -L "$d" ]; '
+    -- getopt_long takes any unambiguous prefix: --d to --dereferenc are
+    -- --dereference (stat has no other --d option); --format and --file-system are not
+    .. 'stat --deref -c %u "$d"; stat --d -c %F "$d"; stat --dereferenc -c %a "$d"; stat --format=%u "$d"; '
+    .. 'stat --file-system -c %T "$d"')
+  assert_equal(#planted, 6, "-L, -Lc, --dereference and each prefix of it are refused; -f, -c alone, --format, "
+    .. "--file-system and the shell's [ -L ] are not: " .. table.concat(planted, " | "))
   local finish = stubs.strip_sc_comments(bodies.finishMemoryMeasure or "")
   local typed, swept = finish:find("File%.type%("), finish:find("deleteStaleFiles")
   assert_true(typed ~= nil and swept ~= nil and typed < swept, "the first sweep lstats the folder before it globs it")
