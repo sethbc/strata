@@ -457,6 +457,29 @@ test("a reconcile settles each moved port once, after every move it tells", func
     "every departure and arrival told first, then each arrived port settles once, in the order told")
 end)
 
+-- #1948: a port a departure's hook releases and a device then moves onto in
+-- the same menu close is queued by both tellings; it settles once, in the
+-- place its release gave it
+test("a reconcile settles a port that a departure releases and an arrival reaches once", function()
+  local context = load_strata()
+  local ports = local_value("S").lib.io_ports
+  context.midi.plug(3, "synth a")
+  context.midi.plug(2, "synth b")
+  ports.claim(3, "probe")
+  local heard = {}
+  ports.on_change("releaser", function(port, name)
+    if port == 3 and name == nil then ports.release(3, "probe") end
+  end)
+  ports.on_settled("hook", function(port) heard[#heard + 1] = "settled " .. port .. " " .. tostring(ports.device(port)) end)
+  _menu.set_mode(true)
+  context.midi.reassign(3, 5)
+  context.midi.reassign(2, 3)
+  _menu.set_mode(false)
+  assert_equal(ports.owner(3), nil, "the departure's hook released port 3")
+  assert_equal(table.concat(heard, ", "), "settled 3 synth b, settled 5 synth a",
+    "port 3 settles once, where its release queued it, naming the device moved onto it")
+end)
+
 test("a release inside a departure's hooks settles once, after every change hook", function()
   local context = load_strata()
   local ports = local_value("S").lib.io_ports
