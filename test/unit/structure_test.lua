@@ -3202,6 +3202,24 @@ end)
 -- lstat (stat without -L); a claim that finds the folder gone or not the
 -- one the shell accepted (its marker) switches it off and asks the shell
 -- again, asynchronously; a give-up's temporaries stay known and held
+-- The stat commands of measureMemoryScratch's script that follow a
+-- symlink (-L, --dereference), and whether it decides the owner and type
+-- with an lstat (stat -c %u:%F): { "stat ..." }, decided
+local function memory_folder_stats(script)
+  local followed = {}
+  -- #1863: every stat command's options, up to "--" (not the first stat alone)
+  for options in script:gmatch("%f[%w_]stat%f[^%w_]([^;|)\n]*)") do
+    for token in options:gmatch("%S+") do
+      if token == "--" then break end
+      if token == "--dereference" or token:match("^%-[^-]*L") then
+        followed[#followed + 1] = "stat" .. options
+        break
+      end
+    end
+  end
+  return followed, script:find("stat %-c %%u:%%F") ~= nil
+end
+
 test("the memory folder is decided by one lstat, re-accepted when lost, and keeps a give-up's files (#1404)", function()
   local bodies = {}
   local names = { "measureMemoryScratch", "finishMemoryMeasure", "memoryScratchClaim", "memoryScratchLost",
@@ -3211,8 +3229,16 @@ test("the memory folder is decided by one lstat, re-accepted when lost, and keep
   end
   for _, name in ipairs(names) do assert_true(bodies[name] ~= nil, "the engine defines " .. name) end
   local measure = bodies.measureMemoryScratch or ""
-  assert_true(measure:find("stat %-c %%u:%%F") ~= nil and not measure:find("%[ %-O \\\"%$d"),
+  local followed, decided = memory_folder_stats(measure)
+  assert_true(decided and not measure:find("%[ %-O \\\"%$d"),
     "the shell decides the folder's owner and type with one lstat (stat -c %u:%F), not -d, -L and -O apart")
+  assert_equal(table.concat(followed, " | "), "", "no stat of the script follows a symlink (#1863)")
+  -- #1863: every stat is read, not the first that matches: one that
+  -- follows a link beside a plain one is refused
+  local planted = memory_folder_stats('[ "$(stat -L -c %u:%F -- "$d")" = x ]; [ "$(stat -c %u:%F:%a -- "$d")" = y ]; '
+    .. 'stat -Lc %u "$d"; stat --dereference -c %F "$d"; [ "$(stat -f -c %T -- "$d")" = tmpfs ]; [ -L "$d" ]')
+  assert_equal(#planted, 3, "-L, -Lc and --dereference are refused; -f, -c alone and the shell's [ -L ] are not: "
+    .. table.concat(planted, " | "))
   local finish = stubs.strip_sc_comments(bodies.finishMemoryMeasure or "")
   local typed, swept = finish:find("File%.type%("), finish:find("deleteStaleFiles")
   assert_true(typed ~= nil and swept ~= nil and typed < swept, "the first sweep lstats the folder before it globs it")
