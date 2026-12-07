@@ -162,6 +162,21 @@ return function(S)
     return false
   end
 
+  -- #1895: a scene fade or the morph moving a macro (both set it silently,
+  -- and write its targets' own values step by step). Per macro, its value
+  -- at the last look while neither ran; while one runs, a macro whose
+  -- value has left that one is being moved, until the fade ends or the
+  -- morph rests. A macro that only stands at a value never counts
+  local macro_still = {}
+  local function macro_moving(m)
+    local value = params:get("macro_" .. m)
+    if not (S.scene_transition_active or S.morph_clock) or macro_still[m] == nil then
+      macro_still[m] = value
+      return false
+    end
+    return value ~= macro_still[m]
+  end
+
   local function modulated(voice, prefix)
     for slot = 1, S.constants.NUM_MOD_SLOTS do
       if engine_param_value(prefix .. "mod_source_" .. slot) > 0
@@ -182,6 +197,9 @@ return function(S)
         -- as it plays, crossing 0 twice a cycle (#1895)
         if macro_moves_input(S.lib.lfos.destination(n).resolve(), voice) then return true end
       end
+    end
+    for m = 1, S.constants.NUM_MACROS do
+      if macro_moving(m) and macro_moves_input("macro_" .. m, voice) then return true end
     end
     return S.lib.scatter.affects(voice, STRETCH.scatter_destinations)
   end
