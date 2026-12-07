@@ -157,6 +157,9 @@ return function(S)
     return count
   end
 
+  -- How many ids the watch list holds (the tests' bound check, #1944)
+  function M.watched() return #state.watching end
+
   rig.on_change("osc_feedback", function() sync() end)
 
   -- A number argument, or nil after one console line
