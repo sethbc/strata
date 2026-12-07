@@ -414,7 +414,8 @@ return function(S)
   -- LFO step where no note of the voice plays to its end any more, while it
   -- still runs in release mode with no key down; anything else drops it.
   -- The voice's stop and start drop it too, so a voice restarted within a
-  -- step of its last key's stop is never stopped again
+  -- step of its last key's stop is never stopped again; the engine gate's
+  -- repair (reason "repair", #1869) keeps it
   S.lib.lfos.on_step(function()
     if next(stop_pending) == nil then return end
     for voice_idx in pairs(stop_pending) do
@@ -729,7 +730,8 @@ return function(S)
   S.register_start(S.constants.START_ORDER.midi, function()
     -- every start (the hook's reason "start") clears the flag; midi_note_on
     -- sets it after its own start. A running voice's source change runs the
-    -- hook too (reason "source") and leaves the flag.
+    -- hook too (reason "source") and leaves the flag, as the engine gate's
+    -- repair does (reason "repair", #1869: a panic still stops the voice).
     S.register_grain_restart(function(voice_idx, reason)
       if reason == "start" then S.midi_state.started[voice_idx] = nil end
     end)

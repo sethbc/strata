@@ -551,6 +551,16 @@ test("recall_bookmark jumps and remembers the last recalled", function()
   assert_equal(positions.last_recalled(1), nil, "a source switch forgets it")
 end)
 
+-- #1869: the engine gate's repair of a running voice is no start
+test("a repair of a running buffer voice keeps the last recalled bookmark (#1869)", function()
+  local _, S = buffer_voices()
+  S.lib.positions.recall_bookmark(1, 3)
+  S.lib.engine_sync.resend_voice(1)
+  assert_equal(S.lib.positions.last_recalled(1), 3, "kept")
+  toggle_voice(1); toggle_voice(1)
+  assert_equal(S.lib.positions.last_recalled(1), nil, "a real start forgets it")
+end)
+
 test("a voice sync sends scrubRate 0 and scanHold 0", function()
   local context, S = buffer_voices()
   context.clear_engine_calls()
@@ -610,6 +620,34 @@ test("a fling glides and decays with the friction; 100% never glides", function(
   for _, each in ipairs(grain_calls(context, "scrubRate")) do
     assert_true(each.value == 0 or math.abs(each.value) >= 0.001, "never a value below 0.001 but 0")
   end
+end)
+
+-- #1869: the engine gate's repair of a running voice (resend_voice) is no
+-- start: a held scan stays held by its holders and a glide goes on, both
+-- sent again (the engine may have missed them); a real start ends both
+test("a repair of a running buffer voice keeps its held scan and its glide, and sends both again (#1869)", function()
+  local context, S = buffer_voices()
+  local positions = S.lib.positions
+  params:set("scrub_friction", 50)
+  fling(context, S, 0.1, 0.3)
+  context.clock.run_for(0.08 + 0.001)
+  positions.hold_scan(1, true, "grid:1")
+  local rate = positions.scrub_rate(1)
+  assert_true(rate ~= 0 and positions.scan_held(1), "gliding and held")
+  context.clear_engine_calls()
+  S.lib.engine_sync.resend_voice(1)
+  assert_true(positions.scan_held(1) and positions.holds_scan(1, "grid:1"), "still held by the grid key")
+  assert_near(positions.scrub_rate(1), rate, 1e-12, "the glide goes on")
+  assert_equal(last_grain(context, "scanHold", 0), 1, "scanHold 1 sent again")
+  assert_near(last_grain(context, "scrubRate", 0), rate, 1e-12, "the glide's rate sent again")
+  context.clock.run_for(2 * math.log(2))
+  assert_near(positions.scrub_rate(1) / rate, 0.5, 0.05, "and decays as before")
+  positions.hold_scan(1, false, "grid:1")
+  assert_true(not positions.scan_held(1), "the holder's release lets go")
+  -- a real start ends both
+  positions.hold_scan(1, true, "grid:1")
+  toggle_voice(1); toggle_voice(1)
+  assert_true(not positions.scan_held(1) and positions.scrub_rate(1) == 0, "a start: free, no glide")
 end)
 
 -- #1302: every change of the glide's rate first brings the voice's one-shot
