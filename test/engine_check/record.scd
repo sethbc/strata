@@ -628,6 +628,97 @@ test.("record: a take whose zeroing sync gives up while the server is behind hol
             ended, lostBefore, lost[\count], engine.bufferFrames[1], values, lost[\line]));
     reset.(1);
 });
+// #1830: a progress read (readTakeProgress: a bounded /sync, then the frame
+// bus) that gives up behind the same busy queue is no answer: the take
+// keeps running and is asked again. Before, the give-up canceled a take
+// waiting for its level, and one that had armed with its arming reply
+// held in the queue (sent at once, stopped meanwhile, or ended with its
+// arming reply lost) was reported canceled with its audio in the slot
+test.("record: a progress read that gives up behind a busy server cancels no take (#1830)", {
+    var big = Buffer.alloc(server, 25000000, 1), source, held, rows, sample;
+    var levelPath = writeLevelFile.("stalled-progress.wav", 0.5, 0.3), dispatcher = OSCFunc.defaultDispatcher;
+    var stall = { 3.do({ server.sendMsg('/b_gen', big.bufnum, "sine1", 0, 1, 1, 1, 1, 1, 1) }) };
+    var states = { arg slot, start; reportsFor.(slot, start).collect(_[2]) };
+    // the give-ups so far (each case needs one, or it proves nothing)
+    var lostCount = { (engine.areaState[\lostReplies] ? (count: 0))[\count] }, lost;
+    h.awaitSync;
+    source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0], inputSynth, \addBefore);
+    h.awaitSync;
+    protect {
+        var mark = nowReports.value;
+        engine.syncGiveUpSeconds_(0.3);
+        // a take armed by level, waiting below it through the stall
+        record.(2, 0.2, 1.0, 0, 0, 0.25);
+        1.2.wait;
+        lost = lostCount.value;
+        stall.value;
+        3.5.wait;
+        h.awaitSync;
+        held = [state[\takes][2].notNil, engine.recordSynths[2].notNil, states.(2, mark)];
+        lost = lostCount.value - lost;
+        source.set(\level, 0.5);
+        waitDone.(2, 5);
+        rows = states.(2, mark);
+        check.((lost > 0) and: { held == [true, true, [0]] } and: { rows == [0, 1, 2] }
+            and: { engine.bufferFrames[2] == (0.2 * sampleRate).round.asInteger },
+            "record: a take waiting for its level through a progress read that gives up is kept and records at its level (#1830; give-ups %, held, synth held, states %, then states %, frames %)".format(
+                lost, held, rows, engine.bufferFrames[2]));
+        // a playable take into a slot of 0.5 s at 0.3, sent at once with
+        // the queue held (its arming reply behind it), and stopped
+        // 0.6 s in: it overdubs (0.3 x 0.5 + 0.5) and keeps its 1 s
+        [false, true].do({ arg stop;
+            h.command(\loadBuffer, 1, levelPath, 0);
+            h.awaitLoad(1);
+            mark = nowReports.value;
+            lost = lostCount.value;
+            stall.value;
+            record.(1, 1.0, 1.0, 0.5);
+            if (stop) { 0.6.wait; h.command(\stopRecord, 1) };
+            waitDone.(1, 20);
+            lost = lostCount.value - lost;
+            rows = states.(1, mark);
+            sample = h.bufferSample(engine.buffersL[1], (0.05 * sampleRate).round.asInteger);
+            check.((lost > 0) and: { rows == [1, 2] } and: { engine.bufferFrames[1] == sampleRate.round.asInteger } and: { (sample - 0.65).abs < 1e-3 },
+                "record: a playable take % while its arming reply waits behind a busy server is kept (#1830; give-ups %, states %, frames %, sample at 0.05 s %)".format(
+                    if (stop) { "stopped" } { "sent" }, lost, rows, engine.bufferFrames[1], sample));
+            reset.(1);
+        });
+        // a replace one-shot whose arming reply is lost and whose /n_end
+        // comes with the queue held: its own end proves it armed
+        {
+            var node, stalled = false, filter = { arg msg, time, addr, port;
+                var ours = (addr == server.addr) and: { msg[1] == node };
+                case
+                { ours and: { msg[0] == '/strataRecord' } } { nil }
+                { ours and: { msg[0] == '/n_end' } and: { stalled.not } } {
+                    stalled = true;
+                    stall.value;
+                    dispatcher.value(msg, time, addr, port);
+                }
+                { dispatcher.value(msg, time, addr, port) };
+            };
+            mark = nowReports.value;
+            lost = lostCount.value;
+            thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+            protect {
+                record.(3, 0.15);
+                node = state[\takes][3] !? { arg take; take[\synth].nodeID };
+                h.waitFor({ stalled }, 3);
+                waitDone.(3, 20);
+            } { thisProcess.replaceOSCRecvFunc(filter, dispatcher) };
+            lost = lostCount.value - lost;
+            rows = states.(3, mark);
+            sample = h.bufferSample(engine.buffersL[3], (0.05 * sampleRate).round.asInteger);
+            check.(stalled and: { lost > 0 } and: { rows == [1, 2] } and: { engine.bufferFrames[3] == (0.15 * sampleRate).round.asInteger }
+                and: { (sample - 0.5).abs < 1e-3 },
+                "record: a one-shot that ended with its arming reply lost and its frame count behind a busy server is kept (#1830; stalled %, give-ups %, states %, frames %, sample at 0.05 s %)".format(
+                    stalled, lost, rows, engine.bufferFrames[3], sample));
+        }.value;
+    } { engine.syncGiveUpSeconds_(nil); source.free };
+    h.awaitSync;
+    big.free;
+    h.awaitSync;
+});
 
 // ---- arming -------------------------------------------------------------
 test.("record: the threshold arms at the crossing and the take starts 10 ms before it", {
