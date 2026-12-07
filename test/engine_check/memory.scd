@@ -593,7 +593,10 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
     // function of (all allocated, free KB, small probes, 256 KB probes)
     // instead of the floor's own check;
     // cutBound: the cutting set's size this scenario makes (numVoices, one
-    // grain synth per voice, unless given)
+    // grain synth per voice, unless given); workload: a mixed floor's claim
+    // (mixedRoles, below), checked in the census by node ID; spectral: the
+    // spectral writers it engages on high (none unless given), counted in
+    // the census (#1839)
     // the notes area's cutting synths (3.5: an extra note's synth in its kill
     // fade), every voice's
     var noteCutting = {
@@ -611,12 +614,45 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
                 singleID.(target.fadingSynths[voice]), singleID.(target.cuttingSynths[voice])]
         })
     };
-    var probeHeadroom = { arg label, scenario = "worst case", count, report, cutBound, allBuffer = false, expectedRecorderIDs;
+    // What a mixed floor holds (#1839), frozen while its last switch is
+    // held, as bufferRoles: each voice's [live, fading, cutting] nodes. A
+    // scenario's workload claims, for each role, [voice synths, grain
+    // synths] a voice; the census at the flood must hold every one by ID
+    var kindOf = { arg node;
+        var name = node.defName.asSymbol;
+        case { h.voiceDefs.includes(name) } { 0 } { grainDefs.includes(name) } { 1 } { 2 }
+    };
+    var mixedRoles = {
+        target.numVoices.collect({ arg voice;
+            [[target.synths[target.voiceKey(voice)], target.synths[target.grainKey(voice)]].reject(_.isNil),
+                target.fadingSynths[voice].asArray, target.cuttingSynths[voice].asArray]
+        })
+    };
+    // [voice synths, grain synths, others] in each role of each voice
+    var roleCounts = { arg roles;
+        roles.collect({ arg each; each.collect({ arg nodes; 3.collect({ arg kind; nodes.count({ arg node; kindOf.(node) == kind }) }) }) })
+    };
+    // the spectral writers the engine holds (#1839): the voices' ring
+    // writers and the copy writers of strataRingWriteSpectral
+    var spectralWriters = {
+        (target.numVoices.collect({ arg voice; target.ringWriterFor(voice) })
+            ++ target.copyWriterKeys.collect({ arg key; target.synths[key] })).reject(_.isNil)
+            .select({ arg node; node.defName.asSymbol == \strataRingWriteSpectral })
+    };
+    // each floor's spectral writers: [scenario, label, expected, the
+    // engine's, the census's, the engine's in the census], checked once a
+    // tier
+    var spectralCensus = List.new;
+    // spaced, burst and the recording cases: a live voice and grain synth,
+    // the input grain synth releasing and the buffer one cutting
+    var spacedWorkload = [[1, 1], [0, 1], [0, 1]];
+    var probeHeadroom = { arg label, scenario = "worst case", count, report, cutBound, allBuffer = false, expectedRecorderIDs, workload, spectral = 0;
         var cutting = target.numVoices.collect({ arg voice; target.cuttingSynths[voice].asArray.collect(_.nodeID) }).flatten
             ++ noteCutting.value.collect(_.nodeID);
         var holds = cutting.collect({ server.nextNodeID }), resumedAt, wasHeld = voicesHeld;
         var probes, flood, infos = IdentitySet.new, watcher, present, values, freeKB, fits, smallProbes;
         var roles = if (allBuffer) { bufferRoles.value }, workloadOK = true;
+        var claimed = workload !? { mixedRoles.value }, writers = spectralWriters.value;
         count = count ? probeCount;
         scenario = scenario ? "worst case";
         cutBound = cutBound ? target.numVoices;
@@ -633,7 +669,8 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
                 Synth(\strataCheckMemProbe, [\out, probeBus.index + index], target.processGroup, \addToTail)
             });
         });
-        flood = floodStart.(if (allBuffer or: { expectedRecorderIDs.notNil }) { target.context.xg });
+        // every floor's flood takes the census (#1562, #1839)
+        flood = floodStart.(target.context.xg);
         // which cutting synths still exist, asked once the flood is in and
         // at least two fades after the groups ran again, so a cut synth the
         // holds missed (or one the engine freed early) is gone by then:
@@ -663,6 +700,25 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
                 .format(target.tier, scenario, expectedRecorderIDs, recorders.asArray.sort));
             workloadOK = workloadOK and: { recordingOK };
         };
+        if (workload.notNil) {
+            var counts = roleCounts.(claimed), wanted = workload.collect({ arg each; each ++ [0] });
+            var nodes = claimed.flatten(2);
+            var missing = nodes.reject({ arg node; flood[2][node.nodeID] == node.defName.asSymbol }).collect(_.nodeID);
+            var mixedOK = counts.every({ arg each; each == wanted })
+                and: { nodes.collect(_.nodeID).as(IdentitySet).size == nodes.size } and: { missing.isEmpty };
+            check.(mixedOK, "memory: the % % holds its claimed synths at the flood, by node ID (%: each voice's live, fading and cutting [voice synths, grain synths] %; %)"
+                .format(target.tier, scenario, label, workload, if (mixedOK) { "% nodes".format(nodes.size) } {
+                    "by voice %, missing from the census %".format(counts.collect({ arg each; each.collect(_.keep(2)) }), missing.sort)
+                }));
+            workloadOK = workloadOK and: { mixedOK };
+        };
+        {
+            var expected = if (target.tier == \high) { spectral } { 0 };
+            var onServer = flood[2].values.count(_ == \strataRingWriteSpectral);
+            var named = writers.count({ arg node; flood[2][node.nodeID] == \strataRingWriteSpectral });
+            spectralCensus.add([scenario, label, expected, writers.size, onServer, named]);
+            workloadOK = workloadOK and: { (onServer == expected) and: { named == expected } and: { writers.size == expected } };
+        }.value;
         values = h.readBus(probeBus).keep(count);
         fits = workloadOK and: { values.size == count } and: { values.every({ arg value; value > 0.5 }) };
         figures.add(freeKB.round(1));
@@ -711,17 +767,18 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         target.numVoices.do({ arg voice; command.(\voiceOff, voice) });
         startAll.value;
         engage.value(command);
-        probeHeadroom.("seven voices at grain size 0.5, switched 0.2 s apart and restarted");
+        probeHeadroom.("seven voices at grain size 0.5, switched 0.2 s apart and restarted", workload: spacedWorkload, spectral: target.numVoices);
         holdVoices.value;
         sourceSteps.do({ arg sourceOf; switchAll.(sourceOf) });
         engage.value(command);
-        probeHeadroom.("seven voices at grain size 0.5, each switched three times at once");
+        probeHeadroom.("seven voices at grain size 0.5, each switched three times at once", workload: spacedWorkload, spectral: target.numVoices);
         holdVoices.value;
         target.numVoices.do({ arg voice; command.(\setGrainSource, voice, target.numBuffers + 1); command.(\voiceOff, voice) });
         target.numVoices.do({ arg voice; command.(\setGrainSource, voice, 0); startVoice.(voice) });
         target.numVoices.do({ arg voice; command.(\setGrainSource, voice, voice + 1) });
         engage.value(command);
-        probeHeadroom.("seven voices at grain size 0.5, recalled A -> B -> A -> C at once (on/synth, off/input, on/synth, on/buffer)");
+        probeHeadroom.("seven voices at grain size 0.5, recalled A -> B -> A -> C at once (on/synth, off/input, on/synth, on/buffer)",
+            workload: [[0, 1], [1, 1], [0, 1]]);
         h.stopAllVoices(target);
         // synth -> buffer -> synth (#502): the second switch cuts the first
         // one's fading set, the old ring grain synth and the old voice
@@ -735,7 +792,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         switchAll.({ 0 });
         engage.value(command);
         probeHeadroom.("seven voices at grain size 0.5, switched synth -> buffer -> synth 0.2 s apart", "worst case", nil, nil,
-            2 * target.numVoices);
+            2 * target.numVoices, workload: [[1, 1], [0, 1], [1, 1]], spectral: target.numVoices);
         h.stopAllVoices(target);
         // all-buffer: 21 \strataGrainBuf, reading slots that hold audio
         target.numBuffers.do({ arg slot; command.(\loadBuffer, slot, h.stereoPath, 0) });
@@ -770,7 +827,8 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         target.numVoices.do({ arg voice; command.(\voiceOff, voice) });
         startAll.value;
         engage.value(command);
-        probeHeadroom.("seven voices at grain size 0.5, switched 0.2 s apart and restarted, one recording", "worst case with a recording", expectedRecorderIDs: [recordingID]);
+        probeHeadroom.("seven voices at grain size 0.5, switched 0.2 s apart and restarted, one recording", "worst case with a recording", expectedRecorderIDs: [recordingID],
+            workload: spacedWorkload, spectral: target.numVoices);
         stopRecording.value;
         h.stopAllVoices(target);
         command.(\clearBuffer, recordSlot); h.awaitSync;
@@ -808,7 +866,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         probeHeadroom.("seven voices at grain size 0.5, switched 0.2 s apart and restarted, eight slots recording", "eight-recording worst case", recordingProbes,
             { arg fits, freeKB, smallProbes;
                 recordingFits.add([target.tier, fits and: { recordingsStarted }, freeKB.round(10), recordingProbes, smallProbes]);
-            }, expectedRecorderIDs: recordingIDs);
+            }, expectedRecorderIDs: recordingIDs, workload: spacedWorkload, spectral: target.numVoices);
         target.numBuffers.do({ arg slot; command.(\clearBuffer, slot) });
         h.stopAllVoices(target);
         // 3.5's pool cases, the pool full (16 extra notes). The all-buffer
@@ -883,7 +941,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
                 check.(counts == [23, 14, 30, 30],
                     "memory: synth -> buffer -> synth with the pool full holds its synths at the probes: 23 strataGrainBuf (7 fading, 16 cutting notes), 14 strataGrainRing, 30 voice synths (14 the voices', 16 notes), 30 of the costliest def (% tier: %)".format(
                         target.tier, counts));
-            }, (2 * target.numVoices) + target.notePoolMax);
+            }, (2 * target.numVoices) + target.notePoolMax, spectral: target.numVoices);
         h.stopAllVoices(target);
         // The third pool case (3.8, ruling 14): the second case's steps up
         // to its last switch, then inside the hold each of the sixteen notes
@@ -920,7 +978,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
                 check.(counts == [7, 14, 46, 46],
                     "memory: the third pool case holds its synths at the probes: 7 strataGrainBuf (fading), 14 strataGrainRing, 46 voice synths (14 the voices', 32 notes), 46 of the costliest def (% tier: %)".format(
                         target.tier, counts));
-            }, (2 * target.numVoices) + target.notePoolMax);
+            }, (2 * target.numVoices) + target.notePoolMax, spectral: target.numVoices);
         h.stopAllVoices(target);
         // 3.8 (package 1d): voices that grain each other. Source
         // voiceSourceFirst + j reads voice j's output ring; each voice
@@ -961,7 +1019,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
             });
             engageRings.value;
             probeHeadroom.("V2 every voice switched between three other voices' rings 0.2 s apart", "all-ring worst case", nil,
-                report.("V2, every voice switched between three other voices' rings", 3 * target.numVoices, floorLabel));
+                report.("V2, every voice switched between three other voices' rings", 3 * target.numVoices, floorLabel), spectral: target.numVoices);
             h.stopAllVoices(target);
             target.numVoices.do({ arg voice; command.(\setGrainParam, voice, \freeze, 0.0) });
             h.awaitSync; 0.6.wait;
@@ -978,7 +1036,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
             engageRings.value;
             probeHeadroom.("V4 all-ring with sixteen ring notes live and cutting", "all-ring worst case with the pool full", 5,
                 report.("V4, V2 with sixteen ring notes live and cutting", (3 * target.numVoices) + (2 * target.notePoolMax), "1280 KB"),
-                target.numVoices + target.notePoolMax);
+                target.numVoices + target.notePoolMax, spectral: target.numVoices);
             h.stopAllVoices(target);
             target.numVoices.do({ arg voice; command.(\setGrainParam, voice, \freeze, 0.0) });
             target.numVoices.do({ arg voice; command.(\setGrainSource, voice, 0) });
@@ -989,6 +1047,12 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         h.awaitSync; 0.6.wait;
         probeBus.free;
     }) }.protect({ castVoices.(target, nil) });
+    // every floor's spectral writers at its flood, on the server (#1839):
+    // on high each scenario that ends on a synth or voice source engages one
+    // a voice; the standard tier has none
+    check.((spectralCensus.size == 13) and: { spectralCensus.every({ arg each; each[2 ..].every(_ == each[2]) }) },
+        "memory: the % tier's floors hold the spectral writers they engage, by node ID in the census at the flood (% floors; [expected, the engine's, on the server, the engine's on the server] by floor: %)".format(
+            target.tier, spectralCensus.size, spectralCensus.collect({ arg each; each[2 ..] })));
     figures
 };
 
@@ -1009,7 +1073,7 @@ var spectralFreezeAll = { arg command;
     });
 };
 var checkHighWorstCase = {
-    var root = h.tempDir +/+ "memory-high/", high, spectral;
+    var root = h.tempDir +/+ "memory-high/", high;
     var write = { arg path, text; File.use(path, "w", { arg file; file.write(text) }) };
     File.mkdir(root);
     write.(root +/+ "performance.data", "performance high\nbuffer_seconds 60\n");
@@ -1019,15 +1083,8 @@ var checkHighWorstCase = {
     engine = high;   // the floods go into its processGroup
     check.(high.tier == \high, "memory: the high engine runs tier high (got %, % s slots, % s history)".format(
         high.tier, high.bufferSeconds, high.historySeconds));
-    spectral = List.new;
-    checkMemoryWorstCase.(high, 14, "3.5 MB", { arg command;
-        spectralFreezeAll.(command);
-        spectral.add(high.numVoices.collect({ arg voice; high.ringWriterFor(voice) })
-            .count({ arg writer; writer.defName.asSymbol == \strataRingWriteSpectral }));
-    });
-    check.((spectral[0] == high.numVoices) and: { spectral[1] == high.numVoices } and: { spectral[3] == high.numVoices }
-        and: { spectral[9] == high.numVoices } and: { spectral[10] == high.numVoices },
-        "memory: the high run engages spectral freeze on every voice (spectral writers per scenario: %)".format(spectral));
+    // (each floor's spectral writers are counted in its census: #1839)
+    checkMemoryWorstCase.(high, 14, "3.5 MB", spectralFreezeAll);
     engine = h.replaceEngine(nil);
     check.(engine.tier == \standard, "memory: the default engine is back for the areas that follow");
 };
