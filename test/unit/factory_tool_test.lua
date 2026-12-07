@@ -130,6 +130,22 @@ test("a session opens the real script on the high tier and closes clean", functi
   assert_true(not exists(folder .. "strata/performance_active.data"), "the session's folder is gone")
 end)
 
+test("session.open refuses a second session, an unknown tier and an audio name holding a slash (#1908)", function()
+  local session = tool("session")
+  local ok, message = pcall(session.open, {tier = "low"})
+  assert_true(not ok and tostring(message):find('tier is "high" or "standard", not low', 1, true) ~= nil,
+    "an unknown tier: " .. tostring(message))
+  ok, message = pcall(session.open, {tier = "high", audio = {["sub/tone.wav"] = TONE}})
+  assert_true(not ok and tostring(message):find("audio is {[bare name] = path}, not sub/tone.wav", 1, true) ~= nil,
+    "an audio name holding a slash: " .. tostring(message))
+  with_session({tier = "standard"}, function(s)
+    local second_ok, second = pcall(session.open, {tier = "high"})
+    assert_true(not second_ok and tostring(second):find("another session is open", 1, true) ~= nil,
+      "a second session: " .. tostring(second))
+    assert_equal(s.S.performance.tier, "standard", "the open session is still the first")
+  end)
+end)
+
 test("close gives print back as it was before the session opened", function()
   local before = print
   local s = tool("session").open({tier = "standard"})
@@ -736,6 +752,53 @@ test("pack.set refuses a folder its cleanup could not remove, before writing any
   end
 end)
 
+test("pack.set refuses an out_dir that already holds the set's folder and leaves it as it was (#1908)", function()
+  local source = device_copy("set-there")
+  local out = fresh_folder("set-there-out")
+  run_ok("mkdir -p " .. shell_quote(out .. "probe"), "the set's folder")
+  write_text(out .. "probe/old.txt", "the old set's own file\n")
+  local before = out_state(out)
+  local ok, problems = tool("pack").set(source, "probe", "probe", 1, out)
+  assert_true(not ok and names(problems, out .. "probe/ is there already"), "refused:\n" .. listed(problems))
+  assert_equal(out_state(out), before, "the folder is byte for byte as it was")
+end)
+
+-- pack.set into a fresh folder while the write of the one file named
+-- file_name fails: io.open refuses it, or gives fake (a file whose write
+-- or close fails). ok, problems, the folder
+local function packed_with_failing_write(name, file_name, fake)
+  local source = device_copy(name)
+  local out = fresh_folder(name .. "-out")
+  local real_open = io.open
+  io.open = function(path, mode)
+    if type(path) == "string" and mode == "wb" and path:sub(-#file_name - 1) == "/" .. file_name then
+      if fake then return fake end
+      return nil, path .. ": refused on purpose"
+    end
+    return real_open(path, mode)
+  end
+  local ran, ok, problems = pcall(tool("pack").set, source, "probe", "probe", 1, out)
+  io.open = real_open
+  assert_true(ran, "pack.set returns: " .. tostring(ok))
+  return ok, problems, out
+end
+
+test("a pack whose write fails halfway leaves no set, and a failed write or close is an error (#1908)", function()
+  local cases = {
+    {name = "open-fails"},
+    {name = "write-fails", fake = {write = function() return nil, "no room, on purpose" end, close = function() return true end}},
+    {name = "close-fails", fake = {write = function(self) return self end, close = function() return nil end}},
+  }
+  for _, case in ipairs(cases) do
+    -- set.params is written before the side files: the set's folder holds it
+    local ok, problems, out = packed_with_failing_write(case.name, "set.macros.data", case.fake)
+    assert_true(not ok, case.name .. ": the pack fails")
+    assert_true(names(problems, "cannot write " .. out .. "probe/set.macros.data"), case.name .. ": the file named:\n"
+      .. listed(problems))
+    assert_true(not exists(out .. "probe"), case.name .. ": no half a set is left")
+  end
+end)
+
 test("two slots naming one file pack it once", function()
   local source = device_folder("two-slots", function(s)
     params:set("buf2_file", s:audio_path("tone.wav"))
@@ -899,6 +962,20 @@ test("a recipe that raises leaves nothing in --out", function()
   assert_equal(out_state(out), before, "--out is byte for byte as it was")
 end)
 
+test("a build removes its staging folder, whether it passed or failed (#1908)", function()
+  local factory = tool("factory")
+  local root = tool("session").helpers().data_root
+  local function staging() return root .. "factory-build-" .. tostring(factory.builds) .. "/" end
+  local ok, problems = factory.build(FIXTURE .. "recipe.lua", {out = fresh_folder("staging-passed"), audio = FIXTURE .. "audio/"})
+  assert_true(ok, "the build passes:\n" .. listed(problems))
+  assert_true(not exists(staging()), "no " .. staging() .. " after a build that passed")
+  local recipe = recipe_file("staging-raises", 'return {key = "raises", name = "raises", version = 1, audio = {},\n'
+    .. '  build = function(r) error("this recipe fails on purpose") end}\n')
+  ok, problems = factory.build(recipe, {out = fresh_folder("staging-failed")})
+  assert_true(not ok and names(problems, "fails on purpose"), "the build fails:\n" .. listed(problems))
+  assert_true(not exists(staging()), "no " .. staging() .. " after a build that failed")
+end)
+
 test("a set that fails its checks leaves --out as it was", function()
   local recipe = recipe_file("short", 'return {key = "short", name = "short", version = 1, audio = {},\n'
     .. '  build = function(r) for n = 1, 3 do r.scene(n, "s" .. n) end end}\n')
@@ -1038,6 +1115,37 @@ test("the command line exits 0 only when every check passed, a problem a line", 
   passed, text = run(broken)
   assert_true(not passed, "a refused line exits non-zero")
   assert_true(text:find("no_such_param", 1, true) ~= nil, "the problem is written:\n" .. text)
+end)
+
+test("the command line refuses build, pack and amend under LuaJIT and writes nothing (#1908)", function()
+  -- under lua a jit global stands in for LuaJIT's (under luajit it is there)
+  local factory = tool("factory")
+  local out = seeded_out("jit-out", "probe")
+  local before, builds = out_state(out), factory.builds
+  local had_jit, real_stderr, written = rawget(_G, "jit"), io.stderr, {}
+  if not had_jit then rawset(_G, "jit", {version = "LuaJIT (a test's stand-in)"}) end
+  io.stderr = {write = function(self, ...)
+    for index = 1, select("#", ...) do written[#written + 1] = tostring((select(index, ...))) end
+    return self
+  end}
+  local commands = {
+    {"build", FIXTURE .. "recipe.lua", "--out", out, "--audio", FIXTURE .. "audio/"},
+    {"pack", out .. "data/", "7", "probe", "--out", out, "--audio-root", out .. "audio/", "--rendered", FIXTURE .. "audio/"},
+    {"amend", out, "probe", out .. "script.lua"},
+  }
+  local statuses = {}
+  local ran, failure = pcall(function()
+    for index, words in ipairs(commands) do statuses[index] = factory.main(words) end
+  end)
+  io.stderr = real_stderr
+  if not had_jit then rawset(_G, "jit", nil) end
+  assert_true(ran, "main returns: " .. tostring(failure))
+  for index, words in ipairs(commands) do assert_equal(statuses[index], 2, words[1] .. " exits 2") end
+  local text = table.concat(written)
+  local _, count = text:gsub("sets are written with lua %(5%.3%), never LuaJIT\n", "")
+  assert_equal(count, #commands, "each says why:\n" .. text)
+  assert_equal(factory.builds, builds, "no build ran")
+  assert_equal(out_state(out), before, "--out is byte for byte as it was")
 end)
 
 test("the command line removes its temporary folder when the command raises outside a build (#1362)", function()

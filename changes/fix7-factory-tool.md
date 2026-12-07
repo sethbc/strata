@@ -1,2 +1,3 @@
 ### Fixed
 - The factory tool's tests now fail if a build stops clearing a hidden folder an earlier failed build left in `--out`, which would otherwise install the stale set (#1907).
+- The factory tool's tests now cover its LuaJIT refusal, its removal of a half-written set and of its staging folder, its refusal of a failed write and of an existing set folder, and a session's refusals (#1908).
