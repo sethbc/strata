@@ -38,7 +38,7 @@ return function()
     param_filters = {}, -- per voice param key: fn(voice_idx, value, previous, turned) -> value
     lfo_destinations = {},  -- per-voice LFO destinations {label, suffix}, each in its voice's group
     fx_params = {},     -- fx group records {name, count, add}, after the group's own params
-    grain_restart = {}, -- fn(voice_idx, reason), run by lib/engine_sync.lua after a voiceOn ("start") and a running voice's source switch ("source")
+    grain_restart = {}, -- fn(voice_idx, reason), run by lib/engine_sync.lua after a voiceOn ("start"), a running voice's source switch ("source") and a running voice's repair ("repair": it never stopped)
     alt_release = {},   -- fn(), run when ALT goes from held to not held
     menu_close = {},    -- fn(), run after the norns menu closes (lib/ui/menu_watch.lua)
     invariants = {},    -- {name, fn} records, checked by the test harness after every unit test
@@ -50,7 +50,7 @@ return function()
     step_outputs = {},      -- {name, play, stop, available}, each pattern hit's outputs
     mod_sources = {},       -- modulation sources {key, name, section, value, range, describe, visible, row}
     -- 3.5's (design §0.1)
-    voice_stop = {},        -- fn(voice_idx), run after every engine.voiceOff the script sends
+    voice_stop = {},        -- fn(voice_idx), run after every engine.voiceOff that stops a voice (a stopped voice's repair runs none)
     freeze_change = {},     -- fn(voice_idx, frozen), run by every v<i>_freeze action
     -- 3.6's (design §0.1), read at each use
     note_hooks = {},        -- {name, started, ended, moved, expressed, heard}, run by lib/notes.lua (heard: lib/midi_in.lua)
@@ -442,9 +442,12 @@ return function()
     table.insert(M.registry.source_change, fn)
   end
 
-  -- fn(voice_idx) runs after every engine.voiceOn and after every
-  -- engine.setGrainSource that changes a running voice's source
-  -- (lib/engine_sync.lua), when the voice's grain synth is new
+  -- fn(voice_idx, reason) runs (lib/engine_sync.lua) when the voice's grain
+  -- synth is new: after every engine.voiceOn, reason "start" (a start's) or
+  -- "repair" (the engine gate's repair of a running voice, resend_voice: the
+  -- voice never stopped, so a hook keeps what a start resets), and after
+  -- every engine.setGrainSource that changes a running voice's source,
+  -- reason "source". A start's hooks run bare, the others contained
   function M.register_grain_restart(fn)
     require_arg(type(fn) == "function", "register_grain_restart", "a hook is a function")
     table.insert(M.registry.grain_restart, fn)
@@ -722,9 +725,11 @@ return function()
 
   -- 3.5's hooks (design §0.1), read at each use, so they stay open
 
-  -- fn(voice_idx) runs after each engine.voiceOff the script sends
+  -- fn(voice_idx) runs after each engine.voiceOff that stops a voice
   -- (lib/engine_sync.lua: toggle_voice's stop, a start that failed once its
-  -- voiceOn went, cleanup's stop of every running voice)
+  -- voiceOn went, cleanup's stop of every running voice), contained. The
+  -- one voiceOff that runs none is a stopped voice's repair (resend_voice):
+  -- the voice stopped before, and the hooks ran then
   function M.register_voice_stop(fn)
     require_arg(type(fn) == "function", "register_voice_stop", "a hook is a function")
     table.insert(M.registry.voice_stop, fn)
@@ -759,8 +764,10 @@ return function()
     table.insert(M.registry.note_hooks, record)
   end
 
-  -- fn(scene_num) runs once per scene recall (lib/scenes.lua): at a fade's
-  -- first step, or at an instant recall that is not a fade's landing
+  -- fn(scene_num, midi_input_port) runs once per scene recall
+  -- (lib/scenes.lua), contained: at a fade's first step, or at an instant
+  -- recall that is not a fade's landing. midi_input_port is the MIDI port
+  -- whose program change asked for the recall (#1235), nil for any other
   function M.register_scene_recalled(fn)
     require_arg(type(fn) == "function", "register_scene_recalled", "a hook is a function")
     table.insert(M.registry.scene_recalled, fn)
