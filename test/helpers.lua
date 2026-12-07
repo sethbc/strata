@@ -1200,12 +1200,20 @@ local function walk(spec)
 end
 
 -- The text lib/tabutil.lua's tab.save writes for `value`: a data file as
--- norns writes it (tab.load reads only that layout)
+-- norns writes it (tab.load reads only that layout). Its scratch file is
+-- data_root's, one a call, removed on every way out: a save or read that
+-- raises has its error raised again after the file goes (#1853)
+local tabutil_files = 0
 local function tabutil_text(value)
-  local path = os.tmpname()
-  stubs.make_tab().save(value, path)
-  local file = assert(io.open(path, "r")); local text = file:read("*a"); file:close()
+  tabutil_files = tabutil_files + 1
+  local path = data_root .. "tabutil-" .. tabutil_files .. ".txt"
+  local ok, text = pcall(function()
+    stubs.make_tab().save(value, path)
+    local file = assert(io.open(path, "r")); local content = file:read("*a"); file:close()
+    return content
+  end)
   os.remove(path)
+  if not ok then error(text, 0) end
   return text
 end
 

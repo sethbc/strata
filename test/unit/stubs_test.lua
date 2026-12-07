@@ -1555,6 +1555,33 @@ test("stub tab.save and tab.load are lib/tabutil.lua's (#27)", function()
   assert_true(missing == nil and message ~= nil, "a missing file returns nil and the error")
 end)
 
+-- #1853: h.tabutil_text writes its scratch file below h.data_root (never
+-- os.tmpname's /tmp) and removes it on every way out, a raising save too
+test("h.tabutil_text writes its scratch file below h.data_root and removes it on every way out (#1853)", function()
+  local real_make_tab, paths = stubs.make_tab, {}
+  local function exists(path) local file = io.open(path, "r"); if file then file:close() end; return file ~= nil end
+  stubs.make_tab = function()
+    local made = real_make_tab()
+    return { load = made.load, save = function(value, path)
+      paths[#paths + 1] = path
+      made.save(value, path)
+      if value.raise then error("planted save failure") end
+    end }
+  end
+  local ok, text = pcall(h.tabutil_text, { version = 1 })
+  local raised, message = pcall(h.tabutil_text, { version = 1, raise = true })
+  stubs.make_tab = real_make_tab
+  assert_true(ok and text:find('["version"]=1', 1, true), "tabutil's text: " .. tostring(text))
+  assert_true(not raised and tostring(message):find("planted save failure", 1, true),
+    "the save's error is raised again: " .. tostring(message))
+  assert_equal(#paths, 2, "two saves")
+  assert_true(paths[1] ~= paths[2], "each call has its own file")
+  for index, path in ipairs(paths) do
+    assert_equal(path:sub(1, #data_root), data_root, "save " .. index .. "'s file is below h.data_root: " .. path)
+    assert_true(not exists(path), "save " .. index .. "'s file is removed: " .. path)
+  end
+end)
+
 test("stub fileselect, musicutil, polls and audio path", function()
   local context = load_strata()
   local picked
