@@ -57,7 +57,7 @@ from test_legacy_recurrences import LegacyRecurrences  # noqa: E402
 from test_live_interrupt import LiveInterrupt  # noqa: E402
 from test_loop_partial import LoopPartial  # noqa: E402
 from test_reverb_snapshot import ReverbSnapshot  # noqa: E402
-from test_rig_safety import DataWriters, SetAsideWindow, inside_window  # noqa: E402
+from test_rig_safety import Acknowledged, DataWriters, SetAsideWindow, inside_window  # noqa: E402
 from test_link_entry import LinkEntry  # noqa: E402
 from test_midi_alsa import Transport  # noqa: E402
 from test_sliced_clock_owner import SlicedClockOwner  # noqa: E402
@@ -4729,6 +4729,7 @@ for v = 1, 7 do params:set("v" .. v .. "_attack", v + 1) end
         for level, expected in (("-12.5", "-12.5"), ("-inf", "-math.huge")):
             with self.subTest(level=level):
                 rig = Mock()
+                rig.device.lua.return_value, rig.device.lua_value.return_value = "rig-softcut off\n", level
                 technique3.stop(rig, level)
                 command = rig.device.lua.call_args.args[0]
                 program = (
@@ -12796,7 +12797,7 @@ rig = {state = function() return {lib = {engine_gate = {settings = settings}}} e
 
         rig = Mock()
         rig.device.lua.side_effect = lua
-        rig.device.sc.side_effect = lambda code, wait, until: until if until.startswith("rig-count ") else ""
+        rig.device.sc.side_effect = lambda code, wait, until: until if until.startswith(("rig-count ", "rig-trace off")) else ""
         return rig
 
     def test_the_refill_is_read_back_and_both_cleanups_restore_all_settings_on_failure(self):

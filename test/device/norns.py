@@ -58,6 +58,21 @@ def require_window(rig, what):
     return window
 
 
+def confirmed(reply, line, what):
+    """`reply`, when it holds the whole line `line` that acknowledges a
+    removal or put-back of state outside Strata's session (#1796); a lost,
+    late or failed answer, which the REPLs return as text, raises."""
+    if not any(text.rstrip("\r").startswith(line) for text in (reply or "").split("\n")):
+        raise RigError("%s unconfirmed: no %r line came back (%r); see device-rig.md for removing it by hand"
+                       % (what, line, (reply or "")[-200:]))
+    return reply
+
+
+def sc_confirmed(device, text, line, what, wait=5.0):
+    """`text` sent to sclang, its acknowledgement `line` required (confirmed)."""
+    return confirmed(device.sc(text, wait=wait, until=line), line, what)
+
+
 def file_transaction(rig, action, **arguments):
     with open(os.path.join(HERE, "kept_file.py"), encoding="utf-8") as handle:
         program = handle.read()

@@ -683,7 +683,8 @@ def with_trace(rig, body):
             section1391.restore_gate_settings(rig, found)
         finally:
             try:
-                rig.device.sc(SC_TRACE_OFF, wait=5, until="rig-trace off")
+                norns.sc_confirmed(rig.device, SC_TRACE_OFF, "rig-trace off",
+                                   "the trace's removal (trace1391.SC_TRACE_OFF)")
             finally:
                 rig.device.ssh("rm -f -- %s/%s" % (norns.RIG_AUDIO, SAMPLER))
 
