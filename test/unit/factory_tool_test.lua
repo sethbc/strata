@@ -876,6 +876,16 @@ test("amend loads the set, applies the script, and writes a set that verifies", 
   assert_true(verified, "the amended set keeps the rules:\n" .. listed(verify_problems))
 end)
 
+test("amend refuses a script that gives a whole-number param a fraction and leaves the folder as it was (#1906)", function()
+  local dir = as_factory(built_copy("amend-fraction"))
+  local before = out_state(dir)
+  local ok, problems = tool("factory").amend(dir, "probe", amend_script("fraction",
+    'return function(r, session) r.set("scene_sequence_length", 4.5) end\n'))
+  assert_true(not ok and names(problems, 'r.set("scene_sequence_length", 4.5)'), "the amend fails, naming r.set:\n"
+    .. listed(problems))
+  assert_equal(out_state(dir), before, "the factory folder is byte for byte as it was")
+end)
+
 -- The built set as a factory folder of its own in a git repository of
 -- the test's own, committed and in the release tag v9.0.0
 local function tagged_factory(name)
@@ -1616,6 +1626,18 @@ test("rules: a set whose sequencer line is written 1.0 is toured, as the loader 
   assert_equal(#found, 2, "the two cuts:\n" .. listed(found))
 end)
 
+test("rules: a set.params line of a whole-number param holding a fraction, which the loader rounds, fails (#1906)", function()
+  local verify = tool("verify")
+  local dir = built_copy("fraction-line")
+  set_line(dir, "probe", "scene_sequence_length", "4.5")
+  local ok, problems = verify.rules(dir, "probe", verify.index(dir))
+  assert_true(not ok and names(problems, "the line scene_sequence_length = 4.5 is not a whole number"),
+    "the line named:\n" .. listed(problems))
+  set_line(dir, "probe", "scene_sequence_length", "4")
+  ok, problems = verify.rules(dir, "probe", verify.index(dir))
+  assert_true(not names(problems, "scene_sequence_length"), "a whole number passes:\n" .. listed(problems))
+end)
+
 test("rules report the errors their session claims, the tour's load and settles among them (#1362)", function()
   local out, key = toured_set({runs = {true, false, true, false}, amps = {0.5, 0.5, 0.5, 0.5}})
   tour_on(out, key)
@@ -1804,6 +1826,21 @@ test("r.set refuses a value past a control's range by less than its step, and ta
     end
     r.set("v1_amp", 0.123456)  -- inside the range: the control rounds it to its step
     assert_near(params:get("v1_amp"), 0.12, 1e-9, "an in-range value is taken, rounded to the step")
+  end)
+end)
+
+test("r.set refuses a fraction for a whole-number param and takes a whole number in its range (#1906)", function()
+  with_session({tier = "high"}, function(s)
+    local r = tool("recipe").helpers(s)
+    assert_equal(params:lookup_param("scene_sequence_length").t, params.tNUMBER, "a number param")
+    r.set("scene_sequence_length", 4)
+    assert_equal(params:get("scene_sequence_length"), 4, "a whole number is taken")
+    for _, value in ipairs({4.5, 15.5}) do
+      local ok, message = pcall(r.set, "scene_sequence_length", value)
+      assert_true(not ok and tostring(message):find("r.set", 1, true) ~= nil,
+        value .. " raises naming r.set: " .. tostring(message))
+    end
+    assert_equal(params:get("scene_sequence_length"), 4, "the param keeps its whole number")
   end)
 end)
 
