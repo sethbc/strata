@@ -1062,6 +1062,39 @@ for _, case in ipairs({
   end)
 end
 
+-- #1888 (#1987): a live switch re-pitches the held own key before the
+-- voice's sync, so every rate the switch sends the own reader is the key's
+-- against the new root, never the old root's first
+for _, case in ipairs({
+  {name = "between buffers of different roots", from = 3, to = 2, root = 60},
+  {name = "from a synth to a buffer", from = "synth", to = 2, root = 60},
+  {name = "from a buffer to the input", from = 3, to = INPUT, root = 60},
+}) do
+  test("#1888: a live switch " .. case.name .. " sends a held own key only its new rate (#1987)", function()
+    local context = load_strata(); finish_startup(context)
+    local S = local_value("S")
+    held_setup(context, S)
+    held_from(S, case.from)
+    if not S.voices[1].active then toggle_voice(1) end
+    params:set("midi_note_off", 2)
+    for _, key in ipairs(HELD.chord) do midi_event({144, key, 90}) end
+    context.clock.run_for(0.4)
+    local engine_name = case.to == INPUT and "pitchShift" or "bufRate"
+    local want = 2 ^ ((HELD.chord[1] - case.root) / 12)
+    context.clear_engine_calls()
+    params:set("v1_source", case.to)
+    context.clock.run_for(0.5)
+    local sent = {}
+    for _, call in ipairs(context.calls_named("setGrainParam")) do
+      if call.args[1] == 0 and call.args[2] == engine_name then sent[#sent + 1] = call.args[3] end
+    end
+    assert_true(#sent > 0, "the switch sends the own reader's " .. engine_name)
+    for index, value in ipairs(sent) do
+      assert_near(value, want, 1e-9, engine_name .. " send " .. index .. " of " .. #sent .. " is the key's against the new root")
+    end
+  end)
+end
+
 -- #1888: under latch, the keys let go halfway through a fade from buffer 2
 -- (key 64) to buffer 1 at rate 1: the fade takes the own note on from the
 -- key's rate it held, with no jump to its blend, and lands the scene's rate
