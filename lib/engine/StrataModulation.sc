@@ -267,13 +267,15 @@
         // ((2u - 1) x depth + offset) on one channel, depth lagged and the
         // whole through a 20 ms ASR that frees the node at its release's
         // end. A move crossfades its two channels (#1836, as an envelope
-        // route's move, #1315, #1316): from t_fade the channel left (leave)
-        // takes the output times a line from 1 to 0 over
-        // fastLfoFadeSeconds, and, once entered is 1 (set with the first
-        // move, never cleared), out takes it times the line's complement,
-        // so the two always sum to the output. Never moved, entered is 0
-        // and out takes the output exactly as before; what goes to leave
-        // then (the sink, lfoLeaveSink) reaches no reader
+        // route's move, #1315, #1316): once entered is 1 (set with the
+        // first move, never cleared), t_fade starts a line from 1 to 0
+        // over fastLfoFadeSeconds; the channel left (leave) takes the
+        // output times it and out the output less that, so the two always
+        // sum to the output. Never moved, entered is 0, the line is 0
+        // throughout, and out takes the output exactly as before (leave,
+        // then the sink, lfoLeaveSink, takes 0). Five UGens for the fade
+        // (#1836's review: the line gated by entered in one max, no
+        // complement)
         this.fastLfoShapeNames.do({ arg name, shape;
             SynthDef(this.fastLfoDefName(shape), { arg out, rate = 0.25, depth = 0, offset = 0, t_sync = 0, syncPhase = 0, gate = 1,
                 t_fade = 0, entered = 0;
@@ -281,9 +283,9 @@
                 var u = this.fastLfoShape(shape, phase);
                 var env = EnvGen.kr(Env.asr(fade, 1, fade), this.openedGate(gate), doneAction: 2);
                 var sig = ((((2 * u) - 1) * depth.lag(fade)) + offset) * env;
-                var falling = (1 - Sweep.kr(t_fade, fade.reciprocal)).max(0);
-                Out.kr(out, sig * (1 - (falling * entered)));
-                Out.kr(\leave.kr(sink), sig * falling);
+                var leaving = sig * (entered - Sweep.kr(t_fade, fade.reciprocal)).max(0);
+                Out.kr(out, sig - leaving);
+                Out.kr(\leave.kr(sink), leaving);
             }).add;
         });
         // Scatter: slow smooth noise on every channel, each at rate x its own
@@ -412,10 +414,14 @@
     // A move never steps a channel (#1836, as an envelope route's move,
     // #1315, #1316): the node itself crossfades the channel it leaves to 0
     // and the channel it enters up over 20 ms (t_fade, leave, entered;
-    // never a /c_fill). A move with a new shape moves first, on the old
-    // shape, and holds the shape change until the fade ends (a released
-    // node's, which may have ended, is freed and started anew on the new
-    // channel and shape at once, as before, never re-gated). A move or a
+    // never a /c_fill). A move with a new shape fades the channel it leaves
+    // out on the old shape with the node's out on this engine's sink (the
+    // place's channel then, so nothing live is written), and holds the
+    // shape change until the fade ends: its Synth.replace then starts the
+    // new shape's node on the channel entered, from 0 over its attack, so
+    // neither channel steps (a released node's, which may have ended, is
+    // freed and started anew on the new channel and shape at once, as
+    // before, never re-gated). A move or a
     // shape change while a move's fade runs (envChangeSeconds after it,
     // from envNow, the envelopes area's clock) is held until it ends, and
     // a change after a held one waits with it (the latest wins: heldLfos),
@@ -423,8 +429,9 @@
     setFastLfo { arg lfo, voice, destination, shape, rate, depth, offset;
         var state = areaState[\modulation], place = state[\lfos][lfo], channel = this.fastModChannel(voice, 0, destination);
         var controls = [\out, channel, \rate, rate, \depth, depth, \offset, offset], oldChannel, old, fresh, phase, moved;
-        var held = [voice, destination, shape, rate, depth, offset];
+        var held = [voice, destination, shape, rate, depth, offset], sink;
         if (state[\stopped] or: { this.pastStop }) { ^this };
+        sink = state[\lfoLeaveSink].index;
         this.stretchFastRoute(voice, destination);
         if (place.isNil) {
             // a set that finds no place is the latest: a change held for a
@@ -444,21 +451,28 @@
             ^this
         };
         phase = this.fastLfoPhaseNow(place);
+        this.anchorFastLfo(place, phase);
+        if (moved and: { shape != place[\shape] } and: { place[\released].not } and: { oldChannel != sink }) {
+            // the move with a new shape: the channel left fades out, the
+            // node writes the sink, and the shape change waits for the fade
+            place[\channel] = sink;
+            place[\controls] = [\out, sink] ++ controls.drop(2);
+            place[\running] = true;
+            state[\nodeChannels][place[\synth]] = sink;
+            this.sendToSynth(place[\synth].setMsg(\gate, 1, *(place[\controls] ++ [\leave, oldChannel, \t_fade, 1, \entered, 1])));
+            place[\fadeUntil] = this.envNow + this.envChangeSeconds;
+            state[\heldLfos][lfo] = held;
+            this.areaCall(\holdFastLfo, lfo, place[\fadeUntil]);
+            ^this
+        };
         place[\channel] = channel;
         place[\controls] = controls;
-        this.anchorFastLfo(place, phase);
-        if ((shape == place[\shape]) or: { moved and: { place[\released].not } }) {
+        if (shape == place[\shape]) {
             place[\running] = true;
             state[\nodeChannels][place[\synth]] = channel;
             this.sendToSynth(place[\synth].setMsg(\gate, 1,
                 *(controls ++ (if (moved) { [\leave, oldChannel, \t_fade, 1, \entered, 1] } { [] }))));
-            if (moved) {
-                place[\fadeUntil] = this.envNow + this.envChangeSeconds;
-                if (shape != place[\shape]) {
-                    state[\heldLfos][lfo] = held;
-                    this.areaCall(\holdFastLfo, lfo, place[\fadeUntil]);
-                };
-            };
+            if (moved) { place[\fadeUntil] = this.envNow + this.envChangeSeconds };
             ^this
         };
         place[\shape] = shape;
