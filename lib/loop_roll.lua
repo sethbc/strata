@@ -99,13 +99,6 @@ return function(S)
     grid_redraw()
   end
 
-  -- End the voice's loop, latched or not. Repaints the grid
-  function M.end_loop(voice_idx)
-    if not valid_voice(voice_idx) then return end
-    LOOP.loops[voice_idx] = nil
-    grid_redraw()
-  end
-
   -- The latch's key: a latched loop ends, and the latch with it; a held
   -- loop becomes latched; with no loop the latch is armed, or disarmed if
   -- it was. Repaints the grid
