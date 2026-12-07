@@ -339,7 +339,9 @@
         // (a replacement stage starts with its baseline at its dry, so
         // the difference is 0 either way).
         var initial = \initialDry.ar(1), fading = \dryFading.ar(1);
-        var difference = (dry.clip(0, 1) - A2K.kr(initial)).lag(this.fxMixLag * A2K.kr(fading));
+        // (the lag's time reads the audio control's first sample, as
+        // A2K would: a control-rate Lag takes an input's first sample)
+        var difference = (dry.clip(0, 1) - A2K.kr(initial)).lag(this.fxMixLag * fading);
         var dryGain = initial + (difference * fading);
         Out.ar(out, sig * dryGain);
         Out.ar(\delaySendOut.kr(this.mixBus(\delaySend).index), sig * delaySend.clip(0, 1).lag(this.fxMixLag));
