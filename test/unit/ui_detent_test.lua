@@ -8,7 +8,7 @@
 return function(h)
 local test, assert_true, assert_equal, assert_near = h.test, h.assert_true, h.assert_equal, h.assert_near
 local load_strata, local_value, finish_startup = h.load_strata, h.local_value, h.finish_startup
-local show_page, repo_root = h.show_page, h.repo_root
+local show_page = h.show_page
 
 test("the detent and fine constants", function()
   load_strata()
@@ -209,23 +209,32 @@ test("arc rings go through the sweep", function()
   assert_near(params:get_raw("filter_res") - r0, 32 / local_value("UI_PAGES").ARC_TICKS_PER_SWEEP, 1e-9, "a ring moves the raw value ticks / ARC_TICKS_PER_SWEEP")
 end)
 
-test("no page or ring calls params:delta", function()
+test("no page, ring or modal editor calls params:delta (#1959)", function()
   -- every encoder and ring change goes through enc_param_delta or
-  -- delta_with_detent (lib/ui/detent.lua), the one place that calls it
-  local offenders = {}
-  for _, dir in ipairs({ "lib/pages", "lib/arc" }) do
-    local pipe = assert(io.popen("ls '" .. repo_root .. "/" .. dir .. "'"))
-    for name in pipe:lines() do
-      if name:match("%.lua$") then
-        local file = assert(io.open(repo_root .. "/" .. dir .. "/" .. name))
-        local text = file:read("*a"); file:close()
-        for line in text:gmatch("[^\n]*") do
-          local code = line:gsub("%-%-.*$", "")
-          if code:find("params:delta", 1, true) then table.insert(offenders, dir .. "/" .. name .. ": " .. line) end
-        end
+  -- delta_with_detent (lib/ui/detent.lua, the one place that calls it):
+  -- the pages, the arc's rings and every lib/ui/ file, the modal owners
+  -- that take E2 and E3 while open (zones, scale, slice, voice picker,
+  -- name entry) among them; comments and strings blanked
+  local SCANNED = { "^lib/pages/", "^lib/arc/", "^lib/ui/" }
+  local ALLOWED = { ["lib/ui/detent.lua"] = true }
+  local offenders, scanned = {}, {}
+  for _, source in ipairs(h.read_lua_sources()) do
+    local in_scope = false
+    for _, prefix in ipairs(SCANNED) do
+      if source.path:find(prefix) then in_scope = true end
+    end
+    if in_scope and not ALLOWED[source.path] then
+      scanned[source.path] = true
+      local sanitized = h.sync_check.sanitize_lua(source.text)
+      for start in sanitized:gmatch("()params%s*:%s*delta%f[^%w_]") do
+        local line = select(2, sanitized:sub(1, start - 1):gsub("\n", "")) + 1
+        table.insert(offenders, source.path .. ":" .. line)
       end
     end
-    pipe:close()
+  end
+  for _, path in ipairs({ "lib/pages/fx.lua", "lib/arc/core.lua", "lib/ui/zones.lua", "lib/ui/scale_editor.lua",
+      "lib/ui/slice_editor.lua", "lib/ui/voice_picker.lua", "lib/ui/name_entry.lua" }) do
+    assert_true(scanned[path], "the scan reads " .. path)
   end
   assert_equal(#offenders, 0, table.concat(offenders, "; "))
 end)
