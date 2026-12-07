@@ -1461,6 +1461,26 @@ test("every CI job has a timeout", function()
     "the shard's timeout covers its " .. seconds .. " s check plus " .. setup_seconds .. " s of setup")
 end)
 
+-- #1856: the docs and the workflow give the Lua run's slowest file as it is
+-- now, the device rig's (test/device/tests.py's whole Python suite, which a
+-- shard cannot run faster than), each statement of it naming that file
+-- (an earlier one beside it as history), and no 5-minute aim as standing
+test("every statement of the Lua run's slowest file names the device rig's file (#1856)", function()
+  for _, path in ipairs({ ".github/workflows/test.yml", "docs/checks.md" }) do
+    local file = assert(io.open(repo_root .. "/" .. path, "r")); local text = file:read("*a"); file:close()
+    local count = 0
+    for offset in text:gmatch("()slowest file") do
+      count = count + 1
+      assert_true(text:sub(offset, offset + 400):find("device_rig_test.lua", 1, true) ~= nil,
+        path .. "'s slowest file at line " .. select(2, text:sub(1, offset):gsub("\n", "")) + 1
+        .. " is given as the device rig's file")
+    end
+    assert_true(count > 0, path .. " states the Lua run's slowest file")
+    assert_true(not text:find("aim stays no Lua job over 5 minutes", 1, true)
+      and not text:find("aiming at no Lua job over 5 minutes", 1, true), path .. " keeps no 5-minute aim as standing")
+  end
+end)
+
 -- The workflow's jobs and their steps, as far as the tests below read them:
 -- each job's name, timeout-minutes and steps; each step's text, name, id,
 -- uses, timeout-minutes and whether it may fail (continue-on-error)
