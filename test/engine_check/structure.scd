@@ -139,17 +139,27 @@ var checkFreeContained = {
 // holds about 190 small replies (a first run, about 248 behind one
 // stretch, lost about 60): a reload once lost the /synced norns' own
 // unbounded sync waits for after free, and no engine loaded. So no
-// stretch of an alloc or a free may pass replyStretchCeiling, and free
-// returns with every reply read: none comes between its return and the
+// stretch of an alloc or a free may pass its replyStretchCeilings, and
+// free returns with every reply read: none comes between its return and the
 // /synced of a sync sent then (norns' deinit's). The totals are pinned
 // too (replyTotalCeilings), so a change that adds a flood of nodes or
-// buffers is seen. The engine is a second one, its seven voices started
-// with two extra notes each and the six engine LFOs running, as a played
-// session leaves it. The largest stretches left are free's stop pass (83:
-// an /n_end per node) and the defs (74); the window bank's 120 buffers go
-// in chunks of windowBankChunk (40) with a drain between, each way
-// (#1387's review), so the ceiling is 95.
-var replyStretchCeiling = 95, replyTotalCeilings = (alloc: 400, free: 340);
+// buffers is seen. The engine is a second one, built up to the most a
+// played session holds (#1815): its seven voices started, the full note
+// pool (notePoolMax extra notes), every engine LFO, scatter, every
+// envelope route held by its loop and fired, a recording armed in every
+// slot (waiting for a level silence never reaches), then every voice
+// switched to the input, so each holds a fading set; freed once the
+// switches' cuts have ended (117 /n_end at the head). Free's stop pass
+// is drained once, at its end, so its stretch is an /n_end for every node
+// the engine holds; the alloc's largest are the defs (74), and the window
+// bank's 120 buffers go in chunks of windowBankChunk (40) with a drain
+// between, each way (#1387's review), so alloc's ceiling is 95. Free's is
+// set from the socket: about 190 replies, less what this session cannot
+// hold (a switch's 50 ms cutting sets, 14 own and 16 note synths, and the
+// copy writers of 7 frozen input or voice-source voices: 37), less a few
+// for the estimate: 150 (lifecycle.md, What the start and the free send
+// sclang).
+var replyStretchCeilings = (alloc: 95, free: 150), replyTotalCeilings = (alloc: 400, free: 380);
 var checkReplyFlood = {
     var counts = Dictionary.new, stretches = List.new, stretch = 0, total = 0, counting = false, freed = false, left = 0;
     var counter, target, alloc, free, nodes, seconds = ();
@@ -175,13 +185,24 @@ var checkReplyFlood = {
         target = h.startEngine;
         seconds[\alloc] = Main.elapsedTime - seconds[\alloc];
         alloc = take.value;
-        h.commandTo(target, \setNotePool, 14);
-        target.numVoices.do({ arg voice;
-            h.commandTo(target, \voiceOn, voice, 110.0 + voice, 0.2, 0.0, 0.1, 10.0, 1.0);
-            [1, 2].do({ arg slot; h.commandTo(target, \noteOn, voice, slot, 60.0 + slot, 261.6, 1.0, 0.8) });
+        h.commandTo(target, \setNotePool, target.notePoolMax);
+        target.numVoices.do({ arg voice; h.commandTo(target, \voiceOn, voice, 110.0 + voice, 0.2, 0.0, 0.1, 10.0, 1.0) });
+        // the extra notes slot by slot across the voices, until the pool is full
+        target.notePoolMax.do({ arg note;
+            var voice = note % target.numVoices, slot = (note div: target.numVoices) + 1;
+            h.commandTo(target, \noteOn, voice, slot, 60.0 + slot, 261.6, 1.0, 0.8);
         });
-        6.do({ arg lfo; h.commandTo(target, \setFastLfo, lfo, lfo, 0, 0, 1.0, 0.1, 0.0) });
-        h.awaitSync("reply flood: voices, notes and LFOs started"); 0.3.wait;
+        target.numFastLfos.do({ arg lfo; h.commandTo(target, \setFastLfo, lfo, lfo % target.numVoices, 0, 0, 1.0, 0.1, 0.0) });
+        h.commandTo(target, \setScatter, 0.5, 0.2, 31, 127);
+        target.numEnvRoutes.do({ arg route;
+            var voice = route % target.numVoices;
+            h.commandTo(target, \setFastEnv, route, voice, voice, route % 5, 0.5, 0.01, 0.1, 0.8, 1.0, 0.0, 1);
+        });
+        target.numVoices.do({ arg voice; h.commandTo(target, \retrigger, voice, 0.8) });
+        target.numBuffers.do({ arg slot; h.commandTo(target, \recordBuffer, slot, 1.0, 1.0, 0.0, 0, 0.9, 0, 0.0, -1.0) });
+        h.awaitSync("reply flood: the session started"); 0.3.wait;
+        target.numVoices.do({ arg voice; h.commandTo(target, \setGrainSource, voice, 9) });
+        h.awaitSync("reply flood: every voice switched"); 0.3.wait;
         nodes = h.synthNames(target.context.xg).size;
         take.value;
         seconds[\free] = Main.elapsedTime;
@@ -194,9 +215,9 @@ var checkReplyFlood = {
     [[\alloc, alloc], [\free, free]].do({ arg pair;
         var name = pair[0], taken = pair[1];
         // (the time the build or the free took, for the notes: lifecycle.md)
-        check.(taken[\stretches].maxItem <= replyStretchCeiling,
-            "structure: no stretch of an engine's % passes % replies to sclang (#1387; % in all, stretches %: %; % s)".format(
-                name, replyStretchCeiling, taken[\total], taken[\stretches], taken[\counts].asSortedArray, seconds[name].round(0.001)));
+        check.(taken[\stretches].maxItem <= replyStretchCeilings[name],
+            "structure: no stretch of an engine's % passes % replies to sclang (#1387, #1815; % in all, stretches %: %; % s)".format(
+                name, replyStretchCeilings[name], taken[\total], taken[\stretches], taken[\counts].asSortedArray, seconds[name].round(0.001)));
         check.(taken[\total] <= replyTotalCeilings[name],
             "structure: an engine's % makes the server send sclang at most % replies (#1387; %, % synths running)".format(
                 name, replyTotalCeilings[name], taken[\total], if (name == \free) { nodes } { 0 }));
