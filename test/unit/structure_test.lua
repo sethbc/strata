@@ -1895,9 +1895,11 @@ local ENGINE_AREAS = { commands = 5, performance = 10, voices = 20, typeWave = 2
 
 -- #1386: an area's start makes its persistent nodes only inside
 -- startPersistent (one bundle with their groups, which the persistent
--- area's start checks), never with a bare Synth(...) or Group call. The
+-- area's start checks), never with a bare Synth, Group or ParGroup call
+-- (Class(...) or Class.selector, #1859). The
 -- starts files { { path, text } } register, and where one makes a node
 -- outside that block: { "start" }
+local NODE_CLASSES = { "Synth", "Group", "ParGroup" }
 local function start_bare_nodes(files)
   local starts, found = {}, {}
   for _, file in ipairs(files) do
@@ -1911,7 +1913,10 @@ local function start_bare_nodes(files)
   local function outside_block(body) return (body:gsub("this%.areaCall%(\\startPersistent,%s*%b{}", "")) end
   for _, entry in ipairs(bodies_with_callees(methods, starts, outside_block)) do
     local bare = sc_strings_blanked(entry.body)
-    if bare:match("Synth%s*%(") or bare:match("Synth%.%a") or bare:match("Group%.%a") then found[#found + 1] = entry.via end
+    -- #1859: each class-call spelling, Class(...) or Class.selector, of Synth, Group and ParGroup
+    local makes = false
+    for _, class in ipairs(NODE_CLASSES) do makes = makes or bare:find("%f[%w_]" .. class .. "%s*[%(%.]") ~= nil end
+    if makes then found[#found + 1] = entry.via end
   end
   return starts, found
 end
@@ -1954,6 +1959,20 @@ test("every engine file is named Strata*.sc and defines each strataArea method o
     .. "    probeNodes { ^Synth(\\probe) }\n    keptNodes { ^Synth(\\kept) }\n    laterNodes { ^Synth(\\later) }\n}\n" } }))
   assert_equal(table.concat(planted, "; "), "startProbe -> probeNodes",
     "a helper the start calls is read; startPersistent's block and a function kept for later are not")
+  -- #1859: every class-call spelling of a node's creation outside the block
+  local spellings, missed = { "Group(context.xg, \\addToTail)", "ParGroup(context.xg)", "ParGroup.tail(context.xg)",
+    "Group . tail(context.xg)", "Synth (\\x)", "Synth.new(\\x)", "Synth\n            .after(node, \\x)" }, {}
+  for _, spelling in ipairs(spellings) do
+    local found = select(2, start_bare_nodes({ { path = "probe.sc", text = "+ Engine_Strata {\n"
+      .. "    strataAreaProbe { ^(order: 1, start: { this.areaCall(\\startProbe) }) }\n"
+      .. "    startProbe { state[\\node] = " .. spelling .. "; this.areaCall(\\startPersistent, { Group(context.xg) }) }\n}\n" } }))
+    if #found ~= 1 then missed[#missed + 1] = spelling end
+  end
+  assert_equal(table.concat(missed, " | "), "", "each spelling outside startPersistent's block is refused")
+  local inside = select(2, start_bare_nodes({ { path = "probe.sc", text = "+ Engine_Strata {\n"
+    .. "    strataAreaProbe { ^(order: 1, start: { this.areaCall(\\startProbe) }) }\n"
+    .. "    startProbe { this.areaCall(\\startPersistent, { ParGroup(context.xg); Group(context.xg) }); x = \\Group; y = \"Group(\" }\n}\n" } }))
+  assert_equal(#inside, 0, "inside the block, a symbol and a string are not refused")
   -- Engine_Strata.sc registers no area of its own
   for _, block in ipairs(sc_blocks(files[1].text)) do
     for _, method in ipairs(block.methods) do assert_true(not method.name:match("^strataArea"), "no area in Engine_Strata.sc") end

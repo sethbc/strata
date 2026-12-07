@@ -3,3 +3,4 @@
 - The structure tests for a load's fresh snapshot files, the shell-free memory claim and a start's nodes inside `startPersistent` also read the engine methods those bodies call, so moving the refused call into a helper method fails them (#1862).
 - Three tests read every occurrence, not the first that conforms: no `stat` in the memory folder's script follows a symlink, every `FROM` of the 3.13 Docker image is pinned to a digest and the last is CI's release, and each copy's statement of the engine check's area times' whole gives the workflow's sum (#1863).
 - The engine's no-unbounded-wait structure test counts every `get` with arguments, a control's name first included, so a Synth's `get(\name, action)` (Node.get, a reply wait with no bound) fails it (#1858).
+- The startPersistent structure test refuses every class-call spelling of a node's creation outside the bundle, `Group(...)`, `ParGroup(...)` and a spaced or broken `Synth .after` among them (#1859).
