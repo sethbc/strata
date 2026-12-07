@@ -36,10 +36,12 @@ return function(S)
   local function is_on() return params:get("scatter") == 1 end
 
   -- The destination mask: bit d set while destination d's toggle is on
-  local function destination_mask()
+  -- (only the bits of within, a mask, when given)
+  local function destination_mask(within)
     local mask, bit_value = 0, 1
     for _, destination in ipairs(SCATTER.destinations) do
-      if params:get(destination.id) == 1 then mask = mask + bit_value end
+      local counted = within == nil or math.floor(within / bit_value) % 2 == 1
+      if counted and params:get(destination.id) == 1 then mask = mask + bit_value end
       bit_value = bit_value * 2
     end
     return mask
@@ -69,12 +71,14 @@ return function(S)
   S.register_engine_resend({name = "scatter", fn = function() send() end})
 
   -- Whether scatter moves voice_idx now: on, above depth 0, a destination
-  -- enabled and the voice unlocked
-  function M.affects(voice_idx)
+  -- enabled and the voice unlocked. With destinations (a mask, bit d
+  -- destination d, as setScatter's), only an enabled destination among
+  -- them counts (#1848: sliced Stretch asks about pitch, position and size)
+  function M.affects(voice_idx, destinations)
     if type(voice_idx) ~= "number" or voice_idx % 1 ~= 0 or voice_idx < 1 or voice_idx > NUM_VOICES then
       return false
     end
-    return is_on() and params:get("scatter_depth") > 0 and destination_mask() > 0 and not S.locked[voice_idx]
+    return is_on() and params:get("scatter_depth") > 0 and destination_mask(destinations) > 0 and not S.locked[voice_idx]
   end
 
   local function percent(param) return string.format("%d %%", math.floor(param:get() + 0.5)) end

@@ -275,6 +275,35 @@ test("a dynamic pitch route, writer or pending load withdraws an old Stretch req
   assert_equal(context.calls_named("prepareStretch")[1].args[3], 0, "a load over same-sized audio is pending")
 end)
 
+-- #1848: the engine's stretchScatterChanged marks a voice only for scatter
+-- on pitch, position or size (destinations.bitAnd(7)): cutoff and amp move
+-- no grain start, so an unlocked voice under them alone stays prepared
+test("scatter on pitch, position or size withdraws Stretch; on cutoff or amp alone it prepares (#1848)", function()
+  local refuses = {scatter_pitch = true, scatter_pos = true, scatter_size = true, scatter_cutoff = false, scatter_amp = false}
+  for id, refused in pairs(refuses) do
+    local context, S = stretch_ready()
+    for _, destination in ipairs(S.lib.scatter.SCATTER.destinations) do params:set(destination.id, 0) end
+    params:set(id, 1)
+    params:set("scatter_depth", 10)
+    params:set("scatter", 1)
+    S.locked[1] = false
+    lfo_step(context, 2)
+    assert_true(S.lib.scatter.affects(1), id .. ": scatter moves the unlocked voice")
+    local calls = context.calls_named("prepareStretch")
+    assert_true(#calls > 0, id .. ": a preparation was sent")
+    assert_equal(calls[#calls].args[3], refused and 0 or 96000, id .. (refused and " withdraws" or " keeps the preparation"))
+  end
+end)
+
+-- #1845: the engine binds at any pan wander, so the default 50 % prepares
+test("an eligible voice at the default pan wander is prepared (#1845)", function()
+  local context = stretch_ready()
+  assert_equal(params:get("v1_pan_wander"), 50, "pan wander stays at its default")
+  local calls = context.calls_named("prepareStretch")
+  assert_equal(#calls, 1)
+  assert_equal(calls[1].args[3], 96000, "prepared at pan wander 50")
+end)
+
 test("new file tempo and markers warm before the next clock tick", function()
   local context, S = stretch_ready()
   S.lib.samples.set(1, "tempo", nil)
