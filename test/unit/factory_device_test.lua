@@ -108,8 +108,14 @@ local function fake_device(opts)
     "[ -f " .. shell_quote(root .. "/git-fails-on") .. " ] && case \" $* \" in *\"$(cat "
       .. shell_quote(root .. "/git-fails-on") .. ")\"*) echo 'fatal: the fake git failed' >&2; exit 128 ;; esac",
     "case \" $* \" in *' archive '*) exec cat " .. shell_quote(root .. "/export.tar") .. " ;;",
-    -- the repository's working trees, from the real git (reads)
-    "  *' worktree list '* | *' rev-parse '*) exec " .. shell_quote(real_tool("git")) .. " \"$@\" ;; esac", "exit 1" })
+    -- the repository's working trees, from the real git (reads), then each
+    -- folder root/worktrees names (device.worktree), as git lists a tree
+    "  *' worktree list '*) " .. shell_quote(real_tool("git")) .. " \"$@\" || exit $?",
+    "    [ -f " .. shell_quote(root .. "/worktrees") .. " ] && while IFS= read -r tree; do"
+      .. " printf 'worktree %s\\nHEAD 0000000000000000000000000000000000000000\\ndetached\\n\\n' \"$tree\"; done < "
+      .. shell_quote(root .. "/worktrees"),
+    "    exit 0 ;;",
+    "  *' rev-parse '*) exec " .. shell_quote(real_tool("git")) .. " \"$@\" ;; esac", "exit 1" })
   -- repl.py's stand-in: prints root/repl-answer (sclang's port:
   -- root/repl-answer-sc) and exits with root/repl-status (by default
   -- matron's answer to the clear, no script, and sclang's, no engine)
@@ -240,6 +246,11 @@ local function fake_device(opts)
   function device.after_rsync(lines) write_text(root .. "/after-rsync.sh", table.concat(lines, "\n") .. "\n") end
   function device.ssh_reply_lost_on(text) write_text(root .. "/ssh-reply-lost-on", text) end
   function device.git_fails_on(text) write_text(root .. "/git-fails-on", text) end
+  -- a folder `git worktree list` names as one more working tree from now on
+  function device.worktree(path)
+    local listed = file_text(root .. "/worktrees") or ""
+    write_text(root .. "/worktrees", listed .. path .. "\n")
+  end
   -- a shell script run in the home folder before each remote command,
   -- the command as $1
   function device.before_remote(lines) write_text(root .. "/before-remote.sh", table.concat(lines, "\n") .. "\n") end
@@ -1605,19 +1616,20 @@ test("restore's copy holds every file it removed, at a new folder outside the re
     assert_true(status ~= 0 and output:find(case[2], 1, true) ~= nil, case[1] .. " refused: " .. output)
     assert_true(not device.reached(), case[1] .. ": before ssh")
   end
-  -- nor in any other working tree of the repository (#1363): the first
-  -- `git worktree list` names is the main one
-  local trees = command_output("git -C " .. shell_quote(repo) .. " worktree list --porcelain")
-  for tree in trees:gmatch("worktree ([^\n]+)") do
-    if tree ~= repo then
-      write_text(device.log, "")
-      local output, status = device.run_refused({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value,
-        "--copy-to", tree .. "/strata-copy-test" }, tree .. "/strata-copy-test")
-      assert_true(status ~= 0 and output:find("working tree", 1, true) ~= nil, tree .. " refused: " .. output)
-      assert_true(device.first_call("ssh ") == nil, tree .. ": before ssh")
-      break
-    end
-  end
+  -- nor in any other working tree of the repository (#1363): one of the
+  -- test's own, which the fake git lists after the real ones, so the check
+  -- runs in a checkout with no other tree (CI's) and whatever trees the
+  -- machine has elsewhere (#1920)
+  local tree = device.root .. "/another-tree"
+  mkdir(tree)
+  device.worktree(tree)
+  write_text(device.log, "")
+  local refused_output, refused_status = device.run_refused({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value,
+    "--copy-to", tree .. "/strata-copy-test" }, tree .. "/strata-copy-test")
+  assert_true(refused_status ~= 0 and refused_output:find("inside a working tree of the repository", 1, true) ~= nil
+    and refused_output:find("another-tree)", 1, true) ~= nil, "another working tree refused, named: " .. refused_output)
+  assert_true(device.first_call("ssh ") == nil, "another working tree: before ssh")
+  os.remove(device.root .. "/worktrees")
   -- the default: a new folder under the workstation's home, its path printed
   local output, status = device.run({ HOST, "restore", "--kept", "2026-11-30", "--confirm", value })
   assert_equal(status, 0, output)
