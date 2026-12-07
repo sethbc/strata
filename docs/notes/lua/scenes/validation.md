@@ -16,7 +16,7 @@ Always validate scene data before using it, so a corrupted file cannot crash the
 --   ({min, max}: an LFO's controls and state) holds a value inside it
 -- data.voices: NUM_VOICES tables, each with
 --   no field but active (boolean), source (integer 1..#SOURCE_OPTIONS), type (a string naming a voice
---   type; one this build lacks is kept, its own keys unchecked) and values, a table holding
+--   type; one this build lacks is kept: each shared key is checked as usual and every other key need only be a finite number) and values, a table holding
 --   exactly the scene's own type's keys (S.lib.params_setup.voice_scene_keys(i, type): every key, nothing else),
 --   each a number; a key with a range (grain_mode 1..2, grain_cloud 1..2, mod_source_<n> 0..NUM_VOICES,
 --   a record's discrete keys) an integer inside it, a key with limits (scene_ranges) a number inside them
