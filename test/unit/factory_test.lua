@@ -165,9 +165,11 @@ test("every rig group's params are rig, and no other Strata param is", function(
       assert_true(factory().is_rig(id), group_id .. "'s " .. id .. " is rig")
     end
   end
-  -- of Strata's own params outside those groups, only the three named in
-  -- between are rig (#1291: the scene overwrite interval is the player's)
-  local between = { tempo = true, seq_follow_transport = true, scene_confirm_seconds = true }
+  -- of Strata's own params outside those groups, only the five named in
+  -- between are rig (#1291: the scene overwrite interval is the player's;
+  -- #1910: so are the action quantize and the scrub friction)
+  local between = { tempo = true, seq_follow_transport = true, scene_confirm_seconds = true, quantize_actions = true,
+    scrub_friction = true }
   for _, id in ipairs(local_value("S").lib.params_setup.record_param_ids()) do
     if not in_group[id] and between[id] then
       assert_true(factory().is_rig(id), id .. " is rig")
@@ -368,6 +370,28 @@ for _, with_line in ipairs({ false, true }) do
     assert_equal(params:get("scene_confirm_seconds"), 20, "the player's interval survives the load")
     assert_equal(#lines_with(context, "the line for scene_confirm_seconds is refused (a rig param)"), with_line and 1 or 0,
       "a line for it is refused with one line")
+    assert_equal(marked(context), 1, "the load ends whole")
+  end)
+end
+
+-- #1910: the action quantize and the scrub friction are how the player's
+-- own actions respond, the player's rig: a load leaves both as the player
+-- set them, with or without a line (one is refused)
+for _, with_line in ipairs({ false, true }) do
+  test("a load keeps the action quantize and the scrub friction, " .. (with_line and "lines refused" or "no lines"),
+    function()
+    local context = session({ prepare = with_line and function(dir)
+      write_set_file(dir, "set.params", set_params({ '"quantize_actions": 1', '"scrub_friction": 100' }))
+    end or nil })
+    params:set("quantize_actions", 3)  -- bar
+    params:set("scrub_friction", 40)
+    assert_true(factory().load("dusk")); run_load(context)
+    assert_equal(params:get("quantize_actions"), 3, "the player's action quantize survives the load")
+    assert_near(params:get("scrub_friction"), 40, 1e-9, "the player's scrub friction too")
+    for _, id in ipairs({ "quantize_actions", "scrub_friction" }) do
+      assert_equal(#lines_with(context, "the line for " .. id .. " is refused (a rig param)"), with_line and 1 or 0,
+        "a line for " .. id .. " is refused with one line")
+    end
     assert_equal(marked(context), 1, "the load ends whole")
   end)
 end
@@ -703,16 +727,12 @@ test("a load ends by recalling the set's lowest-numbered scene", function()
 end)
 
 test("the recall is not deferred by quantize_actions", function()
-  -- the set's set.params holds "quantize_actions": 3 (bar): it is a sound
-  -- param, so a value set before the load would be reset to off by the load
-  -- itself and the test could not fail
-  local context, S = session({ prepare = function(dir)
-    write_set_file(dir, "set.params", set_params({ '"quantize_actions": 3' }))
-    write_set_scenes(dir, { [2] = { 3 } })
-  end })
+  -- the player's bar quantize, which the load keeps (the player's rig, #1910)
+  local context, S = session({ prepare = function(dir) write_set_scenes(dir, { [2] = { 3 } }) end })
   player_scene()
+  params:set("quantize_actions", 3)  -- bar
   assert_true(factory().load("dusk")); run_load(context)
-  assert_equal(params:get("quantize_actions"), 3, "the set's bar quantize")
+  assert_equal(params:get("quantize_actions"), 3, "the player's bar quantize, kept")
   assert_equal(S.voices[3].active, true, "recalled when the load ends, not at the next bar")
   assert_equal(running_voices(), "3")
 end)
