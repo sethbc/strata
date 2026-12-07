@@ -1723,12 +1723,17 @@ end
 -- the dot (and before its arguments), the functional form name(receiver,
 -- ...), and perform's selector (perform, performList, performMsg,
 -- tryPerform; \name or 'name'). A longer name, a symbol alone and a
--- string's text are not calls. { { offset, after, receiver } }: after is
--- the index past the name, receiver the word before the dot (or nil)
+-- string's text are not calls. { { offset, after, receiver, form } }:
+-- after is the index past the name (the functional form's parenthesis),
+-- receiver the word before the dot (or nil), form "dot", "functional" or
+-- "perform"
 local function sc_selector_calls(code, name)
   local blanked, calls, seen = sc_strings_blanked(code), {}, {}
-  local function add(offset, after, receiver)
-    if not seen[offset] then seen[offset] = true; calls[#calls + 1] = { offset = offset, after = after, receiver = receiver } end
+  local function add(offset, after, receiver, form)
+    if not seen[offset] then
+      seen[offset] = true
+      calls[#calls + 1] = { offset = offset, after = after, receiver = receiver, form = form }
+    end
   end
   local function char_before(offset)
     local index = offset - 1
@@ -1739,13 +1744,13 @@ local function sc_selector_calls(code, name)
     local _, last = char_before(offset)
     local first = last
     while first >= 1 and blanked:sub(first, first):match("[%w_]") do first = first - 1 end
-    add(offset, after, last > first and blanked:sub(first + 1, last) or nil)
+    add(offset, after, last > first and blanked:sub(first + 1, last) or nil, "dot")
   end
   for offset, after in blanked:gmatch("()%f[%w_]" .. name .. "%s*%(()") do
     local before = char_before(offset)
-    if before ~= "." and before ~= "\\" and before ~= "'" then add(offset, after - 1) end
+    if before ~= "." and before ~= "\\" and before ~= "'" then add(offset, after - 1, nil, "functional") end
   end
-  for offset, after in blanked:gmatch("()%f[%a]%a*[pP]erform%a*%s*%(%s*[\\']" .. name .. "%f[^%w_]()") do add(offset, after) end
+  for offset, after in blanked:gmatch("()%f[%a]%a*[pP]erform%a*%s*%(%s*[\\']" .. name .. "%f[^%w_]()") do add(offset, after, nil, "perform") end
   table.sort(calls, function(a, b) return a.offset < b.offset end)
   return calls
 end
@@ -2036,7 +2041,7 @@ test("no engine SynthDef uses LocalBuf (it crashes sclang 3.13)", function()
 end)
 
 -- Server.sync (NetAddr.sync in SuperCollider 3.13.0 and 3.14.1), Buffer's
--- getn and Bus's get wait for their reply with no bound: one reply the
+-- getn, Bus's get and Node's get (#1858) wait for their reply with no bound: one reply the
 -- kernel drops at sclang's full socket stops the routine or the callback
 -- for good (#1352). The engine waits only through serverReply (StrataUtil,
 -- docs/notes/engine/structure.md): the unbounded calls an SC text holds
@@ -2045,9 +2050,10 @@ local function unbounded_reply_waits(text)
   local blanked = sc_strings_blanked(code)
   for _, name in ipairs({ "sync", "getn", "get", "loadToFloatArray", "getToFloatArray", "query" }) do
     for _, call in ipairs(sc_selector_calls(code, name)) do
-      -- a get with any argument but a symbol (a Dictionary's key), or none
-      local counted = name ~= "get" or ((blanked:find("^%s*%(%s*[^\\%s]", call.after)
-        or blanked:find("^%s*{", call.after)) and not blanked:find("^%s*%(%s*\\", call.after))
+      -- a get with any arguments, a symbol first too: Node's get(\\name,
+      -- action) waits on /n_set as Bus's get(action) does (#1858); a bare
+      -- get is a getter
+      local counted = name ~= "get" or call.form == "perform" or blanked:find("^%s*[%({]", call.after) ~= nil
       if counted then found[#found + 1] = name .. " at line " .. line_at(code, call.offset) end
     end
   end
@@ -2066,14 +2072,17 @@ test("the engine never waits for a server reply without a bound: no sync, getn o
     -- and perform's symbol
     "sync(server);", "server.\n        sync;", "server. sync;", "server.sync (nil, bundles);", "server.perform(\\sync);",
     "server.perform('sync');", "server.tryPerform(\\sync);", "getn(buffer, 0, 64, action);", "buffer . getn(0, 1, action);",
-    "query(buffer);", "buffer.performList(\\loadToFloatArray, [0, -1]);", "bus.get ({ arg value; });", "get(bus, action);" }
+    "query(buffer);", "buffer.performList(\\loadToFloatArray, [0, -1]);", "bus.get ({ arg value; });", "get(bus, action);",
+    -- #1858: Node's get takes a control's name first and waits on /n_set as Bus's get does
+    "synth.get(\\amp, { arg value; level = value; });", "synths[key].get(\\gate, action);", "x.get(\\key);",
+    "node.perform(\\get, \\amp, action);" }
   local missed = {}
   for _, spelling in ipairs(spellings) do
     if #unbounded_reply_waits(spelling) ~= 1 then missed[#missed + 1] = spelling end
   end
   assert_equal(#missed, 0, "caught, each once: " .. table.concat(missed, " | "))
-  assert_equal(#unbounded_reply_waits("this.syncScan(0, 1); this.syncFastLfo(0, 0); // server.sync\nx.get(\\key);"), 0,
-    "other names, comments and a get without a callback are not waits")
+  assert_equal(#unbounded_reply_waits("this.syncScan(0, 1); this.syncFastLfo(0, 0); // server.sync\nx.get;"), 0,
+    "other names, comments and a get with no arguments (a getter) are not waits")
   assert_equal(#unbounded_reply_waits("this.strataSync(1); x = \\sync; \"server.sync; sync(s)\".postln; this.awaitSync(\\query);"), 0,
     "a longer name, a symbol alone and a string's text are not waits")
   for _, file in ipairs(engine_files()) do
