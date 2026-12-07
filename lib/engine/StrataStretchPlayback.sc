@@ -143,19 +143,35 @@
         if (destination >= 3) { ^this };
         mask = state[\stretchOffsets][voice];
         if ((offset == 0) and: { mask.bitTest(destination) }) {
-            state[\stretchSettle][voice] = this.envNow + this.fastOffsetLag;
+            this.stretchSettleUntil(voice, this.fastOffsetLag);
         };
         state[\stretchOffsets][voice] = mask.setBit(destination, offset != 0);
         if (offset != 0) { this.clearVoiceStretchMaps(voice) };
     }
 
+    // A voice stays modulated while it settles: until the glide of the
+    // channels its modulation leaves (seconds from now) has brought them to
+    // 0. A later settle never shortens an earlier one
+    stretchSettleUntil { arg voice, seconds;
+        var settle = areaState[\positions][\stretchSettle];
+        settle[voice] = settle[voice].max(this.envNow + seconds);
+    }
+
+    // The voices a running scatter moves on pitch, position or size: the
+    // mask it was last given (#1838; a fresh node's replaces the ended
+    // one's). A voice that leaves the mask, or every voice when the
+    // destinations leave those three, settles over scatter's gain glide
+    // (scatterGainLagSeconds); one that enters is modulated at once
     stretchScatterChanged { arg fresh, destinations, voices;
-        var state = areaState[\positions];
-        if (fresh) { state[\stretchScatter] = 0 };
-        if (destinations.bitAnd(7) != 0) {
-            state[\stretchScatter] = state[\stretchScatter].bitOr(voices);
-            numVoices.do({ arg voice; if (voices.bitTest(voice)) { this.clearVoiceStretchMaps(voice) } });
-        };
+        var state = areaState[\positions], previous = if (fresh) { 0 } { state[\stretchScatter] };
+        var mask = if (destinations.bitAnd(7) != 0) { voices } { 0 };
+        numVoices.do({ arg voice;
+            if (previous.bitTest(voice) and: { mask.bitTest(voice).not }) {
+                this.stretchSettleUntil(voice, this.scatterGainLagSeconds);
+            };
+            if (mask.bitTest(voice)) { this.clearVoiceStretchMaps(voice) };
+        });
+        state[\stretchScatter] = mask;
     }
 
     // Only a reset can install a correction. Ordinary pitch, scan, window or

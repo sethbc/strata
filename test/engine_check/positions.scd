@@ -19,6 +19,7 @@ var saved = engine.grainControls[voice].copy;
 var compare, position, reading, slope, setGrain, hookReset, values, probe, moved, restarted, before, after, stepFrames, frames, grain;
 var levelBus, levelProbe, level, scanState, checkScanModes, checkOneShot, checkRetriggerRestart, checkSpeed, checkSyncScan;
 var checkRegionRestart, checkRegionHitOneRestart, checkScanControls, withIgnoredLines, nodeCount, checkSyncScanEdges, checkOneShotAgrees;
+var checkStretchScatter;
 var checkGapReaders, gapPath = h.tempDir +/+ "positions-gap.wav", noteVoice = 3, savedNote = engine.grainControls[noteVoice].copy;
 
 // 3.7's scan state (StrataPositions.sc) for a check def: the mode, the loop
@@ -412,6 +413,36 @@ checkSyncScanEdges = {
             .format(held, ringDef, ringBundle, stoppedBundle, received.asArray));
 };
 
+// Scatter and sliced Stretch (#1838): a voice scatter moves on pitch,
+// position or size counts as modulated (no prepared table binds) while it
+// is in the mask and while its gains glide to 0 after it leaves (a lock, or
+// the destinations moved to cutoff or amp), then no longer, though scatter
+// still runs for the others; a voice that enters is modulated at once
+checkStretchScatter = {
+    var lag = engine.scatterGainLagSeconds, mod = engine.areaState[\modulation], states = List.new, ended;
+    var now = { states.add([engine.stretchModulated(0), engine.stretchModulated(1)]) };
+    now.value;
+    command.(\setScatter, 0.5, 0.1, 1, 3);
+    0.6.wait;
+    command.(\setScatter, 0.5, 0.1, 1, 1);
+    now.value;
+    (lag + 0.1).wait;
+    now.value;
+    command.(\setScatter, 0.5, 0.1, 8, 1);
+    now.value;
+    (lag + 0.1).wait;
+    now.value;
+    command.(\setScatter, 0.5, 0.1, 2, 2);
+    now.value;
+    command.(\setScatter, 0, 0.1, 2, 2);
+    ended = h.waitFor({ mod[\scatter].isNil }, 3);
+    now.value;
+    check.(ended and: { states.asArray == [[false, false], [true, true], [true, false], [true, false], [false, false],
+        [false, true], [false, false]] },
+        "positions: a voice that leaves a running scatter's mask, or whose destinations leave pitch, position and size, is unmodulated for sliced Stretch once its gains have glided to 0; one that enters is modulated at once ([voice 0, voice 1] modulated: before, voice 1 leaving, % s later, cutoff only, % s later, voice 1 on position, released: %)"
+            .format(lag + 0.1, lag + 0.1, states.asArray));
+};
+
 // regionLength (with regionStart before it) restarts the own grain synth's
 // scan in the region's place; an extra note's region is its own, so it gets
 // neither the region nor the restart
@@ -668,6 +699,7 @@ checkOneShotAgrees.value;
 checkSpeed.value;
 checkSyncScan.value;
 checkSyncScanEdges.value;
+checkStretchScatter.value;
 checkRegionRestart.value;
 checkRegionHitOneRestart.value;
 checkScanControls.value;
