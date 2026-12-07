@@ -182,15 +182,12 @@ return function(S)
     return lane_state.positions[voice_idx][lane]
   end
 
-  -- Set a lane's length: n (whole, 1 to PATTERN_LENGTH) frees it, nil makes
-  -- it follow. A lane freed starts at 1; a free one keeps its position, but
-  -- wraps to 1 when the new length is below it. Anything else does
-  -- nothing. A change ends the voice's pattern undo, as a step's edit does,
-  -- and redraws the grid
-  function M.set_length(voice_idx, lane, n)
-    if not valid_voice(voice_idx) or not is_lane(lane) or (n ~= nil and not valid_length(n)) then return end
+  -- Store a lane's length (set_length's rules, below) without a repaint;
+  -- true when the length changed
+  local function store_length(voice_idx, lane, n)
+    if not valid_voice(voice_idx) or not is_lane(lane) or (n ~= nil and not valid_length(n)) then return false end
     local lengths, positions = lane_state.lengths[voice_idx], lane_state.positions[voice_idx]
-    if lengths[lane] == n then return end
+    if lengths[lane] == n then return false end
     lengths[lane] = n
     if n == nil then
       positions[lane] = nil
@@ -198,7 +195,16 @@ return function(S)
       positions[lane] = 1
     end
     S.lib.mutation.note_pattern_edit(voice_idx)
-    grid_redraw()
+    return true
+  end
+
+  -- Set a lane's length: n (whole, 1 to PATTERN_LENGTH) frees it, nil makes
+  -- it follow. A lane freed starts at 1; a free one keeps its position, but
+  -- wraps to 1 when the new length is below it. Anything else does
+  -- nothing. A change ends the voice's pattern undo, as a step's edit does,
+  -- and redraws the grid (a length set by hand: the grid's LN, SEQ's rows)
+  function M.set_length(voice_idx, lane, n)
+    if store_length(voice_idx, lane, n) then grid_redraw() end
   end
 
   -- A copy of the voice's lengths, lane -> length for each free lane (the
@@ -211,12 +217,14 @@ return function(S)
   end
 
   -- Set all five of the voice's lengths from such a table: a lane it does
-  -- not name, or names with no whole 1 to PATTERN_LENGTH, follows
+  -- not name, or names with no whole 1 to PATTERN_LENGTH, follows. It
+  -- repaints no grid (#1965): its callers (the whole-pattern door, a
+  -- block's apply) repaint once, as for the levels and steps they load
   function M.set_lengths(voice_idx, lengths)
     if not valid_voice(voice_idx) or type(lengths) ~= "table" then return end
     for _, lane in ipairs(M.LANES) do
       local n = lengths[lane]
-      M.set_length(voice_idx, lane, valid_length(n) and n or nil)
+      store_length(voice_idx, lane, valid_length(n) and n or nil)
     end
   end
 
