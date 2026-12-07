@@ -49,7 +49,11 @@
     // taken per bucket), \baseline (per bucket, the difference the last
     // acknowledged repair left), \lastNumber (the answer eligible for an
     // ack), \lastDiff (that check's differences), \pendingSlots (adopted
-    // loads awaiting a receipt), \answer (the published value), \poll
+    // loads awaiting a receipt), \recordedAfterLoad (per slot, the load
+    // number a recordBufferAfterLoad take named, until a counted load,
+    // clear or stopRecord or the next check: a slot whose load count Lua
+    // is ahead on gets no missing-load bit when it names that load, #1702),
+    // \answer (the published value), \poll
     allocCommandState {
         var state = areaState[\commands], count = numVoices + 2;
         state[\buckets] = this.commandBuckets;
