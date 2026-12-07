@@ -997,6 +997,13 @@ return function(S)
     return (S.buffers[slot].saves_sent * 2 + (failed and 1 or 0)) * NUM_BUFFERS + slot - 1
   end
 
+  -- The slot's newest save ends as the engine ends it (#1877): its record
+  -- in the session's receipt, then the poll that wakes its scan (the test
+  -- stubs' context.save_result); the poll alone settles nothing (#1091)
+  function LAYOUT.save_result(context, slot, failed)
+    context.save_result(LAYOUT.save_result_value(slot, failed))
+  end
+
   -- Slot 1 loaded with `seconds` (default 12) whose peaks rise and fall, as
   -- the engine writes them, scaled by `scale` (default 1) (the page's
   -- waveform reads them on a later frame tick)
@@ -1090,15 +1097,15 @@ return function(S)
     {name = "saving loop flash", setup = function(context) LAYOUT.load_long_names(context); save_cursor_slot(true) end},
     {name = "saved flash", setup = function(context)
       LAYOUT.load_long_names(context); S.buffer_page.slot = NUM_BUFFERS; save_cursor_slot(false)
-      context.polls.fire("bufferSaveResult", LAYOUT.save_result_value(NUM_BUFFERS, false))
+      LAYOUT.save_result(context, NUM_BUFFERS, false)
     end},
     {name = "saved loop flash", setup = function(context)
       LAYOUT.load_long_names(context); S.buffer_page.slot = NUM_BUFFERS; save_cursor_slot(true)
-      context.polls.fire("bufferSaveResult", LAYOUT.save_result_value(NUM_BUFFERS, false))
+      LAYOUT.save_result(context, NUM_BUFFERS, false)
     end},
     {name = "save failed flash", setup = function(context)
       LAYOUT.load_long_names(context); S.buffer_page.slot = NUM_BUFFERS; save_cursor_slot(false)
-      context.polls.fire("bufferSaveResult", LAYOUT.save_result_value(NUM_BUFFERS, true))
+      LAYOUT.save_result(context, NUM_BUFFERS, true)
     end},
     {name = "save queue full flash", setup = function(context)
       LAYOUT.load_long_names(context)

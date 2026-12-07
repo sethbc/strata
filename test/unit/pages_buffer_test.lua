@@ -1023,6 +1023,24 @@ test("BUFFER lists its layout states", function()
   end
 end)
 
+-- #1877: the save-result layout states settle their save as the engine
+-- does, through the session's receipt, so the layout test and the renders
+-- draw the flashes they are named for
+test("BUFFER's saved, saved loop and save failed layout states draw their flashes (#1877)", function()
+  for _, case in ipairs({{"saved flash", "hints", "saved buf 8"}, {"saved loop flash", "hints", "saved buf 8 loop"},
+      {"save failed flash", "header", "buf 8 save failed"}}) do
+    local context = load_strata(); finish_startup(context); show_page("BUFFER")
+    local S = local_value("S")
+    local record = S.registry.pages[local_value("UI_PAGES").index.BUFFER]
+    for _, state in ipairs(record.layout_states) do
+      if state.name == case[1] then state.setup(context) end
+    end
+    next_frame(context)
+    assert_equal(S.lib.ui_flash.text(case[2]), case[3], case[1])
+    assert_equal(#S.buffers[8].pending_saves, 0, case[1] .. ": the save settled")
+  end
+end)
+
 test("a K2 or ALT released inside the norns menu is forgotten: K3 records again (fix round 1)", function()
   local context = load_strata(); finish_startup(context); show_page("BUFFER")
   enc(2, 2); load_buffer(3, "/tmp/take.wav")
