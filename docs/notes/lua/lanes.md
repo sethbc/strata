@@ -181,7 +181,7 @@ Each state is a fresh script, voice 1 reading buffer 1 with all sixteen steps se
 
 ## Owns
 
-`lib/lanes.lua` (`S.lib.lanes`, 3.9 grid sequencer, package 2a; included right before `lib/sequencer.lua`, whose `seq` record reads its options at include):
+`lib/lanes.lua` (`S.lib.lanes`, 3.9 grid sequencer, package 2a; included before `lib/loop_roll.lua` and `lib/sequencer.lua`, whose `seq` record reads its options at include):
 - `TARGETS` (`position`, `pitch`, `size`, `cutoff`), `MOVE` (the lanes' params `seq_move_a` and `seq_move_b`, their step keys `va` and `vb`, their first options `auto` and `off`, the param each target moves, a move hit's light with no value A, 4, and the filter's opening: mix 1 and the flash `filter on`), `options(lane)`.
 - `target(voice, "a" | "b") -> name | nil`: `auto` is `position` when `voice_uses_buffer(voice)`, else `pitch`; `off` is nil; B is nil where it names A's target.
 - `value(voice, target, level) -> param_id, value | nil` for a whole level 1 to 15: position `(level - 1) / 14` on `v<i>_buf_pos`; size and cutoff the param's controlspec `map((level - 1) / 14)` on `v<i>_grain_size` and `v<i>_filter_freq`; pitch `S.lib.sequencer.note_value(voice, level - 8)` (2b); nil for another target or level. `MOVE.own_pitch_level` is 8.
