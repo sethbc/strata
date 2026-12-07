@@ -22,6 +22,9 @@ Every one of these conditions must hold, or the voice's slices play the original
 - `window`: a centered Hann window (shape near the middle, skew centered).
 - `mod`: no modulation of any depth reaches the voice's Stretch inputs: no crossmod slot with a source and a frequency amount, no matrix routing, LFO, LFO on a macro, or scene fade or morph moving a macro, playing on its grain position, pitch, size, density, shape, skew, scan or any control under `grain`, or on master density, and no scatter on its pitch, position or size.
 - `density`: grain density times master density is between 1 and 200 Hz.
+- `rate`: the voice's buffer rate is 1 (a step lock on it counts). At another rate the voice's own note plays the original sound; an extra note (`overlap`) plays at its own rate and can still be stretched, so Strata keeps preparing.
+
+Each note must also play without MIDI pitchbend and without a bend, position or size from per-note expression (MPE): a note that has any of these plays the original sound. These belong to single notes and come and go while you play, so the row cannot show them.
 
 The mark shows only on a voice with slices to play and follow set to `stretch`; a voice whose Stretch applies reads `stretch`.
 

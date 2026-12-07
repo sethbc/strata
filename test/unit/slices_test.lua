@@ -476,6 +476,27 @@ test("an LFO on a macro that targets the grain size withdraws Stretch once while
   assert_equal(calls[#calls].args[3], 96000, "the LFO's end prepares again")
 end)
 
+-- #1901 (round 1): the engine binds no reader whose bufRate is not 1, so
+-- the voice's own note plays plain at another buffer rate; an extra note
+-- carries its own rate and may still bind, so the request stays. The
+-- state names the rate, for a stored rate and for a step's base override
+test("a voice's own buffer rate off 1 keeps the request and names the rate (#1901)", function()
+  for _, set in ipairs({{"the stored rate", function() params:set("v1_buf_rate", 2) end},
+      {"a step lock", function(S) S.lib.engine_sync.set_base_override("v1_buf_rate", 2) end}}) do
+    local context, S = stretch_ready()
+    lfo_step(context, 2)
+    assert_equal(S.lib.slices.stretch_state(1), "prepared", set[1] .. ": prepared at rate 1")
+    context.clear_engine_calls()
+    set[2](S)
+    lfo_step(context, 2)
+    local state, cause = S.lib.slices.stretch_state(1)
+    assert_equal(state .. " " .. tostring(cause), "refused rate", set[1] .. ": the row names the rate")
+    for _, call in ipairs(context.calls_named("prepareStretch")) do
+      assert_true(call.args[3] ~= 0, set[1] .. ": the request is never withdrawn")
+    end
+  end
+end)
+
 -- #1895's second clause: a scene fade or the morph moving a macro that
 -- targets a Stretch input is modulation while it moves. Scene 1 holds
 -- macro 1 at 0, scene 2 at 1 (its row spans 2-10% of v1's grain size

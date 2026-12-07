@@ -482,6 +482,7 @@ test("VOICE's follow row marks a sliced Stretch voice that is not prepared, with
     {"window", function() params:set("v1_grain_shape", 0) end},
     {"mod", function() params:set("v1_mod_source_1", 3); params:set("v1_mod_freq_amt_1", 0.5) end},
     {"density", function() params:set("v1_grain_density", 5); params:set("master_density", 0.1) end},
+    {"rate", function() params:set("v1_buf_rate", 2) end},
   }
   for _, refusal in ipairs(refusals) do
     local context, S = sliced_stretch_voice()
