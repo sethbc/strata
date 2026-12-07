@@ -1094,6 +1094,20 @@ test("set-aside asks the device again when its rename's connection drops, and sa
     "the state unknown, naming the kept folder to check: " .. output)
   assert_true(output:find("nothing was set aside", 1, true) == nil, "never that nothing was set aside: " .. output)
   assert_true(unknown.first_call("echo moved") ~= nil, "it tried to ask: " .. table.concat(unknown.calls(), "\n"))
+  -- the rename went through, and a new dust/data/strata appeared before the
+  -- device was asked again: neither renamed nor in place
+  local neither = fake_device()
+  neither.today("2026-12-01")
+  neither.file("dust/data/strata/strata-01.pset", "mine")
+  neither.ssh_reply_lost_on("mv --")
+  neither.before_remote({ 'case $1 in *"echo moved"*) mkdir -p dust/data/strata ;; esac' })
+  output, status = neither.run({ HOST, "set-aside" })
+  assert_true(status ~= 0 and output:find("answered neither as renamed nor as in place", 1, true) ~= nil
+    and output:find("unknown", 1, true) ~= nil and output:find(kept, 1, true) ~= nil,
+    "the device's answer named, the state unknown, the kept folder to check: " .. output)
+  assert_true(output:find("could not be asked again", 1, true) == nil and output:find("nothing was set aside", 1, true) == nil,
+    output)
+  assert_equal(neither.text(kept .. "/strata-01.pset"), "mine", "the kept folder holds the data")
 end)
 
 -- The REPL's line that clears the script and asks what is loaded
