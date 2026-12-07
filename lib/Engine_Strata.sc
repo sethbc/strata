@@ -8,7 +8,12 @@
 // register themselves: each defines a method strataArea<Name> returning an
 // Event (strataAreas in lib/engine/StrataUtil.sc; the contract is in
 // docs/notes/engine/structure.md), and alloc and free run them. Later
-// work adds an area file, never a variable or a line here.
+// work adds an area file, never an instance variable or other code here
+// (an area's state is in areaState). The two exceptions: a class variable
+// for state that must outlive an engine instance, which areaState cannot
+// hold (the classvar lines below, each named in structure.md's
+// Registering an engine area), and the generic alloc and free themselves,
+// the only code here besides *new.
 
 Engine_Strata : CroneEngine {
     // The performance area's files (nil = the norns defaults); the engine
