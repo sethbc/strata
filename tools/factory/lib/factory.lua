@@ -41,7 +41,6 @@ local PACK = {
   pset_max = 99,
   raw_folder = ".raw/",  -- pack's first pass, inside staging: a leading dot, which no key (FACTORY.key_pattern) holds
   same_value = 1e-9,  -- relative: a PSET's value and the set's that differ by less are one (a float's error)
-  recipes = here .. "sets/",  -- a draft's recipe names a set no index lists yet
 }
 
 local USAGE = "usage: lua tools/factory/lib/factory.lua build <recipe.lua> --out <dir> [--audio <dir>] [--first-run]\n"
@@ -298,20 +297,15 @@ function factory.build(recipe_path, opts)
   end)
 end
 
--- The set's {key, name, version}: out's index entry for key, else (a draft
--- no index lists yet) its recipe's under tools/factory/lib/sets/
+-- The set's {key, name, version}: out's index entry for key (the sets'
+-- draft recipes are retired, #1902: the index alone names a set)
 local function set_entry(S, out, key)
   local index = S.lib.data_files.read(out .. S.lib.factory.FACTORY.index)
   for _, entry in ipairs(type(index) == "table" and type(index.sets) == "table" and index.sets or {}) do
     if type(entry) == "table" and entry.key == key then return {key = key, name = entry.name, version = entry.version} end
   end
-  local path = PACK.recipes .. key .. ".lua"
-  if not exists(path) then
-    error("pack: " .. out .. "index.data lists no set " .. key .. ", and there is no recipe " .. path .. " to name it", 0)
-  end
-  local rec = load_recipe(path)
-  if rec.key ~= key then error("pack: the recipe " .. path .. " is the set " .. rec.key .. ", not " .. key, 0) end
-  return {key = key, name = rec.name, version = rec.version}
+  error("pack: " .. out .. "index.data lists no set " .. key .. ": add the set's {key, name, version} to it first"
+    .. " (its name and version come from there)", 0)
 end
 
 -- git's output in dir ("" when git fails or dir is in no repository); a
@@ -372,7 +366,7 @@ end
 -- audio_root (pull's audio/), rendered (the set's rendered samples),
 -- first_run, audio_prefix (a test's: the path the device's dust/audio/
 -- had, default a norns')}. The set's name and version are --out's index
--- entry's, else its recipe's
+-- entry's (a key it does not list is refused)
 function factory.pack(data_dir, number, key, opts)
   opts = opts or {}
   for _, field in ipairs({"out", "audio_root", "rendered"}) do

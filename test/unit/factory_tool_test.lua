@@ -471,7 +471,11 @@ test("the pack command packs a device folder into --out under the name and versi
   assert_equal(index.sets[1].version, 3, "the version is kept")
   ok, problems = tool("factory").pack(source.data_dir, number, "nameless", {out = out, audio_root = source.audio_root,
     audio_prefix = source.audio_prefix, rendered = source.rendered})
-  assert_true(not ok and names(problems, "nameless"), "a key no index or recipe names is refused:\n" .. listed(problems))
+  assert_true(not ok and names(problems, out .. "index.data lists no set nameless"), "a key the index does not name is"
+    .. " refused:\n" .. listed(problems))
+  -- the recipes are retired (#1902): the refusal says how to name the set, with no recipe path
+  assert_true(names(problems, "{key, name, version}") and not names(problems, "recipe"),
+    "it says to name the set in index.data, and names no recipe:\n" .. listed(problems))
 end)
 
 -- The device folder made with opts packed into a seeded --out by the pack
