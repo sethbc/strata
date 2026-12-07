@@ -10,7 +10,9 @@
 -- Test helpers (the table require("stub_crow")() returns as `helpers`):
 -- plug(), unplug(), fire(event, ...), clear(), and the records sent (lines
 -- kept only while plugged, as norns.crow.send drops them otherwise),
--- function_assignments (a count, plugged or not) and resets.
+-- function_assignments (a count, plugged or not) and resets. While plugged,
+-- norns.crow.send refuses a line that is neither text nor a number, as
+-- matron's crow_send does (#2004).
 
 -- core/crow/quote.lua
 local quote_module = { OPTIMIZE_LENGTH = false }
@@ -50,9 +52,15 @@ return function()
   end })
   local crow = {}
 
-  -- core/crow.lua's norns.crow
+  -- core/crow.lua's norns.crow; with a crow there, the line goes to matron's
+  -- _crow_send (weaver.cc), which reads it with luaL_checkstring (#2004)
   norns_crow.send = function(cmd)
-    if norns_crow.dev then table.insert(helpers.sent, cmd) end
+    if norns_crow.dev then
+      if type(cmd) ~= "string" and type(cmd) ~= "number" then
+        error("bad argument #2 to 'crow_send' (string expected, got " .. type(cmd) .. ")", 0)
+      end
+      table.insert(helpers.sent, tostring(cmd))
+    end
   end
   function norns_crow.connected() return norns_crow.dev ~= nil end
 

@@ -3479,6 +3479,27 @@ test("the crow stub sends what norns' proxy sends, only while a crow is there", 
   assert_true(not norns.crow.connected(), "unplug clears norns.crow.dev")
 end)
 
+-- norns.crow.send hands the line to matron's _crow_send (weaver.cc), which
+-- reads it with luaL_checkstring; unplugged, norns.crow.send calls nothing (#2004)
+test("the crow stub refuses a line that is not text, as matron's crow_send does", function()
+  local context = load_strata()
+  context.crow.unplug()
+  norns.crow.send({1})
+  assert_equal(#context.crow.sent, 0, "unplugged, nothing reaches matron, so nothing is refused")
+  context.crow.plug()
+  context.crow.clear()
+  for _, case in ipairs({ { {1}, "table" }, { nil, "nil" }, { true, "boolean" } }) do
+    local ok, err = pcall(norns.crow.send, case[1])
+    assert_equal(not ok and err, "bad argument #2 to 'crow_send' (string expected, got " .. case[2] .. ")",
+      "a " .. case[2] .. " is refused")
+  end
+  local ok, err = pcall(crow.send, {1})
+  assert_equal(not ok and err, "bad argument #2 to 'crow_send' (string expected, got table)", "through crow.send too")
+  assert_equal(#context.crow.sent, 0, "a refused line is not sent")
+  norns.crow.send(5)
+  assert_equal(context.crow.sent[1], "5", "a number is turned into text, as luaL_checkstring does")
+end)
+
 test("the crow stub counts function assignments and resets", function()
   local context = load_strata()
   norns.crow.init(); context.crow.resets = 0  -- as a script clear leaves it: lib/io/crow.lua's handlers and events set aside
@@ -3539,6 +3560,39 @@ test("the OSC stub runs the script's handler, then norns' /param handling", func
   assert_equal(context.osc.sent[1].args[1], 1)
 end)
 
+-- osc.send and osc.send_crone hand their arguments to matron's _osc_send and
+-- _osc_send_crone (weaver.cc), which check the address, the path and each
+-- argument (#2004)
+test("the OSC stub refuses an address, path or argument matron's osc_send refuses", function()
+  local context = load_strata()
+  local address_error = "bad argument #1 to 'osc_send' (address should be a table in the form {host, port})"
+  local cases = {
+    { nil, "/x", nil, "bad argument #1 to 'osc_send' (table expected, got nil)" },
+    { "10.0.0.2:9000", "/x", nil, "bad argument #1 to 'osc_send' (table expected, got string)" },
+    { {"10.0.0.2"}, "/x", {1}, address_error },
+    { {"10.0.0.2", 9000, 1}, "/x", {1}, address_error },
+    { {"10.0.0.2", {}}, "/x", {1}, address_error },
+    { {true, 9000}, "/x", {1}, address_error },
+    { {"10.0.0.2", 9000}, 5, {1}, "bad argument #2 to 'osc_send' (string expected, got number)" },
+    { {"10.0.0.2", 9000}, nil, nil, "bad argument #2 to 'osc_send' (string expected, got nil)" },
+    { {"10.0.0.2", 9000}, "/x", 1, "bad argument #3 to 'osc_send' (table expected, got number)" },
+    { {"10.0.0.2", 9000}, "/x", { 1, {} }, "invalid osc argument type table" },
+    { {"10.0.0.2", 9000}, "/x", { print }, "invalid osc argument type function" },
+  }
+  for index, case in ipairs(cases) do
+    local ok, err = pcall(osc.send, case[1], case[2], case[3])
+    assert_equal(not ok and err, case[4], "case " .. index .. " is refused")
+  end
+  assert_equal(#context.osc.sent, 0, "a refused message is not sent")
+  osc.send({"10.0.0.2", "9000"}, "/x", { 1, "a", true, false })
+  osc.send({"10.0.0.2", 9000}, "/y")
+  assert_equal(#context.osc.sent, 2, "a text port, every argument type matron sends, and no arguments pass")
+  local ok, err = pcall(osc.send_crone, 5)
+  assert_equal(not ok and err, "bad argument #1 to 'osc_send_crone' (string expected, got number)",
+    "send_crone checks its path")
+  assert_equal(#context.osc.sent_crone, 0, "and sends nothing then")
+end)
+
 test("the softcut stub records calls by name and refuses a name softcut lacks", function()
   local context = load_strata()
   assert_equal(softcut.VOICE_COUNT, 6)
@@ -3562,6 +3616,55 @@ test("the softcut stub records calls by name and refuses a name softcut lacks", 
   softcut.reset()
   assert_equal(#context.softcut.calls, 0, "reset empties the calls")
   assert_equal(context.softcut.value("rate", 1), nil, "and the values")
+end)
+
+-- norns' softcut.lua passes each function's arguments, a fixed number with
+-- its defaults filled, to matron (weaver.cc), which reads them with
+-- luaL_checkinteger, luaL_checknumber and luaL_checkstring: a missing one
+-- arrives as nil and is refused, an extra one is dropped by softcut.lua (#2004)
+test("the softcut stub refuses an argument matron refuses, naming matron's function", function()
+  local context = load_strata()
+  softcut.reset()
+  local cases = {
+    { "play", { 1, true }, "bad argument #3 to 'cut_param' (number expected, got boolean)" },
+    { "rate", { 1.5, 1 }, "bad argument #2 to 'cut_param' (number has no integer representation)" },
+    { "rate", { 1 }, "bad argument #3 to 'cut_param' (number expected, got nil)" },
+    { "pre_filter_fc", { "one", 1000 }, "bad argument #2 to 'cut_param' (number expected, got string)" },
+    { "filter_fc", { 1, {} }, "bad argument #3 to 'cut_param' (number expected, got table)" },
+    { "level", { nil, 1 }, "bad argument #1 to 'level_cut' (number expected, got nil)" },
+    { "pan", { 1, false }, "bad argument #2 to 'pan_cut' (number expected, got boolean)" },
+    { "level_input_cut", { 1, 2.5, 1 }, "bad argument #2 to 'level_input_cut' (number has no integer representation)" },
+    { "level_cut_cut", { 1, 1 }, "bad argument #3 to 'level_cut_cut' (number expected, got nil)" },
+    { "buffer", { 1, 1.5 }, "bad argument #3 to 'cut_param_ii' (number has no integer representation)" },
+    { "voice_sync", { 1, 2 }, "bad argument #4 to 'cut_param_iif' (number expected, got nil)" },
+    { "enable", { 1, true }, "bad argument #2 to 'cut_enable' (number expected, got boolean)" },
+    { "buffer_clear_channel", { 0.5 }, "bad argument #1 to 'cut_buffer_clear_channel' (number has no integer representation)" },
+    { "buffer_clear_region", {}, "bad argument #1 to 'cut_buffer_clear_region' (number expected, got nil)" },
+    { "buffer_copy_mono", { 1, 2, 0, 0, nil, nil, nil, true },
+      "bad argument #8 to 'cut_buffer_copy_mono' (number expected, got boolean)" },
+    { "buffer_read_mono", { {} }, "bad argument #1 to 'cut_buffer_read_mono' (string expected, got table)" },
+    { "buffer_write_stereo", { "/tmp/x.wav", "start" },
+      "bad argument #2 to 'cut_buffer_write_stereo' (number expected, got string)" },
+    { "render_buffer", { 1, 0, 1 }, "bad argument #4 to 'cut_buffer_render' (number expected, got nil)" },
+    { "query_position", {}, "bad argument #1 to 'cut_query_position' (number expected, got nil)" },
+  }
+  for _, case in ipairs(cases) do
+    local ok, err = pcall(softcut[case[1]], (table.unpack or unpack)(case[2], 1, 8))
+    assert_equal(not ok and err, case[3], "softcut." .. case[1] .. " is refused")
+  end
+  assert_equal(#context.softcut.calls, 0, "a refused call is not recorded")
+  -- what matron takes: an integer-valued float or numeral string as an
+  -- integer, a numeral string as a number, softcut.lua's defaults, a
+  -- dropped extra argument, and no argument where matron reads none
+  softcut.rate(1.0, 0.5)
+  softcut.rate("2", "0.5")
+  softcut.rate(3, 1, "dropped")
+  softcut.buffer_clear_region(0)
+  softcut.buffer_read_mono("/tmp/x.wav")
+  softcut.buffer_copy_mono(1, 2, 0, 0, nil, nil, nil, 1.0)
+  softcut.poll_start_phase()
+  softcut.buffer_clear()
+  assert_equal(#context.softcut.calls, 8, "every call matron takes is recorded")
 end)
 
 test("the nb stub's players record their calls", function()
