@@ -408,8 +408,9 @@ end)
 -- #1985: time_unheard compares the feedback, mix and ping-pong the engine
 -- has with those the last setDelay carried. No player action changes one
 -- without a send carrying it, so the test writes the engine's record
--- directly: until a setDelay carries the new value, a delay_time send is
--- heard, and the modulation's next move sends it. At depth 10 the time
+-- through S.lib.engine_sync.record_as_sent, the writer that sends nothing
+-- (the PSET hook's): until a setDelay carries the new value, a delay_time
+-- send is heard, and the modulation's next move sends it. At depth 10 the time
 -- never rests at its range's end, so it moves (and is marked) every step
 test("a synced, modulated delay whose feedback, mix or ping-pong changed unsent resends it (#1985)", function()
   local context, S = loaded()
@@ -422,7 +423,7 @@ test("a synced, modulated delay whose feedback, mix or ping-pong changed unsent 
     lfo_step(context, 2)
     assert_true(delay_sync.time_unheard(), param_id .. ": before, a delay_time send is unheard")
     context.clear_engine_calls()
-    S.engine_param_values[param_id] = value
+    S.lib.engine_sync.record_as_sent(param_id, value)
     assert_true(not delay_sync.time_unheard(), param_id .. ": changed, a delay_time send is heard")
     lfo_step(context)
     assert_equal(#delay_calls(context), 1, param_id .. ": the next step sends one setDelay")
