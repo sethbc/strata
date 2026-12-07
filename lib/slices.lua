@@ -11,8 +11,13 @@
 -- gives S.lib.notes a note with the slice's region. A bind or unbind of a
 -- slot (S.lib.samples.on_bind) drops its candidates and, at the next LFO
 -- step (a listener never sends), ends the regions of the voices that read
--- it and analyzes a transients slot whose take or overdub ended. Start step
--- slices_poll, cleanup step slices_poll. See docs/notes/lua/slices.md.
+-- it and analyzes a transients slot whose take or overdub ended. Sliced
+-- Stretch (#1768): prepare_stretch sends engine.prepareStretch for an
+-- eligible voice (the playable markers, frames, scan, size and density)
+-- or withdraws it with frames 0; S.lib.scan's settle, the option's action,
+-- marker edits, play_region and the "sliced Stretch" engine resend call
+-- it. Start step slices_poll, cleanup step slices_poll. See
+-- docs/notes/lua/slices.md.
 
 return function(S)
   local M = {}
