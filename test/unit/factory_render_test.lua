@@ -295,6 +295,119 @@ test("the runner's time limit names the kept log, and a TERM stops the run and c
   assert_equal(file_text(out), nil, "no output")
 end)
 
+-- The interpreter this run is under (arg's lowest index): the runner reads
+-- its result with it ($LUA), so the stand-in tests run where `lua` is not
+-- Lua 5.3's name
+local function interpreter()
+  local lowest = 0
+  while arg[lowest - 1] do lowest = lowest - 1 end
+  return arg[lowest]
+end
+
+-- A stand-in sclang that logs the script it is given (a line in
+-- <dir>calls), copies <dir>result.wav to its output when there is one
+-- (the WAV `bytes`, when given) and exits `status` (0 by default), failing
+-- with `status` only for a script whose path holds `fail_on` when that is
+-- given: <dir>bin/sclang. Returns the environment for run_runner
+local function standin_sclang(dir, opts)
+  os.execute("mkdir -p " .. shell_quote(dir .. "bin") .. " " .. shell_quote(dir .. "tmp"))
+  if opts.bytes then write_text(dir .. "result.wav", opts.bytes) end
+  local status = tostring(opts.status or 0)
+  local exit_line = opts.fail_on and ("case $1 in *" .. shell_quote(opts.fail_on) .. "*) exit " .. status .. " ;; esac\nexit 0\n")
+    or ("exit " .. status .. "\n")
+  write_text(dir .. "bin/sclang", "#!/bin/sh\necho \"$1\" >> " .. shell_quote(dir .. "calls") .. "\n"
+    .. "[ -f " .. shell_quote(dir .. "result.wav") .. " ] && cp " .. shell_quote(dir .. "result.wav") .. " \"$2\"\n"
+    .. exit_line)
+  os.execute("chmod +x " .. shell_quote(dir .. "bin/sclang"))
+  return "TMPDIR=" .. shell_quote(dir .. "tmp") .. " LUA=" .. shell_quote(interpreter()) .. " PATH="
+    .. shell_quote(dir .. "bin") .. ":\"$PATH\""
+end
+
+-- The scripts the stand-in was given, a line each
+local function standin_calls(dir) return output_lines(file_text(dir .. "calls") or "") end
+
+-- A 48 kHz 16-bit mono WAV of 480 frames, one sample at half scale, at `rate`
+local function result_wav(rate)
+  local samples = {}
+  for index = 1, 480 do samples[index] = le(index == 240 and 16384 or 0, 2) end
+  return wav_bytes(1, rate or RATE, 16, 1, table.concat(samples))
+end
+
+test("the runner refuses an output that is not 48 kHz 16-bit, and removes it", function()
+  local dir = fresh_folder("rate")
+  local env = standin_sclang(dir, { bytes = result_wav(44100) })
+  local out = dir .. "out.wav"
+  local status, output = run_runner(shell_quote(FIXTURE) .. " " .. shell_quote(out), env)
+  assert_true(status ~= nil and status ~= 0, "a non-zero exit: " .. output)
+  local lines = output_lines(output)
+  assert_equal(#lines, 1, "one line: " .. output)
+  assert_true(lines[1]:find("render failed", 1, true) and lines[1]:find("44100 Hz 16-bit, not 48000 Hz 16-bit", 1, true),
+    "it names the rate: " .. output)
+  assert_equal(file_text(out), nil, "the output is removed")
+  -- the same stand-in at 48 kHz passes, so the rate alone refused it
+  write_text(dir .. "result.wav", result_wav())
+  status, output = run_runner(shell_quote(FIXTURE) .. " " .. shell_quote(out), env)
+  assert_equal(status, 0, "a 48 kHz 16-bit output: " .. output)
+  assert_true(output:find("rendered " .. out .. ": 480 frames, 1 channels, peak 0.5000", 1, true) ~= nil, output)
+end)
+
+test("the runner fails when sclang exits non-zero without an ERROR line, and removes the output", function()
+  local dir = fresh_folder("status")
+  local env = standin_sclang(dir, { bytes = result_wav(), status = 3 })
+  local out = dir .. "out.wav"
+  local status, output = run_runner(shell_quote(FIXTURE) .. " " .. shell_quote(out), env)
+  assert_true(status ~= nil and status ~= 0, "a non-zero exit: " .. output)
+  local lines = output_lines(output)
+  assert_equal(#lines, 1, "one line: " .. output)
+  assert_true(lines[1]:find("render failed: sclang exited 3", 1, true) ~= nil, "it names sclang's exit: " .. output)
+  assert_equal(file_text(out), nil, "the WAV sclang wrote before it failed is removed")
+end)
+
+test("the runner never passes a stale output when sclang writes none", function()
+  local dir = fresh_folder("stale")
+  local env = standin_sclang(dir, {})
+  local out = dir .. "out.wav"
+  write_text(out, result_wav())  -- an earlier render's, a WAV that would pass
+  local status, output = run_runner(shell_quote(FIXTURE) .. " " .. shell_quote(out), env)
+  assert_true(status ~= nil and status ~= 0, "a non-zero exit: " .. output)
+  assert_true(output:find("render failed", 1, true) ~= nil and output:find(out, 1, true) ~= nil, "it names the output: " .. output)
+  assert_equal(file_text(out), nil, "the stale output is gone")
+end)
+
+test("the runner's --all stops at the first script that fails", function()
+  local dir = fresh_folder("all-stops")
+  -- air.scd comes first in name order: it fails, beat and phrase would render
+  local env = standin_sclang(dir, { bytes = result_wav(), status = 3, fail_on = "/air.scd" })
+  local out = dir .. "set/"
+  local status, output = run_runner("--all cuts " .. shell_quote(out), env)
+  assert_true(status ~= nil and status ~= 0, "a non-zero exit: " .. output)
+  assert_true(output:find("render failed: sclang exited 3", 1, true) ~= nil, output)
+  local calls = standin_calls(dir)
+  assert_equal(#calls, 1, "one script run: " .. table.concat(calls, " "))
+  assert_true(calls[1]:find("/render/cuts/air.scd", 1, true) ~= nil, "air.scd: " .. calls[1])
+  assert_equal(listing(out), "", "no sample rendered after it")
+end)
+
+test("the runner refuses a set key or a time limit that is not one, running nothing", function()
+  local dir = fresh_folder("arguments")
+  local env = standin_sclang(dir, { bytes = result_wav() })
+  local out = dir .. "set/"
+  -- a key that would name the cuts scripts' folder through ..
+  for _, key in ipairs({ "../render/cuts", "cuts/", "" }) do
+    local status, output = run_runner("--all " .. shell_quote(key) .. " " .. shell_quote(out), env)
+    assert_equal(status, 2, "key \"" .. key .. "\" refused: " .. output)
+    assert_true(output:find("render failed: not a set key", 1, true) ~= nil, "key \"" .. key .. "\": " .. output)
+  end
+  for _, limit in ipairs({ "soon", "1.5", "-1" }) do
+    local status, output = run_runner(shell_quote(FIXTURE) .. " " .. shell_quote(dir .. "out.wav"),
+      env .. " FACTORY_RENDER_TIMEOUT=" .. shell_quote(limit))
+    assert_equal(status, 2, "limit \"" .. limit .. "\" refused: " .. output)
+    assert_true(output:find("FACTORY_RENDER_TIMEOUT must be a number of seconds", 1, true) ~= nil, output)
+  end
+  assert_equal(#standin_calls(dir), 0, "sclang never ran")
+  assert_equal(file_text(dir .. "out.wav"), nil, "no output")
+end)
+
 -- The cuts set rendered once into a folder of its own (`--all`), shared by
 -- the tests below: the folder, or an error naming the runner's output
 local cuts_folder
@@ -333,6 +446,69 @@ test("the cuts samples render a second time to identical bytes", function()
     local a, b = file_text(first .. name), file_text(second .. name)
     assert_true(a ~= nil and #a > 44, name .. ": the first render wrote it")
     assert_true(a == b, name .. ": the two renders are identical bytes")
+  end
+end)
+
+-- The shipped cuts samples (#1918): each factory/cuts/audio/<name>.wav is
+-- the render of tools/factory/render/cuts/<name>.scd. CI has no sclang, so
+-- each pair's `cksum` (CRC and bytes, POSIX) is recorded here and checked
+-- everywhere; with sclang the set is rendered and compared with the
+-- shipped files byte for byte. The WAVs are committed once, under the
+-- set's version 1 (docs/notes/tools/factory-render.md): a changed script
+-- needs a raised set version, a render (tools/factory/render.sh --all cuts
+-- <dir>) copied into factory/cuts/audio/, and both lines recorded again
+local SHIPPED_CUTS = h.repo_root .. "/factory/cuts/audio/"
+local CUTS_RECORD = {
+  air = { script = "1770384102 2879", sample = "548472337 2304044" },
+  beat = { script = "3359736123 3309", sample = "870245368 480044" },
+  phrase = { script = "1877308551 3015", sample = "4149548800 960044" },
+}
+
+-- `cksum`'s CRC and byte count of a file ("<crc> <bytes>"), or nil
+local function file_cksum(path)
+  local pipe = io.popen("cksum < " .. shell_quote(path) .. " 2>/dev/null")
+  local line = pipe:read("*a"); pipe:close()
+  return line:match("^(%d+ %d+)")
+end
+
+-- The names (without extension) of a folder's files ending in `extension`, sorted
+local function names_in(dir, extension)
+  local names = {}
+  for name in listing(dir):gmatch("%S+") do
+    local base = name:match("^(.*)%" .. extension .. "$")
+    if base then names[#names + 1] = base end
+  end
+  table.sort(names)
+  return table.concat(names, " ")
+end
+
+test("each shipped cuts sample is the recorded render of its script (#1918)", function()
+  local recorded = {}
+  for name in pairs(CUTS_RECORD) do recorded[#recorded + 1] = name end
+  table.sort(recorded)
+  recorded = table.concat(recorded, " ")
+  assert_equal(names_in(TOOL .. "render/cuts/", ".scd"), recorded, "a record for each cuts script, and no other")
+  assert_equal(names_in(SHIPPED_CUTS, ".wav"), recorded, "a shipped WAV for each cuts script, and no other")
+  for name, record in pairs(CUTS_RECORD) do
+    local script, sample = file_cksum(TOOL .. "render/cuts/" .. name .. ".scd"), file_cksum(SHIPPED_CUTS .. name .. ".wav")
+    assert_equal(script, record.script, name .. ".scd changed since factory/cuts/audio/" .. name .. ".wav was rendered from it:"
+      .. " the WAV is committed once under the set's version, so a changed sample needs a raised version, a render"
+      .. " (tools/factory/render.sh --all cuts <dir>) and both cksums recorded here")
+    assert_equal(sample, record.sample, "factory/cuts/audio/" .. name .. ".wav is no longer the recorded render of "
+      .. name .. ".scd")
+  end
+end)
+
+test("the cuts set renders to the shipped samples byte for byte (#1918)", function()
+  -- one SuperCollider version's bytes (the scripts are seeded): the shipped
+  -- files equal renders on 3.14.1, and another version may differ
+  if not have_sclang("the cuts set against the shipped samples") then return end
+  local dir = rendered_cuts()
+  for name, record in pairs(CUTS_RECORD) do
+    local rendered, shipped = file_text(dir .. name .. ".wav"), file_text(SHIPPED_CUTS .. name .. ".wav")
+    assert_true(rendered ~= nil and #rendered > 44, name .. ".wav: rendered")
+    assert_true(rendered == shipped, name .. ".wav: the render equals factory/cuts/audio/" .. name .. ".wav byte for byte")
+    assert_equal(file_cksum(dir .. name .. ".wav"), record.sample, name .. ".wav: the render's cksum is the recorded one")
   end
 end)
 
