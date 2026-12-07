@@ -12265,6 +12265,43 @@ class Honesty(unittest.TestCase):
             self.assertNotIn("#1404", rejudge.rejudge(rig))
             self.assertEqual(rig.read_json("verdicts.json", {})["#1404"], before)
 
+    def test_a_rejudge_keeps_every_hand_override_whatever_its_evidence_names(self):
+        # #1800: an override citing the very file a rule judges, on a plain entry (3.2) and a group (6.1),
+        # in a plain rejudge (every item) and one that requests them
+        import rejudge
+        import rig as rigmod
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline.invalid", folder)
+            rig.save_json("3", "pitch-44k", {"tone48": {"dominant_hz": 440.0}, "tone44": {"dominant_hz": 440.2},
+                                             "faults": [], "console_coverage": observed_consoles()})
+            rig.verdict("3.2", judge.FAILED, "heard: the tone warbles on the device", "3/pitch-44k.json",
+                        override="judged by ear at the device")
+            rig.save_json("6", "soak", Judges().soak_summary())
+            rig.verdict("6.1", judge.FAILED, "heard a dropout at minute 12", "6/soak.json, 6/soak-samples.json",
+                        override="heard at the device")
+            before = rig.read_json("verdicts.json", {})
+            for only in (None, ["3.2", "6.1"]):
+                with self.subTest(only=only):
+                    written = rejudge.rejudge(rigmod.Rig("offline.invalid", folder), only=only)
+                    self.assertNotIn("3.2", written)
+                    self.assertNotIn("6.1", written)
+                    after = rig.read_json("verdicts.json", {})
+                    for item in ("3.2", "6.1"):
+                        self.assertEqual(after[item], before[item])
+                        self.assertEqual(after[item]["override"], before[item]["override"])
+            # the offline judge steps are rejudges too: `rig.sh step rejudge_soak` leaves 6.1's override
+            saved = sys.argv
+            try:
+                sys.argv = ["rig.py", "--host", "device.invalid", "--out", folder, "step", "rejudge_soak"]
+                self.assertEqual(rigmod.main(), 0)
+            finally:
+                sys.argv = saved
+            self.assertEqual(rig.read_json("verdicts.json", {})["6.1"], before["6.1"])
+            log = Path(rig.log_path).read_text()
+            self.assertIn("rejudge 3.2: a hand override (judged by ear at the device): left as it is", log)
+            self.assertIn("rejudge 6.1: a hand override (heard at the device): left as it is", log)
+
     def test_raw_load_graph_fault_follows_only_qualified_cpu_conditions(self):
         import rejudge
         import rig as rigmod

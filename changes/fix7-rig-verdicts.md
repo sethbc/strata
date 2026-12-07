@@ -1,3 +1,4 @@
 ### Fixed
 - Device rig: 6.1's soak passes only over 30 minutes with two long loads and saves completed, and the soak after a reload (#1387) only over 30 minutes; a shorter soak, one whose length was not recorded or one whose loads and saves failed reads NOT YET (#1798).
 - Device rig: 6.1's soak reads NOT YET, never "0 xruns of Strata's own", when the xrun counter was never read, and the live soak and its rejudge give the same verdict on the same files (#1799).
+- Device rig: `rig.sh rejudge` and the offline judge steps leave a verdict typed by hand (`--override`) as it is instead of replacing it with the rule's (#1800).
