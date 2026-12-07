@@ -601,31 +601,62 @@ return function(S)
     end
   end
 
+  -- The own note MIDI holds on voice with its key physically down (slot
+  -- 1, MIDI's, no slice's region), or nil
+  local function held_own(voice)
+    local own = S.lib.notes.slots(voice)[1]
+    if own and own.slot == 1 and own.held and own.owner == MIDI.owner and not own.region
+      and S.midi_state.held[voice][own.key] == true then
+      return own
+    end
+    return nil
+  end
+  -- Whether the held key pitches the voice's own rate: a buffer, input or
+  -- voice-source voice that is not sliced (a synth voice's freq has no
+  -- root; a sliced voice plays its slices at its own pitch)
+  local function rate_follows(voice)
+    return not voice_uses_synth(voice) and not S.lib.slices.takes_notes(voice)
+  end
+
   -- #1888: a held own key keeps its pitch when its reference moves. Every
   -- change of a voice's source or root calls this, unconditionally (the
   -- source's action on a live edit, S.lib.scenes.apply_entries on every
   -- recall path, S.lib.samples' resend on a key edit, a bind and an
   -- unbind): it alone decides. When the voice's reference (own_reference)
-  -- differs from the one its own note was pitched against, or switched is
-  -- true (a recall switched the source and set the own param itself, so
-  -- even one root is set again), and MIDI holds that own note with its key
-  -- physically down (no slice's region), the note's pitch is set again
-  -- against the reference in force: a buffer voice's
-  -- rate, an input or voice-source voice's grain pitch. A synth voice keeps
-  -- its freq (no root moved it), a sliced voice its slices' pitch, and a
-  -- step's override of the param wins (S.lib.engine_sync.is_overridden).
-  -- A released or latched key, or none, changes nothing
+  -- differs from the one its own note was pitched against (the setter
+  -- records it), or switched is true (a recall switched the source), and
+  -- MIDI holds that own note with its key physically down, the note's
+  -- pitch is set again against the reference in force: a buffer voice's
+  -- rate, an input or voice-source voice's grain pitch (rate_follows). A
+  -- step's override of the param keeps the engine's value: the param is
+  -- set under it (lib/engine_sync.lua holds the send), so the override's
+  -- end sends the key's. A released or latched key, or none, changes
+  -- nothing
   function M.follow_reference(voice, switched)
     if type(voice) ~= "number" or voice < 1 or voice > NUM_VOICES or voice % 1 ~= 0 then return end
-    local reference = own_reference(voice)
-    if pitched_against[voice] == reference and not switched then return end
-    local own = S.lib.notes.slots(voice)[1]
-    if not (own and own.slot == 1 and own.held and own.owner == MIDI.owner and not own.region
-      and S.midi_state.held[voice][own.key] == true) then return end
-    pitched_against[voice] = reference
-    if voice_uses_synth(voice) or S.lib.slices.takes_notes(voice)
-      or S.lib.engine_sync.is_overridden(own_param(voice)) then return end
-    own_setters[voice](own.pitch)
+    if pitched_against[voice] == own_reference(voice) and not switched then return end
+    local own = held_own(voice)
+    if own and rate_follows(voice) then own_setters[voice](own.pitch) end
+  end
+
+  -- #1888: what a scene write (S.lib.scenes.set_value: a recall's entry,
+  -- a fade's step, morph's values) sets a voice's own rate param to while
+  -- MIDI holds the voice's own note with its key down: the key's pitch
+  -- against the reference in force, clamped to the param's range (the
+  -- chord's extra notes keep theirs, so the own note stays with them); nil
+  -- for any other param, or no such key (the scene's value stands)
+  local own_ids = {}
+  for i = 1, NUM_VOICES do
+    own_ids["v" .. i .. "_buf_rate"], own_ids["v" .. i .. "_grain_pitch"] = i, i
+  end
+  function M.held_own_value(param_id)
+    local voice = own_ids[param_id]
+    if not voice or not rate_follows(voice) or own_param(voice) ~= param_id then return nil end
+    local own = held_own(voice)
+    if not own then return nil end
+    pitched_against[voice] = own_reference(voice)
+    local low, high = param_range(param_id)
+    return util.clamp(2 ^ ((own.pitch - S.lib.samples.rate_root(voice)) / 12), low, high)
   end
 
   -- One MIDI note on one voice, through the allocator (S.lib.notes.play;

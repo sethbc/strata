@@ -218,8 +218,12 @@ return function(S)
   end
 
   -- What a recall, a fade step and apply_entries set a param through: its
-  -- registered field's own set when it has one, else set_scene_param
+  -- registered field's own set when it has one, else set_scene_param. A
+  -- voice's own rate param under a MIDI key held as its own note takes
+  -- the key's pitch instead (#1888, S.lib.midi_in.held_own_value), so no
+  -- recall, fade step or morph move pulls the own note from its chord
   local function set_scene_value(param_id, value)
+    value = S.lib.midi_in.held_own_value(param_id) or value
     local set = field_setters[param_id]
     if set then
       set(value)
