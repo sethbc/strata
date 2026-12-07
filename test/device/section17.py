@@ -659,6 +659,7 @@ def first_run(rig, seconds="170"):
         # the watch is sclang's, outliving every script load: out on every exit (#1793)
         rig_module.norns.sc_confirmed(rig.device, VOICE_WATCH_OFF, "rig: voice watch off",
                                       "the voice watch's removal (section17.VOICE_WATCH_OFF)")
+    first_set, first_active = first_scene_active(rig)  # the voices scene 1 must start (#1801)
     observation = {}
     paths, faults = rig.quiet(observation)
     with open(paths[1], encoding="utf-8", errors="replace") as console:
@@ -718,7 +719,7 @@ def first_run(rig, seconds="170"):
               "load_to_first_poll_s": polls[0]["t"] if polls else None, "polls": polls,
               "changes": changes, "landings": scenes_visited, "dwell_s": dwell, "fades_s": fades,
               "near_changes": near, "levels": levels, "whole": whole, "file_zero_found": zero is not None,
-              "starts": starts,
+              "starts": starts, "first_run_set": first_set, "first_scene_active": first_active,
               "console_faults": faults, "consoles": paths, "drops_before": before, "drops_after": after,
               "header_texts": calls_text(shots["header"]) if "header" in shots else None,
               "header_flash": shots.get("header_flash"), "status": shots.get("status"),
@@ -955,6 +956,33 @@ def first_scene_name(rig, key):
                            % key, wait=3, until="rig-first-scene")
     found = re.findall(r"rig-first-scene (.*)", reply)
     return found[-1].strip() if found and found[-1].strip() != "nil" else None
+
+
+# the installed index's first-run set and its own scene 1's voices, as a load reads them (data_files)
+FIRST_SCENE_ACTIVE = (
+    'local f, n = rig.state().lib.data_files, rig.state().constants.NUM_VOICES; '
+    'local i = f.read(_path.code .. "strata/factory/index.data"); local key = i and i.first_run; '
+    'local t = key and f.read(_path.code .. "strata/factory/" .. key .. "/set.scenes.data"); '
+    'local s = t and t.scenes and t.scenes[1] and t.scenes[1].data; local v = s and s.voices; local out = {}; '
+    'for voice = 1, n do local e = v and v[voice]; out[voice] = type(e) ~= "table" and "?" or '
+    '(e.active == true and "1" or (e.active == false and "0" or "?")) end; '
+    'print("rig-first-scene-voices " .. tostring(key) .. " " .. table.concat(out))')
+
+
+def first_scene_active(rig):
+    """17.1's expected voices (review of #1801): the installed first-run
+    set's key and its scene 1's voices, "1" a voice it runs ("1110000"),
+    read off the device's own files; (key or None, mask or None) when any
+    part is unread."""
+    try:
+        reply = rig.device.lua(FIRST_SCENE_ACTIVE, wait=3, until="rig-first-scene-voices")
+    except Exception:  # noqa: BLE001 - an unread mask is a check not made, judged NOT YET
+        return None, None
+    found = re.findall(r"rig-first-scene-voices (\S+) (\S+)", reply or "")
+    if not found or found[-1][0] == "nil":
+        return None, None
+    key, mask = found[-1]
+    return key, mask if re.fullmatch(r"[01]+", mask) else None
 
 
 def load_set(rig, key, limit=180):

@@ -1825,7 +1825,8 @@ class Judges(unittest.TestCase):
                 + [{"t": t, "scene": "1", "fading": "false", "running": "1110000"} for t in range(2, 22)]
                 + [{"t": 22, "scene": "2", "fading": "true", "running": "1111111"}],
                 "starts": {"order": [[1, 0.0], [2, 0.0], [3, 0.0]], "spread_s": 0.0, "later": [[4, 26.0]],
-                           "window_s": 5.0}}
+                           "window_s": 5.0},
+                "first_run_set": "tide", "first_scene_active": "1110000"}
 
     def test_17_1_is_a_proxy_while_the_drift_at_a_change_is_unmeasured(self):
         verdict, what = judge.first_run(self.first_run_report())
@@ -1857,6 +1858,23 @@ class Judges(unittest.TestCase):
         self.assertEqual(judge.first_run(report)[0], judge.PROXY)
         self.assertEqual(judge.first_run(dict(report, starts=dict(report["starts"], later=[[5, 16.0]])))[0],
                          judge.PROXY)
+
+    def test_17_1_expects_the_voices_the_installed_set_s_first_scene_runs(self):
+        # review of #1801: a voice Lua never marked running is still one the first scene runs, by the installed
+        # first-run set's own scene 1 (`first_scene_active`); unread, the order is a check not made
+        report = self.first_run_report()
+        polls = [dict(poll, running="1100000") if poll["scene"] == "1" else poll for poll in report["polls"]]
+        never = dict(report, polls=polls, starts={"order": [[1, 0.0], [2, 0.0]], "spread_s": 0.0, "later": [],
+                                                  "window_s": 5.0})
+        verdict, what = judge.first_run(never)
+        self.assertEqual(verdict, judge.FAILED, what)
+        self.assertIn("voice 3 of the first scene did not start within 5 s of the first", what)
+        for recorded in (None, "", "111", "11100002", 1110000, ["1", "1", "1", "0", "0", "0", "0"]):
+            with self.subTest(recorded=recorded):
+                verdict, what = judge.first_run(dict(report, first_scene_active=recorded))
+                self.assertEqual(verdict, judge.NOT_YET, what)
+                self.assertIn("the voices the first scene runs not read from the installed set", what)
+        self.assertEqual(judge.first_run(report)[0], judge.PROXY)
 
     def test_17_1_with_the_voice_order_unread_is_not_yet(self):
         # #1801: the voice order is measured, so its absence is a check not made, never a stand-in pass
@@ -5000,6 +5018,24 @@ class Section17(unittest.TestCase):
         self.assertEqual(starts["later"], [[5, 25.6]])
         self.assertEqual(starts["window_s"], section17.START_WINDOW_S)
         self.assertIsNone(section17.voice_starts(["nothing"]))
+
+    def test_the_first_scene_s_voices_are_read_from_the_installed_first_run_set(self):
+        # review of #1801: the installed index's first-run set, its own scene 1's voices (`active`), one a voice
+        from unittest.mock import Mock
+        rig = Mock()
+        for reply, expected in (("rig-first-scene-voices tide 1110000\n", ("tide", "1110000")),
+                                ("rig-first-scene-voices tide 11?0000\n", ("tide", None)),
+                                ("rig-first-scene-voices nil ???????\n", (None, None)),
+                                ("lua: attempt to index a nil value\n", (None, None))):
+            with self.subTest(reply=reply):
+                rig.device.lua.return_value = reply
+                self.assertEqual(section17.first_scene_active(rig), expected)
+        sent = rig.device.lua.call_args[0][0]
+        for part in ('"strata/factory/index.data"', "first_run", "set.scenes.data", "scenes[1]", ".voices",
+                     ".active", "NUM_VOICES"):
+            self.assertIn(part, sent)
+        rig.device.lua.side_effect = RuntimeError("the REPL did not answer")
+        self.assertEqual(section17.first_scene_active(rig), (None, None))
 
     @unittest.skipUnless(shutil.which("lua"), "needs Lua for the norns value protocol")
     def test_rejected_load_returns_a_value_and_the_next_event_is_measured(self):
