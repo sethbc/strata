@@ -124,10 +124,11 @@ return function(S)
   -- The causes a refusal names (#1901), in prepare's order: no file or
   -- clock tempo, a scan Stretch cannot take (not one shot, not forward),
   -- a freeze, a scan hold or scrub, a grain control off its value, the
-  -- window, any modulation of an input, the density
+  -- window, any modulation of an input, the density; then the voice's own
+  -- buffer rate off 1, which keeps the request (prepare's comment)
   local STRETCH = {window_shapes = 8, window_skews = 15, hann_shape = 4,
     density_min = 1, density_max = 200, scatter_destinations = 7,
-    causes = {"tempo", "scan", "frozen", "held", "grain", "window", "mod", "density"}}
+    causes = {"tempo", "scan", "frozen", "held", "grain", "window", "mod", "density", "rate"}}
   STRETCH.skew_middle = math.floor((STRETCH.window_skews - 1) / 2)
   M.STRETCH = STRETCH
   local prepared, last_slot, repair = {}, {}, {}
@@ -215,7 +216,16 @@ return function(S)
 
   -- Whether the voice is prepared, false with the cause of a refusal (a
   -- STRETCH.causes word) for a sliced voice whose follow is stretch, false
-  -- alone for any other (#1901: VOICE's follow row shows the cause)
+  -- alone for any other (#1901: VOICE's follow row shows the cause). A
+  -- prepared voice whose own buffer rate (as sent: a step's override
+  -- counts) is not 1 returns true and "rate": the engine binds no reader at
+  -- another bufRate, so its own note plays plain, but an extra note carries
+  -- its own rate and may still bind, so the request stays
+  local function own_rate_cause(prefix)
+    if engine_param_value(prefix .. "buf_rate") ~= 1 then return "rate" end
+    return nil
+  end
+
   local function prepare(voice, force)
     if not S.lib.scan.follows_stretch(voice) then return false end
     -- With the option off only a step plays a slice, and every step whose
@@ -246,7 +256,7 @@ return function(S)
     local old = prepared[voice]
     local same = not force and old and old.slot == slot and old.generation == generations[slot]
       and old.frames == frames and old.scan == scan and old.size == size and old.density == density
-    if same and old.markers == record.markers then return true end
+    if same and old.markers == record.markers then return true, own_rate_cause(prefix) end
     local markers = usable(slot)
     -- one slice is the whole slot, a region the engine binds too (#1894)
     if not markers or #markers == 0 then return false end
@@ -254,7 +264,7 @@ return function(S)
     local csv = table.concat(markers, ",")
     if same and old.csv == csv then
       old.markers = record.markers
-      return true
+      return true, own_rate_cause(prefix)
     end
     -- The engine ignores a request it cannot use and keeps the older one
     -- (#1784): a voice on another slot, or other audio, withdraws it first
@@ -265,7 +275,7 @@ return function(S)
     last_slot[voice] = slot
     prepared[voice] = {slot = slot, generation = generations[slot], frames = frames,
       markers = record.markers, csv = csv, scan = scan, size = size, density = density}
-    return true
+    return true, own_rate_cause(prefix)
   end
 
   -- Per voice: what stretch_state returns, kept where prepare_stretch
@@ -277,7 +287,8 @@ return function(S)
     request_redraw()
   end
 
-  -- "prepared", or "refused" and its cause (a STRETCH.causes word), for a
+  -- "prepared", or "refused" and its cause (a STRETCH.causes word: the
+  -- voice's own note gets no Stretch; at "rate" the request stays), for a
   -- sliced voice whose follow is stretch, as the last prepare_stretch
   -- found it; nil for any other voice
   function M.stretch_state(voice)
@@ -290,7 +301,7 @@ return function(S)
     local force = repair[voice]
     repair[voice] = nil
     local ok, cause = prepare(voice, force)
-    keep_state(voice, ok and "prepared" or (cause and "refused") or nil, cause)
+    keep_state(voice, (cause and "refused") or (ok and "prepared") or nil, cause)
     if ok then return end
     if prepared[voice] or (force and last_slot[voice]) then
       engine.prepareStretch(voice - 1, last_slot[voice] - 1, 0, 0, 0, 0, "")
