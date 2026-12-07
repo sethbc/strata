@@ -361,13 +361,16 @@ return function(S)
   -- restarts the engine's scan at 0, in a new own grain synth: #1379, one
   -- started while its slot reads 0 s waits for a length (S.lib.scan's
   -- reader_started, here: this hook runs before the scan's and the notes').
-  -- #1869: a repair (the engine gate's resend of a running voice) resends
-  -- the own region, whose regionLength restarts the engine's own scan, so
-  -- the playhead resets with it; the live reader keeps the length it holds,
-  -- so it is no new reader
+  -- #1869: a repair (the engine gate's resend of a running voice) restarts
+  -- no scan of a live reader, which also keeps the length it holds, so it
+  -- is no new reader. #1929: only a repair that resends the own region (one
+  -- no clean check confirmed: S.lib.notes.repair_resent_region) restarts
+  -- the engine's own scan, at its regionLength, and the playhead with it.
+  -- The one restart Lua cannot see: an engine that had lost the grain
+  -- synth starts a new one at 0 at the repair's voiceOn
   S.register_grain_restart(function(voice_idx, reason)
     if reason ~= "repair" then S.lib.scan.reader_started(voice_idx, OWN_READER) end
-    M.reset(voice_idx)
+    if reason ~= "repair" or S.lib.notes.repair_resent_region(voice_idx) then M.reset(voice_idx) end
   end)
   -- A hit on a one-shot voice's own note restarts its scan (the engine's
   -- positionsHit, a retrigger's); sends nothing

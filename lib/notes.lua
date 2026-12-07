@@ -850,10 +850,22 @@ return function(S)
 
   -- #1391: the engine gate's repair of a running voice (resend_voice)
   -- cannot trust what Lua recorded as sent: the own region goes again with
-  -- the start's set (the slices record's sync sends it on a change only)
+  -- the start's set (the slices record's sync sends it on a change only).
+  -- #1929: unless a clean check confirmed both its halves' last sends
+  -- (S.lib.engine_gate.own_region_held): the engine restarts the own scan
+  -- at every regionLength, so a held region is left alone. repair_resent
+  -- says whether this repair sends it (the grain-restart hooks read it)
+  local repair_resent = {}
   function M.forget_own_region_sent(voice)
+    if not whole_in(voice, 1, NUM_VOICES) then return end
+    repair_resent[voice] = not S.lib.engine_gate.own_region_held(voice)
     -- (nil reads as the loop's region: a value no region equals)
-    if whole_in(voice, 1, NUM_VOICES) then own_sent[voice] = {false, false} end
+    if repair_resent[voice] then own_sent[voice] = {false, false} end
+  end
+  -- Whether the voice's last repair resent its own region (so the engine
+  -- restarted its own scan)
+  function M.repair_resent_region(voice)
+    return whole_in(voice, 1, NUM_VOICES) and repair_resent[voice] == true
   end
   S.register_engine_resend({name = "own region", voice = true, fn = M.forget_own_region_sent})
   -- #1391: an extra slot's region is sent at a note's start only when it
@@ -1314,11 +1326,12 @@ return function(S)
   -- #1869: a repair (reason "repair", the engine gate's resend of a voice
   -- that never stopped) keeps the reference; its voiceOn reset the own
   -- rate, so a frozen synth voice's held own note gets its noteOn as at a
-  -- start; and its own-region resend restarted the engine's own scan (its
-  -- regionLength), so the own note's pass restarts over that region
+  -- start; and when it resent the own region (#1929: one no clean check
+  -- confirmed), the engine restarted its own scan at the regionLength, so
+  -- the own note's pass restarts over that region; otherwise it goes on
   S.register_grain_restart(function(voice, reason)
     if reason ~= "repair" then refresh_reference(voice, true) end
-    if reason == "repair" then restart_own_pass(voice, own_regions[voice]) end
+    if reason == "repair" and repair_resent[voice] then restart_own_pass(voice, own_regions[voice]) end
     -- 3.7: a running voice's source switch: its regions were the old
     -- slot's (the sync that follows sends the own region's clear)
     if reason == "source" then

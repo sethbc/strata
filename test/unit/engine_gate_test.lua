@@ -1105,6 +1105,170 @@ test("a lost own region is sent again by its voice's repair (#1391)", function()
   assert_true(#starts >= 1 and starts[#starts][3] == 0.25, "regionStart 0.25 again")
 end)
 
+-- #1929: the engine restarts a buffer voice's own scan at every
+-- regionLength, so a repair resends the own region only when no clean check
+-- has confirmed the voice's last region send. Voice 1 reads slot 1 (2 s) in
+-- the scan mode given, scanning, every check answered with nothing
+-- differing (checks answered by hand: repair_by_hand)
+local function paced_buffer_voice(mode, before_settle)
+  local context, S, gate = gate_state(false)
+  load_buffer(1, context.audio_dir .. "loop.wav")
+  if S.buffers[1].awaiting_zero then
+    context.polls.fire("bufferState", context.polls.buffer_state_value(1, S.buffers[1].loads_sent, 0))
+  end
+  context.polls.fire("bufferState", context.polls.buffer_state_value(1, S.buffers[1].loads_sent, 2))
+  params:set("v1_source", S.constants.SOURCE_SYNTH + 1)
+  if not S.voices[1].active then S.lib.engine_sync.start_voice(1) end
+  params:set("v1_scan_mode", S.lib.scan.MODE[mode])
+  params:set("v1_buf_scan", 0.25)
+  if before_settle then before_settle(context, S) end
+  context.clock.run_for(1)
+  settle_checks(context, S)
+  return context, S, gate
+end
+
+-- One of voice v's commands lost, the check that flags it sent and
+-- answered by hand: voice v (default 1) differs, and its repair runs inside
+-- the answer, with no time passing. Returns voice 1's playhead phase just
+-- before the answer; the calls are cleared just before it
+local function repair_by_hand(context, S, v)
+  v = v or 1
+  context.lose_engine_call("setGrainParam")
+  engine.setGrainParam(v - 1, "grainProb", 0.5)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.05)
+  local number = last_check(context)[1]
+  local before = S.lib.playheads.phase(1)
+  local repairs = S.lib.engine_gate.repairs()
+  context.clear_engine_calls()
+  answer(context, number, 0, 2 ^ (v - 1))
+  assert_equal(S.lib.engine_gate.repairs(), repairs + 1, "voice " .. v .. " repaired")
+  return before
+end
+
+local function scan_restarts(context, voice)
+  local names = {}
+  for _, call in ipairs(context.engine_calls) do
+    local restart = call.name == "syncScan" or (call.name == "setGrainParam"
+      and (call.args[2] == "regionStart" or call.args[2] == "regionLength" or call.args[2] == "t_scanReset"))
+    if restart and call.args[1] == voice - 1 then names[#names + 1] = call.name .. " " .. tostring(call.args[2]) end
+  end
+  return table.concat(names, ", ")
+end
+
+for _, mode in ipairs({"wrap", "bounce", "one_shot"}) do
+  test("a repair whose region a clean check confirmed leaves the " .. mode .. " scan going (#1929)", function()
+    local context, S, gate = paced_buffer_voice(mode)
+    assert_true(gate.own_region_held(1), "the region pair confirmed")
+    local before = repair_by_hand(context, S)
+    assert_true(before > 0.01, "the scan has moved: " .. tostring(before))
+    assert_equal(scan_restarts(context, 1), "", "no region, no syncScan, no restart")
+    assert_true(#named(context, "voiceOn") == 1, "the rest of the repair went")
+    assert_true(math.abs(S.lib.playheads.phase(1) - before) < 1e-9, "the playhead goes on from " .. before
+      .. ", not " .. tostring(S.lib.playheads.phase(1)))
+    context.clock.run_for(0.5)
+    assert_true(S.lib.playheads.phase(1) > before, "and moves on")
+  end)
+end
+
+test("a repair whose region a clean check confirmed leaves a sliced Stretch voice's scan going (#1929)", function()
+  local context, S, gate = paced_buffer_voice("one_shot", function(context, S)
+    local folder = S.lib.scenes.scene_data_dir
+    util.make_dir(folder)
+    local file = io.open(folder .. "buf1.peaks", "w")
+    file:write("strata-peaks 1\nslot 1\nframes 96000\nrate 48000\ngeneration 1\npeaks " .. string.rep("0.500 ", 64) .. "\n")
+    file:close()
+    context.clock.run_for(2 / local_value("UI_PAGES").FRAMES_PER_SECOND + 0.001)
+    S.lib.samples.set(1, "mode", 2); S.lib.samples.set(1, "count", 4)
+    S.lib.slices.make(1)
+    params:set("v1_slices", 3)
+    params:set("clock_tempo", 90)
+    S.lib.samples.set(1, "tempo", 120)
+    params:set("v1_follow", 2)  -- stretch
+    S.lib.slices.play(1, 2, {owner = "grid", key = "held", velocity = 1})
+  end)
+  assert_true(S.lib.notes.own_region(1) ~= nil, "a slice's region is the own region")
+  assert_true(gate.own_region_held(1), "confirmed")
+  local before = repair_by_hand(context, S)
+  assert_equal(scan_restarts(context, 1), "", "no region, no syncScan, no restart")
+  assert_true(math.abs(S.lib.playheads.phase(1) - before) < 1e-9, "the playhead goes on")
+end)
+
+-- Release mode holds a lifted key's stop back while its one-shot slice
+-- plays to its end: with the region confirmed, the repair restarts nothing,
+-- so the stop comes at the end of the pass the engine still plays
+test("a repair whose region a clean check confirmed keeps a held-back slice's pass: the voice stops at its end (#1929)", function()
+  local pass
+  local context, S = paced_buffer_voice("one_shot", function(context, S)
+    local folder = S.lib.scenes.scene_data_dir
+    util.make_dir(folder)
+    local file = io.open(folder .. "buf1.peaks", "w")
+    file:write("strata-peaks 1\nslot 1\nframes 96000\nrate 48000\ngeneration 1\npeaks " .. string.rep("0.500 ", 64) .. "\n")
+    file:close()
+    context.clock.run_for(2 / local_value("UI_PAGES").FRAMES_PER_SECOND + 0.001)
+    S.lib.samples.set(1, "mode", 2); S.lib.samples.set(1, "count", 4)
+    S.lib.slices.make(1)
+    params:set("v1_slices", 2)
+    params:set("v1_buf_scan", 0.1)
+    params:set("midi_note_off", 2)  -- release
+    pass = S.lib.scan.pass_seconds(1, 0.25)
+    context.midi.send(1, {type = "note_on", note = 36, vel = 100, ch = 1})
+    context.midi.send(1, {type = "note_off", note = 36, vel = 0, ch = 1})
+  end)
+  local played_at = util.time() - 1 - (S.constants.ENGINE_GATE.check_seconds + 0.1)
+  assert_true(S.voices[1].active and S.lib.notes.plays_to_end(1), "held back: the slice plays to its end")
+  repair_by_hand(context, S)
+  assert_equal(scan_restarts(context, 1), "", "the confirmed region is not resent")
+  local left = played_at + pass - util.time()
+  assert_true(left > 0.5 and S.voices[1].active, "the pass still plays, " .. left .. " s left")
+  context.clock.run_for(left + 0.2)
+  assert_true(not S.voices[1].active, "the voice stops at the end of the pass the engine plays")
+end)
+
+test("a repair resends a region wired after the last clean check, and the scan restarts with it (#1929)", function()
+  local context, S, gate = paced_buffer_voice("wrap")
+  S.lib.notes.set_own_region(1, {0.25, 0.5})
+  assert_true(not gate.own_region_held(1), "a region no clean check covers")
+  local before = repair_by_hand(context, S)
+  assert_true(before > 0.01, "the scan has moved")
+  assert_equal(scan_restarts(context, 1), "setGrainParam regionStart, setGrainParam regionLength", "the pair again")
+  assert_true(S.lib.playheads.phase(1) < 1e-9, "the playhead restarts with the engine's scan")
+  settle_checks(context, S)
+  assert_true(gate.own_region_held(1), "confirmed by the next clean check")
+end)
+
+test("a repair resends a region still queued in the gate, behind it (#1929)", function()
+  local context, S, gate = paced_buffer_voice("wrap")
+  local GATE = S.constants.ENGINE_GATE
+  context.lose_engine_call("setGrainParam")
+  engine.setGrainParam(0, "grainProb", 0.5)
+  context.clock.run_for(GATE.check_seconds + 0.05)
+  local number = last_check(context)[1]
+  gate.settings.refill_per_window = 0
+  for _ = 1, 2 * GATE.commands_per_window do engine.setMasterDrift(0.01) end
+  assert_true(gate.waiting() > 0, "commands wait")
+  S.lib.notes.set_own_region(1, {0.25, 0.5})
+  assert_true(not gate.own_region_held(1), "a queued region is not held")
+  context.clear_engine_calls()
+  answer(context, number, 0, 1)
+  assert_true(S.lib.playheads.phase(1) < 1e-9, "the playhead restarts with the resent region")
+  gate.settings.refill_per_window = GATE.refill_per_window
+  context.clock.run_for(1)
+  assert_equal(gate.waiting(), 0, "drained")
+  local lengths = sent_after(context, "setGrainParam", function(args) return args[1] == 0 and args[2] == "regionLength" end)
+  assert_equal(#lengths, 2, "the queued one, then the repair's")
+end)
+
+test("a stopped voice's repair sends its region as before, confirmed or not (#1929)", function()
+  local context, S, gate = paced_buffer_voice("wrap")
+  if not S.voices[3].active then toggle_voice(3) end  -- a start sends its region
+  toggle_voice(3)
+  context.clock.run_for(0.1)
+  settle_checks(context, S)
+  assert_true(gate.own_region_held(3), "voice 3's region confirmed")
+  repair_by_hand(context, S, 3)
+  assert_equal(scan_restarts(context, 3), "setGrainParam regionStart, setGrainParam regionLength", "its kept values, the region with them")
+end)
+
 test("a lost arpeggio list is sent again by its voice's repair (#1391)", function()
   local context, S, gate = gate_state(true)
   if not S.voices[1].active then S.lib.engine_sync.start_voice(1) end

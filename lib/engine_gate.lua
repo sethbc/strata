@@ -106,6 +106,18 @@ return function(S)
   local inherited = {}
   for voice = 1, NUM_VOICES do inherited[voice] = {} end
   local confirmed_through = {}
+  -- #1929: each voice's last own-region send of each half (regionStart,
+  -- regionLength: the item, its wired_at once on the wire, held once a
+  -- clean check covers it), and the total its bucket was last acknowledged
+  -- at (repaired or given up: the engine moves its baseline there, so a
+  -- clean check proves only what went to the wire after it). A record and
+  -- a query (own_region_held): no send, count or check changes
+  local REGION_HALVES = {regionStart = true, regionLength = true}
+  local region_sends, acked_through = {}, {}
+  local function forget_regions()
+    for voice = 1, NUM_VOICES do region_sends[voice], acked_through[voice] = {}, 0 end
+  end
+  forget_regions()
   local syncing_source
   local check = {
     number = 0,           -- the last check's number
@@ -174,7 +186,7 @@ return function(S)
     if item.bucket then
       counts[item.bucket] = (counts[item.bucket] + 1) % GATE.count_modulus
       check.total = check.total + 1
-      if item.inherited or item.name == "loadBuffer" then item.wired_at = check.total end
+      if item.inherited or item.region or item.name == "loadBuffer" then item.wired_at = check.total end
       if item.name == bound_record then
         local file = selected_load[item.slot]
         if file and file.load_number % GATE.count_modulus == item.args[12] then
@@ -367,6 +379,10 @@ return function(S)
           end
         end
         local item = {name = name, original = original, args = {...}, n = select("#", ...), bucket = bucket_of(name, first)}
+        if name == "setGrainParam" and REGION_HALVES[item.args[2]] and item.bucket and item.bucket <= NUM_VOICES then
+          item.region = true
+          region_sends[item.bucket][item.args[2]] = item
+        end
         if not reuse_source_control(item) then submit(item) end
       end
       entry.func = wrapper
@@ -383,6 +399,7 @@ return function(S)
     end
     for voice = 1, NUM_VOICES do inherited[voice] = {} end
     confirmed_through = {}
+    forget_regions()
     gate.installed, gate.paced = false, false
   end
 
@@ -427,6 +444,18 @@ return function(S)
   end
   function M.repairs() return repairs end
   function M.paced() return gate.paced end
+
+  -- #1929: whether the engine holds voice's own region as Lua last sent
+  -- it: both halves' last sends (regionStart, regionLength) went to the
+  -- wire in a span a clean check confirmed for the voice (after its
+  -- bucket's last acknowledgment). False for a bad voice, a half never
+  -- sent through the gate, one still queued, or one no clean check covers
+  function M.own_region_held(voice)
+    if type(voice) ~= "number" or voice % 1 ~= 0 or voice < 1 or voice > NUM_VOICES then return false end
+    local sends = region_sends[voice]
+    return sends.regionStart ~= nil and sends.regionStart.held == true
+      and sends.regionLength ~= nil and sends.regionLength.held == true
+  end
 
   -- A copy of the counts, by bucket (1..NUM_VOICES, then the global one,
   -- then the buffers')
@@ -607,6 +636,14 @@ return function(S)
         confirmed_through[voice] = nil
       else
         confirmed_through[voice] = outstanding.total
+        -- #1929: the engine's count of this voice's commands equals Lua's
+        -- since the bucket's last acknowledgment, so every one wired in
+        -- that span arrived
+        for _, item in pairs(region_sends[voice]) do
+          if item.wired_at and item.wired_at > acked_through[voice] and item.wired_at <= outstanding.total then
+            item.held = true
+          end
+        end
       end
     end
     local ack, done, left = 0, 0, false
@@ -656,6 +693,9 @@ return function(S)
       end
     end
     check.ack = {number = number, mask = ack}
+    for voice = 1, NUM_VOICES do
+      if bit(ack, voice) then acked_through[voice] = outstanding.total end
+    end
     -- A negative answer asks for another census after a live start is judged.
     if value < 0 or left or check.total ~= outstanding.total then
       check.due = util.time() + GATE.check_seconds
