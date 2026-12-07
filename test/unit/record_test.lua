@@ -93,9 +93,9 @@ test("a finishing take settles from the last known seconds when no report comes"
   assert_equal(#context.calls_named("recordBufferRequest"), 1, "K3 records again")
   -- a stopped take gets the fallback too, and settles as a take when the
   -- slot's seconds are known
+  context.polls.fire("bufferState", context.polls.buffer_state_value(3, 0, 1.5))  -- the take's length (#1887)
   record_buffer(3)
   assert_true(buffers[3].finishing)
-  buffers[3].seconds = 1.5                      -- as an earlier report left it
   wake_buffer_clock(context, 3)
   assert_true(buffers[3].loaded, "known seconds: loaded"); assert_equal(buffers[3].name, "take 3")
   -- a report, a load, a clear or cleanup cancels the fallback
@@ -232,8 +232,10 @@ test("recordState reports arrive as floats: an ended dub is take <n> on its scra
   context.polls.fire("recordState", record_state_value(1, 0, 2) + 0.0)
   context.polls.fire("recordState", record_state_value(1, 1, 2) + 0.0)
   assert_equal(S_record_state(2).phase, "recording")
-  buffers[2].seconds = 4  -- what the engine captured, with no bufferState report
-  context.clock.run_for(params:get("record_duration") + local_value("BUFFER_SETTLE").fallback_seconds + 1)
+  -- what the engine captured, reported as the take ends; no "ended" comes (#1887)
+  context.clock.run_for(params:get("record_duration") - 0.1)
+  context.polls.fire("bufferState", context.polls.buffer_state_value(2, buffers[2].loads_sent, 4))
+  context.clock.run_for(local_value("BUFFER_SETTLE").fallback_seconds + 1.1)
   assert_true(not buffers[2].recording, "the fallback settled it")
   assert_equal(buffers[2].name, "take 2"); assert_equal(buffers[2].path, scratch_take_path(2))
 end)
@@ -381,9 +383,9 @@ end)
 test("a playable recording stays loaded, shows its length and becomes take n when it ends", function()
   local context = load_strata(); finish_startup(context)
   local buffers = local_value("buffers")
+  record_buffer(3); clear_buffer(3)  -- record 1, cleared (#1887)
   load_buffer(3, "/tmp/drone.wav"); context.polls.fire("bufferState", context.polls.buffer_state_value(3, 1, 8))
   assert_true(buffers[3].loaded)
-  buffers[3].records_sent = 1
   params:set("record_feedback", 50); params:set("record_duration", 12)
   record_buffer(3)
   assert_equal(S_record_state(3).kind, "playable"); assert_equal(S_record_state(3).number, 2)
@@ -512,7 +514,7 @@ end)
 test("a stale recordState report never acts on a newer recording", function()
   local context = load_strata(); finish_startup(context)
   local buffers = local_value("buffers")
-  buffers[3].records_sent = 1
+  record_buffer(3); clear_buffer(3)  -- record 1, cleared (#1887)
   params:set("record_sync", 3)
   record_buffer(3)
   assert_equal(buffers[3].records_sent, 2)
@@ -530,8 +532,9 @@ end)
 test("a playable recording into a 44.1 kHz slot flashes buf <n> replaced in the header", function()
   local context = load_strata(); finish_startup(context)
   local buffers = local_value("buffers")
+  context.audio.register("/tmp/cd.wav", {channels = 2, frames = 44100 * 8, rate = 44100})  -- (#1887)
   load_buffer(1, "/tmp/cd.wav"); context.polls.fire("bufferState", context.polls.buffer_state_value(1, 1, 8))
-  buffers[1].sample_rate = 44100
+  assert_equal(buffers[1].sample_rate, 44100, "the header's rate")
   params:set("record_feedback", 50)
   local_value("S").lib.ui_keys.set_ui_page(local_value("UI_PAGES").index.BUFFER)
   record_buffer(1)
@@ -609,8 +612,9 @@ end)
 test("a loop recording downgraded by the sample rate is sent with loop 0", function()
   local context = load_strata(); finish_startup(context)
   local buffers = local_value("buffers")
+  context.audio.register("/tmp/cd.wav", {channels = 2, frames = 44100 * 8, rate = 44100})  -- (#1887)
   load_buffer(1, "/tmp/cd.wav"); context.polls.fire("bufferState", context.polls.buffer_state_value(1, 1, 8))
-  buffers[1].sample_rate = 44100
+  assert_equal(buffers[1].sample_rate, 44100, "the header's rate")
   params:set("record_loop", 2)
   context.clear_engine_calls(); record_buffer(1)
   assert_equal(recording_calls(context)[1].args[7], 0, "a replace take never loops")
@@ -2939,7 +2943,7 @@ test("the take timer stopped as its wake is posted: no clock error, and nothing 
   local timer = S.buffer_record_clocks[3]
   local fallback = nil
   context.clock.advance_until(timer, function()
-    buffers[3].seconds = 2  -- the engine's length came first
+    slot_report(context, 3, 2)  -- the engine's length came first (#1887)
     context.polls.fire("recordState", record_state_value(buffers[3].records_sent, 2, 3))
     fallback = S.buffer_record_clocks[3]
   end)
@@ -3298,8 +3302,9 @@ test("a playable recording into a slot at another rate says so in the header on 
   local slot = S.constants.NUM_BUFFERS
   local buffers = local_value("buffers")
   h.show_page("MAIN")
+  context.audio.register("/tmp/cd.wav", {channels = 2, frames = 44100 * 8, rate = 44100})  -- (#1887)
   load_buffer(slot, "/tmp/cd.wav"); context.polls.fire("bufferState", context.polls.buffer_state_value(slot, 1, 8))
-  buffers[slot].sample_rate = 44100
+  assert_equal(buffers[slot].sample_rate, 44100, "the header's rate")
   params:set("record_feedback", 50)
   context.clear_engine_calls()
   S.lib.grid_core.record_key(slot); h.next_frame(context)
