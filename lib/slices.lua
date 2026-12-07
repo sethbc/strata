@@ -109,10 +109,16 @@ return function(S)
   local stretch_controls = {buf_pos = 0, grain_pitch = 1, grain_spread = 0,
     grain_mode = 1, grain_cloud = 1, grain_prob = 100,
     size_jitter = 0, pitch_jitter = 0, reverse = 0, intervals = 1, arp = 1, quantize = 0}
-  -- The engine's rules sliced Stretch copies (StrataStretchPlayback.sc):
-  -- scatter refuses a table only on pitch, position and size, setScatter's
-  -- destinations 0-2 (stretchScatterChanged's destinations.bitAnd(7))
-  local STRETCH = {scatter_destinations = 7}
+  -- The engine values sliced Stretch copies (#1892; slices_test compares
+  -- each with the engine source): the window bank's shapes and skews and
+  -- its centered Hann (StrataGrainDefs.sc's windowShapes, windowSkews,
+  -- windowHannShape; the skew middle is (skews - 1) div 2), the density
+  -- prepareStretch keeps (1-200 Hz, its clip: a reader outside never
+  -- matches the request), and the scatter destinations that refuse a table,
+  -- pitch, position and size (stretchScatterChanged's bitAnd(7))
+  local STRETCH = {window_shapes = 8, window_skews = 15, hann_shape = 4,
+    density_min = 1, density_max = 200, scatter_destinations = 7}
+  STRETCH.skew_middle = math.floor((STRETCH.window_skews - 1) / 2)
   M.STRETCH = STRETCH
   local prepared, last_slot, repair = {}, {}, {}
   local stretch_inputs, expected_values = {}, {}
@@ -193,15 +199,14 @@ return function(S)
     for key, expected in pairs(stretch_controls) do
       if engine_param_value(prefix .. key) ~= expected then return false end
     end
-    -- The engine rounds to its 8 by 15 window bank. Its centered Hann
+    -- The engine rounds to its window bank (STRETCH). Its centered Hann
     -- includes the shipped shape 0.57 and the fixture's 0.50.
-    local hann, skew_middle, shape_steps = 4, 7, 7
-    local shape = math.floor(engine_param_value(prefix .. "grain_shape") * shape_steps + 0.5)
-    local skew = math.floor((engine_param_value(prefix .. "grain_skew") + 1) * skew_middle + 0.5)
-    if shape ~= hann or skew ~= skew_middle or modulated(voice, prefix) then return false end
+    local shape = math.floor(engine_param_value(prefix .. "grain_shape") * (STRETCH.window_shapes - 1) + 0.5)
+    local skew = math.floor((engine_param_value(prefix .. "grain_skew") + 1) * STRETCH.skew_middle + 0.5)
+    if shape ~= STRETCH.hann_shape or skew ~= STRETCH.skew_middle or modulated(voice, prefix) then return false end
     local size = engine_param_value(prefix .. "grain_size")
     local density = engine_param_value(prefix .. "grain_density") * engine_param_value("master_density")
-    if density < 1 or density > 200 then return false end
+    if density < STRETCH.density_min or density > STRETCH.density_max then return false end
     local old = prepared[voice]
     local same = not force and old and old.slot == slot and old.generation == generations[slot]
       and old.frames == frames and old.scan == scan and old.size == size and old.density == density
