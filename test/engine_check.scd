@@ -678,9 +678,15 @@ var writeTestFile = { arg path, sampleRate, frames, values;
 // command before it is done): a lost /synced costs the 5 s bound and a
 // FAIL line naming the area and stage (or onLost takes it), and the area
 // goes on; a lost /b_write leaves no file, which fails its own line. Each
-// read writes a file of its own, deleted once read.
+// read writes a file of its own, deleted once read. A read that gave up
+// keeps its path in lateReads (the latest lateReadsKept): a /b_write that
+// ran only after it (scsynth's queue held past the bound) writes its file
+// later, which the next read deletes; one written after the run's last
+// read goes with the run's work folder at exit
+var lateReadsKept = 16, lateReads = List.new(lateReadsKept);
 var readBuffer = { arg buffer, frame = 0, frames = -1, stage, onLost;
     var path = scratchRoot +/+ "buffer-read-%-%.aiff".format(buffer.bufnum, UniqueID.next), file, values;
+    lateReads.copy.do({ arg late; if (File.exists(late)) { File.delete(late); lateReads.remove(late) } });
     stage = stage ? "buffer %'s read".format(buffer.bufnum);
     server.sendMsg('/b_write', buffer.bufnum, path, "aiff", "float", frames.asInteger, frame.asInteger, 0);
     if (awaitSync.(stage, onLost)) {
@@ -692,6 +698,9 @@ var readBuffer = { arg buffer, frame = 0, frames = -1, stage, onLost;
             file.readData(values);
             file.close;
         };
+    } {
+        if (lateReads.size >= lateReadsKept) { lateReads.removeAt(0) };
+        lateReads.add(path);
     };
     if (File.exists(path)) { File.delete(path) };
     values
