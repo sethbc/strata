@@ -462,9 +462,10 @@
     // Bypass an effect (\delay, \reverb) or lift its bypass. A bypass sets
     // its level to 0 (the node's mix, so its return fades out over its lag
     // and nothing jumps), then frees the node after bypassFadeTime: its CPU
-    // and its graph's pool memory come back (about 24 KB for the delay,
-    // 125 KB for \strataReverb, 104 KB for the FDN; the delay's line, the
-    // FDN's lines and the shimmer rings are buffers, kept: the free's
+    // and its graph's pool memory come back (29.5 KB for the delay, as
+    // docs/notes/engine/delay.md measures it; 125 KB for \strataReverb,
+    // 104 KB for the FDN; the delay's line, the FDN's lines and the
+    // shimmer rings are buffers, kept: the free's
     // bundle empties them, emptyDelayLine, emptyReverbLines,
     // emptyShimmerRings, and drops a kept freeze). Lifting it
     // inside that wait cancels the free and restores the level; lifting it
