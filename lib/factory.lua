@@ -53,7 +53,12 @@ return function(S)
         "^record_beats$", "^input_follow_gain$", "^tempo$", "^seq_follow_transport$", "^scene_confirm_seconds$"},
     },
     list = {visible = 6, first_y = 18, spacing = 7, value_right = 124, version_gap = 4, levels = {selected = 15, other = 4}},
-    texts = {none = "none", loading = "loading", refused = "set not loaded"},
+    -- a load that stops says so on the hint row, on every page, for
+    -- stop_seconds: refused before anything of the set is applied (the
+    -- installed audio and its records aside), partial after a step raised
+    -- (#1900)
+    texts = {none = "none", loading = "loading", refused = "set not loaded", partial = "set partly loaded"},
+    stop_seconds = 4,
     -- the versions an index and a set's samples file are written at (a
     -- test's or a layout state's, #847)
     index_version = FACTORY_INDEX_DATA_VERSION, set_version = FACTORY_SET_DATA_VERSION,
@@ -439,10 +444,18 @@ return function(S)
     grid_redraw()
   end
 
+  -- A load that stops: text on the hint row, whatever page is up (#1900)
+  local function stopped(text)
+    S.lib.ui_flash.start("hints", text, FACTORY.stop_seconds)
+  end
+
   local function run_load(set, files, lines)
     clock.sleep(0)  -- the start goes on first; a first run's marker is written before any file
     local installed, missing = install(set, files)
-    if not installed then return end
+    if not installed then
+      stopped(FACTORY.texts.refused)
+      return
+    end
     local names = {}
     for name in pairs(installed) do names[#names + 1] = name end
     table.sort(names)
@@ -454,12 +467,16 @@ return function(S)
     local kept, why = S.lib.scenes.back_up_live()
     if not kept then
       print("factory: " .. set.key .. " not loaded: the scenes in no PSET could not be kept (" .. tostring(why) .. ")")
-      S.lib.ui_flash.start("hints", FACTORY.texts.refused)
+      stopped(FACTORY.texts.refused)
       return
     end
     -- from here the live file is set aside: whatever the rest does (the
     -- set's scenes taken or not, a step that raises), the scenes in memory
-    -- are written back before the step ends
+    -- are written back before the step ends. A step that raises leaves
+    -- what it applied (rolling params or side files back would run the
+    -- same actions and hooks again): the params ahead of it in menu order,
+    -- the slots set before it and, once step 5 has run, the set's scenes
+    -- live with the player's in the backup; its flash says so
     local recalled
     local ran, failure = pcall(function()
       -- step 4 begins: a running scene fade ends where it is, so none of
@@ -471,7 +488,10 @@ return function(S)
       recalled = recall_first_scene(scenes_before)
     end)
     S.lib.scenes.autosave()
-    if not ran then error(failure, 0) end
+    if not ran then
+      stopped(FACTORY.texts.partial)
+      error(failure, 0)
+    end
     finish(set)
     return true, recalled
   end
