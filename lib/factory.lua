@@ -586,21 +586,40 @@ return function(S)
 
   -- The start step (ruling 51), after the live files are read and before
   -- any voice starts: with no index, nothing (and nothing is written). A
-  -- marker holding pending (a set the index lists) runs that load again,
-  -- whatever this start found; no marker, no scenes file found at this
+  -- marker holding pending (a set the index lists) runs that load again
+  -- while the player has no scenes (below); no marker, no scenes file found at this
   -- start and a first-run set write {pending = <key>, loaded = {}} and
   -- start its load (not awaited); no marker otherwise writes {loaded = {}}.
   -- A pending load refused (its files unreadable: load's one line) clears
   -- pending, so it is not tried, and its line not printed, at every start
   -- (#847); so does one that ends in its clock without finishing (#1916):
-  -- only a load cut short (cleanup mid-load) is run again
+  -- only a load cut short (cleanup mid-load) is run again. Whatever the
+  -- marker says, pending loads only while the player has no scenes (the
+  -- scenes file missing, or read holding no populated or named scene): a
+  -- pending a refused write could not clear never loads over a player's
+  -- work (#1916); it is cleared, if it can be, with one line
+  local function player_has_scenes()
+    local outcome = S.scene_file.start_outcome
+    if outcome ~= "missing" and outcome ~= "loaded" then return true end  -- a scenes file set aside
+    for slot = 1, S.constants.NUM_SCENES do
+      local scene = S.scenes[slot]
+      if scene and (scene.populated or (scene.name or "") ~= "") then return true end
+    end
+    return false
+  end
+
   S.register_start(S.constants.START_ORDER.factory_first_run, function()
     local index = read_index()
     if not index then return end
     local marker, found = read_marker()
     if not marker then return end
     if marker.pending and find_set(index, marker.pending) then
-      if not load_first_run(marker.pending) then write_marker({loaded = marker.loaded}) end
+      if player_has_scenes() then
+        print("factory: " .. marker.pending .. "'s first run is not run again: scenes of the player's were found")
+        write_marker({loaded = marker.loaded})
+      elseif not load_first_run(marker.pending) then
+        write_marker({loaded = marker.loaded})
+      end
       return
     end
     if found then

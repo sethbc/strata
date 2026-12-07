@@ -1495,6 +1495,36 @@ for _, case in ipairs({ { why = "a refused copy", copy = true }, { why = "a step
   end)
 end
 
+-- #1916, the review's round 1: pending left on the card because its
+-- clearing could not be written (the marker's write refused) never loads
+-- over a player who has scenes: a start that finds pending loads only
+-- while the live scenes hold none
+test("a pending set left by a refused marker write never loads over the player's scenes", function()
+  local restore = h.watch_writes("pad.wav.part", { at = "write", after = 0 })
+  local context, _, dir = session({ first_run = true, unstarted = true })
+  assert_equal(marker(context).pending, "dusk", "the first run wrote pending")
+  util.make_dir(context.data_dir .. "strata/factory.data.part")  -- every later marker write fails
+  run_load(context)
+  restore()
+  assert_equal(factory().first_run(), "failed", "the first run failed")
+  assert_equal(marker(context).pending, "dusk", "pending could not be cleared")
+  context.clock.run_for(1)
+  local S = local_value("S")
+  run_voices({ 5 })
+  capture_scene(5)
+  S.scenes[5].name = "mine"
+  S.lib.scenes.autosave()
+  cleanup()
+  context = load_strata({ script_dir = dir, data_subdir = folder_of(context) })
+  S = local_value("S")
+  assert_true(not factory().loading(), "the next start runs no load")
+  assert_equal(factory().first_run(), "none", "and reports none")
+  finish_startup(context)
+  context.clock.run_for(2)
+  assert_equal(S.scenes[5].name, "mine", "the player's scene stays")
+  assert_true(not util.file_exists(live_scenes(context) .. ".bak"), "no backup made")
+end)
+
 -- a pin: the voices start as before 4.0
 test("a start with no first run reports none and starts voices 1 and 2", function()
   local context = session({ unstarted = true })
