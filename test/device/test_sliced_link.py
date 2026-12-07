@@ -329,6 +329,80 @@ class SlicedLink(unittest.TestCase):
                 self.assertEqual(row["verdict"], "PASSED")
                 self.assertIn("b" * 32, row["evidence"])
 
+    def test_12_2_comes_from_the_newest_pi4_build_alone(self):
+        # #1806: an older build's pass never stands in for the newest build's NOT YET
+        import rig as rigmod
+        import sliced_link as s
+        from unittest.mock import patch
+
+        pi4 = "Raspberry Pi 4 Model B Rev 1.5"
+
+        def capture(rig, ident, commit, date, expected):
+            data = dict(capture=ident * 32, model=pi4, hardware="h" * 64, date=date, commit=commit, expected=expected)
+            return rig.save_json("12/sliced-link/" + ident * 32, "final", data, run=data)
+
+        def row(rig):
+            entry = rig.read_json("verdicts.json", {})["12.2"]
+            return entry["verdict"], entry["commit"]
+
+        with patch.object(s, "evaluate", side_effect=lambda folder, data, run: (data["expected"], "observed", [])):
+            for later, expected in (("NOT YET", ("NOT YET", "bbbbbbb")), ("FAILED", ("FAILED", "bbbbbbb")),
+                                    ("PASSED", ("PASSED", "bbbbbbb"))):
+                with self.subTest(later=later), tempfile.TemporaryDirectory() as td:
+                    rig = rigmod.Rig("offline.invalid", td)
+                    capture(rig, "a", "aaaaaaa", "2026-12-04 08:00", "PASSED")
+                    s.judgment(rig)
+                    self.assertEqual(row(rig), ("PASSED", "aaaaaaa"))
+                    capture(rig, "b", "bbbbbbb", "2026-12-05 08:00", later)
+                    s.judgment(rig)
+                    self.assertEqual(row(rig), expected)
+            # within the newest build, its own pass stands beside its later incomplete capture,
+            # and its own failure wins over its later pass
+            with tempfile.TemporaryDirectory() as td:
+                rig = rigmod.Rig("offline.invalid", td)
+                capture(rig, "a", "bbbbbbb", "2026-12-05 08:00", "PASSED")
+                capture(rig, "b", "bbbbbbb", "2026-12-05 09:00", "NOT YET")
+                s.judgment(rig)
+                self.assertEqual(row(rig), ("PASSED", "bbbbbbb"))
+                capture(rig, "c", "bbbbbbb", "2026-12-05 07:00", "FAILED")
+                s.judgment(rig)
+                self.assertEqual(row(rig), ("FAILED", "bbbbbbb"))
+
+    def test_a_capture_that_saw_the_engine_break_fails_and_keeps_it_across_a_rejudge(self):
+        # #1806: as #1612 and #1674 require of their groups
+        import rejudge
+        import rig as rigmod
+        import sliced_link as s
+        from unittest.mock import patch
+
+        broken = ["sclang", "Crone.engine is nil"]
+        record = dict(self.joined_capture(), date="2026-12-05 08:00", engine_broken=broken)
+        folder = Path(record["capture"])
+        verdict, what, _ = s.evaluate(folder, record, record)
+        self.assertEqual(verdict, "FAILED", what)
+        self.assertIn("engine broken during the capture: sclang (Crone.engine is nil)", what)
+        self.assertEqual(s.evaluate(folder, record, dict(record, date="other"))[0], "NOT YET")
+        with tempfile.TemporaryDirectory() as td:
+            rig = rigmod.Rig("offline.invalid", td)
+            old = dict(self.joined_capture(), capture="d" * 32, commit="aaaaaaa", date="2026-12-04 08:00")
+            old["fixture_restoration"] = dict(old["fixture_restoration"], capture_id="d" * 32)
+            rig.save_json("12/sliced-link/" + "d" * 32, "final", old, run=old)
+            real = s.evaluate
+            with patch.object(s, "evaluate", side_effect=lambda f, data, run: (
+                    ("PASSED", "observed", []) if data["capture"] == "d" * 32 else real(f, data, run))):
+                s.judgment(rig)
+                self.assertEqual(rig.read_json("verdicts.json", {})["12.2"]["verdict"], "PASSED")
+                rig.engine_broken = tuple(broken)
+                live = rig.save_json("12/sliced-link/" + record["capture"], "final", record, run=record)
+                s.judgment(rig, live)
+                for replay in (False, True):
+                    if replay:
+                        rejudge.rejudge(rigmod.Rig("offline.invalid", td), only=["12.2"])
+                    entry = rig.read_json("verdicts.json", {})["12.2"]
+                    self.assertEqual((entry["verdict"], entry["commit"]), ("FAILED", record["commit"]), replay)
+                    self.assertEqual(entry.get("engine_broken"), broken)
+                    self.assertIn(record["capture"], entry["evidence"])
+
     def test_a_channel_timing_fault_cannot_hide_a_missing_slice_on_its_sibling(self):
         import sliced_link as s
         from unittest.mock import patch

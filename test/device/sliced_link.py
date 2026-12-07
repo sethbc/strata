@@ -311,6 +311,8 @@ def run(rig, run_clock):
             rig.this_run(), capture=ident, mode="sliced"
         )
         final["fixture_restoration"] = fixture.restoration
+        if rig.engine_broken and not final.get("engine_broken"):
+            final["engine_broken"] = list(rig.engine_broken)  # a break seen during the capture (#1806)
         if errors:
             primary = errors[0][1]
             final["error"] = str(primary) or type(primary).__name__
@@ -644,6 +646,11 @@ def measure_takes(folder, takes, source, loaded):
     return arms
 
 
+def recorded_break(broken):
+    """A broken engine as the run records it (rig.engine_broken: what, evidence)."""
+    return isinstance(broken, (list, tuple)) and len(broken) == 2 and all(isinstance(part, str) for part in broken)
+
+
 def evaluate(folder, data, provenance):
     capture = folder.name
     if (
@@ -653,6 +660,15 @@ def evaluate(folder, data, provenance):
         or any(provenance.get(k) != data.get(k) for k in ("commit", "date", "capture", "hardware", "model"))
     ):
         return "NOT YET", "capture or run identity missing", []
+    broken = data.get("engine_broken")
+    if broken:
+        # a capture that saw the engine break fails, live and on a rejudge alike (#1806, as #1612 and #1674)
+        if recorded_break(broken):
+            verdict, what, arms = "FAILED", "engine broken during the capture: %s (%s)" % tuple(broken), []
+        else:
+            verdict, what, arms = "NOT YET", "the capture's engine probe record is unreadable", []
+        problems = cleanup_problems(data)
+        return verdict, what + ("; " + "; ".join(problems) if problems else ""), arms
     try:
         if not qualified_setup(data):
             raise ValueError("Link challenge, device or fixture identity missing")
@@ -710,6 +726,7 @@ def judgment(rig, live_path=None):
             hardware=header.get("hardware"),
             verdict=verdict,
             what=what,
+            engine_broken=list(header["engine_broken"]) if recorded_break(header.get("engine_broken")) else None,
         )
         records.append(receipt)
         if live_path is not None and Path(live_path) == path:
@@ -733,16 +750,15 @@ def judgment(rig, live_path=None):
             capture_ids=[last["capture"]] if last["capture"] else [],
         )
         return
-    measured = [r for r in pi4 if r["verdict"] != "NOT YET"]
-    latest = max(measured or pi4, key=lambda r: (r["date"], r["path"]))
-    candidates = [
-        r
-        for r in measured
-        if r["commit"] == latest["commit"]
-        and r["hardware"] == latest["hardware"]
-        and r["verdict"] == "FAILED"
-    ]
-    chosen = max(candidates, key=lambda r: (r["date"], r["path"])) if candidates else latest
+    # The newest Pi 4 build's captures alone (#1806): an older build's pass never stands in for its
+    # NOT YET. Within the build a failure wins, then the newest measured capture, then the newest.
+    def newest(rows):
+        return max(rows, key=lambda r: (r["date"], r["path"]))
+    latest = newest(pi4)
+    build = [r for r in pi4 if r["commit"] == latest["commit"] and r["hardware"] == latest["hardware"]]
+    failed = [r for r in build if r["verdict"] == "FAILED"]
+    measured = [r for r in build if r["verdict"] != "NOT YET"]
+    chosen = newest(failed or measured or build)
     rig.verdict(
         "12.2",
         chosen["verdict"],
@@ -750,4 +766,6 @@ def judgment(rig, live_path=None):
         chosen["path"],
         judged_from=[chosen["path"]],
         capture_ids=[chosen["capture"]],
+        # the chosen capture's own probe, recorded in its final.json, live and on a rejudge
+        kept={"engine_broken": chosen["engine_broken"], "probe_on_pass": True},
     )
