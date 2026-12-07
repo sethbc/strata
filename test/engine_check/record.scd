@@ -383,7 +383,7 @@ test.("record: a full tree waiting room ends no take (#1810)", {
     var restore = { arg saved; tree[\running] = saved[0]; tree[\next] = saved[1] };
     [false, true].do({ arg overdub;
         var mark = nowReports.value, take, rows, onServer, saved, after;
-        record.(slot, 1.0);
+        record.(slot, 0.4);
         take = state[\takes][slot];
         h.waitFor({ take[\started] and: { engine.takeMayHaveEnded(slot) } }, 2);
         onServer = h.synthTree(state[\tapGroup]).any({ arg node; node.id == take[\synth].nodeID });
@@ -403,6 +403,26 @@ test.("record: a full tree waiting room ends no take (#1810)", {
                 if (overdub) { "an overdub" } { "a rejected load" }, onServer, after, rows, engine.bufferFrames[slot]));
         reset.(slot);
     });
+    // a slot change while the room stays full ends the asking: the rejected
+    // load's failure is reported at once, not when the room empties
+    {
+        var take, saved, mark, load, expected, reported;
+        record.(slot, 0.4);
+        take = state[\takes][slot];
+        h.waitFor({ take[\started] and: { engine.takeMayHaveEnded(slot) } }, 2);
+        saved = fill.value;
+        protect {
+            mark = h.pollValues(\bufferLoadFailed).size;
+            h.command(\loadBuffer, slot, h.tempDir +/+ "missing-full-room.wav", 0);
+            load = engine.bufferLoads[slot];
+            expected = engine.bufferLoadFailedValue(slot, load, false);
+            h.command(\clearBuffer, slot);
+            reported = h.waitFor({ h.pollValues(\bufferLoadFailed).drop(mark).any({ arg value; value.round == expected }) }, 0.5);
+        } { restore.(saved) };
+        waitDone.(slot);
+        check.(reported, "record: a slot change while the waiting room stays full ends the tree's asking for the take: the rejected load reports its failure at once (#1810; reported %)".format(reported));
+        reset.(slot);
+    }.value;
     {
         var mark = nowReports.value, take, node, held, rows, saved, dropped = 0, dispatcher = OSCFunc.defaultDispatcher;
         var filter = { arg msg, time, addr, port;
@@ -419,8 +439,8 @@ test.("record: a full tree waiting room ends no take (#1810)", {
             0.3.wait;
             saved = fill.value;
             protect {
-                1.2.wait;
-                held = [engine.recordSynths[slot] === take[\synth], take[\stopping], dropped];
+                0.8.wait;
+                held =[engine.recordSynths[slot] === take[\synth], take[\stopping], dropped];
             } { restore.(saved) };
             waitDone.(slot);
         } { thisProcess.replaceOSCRecvFunc(filter, dispatcher) };
