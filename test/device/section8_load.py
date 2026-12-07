@@ -429,7 +429,7 @@ def restore_original(rig, folder, identity, opened):
     try:
         if owned_data(rig, original):
             try:
-                status, message = rig.device_sh("restore", timeout=300)
+                status, message = rig_module.restore_window(rig)
                 if status:
                     message = "restore exit %s: %s" % (status, message)
             except (OSError, norns.RigError, subprocess.TimeoutExpired) as error:

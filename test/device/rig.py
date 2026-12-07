@@ -971,6 +971,35 @@ if (synths.isNil or: { synths['voiceMix0'].isNil }) {
 )"""
 
 
+def restore_window(rig, timeout=300):
+    """`device.sh restore`, closing the rig's set-aside window on a later
+    day too (#1794): device.sh refuses a kept folder not dated today without
+    its two-step form, which this runs only for the folder expected.json
+    names (the one the rig set aside): the listing, then its value
+    confirmed, which copies dust/data/strata to this workstation before it
+    restores. Returns the last status and the whole exchange."""
+    status, text = rig.device_sh("restore", timeout=timeout)
+    if status == 0:
+        return status, text
+    match = re.search(r"dust/data/strata-kept-(\d{4}-\d{2}-\d{2}) was set aside on \1, not today", text)
+    if not match:
+        return status, text
+    date = match.group(1)
+    by_hand = "tools/factory/device.sh restore --kept %s" % date
+    window = (rig.read_json("expected.json", {}) or {}).get("set_aside")
+    if window != "strata-kept-" + date:
+        return status, "%s\nrig: not the rig's set-aside window (expected.json names %r), so not restored; by hand: " \
+                       "%s, then its --confirm line" % (text, window, by_hand)
+    listed_status, listing = rig.device_sh("restore", "--kept", date, timeout=timeout)
+    values = re.findall(r"restore --kept %s --confirm (\d+)" % re.escape(date), listing)
+    text += "\n" + listing
+    if listed_status == 0 or len(values) != 1:
+        return listed_status or 1, "%s\nrig: the listing gave no value to confirm; by hand: %s, then its --confirm " \
+                                   "line" % (text, by_hand)
+    status, restored = rig.device_sh("restore", "--kept", date, "--confirm", values[0], timeout=timeout)
+    return status, text + "\n" + restored
+
+
 def new_evidence(path):
     """The path an evidence file is written at, an earlier run's file (or
     folder) there moved aside first (keep_earlier): every evidence write

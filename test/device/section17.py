@@ -864,7 +864,7 @@ def restore(rig):
         tour_names = scene_names(rig)
     except Exception:  # noqa: BLE001 - Strata not loaded: no names to compare
         pass
-    status, text = rig.device_sh("restore", timeout=300)
+    status, text = rig_module.restore_window(rig)
     rig.write_evidence(SECTION, "restore.txt", text + "\n")
     rig.log("restore (%d):\n%s" % (status, text))
     if status != 0:
