@@ -312,11 +312,15 @@ return function(S)
         engine.stopFastEnv(k - 1)
       end
     end
+    -- false when it finds nothing to send, so it takes none of the round
+    -- robin's send slots: a route marked before a send that starts its hold
+    -- (the gate's repair between the mark and the drain) is left to the
+    -- step's reconcile (#1898)
     route_sends[k] = function()
       local want, had = route_want(k), expected(k)
-      if want == nil and not had then return end
-      if want ~= nil and same(want, had) then return end
-      if held_back(k, want) then return end
+      if want == nil and not had then return false end
+      if want ~= nil and same(want, had) then return false end
+      if held_back(k, want) then return false end
       S.lib.engine_sync.send_engine_value(key, want and copy(want) or false)
     end
   end
