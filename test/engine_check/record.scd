@@ -364,6 +364,74 @@ test.("record: an interfering command still cancels a genuinely live replace tak
         reset.(slot);
     });
 });
+// #1810: a judgment that finds the tree's waiting room full (askTree) is
+// answered at once with nothing asked, which says nothing about the record
+// synth. A rejected load or an overdub meeting a one-shot in its last
+// moments (takeMayHaveEnded) with the room full has the free room's
+// outcome: the live take is canceled (or replaced), never freed early and
+// kept short. And the check after a one-shot's expected end, with the room
+// full, ends nothing until a tree answers
+test.("record: a full tree waiting room ends no take (#1810)", {
+    var slot = 0, tree = engine.treeState, room = engine.treeWaiterRoom;
+    var fill = {
+        var saved = [tree[\running], tree[\next]];
+        tree[\running] = true;
+        tree[\next] = List.new(room);
+        room.do({ engine.askTree({}) });
+        saved
+    };
+    var restore = { arg saved; tree[\running] = saved[0]; tree[\next] = saved[1] };
+    [false, true].do({ arg overdub;
+        var mark = nowReports.value, take, rows, onServer, saved, after;
+        record.(slot, 1.0);
+        take = state[\takes][slot];
+        h.waitFor({ take[\started] and: { engine.takeMayHaveEnded(slot) } }, 2);
+        onServer = h.synthTree(state[\tapGroup]).any({ arg node; node.id == take[\synth].nodeID });
+        saved = fill.value;
+        protect {
+            if (overdub) { record.(slot, 0.03, 0, 1) } {
+                h.command(\loadBuffer, slot, h.tempDir +/+ "missing-full-room.wav", 0);
+            };
+            after = [engine.recordSynths[slot] === take[\synth], take[\stopping]];
+        } { restore.(saved) };
+        waitDone.(slot);
+        waitReported.(slot, mark, 3);
+        rows = reportsFor.(slot, mark).select({ arg row; row[1] == take[\number] }).collect(_[2]);
+        check.(onServer and: { after == [true, false] } and: { rows == [1, 3] }
+            and: { engine.bufferFrames[slot] == if (overdub) { (0.03 * sampleRate).round } { 0 } },
+            "record: a full waiting room as % meets a live one-shot in its last moments leaves it to be canceled (#1810; on the server %, held and stopping right after %, states %, frames %)".format(
+                if (overdub) { "an overdub" } { "a rejected load" }, onServer, after, rows, engine.bufferFrames[slot]));
+        reset.(slot);
+    });
+    {
+        var mark = nowReports.value, take, node, held, rows, saved, dropped = 0, dispatcher = OSCFunc.defaultDispatcher;
+        var filter = { arg msg, time, addr, port;
+            if ((addr == server.addr) and: { msg[0] == '/n_end' } and: { msg[1] == node }) { dropped = dropped + 1 } {
+                dispatcher.value(msg, time, addr, port);
+            };
+        };
+        thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+        protect {
+            // its end lost, the one-shot's check (0.5 s after its end) asks the tree
+            record.(slot, 0.1);
+            take = state[\takes][slot];
+            node = take[\synth].nodeID;
+            0.3.wait;
+            saved = fill.value;
+            protect {
+                1.2.wait;
+                held = [engine.recordSynths[slot] === take[\synth], take[\stopping], dropped];
+            } { restore.(saved) };
+            waitDone.(slot);
+        } { thisProcess.replaceOSCRecvFunc(filter, dispatcher) };
+        waitReported.(slot, mark, 2);
+        rows = reportsFor.(slot, mark).select({ arg row; row[1] == take[\number] }).collect(_[2]);
+        check.((held == [true, false, 1]) and: { rows == [1, 2] } and: { engine.bufferFrames[slot] == take[\frames] },
+            "record: the check after a one-shot's lost end waits through a full waiting room for a tree, then keeps the take (#1810; held, stopping and ends dropped during the room %, states %, frames %)".format(
+                held, rows, engine.bufferFrames[slot]));
+        reset.(slot);
+    }.value;
+});
 
 test.("record: a prior rejected load cannot cancel a newer take with an equal number", {
     var slot = 3;
