@@ -3763,12 +3763,24 @@ function stubs.install(options)
   -- starts it, a voiceOff stops it), against Lua's running voices in the
   -- check's mask (bits num_voices + 2 up); context.engine_voice_dies(voice)
   -- has the engine forget a voice's synths, as a judged start does
+  -- #1550, #1851: a voiceOn that starts a stopped voice leaves its start
+  -- unjudged (unjudged[voice], 0-based) until its judgment, and a check
+  -- is answered negatively while a voice Lua runs has one (the engine's
+  -- voiceStartPending). The engine judges it after the server's reply, so
+  -- the stub judges every start after the check that first sees it
+  -- (context.engine_judges_starts; false: kept until a test calls
+  -- context.judge_engine_start(voice), 0-based). A voiceOff or
+  -- engine_voice_dies judges it too: the voice's synths are no longer its
+  -- current ones
   local command_spec = options.engine_spec
   local bucket_count = command_spec.num_voices + 2
-  local commands_area = { taken = {}, baseline = {}, loads = {}, last_number = nil, last_diff = nil, pending_slots = {}, recorded_after_load = {}, running = {} }
+  local commands_area = { taken = {}, baseline = {}, loads = {}, last_number = nil, last_diff = nil, pending_slots = {},
+    recorded_after_load = {}, running = {}, unjudged = {} }
   for bucket = 0, bucket_count - 1 do commands_area.taken[bucket], commands_area.baseline[bucket] = 0, 0 end
   for voice = 0, command_spec.num_voices - 1 do commands_area.running[voice] = false end
-  function context.engine_voice_dies(voice) commands_area.running[voice] = false end
+  function context.engine_voice_dies(voice) commands_area.running[voice], commands_area.unjudged[voice] = false, nil end
+  function context.judge_engine_start(voice) commands_area.unjudged[voice] = nil end
+  context.engine_judges_starts = true
   for slot = 0, command_spec.num_buffers - 1 do commands_area.loads[slot] = 0 end
   context.engine_commands_area = commands_area
   context.engine_answers_checks = true
@@ -3798,7 +3810,11 @@ function stubs.install(options)
       elseif not starts_take then commands_area.recorded_after_load[args[1]] = nil end
     end
     if name == "loadBuffer" then commands_area.loads[args[1]] = commands_area.loads[args[1]] + 1 end
-    if (name == "voiceOn" or name == "voiceOff") and bucket == voice then commands_area.running[voice] = name == "voiceOn" end
+    if (name == "voiceOn" or name == "voiceOff") and bucket == voice then
+      if name == "voiceOff" then commands_area.unjudged[voice] = nil
+      elseif not commands_area.running[voice] then commands_area.unjudged[voice] = true end
+      commands_area.running[voice] = name == "voiceOn"
+    end
   end
   local function answer_check(args)
     local modulus = command_spec.command_count_modulus
@@ -3812,10 +3828,12 @@ function stubs.install(options)
         if math.floor(ack_mask / 2 ^ bucket) % 2 == 1 then commands_area.baseline[bucket] = commands_area.last_diff[bucket] end
       end
     end
+    local pending = false
     for bucket = 0, bucket_count - 1 do
-      local runs_differ = bucket < command_spec.num_voices
-        and (math.floor(lua_runs / 2 ^ bucket) % 2 == 1) ~= commands_area.running[bucket]
+      local lua_runs_it = bucket < command_spec.num_voices and math.floor(lua_runs / 2 ^ bucket) % 2 == 1
+      local runs_differ = bucket < command_spec.num_voices and lua_runs_it ~= commands_area.running[bucket]
       if diff[bucket] ~= commands_area.baseline[bucket] or runs_differ then differ = differ + 2 ^ bucket end
+      if lua_runs_it and commands_area.unjudged[bucket] then pending = true end
     end
     for slot = 0, command_spec.num_buffers - 1 do
       local loads = args[4 + bucket_count + slot]
@@ -3837,8 +3855,12 @@ function stubs.install(options)
     commands_area.last_diff = diff
     local value = (number % (command_spec.command_check_numbers + 1)) * 2 ^ (bucket_count + command_spec.num_buffers)
       + slots * 2 ^ bucket_count + differ
+    -- answer: the magnitude, as the shared vectors give it; signed_answer:
+    -- what the poll carries, negative while a start Lua runs is unjudged
     commands_area.answer = value
-    if context.engine_answers_checks then context.polls.fire("commandCheck", value) end
+    commands_area.signed_answer = pending and -value or value
+    if context.engine_judges_starts then commands_area.unjudged = {} end
+    if context.engine_answers_checks then context.polls.fire("commandCheck", commands_area.signed_answer) end
   end
 
   -- As lua/core/engine.lua has it: Engine.commands[name] = {id, name, fmt,

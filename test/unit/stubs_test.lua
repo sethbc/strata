@@ -125,6 +125,94 @@ test("the engine stub keeps absolute file counts across wire rollover (#1706)", 
   agree(0, modulus - 1, modulus - 1)
 end)
 
+-- #1550, #1851: the engine negates its commandCheck answer while a voice
+-- Lua runs has a start not yet judged (StrataCommands.sc,
+-- voiceStartPending); the stub does too, and its answer's magnitude stays
+-- the shared vectors'. A start held unjudged on a voice the stub has
+-- stopped keeps the vectors' running bits meaning what they say: only the
+-- sign may change, and only at a step whose mask runs voice 1
+test("the engine stub negates a check's answer while a voice Lua runs has an unjudged start (#1550, #1851)", function()
+  local buckets, slots = engine_spec.num_voices + 2, engine_spec.num_buffers
+  local function replay(hold_voice_one)
+    local context = stubs.install { signatures = signatures, engine_polls = engine_polls, engine_spec = engine_spec,
+      data_dir = data_root .. "pending_start/", quiet = true }
+    local area, fired = context.engine_commands_area, {}
+    poll.set("commandCheck", function(value) fired[#fired + 1] = value end):start()
+    if hold_voice_one then
+      context.engine_judges_starts = false
+      area.unjudged[0] = true
+    end
+    local modulus = engine_spec.command_count_modulus
+    local taken, loads = {}, {}
+    for bucket = 0, buckets - 1 do taken[bucket] = area.taken[bucket] end
+    for slot = 0, slots - 1 do loads[slot] = area.loads[slot] end
+    local negatives = 0
+    for index, step in ipairs(h.command_check_vectors()) do
+      local args = {step.number, step.ack, step.mask}
+      for bucket = 0, buckets - 1 do args[#args + 1] = (taken[bucket] + step.counts[bucket + 1]) % modulus end
+      for slot = 0, slots - 1 do args[#args + 1] = (loads[slot] + step.loads[slot + 1]) % modulus end
+      engine.checkCommands((table.unpack or unpack)(args))
+      local wanted = step.number % (engine_spec.command_check_numbers + 1) * 2 ^ (buckets + slots)
+        + step.slots * 2 ^ buckets + step.buckets
+      local runs_one = math.floor(step.mask / 2 ^ buckets) % 2 == 1
+      local sign = (hold_voice_one and runs_one) and -1 or 1
+      if sign < 0 then negatives = negatives + 1 end
+      assert_equal(area.answer, wanted, "step " .. index .. "'s magnitude (" .. step.text .. ")")
+      assert_equal(fired[index], sign * wanted, "step " .. index .. "'s answer, signed (" .. step.text .. ")")
+    end
+    return negatives
+  end
+  assert_equal(replay(false), 0, "no unjudged start: every answer is positive")
+  assert_true(replay(true) >= 2, "the steps that run voice 1 are answered negatively")
+end)
+
+-- #1851: a voiceOn that starts a stopped voice leaves its start unjudged;
+-- the engine judges it after the server's reply, so the first check after
+-- it is answered negatively and the gate checks again a check_seconds
+-- later (lib/engine_gate.lua, answered). context.engine_judges_starts
+-- false holds the start unjudged until context.judge_engine_start(voice)
+test("a paced voiceOn's first check is answered negatively and the gate checks again until the start is judged (#1851)", function()
+  local context = load_strata({ paced_engine = true }); finish_startup(context)
+  local S = local_value("S")
+  local gate, check_seconds = S.lib.engine_gate, S.constants.ENGINE_GATE.check_seconds
+  local entry = context.polls.polls.commandCheck
+  local answers, answered = {}, entry.callback
+  entry.callback = function(value) answers[#answers + 1] = value; answered(value) end
+  local function checks()
+    local count = 0
+    for _, call in ipairs(context.engine_calls) do if call.name == "checkCommands" then count = count + 1 end end
+    return count
+  end
+  for v = 1, 2 do if S.voices[v].active then toggle_voice(v) end end
+  context.clock.run_for(4 * check_seconds)
+  assert_equal(gate.state().check, false, "settled before the starts")
+  local repairs = gate.repairs()
+  -- judged after the first check: one negative answer, one positive, idle
+  answers = {}
+  toggle_voice(1)
+  context.clock.run_for(4 * check_seconds)
+  assert_true(#answers >= 2, "a second check followed the negative answer: " .. #answers)
+  assert_true(answers[1] < 0, "the first check after the start is answered negatively")
+  assert_true(answers[#answers] > 0, "the check after the judgment is answered positively")
+  assert_equal(gate.state().check, false, "and the gate goes idle")
+  -- held unjudged: the gate keeps checking, once a check_seconds
+  context.engine_judges_starts = false
+  answers = {}
+  toggle_voice(2)
+  context.clock.run_for(3.5 * check_seconds)
+  assert_true(#answers >= 3, "checks every check_seconds while the start is unjudged: " .. #answers)
+  for index, value in ipairs(answers) do assert_true(value < 0, "answer " .. index .. " is negative") end
+  assert_equal(gate.state().check, true, "the check clock keeps running")
+  context.judge_engine_start(1)
+  context.clock.run_for(2 * check_seconds)
+  assert_true(answers[#answers] > 0, "the check after the judgment is answered positively")
+  local settled = checks()
+  context.clock.run_for(3 * check_seconds)
+  assert_equal(checks(), settled, "no check after the settling answer")
+  assert_equal(gate.state().check, false, "the gate goes idle")
+  assert_equal(gate.repairs(), repairs, "a pending start repairs nothing")
+end)
+
 test("the engine stub retains a lost load until a recording can take a frame (#1689)", function()
   local context = stubs.install { signatures = signatures, engine_polls = engine_polls, engine_spec = engine_spec,
     data_dir = data_root .. "missing_load/", quiet = true }
