@@ -95,10 +95,14 @@ return function(S)
   end
 
   -- Fill a ring showing a param: bipolar when its range spans 0
-  -- (param_spans_zero), else from 0 like every other ring
+  -- (param_spans_zero); else an option or number param (no controlspec),
+  -- whose ring steps whole values, as a position (its first value lights
+  -- LED 1, #1952); else from 0 like every other ring
   function arc_ring_fill_param(arc_port, ring, param_id, level)
     if param_spans_zero(param_id) then
       arc_ring_fill_bipolar(arc_port, ring, param_id, level)
+    elseif params:lookup_param(param_id).controlspec == nil then
+      arc_ring_fill_position(arc_port, ring, param_fraction(param_id), level)
     else
       arc_ring_fill(arc_port, ring, param_fraction(param_id), level)
     end

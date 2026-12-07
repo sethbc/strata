@@ -84,6 +84,14 @@ test("arc_ring_fill_param picks the bipolar fill for ranges through zero", funct
     arc_ring_fill_param(device, 2, "filter_res", 15)
     assert_equal(calls[#calls], "plain", "filter res fills from 0")
     assert_lit(device, 2, 1, 16, 15, "filter res 0.25")
+    -- #1952: an option or number param steps whole values, so its first
+    -- value lights LED 1 (arc_ring_fill_position), never a dark ring
+    params:set("v1_grain_mode", 1)
+    arc_ring_fill_param(device, 3, "v1_grain_mode", 12)
+    assert_lit(device, 3, 1, 1, 12, "grain mode at its first option")
+    params:set("v1_mod_source_1", 0)
+    arc_ring_fill_param(device, 4, "v1_mod_source_1", 12)
+    assert_lit(device, 4, 1, 1, 12, "a mod source at none, its number param's first value")
   end)
   arc_ring_fill, arc_ring_fill_bipolar = plain, bipolar
   if not ok then error(err, 0) end

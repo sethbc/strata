@@ -6,6 +6,7 @@
   - SEQ ring 2: `S.patterns[S.selected_voice][step] / MAX_STEP_LEVEL`;
   - SEQ ring 4: `(S.selected_voice - 1) / (NUM_VOICES - 1)`;
   - SCENES ring 1: `(S.cursors.scene - 1) / (NUM_SCENES + #SCENES_FIELDS - 1)`.
+  - A ring showing an option or number param that spans no 0 (VOICE's option, number and type rows, SEQ ring 3's tempo, LFO ring 4's clocked division, SCENES ring 4 and MOD's ALT ring 4, `morph_b`) is a position ring too: `arc_ring_fill_param` fills it through `arc_ring_fill_position`, so its first value lights LED 1 (#1952). A test pins each (`a whole-step position ring at its first position lights at least one LED`).
 - Every continuous ring sweeps its control param's whole range in `UI_PAGES.ARC_TICKS_PER_SWEEP` (1024) ticks through `arc_sweep_param`. Never give a ring its own scale. The only exceptions step whole values through `arc_whole_steps(key, delta, ticks)` and then `delta_with_detent(id, steps)` (or move a cursor):
   - LFO: depth 10 ticks per percent, clocked division 20 ticks per division (`"lfo:<ring>"`);
   - VOICE: option and number rows 20 ticks per step (`"voice:<ring>"`; the type row, 3.8, steps its pending choice, `S.lib.types.turn`, never the param, which the settle applies); a binary row (a registered param, kind `"binary"`) steps the same way as a two-value option, set with `set_binary_param` (a step up on, a step down off; it is `params:set` plus the MIDI-map feedback norns' `params:delta` sends, #519), and its ring is drawn with `arc_ring_fill` from its value (dark off, whole ring on);
@@ -40,7 +41,7 @@ MAIN (`arc_main_delta`/`arc_main_redraw`, with ALT `arc_main_alt_delta`/`arc_mai
 
 VOICE (`arc_voice_delta`/`arc_voice_redraw`):
 - `voice_page_group(voice_page_rows(S.selected_voice), S.cursors.voice)` gives up to four row indices; ring n edits the n-th. Control rows sweep (`arc_sweep_param`), option and number rows (grain mode and cloud, the mod sources, the source) step one whole value per `ARC_VOICE.ticks_per_step` (20) ticks, under `"voice:<n>"`, with the row's param id as the carry's context, so ring n's ticks are forgotten when its row is another param (the cursor's group or the selected voice changed; ring 3 is the grain mode in one group and the grain cloud in the next).
-- Drawn through `arc_ring_fill_param`: the cursor row's ring at 15, the others at 12; rings past the group's rows dark. A binary row's ring is `arc_ring_fill(port, n, value, level)`: a binary param has no range for `param_fraction`.
+- Drawn through `arc_ring_fill_param`: the cursor row's ring at 15, the others at 12; rings past the group's rows dark. An option, number or type row at its first value lights LED 1 (a position, #1952), so only a ring past the rows is dark. A binary row's ring is `arc_ring_fill(port, n, value, level)`: a binary param has no range for `param_fraction`.
 - Registered rows (`S.registry.voice_params`, `docs/notes/lua/ui/field-list-and-cursors.md`) reach the rings through `voice_page_rows`, with nothing to add here.
 
 SEQ (`arc_seq_delta`/`arc_seq_redraw`, `ARC_SEQ`), in the pattern view and the edit view alike (the edit view's step is the cursor's):
@@ -72,6 +73,7 @@ LFO:
 - Ring 4 (`ARC_LFO.rate_ring`): the rate of `S.selected_lfo` (`rate_param_id`):
   - free mode: `strata_lfo<n>_rate` through `arc_sweep_param`;
   - clocked mode: `strata_lfo<n>_division`, one option per `ARC_LFO.ticks_per_rate` = 20 ticks.
+  - Drawn through `arc_ring_fill_param` at `ARC_LFO.levels.rate`: the free rate from 0, the clocked division as a position (the first division lights LED 1, #1952).
 - Ring 4's carried remainder (`S.arc_ticks["lfo:4"]`) belongs to one LFO's division.
   - The page's `select_lfo` (`forget_arc_ticks("lfo:4")`) clears it when `S.selected_lfo` changes, and `forget_arc_lfo_period_ticks()` when the selected LFO's `strata_lfo<n>_mode` changes (the mode action, `lib/lfos.lua`), so it never steps another LFO or mode.
   - The depth rings keep theirs while the window stays; a selection that moves the window forgets `lfo:1`-`lfo:3` (as a page change forgets every carry).

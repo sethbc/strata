@@ -16,9 +16,10 @@ test("arc rings follow the page; MAIN mapping unchanged", function()
   context.arc.turn(1, 1, 20); assert_true(params:get("master_density") > 1.0, "ring 1 density on MAIN")
   -- rings drawn (with at least one segment) on each page: SETUP none,
   -- SCENES three (ring 1 at its first slot lights an LED, not a segment);
-  -- SEQ's rings 1, 2 and 4 at their first position likewise; BUFFER's scan
-  -- ring (bipolar, at 0) lights one LED without a segment; MOD's four macros
-  local expected_rings = { MAIN = 4, VOICE = 4, SEQ = 1, FX = 4, LFO = 4, MOD = 4, BUFFER = 3, SCENES = 3, SETUP = 0, IO = 4 }
+  -- SEQ's rings 1, 2 and 4 at their first position likewise, and VOICE's
+  -- type row at the first type (#1952); BUFFER's scan ring (bipolar, at 0)
+  -- lights one LED without a segment; MOD's four macros
+  local expected_rings = { MAIN = 4, VOICE = 3, SEQ = 1, FX = 4, LFO = 4, MOD = 4, BUFFER = 3, SCENES = 3, SETUP = 0, IO = 4 }
   for page = 1, #PAGE_TITLES do
     show_page(page); arc_redraw()
     local drawn = 0
@@ -44,8 +45,8 @@ test("every arc ring lights all 64 LEDs at its maximum, about half at half, none
   end
   local function lit(ring)
     local count = 0
-    for _, level in ipairs(device.segments[ring].leds) do
-      if level > 0 then count = count + 1 end
+    for led = 1, 64 do
+      if device:get_led(ring, led) > 0 then count = count + 1 end
     end
     return count
   end
@@ -79,8 +80,9 @@ test("every arc ring lights all 64 LEDs at its maximum, about half at half, none
   local _, slowest_rate = param_range(clocked_id)
   params:set(clocked_id, slowest_rate); arc_redraw()
   assert_equal(lit(4), 64, "LFO ring 4 (" .. clocked_id .. ") at maximum")
+  -- a whole-step ring: the first division lights LED 1 (#1952)
   params:set(clocked_id, 1); arc_redraw()
-  assert_equal(lit(4), 0, "LFO ring 4 (" .. clocked_id .. ") at minimum")
+  assert_equal(lit(4), 1, "LFO ring 4 (" .. clocked_id .. ") at minimum")
   check("BUFFER", { "v" .. voice .. "_buf_pos", "v" .. voice .. "_loop_start", "v" .. voice .. "_loop_length" }, "BUFFER")
 end)
 
@@ -1291,13 +1293,14 @@ test("ring brightness: MAIN, VOICE, SEQ, SCENES, FX, LFO, BUFFER and MOD draw th
   S.voices[1].active = false; arc_redraw()
   assert_levels({3, 3, 3, 3}, "MAIN ALT stopped")
   key(1, 0)
-  -- VOICE: the cursor row's ring 15, the others 12
+  -- VOICE: the cursor row's ring 15, the others 12 (read at LED 1, which a
+  -- ring at its first value lights alone)
   show_page("VOICE"); arc_redraw()
   local cursor_ring
-  for n = 1, 4 do if device.segments[n] and device.segments[n].level == 15 then cursor_ring = n end end
+  for n = 1, 4 do if device:get_led(n, 1) == 15 then cursor_ring = n end end
   assert_true(cursor_ring ~= nil, "VOICE has a ring at 15")
   for n = 1, 4 do
-    if device.segments[n] then assert_equal(device.segments[n].level, n == cursor_ring and 15 or 12, "VOICE ring " .. n) end
+    if device:get_led(n, 1) > 0 then assert_equal(device:get_led(n, 1), n == cursor_ring and 15 or 12, "VOICE ring " .. n) end
   end
   -- SEQ, SCENES, FX
   show_page("SEQ")
@@ -1401,6 +1404,45 @@ test("a whole-step position ring at its first position lights at least one LED",
   S.cursors.scene = 1
   arc_redraw()
   assert_true(lit(1) >= 1, "SCENES ring 1 at slot 1")
+  -- #1952: every ring stepping whole values of an option or number param
+  -- lights LED 1 at the param's first value, and only LED 1
+  local function at_first(ring, where)
+    assert_equal(lit(ring), 1, where .. ": one LED at the first value")
+    assert_true(device:get_led(ring, 1) > 0, where .. ": LED 1 lit")
+  end
+  params:set("morph_b", 1); arc_redraw()
+  at_first(4, "SCENES ring 4 at morph B scene 1")
+  show_page("MOD"); key(1, 1); arc_redraw()
+  at_first(4, "MOD's ALT ring 4 at morph B scene 1")
+  key(1, 0)
+  local selected_lfo = S.selected_lfo
+  params:set("strata_lfo" .. selected_lfo .. "_mode", 2)
+  params:set("strata_lfo" .. selected_lfo .. "_division", 1)
+  show_page("LFO"); arc_redraw()
+  at_first(4, "LFO ring 4 at the first clocked division")
+  local min_tempo = param_range("tempo")
+  params:set("tempo", min_tempo)
+  show_page("SEQ"); arc_redraw()
+  at_first(3, "SEQ ring 3 at the slowest tempo")
+  -- VOICE: the type row (an option of its own), an option row and a number row
+  show_page("VOICE")
+  local function voice_ring(param_id)
+    local index = S.lib.pages_voice.row_of(param_id)
+    place_voice_cursor(index)
+    local _, row_indices = voice_page_group(voice_page_rows(1), S.cursors.voice)
+    for n, row_index in ipairs(row_indices) do
+      if row_index == index then return n end
+    end
+  end
+  params:set("v1_type", 1)
+  local ring = voice_ring("v1_type"); arc_redraw()
+  at_first(ring, "VOICE's type row at the first type")
+  params:set("v1_grain_mode", 1)
+  ring = voice_ring("v1_grain_mode"); arc_redraw()
+  at_first(ring, "VOICE's grain mode row at continuous")
+  params:set("v1_mod_source_1", 0)
+  ring = voice_ring("v1_mod_source_1"); arc_redraw()
+  at_first(ring, "VOICE's mod source row at none")
 end)
 
 ---------------------------------------------------------------------------

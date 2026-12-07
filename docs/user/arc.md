@@ -31,7 +31,7 @@ On the **SEQ** page, in the patterns and in the edit view alike (in the edit vie
 - **Ring 3** - Tempo (10 ticks per BPM)
 - **Ring 4** - Voice row, the selected voice (20 ticks per voice)
 
-Rings 1, 2 and 4 show their position: the step across the 16 steps, the level up to 15, the voice across the 7 voices. At the first position (step 1, level 0, voice 1) one LED stays lit, so the ring never looks off. The same holds for the SCENES cursor ring at slot 1.
+Rings 1, 2 and 4 show their position: the step across the 16 steps, the level up to 15, the voice across the 7 voices. At the first position (step 1, level 0, voice 1) one LED stays lit, so the ring never looks off. The same holds for every ring that steps through choices or numbers: the SCENES cursor ring at slot 1, the tempo ring at its slowest, VOICE's choice, number and `type` rows at their first value (grain mode `continuous`, a mod source `none`, the first type), the LFO page's clocked rate at the first division, and morph scene B (SCENES and MOD with ALT) at scene 1.
 
 While a grid's **step editor** is open (a step key held on the grid, over any page; see the [SEQ page](pages/seq.md)), the rings edit that step instead of the page's:
 
