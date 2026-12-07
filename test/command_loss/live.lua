@@ -6,8 +6,14 @@
 -- engine's commandCheck answers come back on STRATA_LOSS_REPLY_PORT and go
 -- to the gate's poll, so a lost command is found and repaired by the real
 -- engine's counts. GATE_WINDOW=0 (the default here) sends each burst at
--- once, as before #1391, so the socket loses and the checks repair.
--- Prints "== live <burst>: sent, received, lost, drops, repairs" and the
+-- once, as before #1391, so the socket loses and the checks repair. After
+-- the burst it waits until SETTLE.answers answered checks in a row found
+-- nothing (no bucket differing, no load missing), at most SETTLE.seconds,
+-- sending one counted command (the drift's value again) whenever no check
+-- is due, so idle traffic still gets checks. Prints "== live <burst> (gate
+-- <window or off>): sent, received, lost, drops, repairs, checks sent,
+-- answered, settled after <n> clean answers" ("not settled: <k> clean
+-- answers in a row of <n> in <s> s" when the bound came first) and the
 -- engine's voices against Lua's. Needs Lua 5.3 and luasocket. Run from the
 -- repo root, after run.sh built the sets and started the engine:
 --   lua test/command_loss/live.lua <dir> <cuts|switches>
@@ -49,13 +55,18 @@ local function osc(path, signature, args)
   end
   return pad(path) .. pad(table.concat(tags)) .. table.concat(data)
 end
-local sent = 0
+-- the settling after the burst: answered checks in a row that found
+-- nothing, within a bound
+local SETTLE = {answers = 3, seconds = 20, step = 0.1}
+local sent, checks_sent = 0, 0
+local answered, clean_in_row = 0, 0
 local function send(path, signature, args)
   assert(out:sendto(osc(path, signature or "", args or {}), "127.0.0.1", engine_port))
 end
 local function send_call(call)
   send("/command/" .. call.name, context.signatures[call.name], call.args)
   sent = sent + 1
+  if call.name == "checkCommands" then checks_sent = checks_sent + 1 end
 end
 
 -- the state before: what the session sent at its start, paced (20 each 20 ms)
@@ -71,6 +82,18 @@ end})
 -- the real engine answers the checks
 context.engine_answers_checks = false
 
+-- An answer (the engine's encoding, docs/notes/lua/engine-gate.md): the
+-- check's number above the slots' bits, above the buckets' differ bits; a
+-- negative one asks for another check. It found nothing when it answers
+-- the outstanding check, is not negative and has no bit set
+local BUCKET_BITS = 2 ^ (S.constants.NUM_VOICES + 2)
+local NUMBER_SHIFT = BUCKET_BITS * 2 ^ S.constants.NUM_BUFFERS
+local function note_answer(value)
+  local whole = math.floor(math.abs(value) + 0.5)
+  if math.floor(whole / NUMBER_SHIFT) ~= S.lib.engine_gate.state().outstanding then return end
+  answered = answered + 1
+  clean_in_row = (value >= 0 and whole % NUMBER_SHIFT == 0) and clean_in_row + 1 or 0
+end
 local function receive()
   while true do
     local data = answers:receive()
@@ -79,6 +102,7 @@ local function receive()
     local tags_at = math.floor((path_end + 3) / 4) * 4 + 1
     if data:sub(1, path_end - 1) == "/poll/value" and data:sub(tags_at, tags_at + 2) == ",if" then
       local _, value = unpack_binary(">i4>f", data, tags_at + 4)
+      note_answer(value)
       context.polls.fire("commandCheck", value)
     end
   end
@@ -129,7 +153,7 @@ end
 run(4)  -- every check of the state before answered
 local drops_before, repairs_before = drops(), S.lib.engine_gate.repairs()
 send("/loss/zero")
-local sent_before = sent
+local sent_before, checks_before, answered_before = sent, checks_sent, answered
 if burst == "cuts" then
   load_set("cuts")
   run(8)
@@ -145,14 +169,21 @@ else
   run(14)
 end
 -- the checks find what the engine missed and the gate repairs it: until
--- a check finds nothing (two answered checks with no repair between), at most 20 s
-local quiet, last_repairs, stop = 0, S.lib.engine_gate.repairs(), context.util.time() + 20
-while context.util.time() < stop and quiet < 3 do
-  run(1)
-  local now = S.lib.engine_gate.repairs()
-  quiet = (now == last_repairs and S.lib.engine_gate.state().waiting == 0) and quiet + 1 or 0
-  last_repairs = now
+-- SETTLE.answers answered checks in a row found nothing, at most
+-- SETTLE.seconds. A check goes only after a counted command, so while no
+-- check is due or outstanding one counted command that changes nothing
+-- (the drift's value again) keeps one due
+clean_in_row = 0
+local settle_start = context.util.time()
+while context.util.time() < settle_start + SETTLE.seconds and clean_in_row < SETTLE.answers do
+  local gate = S.lib.engine_gate.state()
+  if gate.due == nil and gate.outstanding == nil and gate.waiting == 0 then
+    engine.setMasterDrift(S.lib.engine_sync.expected_value("drift_amount") or params:get("drift_amount"))
+  end
+  run(SETTLE.step)
 end
+local settled = clean_in_row >= SETTLE.answers
+local settle_seconds = context.util.time() - settle_start
 run(2)
 local reads = 0
 for name in io.popen('ls "' .. dir .. '"'):lines() do if name:match("^read%-") then reads = reads + 1 end end
@@ -168,9 +199,12 @@ local file = io.open(path)
 local text = file and file:read("*a") or "(no read)"
 if file then file:close() end
 local received = tonumber(text:match("count lua (%d+)")) or 0
-io.write(string.format("== live %s (gate %s): sent %d, received %d, lost %d, drops %s, repairs %d\n", burst,
-  window > 0 and tostring(window) or "off", sent - sent_before, received, sent - sent_before - received,
-  tostring((drops() or 0) - (drops_before or 0)), S.lib.engine_gate.repairs() - repairs_before))
+io.write(string.format("== live %s (gate %s): sent %d, received %d, lost %d, drops %s, repairs %d, checks %d sent, %d answered, %s\n",
+  burst, window > 0 and tostring(window) or "off", sent - sent_before, received, sent - sent_before - received,
+  tostring((drops() or 0) - (drops_before or 0)), S.lib.engine_gate.repairs() - repairs_before,
+  checks_sent - checks_before, answered - answered_before,
+  settled and string.format("settled after %d clean answers", SETTLE.answers)
+    or string.format("not settled: %d clean answers in a row of %d in %.0f s", clean_in_row, SETTLE.answers, settle_seconds)))
 io.write(text)
 -- the engine's voices against Lua's (send.py's comparison)
 local wrong = {}
