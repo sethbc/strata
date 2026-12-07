@@ -20,7 +20,7 @@ No table: `sync()` compares at use (a rig change, each message with a sender) an
 
 ## What it owns
 
-`lib/io/osc.lua` (`S.lib.io_osc`): `M.OSC = {sends_per_tick = 32, feedback_hz = 15, echo_seconds = 0.25, watch}` (`watch` is the starting watch list: the sixteen macros and each voice's `v<i>_mute` and `v<i>_amp`, the params of `tools/touchosc/lib/layout.lua`), `M.running()` and `M.clock_id()`; the invariant `osc`.
+`lib/io/osc.lua` (`S.lib.io_osc`): `M.OSC = {sends_per_tick = 32, feedback_hz = 15, echo_seconds = 0.25, watch}` (`watch` is the starting watch list: the sixteen macros and each voice's `v<i>_mute` and `v<i>_amp`, the params of `tools/touchosc/lib/layout.lua`), `M.running()`, `M.clock_id()`, `M.tracked()` (the ids with an arrival recorded) and `M.watched()` (the watch list's length; the tests' bound checks); the invariant `osc`.
 
 | Address in | Does |
 |---|---|
@@ -29,7 +29,7 @@ No table: `sync()` compares at use (a rig change, each message with a sender) an
 | `/strata/voice/<n>/retrigger <velocity>` | `io_actions.retrigger(n, velocity)` |
 | `/strata/patterns <0, 1 or 2>` | `io_actions.patterns(mode)` |
 | `/strata/fill <0, 1 or 2>` | `io_actions.fill(mode)` (3.7: fill's latch) |
-| `/strata/watch <param id>` | adds a param that exists to the watch list |
+| `/strata/watch <param id>` | adds a param that exists to the watch list, once: an id already on it is ignored, so a sender cannot grow the list (test `a watch for an id already watched adds nothing, and its change is sent once (#1944)`) |
 | `/strata/hello` | marks every watched value and the three states due |
 
 Every message with a `from` host sets the last sender (feedback goes to `{host, osc_port}`); a sender that differs from the last asks for a redraw (`request_redraw()`), since IO's `osc` title shows it and the page does not animate. Feedback, from a 15 Hz clock: `/param/<id> <value>` for each watched param whose value differs from the last sent, `/strata/scene <n>`, `/strata/voice/<n>/running <0 or 1>` and `/strata/patterns <0 or 1>` when they change.

@@ -249,6 +249,22 @@ test("a sender cannot grow the arrival record with ids that are not watched", fu
   assert_equal(S.lib.io_osc.tracked(), 1, "a watched id is")
 end)
 
+test("a watch for an id already watched adds nothing, and its change is sent once (#1944)", function()
+  local context, S = feeding()
+  local osc = S.lib.io_osc
+  local count = osc.watched()
+  assert_equal(count, #osc.OSC.watch, "the starting list")
+  for _ = 1, 5 do context.osc.receive("/strata/watch", {"macro_1"}, SENDER) end
+  assert_equal(osc.watched(), count, "a default id watched again: the list keeps its length")
+  context.osc.receive("/strata/watch", {"v1_freq"}, SENDER)
+  for _ = 1, 5 do context.osc.receive("/strata/watch", {"v1_freq"}, SENDER) end
+  assert_equal(osc.watched(), count + 1, "a new id joins once, whatever the repeats")
+  params:set("macro_1", 0.42); params:set("v1_freq", 321)
+  context.clock.run_for(0.2)
+  assert_equal(#sent_path(context, "/param/macro_1"), 1, "one /param/macro_1")
+  assert_equal(#sent_path(context, "/param/v1_freq"), 1, "one /param/v1_freq")
+end)
+
 test("a handler that raises or a malformed sender never escapes osc.event, and /param still runs", function()
   local context, S = started()
   -- a malformed or missing from: no error, no line, the sender not taken
