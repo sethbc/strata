@@ -14,6 +14,8 @@ With Stretch follow and a file tempo, Strata can keep a steady pitched slice in 
 
 Every one of these conditions must hold, or the voice's slices play the original granular sound. VOICE's `follow` row then reads `stretch [<cause>]` with the first condition that fails ([VOICE](pages/voice.md)):
 
+- `peaks`: the slot's waveform (its peaks file) has been read. Just after a load this lasts a moment; a slot whose waveform could not be written stays here and is never stretched.
+
 - `tempo`: the file has a tempo and the clock gives one.
 - `scan`: `scan mode` is `one shot`, the scan runs forward, and it follows the tempo: not a scan set to cancel the follow, nor one other than `1.00x` while the clock runs at the file's tempo.
 - `frozen`: the voice is not frozen.
@@ -22,7 +24,7 @@ Every one of these conditions must hold, or the voice's slices play the original
 - `window`: a centered Hann window (shape near the middle, skew centered).
 - `mod`: no modulation of any depth reaches the voice's Stretch inputs: no crossmod slot with a source and a frequency amount, no matrix routing, LFO, LFO on a macro, or scene fade or morph moving a macro, playing on its grain position, pitch, size, density, shape, skew, scan or any control under `grain`, or on master density, and no scatter on its pitch, position or size.
 - `density`: grain density times master density is between 1 and 200 Hz.
-- `rate`: the voice's buffer rate is 1 (a step lock on it counts). At another rate the voice's own note plays the original sound; an extra note (`overlap`) plays at its own rate and can still be stretched, so Strata keeps preparing.
+- `rate`: the voice's buffer rate is 1 (a step lock on it counts). At another rate every note you start plays the original sound: the voice's own note and each new slice, which plays at the voice's rate. Only a slice note (`overlap`) already sounding when the rate changed keeps its rate and stays stretched, so Strata keeps preparing: that note keeps its tone, and a return to rate 1 needs no new preparation.
 
 Each note must also play without MIDI pitchbend and without a bend, position or size from per-note expression (MPE): a note that has any of these plays the original sound. These belong to single notes and come and go while you play, so the row cannot show them.
 

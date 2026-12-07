@@ -366,7 +366,8 @@ end)
 -- are not its bufferFrames. Only the peaks file's frames line is written
 -- with exactly those (writeSlotPeaks, in the action that sets them); the
 -- stored record's frames pass the 0.01 s length check up to 480 frames
--- away, so with no peaks read the voice is not prepared on them
+-- away, so with no peaks read the voice is not prepared on them, and the
+-- row names the peaks (fix round 2); once they are read it is prepared
 test("sliced Stretch prepares only on the peaks file's frames, never the stored record's", function()
   local context, S = stretch_ready()
   lfo_step(context, 2)
@@ -380,7 +381,18 @@ test("sliced Stretch prepares only on the peaks file's frames, never the stored 
   for _, call in ipairs(context.calls_named("prepareStretch")) do
     assert_true(call.args[3] == 0 or call.args[3] == 96000, "no request on the record's " .. call.args[3])
   end
-  assert_true(S.lib.slices.stretch_state(1) ~= "prepared", "not shown as prepared")
+  local state, cause = S.lib.slices.stretch_state(1)
+  assert_equal(state .. " " .. tostring(cause), "refused peaks", "not prepared, and the row names the peaks")
+  -- the peaks file read later: prepared on its frames, the cause gone
+  S.buffers[1].peaks_unavailable = nil
+  context.clear_engine_calls()
+  S.lib.waveforms.stale(1); tick(context)
+  assert_equal(S.lib.waveforms.frames(1), 96000, "the peaks read")
+  lfo_step(context, 2)
+  local calls = context.calls_named("prepareStretch")
+  assert_equal(calls[#calls] and calls[#calls].args[3], 96000, "prepared on the peaks file's frames")
+  state, cause = S.lib.slices.stretch_state(1)
+  assert_equal(state .. " " .. tostring(cause), "prepared nil", "the cause gone")
 end)
 
 -- A voice moved to another prepared-eligible slot withdraws the old request
@@ -500,8 +512,9 @@ test("an LFO on a macro that targets the grain size withdraws Stretch once while
 end)
 
 -- #1901 (round 1): the engine binds no reader whose bufRate is not 1, so
--- the voice's own note plays plain at another buffer rate; an extra note
--- carries its own rate and may still bind, so the request stays. The
+-- the voice's own note and every note started at another buffer rate play
+-- plain; a slice note already sounding keeps its rate 1 and stays bound,
+-- so the request stays. The
 -- state names the rate, for a stored rate and for a step's base override
 test("a voice's own buffer rate off 1 keeps the request and names the rate (#1901)", function()
   for _, set in ipairs({{"the stored rate", function() params:set("v1_buf_rate", 2) end},
