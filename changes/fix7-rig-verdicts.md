@@ -5,3 +5,4 @@
 - Device rig: 17.1 fails when a voice of tide's first scene starts more than 5 s after the first or not at all, and reads NOT YET when the voice order was not read (#1801).
 - Device rig: 12.2 is judged from the newest Pi 4 build's captures alone, and a capture that saw the engine break reads FAILED and keeps it across `rig.sh rejudge 12.2` (#1806).
 - Device rig: #1382's control take proves the hold only by ending loaded with audio; an empty or unreadable control reads NOT YET and a stuck one FAILED (#1802).
+- Device rig: #1387's reloads read NOT YET when sclang's DF20 count was not read on either side of a reload, never "unchanged", and no longer raise on one side unread (#1803).
