@@ -2930,12 +2930,49 @@ def late_reader_trials(out):
                     "followed Lua across 2 s; the one shot exhausted and wrap continued; empty and held controls proved the measure")
 
 
+def take_rows(timeline):
+    """A take's timeline rows when every one is read (t, recording,
+    status, seconds), else None."""
+    rows = timeline if isinstance(timeline, list) else []
+    if all(isinstance(row, dict) and late_number(row.get("t")) and type(row.get("recording")) is bool
+           and isinstance(row.get("status"), str) and late_number(row.get("seconds")) for row in rows):
+        return rows
+    return None
+
+
+def late_take_control(control):
+    """#1382's control, the same take with sclang not held (#1802): None
+    when it proves the hold, i.e. it started in time (its first settle
+    is the loaded take, never shown recording after it) and ended loaded
+    with audio; else (verdict, why): NOT YET with nothing read, FAILED for
+    a take that never ended, lost its audio or settled before its report."""
+    if not isinstance(control, dict):
+        return NOT_YET, "no control take (sclang not held) recorded"
+    timeline = control.get("timeline")
+    if not isinstance(timeline, list) or not timeline:
+        return NOT_YET, "the control take (sclang not held) recorded no timeline"
+    rows = take_rows(timeline)
+    if rows is None:
+        return NOT_YET, "the control take's timeline is unreadable"
+    settled = next((index for index, row in enumerate(rows) if not row["recording"]), None)
+    last = rows[-1]
+    if settled is None:
+        return FAILED, "the control take (sclang not held) never ended: still recording at %.1f s" % last["t"]
+    if last["recording"] or last["status"] != "loaded" or not last["seconds"] > 0:
+        return FAILED, "the control take (sclang not held) did not end loaded with audio (%s, %s s at %.1f s)" % (
+            last["status"], last["seconds"], last["t"])
+    if rows[settled]["status"] != "loaded" or any(row["recording"] for row in rows[settled:]):
+        return FAILED, "the hold is not shown to be what made the take late (its control settled too)"
+    return None
+
+
 def late_take(out):
     """#1382: a replace take the engine starts late (sclang held busy past
     the take's length and its fallback): the slot settles, then the late
     `recording` report shows it recording, and it ends loaded with audio.
     A take shown recording again before any settle started in time: the
-    timing was not forced (NOT DONE)."""
+    timing was not forced (NOT DONE). Its control proves the hold only by
+    starting in time and ending loaded with audio (late_take_control)."""
     timeline = out.get("timeline") or []
     settled = next((row for row in timeline if not row["recording"]), None)
     shown = next((row for row in timeline if settled and row["t"] > settled["t"] and row["recording"]), None)
@@ -2954,9 +2991,9 @@ def late_take(out):
     what = ("sclang held %.1f s past a %.1f s replace take: settled at %.1f s, shown recording at %.1f s, "
             "loaded %.1f s at %.1f s" % (out.get("blocked_s", 0), out.get("duration_s", 0), settled["t"],
                                          shown["t"], last["seconds"], last["t"]))
-    control = out.get("control")
-    if not control or late_take(dict(control, control=None))[0] != NOT_DONE:
-        return FAILED, "the hold is not shown to be what made the take late (its control settled too). " + what
+    unproved = late_take_control(out.get("control"))
+    if unproved:
+        return unproved[0], "%s. %s" % (unproved[1], what)
     return PASSED, what + "; without the hold the same take was never settled before its report"
 
 
