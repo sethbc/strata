@@ -900,6 +900,36 @@ test("an arc ring on VOICE's type row turns the pending choice, never the param"
   assert_equal(#context.calls_named("setVoiceType"), 1, "one setVoiceType")
 end)
 
+-- #1953: the ring shows what the row shows while the turn is pending
+test("VOICE's type-row ring shows the pending choice while it turns, dim, then the applied type", function()
+  local context = load_strata(); finish_startup(context)
+  local device = context.arc.plug(1)
+  local S = local_value("S")
+  S.selected_voice = 1
+  show_page("VOICE")
+  place_voice_cursor(1)
+  params:set("v1_type", 1)
+  local ARC_VOICE
+  local redraw_fn = S.registry.pages[S.constants.UI_PAGES.index.VOICE].arc_redraw
+  for index = 1, math.huge do
+    local name, value = debug.getupvalue(redraw_fn, index)
+    if name == nil then break end
+    if name == "ARC_VOICE" then ARC_VOICE = value end
+  end
+  assert_true(ARC_VOICE, "VOICE's ring constants")
+  context.arc.turn(1, 1, 45)
+  assert_equal(S.lib.types.pending(1), 3, "two types on, pending")
+  assert_equal(params:get("v1_type"), 1, "the param unchanged")
+  arc_redraw()
+  assert_ring_fraction(device, 1, param_value_fraction("v1_type", 3), "before the settle: at the pending type")
+  assert_equal(device.segments[1].level, ARC_VOICE.pending_level, "dim, as the screen dims the pending name")
+  context.clock.run_for(S.lib.types.TYPES.settle_seconds)
+  assert_equal(params:get("v1_type"), 3, "applied once at rest")
+  arc_redraw()
+  assert_ring_fraction(device, 1, param_fraction("v1_type"), "after the settle: at the applied type")
+  assert_equal(device.segments[1].level, ARC_VOICE.cursor_level, "at the cursor row's level again")
+end)
+
 test("an arc ring on a binary VOICE row toggles it once per whole step", function()
   -- a registered binary row, "v<i>_probe_switch", at the end of the mix section
   local context = load_strata({ before_init = function()

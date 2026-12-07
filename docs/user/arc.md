@@ -22,7 +22,7 @@ With **K1 held** (ALT), MAIN's rings change to the selected voice's:
 - **Ring 3** - Level
 - **Ring 4** - Pan (dark and does nothing for Sub, which has no pan)
 
-On the **VOICE** page, the four rings edit four rows of the voice's list: the group of four the cursor is in (rows 1-4, 5-8, ... counting only the parameters, not the section names), ring 1 the group's first row. Moving the cursor into the next group moves the rings with it. Continuous parameters sweep as above; choices and numbers (grain mode and cloud, the mod sources, the source) step one value per 20 ticks. The `type` row, the first, steps through the types one per 20 ticks, its name dim until the ring rests 0.3 s, when the voice changes to it. An on/off row (freeze, quantize) turns on after 20 ticks up and off after 20 ticks down. Its ring is dark while off and a full ring while on. A ring past the last row of the list is dark and does nothing. The ring of the row under the cursor is the brightest.
+On the **VOICE** page, the four rings edit four rows of the voice's list: the group of four the cursor is in (rows 1-4, 5-8, ... counting only the parameters, not the section names), ring 1 the group's first row. Moving the cursor into the next group moves the rings with it. Continuous parameters sweep as above; choices and numbers (grain mode and cloud, the mod sources, the source) step one value per 20 ticks. The `type` row, the first, steps through the types one per 20 ticks, its name dim until the ring rests 0.3 s, when the voice changes to it. While it waits, the ring follows the type you are turning to, drawn dim like the name. An on/off row (freeze, quantize) turns on after 20 ticks up and off after 20 ticks down. Its ring is dark while off and a full ring while on. A ring past the last row of the list is dark and does nothing. The ring of the row under the cursor is the brightest.
 
 On the **SEQ** page, in the patterns and in the edit view alike (in the edit view ring 1 moves the step being edited):
 
@@ -143,7 +143,7 @@ The button runs the page's main action, on the pages that give it one (each page
 
 - Ring position shows the current parameter value, or the cursor's position on SEQ and SCENES
 - MAIN: bright rings (level 15/12) for a running voice, dim (4/3) for a stopped one; ring 1 (density) always bright. The ALT rings at 12 for a running voice, 3 for a stopped one
-- VOICE: the cursor row's ring at 15, the others at 12
+- VOICE: the cursor row's ring at 15, the others at 12; the `type` ring at 4 while a type you turned to waits
 - SEQ: step and level rings at 15, tempo and voice rings at 12; the step editor's at 15 while set, 4 while off
 - FX: level 12; frequency and delay time follow their exponential curve. While the delay is synced to the tempo, ring 3 picks its division instead (20 ticks per division) and shows the division's place. The ALT rings at 12 too
 - IO: level 12
