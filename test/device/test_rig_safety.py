@@ -125,11 +125,19 @@ DATA_WRITERS = {
     "section3.py TURNS_DURING_SAVE": "window (sent by long_save and section7's save_take)",
     "section8_timing.py SYNC_ARM": "an empty slot 8 only, its files kept (record_timing)",
     "section8_timing.py sync_capture": "an empty slot 8 only, its files kept (record_timing)",
+    # an engine method called directly in sent text (#1792 round 3)
+    "load-steps.scd (chunk)": "window (load_steps_proof)",
+    "section1388.py probe_text": "window (load_steps_proof)",
 }
 WRITES = ("factory.load(", "f.load(", "load_buffer(", "clear_buffer(", "record_buffer(", "save_buffer(", "press(3")
 # the engine commands an sclang script sends for the same writes
 SC_WRITES = ("\\loadBuffer", "\\clearBuffer", "\\recordBuffer", "\\saveBuffer", "/command/loadBuffer",
              "/command/clearBuffer", "/command/recordBuffer", "/command/saveBuffer")
+# the engine's own methods behind them, called directly in sent text
+# (load-steps.scd's e.loadSlot), and the Lua engine commands
+SC_WRITES += tuple("." + method + "(" for method in (
+    "loadSlot", "clearSlot", "recordSlot", "saveSlot", "writeSlot",
+    "loadBuffer", "clearBuffer", "recordBuffer", "saveBuffer"))
 
 
 def script_chunks(name, text):
@@ -377,6 +385,15 @@ class DataWriters(unittest.TestCase):
               "    rig.device.sc('NetAddr.localAddr.sendMsg(\"/command/loadBuffer\", 7, ~path, 0)')\n")
         self.assertEqual(sweep_sources({}, {"plant.py": sc}), {"plant.py load"})
         self.assertEqual(sweep_sources({}, {"plant.py": "def quiet(rig):\n    rig.device.sc('postln(1)')\n"}), set())
+
+    def test_a_planted_direct_engine_write_is_found(self):
+        """An engine method called in sent text, not through its command
+        (load-steps.scd's e.loadSlot), is a write too (#1792 round 3)."""
+        sent = "def go(rig):\n    rig.device.sc('Crone.engine.loadSlot(7, ~path, 0)')\n"
+        self.assertEqual(sweep_sources({}, {"plant.py": sent}), {"plant.py go"})
+        self.assertEqual(sweep_sources({"plant.scd": "~e.clearSlot(7);\n"}, {}), {"plant.scd (chunk)"})
+        self.assertEqual(sweep_sources({"plant.lua": "engine.clearBuffer(7)\n"}, {}), {"plant.lua (chunk)"})
+        self.assertIn("load-steps.scd (chunk)", sweep_sources(*rig_sources()))
 
 
 # Each removal of state outside Strata's session (sclang's process, which
