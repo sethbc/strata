@@ -136,16 +136,35 @@ test("feedback goes to the last sender's host at the rig's port", function()
 end)
 
 test("a value that just arrived is not sent back", function()
-  local context = feeding()
+  local context, S = feeding()
+  local OSC = S.lib.io_osc.OSC
+  local tick_seconds = 1 / OSC.feedback_hz
   context.osc.receive("/param/macro_1", {0.5}, SENDER)
   context.clock.run_for(0.2)
   assert_equal(#sent_path(context, "/param/macro_1"), 0, "no echo within 0.25 s")
-  params:set("macro_1", 0.9)  -- changed inside the window: still not sent in it
-  context.clock.run_for(0.01)
-  assert_equal(#sent_path(context, "/param/macro_1"), 0, "still inside 0.25 s")
   context.clock.run_for(0.3)
-  assert_equal(#sent_path(context, "/param/macro_1"), 1, "a change after the window is sent")
-  assert_equal(sent_path(context, "/param/macro_1")[1].args[1], 0.9)
+  -- #1939: a value changed within the window after its arrival differs from
+  -- what arrived, so only the window holds it back at the ticks inside it
+  context.osc.receive("/param/macro_1", {0.5}, SENDER)
+  local arrived = util.time()
+  params:set("macro_1", 0.9)
+  local sent_at, ticks_inside = nil, 0
+  local clock_id = S.lib.io_osc.clock_id()
+  while sent_at == nil and util.time() - arrived < OSC.echo_seconds + 2 * tick_seconds do
+    context.clock.advance_until(clock_id)
+    if #sent_path(context, "/param/macro_1") > 0 then
+      sent_at = util.time() - arrived
+    elseif util.time() - arrived < OSC.echo_seconds then
+      ticks_inside = ticks_inside + 1
+    end
+  end
+  assert_true(sent_at ~= nil, "the change is sent once the window has passed")
+  assert_true(sent_at >= OSC.echo_seconds, "not at a tick inside the window: sent at " .. tostring(sent_at))
+  assert_true(ticks_inside >= 3, "ticks ran inside the window: " .. ticks_inside)
+  assert_true(sent_at < OSC.echo_seconds + tick_seconds + 1e-6, "at the first tick after it: " .. tostring(sent_at))
+  local sent = sent_path(context, "/param/macro_1")
+  assert_equal(#sent, 1, "sent once")
+  assert_equal(sent[1].args[1], 0.9, "with the value now")
 end)
 
 test("feedback sends at most 32 a tick, newest values, none lost", function()
