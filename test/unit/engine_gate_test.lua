@@ -645,8 +645,14 @@ test("a slot whose load number the engine took from Lua gets its last load once 
   context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
   local number = last_check(context)[1]
   context.clear_engine_calls()
+  -- the resend goes through the buffers' entry point, naming the lost load (#1875)
+  local reloads, reload_lost = {}, S.lib.buffers.reload_lost
+  S.lib.buffers.reload_lost = function(...) reloads[#reloads + 1] = {...}; return reload_lost(...) end
   answer(context, number, 4, 0)  -- slot 3
   context.clock.run_for(0.2)
+  assert_equal(#reloads, 1, "one resend through reload_lost")
+  assert_equal(reloads[1][1], 3); assert_equal(reloads[1][2], path); assert_equal(reloads[1][3], 0.5)
+  assert_equal(reloads[1][4], sent, "naming the lost load's number")
   local loads = named(context, "loadBuffer")
   assert_equal(#loads, 1, "one load")
   assert_equal(loads[1][1], 2, "slot 3's")

@@ -747,8 +747,14 @@ return function(S)
     start_reload_handles[slot], start_reload_clocks[slot] = nil, nil
   end
 
+  -- the number of the slot's load that never reached the engine, which
+  -- M.reload_lost sends again, set only for its load_buffer call
+  local resending = nil
+
   -- Load path into the slot from start seconds into the file (default 0)
   function load_buffer(slot, path, start)
+    local lost = resending
+    resending = nil
     slot = slot_index(slot)
     if not slot or not is_sound_file_path(path) then return end
     start = (type(start) == "number" and start == start and start > 0 and start < math.huge) and start or 0
@@ -764,18 +770,16 @@ return function(S)
     local rollback = buffer.load_rollback
     local latest = buffer.pending_loads[#buffer.pending_loads]
     -- #1875: the engine gate's repair sends a load lost at sclang's socket
-    -- again (lib/engine_gate.lua), with the slot's path and start. It is
-    -- the slot's newest load, of this file from this start, still awaiting
-    -- the engine, and no report has named it. The lost load never reached
-    -- the engine, so it left the slot as it was, as a refusal that changed
-    -- nothing does: this load takes over its rollback state and its entry,
-    -- its number counts in the rollback's refused span, and the rollback
-    -- stays the one the lost load kept. A load still being checked is left
-    -- alone: the engine names no load in its check, so nothing tells its
-    -- reload from the same long file loaded again (#980)
-    local resent = latest ~= nil and latest.number == buffer.loads_sent and latest.path == path
-      and latest.start == start and not latest.answered and buffer.path == path
-      and buffer.confirm_since ~= nil and buffer.checking_load == nil
+    -- again through M.reload_lost, naming it. While it is still the slot's
+    -- newest load, with no recording sent since, the lost load left the
+    -- slot as it was, as a refusal that changed nothing does: this load
+    -- takes over its rollback state and its entry, its number counts in
+    -- the rollback's refused span, and the rollback stays the one the lost
+    -- load kept. A long file's check (checking_load) is the lost load's
+    -- too: this load starts its own. A recording since owns the slot's
+    -- rollback (recording_started), so over one this is a plain load
+    local resent = lost ~= nil and latest ~= nil and latest.number == lost and lost == buffer.loads_sent
+      and latest.records == buffer.records_sent
     -- (#1876) a restore's resend is still the restore: it counts once its
     -- audio is reported, and fails as a restore does
     local restoring = resent and buffer.restoring
@@ -833,7 +837,8 @@ return function(S)
         buffer.load_rollback.arm = previous_arm
       end
     end
-    table.insert(buffer.pending_loads, {number = buffer.loads_sent, path = path, start = start, previous = previous})
+    table.insert(buffer.pending_loads, {number = buffer.loads_sent, path = path, previous = previous,
+      records = buffer.records_sent})
     -- loading cancels a recording in progress in the engine
     S.lib.record.end_take(slot)
     cancel_start_reload(slot)
@@ -872,6 +877,14 @@ return function(S)
     buffer.awaiting_zero = buffer.checking_from == nil and buffer.seconds > 0
       and S.buffer_polls.state ~= nil and S.buffer_polls.load_failed ~= nil
     buffer_display_changed()
+  end
+
+  -- The engine gate's resend of the slot's load number lost, which never
+  -- reached the engine (lib/engine_gate.lua, #1391): an ordinary load
+  -- through the gate, which takes over the lost load's rollback (#1875)
+  function M.reload_lost(slot, path, start, lost)
+    resending = type(lost) == "number" and lost or nil
+    load_buffer(slot, path, start)
   end
 
   function clear_buffer(slot)
@@ -1349,9 +1362,6 @@ return function(S)
     end
     -- sent before the engine had the slot's newest load (#578)
     if load_number ~= buffer.loads_sent % BUFFER_STATE_LOADS then return end
-    -- the newest load reached the engine: never one the gate sends again (#1875)
-    local newest = buffer.pending_loads[#buffer.pending_loads]
-    if newest and newest.number == buffer.loads_sent then newest.answered = true end
     if (buffer.finishing or settled_replacement(buffer)) and not S.lib.record.accepts_finishing_length(slot, seconds) then return end
     if buffer.load_rollback then
       buffer.load_rollback.seconds = seconds

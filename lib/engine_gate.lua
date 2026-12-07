@@ -723,7 +723,7 @@ return function(S)
           end
           if path then
             print("strata: engine check: buffer " .. slot .. "'s last load never arrived; loading it again")
-            load_buffer(slot, path, start)
+            S.lib.buffers.reload_lost(slot, path, start, file.load_number)
           end
         end
       end
