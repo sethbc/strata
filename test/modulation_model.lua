@@ -546,14 +546,32 @@ end
 -- edit (#1233). Check for a rise after a sampled end and enforce a
 -- deadline independently (#1899): the longest run the settings seen since
 -- the hit allow (each time's longest, at the hit and at every compare
--- since, as each segment latches one of them; a fade between two compares
--- moves a time between the two values seen; the times are read only
--- there, so this assumes no time rises and falls again between two
--- compares, as no walk op does: one edit an op, a recall sets each once,
--- a fade moves each one way), and a control block a
+-- since, and wherever an op can raise a time and cut it back before the
+-- next compare: observe_envelopes, below), and a control block a
 -- segment, after which every segment must have ended (the walk's voices
 -- have no gate hold). A model held above zero past it fails, as it does
 -- after a sampled end.
+--
+-- Where the times are read: an op that edits a time once, or a recall
+-- that sets each once, leaves it at the value the compare after it reads;
+-- a fade moves a time linearly from its start (what the last compare
+-- read) toward its scene's (scenes' step_value), so a fade that lands is
+-- read at its end. The one op that raises a time and cuts it back before
+-- a compare is "fade crossed" (a fade stopped partway by an instant
+-- recall): it calls observe_envelopes just before the recall, when the
+-- fade's time is at its farthest from its start.
+
+-- Read every voice's envelope times now, between two compares: each
+-- time's longest since the last compare (seen, which a hit later in the
+-- op takes as what it may have latched), and since its hit (longest)
+function Model:observe_envelopes()
+  for voice = 1, self.voice_count do
+    local times = envelope_times(voice)
+    self.seen[voice] = longer_times(self.seen[voice], times)
+    if self.hits[voice] then self.longest[voice] = longer_times(self.longest[voice], times) end
+  end
+end
+
 function Model:compare_envelopes(S, problems)
   local now = util.time()
   local block = S.lib.envelopes.CONTROL_BLOCK / S.constants.NORNS_SAMPLE_RATE
