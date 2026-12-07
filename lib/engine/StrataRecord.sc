@@ -725,12 +725,22 @@
 
     // One timer per current take. A real arm or end replaces or removes
     // it. A timeout judges the record synth, never starts another one.
-    scheduleTakeCheck { arg index, take, delay = 0;
+    // ended: the record synth has ended and its unconfirmed take's frame
+    // count is asked again (a read that gave up, #1830), while the take is
+    // still the slot's and ending
+    scheduleTakeCheck { arg index, take, delay = 0, ended = false;
         this.clearTakeCheck(take);
         take[\check] = Routine({
             (delay + this.recordCheckWait).wait;
             take[\check] = nil;
-            if (recordSynths[index] === take[\synth]) {
+            case
+            { ended } {
+                if ((areaState[\record][\takes][index] === take) and: { slotChanges[index] == take[\change] }
+                    and: { this.takeEnding(index) }) {
+                    this.areaCall(\readTakeProgress, index, take, true);
+                };
+            }
+            { recordSynths[index] === take[\synth] } {
                 if (take[\started]) {
                     this.areaCall(\checkTakeEnd, index, take);
                 } {
@@ -750,10 +760,10 @@
         };
         fork({
             var what = if (take[\stopping]) { "the stop of buffer %'s recording" } { "buffer %'s record head" };
-            var synced = this.areaCall(\strataSync, what.format(index + 1), "giving up the unconfirmed recording");
+            var synced = this.areaCall(\strataSync, what.format(index + 1), "asking again");
             if (current.value) {
                 if (synced) {
-                    this.areaCall(\busValue, "buffer %'s record progress".format(index + 1), "giving up the unconfirmed recording",
+                    this.areaCall(\busValue, "buffer %'s record progress".format(index + 1), "asking again",
                         recordFrameBuses[index], { arg frames;
                         if (current.value) { this.areaCall(\takeProgress, index, take, frames, ended) };
                     });
@@ -768,6 +778,12 @@
             this.takeArmed(index, take, frames);
             if (ended.not) { ^this };
         };
+        // No answer (the sync or the read gave up: the server's queue is
+        // behind, which holds the arming reply too) says nothing about an
+        // unconfirmed take, waiting below its level, armed or ended (#1830):
+        // it keeps running, or ending, and the next check asks again, one
+        // bounded read at a time. Only a count below zero cancels it
+        if (frames.isNil and: { take[\started].not }) { ^this.scheduleTakeCheck(index, take, 0, ended) };
         if (ended) { this.finishRecordSynth(index, take); ^this };
         case
         { take[\started] } {
