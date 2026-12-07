@@ -474,24 +474,47 @@ var checkFailedStarts = { arg voice, before;
     check.(synthNames.(context.xg).size == before, "lifecycle: the voice is back to one trio");
 };
 
-// ... and one that only source switches meet (#497): a running voice's grain
-// synth that never started, past startConfirmWait, switched away three
-// times before any voiceOn (the first switch releases it into the fading
-// set, the second cuts it, the third frees what is cutting) is forgotten,
-// not left as a ring reader or unconfirmed start for good. The voice ends
-// on its synth source with one trio.
+// ... and one that only source switches meet (#497, #1807): a running
+// voice's grain synth that never started, switched away three times
+// within startConfirmWait of its start, before its own judgment: the
+// first switch releases it into the fading set, the second cuts it, the
+// third frees what is cutting. The switches go at once, so the sets move
+// by the switch row alone, and each is checked to find it unconfirmed
+// where the one before left it (live, fading, cutting). The third leaves
+// it in no set, still a ring reader and unconfirmed, and its judgment
+// (startJudged, at its own timer) then forgets it: past twice
+// startConfirmWait it is in no record. (A wait of a second before the
+// switches let the judgment forget it first, so they never met it.) The
+// voice ends on its synth source with one trio.
 var checkFailedStartSwitches = { arg voice, before;
-    var grainKey = engine.grainKey(voice), unstarted, bundle, kept;
+    var grainKey = engine.grainKey(voice), unstarted, bundle, started, met, left, kept, elapsed;
+    var records = { [engine.ringReaders[unstarted].notNil, engine.unconfirmedStarts[unstarted].notNil,
+        engine.fadingSynths[voice].includes(unstarted), engine.cuttingSynths[voice].includes(unstarted)] };
     command.(\voiceOff, voice); 2.5.wait; h.awaitSync;
     bundle = server.makeBundle(false, { command.(\voiceOn, voice, 200.0, 0.25, 0.0, 0.1, 10.0, 1.0) });
     unstarted = engine.synths[grainKey];
+    started = engine.unconfirmedStarts[unstarted] ? 0;
     server.sendBundle(nil, *bundle.reject({ arg msg; (msg[0] == 9) and: { msg[2] == unstarted.nodeID } }));
-    h.awaitSync; 1.0.wait;
-    [9, 0, 9].do({ arg source; command.(\setGrainSource, voice, source); h.awaitSync });
-    kept = [engine.ringReaders[unstarted].notNil, engine.unconfirmedStarts[unstarted].notNil,
-        engine.fadingSynths[voice].includes(unstarted), engine.cuttingSynths[voice].includes(unstarted)];
+    met = [9, 0, 9].collect({ arg source;
+        var where = case
+            { engine.synths[grainKey] === unstarted } { \live }
+            { engine.fadingSynths[voice].includes(unstarted) } { \fading }
+            { engine.cuttingSynths[voice].includes(unstarted) } { \cutting }
+            { \none };
+        var seen = [where, engine.unconfirmedStarts[unstarted].notNil];
+        command.(\setGrainSource, voice, source);
+        seen
+    });
+    elapsed = Main.elapsedTime - started;
+    left = records.value;
+    check.((met == [[\live, true], [\fading, true], [\cutting, true]]) and: { left == [true, true, false, false] }
+        and: { elapsed < engine.startConfirmWait },
+        "lifecycle: three switches within startConfirmWait of a grain synth that never started meet it unconfirmed, live, then fading, then cutting, and leave it a ring reader and unconfirmed in no set (#1807; met %, left as a ring reader, unconfirmed, fading, cutting: %; % s after its start)".format(
+            met, left, elapsed.round(0.001)));
+    (engine.startConfirmWait * 2 + 0.25).wait; h.awaitSync;
+    kept = records.value;
     check.(kept.every(_.not),
-        "lifecycle: a grain synth that never started, switched away three times before a voiceOn, is forgotten (#497; kept as a ring reader, unconfirmed, fading, cutting: %)".format(kept));
+        "lifecycle: ... and its judgment then forgets it (#497, #1420; kept as a ring reader, unconfirmed, fading, cutting: %)".format(kept));
     command.(\setGrainSource, voice, 0); 2.5.wait; h.awaitSync;
     check.(synthNames.(context.xg).size == before, "lifecycle: the voice is back to one trio after the switches");
 };
