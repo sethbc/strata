@@ -989,8 +989,11 @@
     // Delete the files a write interrupted by a crash or power cut left: the
     // .part files in scratchDir (scratch takes), its parent (saveBuffer's
     // <date>-buf<n>.wav, in _path.audio/strata/ on norns) and the settings
-    // folder (performance_active.data, performance.data), and writeSlot's
-    // temporary float files (strata-buf<n>-<tag>-<n>-<side>.wav) in
+    // folder (performance_active.data, performance.data), and the temporary
+    // float files of writeSlot (strata-buf<n>-<pid>-<instanceTag>-<gen>-
+    // <wavTag>-<side>.wav) and of an onset pass (strata-buf<n>-<pid>-
+    // <instanceTag>-onsets<count>-<side>.wav), in the memory folder (its
+    // own rules, memoryStalePatterns: a live instance's files are spared) or in
     // Platform.defaultTempDir; only files older than stalePartAge. alloc
     // calls this: after a script reload in the same sclang session the
     // previous engine instance may still be writing, and a running write
