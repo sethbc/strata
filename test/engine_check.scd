@@ -1704,17 +1704,31 @@ portAnswered = false;
 statusResponder = OSCFunc({ portAnswered = true }, '/status.reply', server.addr).oneShot;
 server.addr.sendMsg("/status");
 SystemClock.sched(0.5, {
+    // when the status watcher first heard scsynth (hasBooted), and how long
+    // the boot may take from then
+    var answeredAt, bootSyncSeconds = 15;
     statusResponder.free;
     if (portAnswered) {
         bootFailed.("port % already has a server".format(scPort), false);
     } {
         // scsynth that cannot start (a port held by another program, JACK
         // not running) exits within seconds and its pid is gone: the check
-        // stops then, not at its deadline (#472)
+        // stops then, not at its deadline (#472). A scsynth that answers
+        // /status but whose boot never finishes fails bootSyncSeconds after
+        // its first answer (#1865): waitForBoot runs Server's own sync
+        // (doWhenBooted's before runChecks, prFinalizeBoot's and initTree's
+        // in their forks), which waits for ever on a lost /synced
         SystemClock.sched(4, {
             if (booted.not) {
+                if (answeredAt.isNil and: { server.hasBooted }) { answeredAt = Main.elapsedTime };
+                case
                 // no server of ours to quit: its pid is gone
-                if (server.pid.isNil) { bootFailed.("scsynth did not boot", false); nil } { 1 }
+                { server.pid.isNil } { bootFailed.("scsynth did not boot", false); nil }
+                { answeredAt.notNil and: { Main.elapsedTime - answeredAt > bootSyncSeconds } } {
+                    bootFailed.("the boot did not finish within % s of scsynth answering /status (waitForBoot's own syncs: a /synced lost at boot, #1865)".format(bootSyncSeconds));
+                    nil
+                }
+                { 1 }
             } { nil }
         });
         // (waitForBoot's own limit and onFailure never take effect on
