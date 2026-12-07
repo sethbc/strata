@@ -527,6 +527,7 @@ test("a backup that cannot be made stops the load", function()
   end
   assert_true(factory().load("dusk")); run_load(context)
   assert_equal(#lines_with(context, "dusk not loaded: the scenes in no PSET could not be kept"), 1, "one line")
+  assert_equal(S.lib.ui_flash.text("hints"), "set not loaded", "and the hint row says so (#1917)")
   for id, value in pairs(values) do assert_equal(params:get(id), value, id .. " unchanged") end
   assert_equal(S.lib.data_files.encode(S.scenes), scenes_text, "the live scenes stay")
   assert_equal(file_text(path), live_bytes, "and their file")
@@ -1191,6 +1192,38 @@ test("a load refuses a key the index lists not, and one that is no key", functio
   assert_true(not factory().loading(), "no clock")
 end)
 
+-- #1917: a set naming a file outside its audio folder never steers a copy
+-- or a slot outside audio/strata/factory/<key>-<version>/: a samples
+-- entry ../x.wav refuses the set (a file there to copy, so the check alone
+-- stops it), and a file line ../x.wav is skipped as naming no file
+test("a samples entry naming ../x.wav refuses the set and writes nothing outside the install folder", function()
+  local context = session({ prepare = function(dir)
+    write_set_file(dir, "set.samples.data", h.tabutil_text({ version = 1, files = { ["pad.wav"] = {},
+      ["../x.wav"] = {} } }))
+    write_text(dir .. "factory/dusk/x.wav", "a file beside the set's audio folder")
+  end })
+  local loaded, why = factory().load("dusk")
+  run_load(context)
+  assert_equal(loaded, false, "refused")
+  assert_equal(why, "unreadable")
+  assert_equal(#lines_with(context, "a file entry is no name and record"), 1, "one line says why")
+  local outside = context.audio_dir .. "strata/factory/x.wav"
+  assert_true(not util.file_exists(outside), "nothing written outside the install folder")
+  assert_true(not util.file_exists(outside .. ".part"), "not even a .part")
+end)
+
+test("a file line naming ../x.wav is skipped as naming no file of the set's audio", function()
+  local context = session({ prepare = function(dir)
+    write_set_file(dir, "set.params", set_params({ '"buf4_file": ../x.wav' }))
+  end })
+  local slot_4 = params:get("buf4_file")
+  assert_true(factory().load("dusk")); run_load(context)
+  assert_equal(#lines_with(context, "the line for buf4_file is skipped (names no file of the set's audio)"), 1,
+    "one line names it")
+  assert_equal(params:get("buf4_file"), slot_4, "slot 4 keeps its file")
+  assert_equal(marked(context), 1, "the rest loads whole")
+end)
+
 -- 4d fix round 1: a set written on another machine (CRLF lines), and the
 -- values norns' read takes (a negative, an exponent)
 test("a CRLF set.params loads as its Unix copy, a negative and an exponent too", function()
@@ -1442,6 +1475,20 @@ test("an unreadable scenes file is no first run", function()
   assert_equal(next(marker(context).loaded), nil, "loaded = {}")
 end)
 
+-- #1917: a scenes file older than the floor is a player's scenes, set
+-- aside: no first run either
+test("an older scenes file is no first run", function()
+  local first = load_strata()
+  cleanup()
+  util.make_dir(first.data_dir .. "strata/")
+  write_text(first.data_dir .. "strata/scenes.data", h.tabutil_text({ scenes = {} }))
+  local context, S = session({ first_run = true, unstarted = true, data_subdir = folder_of(first) })
+  assert_equal(S.scene_file.start_outcome, "older")
+  assert_true(not factory().loading(), "no load")
+  assert_equal(factory().first_run(), "none")
+  assert_equal(next(marker(context).loaded), nil, "loaded = {}")
+end)
+
 test("an unusable marker is set aside and counts as found", function()
   local first = load_strata()
   cleanup()
@@ -1517,6 +1564,27 @@ test("a first run whose load is refused prints its line once and is not tried ag
   assert_equal(#lines_with(context, "dusk not loaded"), 1, "one line")
   assert_equal(marker(context).pending, nil, "pending cleared")
   assert_equal(next(marker(context).loaded), nil, "nothing loaded")
+  cleanup()
+  context = load_strata({ script_dir = dir, data_subdir = folder_of(context) })
+  assert_true(not factory().loading(), "the next start runs nothing")
+  assert_equal(#lines_with(context, "dusk not loaded"), 0, "and prints nothing")
+end)
+
+-- #1917: a pending set (a first run cut short) whose load is refused at the
+-- next start clears pending too, keeping what is marked loaded
+test("a pending load that is refused clears pending and keeps the loaded sets", function()
+  local first = load_strata()
+  cleanup()
+  util.make_dir(first.data_dir .. "strata/")
+  write_text(first.data_dir .. "strata/factory.data", h.tabutil_text({ version = 1, pending = "dusk",
+    loaded = { dawn = 2 } }))
+  local context, _, dir = session({ first_run = true, unstarted = true, data_subdir = folder_of(first),
+    prepare = function(dir) write_set_file(dir, "set.samples.data", "garbage") end })
+  assert_true(not factory().loading(), "refused: no load")
+  assert_equal(factory().first_run(), "failed")
+  assert_equal(#lines_with(context, "dusk not loaded"), 1, "one line")
+  assert_equal(marker(context).pending, nil, "pending cleared")
+  assert_equal(marker(context).loaded.dawn, 2, "the loaded sets kept")
   cleanup()
   context = load_strata({ script_dir = dir, data_subdir = folder_of(context) })
   assert_true(not factory().loading(), "the next start runs nothing")
