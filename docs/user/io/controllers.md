@@ -30,7 +30,7 @@ A 16n Faderbank, a 16nx, an ATOV Faderpunk or any box of sixteen absolute faders
 1. Connect the box by USB and choose its port in `faders port`; set `faders channel` and `faders cc` (the first of the sixteen CCs) if you changed them on the box.
 2. With the box in its 14-bit mode (the 16n's editor, WebMIDI), turn `faders hires` on: the low 7 bits of each fader come on its CC plus 32 (CC 64 to 79 by default). With hires on, a fader that sends only 7 bits still works over its whole range.
 
-**Pickup.** A fader moves its macro only once it is picked up, so a macro never jumps: pick it up by moving the fader to the macro's value (within about 1.5 %) or through it. After that the fader sets the macro. Anything else that changes the macro (a scene recall, the morph, a turn on the norns, another controller) ends the pickup, and the fader waits until it meets the value again. IO shows sixteen marks, one per fader: `|` picked up, `.` waiting. An LFO or a matrix routing on a macro does not end a pickup.
+**Pickup.** A fader moves its macro only once it is picked up, so a macro never jumps: pick it up by moving the fader to the macro's value (within about 1.5 %) or through it. After that the fader sets the macro, and macro learn, the gesture recorders and MOD see each move as a hand edit, as they see a turn of the E16. Anything else that changes the macro (a scene recall, the morph, a turn on the norns, another controller) ends the pickup, and the fader waits until it meets the value again. IO shows sixteen marks, one per fader: `|` picked up, `.` waiting. An LFO or a matrix routing on a macro does not end a pickup.
 
 ## MAP clash
 
