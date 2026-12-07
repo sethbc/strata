@@ -25,7 +25,6 @@
     };
     capture = {
         var recorder = Buffer.alloc(h.server, 8192, 2), samples;
-        var condition = Condition(false);
         h.awaitSync;
         h.server.makeBundle(nil, {
             h.command(\setGrainParam, voice, \regionLength, 0.25);
@@ -33,8 +32,7 @@
                 [\input, engine.voicePathBus(voice, slot + 1).index, \buffer, recorder.bufnum]);
         });
         (recorder.numFrames / rate + 0.05).wait;
-        recorder.loadToFloatArray(action: { arg data; samples = data; condition.test = true; condition.signal });
-        h.awaitReply(condition, 5);
+        samples = h.readBuffer(recorder, 0, -1, "stretch: the playback's recording read") ?? { FloatArray.newClear(recorder.numFrames * 2) };
         recorder.free;
         2.collect({ arg side;
             var size = 4096, spectrum, power, bin;

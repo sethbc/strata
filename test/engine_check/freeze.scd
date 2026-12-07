@@ -188,9 +188,7 @@ peaksOver = { arg meter, seconds;
 };
 // The largest sample of a mono buffer (a whole ring)
 ringPeak = { arg buffer;
-    var condition = Condition(false), values;
-    buffer.loadToFloatArray(action: { arg array; values = array; condition.test = true; condition.signal });
-    h.awaitReply(condition, 10);
+    var values = h.readBuffer(buffer, 0, -1, "freeze: a ring's peak read");
     (values ? [1]).abs.maxItem
 };
 // What the engine sends while function runs (function must not yield):
@@ -979,9 +977,7 @@ otherCommand.(\setGrainParam, 4, \freezeMode, 1.0);
 otherCommand.(\setGrainParam, 4, \freeze, 1.0);
 h.awaitSync; 0.6.wait;
 readings = {
-    var condition = Condition(false), values;
-    other.ringBuffersFor(4, 0)[0].loadToFloatArray(action: { arg array; values = array; condition.test = true; condition.signal });
-    h.awaitReply(condition, 10);
+    var values = h.readBuffer(other.ringBuffersFor(4, 0)[0], 0, -1, "freeze: a spectral ring's read");
     (values ? [1]).abs.maxItem
 }.value;
 check.((writerNodes.value.count({ arg node; node.def == \strataRingWriteSpectral }) == 1) and: { readings < 0.001 },

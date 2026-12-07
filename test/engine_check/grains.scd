@@ -365,10 +365,7 @@ var checkWindowBank = {
         "grains: the bank's bytes equal fixedBufferBytes' window term, and windowShapes x windowSkews x windowFrames equals windowBankFrames (% frames, windowBankFrames %)".format(
             shapes * skews * frames, engine.windowBankFrames));
     tables = bank.collect({ arg buffer;
-        var condition = Condition(false), values;
-        buffer.loadToFloatArray(action: { arg array; values = array; condition.test = true; condition.signal });
-        awaitReply.(condition);
-        values
+        h.readBuffer(buffer, 0, -1, "grains: a window table read")
     });
     bad = tables.collect({ arg table, index;
         var ok = table.notNil and: { table.size == frames }
@@ -466,7 +463,7 @@ var checkWindowBank = {
         var ringFrames = (2 * server.sampleRate).asInteger, grainSamples = (0.5 * server.sampleRate).floor.asInteger;
         var ringL = Buffer.alloc(server, ringFrames, 1), ringR = Buffer.alloc(server, ringFrames, 1);
         var phase = Bus.control(server, 1), out = Bus.audio(server, 2), record = Buffer.alloc(server, grainSamples + 64, 1);
-        var group = Group.after(engine.processGroup), grain, condition = Condition(false), trace, table = tables[corner[2]], error;
+        var group = Group.after(engine.processGroup), grain, trace, table = tables[corner[2]], error;
         h.awaitSync;
         [ringL, ringR].do({ arg buffer; buffer.fill(0, ringFrames, 1.0) });
         phase.set(ringFrames div: 2);
@@ -481,8 +478,7 @@ var checkWindowBank = {
             Synth(\strataCheckWindowTrace, [\in, out, \buf, record], group, \addToTail);
         });
         0.7.wait; h.awaitSync;
-        record.loadToFloatArray(action: { arg array; trace = array; condition.test = true; condition.signal });
-        awaitReply.(condition);
+        trace = h.readBuffer(record, 0, -1, "grains: a window trace read");
         error = (table.notNil and: { trace.notNil }).if({ [0, 1, 2].collect({ arg offset;
             var last = (grainSamples * (frames - 1) / frames).floor.asInteger - 4, gain, cross = 0, energy = 0, worst = 0;
             var expect = { arg n; var position = n * frames / grainSamples, index = position.floor.asInteger;

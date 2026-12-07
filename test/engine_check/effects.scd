@@ -975,10 +975,7 @@ checkLongDelay = {
 
 // The largest absolute sample a buffer holds (read through a file)
 lineMax = { arg buffer;
-    var condition = Condition(false), peak;
-    buffer.loadToFloatArray(action: { arg array; peak = array.abs.maxItem; condition.test = true; condition.signal });
-    awaitReply.(condition, 10);
-    peak
+    h.readBuffer(buffer, 0, -1, "effects: a line's peak read") !? { arg array; array.abs.maxItem }
 };
 
 // The delay's line is two mono buffers of delayLineFrames (2^18) the effects

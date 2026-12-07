@@ -4,7 +4,7 @@
 // nearest tuningTableLow + f / tuningTableResolution, a tie going down.
 // setTuning and setTuningTone replace the tuning, setScale its mask (in a
 // tuning of twelve tones to an octave); a bad or incomplete set keeps the
-// table. Each table is read back with loadToFloatArray and compared with
+// table. Each table is read back with h.readBuffer and compared with
 // the nearest tone found by brute force; then one grain-level case: a
 // quantized voice in 19 equal steps lands every grain on a 19-EDO tone
 // (the timecode probe of variation.scd, with defs of its own).
@@ -25,9 +25,7 @@ var grains, semitones, buildTimes, keys = (0 .. (frames - 1)), centers, missed, 
 centers = (Signal.newClear(frames).putEach(keys, keys) / res) + low;
 // The table's frames, a Signal
 readTable = {
-    var condition = Condition(false), values;
-    engine.scaleBuffer.loadToFloatArray(action: { arg array; values = array; condition.test = true; condition.signal });
-    h.awaitReply(condition);
+    var values = h.readBuffer(engine.scaleBuffer, 0, -1, "tuning: the scale table read") ?? { FloatArray.newClear(frames) };
     Signal.newClear(frames).putEach(keys, values)
 };
 // The brute force, a construction of its own (not the engine's period
@@ -251,9 +249,7 @@ grainLog = { arg seconds;
     engine.synths[engine.grainKey(0)].set(\out, engine.voicePathBus(0, engine.grainSource[0]).index);
     h.awaitSync;
     [logRates, logDurs].do({ arg buffer, index;
-        var condition = Condition(false);
-        buffer.loadToFloatArray(action: { arg array; values[index] = array; condition.test = true; condition.signal });
-        h.awaitReply(condition);
+        values[index] = h.readBuffer(buffer, 0, -1, "tuning: the grain log read") ?? { FloatArray.fill(logFrames, sentinel) };
     });
     [values[0].copyRange(0, logFrames - 2), values[1].copyRange(0, logFrames - 2)].flop
         .select({ arg pair; pair[0] != sentinel }).drop(1)

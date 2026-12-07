@@ -232,9 +232,7 @@ badBus = engine.granBuses[5];
 Synth(\strataCheckBadSource, [\out, badBus], engine.voiceGroup, \addToHead);
 0.3.wait; h.awaitSync;
 ringOk = [rings[\voiceL][5], rings[\voiceR][5]].every({ arg buffer;
-    var condition = Condition(false), values;
-    buffer.loadToFloatArray(action: { arg array; values = array; condition.test = true; condition.signal });
-    h.awaitReply(condition, 10);
+    var values = h.readBuffer(buffer, 0, -1, "rings: a ring read");
     values.notNil and: { values.every({ arg value; (value == value) and: { value.abs < 1e30 } }) }
 });
 check.(ringOk, "rings: a NaN input writes zeros into the ring");
@@ -247,12 +245,11 @@ rampBuffer = Buffer.loadCollection(server, Array.series(4800, 0, 1).asFloat);
 recordBuffer = Buffer.alloc(server, 3000, 2);
 h.awaitSync;
 wrapRead = { arg pos, rate;
-    var condition = Condition(false), values;
+    var values;
     recordBuffer.zero; h.awaitSync;
     Synth(\strataCheckWrap, [\bufnum, rampBuffer, \record, recordBuffer, \env, rectEnv, \pos, pos, \rate, rate]);
     0.2.wait; h.awaitSync;
-    recordBuffer.loadToFloatArray(action: { arg array; values = array; condition.test = true; condition.signal });
-    h.awaitReply(condition);
+    values = h.readBuffer(recordBuffer, 0, -1, "rings: a wrap's recording read");
     (values ? []).clump(2).collect(_.first)
 };
 readings = [wrapRead.(0.9, 1), wrapRead.(0.1, -1)];

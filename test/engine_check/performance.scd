@@ -386,6 +386,47 @@ if (fields.isNil) {
     };
 });
 
+// A buffer read is bounded as a sync is (#1855): Buffer.loadToFloatArray
+// ran Server's own sync inside the check's routine, so a lost /synced held
+// the shard to its deadline. h.bufferSample and h.readBuffer write the
+// buffer to a file (/b_write) and wait for it through h.awaitSync: the
+// first /synced dropped, the read completes on the second with the
+// buffer's values; every /synced withheld, it gives up within 5 s with a
+// line naming its stage, and the area goes on.
+{
+    var values = [0.25, -0.5, 0.75, 1.0], buffer = Buffer.alloc(server, values.size, 1, { arg each; each.setnMsg(0, values) });
+    h.awaitSync("performance: a read's buffer filled");
+    [true, false].do({ arg allowRetry;
+        var dispatcher = OSCFunc.defaultDispatcher, first, seen = 0, lost, sample, whole, start, elapsed, filter, before;
+        before = UniqueID.id;
+        filter = { arg msg, time, addr, port;
+            if ((addr == server.addr) and: { msg[0] == '/synced' } and: { msg[1] > before }
+                and: { first.isNil or: { msg == first } }) {
+                seen = seen + 1;
+                if (first.isNil) { first = msg } { if (allowRetry) { dispatcher.value(msg, time, addr, port) } };
+            } { dispatcher.value(msg, time, addr, port) }
+        };
+        thisProcess.replaceOSCRecvFunc(dispatcher, filter);
+        protect {
+            start = Main.elapsedTime;
+            sample = h.bufferSample(buffer, 2, "a buffer read whose reply is lost", { arg message; lost = message });
+            elapsed = Main.elapsedTime - start;
+        } { thisProcess.replaceOSCRecvFunc(filter, dispatcher) };
+        if (allowRetry) {
+            whole = h.readBuffer(buffer, 0, -1, "a whole buffer's read");
+            check.((sample == 0.75) and: { lost.isNil } and: { seen == 2 } and: { whole.notNil } and: { whole.size == values.size } and: { values.every({ arg value, index; whole[index] == value }) },
+                "performance: a buffer read whose first /synced is lost completes on the second (#1855; % replies in % s, sample %, %; the whole buffer %)".format(
+                    seen, elapsed.round(0.01), sample, lost, whole));
+        } {
+            check.(sample.isNil and: { seen == 2 } and: { elapsed < 6 } and: { lost.notNil }
+                and: { lost.contains("a buffer read whose reply is lost") } and: { lost.contains("/synced") },
+                "performance: a buffer read whose replies are all lost gives up within 5 s, with a line naming it (#1855; % replies in % s: %; sample %)".format(
+                    seen, elapsed.round(0.01), lost, sample));
+        };
+    });
+    buffer.free; h.awaitSync("performance: a read's buffer freed");
+}.value;
+
 // A crash's .part in the settings folder: deleted at alloc once stale, a fresh one kept
 dir = root +/+ "stale/";
 stale = dir +/+ "performance_active.data.1234-5.part";

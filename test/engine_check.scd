@@ -669,11 +669,36 @@ var writeTestFile = { arg path, sampleRate, frames, values;
     file.close;
 };
 
-var bufferSample = { arg buffer, frame;
-    var condition = Condition(false), value;
-    buffer.loadToFloatArray(frame, 1, { arg array; value = array[0]; condition.test = true; condition.signal });
-    awaitReply.(condition);
-    value
+// A buffer's samples (inside the check routine): frames frames from frame
+// (-1: to its end), its channels interleaved, as a FloatArray; nil when
+// the read gave up. Buffer.loadToFloatArray read the same file but waited
+// on Server's own sync, inline in the check's routine, so a lost /synced
+// held the shard to its deadline (#1855). Here the /b_write goes on its
+// own and awaitSync waits for it (scsynth answers a /sync only once every
+// command before it is done): a lost /synced costs the 5 s bound and a
+// FAIL line naming the area and stage (or onLost takes it), and the area
+// goes on; a lost /b_write leaves no file, which fails its own line. Each
+// read writes a file of its own, deleted once read.
+var readBuffer = { arg buffer, frame = 0, frames = -1, stage, onLost;
+    var path = scratchRoot +/+ "buffer-read-%-%.aiff".format(buffer.bufnum, UniqueID.next), file, values;
+    stage = stage ? "buffer %'s read".format(buffer.bufnum);
+    server.sendMsg('/b_write', buffer.bufnum, path, "aiff", "float", frames.asInteger, frame.asInteger, 0);
+    if (awaitSync.(stage, onLost)) {
+        file = SoundFile.openRead(path);
+        if (file.isNil) {
+            check.(false, "%: %: no file from its /b_write (the command lost)".format(running ? "engine", stage));
+        } {
+            values = FloatArray.newClear(file.numFrames * file.numChannels);
+            file.readData(values);
+            file.close;
+        };
+    };
+    if (File.exists(path)) { File.delete(path) };
+    values
+};
+// One frame's first sample (readBuffer), or nil
+var bufferSample = { arg buffer, frame, stage, onLost;
+    readBuffer.(buffer, frame, 1, stage, onLost) !? { arg values; values[0] }
 };
 
 var getControl = { arg synth, control;
@@ -1572,7 +1597,10 @@ runChecks = {
             writePeriodicSeconds: { arg self, file, period, seconds, rate; writePeriodicSeconds.(file, period, seconds, rate) },
             sameFrames: { arg self, file, path; sameFrames.(file, path) },
             writeConstantFrames: { arg self, file, frames, values; writeConstantFrames.(file, frames, values) },
-            bufferSample: { arg self, buffer, frame; bufferSample.(buffer, frame) },
+            // a buffer's samples, or one frame's first, bounded as a sync
+            // (#1855: never Buffer's loadToFloatArray), or nil
+            readBuffer: { arg self, buffer, frame = 0, frames = -1, stage, onLost; readBuffer.(buffer, frame, frames, stage, onLost) },
+            bufferSample: { arg self, buffer, frame, stage, onLost; bufferSample.(buffer, frame, stage, onLost) },
             getControl: { arg self, synth, control; getControl.(synth, control) },
             readBusValue: { arg self, bus; readBusValue.(bus) },
             readBus: { arg self, bus; readBus.(bus) },

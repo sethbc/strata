@@ -5090,6 +5090,41 @@ test("every engine check area and the runner sync only through h.awaitSync (#134
     "each spelling is found at its line; h.awaitSync, a string and a symbol are not")
 end)
 
+-- #1855: a class-library method that runs Server's own sync inside the
+-- check's routine (forkIfNeeded runs its body inline there) waits for ever
+-- as a bare sync does: Buffer's loadToFloatArray, sendCollection (either
+-- receiver) and streamCollection, and getToFloatArray, whose wait -1
+-- syncs. A buffer read goes through h.readBuffer or h.bufferSample.
+local CLASS_LIBRARY_SYNCS = { "loadToFloatArray", "sendCollection", "streamCollection", "getToFloatArray" }
+local function class_library_syncs(path, text)
+  local code, calls, lines = code_without_comments(text or read_repo_text(path)), {}, {}
+  for _, name in ipairs(CLASS_LIBRARY_SYNCS) do
+    for _, call in ipairs(sc_selector_calls(code, name)) do calls[#calls + 1] = call.offset end
+  end
+  table.sort(calls)
+  for _, offset in ipairs(calls) do lines[#lines + 1] = path .. ":" .. line_at(code, offset) end
+  return lines
+end
+
+test("no engine check file reads a buffer through a class-library method that syncs on its own (#1855)", function()
+  local files = assert(io.popen("git -C " .. h.shell_quote(repo_root)
+    .. " ls-files 'test/engine_check.scd' 'test/engine_check/*.scd' 'test/engine_check/**/*.scd'"))
+  local found, scanned = {}, 0
+  for path in files:lines() do
+    scanned = scanned + 1
+    for _, where in ipairs(class_library_syncs(path)) do found[#found + 1] = where end
+  end
+  assert_true(files:close(), "could not list the engine check's files")
+  assert_true(scanned > 25, "the runner, every area and the helpers are scanned (" .. scanned .. " files)")
+  assert_equal(#found, 0, "a class-library call that waits on Server's own sync at " .. table.concat(found, ", ", 1, math.min(#found, 12))
+    .. (#found > 12 and (" and " .. (#found - 12) .. " more") or ""))
+  local planted = class_library_syncs("probe.scd", table.concat({ "Routine({ buffer.loadToFloatArray(action: { });",
+    "    Buffer.sendCollection(server, x); b.", "    streamCollection(c, 1); b.getToFloatArray(wait: -1);",
+    "    h.readBuffer(b); \"b.loadToFloatArray\".postln; // b.loadToFloatArray", "    x = \\loadToFloatArray; })" }, "\n"))
+  assert_equal(table.concat(planted, " "), "probe.scd:1 probe.scd:2 probe.scd:2 probe.scd:3",
+    "each call is found at its line; h.readBuffer, a string, a comment and a symbol are not")
+end)
+
 -- #1353: the runner's filtered log keeps a sync's retry line, as it keeps
 -- the teardown barrier's, and its pass test does not take it for a failure
 test("the runner's filtered log shows a sync's retry, and its pass test passes it (#1353)", function()
