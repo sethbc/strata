@@ -20,8 +20,9 @@
 //   Two 64 KB DelayN probes (\strataCheckReserveProbe) are allocated just
 //   before each flood and freed just after it (in its bundle), so the server never runs with a full pool: replies
 //   (/c_getn, /n_info) and anything an engine synth allocates meanwhile find
-//   room (the high run's spectral writers take their last ~16 KB each
-//   lazily, about 21 ms in, after the flood: the freed reserve holds it).
+//   room (the high run's spectral writers take their PV_MagFreeze
+//   magnitudes lazily, about 8 KB each, at their first frame, about 43 ms
+//   in, which can fall after the flood: the freed reserve holds it).
 //   They count as free. (256 KB each until 2d: with 2b and 2d the high
 //   worst case left about 145-165 KB beside sixteen probes (4240-4260 -
 //   4096 KB), and about 30-50 KB after the spectral writers' lazy
@@ -1064,13 +1065,36 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
 // slots, where spectral holds),
 // and the default engine comes back for the areas that follow.
 // PV_MagFreeze takes its few KB once its first frame is analyzed (about
-// 21 ms in): after the probes have allocated, while they are still held,
+// 43 ms in): perhaps after the probes have allocated, while they are held,
 // so an allocation that did not fit would fail the run ("alloc failed").
 var spectralFreezeAll = { arg command;
     engine.numVoices.do({ arg voice;
         command.(\setGrainParam, voice, \freezeMode, 1.0);
         command.(\setGrainParam, voice, \freeze, 1.0);
     });
+};
+// What one spectral writer (\strataRingWriteSpectral, the high tier's alone:
+// seven run in the high mixed cases ending on the synth source, and in V2
+// and V4 as copy writers) takes of the pool, its PV_MagFreeze's late
+// allocation included (made once its first frame is analyzed, after 2048
+// samples: the measure settles 0.2 s), as the record synth is measured:
+// twenty writing check rings, from one check pair of FFT buffers (#1843).
+// The limit is its largest reading plus about 2 KB, rounded up (85.9 KB
+// on 3.14.1 and on 3.13)
+var spectralWriterLimitKB = 88;
+var checkSpectralWriterSize = { arg target;
+    var privateBus = Bus.audio(server, 2), phaseBus = Bus.control(server, 1), group = Group.after(target.processGroup);
+    var ring = 2.collect({ Buffer.alloc(server, server.sampleRate.asInteger, 1) });
+    var fft = 2.collect({ Buffer.alloc(server, target.spectralFrames, 1) }), size;
+    h.awaitSync;
+    size = if (SynthDescLib.global.at(\strataRingWriteSpectral).isNil) { 0 } {
+        sizeOf.({ Synth(\strataRingWriteSpectral, [\in, privateBus, \bufL, ring[0], \bufR, ring[1], \phaseOut, phaseBus,
+            \fftL, fft[0], \fftR, fft[1]], group) }, 20, 0.2)
+    };
+    check.((size > 0) and: { size <= spectralWriterLimitKB },
+        "memory: \\strataRingWriteSpectral takes % KB of the pool, its late PV_MagFreeze allocation included (at most % KB; % UGens; by allocation probes)".format(
+            size.round(0.1), spectralWriterLimitKB, SynthDescLib.global.at(\strataRingWriteSpectral) !? { arg desc; desc.def.children.size }));
+    group.free; h.awaitSync; (ring ++ fft).do(_.free); privateBus.free; phaseBus.free;
 };
 var checkHighWorstCase = {
     var root = h.tempDir +/+ "memory-high/", high;
@@ -1083,6 +1107,7 @@ var checkHighWorstCase = {
     engine = high;   // the floods go into its processGroup
     check.(high.tier == \high, "memory: the high engine runs tier high (got %, % s slots, % s history)".format(
         high.tier, high.bufferSeconds, high.historySeconds));
+    checkSpectralWriterSize.(high);
     // (each floor's spectral writers are counted in its census: #1839)
     checkMemoryWorstCase.(high, 14, "3.5 MB", spectralFreezeAll);
     engine = h.replaceEngine(nil);
