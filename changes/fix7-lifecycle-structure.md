@@ -3,3 +3,4 @@
 - The engine check's reply-flood check frees an engine holding the most a played session can (the full note pool, every LFO, scatter, every envelope route, a recording in every slot, a fading set on every voice), with free's ceiling set from the device socket's capacity, and the lifecycle notes give the measured counts (#1815).
 - The command check's per-slot record of a recording's named load (`recordedAfterLoad`) is documented, and the engine checks that drive `checkCommands` put it back as they found it (#1809).
 - The engine notes name sliced Stretch's reads (`stretchReadBatch`) beside `ringHeadFrame` as the waits on a `Condition` of their own that post no line at a give-up (#1808).
+- The engine notes and AGENTS.md say when `lib/Engine_Strata.sc` may change (a class variable for state that outlives an instance, and the generic `alloc` and `free`) and what its class variables hold (#1813).
