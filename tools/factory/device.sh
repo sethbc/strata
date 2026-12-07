@@ -686,8 +686,20 @@ set_aside() {
   there=$(remote_folder dust/data/strata) || exit 1
   [ "$there" = yes ] || die "no dust/data/strata to set aside"
   end_script refuse-parts
-  remote "if [ -e $(q "$kept") ]; then exit 1; fi; mv -- dust/data/strata $(q "$kept")" ||
+  rename_status=0
+  remote "if [ -e $(q "$kept") ]; then exit 1; fi; mv -- dust/data/strata $(q "$kept")" || rename_status=$?
+  if [ "$rename_status" -eq 255 ]; then
+    # the connection dropped: the rename may have gone through, its reply
+    # lost (#1919), so the device is asked again, as restore's rename back
+    state=$(remote "if [ -d $(q "$kept") ] && [ ! -e dust/data/strata ]; then echo moved; elif [ -d dust/data/strata ] && [ ! -e $(q "$kept") ]; then echo in-place; else echo neither; fi" 2> /dev/null) || state=""
+    case $state in
+      moved) echo "the connection dropped as dust/data/strata was renamed, but the rename went through" ;;
+      in-place) die "the connection dropped before dust/data/strata was renamed; nothing was set aside" ;;
+      *) die "the connection dropped during the rename of dust/data/strata to $kept, and the device $([ -n "$state" ] && echo "answered neither as renamed nor as in place" || echo "could not be asked again"): the state is unknown. Look for $kept on the device: if it is there and dust/data/strata is not, the data is set aside, and restore must run before the session ends" ;;
+    esac
+  elif [ "$rename_status" -ne 0 ]; then
     die "could not rename dust/data/strata to $kept; nothing was set aside"
+  fi
   echo "dust/data/strata set aside as $kept; run restore before the session ends"
   echo "the preset reload measurement takes this folder's name: strata_file(<scenes>, \"${kept##*/}\")"
 }

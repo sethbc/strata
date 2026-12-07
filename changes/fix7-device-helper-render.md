@@ -1,2 +1,3 @@
 ### Fixed
 - The device helper's tests now fail when any of its guards on deletes, moves and overwrites is removed: push --drafts keeping the device's .git, mirror's target list, take-saves' comparison, name checks and refusals, restore's refusal of a player's tuning and of an earlier day's backups, pull's refusal of an earlier pull's folder, and set-aside's refusal of a kept folder that appears before its rename (#1921).
+- `tools/factory/device.sh set-aside` no longer says "nothing was set aside" when its rename went through and only the connection's reply was lost: it asks the device again and reports the data set aside (with the reminder to restore), nothing set aside, or an unknown state naming the kept folder to check (#1919).
