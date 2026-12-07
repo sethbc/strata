@@ -331,6 +331,29 @@ test("a change the fader did not make drops the pickup", function()
   params:set(lfos.param_id(1), 0)
 end)
 
+test("a fader's move is a touch from midi, with the value before it, and a recorder records it (#1938)", function()
+  local context, S = loaded()
+  rig_with(context, S, {e16 = false, faders = true})
+  local touched = {}
+  S.register_param_touch(function(id, source, before)
+    touched[#touched + 1] = string.format("%s %s %.4f", id, tostring(source), before)
+  end)
+  params:set("macro_1", 0.5)
+  cc(context, FADERS_PORT, 32, 10)
+  assert_equal(#touched, 0, "a fader far from its macro sets nothing and touches nothing")
+  cc(context, FADERS_PORT, 32, 64)
+  assert_equal(table.concat(touched, ","), "macro_1 midi 0.5000", "the pickup's set is one touch from midi")
+  touched = {}
+  cc(context, FADERS_PORT, 32, 80)
+  assert_equal(table.concat(touched, ","), string.format("macro_1 midi %.4f", 64 / 127),
+    "each move is one touch, with the value before it")
+  S.lib.gestures.press(1)
+  assert_equal(S.gestures[1].state, "recording")
+  local count = S.gestures[1].pattern.count
+  cc(context, FADERS_PORT, 32, 100)
+  assert_true(S.gestures[1].pattern.count > count, "the recording recorder took the fader's move")
+end)
+
 test("hires uses the low byte once one has come, and a 7-bit box still reaches both ends", function()
   local context, S = loaded()
   local rig = rig_with(context, S, {e16 = false, faders = true})

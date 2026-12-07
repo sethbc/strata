@@ -225,8 +225,12 @@ return function(S)
     end
     state.previous = value
     if state.picked then
+      -- a hand edit, as an E16 turn or a grid fader is (#1938): the touch
+      -- hooks run once, from midi, with the value before the set
+      local before = params:get(id)
       params:set(id, value)
       state.last_set = params:get(id)
+      S.lib.ui_detent.run_touch_hooks(id, "midi", before)
     end
     if state.picked ~= was_picked then request_redraw() end
   end
