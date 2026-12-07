@@ -4,3 +4,4 @@
 - The FX hold tests now check every LFO destination's key and resolved param, and the macro catalog, for the freezes and the clear, so a freeze or the clear made modulatable fails them (#1983).
 - The delay sync notes and comments name the FX grid page's time fader, on every grid, instead of the 256's, and a test checks that a sync set off the grid repaints that page at once (#1963).
 - The FX page's notes name `set_binary_param` for K3's bypass toggle, as the page does (#1964).
+- The mutation notes say the drift tick follows every grid pane with fader lines or a signature, on every layout, and redraws only when what they show changed, instead of the 256's faders page on every tick (#2006).
