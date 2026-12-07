@@ -643,6 +643,22 @@ test("push leaves the device's .git alone", function()
   assert_equal(device.text("dust/code/strata/strata.lua"), "-- new")
 end)
 
+-- push --drafts mirrors the export with its own options (#1921)
+test("push --drafts leaves the device's .git alone too", function()
+  local device = fake_device()
+  device.export({ ["strata.lua"] = "-- new" })
+  device.file("dust/code/strata/.git/HEAD", "ref: refs/heads/main\n")
+  device.file("dust/code/strata/.git/objects/pack/p.pack", "pack")
+  device.file("dust/code/strata/strata.lua", "-- old")
+  local drafts = drafts_folder(device, { { key = "tide", name = "tide", version = 1 } })
+  local output, status = device.run({ HOST, "push", "main", "--drafts", drafts })
+  assert_equal(status, 0, output)
+  assert_equal(device.text("dust/code/strata/.git/HEAD"), "ref: refs/heads/main\n", "a maiden install stays a git checkout")
+  assert_equal(device.text("dust/code/strata/.git/objects/pack/p.pack"), "pack")
+  assert_equal(device.text("dust/code/strata/strata.lua"), "-- new", "the export is pushed")
+  assert_true(device.has("dust/code/strata/factory/tide/set.params"), "the drafts are pushed")
+end)
+
 test("a command given a path outside the three folders fails before ssh runs", function()
   local device = fake_device()
   device.export({ ["strata.lua"] = "-- new" })
@@ -715,6 +731,51 @@ test("mirror refuses an unsafe source and never runs rsync (#1324)", function()
     assert_true(not line:match("^rsync "), "rsync never ran: " .. line)
   end
   assert_true(not device.reached(), "nothing reached a device")
+end)
+
+-- mirror's targets guard the script's one recursive delete (#1921): any
+-- target but its list's refuses before rsync runs, so a mirror of an empty
+-- folder (push's emptying of an installed copy) deletes nothing else
+test("mirror refuses a target outside its list and never runs rsync (#1921)", function()
+  local device = fake_device()
+  local text = command_output("sed '/^case \\$command in$/,$d' " .. shell_quote(DEVICE))
+  assert_true(text:find("mirror()", 1, true) ~= nil and text:find("case $command in", 1, true) == nil, "the dispatch is cut")
+  local script = device.root .. "/mirror-target.sh"
+  write_text(script, text .. 'mirror "$MIRROR_SOURCE" "$MIRROR_TARGET"\necho mirrored\n')
+  local empty = device.root .. "/empty-source"
+  mkdir(empty)
+  local mine = device.root .. "/workstation-folder"
+  mkdir(mine); write_text(mine .. "/keep.txt", "the workstation's")
+  device.file("dust/data/strata/scenes.data", "the player's scenes")
+  device.file("dust/audio/strata/factory/tide-1/sub/a.wav", "installed")
+  device.file("dust/audio/strata/2026-11-30-buf1.wav", "the player's take")
+  local function mirror_to(target)
+    write_text(device.log, "")
+    return command_output("cd " .. shell_quote(device.root) .. " && env -u STRATA_NORNS_HOST PATH="
+      .. shell_quote(device.root .. "/bin:/usr/bin:/bin") .. " TMPDIR=" .. shell_quote(device.root)
+      .. " HOME=" .. shell_quote(device.workstation_home) .. " MIRROR_SOURCE=" .. shell_quote(empty)
+      .. " MIRROR_TARGET=" .. shell_quote(target) .. " /bin/sh " .. shell_quote(script) .. " " .. HOST
+      .. " push 2>&1; echo \"exit=$?\"")
+  end
+  local remote = "we@" .. HOST .. ":"
+  for _, target in ipairs({ remote .. "dust/data/strata", remote .. "dust/audio/strata",
+      remote .. "dust/audio/strata/factory/tide-1/sub", remote .. "dust/audio/strata/factory/",
+      remote .. "dust/audio/strata/factory/..", mine }) do
+    local output = mirror_to(target)
+    assert_true(output:find("refusing to delete " .. target .. "\n", 1, true) ~= nil, target .. " refused: " .. output)
+    assert_true(not output:find("exit=0", 1, true) and not output:find("mirrored", 1, true), target .. " ended the script: " .. output)
+    for _, line in ipairs(device.calls()) do
+      assert_true(not line:match("^rsync "), target .. ": rsync never ran: " .. line)
+    end
+  end
+  assert_equal(device.text("dust/data/strata/scenes.data"), "the player's scenes", "the data folder is untouched")
+  assert_equal(device.text("dust/audio/strata/factory/tide-1/sub/a.wav"), "installed", "and the installed copy")
+  assert_equal(device.text("dust/audio/strata/2026-11-30-buf1.wav"), "the player's take", "and the player's audio")
+  assert_equal(file_text(mine .. "/keep.txt"), "the workstation's", "and the workstation's folder")
+  -- a target on its list goes ahead: an installed copy emptied
+  local output = mirror_to(remote .. "dust/audio/strata/factory/tide-1")
+  assert_true(output:find("mirrored", 1, true) ~= nil, "an installed copy is a target: " .. output)
+  assert_true(not device.has("dust/audio/strata/factory/tide-1/sub"), "emptied")
 end)
 
 test("push fails, saying so, when it cannot ask whether a draft's installed audio is there", function()
@@ -791,6 +852,28 @@ test("pull copies a PSET whose device has no samples.data or buffers.data", func
   os.remove(device.home .. "/" .. data .. "strata-02.macros.data")
   output, status = device.run({ HOST, "pull", "2", device.root .. "/pulled-2" })
   assert_true(status ~= 0 and output:find("strata-02.macros.data", 1, true) ~= nil, "a side file is needed: " .. output)
+end)
+
+-- an earlier pull on the workstation is never written over (#1921)
+test("pull refuses an out folder that already holds data/ or audio/, writing nothing", function()
+  local device = fake_device()
+  local data = "dust/data/strata/"
+  device.file(data .. "strata-04.pset", '"buf1_file": /home/we/dust/audio/strata/factory/cuts-1/beat.wav\n')
+  for _, name in ipairs({ "strata-04.scenes.data", "strata-04.macros.data", "strata-04.matrix.data",
+      "strata-04.gestures.data", "strata-04.sequences.data", "samples.data", "buffers.data", "performance_active.data" }) do
+    device.file(data .. name, "the device's " .. name)
+  end
+  device.file("dust/audio/strata/factory/cuts-1/beat.wav", "the device's beat")
+  for _, held in ipairs({ "data/strata-04.pset", "audio/strata/factory/cuts-1/beat.wav" }) do
+    local out = device.root .. "/earlier-" .. held:match("^(%a+)")
+    mkdir((out .. "/" .. held):match("^(.*)/[^/]*$"))
+    write_text(out .. "/" .. held, "an earlier pull's")
+    write_text(device.log, "")
+    local output, status = device.run({ HOST, "pull", "4", out })
+    assert_true(status ~= 0 and output:find("already holds data/ or audio/", 1, true) ~= nil, held .. ": refused: " .. output)
+    assert_equal(file_text(out .. "/" .. held), "an earlier pull's", held .. ": the earlier pull is untouched")
+    assert_true(not device.reached(), held .. ": nothing copied: " .. table.concat(device.calls(), "\n"))
+  end
 end)
 
 test("pull refuses a buffer line outside the factory audio, copying no audio", function()
@@ -874,6 +957,41 @@ test("take-saves removes nothing while a save is written or when its copy fails"
   assert_equal(device.text(SAVES .. "20261201-101500-buf1.wav"), "one", "nothing removed")
 end)
 
+-- the removal compares the WAVs with their copies in its own command (#1921)
+test("take-saves removes nothing when a WAV changes between its copy and the removal, and names the copy", function()
+  local device = fake_device()
+  device.file(SAVES .. "20261201-101500-buf1.wav", "one")
+  device.file(SAVES .. "20261201-101500-buf2.wav", "two")
+  device.before_remote({ 'case $1 in *"rm -f"*) echo rewritten > dust/audio/strata/save-latency/20261201-101500-buf2.wav ;; esac' })
+  local out = device.root .. "/saves"
+  local output, status = device.run({ HOST, "take-saves", out })
+  assert_true(status ~= 0 and output:find("differs from its copy", 1, true) ~= nil and output:find(out, 1, true) ~= nil,
+    "refused, naming the copy: " .. output)
+  assert_equal(device.text(SAVES .. "20261201-101500-buf2.wav"), "rewritten\n", "the changed WAV stays")
+  assert_equal(device.text(SAVES .. "20261201-101500-buf1.wav"), "one", "and the unchanged one")
+  assert_equal(file_text(out .. "/20261201-101500-buf2.wav"), "two", "the copy holds what was copied")
+end)
+
+-- only finished saves leave (#1921): anything else in the folder refuses
+-- before a copy, and stays
+test("take-saves refuses a name that is no save, touching nothing", function()
+  for _, name in ipairs({ "notes.txt", ".20261201-101500-buf3.wav", "nested/20261201-101500-buf3.wav",
+      "20261201 101500-buf3.wav" }) do
+    local device = fake_device()
+    device.file(SAVES .. "20261201-101500-buf1.wav", "one")
+    device.file(SAVES .. name, "not a save")
+    local out = device.root .. "/saves"
+    local output, status = device.run({ HOST, "take-saves", out })
+    local shown = name:match("^[^/]*")
+    assert_true(status ~= 0 and output:find("holds " .. shown .. ",", 1, true) ~= nil
+      and output:find("nothing was touched", 1, true) ~= nil, name .. ": refused, naming it: " .. output)
+    assert_equal(device.text(SAVES .. name), "not a save", name .. ": it stays")
+    assert_equal(device.text(SAVES .. "20261201-101500-buf1.wav"), "one", name .. ": the save stays")
+    assert_true(not exists(out), name .. ": no copy made")
+    assert_true(device.first_call("rsync ") == nil, name .. ": nothing copied")
+  end
+end)
+
 -- save_latency.lua on the stubs: its saves go to the folder take-saves
 -- empties, and the save name rule is the script's own again after it
 test("save_latency saves into dust/audio/strata/save-latency/ and puts the save name back", function()
@@ -911,6 +1029,21 @@ test("set-aside refuses when a kept folder exists", function()
   assert_true(output:find("strata-kept-2026-11-30", 1, true) ~= nil, "names the kept folder: " .. output)
   assert_equal(device.text("dust/data/strata/strata-01.pset"), "mine", "nothing moved")
   assert_equal(device.text("dust/data/strata-kept-2026-11-30/strata-01.pset"), "older")
+end)
+
+-- the rename refuses in its own remote command when the kept folder has
+-- appeared since the listing, so mv never moves the data inside it (#1921)
+test("set-aside refuses a kept folder that appears just before its rename, moving nothing", function()
+  local device = fake_device()
+  device.today("2026-12-01")
+  device.file("dust/data/strata/strata-01.pset", "mine")
+  device.before_remote({ 'case $1 in *"mv --"*) mkdir -p dust/data/strata-kept-2026-12-01 && echo older > dust/data/strata-kept-2026-12-01/scenes.data ;; esac' })
+  local output, status = device.run({ HOST, "set-aside" })
+  assert_true(status ~= 0 and output:find("nothing was set aside", 1, true) ~= nil, "refused: " .. output)
+  assert_equal(device.text("dust/data/strata/strata-01.pset"), "mine", "the data folder stays in place")
+  assert_equal(table.concat(device.listing("dust/data/strata-kept-2026-12-01"), " "), "scenes.data",
+    "nothing moved into the kept folder")
+  assert_true(output:find("set aside as", 1, true) == nil, "no set-aside reported: " .. output)
 end)
 
 -- The REPL's line that clears the script and asks what is loaded
@@ -1063,6 +1196,24 @@ test("restore refuses, listing the files, when the first run's folder holds a PS
   end
   assert_equal(device.text("dust/data/strata/strata-02.pset"), "saved during the check", "nothing removed")
   assert_equal(device.text("dust/data/strata-kept-" .. today() .. "/strata-01.pset"), "mine", "the kept folder stays")
+end)
+
+-- only the top-level names are on the first-run list: a file inside
+-- tunings/ is a player's tuning (#1921)
+test("restore refuses a file inside tunings/, listing it and removing nothing", function()
+  local device = fake_device()
+  local kept = "dust/data/strata-kept-" .. today()
+  device.file(kept .. "/strata-01.pset", "mine")
+  device.file("dust/data/strata/scenes.data", "first run")
+  device.file("dust/data/strata/tunings/mine.scl", "a tuning")
+  local output, status = device.run({ HOST, "restore" })
+  assert_true(status ~= 0 and output:find("holds more than a first run writes", 1, true) ~= nil, "refused: " .. output)
+  local listed = output:match("Not a first run's:\n(.-)\n[^ ]") or ""
+  assert_true(listed:find("tunings/mine.scl", 1, true) ~= nil, "listed as not a first run's: " .. output)
+  assert_equal(device.text("dust/data/strata/tunings/mine.scl"), "a tuning", "the tuning stays")
+  assert_equal(device.text("dust/data/strata/scenes.data"), "first run", "nothing removed")
+  assert_equal(device.text(kept .. "/strata-01.pset"), "mine", "the kept folder stays")
+  assert_true(device.first_call("rm -f") == nil and device.first_call("mv --") == nil, "no delete and no rename")
 end)
 
 -- What restore says to do about entries no first run writes (#1363):
@@ -1333,6 +1484,23 @@ test("restore refuses a value the listing no longer gives, touching nothing (#13
   assert_true(device.first_call("rm -f") == nil and device.first_call("mv --") == nil, "nothing removed or renamed")
   assert_equal(device.text("dust/data/strata/scenes.data"), "the player saved again")
   assert_equal(device.text("dust/data/strata-kept-2026-11-30/strata-01.pset"), "older")
+end)
+
+-- the session's backup names are today's only (#1389, #1921): beside an
+-- earlier day's kept folder a .bak may be the player's own
+test("an earlier day's restore refuses the session's backup names as the player's, removing nothing", function()
+  local device = earlier_day({ ["scenes.data"] = "a week of scenes", ["scenes.data.bak"] = "the player's backup",
+    ["macros.data.bak.2"] = "the player's older backup" })
+  local output, status = device.run({ HOST, "restore", "--kept", "2026-11-30" })
+  assert_true(status ~= 0 and output:find("may be the player's own", 1, true) ~= nil, "refused: " .. output)
+  local listed = output:match("Not a first run's:\n(.-)\nThese may be") or ""
+  assert_true(listed:find("scenes.data.bak", 1, true) ~= nil and listed:find("macros.data.bak.2", 1, true) ~= nil,
+    "each listed as not a first run's: " .. output)
+  assert_true(confirm_value(output) == nil, "no value to restore with: " .. output)
+  assert_equal(device.text("dust/data/strata/scenes.data.bak"), "the player's backup", "the backup stays")
+  assert_equal(device.text("dust/data/strata/macros.data.bak.2"), "the player's older backup")
+  assert_equal(device.text("dust/data/strata/scenes.data"), "a week of scenes")
+  assert_true(device.first_call("rm -f") == nil and device.first_call("mv --") == nil, "no delete and no rename")
 end)
 
 test("restore removes nothing when the copy to the workstation fails or differs (#1359)", function()
