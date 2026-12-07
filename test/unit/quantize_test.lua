@@ -207,6 +207,27 @@ test("an action dropped with its resume posted ends at its wake doing nothing; a
   assert_equal(runs.fourth, 1)
 end)
 
+-- A transport reset moves the beat back below the one the action synced
+-- at, and matron reschedules its sync to land at once: the resume can be
+-- posted although the landing is a bar away, so the drop retires the clock
+-- (now < sync_beat, #1973)
+test("an action dropped with its resume posted after a transport reset ends at its wake doing nothing (#626, #1973)", function()
+  local context = load_strata()
+  local quantize = local_value("S").lib.quantize
+  local runs = {}
+  run_to_beat(context, 1.5)
+  params:set("quantize_actions", BAR)
+  quantize.schedule("scene", counter(runs, "scene"))
+  local id = quantize.actions.scene.clock
+  clock.transport_reset()
+  assert_true(clock.get_beats() < 1.5, "the beat moved back below the one the action synced at")
+  while_posted(context, id, function() quantize.cancel("scene") end)
+  local errors = context.clock.take_errors()
+  assert_equal(#errors, 0, "no resume reaches a coroutine norns no longer has" .. (errors[1] and (": " .. errors[1]) or ""))
+  assert_equal(runs.scene, nil, "the dropped action ran nothing at its wake")
+  assert_true(context.clock.threads[id] == nil and next(quantize.retired) == nil, "its clock has ended and is forgotten")
+end)
+
 -- The flash lasts as long as the action waits, not a bar's seconds at the
 -- tempo when it was scheduled: a slower tempo meanwhile makes the wait
 -- longer (#631)
