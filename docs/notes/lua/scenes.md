@@ -1,6 +1,6 @@
 ## Must not break
 
-- A source change remembers whether it left a frozen synth. Before the final sync of a running buffer voice, MIDI can apply its still-held own key against the destination file root.
+- After every entry and before the syncs, `apply_entries` calls `S.lib.midi_in.follow_reference(i, switched)` for each voice, `switched` when its source changed (#1888): a held MIDI own key wins over the rate of a scene that switches the voice's source, whatever it left (a synth, frozen or not, a buffer, the input).
 
 - Each part of the scene system has its own notes file under docs/notes/lua/scenes/ (Files, below), each opening with its own "Must not break" list; this list keeps the rules that span them. Read the file for the part you change, and this list.
 - A new captured field needs `validate_scene` coverage (and a `SCENE_GLOBAL_PARAMS` entry for a global param) and a default `fill_scene` fills (`SCENE_GLOBAL_PARAMS.default`, a voice key's from `S.lib.params_setup.voice_scene_keys`, `S.SCENE_BLOCK_DEFAULTS` or a record's `scene_defaults`), or files written before it stop loading.

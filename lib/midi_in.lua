@@ -576,30 +576,56 @@ return function(S)
   -- set_own): a synth voice's freq, a buffer voice's rate, an input voice's
   -- grain pitch (rate 1 at S.lib.samples.rate_root: a buffer voice's file's
   -- key, else 60), each clamped to its param's range
+  -- #1888: the reference the own setter pitches against on voice i: the
+  -- param it sets and, for a rate, the root ("freq" for a synth voice,
+  -- whose pitch has no root), and per voice the reference the voice's own
+  -- note was last pitched against by a MIDI key
+  local function own_param(i)
+    local prefix = "v" .. i .. "_"
+    if voice_uses_synth(i) then return prefix .. "freq" end
+    return prefix .. (voice_uses_buffer(i) and "buf_rate" or "grain_pitch")
+  end
+  local function own_reference(i)
+    if voice_uses_synth(i) then return "freq" end
+    return own_param(i) .. " " .. S.lib.samples.rate_root(i)
+  end
+  local pitched_against = {}
   local own_setters = {}
   for i = 1, NUM_VOICES do
-    local prefix = "v" .. i .. "_"
     own_setters[i] = function(pitch)
-      local id, value = prefix .. "grain_pitch", 2 ^ ((pitch - S.lib.samples.rate_root(i)) / 12)
-      if voice_uses_synth(i) then
-        id, value = prefix .. "freq", musicutil.note_num_to_freq(pitch)
-      elseif voice_uses_buffer(i) then
-        id = prefix .. "buf_rate"
-      end
+      local id, value = own_param(i), 2 ^ ((pitch - S.lib.samples.rate_root(i)) / 12)
+      if voice_uses_synth(i) then value = musicutil.note_num_to_freq(pitch) end
+      pitched_against[i] = own_reference(i)
       local low, high = param_range(id)
       params:set(id, util.clamp(value, low, high))
     end
   end
 
-  -- The voice moved to a buffer with a new pitch reference. Keep a held
-  -- pitched key on the main reader at its note against the new file root.
-  function M.repitch_held_buffer(voice)
+  -- #1888: a held own key keeps its pitch when its reference moves. Every
+  -- change of a voice's source or root calls this, unconditionally (the
+  -- source's action on a live edit, S.lib.scenes.apply_entries on every
+  -- recall path, S.lib.samples' resend on a key edit, a bind and an
+  -- unbind): it alone decides. When the voice's reference (own_reference)
+  -- differs from the one its own note was pitched against, or switched is
+  -- true (a recall switched the source and set the own param itself, so
+  -- even one root is set again), and MIDI holds that own note with its key
+  -- physically down (no slice's region), the note's pitch is set again
+  -- against the reference in force: a buffer voice's
+  -- rate, an input or voice-source voice's grain pitch. A synth voice keeps
+  -- its freq (no root moved it), a sliced voice its slices' pitch, and a
+  -- step's override of the param wins (S.lib.engine_sync.is_overridden).
+  -- A released or latched key, or none, changes nothing
+  function M.follow_reference(voice, switched)
+    if type(voice) ~= "number" or voice < 1 or voice > NUM_VOICES or voice % 1 ~= 0 then return end
+    local reference = own_reference(voice)
+    if pitched_against[voice] == reference and not switched then return end
     local own = S.lib.notes.slots(voice)[1]
-    if own and own.slot == 1 and own.held and own.owner == MIDI.owner and not own.region
-      and S.midi_state.held[voice][own.key] == true
-      and not S.lib.engine_sync.is_overridden("v" .. voice .. "_buf_rate") then
-      own_setters[voice](own.pitch)
-    end
+    if not (own and own.slot == 1 and own.held and own.owner == MIDI.owner and not own.region
+      and S.midi_state.held[voice][own.key] == true) then return end
+    pitched_against[voice] = reference
+    if voice_uses_synth(voice) or S.lib.slices.takes_notes(voice)
+      or S.lib.engine_sync.is_overridden(own_param(voice)) then return end
+    own_setters[voice](own.pitch)
   end
 
   -- One MIDI note on one voice, through the allocator (S.lib.notes.play;

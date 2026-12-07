@@ -565,10 +565,8 @@ return function(S)
       S.lib.sequencer.replace_pattern(voice_idx, entry.value)
     elseif voice_idx and entry.id == "v" .. voice_idx .. "_source" then
       local previous_source = S.voices[voice_idx].source
-      local from_frozen_synth = voice_uses_synth(voice_idx) and S.lib.freeze.is_frozen(voice_idx)
       set_scene_value(entry.id, entry.value)
       state.source_changed[voice_idx] = S.voices[voice_idx].source ~= previous_source
-        and {from_frozen_synth = from_frozen_synth}
     elseif voice_idx and entry.id == "v" .. voice_idx .. "_type" then
       -- 3.8: the type as the source: its action leaves the sync to the end.
       -- The voice's pending type choice is canceled outright: the param's
@@ -652,16 +650,18 @@ return function(S)
       S.lib.ui_frame.contained_call(applied_errors, record.name, "scene applied hook " .. record.name, record.fn)
     end
 
-    -- even after an error: a running voice whose source switched gets its sync
-    -- (of whatever was applied), so the engine never lags the Lua state; then
-    -- its held extra notes follow what it now is (S.lib.notes.recall_switched:
-    -- cut when it ends a frozen synth voice, rulings 58 and 59)
+    -- even after an error: each voice's held MIDI own key follows its source
+    -- and root (#1888: S.lib.midi_in.follow_reference decides, after every
+    -- entry, so a key wins over the rate of a scene that switches its
+    -- source, on one root too); a running voice whose
+    -- source switched gets its sync (of whatever was applied), so the engine
+    -- never lags the Lua state; then its held extra notes follow what it now
+    -- is (S.lib.notes.recall_switched: cut when it ends a frozen synth
+    -- voice, rulings 58 and 59)
     for i = 1, NUM_VOICES do
       local change = state.source_changed[i]
+      S.lib.midi_in.follow_reference(i, change == true)
       if (change or state.type_changed[i]) and S.voices[i].active then
-        if change and change.from_frozen_synth and voice_uses_buffer(i) then
-          S.lib.midi_in.repitch_held_buffer(i)
-        end
         sync_voice_values_to_engine(i)
         if change then S.lib.notes.recall_switched(i) end
       end
