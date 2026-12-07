@@ -1,2 +1,3 @@
 ### Fixed
 - A first-run set load that fails partway (a sample that cannot be copied, the scenes that cannot be backed up, an error) is no longer tried again at the next start, where it would have replaced the sound and scenes you made in between (#1916).
+- A factory set load that stops partway now says so on the hint row: `set not loaded` when a sample cannot be copied, `set partly loaded` when an error stops it after some of the set is in place; the factory sets page says what each leaves (#1900).

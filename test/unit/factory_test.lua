@@ -607,6 +607,46 @@ test("a load that fails after the backup leaves the live scenes on disk", functi
   assert_equal(marked(context), nil, "nothing marked")
 end)
 
+-- #1900: a load a step stops partway says so on the screen, and leaves what
+-- the notes say it may: the params ahead of the failing one in menu order
+-- and every slot the set names applied; the player's scenes live when the
+-- step failed before the set's scenes were read, else in scenes.data.bak
+-- and the set's live; nothing marked
+test("a load a step stops partway flashes set partly loaded and leaves the documented state", function()
+  local context, S = session({ prepare = function(dir) write_set_scenes(dir, { [2] = { 3 } }) end })
+  scramble_state(4); S.lib.scenes.save(3)
+  local path = live_scenes(context)
+  local player_bytes, player_scenes = file_text(path), S.lib.data_files.encode(S.scenes)
+  params:set("v7_amp", 0.2)
+  params:set("v4_amp", 0.2)  -- off the set's value, so the load runs its action
+  local param = params:lookup_param("v4_amp")
+  local real = param.action
+  param.action = function() error("a probe's failing action") end
+  assert_true(factory().load("dusk")); run_load(context)
+  param.action = real
+  assert_equal(#context.clock.take_errors(), 1, "the load raised")
+  assert_equal(S.lib.ui_flash.text("hints"), "set partly loaded", "a param: the hint row says so")
+  assert_near(params:get("v1_grain_size"), 0.31, 1e-9, "a param ahead of the failing one is the set's")
+  assert_near(params:get("v7_amp"), 0.2, 1e-9, "one after it is the player's")
+  assert_equal(params:get("buf1_file"), install_dir(context) .. "pad.wav", "the slot the set names is loaded")
+  assert_equal(S.lib.data_files.encode(S.scenes), player_scenes, "a param: the player's scenes stay live")
+  assert_equal(file_text(path), player_bytes, "and on disk")
+  assert_equal(marked(context), nil, "a param: nothing marked")
+  -- the recall, after the set's scenes were taken
+  S.lib.ui_flash.start("hints", nil)
+  local real_recall = recall_scene
+  recall_scene = function() error("a probe's failing recall") end
+  local ok, why = pcall(function() assert_true(factory().load("dusk")); run_load(context) end)
+  recall_scene = real_recall
+  assert_true(ok, tostring(why))
+  assert_equal(#context.clock.take_errors(), 1, "the recall raised")
+  assert_equal(S.lib.ui_flash.text("hints"), "set partly loaded", "the recall: the hint row says so")
+  assert_equal(S.scenes[2].populated, true, "the recall: the set's scenes are live")
+  assert_equal(S.lib.data_files.read(path).scenes[2].populated, true, "and on disk")
+  assert_equal(file_text(path .. ".bak"), player_bytes, "the player's scenes in scenes.data.bak")
+  assert_equal(marked(context), nil, "the recall: nothing marked")
+end)
+
 -- #859: a load ends a running scene fade before it sets the set's sound
 -- (step 4), so the fade's later steps and its landing never put the
 -- scene's values back: a set without scenes, and a load whose step 4 fails
@@ -945,6 +985,28 @@ test("a refused write stops the load with one line and marks nothing", function(
   assert_equal(marked(context), nil, "nothing marked loaded")
   assert_true(factory().load("dusk")); run_load(context)
   assert_equal(marked(context), 1, "the next load finishes it")
+end)
+
+-- #1900: a load from SETUP's list that stops at a sample's copy says so on
+-- the hint row, on the list and after K2 back to SETUP
+test("a load from SETUP's list stopped by a refused copy flashes set not loaded", function()
+  local context, S = session()
+  show_page("SETUP")
+  factory().open_list()
+  local restore = h.watch_writes("pad.wav.part", { at = "write", after = 0 })
+  key(3, 1); key(3, 0)
+  assert_true(factory().loading(), "K3 loads")
+  run_load(context)
+  restore()
+  context.clock.run_for(2)
+  next_frame(context)
+  assert_equal(hint_text(context), "set not loaded", "the list's hint row says the set did not load")
+  key(2, 1); key(2, 0)
+  assert_true(not factory().is_open(), "K2 back to SETUP")
+  next_frame(context)
+  assert_equal(hint_text(context), "set not loaded", "and SETUP's hint row too")
+  assert_equal(S.ui_page, S.constants.UI_PAGES.index.SETUP)
+  assert_equal(marked(context), nil, "nothing marked")
 end)
 
 -- Keep the real size probe, data file handles, output and rename. Only the
