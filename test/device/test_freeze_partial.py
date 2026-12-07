@@ -11,10 +11,14 @@ import judge
 import rejudge
 import rig as rig_module
 import section4
+from test_rig_safety import inside_window
 import wavmeasure
 
 
 class FreezePartial(unittest.TestCase):
+    def setUp(self):
+        inside_window(self)
+
     def test_interrupted_retune_replaces_previous_pass_and_keeps_its_pcm(self):
         with tempfile.TemporaryDirectory() as folder:
             rig = rig_module.Rig("offline", folder, results_path=str(Path(folder) / "RESULTS.md"))

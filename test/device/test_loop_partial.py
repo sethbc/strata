@@ -17,10 +17,12 @@ import norns
 import rejudge
 import rig
 import section4
+from test_rig_safety import inside_window
 
 
 class LoopPartial(unittest.TestCase):
     def setUp(self):
+        inside_window(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)

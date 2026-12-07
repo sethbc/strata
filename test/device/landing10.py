@@ -16,6 +16,7 @@ import uuid
 
 import consoles
 import judge
+import norns
 import section17
 
 SECTION = "L10"
@@ -178,6 +179,7 @@ def soak_after_reload(rig, minutes="30"):
     """30 minutes after a reload (the soak's set, tour and patterns, no
     loads): no collector error or crash (one pid each, no fault line),
     added to #1387's reloads verdict (FAILED if either fails)."""
+    norns.require_window(rig, "soak_after_reload")
     import sections
     out = rig.read_json(os.path.join(SECTION, "reloads.json"), None)
     origin = rig.read_json("runs.json", {}).get("L10/reloads.json", {})

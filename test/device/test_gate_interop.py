@@ -7,6 +7,7 @@ import judge
 import rejudge
 import rig
 import section1391
+from test_rig_safety import inside_window
 
 
 class GateInterop(unittest.TestCase):
@@ -16,6 +17,7 @@ class GateInterop(unittest.TestCase):
 
     def setUp(self):
         from tests import Gate1391
+        inside_window(self)
         self.trials = Gate1391()
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

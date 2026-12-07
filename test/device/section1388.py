@@ -61,6 +61,7 @@ def load_steps_proof(rig):
     with no decode, and a read after one of the decoded files is deleted
     (both must read failed), beside a whole decode and read (done); voices
     playing, buffer 8 empty, as load_steps runs it (judge.load_steps_proof)."""
+    norns.require_window(rig, "load_steps_proof")
     long_path = section3.make_signals(rig)["long"]
     kept = norns.keep_files(rig, KEPT)
     out = {}
@@ -97,6 +98,7 @@ def load_steps_proof(rig):
 def load_steps(rig, limit="0", trials="3"):
     """The steps' xruns at the running tier and slot length, with the cores
     at 600 MHz when `limit` is 600 (the rig's put-back restores them)."""
+    norns.require_window(rig, "load_steps")
     kept = norns.keep_files(rig, KEPT)
     limited = section7.limit_cpus(rig) if str(limit) == "600" else False
     long_path = section3.make_signals(rig)["long"]
@@ -206,6 +208,7 @@ def load_gaps(rig, trials="3", limit="0"):
     gap. With `limit` 600 the cores run at 600 MHz (the CM3 proxy, after
     `step tier standard 16`; the rig's put-back restores them): the figure
     #1388's acceptance asks to be given."""
+    norns.require_window(rig, "load_gaps")
     kept = norns.keep_files(rig, KEPT)
     limited = section7.limit_cpus(rig) if str(limit) == "600" else False
     path = long_300(rig)

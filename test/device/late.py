@@ -306,6 +306,7 @@ def load_trial(rig, mode, kind, remote, errors=None):
 
 def late_load_start(rig, modes="wrap,one shot"):
     """Run matched 2 s wrap and one-shot readings, with empty and held controls."""
+    norns.require_window(rig, "late_load_start")
     import section4
 
     selected = modes.split(",")
@@ -414,6 +415,7 @@ def take_trial(rig, hold):
 
 def late_take(rig):
     """#1382 (see the module's note), after its control (the same take, sclang not held)."""
+    norns.require_window(rig, "late_take")
     ids = ["record_duration", "record_feedback", "record_loop", "record_source", "record_threshold", "record_sync"]
     values = saved_params(rig, ids)
     kept = norns.keep_files(rig, KEPT)
