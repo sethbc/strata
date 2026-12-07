@@ -761,9 +761,30 @@ return function(S)
     -- list holds those and at most tracked_loads others
     local previous_arm = buffer.arm_loads
     buffer.arm_loads = nil
-    local previous = buffer_state_before_load(slot)
     local rollback = buffer.load_rollback
     local latest = buffer.pending_loads[#buffer.pending_loads]
+    -- #1875: the engine gate's repair sends a load lost at sclang's socket
+    -- again (lib/engine_gate.lua), with the slot's path and start. It is
+    -- the slot's newest load, of this file from this start, still awaiting
+    -- the engine, and no report has named it. The lost load never reached
+    -- the engine, so it left the slot as it was, as a refusal that changed
+    -- nothing does: this load takes over its rollback state and its entry,
+    -- its number counts in the rollback's refused span, and the rollback
+    -- stays the one the lost load kept. A load still being checked is left
+    -- alone: the engine names no load in its check, so nothing tells its
+    -- reload from the same long file loaded again (#980)
+    local resent = latest ~= nil and latest.number == buffer.loads_sent and latest.path == path
+      and latest.start == start and not latest.answered and buffer.path == path
+      and buffer.confirm_since ~= nil and buffer.checking_load == nil
+    local previous
+    if resent then
+      previous = latest.previous
+      table.remove(buffer.pending_loads)
+      rejected_load_span(rollback, buffer.loads_sent, latest.number, false)
+      latest = nil
+    else
+      previous = buffer_state_before_load(slot)
+    end
     if rollback and latest and latest.number == buffer.loads_sent and latest.zero and previous.loaded
       and previous.path == latest.path and previous.confirm_since == nil and buffer.load_reported_audio then
       -- Remember the published successor even if later requests evict its
@@ -792,7 +813,7 @@ return function(S)
     local take = S.lib.record.replacement_before_load(slot)
     local settled = previous.loaded and not previous.confirm_since and not previous.checking_load
       and S.lib.samples.is_bound(slot)
-    if take or (rollback and rollback.applied) or (not rollback and settled) then
+    if not resent and (take or (rollback and rollback.applied) or (not rollback and settled)) then
       take = take or (rollback and rollback.take)
       buffer.load_rollback = {take = take, kept = take and take.ended, previous = previous,
         before_seconds = buffer.seconds, first = buffer.loads_sent, rejected = {}}
@@ -809,7 +830,7 @@ return function(S)
         buffer.load_rollback.arm = previous_arm
       end
     end
-    table.insert(buffer.pending_loads, {number = buffer.loads_sent, path = path, previous = previous})
+    table.insert(buffer.pending_loads, {number = buffer.loads_sent, path = path, start = start, previous = previous})
     -- loading cancels a recording in progress in the engine
     S.lib.record.end_take(slot)
     cancel_start_reload(slot)
@@ -1325,6 +1346,9 @@ return function(S)
     end
     -- sent before the engine had the slot's newest load (#578)
     if load_number ~= buffer.loads_sent % BUFFER_STATE_LOADS then return end
+    -- the newest load reached the engine: never one the gate sends again (#1875)
+    local newest = buffer.pending_loads[#buffer.pending_loads]
+    if newest and newest.number == buffer.loads_sent then newest.answered = true end
     if (buffer.finishing or settled_replacement(buffer)) and not S.lib.record.accepts_finishing_length(slot, seconds) then return end
     if buffer.load_rollback then
       buffer.load_rollback.seconds = seconds
