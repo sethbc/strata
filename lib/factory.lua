@@ -37,7 +37,8 @@ return function(S)
   -- order; voice_presets reads no file: it clears the voices' preset names,
   -- as at a PSET read, #861), the marker's backup suffix; the rig (the params a set never
   -- moves: every param of these menu groups and every id these patterns
-  -- match, ruling 52; the scene overwrite interval is the player's, #1291);
+  -- match, ruling 52; the scene overwrite interval is the player's, #1291,
+  -- and so are the action quantize and the scrub friction, #1910);
   -- the list's layout and texts
   local FACTORY = {
     folder = "factory/", index = "index.data", marker = "factory.data", data_folder = "strata/",
@@ -50,7 +51,8 @@ return function(S)
         "strata_tape", "strata_record", "strata_input"},
       patterns = {"^midi_", "^mpe_", "^v%d+_out_", "^v%d+_zone", "^cc_out%d+_", "^crow_", "^jf_", "^wsyn_", "^txo_",
         "^tapeloop", "^record_source$", "^record_feedback$", "^record_loop$", "^record_threshold$", "^record_sync$",
-        "^record_beats$", "^input_follow_gain$", "^tempo$", "^seq_follow_transport$", "^scene_confirm_seconds$"},
+        "^record_beats$", "^input_follow_gain$", "^tempo$", "^seq_follow_transport$", "^scene_confirm_seconds$",
+        "^quantize_actions$", "^scrub_friction$"},
     },
     list = {visible = 6, first_y = 18, spacing = 7, value_right = 124, version_gap = 4, levels = {selected = 15, other = 4}},
     -- a load that stops says so on the hint row, on every page, for

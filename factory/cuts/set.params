@@ -188,13 +188,11 @@
 "seq_chain_next": 100
 "seq_chain_previous": 0
 "seq_chain_random": 0
-"quantize_actions": 1
 "record_duration": 8.0
 "record_level": 1.0
 "buf1_file": beat.wav
 "buf2_file": phrase.wav
 "buf3_file": air.wav
-"scrub_friction": 100
 "scale": 1
 "root": 1
 "scale_mask": 4095
