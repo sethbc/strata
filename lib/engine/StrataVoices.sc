@@ -375,9 +375,16 @@
     // and the note's accent, t_accent), and the stage's t_gate (an extra
     // note's gate trigger, ruling 54), and 3.7's slot gain (slotGain, a
     // slot's: setSlotGain) and the scan's sync (t_scanSync, scanSyncPhase:
-    // syncScan); with them the crossmod commands'
-    // (modSlotControls). The envelope times (attackTime, releaseTime) are
-    // ordinary voice params. The Lua engine stub reads these lists and
+    // syncScan), and 4.0's stage dry baseline (initialDry, the mix area's:
+    // the dry level's first sample, set with dry only before a voice first
+    // plays, setStageDry, and at the stage's start, voiceMixArgs, #1729)
+    // and the sliced Stretch table a buffer grain synth reads
+    // (stretchPhaseMap, stretchBaseL, stretchBaseR, stretchSlopeL,
+    // stretchSlopeR: bound by the Stretch playback, stretchBindingPairs,
+    // for the region, pitch and scan it was worked out for, and detached
+    // to the neutral map when one of them moves, clearReaderStretchMap,
+    // #1768); with them the crossmod commands' (modSlotControls). The
+    // envelope times (attackTime, releaseTime) are ordinary voice params. The Lua engine stub reads these lists and
     // rejects the same names.
     engineOwnedControls {
         ^#[\out, \gate, \kill, \t_trig, \velocity, \bufnumL, \bufnumR, \bufFrames, \bufRateScale, \recHeadBus,
