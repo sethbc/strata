@@ -2,3 +2,4 @@
 - The delay sync test of turning sync off under modulation now delivers a modulated time before the sync, so it fails if sync off sends the stale delivered time (#1961).
 - A delay sync test now changes the feedback, mix or ping-pong the engine has without a send and needs a synced, modulated delay to resend it (#1985).
 - The FX hold tests now check every LFO destination, the LFO homes and the macro rows for the freezes and the clear, so a freeze or the clear made modulatable fails them (#1983).
+- The delay sync notes and comments name the FX grid page's time fader, on every grid, instead of the 256's (#1963).
