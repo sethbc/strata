@@ -125,7 +125,7 @@ test("resend_voice sends a running voice a start's whole set again, in a start's
   S.lib.engine_sync.resend_voice(0); S.lib.engine_sync.resend_voice(S.constants.NUM_VOICES + 1)
 end)
 
-test("resend_voice sends a stopped voice voiceOff, its stop hooks, its source, type and kept values, never a start (#1391)", function()
+test("resend_voice sends a stopped voice voiceOff, its source, type and kept values, never a start nor its stop hooks (#1391, #1869)", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
   if S.voices[4].active then toggle_voice(4) end
@@ -137,11 +137,98 @@ test("resend_voice sends a stopped voice voiceOff, its stop hooks, its source, t
   for index, call in ipairs(context.engine_calls) do first[call.name] = first[call.name] or index end
   assert_equal(first.voiceOff, 1, "voiceOff first")
   assert_equal(context.engine_calls[1].args[1], 3, "voice 4's")
-  assert_equal(stopped, 1, "its stop hooks ran")
+  assert_equal(stopped, 0, "no stop hook: the voice stopped before, and its hooks ran then")
   assert_true(first.setGrainSource > first.voiceOff and first.setVoiceType > first.setGrainSource, "then source, type")
   assert_true((first.setGrainParam or 0) > first.setVoiceType, "then its kept values")
   assert_equal(first.voiceOn, nil, "never a start")
   assert_true(not S.voices[4].active, "the voice stays stopped")
+end)
+
+-- #1869: a repair is no start or stop for the modules that keep Lua's books
+-- on those hooks. A grain-restart hook is told "repair"; a stopped voice's
+-- repair runs no stop hook
+test("resend_voice tells the grain-restart hooks repair, never start (#1869)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  local reasons = {}
+  S.register_grain_restart(function(voice, reason) if voice == 2 then reasons[#reasons + 1] = reason end end)
+  S.lib.engine_sync.resend_voice(2)
+  assert_equal(table.concat(reasons, " "), "repair", "running: told repair")
+  toggle_voice(2); toggle_voice(2)
+  assert_equal(table.concat(reasons, " "), "repair start", "a real start: told start")
+end)
+
+test("a repair keeps a stopped voice's pending type choice for its settle (#1869)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  assert_true(not S.voices[3].active, "voice 3 stopped")
+  local before = params:get("v3_type")
+  S.lib.types.turn(3, 1)
+  S.lib.engine_sync.resend_voice(3)
+  assert_equal(params:get("v3_type"), before, "the type is not applied early")
+  assert_equal(S.lib.types.pending(3), before + 1, "the choice still pending")
+  context.clock.run_for(S.lib.types.TYPES.settle_seconds + 0.1)
+  assert_equal(params:get("v3_type"), before + 1, "the settle applies it")
+end)
+
+local function midi_note(context, channel, note, on)
+  context.midi.send(1, {type = on and "note_on" or "note_off", note = note, vel = on and 100 or 0, ch = channel})
+end
+
+-- #529's panic after a repair: a voice a latched note started keeps MIDI's
+-- started mark through the repair, and CC 123 (and CC 120) stops it
+for _, cc in ipairs({123, 120}) do
+  test("a repair keeps MIDI's started mark: CC " .. cc .. " still stops a voice a latched note started (#1869)", function()
+    local context = load_strata(); finish_startup(context)
+    local S = local_value("S")
+    params:set("midi_note_off", 1)  -- latch
+    midi_note(context, 3, 60, true); midi_note(context, 3, 60, false)
+    assert_true(S.voices[3].active and S.midi_state.started[3], "a latched note started voice 3")
+    S.lib.engine_sync.resend_voice(3)
+    assert_true(S.voices[3].active and S.midi_state.started[3] == true, "running, still MIDI's")
+    context.midi.send(1, {type = "cc", cc = cc, val = 0, ch = 1})
+    assert_true(not S.voices[3].active, "the panic stops it")
+  end)
+end
+
+-- Voice 1 on slot 1 (2 s), its file in 4 slices taken as slice notes
+local function sliced_voice(context)
+  local S = local_value("S")
+  load_buffer(1, context.audio_dir .. "loop.wav")
+  context.polls.fire("bufferState", context.polls.buffer_state_value(1, S.buffers[1].loads_sent, 2))
+  local folder = S.lib.scenes.scene_data_dir
+  util.make_dir(folder)
+  local file = io.open(folder .. "buf1.peaks", "w")
+  file:write("strata-peaks 1\nslot 1\nframes 96000\nrate 48000\ngeneration 1\npeaks " .. string.rep("0.500 ", 64) .. "\n")
+  file:close()
+  context.clock.run_for(2 / local_value("UI_PAGES").FRAMES_PER_SECOND + 0.001)
+  params:set("v1_source", S.constants.SOURCE_SYNTH + 1)
+  S.lib.samples.set(1, "mode", 2); S.lib.samples.set(1, "count", 4)
+  S.lib.slices.make(1)
+  params:set("v1_slices", 2)
+  return S
+end
+
+-- Release mode holds a lifted key's stop back while its one-shot slice
+-- plays to its end. A repair keeps the held-back stop; it also restarts the
+-- engine's own scan (its regionLength), so the slice's pass restarts with
+-- it, and the voice stops at the end of the slice the engine plays
+test("a repair keeps release mode's held-back stop, and the voice stops at its slice's end (#1869)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = sliced_voice(context)
+  params:set("midi_note_off", 2)  -- release
+  params:set("v1_scan_mode", S.lib.scan.MODE.one_shot)
+  params:set("v1_buf_scan", 1)
+  local slice_seconds = S.lib.scan.pass_seconds(1, 0.25)
+  assert_true(slice_seconds > 0, "a slice of " .. tostring(slice_seconds) .. " s")
+  midi_note(context, 1, 36, true); midi_note(context, 1, 36, false)
+  assert_true(S.voices[1].active and S.lib.notes.plays_to_end(1), "held back: the slice plays to its end")
+  context.clock.run_for(slice_seconds * 0.6)
+  S.lib.engine_sync.resend_voice(1)
+  context.clock.run_for(slice_seconds * 0.6)
+  assert_true(S.voices[1].active, "past the first pass's end, the restarted pass still plays")
+  context.clock.run_for(slice_seconds * 0.6)
+  assert_true(not S.voices[1].active, "the restarted pass's end stops the voice")
 end)
 
 test("a start sends the source and every grain value before voiceOn, the voice-level values after", function()

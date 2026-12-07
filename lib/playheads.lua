@@ -360,9 +360,13 @@ return function(S)
   -- Every grain restart (a voiceOn, a running voice's source switch)
   -- restarts the engine's scan at 0, in a new own grain synth: #1379, one
   -- started while its slot reads 0 s waits for a length (S.lib.scan's
-  -- reader_started, here: this hook runs before the scan's and the notes')
-  S.register_grain_restart(function(voice_idx)
-    S.lib.scan.reader_started(voice_idx, OWN_READER)
+  -- reader_started, here: this hook runs before the scan's and the notes').
+  -- #1869: a repair (the engine gate's resend of a running voice) resends
+  -- the own region, whose regionLength restarts the engine's own scan, so
+  -- the playhead resets with it; the live reader keeps the length it holds,
+  -- so it is no new reader
+  S.register_grain_restart(function(voice_idx, reason)
+    if reason ~= "repair" then S.lib.scan.reader_started(voice_idx, OWN_READER) end
     M.reset(voice_idx)
   end)
   -- A hit on a one-shot voice's own note restarts its scan (the engine's

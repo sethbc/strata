@@ -698,16 +698,19 @@ return function(S)
 
   -- The grain-restart hooks, each told the voice and why it runs (#909):
   -- reason "start" (start_voice, after its voiceOn, the voice not yet
-  -- marked running) or "source" (a running voice's source switch). A
+  -- marked running), "source" (a running voice's source switch) or
+  -- "repair" (#1869: resend_voice's voiceOn on a voice that never stopped,
+  -- which needs what voiceOn resets and keeps every mark of Lua's). A
   -- hook reads the reason, never voice.active (a structure test). At a
-  -- switch each is contained, as the voice-stop hooks are (#910): one that
-  -- raises is printed once per distinct message and the next still runs,
-  -- so the switch's sync is still sent. A start runs them bare, inside its
-  -- own rollback (#382), so a raise there undoes the start and is raised
+  -- switch or a repair each is contained, as the voice-stop hooks are
+  -- (#910): one that raises is printed once per distinct message and the
+  -- next still runs, so the rest is still sent. A start runs them bare,
+  -- inside its own rollback (#382), so a raise there undoes the start and
+  -- is raised
   local grain_restart_errors = {}
-  local function run_grain_restart_hooks(voice_idx, reason, contained)
+  local function run_grain_restart_hooks(voice_idx, reason)
     for index, hook in ipairs(S.registry.grain_restart) do
-      if reason == "start" and not contained then
+      if reason == "start" then
         hook(voice_idx, reason)
       else
         S.lib.ui_frame.contained_call(grain_restart_errors, index, "grain restart hook", hook, voice_idx, reason)
@@ -977,14 +980,16 @@ return function(S)
   -- #1391: the engine gate's repair of a voice the engine missed commands
   -- of. A running voice gets a start's whole set again, in a start's
   -- order (the source, the type, the kept values, voiceOn, which re-gates
-  -- and never stacks, the grain restart hooks as at a start, contained,
-  -- the voice-level values, the modulated params), and stays running; no
-  -- hit is told. A stopped voice gets voiceOff (its stop hooks run), then
-  -- its source, type and kept values
+  -- and never stacks, the grain restart hooks, the voice-level values, the
+  -- modulated params), and stays running; no hit is told. A stopped voice
+  -- gets voiceOff, then its source, type and kept values. #1869: a repair
+  -- is no start or stop for Lua's books: the records' syncs and the grain
+  -- restart hooks are told "repair" (the hooks contained), and a stopped
+  -- voice's repair runs no stop hook (it stopped before, and they ran then)
   function M.resend_voice(voice_idx)
     if not valid_voice(voice_idx) then return end
     local voice = S.voices[voice_idx]
-    local parts = S.lib.params_setup.voice_engine_parts(voice_idx)
+    local parts = S.lib.params_setup.voice_engine_parts(voice_idx, "repair")
     -- what the engine may have missed is not what Lua recorded as sent:
     -- each owner's per-voice resend (S.register_engine_resend with voice)
     -- forgets its record, so the set below sends it, and sends what no set
@@ -1000,7 +1005,6 @@ return function(S)
     end
     if not voice.active then
       engine.voiceOff(voice_idx - 1)
-      run_voice_stop_hooks(voice_idx)
       forget_sent_voice_values(voice_idx)
       M.send_grain_source(voice_idx)
       M.send_voice_type(voice_idx)
@@ -1015,7 +1019,7 @@ return function(S)
     M.send_voice_type(voice_idx)
     send_parts(voice_idx, parts, "kept", carried)
     send_voice_on(voice_idx, value, stored)
-    run_grain_restart_hooks(voice_idx, "start", true)
+    run_grain_restart_hooks(voice_idx, "repair")
     send_parts(voice_idx, parts, "voice_level", carried)
     resend_modulated_voice_params(voice_idx, carried)
   end

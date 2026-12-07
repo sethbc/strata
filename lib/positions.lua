@@ -938,9 +938,16 @@ return function(S)
     scene_defaults = scene_defaults,
     scene_ranges = scene_ranges,
     -- a started voice never inherits a glide or a hold; a type edit's sync
-    -- (reason "type") keeps both, and the holders, as they are (#1289)
+    -- (reason "type") keeps both, and the holders, as they are (#1289); a
+    -- repair's (#1869: the engine gate's, the engine may have missed them)
+    -- keeps them and sends both again
     sync = function(voice_idx, reason)
       if reason == "type" then return end
+      if reason == "repair" then
+        engine.setGrainParam(voice_idx - 1, "scrubRate", glide_rate[voice_idx])
+        engine.setGrainParam(voice_idx - 1, "scanHold", scan_hold[voice_idx] and 1 or 0)
+        return
+      end
       stop_glide_clock(voice_idx)
       turns[voice_idx] = nil
       glide_rate[voice_idx], scan_hold[voice_idx], holders[voice_idx] = 0, false, {}
@@ -964,8 +971,10 @@ return function(S)
   -- A grain restart (a running voice's source switch; a voiceOn) ends the
   -- glide; a source switch forgets the last recalled bookmark. A stopped
   -- voice's scene recall runs neither hook: last_recalled's source check
-  -- covers it
-  S.register_grain_restart(function(voice_idx)
+  -- covers it. A repair (#1869) is neither: the glide goes on (the sync
+  -- sent its rate again) and the bookmark stays
+  S.register_grain_restart(function(voice_idx, reason)
+    if reason == "repair" then return end
     end_glide(voice_idx)
     recalled[voice_idx] = nil  -- a running voice's source switch, in a scene recall too (the source-change hook below never runs in one)
   end)

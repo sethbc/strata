@@ -1310,9 +1310,15 @@ return function(S)
   -- freeze module's hook unfreezes the voice, and slot 1's pitch was its old
   -- source's; a recall's switch is settled at the recall's end, below). With
   -- the voice-stop hook this covers every start and source change: a stopped
-  -- voice's switch runs no hook, and a stopped voice keeps no reference
+  -- voice's switch runs no hook, and a stopped voice keeps no reference.
+  -- #1869: a repair (reason "repair", the engine gate's resend of a voice
+  -- that never stopped) keeps the reference; its voiceOn reset the own
+  -- rate, so a frozen synth voice's held own note gets its noteOn as at a
+  -- start; and its own-region resend restarted the engine's own scan (its
+  -- regionLength), so the own note's pass restarts over that region
   S.register_grain_restart(function(voice, reason)
-    refresh_reference(voice, true)
+    if reason ~= "repair" then refresh_reference(voice, true) end
+    if reason == "repair" then restart_own_pass(voice, own_regions[voice]) end
     -- 3.7: a running voice's source switch: its regions were the old
     -- slot's (the sync that follows sends the own region's clear)
     if reason == "source" then
@@ -1332,7 +1338,7 @@ return function(S)
       end
     end
     local record = slots[voice][1]
-    if reason == "start" and record and record.held and frozen_synth(voice) then
+    if (reason == "start" or reason == "repair") and record and record.held and frozen_synth(voice) then
       send_note_on(voice, 1, record)
       count(1)
     end

@@ -894,6 +894,32 @@ test("a quiet play on a stopped frozen synth voice leaves its rate to the start 
   assert_near(S.lib.notes.freeze_reference(4), 81, 1e-9, "the reference is the played pitch")
 end)
 
+-- #1869: the engine gate's repair of a running voice (resend_voice) is no
+-- start: the freeze reference stays, and the held own note's noteOn after
+-- the repair's voiceOn (which resets the own rate to 1) keeps its rate
+test("a repair of a running frozen synth voice keeps its freeze reference and the held note's rate (#1869)", function()
+  local context = load_strata()
+  local S = started(context)
+  local notes = S.lib.notes
+  params:set("v1_freq", 440)
+  params:set("v1_freeze", 1)
+  assert_equal(play(context, 1, 1, 81), 1, "the own note, held, an octave up")
+  params:set("v1_freq", 220)
+  context.clear_engine_calls()
+  S.lib.engine_sync.resend_voice(1)
+  assert_near(notes.freeze_reference(1), 69, 1e-9, "the freeze's A4 still")
+  local sent, voice_on, note_on = calls(context), nil, nil
+  for index, text in ipairs(sent) do
+    if text:find("^voiceOn%(0,") then voice_on = index end
+    if text:find("^noteOn%(0, 0,") then note_on = index; assert_equal(text, "noteOn(0, 0, 81, 880, 2, 0.5)", "rate 2") end
+  end
+  assert_true(voice_on ~= nil and note_on ~= nil and note_on > voice_on, "the noteOn after voiceOn")
+  assert_near(notes.note_values(1, 76).rate, 2 ^ (7 / 12), 1e-9, "a later key counts from the freeze's A4")
+  -- a real start still takes a fresh reference
+  toggle_voice(1); toggle_voice(1)
+  assert_near(notes.freeze_reference(1), 57, 1e-9, "a start: the freq now")
+end)
+
 test("a running voice's source switch sends no slot-0 noteOn, a recall's neither", function()
   local context = load_strata()
   local S = started(context)
