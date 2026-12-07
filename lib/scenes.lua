@@ -847,7 +847,16 @@ return function(S)
             -- queued 3000 commands in the gate and held a hit 0.3 s
             S.lib.engine_sync.deferrable(function()
               for _, target in ipairs(targets) do
-                if not (target.voice and released[target.voice]) then set_scene_value(target.id, step_value(target, mix)) end
+                if not (target.voice and released[target.voice]) then
+                  -- #1888: a voice's own rate held by a MIDI key stays the
+                  -- key's (set_scene_value); its line starts again from
+                  -- there, so a key let go hands the note on without a jump
+                  local held = S.lib.midi_in.held_own_value(target.id)
+                  if held and mix < 1 and not target.through_zero then
+                    target.start = (held - target.target * mix) / (1 - mix)
+                  end
+                  set_scene_value(target.id, step_value(target, mix))
+                end
               end
             end)
             -- the through-zero switches, once, at the first step from the midpoint
