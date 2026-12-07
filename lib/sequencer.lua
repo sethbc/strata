@@ -1561,7 +1561,13 @@ return function(S)
   -- has come), told how many bars passed (review round 1). A link clears
   -- what the hooks keep (the letters' waits and places), so after one the
   -- bars counted are those from the link's own bar (#1051's review round
-  -- 1), and a late wake lands where on-time play would have
+  -- 1), and a late wake lands where on-time play would have. The one
+  -- caller with another beat is a voice clock's delayed-delivery link (its
+  -- wait, in voice_clock), which passes the live beat: a resume Lua
+  -- delivers late still gets its target's beat from clock.sync, and a target
+  -- already passed syncs not at all, so only the live beat shows a link the
+  -- delay crossed (the target would leave the link to the voice's next
+  -- step, off its phase: #1190's tests, #1996)
   local function at_beat(beat)
     local linked_at = nil
     if chain.next_beat and beat >= chain.next_beat - SEQ.beat_tolerance then
@@ -1882,7 +1888,9 @@ return function(S)
     local function wait(target)
       if not wait_for(state, target) then return false end
       -- Only a delayed delivery links here. On-time ratchets keep their
-      -- order with the step that links on the same beat.
+      -- order with the step that links on the same beat. The live beat,
+      -- not the sync's, by design: the exception at_beat's comment records
+      -- (#1996)
       if chain.next_beat and is_due(target + SEQ.wake_tolerance) and is_due(chain.next_beat) then
         guarded(forget, function() at_beat(clock.get_beats() + play.offset) end)
       end
