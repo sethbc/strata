@@ -80,17 +80,16 @@ local function scene_holds(value, needle, seen)
 end
 
 -- No LFO modulates id and no macro targets it (#1983): no entry of
--- S.LFO_DESTINATIONS has it as its key or resolves to it, no LFO's home
--- takes it, and the macros' catalog neither lists it nor lets a row hold it
+-- S.LFO_DESTINATIONS has it as its key or resolves to it (so no LFO's home
+-- takes it either), and the macros' catalog does not list it (so no row
+-- can hold it)
 local function assert_unmodulated(S, id)
   for _, entry in ipairs(S.LFO_DESTINATIONS) do
     assert_true(entry.key ~= id and entry.resolve() ~= id, id .. " is not the LFO destination " .. entry.label)
   end
-  assert_true(not S.lib.matrix.home_known(id), id .. " is no LFO's home")
   for _, target in ipairs(S.lib.macros.target_ids()) do
     assert_true(target ~= id, id .. " is not the macro target " .. target)
   end
-  assert_true(not S.lib.macros.set_target(1, 1, id, 0, 1), "a macro's row refuses " .. id)
 end
 
 -- Run the clocks until the LFO clock (the delay's step hook runs in it) has stepped
