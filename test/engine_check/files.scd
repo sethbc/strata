@@ -508,6 +508,103 @@ var checkShortWrite = { arg stereoPath;
     command.(\clearBuffer, 6); h.awaitSync;
     File.delete(savePath);
 };
+// A memory folder that can no longer take a temporary file after the start
+// (#1827: another program filled its file system) fails one save or one
+// analysis, and every later save and analysis stages on storage and
+// succeeds, even once nothing is held, until a fresh measurement (a claim
+// after memoryScratchRetrySeconds asks the start's shell again) finds room.
+// A folder of the check's own under /dev/shm: blocked by chmod 500, so the
+// server cannot create a file in it (a tmpfs with no room or inodes left,
+// where libsndfile cannot even write a header), whose shell's chmod 700 then
+// unblocks it; short by a slot that claims more frames than its buffers hold
+// (the server's /b_write clips to the buffer's end, as a full disk cuts it).
+// Each attempt is [command, staged in the memory folder, succeeded].
+var checkFullMemoryFolder = {
+    var memory = engine.areaState[\files][\memory], slot = 5, uid = engine.processUid;
+    var root = "/dev/shm/strata-check-full-" ++ thisProcess.pid, savedRoot = engine.areaState[\files][\memoryRoot];
+    var left = engine.buffersL[slot], folder, held, staged, budget, attempt, remeasure, round, results = List.new(4), remeasured = List.new(4);
+    if (uid.isNil or: { File.type("/dev/shm") != \directory }) {
+        h.notMeasured("files: a memory folder that fills after the start stages later saves and analyses on storage (#1827): no /dev/shm here");
+    } {
+        File.mkdir(root);
+        ("chmod 700 " ++ root.shellQuote).systemCmd;
+        engine.bufferOnsetsPoll.start;
+        protect {
+            engine.areaState[\files][\memoryRoot] = root;
+            engine.startMemoryScratch;
+            waitFor.({ engine.memoryScratchFolder.notNil });
+            folder = engine.memoryScratchFolder;
+            held = memory[\held];
+            // the 3.13 container's /dev/shm is under the reserve (buffers.scd's
+            // checkMemoryScratch): a budget for these small files
+            budget = {
+                if (memory[\room] < 4194304) { memory[\room] = 4194304.0; memory[\budget] = 4194304.0 };
+                if (memory[\short] == true) { memory[\short] = false };
+            };
+            budget.value;
+            command.(\loadBuffer, slot, stereoPath, 0); h.awaitLoad(slot);
+            engine.buffersL[slot] = (write: { arg self, path ... args;
+                staged = folder.notNil and: { path.dirname.withTrailingSlash == folder };
+                left.write(path, *args)
+            }, numFrames: left.numFrames, bufnum: left.bufnum);
+            attempt = { arg kind, short = false;
+                var n, count, ok, frames = engine.bufferFrames[slot];
+                staged = nil;
+                if (short) { engine.bufferFrames[slot] = left.numFrames + 4096 };
+                if (kind == \save) {
+                    n = saveResults.value.size;
+                    command.(\saveBuffer, slot, scratchRoot +/+ "full-memory.wav", 0, 1);
+                    engine.bufferFrames[slot] = frames;
+                    waitFor.({ saveResults.value.size > n }, 5);
+                    ok = saveResults.value.copyToEnd(n) == [[slot, savesSent.(slot), false]];
+                } {
+                    command.(\analyzeBuffer, slot);
+                    engine.bufferFrames[slot] = frames;
+                    count = engine.areaState[\onsets][\analyses][slot];
+                    waitFor.({ [true, false].any({ arg failed; engine.bufferOnsetsPoll.value == engine.bufferOnsetsValue(slot, count, failed) }) }, 5);
+                    ok = engine.bufferOnsetsPoll.value == engine.bufferOnsetsValue(slot, count, false);
+                };
+                [kind, staged, ok]
+            };
+            // a claim past the retry time asks the shell again (and stages on
+            // storage itself); its answer takes the folder back
+            remeasure = {
+                var asked = memory[\measures];
+                memory[\retryAt] = 0;
+                engine.memoryScratchClaim(0);
+                waitFor.({ memory[\measured] == (asked + 1) });
+                budget.value;
+                remeasured.add((memory[\measured] == (asked + 1))
+                    and: { engine.memoryScratchClaim(0) !? { engine.memoryScratchRelease(0); true } ? false });
+            };
+            round = { arg first, second, blocked;
+                var each;
+                if (blocked) { ("chmod 500 " ++ folder.withoutTrailingSlash.shellQuote).systemCmd };
+                each = [attempt.(first, blocked.not), attempt.(second), attempt.(first)];
+                results.add(each);
+                remeasure.value;
+                each == [[first, true, false], [second, false, true], [first, false, true]]
+            };
+            check.([round.(\saveBuffer, \analyzeBuffer, true), round.(\analyzeBuffer, \saveBuffer, true),
+                round.(\saveBuffer, \analyzeBuffer, false), round.(\analyzeBuffer, \saveBuffer, false)].every(_.value)
+                and: { memory[\held] == held },
+                "files: a memory folder that fills after the start fails one save or analysis, then stages on storage until a fresh measurement finds room (#1827; blocked, then short, each [command, in the memory folder, succeeded]: %; held % more)".format(
+                    results.asArray, memory[\held] - held));
+            check.(remeasured.size == 4 and: { remeasured.every(_.value) },
+                "files: a claim after the retry time measures the memory folder again, and its answer takes it back (#1827; %)".format(remeasured.asArray));
+        } {
+            engine.buffersL[slot] = left;
+            engine.bufferOnsetsPoll.stop;
+            folder !? { ("chmod 700 " ++ folder.withoutTrailingSlash.shellQuote).systemCmd };
+            engine.areaState[\files][\memoryRoot] = savedRoot;
+            engine.startMemoryScratch;
+            command.(\clearBuffer, slot); h.awaitSync;
+            File.delete(scratchRoot +/+ "full-memory.wav");
+            folder !? { (folder +/+ "*").pathMatch.do({ arg path; File.delete(path) }); File.delete(folder.withoutTrailingSlash) };
+            File.delete(root);
+        };
+    };
+};
 // An sclang error inside a write's routine (injected through
 // interleaveFaultHook, which interleaveFiles calls with the output path, a
 // stage and the sound files it has open: \start before it opens any, \open
@@ -874,6 +971,7 @@ check.(saveReportsAfter.(reports).isEmpty and: { (0 .. engine.numBuffers - 1).co
     "a save of a slot out of range counts and reports nothing");
 check.(synthNames.(context.xg).size == before, "saving adds no nodes");
 checkShortWrite.(stereoPath);
+checkFullMemoryFolder.value;
 checkWriteFault.(\start);
 checkWriteFault.(\open);
 checkSaveOntoFolder.value;

@@ -176,15 +176,19 @@
     // Inside a routine: each hop's strength over the two temporary files of
     // `frames` frames (a Signal, one value per whole hop; the last part
     // hop is left out), or nil once keepGoing answers false or a file
-    // cannot be read. Read in chunks of onsetChunkFrames, each into a fresh
-    // array (freshReadArray), waiting through yieldToCommands after each;
-    // every step is a C primitive, none runs per sample (#131).
+    // cannot be read or holds fewer than `frames` (the server's write ran
+    // out of room: in the memory folder, the next files then stage on
+    // storage, memoryTempFilesShort, #1827). Read in chunks of
+    // onsetChunkFrames, each into a fresh array (freshReadArray), waiting
+    // through yieldToCommands after each; every step is a C primitive, none
+    // runs per sample (#131).
     onsetStrengths { arg paths, frames, keepGoing;
         var hop = this.onsetHopFrames, hops = frames div: hop, done = 0, going = true;
         var files = [SoundFile.openRead(paths[0]), SoundFile.openRead(paths[1])];
         var strengths, carry, left, right, size, energies, chunk;
-        if (files.includes(nil)) {
+        if (files.includes(nil) or: { files.any({ arg file; file.numFrames < frames }) }) {
             files.do({ arg file; if (file.notNil) { file.close } });
+            this.memoryTempFilesShort(paths, frames);
             ^nil
         };
         strengths = Signal.newClear(hops.max(1));
