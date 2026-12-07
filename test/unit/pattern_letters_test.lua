@@ -287,6 +287,10 @@ test("the block refuses a slot with a level of 16 or an unknown step key", funct
   refused(function() slot.levels[1] = 16 end, function() slot.levels[1] = 15 end, "a level of 16")
   refused(function() slot.levels[2] = 1.5 end, function() slot.levels[2] = 0 end, "a level of 1.5")
   refused(function() slot.levels[17] = 1 end, function() slot.levels[17] = nil end, "a 17th level")
+  -- #1969: sixteen levels, not fewer
+  local last_level = slot.levels[S.constants.PATTERN_LENGTH]
+  refused(function() slot.levels[S.constants.PATTERN_LENGTH] = nil end,
+    function() slot.levels[S.constants.PATTERN_LENGTH] = last_level end, "fifteen levels")
   refused(function() slot.steps[5].color = 1 end, function() slot.steps[5].color = nil end, "an unknown step key")
   refused(function() slot.steps[5].prob = 101 end, function() slot.steps[5].prob = 50 end, "a chance of 101")
   refused(function() slot.steps[17] = {prob = 1} end, function() slot.steps[17] = nil end, "a step 17")
@@ -538,6 +542,24 @@ test("turning an order on clears a waiting letter", function()
   context.clock.run_for(BAR_SECONDS)
   assert_equal(letters.current(1), "C", "the bar takes the order's first entry")
   assert_equal(table.concat(heard, " "), "15 3", "A, then C")
+  pattern_clock_stop()
+end)
+
+-- #1969: an order turned off and on again while the patterns play takes
+-- its first entry at the next bar, not the entry after the one it stopped on
+test("turning an order back on while the patterns play restarts it at its first entry", function()
+  local context, S = setup()
+  local letters = S.lib.pattern_letters
+  three_letters(S)
+  letters.set_order(1, {"A", "B", "C"})
+  pattern_clock_start()
+  assert_equal(letters.current(1), "A", "bar 1: the order's first entry")
+  context.clock.run_for(BAR_SECONDS + 0.01)
+  assert_equal(letters.current(1), "B", "bar 2: its second")
+  letters.set_order_on(1, false)
+  letters.set_order_on(1, true)
+  context.clock.run_for(BAR_SECONDS)
+  assert_equal(letters.current(1), "A", "bar 3, after the order was turned on again: its first entry, not C")
   pattern_clock_stop()
 end)
 
