@@ -473,7 +473,7 @@ return function(S)
     S.lib.scenes.autosave()
     if not ran then error(failure, 0) end
     finish(set)
-    return recalled
+    return true, recalled
   end
 
   function M.loading() return S.factory_clock ~= nil end
@@ -487,7 +487,8 @@ return function(S)
 
   -- Load the set key: true, or false and why ("loading": one runs; "no
   -- set": the index lists none of that key; "unreadable": its files).
-  -- on_end (the first run's) is told whether the load ended by a recall
+  -- on_end (the first run's) is told whether the load ended whole and
+  -- whether it ended by a recall
   local function start_load(key, on_end)
     if S.factory_clock then return false, "loading" end
     if not is_key(key) then return false, "no set" end
@@ -505,9 +506,9 @@ return function(S)
     end
     local lines = M.parse_params(text)
     S.factory_clock = clock.run(function()
-      local ran, outcome = pcall(run_load, set, files, lines)
+      local ran, outcome, recalled = pcall(run_load, set, files, lines)
       S.factory_clock = nil
-      if on_end then on_end(ran and outcome == true) end
+      if on_end then on_end(ran and outcome == true, ran and recalled == true) end
       if not ran then error(outcome, 0) end
     end)
     return true
@@ -515,11 +516,23 @@ return function(S)
 
   function M.load(key) return start_load(key) end
 
+  -- pending cleared from the marker, its loaded kept, when it names key
+  local function clear_pending(key)
+    local marker = read_marker()
+    if marker and marker.pending == key then write_marker({loaded = marker.loaded}) end
+  end
+
   -- The first run's load (or a pending one's): "loading" before it starts,
-  -- its outcome when its clock ends, "failed" when load refuses it
+  -- its outcome when its clock ends, "failed" when load refuses it. One
+  -- that ends in its clock without finishing (a copy or the backup
+  -- refused, a step that raises) clears pending, as a refused one does
+  -- (#1916): the next start never loads the set over the player's work
   local function load_first_run(key)
     first_run = "loading"
-    local started = start_load(key, function(recalled) first_run = recalled and "recalled" or "failed" end)
+    local started = start_load(key, function(whole, recalled)
+      if not whole then clear_pending(key) end
+      first_run = recalled and "recalled" or "failed"
+    end)
     if not started then first_run = "failed" end
     return started
   end
@@ -546,7 +559,9 @@ return function(S)
   -- start and a first-run set write {pending = <key>, loaded = {}} and
   -- start its load (not awaited); no marker otherwise writes {loaded = {}}.
   -- A pending load refused (its files unreadable: load's one line) clears
-  -- pending, so it is not tried, and its line not printed, at every start (#847)
+  -- pending, so it is not tried, and its line not printed, at every start
+  -- (#847); so does one that ends in its clock without finishing (#1916):
+  -- only a load cut short (cleanup mid-load) is run again
   S.register_start(S.constants.START_ORDER.factory_first_run, function()
     local index = read_index()
     if not index then return end

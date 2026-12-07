@@ -1249,6 +1249,47 @@ test("a first run whose set cannot load starts voices 1 and 2 as before", functi
   assert_equal(factory().first_run(), "failed")
 end)
 
+-- #1916: a first run whose load fails inside its clock (a refused copy, a
+-- step that raises) clears pending, so the next start never loads the set
+-- over what the player did in between
+for _, case in ipairs({ { why = "a refused copy", copy = true }, { why = "a step that raises" } }) do
+  test("a first run that fails in its clock clears pending: " .. case.why, function()
+    local restore = case.copy and h.watch_writes("pad.wav.part", { at = "write", after = 0 }) or function() end
+    local context, _, dir = session({ first_run = true, unstarted = true })
+    local param, real = params:lookup_param("v1_amp"), nil
+    if not case.copy then
+      real = param.action
+      param.action = function() error("a probe's failing action") end
+    end
+    run_load(context)
+    restore()
+    if real then param.action = real end
+    context.clock.take_errors()
+    local S = local_value("S")
+    assert_equal(factory().first_run(), "failed", case.why .. ": the first run failed")
+    assert_equal(marker(context).pending, nil, case.why .. ": pending cleared")
+    assert_equal(marked(context), nil, case.why .. ": nothing marked loaded")
+    context.clock.run_for(1)
+    assert_equal(running_voices(), "1 2", case.why .. ": voices 1 and 2 start")
+    -- the player's session (a scene saved), then a restart
+    run_voices({ 5 })
+    capture_scene(5)
+    S.scenes[5].name = "mine"
+    S.lib.scenes.autosave()
+    cleanup()
+    context = load_strata({ script_dir = dir, data_subdir = folder_of(context) })
+    S = local_value("S")
+    assert_true(not factory().loading(), case.why .. ": the next start runs no load")
+    assert_equal(factory().first_run(), "none", case.why .. ": and reports none")
+    params:set("v1_grain_size", 0.2)  -- the player's sound at this start
+    finish_startup(context)
+    context.clock.run_for(2)
+    assert_near(params:get("v1_grain_size"), 0.2, 1e-9, case.why .. ": the player's grain size stays")
+    assert_equal(S.scenes[5].name, "mine", case.why .. ": the player's scene stays")
+    assert_true(not util.file_exists(live_scenes(context) .. ".bak"), case.why .. ": no backup made")
+  end)
+end
+
 -- a pin: the voices start as before 4.0
 test("a start with no first run reports none and starts voices 1 and 2", function()
   local context = session({ unstarted = true })
