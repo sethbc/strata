@@ -392,6 +392,36 @@ test("a claimed port has one owner", function()
   assert_equal(ports.owner(17), nil, "and has no owner")
 end)
 
+-- #1988: a bad name or function is a caller's error and raises, naming the
+-- rule (never a table index error, nor a listener stored under no name)
+test("listen, on_change, on_claim, on_settled and claim raise for a bad name, the first four for a bad function", function()
+  load_strata()
+  local ports = local_value("S").lib.io_ports
+  local function fn() end
+  local function raises(label, expected, call, ...)
+    local ran, problem = pcall(call, ...)
+    assert_true(not ran, label .. " raises")
+    assert_true(tostring(problem):find(expected, 1, true) ~= nil, label .. " names the rule: " .. tostring(problem))
+  end
+  for _, bad in ipairs({ {"nil", nil}, {"empty", ""}, {"number", 5}, {"table", {}} }) do
+    local label, name = bad[1], bad[2]
+    raises("listen, a " .. label .. " name", "io_ports.listen: a name is a non-empty string", ports.listen, 2, name, fn)
+    raises("on_change, a " .. label .. " name", "io_ports.on_change: a name is a non-empty string", ports.on_change, name, fn)
+    raises("on_claim, a " .. label .. " name", "io_ports.on_claim: a name is a non-empty string", ports.on_claim, name, fn)
+    raises("on_settled, a " .. label .. " name", "io_ports.on_settled: a name is a non-empty string", ports.on_settled, name, fn)
+    raises("claim, a " .. label .. " name", "io_ports.claim: a name is a non-empty string", ports.claim, 2, name)
+  end
+  for _, bad in ipairs({ {"nil", nil}, {"string", "fn"}, {"table", {}} }) do
+    local label, value = bad[1], bad[2]
+    raises("listen, a " .. label .. " fn", "io_ports.listen: fn is a function", ports.listen, 2, "probe", value)
+    raises("on_change, a " .. label .. " fn", "io_ports.on_change: fn is a function", ports.on_change, "probe", value)
+    raises("on_claim, a " .. label .. " fn", "io_ports.on_claim: fn is a function", ports.on_claim, "probe", value)
+    raises("on_settled, a " .. label .. " fn", "io_ports.on_settled: fn is a function", ports.on_settled, "probe", value)
+  end
+  assert_equal(midi.vports[2].event, nil, "no refused listen set port 2's event")
+  assert_equal(ports.owner(2), nil, "no refused claim took port 2")
+end)
+
 test("on_settled hears a port once its arrival or release has reached every hook, a claim made by one included", function()
   local context = load_strata()
   local ports = local_value("S").lib.io_ports
@@ -602,6 +632,39 @@ test("the start step run again after a wrapped cleanup never chains the module t
   assert_true(unplugged, "an unplug returns")
   assert_equal(table.concat(calls, ", "),
     "wrapper add, change 4 x, found add x, wrapper remove, change 4 nil, found remove x", "each handler once")
+end)
+
+
+-- #1988: the start step run again with no cleanup between, over a wrapper
+-- installed after init: the module cannot tell the wrapper from a found
+-- handler, so it keeps it, and the wrapper leads back into the module's own
+-- handler. Only `once` stops that loop: each handler runs once (the handler
+-- found first is no longer reached; only a test reaches this path, since a
+-- script load builds a fresh module)
+test("the start step run again over a wrapper with no cleanup between runs each handler once", function()
+  local calls = {}
+  local found_add = function(device) calls[#calls + 1] = "found add " .. device.name end
+  local found_remove = function(device) calls[#calls + 1] = "found remove " .. device.name end
+  local context = load_strata({ before_init = function()
+    midi.add, midi.remove = found_add, found_remove
+  end })
+  local S = local_value("S")
+  S.lib.io_ports.on_change("test", function(port, name) calls[#calls + 1] = "change " .. port .. " " .. tostring(name) end)
+  local ours_add, ours_remove = midi.add, midi.remove
+  midi.add = function(device) calls[#calls + 1] = "wrapper add"; ours_add(device) end
+  midi.remove = function(device) calls[#calls + 1] = "wrapper remove"; ours_remove(device) end
+  local start_step
+  for _, record in ipairs(S.registry.start) do
+    if record.order == S.constants.START_ORDER.io_ports then start_step = record.fn end
+  end
+  assert_true(start_step ~= nil, "the ports' start step is registered")
+  start_step()
+  local plugged, plug_problem = pcall(context.midi.plug, 4, "x")
+  assert_true(plugged, "a plug returns: " .. tostring(plug_problem):sub(1, 200))
+  local unplugged, unplug_problem = pcall(context.midi.unplug, 4)
+  assert_true(unplugged, "an unplug returns: " .. tostring(unplug_problem):sub(1, 200))
+  assert_equal(table.concat(calls, ", "), "change 4 x, wrapper add, change 4 nil, wrapper remove",
+    "each handler once: the call back into the module's own handler returns at once")
 end)
 
 ---------------------------------------------------------------------------
