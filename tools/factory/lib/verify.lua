@@ -243,18 +243,42 @@ local function exact_text(value)
 end
 verify.exact_text = exact_text
 
+-- The lines a load said it did not apply (#1905), from the lines it
+-- printed after from (the loader's own words, each already a problem):
+-- {ids = {[id] = true}, files = {[bare name] = true}}, a line skipped or
+-- refused by its id, a file missing from the set by its name (its slot
+-- line is skipped)
+local function load_skipped(lines, from, key)
+  local prefix = "factory: " .. key .. ": "
+  local skipped = {ids = {}, files = {}}
+  for position = from + 1, #lines do
+    local line = lines[position]
+    if line:sub(1, #prefix) == prefix then
+      local rest = line:sub(#prefix + 1)
+      local id = rest:match("^the line for (.-) is skipped %(") or rest:match("^the line for (.-) is refused %(")
+      if id then skipped.ids[id] = true end
+      local name = rest:match("^(.-) is missing from the set; its slot line is skipped$")
+      if name then skipped.files[name] = true end
+    end
+  end
+  return skipped
+end
+
 -- The read-back (#1354), at a load's end and before anything that runs
 -- in the writes' wait: the first set.params line (in the file's order, the
 -- first of an id) of a param the loader sets whose param does not hold the
 -- line's value, as a problem; or nil. A file line holds the bare name its
 -- installed path ends in; on the standard tier the lines the rules exempt
--- from its ranges are not read back (it clamps them)
-local function readback_problem(S, text, tier, slot)
+-- from its ranges are not read back (it clamps them), nor are the lines
+-- the load did not apply (skipped, load_skipped's: #1905, nothing to
+-- compare)
+local function readback_problem(S, text, tier, slot, skipped)
   local seen = {}
   for line in text:gmatch("[^\n]+") do
     local id, raw = S.lib.params_setup.pset_line(line)
     local param = id and not seen[id] and params.lookup[id] and params:lookup_param(id)
     if id then seen[id] = true end
+    if param and (skipped.ids[id] or (param.t == params.tFILE and skipped.files[raw])) then param = nil end
     if param and S.lib.factory.sound_param(param) and not (tier == "standard" and exempt(id)) then
       local now, same = params:get(id), false
       if param.t == params.tFILE then
@@ -296,7 +320,8 @@ local function load_on(tier, dir, key, problems)
       problem("the load did not start (" .. tostring(refused) .. ")")
     else
       s:settle(function()
-        readback = readback_problem(S, read_bytes(dir .. key .. "/" .. files(S).params) or "", tier, slot)
+        readback = readback_problem(S, read_bytes(dir .. key .. "/" .. files(S).params) or "", tier, slot,
+          load_skipped(s:printed(), from, key))
       end)
       if S.lib.factory.loading() then problem("the load never ended") end
     end
@@ -468,8 +493,12 @@ local function check_params(S, set_dir, problem)
     local low, high
     if param then low, high = range_of(param) end
     if low and not exempt(id) then
-      local value = tonumber(lines[id])
-      if value == nil or value < low or value > high then
+      local raw = lines[id]
+      local value = tonumber(raw) or (raw == "inf" and math.huge) or (raw == "-inf" and -math.huge) or nil
+      if value == nil then
+        -- the loader skips it (#1905): no number, not a number out of range
+        problem("the line " .. id .. " = " .. tostring(raw) .. " holds no number")
+      elseif value < low or value > high then
         problem("the line " .. id .. " = " .. tostring(lines[id]) .. " is outside the standard tier's range ("
           .. low .. " to " .. high .. ")")
       elseif param.t == params.tNUMBER and value % 1 ~= 0 then

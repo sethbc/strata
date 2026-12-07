@@ -1638,6 +1638,25 @@ test("rules: a set.params line of a whole-number param holding a fraction, which
   assert_true(not names(problems, "scene_sequence_length"), "a whole number passes:\n" .. listed(problems))
 end)
 
+test("verify reads back only the lines the load applied, and names a line with no number as such (#1905)", function()
+  local verify = tool("verify")
+  -- the set's audio file gone: the load skips its slot line, which the read-back must not blame
+  local missing = built_copy("missing-audio")
+  assert_true(os.remove(missing .. "probe/audio/tone.wav"), "the set's audio removed")
+  local ok, problems = verify.set(missing, "probe")
+  assert_true(not ok and names(problems, "tone.wav is missing from the set"), "the missing file named:\n" .. listed(problems))
+  assert_true(not names(problems, "reads back as"), "no read-back line:\n" .. listed(problems))
+  -- a line holding no number: skipped by the load, named so by the rules
+  local wordy = built_copy("no-number")
+  set_line(wordy, "probe", "v1_amp", "loud")
+  ok, problems = verify.set(wordy, "probe")
+  assert_true(not ok and names(problems, "the line for v1_amp is skipped (holds no number)"), "the skip named:\n" .. listed(problems))
+  assert_true(not names(problems, "reads back as"), "no read-back line:\n" .. listed(problems))
+  ok, problems = verify.rules(wordy, "probe", verify.index(wordy))
+  assert_true(not ok and names(problems, "the line v1_amp = loud holds no number"), "the rules name it:\n" .. listed(problems))
+  assert_true(not names(problems, "v1_amp = loud is outside"), "not as out of range:\n" .. listed(problems))
+end)
+
 test("rules report the errors their session claims, the tour's load and settles among them (#1362)", function()
   local out, key = toured_set({runs = {true, false, true, false}, amps = {0.5, 0.5, 0.5, 0.5}})
   tour_on(out, key)
