@@ -644,6 +644,8 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
     // engine's, the census's, the engine's in the census], checked once a
     // tier
     var spectralCensus = List.new;
+    // the floors probeHeadroom made this tier: each must add its census line
+    var floorsMade = 0;
     // spaced, burst and the recording cases: a live voice and grain synth,
     // the input grain synth releasing and the buffer one cutting
     var spacedWorkload = [[1, 1], [0, 1], [0, 1]];
@@ -654,6 +656,7 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
         var probes, flood, infos = IdentitySet.new, watcher, present, values, freeKB, fits, smallProbes;
         var roles = if (allBuffer) { bufferRoles.value }, workloadOK = true;
         var claimed = workload !? { mixedRoles.value }, writers = spectralWriters.value;
+        floorsMade = floorsMade + 1;
         count = count ? probeCount;
         scenario = scenario ? "worst case";
         cutBound = cutBound ? target.numVoices;
@@ -1051,9 +1054,10 @@ var checkMemoryWorstCase = { arg target, probeCount, floorLabel, engage;
     // every floor's spectral writers at its flood, on the server (#1839):
     // on high each scenario that ends on a synth or voice source engages one
     // a voice; the standard tier has none
-    check.((spectralCensus.size == 13) and: { spectralCensus.every({ arg each; each[2 ..].every(_ == each[2]) }) },
-        "memory: the % tier's floors hold the spectral writers they engage, by node ID in the census at the flood (% floors; [expected, the engine's, on the server, the engine's on the server] by floor: %)".format(
-            target.tier, spectralCensus.size, spectralCensus.collect({ arg each; each[2 ..] })));
+    check.((floorsMade > 0) and: { spectralCensus.size == floorsMade }
+        and: { spectralCensus.every({ arg each; each[2 ..].every(_ == each[2]) }) },
+        "memory: the % tier's floors hold the spectral writers they engage, by node ID in the census at the flood (% of % floors made; [expected, the engine's, on the server, the engine's on the server] by floor: %)".format(
+            target.tier, spectralCensus.size, floorsMade, spectralCensus.collect({ arg each; each[2 ..] })));
     figures
 };
 
