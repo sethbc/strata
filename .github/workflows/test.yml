@@ -38,28 +38,32 @@ jobs:
   # own runner, and each runs its unit files in parallel on the runner's
   # cores (test/run.lua: as many processes as nproc, at most 8). Run in one
   # process each suite took 9 to 11 minutes (run 44224340612: 8 min 58 s on
-  # Lua 5.3, 10 min 47 s on LuaJIT), twice an engine shard's 3.5 to 5.5.
+  # Lua 5.3, 10 min 47 s on LuaJIT), then twice an engine shard's 3.5 to 5.5.
   # On a 32-core machine at 3.8's package x5 the suite took 7.5 to 8 minutes
   # in one process and 2.3 to 2.4 in 4, and no count of processes takes it
   # under its slowest file (then ui_layout_test.lua, about 2 minutes there;
-  # since #1001 split it, structure_test.lua, about 90 s alone). CI
+  # after #1001 split it, structure_test.lua, about 90 s alone; now
+  # device_rig_test.lua, which runs test/device/tests.py's whole Python
+  # suite, up to about 10 minutes on these runners). CI
   # ran the one-process suite in 1.25 (Lua 5.3) to 1.6 (LuaJIT) times that
   # machine's time (docs/checks.md, The Lua jobs and their times)
   lua-suite:
     name: lua (${{ matrix.lua }}, ${{ matrix.shard }})
-    # A shard of the suite on 4 cores (124 to 275 s in eight runs on
-    # #1001's split), plus the setup: under half a minute on a fast mirror;
-    # on a slow one, with the list's apt-get update to its 45 s, its kill
-    # and its retry to 60 s (#999), about 153 s on a cache hit and 218 s on
-    # a miss. 11 (12 from #993 until #1022) covers the slowest suite
-    # measured since the split (275 s, run 45473005793, luajit 2/2, the
-    # eight runs all on 2026-11-24) after that setup, on a hit (about
-    # 428 s) and on a miss (about 493 s), and a miss leaves room for 1.61
-    # times that suite: the smallest whole minutes from 10 at which a miss
-    # holds the pre-split outlier's ratio, 1.42 (about 609 s; docs/checks.md,
-    # Installs). Before #1001 split ui_layout_test.lua, shard 1's time was
-    # that file's alone, up to 471 s. The default is 360
-    timeout-minutes: 11
+    # A shard of the suite on 4 cores (242 to 611 s in 36 jobs of nine runs
+    # on 2026-12-05, 47454702497 to 47555565708: shard 1, whose
+    # device_rig_test.lua runs the rig's whole Python suite and ends last,
+    # 325 to 611 s; shard 2 242 to 452 s), plus the setup: under half a
+    # minute on a fast mirror; on a slow one, with the list's apt-get update
+    # to its 45 s, its kill and its retry to 60 s (#999), about 153 s on a
+    # cache hit and 218 s on a miss. 19 (11 from #1022 until #1856, 12 from
+    # #993) covers the slowest suite measured (611 s, run 47550838541,
+    # luajit 1/2) after that setup, on a hit (about 764 s) and on a miss
+    # (about 829 s), and a miss leaves room for 1.5 times that suite: the
+    # smallest whole minutes from 10 at which a miss holds the pre-split
+    # outlier's ratio, 1.42 (about 1086 s; docs/checks.md, Installs). The
+    # suite was 275 s at most before the rig's file (#1749), and 471 s
+    # before #1001 split ui_layout_test.lua. The default is 360
+    timeout-minutes: 19
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -84,7 +88,7 @@ jobs:
           persist-credentials: false
         # 7 s at most in 32 jobs (#993). Every step before the suite has a
         # limit of its own, and those limits (9 minutes) and a minute for the
-        # runner's own steps fit inside the job's 11, so a hung step of the
+        # runner's own steps fit inside the job's 19, so a hung step of the
         # setup fails by its own name (docs/checks.md, Installs)
         timeout-minutes: 1
 
