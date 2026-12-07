@@ -124,6 +124,27 @@ test("the loop takes the voice's direction", function()
   end
 end)
 
+-- #1981: a ping-pong loop of one step stays on it, never turning onto the
+-- step below; made by two keys on one step and by a length cut to its lo
+test("a ping-pong loop of one step stays on its step", function()
+  local context, S = setup()
+  params:set("v1_seq_direction", option_index("v1_seq_direction", "ping-pong"))
+  S.lib.loop_roll.set_loop(1, 5, 5, (key()))
+  pattern_clock_start()
+  assert_equal(tostring(S.lib.sequencer.sounding_step(1)) .. " " .. played(context, S, 4), "5 5 5 5 5",
+    "set_loop(5, 5): only step 5")
+  pattern_clock_stop()
+  context, S = setup()
+  params:set("v1_seq_direction", option_index("v1_seq_direction", "ping-pong"))
+  S.lib.loop_roll.set_loop(1, 5, 8, (key()))
+  pattern_clock_start()
+  assert_equal(played(context, S, 1), "6", "the loop 5 to 8 heads up")
+  params:set("v1_seq_length", 5)
+  assert_equal(select(2, S.lib.loop_roll.loop(1)), 5, "cut to the one step 5")
+  assert_equal(played(context, S, 4), "5 5 5 5", "cut to its lo: only step 5")
+  pattern_clock_stop()
+end)
+
 test("a random voice's loop draws inside it", function()
   local context, S = setup()
   params:set("v1_seq_direction", option_index("v1_seq_direction", "random"))
