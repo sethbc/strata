@@ -334,8 +334,11 @@
         // first sample, and the lag passes its input (the difference, 0),
         // so it holds no stale state. From the first dry edit while the
         // voice sounds (dryFading 1) the difference from the baseline
-        // follows the 50 ms lag, starting from 0 (#1729, #1835).
-        var initial = \initialDry.ar(1), fading = \dryFading.ar(0);
+        // follows the 50 ms lag, starting from 0 (#1729, #1835). The
+        // default, 1, keeps a dry level set alone following it as before
+        // (a replacement stage starts with its baseline at its dry, so
+        // the difference is 0 either way).
+        var initial = \initialDry.ar(1), fading = \dryFading.ar(1);
         var difference = (dry.clip(0, 1) - A2K.kr(initial)).lag(this.fxMixLag * A2K.kr(fading));
         var dryGain = initial + (difference * fading);
         Out.ar(out, sig * dryGain);
