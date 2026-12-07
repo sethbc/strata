@@ -318,6 +318,7 @@ def switch_workload(rig, fast, repair_read=False):
 
 def factory_workload(rig, key):
     import section17
+    norns.require_window(rig, "a set load (%s)" % key)
     expected = section17.first_scene_name(rig, key)
     text = ('local f=rig.state().lib.factory; local ok=f.load("%s"); print("rig-load-accepted "..tostring(ok)); '
             'clock.run(function() for i=1,360 do if not f.loading() then break end; clock.sleep(.5) end; '
@@ -426,6 +427,8 @@ def gated(rig, events=",".join(judge.GATE_EVENTS)):
     7.3's 70 fast source switches and all seven voices at once; each
     counted, its repairs and the engine's voices against Lua's."""
     labels = [label for label in events.split(",") if label]
+    if any(label.startswith("set load (") for label in labels):
+        norns.require_window(rig, "gated")
     rig.listen(SECTION)
     try:
         out = with_counting(rig, lambda found: {"settings": found, "events": events_run(rig, labels)})
@@ -439,6 +442,7 @@ def raw_loss(rig, windows=None, refills=None):
     """The cuts load and the 70 switches counted with checks off. By
     default, sweep refills at a fixed burst. A burst list alone still
     sweeps that list at the device's existing refill."""
+    norns.require_window(rig, "raw_loss")
     if windows is None:
         windows, refills = str(judge.GATE_WINDOW), REFILLS if refills is None else refills
     out = {"windows": []}
@@ -458,6 +462,7 @@ def unpaced(rig):
     """The repairs: the window opened (UNPACED_WINDOW) with the checks on;
     the cuts load, the 70 switches and all seven at once, each read
     around REPAIR_S after the queue drained and again after SETTLE_S."""
+    norns.require_window(rig, "unpaced")
     def body(found):
         settings = gate_settings(rig, window=UNPACED_WINDOW, checks=True)
         return {"settings": settings, "found": found,

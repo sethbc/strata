@@ -437,6 +437,7 @@ def cm3(rig):
     synths; then grain size at maximum on all seven and fast source
     switches; then voice 1 on a buffer with reverse, pitch jitter and its
     filter on, the other six still at maximum."""
+    norns.require_window(rig, "cm3")
     if not limit_cpus(rig):
         raise norns.RigError("the 600 MHz limit did not hold")
     control = idle_control(rig)
@@ -521,6 +522,7 @@ def halo(rig):
     window: a set load replaces the scenes), its first scene `halo`
     recalled, norns' CPU readout read every second for a minute, then a
     listen, the probe and the consoles."""
+    norns.require_window(rig, "halo")
     import section17
     if not limit_cpus(rig):
         raise norns.RigError("the 600 MHz limit did not hold")
@@ -575,6 +577,7 @@ def save_take(rig):
     take recorded into buffer 8 from the master before its effects (K3 on
     BUFFER), then saved with ALT+K3 while E2 turns every 100 ms; matron's
     longest clock wait and the hint row's flashes watched in matron."""
+    norns.require_window(rig, "save_take")
     if not limit_cpus(rig):
         raise norns.RigError("the 600 MHz limit did not hold")
     status = rig.status()
@@ -680,6 +683,7 @@ def load_xruns(rig, limit="0", trials="3"):
     after it is loaded), on the running tier, with the cores limited to
     600 MHz when `limit` is 600. Figures only; each load with xruns is a
     recurrence of #1388."""
+    norns.require_window(rig, "load_xruns")
     limited = limit_cpus(rig) if str(limit) == "600" else False
     signals = section3.make_signals(rig)
     status = rig.status()

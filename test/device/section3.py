@@ -67,6 +67,7 @@ def take_save(rig):
     """3.1: a take recorded on BUFFER (K3) from the master before its
     effects, then saved with ALT+K3: the header's flashes watched a frame
     at a time, the screen captured as the save's flash shows."""
+    norns.require_window(rig, "take_save")
     out = {}
     before = saved_paths_before(rig)
     rig.listen(SECTION)
@@ -109,6 +110,7 @@ def pitch_44k(rig):
     """3.2: a 440 Hz tone at 44.1 kHz and the same at 48 kHz, each loaded
     into buffer 7 and played by voice 1 alone (rate 1, pitch 0, its grains
     plain), recorded from Strata's output: the dominant frequency of each."""
+    norns.require_window(rig, "pitch_44k")
     signals = make_signals(rig)
     out = {}
     rig.listen(SECTION)
@@ -157,6 +159,7 @@ def long_save(rig):
     flashes and their times, and matron's answers meanwhile, measured in
     matron (the longest wait of a 10 ms clock, and E2 on BUFFER turned
     every 100 ms while the save is pending, each turn's cursor moving)."""
+    norns.require_window(rig, "long_save")
     signals = make_signals(rig)
     out = {"slot_seconds": rig.device.lua_value("rig.state().performance.buffer_seconds")}
     before = saved_paths_before(rig)
@@ -242,6 +245,7 @@ def save_latency(rig, pairs="5", counts="1,2,3,4"):
     (the candidate), the order alternating; after each pair the WAVs taken
     off the device (device.sh take-saves) and each slot's PCM hashed (a
     pair's must agree)."""
+    norns.require_window(rig, "save_latency")
     folder = rig.folder("1276")
     out = {"slot_seconds": rig.device.lua_value("rig.state().performance.buffer_seconds"),
            "tier": rig.device.lua_value("rig.state().performance.tier"), "trials": [], "pcm": []}

@@ -36,6 +36,28 @@ class RigError(Exception):
     pass
 
 
+# the kept folder `device.sh set-aside` names (dust/data/strata-kept-<date>)
+KEPT_FOLDER = re.compile(r"strata-kept-\d{4}-\d{2}-\d{2}")
+
+
+def require_window(rig, what):
+    """The kept folder of the rig's open set-aside window (#1792), or a
+    refusal: `what` loads a factory set or replaces a buffer slot, which
+    makes Strata rewrite the live data folder, so it runs only while
+    expected.json names the folder `device.sh set-aside` kept and that
+    folder and the first-run data folder are both on the device."""
+    window = (rig.read_json("expected.json", {}) or {}).get("set_aside")
+    if not isinstance(window, str) or not KEPT_FOLDER.fullmatch(window):
+        raise RigError("%s loads a factory set or replaces a buffer slot: it runs only inside the rig's set-aside "
+                       "window (open one with `step first_run`; `step restore` closes it)" % what)
+    try:
+        rig.device.ssh("test -d dust/data/%s && test -d dust/data/strata" % window)
+    except RigError as error:
+        raise RigError("%s needs the rig's set-aside window, but dust/data/%s or the first-run dust/data/strata "
+                       "is not on the device: %s" % (what, window, error)) from error
+    return window
+
+
 def file_transaction(rig, action, **arguments):
     with open(os.path.join(HERE, "kept_file.py"), encoding="utf-8") as handle:
         program = handle.read()

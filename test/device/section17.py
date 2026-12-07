@@ -368,6 +368,11 @@ def switches(rig):
     rig.device.lua(section7.SWITCHES, wait=20, until="rig: switches done")
 
 
+# the events that write the player's data (buffer 8 saved, loaded or
+# recorded into; and set:<key>): run only inside the set-aside window (#1792)
+WINDOW_EVENTS = ("save", "load", "take")
+
+
 def drops_by_event(rig, events="reload,reload,reload,save,save"):
     """17.8 attributed (#1387): each event in `events` (reload: Strata
     loaded again; save: buffer 8 saved; first_run: Strata loaded on a
@@ -376,6 +381,8 @@ def drops_by_event(rig, events="reload,reload,reload,save,save"):
     17/drops-by-event.json; switches: 7.3's fast source switches. Run as
     `rig.sh counts <events>` (#1391's fix checks with it)."""
     labels = event_labels(events)
+    if any(label in WINDOW_EVENTS or label.startswith("set:") for label in labels):
+        rig_module.norns.require_window(rig, "drops_by_event")
     out = rig.read_json(os.path.join(SECTION, "drops-by-event.json"), [])
     if not labels or labels[0] != "restart":
         return collect_events(rig, labels, out)
@@ -719,6 +726,7 @@ def tour_stop(rig, touring=None):
     scene; cuts loaded from SETUP's factory sets list ends on its first
     scene; a reload of Strata loads no set by itself. With `touring` (a
     set's key), that set is loaded first and its tour waited for."""
+    rig_module.norns.require_window(rig, "tour_stop")
     out = {"drops": [("start", drops(rig))]}
     rig.listen(SECTION)
     if touring:
@@ -804,6 +812,7 @@ def preset_reload(rig, counts="0,8,16"):
     """#1272's measurement inside the set-aside window: for each bank, a
     fresh matron (a restart), Strata loaded, test/hardware/preset_reload.lua
     run with the kept folder's name."""
+    rig_module.norns.require_window(rig, "preset_reload")
     with open(os.path.join(rig.folder(SECTION), "kept.txt")) as handle:
         kept = handle.read().strip()
     lines = {}
@@ -937,6 +946,7 @@ def first_scene_name(rig, key):
 
 
 def load_set(rig, key, limit=180):
+    rig_module.norns.require_window(rig, "a set load (%s)" % key)
     began = time.time()
     rig.report('rig.state().lib.factory.load("%s"); rig.status()' % key, "status")
     for _ in range(limit * 2):
@@ -1116,6 +1126,7 @@ def each_set(rig, keys=",".join(SETS), tier="pi4"):
     Strata's output measured 3 s on (silent? the level, the peak, flat tops
     at a ceiling); then the patterns playing (K2 on SEQ) and each scene
     again; `cuts` loaded a second time, its installed samples compared."""
+    rig_module.norns.require_window(rig, "each_set")
     out = {}
     if tier == "cm3-proxy":
         startup.set_cpu_limit(rig.device, startup.CM3_PROXY_KHZ)  # put back by the run's end (rig.end_run)

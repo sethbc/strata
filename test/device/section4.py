@@ -574,6 +574,7 @@ def spectral_sweeps(rig, out):
 
 def freeze_hold(rig):
     """4.1 (see judge.freeze_hold)."""
+    norns.require_window(rig, "freeze_hold")
     capture = dict(rig.this_run(), capture=uuid.uuid4().hex)
     out = {"f1": F1, "f2": F2, "capture": capture["capture"], "recordings": {}}
     with measurement(rig, out, "4.1", "freeze-hold", judge.freeze_hold, capture=capture, prepare=signals) as files:
@@ -651,6 +652,7 @@ ESCAPE_OVER, ESCAPE_TAKES = 0.04, 6  # the escape proof's region this much too l
 
 def loop_region(rig):
     """4.2 (see judge.loop_region)."""
+    norns.require_window(rig, "loop_region")
     capture = dict(rig.this_run(), capture=uuid.uuid4().hex)
     out = {"spill": {}, "capture": capture["capture"], "recordings": {}}
     with measurement(rig, out, "4.2", "loop-region", judge.loop_region, capture=capture, prepare=signals) as files:
@@ -753,6 +755,7 @@ def file_rising(rig, path, name, out):
 
 def variation(rig):
     """4.3 (see judge.variation)."""
+    norns.require_window(rig, "variation")
     capture = dict(rig.this_run(), capture=uuid.uuid4().hex)
     out = {"capture": capture["capture"], "recordings": {}, "rising": {}, "spread": {}, "in_scale": {},
            "references": {}, "quantize": {}, "grain_hz": {}}
@@ -991,6 +994,7 @@ def measure_fdn_take(rig, fdn, name, ring=0):
 
 def filter_sends(rig):
     """Save this run's evidence after cleanup, including on interruption."""
+    norns.require_window(rig, "filter_sends")
     out = {"filters": {}, "sends": {}, "fdn": {}}
     errors = []
     kept = None

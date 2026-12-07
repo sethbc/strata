@@ -57,6 +57,7 @@ from test_legacy_recurrences import LegacyRecurrences  # noqa: E402
 from test_live_interrupt import LiveInterrupt  # noqa: E402
 from test_loop_partial import LoopPartial  # noqa: E402
 from test_reverb_snapshot import ReverbSnapshot  # noqa: E402
+from test_rig_safety import DataWriters, SetAsideWindow, inside_window  # noqa: E402
 from test_link_entry import LinkEntry  # noqa: E402
 from test_midi_alsa import Transport  # noqa: E402
 from test_sliced_clock_owner import SlicedClockOwner  # noqa: E402
@@ -5051,6 +5052,9 @@ local folder="/private"
 
 
 class Landing10(unittest.TestCase):
+    def setUp(self):
+        inside_window(self)  # these steps' stand-ins run inside the set-aside window (#1792)
+
     def test_live_post_reload_soak_binds_even_a_legacy_reload_file(self):
         import landing10
         import section3
@@ -5946,6 +5950,9 @@ h.remove_tree(h.data_root)
 
 
 class LateStarts(unittest.TestCase):
+    def setUp(self):
+        inside_window(self)  # these steps' stand-ins run inside the set-aside window (#1792)
+
     def test_1752_readable_console_fault_survives_the_other_listeners_stop_error(self):
         from unittest.mock import Mock, patch
         import rejudge
@@ -7294,6 +7301,9 @@ class Section8(unittest.TestCase):
 
 class Section4(unittest.TestCase):
     """Section 4's verdicts (section4.py), from measures a run saves."""
+
+    def setUp(self):
+        inside_window(self)  # these steps' stand-ins run inside the set-aside window (#1792)
 
     def freeze(self, **change):
         out = {"console_coverage": observed_consoles(), "f1": 220.0, "f2": 330.0,
@@ -12674,6 +12684,9 @@ class Counting(unittest.TestCase):
 
 
 class Gate1391(unittest.TestCase):
+    def setUp(self):
+        inside_window(self)  # these steps' stand-ins run inside the set-aside window (#1792)
+
     def test_replay_logs_only_diagnostics_missing_from_the_selected_commit(self):
         from pathlib import Path
         import rejudge
@@ -14164,6 +14177,9 @@ class Trace1391(unittest.TestCase):
 
 class DeviceFiles(unittest.TestCase):
     """The data files a step sets aside and puts back, the saves it removes, in one place each."""
+
+    def setUp(self):
+        inside_window(self)  # these steps' stand-ins run inside the set-aside window (#1792)
 
     def shell_device(self, home):
         """A device whose ssh runs each command in `home` with the real shell."""

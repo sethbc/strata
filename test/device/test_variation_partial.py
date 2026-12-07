@@ -14,11 +14,13 @@ import norns
 import rejudge
 import rig as rigmod
 import section4
+from test_rig_safety import inside_window
 import wavmeasure
 
 
 class VariationPartial(unittest.TestCase):
     def setUp(self):
+        inside_window(self)
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))

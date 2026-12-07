@@ -693,6 +693,8 @@ def socket_trace(rig, events="cuts,switches,at_once", windows="100", checks="off
     checks off or on. With no refill list, keep the running refill.
     The trace files and socket-trace.json live in 1391/."""
     import section1391
+    if "cuts" in events.split(","):
+        norns.require_window(rig, "socket_trace")
     out = {"traces": []}
 
     def body(found):

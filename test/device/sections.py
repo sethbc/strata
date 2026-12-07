@@ -188,8 +188,11 @@ def soak(rig, minutes, loads=3, section="6", set_key="tide", sample_every=10.0, 
     resident size, the temperature, the dropped datagrams), 10 s of
     Strata's output every `listen_every` s (silent? clicks, dropouts), both
     consoles throughout. Passes: the same sclang and scsynth throughout,
-    never silent, no fault line in either console."""
+    never silent, no fault line in either console. Its set load and slot
+    writes run only inside the set-aside window (#1792)."""
     import section3
+    if set_key or loads:
+        norns.require_window(rig, "soak")
     signals = section3.make_signals(rig)
     before_saves = section3.saved_paths_before(rig)
     rig.listen(section)
@@ -518,6 +521,20 @@ STEPS.update({"reverb_hold": section16.reverb_hold, "reverb_moves": section16.re
 COUNTED = frozenset(("first_run", "tour_stop", "each_set", "cm3", "halo", "preset_reload", "late_load_start",
                      "late_take", "freeze_hold", "loop_region", "variation", "filter_sends", "reverb_hold",
                      "reverb_moves", "reverb_transitions", "reverb_cost", "reverb_standard"))
+
+
+# The steps that load a factory set or load, record into, save or clear a
+# buffer slot that can be the player's (#1792): each refuses outside the
+# rig's set-aside window (norns.require_window) before it reaches the device,
+# as the soak does. drops_by_event, socket_trace and gated refuse only when
+# their events write (WINDOW_EVENTS, a cuts trace, a set load). first_run,
+# backups_and_restore and record_load open their own window; file_start,
+# record_timing and the sliced Link fixture use an empty slot only and keep
+# its files; transients_time and proof5 check the window themselves
+WINDOWED = frozenset(("take_save", "pitch_44k", "long_save", "save_latency", "tour_stop", "each_set", "drops_by_event",
+                      "preset_reload", "cm3", "save_take", "halo", "load_xruns", "socket_trace", "gated", "raw_loss",
+                      "unpaced", "late_load_start", "late_take", "freeze_hold", "loop_region", "variation",
+                      "filter_sends", "load_steps", "load_steps_proof", "load_gaps", "soak_after_reload"))
 
 
 # The steps that measure sound: run with the scene tour and the patterns
