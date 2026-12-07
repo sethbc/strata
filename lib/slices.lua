@@ -167,16 +167,24 @@ return function(S)
   -- and write its targets' own values step by step). Per macro, its value
   -- at the last look while neither ran; while one runs, a macro whose
   -- value has left that one is being moved, until the fade ends or the
-  -- morph rests. A macro that only stands at a value never counts
+  -- morph rests. A macro that only stands at a value never counts. The
+  -- look is taken every LFO step (read only), not only when a voice's
+  -- prepare reaches the macros: a macro set while every voice stopped
+  -- earlier (frozen, held) stands at its own value when a fade begins
   local macro_still = {}
+  local function macros_moving() return S.scene_transition_active or S.morph_clock end
   local function macro_moving(m)
     local value = params:get("macro_" .. m)
-    if not (S.scene_transition_active or S.morph_clock) or macro_still[m] == nil then
+    if not macros_moving() or macro_still[m] == nil then
       macro_still[m] = value
       return false
     end
     return value ~= macro_still[m]
   end
+  S.lib.lfos.on_step(function()
+    if macros_moving() then return end
+    for m = 1, S.constants.NUM_MACROS do macro_still[m] = params:get("macro_" .. m) end
+  end)
 
   local function modulated(voice, prefix)
     for slot = 1, S.constants.NUM_MOD_SLOTS do

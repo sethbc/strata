@@ -622,6 +622,31 @@ test("a macro on the grain size set once and left prepares again at the next set
   end
 end)
 
+-- Fix round 2 (#1895): the standing value is the macro's, whatever any
+-- voice's prepare reached: macro 1 set by hand while voice 1 is frozen (no
+-- prepare reaches the macros), then a fade that leaves macro 1 where it
+-- stands, voice 1 unfrozen during it: it is prepared, never `mod`
+test("a macro set while no voice looked and left standing through a fade does not count (#1895)", function()
+  local context, S = macro_scenes()
+  S.lib.freeze.toggle(1)
+  lfo_step(context, 2)
+  assert_equal(select(2, S.lib.slices.stretch_state(1)), "frozen", "frozen: prepare stops before the macros")
+  params:set("macro_1", 0.5)
+  context.clock.run_for(0.5)
+  local pan = params:get("v1_pan")
+  params:set("v1_pan", pan > 0 and -0.5 or 0.5)
+  capture_scene(3)
+  params:set("v1_pan", pan)
+  recall_scene(3, 1)
+  assert_true(S.scene_transition_active, "the fade runs")
+  S.lib.freeze.toggle(1)
+  lfo_step(context, 3)
+  assert_true(S.scene_transition_active, "still fading")
+  assert_equal(params:get("macro_1"), 0.5, "the fade leaves macro 1 standing")
+  local state, cause = S.lib.slices.stretch_state(1)
+  assert_equal(state .. " " .. tostring(cause), "prepared nil", "prepared during the fade, never mod")
+end)
+
 -- Lua is stricter than the engine here, and on purpose: a playing
 -- modulation of the scan, the window or the density withholds sliced
 -- Stretch at any depth, though the engine binds at any bufScan above 0 and
