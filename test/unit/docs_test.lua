@@ -1428,7 +1428,7 @@ test("every CI job has a timeout", function()
   end
   -- lua-suite runs one shard of a Lua suite a runner, in parallel on its
   -- cores (3.8's package x5); lua gathers them, as engine gathers the shards
-  local expected = { ["lua-suite"] = 11, lua = 5, ["engine-shard"] = 37, engine = 5 }
+  local expected = { ["lua-suite"] = 19, lua = 5, ["engine-shard"] = 37, engine = 5 }
   for _, name in ipairs(order) do
     assert_true(jobs[name].minutes ~= nil, "job " .. name .. " has a timeout-minutes at its own indent")
     assert_true(expected[name] ~= nil, "job " .. name .. " has no expected timeout in this test")
@@ -1740,9 +1740,10 @@ test("every apt-get in CI has retries and a stall limit, in a step with its own 
       -- suite seen: on a miss, a cache service that hangs both the restore
       -- and the save to their limits (they only warn), or a list whose
       -- apt-cache work hangs to the step's own limit.
-      -- The suite's figure is the slowest of the runs on #1001's split
-      -- (#1022): 471 s before it, when shard 1's time was
-      -- ui_layout_test.lua's alone
+      -- The suite's figure is the slowest of the runs at the head (#1856,
+      -- the device rig's file ending last): 275 s on #1001's split (#1022)
+      -- before the rig's file, 471 s before the split, when shard 1's time
+      -- was ui_layout_test.lua's alone
       local lua, limit, install, restore, list = CI_WORKFLOW.SECONDS.lua, job.minutes * 60, nil, nil, nil
       for _, step in ipairs(job.steps) do
         if step.name == "Install Lua 5.3 and LuaJIT" then install = step end
@@ -1804,18 +1805,21 @@ end)
 -- at most); the refill and the unpacking 15 s (a fast mirror's whole
 -- install, its update and download included, took 9 to 11 s); the
 -- runner's own steps 3 s at most, allowed 6 as the shard's measure; the
--- slowest suite 275 s (#1022: in 32 jobs of eight runs on main with
--- #1001's split, 45375122515 to 45494781524, run 45473005793's
--- lua (luajit, 2/2) on 4 cores: "66 unit files in 4 processes, 275 s";
--- shard 1 took 124 to 224 s, shard 2 158 to 275 s; all eight runs fell
--- on one day, 2026-11-24; 471 s before the split, run 45320574628's
--- lua (luajit, 1/2)). The limit is the smallest whole minutes from 10 at
--- which a hit and a miss fit and a miss holds the suite times the
--- pre-split outlier's ratio (471 s against the next slowest job's 331 s,
--- 1.42): about 609 s, so 11 minutes (#1022; a false failure costs a
--- rerun, a minute more only delays a hung suite)
+-- slowest suite 611 s (#1856: in 36 jobs of nine runs on 2026-12-05,
+-- 47454702497 to 47555565708, on main and pull requests at the head,
+-- run 47550838541's lua (luajit, 1/2) on 4 cores, its Behavior tests
+-- step 611 s and the job 633 s; shard 1, whose device_rig_test.lua runs
+-- test/device/tests.py's whole Python suite and ends minutes after every
+-- other file, took 325 to 611 s, shard 2 242 to 452 s; 275 s before the
+-- rig's file, #1022's eight runs of 2026-11-24 on #1001's split; 471 s
+-- before the split, run 45320574628's lua (luajit, 1/2)). The limit is
+-- the smallest whole minutes from 10 at which a hit and a miss fit and a
+-- miss holds the suite times the pre-split outlier's ratio (471 s against
+-- the next slowest job's 331 s, 1.42): about 1086 s, so 19 minutes
+-- (#1856; 11 from #1022; a false failure costs a rerun, a minute more
+-- only delays a hung suite)
 CI_WORKFLOW.SECONDS = { after_downloads = 60, runner_steps = 60, list_work = 5,
-  lua = { checkout = 7, restore = 10, save = 10, after_downloads = 15, runner_steps = 6, suite = 275, outlier = 1.42 } }
+  lua = { checkout = 7, restore = 10, save = 10, after_downloads = 15, runner_steps = 6, suite = 611, outlier = 1.42 } }
 
 -- #999: a list step's `apt-get update` runs, each with its limit and its
 -- kill-after in seconds, in the order of the step's text (empty without a
