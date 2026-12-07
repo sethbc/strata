@@ -405,6 +405,34 @@ test("a feedback edit under a synced, modulated delay sends one setDelay with th
   assert_equal(#delay_calls(context), 1, "and none after it")
 end)
 
+-- #1985: time_unheard compares the feedback, mix and ping-pong the engine
+-- has with those the last setDelay carried. No player action changes one
+-- without a send carrying it, so the test writes the engine's record
+-- directly: until a setDelay carries the new value, a delay_time send is
+-- heard, and the modulation's next move sends it. At depth 10 the time
+-- never rests at its range's end, so it moves (and is marked) every step
+test("a synced, modulated delay whose feedback, mix or ping-pong changed unsent resends it (#1985)", function()
+  local context, S = loaded()
+  local delay_sync = S.lib.delay_sync
+  synced_under_lfo(context, S)
+  params:set("strata_lfo1_depth", 10)
+  local changed = {delay_feedback = {2, 0.71}, delay_mix = {3, 0.33}, delay_pingpong = {4, 0.6}}
+  for _, param_id in ipairs({"delay_feedback", "delay_mix", "delay_pingpong"}) do
+    local position, value = changed[param_id][1], changed[param_id][2]
+    lfo_step(context, 2)
+    assert_true(delay_sync.time_unheard(), param_id .. ": before, a delay_time send is unheard")
+    context.clear_engine_calls()
+    S.engine_param_values[param_id] = value
+    assert_true(not delay_sync.time_unheard(), param_id .. ": changed, a delay_time send is heard")
+    lfo_step(context)
+    assert_equal(#delay_calls(context), 1, param_id .. ": the next step sends one setDelay")
+    local args = last_delay(context)
+    assert_near(args[1], 0.375, 1e-9, param_id .. ": the synced time")
+    assert_near(args[position], value, 1e-9, param_id .. ": carrying the new value")
+    assert_true(delay_sync.time_unheard(), param_id .. ": once sent, unheard again")
+  end
+end)
+
 -- The LFO runs unsynced first, so the value delivered for delay_time holds
 -- old offsets (#1961): the sends skipped while synced leave it stale, and
 -- sync off sending it (with today's offsets on top) plays a time nobody set
