@@ -4,14 +4,15 @@
 // readyStretchInfo reads and its controls back at the end (#1847), so no
 // check here depends on what an earlier check left on the voice.
 { arg h;
-    var engine = h.engine, rate = h.server.sampleRate, voice = 1, slot = 5;
+    var engine = h.engine, rate = h.server.sampleRate, voice = 1, slot = 5, otherSlot = 6;
     var frames = rate.asInteger, length = (frames / 4).asInteger;
     var markers = [0, length, 2*length, 3*length].join(",");
     var file = SoundFile.new.headerFormat_("WAV").sampleFormat_("float").numChannels_(1).sampleRate_(rate);
-    var path = h.tempDir +/+ "stretch-playback.wav";
+    var path = h.tempDir +/+ "stretch-playback.wav", otherPath = h.tempDir +/+ "stretch-other.wav";
     var map, synth, extra, neutral = engine.neutralStretchMap.bufnum;
     var saved = [1, 2].collect({ arg each; [engine.grainControls[each].copy, engine.voiceControls[each].copy] });
     var settings, capture, measured, stock, corrected, checkInfo, foreignDefault, originalMap;
+    var bound, rebind, readers, detached;
     // Every control readyStretchInfo reads, at the value a prepared note
     // needs; pan wander at its default (0.5, #1845)
     settings = { arg which;
@@ -44,11 +45,26 @@
             if (window.peak < 0.0001) { 0 } { bin * rate / size }
         })
     };
+    bound = { arg reader; reader.notNil and: { h.getControl(reader, \stretchPhaseMap) == map.bufnum } };
+    detached = { arg reader; reader.notNil and: { h.getControl(reader, \stretchPhaseMap) == neutral } };
+    // The own note's and the extra note's anchored restarts
+    rebind = {
+        h.command(\setGrainParam, voice, \regionLength, 0.25);
+        h.command(\noteRegion, voice, 1, 0.25, 0.25);
+        h.awaitSync;
+    };
+    readers = {
+        synth = engine.synths[engine.grainKey(voice)];
+        extra = engine.noteRecord(voice, 1)[\synth];
+    };
     SynthDef(\strataCheckStretchAudio, { arg input, buffer;
         RecordBuf.ar(In.ar(input, 2), buffer, loop: 0, doneAction: 2);
     }).add;
     file.openWrite(path); file.writeData(Signal.newClear(frames).addSine(576, 0.3)); file.close;
+    file = SoundFile.new.headerFormat_("WAV").sampleFormat_("float").numChannels_(1).sampleRate_(rate);
+    file.openWrite(otherPath); file.writeData(Signal.newClear(frames).addSine(300, 0.3)); file.close;
     h.command(\loadBuffer, slot, path, 0); h.awaitLoad(slot);
+    h.command(\loadBuffer, otherSlot, otherPath, 0); h.awaitLoad(otherSlot);
     h.command(\setGrainSource, voice, slot + 1);
     settings.(voice);
     // The server can hold a definition installed by a second engine. An
@@ -120,18 +136,42 @@
         "loops: a live pitch offset detaches the previous table and forbids an incorrect restart");
     h.command(\setFastOffset, voice, 0, 0, 0);
     0.2.wait;
-    h.command(\setGrainParam, voice, \regionLength, 0.25);
-    h.command(\noteRegion, voice, 1, 0.25, 0.25);
-    h.awaitSync;
+    rebind.value;
     h.check(h.getControl(synth, \stretchPhaseMap) == map.bufnum and: {h.getControl(extra, \stretchPhaseMap) == map.bufnum},
         "loops: anchored starts can reuse a confirmed table after the pitch offset returns to zero");
     // Pan wander is a level after both GrainBufs: it moves no grain start
     // or phase, so a change keeps both tables (#1845)
     h.command(\setGrainParam, voice, \panSpread, 1);
     h.awaitSync;
-    h.check(h.getControl(synth, \stretchPhaseMap) == map.bufnum and: {h.getControl(extra, \stretchPhaseMap) == map.bufnum},
-        "loops: a pan wander change keeps the tables of both readers");
+    h.check(bound.(synth) and: { bound.(extra) }, "loops: a pan wander change keeps the tables of both readers");
     h.command(\setGrainParam, voice, \panSpread, 0.5);
+    // A note expression that moves bend, position or size detaches that
+    // note's table alone; the next anchored restart binds it again (#1834)
+    [[1.5, 0, 0], [1, 0.2, 0], [1, 0, 0.2]].do({ arg moved;
+        [0, 1].do({ arg noteSlot;
+            var reader = [synth, extra][noteSlot], other = [extra, synth][noteSlot], off, kept;
+            h.command(\noteExpression, voice, noteSlot, moved[0], 1, moved[1], moved[2], 0);
+            h.awaitSync;
+            off = detached.(reader);
+            kept = bound.(other);
+            h.command(\noteExpression, voice, noteSlot, 1, 1, 0, 0, 0);
+            rebind.value;
+            h.check(off and: { kept } and: { bound.(reader) },
+                "loops: a note expression of bend %, position %, size % on the % note detaches its table alone, and its next restart binds it again (detached %, other kept %)"
+                    .format(moved[0], moved[1], moved[2], ["own", "extra"][noteSlot], off, kept));
+        });
+    });
+    // syncScan away from 0 leaves the own reader on the neutral map; a sync
+    // to 0 binds its table again in the same message (#1834)
+    h.command(\syncScan, voice, 0.5);
+    h.awaitSync;
+    detached.(synth).if({
+        h.command(\syncScan, voice, 0);
+        h.awaitSync;
+        h.check(bound.(synth), "loops: syncScan at 0.5 puts the own reader on the neutral map, and syncScan at 0 binds its table again");
+    }, {
+        h.check(false, "loops: syncScan at 0.5 puts the own reader on the neutral map, and syncScan at 0 binds its table again (at 0.5 the map stayed)");
+    });
     h.command(\setGrainParam, voice, \rootNote, 72);
     h.awaitSync;
     h.check(h.getControl(extra, \bufRate) == 0.5 and: { h.getControl(extra, \stretchPhaseMap) == neutral }
@@ -143,13 +183,35 @@
     h.awaitSync;
     h.check(h.getControl(synth, \stretchPhaseMap) == neutral and: {h.getControl(extra, \stretchPhaseMap) == neutral},
         "loops: a real density change detaches incompatible maps from both readers");
+    h.command(\setGrainParam, voice, \grainDensity, 100);
+    rebind.value;
+    // A source switch: the voice's new readers on another slot take no
+    // table; back on the prepared slot, a restart binds it again (#1834)
+    h.command(\setGrainSource, voice, otherSlot + 1);
+    h.awaitSync;
+    readers.value;
+    rebind.value;
+    h.check(detached.(synth) and: { detached.(extra) },
+        "loops: after a source switch to another slot the voice's own and extra readers are on the neutral map");
+    h.command(\setGrainSource, voice, slot + 1);
+    h.awaitSync;
+    readers.value;
+    rebind.value;
+    h.check(bound.(synth) and: { bound.(extra) }, "loops: back on the prepared slot, the new readers' restarts bind its table");
+    // A recording into the slot detaches both readers (#1834)
+    h.command(\recordBuffer, slot, 0.2, 1.0, 1.0, 0, 0, 0, 0);
+    h.awaitSync;
+    h.check(detached.(synth) and: { detached.(extra) }, "loops: a recording into the slot puts both readers on the neutral map");
+    h.awaitTake(slot);
+    rebind.value;
+    h.check(detached.(synth) and: { detached.(extra) }, "loops: after the recording, a restart keeps both readers on the neutral map");
     h.command(\noteOff, voice, 1, 1); h.command(\setNotePool, 0); h.command(\voiceOff, voice);
     h.command(\prepareStretch, voice, slot, 0, 0, 0, 0, "");
     h.command(\setGrainSource, voice, 0);
-    h.command(\clearBuffer, slot); h.awaitSync;
+    h.command(\clearBuffer, slot); h.command(\clearBuffer, otherSlot); h.awaitSync;
     h.waitFor({engine.grainSlots.includesKey(synth).not and: {engine.grainSlots.includesKey(extra).not}}, 3);
     engine.grainRelease.wait;
-    File.delete(path);
+    File.delete(path); File.delete(otherPath);
 
     // #1846: a voice on a slot of stretchMarkerLimit (64) slices gets a table
     // for every slice, a mono file and then, beside it, a second voice on a
