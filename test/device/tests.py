@@ -12462,6 +12462,8 @@ class Honesty(unittest.TestCase):
             log = Path(rig.log_path).read_text()
             self.assertIn("rejudge 3.2: a hand override (judged by ear at the device): left as it is", log)
             self.assertIn("rejudge 6.1: a hand override (heard at the device): left as it is", log)
+            # the offline step's line names the step, not `rejudge` (review of #1800)
+            self.assertIn("step rejudge_soak 6.1: a hand override (heard at the device): left as it is", log)
 
     def test_raw_load_graph_fault_follows_only_qualified_cpu_conditions(self):
         import rejudge
