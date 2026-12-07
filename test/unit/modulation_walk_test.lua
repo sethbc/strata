@@ -182,6 +182,41 @@ test("the modulation walk fails an envelope held above zero past the longest run
     "past the longest run seen since the hit: " .. table.concat(problems, "; "))
 end)
 
+-- #1899's re-review: the walk's "fade crossed" op fades toward scene A,
+-- runs part of the fade and recalls scene B at once, with no compare
+-- between. A release raised by the fade and latched at the decay's end,
+-- then cut back by B, is longer than any time a compare reads: the model
+-- reads the times just before the instant recall (observe_envelopes), so
+-- the latched release is still allowed
+test("the modulation walk allows a time a crossed fade raised, latched and cut back before a compare (#1899)", function()
+  local context = load_strata()
+  finish_startup(context)
+  local S = local_value("S")
+  local model = require("modulation_model").new(S.constants, h.engine_spec)
+  local calls, call = call_list()
+  context.set_time(100)
+  params:set("v2_env_attack", 0.005); params:set("v2_env_decay", 1)
+  params:set("v2_env_sustain", 0.5); params:set("v2_env_release", 0.2)
+  capture_scene(2)
+  params:set("v2_env_release", 10)
+  capture_scene(1)
+  params:set("v2_env_release", 0.2)
+  S.lib.engine_sync.retrigger(2, 1, "step")
+  call("retrigger", 1, 1)
+  model:feed(calls)
+  local problems = {}
+  model:compare_envelopes(S, problems)
+  recall_scene(1, 2)
+  context.clock.run_for(1.5)
+  assert_true(params:get("v2_env_release") > 5, "the fade raised the release: " .. params:get("v2_env_release"))
+  model:observe_envelopes()
+  recall_scene(2)
+  assert_true(math.abs(params:get("v2_env_release") - 0.2) < 1e-6, "scene B cuts it back: " .. params:get("v2_env_release"))
+  assert_true(S.lib.envelopes.value(2) > 0, "Lua's model still releases over the latched time")
+  model:compare_envelopes(S, problems)
+  assert_equal(#problems, 0, "the latched release is allowed: " .. table.concat(problems, "; "))
+end)
+
 -- The guards are the engine's own numbers (h.engine_spec, read from its
 -- source): a note slot is ignored past fastModNoteSlots - 1, not past 0
 test("the modulation model guards a channel's note slot by the engine's fastModNoteSlots", function()
@@ -385,11 +420,14 @@ local MODULATION_WALK_OPS = {
     state.context.clock.run_for(state.fade_seconds + 0.1)
     count(state, "fades")
   end },
-  -- a fade crossed by an instant recall before it lands
+  -- a fade crossed by an instant recall before it lands; the model reads
+  -- the envelope times the fade reached before the recall can cut them
+  -- back (#1899: a segment may have latched them)
   { 1, "fade crossed", function(state, random)
     recall_scene(random(state.scenes), state.fade_seconds)
     state.context.clock.run_for(state.fade_seconds * random(9) / 10)
     if state.S.scene_transition_active then count(state, "fades_crossed") end
+    state.model:observe_envelopes()
     recall_scene(random(state.scenes))
   end },
   { 2, "source", function(state, random)
