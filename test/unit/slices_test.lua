@@ -476,6 +476,95 @@ test("an LFO on a macro that targets the grain size withdraws Stretch once while
   assert_equal(calls[#calls].args[3], 96000, "the LFO's end prepares again")
 end)
 
+-- #1895's second clause: a scene fade or the morph moving a macro that
+-- targets a Stretch input is modulation while it moves. Scene 1 holds
+-- macro 1 at 0, scene 2 at 1 (its row spans 2-10% of v1's grain size
+-- range); the voice is prepared at scene 1's values, the calls cleared.
+-- Returns the context, S and scene 2's grain size
+local function macro_scenes()
+  local context, S = stretch_ready()
+  assert_true(S.lib.macros.set_target(1, 1, "v1_grain_size", 0.02, 0.1), "macro 1 moves v1's size")
+  params:set("macro_1", 1)
+  context.clock.run_for(0.2)
+  local size = params:get("v1_grain_size")
+  capture_scene(2)
+  params:set("macro_1", 0)
+  context.clock.run_for(0.2)
+  assert_true(params:get("v1_grain_size") < size, "the macro moves the size")
+  capture_scene(1)
+  lfo_step(context, 2)
+  assert_equal(S.lib.slices.stretch_state(1), "prepared", "prepared at scene 1's values")
+  context.clear_engine_calls()
+  return context, S, size
+end
+
+-- The clears and preparations among the prepareStretch calls first..last
+local function stretch_counts(context, first, last)
+  local calls, clears, prepares = context.calls_named("prepareStretch"), 0, 0
+  for index = first or 1, last or #calls do
+    if calls[index].args[3] == 0 then clears = clears + 1 else prepares = prepares + 1 end
+  end
+  return clears, prepares
+end
+
+-- LFO steps while moving() holds; then the calls made while it held (the
+-- step that saw it end is after it): at most one clear, no preparation,
+-- the row's cause mod; and, from the step it ended through two more LFO
+-- steps, exactly one preparation, at the settled size
+local function assert_withheld_while(context, S, moving, size, what, step)
+  local steps, cause, during = 0, nil, 0
+  while moving() and steps < 200 do
+    during = #context.calls_named("prepareStretch")
+    if step then step(steps) end
+    context.clock.advance_until(S.lfo_clock)
+    steps = steps + 1
+    if moving() then cause = cause or select(2, S.lib.slices.stretch_state(1)) end
+  end
+  assert_true(not moving(), what .. " ended")
+  local clears, prepares = stretch_counts(context, 1, during)
+  assert_true(clears <= 1, "at most one clear while " .. what .. " moves the macro, got " .. clears)
+  assert_equal(prepares, 0, "no preparation while " .. what .. " moves it")
+  assert_equal(cause, "mod", what .. ": the row names the modulation meanwhile")
+  lfo_step(context, 2)
+  local _, after = stretch_counts(context, during + 1)
+  assert_equal(after, 1, what .. ": one preparation once it has ended")
+  local calls = context.calls_named("prepareStretch")
+  assert_near(calls[#calls].args[5], size, 1e-6, what .. ": at the settled size")
+  assert_equal(S.lib.slices.stretch_state(1), "prepared", what .. ": prepared")
+end
+
+test("a scene fade moving a macro on the grain size withholds Stretch until it ends (#1895)", function()
+  local context, S, size = macro_scenes()
+  recall_scene(2, 1)
+  assert_withheld_while(context, S, function() return S.scene_transition_active end, size, "the fade")
+end)
+
+test("the morph moving a macro on the grain size withholds Stretch until it rests (#1895)", function()
+  local context, S, size = macro_scenes()
+  -- moved each LFO step for 1 s (48 steps), then left to rest
+  local moves = 48
+  assert_withheld_while(context, S, function() return S.morph_clock ~= nil or moves > 0 end, size, "the morph",
+    function(steps)
+      if moves > 0 then params:set("morph", (steps + 1) / 48); moves = moves - 1 end
+    end)
+end)
+
+test("a macro on the grain size set once and left prepares again at the next settle (#1895)", function()
+  local context, S = macro_scenes()
+  for _, set in ipairs({{"a hand set", function() params:set("macro_1", 0.5) end},
+      {"an instant recall", function() recall_scene(2, 0) end}}) do
+    context.clear_engine_calls()
+    set[2]()
+    context.clock.run_for(0.5)
+    local clears, prepares = stretch_counts(context)
+    assert_equal(clears .. " " .. prepares, "0 1", set[1] .. ": one preparation, no clear")
+    assert_true(params:get("v1_grain_size") > 0.02, set[1] .. ": the macro moved the size")
+    assert_near(context.calls_named("prepareStretch")[1].args[5], params:get("v1_grain_size"), 1e-6,
+      set[1] .. ": at the new size")
+    assert_equal(S.lib.slices.stretch_state(1), "prepared", set[1] .. ": prepared")
+  end
+end)
+
 -- Lua is stricter than the engine here, and on purpose: a playing
 -- modulation of the scan, the window or the density withholds sliced
 -- Stretch at any depth, though the engine binds at any bufScan above 0 and

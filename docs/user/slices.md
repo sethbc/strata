@@ -20,7 +20,7 @@ Every one of these conditions must hold, or the voice's slices play the original
 - `held`: its scan is not held or scrubbed (grid, arc).
 - `grain`: grain position 0, grain pitch 1, spread 0, probability 100%, cloud 1, size and pitch jitter 0, reverse, intervals, arpeggiator and quantize off, and continuous grain mode.
 - `window`: a centered Hann window (shape near the middle, skew centered).
-- `mod`: no modulation of any depth reaches the voice's Stretch inputs: no crossmod slot with a source and a frequency amount, no matrix routing, LFO or LFO on a macro playing on its grain position, pitch, size, density, shape, skew, scan or any control under `grain`, or on master density, and no scatter on its pitch, position or size.
+- `mod`: no modulation of any depth reaches the voice's Stretch inputs: no crossmod slot with a source and a frequency amount, no matrix routing, LFO, LFO on a macro, or scene fade or morph moving a macro, playing on its grain position, pitch, size, density, shape, skew, scan or any control under `grain`, or on master density, and no scatter on its pitch, position or size.
 - `density`: grain density times master density is between 1 and 200 Hz.
 
 The mark shows only on a voice with slices to play and follow set to `stretch`; a voice whose Stretch applies reads `stretch`.
