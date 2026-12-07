@@ -84,6 +84,19 @@ test("set_loop orders its keys and cuts them to the voice's length; loop reads i
   assert_equal(loop_roll.loop(1), nil, "end_loop ends it")
 end)
 
+-- #1982: two keys both past the length make no loop and change nothing, an
+-- armed latch included
+test("set_loop with both keys past the length leaves an armed latch armed", function()
+  local _, S = setup()
+  local loop_roll = S.lib.loop_roll
+  params:set("v1_seq_length", 8)
+  loop_roll.press_latch(1)
+  assert_true(loop_roll.armed(1), "armed")
+  loop_roll.set_loop(1, 10, 12, (key()))
+  assert_equal(loop_roll.loop(1), nil, "no loop")
+  assert_true(loop_roll.armed(1), "the latch still armed")
+end)
+
 test("held_by is true only for the still the voice's live loop carries", function()
   local _, S = setup()
   local loop_roll = S.lib.loop_roll
