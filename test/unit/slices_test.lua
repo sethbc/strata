@@ -275,6 +275,23 @@ test("a dynamic pitch route, writer or pending load withdraws an old Stretch req
   assert_equal(context.calls_named("prepareStretch")[1].args[3], 0, "a load over same-sized audio is pending")
 end)
 
+-- #1894: the engine takes 1 to 64 markers from 0 (stretchFrameMarkers) and
+-- binds the whole slot's region, so a slot cut to one slice is prepared too
+test("a slot with one slice is prepared for Stretch with the marker 0 (#1894)", function()
+  local context, S = stretch_ready()
+  context.clear_engine_calls()
+  assert_true(S.lib.slices.set_markers(1, {0}, true))
+  assert_equal(S.lib.slices.count(1), 1)
+  assert_true(S.lib.slices.takes_notes(1), "one slice still takes notes")
+  local calls = context.calls_named("prepareStretch")
+  assert_equal(#calls, 1, "the edit prepares at once")
+  assert_equal(call_text(calls[1]), "prepareStretch(0, 0, 96000, 0.75, 0.02, 100, 0)")
+  context.clear_engine_calls()
+  S.lib.slices.play(1, 1, {owner = "grid", key = "whole", velocity = 1})
+  lfo_step(context, 2)
+  assert_equal(#context.calls_named("prepareStretch"), 0, "its note and the steps keep the one-slice request")
+end)
+
 -- #1848: the engine's stretchScatterChanged marks a voice only for scatter
 -- on pitch, position or size (destinations.bitAnd(7)): cutoff and amp move
 -- no grain start, so an unlocked voice under them alone stays prepared
