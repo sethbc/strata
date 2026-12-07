@@ -128,33 +128,4 @@ function wav.samples(path, first_frame, count)
   return frames
 end
 
--- The little-endian bytes of an unsigned integer `width` bytes wide (no
--- string.pack: LuaJIT has none)
-local function little_endian(value, width)
-  local bytes = {}
-  for index = 1, width do
-    bytes[index] = string.char(value % 256)
-    value = math.floor(value / 256)
-  end
-  return table.concat(bytes)
-end
-
--- A silent 16-bit PCM WAV of `frames` frames of `channels` channels at
--- `rate` written to path (#1362: the recipes test's stand-ins for rendered
--- samples where sclang is missing): true, or nil and why
-function wav.write_silence(path, frames, channels, rate)
-  local width = BITS / 8
-  local bytes = frames * channels * width
-  local header = "RIFF" .. little_endian(36 + bytes, 4) .. "WAVE" .. "fmt " .. little_endian(FMT_MIN_BYTES, 4)
-    .. little_endian(PCM, 2) .. little_endian(channels, 2) .. little_endian(rate, 4)
-    .. little_endian(rate * channels * width, 4) .. little_endian(channels * width, 2) .. little_endian(BITS, 2)
-    .. "data" .. little_endian(bytes, 4)
-  local file, problem = io.open(path, "wb")
-  if not file then return nil, problem end
-  local written, write_problem = file:write(header, string.rep("\0", bytes))
-  local closed = file:close()
-  if not written or not closed then return nil, write_problem or "the close failed" end
-  return true
-end
-
 return wav

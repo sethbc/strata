@@ -110,18 +110,6 @@ local function change_data(path, change)
   end)
 end
 
-test("wav.write_silence writes a silent 16-bit PCM WAV that wav.info reads back (#1362)", function()
-  local wav = tool("wav")
-  local path = fresh_folder("silence") .. "silence.wav"
-  assert_true(wav.write_silence(path, 4800, 2, 48000), "written")
-  local info = assert(wav.info(path))
-  assert_equal(info.frames, 4800, "frames")
-  assert_equal(info.channels, 2, "channels")
-  assert_equal(info.rate, 48000, "rate")
-  assert_equal(info.bits, 16, "bits")
-  assert_equal(info.peak, 0, "silent")
-end)
-
 test("a session opens the real script on the high tier and closes clean", function()
   local s = tool("session").open({tier = "high"})
   assert_equal(s.S.performance.tier, "high")
