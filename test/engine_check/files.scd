@@ -586,9 +586,12 @@ var checkFullMemoryFolder = {
             folder = engine.memoryScratchFolder;
             held = memory[\held];
             // the 3.13 container's /dev/shm is under the reserve (buffers.scd's
-            // checkMemoryScratch): a budget for these small files
+            // checkMemoryScratch, about 9 MB free): a budget for these files,
+            // which a short round's claim must fit (a whole standard slot and
+            // 4096 frames, two float channels: tempFloatBytes, 6.2 MB)
             budget = {
-                if (memory[\room] < 4194304) { memory[\room] = 4194304.0; memory[\budget] = 4194304.0 };
+                var need = engine.tempFloatBytes(left.numFrames + 4096) + 1048576;
+                if (memory[\room] < need) { memory[\room] = need; memory[\budget] = need };
                 if (memory[\short] == true) { memory[\short] = false };
             };
             budget.value;
