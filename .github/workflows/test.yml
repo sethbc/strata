@@ -76,9 +76,12 @@ jobs:
         # shard's Behavior tests took 432 to 539 s on Lua 5.3 and 512 to 613 s
         # on LuaJIT on the 4-core runners (runs on 852231b9, 1aec87dc and
         # 8dafeba0, the last canceled at the job's limit with every test
-        # passing). The aim stays no Lua job over 5 minutes; a third shard
-        # gains little, since no shard runs faster than its slowest file
-        # (structure_test.lua since #1001 split ui_layout_test.lua)
+        # passing). The aim was no Lua job over 5 minutes; since #1749 no
+        # shard can run faster than its slowest file, device_rig_test.lua,
+        # which runs the rig's whole Python suite (325 to 611 s for shard 1
+        # in nine runs of 2026-12-05), so a third shard would gain nothing
+        # (structure_test.lua was slowest from #1001's split of
+        # ui_layout_test.lua until then)
         shard: ["1/2", "2/2"]
     steps:
       # Pinned by commit (a tag can move). To move it: `gh api repos/actions/checkout/releases/latest`
