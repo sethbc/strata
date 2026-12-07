@@ -345,7 +345,10 @@
     // strataAreas, free's free here; free's stop once at its end), no
     // stretch passes a batch less one and one area's replies (the window
     // bank's 120 going in chunks of 40, allocWindowBank; free's stop
-    // pass's 83 the most). Each drain also marks the buffer count it read
+    // pass, an /n_end per node the engine holds, 117 in the structure
+    // check's session at a played session's most and about 154 at worst:
+    // lifecycle.md, What the start and the free send sclang). Each drain
+    // also marks the buffer count it read
     // (areaState[\drainedBuffers], which drainAfter's batches count from). Only in a routine
     // (nothing can wait outside one; alloc and norns' deinit run in one),
     // and not once a drain of the same phase was given up (the server not
