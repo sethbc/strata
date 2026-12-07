@@ -310,12 +310,77 @@ def change_faults(near):
     return found
 
 
+def first_scene_voices(report):
+    """The voices tide's first scene ran: each voice running (`running`, a
+    "1" a voice, voice 1 first) at a poll on scene 1, not fading, from its
+    first such poll until the tour leaves it; None when no such poll was
+    read (#1801)."""
+    polls = report.get("polls")
+    voices, seen = set(), False
+    for poll in polls if isinstance(polls, list) else []:
+        if not isinstance(poll, dict) or "scene" not in poll:
+            continue
+        on_first = str(poll.get("scene")) == "1" and poll.get("fading") == "false"
+        if not on_first:
+            if seen:
+                break
+            continue
+        running = poll.get("running")
+        if isinstance(running, str) and re.fullmatch(r"[01]+", running):
+            seen = True
+            voices |= {index + 1 for index, flag in enumerate(running) if flag == "1"}
+    return voices if seen else None
+
+
+def voice_order(report):
+    """17.1's voice order (#1801): (problems, unread, text). The voices of
+    the first scene must all start within START_SPREAD_S of each other: a
+    voice whose first voiceOn falls outside the starts' window but before
+    the first scene can have ended (DWELL_S[0]: the tour's shortest dwell)
+    started late, and a voice the first scene ran with no start in the
+    window did not start with the others. An order not read (`starts`
+    None, or no spread) or no poll of the first scene's voices is a check
+    not made."""
+    starts = report.get("starts")
+    if not isinstance(starts, dict) or not late_number(starts.get("spread_s")) \
+            or not isinstance(starts.get("order"), list):
+        return [], ["the voice order not read (no `rig-voiceon` line in sclang's console)"], "voice order not read"
+
+    def pairs(rows):
+        return [(row[0], row[1]) for row in rows if isinstance(row, (list, tuple)) and len(row) == 2
+                and type(row[0]) is int and late_number(row[1])]
+    problems, unread = [], []
+    window = starts.get("window_s") if late_number(starts.get("window_s")) else None
+    started = {voice for voice, _ in pairs(starts["order"])}
+    late = [(voice, at) for voice, at in pairs(starts.get("later") or []) if at <= DWELL_S[0]]
+    if starts["spread_s"] > START_SPREAD_S:
+        problems.append("the voices' first starts spread over %.2f s: %s" % (starts["spread_s"], starts["order"]))
+    if late:
+        problems.append("voice%s %s started %s s after the first (outside the %s s window): not with the others" % (
+            "s" if len(late) > 1 else "", ", ".join(str(v) for v, _ in late),
+            "/".join(sorted({"%.1f" % at for _, at in late})), "%g" % window if window else "start"))
+    expected = first_scene_voices(report)
+    if expected is None:
+        unread.append("the voices the first scene runs not read (no poll of scene 1's running voices)")
+    else:
+        missing = sorted(expected - started - {voice for voice, _ in late})
+        if missing:
+            problems.append("voice%s %s of the first scene did not start within %s s of the first" % (
+                "s" if len(missing) > 1 else "", ", ".join(str(v) for v in missing),
+                "%g" % window if window else "the window"))
+    text = "voices' first starts %s (spread %.2f s)%s" % (
+        starts["order"], starts["spread_s"],
+        "; later: %s" % starts.get("later") if starts.get("later") else "")
+    return problems, unread, text
+
+
 def first_run(report):
     """17.1: the first run. Measured: the start's time, the voice order
-    (`starts`: each voice's first voiceOn), the header, `seq` on, the
-    tour's scenes, dwell and fades, clicks, dropouts and zero runs at each
-    change, the consoles. Not measured: a voice drifting at a change, so a
-    pass of all the rest is PROXY."""
+    (`starts`: each voice's first voiceOn, against the voices the first
+    scene runs, `voice_order`), the header, `seq` on, the tour's scenes,
+    dwell and fades, clicks, dropouts and zero runs at each change, the
+    consoles. Not measured: a voice drifting at a change, so a pass of all
+    the rest is PROXY; a measured part not read is NOT YET."""
     problems = []
     if report.get("sound_s") is None or report["sound_s"] > SOUND_BOUND_S:
         problems.append("sound %s s after the load (bound %.0f s)" % (report.get("sound_s"), SOUND_BOUND_S))
@@ -335,20 +400,19 @@ def first_run(report):
     near = change_faults(report.get("near_changes"))
     if near:
         problems.append("at the changes: %s" % ", ".join("%s at %s s (%d)" % (k, t, n) for t, k, n in near))
-    starts = report.get("starts")
-    if starts is not None and starts.get("spread_s", 0) > START_SPREAD_S:
-        problems.append("the voices' first starts spread over %.2f s: %s" % (starts["spread_s"], starts.get("order")))
+    order_problems, unread, order_text = voice_order(report)
+    problems += order_problems
     problems += ["a console fault: " + line for line in unfiled(report.get("console_faults"))]
     what = ("init %s s after the load, sound %s s; header tide, SCENES seq on; landings %s, dwell %s s, fades %s s; "
             "no click, dropout or zero run within a second of any of %d changes; %s; %s; not measured: a voice "
             "drifting at a change" % (
                 report.get("init_s"), report.get("sound_s"), report.get("landings"), dwell, fades,
-                len(report.get("near_changes") or []),
-                ("voices' first starts %s (spread %.2f s)" % (starts.get("order"), starts.get("spread_s", 0)))
-                if starts is not None else "voice order not measured",
+                len(report.get("near_changes") or []), order_text,
                 faults_text(report.get("console_faults"), console_gaps(report))))
     if problems:
         return FAILED, "; ".join(problems) + ". " + what
+    if unread:
+        return NOT_YET, "%s (rerun `step first_run`). %s" % ("; ".join(unread), what)
     return console_status(report, PROXY), what
 
 
