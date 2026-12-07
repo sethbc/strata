@@ -58,7 +58,7 @@ from test_live_interrupt import LiveInterrupt  # noqa: E402
 from test_loop_partial import LoopPartial  # noqa: E402
 from test_reverb_snapshot import ReverbSnapshot  # noqa: E402
 from test_rig_safety import (Acknowledged, DataWriters, MidnightWindow, RemovedOnEveryExit,  # noqa: E402
-                              SetAsideWindow, inside_window)
+                              SetAsideWindow, TraceAfterReload, inside_window)
 from test_link_entry import LinkEntry  # noqa: E402
 from test_midi_alsa import Transport  # noqa: E402
 from test_sliced_clock_owner import SlicedClockOwner  # noqa: E402
@@ -12818,6 +12818,45 @@ rig = {state = function() return {lib = {engine_gate = {settings = settings}}} e
                     with self.assertRaisesRegex(RuntimeError, "the trial failed"):
                         scope(rig, interrupted)
                 self.assertEqual(section1391.gate_settings(rig), {"window": 85, "refill": 47, "checks": True})
+
+    @unittest.skipUnless(shutil.which("sclang"), "no sclang on PATH")
+    def test_a_killed_trace_then_a_script_load_leaves_the_new_engine_s_function(self):
+        # #1797: the trace puts a function back only on the OSCdef it wrapped
+        from pathlib import Path
+        import socket
+        import subprocess
+        on, off = trace1391.SC_TRACE_ON, trace1391.SC_TRACE_OFF
+        program = """(
+var oldF = { arg msg; "rig-probe old".postln }, newF = { arg msg; "rig-probe new".postln };
+// killed then a script load: the engine's OSCdefs freed and made again
+OSCdef(\\voiceOn, oldF, '/command/voiceOn');
+%(on)s;
+OSCdef(\\voiceOn).free;
+OSCdef(\\voiceOn, newF, '/command/voiceOn');
+%(on)s;
+%(off)s;
+postln("rig-probe reload " ++ (OSCdef.all[\\voiceOn].func === newF));
+// killed with no load: the OSCdef still the one wrapped, put back once
+%(on)s;
+%(on)s;
+%(off)s;
+postln("rig-probe kept " ++ (OSCdef.all[\\voiceOn].func === newF));
+0.exit;
+)
+""" % {"on": on, "off": off}
+        with tempfile.TemporaryDirectory() as scratch:
+            path = os.path.join(scratch, "trace_reload.scd")
+            Path(path).write_text(program, encoding="utf-8")
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            done = subprocess.run(["sclang", "-u", str(port), path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  env=dict(os.environ, QT_QPA_PLATFORM="offscreen"), cwd=scratch, timeout=120)
+        lines = [line for line in done.stdout.decode("utf-8", "replace").splitlines()
+                 if line.startswith(("rig-probe", "rig-trace", "ERROR"))]
+        self.assertIn("rig-probe reload true", lines, lines)
+        self.assertIn("rig-probe kept true", lines, lines)
+        self.assertFalse([line for line in lines if line.startswith("ERROR")], lines)
 
     def test_the_open_control_sends_6000_commands_in_one_window_on_the_token_bucket(self):
         from unittest.mock import Mock, patch

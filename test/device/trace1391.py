@@ -484,9 +484,13 @@ SC_TRACE_ON = (
     '~rigTraceNames.add(sym); ~rigTraceIx[sym] = i }; i }; '
     '~rigTraceK = List.new(8); ~rigTraceK.add([Main.elapsedTime, Date.localtime.rawSeconds]); '
     '~rigTraceWrapped = ~rigTraceWrapped ?? { IdentityDictionary.new }; '
+    # a killed run's entry whose OSCdef a script load freed and made again is
+    # dropped, never written back (#1797); one still on its OSCdef stays wrapped
+    '~rigTraceWrapped.keys.do({ arg key; var pair = ~rigTraceWrapped[key]; '
+    'if (pair.isArray.not or: { pair[0] !== OSCdef.all[key] }) { ~rigTraceWrapped.removeAt(key) } }); '
     'OSCdef.all.keysValuesDo({ arg key, def; var f, ix; '
     'if (def.path.asString.beginsWith("/command/") and: { ~rigTraceWrapped[key].isNil }) { '
-    'f = def.func; ix = ~rigTraceIndex.(def.path.asSymbol); ~rigTraceWrapped[key] = f; '
+    'f = def.func; ix = ~rigTraceIndex.(def.path.asSymbol); ~rigTraceWrapped[key] = [def, f]; '
     'def.prFunc_({ arg msg, time, addr, port; var s = Main.elapsedTime, n, a = msg[1]; '
     'f.value(msg, time, addr, port); n = ~rigTraceCn; '
     'if (n.notNil and: { n + 5 <= ~rigTraceC.size }) { ~rigTraceC[n] = ix; '
@@ -511,7 +515,9 @@ SC_DUMP = (
     '++ " " ++ ~rigTraceM[i + 2].asStringPrec(17) ++ " " ++ ~rigTraceM[i + 3].asStringPrec(17) ++ "\\n"); '
     'i = i + 4 } }); postln("rig-trace dumped")')
 SC_TRACE_OFF = (
-    '(~rigTraceWrapped ? ()).keysValuesDo({ arg key, f; OSCdef.all[key] !? { arg def; def.prFunc_(f) } }); '
+    # each function back only on the OSCdef it was taken from (#1797)
+    '(~rigTraceWrapped ? ()).keysValuesDo({ arg key, pair; '
+    'if (pair.isArray and: { OSCdef.all[key] === pair[0] }) { pair[0].prFunc_(pair[1]) } }); '
     '~rigTraceWrapped = nil; thisProcess.removeOSCRecvFunc(~rigTraceRecv); ~rigTraceRecv = nil; '
     '~rigTraceC = nil; ~rigTraceM = nil; ~rigTraceCn = nil; ~rigTraceMn = nil; ~rigTraceNames = nil; '
     '~rigTraceIx = nil; ~rigTraceIndex = nil; ~rigTraceK = nil; postln("rig-trace off")')
