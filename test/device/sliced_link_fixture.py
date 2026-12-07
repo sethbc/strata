@@ -362,7 +362,9 @@ class Fixture:
                         "side files owned by another operation")
                 # A retained backup restores and verifies bytes before retirement.
                 journal = norns.owner_journal(record)
-                if journal.read_text() == "started":
+                # put back only into the data folder it was kept from (#1792 round 2): otherwise the
+                # common recovery discards it (logged) or refuses
+                if journal.read_text() == "started" and norns.kept_here(rig, record):
                     kept = norns.KeptFiles(record)
                     norns.put_back_files(rig, kept, retain_original=True)
                     require(side_hashes(rig) == self.original["files"], "original side files differ")

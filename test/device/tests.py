@@ -14777,14 +14777,65 @@ class DeviceFiles(unittest.TestCase):
             (player / "buffers.data").write_text("the step's")
             player.rename(root / "dust/data/strata-kept-2026-12-06")  # killed; a window opens
             (root / "first-run").rename(player)
-            with self.assertRaisesRegex(norns.RigError, "step restore"):
+            with self.assertRaises(norns.RigError) as caught:
                 norns.keep_files(rig, entries)
+            for part in ("player's own", "`step restore`", "the next step that keeps files outside a window puts "
+                         "them back", "By hand", "kept-files.active"):
+                self.assertIn(part, str(caught.exception))
             self.assertEqual((player / "buffers.data").read_text(), "first run")
             player.rename(root / "first-run")  # the window closes: the player's originals come back
             (root / "dust/data/strata-kept-2026-12-06").rename(player)
             again = norns.keep_files(rig, entries)
             self.assertEqual((player / "buffers.data").read_text(), "the player's")
             norns.put_back_files(rig, again)
+
+    def test_the_window_s_restore_says_the_player_s_own_backup_waits_for_the_next_step_outside(self):
+        """#1795 round 2: a backup of the player's own files, waiting while a
+        window is open, is named as such at `step restore`, never as one kept
+        inside the window."""
+        import rig as rig_module
+        from types import SimpleNamespace
+        entries = [("dust/data/strata", "buffers.data")]
+        with tempfile.TemporaryDirectory() as home:
+            root, player = self.window_home(home)
+            (root / "dust/data/strata").rename(root / "first-run")
+            (root / "dust/data/strata-kept-2026-12-06").rename(player)
+            logged = []
+            rig = SimpleNamespace(device=self.shell_device(home), out=home, log=logged.append)
+            norns.keep_files(rig, entries)  # outside any window: the player's own
+            (player / "buffers.data").write_text("the step's")
+            player.rename(root / "dust/data/strata-kept-2026-12-06")  # killed; a window opens
+            (root / "first-run").rename(player)
+            rig.device_sh = lambda *arguments, timeout=300: (0, "restored")
+            rig_module.restore_window(rig)
+            line = [text for text in logged if text.startswith("restore:")]
+            self.assertEqual(len(line), 1, logged)
+            self.assertIn("the player's own", line[0])
+            self.assertIn("the next step that keeps files outside a window puts them back", line[0])
+            self.assertNotIn("inside this window", line[0])
+            self.assertEqual((player / "buffers.data").read_text(), "first run")
+            self.assertIsNotNone(norns.file_transaction(rig, "inspect"))  # still waiting, nothing discarded
+
+    def test_no_put_back_crosses_a_window_whoever_asks_for_it(self):
+        """#1792 round 2: a step's own put-back (Section 12's, the sliced Link
+        fixture's, ...) after its window was restored by hand puts nothing
+        back and deletes nothing: the backup stays for the next step's rules."""
+        from types import SimpleNamespace
+        entries = [("dust/data/strata", "buffers.data"), ("dust/data/strata", "buf8.peaks")]
+        with tempfile.TemporaryDirectory() as home:
+            root, player = self.window_home(home)
+            rig = SimpleNamespace(device=self.shell_device(home), out=home, log=lambda text: None)
+            kept = norns.keep_files(rig, entries)  # inside the window: first-run files
+            (player / "buffers.data").write_text("the step's")
+            for name in ("buffers.data",):  # restored by hand: the first-run folder goes, the player's returns
+                (player / name).unlink()
+            player.rmdir()
+            (root / "dust/data/strata-kept-2026-12-06").rename(player)
+            with self.assertRaisesRegex(norns.RigError, "strata-kept-2026-12-06"):
+                norns.put_back_files(rig, kept)
+            self.assertEqual((player / "buffers.data").read_text(), "the player's")
+            self.assertEqual((player / "buf8.peaks").read_text(), "the player's peaks")
+            self.assertIsNotNone(norns.file_transaction(rig, "inspect"))
 
     def test_a_backup_recorded_with_no_window_is_refused_and_never_applied(self):
         import socket
