@@ -821,7 +821,10 @@ test("a source's list hint fits the hint row beside K3:edit", function()
   for length = 1, 20 do
     long = "E3:" .. string.rep("m", length) .. " K2:x"
     hint = record.hints(false)
-    assert_true(screen.text_extents(hint) <= 128, "'" .. hint .. "' ends on the screen (" .. screen.text_extents(hint) .. " px)")
+    assert_true(screen.text_extents(hint) < 128, "'" .. hint .. "' ends before the screen's edge (" .. screen.text_extents(hint) .. " px)")
+    -- #1879: the row draws it as the page gave it, cut by nothing
+    redraw()
+    assert_equal(hint_text(context), hint, "the hint row draws it whole")
   end
 end)
 

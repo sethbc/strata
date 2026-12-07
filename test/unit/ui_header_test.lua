@@ -444,6 +444,27 @@ test("the hint row is cut to the screen", function()
   assert_screen_layout(context, "BUFFER with a long flash")
 end)
 
+-- #1879: hint_fits is true exactly when the hint row draws a text uncut,
+-- at an ink of exactly 128 px too (fit_text cuts from 128)
+test("hint_fits agrees with the hint row at an ink of 128 px", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  show_page("BUFFER")
+  local seen = {}
+  for count = 0, 25 do
+    for tail = 0, 12 do
+      local text = string.rep("a", count) .. string.rep("i", tail)
+      local ink = screen.text_extents(text)
+      buffer_page_flash(text); redraw()
+      local drawn = hint_text(context)
+      assert_equal(S.lib.ui_header.hint_fits(text), drawn == text,
+        "'" .. text .. "' (" .. ink .. " px): fits iff drawn whole, drawn '" .. drawn .. "'")
+      seen[ink] = true
+    end
+  end
+  assert_true(seen[128], "the loop reached an ink of 128 px")
+end)
+
 -- 3.8 (package 4a, plan ruling 28 as amended at its review): while the delay
 -- or the reverb is frozen, FX's own page dot stands as a 2x5 bar at level 15.
 -- The reverb's freeze (3.9, #819) is reached only through
