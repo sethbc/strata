@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import norns
+import rig as rig_module
 import sections
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -409,6 +410,96 @@ class RemovedOnEveryExit(unittest.TestCase):
         import rig as rig_module
         for part in ("OSCdef.all[\\strataSaveBench]", "OSCdef.all[\\rigVoiceOn]", "writeChunkWait = 0.001"):
             self.assertIn(part, rig_module.SC_LEFTOVERS_OFF)
+
+
+class MidnightWindow(unittest.TestCase):
+    """#1794: a window the rig opened closes on a later day too."""
+
+    YESTERDAY = "2026-12-06"
+    VALUE = "3141592653"
+
+    def rig(self, out, window, answers):
+        """A rig whose expected.json names `window` and whose device.sh
+        answers each argument list from `answers` (tuple -> (status, text))."""
+        stand_in(out, window)
+        calls = []
+
+        def device_sh(*arguments, timeout=300):
+            calls.append(arguments)
+            return answers[arguments]
+        rig = rig_module.Rig("offline", out)
+        rig.device_sh = device_sh
+        return rig, calls
+
+    def answers(self, day):
+        kept = "dust/data/strata-kept-" + day
+        return {
+            ("restore",): (1, "%s was set aside on %s, not today, so dust/data/strata may hold the player's own "
+                              "files since; nothing was touched. To restore it anyway, in two steps: restore "
+                              "--kept %s lists the files ..." % (kept, day, day)),
+            ("restore", "--kept", day): (1, "dust/data/strata now holds (modified, name):\n  %s 23:58  scenes.data\n"
+                                            "%s is from %s, not today; nothing was removed or renamed. To copy what "
+                                            "is listed above to this workstation and then restore %s: "
+                                            "tools/factory/device.sh restore --kept %s --confirm %s [--copy-to <new dir>]"
+                                         % (day, kept, day, kept, day, self.VALUE)),
+            ("restore", "--kept", day, "--confirm", self.VALUE): (0, "removing the first run's dust/data/strata\n"
+                                                                     "restored %s" % kept),
+        }
+
+    def test_yesterday_s_window_is_closed_with_the_listing_and_its_value(self):
+        with tempfile.TemporaryDirectory() as out:
+            rig, calls = self.rig(out, "strata-kept-" + self.YESTERDAY, self.answers(self.YESTERDAY))
+            status, text = rig_module.restore_window(rig)
+            self.assertEqual(status, 0, text)
+            self.assertEqual(calls, [("restore",), ("restore", "--kept", self.YESTERDAY),
+                                     ("restore", "--kept", self.YESTERDAY, "--confirm", self.VALUE)])
+            self.assertIn("restored dust/data/strata-kept-" + self.YESTERDAY, text)
+            self.assertIn("not today", text)  # the whole exchange is kept for the evidence
+
+    def test_today_s_window_takes_the_plain_restore_alone(self):
+        with tempfile.TemporaryDirectory() as out:
+            rig, calls = self.rig(out, "strata-kept-2026-12-07", {("restore",): (0, "restored")})
+            self.assertEqual(rig_module.restore_window(rig), (0, "restored"))
+            self.assertEqual(calls, [("restore",)])
+
+    def test_a_kept_folder_the_rig_did_not_open_is_never_confirmed(self):
+        for window in (None, "strata-kept-2026-12-05", "../strata"):
+            with self.subTest(window=window), tempfile.TemporaryDirectory() as out:
+                rig, calls = self.rig(out, window, self.answers(self.YESTERDAY))
+                status, text = rig_module.restore_window(rig)
+                self.assertEqual(status, 1)
+                self.assertEqual(calls, [("restore",)])
+                # the stop names the by-hand form
+                self.assertIn("restore --kept %s" % self.YESTERDAY, text)
+
+    def test_a_listing_without_its_value_stops_naming_the_by_hand_command(self):
+        answers = self.answers(self.YESTERDAY)
+        answers[("restore", "--kept", self.YESTERDAY)] = (1, "could not list dust/data/strata; nothing was touched")
+        with tempfile.TemporaryDirectory() as out:
+            rig, calls = self.rig(out, "strata-kept-" + self.YESTERDAY, answers)
+            status, text = rig_module.restore_window(rig)
+            self.assertNotEqual(status, 0)
+            self.assertEqual(len(calls), 2)
+            self.assertIn("tools/factory/device.sh restore --kept %s" % self.YESTERDAY, text)
+
+    def test_the_phrases_read_are_device_sh_s_own(self):
+        helper = open(os.path.join(HERE, "..", "..", "tools", "factory", "device.sh"), encoding="utf-8").read()
+        self.assertIn('was set aside on $date, not today', helper)
+        self.assertIn('restore --kept $date --confirm $value', helper)
+
+    def test_every_close_of_the_window_goes_through_restore_window(self):
+        for path in sorted(glob.glob(os.path.join(HERE, "*.py"))):
+            if os.path.basename(path).startswith("test") or path.endswith(os.sep + "rig.py"):
+                continue
+            with open(path, encoding="utf-8") as source:
+                text = source.read()
+            self.assertNotRegex(text, r"device_sh\(\s*\"restore\"", path)
+        import landing10
+        import section8_load
+        import section17
+        for module in (section17, landing10, section8_load):
+            with open(module.__file__, encoding="utf-8") as source:
+                self.assertIn("restore_window(rig", source.read(), module.__name__)
 
 
 if __name__ == "__main__":

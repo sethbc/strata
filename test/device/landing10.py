@@ -17,6 +17,7 @@ import uuid
 import consoles
 import judge
 import norns
+import rig as rig_module
 import section17
 
 SECTION = "L10"
@@ -486,7 +487,7 @@ def backups_and_restore(rig):
         rig.quiet()
     finally:
         listing = rig.device.ssh("ls -A %s" % DATA)
-        status, text = rig.device_sh("restore", timeout=300)
+        status, text = rig_module.restore_window(rig)
         rig.log("restore (%d):\n%s" % (status, text))
         left = rig.device.ssh("ls -d dust/data/strata-kept-* 2>/dev/null || true").split()
         if not left:
