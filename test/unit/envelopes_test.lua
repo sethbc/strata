@@ -451,6 +451,54 @@ test("the gate's global repair skips a route the spacing holds back; it goes aft
   assert_equal(sent[1].args[3], 5, "to voice 6, the routing as it stands")
 end)
 
+-- #1897: a route's change waits in the send budget (the window is full),
+-- the routing moves again and the gate's global repair sends it: the value
+-- that waited is older than the repair's and is dropped, never sent after
+-- it (a stale destination would also restart the route's hold). The LFO
+-- clock has just stepped, so the budget's next window comes before its
+-- next step, whose own mark would otherwise replace the waiting value
+for _, case in ipairs({
+  {name = "a destination", first = "v4_filter_freq", second = "v6_filter_freq", depth1 = 50, depth2 = 50},
+  {name = "a depth", first = "v5_filter_freq", second = "v5_filter_freq", depth1 = 30, depth2 = 70},
+}) do
+  test("the gate's global repair drops a route's older value waiting in the budget: " .. case.name .. " (#1897)", function()
+    local context, S = loaded()
+    local resend
+    for _, record in ipairs(S.registry.engine_resend) do
+      if record.name == "envelope routes" then resend = record.fn end
+    end
+    local key, sends, repaired = "env route 3", {}, false
+    route(S, 3, "env2", "v5_filter_freq", 50)
+    lfo_step(context, 4)
+    context.set_time(util.time() + 0.2)
+    lfo_step(context)
+    local sender = S.engine_senders[key]
+    S.engine_senders[key] = function(want)
+      if repaired then sends[#sends + 1] = want end
+      return sender(want)
+    end
+    route(S, 3, "env2", case.first, case.depth1)
+    S.lib.engine_sync.count_sends(S.constants.ENGINE_BUDGET.messages_per_window)
+    S.lib.lfos.step_now()
+    local waiting = S.lib.engine_sync.expected_value(key)
+    assert_equal(S.lib.engine_sync.budget_state().pending, 1, "the change waits in the budget")
+    assert_near(waiting.depth, case.depth1 / 100, 1e-9, "the waiting value is the first change")
+    route(S, 3, "env2", case.second, case.depth2)
+    repaired = true
+    resend()
+    assert_equal(#sends, 1, "the repair sends the route")
+    local expected = S.lib.engine_sync.expected_value(key)
+    assert_true(expected ~= nil and expected.voice == sends[1].voice and expected.depth == sends[1].depth,
+      "the budget expects what the repair sent")
+    for _ = 1, 40 do context.clock.run_for(0.005) end
+    for index, want in ipairs(sends) do
+      assert_true(want and want.voice == tonumber(case.second:match("^v(%d)")) and want.depth == case.depth2 / 100,
+        "send " .. index .. " after the repair is the routing as it stands, not "
+          .. (want and ("voice " .. want.voice .. " depth " .. want.depth) or "a stop"))
+    end
+  end)
+end
+
 -- #1317's spacing holds back only a change that starts an engine fade
 -- (another source, voice or destination than the last one sent): a depth
 -- sweep of one route goes at every 48 Hz step
