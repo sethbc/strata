@@ -356,8 +356,6 @@ return function(S)
             local previous = S.voices[voice_idx].source
             local live_edit = previous ~= x and voice.active and not S.scene_recall_in_progress
             local inherit = live_edit and S.lib.engine_gate.source_confirmed(voice_idx, previous - 1)
-            local old_root = live_edit and voice_uses_buffer(voice_idx) and not S.lib.slices.takes_notes(voice_idx)
-              and S.lib.samples.rate_root(voice_idx)
             S.voices[voice_idx].source = x
             S.lib.engine_sync.send_grain_source(voice_idx)
             -- the registered hooks (S.registry.source_change), before the
@@ -376,11 +374,10 @@ return function(S)
               end
             end
             -- a scene recall syncs once, after it has set every param
+            -- (#1888: a held MIDI own key follows the new source first, so
+            -- the sync carries its pitch; a recall's follow is its own)
             if S.voices[voice_idx].active and not S.scene_recall_in_progress then
-              if old_root and voice_uses_buffer(voice_idx) and not S.lib.slices.takes_notes(voice_idx)
-                and S.lib.samples.rate_root(voice_idx) ~= old_root then
-                S.lib.midi_in.repitch_held_buffer(voice_idx)
-              end
+              S.lib.midi_in.follow_reference(voice_idx)
               sync_voice_values_to_engine(voice_idx, nil, inherit)
             end
             -- the grid fader list follows the source (buffer or synth params)

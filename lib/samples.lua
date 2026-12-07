@@ -205,12 +205,15 @@ return function(S)
     return slots
   end
 
-  -- The running voices reading the slot get scaleNote and rootNote again
+  -- The running voices reading the slot get scaleNote and rootNote again,
+  -- and a held MIDI own key on one follows the root (#1888,
+  -- S.lib.midi_in.follow_reference)
   local function resend(slot)
     for voice_idx = 1, NUM_VOICES do
       if S.voices[voice_idx].active and voice_buffer_slot(voice_idx) == slot then
         S.lib.variation.send_scale_note(voice_idx)
         S.lib.variation.send_root_note(voice_idx)
+        S.lib.midi_in.follow_reference(voice_idx)
       end
     end
   end

@@ -908,6 +908,141 @@ for _, case in ipairs({
   end)
 end
 
+-- #1888: every path that moves a held own key's reference (the param its
+-- setter sets and the root, S.lib.samples.rate_root) re-pitches it there:
+-- a live source edit of any kind, a key edit and a load of the read slot,
+-- a recall, a fade's landing, a morph's crossing and a voice preset's
+-- apply. Slot 1's file has key 60, slot 2's key 64; the chord A3, D4, F#4,
+-- B4 stays held (release mode), its extra notes at their pitches. With the
+-- keys up (latch) or a step's rate override, nothing moves
+local HELD = {chord = {57, 62, 66, 71}}
+local function held_setup(context, S)
+  for slot, root in ipairs({60, 64}) do
+    local file = context.audio_dir .. "held-root-" .. slot .. ".wav"
+    context.audio.register(file, {channels = 2, frames = 192000, rate = 48000})
+    load_buffer(slot, file)
+    context.polls.fire("bufferState", context.polls.buffer_state_value(slot, S.buffers[slot].loads_sent, 4))
+    assert_true(S.lib.samples.set(slot, "key", root))
+  end
+  params:set("scene_sequencer_enabled", 0)
+  params:set("midi_channel_mode", 1)
+end
+local function held_from(S, from)
+  if from == "synth" or from == "frozen" then
+    params:set("v1_source", 1)
+    params:set("v1_freq", 440 * 2 ^ ((55 - 69) / 12))
+    if from == "frozen" then params:set("v1_freeze", 1) end
+  else
+    params:set("v1_source", from)
+  end
+end
+-- a scene (16) and a voice preset's data with voice 1 on source to at rate 1
+local function held_destination(S, to)
+  params:set("v1_source", to)
+  params:set("v1_buf_rate", 1)
+  params:set("v1_grain_pitch", 1)
+  if not S.voices[1].active then toggle_voice(1) end
+  capture_scene(16)
+  return S.lib.scenes.capture_voice(1)
+end
+local function held_load(context, S, slot, file)
+  load_buffer(slot, context.audio_dir .. file)
+  if S.buffers[slot].awaiting_zero then
+    context.polls.fire("bufferState", context.polls.buffer_state_value(slot, S.buffers[slot].loads_sent, 0))
+  end
+  context.polls.fire("bufferState", context.polls.buffer_state_value(slot, S.buffers[slot].loads_sent, 4))
+end
+local INPUT, VOICE_2 = 10, 12  -- S.constants.SOURCE_INPUT, SOURCE_VOICE_FIRST + 1
+for _, case in ipairs({
+  {name = "a live edit from a synth to a buffer", from = "synth", to = 2, root = 60,
+    act = function() params:set("v1_source", 2) end},
+  {name = "a live edit from a frozen synth to a buffer", from = "frozen", to = 2, root = 60,
+    act = function() params:set("v1_source", 2) end},
+  {name = "a live edit from a buffer to the input", from = 3, to = INPUT, root = 60,
+    act = function() params:set("v1_source", INPUT) end},
+  {name = "a live edit from a buffer to a voice source", from = 3, to = VOICE_2, root = 60,
+    act = function() params:set("v1_source", VOICE_2) end},
+  {name = "a key edit of the read slot", from = 2, root = 64,
+    act = function(_, S) assert_true(S.lib.samples.set(1, "key", 64)) end},
+  {name = "a load of a keyed file into the read slot", from = 2, root = 64,
+    act = function(context, S) held_load(context, S, 1, "held-root-2.wav") end},
+  {name = "an instant recall from a synth", from = "synth", to = 2, root = 60,
+    act = function() recall_scene(16, 0) end},
+  {name = "a fade's landing from a synth", from = "synth", to = 2, root = 60, fade = 0.5,
+    act = function() recall_scene(16, 0.5) end},
+  {name = "an instant recall from another buffer's root", from = 3, to = 2, root = 60,
+    act = function() recall_scene(16, 0) end},
+  {name = "a fade's landing from another buffer's root", from = 3, to = 2, root = 60, fade = 0.5,
+    act = function() recall_scene(16, 0.5) end},
+  {name = "an instant recall from the input", from = INPUT, to = 3, root = 64,
+    act = function() recall_scene(16, 0) end},
+  {name = "an instant recall from another slot of the same root", from = 3, to = 2, root = 60, same_root = true,
+    act = function() recall_scene(16, 0) end},
+  {name = "a morph's crossing from a synth", from = "synth", to = 2, root = 60,
+    act = function(_, S)
+      -- morph's discrete writes (lib/morph.lua's write_position), inside its deferrable
+      S.lib.engine_sync.deferrable(function()
+        S.lib.scenes.apply_entries(S.lib.scenes.scene_entries(S.scenes[16].data), {only = "discrete"})
+      end)
+    end},
+  {name = "a voice preset's apply from a synth", from = "synth", to = 2, root = 60,
+    act = function(_, S, preset) assert_true(S.lib.scenes.apply_voice(1, preset)) end},
+  {name = "a key edit with the keys up", from = 2, root = 64, keys_up = true,
+    act = function(_, S) assert_true(S.lib.samples.set(1, "key", 64)) end},
+  {name = "a recall with the keys up", from = "synth", to = 2, root = 60, keys_up = true,
+    act = function() recall_scene(16, 0) end},
+  {name = "a key edit under a step's rate override", from = 2, root = 64, override = 1.5,
+    act = function(_, S) assert_true(S.lib.samples.set(1, "key", 64)) end},
+}) do
+  test("#1888: a held own key follows " .. case.name, function()
+    local context = load_strata(); finish_startup(context)
+    local S = local_value("S")
+    held_setup(context, S)
+    if case.same_root then assert_true(S.lib.samples.set(2, "key", 60)) end
+    local preset = case.to and held_destination(S, case.to)
+    held_from(S, case.from)
+    params:set("midi_note_off", case.keys_up and 1 or 2)
+    for _, key in ipairs(HELD.chord) do midi_event({144, key, 90}) end
+    if case.keys_up then
+      for _, key in ipairs(HELD.chord) do midi_event({128, key, 0}) end
+    end
+    if case.override then S.lib.engine_sync.set_base_override("v1_buf_rate", case.override) end
+    context.clock.run_for(0.4)
+    local id = (case.to == INPUT or case.to == VOICE_2) and "v1_grain_pitch" or "v1_buf_rate"
+    local saved = params:get(id)
+    local before = S.lib.notes.slots(1)
+    context.clear_engine_calls()
+    case.act(context, S, preset)
+    context.clock.run_for((case.fade or 0) + 0.5)
+    assert_equal(S.lib.samples.rate_root(1), case.root, "the root in force")
+    local after = S.lib.notes.slots(1)
+    assert_equal(#after, #before, "the chord's notes stay")
+    for i, slot in ipairs(after) do
+      assert_equal(slot.pitch, before[i].pitch, "slot " .. i .. "'s pitch")
+      assert_equal(slot.held, before[i].held, "slot " .. i .. " held as it was")
+    end
+    local want
+    if case.keys_up then
+      want = case.to and 1 or saved  -- today's: the scene's rate, or the rate as it was
+    elseif case.override then
+      want = saved
+    else
+      want = 2 ^ ((HELD.chord[1] - case.root) / 12)
+    end
+    assert_near(params:get(id), want, 1e-9, "the own param")
+    assert_near(S.lib.engine_sync.engine_base_value(id), case.override or want, 1e-9, "what the engine plays")
+    if not (case.keys_up or case.override) then
+      local engine_name = id == "v1_buf_rate" and "bufRate" or "pitchShift"
+      local sent
+      for _, call in ipairs(context.calls_named("setGrainParam")) do
+        if call.args[1] == 0 and call.args[2] == engine_name then sent = call.args[3] end
+      end
+      assert_near(sent, want, 1e-9, "the own reader's last " .. engine_name)
+    end
+    assert_equal(#context.calls_named("retrigger"), 0, "no strike")
+  end)
+end
+
 test("a quantized voice's MIDI notes snap to the scale, in its freq or buffer rate", function()
   local context = load_strata(); finish_startup(context)
   params:set("scale", option_index("scale", "Minor Pentatonic"))  -- C, Eb, F, G, Bb
