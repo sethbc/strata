@@ -673,8 +673,11 @@ return function(S)
 
   -- recordState poll: value = ((record number * 4) + state) * NUM_BUFFERS +
   -- slot index; state 0 armed, 1 recording, 2 ended and kept, 3 canceled.
-  -- Only the slot's newest recording's reports act, in whatever order they
-  -- arrive (the engine echoes the sender's number). matron hands every
+  -- Only the slot's newest recording's reports drive its take, in whatever
+  -- order they arrive (the engine echoes the sender's number). The one
+  -- exception: every numbered ended or canceled report, whatever its
+  -- number, first goes to S.lib.buffers.displaced_take_terminal, which
+  -- acts on an older take a file load displaced (#1712, #1757). matron hands every
   -- poll value over as a float, so the slot is floored: on Lua 5.3 a float
   -- slot names the take "take 3.0" and its file param "buf3.0_file" (#300).
   local function record_state_changed(value)
