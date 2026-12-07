@@ -781,7 +781,7 @@ end)
 -- (a lock over a value) that and step 4's position lock 0.6
 -- (package 2b) a pitch value: voice 1 a synth voice at 220 Hz instead,
 -- step 3's value 15 (seven semitones up); a held key: that, then a MIDI
--- key down on voice 1 (note 64), to which the value gives way
+-- key down on voice 1 (MIDI_NOTE, 62), to which the value gives way
 local function enter(context, kind)
   local S = local_value("S")
   S.buffers[1].seconds, S.buffers[2].seconds = 8, 8
