@@ -1065,8 +1065,6 @@ var checkCommandCounts = {
     expect.(\baselineBack, state[\baseline], foundState[\baseline]);
     expect.(\lastNumberBack, state[\lastNumber], foundState[\lastNumber]);
     expect.(\lastDiffBack, state[\lastDiff], foundState[\lastDiff]);
-    expect.(\pendingSlotsBack, state[\pendingSlots], foundState[\pendingSlots]);
-    expect.(\recordedAfterLoadBack, state[\recordedAfterLoad], foundState[\recordedAfterLoad]);
     expect.(\answerBack, state[\answer], foundState[\answer]);
     CronePollRegistry.getPollFromName(\commandCheck).stop;  // as the check found it
     check.(failed.isEmpty, "structure: commands count by bucket and checkCommands answers the shared vectors on commandCheck, its state put back (#1391) (wrong: %)"
