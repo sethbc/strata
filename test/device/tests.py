@@ -12465,6 +12465,50 @@ class Honesty(unittest.TestCase):
             # the offline step's line names the step, not `rejudge` (review of #1800)
             self.assertIn("step rejudge_soak 6.1: a hand override (heard at the device): left as it is", log)
 
+    def test_an_override_is_dropped_only_on_purpose_for_the_items_named_and_logged(self):
+        # review of #1800: `rig.sh rejudge ITEM --drop-override REASON` (or an offline step with it) drops the
+        # named rows' hand overrides and judges them again; nothing else removes one, and a row nothing judges
+        # again keeps its override
+        import rig as rigmod
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder:
+            rig = rigmod.Rig("offline.invalid", folder)
+            rig.save_json("3", "pitch-44k", {"tone48": {"dominant_hz": 440.0}, "tone44": {"dominant_hz": 440.2},
+                                             "faults": [], "console_coverage": observed_consoles()})
+            rig.save_json("6", "soak", Judges().soak_summary())
+            for item, evidence in (("3.2", "3/pitch-44k.json"), ("6.1", "6/soak.json"), ("9.9", "9/none.json")):
+                rig.verdict(item, judge.FAILED, "typed at the device", evidence, override="a wrong guess")
+            before = rig.read_json("verdicts.json", {})
+
+            def run(*arguments):
+                saved = sys.argv
+                try:
+                    sys.argv = ["rig.py", "--host", "device.invalid", "--out", folder, *arguments]
+                    return rigmod.main()
+                finally:
+                    sys.argv = saved
+
+            with self.assertRaises(SystemExit):  # never every override at once
+                run("rejudge", "--drop-override", "re-measured")
+            with self.assertRaises(SystemExit):  # never on a run that reaches the device
+                run("step", "pitch_44k", "--drop-override", "re-measured")
+            self.assertEqual(rig.read_json("verdicts.json", {}), before)
+            self.assertEqual(run("rejudge", "3.2", "9.9", "--drop-override", "the tone was the cable"), 0)
+            after = rig.read_json("verdicts.json", {})
+            self.assertNotIn("override", after["3.2"])
+            self.assertEqual(after["3.2"]["verdict"], judge.PASSED)
+            self.assertEqual(after["6.1"], before["6.1"])  # not named
+            self.assertEqual(after["9.9"], before["9.9"])  # nothing judged it again
+            self.assertEqual(run("step", "rejudge_soak", "--drop-override", "the dropout was the recorder"), 0)
+            after = rig.read_json("verdicts.json", {})
+            self.assertNotIn("override", after["6.1"])
+            log = Path(rig.log_path).read_text()
+            self.assertIn("rejudge 3.2: the hand override (a wrong guess) dropped on purpose: the tone was the cable",
+                          log)
+            self.assertIn("rejudge 9.9: nothing judged it again from saved files: its hand override stays", log)
+            self.assertIn("step rejudge_soak 6.1: the hand override (a wrong guess) dropped on purpose: "
+                          "the dropout was the recorder", log)
+
     def test_raw_load_graph_fault_follows_only_qualified_cpu_conditions(self):
         import rejudge
         import rig as rigmod

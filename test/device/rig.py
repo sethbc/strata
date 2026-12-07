@@ -1249,6 +1249,8 @@ def main():
     parser.add_argument("--keep", action="store_true")
     parser.add_argument("--loads", type=int, default=3)
     parser.add_argument("--override", help="verdict: why a verdict is typed by hand, not computed by a step")
+    parser.add_argument("--drop-override", help="rejudge ITEM ... or an offline judge step: why the hand overrides "
+                                                "of the rows it judges are dropped on purpose (logged)")
     parser.add_argument("--outside-ok", action="store_true",
                         help="a deliberately unusual unit (a core limited for good, other governors, an extra JACK "
                              "client): take its outside state as found, said in RESULTS.md's header")
@@ -1259,9 +1261,13 @@ def main():
         # evidence, recordings and RESULTS.md in the checkout would be one `git add` from a commit
         if path and inside_checkout(path):
             parser.error("%s %s is inside the checkout %s: name one outside it" % (what, path, REPO))
+    command, rest = args.command, args.arguments
+    if args.drop_override and not ((command == "rejudge" and rest) or
+                                   (command == "step" and rest and rest[0] in sections.OFFLINE)):
+        # dropped only on purpose, for rows named or judged again from saved files, never on a run (#1800)
+        parser.error("--drop-override goes with `rejudge ITEM ...` or an offline judge step only")
     rig = Rig(args.host, args.out, args.results)
     rig.outside_ok = args.outside_ok
-    command, rest = args.command, args.arguments
     if command in LOCKED:
         # a SIGTERM or SIGHUP unwinds through with_lock's finally, so the lock is released
         install_signal_handlers()
@@ -1291,7 +1297,7 @@ def main():
         return 0
     if command == "rejudge":  # rejudge [ITEM ...]: the saved evidence judged again by today's rules, no device
         import rejudge
-        done = rejudge.rejudge(rig, only=rest or None)
+        done = rejudge.rejudge(rig, only=rest or None, drop_override=args.drop_override)
         rig.publish()
         print("rejudged: " + ", ".join(done))
         return 0
@@ -1311,7 +1317,8 @@ def main():
     if command == "step" and rest and rest[0] in sections.OFFLINE:  # saved evidence judged again: no device
         import rejudge
         # a hand override stays (#1800), logged under the step's name
-        code = sections.STEPS[rest[0]](rejudge.KeepOverrides(rig, "step " + rest[0]), *rest[1:])
+        code = sections.STEPS[rest[0]](rejudge.KeepOverrides(rig, "step " + rest[0], drop=args.drop_override),
+                                       *rest[1:])
         rig.publish()
         return code or 0
     # a run: the outside state kept (or put back), the start-up checks

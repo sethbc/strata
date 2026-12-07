@@ -253,11 +253,16 @@ def rests_on(rig, item, evidence):
     return entry is None or evidence in [path.strip() for path in (entry.get("evidence") or "").split(",")]
 
 
-def overridden(rig, item, caller="rejudge"):
+def overridden(rig, item, caller="rejudge", drop=None):
     """The reason of the item's hand override (rig.sh verdict --override),
     logged under `caller` as left alone, or None: a rejudge never replaces
-    a verdict a person typed, whatever file it cites (#1800)."""
+    a verdict a person typed, whatever file it cites (#1800). `drop`: the
+    reason a person gave to drop it on purpose (`--drop-override`), logged,
+    and the row judged again (None returned)."""
     reason = (rig.read_json("verdicts.json", {}).get(item) or {}).get("override")
+    if reason and drop:
+        rig.log("%s %s: the hand override (%s) dropped on purpose: %s" % (caller, item, reason, drop))
+        return None
     if reason:
         rig.log("%s %s: a hand override (%s): left as it is" % (caller, item, reason))
     return reason
@@ -419,22 +424,28 @@ class KeepOverrides:
     again), or the part of a live step that judges rows it did not measure
     again from saved files (`items`; all when None), while leaving every
     hand override of them as it is, logged under `caller` (#1800)."""
-    def __init__(self, rig, caller="rejudge", items=None):
-        self.rig, self.caller, self.items = rig, caller, items
+    def __init__(self, rig, caller="rejudge", items=None, drop=None):
+        self.rig, self.caller, self.items, self.drop = rig, caller, items, drop
 
     def __getattr__(self, name):
         return getattr(self.rig, name)
 
     def verdict(self, item, *args, **kwargs):
-        if (self.items is not None and item not in self.items) or not overridden(self.rig, item, self.caller):
+        if (self.items is not None and item not in self.items) or not overridden(self.rig, item, self.caller,
+                                                                                 self.drop):
             self.rig.verdict(item, *args, **kwargs)
 
 
-def rejudge(rig, only=None):
+def rejudge(rig, only=None, drop_override=None):
     """Each entry and group judged again from its saved files (all, or the
     items in `only`); returns the items written. First every recurrence is
     pointed at the file that holds it (rig.relocate_recurrences: one a run
-    recorded names a file a later run of that name moved aside)."""
+    recorded names a file a later run of that name moved aside).
+    `drop_override`: the reason a person gave to drop the hand overrides
+    of the items in `only` (named, never all), each logged; a row nothing
+    judges again keeps its override."""
+    if drop_override and not only:
+        raise ValueError("an override is dropped only for the items named")
     import rig as rig_module
     rig = copy.copy(rig)
     rig.engine_broken = rig.counting = None  # replay reads observations from saved captures
@@ -446,7 +457,7 @@ def rejudge(rig, only=None):
     for item, evidence, run in ENTRIES:
         if only and item not in only:
             continue
-        if overridden(rig, item):
+        if overridden(rig, item, drop=drop_override):
             continue
         out = rig.read_json(evidence, None)
         if out is None:
@@ -475,7 +486,7 @@ def rejudge(rig, only=None):
         for item in items:
             if only and item not in only:
                 continue
-            if overridden(rig, item):
+            if overridden(rig, item, drop=drop_override):
                 continue
             if any(rests_on(rig, item, path) for path in present):
                 selected.append(item)
@@ -486,4 +497,7 @@ def rejudge(rig, only=None):
             rows = SelectedRows(rig, selected)
             run(rows)
             done.extend(rows.written)
+    for item in only if drop_override else ():
+        if (rig.read_json("verdicts.json", {}).get(item) or {}).get("override"):
+            rig.log("rejudge %s: nothing judged it again from saved files: its hand override stays" % item)
     return done
