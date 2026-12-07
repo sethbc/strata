@@ -462,7 +462,8 @@ def cm3(rig):
         time.sleep(3)
         history = source_changes(rig.device.sc(SOURCE_READ, wait=3, until="rig-source-history-end"))
     finally:
-        rig.device.sc(SOURCE_OFF, wait=3, until="rig-source-off")
+        norns.sc_confirmed(rig.device, SOURCE_OFF, "rig-source-off", "the source watch's removal (section7.SOURCE_OFF)",
+                           wait=3)
     out = measure(rig, "7.3", "max-size-switches", alone=True)
     out["switches_done"] = switched
     out["source_changes"] = history

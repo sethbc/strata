@@ -646,7 +646,8 @@ def first_run(rig, seconds="170"):
             rig.report('rig.goto_page("MAIN"); rig.status()', "status")
         time.sleep(max(0.0, 1.0 - (time.time() - moment)))
     local, _ = rig.record_finish(handle, SECTION, keep=True, analyze=False)
-    rig.device.sc(VOICE_WATCH_OFF, wait=1)
+    rig_module.norns.sc_confirmed(rig.device, VOICE_WATCH_OFF, "rig: voice watch off",
+                                  "the voice watch's removal (section17.VOICE_WATCH_OFF)")
     observation = {}
     paths, faults = rig.quiet(observation)
     with open(paths[1], encoding="utf-8", errors="replace") as console:

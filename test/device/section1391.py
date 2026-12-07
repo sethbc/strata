@@ -313,7 +313,8 @@ def switch_workload(rig, fast, repair_read=False):
             result["last_dispatch_after"] = dispatch_times[-1]
         return result
     finally:
-        rig.device.sc(section7.SOURCE_OFF, wait=3, until="rig-source-off")
+        norns.sc_confirmed(rig.device, section7.SOURCE_OFF, "rig-source-off",
+                           "the source watch's removal (section7.SOURCE_OFF)", wait=3)
 
 
 def factory_workload(rig, key):

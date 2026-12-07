@@ -292,7 +292,7 @@ def save_latency(rig, pairs="5", counts="1,2,3,4"):
                 pair_result["match"] = all(hashes.get(a) and hashes.get(a) == hashes.get(b) for a, b in zip(base, cand))
             out["pcm"].append(pair_result)
             rig.save_json("1276", "save-latency", out)
-    rig.device.sc(ECHO_OFF, wait=1)
+    norns.sc_confirmed(rig.device, ECHO_OFF, "rig: echo off", "the save bench's removal (section3.ECHO_OFF)")
     rig.device.lua("save_trial = nil", wait=1)
     rig.report("rig.stop_all(); rig.status()", "status")
     rig.save_json("1276", "save-latency", out)

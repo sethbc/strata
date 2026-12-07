@@ -6,7 +6,7 @@ import json
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import norns
 import sections
@@ -176,6 +176,160 @@ class DataWriters(unittest.TestCase):
                         found.add("%s %s" % (name, node.name))
         self.assertEqual(sorted(found - set(DATA_WRITERS)), [], "classify each new writer in DATA_WRITERS")
         self.assertEqual(sorted(set(DATA_WRITERS) - found), [], "a writer listed that no longer writes")
+
+
+# Each removal of state outside Strata's session (sclang's process, which
+# outlives every script load), with the line that acknowledges it (#1796)
+REMOVALS = {
+    "ECHO_OFF": "rig: echo off",
+    "VOICE_WATCH_OFF": "rig: voice watch off",
+    "SC_TRACE_OFF": "rig-trace off",
+    "SOURCE_OFF": "rig-source-off",
+    "SC_TICK_OFF": "rig-tick off",
+    "SC_LEFTOVERS_OFF": "rig-leftovers off",
+}
+# a call that checks its own acknowledgement
+OWN_CHECKS = {"section8.py stop_ticker"}
+
+
+def own_nodes(function):
+    """A function's nodes, without those of the functions defined in it."""
+    pending = list(ast.iter_child_nodes(function))
+    while pending:
+        node = pending.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def swallowing_device():
+    """The rig's real norns.Device against a REPL that takes each message
+    and never answers (one end of a local socketpair: no network)."""
+    import socket
+    peers = []
+
+    def connection(address, timeout=None):
+        mine, theirs = socket.socketpair()
+        peers.append(theirs)
+        return mine
+    patches = [patch.object(norns.socket, "create_connection", connection),
+               patch.object(norns.repl, "handshake", lambda sock, host, port: b"")]
+    return norns.Device("norns"), patches, peers
+
+
+class Acknowledged(unittest.TestCase):
+    """#1796: a put-back or removal outside Strata's session counts as done
+    only when the device acknowledged it."""
+
+    def test_a_removal_whose_reply_is_lost_raises(self):
+        import rig as rig_module
+        import section1388
+        import section17
+        import section3
+        import section7
+        import trace1391
+        texts = {"ECHO_OFF": section3.ECHO_OFF, "VOICE_WATCH_OFF": section17.VOICE_WATCH_OFF,
+                 "SC_TRACE_OFF": trace1391.SC_TRACE_OFF, "SOURCE_OFF": section7.SOURCE_OFF,
+                 "SC_TICK_OFF": section1388.SC_TICK_OFF, "SC_LEFTOVERS_OFF": rig_module.SC_LEFTOVERS_OFF}
+        device, patches, peers = swallowing_device()
+        for active in patches:
+            active.start()
+            self.addCleanup(active.stop)
+        try:
+            for name, line in REMOVALS.items():
+                with self.subTest(removal=name):
+                    self.assertIn(line, texts[name])
+                    with self.assertRaises(norns.RigError) as caught:
+                        norns.sc_confirmed(device, texts[name], line, name, wait=0.2)
+                    self.assertIn(name, str(caught.exception))
+        finally:
+            for peer in peers:
+                peer.close()
+        reply = "OSCdef ...\nrig-trace off\n"
+        self.assertEqual(norns.sc_confirmed(Untouchable("device", sc=lambda text, wait, until: reply),
+                                            "x", "rig-trace off", "the trace"), reply)
+        with self.assertRaises(norns.RigError):  # the line echoed inside the code is no acknowledgement
+            norns.sc_confirmed(Untouchable("device", sc=lambda text, wait, until: 'postln("rig-trace off")\n'),
+                               "x", "rig-trace off", "the trace")
+
+    def test_every_removal_goes_through_the_acknowledging_helper(self):
+        found = []
+        for path in sorted(glob.glob(os.path.join(HERE, "*.py"))):
+            name = os.path.basename(path)
+            if name.startswith("test") or name == "tests.py":
+                continue
+            with open(path, encoding="utf-8") as handle:
+                tree = ast.parse(handle.read())
+            for function in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
+                for call in [n for n in own_nodes(function) if isinstance(n, ast.Call)]:
+                    named = [a.id if isinstance(a, ast.Name) else a.attr for a in call.args
+                             if isinstance(a, (ast.Name, ast.Attribute))]
+                    removal = [n for n in named if n in REMOVALS]
+                    if not removal or "%s %s" % (name, function.name) in OWN_CHECKS:
+                        continue
+                    helper = isinstance(call.func, ast.Attribute) and call.func.attr == "sc_confirmed"
+                    line = [a.value for a in call.args if isinstance(a, ast.Constant)]
+                    found.append((name, function.name, removal[0]))
+                    self.assertTrue(helper, "%s %s sends %s without its acknowledgement" % (name, function.name, removal[0]))
+                    self.assertEqual(line[:1], [REMOVALS[removal[0]]], (name, function.name))
+        self.assertGreaterEqual(len(found), 8, found)
+
+    def softcut(self, reply, level):
+        import technique3
+        sent = []
+
+        def lua(text, wait=5.0, until=None):
+            sent.append(text)
+            return reply
+        device = Untouchable("device", lua=lua, lua_value=lambda expression, **_: level)
+        technique3.stop(Untouchable("rig", device=device), "-inf")
+        return sent
+
+    def test_technique3_s_level_put_back_counts_only_when_matron_answered_and_holds_it(self):
+        sent = self.softcut("rig-softcut off\n", "-inf")
+        self.assertIn('params:set("softcut_level", -math.huge)', sent[0])
+        for reply, level in (("", "-inf"), ("rig:1: attempt to call a nil value\n", "-inf"),
+                             ("rig-softcut off\n", "-12.0"), ("rig-softcut off\n", "0.0")):
+            with self.subTest(reply=reply, level=level):
+                with self.assertRaises(norns.RigError):
+                    self.softcut(reply, level)
+
+    def test_technique3_s_proof_puts_the_voice_back_when_the_level_is_unconfirmed(self):
+        import technique3
+        reports = []
+        rig = Untouchable("rig", report=lambda text, kind: reports.append(text) or {},
+                          device=Untouchable("device", ssh=lambda command, **_: (0, ""),
+                                             lua=lambda text, **_: "",
+                                             lua_value=lambda expression, **_: "-inf"))
+        with patch.object(technique3, "make_signals", lambda rig: {"tone48": "/x.wav"}), \
+                patch.object(technique3, "input_voice", lambda rig: ["1", "0.0", "0.0"]), \
+                patch.object(technique3, "play", lambda rig, path, seconds: "-inf"), \
+                patch.object(technique3, "reading", lambda rig, name: {"silent": True}), \
+                patch.object(technique3.time, "sleep", lambda seconds: None):
+            with self.assertRaises(norns.RigError):
+                technique3.proof(rig)
+        self.assertEqual(len(reports), 1)
+        self.assertIn('params:set("v1_source", 1)', reports[0])
+
+    def test_a_run_refuses_to_start_while_an_earlier_run_s_outside_state_stays_changed(self):
+        import rig as rig_module
+        import startup
+        original = {"virmidi": False, "cpus": [["ondemand", 1200000]], "connections": []}
+        stuck = {"virmidi": False, "cpus": [["performance", 600000]], "connections": []}
+        with tempfile.TemporaryDirectory() as out:
+            rig = rig_module.Rig("offline", out)
+            sent = []
+            with patch.object(rig, "outside_original", lambda: original), \
+                    patch.object(startup, "snapshot_outside", lambda device: dict(stuck)), \
+                    patch.object(rig.device, "ssh", lambda command, check=True, **_: sent.append(command) or (1, "")):
+                with self.assertRaises(norns.RigError) as caught:
+                    rig.begin_locked()
+            self.assertIn("cpu0", str(caught.exception))
+            self.assertTrue(any("scaling_max_freq" in command for command in sent))
+            with patch.object(rig, "outside_original", lambda: original), \
+                    patch.object(startup, "snapshot_outside", Mock(side_effect=[dict(stuck), dict(original)])), \
+                    patch.object(rig.device, "ssh", lambda command, check=True, **_: (0, "")):
+                rig.begin_locked()
 
 
 if __name__ == "__main__":

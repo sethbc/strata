@@ -333,7 +333,8 @@ def measure(rig, out):
             phase(rig, folder, writers, case)
     finally:
         try:
-            rig.device.sc(section1388.SC_TICK_OFF, wait=2, until="rig-tick off")
+            norns.sc_confirmed(rig.device, section1388.SC_TICK_OFF, "rig-tick off",
+                               "the ticker's removal (section1388.SC_TICK_OFF)", wait=2)
         finally:
             section17.counting_off(rig)
 

@@ -272,10 +272,12 @@ def load_gaps(rig, trials="3", limit="0"):
             rig.report("clear_buffer(8); rig.status()", "status")
             time.sleep(4)
     finally:
-        rig.device.sc(SC_TICK_OFF, wait=3, until="rig-tick off")
-        rig.report("clear_buffer(8); rig.stop_all(); rig.status()", "status")
-        norns.put_back_files(rig, kept)
-        out["consoles"], out["faults"] = rig.quiet()
+        try:
+            norns.sc_confirmed(rig.device, SC_TICK_OFF, "rig-tick off", "the ticker's removal (SC_TICK_OFF)", wait=3)
+        finally:
+            rig.report("clear_buffer(8); rig.stop_all(); rig.status()", "status")
+            norns.put_back_files(rig, kept)
+            out["consoles"], out["faults"] = rig.quiet()
     out["engine_broken"] = rig.engine_broken
     rig.save_json(SECTION, name, out, run=run)
     return judge_load_gaps(rig)

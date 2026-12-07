@@ -360,7 +360,8 @@ class Rig:
         if not ok:
             raise norns.RigError("start-up checks failed: " + "; ".join(c["name"] for c in checks if not c["ok"]))
         # what a killed run left running in sclang: load_gaps' 1 ms ticker and the lateness step's hits
-        self.device.sc(SC_LEFTOVERS_OFF, wait=3, until="rig-leftovers off")
+        norns.sc_confirmed(self.device, SC_LEFTOVERS_OFF, "rig-leftovers off",
+                           "a killed run's sclang leftovers' removal (rig.SC_LEFTOVERS_OFF)", wait=3)
         if self.strata_loaded():
             self.probe_engine(section)  # a broken engine fails every verdict this run gives
 
@@ -460,6 +461,12 @@ class Rig:
                      % "; ".join(startup.outside_differences(original, now)))
             for command in commands:
                 self.device.ssh(command, check=False)
+            left = startup.outside_differences(original, startup.snapshot_outside(self.device))
+            if left:
+                # a run on a state the put-back could not restore would measure it (#1796)
+                raise norns.RigError("an earlier run left the outside state changed and putting it back left %s: "
+                                     "reboot the unit, or put it back by hand (device-rig.md, Must not break: How it leaves the unit)"
+                                     % "; ".join(left))
 
     def put_back_outside(self):
         """What an earlier run cut short left outside Strata's folders, put
