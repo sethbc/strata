@@ -1245,6 +1245,20 @@ test("set_length repaints the grid on a change; set_lengths and apply_block leav
   assert(ok, problem)
 end)
 
+-- #1971: a lane length is part of the voice's pattern, so a change ends
+-- its pattern undo, as a step's edit does (note_pattern_edit)
+test("a lane length change ends the voice's pattern undo; the same length leaves it", function()
+  local _, S = setup()
+  local SEQ, mutation = S.constants.UI_PAGES.index.SEQ, S.lib.mutation
+  S.lib.lanes.set_length(1, "chance", 5)
+  assert_true(mutation.randomize({page = SEQ, section = "pattern", voice = 1, pattern = 1}), "randomized")
+  assert_true(mutation.undo_for(SEQ, "pattern", 1), "the randomize's undo is held")
+  S.lib.lanes.set_length(1, "chance", 5)
+  assert_true(mutation.undo_for(SEQ, "pattern", 1), "the same length changes nothing: the undo stands")
+  S.lib.lanes.set_length(1, "chance", 4)
+  assert_true(not mutation.undo_for(SEQ, "pattern", 1), "a new length ends the undo")
+end)
+
 test("a free lane keeps its own position", function()
   local context, S = setup()
   every_step(S)
@@ -1506,6 +1520,8 @@ h.transition_table({
     ["voice started"] = function() pattern_clock_stop(); pattern_clock_start() end,
     ["length set"] = function() local_value("S").lib.lanes.set_length(1, "a", 8) end,
     ["length set below"] = function() local_value("S").lib.lanes.set_length(1, "a", 2) end,
+    -- #1971: 3, the place of `free inside`, which keeps it
+    ["length set to cell 3"] = function() local_value("S").lib.lanes.set_length(1, "a", 3) end,
     ["set back to following"] = function() local_value("S").lib.lanes.set_length(1, "a", nil) end,
   },
   state_of = function()
@@ -1521,23 +1537,27 @@ h.transition_table({
     {"following", "tick skipped", "following", check = read_cell(3, 3)},
     {"following", "voice started", "following", check = read_cell(1, 1)},
     {"following", "length set", "free at 1", check = lane_length(8, 1)},
+    {"following", "length set to cell 3", "free at 1", check = lane_length(3, 1)},
     {"following", "set back to following", "following", check = lane_length(nil, nil)},
     {"free at 1", "tick played", "free inside", check = read_cell(1, 2)},
     {"free at 1", "tick skipped", "free inside", check = read_cell(2, 3)},
     {"free at 1", "voice started", "free inside", check = read_cell(1, 1)},
     {"free at 1", "length set", "free at 1", check = lane_length(8, 1)},
+    {"free at 1", "length set to cell 3", "free at 1", check = lane_length(3, 1)},
     {"free at 1", "set back to following", "following", check = lane_length(nil, nil)},
     {"free inside", "tick played", "free inside", check = read_cell(3, 4)},
     {"free inside", "tick skipped", "free at its end", check = read_cell(4, 5)},
     {"free inside", "voice started", "free inside", check = read_cell(1, 1)},
     {"free inside", "length set", "free inside", check = lane_length(8, 3)},
     {"free inside", "length set below", "free at 1", check = lane_length(2, 1)},
+    {"free inside", "length set to cell 3", "free at its end", check = lane_length(3, 3)},
     {"free inside", "set back to following", "following", check = lane_length(nil, nil)},
     {"free at its end", "tick played", "free at 1", check = read_cell(5, 6)},
     {"free at its end", "tick skipped", "free inside", check = read_cell(1, 7)},
     {"free at its end", "voice started", "free inside", check = read_cell(1, 1)},
     {"free at its end", "length set", "free inside", check = lane_length(8, 5)},
     {"free at its end", "length set below", "free at 1", check = lane_length(2, 1)},
+    {"free at its end", "length set to cell 3", "free at 1", check = lane_length(3, 1)},
     {"free at its end", "set back to following", "following", check = lane_length(nil, nil)},
   },
   impossible = {
