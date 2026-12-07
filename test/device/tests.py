@@ -2357,7 +2357,8 @@ class Judges(unittest.TestCase):
     def soak_summary(self):
         return {"console_coverage": observed_consoles(), "pids": {"sclang": ["1"], "scsynth": ["2"], "matron": ["3"]}, "faults": [],
                 "listens": [{"silent": [False, False], "clicks": [0, 0], "dropouts": [0, 0], "zero_runs": [0, 0]}],
-                "xruns": {"strata": 0, "rig": 4}, "events": [{"t": 1, "load_s": 1.2, "save_s": 1.3}],
+                "xruns": {"strata": 0, "rig": 4},
+                "events": [{"t": t, "load_s": 4.0, "loaded": [16.0, "loaded"], "save_s": 1.3} for t in (320, 960, 1600)],
                 "minutes": 32.0, "rss_growth_kb": {"matron_lua": 10}}
 
     def test_soak_reports_each_absent_process_from_the_sampler(self):
@@ -2429,6 +2430,50 @@ class Judges(unittest.TestCase):
                                                      "zero_runs": [0, 0]}])
         self.assertEqual(judge.soak(silent)[0], "FAILED")
 
+    def test_6_1_needs_the_half_hour_and_two_completed_long_loads_and_saves(self):
+        # #1798: sections.soak writes each long load and save as an event; a failed one as {"problem": ...}
+        whole = self.soak_summary()
+        self.assertEqual(judge.soak(whole)[0], judge.PASSED)
+        self.assertEqual(judge.soak(dict(whole, minutes=30))[0], judge.PASSED)
+        done = whole["events"][0]
+        for change, reason in (
+                ({"minutes": 2}, "2 min soak"), ({"minutes": None}, "length not recorded"),
+                ({"minutes": "30"}, "length not recorded"),
+                ({"events": [{"t": 300, "problem": "buffer 8 did not load"}] * 3}, "buffer 8 did not load"),
+                ({"events": [done, done, {"t": 900, "problem": "timed out"}]}, "timed out"),
+                ({"events": []}, "0 long loads and saves completed"),
+                ({"events": [done, dict(done, save_s=None)]}, "1 long loads and saves completed"),
+                ({"events": [done, dict(done, loaded=None)]}, "1 long loads and saves completed"),
+                ({"events": [done, dict(done, loaded=[0.0, "loaded"])]}, "1 long loads and saves completed")):
+            with self.subTest(change=change):
+                summary = dict(whole, **change)
+                if change.get("minutes", 0) is None:
+                    summary.pop("minutes")
+                verdict, what = judge.soak(summary)
+                self.assertEqual(verdict, judge.NOT_YET, what)
+                self.assertIn(reason, what)
+                self.assertNotIn("sclang never crashes, held", what)
+                # a measured fault still fails whatever the soak's length or loads
+                crashed = dict(summary, pids=dict(whole["pids"], sclang=["1", "9"]))
+                self.assertEqual(judge.soak(crashed)[0], judge.FAILED)
+        self.assertEqual(judge.soak(dict(whole, events=[dict(done, loaded=True)] * 2))[0], judge.PASSED)
+
+    def test_the_soak_after_a_reload_needs_its_half_hour(self):
+        # #1798's second part: #1387's soak half judged at any length
+        summary = {"console_coverage": observed_consoles(), "faults": [], "events": [],
+                   "pids": {name: ["101"] for name in judge.SOAK_PROCESSES}}
+        self.assertEqual(judge.soak_crash(dict(summary, minutes=30))[0], judge.PASSED)
+        for minutes in (1, 0, None, "30"):
+            with self.subTest(minutes=minutes):
+                verdict, what = judge.soak_crash(dict(summary, minutes=minutes))
+                self.assertEqual(verdict, judge.NOT_YET, what)
+                self.assertIn("min needed" if minutes in (0, 1) else "length not recorded", what)
+                failed = dict(summary, minutes=minutes, faults=[["sclang.txt", "sclang error", "ERROR: x"]])
+                self.assertEqual(judge.soak_crash(failed)[0], judge.FAILED)
+        verdict, what = judge.soak_crash(summary)
+        self.assertEqual(verdict, judge.NOT_YET, what)
+        self.assertIn("length not recorded", what)
+
 
 class EmptyEvidence(unittest.TestCase):
     """Every judge given no evidence of its check (an empty list, a missing
@@ -2466,7 +2511,8 @@ class EmptyEvidence(unittest.TestCase):
         judge.each_set({"Pi 4": hollow, "CM3 proxy": whole})
 
     def test_6_1_without_the_processes_pids_is_not_a_pass(self):
-        summary = {"console_coverage": observed_consoles(), "minutes": 30, "listens": [{"silent": [False, False]}], "faults": [], "xruns": {"strata": 0}}
+        summary = {"console_coverage": observed_consoles(), "minutes": 30, "listens": [{"silent": [False, False]}], "faults": [], "xruns": {"strata": 0},
+                   "events": Judges().soak_summary()["events"]}
         self.not_passed(judge.soak(dict(summary, pids={})))
         self.not_passed(judge.soak(dict(summary, pids={"matron": [], "sclang": ["2"], "scsynth": ["3"]})))
         self.assertEqual(judge.soak(dict(summary, pids={"matron": ["1"], "sclang": ["2"], "scsynth": ["3"]}))[0],

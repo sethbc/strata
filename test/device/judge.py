@@ -837,18 +837,64 @@ def soak_pids(summary):
     return problems, unread, text
 
 
+SOAK_MINUTES = 30.0  # #6's 6.1 "for about 30 minutes", and #1387's half hour after a reload
+SOAK_LOADS = 2  # 6.1's "two or three long loads and saves": each one loaded and saved
+
+
+def soak_minutes(summary):
+    """(the soak's length as text, what it owes): a length not recorded, or
+    under SOAK_MINUTES, is a soak not made."""
+    minutes = summary.get("minutes")
+    if not late_number(minutes):
+        return "length not recorded", "the soak's length not recorded"
+    if minutes < SOAK_MINUTES:
+        return "%.0f min" % minutes, "a %g min soak (%g min needed)" % (minutes, SOAK_MINUTES)
+    return "%.0f min" % minutes, None
+
+
+def soak_load_done(event):
+    """A long load and save that completed: the slot loaded with audio
+    (sections.soak's `loaded`, [seconds, "loaded"]) and the save's time read."""
+    loaded = event.get("loaded")
+    held = loaded is True or (isinstance(loaded, (list, tuple)) and len(loaded) == 2 and late_number(loaded[0])
+                              and loaded[0] > 0 and loaded[1] == "loaded")
+    save = event.get("save_s")
+    return held and late_number(save) and save >= 0
+
+
+def soak_loads(summary):
+    """(text, what is owed) of 6.1's long loads and saves: SOAK_LOADS of
+    them completed, and none that recorded a problem."""
+    events = summary.get("events")
+    events = events if isinstance(events, list) else []
+    done = sum(1 for event in events if isinstance(event, dict) and not event.get("problem") and soak_load_done(event))
+    failed = [str(event["problem"])[:120] for event in events if isinstance(event, dict) and event.get("problem")]
+    owed = []
+    if failed:
+        owed.append("a long load and save did not complete (%s)" % "; ".join(failed[:3]))
+    if done < SOAK_LOADS:
+        owed.append("%d long loads and saves completed (%d needed)" % (done, SOAK_LOADS))
+    return "%d of %d long loads and saves completed" % (done, len(events)), owed
+
+
 def soak(summary):
     """6.1: no crash or restart (one pid each), no unfiled console fault,
     no listen silent or with a dropout or zero run, no xrun of Strata's
-    own (those in no rig event's window)."""
+    own (those in no rig event's window), over SOAK_MINUTES with
+    SOAK_LOADS long loads and saves completed (fewer, or one that failed,
+    is a soak not made: NOT YET)."""
     problems, unread, pid_text = soak_pids(summary)
+    length_text, short = soak_minutes(summary)
+    loads_text, owed = soak_loads(summary)
+    owed = ([short] if short else []) + owed
     problems += ["a console fault: " + line for line in unfiled(summary.get("faults"))]
     for index, listen in enumerate(summary.get("listens") or []):
         for kind in ("silent", "dropouts", "zero_runs", "clicks"):
             if any(listen.get(kind) or []):
                 problems.append("listen %d: %s %s" % (index + 1, kind, listen.get(kind)))
     unheard = not summary.get("listens")  # no listen taken: whether it went silent is not known
-    held = not problems and not unheard  # #6's own requirement for the row: sclang never crashes or goes silent
+    # #6's own requirement for the row: over the half hour and its loads, sclang never crashes or goes silent
+    held = not problems and not unheard and not owed
     xruns = summary.get("xruns") or {}
     if xruns.get("strata", 0) > 0:
         problems.append("%d xruns of Strata's own (the recorder's measured cost is none: "
@@ -856,9 +902,9 @@ def soak(summary):
     growth = (summary.get("rss_growth_kb") or {}).get("matron_lua")
     xrun_text = ("xruns %d of Strata's own and %d charged to the recorder" % (xruns["strata"], xruns["rig"])
                  if "strata" in xruns and "rig" in xruns else "xruns not measured")
-    what = ("%.0f min: %s, %d listens clean, %s, "
+    what = ("%s: %s, %s, %d listens clean, %s, "
             "matron's Lua heap grew %s KB; %s" % (
-                summary.get("minutes", 0), pid_text,
+                length_text, pid_text, loads_text,
                 len(summary.get("listens") or []), xrun_text,
                 "%.0f" % growth if growth is not None else "not read", faults_text(summary.get("faults"), console_gaps(summary))))
     if unread and not problems:
@@ -866,6 +912,8 @@ def soak(summary):
             ", ".join(unread), what)
     if unheard and not problems:
         return NOT_YET, "no listen taken: whether the sound went silent is not known (rerun the soak). " + what
+    if owed and not problems:
+        return NOT_YET, "not yet: %s (rerun `soak %g`). %s" % ("; ".join(owed), SOAK_MINUTES, what)
     if problems and held and not unread and not console_gaps(summary):
         # only xruns fail it: the item's own requirement held, and the row says so first
         return FAILED, ("#6's own requirement for this row, that sclang never crashes, held (one pid each, no console "
@@ -2284,11 +2332,13 @@ def restore_after_sets(out):
 def soak_crash(summary):
     """#1386/#1387's soak after a reload: no collector error or crash (one
     pid each, no fault line, filed or not: a collector error is a fault
-    line); its xruns are #1388's, told, not judged."""
+    line), over SOAK_MINUTES (a shorter soak, or one whose length is not
+    recorded, is NOT YET); its xruns are #1388's, told, not judged."""
     problems, unread, pid_text = soak_pids(summary)
     problems += ["a console fault: %s" % fault[-1][:160] for fault in summary.get("faults") or []]
-    what = "%.0f min after a reload: %s; %s xruns of Strata's own (#1388, not judged here)" % (
-        summary.get("minutes", 0), pid_text,
+    length_text, short = soak_minutes(summary)
+    what = "%s after a reload: %s; %s xruns of Strata's own (#1388, not judged here)" % (
+        length_text, pid_text,
         (summary.get("xruns") or {}).get("strata", 0))
     if console_gaps(summary):
         what += "; " + "; ".join(console_gaps(summary))
@@ -2297,6 +2347,8 @@ def soak_crash(summary):
     if unread:
         return NOT_YET, "the pids of %s not read: whether a process restarted is not known. %s" % (
             ", ".join(unread), what)
+    if short:
+        return NOT_YET, "not yet: %s (rerun `step soak_after_reload %g`). %s" % (short, SOAK_MINUTES, what)
     return console_status(summary, PASSED), what
 
 
