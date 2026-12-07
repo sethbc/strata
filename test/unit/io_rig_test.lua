@@ -159,6 +159,26 @@ test("io.data is read at start and written at cleanup", function()
   assert_equal(saved.values.osc_port, 9000)
 end)
 
+-- #1949: init stops at the first start step that raises; one before the
+-- rig's (START_ORDER.io_rig) leaves the rig's start step unrun, and cleanup
+-- must then leave the player's saved io.data byte for byte (#72's rule)
+test("cleanup after an init stopped before the rig's start step leaves io.data as it was (#1949)", function()
+  local values = {}
+  for key, value in pairs(DEFAULTS) do values[key] = value end
+  values.e16_port = 3
+  local path
+  local loaded = pcall(load_strata, { before_init = function(context)
+    with_rig_file({ version = 1, values = values })(context)
+    path = rig_path(context)
+    local S = local_value("S")
+    S.register_start(S.constants.START_ORDER.io_rig - 1, function() error("probe: a start step fails") end)
+  end })
+  local before = h.file_text(path)
+  assert_true(before:find('"e16_port"%]=3') ~= nil, "the saved file holds port 3: " .. tostring(before))
+  pcall(cleanup)
+  assert_equal(h.file_text(path), before, "cleanup wrote nothing (init loaded: " .. tostring(loaded) .. ")")
+end)
+
 test("an unreadable or wrong-version io.data is set aside", function()
   local cases = { "return {", "ran_rig_data = true return {}", { version = 2, values = { ii_bus = "strata" } },
     { version = 1, values = { ii_bus = "both" } }, { version = 1, values = { osc_port = 0 } },
