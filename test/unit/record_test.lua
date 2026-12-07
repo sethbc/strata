@@ -678,13 +678,14 @@ test("a playable recording with no recordState settles after the fallback", func
   params:set("record_feedback", 50)
   record_buffer(1)
   context.polls.fire("recordState", record_state_value(1, 1, 1))  -- recording; no report follows
-  record_buffer(1); record_buffer(1)
+  record_buffer(1)
   assert_equal(S.lib.record.clock_role(1), "fallback", "K3 started the fallback")
+  context.clock.run_for(S.lib.buffers.BUFFER_SETTLE.fallback_seconds - 1)
+  record_buffer(1)  -- K3 again, partway through the fallback (#1885)
   assert_equal(#context.calls_named("stopRecord"), 2)
-  context.clock.run_for(S.lib.buffers.BUFFER_SETTLE.fallback_seconds - 2)
-  assert_equal(S.lib.buffers.status(1), "dub", "a repeated K3 did not restart it, and it has not run yet")
-  context.clock.run_for(2.1)
-  assert_equal(S.lib.buffers.status(1), "loaded", "settled from the last known length")
+  assert_equal(S.lib.buffers.status(1), "dub", "the fallback has not run yet")
+  context.clock.run_for(1.1)
+  assert_equal(S.lib.buffers.status(1), "loaded", "a repeated K3 did not restart it: settled from the last known length")
   assert_equal(buffers[1].name, "take 1"); assert_equal(buffers[1].path, scratch_take_path(1))
   assert_equal(buffers[1].seconds, 4); assert_equal(S.lib.record.state(1), nil)
   assert_equal(S.lib.record.clock_role(1), nil)
@@ -1744,6 +1745,25 @@ test("a kept take that settled at zero survives multiple rejected files (#1712)"
   assert_true(b.loaded and b.take_unsaved and S.lib.samples.is_bound(slot))
 end)
 
+-- #1885: a refused load that gives back a kept take at 0 s keeps it
+-- retained, so the next refused load still follows its final length
+test("a kept take given back at zero follows its final length through the next refused file (#1712)", function()
+  local c = load_strata(); finish_startup(c)
+  local S, slot = local_value("S"), 1
+  local b = S.buffers[slot]
+  record_buffer(slot); late_report(c, slot, 1); record_buffer(slot)
+  late_report(c, slot, 2)
+  c.clock.run_for(S.lib.buffers.BUFFER_SETTLE.fallback_seconds + 0.2)
+  load_buffer(slot, "/tmp/bad1.wav"); c.polls.fire("bufferLoadFailed", b.loads_sent * 16)
+  assert_equal(S.lib.buffers.status(slot), "unsettled", "given back at 0 s")
+  load_buffer(slot, "/tmp/bad2.wav")
+  slot_report(c, slot, 0.5)  -- the take's final length, under the second file
+  c.polls.fire("bufferLoadFailed", b.loads_sent * 16)
+  assert_equal(b.take_number, b.records_sent); assert_equal(b.seconds, 0.5)
+  assert_equal(b.path, scratch_take_path(slot))
+  assert_true(b.loaded and S.lib.samples.is_bound(slot), "the take's final length is followed")
+end)
+
 test("a waiting kept replacement yields only to its owner or an explicit successor (#1701)", function()
   for _, action in ipairs({"clear", "load", "record", "cancel", "formerly canceled"}) do
     local c = load_strata(); finish_startup(c)
@@ -1963,6 +1983,26 @@ test("a late report after a load, a clear or a new recording changes nothing (#1
   assert_equal(S.lib.buffers.status(2), "empty", "the clear stays the slot's")
   assert_equal(S.lib.record.state(3), newer, "the newer recording stays the slot's")
   assert_equal(S.lib.record.state(1), nil); assert_equal(S.lib.record.state(2), nil)
+end)
+
+-- #1885: a new recording forgets the slot's retained take, even one that
+-- is itself canceled, so a later load cannot root its rollback in the
+-- older take and that take's late terminal claims nothing
+test("a recording forgets the retained take: its late terminal after a refused load claims nothing (#1395)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  local b = S.buffers[2]
+  params:set("record_duration", 2)
+  record_buffer(2)
+  local older = b.records_sent
+  context.clock.run_for(2 + S.lib.buffers.BUFFER_SETTLE.fallback_seconds + 0.2)  -- timer, then fallback: retained
+  params:set("record_feedback", 50)
+  record_buffer(2); late_report(context, 2, 1); late_report(context, 2, 3)        -- a dub, canceled
+  load_buffer(2, "/tmp/refused.wav")
+  context.polls.fire("bufferLoadFailed", b.loads_sent * 16 + 1)
+  context.polls.fire("recordState", record_state_value(older, 2, 2))           -- the older take's late end
+  slot_report(context, 2, 1)
+  assert_equal(S.lib.buffers.status(2), "empty", "the older take does not come back")
 end)
 
 -- #1414: a take with no delay and no threshold sends no report at its
@@ -2347,6 +2387,37 @@ test("a file load's pending lengths cannot publish a synced take before its prep
   end
 end)
 
+-- #1885: slot 2 held a.wav (3 s), was cleared, and a load of overlap.wav is
+-- in flight when a synced threshold replace take is sent
+local function take_over_a_pending_load()
+  local c, S = take_in_the_gap()
+  local b = S.buffers[2]
+  clear_buffer(2); slot_report(c, 2, 0)
+  load_buffer(2, "/tmp/overlap.wav")
+  params:set("record_sync", 2); params:set("record_threshold", 2); record_buffer(2)
+  local number = b.records_sent
+  return c, S, b, function(code) c.polls.fire("recordState", record_state_value(number, code, 2)) end
+end
+
+test("a pending load's zero after the take's end is not its preparation (#1691)", function()
+  local c, S, b, receipt = take_over_a_pending_load()
+  receipt(2)              -- ended, no crossing heard, no preparation seen
+  slot_report(c, 2, 0)    -- the file load's preparation, late
+  slot_report(c, 2, 3)    -- the file load's length
+  assert_equal(b.path, nil, "the file's length is not the take's")
+  assert_true(not S.lib.samples.is_bound(2))
+end)
+
+test("a zero after the pending load's own length is the take's preparation (#1691)", function()
+  local c, S, b, receipt = take_over_a_pending_load()
+  slot_report(c, 2, 0); slot_report(c, 2, 3)  -- the file load's preparation and length
+  slot_report(c, 2, 0)                        -- the recorder's preparation
+  receipt(2)
+  slot_report(c, 2, 1.5)                      -- the take's final length, accepted at once
+  assert_equal(b.seconds, 1.5)
+  assert_equal(b.path, scratch_take_path(2), "the take is published")
+end)
+
 test("a previously confirmed file cannot own a different final recording length (#1691)", function()
   for _, before_end in ipairs({false, true}) do
     local c, S = take_in_the_gap()
@@ -2362,6 +2433,26 @@ test("a previously confirmed file cannot own a different final recording length 
     c.clear_engine_calls(); record_buffer(slot); c.clock.run_for(0.1)
     assert_equal(c.calls_named("recordBufferRequest")[1].args[7], 1)
   end
+end)
+
+-- #1885: a distinct final length that a settled take accepts makes it an
+-- ordinary take, no longer retained: a later load shows its file while a
+-- synced take waits, as after any take
+test("a settled take that accepts its distinct final length is no longer retained (#1691)", function()
+  local c, S = take_in_the_gap()
+  local slot, b = 2, S.buffers[2]
+  params:set("record_sync", 2); params:set("record_threshold", 2)
+  record_buffer(slot)
+  slot_report(c, slot, 3)  -- the old confirmed file
+  late_report(c, slot, 2)
+  c.clock.run_for(S.lib.buffers.BUFFER_SETTLE.fallback_seconds + 0.1)  -- settled awaiting its length
+  slot_report(c, slot, 1.5)
+  assert_equal(b.path, scratch_take_path(slot)); assert_true(S.lib.samples.is_bound(slot))
+  load_buffer(slot, "/tmp/next.wav")
+  record_buffer(slot)      -- a synced take while the load is undecided
+  assert_equal(S.lib.buffers.status(slot), "armed")
+  assert_equal(b.path, "/tmp/next.wav", "the file shows, not an older take's reservation")
+  assert_true(S.lib.samples.is_bound(slot))
 end)
 
 test("a kept receipt can use the final length reported before the gate suspected loss (#1685)", function()
@@ -2591,6 +2682,22 @@ test("a revived armed replace take's crossing empties and unbinds its slot (#156
   assert_true(not S.lib.samples.is_bound(2), "no sample binding")
   assert_equal(b.kept_state, nil, "nothing left to put back")
   assert_equal(table.concat(h.check_invariants(), "; "), "", "the invariants hold")
+end)
+
+-- #1885: K3 before the verdict asked the engine to cancel the take, so the
+-- armed report it sent before the stop arrived revives nothing
+test("an armed take K3 stopped before its loss verdict stays lost at its armed report (#1569)", function()
+  local c, S = take_in_the_gap()
+  params:set("record_threshold", 3)
+  record_buffer(2)
+  local number = S.buffers[2].records_sent
+  record_buffer(2)  -- K3 while armed, before any report
+  c.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  answer_buffers_differ(c, S)
+  assert_equal(S.lib.record.state(2), nil, "the gate has retired the take")
+  c.polls.fire("recordState", record_state_value(number, 0, 2))
+  assert_equal(S.lib.record.state(2), nil, "the stopped take stays lost")
+  assert_true(S.lib.buffers.status(2) ~= "armed", "the slot is not armed again")
 end)
 
 test("revived armed replacements preserve their prior audio, rollback and sample binding", function()
