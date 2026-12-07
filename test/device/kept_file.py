@@ -47,6 +47,9 @@ def validate_record(record):
             or not re.fullmatch(r"[A-Za-z0-9_.-]+", owner[0])
             or not directory_name(owner[1]) or not os.path.isabs(owner[1])):
         raise ValueError("invalid owner hostname or evidence directory")
+    window = record.get("window")
+    if window is not None and not (isinstance(window, str) and re.fullmatch(r"strata-kept-\d{4}-\d{2}-\d{2}", window)):
+        raise ValueError("invalid set-aside window")
     files = record.get("files")
     if not isinstance(files, list):
         raise ValueError("invalid file list")
@@ -225,6 +228,8 @@ def command(root, action, args):
                     legacy.unlink()
                 files.append([folder, name, exists])
             record = {"token": token, "owner": args["owner"], "files": files}
+            if "window" in args:  # the data folder these were kept from (None: the player's own)
+                record["window"] = args["window"]
             # An interrupted copy is confined to the unpublished group. Its
             # exact indexed name is already in the cleanup plan. Only the
             # final hard link makes this group eligible for activation.

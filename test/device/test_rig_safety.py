@@ -415,6 +415,12 @@ class RemovedOnEveryExit(unittest.TestCase):
 class MidnightWindow(unittest.TestCase):
     """#1794: a window the rig opened closes on a later day too."""
 
+    def setUp(self):
+        # the backup settled before the close is DeviceFiles' (tests.py); these rigs have no device
+        active = patch.object(rig_module, "settle_kept_files", lambda rig: None)
+        active.start()
+        self.addCleanup(active.stop)
+
     YESTERDAY = "2026-12-06"
     VALUE = "3141592653"
 

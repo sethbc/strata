@@ -14637,13 +14637,143 @@ class DeviceFiles(unittest.TestCase):
                 if restored:
                     again = norns.keep_files(rig, [("data", "a")])
                     self.assertEqual(live.read_text(), "original")
-                    self.assertTrue(any("lost with a script load" in line for line in logged), logged)
+                    self.assertTrue(any("lost with a script load" in line and "overwritten" in line
+                                        for line in logged), logged)  # later edits are replaced, said so
                     norns.put_back_files(rig, again)
                     self.assertEqual(list((root / norns.RIG_AUDIO).iterdir()), [])
                 else:
                     with self.assertRaisesRegex(norns.RigError, "Section 4 parameter restoration unconfirmed"):
                         norns.keep_files(rig, [("data", "a")])
                     self.assertEqual(live.read_text(), "the step's change")
+
+    def window_home(self, home):
+        """A device home whose player's folder holds buffers.data and
+        buf8.peaks, set aside as yesterday's window, with a first-run
+        folder holding only its own buffers.data."""
+        from pathlib import Path
+        root = Path(home)
+        (root / norns.RIG_AUDIO).mkdir(parents=True)
+        player = root / "dust/data/strata"
+        player.mkdir(parents=True)
+        (player / "buffers.data").write_text("the player's")
+        (player / "buf8.peaks").write_text("the player's peaks")
+        player.rename(root / "dust/data/strata-kept-2026-12-06")
+        player.mkdir()
+        (player / "buffers.data").write_text("first run")
+        return root, player
+
+    def test_a_backup_kept_inside_a_window_is_never_put_back_once_it_closed(self):
+        """#1792 and #1795: a step killed inside the window, `step restore`,
+        then a later step that keeps files: its recovery overwrites nothing
+        and deletes nothing of the player's; the backup is discarded, logged."""
+        from types import SimpleNamespace
+        entries = [("dust/data/strata", "buffers.data"), ("dust/data/strata", "buf8.peaks")]
+        with tempfile.TemporaryDirectory() as home:
+            root, player = self.window_home(home)
+            logged = []
+            rig = SimpleNamespace(device=self.shell_device(home), out=home, log=logged.append)
+            kept = norns.keep_files(rig, entries)
+            (player / "buffers.data").write_text("the step's")
+            # killed here; `step restore` puts the player's folder back
+            (player / "buffers.data").unlink()
+            player.rmdir()
+            (root / "dust/data/strata-kept-2026-12-06").rename(player)
+            again = norns.keep_files(rig, entries)
+            self.assertEqual((player / "buffers.data").read_text(), "the player's")  # never overwritten
+            self.assertEqual((player / "buf8.peaks").read_text(), "the player's peaks")  # never deleted
+            self.assertTrue(any("discarded" in line and "strata-kept-2026-12-06" in line for line in logged), logged)
+            self.assertEqual(kept.record.get("window"), "strata-kept-2026-12-06")
+            self.assertIsNone(again.record.get("window", "missing"))
+            norns.put_back_files(rig, again)
+            self.assertEqual(list((root / norns.RIG_AUDIO).iterdir()), [])
+
+    def test_the_window_s_restore_settles_its_backup_before_the_player_s_data_returns(self):
+        """A step killed inside the window: `step restore` puts its first-run
+        files back while the first-run folder is live, logs it, then restores."""
+        import rig as rig_module
+        from types import SimpleNamespace
+        entries = [("dust/data/strata", "buffers.data"), ("dust/data/strata", "buf8.peaks")]
+        with tempfile.TemporaryDirectory() as home:
+            root, player = self.window_home(home)
+            logged, order = [], []
+            rig = SimpleNamespace(device=self.shell_device(home), out=home, log=logged.append)
+            norns.keep_files(rig, entries)
+            (player / "buffers.data").write_text("the step's")
+            (player / "buf8.peaks").write_text("the step's peaks")
+
+            def device_sh(*arguments, timeout=300):
+                order.append(((player / "buffers.data").read_text(), (player / "buf8.peaks").exists()))
+                for name in ("buffers.data", "buf8.peaks"):
+                    if (player / name).exists():
+                        (player / name).unlink()
+                player.rmdir()
+                (root / "dust/data/strata-kept-2026-12-06").rename(player)
+                return 0, "restored"
+            rig.device_sh = device_sh
+            self.assertEqual(rig_module.restore_window(rig), (0, "restored"))
+            self.assertEqual(order, [("first run", False)])  # settled into the first-run folder first
+            self.assertTrue(any("settled before the window closed" in line for line in logged), logged)
+            self.assertIsNone(norns.file_transaction(rig, "inspect"))
+            self.assertEqual((player / "buffers.data").read_text(), "the player's")
+            self.assertEqual((player / "buf8.peaks").read_text(), "the player's peaks")
+
+    def test_a_backup_kept_inside_a_window_still_comes_back_inside_it(self):
+        from types import SimpleNamespace
+        entries = [("dust/data/strata", "buffers.data"), ("dust/data/strata", "buf8.peaks")]
+        with tempfile.TemporaryDirectory() as home:
+            root, player = self.window_home(home)
+            rig = SimpleNamespace(device=self.shell_device(home), out=home, log=lambda text: None)
+            norns.keep_files(rig, entries)
+            (player / "buffers.data").write_text("the step's")
+            (player / "buf8.peaks").write_text("the step's peaks")
+            again = norns.keep_files(rig, entries)  # killed, then the next step in the same window
+            self.assertEqual((player / "buffers.data").read_text(), "first run")
+            self.assertFalse((player / "buf8.peaks").exists())
+            norns.put_back_files(rig, again)
+
+    def test_a_backup_of_the_player_s_own_files_waits_while_a_window_is_open(self):
+        from types import SimpleNamespace
+        entries = [("dust/data/strata", "buffers.data")]
+        with tempfile.TemporaryDirectory() as home:
+            root, player = self.window_home(home)
+            (root / "dust/data/strata").rename(root / "first-run")
+            (root / "dust/data/strata-kept-2026-12-06").rename(player)
+            rig = SimpleNamespace(device=self.shell_device(home), out=home, log=lambda text: None)
+            norns.keep_files(rig, entries)  # outside any window: the player's own
+            (player / "buffers.data").write_text("the step's")
+            player.rename(root / "dust/data/strata-kept-2026-12-06")  # killed; a window opens
+            (root / "first-run").rename(player)
+            with self.assertRaisesRegex(norns.RigError, "step restore"):
+                norns.keep_files(rig, entries)
+            self.assertEqual((player / "buffers.data").read_text(), "first run")
+            player.rename(root / "first-run")  # the window closes: the player's originals come back
+            (root / "dust/data/strata-kept-2026-12-06").rename(player)
+            again = norns.keep_files(rig, entries)
+            self.assertEqual((player / "buffers.data").read_text(), "the player's")
+            norns.put_back_files(rig, again)
+
+    def test_a_backup_recorded_with_no_window_is_refused_and_never_applied(self):
+        import socket
+        import uuid
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as home:
+            root, player = self.window_home(home)
+            rig = SimpleNamespace(device=self.shell_device(home), out=home, log=lambda text: None)
+            token = uuid.uuid4().hex
+            owner = [socket.gethostname(), os.path.abspath(home)]
+            # an earlier rig's record: no window in it
+            norns.file_transaction(rig, "prepare", token=token, owner=owner,
+                                   entries=[["dust/data/strata", "buffers.data"], ["dust/data/strata", "buf8.peaks"]])
+            norns.file_transaction(rig, "activate", token=token)
+            norns.owner_journal({"owner": owner, "token": token}).write_text("started")
+            (player / "buffers.data").unlink()
+            player.rmdir()
+            (root / "dust/data/strata-kept-2026-12-06").rename(player)
+            with self.assertRaisesRegex(norns.RigError, "kept-files.active"):
+                norns.keep_files(rig, [("dust/data/strata", "buffers.data")])
+            self.assertEqual((player / "buffers.data").read_text(), "the player's")
+            self.assertEqual((player / "buf8.peaks").read_text(), "the player's peaks")
+            self.assertTrue((root / norns.RIG_AUDIO / "kept-files.active" / "manifest.json").exists())
 
     def test_a_divergent_legacy_backup_cannot_overwrite_a_user_file(self):
         from pathlib import Path
