@@ -297,6 +297,26 @@ test("K1 up before K2 still acts on K2's release (#557)", function()
   assert_equal(params:get("reverb_mix"), mix, "and randomizes nothing")
 end)
 
+-- #1958: k2_held is true only for a K2 that went down with ALT, so a plain
+-- K2 held past the hold time never shows the randomize hint its release
+-- would not perform (#823, #419); MAIN and FX, their real records
+test("a plain K2 held past the hold time is not k2_held and leaves the plain hints (#1958)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  for _, page in ipairs({ "MAIN", "FX" }) do
+    show_page(page)
+    redraw()
+    local plain = hint_text(context)
+    key(2, 1)
+    context.clock.run_for(S.constants.ALT_HOLD_SECONDS + 0.1)
+    assert_true(S.lib.ui_keys.held_seconds(2) ~= nil, page .. ": K2 is down")
+    assert_true(not S.lib.ui_alt.k2_held(), page .. ": a plain K2 held is not ALT+K2 held")
+    redraw()
+    assert_equal(hint_text(context), plain, page .. ": the plain hints are unchanged")
+    key(2, 0)
+  end
+end)
+
 test("a page change while ALT+K2 is held leaves no pending hold (#557)", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
