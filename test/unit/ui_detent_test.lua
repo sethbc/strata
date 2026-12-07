@@ -209,31 +209,44 @@ test("arc rings go through the sweep", function()
   assert_near(params:get_raw("filter_res") - r0, 32 / local_value("UI_PAGES").ARC_TICKS_PER_SWEEP, 1e-9, "a ring moves the raw value ticks / ARC_TICKS_PER_SWEEP")
 end)
 
-test("no page, ring or modal editor calls params:delta (#1959)", function()
+test("no encoder or ring calls params:delta: every lib/ file scanned (#1959)", function()
   -- every encoder and ring change goes through enc_param_delta or
-  -- delta_with_detent (lib/ui/detent.lua, the one place that calls it):
-  -- the pages, the arc's rings and every lib/ui/ file, the modal owners
-  -- that take E2 and E3 while open (zones, scale, slice, voice picker,
-  -- name entry) among them; comments and strings blanked
-  local SCANNED = { "^lib/pages/", "^lib/arc/", "^lib/ui/" }
-  local ALLOWED = { ["lib/ui/detent.lua"] = true }
+  -- delta_with_detent (lib/ui/detent.lua, the one place that calls
+  -- params:delta): every Lua file under lib/ is read, comments and strings
+  -- blanked, for params:delta and params.delta, so the pages, the rings,
+  -- the modal editors (zones, scale, slice, voice picker, name entry) and
+  -- the modules that own encoder rows (MOD's source rows, the remote arc,
+  -- the controllers' relative encoders) are all held to it. The one other
+  -- call allowed is named by what it is, not by its file: the grid pane's
+  -- tempo key (a key, not an encoder). A text scan cannot follow an alias
+  -- (local p = params; p:delta(...)): that form is beyond this test
+  local ALLOWED_FILES = { ["lib/ui/detent.lua"] = true }
+  local ALLOWED_CALLS = { { path = "lib/grid/pane.lua", call = 'params:delta("tempo", n)' } }
   local offenders, scanned = {}, {}
   for _, source in ipairs(h.read_lua_sources()) do
-    local in_scope = false
-    for _, prefix in ipairs(SCANNED) do
-      if source.path:find(prefix) then in_scope = true end
-    end
-    if in_scope and not ALLOWED[source.path] then
+    if source.path:find("^lib/") and not ALLOWED_FILES[source.path] then
       scanned[source.path] = true
+      -- sanitize_lua keeps every character's place, so a match's position
+      -- reads the same call in the source text
       local sanitized = h.sync_check.sanitize_lua(source.text)
-      for start in sanitized:gmatch("()params%s*:%s*delta%f[^%w_]") do
-        local line = select(2, sanitized:sub(1, start - 1):gsub("\n", "")) + 1
-        table.insert(offenders, source.path .. ":" .. line)
+      for start in sanitized:gmatch("()%f[%w_]params%s*[%.:]%s*delta%f[^%w_]") do
+        local allowed = false
+        for _, entry in ipairs(ALLOWED_CALLS) do
+          if source.path == entry.path and source.text:sub(start, start + #entry.call - 1) == entry.call then
+            allowed = true
+          end
+        end
+        if not allowed then
+          local line = select(2, sanitized:sub(1, start - 1):gsub("\n", "")) + 1
+          table.insert(offenders, source.path .. ":" .. line)
+        end
       end
     end
   end
   for _, path in ipairs({ "lib/pages/fx.lua", "lib/arc/core.lua", "lib/ui/zones.lua", "lib/ui/scale_editor.lua",
-      "lib/ui/slice_editor.lua", "lib/ui/voice_picker.lua", "lib/ui/name_entry.lua" }) do
+      "lib/ui/slice_editor.lua", "lib/ui/voice_picker.lua", "lib/ui/name_entry.lua", "lib/grid/pages/faders.lua",
+      "lib/grid/pane.lua", "lib/io/remote.lua", "lib/io/controllers.lua", "lib/macros.lua", "lib/lfos.lua",
+      "lib/envelopes.lua", "lib/gestures.lua", "lib/random_sequences.lua", "lib/input_level.lua" }) do
     assert_true(scanned[path], "the scan reads " .. path)
   end
   assert_equal(#offenders, 0, table.concat(offenders, "; "))
