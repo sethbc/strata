@@ -121,14 +121,14 @@ return function(S)
   -- prepareStretch keeps (1-200 Hz, its clip: a reader outside never
   -- matches the request), and the scatter destinations that refuse a table,
   -- pitch, position and size (stretchScatterChanged's bitAnd(7))
-  -- The causes a refusal names (#1901), in prepare's order: no file or
+  -- The causes a refusal names (#1901), in prepare's order: no peaks file frames, no file or
   -- clock tempo, a scan Stretch cannot take (not one shot, not forward),
   -- a freeze, a scan hold or scrub, a grain control off its value, the
   -- window, any modulation of an input, the density; then the voice's own
   -- buffer rate off 1, which keeps the request (prepare's comment)
   local STRETCH = {window_shapes = 8, window_skews = 15, hann_shape = 4,
     density_min = 1, density_max = 200, scatter_destinations = 7,
-    causes = {"tempo", "scan", "frozen", "held", "grain", "window", "mod", "density", "rate"}}
+    causes = {"peaks", "tempo", "scan", "frozen", "held", "grain", "window", "mod", "density", "rate"}}
   STRETCH.skew_middle = math.floor((STRETCH.window_skews - 1) / 2)
   M.STRETCH = STRETCH
   local prepared, last_slot, repair = {}, {}, {}
@@ -219,8 +219,10 @@ return function(S)
   -- alone for any other (#1901: VOICE's follow row shows the cause). A
   -- prepared voice whose own buffer rate (as sent: a step's override
   -- counts) is not 1 returns true and "rate": the engine binds no reader at
-  -- another bufRate, so its own note plays plain, but an extra note carries
-  -- its own rate and may still bind, so the request stays
+  -- another bufRate, so its own note and every note started at that rate
+  -- play plain, but a live extra note keeps the bufRate it started with (a
+  -- per-note control), so one started at rate 1 before the change stays
+  -- bound, and the request stays rather than clear its maps mid-note
   local function own_rate_cause(prefix)
     if engine_param_value(prefix .. "buf_rate") ~= 1 then return "rate" end
     return nil
@@ -236,9 +238,11 @@ return function(S)
     local record = settings(slot)
     -- Only the peaks file's frames are the engine's bufferFrames exactly
     -- (written in the action that sets them); the record's pass the length
-    -- check up to 480 frames away, and the engine ignores other frames
-    local frames = record and record.markers and #record.markers > 0 and S.lib.waveforms.frames(slot)
-    if not frames then return false end
+    -- check up to 480 frames away, and the engine ignores other frames.
+    -- Without them (not read yet, or never written) the row says "peaks"
+    if not (record and record.markers and #record.markers > 0) then return false end
+    local frames = S.lib.waveforms.frames(slot)
+    if not frames then return false, "peaks" end
     local scan = S.lib.scan.stretch_scan(voice)
     if not scan then return false, S.lib.scan.following(voice) and "scan" or "tempo" end
     if S.lib.freeze.is_frozen(voice) then return false, "frozen" end
