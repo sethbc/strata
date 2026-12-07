@@ -5580,6 +5580,25 @@ class Landing10(unittest.TestCase):
         self.assertEqual(missing[0], "PASSED")
         self.assertIn("1 `was missing after the engine's start` line", missing[1])
 
+    def test_a_reload_with_its_df20_unread_is_not_yet_never_unchanged_and_never_raises(self):
+        # #1803: landing10.df20 returns None with no :DF20 line in /proc/net/udp
+        for before, after in ((None, None), (5, None), (None, 5), ("5", 5), (5.0, 5), (True, 1), (-1, -1)):
+            with self.subTest(before=before, after=after):
+                out = self.reload_out()
+                out["reloads"][1] = dict(out["reloads"][1], df20_before=before, df20_after=after)
+                verdict, what = judge.reloads(out)
+                self.assertEqual(verdict, judge.NOT_YET, what)
+                self.assertIn("DF20 not read at reload 2", what)
+                self.assertNotIn("DF20 unchanged", what)
+                # a measured rise at another reload still fails
+                out["reloads"][0] = dict(out["reloads"][0], df20_after=9)
+                verdict, what = judge.reloads(out)
+                self.assertEqual(verdict, judge.FAILED, what)
+                self.assertIn("reload 1: DF20 5 to 9", what)
+        out = self.reload_out()
+        out["reloads"][0] = dict(out["reloads"][0], df20_before=0, df20_after=0)
+        self.assertEqual(judge.reloads(out)[0], judge.PASSED)
+
     def test_1386_is_not_done_when_never_reproduced_before_the_fix(self):
         verdict, what = judge.reproduced_1386(self.reload_out(), before_seen=0, before_count=76)
         self.assertEqual(verdict, "NOT DONE")

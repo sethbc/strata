@@ -2209,14 +2209,19 @@ def reloads(out):
     sclang's dropped datagrams (DF20) unchanged across each, the seven mix
     stages and the persistent nodes on the server after each, no give-up
     line of a second free. A `was missing after the engine's start` line
-    (the fix starting a node again) is counted, not failed."""
-    problems = []
+    (the fix starting a node again) is counted, not failed. A DF20 count
+    not read on either side of a reload (landing10.df20's None) is a check
+    not made, NOT YET naming the reload, never "unchanged" (#1803)."""
+    problems, unread = [], []
     rows = out.get("reloads") or []
     if len(rows) < out.get("count", 0):
         problems.append("%d of %d reloads ran" % (len(rows), out["count"]))
     for index, row in enumerate(rows, 1):
-        if row["df20_after"] != row["df20_before"]:
-            problems.append("reload %d: DF20 %d to %d" % (index, row["df20_before"], row["df20_after"]))
+        before, after = row.get("df20_before"), row.get("df20_after")
+        if not all(type(count) is int and count >= 0 for count in (before, after)):
+            unread.append(index)
+        elif after != before:
+            problems.append("reload %d: DF20 %d to %d" % (index, before, after))
         for voice in row.get("missing") or []:
             problems.append("reload %d: voice %d's mix stage not on the server" % (index, voice + 1))
         if row.get("voices") != 7:
@@ -2234,9 +2239,12 @@ def reloads(out):
     for line in out.get("unfinished_lines") or []:
         problems.append("a second free gave up: " + line[:160])
     missing = len(out.get("missing_lines") or [])
-    what = ("%d reloads: DF20 %s throughout, seven stages after each, %d `was missing after the engine's start` "
+    changed = any(r.get("df20_after") != r.get("df20_before") for i, r in enumerate(rows, 1) if i not in unread)
+    df20 = "rose" if changed else "not read at reload%s %s" % (
+        "s" if len(unread) > 1 else "", ", ".join(str(i) for i in unread[:8])) if unread else "unchanged throughout"
+    what = ("%d reloads: DF20 %s, seven stages after each, %d `was missing after the engine's start` "
             "line%s; engine free %s, alloc %s, script load %s" % (
-                len(rows), "unchanged" if not any(r["df20_after"] != r["df20_before"] for r in rows) else "rose",
+                len(rows), df20,
                 missing, "" if missing == 1 else "s", spread(t["free_s"] for t in times),
                 spread(t["alloc_s"] for t in times), spread(r.get("load_s") for r in rows)))
     if gaps:
@@ -2245,6 +2253,9 @@ def reloads(out):
         return FAILED, "; ".join(problems[:8]) + ". " + what
     if not rows:
         return NOT_YET, "no reload ran. " + what
+    if unread:
+        return NOT_YET, "DF20 not read at reload%s %s: whether sclang's socket dropped datagrams there is not known " \
+            "(rerun `step reloads`). %s" % ("s" if len(unread) > 1 else "", ", ".join(str(i) for i in unread[:8]), what)
     return console_status(out, PASSED), what
 
 
