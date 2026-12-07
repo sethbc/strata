@@ -511,10 +511,10 @@
                 chunk = this.freshReadArray(loadCheckFrames.min(frames - done) * 2);
                 stage.readData(chunk);
                 decoded = chunk.size div: 2;
-                case
-                { decoded < 1 } { result = "load stage % is short".format(snapshot[\stagePath]) }
-                { this.writeLoadSnapshot(snapshot, chunk, decoded, true).not } { result = "cannot write load snapshot" }
-                {
+                // a refused write is caught by the readback at the end
+                // (checkedLoadSnapshot): writeData never reports one (#1825)
+                if (decoded < 1) { result = "load stage % is short".format(snapshot[\stagePath]) } {
+                    this.writeLoadSnapshot(snapshot, chunk, decoded, true);
                     done = done + decoded;
                     if (done < frames) {
                         this.yieldToCommands(0);

@@ -379,6 +379,31 @@ var checkLoadStagingFailure = {
         and: { bufferSample.(engine.buffersL[slot], 100) == left } and: { bufferSample.(engine.buffersR[slot], 100) == right },
         "buffers: an unavailable staging directory reports one unchanged failure and preserves the slot");
 };
+// A snapshot write the file system refuses (#1825): SoundFile's writeData
+// never answers whether its frames landed (its primitive drops libsndfile's
+// count), so the readback (checkedLoadSnapshot, checkedLoadFiles) is the
+// write check, and the load fails with its message. Shown on the very steps
+// a short load takes, with the snapshot's files closed before the decode
+// writes (no frame lands, as on a full disk), in the scratch folder
+var checkRefusedSnapshotWrite = {
+    var slot = 2, file = SoundFile.openRead(stereoPath), frames, snapshot, decodes, error;
+    frames = file.numFrames;
+    withoutMemoryScratch.(engine, {
+        snapshot = engine.openLoadSnapshot(slot, engine.bufferLoads[slot] + 1000, file.numChannels, file.sampleRate, true, frames);
+    });
+    if (snapshot.isKindOf(Event).not) {
+        check.(false, "buffers: a snapshot opens for the refused-write check (got %)".format(snapshot));
+    } {
+        engine.closeLoadSnapshot(snapshot);
+        decodes = try {
+            engine.fileDecodes(file, frames, false, nil, nil, snapshot) and: { engine.checkedLoadSnapshot(snapshot, frames) }
+        } { arg thrown; error = thrown.tryPerform(\what) ? thrown.class.name; nil };
+        engine.removeLoadSnapshot(snapshot[\path]);
+        check.(decodes.isNil and: { error == "load snapshot is missing or short" } and: { File.exists(snapshot[\paths][0]).not },
+            "buffers: a snapshot write the file system refuses fails its load at the readback, 'load snapshot is missing or short' (#1825; got %)".format(error));
+    };
+    file.close;
+};
 // A snapshot owns only the files its load created. Ordinary files with
 // the next load's name must keep their contents even if an earlier
 // channel opened successfully, or a mono load never needed that name.
@@ -1030,6 +1055,7 @@ var checkBufferFades = { arg stereoPath, monoPath, longPath;
     // Inside the wait (lengthened so the check can look): faded at once, zeroed or overwritten after
     checkReplacedFileLoad.value;
     checkLoadStagingFailure.value;
+    checkRefusedSnapshotWrite.value;
     checkOccupiedSnapshotNames.value;
     checkPackedLoadEdges.value;
     checkLoadSnapshotBudget.value;
