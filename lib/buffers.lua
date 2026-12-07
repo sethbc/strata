@@ -776,6 +776,9 @@ return function(S)
     local resent = latest ~= nil and latest.number == buffer.loads_sent and latest.path == path
       and latest.start == start and not latest.answered and buffer.path == path
       and buffer.confirm_since ~= nil and buffer.checking_load == nil
+    -- (#1876) a restore's resend is still the restore: it counts once its
+    -- audio is reported, and fails as a restore does
+    local restoring = resent and buffer.restoring
     local previous
     if resent then
       previous = latest.previous
@@ -846,7 +849,7 @@ return function(S)
     buffer.loaded = true
     buffer.recording = false
     buffer.finishing = false
-    buffer.restoring = false
+    buffer.restoring = restoring
     buffer.settled_empty = false
     buffer.kept_state = nil
     buffer.take_number, buffer.take_unsaved = nil, false

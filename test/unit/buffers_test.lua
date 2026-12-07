@@ -259,6 +259,33 @@ test("a restore that settles empty clears restoring, and late audio still counts
   assert_equal(local_value("buffers_restored"), 2, "a plain load never counts as restored")
 end)
 
+-- #1876: a restore's loadBuffer lost at sclang's socket (the start's burst,
+-- #1391) and sent again by the engine gate's repair is still the restore:
+-- it counts once in buffers_restored when the engine reports its audio
+test("a restore the gate sends again after a lost load still counts as restored (#1876)", function()
+  local subdir = "restore-resent-" .. math.random(1, 1e9)
+  local context = load_strata({ data_subdir = subdir }); finish_startup(context)
+  util.make_dir(context.audio_dir)
+  local file = context.audio_dir .. "kept.wav"
+  io.open(file, "w"):close()
+  load_buffer(2, file)
+  cleanup()
+  context = load_strata({ data_subdir = subdir, paced_engine = true,
+    before_init = function(c) c.engine_answers_checks = true; c.lose_engine_call("loadBuffer") end })
+  finish_startup(context)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  assert_equal(#context.lost_engine_calls, 1, "the restore's load was lost")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 2)
+  assert_equal(#context.calls_named("loadBuffer"), 1, "the gate sent it again")
+  assert_true(buffer.restoring, "still the restore")
+  state_report(context, 2, buffer.loads_sent, 4)
+  assert_true(buffer.loaded)
+  assert_equal(S.buffers_restored, 1, "counted once")
+  state_report(context, 2, buffer.loads_sent, 4)
+  assert_equal(S.buffers_restored, 1, "a repeated report counts nothing more")
+end)
+
 test("bufferState poll is found and started in init", function()
   local context = load_strata()
   local entry = context.polls.polls.bufferState
