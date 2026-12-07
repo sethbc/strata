@@ -200,10 +200,17 @@ SynthDef(\strataCheckMarked, { arg out;
 SynthDef(\strataCheckCapture, { arg in, buf;
     RecordBuf.ar(In.ar(in, 2)[0], buf, loop: 0, doneAction: 2);
 }).add;
-// a copy of a slot's peak buffer (64 frames) taken in one block, so the
-// check reads the bins as they were at a timestamp, whenever sclang gets to it
-SynthDef(\strataCheckCopyPeaks, { arg from, to;
-    RecordBuf.ar(PlayBuf.ar(1, from, 1, 1, 0, 0), to, loop: 0, doneAction: 2);
+// a copy of a slot's peak buffer (64 frames) taken in one block, the block
+// the take's head (the slot's head bus, -1 before arming) first reaches
+// frame `at` in a pass it was seen to begin (below half of `at`: a head a
+// take left on the bus never counts), so the check reads the bins as they
+// were at that point of the recording, whenever sclang gets to it, and
+// however late the take started (#1930)
+SynthDef(\strataCheckCopyPeaks, { arg from, to, headIn, at;
+    var head = In.kr(headIn, 1);
+    var begun = SetResetFF.kr((head >= 0) * (head < (at * 0.5)), 0);
+    var go = SetResetFF.kr(begun * (head >= at), 0);
+    RecordBuf.ar(PlayBuf.ar(1, from, 1, go, 0, 0), to, run: go, loop: 0, doneAction: 2);
 }).add;
 SynthDef(\strataCheckGuard, { arg frame, lowest, highest, rate, durFrames, recHead, out;
     var moved = engine.slotHeadGuard(K2A.ar(frame), lowest, highest, rate, durFrames, recHead);
@@ -425,6 +432,7 @@ test.("record: a full tree waiting room ends no take (#1810)", {
     }.value;
     {
         var mark = nowReports.value, take, node, held, rows, saved, dropped = 0, dispatcher = OSCFunc.defaultDispatcher;
+        var timer, pending, ranInRoom;
         var filter = { arg msg, time, addr, port;
             if ((addr == server.addr) and: { msg[0] == '/n_end' } and: { msg[1] == node }) { dropped = dropped + 1 } {
                 dispatcher.value(msg, time, addr, port);
@@ -432,23 +440,31 @@ test.("record: a full tree waiting room ends no take (#1810)", {
         };
         thisProcess.replaceOSCRecvFunc(dispatcher, filter);
         protect {
-            // its end lost, the one-shot's check (0.5 s after its end) asks the tree
+            // its end lost, the one-shot's check (0.5 s after its end) asks the
+            // tree. The room fills once the take may have ended, while its
+            // check is still to run (pending), and stays full until the check
+            // has run (ranInRoom) and 0.2 s of its re-asks more: a check that
+            // ran before the room filled, or once it emptied, never met the
+            // full room, which fixed waits allowed under load (a silent pass)
             record.(slot, 0.1);
             take = state[\takes][slot];
             node = take[\synth].nodeID;
-            0.3.wait;
+            h.waitFor({ take[\started] and: { engine.takeMayHaveEnded(slot) } }, 2);
+            timer = take[\check];
+            pending = timer.notNil;
             saved = fill.value;
             protect {
-                0.8.wait;
-                held =[engine.recordSynths[slot] === take[\synth], take[\stopping], dropped];
+                ranInRoom = pending and: { h.waitFor({ take[\check] !== timer }, 2) };
+                0.2.wait;
+                held = [engine.recordSynths[slot] === take[\synth], take[\stopping], dropped];
             } { restore.(saved) };
             waitDone.(slot);
         } { thisProcess.replaceOSCRecvFunc(filter, dispatcher) };
         waitReported.(slot, mark, 2);
         rows = reportsFor.(slot, mark).select({ arg row; row[1] == take[\number] }).collect(_[2]);
-        check.((held == [true, false, 1]) and: { rows == [1, 2] } and: { engine.bufferFrames[slot] == take[\frames] },
-            "record: the check after a one-shot's lost end waits through a full waiting room for a tree, then keeps the take (#1810; held, stopping and ends dropped during the room %, states %, frames %)".format(
-                held, rows, engine.bufferFrames[slot]));
+        check.(pending and: { ranInRoom } and: { held == [true, false, 1] } and: { rows == [1, 2] } and: { engine.bufferFrames[slot] == take[\frames] },
+            "record: the check after a one-shot's lost end waits through a full waiting room for a tree, then keeps the take (#1810; its check still to run when the room filled %, run while it was full %; held, stopping and ends dropped during the room %, states %, frames %)".format(
+                pending, ranInRoom, held, rows, engine.bufferFrames[slot]));
         reset.(slot);
     }.value;
 });
@@ -589,20 +605,28 @@ test.("record: the tap group runs after the master with strataTapPreMaster first
 // ---- writing --------------------------------------------------------------
 test.("record: the peak buffer follows a loop recording, each bin min(1, old peak x keep + new peak)", {
     var loopSeconds = 4.0, path = writeLevelFile.("half-loop.wav", loopSeconds, 0.25), source, values, delay = 0.3;
-    var copy = Buffer.alloc(server, engine.waveformPoints, 1), id = server.nextNodeID;
+    var copy = Buffer.alloc(server, engine.waveformPoints, 1), id = server.nextNodeID, ended = false, endWatch;
     h.command(\loadBuffer, 2, path, 0);
     h.waitFor({ engine.bufferFrames[2] > 0 });
     source = Synth(\strataCheckLevelSource, [\out, engine.inputBus, \level, 0.5], inputSynth, \addBefore);
     engine.slotPeakBuffer(2).fill(0, engine.waveformPoints, 0.25);
     h.awaitSync;
-    // the recording starts at its timestamp; the copy is taken on the
-    // server halfway through the last bin of the first pass (one bin is
-    // 62 ms of 4 s), whenever sclang reads it (#379: a read by sclang had
-    // 53 ms between the head reaching the bin and its wrap)
+    // the copy is taken on the server halfway through the last bin of the
+    // first pass (one bin is 62 ms of 4 s), whenever sclang reads it (#379:
+    // a read by sclang had 53 ms between the head reaching the bin and its
+    // wrap). The take's head starts it, never a timestamp: a take that
+    // started late against the check's own clock (a loaded machine) had the
+    // copy taken before its head reached the last bin, which still read the
+    // fill's 0.25 (#1930). It is placed after the record synth, at the tail
+    // of the tap group, and the check waits for its end
+    endWatch = OSCFunc({ ended = true }, '/n_end', server.addr, argTemplate: [id]).oneShot;
     record.(2, loopSeconds, 1.0, 0.5, 0, 0, 1, delay);
-    server.sendBundle(delay + (63.5 / 64 * loopSeconds), ['/s_new', \strataCheckCopyPeaks, id, 1, state[\tapGroup].nodeID,
-        \from, engine.slotPeakBuffer(2).bufnum, \to, copy.bufnum]);
+    server.sendMsg('/s_new', \strataCheckCopyPeaks, id, 1, state[\tapGroup].nodeID,
+        \from, engine.slotPeakBuffer(2).bufnum, \to, copy.bufnum, \headIn, engine.slotHeadBus(2).index,
+        \at, 63.5 / 64 * loopSeconds * server.sampleRate);
     (delay + loopSeconds + 0.1).wait; h.awaitSync;
+    h.waitFor({ ended }, 5);
+    endWatch.free;
     values = { var condition = Condition(false), result;
         copy.getn(0, engine.waveformPoints, { arg array; result = array; condition.test = true; condition.signal });
         h.awaitReply(condition); result }.value;
@@ -610,9 +634,9 @@ test.("record: the peak buffer follows a loop recording, each bin min(1, old pea
     source.free;
     waitDone.(2);
     copy.free; h.awaitSync;
-    check.(values.notNil and: { values.size == 64 } and: { values.every({ arg each; (each - 0.625).abs < 1e-3 }) },
-        "record: the peak buffer follows a loop recording, each bin min(1, old peak x keep + new peak) (values % ... %)".format(
-            values !? { values.keep(2) }, values !? { values.keep(-2) }));
+    check.(ended and: { values.notNil } and: { values.size == 64 } and: { values.every({ arg each; (each - 0.625).abs < 1e-3 }) },
+        "record: the peak buffer follows a loop recording, each bin min(1, old peak x keep + new peak) (copied at the head's last bin %; values % ... %)".format(
+            ended, values !? { values.keep(2) }, values !? { values.keep(-2) }));
 });
 test.("record: a second pass keeps old x feedback + new within 1e-4", {
     var loopSeconds = 1.0, path = writeLevelFile.("quarter.wav", loopSeconds, 0.25);
