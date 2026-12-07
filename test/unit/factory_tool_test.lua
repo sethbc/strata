@@ -995,9 +995,16 @@ test("a failed build that cannot take its new set back out of --out says it is l
   assert_true(names(problems, out .. ".probe.new could not be taken back out"), "the hidden set named:\n" .. listed(problems))
   assert_true(exists(out .. ".probe.new/set.params"), "it is there")
   assert_equal(file_text(out .. "probe/old.txt"), "the old set's own file\n", "the old set is in place")
+  -- the leftover marked, so it differs from the set the next build makes
+  -- (#1907): without the clearing, the new set's move goes inside it and
+  -- the rename installs the leftover, the new set nested in it
+  write_text(out .. ".probe.new/STALE.txt", "the leftover's own file\n")
   ok, problems = tool("factory").build(FIXTURE .. "recipe.lua", {out = out, audio = FIXTURE .. "audio/"})
   assert_true(ok, "the next build clears it and passes:\n" .. listed(problems))
   assert_true(not exists(out .. ".probe.new"), "the hidden name is gone")
+  assert_true(not exists(out .. "probe/STALE.txt"), "the set in place is not the leftover")
+  assert_true(not exists(out .. "probe/probe/set.params"), "no set is nested in the one in place")
+  assert_true(file_text(out .. "probe/set.params"):find('"v1_amp"', 1, true) ~= nil, "the new set is in place")
 end)
 
 test("a build whose old set cannot be cleared away passes, names the folder, and the next build says why it refuses", function()
