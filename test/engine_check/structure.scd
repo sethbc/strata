@@ -153,13 +153,14 @@ var checkFreeContained = {
 // is drained once, at its end, so its stretch is an /n_end for every node
 // the engine holds; the alloc's largest are the defs (74), and the window
 // bank's 120 buffers go in chunks of windowBankChunk (40) with a drain
-// between, each way (#1387's review), so alloc's ceiling is 95. Free's is
+// between, each way (#1387's review), as the sliced Stretch tables' 128
+// go in chunks of drainBatch (40, #1846), so alloc's ceiling is 95. Free's is
 // set from the socket: about 190 replies, less what this session cannot
 // hold (a switch's 50 ms cutting sets, 14 own and 16 note synths, and the
 // copy writers of 7 frozen input or voice-source voices: 37), less a few
 // for the estimate: 150 (lifecycle.md, What the start and the free send
 // sclang).
-var replyStretchCeilings = (alloc: 95, free: 150), replyTotalCeilings = (alloc: 400, free: 380);
+var replyStretchCeilings = (alloc: 95, free: 150), replyTotalCeilings = (alloc: 500, free: 480);
 var checkReplyFlood = {
     var counts = Dictionary.new, stretches = List.new, stretch = 0, total = 0, counting = false, freed = false, left = 0;
     var counter, target, alloc, free, nodes, seconds = ();

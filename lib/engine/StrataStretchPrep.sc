@@ -1,14 +1,22 @@
 // Optional, generation-bound phase tables for sliced Stretch. No playback
 // command waits for the feeder. Live or unconfirmed mappings cannot be reused.
 + Engine_Strata {
-    stretchTableLimit { ^32 }
+    // The phase tables the feeder holds, and its most pending builds,
+    // analyzed regions and refused keys: every slice of two voices' slots of
+    // stretchMarkerLimit slices (#1846), so in-order playback of both never
+    // evicts a table it still needs. 256 frames a table, ordinary RAM
+    // (fixedBufferBytes counts them). Allocated and freed in chunks of
+    // drainBatch, the server's replies read between them (drainReplies,
+    // #1387), as the window bank's are
+    stretchTableLimit { ^this.stretchMarkerLimit * 2 }
 
     allocStretchState {
-        var state = (queue: List.new(this.stretchTableLimit), features: List.new(64),
-            bypass: List.new(64), pins: IdentityDictionary.new, running: false, stopped: false);
+        var state = (queue: List.new(this.stretchTableLimit), features: List.new(this.stretchTableLimit),
+            bypass: List.new(this.stretchTableLimit), pins: IdentityDictionary.new, running: false, stopped: false);
         areaState[\buffers][\stretch] = state;
         state[\tables] = List.new(this.stretchTableLimit);
-        this.stretchTableLimit.do({
+        this.stretchTableLimit.do({ arg index;
+            if ((index > 0) and: { index % this.drainBatch == 0 }) { this.areaCall(\drainReplies, "the engine's start") };
             state[\tables].add((buffer: Buffer.alloc(context.server, StrataStretchAnalysis.mapFrames), used: 0))
         });
     }
@@ -46,7 +54,13 @@
 
     freeStretchState {
         var state = areaState[\buffers][\stretch];
-        state !? { state[\tables].do({ arg entry; entry[\buffer].free }); state[\tables].clear };
+        state !? {
+            state[\tables].clump(this.drainBatch).do({ arg chunk, index;
+                if (index > 0) { this.areaCall(\drainReplies, "the engine's free") };
+                chunk.do({ arg entry; entry[\buffer].free });
+            });
+            state[\tables].clear;
+        };
     }
 
     stretchSourceCurrent { arg source;
@@ -197,7 +211,7 @@
             pitches = StrataStretchAnalysis.carriers(windows, source[3], proceed);
             if (this.stretchSourceCurrent(source).not or: {state[\stopped]}) { ^this };
             features = [source, pitches, windows.collect({ arg lane; lane.every({ arg w; w.peak == 0 }) })];
-            if (state[\features].size >= 64) { state[\features].removeAt(0) };
+            if (state[\features].size >= this.stretchTableLimit) { state[\features].removeAt(0) };
             state[\features].add(features);
         };
         pitches = features[1];
@@ -217,7 +231,7 @@
         };
         if (this.stretchSourceCurrent(source).not or: {state[\stopped]}) { ^this };
         if (table.isNil) {
-            if (state[\bypass].size >= 64) { state[\bypass].removeAt(0) };
+            if (state[\bypass].size >= this.stretchTableLimit) { state[\bypass].removeAt(0) };
             state[\bypass].add(key); ^this
         };
         entry = state[\tables].reject({ arg row; this.stretchMapPinned(row[\buffer]) }).minItem({ arg row; row[\used] });

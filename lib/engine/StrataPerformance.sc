@@ -278,7 +278,7 @@
     // every voice's 2-channel output ring, the window bank, the wavetable
     // bank, shimmer's four rings and the sliced Stretch tables, then the
     // scale area's tuning table (tuningTableFrames) and the waveform area's
-    // peak buffers (waveformPoints a slot, #1841), 4-byte samples (13785092
+    // peak buffers (waveformPoints a slot, #1841), 4-byte samples (13883396
     // at 48 kHz)
     fixedBufferBytes { arg sampleRate;
         ^((2 * this.delayLineFrames) + (numVoices * 2 * this.outRingSeconds * sampleRate) + this.windowBankFrames
