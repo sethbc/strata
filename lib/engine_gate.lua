@@ -670,8 +670,11 @@ return function(S)
         confirmed_through[voice] = outstanding.total
         -- #1929: the engine's count of this voice's commands equals Lua's
         -- since the bucket's last acknowledgment, so every one wired in
-        -- that span arrived
-        hold_scan_sends(voice, acked_through[voice], outstanding.total)
+        -- that span arrived. Not while a start is unjudged (a negative
+        -- answer, #1550): the engine may yet drop its synths, and the
+        -- repair's voiceOn start a new grain synth at 0. The clean answer
+        -- that follows holds the same span
+        if value >= 0 then hold_scan_sends(voice, acked_through[voice], outstanding.total) end
       end
     end
     local ack, done, left = 0, 0, false
