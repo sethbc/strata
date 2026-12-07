@@ -59,7 +59,9 @@ def refused_lines(lines):
 def voice_starts(lines, window_s=START_WINDOW_S):
     """Each voice's first voiceOn (Lua's voice numbers) within window_s of
     the first one, against the first, from sclang's `rig-voiceon` lines:
-    {order: [[voice, s]], spread_s, counts: {voice: voiceOns}}, or None."""
+    {order: [[voice, s]], spread_s, counts: {voice: voiceOns}, later:
+    [[voice, s]] (each voice whose first voiceOn falls outside the window,
+    a later scene's or a late one, judge.voice_order), window_s}, or None."""
     seen = []
     for line in lines:
         match = re.search(r"rig-voiceon (\d+) ([\d.]+)", line)
@@ -74,7 +76,13 @@ def voice_starts(lines, window_s=START_WINDOW_S):
         order.setdefault(voice, round(t - first, 3))
         counts[str(voice)] = counts.get(str(voice), 0) + 1
     ranked = sorted(([v, t] for v, t in order.items()), key=lambda pair: (pair[1], pair[0]))
-    return {"order": ranked, "spread_s": round(max(order.values()) - min(order.values()), 3), "counts": counts}
+    later = {}
+    for t, voice in sorted(seen):
+        if voice not in order:
+            later.setdefault(voice, round(t - first, 3))
+    return {"order": ranked, "spread_s": round(max(order.values()) - min(order.values()), 3), "counts": counts,
+            "later": sorted(([v, t] for v, t in later.items()), key=lambda pair: (pair[1], pair[0])),
+            "window_s": window_s}
 
 
 def into_dwell(polls):

@@ -1821,7 +1821,11 @@ class Judges(unittest.TestCase):
                 "scenes_texts": ["seq", "on"], "changes": changes, "landings": [1, 2, 3, 4, 5, 6, 1],
                 "dwell_s": [26] * 6, "fades_s": [6] * 6, "console_faults": [],
                 "near_changes": [{"clicks": [[], []], "dropouts": [[], []], "zero_runs": [[], []]}] * 13,
-                "starts": {"order": [[1, 0.0], [2, 0.0], [3, 0.0]], "spread_s": 0.0}}
+                "polls": [{"t": 1, "scene": "0", "fading": "false", "running": "0000000"}]
+                + [{"t": t, "scene": "1", "fading": "false", "running": "1110000"} for t in range(2, 22)]
+                + [{"t": 22, "scene": "2", "fading": "true", "running": "1111111"}],
+                "starts": {"order": [[1, 0.0], [2, 0.0], [3, 0.0]], "spread_s": 0.0, "later": [[4, 26.0]],
+                           "window_s": 5.0}}
 
     def test_17_1_is_a_proxy_while_the_drift_at_a_change_is_unmeasured(self):
         verdict, what = judge.first_run(self.first_run_report())
@@ -1836,6 +1840,42 @@ class Judges(unittest.TestCase):
         self.assertEqual(judge.first_run(dict(self.first_run_report(), landings=[1, 2, 3]))[0], "FAILED")
         late = dict(self.first_run_report(), starts={"order": [[1, 0.0], [2, 0.0], [3, 1.5]], "spread_s": 1.5})
         self.assertEqual(judge.first_run(late)[0], "FAILED")
+
+    def test_17_1_counts_a_first_scene_voice_that_starts_late_or_never(self):
+        # #1801: voices 1 and 2 first, the rest more than START_WINDOW_S later (or never), is 17.1's fault
+        report = self.first_run_report()
+        lines = ["rig-voiceon 0 100.00", "rig-voiceon 1 100.01"] + ["rig-voiceon %d 106.00" % v for v in range(2, 7)]
+        verdict, what = judge.first_run(dict(report, starts=section17.voice_starts(lines)))
+        self.assertEqual(verdict, judge.FAILED, what)
+        self.assertIn("voices 3, 4, 5, 6, 7 started 6.0 s after the first", what)
+        # a voice the first scene ran (polled running on scene 1) with no start within the window
+        running = [dict(poll, running="1111000") if poll["scene"] == "1" else poll for poll in report["polls"]]
+        verdict, what = judge.first_run(dict(report, polls=running))
+        self.assertEqual(verdict, judge.FAILED, what)
+        self.assertIn("voice 4 of the first scene did not start within 5 s of the first", what)
+        # a later scene's voice (after the shortest dwell) is not late
+        self.assertEqual(judge.first_run(report)[0], judge.PROXY)
+        self.assertEqual(judge.first_run(dict(report, starts=dict(report["starts"], later=[[5, 16.0]])))[0],
+                         judge.PROXY)
+
+    def test_17_1_with_the_voice_order_unread_is_not_yet(self):
+        # #1801: the voice order is measured, so its absence is a check not made, never a stand-in pass
+        report = self.first_run_report()
+        for starts in (None, {"order": [[1, 0.0]]}, {"order": [[1, 0.0]], "spread_s": "0.0"}, {"spread_s": 0.0},
+                       "starts"):
+            with self.subTest(starts=starts):
+                verdict, what = judge.first_run(dict(report, starts=starts))
+                self.assertEqual(verdict, judge.NOT_YET, what)
+                self.assertIn("voice order not read", what)
+        for polls in (None, [], [{"t": 1, "scene": "0", "fading": "false", "running": "0000000"}],
+                      [{"t": 2, "scene": "1", "fading": "false"}]):
+            with self.subTest(polls=polls):
+                verdict, what = judge.first_run(dict(report, polls=polls))
+                self.assertEqual(verdict, judge.NOT_YET, what)
+                self.assertIn("the voices the first scene runs not read", what)
+        # a measured fault still fails with the order unread
+        verdict, what = judge.first_run(dict(report, starts=None, landings=[1, 2, 3]))
+        self.assertEqual(verdict, judge.FAILED, what)
 
     def test_17_2_needs_the_scene_held_unfading_from_before_the_turn(self):
         out = {"console_coverage": observed_consoles(2), "before": {"scene": "4", "fading": "false"}, "stopped": {"scene": "4", "fading": "false"},
@@ -4930,6 +4970,9 @@ class Section17(unittest.TestCase):
         self.assertEqual(starts["order"], [[1, 0.0], [2, 0.05], [3, 0.1]])
         self.assertAlmostEqual(starts["spread_s"], 0.1)
         self.assertEqual(starts["counts"], {"1": 2, "2": 1, "3": 1})
+        # #1801: a voice whose first start falls outside the window is kept apart, with its time
+        self.assertEqual(starts["later"], [[5, 25.6]])
+        self.assertEqual(starts["window_s"], section17.START_WINDOW_S)
         self.assertIsNone(section17.voice_starts(["nothing"]))
 
     @unittest.skipUnless(shutil.which("lua"), "needs Lua for the norns value protocol")
