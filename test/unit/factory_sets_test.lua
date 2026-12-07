@@ -4,8 +4,10 @@
 -- (3.8's ruling 53), loads clean on both tiers and keeps the rules
 -- (tools/factory/lib/verify.lua); all their audio together is under the
 -- rules' 8 MB; the index's first-run set has no audio and turns the scene
--- sequencer on. There is no factory/ until a tuned set is packed into it,
--- so these run over zero sets then and say so in one line; the last test
+-- sequencer on. 4.0 ships four sets (#1769): factory/ must be there, its
+-- index must list exactly tide, cuts, mirror and chime, in that order, and
+-- name tide for the first run (#1912), so a release that loses the folder,
+-- a set or the first run fails here; the last test
 -- proves the rule checker itself, on the tool's fixture set broken once a
 -- rule, each case breaking its own rule only. It takes the rules with a
 -- value from verify.RULES and those without one from verify.RULE_NAMES: a
@@ -21,6 +23,9 @@ local TOOL = h.repo_root .. "/tools/factory/lib/"
 local FACTORY = h.repo_root .. "/factory/"
 local FIXTURE = h.repo_root .. "/test/fixtures/factory_tool/"
 local KEY = "probe"  -- the fixture recipe's set
+-- What 4.0 ships (design sections 1 and 3, #1769): the index's sets in
+-- order, each at version 1, and the first-run set
+local SHIPPED = {keys = {"tide", "cuts", "mirror", "chime"}, version = 1, first_run = "tide"}
 
 -- A module of the tool, loaded once
 local loaded = {}
@@ -65,19 +70,15 @@ local function names(problems, text)
 end
 
 -- The repository's factory/ copied into a folder of the suite's own
--- (ruling 53: a check never reads a set in place), and its index: nil when
--- there is no factory/, said once in one line. Made once
+-- (ruling 53: a check never reads a set in place), and its index; a
+-- missing factory/ fails the test that asks (#1912). Made once
 local shipped_copy
 local function shipped()
   if shipped_copy then return shipped_copy.dir, shipped_copy.index end
   local probe = io.popen("test -d " .. shell_quote(FACTORY) .. " && echo present")
   local present = probe:read("*a"):find("present", 1, true) ~= nil
   probe:close()
-  if not present then
-    io.write("     no factory/ folder: the shipped-sets checks ran over zero sets\n")
-    shipped_copy = {}
-    return nil
-  end
+  assert_true(present, "the repository's factory/ is there: 4.0 ships its sets")
   local dir = fresh_folder("shipped")
   copy_folder(FACTORY, dir, "the repository's factory/")
   local index, why = tool("verify").index(dir)
@@ -359,9 +360,22 @@ local BROKEN = {
   end},
 }
 
+-- #1912: the release's content is pinned, so a set dropped from the index
+-- or a lost first run fails here, not only on a fresh card
+test("the index lists exactly the four 4.0 sets and names tide for the first run", function()
+  local _, index = shipped()
+  local listed_keys = {}
+  for position, entry in ipairs(index.sets) do
+    listed_keys[position] = entry.key
+    assert_equal(entry.version, SHIPPED.version, entry.key .. " is at version " .. SHIPPED.version)
+  end
+  assert_equal(table.concat(listed_keys, " "), table.concat(SHIPPED.keys, " "), "the index's sets, in order")
+  assert_equal(index.first_run, SHIPPED.first_run, "the first-run set")
+end)
+
 test("every shipped set loads clean on both tiers and keeps the rules", function()
   local verify, dir, index = tool("verify"), shipped()
-  for _, entry in ipairs(index and index.sets or {}) do
+  for _, entry in ipairs(index.sets) do
     local ok, problems = verify.set(dir, entry.key)
     assert_true(ok, entry.key .. ": verify.set:\n" .. listed(problems))
     ok, problems = verify.rules(dir, entry.key, index)
@@ -372,7 +386,7 @@ end)
 test("all shipped audio together is under 8 MB", function()
   local dir, index = shipped()
   local bytes, files = 0, {}
-  for _, entry in ipairs(index and index.sets or {}) do
+  for _, entry in ipairs(index.sets) do
     for _, path in ipairs(audio_files(dir .. entry.key .. "/audio/")) do
       bytes = bytes + file_size(path)
       files[#files + 1] = path
@@ -384,8 +398,8 @@ end)
 
 test("the index's first-run set has no audio and has the scene sequencer on", function()
   local dir, index = shipped()
-  local key = index and index.first_run
-  if key == nil then return end
+  local key = index.first_run
+  assert_true(key ~= nil, "the index names a first-run set")
   local listed_keys = {}
   for _, entry in ipairs(index.sets) do listed_keys[entry.key] = true end
   assert_true(listed_keys[key], "the first run names a set the index lists: " .. tostring(key))
