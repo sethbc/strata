@@ -849,6 +849,50 @@ test("a set that turns the scene sequencer on moves first from its own first sce
   assert_equal(running_voices(), "3", "the set's scene's voices, never the player's")
 end)
 
+-- #1909: a set that turns the scene sequencer on while the player's own
+-- tour runs starts its tour fresh: the old hold and position are dropped,
+-- so the set's scene 1 plays for the set's duration, then 2, then 3
+test("a set that turns on the scene sequencer while the player's runs starts the tour fresh", function()
+  local context, S = session({ prepare = function(dir)
+    write_set_file(dir, "set.params", set_params({ '"scene_sequencer_enabled": 1', '"scene_duration": 20',
+      '"scene_transition_time": 0', '"scene_sequence_length": 3' }))
+    write_set_scenes(dir, { [1] = { 3 }, [2] = { 4 }, [3] = { 6 } })
+  end })
+  for slot = 1, 3 do
+    run_voices({ slot })
+    capture_scene(slot)
+  end
+  params:set("scene_transition_time", 0)
+  params:set("scene_duration", 60)
+  params:set("scene_sequence_length", 3)
+  params:set("scene_sequencer_enabled", 1)
+  context.clock.run_for(125)  -- the player's tour at position 3, 5 s into its hold
+  assert_equal(S.scene_sequencer_position, 3, "the player's tour is at position 3")
+  local real, recalls, loaded_at = recall_scene, {}, nil
+  recall_scene = function(slot, ...)
+    recalls[#recalls + 1] = { slot = slot, at = util.time() - (loaded_at or util.time()) }
+    return real(slot, ...)
+  end
+  local ok, why = pcall(function()
+    loaded_at = util.time()
+    assert_true(factory().load("dusk")); run_load(context)
+    context.clock.run_for(45)
+  end)
+  recall_scene = real
+  assert_true(ok, tostring(why))
+  local seen = {}
+  for _, recall in ipairs(recalls) do seen[#seen + 1] = recall.slot .. "@" .. math.floor(recall.at + 0.5) end
+  local text = table.concat(seen, " ")
+  assert_equal(recalls[1].slot, 1, "the load recalls the set's scene 1: " .. text)
+  local second, third
+  for _, recall in ipairs(recalls) do
+    if recall.slot == 2 and not second then second = recall.at end
+    if recall.slot == 3 and not third then third = recall.at end
+  end
+  assert_true(second ~= nil and math.abs(second - 20) < 2, "scene 2 about 20 s after the load: " .. text)
+  assert_true(third ~= nil and math.abs(third - 40) < 2, "then scene 3, 20 s later: " .. text)
+end)
+
 test("audio installs once; a new version installs beside the old", function()
   local context, _, dir = session()
   assert_true(factory().load("dusk")); run_load(context)
