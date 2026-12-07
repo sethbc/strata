@@ -599,7 +599,7 @@ var checkMemoryScratch = {
         check.((folder == ("/dev/shm/strata-" ++ uid ++ "/")) and: { File.type(folder.withoutTrailingSlash) == \directory }
             and: { mode == "700" },
             "buffers: the engine's memory folder is /dev/shm/strata-<uid>/, a directory of its own, mode 700 (#1404; % mode %)".format(folder, mode));
-        // The 3.13 container's /dev/shm (64 MB) holds the JACK dummy
+        // Docker's default /dev/shm (64 MB; the runner gives 128 MB, #1827) holds the JACK dummy
         // server's segment (about 47 MB in use) and scsynth's 8 MB, so its
         // measured room is under the 16 MB reserve: 0, and every load there
         // takes the fallback. These checks' loads take under 200 KB, so

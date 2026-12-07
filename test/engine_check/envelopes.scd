@@ -508,15 +508,37 @@ checkHitUnchanged = {
 // (the level x a block / 20 ms, with 5 %), as does the channel the second
 // change leaves; within 0.15 s the second change has been applied (the
 // route's source or channel), the first channel reads 0, and the route has
-// one node
+// one node.
+// What it measures is the engine's timing, in sclang's clock: the hold
+// (envChangeSeconds, counted by envNow in wall time) between the first
+// change's messages and the held one's. For its two cases every message to
+// the server goes as a bundle stamped with sclang's wall time at its send
+// and `latency` more (a stand-in for server.addr), so scsynth applies each
+// at the moment the engine sent it, as long as it arrives within
+// `latency`. Sent as they came, two changes the engine sent 21 ms apart
+// could reach scsynth in one block when scsynth or the network thread was
+// held (a loaded machine: one step of 0.50 seen, and failures at load
+// averages of 43 to 145 on unchanged code, #1930). A held change applied
+// early (no hold) is sent less than 20 ms after the first and still fails
 checkSecondChange = {
     var block = server.options.blockSize / server.sampleRate, fade = engine.fastLfoFadeSeconds;
     var set = { arg source, voice;
         setEnv.(0, source, voice, 4, depth: 1.0, attack: 0.01, decay: 0.01, sustain: 0.5, release: 0.05) };
+    var real = server.addr, latency = 0.2, stamp, stamped;
+    // a bundle's time is counted from the sending thread's logical time
+    stamp = { arg time; Main.elapsedTime - thisThread.seconds + latency + (time ? 0) };
+    stamped = (addr: real.addr, port: real.port, hostname: real.hostname, socket: real.socket, isLocal: real.isLocal,
+        hasBundle: false,
+        sendMsg: { arg self ... msg; real.sendBundle(stamp.(nil), msg) },
+        sendBundle: { arg self, time ... msgs; real.sendBundle(stamp.(time), *msgs) },
+        sendClumpedBundles: { arg self, time ... msgs; real.sendClumpedBundles(stamp.(time), *msgs) },
+        sendRaw: { arg self, raw; real.sendRaw(raw) },
+        sendStatusMsg: { arg self; real.sendStatusMsg });
     gateVoice.(2, 1, 5.0);
     gateVoice.(3, 1, 5.0);
     h.awaitSync;
-    [[3, 5, "a source change"], [2, 6, "a second move"]].do({ arg second;
+    server.addr = stamped;
+    protect { [[3, 5, "a source change"], [2, 6, "a second move"]].do({ arg second;
         var first = tracker.(\strataCheckEnvStep, 4, 4, 2), middle = tracker.(\strataCheckEnvStep, 5, 4, 2);
         var steady, left, between, place, nodes, limit, applied;
         set.(2, 4);
@@ -536,11 +558,11 @@ checkSecondChange = {
         limit = steady[1] * block / fade * 1.05;
         check.(((steady[1] - 0.5).abs < 0.01) and: { left[0] <= limit } and: { between[0] <= limit } and: { left[1].abs < 1e-6 }
             and: { applied } and: { nodes == 1 },
-            "envelopes: a move and then % 5 ms later keep each left channel's fade whole (largest steps a block % and % against a ramp's %; first channel then %; the second change applied %, % node)"
+            "envelopes: a move and then % 5 ms later keep each left channel's fade whole (largest steps a block % and % against a ramp's %; first channel then %; the second change applied %, % node; every message stamped with its send time)"
                 .format(second[2], left[0].round(0.0001), between[0].round(0.0001), limit.round(0.0001), left[1], applied, nodes));
         [first, middle].do({ arg each; each[0].free; each[1].free });
         resetEnvelopes.value;
-    });
+    }) } { server.addr = real };
     restoreVoices.value;
 };
 

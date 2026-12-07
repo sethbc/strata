@@ -589,8 +589,9 @@ var checkFullMemoryFolder = {
             waitFor.({ engine.memoryScratchFolder.notNil });
             folder = engine.memoryScratchFolder;
             held = memory[\held];
-            // the 3.13 container's /dev/shm is under the reserve (buffers.scd's
-            // checkMemoryScratch, about 9 MB free): a budget for these files,
+            // a /dev/shm under the reserve (Docker's default 64 MB, about 9 MB
+            // free: buffers.scd's checkMemoryScratch; the runner's containers
+            // have 128 MB, #1827): a budget for these files,
             // which a short round's claim must fit (a whole standard slot and
             // 4096 frames, two float channels: tempFloatBytes, 6.2 MB). Only
             // there does it take the folder back itself, since a measurement
@@ -663,9 +664,16 @@ var checkFullMemoryFolder = {
                 and: { memory[\held] == held },
                 "files: a memory folder that fills after the start fails one save or analysis, then stages on storage until a fresh measurement finds room (#1827; blocked, then short, each [command, in the memory folder, succeeded]: %; held % more)".format(
                     results.asArray, memory[\held] - held));
+            // which case ran: the take-back only where a measurement finds
+            // room (Docker's runs have a 128 MB /dev/shm for it; under 64 MB
+            // it is short at every measurement, and only that is checked)
             check.(remeasured.size == 4 and: { remeasured.every({ arg each;
                     (each[0] == true) and: { each[2] == each[1].not } and: { each[3] == true } }) },
-                "files: a claim after the retry time measures the memory folder again, and its answer takes it back when it finds room (#1827; each [measured, room found, short after, claimable]: %)".format(remeasured.asArray));
+                "files: a claim after the retry time measures the memory folder again, and its answer takes it back when it finds room (#1827; %; each [measured, room found, short after, claimable]: %)".format(
+                    if (remeasured.any({ arg each; each[1] == true })) {
+                        "the take-back measured: room found in % of % measurements".format(remeasured.count({ arg each; each[1] == true }), remeasured.size)
+                    } { "the take-back not measured: no room found here, only staying short checked" },
+                    remeasured.asArray));
             // nothing of the attempts' left in the folder but its marker
             check.(waitFor.({ (folder +/+ "*").pathMatch.reject({ arg path; path == memory[\marker] }).isEmpty }, 3),
                 "files: the attempts leave nothing in the memory folder but its marker (#1827; left %)".format(
@@ -1135,21 +1143,30 @@ checkLongSave.value;
 // on norns' glibc 2.28 forks sclang (about 2.5 ms per 130 MB of it) and
 // waits for mv, so every save or scratch take held sclang that long. The
 // rename now goes to the mover (renameIntoPlace, docs/notes/engine/waveform.md).
-// A 1 ms SystemClock task looks for the saved file on every tick: the gap
-// in which the file appears spans the rename, so the OS preempting sclang
-// elsewhere in a save cannot fail it. Counted, not the largest: fewer than
-// lateLimit late gaps of ten saves. This is a measurement more than a
-// guard: the fork it replaced cost 3.5-4 ms here (median 3.49 ms against
-// the 3 ms limit), but 2.2-2.7 ms on a faster machine with a smaller
-// sclang, which would pass, and the gap depends on scheduling under load.
-// The regression guard is the stopped-mover save below: only a save whose
-// rename goes to the mover waits out peaksMoverTimeout there.
+// The check counts the renames each save hands the mover: h.engine's mover
+// FIFO is replaced for the ten saves by a stand-in that passes every write
+// on and counts the requests naming this check's folder. Ten saves, each
+// written, must hand it exactly ten: a rename done on sclang's thread
+// (unixCmd, systemCmd or a fork of any kind) hands it none, whatever the
+// machine's load (#1930). A count, not a time: the gap a 1 ms SystemClock
+// task sees while the file appears, which this check once held under 3 ms,
+// moves with the load (it failed at load averages of 100 to 145 on
+// unchanged code, and the fork it replaced cost only 2.2-2.7 ms on a
+// faster machine with a smaller sclang, which passed). The gaps are still
+// printed, as a measurement. The stopped-mover save below guards the same
+// regression from the other side: only a save whose rename goes to the
+// mover waits out peaksMoverTimeout there.
 {
-    var slot = 3, saves = 10, gapLimit = 0.003, lateLimit = 3, dir = scratchRoot +/+ "rename-hold";
-    var gaps = List.new(saves), late, sorted;
+    var slot = 3, saves = 10, gapLimit = 0.003, dir = scratchRoot +/+ "rename-hold";
+    var gaps = List.new(saves), late, sorted, written = 0, mover = engine.areaState[\waveform][\mover], real, requests = 0;
     command.(\loadBuffer, slot, stereoPath, 0); h.awaitLoad(slot);
     File.mkdir(dir);
-    saves.do({ arg n;
+    real = mover[\file];
+    mover[\file] = (
+        write: { arg self, text; if (text.asString.contains(dir)) { requests = requests + 1 }; real.write(text) },
+        flush: { arg self; real.flush },
+        close: { arg self; real.close });
+    protect { saves.do({ arg n;
         var path = dir +/+ "save%.wav".format(n), last = Main.elapsedTime, gap, ticker, count = saveResults.value.size;
         ticker = Routine({ loop {
             var now = Main.elapsedTime;
@@ -1161,13 +1178,16 @@ checkLongSave.value;
         waitFor.({ saveReportsAfter.(count).notEmpty and: { gap.notNil } }, 3);
         ticker.stop;
         gaps.add(gap ? inf);
-        if (File.exists(path)) { File.delete(path) };
-    });
+        if (File.exists(path)) { written = written + 1; File.delete(path) };
+    }) } {
+        // the real FIFO back, unless the engine closed or replaced it meanwhile
+        if (mover[\file].isKindOf(Event)) { mover[\file] = real };
+    };
     late = gaps.count({ arg value; value >= gapLimit });
     sorted = gaps.copy.sort;
-    check.((gaps.size == saves) and: { late < lateLimit },
-        "files: a save's rename holds sclang under 3 ms, never a fork (% of % rename gaps of a 1 ms task over 3 ms; median % ms, longest % ms)".format(
-            late, saves, (sorted[saves div: 2] * 1000).round(0.01), (sorted.last * 1000).round(0.01)));
+    check.((written == saves) and: { requests == saves },
+        "files: a save's rename goes to the mover, never a fork on sclang's thread (% of % saves written, % renames handed to the mover; measured, not checked: % of % rename gaps of a 1 ms task over 3 ms, median % ms, longest % ms)".format(
+            written, saves, requests, late, saves, (sorted[saves div: 2] * 1000).round(0.01), (sorted.last * 1000).round(0.01)));
     command.(\clearBuffer, slot); h.awaitSync;
 }.value;
 

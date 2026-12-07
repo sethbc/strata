@@ -631,11 +631,16 @@ var checkRefusedEnding = {
 // - the greatest common divisor of the differences between the sends'
 //   chunk counts is 1 (a pass that yields every n chunks gives n: 2 under
 //   a pass yielding every second chunk);
-// - no message waits more than chunkBackstop (8) chunks, a latency
-//   backstop only: a yield whose gap is too short for sclang's network
-//   thread lets the routine in now and then but holds its messages for
-//   hundreds of chunks (a commandGap of 1 us: 2 sent during the chunks,
-//   one waiting 525).
+// - no message waits more than a tenth of the pass's own chunks
+//   (backstopShare), a latency backstop only: a yield whose gap is too
+//   short for sclang's network thread lets the routine in now and then but
+//   holds its messages for most of the pass (a commandGap of 1 us: 2 sent
+//   during the chunks, one waiting 525 of about 880). The bound is a share
+//   of the chunks this pass counted, never a number of chunks: a message
+//   waits longer only when sclang's network thread misses a gap, which the
+//   machine's load decides (#1930: 13 and 21 chunks at a load of 117 and
+//   145, against a bound of 8 then; 1 on an idle machine), and a tenth
+//   keeps the fault's wait six times over the bound.
 // Why not the waits themselves: a message is mostly handled in the very
 // gap it was sent in, whatever the cadence, and waits longer only when
 // sclang's network thread misses a gap, which is thread scheduling.
@@ -670,7 +675,7 @@ var checkLong = {
     var period = [0.9] ++ Array.fill(999, 0), write, standardRun, longRun, highEngine, slot = 0;
     var shortPath = scratchRoot +/+ "onsets-16.wav", longPath = highRoot +/+ "onsets-300.wav";
     var capacity = 20000, sentAt = Array.newClear(capacity), latency = Signal.newClear(capacity), sent = 0, heard = 0, ping;
-    var sentChunk = Array.newClear(capacity), heardChunks = Array.newClear(capacity), chunksOf, firstChunk, lastChunk, during, sends, cadence, most, chunkBackstop = 8;
+    var sentChunk = Array.newClear(capacity), heardChunks = Array.newClear(capacity), chunksOf, firstChunk, lastChunk, during, sends, cadence, most, backstopShare = 0.1, backstop;
     write = { arg path, seconds;
         var file = SoundFile.new.headerFormat_("WAV").sampleFormat_("int16").numChannels_(2).sampleRate_(rate);
         file.openWrite(path);
@@ -718,11 +723,12 @@ var checkLong = {
         // distinct chunk counts the sends saw (0 with fewer than two)
         cadence = sends.asSet.asArray.sort.differentiate.drop(1).inject(0, { arg divisor, each; divisor gcd: each });
         most = heardChunks.copyRange(0, (sent - 1).max(0)).collect({ arg each; each ? inf }).maxItem ? 0;
-        check.((longRun[\failed] == false) and: { heard == sent } and: { sent > 10 } and: { during > 0 } and: { cadence == 1 } and: { most <= chunkBackstop }
+        backstop = ((lastChunk - firstChunk) * backstopShare).floor.asInteger;
+        check.((longRun[\failed] == false) and: { heard == sent } and: { sent > 10 } and: { during > 0 } and: { cadence == 1 } and: { most <= backstop }
             and: { onsetFrames.(readOnsets.(onsetsFile.(highEngine, slot))).size == engine.onsetCandidates },
-            "onsets: a 300 s slot's pass yields to commands after every chunk, read from its sends (#964; % s, % chunks; % messages, % sent during the chunks, % heard; the sends' cadence % (1 wanted), the most chunks a message waited % (at most %); the slowest handled in % ms)".format(
+            "onsets: a 300 s slot's pass yields to commands after every chunk, read from its sends (#964; % s, % chunks; % messages, % sent during the chunks, % heard; the sends' cadence % (1 wanted), the most chunks a message waited % (at most %, a tenth of the pass's chunks); the slowest handled in % ms)".format(
                 longRun[\seconds] !? { arg each; each.round(0.01) }, lastChunk - firstChunk, sent, during, heard,
-                cadence, most, chunkBackstop, (latency.copyRange(0, (sent - 1).max(0)).peak * 1000).round(0.01)));
+                cadence, most, backstop, (latency.copyRange(0, (sent - 1).max(0)).peak * 1000).round(0.01)));
         h.commandTo(highEngine, \clearBuffer, slot); h.awaitSync;
     } {
         h.freeEngine(highEngine);

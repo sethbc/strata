@@ -313,9 +313,13 @@ run_one() {
   if [ -n "$2" ]; then areas="STRATA_ENGINE_CHECK_AREAS=$2"; else areas=STRATA_ENGINE_CHECK_AREAS; fi
   began=$(date +%s)
   echo "strata engine check on SuperCollider $release (option -s $version, image $image)" > "$log_dir/run-$1.log"
-  # --memory and --memory-swap alike: the cap holds without swap (#544)
+  # --memory and --memory-swap alike: the cap holds without swap (#544).
+  # --shm-size: Docker's default 64 MB /dev/shm holds JACK's and scsynth's
+  # segments (about 55 MB), under the engine's 16 MB reserve, so its memory
+  # folder never had room there, as it has in CI and on norns; 128 MB gives
+  # it about 57 MB, so the checks that need room (the #1827 take-back) run
   docker run --rm --name "$(container_name "$1")" \
-    --memory="$memory_cap" --memory-swap="$memory_cap" \
+    --memory="$memory_cap" --memory-swap="$memory_cap" --shm-size=128m \
     --user "$(id -u):$(id -g)" -e HOME=/tmp -e XDG_RUNTIME_DIR=/tmp \
     -e "$areas" -e ENGINE_CHECK_TIMEOUT -e STRATA_SOAK_ROUNDS -e STRATA_SOAK_SECONDS \
     -v "$repo_root:/src:ro" -v "$norns_dir:/norns:ro" \
