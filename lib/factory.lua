@@ -482,7 +482,12 @@ return function(S)
       -- step 4 begins: a running scene fade ends where it is, so none of
       -- its later steps or its landing sets params over the set's (#859)
       cancel_scene_transition()
+      local touring = S.scene_sequencer_enabled
       S.lib.params_setup.apply_saved_params(apply_params, set, lines, installed, missing)
+      -- a set that turns the scene sequencer on while the player's tour
+      -- runs (its action, run on a change only, did not) starts the tour
+      -- fresh: the old hold and position belong to the player's scenes (#1909)
+      if touring and S.scene_sequencer_enabled then scene_sequencer_start() end
       local scenes_before = S.scenes
       read_side_files(set)
       recalled = recall_first_scene(scenes_before)
