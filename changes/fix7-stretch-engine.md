@@ -1,6 +1,7 @@
 ### Changed
 
 - The engine's `prepareStretch` clips an out-of-range grain size or density, and ignores with a console line a frame count, voice or marker list it cannot use, keeping the voice's preparation.
+- The engine check plays the sliced Stretch detaches (note expression, source switch, recording, syncScan) and the one-shot level with a bound table, whatever an earlier check left on the voices.
 
 ### Fixed
 

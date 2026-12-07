@@ -479,6 +479,27 @@ loadSlot.(1, 0, 0.5);
     check.(quietFor.(ordinary) and: { audible > 0.05 } and: { shifted > 0.05 },
         "loops: the owned Stretch phase map moves grain starts, the neutral default keeps them (neutral %, shifted %, positive %)"
         .format(ordinary, shifted, audible));
+    // The one-shot level reads the original scan, never the corrected sum
+    // (#1834). Over a slot of 1s only the level can silence a grain: a held
+    // note at exactly 1 sounds with a map that would push it past 1, and a
+    // note past its end (0.9 at a scan of 0.4, past 1 after 0.25 s) is
+    // silent with a map that would pull it back inside
+    {
+        var backMap = Buffer.alloc(server, 1025, 1), levels;
+        h.awaitSync;
+        backMap.fill(0, backMap.numFrames, -0.55);
+        [engine.buffersL[slot], engine.buffersR[slot]].do({ arg buffer; buffer.fill(0, buffer.numFrames, 1) });
+        h.awaitSync;
+        levels = [[1, 0], [0.9, 0.4]].collect({ arg note, index;
+            var held = settings ++ [\bufPos, note[0], \bufScan, note[1]];
+            [reverseWith.(\strataGrainBuf, held),
+                reverseWith.(\strataGrainBuf, held ++ [\stretchPhaseMap, [phaseMap, backMap][index].bufnum])]
+        });
+        check.(levels[0].every({ arg level; level > 0.05 }) and: { levels[1].every(quietFor) },
+            "loops: a bound phase map leaves the one-shot level on the original scan: a held note at exactly 1 sounds and one past its end is silent, with and without a map ([neutral, map] at 1 %, past the end %)"
+            .format(levels[0], levels[1]));
+        backMap.free;
+    }.value;
     phaseMap.free;
     h.awaitSync;
 }.value;
