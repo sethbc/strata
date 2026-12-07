@@ -334,6 +334,16 @@ test("a source switch's unfreeze echoes v<i>_freeze to a MIDI-mapped controller 
   assert_equal(echoes(), "0", "the controller hears the unfreeze")
 end)
 
+-- The source-change hook unfreezes a frozen voice only: an unfrozen one's
+-- switch sends its mapped controller no needless 0 (#1984)
+test("a source switch of an unfrozen voice echoes nothing to a MIDI-mapped controller (#1984)", function()
+  local context = load_strata(); finish_startup(context)
+  local echoes = map_freeze(context, 1, 31)
+  params:set("v1_source", 2)
+  assert_equal(params:get("v1_freeze"), 0, "voice 1 stays unfrozen")
+  assert_equal(echoes(), "", "the controller hears nothing")
+end)
+
 -- 3.4 (design §8.9): a freeze key's toggle waits for the beat or bar
 -- quantize_actions names; toggle itself (VOICE's row, a CC) stays immediate
 test("toggle_quantized waits for the bar; toggle flips at once", function()
@@ -556,6 +566,27 @@ test("a waiting freeze key sets the value its press asked for, whatever happened
   assert_true(S.lib.freeze.is_frozen(KEY_VOICE), "the bar keeps the voice frozen")
 end)
 
+-- A waiting set that lands on the voice's current value sets nothing, so a
+-- mapped controller hears no needless CC (#864, #1984). A hand set
+-- (Binary:set) sends no CC itself (#538)
+test("a waiting freeze key's set that lands on the voice's current value echoes nothing (#1984)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  local echoes = map_freeze(context, KEY_VOICE, 33)
+  params:set("quantize_actions", 3)  -- bar
+  key_run_to_beat(context, 1.5)
+  S.lib.freeze.toggle_quantized(KEY_VOICE)  -- asks for a freeze
+  params:set(KEY_ID, 1)                     -- frozen by hand meanwhile
+  key_bar(context)
+  assert_true(S.lib.freeze.is_frozen(KEY_VOICE), "the voice stays frozen")
+  assert_equal(echoes(), "", "the bar's set of a frozen voice to frozen sends no CC")
+  S.lib.freeze.toggle_quantized(KEY_VOICE)  -- asks for an unfreeze
+  params:set(KEY_ID, 0)                     -- unfrozen by hand meanwhile
+  key_bar(context)
+  assert_true(not S.lib.freeze.is_frozen(KEY_VOICE), "the voice stays unfrozen")
+  assert_equal(echoes(), "", "nor its set of an unfrozen voice to unfrozen")
+end)
+
 test("a second freeze key takes the waiting set back (#864)", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
@@ -694,6 +725,17 @@ test("the engine's ended hold sets v<i>_freeze to 0 and sends no unfreeze (#858)
   ended(2, 2)
   assert_equal(params:get("v2_freeze"), 0, "the voice's next ended hold acts")
   assert_equal(#sent_freeze(context), 0, "and sends nothing either")
+end)
+
+-- freeze_ended acts only on a frozen voice: a newer report for a voice not
+-- frozen sends its mapped controller no needless 0 (#1984)
+test("the engine's ended hold for a voice not frozen echoes nothing to a MIDI-mapped controller (#1984)", function()
+  local context = load_strata(); finish_startup(context)
+  local NUM_VOICES = local_value("S").constants.NUM_VOICES
+  local echoes = map_freeze(context, 3, 34)
+  context.polls.fire("freezeEnded", 1 * NUM_VOICES + 3 - 1)  -- voice 3's first ended hold
+  assert_equal(params:get("v3_freeze"), 0, "voice 3 stays unfrozen")
+  assert_equal(echoes(), "", "the controller hears nothing")
 end)
 
 -------------------------------------------------------------------------------
