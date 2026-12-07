@@ -215,6 +215,11 @@ return function(S)
       old.markers = record.markers
       return true
     end
+    -- The engine ignores a request it cannot use and keeps the older one
+    -- (#1784): a voice on another slot, or other audio, withdraws it first
+    if old and (old.slot ~= slot or old.generation ~= generations[slot]) then
+      engine.prepareStretch(voice - 1, old.slot - 1, 0, 0, 0, 0, "")
+    end
     engine.prepareStretch(voice - 1, slot - 1, frames, scan, size, density, csv)
     last_slot[voice] = slot
     prepared[voice] = {slot = slot, generation = generations[slot], frames = frames,
