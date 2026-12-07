@@ -106,18 +106,41 @@ return function(S)
   local inherited = {}
   for voice = 1, NUM_VOICES do inherited[voice] = {} end
   local confirmed_through = {}
-  -- #1929: each voice's last own-region send of each half (regionStart,
-  -- regionLength: the item, its wired_at once on the wire, held once a
-  -- clean check covers it), and the total its bucket was last acknowledged
-  -- at (repaired or given up: the engine moves its baseline there, so a
-  -- clean check proves only what went to the wire after it). A record and
-  -- a query (own_region_held): no send, count or check changes
-  local REGION_HALVES = {regionStart = true, regionLength = true}
-  local region_sends, acked_through = {}, {}
-  local function forget_regions()
-    for voice = 1, NUM_VOICES do region_sends[voice], acked_through[voice] = {}, 0 end
+  -- #1929: each voice's last send of each command that restarts or moves
+  -- its own scan in the engine (the item, its wired_at once on the wire,
+  -- held once a clean check covers it or a repair followed it), and the
+  -- total its bucket was last acknowledged at (repaired or given up: the
+  -- engine moves its baseline there, so a clean check proves only what went
+  -- to the wire after it). A record and a query (own_scan_confirmed): no
+  -- send, count or check changes. SCAN_GRAIN_KEYS: the setGrainParam keys
+  -- (the own region's pair, t_scanReset, and the speed, span and mode the
+  -- phase runs on: StrataPositions.sc's slotScanPhase); SCAN_COMMANDS: the
+  -- other commands (a retrigger only on a one-shot voice: positionsHit)
+  local SCAN_GRAIN_KEYS = {regionStart = true, regionLength = true, t_scanReset = true, bufScan = true,
+    freeze = true, scanHold = true, scrubRate = true, loopStart = true, loopLength = true, scanMode = true}
+  local SCAN_COMMANDS = {syncScan = true, setGrainSource = true, voiceOn = true, retrigger = true}
+  local scan_sends, acked_through = {}, {}
+  local function forget_scan_sends()
+    for voice = 1, NUM_VOICES do scan_sends[voice], acked_through[voice] = {}, 0 end
   end
-  forget_regions()
+  forget_scan_sends()
+  -- The kind an item counts as (nil: it moves no scan)
+  local function scan_kind(item)
+    if not item.bucket or item.bucket > NUM_VOICES then return nil end
+    if item.name == "setGrainParam" then return SCAN_GRAIN_KEYS[item.args[2]] and item.args[2] or nil end
+    if not SCAN_COMMANDS[item.name] then return nil end
+    if item.name == "retrigger" then
+      local scan = S.lib.scan
+      if not (scan and scan.mode(item.bucket) == scan.MODE.one_shot) then return nil end
+    end
+    return item.name
+  end
+  -- Every recorded item of voice's wired in (after, through] is held
+  local function hold_scan_sends(voice, after, through)
+    for _, item in pairs(scan_sends[voice]) do
+      if item.wired_at and item.wired_at > after and item.wired_at <= through then item.held = true end
+    end
+  end
   local syncing_source
   local check = {
     number = 0,           -- the last check's number
@@ -186,7 +209,7 @@ return function(S)
     if item.bucket then
       counts[item.bucket] = (counts[item.bucket] + 1) % GATE.count_modulus
       check.total = check.total + 1
-      if item.inherited or item.region or item.name == "loadBuffer" then item.wired_at = check.total end
+      if item.inherited or item.scan or item.name == "loadBuffer" then item.wired_at = check.total end
       if item.name == bound_record then
         local file = selected_load[item.slot]
         if file and file.load_number % GATE.count_modulus == item.args[12] then
@@ -379,11 +402,14 @@ return function(S)
           end
         end
         local item = {name = name, original = original, args = {...}, n = select("#", ...), bucket = bucket_of(name, first)}
-        if name == "setGrainParam" and REGION_HALVES[item.args[2]] and item.bucket and item.bucket <= NUM_VOICES then
-          item.region = true
-          region_sends[item.bucket][item.args[2]] = item
+        if not reuse_source_control(item) then
+          local kind = scan_kind(item)
+          if kind then
+            item.scan = true
+            scan_sends[item.bucket][kind] = item
+          end
+          submit(item)
         end
-        if not reuse_source_control(item) then submit(item) end
       end
       entry.func = wrapper
       gate.wrapped[name] = {entry = entry, original = original, wrapper = wrapper}
@@ -399,7 +425,7 @@ return function(S)
     end
     for voice = 1, NUM_VOICES do inherited[voice] = {} end
     confirmed_through = {}
-    forget_regions()
+    forget_scan_sends()
     gate.installed, gate.paced = false, false
   end
 
@@ -445,16 +471,21 @@ return function(S)
   function M.repairs() return repairs end
   function M.paced() return gate.paced end
 
-  -- #1929: whether the engine holds voice's own region as Lua last sent
-  -- it: both halves' last sends (regionStart, regionLength) went to the
+  -- #1929: whether the engine holds voice's own scan as Lua models it: the
+  -- last send of each command that restarts or moves it (SCAN_GRAIN_KEYS,
+  -- SCAN_COMMANDS), both halves of the own region among them, went to the
   -- wire in a span a clean check confirmed for the voice (after its
-  -- bucket's last acknowledgment). False for a bad voice, a half never
-  -- sent through the gate, one still queued, or one no clean check covers
-  function M.own_region_held(voice)
+  -- bucket's last acknowledgment) or one a repair followed. False for a bad
+  -- voice, a region half never sent through the gate, or any such command
+  -- still queued or unconfirmed
+  function M.own_scan_confirmed(voice)
     if type(voice) ~= "number" or voice % 1 ~= 0 or voice < 1 or voice > NUM_VOICES then return false end
-    local sends = region_sends[voice]
-    return sends.regionStart ~= nil and sends.regionStart.held == true
-      and sends.regionLength ~= nil and sends.regionLength.held == true
+    local sends = scan_sends[voice]
+    if not (sends.regionStart and sends.regionLength) then return false end
+    for _, item in pairs(sends) do
+      if not item.held then return false end
+    end
+    return true
   end
 
   -- A copy of the counts, by bucket (1..NUM_VOICES, then the global one,
@@ -639,11 +670,7 @@ return function(S)
         -- #1929: the engine's count of this voice's commands equals Lua's
         -- since the bucket's last acknowledgment, so every one wired in
         -- that span arrived
-        for _, item in pairs(region_sends[voice]) do
-          if item.wired_at and item.wired_at > acked_through[voice] and item.wired_at <= outstanding.total then
-            item.held = true
-          end
-        end
+        hold_scan_sends(voice, acked_through[voice], outstanding.total)
       end
     end
     local ack, done, left = 0, 0, false
@@ -664,7 +691,15 @@ return function(S)
       elseif done >= GATE.repairs_per_check then
         left = true
       else
-        if bucket == GLOBAL_BUCKET then repair_global(outstanding.one_shot_end) else repair_voice(bucket) end
+        if bucket == GLOBAL_BUCKET then
+          repair_global(outstanding.one_shot_end)
+        else
+          repair_voice(bucket)
+          -- #1929: the repair resent the region unless all was confirmed,
+          -- restarting the engine's scan and Lua's playhead together after
+          -- everything the check covered: none of it is in doubt any more
+          hold_scan_sends(bucket, -math.huge, outstanding.total)
+        end
         done, repairs = done + 1, repairs + 1
         check.streak[bucket] = (check.streak[bucket] or 0) + 1
         ack = ack + 2 ^ (bucket - 1)
