@@ -111,6 +111,8 @@
         state[\silentFastModBus] = Bus.control(server, this.numFastDestinations);
         state[\silentFastModBus].setAll(0);
         state[\lfos] = Array.newClear(this.numFastLfos);
+        state[\lfoLeaveSink] = Bus.control(server, 1);
+        state[\heldLfos] = Array.newClear(this.numFastLfos);
         state[\scatter] = nil;
         state[\nodeChannels] = IdentityDictionary.new;
         state[\received] = IdentityDictionary.new;
@@ -125,7 +127,7 @@
     // The area's buses (every node is gone by now)
     freeFastModBuses {
         var state = areaState[\modulation];
-        [\fastModBus, \silentFastModBus].do({ arg name; state[name] !? { arg bus; bus.free } });
+        [\fastModBus, \silentFastModBus, \lfoLeaveSink].do({ arg name; state[name] !? { arg bus; bus.free } });
     }
 
     // fastModGroup, at the head of xg (before voiceGroup, so the offsets are
@@ -147,6 +149,7 @@
     stopFastModulation {
         var state = areaState[\modulation];
         state[\lfos] = Array.newClear(this.numFastLfos);
+        state[\heldLfos] = Array.newClear(this.numFastLfos);
         state[\scatter] = nil;
         synths.removeAt(this.fastOffsetsKey);
         state[\fastModGroup] !? { arg group; group.free };
@@ -258,16 +261,29 @@
     // function, one def per shape), scatter and the offset node
     addFastModDefs {
         var state = areaState[\modulation], numChannels = state[\fastModBus].numChannels, fade = this.fastLfoFadeSeconds, offsets;
+        var sink = state[\lfoLeaveSink].index;
         // An engine LFO: a phase over 0-1 at rate Hz (one step per control
         // block), reset by t_sync to syncPhase; the shape's u (0-1) of it;
         // ((2u - 1) x depth + offset) on one channel, depth lagged and the
-        // whole through a 20 ms ASR that frees the node at its release's end
+        // whole through a 20 ms ASR that frees the node at its release's
+        // end. A move crossfades its two channels (#1836, as an envelope
+        // route's move, #1315, #1316): from t_fade the channel left (leave)
+        // takes the output times a line from 1 to 0 over
+        // fastLfoFadeSeconds, and, once entered is 1 (set with the first
+        // move, never cleared), out takes it times the line's complement,
+        // so the two always sum to the output. Never moved, entered is 0
+        // and out takes the output exactly as before; what goes to leave
+        // then (the sink, lfoLeaveSink) reaches no reader
         this.fastLfoShapeNames.do({ arg name, shape;
-            SynthDef(this.fastLfoDefName(shape), { arg out, rate = 0.25, depth = 0, offset = 0, t_sync = 0, syncPhase = 0, gate = 1;
+            SynthDef(this.fastLfoDefName(shape), { arg out, rate = 0.25, depth = 0, offset = 0, t_sync = 0, syncPhase = 0, gate = 1,
+                t_fade = 0, entered = 0;
                 var phase = Phasor.kr(t_sync, rate * ControlDur.ir, 0, 1, syncPhase);
                 var u = this.fastLfoShape(shape, phase);
                 var env = EnvGen.kr(Env.asr(fade, 1, fade), this.openedGate(gate), doneAction: 2);
-                Out.kr(out, ((((2 * u) - 1) * depth.lag(fade)) + offset) * env);
+                var sig = ((((2 * u) - 1) * depth.lag(fade)) + offset) * env;
+                var falling = (1 - Sweep.kr(t_fade, fade.reciprocal)).max(0);
+                Out.kr(out, sig * (1 - (falling * entered)));
+                Out.kr(\leave.kr(sink), sig * falling);
             }).add;
         });
         // Scatter: slow smooth noise on every channel, each at rate x its own
@@ -315,6 +331,10 @@
         ^(next: next, prev: Latch.kr(Select.kr(start, [Delay1.kr(next), next]), wrap))
     }
 
+    // A new node's leave: this engine's sink, never the def's default (a
+    // second engine on the server rebuilds the def with its own sink)
+    fastLfoLeavePairs { ^[\leave, areaState[\modulation][\lfoLeaveSink].index] }
+
     // An engine LFO's node from its place (shape, channel, controls), at the
     // tail of fastModGroup, watched until it ends. A fresh node: not released.
     // It starts at phase 0, or at phase when one is given (a restart,
@@ -322,11 +342,12 @@
     // reads that phase); either way the place's anchor is that phase, now
     startFastLfo { arg lfo, place, phase;
         var defName = this.fastLfoDefName(place[\shape]), group = areaState[\modulation][\fastModGroup], synth;
+        var args = place[\controls] ++ this.fastLfoLeavePairs;
         if (phase.isNil) {
-            synth = Synth(defName, place[\controls], group, \addToTail);
+            synth = Synth(defName, args, group, \addToTail);
         } {
             context.server.makeBundle(nil, {
-                synth = Synth(defName, place[\controls], group, \addToTail);
+                synth = Synth(defName, args, group, \addToTail);
                 this.sendToSynth(synth.setMsg(\syncPhase, phase, \t_sync, 1));
             });
         };
@@ -379,62 +400,115 @@
     // setFastLfo: the LFO's node made if it has none; else set (a releasing
     // one re-gated), replaced in the same server step on a new shape
     // (Synth.replace, while the node was never released), moved on a new
-    // voice or destination, its old channel zeroed in the same bundle. Never
-    // more than one node per LFO. A node released since it started (stopFastLfo;
-    // place[\released], cleared only by a fresh node) may have ended on the
-    // server already, its /n_end not yet in sclang, even after a re-gate,
-    // which then reached nothing: a Synth.replace of it would be refused and
-    // make no node, and the place would keep a synth that never started. So
-    // its shape change frees it (quietly) and starts a new node, in one bundle.
-    // A new node starts at phase 0 (Lua syncs it); a set keeps the phase,
-    // re-anchored at the new rate
+    // voice or destination. Never more than one node per LFO. A node
+    // released since it started (stopFastLfo; place[\released], cleared only
+    // by a fresh node) may have ended on the server already, its /n_end not
+    // yet in sclang, even after a re-gate, which then reached nothing: a
+    // Synth.replace of it would be refused and make no node, and the place
+    // would keep a synth that never started. So its shape change frees it
+    // (quietly) and starts a new node, in one bundle. A new node starts at
+    // phase 0 (Lua syncs it); a set keeps the phase, re-anchored at the new
+    // rate.
+    // A move never steps a channel (#1836, as an envelope route's move,
+    // #1315, #1316): the node itself crossfades the channel it leaves to 0
+    // and the channel it enters up over 20 ms (t_fade, leave, entered;
+    // never a /c_fill). A move with a new shape moves first, on the old
+    // shape, and holds the shape change until the fade ends (a released
+    // node's, which may have ended, is freed and started anew on the new
+    // channel and shape at once, as before, never re-gated). A move or a
+    // shape change while a move's fade runs (envChangeSeconds after it,
+    // from envNow, the envelopes area's clock) is held until it ends, and
+    // a change after a held one waits with it (the latest wins: heldLfos),
+    // so no fade is cut short (#1317's rule for a route)
     setFastLfo { arg lfo, voice, destination, shape, rate, depth, offset;
         var state = areaState[\modulation], place = state[\lfos][lfo], channel = this.fastModChannel(voice, 0, destination);
-        var controls = [\out, channel, \rate, rate, \depth, depth, \offset, offset], oldChannel, old, fresh, phase;
+        var controls = [\out, channel, \rate, rate, \depth, depth, \offset, offset], oldChannel, old, fresh, phase, moved;
+        var held = [voice, destination, shape, rate, depth, offset];
         if (state[\stopped] or: { this.pastStop }) { ^this };
         this.stretchFastRoute(voice, destination);
         if (place.isNil) {
+            // a set that finds no place is the latest: a change held for a
+            // place since forgotten is dropped
+            state[\heldLfos][lfo] = nil;
             place = (shape: shape, channel: channel, controls: controls, running: true);
             state[\lfos][lfo] = place;
             place[\synth] = this.areaCall(\startFastLfo, lfo, place);
             ^this
         };
+        if (state[\heldLfos][lfo].notNil) { state[\heldLfos][lfo] = held; ^this };
         oldChannel = place[\channel];
+        moved = oldChannel != channel;
+        if ((moved or: { shape != place[\shape] }) and: { place[\fadeUntil].notNil } and: { this.envNow < place[\fadeUntil] }) {
+            state[\heldLfos][lfo] = held;
+            this.areaCall(\holdFastLfo, lfo, place[\fadeUntil]);
+            ^this
+        };
         phase = this.fastLfoPhaseNow(place);
         place[\channel] = channel;
         place[\controls] = controls;
         this.anchorFastLfo(place, phase);
-        if (shape != place[\shape]) {
-            place[\shape] = shape;
-            old = place[\synth];
-            // (watchFastLfo and startFastLfo through areaCall: the node's
-            // onFree keeps the frame watching it, which, called directly,
-            // would keep this method's frame and its caller, maybe a
-            // function's frame, freed as it returns, #211)
-            place[\synth] = if (place[\released].not) {
-                this.anchorFastLfo(place, 0);
-                this.areaCall(\watchFastLfo, lfo, Synth.replace(old, this.fastLfoDefName(shape), controls), channel)
-            } {
-                context.server.makeBundle(nil, {
-                    this.sendToSynth(old.freeMsg);
-                    fresh = this.areaCall(\startFastLfo, lfo, place);
-                });
-                fresh
-            };
-            place[\running] = true;
-            if (oldChannel != channel) { this.zeroFastModChannels(oldChannel, 1) };
-        } {
+        if ((shape == place[\shape]) or: { moved and: { place[\released].not } }) {
             place[\running] = true;
             state[\nodeChannels][place[\synth]] = channel;
-            this.sendToSynth(*([place[\synth].setMsg(\gate, 1, *controls)]
-                ++ (if (oldChannel != channel) { [['/c_fill', oldChannel, 1, 0]] } { [] })));
+            this.sendToSynth(place[\synth].setMsg(\gate, 1,
+                *(controls ++ (if (moved) { [\leave, oldChannel, \t_fade, 1, \entered, 1] } { [] }))));
+            if (moved) {
+                place[\fadeUntil] = this.envNow + this.envChangeSeconds;
+                if (shape != place[\shape]) {
+                    state[\heldLfos][lfo] = held;
+                    this.areaCall(\holdFastLfo, lfo, place[\fadeUntil]);
+                };
+            };
+            ^this
         };
+        place[\shape] = shape;
+        old = place[\synth];
+        // (watchFastLfo and startFastLfo through areaCall: the node's
+        // onFree keeps the frame watching it, which, called directly,
+        // would keep this method's frame and its caller, maybe a
+        // function's frame, freed as it returns, #211)
+        place[\synth] = if (place[\released].not) {
+            this.anchorFastLfo(place, 0);
+            this.areaCall(\watchFastLfo, lfo, Synth.replace(old, this.fastLfoDefName(shape), controls ++ this.fastLfoLeavePairs),
+                channel)
+        } {
+            context.server.makeBundle(nil, {
+                this.sendToSynth(old.freeMsg);
+                fresh = this.areaCall(\startFastLfo, lfo, place);
+            });
+            fresh
+        };
+        place[\running] = true;
+    }
+
+    // A held change (areaState[\modulation][\heldLfos], one place per LFO)
+    // goes when its LFO's fade ends, if it is still held (a stop drops it,
+    // and so does a set that found the LFO without a place): to its place,
+    // or as a fresh set if the LFO's node ended and the place was forgotten
+    // meanwhile, so the latest change is never lost. The delay is counted
+    // from SystemClock.seconds, as SystemClock.sched counts it
+    holdFastLfo { arg lfo, until;
+        SystemClock.sched((until - SystemClock.seconds).max(0), {
+            this.areaCall(\releaseHeldFastLfo, lfo);
+            nil
+        });
+    }
+
+    releaseHeldFastLfo { arg lfo;
+        var state = areaState[\modulation], held;
+        if (state[\stopped] or: { this.pastStop }) { ^this };
+        held = state[\heldLfos][lfo];
+        if (held.isNil) { ^this };
+        state[\heldLfos][lfo] = nil;
+        this.setFastLfo(lfo, *held);
     }
 
     // stopFastLfo: release the LFO's node (20 ms); its channel is zeroed
-    // when it ends (fastLfoEnded). No-op without a running node
+    // when it ends (fastLfoEnded). No-op without a running node. A held
+    // change is dropped: the stop is later
     stopFastLfo { arg lfo;
         var place = areaState[\modulation][\lfos][lfo];
+        areaState[\modulation][\heldLfos][lfo] = nil;
         if (place.notNil and: { place[\running] }) {
             place[\running] = false;
             place[\released] = true;

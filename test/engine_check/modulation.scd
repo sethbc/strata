@@ -30,7 +30,7 @@ var checkDefaults, checkVoicesLeft, checkOffsetNode, checkOffsetWrites, checkLfo
 var checkSync, checkScatter, checkReleases, checkPitch, checkGrainTaps, checkGrainChannels, checkStageTaps;
 var checkStageCutoff, checkStageAmp, checkEqual33, checkGates, checkGateEngine, checkMute, checkDefsSafe;
 var checkVelocity, checkStartStop, checkGateKept, checkRegateEnded, stageArgs, ringArgs, bufArgs;
-var checkScatterGlides, checkRestartPhase, checkGateLag, checkRegateSplit, checkGateFloor;
+var checkScatterGlides, checkRestartPhase, checkGateLag, checkRegateSplit, checkGateFloor, checkLfoMove;
 
 // [synths, groups] on the server, from one /status reply
 nodeCounts = {
@@ -493,7 +493,7 @@ checkBuses = {
 // the LFO on exactly its new node, of its shape on its channel
 checkLfoSeries = {
     var steps = 40, period = 0.05, wrong = List.new, maxNodes = 0, maxReleasing = 0, actions = Bag.new, settings = Array.newClear(6);
-    var stoppedBefore = [], times = List.new(steps), queries = List.new(steps), t0, final, places, span, restarted = 0;
+    var stoppedBefore = [], times = List.new(steps), queries = List.new(steps), t0, final, places, span, restarted = 0, held = 0;
     // The places' nodes now (nil for an LFO without one)
     var placeNodes = { (0 .. 5).collect({ arg lfo; placeSynth.(lfo) !? _.nodeID }) };
     // Whether a tree read breaks the bound against the places' nodes own:
@@ -532,6 +532,13 @@ checkLfoSeries = {
             if (current.notNil and: { action != \none }) { command.(\setFastLfo, lfo, *current) };
             settings[lfo] = current;
         });
+        // a change the engine holds (#1836: a move with a new shape holds
+        // the shape change for the move's fade, and a move or a shape
+        // change inside a fade waits for it, when sclang runs two steps
+        // close together) goes within envChangeSeconds: the read waits for
+        // it, so it judges every command of the step
+        held = held + state[\heldLfos].count(_.notNil);
+        h.waitFor({ state[\heldLfos].every(_.isNil) }, 0.5);
         own = placeNodes.value;
         releasing = (0 .. 5).select({ arg lfo; state[\lfos][lfo] !? { arg place; place[\running].not } ? false })
             .collect({ arg lfo; own[lfo] });
@@ -564,9 +571,9 @@ checkLfoSeries = {
     places = state[\lfos] ? [0];
     check.(wrong.isEmpty and: { maxNodes <= 6 } and: { maxReleasing > 0 } and: { final.isEmpty } and: { places.every(_.isNil) }
         and: { readAll.value.every(_ == 0) },
-        "modulation: one node per LFO through starts, shape changes, moves and stops at 20 Hz for 2 s, and none once stopped (% steps sent over % s, the slowest tree read % s; at each step's commands every LFO node is its place's, a releasing one included, each running LFO has one, of its shape on its channel, and each stopped a step before has none: steps wrong %, at most % LFO nodes and % releasing at once, % left, % re-gates that found their node ended and waited for its restart, actions %)".format(
+        "modulation: one node per LFO through starts, shape changes, moves and stops at 20 Hz for 2 s, and none once stopped (% steps sent over % s, the slowest tree read % s; at each step's commands every LFO node is its place's, a releasing one included, each running LFO has one, of its shape on its channel, and each stopped a step before has none: steps wrong %, at most % LFO nodes and % releasing at once, % left, % re-gates that found their node ended and waited for its restart, % changes held and waited for, actions %)".format(
             steps, span.round(0.001), queries.maxItem.round(0.001), wrong.keep(4), maxNodes, maxReleasing, final.size, restarted,
-            actions.contents));
+            held, actions.contents));
     resetModulation.value;
 };
 
@@ -664,6 +671,85 @@ checkLfoSums = {
     check.((moved[0] == 0) and: { (moved[1] - 0.4).abs < 0.01 },
         "modulation: an LFO moved to another destination zeroes its old channel (old %, new %)".format(*moved));
     resetModulation.value;
+};
+
+// A moved LFO fades the channel it leaves and ramps the channel it enters
+// (#1836), as an envelope route does (#1315, #1316): LFO 0 at a steady 0.5
+// (up at 0.003 Hz, depth 0, offset 0.5) on voice 2's amp channel, moved to
+// voice 3's amp, to voice 2's cutoff, and to voice 3's amp with a new shape
+// (square at phase 0: the same 0.5). Read right after fastModGroup, each
+// channel steps from one block to the next by no more than a 20 ms ramp's
+// (0.5 x a block / 20 ms, with 5 % for rounding; the move used to step both
+// by 0.5 in one block); within 0.1 s the channel left reads 0, the one
+// entered 0.5, and the LFO has one node. The move with a new shape moves
+// on the old shape and makes the shape change once the fade has ended: its
+// entered channel is bounded over the fade (the shape change then restarts
+// the LFO on that channel as any shape change does, from 0 over its 20 ms
+// attack: printed), and the LFO ends on the new shape's node. Then
+// (#1317's case for an LFO) a second move 5 ms after the first, to voice
+// 4's amp: the first move's
+// fade stays whole (the second is held until it ends), each channel left
+// steps no more than the ramp's, and the LFO ends on voice 4's amp
+checkLfoMove = {
+    var limit = 0.5 * blockSeconds / engine.fastLfoFadeSeconds * 1.05;
+    var steps = Bus.control(server, 6);
+    var start = { command.(\setFastLfo, 0, 2, 4, 3, 0.003, 0.0, 0.5); h.awaitSync; 0.2.wait };
+    var track = { arg channels, windows = #[1, 1, 1];
+        var tracker = Synth.after(state[\fastModGroup], \strataCheckLfoMoveSteps, [\in, channels, \out, steps, \windows, windows]);
+        h.awaitSync; 0.05.wait;
+        tracker
+    };
+    // each channel's largest step a block within its window (s) of the
+    // reset, then its value now
+    SynthDef(\strataCheckLfoMoveSteps, { arg out, t_reset = 0;
+        var x = \in.kr([0, 0, 0]).collect({ arg channel; In.kr(channel, 1) });
+        Out.kr(out, Peak.kr((x - Delay1.kr(x)).abs * (Sweep.kr(t_reset, 1) < \windows.kr([1, 1, 1])), t_reset) ++ x);
+    }).add;
+    h.awaitSync;
+    [[3, 4, 3, "to another voice"], [2, 3, 3, "to another destination"], [3, 4, 2, "to another voice with a new shape"]].do({ arg move;
+        var left = engine.fastModChannel(2, 0, 4), entered = engine.fastModChannel(move[0], 0, move[1]), tracker, values, nodes;
+        var reshaped = move[2] != 3, node;
+        start.value;
+        // (the third channel: the entered one over the fade alone)
+        tracker = track.([left, entered, entered], [1, 1, engine.fastLfoFadeSeconds + (0.5 * blockSeconds)]);
+        server.makeBundle(nil, {
+            tracker.set(\t_reset, 1);
+            command.(\setFastLfo, 0, move[0], move[1], move[2], 0.003, 0.0, 0.5);
+        });
+        0.1.wait; h.awaitSync;
+        values = h.readBus(steps);
+        nodes = lfoNodes.value;
+        node = nodes.detect({ arg each; placeSynth.(0) !? { arg synth; each[\id] == synth.nodeID } ? false });
+        check.((values[0] <= limit) and: { values[2] <= limit } and: { reshaped or: { values[1] <= limit } }
+            and: { values[3].abs < 1e-6 } and: { (values[4] - 0.5).abs < 0.001 }
+            and: { nodes.size == 1 } and: { node.notNil and: { node[\def] == lfoDefs[move[2]] } },
+            "modulation: an LFO moved % fades the channel it leaves and ramps the one it enters over 20 ms (#1836; largest steps a block, left % and entered % over the fade (% in all), against a ramp's %; then % and %, % node, of %)"
+                .format(move[3], values[0].round(0.0001), values[2].round(0.0001), values[1].round(0.0001), limit.round(0.0001),
+                    values[3], values[4].round(0.0001), nodes.size, node !? { node[\def] }));
+        tracker.free;
+        resetModulation.value;
+    });
+    {
+        var first = engine.fastModChannel(2, 0, 4), middle = engine.fastModChannel(3, 0, 4), last = engine.fastModChannel(4, 0, 4);
+        var tracker, values, nodes, place;
+        start.value;
+        tracker = track.([first, middle, last]);
+        server.makeBundle(nil, { tracker.set(\t_reset, 1); command.(\setFastLfo, 0, 3, 4, 3, 0.003, 0.0, 0.5) });
+        0.005.wait;
+        command.(\setFastLfo, 0, 4, 4, 3, 0.003, 0.0, 0.5);
+        0.15.wait; h.awaitSync;
+        values = h.readBus(steps);
+        nodes = lfoNodes.value.size;
+        place = state[\lfos][0];
+        check.((values[0] <= limit) and: { values[1] <= limit } and: { values[2] <= limit } and: { values[3].abs < 1e-6 } and: { values[4].abs < 1e-6 }
+            and: { (values[5] - 0.5).abs < 0.001 } and: { nodes == 1 } and: { place.notNil and: { place[\channel] == last } },
+            "modulation: an LFO moved twice 5 ms apart keeps each fade whole (#1836; largest steps a block on the three channels % against a ramp's %; then %, % node, on the last channel %)"
+                .format(values.keep(3).round(0.0001), limit.round(0.0001), values.drop(3).round(0.0001), nodes,
+                    place.notNil and: { place[\channel] == last }));
+        tracker.free;
+        resetModulation.value;
+    }.value;
+    steps.free;
 };
 
 // Each shape at fixed phases (rate 0.003 Hz: a 333 s cycle, so the phase
@@ -1780,6 +1866,7 @@ if (area.isNil or: { state.isNil }) {
     checkLfoSeries.value;
     checkRegateSplit.value;
     checkLfoSums.value;
+    checkLfoMove.value;
     checkShapes.value;
     checkSync.value;
     checkScatter.value;
