@@ -117,6 +117,14 @@ DATA_WRITERS = {
     "section13.py install": "not a slot: VOICE's preset keys, voices.data kept (voice_preset)",
     "vport_gestures.lua grid_run": "not a slot: grid key 3 of a gesture (proof5 checks the window itself)",
     "technique5.py proof": "window (checked by the step itself)",
+    # module-level Lua and sclang texts, and the functions that send them (#1792 round 2)
+    "section12.py SETUP": "window (transients_time checks it itself), an empty slot only",
+    "section12.py PUT_BACK": "window (transients_time checks it itself), an empty slot only",
+    "section12.py transients_time": "window (checked by the step itself)",
+    "section12.py restore_fixture": "window (transients_time checks it itself)",
+    "section3.py TURNS_DURING_SAVE": "window (sent by long_save and section7's save_take)",
+    "section8_timing.py SYNC_ARM": "an empty slot 8 only, its files kept (record_timing)",
+    "section8_timing.py sync_capture": "an empty slot 8 only, its files kept (record_timing)",
 }
 WRITES = ("factory.load(", "f.load(", "load_buffer(", "clear_buffer(", "record_buffer(", "save_buffer(", "press(3")
 # the engine commands an sclang script sends for the same writes
@@ -139,6 +147,71 @@ def script_chunks(name, text):
     outside.append(text[position:])
     chunks["(chunk)"] = "".join(outside)
     return chunks
+
+
+def sweep_sources(scripts, modules):
+    """Every writer in the given texts (DataWriters): `scripts` maps each Lua
+    or sclang file the rig sends to its text, `modules` each rig module to
+    its Python source."""
+    found = set()
+    # the Lua and sclang files the rig sends: each function that writes
+    for name, text in scripts.items():
+        for function, chunk in script_chunks(name, text).items():
+            if any(write in chunk for write in WRITES + SC_WRITES):
+                found.add("%s %s" % (name, function))
+    # what sends them: a call of a writing global (rig.file_offset(...)),
+    # or the file itself (its name, or a module name that holds its path)
+    calls = {key.split()[1] + "(" for key in found if key.split()[1].startswith("rig.")}
+    files = {key.split()[0] for key in found if not key.split()[1].startswith("rig.")}
+    writes = WRITES + SC_WRITES
+    trees = {name: ast.parse(source) for name, source in modules.items()}
+    # a module-level text that writes (a Lua chunk or an sclang line held in
+    # a constant), by module: sent by any function that names it
+    constants = {}
+    for name, tree in trees.items():
+        for node in tree.body:
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                texts = [n.value for n in ast.walk(node.value) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+                if any(write in text for text in texts for write in writes):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    for target in targets:
+                        if isinstance(target, ast.Name):
+                            constants.setdefault(name[:-3], set()).add(target.id)
+                            found.add("%s %s" % (name, target.id))
+    for name, tree in trees.items():
+        own = constants.get(name[:-3], set())
+        twin = {name[:-3] + ".lua", name[:-3] + ".scd"} & files
+        paths = set()
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                value = ast.unparse(node.value)
+                if any(file in value for file in files) or (twin and "with_suffix" in value):
+                    paths.update(target.id for target in node.targets if isinstance(target, ast.Name))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef):
+                texts = [n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+                used = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+                named = {n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
+                         and n.attr in constants.get(n.value.id, ())}
+                if (any(write in text for text in texts for write in writes)
+                        or any(mark in text for text in texts for mark in calls | files) or used & (paths | own) or named):
+                    found.add("%s %s" % (name, node.name))
+    return found
+
+
+def rig_sources():
+    """The rig's own texts for sweep_sources: every Lua and sclang file in
+    test/device, and every module but the tests."""
+    scripts, modules = {}, {}
+    for path in sorted(glob.glob(os.path.join(HERE, "*.lua")) + glob.glob(os.path.join(HERE, "*.scd"))):
+        with open(path, encoding="utf-8") as handle:
+            scripts[os.path.basename(path)] = handle.read()
+    for path in sorted(glob.glob(os.path.join(HERE, "*.py"))):
+        name = os.path.basename(path)
+        if not (name.startswith("test") or name == "tests.py"):
+            with open(path, encoding="utf-8") as handle:
+                modules[name] = handle.read()
+    return scripts, modules
 
 
 class SetAsideWindow(unittest.TestCase):
@@ -283,43 +356,27 @@ class SetAsideWindow(unittest.TestCase):
 
 class DataWriters(unittest.TestCase):
     def test_every_function_sending_a_set_load_or_slot_write_is_classified(self):
-        found = set()
-        # the Lua and sclang files the rig sends: each function that writes
-        scripts = sorted(glob.glob(os.path.join(HERE, "*.lua")) + glob.glob(os.path.join(HERE, "*.scd")))
-        for path in scripts:
-            name = os.path.basename(path)
-            with open(path, encoding="utf-8") as handle:
-                for function, chunk in script_chunks(name, handle.read()).items():
-                    if any(write in chunk for write in WRITES + SC_WRITES):
-                        found.add("%s %s" % (name, function))
-        # what sends them: a call of a writing global (rig.file_offset(...)),
-        # or the file itself (its name, or a module name that holds its path)
-        calls = {key.split()[1] + "(" for key in found if key.split()[1].startswith("rig.")}
-        files = {key.split()[0] for key in found if not key.split()[1].startswith("rig.")}
-        self.assertIn("rig.file_offset(", calls)
-        self.assertIn("sliced_link_render.scd", files)
-        for path in sorted(glob.glob(os.path.join(HERE, "*.py"))):
-            name = os.path.basename(path)
-            if name.startswith("test") or name == "tests.py":
-                continue
-            with open(path, encoding="utf-8") as handle:
-                tree = ast.parse(handle.read())
-            twin = {name[:-3] + ".lua", name[:-3] + ".scd"} & files
-            paths = set()
-            for node in tree.body:
-                if isinstance(node, ast.Assign):
-                    source = ast.unparse(node.value)
-                    if any(file in source for file in files) or (twin and "with_suffix" in source):
-                        paths.update(target.id for target in node.targets if isinstance(target, ast.Name))
-            for node in ast.walk(tree):
-                if isinstance(node, ast.FunctionDef):
-                    texts = [n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
-                    used = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
-                    if (any(write in text for text in texts for write in WRITES)
-                            or any(mark in text for text in texts for mark in calls | files) or used & paths):
-                        found.add("%s %s" % (name, node.name))
+        found = sweep_sources(*rig_sources())
+        self.assertIn("driver.lua rig.file_offset", found)
+        self.assertIn("sliced_link_render.py render", found)
+        for constant in ("section12.py SETUP", "section12.py PUT_BACK", "section3.py TURNS_DURING_SAVE",
+                         "section8_timing.py SYNC_ARM", "section8_timing.py sync_capture"):
+            self.assertIn(constant, found)  # module-level texts and what sends them (#1792 round 2)
         self.assertEqual(sorted(found - set(DATA_WRITERS)), [], "classify each new writer in DATA_WRITERS")
         self.assertEqual(sorted(set(DATA_WRITERS) - found), [], "a writer listed that no longer writes")
+
+    def test_a_planted_writer_in_a_module_constant_or_an_sclang_string_is_found(self):
+        """The next writer cannot slip past in Python: a module-level Lua
+        text, and an sclang engine command inside a function (#1792 round 2)."""
+        lua = ('ARM = \'params:set("record_sync", 1); record_buffer(8)\'\n\n\n'
+               'def arm(rig):\n    rig.device.lua(ARM)\n')
+        self.assertEqual(sweep_sources({}, {"plant.py": lua}), {"plant.py ARM", "plant.py arm"})
+        elsewhere = "import plant\n\n\ndef go(rig):\n    rig.device.lua(plant.ARM % 8)\n"
+        self.assertIn("other.py go", sweep_sources({}, {"plant.py": lua, "other.py": elsewhere}))
+        sc = ("def load(rig):\n"
+              "    rig.device.sc('NetAddr.localAddr.sendMsg(\"/command/loadBuffer\", 7, ~path, 0)')\n")
+        self.assertEqual(sweep_sources({}, {"plant.py": sc}), {"plant.py load"})
+        self.assertEqual(sweep_sources({}, {"plant.py": "def quiet(rig):\n    rig.device.sc('postln(1)')\n"}), set())
 
 
 # Each removal of state outside Strata's session (sclang's process, which
