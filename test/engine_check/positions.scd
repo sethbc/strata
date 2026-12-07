@@ -19,7 +19,7 @@ var saved = engine.grainControls[voice].copy;
 var compare, position, reading, slope, setGrain, hookReset, values, probe, moved, restarted, before, after, stepFrames, frames, grain;
 var levelBus, levelProbe, level, scanState, checkScanModes, checkOneShot, checkRetriggerRestart, checkSpeed, checkSyncScan;
 var checkRegionRestart, checkRegionHitOneRestart, checkScanControls, withIgnoredLines, nodeCount, checkSyncScanEdges, checkOneShotAgrees;
-var checkStretchScatter;
+var checkStretchScatter, checkPrepareStretchArgs;
 var checkGapReaders, gapPath = h.tempDir +/+ "positions-gap.wav", noteVoice = 3, savedNote = engine.grainControls[noteVoice].copy;
 
 // 3.7's scan state (StrataPositions.sc) for a check def: the mode, the loop
@@ -443,6 +443,38 @@ checkStretchScatter = {
             .format(lag + 0.1, lag + 0.1, states.asArray));
 };
 
+// prepareStretch's arguments (#1784): an out-of-range size or density is
+// clipped (0.001 to grainMaxSeconds, 1 to 200 Hz) and the scan, which no
+// table depends on, is taken as it is; a frame count other than the slot's,
+// a voice not on the slot, a rejected marker list or a non-finite value is
+// ignored with one line and leaves the voice's request as it was; frames 0
+// withdraws it without a line
+checkPrepareStretchArgs = {
+    var requests = engine.areaState[\positions][\stretchRequests], frames = engine.bufferFrames[slot];
+    var marks = "0,%".format((frames / 2).asInteger), lines = List.new, accepted, kept, scanned, clipped, floor, cleared;
+    command.(\prepareStretch, voice, slot, frames, 1, 0.02, 100, marks);
+    accepted = requests[voice].copy;
+    withIgnoredLines.(lines, {
+        [[voice, slot, frames + 1, 1, 0.02, 100, marks], [voice, slot, frames, 1, 0.02, 100, "0,0"],
+            [voice, slot, frames, 1, 0.02, 100, "5,10"], [6, slot, frames, 1, 0.02, 100, marks],
+            [voice, slot, frames, 1, 0.0 / 0.0, 100, marks]].do({ arg call; command.(\prepareStretch, *call) });
+    });
+    kept = requests[voice] == accepted and: { requests[6].isNil };
+    command.(\prepareStretch, voice, slot, frames, 0, 0.02, 100, marks);
+    scanned = requests[voice] == accepted;
+    command.(\prepareStretch, voice, slot, frames, 1, 0.6, 250, marks);
+    clipped = requests[voice] !? { arg request; [request[\size], request[\density]] };
+    command.(\prepareStretch, voice, slot, frames, 1, 0.0001, 0.5, marks);
+    floor = requests[voice] !? { arg request; [request[\size], request[\density]] };
+    withIgnoredLines.(lines, { command.(\prepareStretch, voice, slot, 0, 0, 0, 0, "") });
+    cleared = requests[voice].isNil;
+    check.(accepted.notNil and: { kept } and: { scanned } and: { clipped == [engine.grainMaxSeconds, 200] }
+        and: { floor == [0.001, 1] } and: { cleared } and: { lines.size == 5 }
+        and: { lines.every({ arg line; line.beginsWith("strata: prepareStretch ignored: ") }) },
+        "positions: prepareStretch clips its size and density, ignores a frame count, voice, marker list or value it cannot use with one line and keeps the request, and frames 0 withdraws it (accepted %, kept %, scan 0 kept %, clipped %, at the floor %, withdrawn %, lines %)"
+            .format(accepted.notNil, kept, scanned, clipped, floor, cleared, lines.asArray));
+};
+
 // regionLength (with regionStart before it) restarts the own grain synth's
 // scan in the region's place; an extra note's region is its own, so it gets
 // neither the region nor the restart
@@ -700,6 +732,7 @@ checkSpeed.value;
 checkSyncScan.value;
 checkSyncScanEdges.value;
 checkStretchScatter.value;
+checkPrepareStretchArgs.value;
 checkRegionRestart.value;
 checkRegionHitOneRestart.value;
 checkScanControls.value;

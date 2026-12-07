@@ -157,7 +157,7 @@ Details, and how to register each kind of record: `docs/notes/lua/state-and-voic
 | `engine.noteExpression(voice, slot, bend, amp, position, size, main)` | `"iifffff"` | Voice 0-6's slot 0-7 expression: bend ratio 0.0625-16, amp 0-2, position, size and main -1..1 half ranges. Creates no node |
 | `engine.setNotePool(size)` | `"i"` | The extra notes all voices share, 0-16 (`notePoolMax`) |
 | `engine.noteRegion(voice, slot, start, length)` | `"iiff"` | Voice 0-6's extra slot 1-7: start and length 0-1 of the valid region (length 0 = the loop) |
-| `engine.prepareStretch(voice,slot,frames,scan,grainSize,density,markers)` | `"iiifffs"` | Voice 0-6, slot 0-7, valid frames (0 clears), forward scan, 0.001-0.5s, 1-200Hz, 1-64 ascending frame markers from zero |
+| `engine.prepareStretch(voice,slot,frames,scan,grainSize,density,markers)` | `"iiifffs"` | Voice 0-6, slot 0-7, valid frames (0 clears), finite scan, 0.001-0.5s, 1-200Hz, 1-64 ascending frame markers from zero |
 | `engine.syncScan(voice, phase)` | `"if"` | Voice 0-6's own scan phase, 0-2 passes |
 | `engine.setSlotGain(slot, gain)` | `"if"` | Slot 0-7's gain, 0-16 |
 | `engine.checkCommands(number, ack, mask, v1,v2,v3,v4,v5,v6,v7,global,buffers, l1,l2,l3,l4,l5,l6,l7,l8)` | `"iiiiiiiiiiiiiiiiiiii"` | The gate's check: number 1-127, ack (0 none), its mask (9 bits) with Lua's running voices in bits 9-15 (a voice the engine runs otherwise differs), counts mod 2^24, slot loads. Answered on `commandCheck` |
