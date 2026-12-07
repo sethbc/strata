@@ -80,8 +80,12 @@ var checkLoudSave = {
     command.(\clearBuffer, 6); h.awaitSync;
 };
 
-// writeSlot's temporary float files a crash left in the system temp dir
-// (strata-buf<n>-<tag>-<n>-<side>.wav) are deleted like stale .part files:
+// The temporary float files a crash left, writeSlot's
+// (strata-buf<n>-<pid>-<instanceTag>-<gen>-<wavTag>-<side>.wav) and an
+// onset pass's (strata-buf<n>-<pid>-<instanceTag>-onsets<count>-<side>.wav),
+// in the system temp dir (here) or the memory folder (its sweep, which
+// spares a live instance's files: checkMemoryOrphans) are deleted like
+// stale .part files:
 // only those older than stalePartAge, and no other file (#47). A .part file
 // whose age cannot be read (its directory cannot be searched, so File.mtime
 // fails while the file is still there) is left, posted and returned.
