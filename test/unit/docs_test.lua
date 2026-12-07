@@ -996,6 +996,14 @@ test("AGENTS.md command table lists exactly the engine's commands", function()
       assert_true(signatures[name] ~= nil, doc_name .. " mentions engine." .. name .. ", which the engine does not have")
     end
   end
+  -- #1864: this test, not the sync check (which reads no doc), refuses a
+  -- removed command in the maintained docs, and AGENTS.md says so
+  file = assert(io.open(repo_root .. "/test/sync_check.lua", "r")); local sync_check = file:read("*a"); file:close()
+  assert_true(not sync_check:find("%.md[\"'%]]"), "the sync check reads no doc")
+  assert_true(not doc:find("The sync check also rejects removed commands", 1, true),
+    "AGENTS.md does not credit the sync check with refusing removed commands in the docs")
+  assert_true(doc:find("A docs test also rejects removed commands in maintained docs.", 1, true) ~= nil,
+    "AGENTS.md credits a docs test with refusing removed commands in the docs")
 end)
 
 -- #808: AGENTS.md's guarded-commands sentence names exactly the commands

@@ -5,3 +5,4 @@
 - The engine's no-unbounded-wait structure test counts every `get` with arguments, a control's name first included, so a Synth's `get(\name, action)` (Node.get, a reply wait with no bound) fails it (#1858).
 - The startPersistent structure test refuses every class-call spelling of a node's creation outside the bundle, `Group(...)`, `ParGroup(...)` and a spaced or broken `Synth .after` among them (#1859).
 - The LuaJIT and Lua 5.3 behavior-test jobs' limit is 19 minutes, not 11: since the device rig's file runs its whole Python suite in shard 1, that shard took up to 611 s in CI (a job 27 s inside the old limit). The workflow's comment, `docs/checks.md` and the docs test are sized on those measured times (#1856).
+- AGENTS.md credits a docs test, not the sync check (which reads no doc), with refusing removed commands in the maintained docs, and the docs test holds it to that (#1864).

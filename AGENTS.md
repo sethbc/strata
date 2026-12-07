@@ -107,7 +107,7 @@ Details, and how to register each kind of record: `docs/notes/lua/state-and-voic
 
 ### Lua ↔ SuperCollider Communication
 
-**Engine interface:** exactly one row per `addCommand`, with its signature, arguments and ranges. Update the row in the engine commit. The sync check also rejects removed commands in maintained docs.
+**Engine interface:** exactly one row per `addCommand`, with its signature, arguments and ranges. Update the row in the engine commit. A docs test also rejects removed commands in maintained docs.
 
 | Lua Command | SC Signature | Purpose |
 |-------------|--------------|---------|
