@@ -133,14 +133,24 @@ def summarize(samples):
 RECORDER_EDGE_S = 0.0
 
 
+def xrun_reads(samples):
+    """The soak samples whose xrun counter was read: an integer `xruns` at
+    a numeric time, from a sample with no error (Rig.sample keeps a sample
+    whose in-band read failed, with `audio_error` and no `xruns`, #1799)."""
+    return [s for s in samples if isinstance(s, dict) and "error" not in s
+            and type(s.get("xruns")) is int and type(s.get("t")) in (int, float)]
+
+
 def attribute_xruns(samples, windows, edge_s=RECORDER_EDGE_S):
     """Each read's xruns (counted since the read before it) as the rig's
     when that interval meets the first `edge_s` after a recording's start
     or stop (`windows`: (start, stop); jack_rec joining or leaving JACK's
     graph makes xruns), else Strata's, a recording's steady middle among
-    them. The first read's count is from before the run, and not counted."""
+    them. The first read's count is from before the run, and not counted;
+    `reads` says how many reads there were (fewer than two count nothing)."""
     out = {"rig": 0, "strata": 0, "strata_reads": []}
-    reads = [s for s in samples if s.get("xruns") is not None and s.get("t") is not None]
+    reads = xrun_reads(samples)
+    out["reads"] = len(reads)
     if reads and reads[0]["xruns"]:
         out["uncounted_first"] = reads[0]["xruns"]
     for previous, read in zip(reads, reads[1:]):

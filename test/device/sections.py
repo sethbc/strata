@@ -350,11 +350,7 @@ def rejudge_soak(rig, section="6"):
     evidence = [soak_file]
     if path:
         evidence.append(path)
-    if isinstance(samples, list):
-        good = [s for s in samples if isinstance(s, dict) and "error" not in s and
-                isinstance(s.get("t"), (int, float)) and isinstance(s.get("xruns"), int)]
-    else:
-        good = []
+    good = consoles.xrun_reads(samples) if isinstance(samples, list) else []  # as the live soak reads them
     if len(good) >= 2:
         summary["xruns"] = consoles.attribute_xruns(good, recording_edges(summary))
         verdict, what = judge.soak(summary)

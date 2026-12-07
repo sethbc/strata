@@ -877,6 +877,23 @@ def soak_loads(summary):
     return "%d of %d long loads and saves completed" % (done, len(events)), owed
 
 
+def soak_xruns(summary):
+    """(Strata's xruns, the text, what is unread) from a soak's
+    consoles.attribute_xruns: the counts measured only with both sides an
+    integer and the counter read at two samples or more (`reads`); one
+    unread is never 0 xruns (#1799). Strata's count, when an integer, is
+    returned even so: a measured xrun fails whatever else is unread."""
+    xruns = summary.get("xruns")
+    xruns = xruns if isinstance(xruns, dict) else {}
+    strata, rig, reads = (xruns.get(key) for key in ("strata", "rig", "reads"))
+    own = strata if type(strata) is int and strata >= 0 else None
+    if own is not None and type(rig) is int and rig >= 0 and type(reads) is int and reads >= 2:
+        return own, "xruns %d of Strata's own and %d charged to the recorder" % (own, rig), None
+    unread = ("xruns not read (the counter read at %s samples, 2 needed; Strata's %s, the recorder's %s)" % (
+        reads if type(reads) is int else "unrecorded", strata, rig))
+    return own, unread, unread
+
+
 def soak(summary):
     """6.1: no crash or restart (one pid each), no unfiled console fault,
     no listen silent or with a dropout or zero run, no xrun of Strata's
@@ -895,13 +912,11 @@ def soak(summary):
     unheard = not summary.get("listens")  # no listen taken: whether it went silent is not known
     # #6's own requirement for the row: over the half hour and its loads, sclang never crashes or goes silent
     held = not problems and not unheard and not owed
-    xruns = summary.get("xruns") or {}
-    if xruns.get("strata", 0) > 0:
+    own, xrun_text, xruns_unread = soak_xruns(summary)
+    if own:
         problems.append("%d xruns of Strata's own (the recorder's measured cost is none: "
-                        "xruns/recorder-cost*.json)" % xruns["strata"])
+                        "xruns/recorder-cost*.json)" % own)
     growth = (summary.get("rss_growth_kb") or {}).get("matron_lua")
-    xrun_text = ("xruns %d of Strata's own and %d charged to the recorder" % (xruns["strata"], xruns["rig"])
-                 if "strata" in xruns and "rig" in xruns else "xruns not measured")
     what = ("%s: %s, %s, %d listens clean, %s, "
             "matron's Lua heap grew %s KB; %s" % (
                 length_text, pid_text, loads_text,
@@ -914,12 +929,14 @@ def soak(summary):
         return NOT_YET, "no listen taken: whether the sound went silent is not known (rerun the soak). " + what
     if owed and not problems:
         return NOT_YET, "not yet: %s (rerun `soak %g`). %s" % ("; ".join(owed), SOAK_MINUTES, what)
+    if xruns_unread and not problems:
+        return NOT_YET, "%s: whether Strata made any is not known (rerun the soak). %s" % (xruns_unread, what)
     if problems and held and not unread and not console_gaps(summary):
         # only xruns fail it: the item's own requirement held, and the row says so first
         return FAILED, ("#6's own requirement for this row, that sclang never crashes, held (one pid each, no console "
                         "fault, every listen sounding); the FAILED is #1388's xruns alone: %s. %s" % (
                             "; ".join(problems), what))
-    if xruns.get("strata", 0) > 0:
+    if own:
         problems[-1] = "#1388: " + problems[-1]
     return (FAILED, "; ".join(problems) + ". " + what) if problems else (console_status(summary, PASSED), what)
 
@@ -2337,9 +2354,8 @@ def soak_crash(summary):
     problems, unread, pid_text = soak_pids(summary)
     problems += ["a console fault: %s" % fault[-1][:160] for fault in summary.get("faults") or []]
     length_text, short = soak_minutes(summary)
-    what = "%s after a reload: %s; %s xruns of Strata's own (#1388, not judged here)" % (
-        length_text, pid_text,
-        (summary.get("xruns") or {}).get("strata", 0))
+    _, xrun_text, _ = soak_xruns(summary)
+    what = "%s after a reload: %s; %s (#1388, not judged here)" % (length_text, pid_text, xrun_text)
     if console_gaps(summary):
         what += "; " + "; ".join(console_gaps(summary))
     if problems:
