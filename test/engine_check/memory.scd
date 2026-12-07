@@ -139,7 +139,7 @@ var checkMissingMeasuredNode = {
     bus.free;
 };
 
-// The stage's limit: 42 KB since 3.4 (40 in 3.3), 42.5 since 4.0's #1835
+// The stage's limit: 42 KB from 3.4 (40 in 3.3), 42.5 since 4.0's #1835
 // (the dry level's baseline and fade flag: 41.29 KB on 3.13 and 3.14.1,
 // from 40.87), about three of its 0.42 KB steps over the reading, the
 // worst cases' floors re-measured with it (docs/notes/engine/memory.md)
