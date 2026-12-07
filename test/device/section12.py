@@ -737,10 +737,7 @@ def transients_time(rig):
     )
     if seconds not in DURATIONS or out["tier"] != "high" or "Raspberry Pi 4" not in out["model"]:
         raise norns.RigError("12.3 requires a Pi 4 already running high/16 or high/300")
-    window = (rig.read_json("expected.json", {}) or {}).get("set_aside")
-    if not isinstance(window, str) or not re.fullmatch(r"strata-kept-\d{4}-\d{2}-\d{2}", window):
-        raise norns.RigError("12.3 needs the rig's open disposable-data window")
-    rig.device.ssh("test -d dust/data/" + window + " && test -d dust/data/strata")
+    norns.require_window(rig, "transients_time (12.3)")
     if (
         rig.device.lua_value("type(rig.file_start_slot)..' '..type(rig.release_file_start_samples)")
         != "function function"

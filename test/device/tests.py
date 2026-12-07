@@ -3677,7 +3677,7 @@ class VportProof(unittest.TestCase):
         for case in ("covered", "no listeners", "missing sclang", "sclang gap", "console fault"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
                 rig = rigmod.Rig("offline", folder)
-                rig.write_json_atomic("expected.json", {"commit": "test", "set_aside": True})
+                rig.write_json_atomic("expected.json", {"commit": "test", "set_aside": "strata-kept-2026-12-06"})
                 rig.device = Mock()
                 rig.device.lua_value.return_value = "true"
                 rig.console_start = 10

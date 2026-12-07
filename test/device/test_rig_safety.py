@@ -4,6 +4,7 @@ import ast
 import glob
 import json
 import os
+import re
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -91,8 +92,53 @@ DATA_WRITERS = {
     "section8_timing.py clear_slot": "an empty slot 8 only, its files kept (record_timing)",
     "section8_timing.py drums_capture": "an empty slot 8 only, its files kept (record_timing)",
     "sections.py soak": "window",
+    # the Lua and sclang the rig sends (#1792 review), and the functions that send them
+    "driver.lua rig.file_offset": "an empty slot only, its files kept (file_start)",
+    "driver.lua rig.finish_file_start": "an empty slot only, its files kept (file_start)",
+    "section8.py offset_trial": "an empty slot only, its files kept (file_start)",
+    "section8.py matron": "an empty slot only, its files kept (file_start)",
+    "section8.py file_start_cleanup": "an empty slot only, its files kept (file_start)",
+    "section8.py clear_slot": "an empty slot only, its files kept (file_start)",
+    "late.py late_load_start": "window",
+    "late.py finish_slot": "window",
+    "late_start.lua (chunk)": "window",
+    "late.py start_reader": "window",
+    "late_start.scd (chunk)": "window",
+    "late.py start_trace": "window",
+    "sliced_link_fixture.lua F.load": "an empty slot 8 only, its files kept (the sliced Link fixture)",
+    "sliced_link_fixture.lua restore_owned": "an empty slot 8 only, its files kept (the sliced Link fixture)",
+    "sliced_link_fixture.py __enter__": "an empty slot 8 only, its files kept (the sliced Link fixture)",
+    "sliced_link_fixture.py restore": "an empty slot 8 only, its files kept (the sliced Link fixture)",
+    "sliced_link_render.scd (chunk)": "not the device: the engine check's own local server",
+    "sliced_link_render.py render": "not the device: the engine check's own local server",
+    "voice_preset.lua open_slot": "not a slot: VOICE's preset keys, voices.data kept (voice_preset)",
+    "voice_preset.lua probe.save": "not a slot: VOICE's preset keys, voices.data kept (voice_preset)",
+    "voice_preset.lua probe.apply": "not a slot: VOICE's preset keys, voices.data kept (voice_preset)",
+    "section13.py install": "not a slot: VOICE's preset keys, voices.data kept (voice_preset)",
+    "vport_gestures.lua grid_run": "not a slot: grid key 3 of a gesture (proof5 checks the window itself)",
+    "technique5.py proof": "window (checked by the step itself)",
 }
 WRITES = ("factory.load(", "f.load(", "load_buffer(", "clear_buffer(", "record_buffer(", "save_buffer(", "press(3")
+# the engine commands an sclang script sends for the same writes
+SC_WRITES = ("\\loadBuffer", "\\clearBuffer", "\\recordBuffer", "\\saveBuffer", "/command/loadBuffer",
+             "/command/clearBuffer", "/command/recordBuffer", "/command/saveBuffer")
+
+
+def script_chunks(name, text):
+    """A Lua or sclang file the rig sends, by top-level function (the rest of
+    the file as "(chunk)"), comments left out."""
+    if name.endswith(".lua"):
+        text = re.sub(r"--\[\[.*?\]\]|--[^\n]*", "", text, flags=re.S)
+    else:
+        text = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+    chunks, outside, position = {}, [], 0
+    for match in re.finditer(r"^(?:local\s+)?function\s+([\w.:]+)\s*\(.*?^end\b", text, re.M | re.S):
+        outside.append(text[position:match.start()])
+        chunks[match.group(1)] = match.group(0)
+        position = match.end()
+    outside.append(text[position:])
+    chunks["(chunk)"] = "".join(outside)
+    return chunks
 
 
 class SetAsideWindow(unittest.TestCase):
@@ -122,6 +168,80 @@ class SetAsideWindow(unittest.TestCase):
                            ("set load", lambda rig: section1391.factory_workload(rig, "cuts"))):
             with self.subTest(call=name):
                 self.assertIn("set-aside window", self.refused(call))
+
+    def test_the_steps_that_check_the_window_themselves_refuse_with_none_open(self):
+        import section12
+        import section7
+        import technique5
+        with patch.object(section7, "board_model", return_value="Raspberry Pi 4 Model B Rev 1.4"):
+            for name, call in (("transients_time", section12.transients_time), ("proof5", technique5.proof)):
+                for window in (None, True, "../strata"):
+                    with self.subTest(step=name, window=window), tempfile.TemporaryDirectory() as out:
+                        rig = stand_in(out, window)
+                        rig.status = lambda: {"slot_seconds": 16, "tier": "high"}
+                        rig.this_run = lambda: {}
+                        with self.assertRaises(norns.RigError) as caught:
+                            call(rig)
+                        self.assertIn("set-aside window", str(caught.exception))
+                        self.assertIn(name, str(caught.exception))
+
+    def test_file_start_refuses_an_occupied_slot_before_keeping_or_loading_anything(self):
+        import judge
+        import section8
+        rig = Mock()
+        rig.this_run.return_value = {}
+        rig.device.lua_value.return_value = "8"
+        occupied = dict.fromkeys(section8.SLOT_FIELDS, 0)
+        occupied["frames"] = 96000
+        with patch.object(section8, "capacity", return_value={"lua_seconds": 300, "server_rate": 48000}), \
+                patch.object(judge, "high_slot_capacity", return_value=(judge.PASSED, "")), \
+                patch.object(section8, "read_slot", lambda rig, slot, state: state.update(occupied)), \
+                patch.object(norns, "keep_files", side_effect=Sent("keep_files")) as keep:
+            section8.file_start(rig)
+        out = rig.save_json.call_args.args[2]
+        self.assertIn("occupied", out["measurement_error"])
+        keep.assert_not_called()
+        rig.device.ssh.assert_not_called()
+
+    def test_record_timing_refuses_a_slot_8_that_is_not_empty_before_keeping_anything(self):
+        import section7
+        import section8_timing
+        rig = Mock(engine_broken=None)
+        rig.this_run.return_value = {"commit": "0d3804bc", "date": "2026-12-07"}
+        rig.device.ssh.return_value = "1000000a"
+        rig.device.lua_value.side_effect = lambda expression, **_: (
+            "internal" if "clock_source" in expression else "false loaded 2")
+        with patch.object(section7, "board_model", return_value="Raspberry Pi 4 Model B Rev 1.4"), \
+                patch.object(section8_timing, "judgments"), \
+                patch.object(norns, "keep_files", side_effect=Sent("keep_files")) as keep:
+            with self.assertRaises(norns.RigError) as caught:
+                section8_timing.record_timing(rig, "sync")
+        self.assertIn("slot 8 must be empty", str(caught.exception))
+        keep.assert_not_called()
+
+    def test_the_sliced_link_fixture_waits_for_an_empty_slot_before_keeping_anything(self):
+        import section12
+        import sliced_link_fixture as fixture
+        order = []
+
+        def loaded(rig, slot):
+            order.append(("wait_empty", slot))
+            raise norns.RigError("not empty")
+        with patch.object(fixture, "recover"), patch.object(fixture, "confirmed_source", return_value=None), \
+                patch.object(fixture, "matron_restored", return_value=False), \
+                patch.object(norns, "file_transaction", return_value=None), \
+                patch.object(section12, "wait_empty", side_effect=loaded), \
+                patch.object(norns, "keep_files", side_effect=lambda *a: order.append("keep_files")):
+            with self.assertRaisesRegex(norns.RigError, "not empty"):
+                fixture.Fixture(Mock(), "a" * 32).__enter__()
+        self.assertEqual(order, [("wait_empty", fixture.SLOT)])
+        # and the wait refuses a slot that stays loaded
+        rig = Mock()
+        rig.device.sc_value.return_value = "-1"
+        clock = iter(range(0, 100, 5))
+        with patch.object(section12.time, "monotonic", lambda: next(clock)), patch.object(section12.time, "sleep"):
+            with self.assertRaisesRegex(norns.RigError, "empty slot"):
+                section12.wait_empty(rig, fixture.SLOT)
 
     def test_a_window_whose_folder_is_gone_from_the_device_refuses(self):
         sent = []
@@ -164,16 +284,39 @@ class SetAsideWindow(unittest.TestCase):
 class DataWriters(unittest.TestCase):
     def test_every_function_sending_a_set_load_or_slot_write_is_classified(self):
         found = set()
+        # the Lua and sclang files the rig sends: each function that writes
+        scripts = sorted(glob.glob(os.path.join(HERE, "*.lua")) + glob.glob(os.path.join(HERE, "*.scd")))
+        for path in scripts:
+            name = os.path.basename(path)
+            with open(path, encoding="utf-8") as handle:
+                for function, chunk in script_chunks(name, handle.read()).items():
+                    if any(write in chunk for write in WRITES + SC_WRITES):
+                        found.add("%s %s" % (name, function))
+        # what sends them: a call of a writing global (rig.file_offset(...)),
+        # or the file itself (its name, or a module name that holds its path)
+        calls = {key.split()[1] + "(" for key in found if key.split()[1].startswith("rig.")}
+        files = {key.split()[0] for key in found if not key.split()[1].startswith("rig.")}
+        self.assertIn("rig.file_offset(", calls)
+        self.assertIn("sliced_link_render.scd", files)
         for path in sorted(glob.glob(os.path.join(HERE, "*.py"))):
             name = os.path.basename(path)
             if name.startswith("test") or name == "tests.py":
                 continue
             with open(path, encoding="utf-8") as handle:
                 tree = ast.parse(handle.read())
+            twin = {name[:-3] + ".lua", name[:-3] + ".scd"} & files
+            paths = set()
+            for node in tree.body:
+                if isinstance(node, ast.Assign):
+                    source = ast.unparse(node.value)
+                    if any(file in source for file in files) or (twin and "with_suffix" in source):
+                        paths.update(target.id for target in node.targets if isinstance(target, ast.Name))
             for node in ast.walk(tree):
                 if isinstance(node, ast.FunctionDef):
                     texts = [n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
-                    if any(write in text for text in texts for write in WRITES):
+                    used = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+                    if (any(write in text for text in texts for write in WRITES)
+                            or any(mark in text for text in texts for mark in calls | files) or used & paths):
                         found.add("%s %s" % (name, node.name))
         self.assertEqual(sorted(found - set(DATA_WRITERS)), [], "classify each new writer in DATA_WRITERS")
         self.assertEqual(sorted(set(DATA_WRITERS) - found), [], "a writer listed that no longer writes")

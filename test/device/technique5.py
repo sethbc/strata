@@ -317,9 +317,8 @@ def recover(rig):
 
 
 def proof(rig):
+    norns.require_window(rig, "proof5")
     expected = rig.read_json("expected.json", {})
-    if not expected.get("set_aside"):
-        raise norns.RigError("proof5 needs the rig's isolated Strata data window")
     out = {"commit": expected["commit"], "fixtures": [], "proved": False}
     rig.listen(SECTION)
     try:
