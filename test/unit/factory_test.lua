@@ -694,7 +694,8 @@ end)
 -- #1900, the review's round 1: every exit of the load's clock after its
 -- start flashes, a raise outside the steps' own pcall included: one before
 -- step 4 (a sample's record stored) says the set did not load, one in the
--- finish (the marker's write) that it loaded partly
+-- finish (the marker's write), after the whole set is in place, that the
+-- set loaded (the re-review: only its record is not written)
 test("a load that raises before its steps or in its finish flashes on the hint row", function()
   local context, S = session()
   local real_store = S.lib.samples.store_file
@@ -714,7 +715,8 @@ test("a load that raises before its steps or in its finish flashes on the hint r
   S.lib.data_files.write = real_write
   assert_true(ok, tostring(why))
   assert_equal(#context.clock.take_errors(), 1, "the finish raised")
-  assert_equal(S.lib.ui_flash.text("hints"), "set partly loaded", "in the finish: the set is partly loaded")
+  assert_equal(S.lib.ui_flash.text("hints"), "set loaded", "in the finish: the whole set is in place")
+  assert_near(params:get("v1_grain_size"), 0.31, 1e-9, "the set's sound")
   assert_equal(marked(context), nil, "nothing marked")
 end)
 

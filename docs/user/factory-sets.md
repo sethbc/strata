@@ -11,6 +11,7 @@ On SETUP, K3 on **factory sets** opens the list of the sets: E2 moves between th
 A load that stops partway says so on the hint row, on whatever page you are on:
 - **`set not loaded`**: a sample could not be copied (a full card, a damaged file; the console names it) or your scenes could not be backed up. Nothing of the set is in place but its samples copied so far. Load it again once the cause is gone.
 - **`set partly loaded`**: an error stopped the load (a fault in Strata; the console shows it). What it set up to the error stays: the set's settings up to the one that failed (in the order of the PARAMETERS menu) and the buffers among them, the rest of your settings, and, if it had got as far as the scenes, the set's scenes in place of yours, which are kept in this load's backup (below). Load the set again, or load a PSET, to get a whole sound back.
+- **`set loaded`**: the whole set is in place, but an error stopped the load as it finished, when Strata writes down which sets it has loaded (a fault in Strata; the console shows it). The sound and scenes are the set's; only that note is missing, and the header may not show the set's name.
 
 A load ends on the set's first scene: once its sound and scenes are in, its lowest-numbered scene is recalled at once, with no fade and without waiting for quantize actions. The voices that play are that scene's (voices you were playing that it does not run stop), and the tempo becomes the one that scene holds.
 

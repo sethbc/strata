@@ -57,9 +57,10 @@ return function(S)
     list = {visible = 6, first_y = 18, spacing = 7, value_right = 124, version_gap = 4, levels = {selected = 15, other = 4}},
     -- a load that stops says so on the hint row, on every page, for
     -- stop_seconds: refused before anything of the set is applied (the
-    -- installed audio and its records aside), partial after a step raised
-    -- (#1900)
-    texts = {none = "none", loading = "loading", refused = "set not loaded", partial = "set partly loaded"},
+    -- installed audio and its records aside), partial after a step raised,
+    -- unmarked when only the finish (the marker's write) raised (#1900)
+    texts = {none = "none", loading = "loading", refused = "set not loaded", partial = "set partly loaded",
+      unmarked = "set loaded"},
     stop_seconds = 4,
     -- the versions an index and a set's samples file are written at (a
     -- test's or a layout state's, #847)
@@ -452,7 +453,10 @@ return function(S)
   end
 
   -- progress.applying: set once step 4 begins, so a raise the clock catches
-  -- flashes partial from there on and refused before (#1900)
+  -- flashes partial from there on and refused before (#1900);
+  -- progress.finishing: set once steps 4 to 6 ended whole, so a raise in
+  -- step 7 (the marker, the name's flash) says the set loaded: it is all in
+  -- place, only its record is not written
   local function run_load(set, files, lines, progress)
     clock.sleep(0)  -- the start goes on first; a first run's marker is written before any file
     local installed, missing = install(set, files)
@@ -500,6 +504,7 @@ return function(S)
     end)
     S.lib.scenes.autosave()
     if not ran then error(failure, 0) end
+    progress.finishing = true
     finish(set)
     return true, recalled
   end
@@ -534,12 +539,15 @@ return function(S)
     end
     local lines = M.parse_params(text)
     S.factory_clock = clock.run(function()
-      local progress = {applying = false}
+      local progress = {applying = false, finishing = false}
       local ran, outcome, recalled = pcall(run_load, set, files, lines, progress)
       S.factory_clock = nil
       -- every raise of the load, a step's or another's, ends here and is
       -- told on the hint row (#1900)
-      if not ran then stopped(progress.applying and FACTORY.texts.partial or FACTORY.texts.refused) end
+      if not ran then
+        stopped(progress.finishing and FACTORY.texts.unmarked
+          or progress.applying and FACTORY.texts.partial or FACTORY.texts.refused)
+      end
       if on_end then on_end(ran and outcome == true, ran and recalled == true) end
       if not ran then error(outcome, 0) end
     end)
