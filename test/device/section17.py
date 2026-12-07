@@ -622,32 +622,35 @@ def first_run(rig, seconds="170"):
     # the live folder's before it, for what the set-aside's unload wrote
     rig.save_json(SECTION, "data-sums-set-aside", {"before": sums_before, "kept": data_sums(rig, "dust/data/" + kept)})
     rig.listen(SECTION)
-    rig.device.sc(VOICE_WATCH_ON, wait=1)
-    handle = rig.record_start(seconds, "first-run", ports=BOTH)
-    marked = mark_offset(rig, handle)
-    time.sleep(1.0)
-    loaded_at = time.time()
-    rig.load_script(watch_flash=60)
-    init_s = round(rig.init_at - loaded_at, 2)
-    polls, shots = [], {}
-    while time.time() - loaded_at < seconds - 8:
-        moment = time.time()
-        try:
-            polls.append(dict(rig.scene(), t=round(moment - loaded_at, 2)))
-        except Exception as problem:  # noqa: BLE001 - a missed poll is noted, not fatal
-            polls.append({"t": round(moment - loaded_at, 2), "error": str(problem)[:120]})
-        if "header" not in shots and moment - loaded_at > 1.0:
-            shots["header"] = rig.capture("first-run-header", SECTION)
-            shots["header_flash"] = rig.flash()
-            shots["status"] = rig.status()
-        if "scenes" not in shots and moment - loaded_at > 30:
-            rig.report('rig.goto_page("SCENES"); rig.status()', "status")
-            shots["scenes"] = rig.capture("first-run-scenes", SECTION)
-            rig.report('rig.goto_page("MAIN"); rig.status()', "status")
-        time.sleep(max(0.0, 1.0 - (time.time() - moment)))
-    local, _ = rig.record_finish(handle, SECTION, keep=True, analyze=False)
-    rig_module.norns.sc_confirmed(rig.device, VOICE_WATCH_OFF, "rig: voice watch off",
-                                  "the voice watch's removal (section17.VOICE_WATCH_OFF)")
+    try:
+        rig.device.sc(VOICE_WATCH_ON, wait=1)
+        handle = rig.record_start(seconds, "first-run", ports=BOTH)
+        marked = mark_offset(rig, handle)
+        time.sleep(1.0)
+        loaded_at = time.time()
+        rig.load_script(watch_flash=60)
+        init_s = round(rig.init_at - loaded_at, 2)
+        polls, shots = [], {}
+        while time.time() - loaded_at < seconds - 8:
+            moment = time.time()
+            try:
+                polls.append(dict(rig.scene(), t=round(moment - loaded_at, 2)))
+            except Exception as problem:  # noqa: BLE001 - a missed poll is noted, not fatal
+                polls.append({"t": round(moment - loaded_at, 2), "error": str(problem)[:120]})
+            if "header" not in shots and moment - loaded_at > 1.0:
+                shots["header"] = rig.capture("first-run-header", SECTION)
+                shots["header_flash"] = rig.flash()
+                shots["status"] = rig.status()
+            if "scenes" not in shots and moment - loaded_at > 30:
+                rig.report('rig.goto_page("SCENES"); rig.status()', "status")
+                shots["scenes"] = rig.capture("first-run-scenes", SECTION)
+                rig.report('rig.goto_page("MAIN"); rig.status()', "status")
+            time.sleep(max(0.0, 1.0 - (time.time() - moment)))
+        local, _ = rig.record_finish(handle, SECTION, keep=True, analyze=False)
+    finally:
+        # the watch is sclang's, outliving every script load: out on every exit (#1793)
+        rig_module.norns.sc_confirmed(rig.device, VOICE_WATCH_OFF, "rig: voice watch off",
+                                      "the voice watch's removal (section17.VOICE_WATCH_OFF)")
     observation = {}
     paths, faults = rig.quiet(observation)
     with open(paths[1], encoding="utf-8", errors="replace") as console:

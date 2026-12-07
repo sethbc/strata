@@ -70,10 +70,18 @@ SC_CLEAR_ONSET_OBSERVER = (
 )
 # A killed run's routine and receive functions in sclang, removed at every
 # run's start (preflight): section1388's ~rigTicker (a routine waking every
-# millisecond), section1391's ~rigHitFunc and section12's observer and lists
+# millisecond), section1391's ~rigHitFunc and section12's observer and lists;
+# section3's \strataSaveBench with the engine's writeChunkWait (the shipped
+# 0.001 again) and section17's \rigVoiceOn (#1793)
 SC_LEFTOVERS_OFF = ('~rigTicker !? { ~rigTicker.stop }; ~rigTicker = nil; '
                     '~rigHitFunc !? { thisProcess.removeOSCRecvFunc(~rigHitFunc) }; ~rigHitFunc = nil; ~rigHits = nil; '
-                    + SC_CLEAR_ONSET_OBSERVER + 'postln("rig-leftovers off")')
+                    + SC_CLEAR_ONSET_OBSERVER +
+                    'OSCdef.all[\\strataSaveBench] !? { arg def; def.free }; '
+                    'OSCdef.all[\\rigVoiceOn] !? { arg def; def.free }; '
+                    # Crone through its name: a sclang without norns' classes still compiles the line
+                    '\\Crone.asClass !? { arg crone; crone.engine !? { arg engine; '
+                    'if (engine.respondsTo(\\writeChunkWait_)) { engine.writeChunkWait = 0.001 } } }; '
+                    'postln("rig-leftovers off")')
 ENGINE_OUT = ["SuperCollider:out_1", "SuperCollider:out_2"]
 CRONE_OUT = ["crone:output_1", "crone:output_2"]
 

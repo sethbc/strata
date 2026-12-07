@@ -237,28 +237,9 @@ def pcm_hash(path):
     return digest.hexdigest()
 
 
-def save_latency(rig, pairs="5", counts="1,2,3,4"):
-    """#1276 (docs/notes/engine/files.md, Measuring save latency on norns):
-    the same 60 s file in slots 1-4, all seven voices playing on their
-    synths, the patterns stopped, MAIN shown; for each writer count, `pairs`
-    matched pairs of trials at writeChunkWait 0.001 (the baseline) and 0
-    (the candidate), the order alternating; after each pair the WAVs taken
-    off the device (device.sh take-saves) and each slot's PCM hashed (a
-    pair's must agree)."""
-    norns.require_window(rig, "save_latency")
-    folder = rig.folder("1276")
-    out = {"slot_seconds": rig.device.lua_value("rig.state().performance.buffer_seconds"),
-           "tier": rig.device.lua_value("rig.state().performance.tier"), "trials": [], "pcm": []}
-    rig.device.ssh("mkdir -p {d} && cd {d} && ( [ -f src60.wav ] || sox -n -r 48000 -c 2 -b 16 src60.wav synth 60 "
-                   "sine 220:880 pinknoise remix 1,2 1,2 gain -12 )".format(d=RIG_AUDIO), timeout=120)
-    src = norns.home() + "/%s/src60.wav" % RIG_AUDIO
-    rig.report('rig.goto_page("MAIN"); for slot = 1, 4 do load_buffer(slot, "%s") end; rig.status()' % src, "status")
-    for slot in range(1, 5):
-        out.setdefault("loaded", {})[slot] = wait_loaded(rig, slot, limit=120)
-    rig.report("rig.start_all(); rig.status()", "status")
-    rig.device.sc(ECHO_ON, wait=1)
-    rig.device.lua('save_trial = dofile(_path.code .. "strata/test/hardware/save_latency.lua")', wait=1)
-    time.sleep(3)
+def save_trials(rig, folder, out, pairs, counts):
+    """#1276's matched pairs (save_latency's), each pair's saves taken off
+    the device and hashed, into `out`."""
     take = 0
     for count in [int(c) for c in counts.split(",")]:
         for pair in range(int(pairs)):
@@ -292,8 +273,38 @@ def save_latency(rig, pairs="5", counts="1,2,3,4"):
                 pair_result["match"] = all(hashes.get(a) and hashes.get(a) == hashes.get(b) for a, b in zip(base, cand))
             out["pcm"].append(pair_result)
             rig.save_json("1276", "save-latency", out)
-    norns.sc_confirmed(rig.device, ECHO_OFF, "rig: echo off", "the save bench's removal (section3.ECHO_OFF)")
-    rig.device.lua("save_trial = nil", wait=1)
+
+
+def save_latency(rig, pairs="5", counts="1,2,3,4"):
+    """#1276 (docs/notes/engine/files.md, Measuring save latency on norns):
+    the same 60 s file in slots 1-4, all seven voices playing on their
+    synths, the patterns stopped, MAIN shown; for each writer count, `pairs`
+    matched pairs of trials at writeChunkWait 0.001 (the baseline) and 0
+    (the candidate), the order alternating; after each pair the WAVs taken
+    off the device (device.sh take-saves) and each slot's PCM hashed (a
+    pair's must agree)."""
+    norns.require_window(rig, "save_latency")
+    folder = rig.folder("1276")
+    out = {"slot_seconds": rig.device.lua_value("rig.state().performance.buffer_seconds"),
+           "tier": rig.device.lua_value("rig.state().performance.tier"), "trials": [], "pcm": []}
+    rig.device.ssh("mkdir -p {d} && cd {d} && ( [ -f src60.wav ] || sox -n -r 48000 -c 2 -b 16 src60.wav synth 60 "
+                   "sine 220:880 pinknoise remix 1,2 1,2 gain -12 )".format(d=RIG_AUDIO), timeout=120)
+    src = norns.home() + "/%s/src60.wav" % RIG_AUDIO
+    rig.report('rig.goto_page("MAIN"); for slot = 1, 4 do load_buffer(slot, "%s") end; rig.status()' % src, "status")
+    for slot in range(1, 5):
+        out.setdefault("loaded", {})[slot] = wait_loaded(rig, slot, limit=120)
+    rig.report("rig.start_all(); rig.status()", "status")
+    try:
+        rig.device.sc(ECHO_ON, wait=1)
+        rig.device.lua('save_trial = dofile(_path.code .. "strata/test/hardware/save_latency.lua")', wait=1)
+        time.sleep(3)
+        save_trials(rig, folder, out, pairs, counts)
+    finally:
+        # the bench, a writeChunkWait of 0 and save_trial outlive the step: out on every exit (#1793)
+        try:
+            norns.sc_confirmed(rig.device, ECHO_OFF, "rig: echo off", "the save bench's removal (section3.ECHO_OFF)")
+        finally:
+            rig.device.lua("save_trial = nil", wait=1)
     rig.report("rig.stop_all(); rig.status()", "status")
     rig.save_json("1276", "save-latency", out)
     return 0

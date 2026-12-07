@@ -57,7 +57,7 @@ from test_legacy_recurrences import LegacyRecurrences  # noqa: E402
 from test_live_interrupt import LiveInterrupt  # noqa: E402
 from test_loop_partial import LoopPartial  # noqa: E402
 from test_reverb_snapshot import ReverbSnapshot  # noqa: E402
-from test_rig_safety import Acknowledged, DataWriters, SetAsideWindow, inside_window  # noqa: E402
+from test_rig_safety import Acknowledged, DataWriters, RemovedOnEveryExit, SetAsideWindow, inside_window  # noqa: E402
 from test_link_entry import LinkEntry  # noqa: E402
 from test_midi_alsa import Transport  # noqa: E402
 from test_sliced_clock_owner import SlicedClockOwner  # noqa: E402
