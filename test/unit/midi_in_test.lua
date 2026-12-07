@@ -1062,6 +1062,33 @@ for _, case in ipairs({
   end)
 end
 
+-- #1888: under latch, the keys let go halfway through a fade from buffer 2
+-- (key 64) to buffer 1 at rate 1: the fade takes the own note on from the
+-- key's rate it held, with no jump to its blend, and lands the scene's rate
+test("#1888: a key let go during a fade hands the own note to the fade without a jump", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  held_setup(context, S)
+  held_destination(S, 2)
+  held_from(S, 3)
+  params:set("midi_note_off", 1)
+  for _, key in ipairs(HELD.chord) do midi_event({144, key, 90}) end
+  context.clock.run_for(0.4)
+  local key_rate = 2 ^ ((HELD.chord[1] - 64) / 12)
+  local fade = 1
+  recall_scene(16, fade)
+  context.clock.run_for(fade / 2)
+  assert_near(params:get("v1_buf_rate"), key_rate, 1e-9, "mid-fade, the key held: its rate")
+  for _, key in ipairs(HELD.chord) do midi_event({128, key, 0}) end
+  local step = fade / S.SCENE_TRANSITION.steps
+  context.clock.run_for(step * 1.5)
+  local rate = params:get("v1_buf_rate")
+  assert_true(rate >= key_rate - 1e-9 and rate - key_rate < 2 * step * (1 - key_rate) / (1 - 0.5) + 1e-9,
+    "the step after the release moves on from the key's rate (" .. rate .. "), never jumps to the blend")
+  context.clock.run_for(fade)
+  assert_near(params:get("v1_buf_rate"), 1, 1e-9, "the landing: the scene's rate, the keys up")
+end)
+
 test("a quantized voice's MIDI notes snap to the scale, in its freq or buffer rate", function()
   local context = load_strata(); finish_startup(context)
   params:set("scale", option_index("scale", "Minor Pentatonic"))  -- C, Eb, F, G, Bb

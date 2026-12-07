@@ -615,7 +615,8 @@ return function(S)
   -- voice-source voice that is not sliced (a synth voice's freq has no
   -- root; a sliced voice plays its slices at its own pitch)
   local function rate_follows(voice)
-    return not voice_uses_synth(voice) and not S.lib.slices.takes_notes(voice)
+    return (voice_uses_buffer(voice) or voice_uses_input(voice) or voice_uses_voice(voice))
+      and not S.lib.slices.takes_notes(voice)
   end
 
   -- #1888: a held own key keeps its pitch when its reference moves. Every
