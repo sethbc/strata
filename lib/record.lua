@@ -374,9 +374,14 @@ return function(S)
     local buffer = S.buffers[slot]
     -- Only a load, a clear or a new recording, each of which forgets the
     -- take, ends its following (#1886): a take is kept only after the slot
-    -- stopped recording it, and record_buffer forgets it before the next;
-    -- a settle keeps an unended take with the slot's take_number, which
-    -- only a load, a clear or a new recording changes again
+    -- stopped recording it, and record_buffer forgets it before the next.
+    -- A take kept unended, neither lost nor stop-estimated, holds the
+    -- slot's take_number: a replace take's settle sets it (settle_buffer_slot)
+    -- and a dub's fallback too (end_playable), each to the take's number.
+    -- Only a load, a clear or a new recording changes it again: the earlier
+    -- loads cannot, since record_buffer forgets their pending entries,
+    -- recording_started their rollback, and the crossing or end the arm's
+    -- loads (#1885)
     if not take or take.ended or take.number ~= number or number ~= buffer.records_sent then return nil end
     -- A normal fallback/length already adopted the audio and its settings.
     -- A dub estimated empty still needs its kept receipt to claim the slot
