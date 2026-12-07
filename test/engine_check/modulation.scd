@@ -700,8 +700,11 @@ checkLfoMove = {
     // a new node's first block (the 20 ms ASR attack's, curve -4), which
     // any LFO start or shape change has always made: the bound for the
     // channel a move with a new shape enters, which its new node's attack
-    // raises; and a stop's (its release's first block, with the fade's)
-    var attack = Env.asr(engine.fastLfoFadeSeconds, 1, engine.fastLfoFadeSeconds).at(blockSeconds);
+    // raises; and a stop's (its release's first block, with the fade's).
+    // EnvGen counts a segment in whole blocks and may round 20 ms (15
+    // blocks at 48 kHz) down by one: 3.13 reads 0.1266 of 0.5, the first
+    // block of 14, where 3.14.1 reads 0.1192, of 15; the bound takes 14
+    var attack = Env.asr(engine.fastLfoFadeSeconds - blockSeconds, 1, engine.fastLfoFadeSeconds).at(blockSeconds);
     var attackLimit = 0.5 * attack * 1.05, stopLimit = 0.5 * (attack + (blockSeconds / engine.fastLfoFadeSeconds)) * 1.05;
     var steps = Bus.control(server, 6);
     var start = { command.(\setFastLfo, 0, 2, 4, 3, 0.003, 0.0, 0.5); h.awaitSync; 0.2.wait };
