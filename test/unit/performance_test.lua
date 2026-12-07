@@ -106,8 +106,9 @@ test("an active file with an unknown tier or buffer length gives standard", func
 end)
 
 -- The engine reads an old active file it cannot remove with the same rules
--- (parseActivePerformance, #153), so it runs what Lua will read: the same
--- texts as test/engine_check/performance.scd
+-- (parseActivePerformance, #153), so it runs what Lua will read: the texts
+-- of test/engine_check/performance.scd, and the number forms its
+-- wholeNumber refuses as not all decimal digits (#1975)
 test("parse_active_text reads the texts the engine's parseActivePerformance is checked on alike", function()
   load_strata()
   local parse = local_value("S").lib.performance.parse_active_text
@@ -125,6 +126,12 @@ test("parse_active_text reads the texts the engine's parseActivePerformance is c
     "tier high\nbuffer_seconds 61\nmax_grains 128\nhistory_seconds 60\n",
     "tier high\nbuffer_seconds 60 s\nmax_grains 128\nhistory_seconds 60\n",
     "tier high\nbuffer_seconds 60.5\nmax_grains 128\nhistory_seconds 60\n",
+    -- forms tonumber reads as exactly a choice, which the engine's
+    -- wholeNumber refuses as not all decimal digits (#1975)
+    "tier high\nbuffer_seconds 60.0\nmax_grains 128\nhistory_seconds 60\n",
+    "tier high\nbuffer_seconds 6e1\nmax_grains 128\nhistory_seconds 60\n",
+    "tier high\nbuffer_seconds 0x3C\nmax_grains 128\nhistory_seconds 60\n",
+    "tier high\nbuffer_seconds 60.\nmax_grains 128\nhistory_seconds 60\n",
     "tier high\nbuffer_seconds 60\nmax_grains 64\nhistory_seconds 60\n",
     "tier high\nbuffer_seconds 60\nmax_grains 128\nhistory_seconds 16\n",
     "tier standard\nbuffer_seconds 60\nmax_grains 128\nhistory_seconds 16\n",
@@ -176,6 +183,37 @@ test("the engine's slot length caps a longer one from the active file", function
   params:set("record_duration", 30)
   context.polls.fire("bufferState", context.polls.buffer_state_value(9, 0, 60))
   assert_equal(params:get("record_duration"), 30, "a shorter duration is kept")
+end)
+
+-- The engine reports its slot length in every cycle of the periodic
+-- bufferState poll: a report at the running length, before a cap or after
+-- one, changes nothing and prints nothing (#1975)
+test("an engine slot length equal to the running one prints nothing, before and after a cap", function()
+  h.write_performance_active({tier = "high", buffer_seconds = 300, max_grains = 128, history_seconds = 60})
+  local context = load_strata(); h.finish_startup(context)
+  local S = local_value("S")
+  params:set("record_duration", 200)
+  local function slot_lines()
+    local count = 0
+    for _, line in ipairs(context.printed) do
+      if tostring(line):find("the engine's slots hold", 1, true) then count = count + 1 end
+    end
+    return count
+  end
+  local duration = params:lookup_param("record_duration")
+  for _ = 1, 2 do context.polls.fire("bufferState", context.polls.buffer_state_value(9, 0, 300)) end
+  assert_equal(slot_lines(), 0, "the running length, before a cap: nothing printed")
+  assert_equal(S.performance.buffer_seconds, 300)
+  assert_equal(duration.controlspec.maxval, 300, "the record duration's maximum is unchanged")
+  assert_equal(params:get("record_duration"), 200, "and the duration")
+  context.polls.fire("bufferState", context.polls.buffer_state_value(9, 0, 60))  -- the cap
+  assert_equal(slot_lines(), 1, "the cap's one line")
+  params:set("record_duration", 45)
+  for _ = 1, 2 do context.polls.fire("bufferState", context.polls.buffer_state_value(9, 0, 60)) end
+  assert_equal(slot_lines(), 1, "the running length, after the cap: nothing more printed")
+  assert_equal(S.performance.buffer_seconds, 60)
+  assert_equal(duration.controlspec.maxval, 60, "the record duration's maximum is unchanged")
+  assert_equal(params:get("record_duration"), 45, "and the duration")
 end)
 
 test("bufferState decodes with stride 1000", function()
