@@ -297,6 +297,31 @@ test("a length cut below the loop ends it; one inside it cuts it", function()
   assert_true(not loop_roll.latched(2), "and its latch")
 end)
 
+-- #1970: a loop whose last step a length cut left outside it starts again at
+-- its direction's first, so reverse and ping-pong never go on from the old
+-- step, outside the cut loop and past the voice's length
+test("a reverse or ping-pong loop cut below the step it played last starts again inside the cut loop", function()
+  for _, case in ipairs({
+    {way = "reverse", before = "12 11", after = "8 7 6 5 8"},
+    {way = "ping-pong", before = "5 6 7 8 9 10", after = "5 6 7 8 7"},
+  }) do
+    local context, S = setup()
+    params:set("v1_seq_direction", option_index("v1_seq_direction", case.way))
+    S.lib.loop_roll.set_loop(1, 5, 12, (key()))
+    pattern_clock_start()
+    local count = select(2, case.before:gsub(" ", ""))
+    assert_equal(tostring(S.lib.sequencer.sounding_step(1)) .. " " .. played(context, S, count), case.before,
+      case.way .. ": the loop 5 to 12 before the cut")
+    params:set("v1_seq_length", 8)
+    local steps = played(context, S, 5)
+    assert_equal(steps, case.after, case.way .. ": cut to 5 to 8, it starts again at the direction's first")
+    for step in steps:gmatch("%d+") do
+      assert_true(tonumber(step) >= 5 and tonumber(step) <= 8, case.way .. ": step " .. step .. " inside the cut loop")
+    end
+    pattern_clock_stop()
+  end
+end)
+
 test("a chain link leaves a loop, cut to the length the link brings", function()
   local _, S = setup()
   params:set("v1_seq_length", 6)
