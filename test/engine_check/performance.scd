@@ -91,12 +91,13 @@ check.(decide.(\high, models[\pi4], 1800000, 300)[\reason].contains("300 s -> 12
     "performance: a step-down is in the reason");
 // The release's fixed buffers, counted once (3.8: fixedBufferBytes, design
 // §0.2): the delay's two lines of 262144 frames, seven output rings of 4 s
-// a channel pair, a window bank of 122880 frames, a wavetable bank of 32768
-// and shimmer's four rings of 16384 (13766660 bytes at 48 kHz)
-check.((engine.tryPerform(\fixedBufferBytes, 48000) == 13766660)
+// a channel pair, a window bank of 122880 frames, a wavetable bank of 32768,
+// shimmer's four rings of 16384, the Stretch tables, the tuning table of
+// 4096 and eight peak buffers of 64 (13785092 bytes at 48 kHz, #1841)
+check.((engine.tryPerform(\fixedBufferBytes, 48000) == 13785092)
     and: { engine.tryPerform(\fixedBufferBytes, 48000) == (((2 * 262144) + (7 * 2 * 4 * 48000) + 122880 + 32768
-        + (4 * 16384) + (32 * 256) + 1) * 4) },
-    "performance: fixedBufferBytes at 48 kHz is 13766660 (the delay's two lines of 262144 frames, seven output rings of 4 s a channel pair, a window bank of 122880 frames, a wavetable bank of 32768 and shimmer's four rings of 16384 and 8193 phase-map frames; got %)".format(
+        + (4 * 16384) + (32 * 256) + 1 + 4096 + (8 * 64)) * 4) },
+    "performance: fixedBufferBytes at 48 kHz is 13785092 (the delay's two lines of 262144 frames, seven output rings of 4 s a channel pair, a window bank of 122880 frames, a wavetable bank of 32768, shimmer's four rings of 16384, 8193 phase-map frames, a tuning table of 4096 and eight peak buffers of 64; got %)".format(
         engine.tryPerform(\fixedBufferBytes, 48000)));
 // ... its output rings' term is what the out rings area allocated (3.8,
 // package 1d; scaled to 48 kHz)
@@ -110,17 +111,18 @@ check.((engine.tryPerform(\delayLine) !? { arg line; line.collect(_.numFrames).s
     "performance: the delay's lines are what the effects area allocated (% frames)".format(
         engine.tryPerform(\delayLine) !? { arg line; line.collect(_.numFrames) }));
 // The memory each length needs: slots, every voice's ring and copy ring
-// (2 x 2 mono buffers of 4 s), the input ring, the fixed buffers and 3.9's
-// FDN lines (sixteen buffers, 73728 frames: 294912 bytes, the high tier's
-// alone)
+// (2 x 2 mono buffers of 4 s), the input ring, the fixed buffers, 3.9's
+// FDN lines (sixteen buffers, 73728 frames: 294912 bytes) and the spectral
+// writers' FFT buffers (a pair of 2048 frames a voice: 114688 bytes), the
+// last two the high tier's alone
 check.(engine.highMemoryBytes(60, 48000) == ((8 * 2 * 60 * 48000 * 4) + (7 * 2 * 2 * 4 * 48000 * 4)
-    + (2 * (60 + 4 + 1) * 48000 * 4) + 13766660 + 294912), "performance: the high tier's memory per length (got %)".format(engine.highMemoryBytes(60, 48000)));
+    + (2 * (60 + 4 + 1) * 48000 * 4) + 13785092 + 294912 + 114688), "performance: the high tier's memory per length (got %)".format(engine.highMemoryBytes(60, 48000)));
 // ... its voices' term is what the rings area allocates: every voice ring
 // and copy ring (scaled to 48 kHz)
 check.(((engine.areaState[\rings][\voiceL] ++ engine.areaState[\rings][\voiceR] ++ engine.areaState[\rings][\copyL]
         ++ engine.areaState[\rings][\copyR]).collect(_.numFrames).sum * 4 * 48000 / server.sampleRate)
     == (engine.highMemoryBytes(16, 48000) - (8 * 2 * 16 * 48000 * 4) - (2 * (60 + 4 + 1) * 48000 * 4)
-        - (engine.tryPerform(\fixedBufferBytes, 48000) ? 0) - 294912),
+        - (engine.tryPerform(\fixedBufferBytes, 48000) ? 0) - 294912 - 114688),
     "performance: highMemoryBytes counts every voice ring and copy ring the rings area allocates");
 
 // The files it reads
@@ -165,7 +167,20 @@ if (File.exists("/proc/meminfo")) {
 // A high engine: the active file, its values and the slots it allocates
 dir = root +/+ "high/";
 writeText.(dir +/+ "performance.data", "performance high\nbuffer_seconds 60\n");
+// (#1841) every buffer the high engine allocates at alloc: the Buffers
+// sclang caches once it is built that it did not before (Buffer.alloc and
+// allocConsecutive cache each buffer they make)
+result = IdentitySet.new;
+Buffer.cachedBuffersDo(server, { arg buffer; result.add(buffer) });
 other = h.startEngine((settingsDir: dir, modelPath: root +/+ "model", meminfoPath: root +/+ "meminfo"));
+fresh = List.new;
+Buffer.cachedBuffersDo(server, { arg buffer; if (result.includes(buffer).not) { fresh.add(buffer) } });
+// ... sum to the step-down's figure for its slot length at the server rate
+result = fresh.collect({ arg buffer; buffer.numFrames * buffer.numChannels * 4 }).sum;
+check.(result == other.highMemoryBytes(other.bufferSeconds, server.sampleRate),
+    "performance: highMemoryBytes is the bytes of every buffer a high engine allocates at alloc (% buffers, % bytes; highMemoryBytes(%, %) %; frames x channels of each size: %)".format(
+        fresh.size, result, other.bufferSeconds, server.sampleRate, other.highMemoryBytes(other.bufferSeconds, server.sampleRate),
+        fresh.collect({ arg buffer; buffer.numFrames * buffer.numChannels }).asBag.contents.asSortedArray));
 fields = keyValues.(readText.(dir +/+ "performance_active.data"));
 check.(fields["tier"] == "high" and: { fields["buffer_seconds"] == "60" } and: { fields["max_grains"] == "128" }
     and: { fields["history_seconds"] == "60" } and: { fields["reason"] == "high: setting" } and: { fields.size == 5 },

@@ -244,15 +244,20 @@
     // Bytes the high tier allocates for slots of `seconds`: 8 slots x 2 mono
     // buffers, every voice's 2-channel ring and 2-channel copy ring (the
     // rings area's allocRings), the input ring (highHistorySeconds +
-    // ringGuardSeconds + 1), the fixed buffers (fixedBufferBytes) and 3.9's
+    // ringGuardSeconds + 1), the fixed buffers (fixedBufferBytes), 3.9's
     // FDN lines (two buffers of each of fdnLineFrames, StrataReverb.sc: the
-    // high tier's alone, 294912 bytes whatever the rate), 4-byte samples
+    // high tier's alone, 294912 bytes whatever the rate) and the spectral
+    // writers' FFT buffers (a pair of spectralFrames a voice, StrataFreeze.sc:
+    // the high tier's alone, 114688 bytes whatever the rate, #1841), 4-byte
+    // samples: every buffer a high engine allocates at alloc (performance.scd
+    // sums them)
     highMemoryBytes { arg seconds, sampleRate;
         ^(numBuffers * 2 * seconds * sampleRate * 4)
             + (numVoices * 2 * 2 * this.ringSeconds * sampleRate * 4)
             + (2 * (this.highHistorySeconds + this.ringGuardSeconds + 1) * sampleRate * 4)
             + this.fixedBufferBytes(sampleRate)
             + (2 * this.fdnLineFrames.sum * 4)
+            + (numVoices * 2 * this.spectralFrames * 4)
     }
 
     // The sizes of 3.8's fixed buffer sets, ordinary RAM on both tiers,
@@ -271,11 +276,15 @@
 
     // Bytes of the fixed buffer sets, counted once: the delay's two lines,
     // every voice's 2-channel output ring, the window bank, the wavetable
-    // bank, shimmer's four rings and the sliced Stretch tables, 4-byte samples (13766660 at 48 kHz)
+    // bank, shimmer's four rings and the sliced Stretch tables, then the
+    // scale area's tuning table (tuningTableFrames) and the waveform area's
+    // peak buffers (waveformPoints a slot, #1841), 4-byte samples (13785092
+    // at 48 kHz)
     fixedBufferBytes { arg sampleRate;
         ^((2 * this.delayLineFrames) + (numVoices * 2 * this.outRingSeconds * sampleRate) + this.windowBankFrames
             + this.wavetableBankFrames + (4 * this.shimmerRingFrames)
-            + (this.stretchTableLimit * StrataStretchAnalysis.mapFrames) + 1) * 4
+            + (this.stretchTableLimit * StrataStretchAnalysis.mapFrames) + 1
+            + this.tuningTableFrames + (numBuffers * this.waveformPoints)) * 4
     }
 
     // The tier and its values from the setting, the board model and
