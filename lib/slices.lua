@@ -234,7 +234,10 @@ return function(S)
     local slot = voice_buffer_slot(voice)
     if S.lib.buffers.status(slot) ~= "loaded" then return false end
     local record = settings(slot)
-    local frames = record and record.markers and #record.markers > 0 and slot_frames(slot, record)
+    -- Only the peaks file's frames are the engine's bufferFrames exactly
+    -- (written in the action that sets them); the record's pass the length
+    -- check up to 480 frames away, and the engine ignores other frames
+    local frames = record and record.markers and #record.markers > 0 and S.lib.waveforms.frames(slot)
     if not frames then return false end
     local scan = S.lib.scan.stretch_scan(voice)
     if not scan then return false, S.lib.scan.following(voice) and "scan" or "tempo" end
