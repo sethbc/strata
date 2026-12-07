@@ -65,6 +65,12 @@
     // then 6 dB above 3.9.0's (whose hard pan still sounded on both sides)
     fmPanGain { ^2 }
 
+    // The Karplus voice's level through its Balance2 (#1350, 4.0): the
+    // player's choice to raise the plucks, +12.04 dB on both strings after
+    // the DC blockers. With fmPanGain the only constant gain on a voice
+    // def's Balance2 (the voices check reads every def's graph)
+    karplusPanGain { ^4 }
+
     // The ranges (s) of every voice def's attackTime and releaseTime (a
     // later Lua param's spec is compared with them)
     attackTimeRange { ^#[0.005, 30] }
@@ -407,7 +413,7 @@
             sig = this.subsonicBlock(sig);
 
             // +12.04 dB after the strings and DC blocker (#1350).
-            sig = Balance2.ar(sig[0], sig[1], pan, 4);
+            sig = Balance2.ar(sig[0], sig[1], pan, this.karplusPanGain);
             sig = LPF.ar(sig, 4000);  // Gentle high-frequency roll-off
 
             Out.ar(out, sig * env * modAmp);
