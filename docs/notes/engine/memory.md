@@ -448,3 +448,38 @@ The worst cases, against `docs/status.md`'s figures before this work (3.8.0's, C
 | high, V2 with the pool full (V4) | 2670 | 2780 | 2690 | 1280 |
 
 The high tier's cases gain about 110 to 130 KB (the FDN's 229 KB less its 104, on the one reverb node); the standard tier's stay within the area's 20 KB spread (its reverb is FreeVerb2). The tightest case, high synth -> buffer -> synth, keeps 4350 KB free on 3.13, 766 above its floor (656 before); the tightest pool case, high synth -> buffer -> synth with the pool full, 2080, 800 above 1280 (690 before). No log printed `alloc failed`.
+
+## 4.0: the figures at the final review's fixes (#1842)
+
+4.0 added to the nodes every worst case holds: the envelope node's fades (9.3 KB of its 13, 6.7 KB in 3.9), the stage's fault reports (each stage 40.87 KB of its 42, against the 39.6 KB `docs/status.md` gave) and the Stretch UGens in `\strataGrainBuf` (92.7 KB of its 94). Measured on 2026-12-07 at the head of round 7's memory package (`fix7-memory-floors`, with #1839's census), memory first in its shard: the memory shard (`memory,rings`) of a full run on SuperCollider 3.13 in Docker (`test/run_engine_check_313.sh -j 4`), and the memory area alone on 3.14.1 (`STRATA_ENGINE_CHECK_AREAS=memory test/run_engine_check.sh`). Both read the same per-def figures: `\strataGrainBuf` 92.7 KB, `\strataGrainRing` 71.6, each stage 40.87 KB (forty measured), an envelope node 9.3, `\strataRecord` 23.6, an output ring writer 5.1, `\strataKarplus` 49.7 (the costliest voice def; `\strataAdditive` 48.0), the spectral writer 85.9 (its 88 KB limit since #1843), `\strataDelay` 29.5, `\strataReverb` 124.7, `\strataReverbFDN` 103.6, and the idle engine 7510 KB free (a small probe 16.9 KB). "Before" is the 3.9 table above, the figures `docs/status.md` gave until now. KB free:
+
+| Worst case (KB free) | before | 3.13 | 3.14.1 | floor |
+|---|---|---|---|---|
+| standard, switched 0.2 s apart and restarted | | 5210 | 5210 | 3072 |
+| standard, switched three times at once | | 5170 | 5170 | 3072 |
+| standard, recalled A -> B -> A -> C | | 5160 | 5160 | 3072 |
+| standard, synth -> buffer -> synth | 4900 | 4850 | 4850 | 3072 |
+| standard, all-buffer | | 5260 | 5260 | 3072 |
+| standard, restarted, one recording | | 5170 | 5170 | 3072 |
+| standard, all-buffer, one recording | | 5240 | 5220 | 3072 |
+| standard, eight recordings | | 5010 | 5010 | 3072 |
+| standard, all-buffer, pool full | | 2250 | 2250 | 1280 |
+| standard, synth -> buffer -> synth, pool full | | 2540 | 2540 | 1280 |
+| standard, pool's voice synths live and cutting | 3210 | 3130 | 3130 | 1280 |
+| standard, voices reading voices (V2) | 5730 | 5700 | 5700 | 3072 |
+| standard, V2 with the pool full (V4) | 3360 | 3380 | 3380 | 1280 |
+| high, switched 0.2 s apart and restarted | | 4660 | 4660 | 3584 |
+| high, switched three times at once | | 4660 | 4660 | 3584 |
+| high, recalled A -> B -> A -> C | | 5180 | 5180 | 3584 |
+| high, synth -> buffer -> synth | 4350 | 4300 | 4300 | 3584 |
+| high, all-buffer | | 5260 | 5260 | 3584 |
+| high, restarted, one recording | | 4620 | 4620 | 3584 |
+| high, all-buffer, one recording | | 5230 | 5250 | 3584 |
+| high, eight recordings | | 4470 | 4470 | 3072 |
+| high, all-buffer, pool full | | 2290 | 2270 | 1280 |
+| high, synth -> buffer -> synth, pool full | 2080 | 2000 | 2000 | 1280 |
+| high, pool's voice synths live and cutting | 2720 | 2660 | 2660 | 1280 |
+| high, voices reading voices (V2) | 5150 | 5110 | 5100 | 3584 |
+| high, V2 with the pool full (V4) | 2780 | 2790 | 2790 | 1280 |
+
+Every case 3.9 measured reads up to 80 KB lower but V4, which reads 10-20 KB higher, within the area's spread. Every floor holds. The tightest case, high synth -> buffer -> synth, keeps 4300 KB free, 716 above its 3584 (766 in 3.9; up to about 56 KB less counting the spectral writers' lazy `PV_MagFreeze` magnitudes, Must not break); the tightest pool case, high synth -> buffer -> synth with the pool full, 2000, 720 above 1280 (800 in 3.9). No log printed `alloc failed`.
