@@ -253,13 +253,13 @@ def rests_on(rig, item, evidence):
     return entry is None or evidence in [path.strip() for path in (entry.get("evidence") or "").split(",")]
 
 
-def overridden(rig, item):
+def overridden(rig, item, caller="rejudge"):
     """The reason of the item's hand override (rig.sh verdict --override),
-    logged as left alone, or None: a rejudge never replaces a verdict a
-    person typed, whatever file it cites (#1800)."""
+    logged under `caller` as left alone, or None: a rejudge never replaces
+    a verdict a person typed, whatever file it cites (#1800)."""
     reason = (rig.read_json("verdicts.json", {}).get(item) or {}).get("override")
     if reason:
-        rig.log("rejudge %s: a hand override (%s): left as it is" % (item, reason))
+        rig.log("%s %s: a hand override (%s): left as it is" % (caller, item, reason))
     return reason
 
 
@@ -416,15 +416,17 @@ class SelectedRows:
 
 class KeepOverrides:
     """Run an offline judge step (`sections.OFFLINE`, saved evidence judged
-    again) while leaving every hand override as it is (#1800)."""
-    def __init__(self, rig):
-        self.rig = rig
+    again), or the part of a live step that judges rows it did not measure
+    again from saved files (`items`; all when None), while leaving every
+    hand override of them as it is, logged under `caller` (#1800)."""
+    def __init__(self, rig, caller="rejudge", items=None):
+        self.rig, self.caller, self.items = rig, caller, items
 
     def __getattr__(self, name):
         return getattr(self.rig, name)
 
     def verdict(self, item, *args, **kwargs):
-        if not overridden(self.rig, item):
+        if (self.items is not None and item not in self.items) or not overridden(self.rig, item, self.caller):
             self.rig.verdict(item, *args, **kwargs)
 
 
