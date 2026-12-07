@@ -2801,7 +2801,14 @@ test("Stretch prewarm accepts ordered playable frame starts and a clear", functi
   assert_stub_refuses("voice", "prepareStretch", -1, 0, 0, 0, 0, 0, "")
   assert_stub_refuses("slot", "prepareStretch", 0, -1, 0, 0, 0, 0, "")
   engine.prepareStretch(0, 0, 96000, 1, 0.02, 100, "0,24000")
-  assert_stub_refuses("scan", "prepareStretch", 0, 0, 96000, -1, 0.02, 100, "0")
+  -- #1784: the engine takes any finite scan (no table depends on it) and
+  -- clips the size and density, which the stub refuses past the clip as it
+  -- does every clipped argument
+  engine.prepareStretch(0, 0, 96000, -1, 0.02, 100, "0")
+  engine.prepareStretch(0, 0, 96000, 0, 0.02, 100, "0")
+  assert_stub_refuses("must be a finite number", "prepareStretch", 0, 0, 96000, 0 / 0, 0.02, 100, "0")
+  assert_stub_refuses("the engine clips it there", "prepareStretch", 0, 0, 96000, 1, 0.6, 100, "0")
+  assert_stub_refuses("the engine clips it there", "prepareStretch", 0, 0, 96000, 1, 0.02, 250, "0")
   -- #1854: 1 to 64 markers, the engine's stretchMarkerLimit, read from its source
   assert_equal(engine_spec.stretch_marker_limit, 64, "stretchMarkerLimit")
   local frames = {}

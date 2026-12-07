@@ -867,9 +867,10 @@ local function engine_argument_checks(spec, lookup_param, buffer_seconds)
       local problem = voice(args) or range("slot", args[2], 0, spec.num_buffers - 1)
         or at_least("frames", args[3], 0)
       if problem or args[3] == 0 then return problem end
-      if float32(args[4]) <= 0 then return "scan must be positive" end
+      -- #1784: any finite scan is taken (no table depends on it); the size
+      -- and density are the engine's clips (0.001-grainMaxSeconds, 1-200)
       problem = float_range("size", args[5], 0.001, 0.5) or float_range("density", args[6], 1, 200)
-      if problem then return problem end
+      if problem then return problem .. " (the engine clips it there)" end
       local previous, count = -1, 0
       for field in (args[7] .. ","):gmatch("([^,]*),") do
         local frame = field:match("^%d+$") and #field <= 9 and tonumber(field)
