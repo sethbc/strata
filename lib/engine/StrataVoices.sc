@@ -390,7 +390,7 @@
         ^#[\out, \gate, \kill, \t_trig, \velocity, \bufnumL, \bufnumR, \bufFrames, \bufRateScale, \recHeadBus,
             \bufL, \bufR, \phaseBus, \ringLevel, \rateLevel, \envBuf, \windowBank, \fastModIn,
             \noteGate, \noteBend, \noteAmp, \noteMain, \notePos, \noteSize, \noteRate, \t_accent, \t_gate,
-            \slotGain, \t_scanSync, \scanSyncPhase, \initialDry, \stretchPhaseMap, \stretchBaseL, \stretchBaseR, \stretchSlopeL, \stretchSlopeR]
+            \slotGain, \t_scanSync, \scanSyncPhase, \initialDry, \dryFading, \stretchPhaseMap, \stretchBaseL, \stretchBaseR, \stretchSlopeL, \stretchSlopeR]
     }
 
     // The crossmod commands' controls, one of each per slot: modBus1,

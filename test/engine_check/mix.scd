@@ -136,6 +136,92 @@ var checkFirstDry = {
     dryBus.free; tapBus.free; peaks.free;
 };
 
+// A restart's dry level (#1835), as start_voice sends it: the dry level
+// just before voiceOn, in one bundle. A voice that played at dry 1 and
+// whose sound has ended (no voice or grain synth of it running or
+// releasing) restarts at dry 0 from the first sample: the dry bus reads
+// nothing while the tap carries the voice; a dry edit after that restart
+// still follows the 50 ms reference. A voice restarted inside its release
+// tail keeps the fade: its dry bus follows the 50 ms reference from 1 to
+// 0. Uses checkFirstDry's defs (a DC signal on the synth path, the probe
+// comparing the dry bus with the tap times the lagged target)
+var checkRestartDry = {
+    var fresh = h.startEngine, dryBus = Bus.audio(server, 2), tapBus = Bus.audio(server, 2), peaks = Bus.control(server, 2);
+    var releasing = { arg v; [fresh.voiceKey(v), fresh.grainKey(v)].any({ arg key; fresh.releasingSynths[v][key].notNil }) };
+    var route = { arg v; fresh.synths[fresh.voiceMixKey(v)].set(\out, dryBus.index, \tapOut, tapBus.index) };
+    var unroute = { arg v;
+        fresh.synths[fresh.voiceMixKey(v)].set(\out, fresh.mainBus.index, \tapOut, fresh.areaState[\record][\voiceTaps][v].index) };
+    var playThenStop = { arg v, release;
+        h.commandTo(fresh, \voiceOn, v, 220, 0.5, 0, 0.1, 20, 1);
+        h.commandTo(fresh, \setVoiceParam, v, \releaseTime, release);
+        h.awaitSync; 0.3.wait;
+        h.commandTo(fresh, \voiceOff, v);
+    };
+    var restart = { arg v, probe, level;
+        server.makeBundle(nil, {
+            probe.set(\target, level, \t_reset, 1);
+            h.commandTo(fresh, \setGrainParam, v, \dry, level);
+            h.commandTo(fresh, \voiceOn, v, 220, 0.5, 0, 0.1, 20, 1);
+        });
+    };
+    h.awaitSync;
+    // after a stop: the voice's sound over, then the restart at dry 0
+    {
+        var v = 3, signal, probe, ended, values, edited;
+        route.(v); h.awaitSync;
+        playThenStop.(v, 0.2);
+        ended = h.waitFor({ fresh.voiceRunning(v).not and: { releasing.(v).not } }, 15);
+        h.awaitSync; 0.2.wait;
+        // the restart as start_voice sends it, with the signal and a probe
+        // whose reference is 0 from its first sample, in one bundle
+        server.makeBundle(nil, {
+            h.commandTo(fresh, \setGrainParam, v, \dry, 0);
+            h.commandTo(fresh, \voiceOn, v, 220, 0.5, 0, 0.1, 20, 1);
+            signal = Synth.before(fresh.synths[fresh.voiceMixKey(v)], \strataCheckDryStartSignal, [\out, fresh.voicePathBus(v, 0).index]);
+            probe = Synth.after(fresh.synths[fresh.voiceMixKey(v)], \strataCheckDryStartProbe,
+                [\dryBus, dryBus.index, \tapBus, tapBus.index, \out, peaks.index, \target, 0]);
+        });
+        0.08.wait;
+        values = h.readBus(peaks);
+        check.(ended and: { values[0] < 1e-6 } and: { values[1] > 0.4 },
+            "mix: a voice restarted at dry 0 after its sound ended writes nothing to the dry bus from the first sample (#1835; sound ended %, max error %, tap peak %)".format(
+                ended, *values));
+        server.makeBundle(nil, {
+            probe.set(\target, 1, \t_reset, 1);
+            h.commandTo(fresh, \setGrainParam, v, \dry, 1);
+        });
+        0.08.wait;
+        edited = h.readBus(peaks);
+        check.((edited[0] < 1e-6) and: { edited[1] > 0.4 },
+            "mix: a dry edit after that restart follows the 50 ms reference (#1835; max error %, tap peak %)".format(*edited));
+        probe.free; signal.free;
+        h.commandTo(fresh, \voiceOff, v);
+        unroute.(v); h.awaitSync;
+    }.value;
+    // inside the release tail: the restart's dry change fades
+    {
+        var v = 4, signal, probe, inTail, values;
+        route.(v); h.awaitSync;
+        signal = Synth.before(fresh.synths[fresh.voiceMixKey(v)], \strataCheckDryStartSignal, [\out, fresh.voicePathBus(v, 0).index]);
+        probe = Synth.after(fresh.synths[fresh.voiceMixKey(v)], \strataCheckDryStartProbe,
+            [\dryBus, dryBus.index, \tapBus, tapBus.index, \out, peaks.index, \target, 1]);
+        playThenStop.(v, 2);
+        h.awaitSync; 0.05.wait;
+        inTail = releasing.(v);
+        restart.(v, probe, 0);
+        0.1.wait;
+        values = h.readBus(peaks);
+        check.(inTail and: { values[0] < 1e-6 } and: { values[1] > 0.4 },
+            "mix: a voice restarted at dry 0 inside its release tail fades its dry level over the 50 ms reference (#1835; in its tail %, max error %, tap peak %)".format(
+                inTail, *values));
+        probe.free; signal.free;
+        h.commandTo(fresh, \voiceOff, v);
+        unroute.(v); h.awaitSync;
+    }.value;
+    h.freeEngine(fresh); h.teardownSync("free restart-dry test engine");
+    dryBus.free; tapBus.free; peaks.free;
+};
+
 // What 3.2's startGrainSynth gave a grain synth of this source, for the
 // reference: source 0 the synth source (no mirror, accent, level or pan),
 // 1..numBuffers a slot, numBuffers + 1 the input. settings: as defaults
@@ -717,6 +803,7 @@ if (hasStage.not) {
     check.(false, "mix: no grain SynthDef has a filter, send, mirror, accent or amp control");
 } {
     checkFirstDry.value;
+    checkRestartDry.value;
     addSplitReferences.value;
     h.awaitSync;
     // Two 2 s stereo slots of noise at the server rate (the same seed each run)

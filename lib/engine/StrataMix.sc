@@ -16,9 +16,6 @@
             start: { this.areaCall(\startVoiceMixes) },
             stop: { this.areaCall(\stopVoiceMixes) },
             free: { this.areaCall(\freeMixBuses) },
-            voiceHit: { arg voice, kind;
-                if (kind != \retrigger) { areaState[\mix][\played][voice] = true };
-            },
             effectKeys: numVoices.collect({ arg voice; this.voiceMixKey(voice) }),
             // The stage's own grain params: kept with the voice's other grain
             // controls (so a replaced stage restarts with them), then sent
@@ -64,14 +61,35 @@
         ^true
     }
 
-    // Before a voice's first start or sounding extra note, set the dry
-    // baseline and target in one server command. Once played, including
-    // its release tail and every subsequent start, only move the target.
+    // A dry edit while the voice sounds (voiceSounding: its release tail
+    // included) moves the target, which the stage follows over fxMixLag
+    // (dryFading 1). One while it is silent (before its first start, or
+    // once every synth of it has ended) sets the baseline and the target
+    // in one server command with dryFading 0, so the next sound starts at
+    // that level from its first sample (#1729, #1835): start_voice sends
+    // the dry level just before voiceOn.
     setStageDry { arg voice, value;
-        if (areaState[\mix][\played][voice]) { ^this.setStageParam(voice, \dry, value) };
         grainControls[voice][\dry] = value;
-        this.setSynth(this.voiceMixKey(voice), \dry, value, \initialDry, value.clip(0, 1));
+        if (this.voiceSounding(voice)) {
+            this.setSynth(this.voiceMixKey(voice), \dry, value, \dryFading, 1);
+        } {
+            this.setSynth(this.voiceMixKey(voice), \dry, value, \initialDry, value.clip(0, 1), \dryFading, 0);
+        };
         ^true
+    }
+
+    // Whether anything of the voice can still reach its stage: its voice or
+    // grain synth running or releasing, a synth a switch is fading or
+    // cutting, or an extra note's synth (live, releasing or cutting). The
+    // mod synth writes no audio path. sclang forgets a synth at its /n_end,
+    // so a voice it calls silent has nothing left on the server
+    voiceSounding { arg voice;
+        var releasing = releasingSynths[voice];
+        ^this.voiceRunning(voice)
+            or: { releasing[this.voiceKey(voice)].notNil } or: { releasing[this.grainKey(voice)].notNil }
+            or: { fadingSynths[voice].notEmpty } or: { cuttingSynths[voice].notEmpty }
+            or: { areaState[\notes][\slots][voice].copyToEnd(1).any({ arg record;
+                record[\synth].notNil or: { record[\cutting].notNil } }) }
     }
 
     // The lag (s) of every send, dry level and return level (and of a lifted
@@ -100,7 +118,6 @@
         state[\synthPaths] = Array.fill(numVoices, { Bus.audio(server, 2) });
         state[\otherPaths] = Array.fill(numVoices, { Bus.audio(server, 2) });
         state[\mixGroups] = Array.newClear(numVoices);
-        state[\played] = Array.fill(numVoices, false);
         state[\replacing] = Array.fill(numVoices, false);
         state[\stageControls] = Array.fill(numVoices, { arg voice;
             var controls = Dictionary[
@@ -312,11 +329,15 @@
     // the tap itself, before the dry level.)
     voiceOutput { arg sig, out, dry, delaySend, reverbSend;
         // An unmapped audio control takes its scalar /n_set value at the
-        // first sample of the block. Lag only the difference from that
-        // baseline: on a cold start the difference stays zero, even when
-        // the new source and its routing arrive together (#1729).
-        var initial = \initialDry.ar(1);
-        var dryGain = initial + (dry.clip(0, 1) - A2K.kr(initial)).lag(this.fxMixLag);
+        // first sample of the block. While dryFading is 0 (setStageDry on
+        // a silent voice) the gain is the baseline alone, from the block's
+        // first sample, and the lag passes its input (the difference, 0),
+        // so it holds no stale state. From the first dry edit while the
+        // voice sounds (dryFading 1) the difference from the baseline
+        // follows the 50 ms lag, starting from 0 (#1729, #1835).
+        var initial = \initialDry.ar(1), fading = \dryFading.ar(0);
+        var difference = (dry.clip(0, 1) - A2K.kr(initial)).lag(this.fxMixLag * A2K.kr(fading));
+        var dryGain = initial + (difference * fading);
         Out.ar(out, sig * dryGain);
         Out.ar(\delaySendOut.kr(this.mixBus(\delaySend).index), sig * delaySend.clip(0, 1).lag(this.fxMixLag));
         Out.ar(\reverbSendOut.kr(this.mixBus(\reverbSend).index), sig * reverbSend.clip(0, 1).lag(this.fxMixLag));
