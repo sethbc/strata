@@ -985,6 +985,10 @@ test("the scripts and the module agree end to end", function()
   S.grids[5]:led(5, 7, 0); S.grids[5]:refresh()
   for _ = 1, 4 do tick(context, S) end
   assert_equal(grid_device.leds[7][5], 0, "and dark once Strata sets it to 0")
+  -- #2005: index 255 goes on the second LED channel, rows 9 to 16
+  S.grids[5]:led(16, 16, 6); S.grids[5]:refresh()
+  for _ = 1, 4 do tick(context, S) end
+  assert_equal(grid_device.leds[16][16], 6, "cell (16, 16), channel 2, is lit after the frame end")
   -- the arc script: a turn of 100 is two messages, 63 and 37
   local turns, presses = {}, {}
   arc_delta = function(n, d) table.insert(turns, n .. "," .. d) end
@@ -1010,6 +1014,10 @@ test("the scripts and the module agree end to end", function()
   S.arc_device:led(2, 5, 0); S.arc_device:refresh()
   for _ = 1, 4 do tick(context, S) end
   assert_equal(arc_device.leds[2][5], 0, "and dark once Strata sets it to 0")
+  -- #2005: index 255 goes on the arc's second LED channel (4), rings 3 and 4
+  S.arc_device:led(4, 64, 9); S.arc_device:refresh()
+  for _ = 1, 4 do tick(context, S) end
+  assert_equal(arc_device.leds[4][64], 9, "ring 4 LED 64, channel 4, is lit after the frame end")
   -- CC 4 sets every LED
   set_rig(S, "remote_arc_port", 0)
   for led = 1, 64 do assert_equal(arc_device.leds[2][led], 0, "detached: every LED 0") end
