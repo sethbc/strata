@@ -4561,6 +4561,37 @@ test("main.md lists every voice type's main parameter and its label, in type ord
   end
 end)
 
+-- Two more lists of the user pages name every voice type (#1788): MAIN's
+-- voice-list sentence its short names, in type order (each record's
+-- list_name, what the list draws), and the expression table's main row each
+-- type's expression control (its note_main), named as "<Type>'s <control>"
+test("the user pages' voice-type lists follow the type records: MAIN's short names and the main expression (#1788)", function()
+  load_strata()
+  local S = local_value("S")
+  local list = S.lib.types.list()
+  local main = read_repo_file("docs/user/pages/main.md")
+  local names_text = main:match("the short name (%b())")
+  assert_true(names_text ~= nil, "main.md's voice list gives the short names in parentheses")
+  local names = {}
+  for name in (names_text or ""):gmatch("`([%w_]+)`") do names[#names + 1] = name end
+  local row = read_repo_file("docs/user/modulation.md"):match("\n| `main` |([^\n]*)")
+  assert_true(row ~= nil, "modulation.md's expression table has a main row")
+  local controls_text = (row or ""):match("expression control (%b())")
+  assert_true(controls_text ~= nil, "the main row names each type's expression control in parentheses")
+  local controls = {}
+  for type_name, control in (controls_text or ""):gmatch("(%a+)'s ([%w_]+)") do
+    controls[#controls + 1] = { name = type_name:lower(), control = control }
+  end
+  for index, record in ipairs(list) do
+    assert_equal(names[index], record.list_name, "main.md's short name " .. index .. " is " .. record.name .. "'s list_name")
+    local entry = controls[index] or {}
+    assert_equal(entry.name, record.name, "modulation.md's main row names " .. record.name .. " at " .. index)
+    assert_equal(entry.control, record.note_main, "modulation.md's main row gives " .. record.name .. "'s note_main")
+  end
+  assert_equal(#names, #list, "main.md's voice list names one short name a voice type")
+  assert_equal(#controls, #list, "modulation.md's main row names one control a voice type")
+end)
+
 -- Each voice type's synthesis params, as the VOICE page, MAIN and
 -- PARAMETERS show them: a table per type (3.8: S.lib.types.list()) under
 -- its bold name, a row per key of its param_order (amp and pan are
