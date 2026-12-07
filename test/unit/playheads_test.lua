@@ -121,7 +121,7 @@ test("a repair that resends an unconfirmed region restarts the playhead with the
   context.clock.run_for(2)
   assert_near(S.lib.playheads.position(1), 0.45, 1e-6, "the live reader scans on at its held length")
   context.clear_engine_calls()
-  assert_true(not S.lib.engine_gate.own_region_held(1), "no check confirmed the region")
+  assert_true(not S.lib.engine_gate.own_scan_confirmed(1), "no check confirmed the own scan")
   S.lib.engine_sync.resend_voice(1)
   local restarted = false
   for _, call in ipairs(context.calls_named("setGrainParam")) do
