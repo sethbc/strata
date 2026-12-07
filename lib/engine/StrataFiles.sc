@@ -84,7 +84,10 @@
     // areaState[\files][\memory]: root, candidate (the folder's path),
     // folder (the path with a trailing slash once the shell found it this
     // user's own, else nil), room and held (bytes, Floats: the budget the
-    // start measured and what live files hold of it), measures, swept
+    // last measurement found and what live files hold of it), measures (the
+    // shell's runs) and measured (the last one answered), swept, short (a
+    // temporary file there came out missing or short: every file stages on
+    // storage until a fresh measurement finds room, #1827) and retryAt
     memoryScratchRoot { ^areaState[\files][\memoryRoot] ? "/dev/shm" }
 
     // Left free on the memory file system for others (JACK's segments, Lua's
@@ -94,6 +97,11 @@
     // How long the start waits for the shell's answer (s); a later answer
     // still takes effect, and loads stage on storage until it comes
     memoryScratchWait { ^1 }
+
+    // After a temporary file in the memory folder came out missing or short
+    // (memoryScratchShort), the least time before a claim asks the shell to
+    // measure the folder again (s); every file stages on storage meanwhile
+    memoryScratchRetrySeconds { ^60 }
 
     // The folder while it is this user's own (a trailing slash), else nil
     memoryScratchFolder { ^areaState[\files][\memory] !? { arg memory; memory[\folder] } }
@@ -131,6 +139,8 @@
         memory[\room] = 0.0;
         memory[\budget] = nil;
         memory[\swept] = false;
+        memory[\short] = false;
+        memory[\retryAt] = nil;
         memory[\candidate] = if (uid.notNil and: { root.beginsWith("/") } and: { root.size > 1 }) { root +/+ ("strata-" ++ uid) };
         this.measureMemoryScratch(true);
     }
@@ -181,12 +191,15 @@
     // room (RAM is capped at each claim instead: memoryScratchClaim). A refused
     // folder gives none (every file stages on storage). A later measure's
     // answer wins. The first answer that finds the folder sweeps it of what
-    // a crash left (deleteStaleParts' rules)
+    // a crash left (deleteStaleParts' rules). An answer that finds room
+    // ends a short folder's storage fallback (memoryScratchShort, #1827);
+    // one that finds none leaves it, so a later claim asks again
     finishMemoryMeasure { arg number, code, roomPath, markerPath;
         var memory = areaState[\files][\memory], text, kb, room;
         if (code == 0) { text = try { File.use(roomPath, "r", { arg file; file.getLine(64) }) } };
         try { File.delete(roomPath) };
         if ((number != memory[\measures]) or: { memory[\retired] }) { markerPath !? { try { File.delete(markerPath) } }; ^this };
+        memory[\measured] = number;
         text = (text ? "").stripWhiteSpace;
         if (text.notEmpty and: { text.every(_.isDecDigit) }) { kb = text.asFloat };
         if (kb.isNil) {
@@ -201,6 +214,7 @@
         room = (kb * 1024) - this.memoryScratchReserveBytes;
         memory[\room] = room.max(0);
         memory[\budget] = memory[\room];
+        if (memory[\room] > 0) { memory[\short] = false };
         memory[\folder] = memory[\candidate].withTrailingSlash;
         memory[\marker] !? { arg old; if (old != markerPath) { try { File.delete(old) } } };
         memory[\marker] = markerPath;
@@ -230,10 +244,20 @@
     // vanished has none); else the folder is lost (memoryScratchLost) and
     // the file stages on storage while the shell is asked again. A give-up's
     // temporaries the server has written since are deleted first
-    // (reapMemoryOrphans)
+    // (reapMemoryOrphans). After a temporary file there came out missing or
+    // short (memoryScratchShort, #1827) every claim stages on storage, and
+    // one past retryAt asks the shell to measure the folder again, whose
+    // answer takes it back when it finds room (finishMemoryMeasure)
     memoryScratchClaim { arg bytes;
         var memory = areaState[\files][\memory], folder = memory !? { memory[\folder] }, available, needed, written, requested;
         this.reapMemoryOrphans;
+        if (memory.notNil and: { memory[\short] == true }) {
+            if (Main.elapsedTime >= (memory[\retryAt] ? 0)) {
+                memory[\retryAt] = Main.elapsedTime + this.memoryScratchRetrySeconds;
+                this.areaCall(\measureMemoryScratch);
+            };
+            ^nil
+        };
         if (folder.isNil) { ^nil };
         requested = bytes + scratchWork[\owners].sum({ arg owner; owner[\held] });
         if (requested > memory[\room]) { ^nil };
@@ -428,29 +452,51 @@
         };
     }
 
-    // A claim's files are gone: its bytes are free again. Once none is
-    // held, a room memoryScratchShort shrank is the measured one again
+    // A claim's files are gone: its bytes are free again
     memoryScratchRelease { arg bytes, key, owner;
         var memory = owner ? areaState[\files][\memory];
         if (memory.notNil) {
             key !? { memory[\claims].removeAt(key) };
             memory[\held] = (memory[\held] - bytes).max(0);
-            if ((memory[\held] == 0) and: { memory[\budget].notNil }) { memory[\room] = memory[\budget] };
         };
     }
 
-    // A claim of `bytes` (still held) came out short or could not be made:
-    // the memory file system has less room than the start measured (another
-    // program filled it). The room shrinks to what the other live files
-    // hold, so the next files stage on storage until every one of them is
-    // gone (memoryScratchRelease puts the measured room back then). The
-    // short file itself fails its load or save as on storage
-    memoryScratchShort { arg bytes;
+    // A file in the memory folder came out missing or short, or could not
+    // be made: the memory file system has less room than measured (another
+    // program filled it after the start). Every later file stages on
+    // storage, whatever is held or released, until a claim past retryAt has
+    // the shell measure the folder again and its answer finds room
+    // (memoryScratchClaim, finishMemoryMeasure, #1827); before, the room came
+    // back once nothing was held, and every later save and analysis failed
+    // there again. The file itself fails its load, save or analysis as on
+    // storage
+    memoryScratchShort {
         var memory = areaState[\files][\memory];
         if (memory.notNil and: { memory[\folder].notNil }) {
-            memory[\room] = memory[\room].min((memory[\held] - bytes).max(0));
-            postln("strata: the memory folder " ++ memory[\folder] ++ " has less room than measured; staging on storage meanwhile");
+            if (memory[\short] != true) {
+                postln("strata: the memory folder " ++ memory[\folder] ++ " has less room than measured; staging on storage until it is measured again");
+            };
+            memory[\short] = true;
+            memory[\retryAt] = Main.elapsedTime + this.memoryScratchRetrySeconds;
         };
+    }
+
+    // Whether a save's or an onset pass's temporary float files, all in the
+    // memory folder, came out missing (the server could not create one: a
+    // file system with no room or inodes left) or short (an empty or partial
+    // header, or fewer than `frames` frames): then the folder is short
+    // (memoryScratchShort). Something else at a name (a directory) tells
+    // nothing of its room. Files elsewhere are never asked about
+    memoryTempFilesShort { arg paths, frames;
+        var folder = this.memoryScratchFolder, short;
+        if (folder.isNil or: { paths.every({ arg path; path.beginsWith(folder) }).not }) { ^false };
+        short = paths.any({ arg path;
+            var type = try { File.type(path) };
+            (type == \not_found) or: { (type == \regular) and: {
+                (SoundFile.openRead(path) !? { arg file; var count = file.numFrames; file.close; count } ? -1) < frames } }
+        });
+        if (short) { this.memoryScratchShort };
+        ^short
     }
 
     // The bytes a save's or an onset pass's two temporary float files of
@@ -1204,22 +1250,25 @@
         openFiles = openFiles ?? { List.new };
         this.interleaveFaultHook.value(path, \start, openFiles);  // the engine check's fault, before any file opens
         sources = sourcePaths.collect({ arg sourcePath; opened.(SoundFile.openRead(sourcePath)) });
-        if (sources.includes(nil).not and: { sources.any({ arg source; source.numFrames < frames }) }) {
-            postln("strata: cannot write " ++ path ++ " (a temporary file holds % of % frames: is the disk full?)".format(
-                sources.collect(_.numFrames).minItem, frames));
-            // in the memory folder (#1404): it has less room than measured
-            if (this.memoryScratchFolder.notNil and: { sourcePaths.every({ arg each; each.beginsWith(this.memoryScratchFolder) }) }) {
-                this.memoryScratchShort(this.tempFloatBytes(frames));
+        if (sources.includes(nil) or: { sources.any({ arg source; source.numFrames < frames }) }) {
+            if (sources.includes(nil)) {
+                postln("strata: cannot write " ++ path ++ " (a temporary file is missing or unreadable: is the disk full?)");
+            } {
+                postln("strata: cannot write " ++ path ++ " (a temporary file holds % of % frames: is the disk full?)".format(
+                    sources.collect(_.numFrames).minItem, frames));
             };
-            sources.do({ arg source; source.close });
+            sources.do({ arg source; if (source.notNil) { source.close } });
+            // in the memory folder (#1404): it has less room than measured,
+            // and the next files stage on storage (#1827)
+            this.memoryTempFilesShort(sourcePaths, frames);
             ^false
         };
         // File.mkdir throws when the directory cannot be made; openWrite then fails below
         try { File.mkdir(path.dirname) };
-        output = if (sources.includes(nil).not) { opened.(SoundFile.openWrite(path, "WAV", "int16", 2, sampleRate)) };
+        output = opened.(SoundFile.openWrite(path, "WAV", "int16", 2, sampleRate));
         if (output.isNil) {
             postln("strata: cannot write " ++ path);
-            sources.do({ arg source; if (source.notNil) { source.close } });
+            sources.do({ arg source; source.close });
             ^false
         };
         this.interleaveFaultHook.value(path, \open, openFiles);  // the engine check's fault, with every file open

@@ -374,7 +374,7 @@
             } {
                 files.do({ arg file; try { file.close } });
                 stage !? { try { stage.close } };
-                if (dir.notNil) { this.memoryScratchShort(bytes) };
+                if (dir.notNil) { this.memoryScratchShort };
                 this.removeLoadSnapshot(key);
                 result = if (dir.isNil) { false };
                 dir = nil;
@@ -474,7 +474,7 @@
     // load fails as a short snapshot on storage does
     checkedLoadSnapshot { arg snapshot, frames, split = false;
         var stage = snapshot[\stage];
-        var short = { if (snapshot[\memory] == true) { this.memoryScratchShort(snapshot[\bytes]) } };
+        var short = { if (snapshot[\memory] == true) { this.memoryScratchShort } };
         if (stage.notNil and: { split.not }) {
             if (stage.isOpen) { stage.close };
             ^this.checkedLoadFiles([snapshot[\stagePath]], frames, short)
