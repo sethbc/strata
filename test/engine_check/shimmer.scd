@@ -317,10 +317,7 @@ withIgnoredLines = { arg lines, body;
 
 // A buffer's largest absolute sample
 ringPeak = { arg buffer;
-    var condition = Condition(false), peak;
-    buffer.loadToFloatArray(action: { arg array; peak = array.abs.maxItem; condition.test = true; condition.signal });
-    awaitReply.(condition, 10);
-    peak
+    h.readBuffer(buffer, 0, -1, "shimmer: a ring's peak read") !? { arg array; array.abs.maxItem }
 };
 
 // Run plans at once, in one runCases batch of the longest plan's seconds:

@@ -437,15 +437,14 @@ checkBehavior = {
 // the return's rates together a block
 checkHeldDrift = {
     var seconds = 5, rate = server.sampleRate / server.options.blockSize, frames = (seconds * rate).asInteger;
-    var buf = Buffer.alloc(server, frames, 2), condition = Condition(false), data, sine, held;
+    var buf = Buffer.alloc(server, frames, 2), data, sine, held;
     var closeAt = 1, openAt = 2.5, depth = 0.0005, perBlock = engine.fdnDriftReturnRate / rate;
     var closeFrame, openFrame, before, closed, gaps, falls, met, steps, bound;
     h.awaitSync;
     Synth(\strataCheckReverbDrift, [\buf, buf, \depth, depth, \closeAt, closeAt, \openAt, openAt], context.xg, \addAfter);
     // RecordBuf frees its node at the buffer's end (doneAction 2)
     (seconds + 0.5).wait; h.awaitSync;
-    buf.loadToFloatArray(action: { arg array; data = array; condition.test = true; condition.signal });
-    awaitReply.(condition, 10);
+    data = h.readBuffer(buf, 0, -1, "reverb: the drift's recording read") ?? { FloatArray.newClear(buf.numFrames * 2) };
     buf.free;
     sine = data.clump(2).collect(_[0]); held = data.clump(2).collect(_[1]);
     closeFrame = (closeAt * rate).floor.asInteger - 2; openFrame = (openAt * rate).ceil.asInteger + 2;
@@ -566,10 +565,7 @@ checkCommands = {
     h.awaitSync;
     again = again ++ [kept.value];
     peaks = (lines ? []).collect({ arg buffer;
-        var condition = Condition(false), peak;
-        buffer.loadToFloatArray(action: { arg array; peak = array.abs.maxItem; condition.test = true; condition.signal });
-        awaitReply.(condition, 10);
-        peak
+        h.readBuffer(buffer, 0, -1, "reverb: a line's peak read") !? { arg array; array.abs.maxItem }
     });
     h.commandTo(high, \setBypass, 1, 0);
     h.awaitSync;

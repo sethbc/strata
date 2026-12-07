@@ -75,9 +75,7 @@ grainLog = { arg seconds, voice = 0;
         "variation: a grain synth's out is restored to its own path (voice %)".format(voice));
     h.awaitSync;
     [logRates, logDurs, logEnds].do({ arg buffer, index;
-        var condition = Condition(false);
-        buffer.loadToFloatArray(action: { arg array; values[index] = array; condition.test = true; condition.signal });
-        h.awaitReply(condition);
+        values[index] = h.readBuffer(buffer, 0, -1, "variation: the grain log read") ?? { FloatArray.fill(logFrames, sentinel) };
     });
     [values[0].copyRange(0, logFrames - 2), values[1].copyRange(0, logFrames - 2), values[2].copyRange(0, logFrames - 2)].flop
         .select({ arg pair; pair[0] != sentinel }).drop(1)
