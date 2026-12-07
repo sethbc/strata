@@ -136,4 +136,74 @@
     h.waitFor({engine.grainSlots.includesKey(synth).not and: {engine.grainSlots.includesKey(extra).not}}, 3);
     engine.grainRelease.wait;
     File.delete(path);
+
+    // #1846: a voice on a slot of stretchMarkerLimit (64) slices gets a table
+    // for every slice, a mono file and then, beside it, a second voice on a
+    // stereo one; two in-order passes of both voices then bind a table on
+    // every note. The feeder runs between the passes, so a table evicted by
+    // a miss would show in the second pass
+    {
+        var count = engine.stretchMarkerLimit, sliceFrames = 3200, total = count * sliceFrames;
+        var sliced = [[1, 3, [576]], [2, 4, [400, 480]]];
+        var state = engine.areaState[\buffers][\stretch], text = (0 .. count - 1).collect({ arg n; n * sliceFrames }).join(",");
+        var tabled = { arg which; state[\tables].count({ arg table; table[\key].notNil and: { table[\key][0][0] == which } }) };
+        var feederIdle = { h.waitFor({ state[\running].not and: { state[\queue].isEmpty } }, 120) };
+        var counts = List.new, passes, started, seconds = List.new, paths, other = engine.grainControls[2].copy;
+        paths = sliced.collect({ arg each, index;
+            var where = h.tempDir +/+ "stretch-sliced-%.wav".format(index), channels = each[2].size;
+            var pcm = Signal.newClear(total * channels);
+            var sound = SoundFile.new.headerFormat_("WAV").sampleFormat_("float").numChannels_(channels).sampleRate_(rate);
+            each[2].do({ arg hz, side;
+                pcm.putEach((side, side + channels .. (total * channels) - 1), Signal.newClear(total).addSine(hz * total / rate, 0.3));
+            });
+            sound.openWrite(where); sound.writeData(pcm); sound.close;
+            where
+        });
+        sliced.do({ arg each, index;
+            h.command(\loadBuffer, each[1], paths[index], 0); h.awaitLoad(each[1]);
+            h.command(\setGrainSource, each[0], each[1] + 1);
+            settings.pairsDo({ arg key, value; h.command(\setGrainParam, each[0], key, value) });
+        });
+        sliced.do({ arg each;
+            started = Main.elapsedTime;
+            h.command(\prepareStretch, each[0], each[1], total, 0.75, 0.02, 100, text);
+            feederIdle.value;
+            seconds.add((Main.elapsedTime - started).round(0.1));
+            counts.add(sliced.collect({ arg other; tabled.(other[1]) }));
+        });
+        sliced.do({ arg each; h.command(\voiceOn, each[0], 200.0, 0.5, 0.0, 0.02, 100.0, 1.0) });
+        h.awaitSync;
+        passes = 2.collect({
+            var hits = 0 ! sliced.size;
+            count.do({ arg n;
+                sliced.do({ arg each;
+                    h.command(\setGrainParam, each[0], \regionStart, n / count);
+                    h.command(\setGrainParam, each[0], \regionLength, 1 / count);
+                });
+                h.awaitSync;
+                sliced.do({ arg each, index;
+                    var reader = engine.synths[engine.grainKey(each[0])];
+                    if (h.getControl(reader, \stretchPhaseMap) != neutral) { hits[index] = hits[index] + 1 };
+                });
+            });
+            feederIdle.value;
+            hits
+        });
+        h.check(counts.asArray == [[count, 0], [count, count]],
+            "loops: every slice of a 64-slice slot has a table after prepareStretch, mono alone and beside a second voice's stereo slot (tables per slot after each request %, of % tables; feeder % s)"
+                .format(counts.asArray, engine.stretchTableLimit, seconds.asArray));
+        h.check(passes == [[count, count], [count, count]],
+            "loops: two in-order passes of two voices on 64-slice slots bind a table on every note (bound notes per pass and voice %)"
+                .format(passes));
+        sliced.do({ arg each;
+            h.command(\prepareStretch, each[0], each[1], 0, 0, 0, 0, "");
+            h.command(\voiceOff, each[0]);
+            h.command(\setGrainSource, each[0], 0);
+            h.command(\clearBuffer, each[1]);
+        });
+        h.awaitSync;
+        engine.grainRelease.wait;
+        paths.do({ arg where; File.delete(where) });
+        engine.grainControls[2] = other;
+    }.value;
 }

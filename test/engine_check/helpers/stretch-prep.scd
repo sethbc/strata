@@ -4,7 +4,7 @@
     var engine = h.engine, server = h.server, file, path = h.tempDir +/+ "stretch-carrier.wav";
     var rate = server.sampleRate, size = rate.asInteger, slot = 6, map, old, again, state;
     var args = [slot, 0, 0.25, 0.75, 0.02, 1, 100, 0];
-    var info, unity, neutral, probe, second, rotated = true, count = 0;
+    var info, unity, neutral, probe, second, rotated = true, count = 0, fillers;
     if (engine.respondsTo(\stretchMapInfo).not) {
         h.check(false, "buffers: the paired carrier preparation and receipt are available")
     } {
@@ -51,6 +51,11 @@
             probe.set(\stretchPhaseMap, again.bufnum); engine.retainStretchMap(probe, again); h.awaitSync;
             h.waitFor({engine.stretchMapPinned(old).not}, 2);
             h.check(engine.stretchMapPinned(again) and: {engine.stretchMapPinned(old).not}, "buffers: observed rebind retires the preceding pin on a reused synth");
+            // Every table but the reader's and one other holds a recent
+            // region of no slot, so the reader's 34 regions rotate through
+            // the two tables free to it, whatever stretchTableLimit is
+            fillers = state[\tables].reject({ arg table; table[\buffer] === again }).drop(1);
+            fillers.do({ arg table; table[\key] = [[-1]]; table[\used] = Main.elapsedTime + 1e6 });
             34.do({ arg i;
                 var request = args.copy, chosen;
                 request[1] = (i+1)/128;
@@ -62,8 +67,10 @@
                     again = chosen; count = count+1;
                 };
             });
-            h.check(rotated and: {count==34} and: {state[\tables].size==32},
-                "buffers: one live reader can play more distinct prepared regions than the entire fixed table pool");
+            fillers.do({ arg table; table[\key] = nil; table[\used] = 0 });
+            h.check(rotated and: {count==34} and: {state[\tables].size == engine.stretchTableLimit},
+                "buffers: one live reader can play more distinct prepared regions than the tables free to it, in a pool of stretchTableLimit (%)"
+                    .format(engine.stretchTableLimit));
             NodeWatcher.register(probe,true); engine.grainSlots[probe] = slot;
             h.command(\clearBuffer,slot); h.awaitSync;
             h.check(h.getControl(probe,\stretchPhaseMap) == neutral.bufnum and: {engine.hasStretchMap(probe).not},
