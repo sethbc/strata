@@ -9,8 +9,8 @@ return function(S)
   local M = {}
 
   -- percent: what the three chances sum to at most (a larger sum is scaled
-  -- down to it); moves: the names pick returns, in the draw's order
-  local CHANCE = {percent = 100, moves = {"next", "previous", "random", "repeat"}}
+  -- down to it)
+  local CHANCE = {percent = 100}
   M.CHANCE = CHANCE
 
   -- A chance as pick counts it: a number above 0, else 0 (NaN included)

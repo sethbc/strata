@@ -9,7 +9,7 @@
 
 `lib/chance.lua` (`S.lib.chance`, 3.7, package 0b, design §0.5 and §5.4):
 - `pick(current, slots, chances, random)`: the next slot and the move's name (`"next"`, `"previous"`, `"random"` or `"repeat"`).
-- `CHANCE`: its tunables (`percent`, 100, what the chances sum to at most; `moves`, the four names in the draw's order).
+- `CHANCE`: its tunable, `percent` (100), what the chances sum to at most. `pick` spells out the four move names itself.
 - Its unit tests: `test/unit/chance_test.lua`.
 
 ## The rules

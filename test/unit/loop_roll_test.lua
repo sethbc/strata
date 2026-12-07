@@ -80,8 +80,7 @@ test("set_loop orders its keys and cuts them to the voice's length; loop reads i
   assert_equal(loop_roll.loop(4), nil, "still is a function")
   loop_roll.set_loop(h.voice_count() + 1, 2, 3, still)
   assert_equal(loop_roll.loop(h.voice_count() + 1), nil, "no voice past the last")
-  loop_roll.end_loop(1)
-  assert_equal(loop_roll.loop(1), nil, "end_loop ends it")
+  assert_equal(loop_roll.end_loop, nil, "no end_loop: a key's release, the latch or a length cut ends a loop (#1972)")
 end)
 
 -- #1982: two keys both past the length make no loop and change nothing, an
@@ -408,13 +407,14 @@ end)
 test("the loop invariant fails on a loop past the voice's length", function()
   local _, S = setup()
   local invariant = h.registered_invariant("loop")
-  S.lib.loop_roll.set_loop(1, 5, 8, (key()))
+  local still, release = key()
+  S.lib.loop_roll.set_loop(1, 5, 8, still)
   assert_equal(invariant.check(), nil, "it holds")
   S.voices[1].values.seq_length = 6  -- as though a length were set without its action
   h.allow_broken_invariants("the test breaks the loop invariant on purpose")
   assert_true((invariant.check() or ""):find("voice 1", 1, true) ~= nil, "a loop past the length")
   S.voices[1].values.seq_length = 16
-  S.lib.loop_roll.end_loop(1)
+  release()  -- the loop is dead, and the latch's press drops it
   S.lib.loop_roll.press_latch(1)
   assert_equal(invariant.check(), nil, "an armed latch with no loop holds")
 end)
