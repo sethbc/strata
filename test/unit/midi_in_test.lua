@@ -1068,7 +1068,9 @@ end
 for _, case in ipairs({
   {name = "between buffers of different roots", from = 3, to = 2, root = 60},
   {name = "from a synth to a buffer", from = "synth", to = 2, root = 60},
+  {name = "from a frozen synth to a buffer", from = "frozen", to = 2, root = 60},
   {name = "from a buffer to the input", from = 3, to = INPUT, root = 60},
+  {name = "from a buffer to a voice source", from = 3, to = VOICE_2, root = 60},
 }) do
   test("#1888: a live switch " .. case.name .. " sends a held own key only its new rate (#1987)", function()
     local context = load_strata(); finish_startup(context)
@@ -1079,7 +1081,7 @@ for _, case in ipairs({
     params:set("midi_note_off", 2)
     for _, key in ipairs(HELD.chord) do midi_event({144, key, 90}) end
     context.clock.run_for(0.4)
-    local engine_name = case.to == INPUT and "pitchShift" or "bufRate"
+    local engine_name = (case.to == INPUT or case.to == VOICE_2) and "pitchShift" or "bufRate"
     local want = 2 ^ ((HELD.chord[1] - case.root) / 12)
     context.clear_engine_calls()
     params:set("v1_source", case.to)
