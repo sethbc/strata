@@ -6,7 +6,8 @@
 -- header_flash and
 -- buffer_page_flash (lib/pages/buffer.lua) start them; the functions that
 -- are global stay global. Under the flashes, a slot shows a module's
--- standing notice while its state lasts (add_notice: MOD's learn).
+-- standing notice while its state lasts (add_notice: MOD's learn and the
+-- zones editor's learn).
 
 return function(S)
   local M = {}
