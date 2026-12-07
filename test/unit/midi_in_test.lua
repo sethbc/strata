@@ -891,11 +891,12 @@ for _, case in ipairs({
       assert_equal(slot.held, before[i].held)
       assert_equal(slot.parked, before[i].parked)
     end
-    local preserve = case.keys_up or case.parked or case.empty or case.override or case.same_root
+    -- (#1888: under a step's override the param follows, the engine keeps the override)
+    local preserve = case.keys_up or case.parked or case.empty or case.same_root
     local rate = preserve and saved or 2 ^ ((chord[1] - 64) / 12)
     assert_near(params:get("v1_buf_rate"), rate, 1e-9)
     assert_near(S.lib.engine_sync.engine_base_value("v1_buf_rate"), case.override or rate, 1e-9)
-    if not preserve then
+    if not (preserve or case.override) then
       local sent
       for _, call in ipairs(context.calls_named("setGrainParam")) do
         if call.args[1] == 0 and call.args[2] == "bufRate" then sent = call.args[3] end
@@ -978,13 +979,10 @@ for _, case in ipairs({
     act = function() recall_scene(16, 0) end},
   {name = "an instant recall from another slot of the same root", from = 3, to = 2, root = 60, same_root = true,
     act = function() recall_scene(16, 0) end},
-  {name = "a morph's crossing from a synth", from = "synth", to = 2, root = 60,
-    act = function(_, S)
-      -- morph's discrete writes (lib/morph.lua's write_position), inside its deferrable
-      S.lib.engine_sync.deferrable(function()
-        S.lib.scenes.apply_entries(S.lib.scenes.scene_entries(S.scenes[16].data), {only = "discrete"})
-      end)
-    end},
+  {name = "a recall that keeps the source", from = 2, to = 2, root = 60, kept = true,
+    act = function() recall_scene(16, 0) end},
+  {name = "a fade's steps and landing from another buffer's root", from = 3, to = 2, root = 60, fade = 1,
+    act = function(context) recall_scene(16, 1) end, steps = true},
   {name = "a voice preset's apply from a synth", from = "synth", to = 2, root = 60,
     act = function(_, S, preset) assert_true(S.lib.scenes.apply_voice(1, preset)) end},
   {name = "a key edit with the keys up", from = 2, root = 64, keys_up = true,
@@ -993,6 +991,12 @@ for _, case in ipairs({
     act = function() recall_scene(16, 0) end},
   {name = "a key edit under a step's rate override", from = 2, root = 64, override = 1.5,
     act = function(_, S) assert_true(S.lib.samples.set(1, "key", 64)) end},
+  {name = "a key edit under a step's rate override that then ends", from = 2, root = 64, override = 1.5,
+    act = function(context, S)
+      assert_true(S.lib.samples.set(1, "key", 64))
+      context.clock.run_for(0.1)
+      S.lib.engine_sync.clear_base_override("v1_buf_rate")
+    end, ends_override = true},
 }) do
   test("#1888: a held own key follows " .. case.name, function()
     local context = load_strata(); finish_startup(context)
@@ -1013,6 +1017,19 @@ for _, case in ipairs({
     local before = S.lib.notes.slots(1)
     context.clear_engine_calls()
     case.act(context, S, preset)
+    if case.steps then
+      -- halfway through the fade the voice still reads buffer 2 (key 64):
+      -- the own note sounds A3 against it, never the fade's glide, with no
+      -- send of its own
+      context.clock.run_for(case.fade / 2)
+      assert_equal(S.lib.samples.rate_root(1), 64, "mid-fade: the old root")
+      assert_near(params:get(id), 2 ^ ((HELD.chord[1] - 64) / 12), 1e-9, "mid-fade: the own param")
+      local mid = 0
+      for _, call in ipairs(context.calls_named("setGrainParam")) do
+        if call.args[1] == 0 and call.args[2] == "bufRate" then mid = mid + 1 end
+      end
+      assert_equal(mid, 0, "mid-fade: no rate send for the own note")
+    end
     context.clock.run_for((case.fade or 0) + 0.5)
     assert_equal(S.lib.samples.rate_root(1), case.root, "the root in force")
     local after = S.lib.notes.slots(1)
@@ -1024,20 +1041,22 @@ for _, case in ipairs({
     local want
     if case.keys_up then
       want = case.to and 1 or saved  -- today's: the scene's rate, or the rate as it was
-    elseif case.override then
-      want = saved
     else
       want = 2 ^ ((HELD.chord[1] - case.root) / 12)
     end
     assert_near(params:get(id), want, 1e-9, "the own param")
-    assert_near(S.lib.engine_sync.engine_base_value(id), case.override or want, 1e-9, "what the engine plays")
-    if not (case.keys_up or case.override) then
+    -- a step's override keeps the engine's value; the param follows under
+    -- it, so the override's end sends the key's
+    local override = not case.ends_override and case.override
+    assert_near(S.lib.engine_sync.engine_base_value(id), override or want, 1e-9, "what the engine plays")
+    if not (case.keys_up or override) then
       local engine_name = id == "v1_buf_rate" and "bufRate" or "pitchShift"
       local sent
       for _, call in ipairs(context.calls_named("setGrainParam")) do
         if call.args[1] == 0 and call.args[2] == engine_name then sent = call.args[3] end
       end
-      assert_near(sent, want, 1e-9, "the own reader's last " .. engine_name)
+      -- (kept: the engine has the key's already, so nothing need be sent)
+      if not (case.kept and sent == nil) then assert_near(sent, want, 1e-9, "the own reader's last " .. engine_name) end
     end
     assert_equal(#context.calls_named("retrigger"), 0, "no strike")
   end)

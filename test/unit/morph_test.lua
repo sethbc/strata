@@ -852,6 +852,52 @@ test("discrete entries switch at 0.52 on the way up and 0.48 on the way down", f
   sync_voice_values_to_engine = real_sync
 end)
 
+-- #1888: a MIDI key held as a buffer voice's own note keeps its pitch
+-- against the root in force through the morph: scene 1 holds voice 1 on
+-- buffer 2 (key 64) at rate 1.2, scene 2 on buffer 1 (key 60) at rate 1;
+-- the chord A3, D4, F#4, B4 stays down (release mode) while the morph
+-- moves to 0.1, crosses at 0.6 and moves on to 0.75 and 0.9. After each
+-- apply the rate the engine last got for the own note is A3's against the
+-- voice's root, never the morph's blend, and the chord's notes stay
+test("a held MIDI own key keeps its pitch through a morph's moves and crossing (#1888)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  for slot, root in ipairs({60, 64}) do
+    local file = context.audio_dir .. "morph-root-" .. slot .. ".wav"
+    context.audio.register(file, {channels = 2, frames = 192000, rate = 48000})
+    load_buffer(slot, file)
+    context.polls.fire("bufferState", context.polls.buffer_state_value(slot, S.buffers[slot].loads_sent, 4))
+    assert_true(S.lib.samples.set(slot, "key", root))
+  end
+  params:set("scene_sequencer_enabled", 0)
+  if not S.voices[1].active then toggle_voice(1) end
+  params:set("v1_source", 2); params:set("v1_buf_rate", 1); capture_scene(2)
+  params:set("v1_source", 3); params:set("v1_buf_rate", 1.2); capture_scene(1)
+  params:set("midi_channel_mode", 1); params:set("midi_note_off", 2)
+  local chord = {57, 62, 66, 71}
+  for _, key in ipairs(chord) do midi_event({144, key, 90}) end
+  context.clock.run_for(0.4)
+  local function last_rate()
+    local sent
+    for _, call in ipairs(context.engine_calls) do
+      if call.name == "setGrainParam" and call.args[1] == 0 and call.args[2] == "bufRate" then sent = call.args[3] end
+    end
+    return sent
+  end
+  for _, step in ipairs({{0.1, 64}, {0.6, 60}, {0.75, 60}, {0.9, 60}}) do
+    local position, root = step[1], step[2]
+    settle(context, position)
+    local where = "morph " .. position
+    assert_equal(S.lib.samples.rate_root(1), root, where .. ": the root in force")
+    local want = 2 ^ ((chord[1] - root) / 12)
+    assert_near(last_rate(), want, 1e-9, where .. ": the own reader's last rate")
+    assert_near(S.lib.engine_sync.engine_base_value("v1_buf_rate"), want, 1e-9, where .. ": what the engine starts from")
+    local slots = S.lib.notes.slots(1)
+    assert_equal(#slots, #chord, where .. ": the chord stays")
+    for i, slot in ipairs(slots) do assert_equal(slot.pitch, chord[i], where .. ": slot " .. i .. "'s pitch") end
+  end
+end)
+
 test("the first apply after a plan change takes A below 0.5 and B from it", function()
   local context, S = two_scenes()
   -- scene 3 as scene 2
