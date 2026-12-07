@@ -1130,7 +1130,16 @@ local function paced_buffer_voice(mode, before_settle)
   params:set("v1_buf_scan", 0.25)
   if before_settle then before_settle(context, S) end
   context.clock.run_for(1)
-  settle_checks(context, S)
+  -- The engine answers until the gate has no check outstanding or due: a
+  -- check answered while a start is unjudged (negative, #1550) asks for
+  -- another, so the clean one may be the second (bounded)
+  context.engine_answers_checks = true
+  for _ = 1, 8 do
+    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+    local state = gate.state()
+    if not state.outstanding and not state.due then break end
+  end
+  context.engine_answers_checks = false
   return context, S, gate
 end
 
@@ -1365,6 +1374,39 @@ for _, case in ipairs({{"bufScan", 0.5}, {"freeze", 1}, {"scanHold", 1}, {"scrub
     assert_restarted_together(context, S, before, key)
   end)
 end
+
+-- A check answered while a start is unjudged (negative, #1550): its counts
+-- agree, but the engine may yet drop that start's synths, and the
+-- repair's voiceOn would then start a new grain synth at 0. So it
+-- confirms no scan: the clean answer that follows does
+test("a check answered while a start is unjudged confirms no scan: a repair after the engine drops the start resends the region (#1929)", function()
+  local context, S, gate = paced_buffer_voice("wrap")
+  toggle_voice(1)
+  toggle_voice(1)  -- a new start
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.05)
+  context.polls.fire("commandCheck", -(last_check(context)[1] * 131072))  -- counts agree, a start unjudged
+  assert_true(not gate.own_scan_confirmed(1), "a pending answer confirms no scan")
+  -- the engine judges the start failed: its next answer has voice 1 differ
+  context.clock.run_for(0.5)
+  local before = repair_by_hand(context, S, 1, function() end)
+  assert_true(before > 0.01, "the playhead has moved since the start: " .. tostring(before))
+  assert_equal(scan_restarts(context, 1), REGION_PAIR, "the region again: the engine's new grain synth and Lua restart together")
+  assert_true(S.lib.playheads.phase(1) < 1e-9, "the playhead restarts")
+end)
+
+test("a pending answer, then a clean one, confirms the scan: the next repair leaves the region alone (#1929)", function()
+  local context, S, gate = paced_buffer_voice("wrap")
+  toggle_voice(1)
+  toggle_voice(1)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.05)
+  context.polls.fire("commandCheck", -(last_check(context)[1] * 131072))
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.05)
+  answer(context, last_check(context)[1], 0, 0)
+  assert_true(gate.own_scan_confirmed(1), "the clean answer confirms what the pending one covered")
+  local before = repair_by_hand(context, S)
+  assert_equal(scan_restarts(context, 1), "", "no region, no restart")
+  assert_true(math.abs(S.lib.playheads.phase(1) - before) < 1e-9, "the playhead goes on")
+end)
 
 test("a retrigger on a wrap voice moves no scan: a repair with one in its span leaves the confirmed region alone (#1929)", function()
   local context, S = paced_buffer_voice("wrap")
