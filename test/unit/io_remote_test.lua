@@ -196,6 +196,41 @@ test("a hello of another version or size attaches nothing", function()
   assert_equal(status, nil, "the title shows no [--] while the device is there")
 end)
 
+test("the same device greeting again at its size keeps its grid and is sent every lit cell again (#1943)", function()
+  local context, S = started()
+  local device = remote_grid(context, S, 3, 16, 8)
+  local grid_port = S.grids[5]
+  grid_port:all(0); grid_port:led(3, 2, 9); grid_port:led(1, 8, 4); grid_port:refresh()
+  settle(context, S, device)
+  assert_true(has(device.sent, note_bytes(18, 9, 1)) and has(device.sent, note_bytes(112, 4, 1)), "the two cells went out")
+  local before = #device.sent
+  settle(context, S, device)
+  assert_equal(#device.sent, before, "settled: nothing more to send")
+  hello(context, 3, 16, 8, 1)  -- the device restarted its script: every LED dark
+  assert_true(S.grids[5] == grid_port, "the same size keeps its grid object")
+  assert_true(has(device.sent, cc_bytes(4, 0, 1), before + 1), "the device is cleared (CC 4 = 0)")
+  settle(context, S, device)
+  assert_true(has(device.sent, note_bytes(18, 9, 1), before + 1), "cell (3, 2) is sent again")
+  assert_true(has(device.sent, note_bytes(112, 4, 1), before + 1), "cell (1, 8) is sent again")
+  assert_equal(S.lib.io_remote.status("grid"), "16x8")
+end)
+
+test("a CC 2 with no CC 0 and CC 1 before it does nothing (#1943)", function()
+  local context, S = started()
+  set_rig(S, "remote_grid_port", 3)
+  context.midi.plug(3, "iii grid")
+  assert_equal(S.lib.io_remote.status("grid"), "no hello")
+  context.midi.send(3, { type = "cc", cc = 2, val = 1, ch = 1 })
+  assert_equal(S.grids[5], nil, "nothing attached")
+  assert_equal(S.lib.io_remote.status("grid"), "no hello", "the status unchanged")
+  hello(context, 3, 16, 16, 1)
+  local grid_port = S.grids[5]
+  assert_true(grid_port ~= nil and grid_port.cols == 16 and grid_port.rows == 16, "a full hello attaches 16x16")
+  context.midi.send(3, { type = "cc", cc = 2, val = 1, ch = 1 })
+  assert_true(S.grids[5] == grid_port, "a lone CC 2 after it keeps what is attached")
+  assert_equal(S.lib.io_remote.status("grid"), "16x16", "and the status")
+end)
+
 test("the draw clock stopped as its wake is posted: no clock error, and nothing more happens", function()
   -- #870: a bad hello detaches the grid after matron posted the draw clock's resume and before
   -- Lua delivered it, and a good one attaches it again (a new clock); the old clock ends at that
@@ -310,6 +345,17 @@ test("an arc's turns, key and LEDs use the protocol's numbers", function()
   assert_equal(table.concat(sent, ", "), text_of(note_bytes(68, 15, 3)) .. ", " .. text_of(note_bytes(0, 7, 4))
     .. ", " .. text_of(cc_bytes(3, 0, 1)), "the two LEDs, then the frame end")
   assert_equal(remote_invariant(S), nil, "the invariant holds")
+end)
+
+test("an arc turn CC of value 64, a turn of 0, reaches no arc_delta (#1943)", function()
+  local context, S = started()
+  local turns = {}
+  arc_delta = function(n, d) table.insert(turns, n .. "," .. d) end
+  remote_arc(context, S, 4)
+  context.midi.send(4, { type = "cc", cc = 16, val = 64, ch = 3 })
+  assert_equal(#turns, 0, "64 is no turn")
+  context.midi.send(4, { type = "cc", cc = 16, val = 65, ch = 3 })
+  assert_equal(table.concat(turns, " "), "1,1", "65 is a turn of 1")
 end)
 
 test("a full redraw lands within four ticks at 96 a tick", function()
