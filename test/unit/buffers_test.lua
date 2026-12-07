@@ -436,6 +436,62 @@ test("a lost load the gate sends again and the engine refuses gives an unsaved t
   assert_equal(saved.paths[1], "", "buffers.data names no file for it")
 end)
 
+-- #1875: only the gate's resend takes over a lost load's rollback. A
+-- player's second load of the same file from the same start, before any
+-- report, is a load of its own: the first reached the engine, so a refusal
+-- of the second leaves the first's file
+test("a player's second load of the same file, refused, keeps the first load's file (#1875)", function()
+  local subdir = "same-file-refused-" .. math.random(1, 1e9)
+  local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  assert_equal(S.lib.buffers.status(2), "loaded")
+  load_buffer(2, "/tmp/again.wav"); load_buffer(2, "/tmp/again.wav")
+  context.clock.run_for(0.5)
+  assert_equal(#context.calls_named("loadBuffer"), 3, "both loads sent")
+  state_report(context, 2, 2, 0)   -- the first takes effect (its reports no longer act)
+  context.polls.fire("bufferLoadFailed", load_failed_value(2, 3))
+  state_report(context, 2, 3, 5)   -- the engine keeps the first's 5 s
+  context.clock.run_for(2)
+  state_report(context, 2, 3, 5)
+  assert_equal(buffer.path, "/tmp/again.wav", "the first load's file")
+  assert_equal(buffer.name, "again.wav")
+  assert_true(buffer.loaded, "loaded")
+  assert_equal(S.lib.buffers.status(2), "loaded")
+  cleanup()
+  local saved = context.tab.load(context.data_dir .. "strata/buffers.data")
+  assert_equal(saved.paths[2], "/tmp/again.wav", "buffers.data names the file that plays")
+end)
+
+-- #1875: a long file's load lost while the engine would check it is sent
+-- again through the same entry point: its refusal leaves what played
+test("a lost long-file load the gate sends again and the engine refuses leaves the slot as it was (#1875)", function()
+  h.write_performance_active({ tier = "high", buffer_seconds = 300, max_grains = 128, history_seconds = 60,
+    reason = "high: setting" })
+  local subdir = "lost-checked-" .. math.random(1, 1e9)
+  local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[1]
+  context.audio.files["/tmp/long.wav"] = {2, 48000 * 120, 48000}    -- 120 s: checked
+  load_buffer(1, "/tmp/old.wav"); context.clock.run_for(0.2); state_report(context, 1, 1, 8)
+  context.clock.run_for(4)
+  assert_equal(S.lib.buffers.status(1), "loaded")
+  lost_then_refused(context, 1, "/tmp/long.wav")
+  assert_equal(buffer.name, "old.wav", "the file the engine still plays")
+  assert_equal(buffer.path, "/tmp/old.wav")
+  assert_true(buffer.loaded, "still loaded")
+  assert_equal(buffer.checking_from, nil, "no check left"); assert_equal(buffer.checking_load, nil)
+  assert_equal(buffer.confirm_since, nil, "nothing left to settle")
+  assert_equal(S.lib.buffers.status(1), "loaded")
+  cleanup()
+  local saved = context.tab.load(context.data_dir .. "strata/buffers.data")
+  assert_equal(saved.paths[1], "/tmp/old.wav", "buffers.data keeps the file that plays")
+end)
+
 test("a rejected PARAMETERS file restores its PSET value and can be picked again (#1221)", function()
   local context = load_strata(); finish_startup(context)
   local good, bad = context.audio_dir .. "good.wav", context.audio_dir .. "damaged.wav"
@@ -3796,14 +3852,12 @@ test("the tracked loads return to their bound after chained checks", function()
   state_report(context, 1, buffers[1].loads_sent, 120)
   assert_equal(buffers[1].checking_load, nil, "the check is over")
   assert_equal(#buffers[1].pending_loads, chained, "nothing is dropped until the next load")
-  -- (each its own file: the same file again from the same start before
-  -- any report would be the gate's resend of a lost load, #1875)
-  for i = 1, 3 do load_buffer(1, "/tmp/short-" .. i .. ".wav") end
+  for _ = 1, 3 do load_buffer(1, "/tmp/short.wav") end
   assert_equal(#buffers[1].pending_loads, tracked, "back to the bound once the checks have ended")
   -- (the failed short load's entry is gone: the last long load's is the oldest)
   assert_equal(numbers(), chained .. " " .. table.concat({chained + 2, chained + 3, chained + 4}, " "),
     "the newest loads still tracked, oldest first")
-  load_buffer(1, "/tmp/short-4.wav")
+  load_buffer(1, "/tmp/short.wav")
   assert_equal(#buffers[1].pending_loads, tracked, "an unchecked load is still dropped at the bound")
   local newest = {}
   for number = buffers[1].loads_sent - tracked + 1, buffers[1].loads_sent do newest[#newest + 1] = number end
@@ -3823,10 +3877,9 @@ test("a check no tracked load would give back is dropped with the bound", functi
   context.audio.files["/tmp/long.wav"] = {2, 48000 * 120, 48000}
   load_buffer(1, "/tmp/long.wav")
   assert_equal(buffers[1].checking_load, 1, "the long load is checked")
-  -- (each its own file: the same file again would be a lost load's resend, #1875)
-  for i = 1, tracked do load_buffer(1, "/tmp/short-" .. i .. ".wav") end
+  for _ = 1, tracked do load_buffer(1, "/tmp/short.wav") end
   assert_equal(#buffers[1].pending_loads, tracked + 1, "the first short load's snapshot keeps the check")
-  load_buffer(1, "/tmp/short-" .. tracked + 1 .. ".wav")
+  load_buffer(1, "/tmp/short.wav")
   assert_equal(#buffers[1].pending_loads, tracked, "dropping that snapshot drops the check it named")
   assert_equal(buffers[1].pending_loads[1].number, 3, "the long load and the first short one are gone")
 end)
