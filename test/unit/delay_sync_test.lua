@@ -185,6 +185,23 @@ test("a synced delay ignores delay_time and its modulation, and plays them again
   assert_near(last_delay(context)[1], 1.2, 1e-9, "sync off: delay_time again")
 end)
 
+-- The sync's action redraws the grids while one shows the FX page (its
+-- time fader turns the division while synced): a set off the grid repaints
+-- the pane at once, with no drift tick, on every arrangement (#1963)
+test("delay_sync set off the grid repaints a pane on the FX grid page at once", function()
+  for _, arrangement in ipairs(h.GRID_ARRANGEMENTS) do
+    local context = load_strata(); finish_startup(context)
+    local S = local_value("S")
+    local pane = h.grid_pane(context, arrangement)
+    pane.show(S.constants.GRID_PAGES.fx)
+    for _, value in ipairs({1, 0}) do
+      local before = pane.device.refresh_count
+      params:set("delay_sync", value)
+      assert_equal(pane.device.refresh_count, before + 1, arrangement .. ": delay_sync " .. value .. ": one redraw")
+    end
+  end
+end)
+
 test("the three params are scene fields: sync and division switch at a fade's end, ping-pong crossfades", function()
   local context, S = loaded()
   local fields = {}
