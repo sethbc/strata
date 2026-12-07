@@ -633,7 +633,7 @@ var checkFailedStartJudged = { arg voices, before;
 // them; areaState[\commands] is put back
 var luaCheck = {
     var state = engine.areaState[\commands], count = engine.numVoices + 2, modulus = engine.commandCountModulus;
-    var found = (baseline: state[\baseline].copy, lastNumber: state[\lastNumber], lastDiff: state[\lastDiff].copy, pendingSlots: state[\pendingSlots], answer: state[\answer]);
+    var found = (baseline: state[\baseline].copy, lastNumber: state[\lastNumber], lastDiff: state[\lastDiff].copy, pendingSlots: state[\pendingSlots], recordedAfterLoad: state[\recordedAfterLoad].copy, answer: state[\answer]);
     var taken = engine.commandsTaken, runs = 0, counts, loads;
     engine.numVoices.do({ arg each; if (engine.voiceRunning(each)) { runs = runs | (1 << (count + each)) } });
     counts = Array.fill(count, { arg bucket; (taken[bucket] + state[\baseline][bucket]) % modulus });
@@ -641,7 +641,7 @@ var luaCheck = {
     engine.checkCommands([\checkCommands, 1, 0, runs] ++ counts ++ loads);
     state[\baseline] = found[\baseline]; state[\lastNumber] = found[\lastNumber];
     state[\lastDiff] = found[\lastDiff]; state[\answer] = found[\answer];
-    state[\pendingSlots] = found[\pendingSlots];
+    state[\pendingSlots] = found[\pendingSlots]; state[\recordedAfterLoad] = found[\recordedAfterLoad];
 };
 
 // Lost node notifications on the device left old readers in sclang while
@@ -1150,7 +1150,7 @@ var checkLostStartReplies = { arg voice, before;
 // baselines, so no count differs; areaState[\commands] is put back
 var checkRunsCompared = { arg voice;
     var state = engine.areaState[\commands], count = engine.numVoices + 2, modulus = engine.commandCountModulus;
-    var found = (baseline: state[\baseline].copy, lastNumber: state[\lastNumber], lastDiff: state[\lastDiff].copy, pendingSlots: state[\pendingSlots], answer: state[\answer]);
+    var found = (baseline: state[\baseline].copy, lastNumber: state[\lastNumber], lastDiff: state[\lastDiff].copy, pendingSlots: state[\pendingSlots], recordedAfterLoad: state[\recordedAfterLoad].copy, answer: state[\answer]);
     var ngo = NodeWatcher.newFrom(server).responders.detect({ arg each; each.path == '/n_go' });
     var source = engine.grainSource[voice], type = engine.voiceType(voice), wasRunning = engine.voiceRunning(voice);
     var otherType = (type + 1) % engine.numVoiceTypes, number = 0, misread = List.new, answer, dead, restored, packet, late;
@@ -1222,7 +1222,7 @@ var checkRunsCompared = { arg voice;
         ngo.enable;
         state[\baseline] = found[\baseline]; state[\lastNumber] = found[\lastNumber];
         state[\lastDiff] = found[\lastDiff]; state[\answer] = found[\answer];
-        state[\pendingSlots] = found[\pendingSlots];
+        state[\pendingSlots] = found[\pendingSlots]; state[\recordedAfterLoad] = found[\recordedAfterLoad];
         command.(\setGrainSource, voice, source);
         command.(\setVoiceType, voice, type);
         if (wasRunning) { command.(\voiceOn, voice, 220.0, 0.3, 0.0, 0.1, 10.0, 1.0) } { command.(\voiceOff, voice) };
