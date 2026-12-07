@@ -1310,7 +1310,8 @@ def main():
         command = "step"
     if command == "step" and rest and rest[0] in sections.OFFLINE:  # saved evidence judged again: no device
         import rejudge
-        code = sections.STEPS[rest[0]](rejudge.KeepOverrides(rig), *rest[1:])  # a hand override stays (#1800)
+        # a hand override stays (#1800), logged under the step's name
+        code = sections.STEPS[rest[0]](rejudge.KeepOverrides(rig, "step " + rest[0]), *rest[1:])
         rig.publish()
         return code or 0
     # a run: the outside state kept (or put back), the start-up checks
