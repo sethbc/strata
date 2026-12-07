@@ -132,6 +132,28 @@ test("an empty folder flashes no files in it", function()
   assert_equal(files.random_into(9), false)
 end)
 
+-- #1879: a flash of exactly the hint row's width is drawn a character
+-- short, so it names the folder alone; one pixel narrower is drawn whole
+test("an empty folder's flash of 128 px names the folder alone, one of 127 px the path", function()
+  local context = load_strata(); finish_startup(context)
+  local files = local_value("S").lib.files
+  local found = {}
+  for count = 0, 25 do
+    for tail = 0, 12 do
+      local parent = string.rep("a", count) .. string.rep("i", tail)
+      local ink = screen.text_extents("no files in " .. parent .. "/c/")
+      if (ink == 127 or ink == 128) and not found[ink] then found[ink] = parent end
+    end
+  end
+  assert_true(found[127] and found[128], "folders of both inks exist")
+  for _, ink in ipairs({ 128, 127 }) do
+    local folder = make_folder(context, found[ink], { "c/" }) .. "c/"
+    files.note_chosen(folder .. "gone.wav")
+    assert_equal(files.random_into(1), false)
+    assert_equal(flash_text(), "no files in " .. (ink == 128 and "c/" or (found[ink] .. "/c/")), ink .. " px")
+  end
+end)
+
 test("folder fill skips the completed unsaved dub even before it reports its length (#1693)", function()
   for _, length_first in ipairs({false, true}) do
     local c = load_strata(); finish_startup(c)

@@ -1023,7 +1023,7 @@ return function(S)
     if has_settings(row.source) and not (actions and actions.press) then
       -- K3:edit by its advance: its trailing space has no ink (#1377)
       local room = MOD_PAGE.hint_width - S.lib.ui_text.advance("K3:edit ")
-      while own ~= "" and screen.text_extents(own) > room do
+      while own ~= "" and screen.text_extents(own) >= room do
         local shorter = own:match("^(.*%S)%s+%S+$")
         if not shorter then own = S.lib.ui_text.fit_text(own, room) break end
         own = shorter

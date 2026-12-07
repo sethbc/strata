@@ -123,9 +123,11 @@ return function(S)
   end
 
   -- Whether the hint row shows `text` whole: a flash naming a folder picks
-  -- a shorter name when not, so the folder's own name shows (#432)
+  -- a shorter name when not, so the folder's own name shows (#432). Its
+  -- bound is fit_text's, which draw_hints cuts by: an ink of exactly
+  -- HINT_ROW_WIDTH is cut a character short (#1879)
   function M.hint_fits(text)
-    return screen.text_extents(S.lib.ui_text.printable(text)) <= HINT_ROW_WIDTH
+    return screen.text_extents(S.lib.ui_text.printable(text)) < HINT_ROW_WIDTH
   end
 
   -- The hint row, as norns' font draws it (a flash can name a file with
