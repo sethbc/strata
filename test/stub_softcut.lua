@@ -62,28 +62,10 @@ local MATRON = {
 }
 
 -- luaL_checknumber's, luaL_checkinteger's (Lua 5.3, matron's) and
--- luaL_checkstring's conversions and messages, as norns_stubs.lua's own
-local function refuse(position, function_name, problem)
-  error(string.format("bad argument #%d to '%s' (%s)", position, function_name, problem), 0)
-end
-local CHECKS = {
-  n = function(value, position, function_name)
-    local number = (type(value) == "number" or type(value) == "string") and tonumber(value) or nil
-    if number == nil then refuse(position, function_name, "number expected, got " .. type(value)) end
-  end,
-  s = function(value, position, function_name)
-    if type(value) ~= "string" and type(value) ~= "number" then
-      refuse(position, function_name, "string expected, got " .. type(value))
-    end
-  end,
-}
-CHECKS.i = function(value, position, function_name)
-  CHECKS.n(value, position, function_name)
-  local number = tonumber(value)
-  if number ~= math.floor(number) or number >= 2 ^ 63 or number < -2 ^ 63 then
-    refuse(position, function_name, "number has no integer representation")
-  end
-end
+-- luaL_checkstring's conversions and messages: norns_stubs.lua's own checks
+-- (it requires this file only inside its install, so it is loaded by then)
+local stubs = require("norns_stubs")
+local CHECKS = { n = stubs.check_number, i = stubs.check_integer, s = stubs.check_string }
 
 -- raise as matron does when it would refuse what softcut.<name>(...) hands
 -- it; every function MATRON leaves out is a cut_param one in softcut.lua
