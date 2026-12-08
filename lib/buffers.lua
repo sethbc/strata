@@ -1982,7 +1982,14 @@ return function(S)
     for slot = 1, NUM_BUFFERS do
       local buffer = S.buffers[slot]
       local own_path
-      paths[slot], starts[slot], own_path = saved_of(buffer.kept_state or buffer)
+      -- (#2101) a take no report shows reached the engine, stopped
+      -- (finishing) or settled from a length, saves what it would leave if
+      -- it never did: what it replaced, a load still in flight weighed
+      -- against the file before it (one still recording saves as before)
+      local unshown = S.lib.record.unshown_take(slot)
+      if unshown and unshown == S.lib.record.state(slot) and not buffer.finishing then unshown = nil end
+      local stands_for = buffer.kept_state or (unshown and unshown.previous and M.weigh_load_in_flight(slot, unshown.previous)) or buffer
+      paths[slot], starts[slot], own_path = saved_of(stands_for)
       settings[slot] = S.lib.samples.stored_own(slot, own_path or false)
     end
     return {version = BUFFER_DATA_VERSION, paths = paths, starts = starts, settings = settings}

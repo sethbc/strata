@@ -1548,6 +1548,79 @@ for _, heard_by in ipairs({"recordState", "length"}) do
   end)
 end
 
+-- #2101 (round 2): a take lost on its own, in the engine's real order and
+-- cadence. good.wav's 4 s keeps coming in the engine's periodic report
+-- (every 2.25 s: matron's 0.25 s poll cycles through the eight slots and
+-- the slots' length), before and after K3, so it arrives
+-- before the 5 s fallback; the gate's checks go unanswered past it. No
+-- length report shows a take arrived: the fallback settles nothing while
+-- the check may still say it was lost, buffers.data keeps good.wav, and the
+-- late verdict leaves the file the engine plays. For every kind: a plain,
+-- a synced and a threshold replace take, an overdub and a loop recording
+local LONE_TAKE_KINDS = {
+  plain = {}, synced = {record_sync = 3}, threshold = {record_threshold = 2},
+  dub = {record_feedback = 50}, loop = {record_loop = 2},
+}
+local PERIODIC_SECONDS = 2.25
+local function lone_lost_take(kind, verdict)
+  local context = load_strata({ data_subdir = "lone-" .. kind .. "-" .. math.random(1, 1e9), paced_engine = true })
+  finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  for id, value in pairs(LONE_TAKE_KINDS[kind]) do params:set(id, value) end
+  local period = PERIODIC_SECONDS
+  context.engine_answers_checks = false
+  if verdict == "lost" then context.lose_engine_call("recordBufferRequest") end
+  record_buffer(2); context.clock.run_for(0.2)
+  context.clock.run_for(1); state_report(context, 2, buffer.loads_sent, 4)   -- periodic
+  record_buffer(2)   -- K3
+  for _ = 1, 2 do context.clock.run_for(period); state_report(context, 2, buffer.loads_sent, 4) end
+  context.clock.run_for(2)   -- past the fallback, no check answered
+  return context, S, buffer, period
+end
+for _, kind in ipairs({"plain", "synced", "threshold", "dub", "loop"}) do
+  test("a " .. kind .. " take lost on its own, the check held past the fallback, periodic 4 s: good.wav (#2101)", function()
+    local context, S, buffer, period = lone_lost_take(kind, "lost")
+    -- (a periodic length may settle it provisionally, #1694; never saved)
+    save_buffers_to_disk()
+    assert_equal(saved_path(context, 2), "/tmp/good.wav", "buffers.data keeps the last settled file")
+    context.engine_answers_checks = true
+    clear_buffer(5)   -- a counted command: the next check
+    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+    for _ = 1, 3 do context.clock.run_for(period); state_report(context, 2, buffer.loads_sent, 4) end
+    assert_equal(S.lib.record.state(2), nil, "no take left")
+    assert_equal(buffer.name, "good.wav", "the file the engine plays")
+    assert_true(buffer.loaded, "loaded")
+    assert_equal(S.lib.buffers.status(2), "loaded")
+    context.clock.run_for(0.5)
+    assert_equal(saved_path(context, 2), "/tmp/good.wav", "buffers.data keeps it, never the scratch file")
+  end)
+end
+
+-- #2101 (round 2): the same take arrived, its polls lost, the check held
+-- past the fallback, then answered clean: the take ends as on the base
+-- (take 2 from the last known length, the periodic 4 s), and buffers.data
+-- names its scratch file once the check has said it arrived, good.wav
+-- until then
+for _, kind in ipairs({"plain", "dub"}) do
+  test("a " .. kind .. " take that arrived, its reports lost, the check held then clean: settled as before (#2101)", function()
+    local context, S, buffer = lone_lost_take(kind, "arrived")
+    save_buffers_to_disk()
+    assert_equal(saved_path(context, 2), "/tmp/good.wav", "no report confirmed the take yet")
+    context.engine_answers_checks = true
+    clear_buffer(5)   -- a counted command: the next check
+    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds * 3 + 1)
+    assert_equal(S.lib.record.state(2), nil, "ended")
+    assert_true(not buffer.finishing, "settled")
+    assert_equal(buffer.name, "take 2", "as on the base: a take that ran, from the last known length")
+    save_buffers_to_disk()
+    assert_equal(saved_path(context, 2), scratch_take_path(2), "the check confirmed it")
+  end)
+end
+
 -- #2098: a clear sent while a load still reads, then a refused load: the
 -- slot is undecided (#2096) between good.wav, the loading x.wav and the
 -- cleared slot. x.wav never settled, so buffers.data keeps good.wav, the
