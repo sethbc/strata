@@ -20,13 +20,16 @@
 -- pass. Every way through the globals' table is an error too (#2037): _G
 -- or _ENV but as a field other than engine (_G.print passes; _G.engine,
 -- _G["engine"], rawget(_G, "engine"), local G = _G and a parameter named
--- _ENV fail), and a string literal whose whole text is "_G", "_ENV" or
--- norns' engine module "core/engine" (package.loaded["_G"],
--- require("core/engine")). A text scan
--- cannot see a route built at run time: a name joined or escaped in a string
--- ("core/" .. "engine", "\95G"), code loaded from a string (load) or the
--- debug library (debug.getupvalue, debug.getregistry); no script file uses
--- load or any debug function but debug.traceback.
+-- _ENV fail), package.loaded._G, any use of getfenv or setfenv, and a
+-- string literal whose whole text is "_G", "_ENV" or norns' engine module
+-- "core/engine" (package.loaded["_G"], require("core/engine")); a field or
+-- key named _G (x._G, { _G = 1 }) is not the globals' table and passes.
+-- Each refusal says what it found, why, and what to write instead, and
+-- names the notes. A text scan cannot see a route built at run time: a
+-- name joined or escaped in a string ("core/" .. "engine", "\95G"), code
+-- loaded from a string (load) or the debug library (debug.getupvalue,
+-- debug.getregistry); no script file uses load or any debug function but
+-- debug.traceback.
 --
 -- Standalone:  lua test/sync_check.lua   (exit status 1 on mismatch)
 -- As a module: require("sync_check").run(repo_root) -> ok, problems, summary
@@ -187,36 +190,75 @@ end
 -- stays as it is and is checked as one)
 sync_check.COMMANDS_READER = "lib/engine_gate.lua"
 
--- #2037: the names of the globals' table, and the strings that reach it
--- or norns' engine module (package.loaded["_G"], require("core/engine")):
--- each reaches the engine past a check that reads the global by its name
+-- #2037: the names of the globals' table, the functions that return or
+-- replace it, and the strings that reach it or norns' engine module
+-- (package.loaded["_G"], require("core/engine")): each reaches the engine
+-- past a check that reads the global by its name
 sync_check.GLOBAL_TABLES = { "_G", "_ENV" }
-sync_check.ENGINE_ROUTE_STRINGS = { ["_G"] = true, ["_ENV"] = true, ["core/engine"] = true }
+sync_check.ENVIRONMENT_FUNCTIONS = { "getfenv", "setfenv" }
+sync_check.ENGINE_ROUTE_STRINGS = {
+  ["_G"] = "names the globals' table (package.loaded[\"_G\"], require(\"_G\")): name a global directly",
+  ["_ENV"] = "names the globals' table: name a global directly",
+  ["core/engine"] = "names norns' engine module (require(\"core/engine\")): call engine.<name>(...)",
+}
+-- where every refusal of this rule points (a pointer in a message: the
+-- check reads no doc, as a docs test holds)
+sync_check.ROUTE_NOTES = "docs/notes/test-harness/engine-stub-and-sync.md, Must not break"
 
--- Every use of _G or _ENV but a field other than engine (_G.print), and
--- every string literal whose text is one of ENGINE_ROUTE_STRINGS, through
--- problem(offset, text). sanitize_lua keeps every offset, so a string's
--- text is read from the source
+-- Whether the name from start to finish is a field (x._G, x:_G) or a table
+-- constructor's key ({ _G = 1 }), not the global; package.loaded._G is the
+-- globals' table itself, so it is not
+local function field_or_key(sanitized, start, finish)
+  local before = sanitized:sub(math.max(1, start - 300), start - 1)
+  if before:match("[%.:]%s*$") and not before:match("%.%.%s*$") then
+    return not before:match("%f[%w_]package%s*%.%s*loaded%s*%.%s*$")
+  end
+  local after = sanitized:sub(finish + 1, finish + 40)
+  return before:match("[{,;]%s*$") ~= nil and after:match("^%s*=") ~= nil and not after:match("^%s*==")
+    and innermost_open_bracket(sanitized, start) == "{"
+end
+
+-- Every use of _G or _ENV but a field other than engine (_G.print), every
+-- use of getfenv or setfenv, and every string literal whose text is one of
+-- ENGINE_ROUTE_STRINGS, through problem(offset, text); a field or key of
+-- that name passes. Each text says what was found, why it is refused and
+-- what to write instead, with the notes. sanitize_lua keeps every offset,
+-- so a string's text is read from the source
 local function global_table_problems(sanitized, lua_source, problem)
-  for _, table_name in ipairs(sync_check.GLOBAL_TABLES) do
+  local notes = " (" .. sync_check.ROUTE_NOTES .. ")"
+  local function each_name(name, report)
     local search_from = 1
     while true do
-      local start, finish = sanitized:find("%f[%w_]" .. table_name .. "%f[^%w_]", search_from)
+      local start, finish = sanitized:find("%f[%w_]" .. name .. "%f[^%w_]", search_from)
       if not start then break end
       search_from = finish + 1
+      if not field_or_key(sanitized, start, finish) then report(start, finish) end
+    end
+  end
+  for _, table_name in ipairs(sync_check.GLOBAL_TABLES) do
+    each_name(table_name, function(start, finish)
       local field = sanitized:match("^%s*%.%s*([%a_][%w_]*)", finish + 1)
       if field == "engine" then
-        problem(start, table_name .. ".engine reaches the engine past the check")
+        problem(start, table_name .. ".engine reaches the engine past the check, which reads engine by its name: "
+          .. "call engine.<name>(...)" .. notes)
       elseif not field then
-        problem(start, table_name .. " is used other than as a field, so the check cannot see whether it reaches the engine")
+        problem(start, table_name .. " used other than as a field (an alias, an argument, an index, a parameter) hands "
+          .. "on the globals' table past the check: name a global directly, and call engine.<name>(...)" .. notes)
       end
-    end
+    end)
+  end
+  for _, function_name in ipairs(sync_check.ENVIRONMENT_FUNCTIONS) do
+    each_name(function_name, function(start)
+      problem(start, function_name .. " returns or replaces the globals' table past the check: name a global "
+        .. "directly" .. notes)
+    end)
   end
   for first, last in sanitized:gmatch("()[\"']_*[\"']()") do
     local raw = lua_source:sub(first, last - 1)
     local text = raw:match('^"(.*)"$') or raw:match("^'(.*)'$") or raw:match("^%[=*%[(.-)%]=*%]$")
     if text and sync_check.ENGINE_ROUTE_STRINGS[text] then
-      problem(first, 'the string "' .. text .. '" reaches the engine past the check')
+      problem(first, 'the string "' .. text .. '" reaches the engine past the check: it '
+        .. sync_check.ENGINE_ROUTE_STRINGS[text] .. notes)
     end
   end
 end
