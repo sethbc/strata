@@ -1126,8 +1126,7 @@ end
 
 -- A fragment is one file named for its package's branch, `<branch>.md`
 -- (changes/README.md, #2003). A tree cannot show which branch added it, so
--- the check holds what it can: an entry of `ls -1Ap` (a folder ends in /)
--- is a .md file whose name a branch could have, in the repo's branch
+-- the check holds what it can: an entry (a folder ends in /) is a .md file whose name a branch could have, in the repo's branch
 -- characters (letters, digits, ., _ and -, from a letter or digit) and by
 -- git's rules (no "..", no end in "." or ".lock"). A landing branch's name
 -- has a slash and so no fragment. Returns the problem, or nil
@@ -1143,9 +1142,25 @@ local function fragment_name_problem(entry)
   end
 end
 
+-- The entries of changes/ in `git ls-files changes/` output: each file, and
+-- each folder once as "<name>/". Tracked files only, as the other docs
+-- checks read them (a new fragment is `git add`ed before a suite), so an
+-- editor's swap file or another stray untracked file is none
+local function fragment_entries(listing)
+  local entries, seen = {}, {}
+  for path in listing:gmatch("[^\n]+") do
+    local rest = path:gsub("^changes/", "")
+    local entry = rest:match("^([^/]*/)") or rest
+    if not seen[entry] then seen[entry] = true; table.insert(entries, entry) end
+  end
+  return entries
+end
+
 test("every changelog fragment is one file named as a branch, with a heading and a bullet under it (#2003)", function()
-  local listing = io.popen('ls -1Ap "' .. repo_root .. '/changes" 2>/dev/null')
-  for name in listing:read("*a"):gmatch("[^\n]+") do
+  local listing = assert(io.popen("cd '" .. repo_root .. "' && git ls-files changes/"))
+  local tracked = listing:read("*a")
+  listing:close()
+  for _, name in ipairs(fragment_entries(tracked)) do
     if name ~= "README.md" then
       local problem = fragment_name_problem(name)
       if not problem then
@@ -1155,7 +1170,6 @@ test("every changelog fragment is one file named as a branch, with a heading and
       if problem then fail("changes/" .. name .. ": " .. problem) end
     end
   end
-  listing:close()
   for _, name in ipairs({ "fix8-harness-stubs.md", "3.1-2a-main.md", "fix-review-engine_files.md" }) do
     assert_true(fragment_name_problem(name) == nil, name .. " is a branch's fragment")
   end
@@ -1163,6 +1177,10 @@ test("every changelog fragment is one file named as a branch, with a heading and
     "x.lock.md", "x..md", "Fix~1.md", ".md" }) do
     assert_true(fragment_name_problem(name) ~= nil, name .. " is refused")
   end
+  -- the entries come from the tracked files, so an untracked editor swap
+  -- file is not one, and a tracked file in a folder names the folder
+  local entries = fragment_entries("changes/README.md\nchanges/a.md\nchanges/land/batch-45.md\nchanges/land/x.md\n")
+  assert_equal(table.concat(entries, " "), "README.md a.md land/", "the files and each folder once")
   assert_true(fragment_problem("### Added\n- one\n") == nil, "a valid fragment passes")
   assert_true(fragment_problem("Added some things\n- one\n") ~= nil, "no heading fails")
   assert_true(fragment_problem("### Added\nno bullet\n") ~= nil, "no bullet fails")
