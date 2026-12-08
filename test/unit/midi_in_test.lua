@@ -1227,6 +1227,76 @@ test("#1932: a reversal carries the rate on from where it is toward the other en
   for step = 79, 60, -1 do carried_move(context, step / 100, "small move back " .. step) end
 end)
 
+-- #1932 (#2137): the carry on both axes. A four-scene pad: scenes 1 to 4
+-- (the morph's A and B at y = 0, C and D at y = 1) at rates 0.5, 2, 1 and
+-- 3, so the blend at (x, y) is 0.5 (1 - x)(1 - y) + 2 x(1 - y) + 1 (1 - x)y
+-- + 3 xy. A3 is held under latch, the morph moved to x 0.4 (y 0), the key
+-- let go. Each move then takes the rate toward the blend where the move's
+-- direction from the last position meets the square's edge, by the move's
+-- share of the way there (the edge's blend and the share are given, worked
+-- by hand)
+local PAD = {rates = {0.5, 2, 1, 3}, release_x = 0.4}
+local function pad_latch()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  held_setup(context, S)
+  held_from(S, 3)
+  if not S.voices[1].active then toggle_voice(1) end
+  for scene, rate in ipairs(PAD.rates) do
+    params:set("v1_buf_rate", rate)
+    capture_scene(scene)
+  end
+  params:set("v1_buf_rate", PAD.rates[1])
+  params:set("midi_note_off", 1)
+  midi_event({144, HELD.chord[1], 90})
+  context.clock.run_for(0.2)
+  params:set("morph", PAD.release_x)
+  context.clock.run_for(0.5)
+  assert_near(params:get("v1_buf_rate"), LATCHED.key, 1e-9, "the key held: its rate")
+  midi_event({128, HELD.chord[1], 0})
+  context.clock.run_for(0.3)
+  assert_near(params:get("v1_buf_rate"), LATCHED.key, 1e-9, "let go: the key's rate stays")
+  return context, S
+end
+-- One move to (x, y), both set before the morph's next apply: the rate goes
+-- from where it is toward the edge's blend by the share; returns the rate
+local function pad_move(context, x, y, edge, share, label)
+  local before = params:get("v1_buf_rate")
+  params:set("morph", x)
+  params:set("morph_y", y)
+  context.clock.run_for(0.3)
+  local after = params:get("v1_buf_rate")
+  assert_near(after, before + (edge - before) * share, 1e-9,
+    label .. ": on the line toward the edge's blend " .. edge .. " (" .. before .. " to " .. after .. ")")
+  return after
+end
+
+test("#1932: on a four-scene pad, a morph y move carries the rate toward the y edge's blend (#2137)", function()
+  local context = pad_latch()
+  -- up from y 0: the edge point is (0.4, 1), C 0.6 and D 0.4: 1.8
+  pad_move(context, 0.4, 0.5, 1.8, 0.5, "y 0.5, half way to the edge")
+  pad_move(context, 0.4, 0.75, 1.8, 0.5, "on to y 0.75, half the rest")
+  -- down: the edge point is (0.4, 0), A 0.6 and B 0.4: 1.1
+  pad_move(context, 0.4, 0.5, 1.1, 1 / 3, "the reversal to y 0.5, a third of the way down")
+  pad_move(context, 0.4, 1, 1.8, 1, "up to y 1, the edge")
+  assert_near(params:get("v1_buf_rate"), 1.8, 1e-12, "arrived at the y edge: its blend")
+  -- arrived, the carry is over: (0.4, 0.5) weighs A 0.3, B 0.2, C 0.3, D 0.2
+  pad_move(context, 0.4, 0.5, 1.45, 1, "after the arrival, the blend again")
+end)
+
+test("#1932: on a four-scene pad, a diagonal morph move carries the rate toward the edge it meets first (#2137)", function()
+  local context = pad_latch()
+  -- (0.4, 0) to (0.5, 0.5): the y edge comes first, at (0.6, 1): C 0.4 and
+  -- D 0.6: 2.2
+  pad_move(context, 0.5, 0.5, 2.2, 0.5, "the first diagonal, half way to the y edge")
+  -- (0.5, 0.5) to (0.7, 0.6): the x edge comes first, at (1, 0.75): B 0.25
+  -- and D 0.75: 2.75, a share of 0.2 of 0.5
+  pad_move(context, 0.7, 0.6, 2.75, 0.4, "the second diagonal, toward the x edge")
+  -- (0.7, 0.6) to (1, 1): both edges at once, at D: 3
+  pad_move(context, 1, 1, 3, 1, "on to the corner D")
+  assert_near(params:get("v1_buf_rate"), 3, 1e-12, "arrived at D: scene 4's rate")
+end)
+
 test("#1932: the next key takes the rate and ends the carry; its own release starts a new one", function()
   local context = morph_latch(0.4)
   carried_move(context, 0.5, "carried")
