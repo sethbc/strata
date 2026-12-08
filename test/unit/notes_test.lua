@@ -953,6 +953,36 @@ test("a repair of a running frozen synth voice keeps its freeze reference and th
   assert_near(notes.freeze_reference(1), 57, 1e-9, "a start: the freq now")
 end)
 
+-- #1929, #2060: a repair that resent the own region (the gate could not
+-- confirm the own scan) restarted the engine's own scan there, so the
+-- grain-restart hook's repair branch restarts the own note's pass: a held
+-- one-shot own slice half through its pass plays a whole pass from the
+-- repair; a repair that resent nothing leaves the pass going
+for _, case in ipairs({ { name = "resent", resent = true }, { name = "confirmed", resent = false } }) do
+  test("a repair whose own region was " .. case.name .. " " .. (case.resent and "restarts" or "keeps")
+    .. " the own note's pass (#1929, #2060)", function()
+    local context = load_strata()
+    local S = started(context)
+    load_buffer(1, "/tmp/keyed.wav"); context.polls.fire("bufferState", context.polls.buffer_state_value(1, 1, 2))
+    params:set("v1_source", 2)
+    params:set("v1_scan_mode", S.lib.scan.MODE.one_shot)
+    params:set("v1_buf_scan", 1)
+    assert_equal(play(context, 1, 1, 60, { own_only = true, region = { 0, 0.25 }, hold_to_end = true }), 1)
+    assert_true(S.lib.notes.plays_to_end(1), "a pass to its end")
+    local pass = S.lib.scan.pass_seconds(1, 0.25)
+    assert_true(pass > 0.2 and pass < 5, "a pass of " .. tostring(pass) .. " s")
+    context.clock.run_for(pass / 2)
+    S.lib.engine_gate.own_scan_confirmed = function() return not case.resent end
+    S.lib.engine_sync.resend_voice(1)
+    assert_equal(S.lib.notes.repair_resent_region(1), case.resent, "the repair's own region")
+    context.clock.run_for(pass / 2 + 0.1)
+    assert_equal(S.lib.notes.held(1), case.resent and 1 or 0,
+      case.resent and "a pass from the repair: still playing" or "the first pass ended at its time")
+    context.clock.run_for(pass / 2)
+    assert_equal(S.lib.notes.held(1), 0, "ended within a pass of the repair")
+  end)
+end
+
 test("a running voice's source switch sends no slot-0 noteOn, a recall's neither", function()
   local context = load_strata()
   local S = started(context)
