@@ -495,12 +495,13 @@ end)
 -- #2013: a recording sent after a load empties the slot's pending loads
 -- (lib/record.lua's record_buffer: a failure of an earlier load changes
 -- nothing now), so the gate's resend of a lost load a recording followed
--- names no entry and is a plain load: it starts its own rollback, rooted in
--- the slot as the recording left it (whatever that is: what a lost take's
--- cancel leaves is #2041's, not this rule's), never the lost load's. Here
--- both the load and the take bound to it were lost: the take settles as
--- lost first (a canceled one), then the gate sends the load again
-test("the gate's resend of a lost load a recording followed is a plain load (#2013)", function()
+-- names no entry of its own. Here both the load and the take bound to it
+-- were lost: the take settles as lost first (a canceled one), then the
+-- gate sends the load again. The slot as the lost take's cancel left it
+-- (empty) is not what the engine holds (#2041): the resend takes over the
+-- lost load's entry state and rollback, which the take kept, as a resend
+-- of a lost load with its entry does (#1875), never the slot at the resend
+test("the gate's resend of a lost load a lost take followed takes over the load's rollback (#2013, #2041)", function()
   local subdir = "lost-then-recorded-" .. math.random(1, 1e9)
   local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
   context.clock.run_for(1)
@@ -512,12 +513,13 @@ test("the gate's resend of a lost load a recording followed is a plain load (#20
   context.clear_engine_calls()
   context.lose_engine_call("loadBuffer")
   load_buffer(2, "/tmp/corrupt.wav")
+  local lost_number = buffer.loads_sent
   context.lose_engine_call("recordBufferAfterLoad")
   record_buffer(2)
   local lost = context.lost_engine_calls
   assert_equal(lost[#lost].name, "recordBufferAfterLoad", "the take went bound to the lost load, and was lost")
   assert_equal(#buffer.pending_loads, 0, "the recording leaves no pending load")
-  -- the slot as the recording left it, at the moment of the resend
+  -- the slot as the lost take's cancel left it, at the moment of the resend
   local at_resend
   local reload_lost = S.lib.buffers.reload_lost
   S.lib.buffers.reload_lost = function(...)
@@ -529,18 +531,57 @@ test("the gate's resend of a lost load a recording followed is a plain load (#20
   assert_equal(#loads, 1, "the gate sent the lost load again")
   assert_equal(loads[1].args[2], "/tmp/corrupt.wav")
   assert_true(at_resend ~= nil, "through reload_lost")
-  local function as_at_resend(state, what)
-    assert_equal(state.name, at_resend.name, what .. ": the name")
-    assert_equal(state.path, at_resend.path, what .. ": the path")
-    assert_equal(state.loaded, at_resend.loaded, what .. ": loaded")
+  assert_equal(at_resend.name, "empty", "the lost take's cancel had left the slot empty")
+  local function as_before_load(state, what)
+    assert_equal(state.name, "good.wav", what .. ": the name")
+    assert_equal(state.path, "/tmp/good.wav", what .. ": the path")
+    assert_true(state.loaded, what .. ": loaded")
   end
   local rollback = buffer.load_rollback
-  assert_true(rollback ~= nil and rollback.first == buffer.loads_sent, "the resend starts its own rollback")
-  as_at_resend(rollback.previous, "its rollback is rooted in the slot as the recording left it")
+  assert_true(rollback ~= nil and rollback.first == lost_number, "the resend keeps the lost load's rollback")
+  as_before_load(rollback.previous, "rooted in what the lost load replaced")
   local entry = buffer.pending_loads[#buffer.pending_loads]
   assert_equal(entry.number, buffer.loads_sent, "the newest entry is the resend's own")
-  as_at_resend(entry.previous, "its entry gives back the slot as the recording left it, not the lost load's")
+  as_before_load(entry.previous, "its entry gives back what the lost load replaced, not the slot at the resend")
   cleanup()
+end)
+
+-- #2041: the same two lost commands, and the engine refuses the resend.
+-- The take was bound to the lost load, and the gate resends a load only
+-- while the slot's count differs, which a bound take that arrived would
+-- have settled: neither reached the engine, which still plays the file the
+-- slot held before both. The slot shows it again, and buffers.data keeps it
+test("a lost load, a lost take bound to it and a refused resend give the earlier file back (#2041)", function()
+  local subdir = "lost-load-and-take-" .. math.random(1, 1e9)
+  local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  context.clear_engine_calls()
+  context.lose_engine_call("loadBuffer")
+  load_buffer(2, "/tmp/corrupt.wav")
+  context.lose_engine_call("recordBufferAfterLoad")
+  record_buffer(2)
+  assert_equal(#context.lost_engine_calls, 2, "the load and the take bound to it were lost")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+  local loads = context.calls_named("loadBuffer")
+  assert_equal(#loads, 1, "the gate sent the lost load again")
+  -- the engine keeps good.wav: its length under the reload's number, then the refusal
+  state_report(context, 2, buffer.loads_sent, 4)
+  context.polls.fire("bufferLoadFailed", load_failed_value(2, buffer.loads_sent))
+  context.clock.run_for(2)
+  state_report(context, 2, buffer.loads_sent, 4)   -- the next periodic report
+  assert_equal(buffer.name, "good.wav", "the name of the file the engine still plays")
+  assert_equal(buffer.path, "/tmp/good.wav", "and its path")
+  assert_equal(params:get("buf2_file"), "/tmp/good.wav", "and its file param")
+  assert_true(buffer.loaded, "loaded")
+  assert_equal(buffer.seconds, 4, "its length")
+  assert_equal(S.lib.buffers.status(2), "loaded")
+  cleanup()
+  local saved = context.tab.load(context.data_dir .. "strata/buffers.data")
+  assert_equal(saved.paths[2], "/tmp/good.wav", "buffers.data keeps the file that plays")
 end)
 
 -- #1875: of two loads in one check span the gate resends the newest even

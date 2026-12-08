@@ -785,11 +785,23 @@ return function(S)
     -- takes over its rollback state and its entry, its number counts in
     -- the rollback's refused span, and the rollback stays the one the lost
     -- load kept. A long file's check (checking_load) is the lost load's
-    -- too: this load starts its own. A recording since owns the slot's
-    -- rollback (recording_started) and leaves no entry (record_buffer
-    -- empties pending_loads), so over one this is a plain load (#2013)
+    -- too: this load starts its own. A recording since leaves no entry
+    -- (record_buffer empties pending_loads) and owns the slot's rollback
+    -- (recording_started); the gate resends the load only while the
+    -- slot's count differs, which a take bound to it that arrived would
+    -- have settled, so both were lost and the engine holds what the load
+    -- replaced: the take kept the load's entry state and rollback
+    -- (S.lib.record.load_before_take), which this load takes over as from
+    -- an entry (#2041)
     local resent = lost ~= nil and latest ~= nil and latest.number == lost and lost == buffer.loads_sent
       and not latest.reported
+    local bound = not resent and lost ~= nil and latest == nil and lost == buffer.loads_sent
+      and S.lib.record.load_before_take(slot, lost)
+    if bound then
+      latest, resent = {number = lost, previous = bound.previous}, true
+      rollback = bound.rollback
+      buffer.load_rollback = rollback
+    end
     -- (#1876) a restore's resend is still the restore: it counts once its
     -- audio is reported, and fails as a restore does
     local restoring = resent and buffer.restoring
