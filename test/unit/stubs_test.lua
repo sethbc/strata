@@ -2341,6 +2341,31 @@ test("the unit files' shards are a partition balanced by weight, a file with no 
   assert_equal(found, 1, "a unit file with no weight is in exactly one shard")
 end)
 
+test("the device rig's file has its weight, so its shard of two carries the smaller share of the other files (#2085)", function()
+  local names = unit_files(repo_root .. "/test/unit")
+  local rig = "device_rig_test.lua"
+  local seconds = h.UNIT_FILE_SECONDS[rig]
+  assert_true(type(seconds) == "number" and seconds > 10 * h.UNIT_FILE_DEFAULT_SECONDS,
+    "UNIT_FILE_SECONDS has " .. rig .. "'s measured seconds alone: " .. tostring(seconds))
+  local beside, other, heaviest = nil, nil, 0
+  for _, name in ipairs(names) do
+    if name ~= rig then heaviest = math.max(heaviest, h.unit_file_seconds(name)) end
+  end
+  for shard = 1, 2 do
+    local load, holds = 0, false
+    for _, name in ipairs(h.shard_files(names, shard, 2)) do
+      if name == rig then holds = true else load = load + h.unit_file_seconds(name) end
+    end
+    if holds then beside = load else other = load end
+  end
+  assert_true(beside ~= nil and other ~= nil, rig .. " is in one shard of two")
+  -- the rig's weight moves the other files off its shard: the other shard
+  -- carries more of them by the rig's weight, less the heaviest other file
+  -- at most (the deal ends with the shards' weights that close)
+  assert_true(beside < other and other - beside >= seconds - heaviest,
+    "the rig's shard carries " .. beside .. " s of the other files, the other shard " .. other .. " s")
+end)
+
 test("test/run.lua refuses a malformed --jobs, --shard or STRATA_TEST_JOBS with a usage line", function()
   local dir = RUNNER.three_files("usage")
   local cases = {

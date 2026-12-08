@@ -1836,7 +1836,9 @@ end
 -- A line is optional: a file with none runs as every file does, weighing
 -- UNIT_FILE_DEFAULT_SECONDS, and a line only improves the balance, so a
 -- heavy new file (over ten seconds alone, say) is worth one. A line naming
--- no unit file is stale, and a test in stubs_test.lua fails on it
+-- no unit file is stale, and a test in stubs_test.lua fails on it, as one
+-- does if device_rig_test.lua, the heaviest by far, loses its line (#2085:
+-- without it the shard holding the rig took half the other files too)
 local UNIT_FILE_SECONDS = {
   ["arc_core_test.lua"] = 1,
   ["arc_pages_test.lua"] = 3,
@@ -1847,6 +1849,9 @@ local UNIT_FILE_SECONDS = {
   ["conditions_test.lua"] = 1,
   ["data_files_test.lua"] = 3,  -- gs-4a: 12 MB texts (1.8 s alone at its base, 3.4 after)
   ["delay_sync_test.lua"] = 2,
+  -- #2085: the rig's whole Python suite, 269, 289 and 252 s alone (Lua 5.3,
+  -- a 32-thread machine with other workers' suites running, 2026-12-07)
+  ["device_rig_test.lua"] = 270,
   ["docs_test.lua"] = 29,
   ["engine_sync_test.lua"] = 3,
   ["envelopes_test.lua"] = 1,
