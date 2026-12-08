@@ -113,6 +113,7 @@
         state[\lfos] = Array.newClear(this.numFastLfos);
         state[\lfoLeaveSink] = Bus.control(server, 1);
         state[\lfoLevels] = Bus.control(server, this.numFastLfos);
+        state[\lfoLevels].setAll(0);
         state[\heldLfos] = Array.newClear(this.numFastLfos);
         state[\scatter] = nil;
         state[\nodeChannels] = IdentityDictionary.new;
