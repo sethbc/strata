@@ -113,15 +113,17 @@ return function(S)
   end
 
   -- Ring 1 the marker's place among the markers, ring 2 its place in the
-  -- slot, ring 3 the amount in its range, ring 4 the tempo (dark with none)
+  -- slot, ring 3 the amount in its range, ring 4 the tempo (dark with none);
+  -- rings 1, 3 and 4 show a stepped value, so their first lights LED 1
+  -- (#1952)
   local function slice_editor_redraw(arc_port)
     local rings = S.lib.ui_slice_editor.ring_fractions()
     if not rings then return end
     local level = ARC_SLICE_EDITOR.level
     arc_ring_fill_position(arc_port, 1, rings.marker, level)
     arc_ring_fill(arc_port, 2, rings.position, level)
-    arc_ring_fill(arc_port, 3, rings.amount, level)
-    if rings.tempo then arc_ring_fill(arc_port, 4, rings.tempo, level) end
+    arc_ring_fill_position(arc_port, 3, rings.amount, level)
+    if rings.tempo then arc_ring_fill_position(arc_port, 4, rings.tempo, level) end
   end
 
   local slice_editor_owner = S.lib.ui_slice_editor.owner
