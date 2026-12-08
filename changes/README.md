@@ -6,7 +6,12 @@ under `### Added`, `### Changed` and/or `### Fixed` (omit the headings it does
 not use). A package on a new branch adds it; a follow-up package on a branch
 that has already landed adds no second one, but extends that branch's
 fragment (which may already be on `main`) with its own lines. Write for a
-user of the script, one line per change.
+user of the script, one line per change. A line under `### Fixed` states
+something a player can notice, or a contributor tool's user (the factory
+tool, the device rig, the command-loss reproduction, CI's workflow); work
+that changes no behavior (a test, a note, a user page, a comment, unused
+code removed) goes under `### Changed` and its line says it changes no
+behavior, as `changes/fix7-data-files.md` does.
 
 ```
 ### Added
