@@ -131,6 +131,15 @@ DATA_WRITERS = {
     "load-steps.scd (chunk)": "window (load_steps_proof)",
     "section1388.py probe_text": "window (load_steps_proof)",
 }
+# Writers the sweep cannot see (a call of a writing Python function in another module, a write built at run time,
+# a constant imported or reached through an alias or a class attribute), listed by hand with what keeps the player's
+# data; the sweep's test never compares them, a test holds each to a real top-level function the sweep does not
+# find, and each guard has its own stand-in test (#2046)
+HAND_WRITERS = {
+    "link_clock.py marker_takes": "an empty slot 8 only, refused before anything is kept or recorded; its files kept "
+                                  "(link_clock record: section8_timing.sync_capture's take into slot 8)",
+    "link_clock.py run_clock": "record mode: an empty slot 8 only, refused before the clock is read (link_clock record)",
+}
 WRITES = ("factory.load(", "f.load(", "load_buffer(", "clear_buffer(", "record_buffer(", "save_buffer(", "press(3")
 # the engine commands an sclang script sends for the same writes
 SC_WRITES = ("\\loadBuffer", "\\clearBuffer", "\\recordBuffer", "\\saveBuffer", "/command/loadBuffer",
@@ -462,6 +471,47 @@ class DataWriters(unittest.TestCase):
             self.assertIn(constant, found)  # module-level texts and what sends them (#1792 round 2)
         self.assertEqual(sorted(found - set(DATA_WRITERS)), [], "classify each new writer in DATA_WRITERS")
         self.assertEqual(sorted(set(DATA_WRITERS) - found), [], "a writer listed that no longer writes")
+
+    def test_each_hand_listed_writer_is_a_real_function_the_sweep_cannot_see(self):
+        found = sweep_sources(*rig_sources())
+        self.assertTrue(HAND_WRITERS)
+        for entry in sorted(HAND_WRITERS):
+            with self.subTest(writer=entry):
+                file, name = entry.split(" ")
+                with open(os.path.join(HERE, file), encoding="utf-8") as handle:
+                    tree = ast.parse(handle.read())
+                self.assertIn(name, [node.name for node in tree.body if isinstance(node, ast.FunctionDef)])
+                self.assertNotIn(entry, found, "the sweep finds it: list it in DATA_WRITERS")
+                self.assertNotIn(entry, DATA_WRITERS)
+
+    def test_link_clock_s_takes_refuse_a_slot_8_that_is_not_empty(self):
+        # #2046: the guard that keeps `link_clock record` off a slot 8 holding the player's audio
+        import link_clock
+        for state in ("false loaded 16.0", "true empty 0", "false empty 4.5", "unread"):
+            with self.subTest(state=state):
+                rig = Mock()
+                rig.device.lua_value.side_effect = lambda expression: "true" if "play_state" in expression else state
+                with patch.object(norns, "keep_files", side_effect=Sent("keep_files")) as keep, \
+                        patch.object(link_clock.timing, "sync_capture", side_effect=Sent("take")) as take:
+                    with self.assertRaises(norns.RigError) as caught:
+                        link_clock.marker_takes(rig, {}, "12/link")
+                    self.assertIn("slot 8 must be empty", str(caught.exception))
+                    keep.assert_not_called()
+                    take.assert_not_called()
+                with patch.object(link_clock, "link_binary", return_value="linkhut"), \
+                        patch.object(link_clock, "read", side_effect=Sent("read")) as read:
+                    with self.assertRaises(norns.RigError) as caught:
+                        link_clock.run_clock(rig, "record")
+                    self.assertIn("slot 8 must be empty", str(caught.exception))
+                    read.assert_not_called()
+        # an empty slot goes on past each guard: to the backup, and to the clock's first read
+        rig = Mock()
+        rig.device.lua_value.side_effect = lambda expression: "true" if "play_state" in expression else "false empty 0"
+        with patch.object(norns, "keep_files", side_effect=Sent("keep_files")), self.assertRaises(Sent):
+            link_clock.marker_takes(rig, {}, "12/link")
+        with patch.object(link_clock, "link_binary", return_value="linkhut"), \
+                patch.object(link_clock, "read", side_effect=Sent("read")), self.assertRaises(Sent):
+            link_clock.run_clock(rig, "record")
 
     def test_a_planted_writer_in_a_module_constant_or_an_sclang_string_is_found(self):
         """The next writer cannot slip past in Python: a module-level Lua

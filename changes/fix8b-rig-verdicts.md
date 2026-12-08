@@ -9,3 +9,4 @@
 - Device rig: `step tier` and `step proof6` force the tier only inside the set-aside window, in its first-run folder, and put the setting back only in the window it was kept in, never into the player's performance.data (#2049).
 - Device rig: a sliced Link fixture killed before it saved its file backup's record no longer leaves its owner file stuck: its receipt records the window first (#2045).
 - Device rig: with another set-aside window open, the file backup recovery's two log lines call the live folder that window's first-run folder, never the player's (#2044).
+- Device rig: writers the safety sweep cannot see are listed by hand in their own table, and `link_clock`'s two empty-slot refusals are pinned by a test (#2046).
