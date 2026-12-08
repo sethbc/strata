@@ -862,6 +862,8 @@ return function(S)
   -- is raised again
   local function start_clock()
     if S.morph_clock then return end
+    -- #2070: sliced Stretch's standing look, before the morph runs
+    S.lib.slices.look_before_move()
     local started = S.lib.clocks.run(function(handle)
       if not handle.sleep(0) then return end
       -- (a second line of defense: a stopped clock's wait already returns

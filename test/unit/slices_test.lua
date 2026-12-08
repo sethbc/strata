@@ -794,6 +794,80 @@ test("a Stretch input set while the voice's prepare stopped early and left stand
   assert_equal(state .. " " .. tostring(cause), "prepared nil", "prepared during the fade, never mod")
 end)
 
+-- #2070: the standing values are looked at as a fade or the morph begins,
+-- before its first write, so a hand set less than one LFO step before it
+-- stands: a fade (or a morph between two scenes) that holds the value
+-- there keeps the voice prepared on every step, never `mod`: no clear, one
+-- preparation at the value set. Each case sets the value by hand (a
+-- macro's apply run at once, as its clock would before the LFO's), then,
+-- with no clock between, starts the fade or the morph's move. (A macro
+-- whose apply has not run when a fade begins never reaches its targets:
+-- the fade moves them from where they stand, which is #1935's modulation)
+local function never_mod_while(context, S, moving, what, step)
+  local steps, mods = 0, 0
+  while moving() and steps < 200 do
+    if step then step(steps) end
+    context.clock.advance_until(S.lfo_clock)
+    steps = steps + 1
+    if select(2, S.lib.slices.stretch_state(1)) == "mod" then mods = mods + 1 end
+  end
+  assert_true(steps > 2, what .. ": it ran")
+  assert_equal(mods, 0, what .. ": steps reading mod")
+  local clears, prepares = stretch_counts(context)
+  assert_equal(clears .. " " .. prepares, "0 1", what .. ": no clear, one preparation")
+  local calls = context.calls_named("prepareStretch")
+  assert_near(calls[1].args[5], params:get("v1_grain_size"), 1e-6, what .. ": at the size set")
+  assert_equal(S.lib.slices.stretch_state(1), "prepared", what .. ": prepared")
+end
+
+local function set_by_hand(S, id, value)
+  params:set(id, value)
+  if id == "macro_1" then S.lib.macros.apply(1) end
+end
+
+test("a macro or a Stretch input set by hand just before a fade or the morph that holds it there keeps the voice prepared (#2070)", function()
+  for _, case in ipairs({{"macro_1", 0.5, 0}, {"v1_grain_size", 0.05, nil}}) do
+    local id, value, before = case[1], case[2], case[3]
+    -- a fade that holds the value (scene 3 at it, its pan apart)
+    local context, S = macro_scenes()
+    before = before or params:get(id)
+    params:set(id, value)
+    context.clock.run_for(0.5)
+    local pan = params:get("v1_pan")
+    params:set("v1_pan", pan > 0 and -0.5 or 0.5)
+    capture_scene(3)
+    params:set("v1_pan", pan)
+    params:set(id, before)
+    context.clock.run_for(0.5)
+    lfo_step(context, 2)
+    assert_equal(S.lib.slices.stretch_state(1), "prepared", id .. ": prepared before")
+    context.clear_engine_calls()
+    set_by_hand(S, id, value)
+    recall_scene(3, 1)
+    never_mod_while(context, S, function() return S.scene_transition_active end, id .. ", the fade")
+    -- the morph between scenes 3 and 4, both holding the value
+    params:set("v1_pan", 0)
+    capture_scene(4)
+    params:set("morph_a", 3)
+    params:set("morph_b", 4)
+    params:set("morph", 0)
+    context.clock.run_for(0.5)
+    params:set(id, before)
+    context.clock.run_for(0.5)
+    lfo_step(context, 2)
+    assert_equal(S.lib.slices.stretch_state(1), "prepared", id .. ": prepared before the morph")
+    context.clear_engine_calls()
+    set_by_hand(S, id, value)
+    local moves = 24
+    params:set("morph", 1 / 24)
+    moves = moves - 1
+    never_mod_while(context, S, function() return S.morph_clock ~= nil or moves > 0 end, id .. ", the morph",
+      function()
+        if moves > 0 then params:set("morph", (25 - moves) / 24); moves = moves - 1 end
+      end)
+  end
+end)
+
 -- Lua is stricter than the engine here, and on purpose: a playing
 -- modulation of the scan, the window or the density withholds sliced
 -- Stretch at any depth, though the engine binds at any bufScan above 0 and

@@ -819,6 +819,8 @@ return function(S)
       -- reads the due time whenever the flag is set. The target is current
       -- from the first step (the grids light it at once); previous is the
       -- scene the transition's end puts back
+      -- #2070: sliced Stretch's standing look, before the fade runs
+      S.lib.slices.look_before_move()
       S.scene_transition_active = true
       S.SCENE_TRANSITION.next_step_due = util.time()  -- the first step runs at once
       S.SCENE_TRANSITION.target = scene_num
