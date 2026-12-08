@@ -647,6 +647,107 @@ test("a macro set while no voice looked and left standing through a fade does no
   assert_equal(state .. " " .. tostring(cause), "prepared nil", "prepared during the fade, never mod")
 end)
 
+-- #1935: a scene fade or the morph moving a Stretch input itself, no
+-- macro involved, is modulation while it moves, as #1895's macro is: each
+-- input a request carries (the size, the density, the master density,
+-- the scan). Scene 1 holds stretch_ready's values, scene 2 the input at
+-- value; the voice is prepared at scene 1's, the calls cleared
+local STRETCH_INPUTS = {{"v1_grain_size", 0.1}, {"v1_grain_density", 50}, {"master_density", 0.5},
+  {"v1_buf_scan", 0.5}}
+local function input_scenes(id, value)
+  local context, S = stretch_ready()
+  local before = params:get(id)
+  params:set(id, value)
+  capture_scene(2)
+  params:set(id, before)
+  capture_scene(1)
+  lfo_step(context, 2)
+  assert_equal(S.lib.slices.stretch_state(1), "prepared", id .. ": prepared at scene 1's values")
+  context.clear_engine_calls()
+  return context, S
+end
+
+test("a scene fade moving a Stretch input sends no prepareStretch while it moves, one after it ends (#1935)", function()
+  for _, input in ipairs(STRETCH_INPUTS) do
+    local context, S = input_scenes(input[1], input[2])
+    local size = input[1] == "v1_grain_size" and input[2] or params:get("v1_grain_size")
+    recall_scene(2, 1)
+    assert_withheld_while(context, S, function() return S.scene_transition_active end, size, "the fade of " .. input[1])
+    assert_near(params:get(input[1]), input[2], 1e-6, input[1] .. " landed on scene 2's")
+  end
+end)
+
+test("the morph moving a Stretch input sends no prepareStretch while it moves, one once it rests (#1935)", function()
+  for _, input in ipairs(STRETCH_INPUTS) do
+    local context, S = input_scenes(input[1], input[2])
+    local size = input[1] == "v1_grain_size" and input[2] or params:get("v1_grain_size")
+    local moves = 48
+    assert_withheld_while(context, S, function() return S.morph_clock ~= nil or moves > 0 end,
+      size, "the morph of " .. input[1], function(steps)
+        if moves > 0 then params:set("morph", (steps + 1) / 48); moves = moves - 1 end
+      end)
+  end
+end)
+
+test("a fade of a Stretch input cut short by an instant recall prepares once at the recalled values (#1935)", function()
+  local context, S = input_scenes("v1_grain_size", 0.1)
+  recall_scene(2, 1)
+  lfo_step(context, 12)
+  assert_true(S.scene_transition_active, "still fading")
+  assert_equal(select(2, S.lib.slices.stretch_state(1)), "mod", "withheld while it moves")
+  local during = #context.calls_named("prepareStretch")
+  recall_scene(1, 0)
+  assert_true(not S.scene_transition_active, "the instant recall ends the fade")
+  lfo_step(context, 2)
+  local _, prepares = stretch_counts(context, during + 1)
+  assert_equal(prepares, 1, "one preparation once the fade is cut short")
+  local calls = context.calls_named("prepareStretch")
+  assert_near(calls[#calls].args[5], 0.02, 1e-6, "at scene 1's size")
+  assert_equal(S.lib.slices.stretch_state(1), "prepared", "prepared")
+  lfo_step(context, 4)
+  assert_equal(#context.calls_named("prepareStretch"), #calls, "nothing more owed")
+end)
+
+test("a fade that leaves the Stretch inputs where they stand keeps the voice prepared (#1935)", function()
+  local context, S = input_scenes("v1_grain_size", 0.1)
+  local pan = params:get("v1_pan")
+  params:set("v1_pan", pan > 0 and -0.5 or 0.5)
+  capture_scene(3)
+  params:set("v1_pan", pan)
+  context.clear_engine_calls()
+  recall_scene(3, 1)
+  lfo_step(context, 12)
+  assert_true(S.scene_transition_active, "still fading")
+  local state, cause = S.lib.slices.stretch_state(1)
+  assert_equal(state .. " " .. tostring(cause), "prepared nil", "prepared during the fade, never mod")
+  assert_equal(#context.calls_named("prepareStretch"), 0, "nothing sent")
+end)
+
+-- The standing inputs are looked at every LFO step, whatever a voice's
+-- prepare reached: the size set by hand while voice 1 is frozen (prepare
+-- stops before the inputs), then a fade that leaves it standing, voice 1
+-- unfrozen during it: prepared, never `mod`
+test("a Stretch input set while the voice's prepare stopped early and left standing through a fade does not count (#1935)", function()
+  local context, S = input_scenes("v1_grain_size", 0.1)
+  S.lib.freeze.toggle(1)
+  lfo_step(context, 2)
+  assert_equal(select(2, S.lib.slices.stretch_state(1)), "frozen", "frozen: prepare stops before the inputs")
+  params:set("v1_grain_size", 0.05)
+  context.clock.run_for(0.5)
+  local pan = params:get("v1_pan")
+  params:set("v1_pan", pan > 0 and -0.5 or 0.5)
+  capture_scene(3)
+  params:set("v1_pan", pan)
+  recall_scene(3, 1)
+  assert_true(S.scene_transition_active, "the fade runs")
+  S.lib.freeze.toggle(1)
+  lfo_step(context, 3)
+  assert_true(S.scene_transition_active, "still fading")
+  assert_near(params:get("v1_grain_size"), 0.05, 1e-6, "the fade leaves the size standing")
+  local state, cause = S.lib.slices.stretch_state(1)
+  assert_equal(state .. " " .. tostring(cause), "prepared nil", "prepared during the fade, never mod")
+end)
+
 -- Lua is stricter than the engine here, and on purpose: a playing
 -- modulation of the scan, the window or the density withholds sliced
 -- Stretch at any depth, though the engine binds at any bufScan above 0 and
