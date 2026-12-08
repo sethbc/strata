@@ -1176,6 +1176,46 @@ test("a lost clear over a settled take, then a refused load, keeps the take's fi
   assert_equal(saved_path(context, 2), take_path, "the take's file, not \"\"")
 end)
 
+-- #2097: a recording armed after a lost clear and canceled before it
+-- changed the slot gives back the state before it, a clear not known to
+-- have arrived: the slot weighs good.wav against the cleared slot by the
+-- engine's report. A synced take leaves the engine's slot as it was
+-- (good.wav, 4 s); a threshold take empties it at once (0 s)
+for _, case in ipairs({
+  {kind = "synced", held = 4, plays = "/tmp/good.wav"},
+  {kind = "threshold", held = 0, plays = nil},
+}) do
+  test("a lost clear, then a " .. case.kind .. " take armed and canceled, shows what the engine holds (#2097)", function()
+    local subdir = "lost-clear-arm-" .. case.kind .. "-" .. math.random(1, 1e9)
+    local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    settled_slot(context, "file")
+    local function record_report(state)
+      context.polls.fire("recordState", -((buffer.records_sent * 4 + state) * 8 + 1))
+    end
+    context.lose_engine_call("clearBuffer")
+    clear_buffer(2); context.clock.run_for(0.1)
+    if case.kind == "synced" then params:set("record_sync", 3) else params:set("record_threshold", 3) end
+    record_buffer(2); record_report(0)   -- armed
+    record_buffer(2); record_report(3)   -- K3 before it starts: canceled
+    for _ = 1, 3 do context.clock.run_for(1); state_report(context, 2, buffer.loads_sent, case.held) end
+    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+    for _ = 1, 3 do context.clock.run_for(1); state_report(context, 2, buffer.loads_sent, case.held) end
+    save_buffers_to_disk()
+    if case.plays then
+      assert_equal(buffer.path, case.plays, "the file the engine plays")
+      assert_equal(S.lib.buffers.status(2), "loaded")
+      assert_equal(saved_path(context, 2), case.plays, "buffers.data names it")
+    else
+      assert_equal(buffer.path, nil)
+      assert_equal(S.lib.buffers.status(2), "empty", "the engine's slot is empty")
+      assert_equal(saved_path(context, 2), "")
+    end
+  end)
+end
+
 -- #2064: when the arrived load was refused too (under the engine's lower
 -- number, before the check), both orders leave the engine with what it
 -- held before the two loads, which the slot shows again: good.wav, or an

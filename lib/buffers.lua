@@ -412,7 +412,7 @@ return function(S)
       if not checked then return empty_buffer_state(false), last_load end
       state = resolve_previous(slot, checked.previous)
     end
-    return state, last_load
+    return M.weigh_unsure_clear(slot, state), last_load  -- #2097
   end
 
   -- Give the slot a state from buffer_state_before_load or
@@ -847,6 +847,24 @@ return function(S)
     return state
   end
 
+  -- (#2096, #2097) The state the first change after a clear not known to
+  -- have arrived replaces, as a load's entry or a take's previous keeps it:
+  -- while nothing has been sent since the clear and the slot shows its
+  -- empty slot, the engine may still hold what the clear replaced, so a
+  -- refusal of the load, or a cancel of the take before it changed the
+  -- slot, gives back a slot that weighs both by the engine's next report
+  function M.weigh_unsure_clear(slot, state)
+    local buffer = S.buffers[slot]
+    if buffer.unsure_clear and buffer.loads_sent == buffer.loads_boundary and not state.loaded
+      and state.path == nil and state.missing_path == nil and state.take_number == nil
+      and not state.after_cancel and state.undecided == nil then
+      local states = unresolved_states(buffer, buffer.loads_sent)
+      states[#states + 1] = state
+      return undecided_state(buffer, states, state)
+    end
+    return state
+  end
+
   -- A file's sample rate and length in seconds (audio.file_info), or nil, nil
   -- for a file it cannot open
   local function file_length(path)
@@ -977,19 +995,9 @@ return function(S)
       rejected_load_span(rollback, buffer.loads_sent, latest.number, false)
       latest = nil
     else
-      previous = buffer_state_before_load(slot)
-      -- (#2096) The first load after a clear not known to have arrived: the
-      -- engine may still hold what the clear replaced (the gate sends a
-      -- clear again only while it is the slot's latest change), so a
-      -- refusal, or the gate's resend refused, gives back a slot that
-      -- weighs both, as #2064's does
-      if buffer.unsure_clear and buffer.loads_sent == buffer.loads_boundary and not previous.loaded
-        and previous.path == nil and previous.missing_path == nil and previous.take_number == nil
-        and not previous.after_cancel and previous.undecided == nil then
-        local states = unresolved_states(buffer, buffer.loads_sent)
-        states[#states + 1] = previous
-        previous = undecided_state(buffer, states, previous)
-      end
+      -- (#2096: the gate sends a clear again only while it is the slot's
+      -- latest change, and a refusal, or the resend refused, gives this back)
+      previous = M.weigh_unsure_clear(slot, buffer_state_before_load(slot))
     end
     if rollback and latest and latest.number == buffer.loads_sent and latest.zero and previous.loaded
       and previous.path == latest.path and previous.confirm_since == nil and buffer.load_reported_audio then
