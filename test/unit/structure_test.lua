@@ -5227,9 +5227,41 @@ end
 -- h.stopAllVoices) on anything but the teardown barrier: Server's own sync,
 -- or h.awaitSync (#1353), which gives up without naming withheld replies
 -- (#1861: any timed wait between them, x.wait, (x).wait, wait(x) or a
--- yield, is passed over, and each spelling of either sync counts)
+-- yield, is passed over, and each spelling of either sync counts). #2094:
+-- a call of the area's own teardown helper counts as a teardown: a
+-- function kept in a variable (var name = { ... }, ~name = { ... }) whose
+-- body tears down, directly or through another such helper, with no
+-- h.teardownSync after its last teardown; called as name.(...),
+-- name.value(...) or name.value
 local function waits_after_teardown_unbarred(text)
   local code = sc_strings_blanked((text:gsub("//[^\n]*", "")))
+  local teardowns = { "h%s*%.%s*freeEngine%s*%b()%s*;()", "h%s*%.%s*stopAllVoices%s*%b()%s*;()", "h%s*%.%s*stopAllVoices%s*;()" }
+  local defined, helpers, changed = {}, {}, true
+  for name, open in code:gmatch("%f[%w_~]~?([%a_][%w_]*)%s*=%s*(){") do
+    defined[#defined + 1] = { name = name, body = code:match("^%b{}", open) or "" }
+  end
+  local function last_teardown(body)
+    local last
+    for _, teardown in ipairs({ "h%s*%.%s*freeEngine()", "h%s*%.%s*stopAllVoices()" }) do
+      for after in body:gmatch(teardown) do last = math.max(last or 0, after) end
+    end
+    for name in pairs(helpers) do
+      for after in body:gmatch("%f[%w_~]~?" .. name .. "%s*%.%s*[%(v]()") do last = math.max(last or 0, after) end
+    end
+    return last
+  end
+  while changed do
+    changed = false
+    for _, entry in ipairs(defined) do
+      local last = not helpers[entry.name] and last_teardown(entry.body)
+      if last and not entry.body:find("teardownSync", last, true) then helpers[entry.name] = true; changed = true end
+    end
+  end
+  for name in pairs(helpers) do
+    for _, form in ipairs({ "%s*%.%s*%b()%s*;()", "%s*%.%s*value%s*%b()%s*;()", "%s*%.%s*value%s*;()" }) do
+      teardowns[#teardowns + 1] = "%f[%w_~]~?" .. name .. form
+    end
+  end
   local function timed_wait(statement)
     for _, form in ipairs({ "^%s*[%w_%.]+%s*%.%s*(%a+)%s*$", "^%s*%b()%s*%.%s*(%a+)%s*$", "^%s*(%a+)%s*%b()%s*$" }) do
       local selector = statement:match(form)
@@ -5237,7 +5269,7 @@ local function waits_after_teardown_unbarred(text)
     end
     return false
   end
-  for _, teardown in ipairs({ "h%s*%.%s*freeEngine%s*%b()%s*;()", "h%s*%.%s*stopAllVoices%s*%b()%s*;()", "h%s*%.%s*stopAllVoices%s*;()" }) do
+  for _, teardown in ipairs(teardowns) do
     for after in code:gmatch(teardown) do
       local statement = code:match("^[^;]*", after)
       while timed_wait(statement) do
@@ -5260,6 +5292,7 @@ test("engine area teardown barriers use the bounded sync (#1119)", function()
   end
   assert_true(files:close(), "could not list the engine check areas")
   assert_equal(#unbounded, 0, "unbounded teardown sync in " .. table.concat(unbounded, ", "))
+  local wrong_scans = {}
   for _, case in ipairs({
     { "h.freeEngine(other); server.sync;", true }, { "h.stopAllVoices(engine); 0.1.wait; server.sync;", true },
     { "h.freeEngine(other); h.awaitSync;", true }, { "h.stopAllVoices; h.awaitSync(\"x\");", true },
@@ -5269,9 +5302,20 @@ test("engine area teardown barriers use the bounded sync (#1119)", function()
     { "h.freeEngine(e); wait(0.1); server.\n    sync;", true }, { "h.freeEngine(e); sync(server);", true },
     { "h.stopAllVoices(engine); server.perform(\\sync);", true }, { "h.freeEngine(e);\n(0.2).wait;\nh .awaitSync(\"x\");", true },
     { "h.freeEngine(e); (0.1).wait; h.teardownSync(\"free\"); server.sync;", false },
+    -- #2094: a teardown through an area's own helper (a function in a
+    -- variable that tears down, directly or through another, and ends
+    -- without the barrier), called in each way a function is
+    { "var close = { arg e; h.freeEngine(e) };\nclose.(e); h.awaitSync;", true },
+    { "var stopAll = { h.stopAllVoices };\nstopAll.value; server.sync;", true },
+    { "var a = { arg e; h.freeEngine(e) }, b = { arg e; a.(e) };\nb.value(e); 0.1.wait; h.awaitSync(\"x\");", true },
+    { "~close = { arg e; h.stopAllVoices(e); h.freeEngine(e) };\n~close . value(e); h.awaitSync;", true },
+    { "var close = { arg e; h.freeEngine(e); h.teardownSync(\"free\") };\nclose.(e); h.awaitSync;", false },
+    { "var close = { arg e; h.freeEngine(e) };\nclose.(e); h.teardownSync(\"free\");", false },
+    { "var tidy = { arg g; g.free };\ntidy.(group); h.awaitSync;", false },
   }) do
-    assert_equal(waits_after_teardown_unbarred(case[1]), case[2], "the scan on " .. case[1])
+    if waits_after_teardown_unbarred(case[1]) ~= case[2] then wrong_scans[#wrong_scans + 1] = case[1] end
   end
+  assert_equal(table.concat(wrong_scans, " | "), "", "the scan on each case")
 end)
 
 -- #1348: Server's own sync waits for ever, and a /synced the kernel drops
