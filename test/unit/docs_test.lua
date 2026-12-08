@@ -96,6 +96,12 @@ test("sync_check fails on every way to the engine through the globals' table (#1
     "local env = getfenv(2)",
     "setfenv(1, {})",
     "local L = package.loaded._G",
+    -- follow-up: package.loaded, aliased or string-indexed, holds the globals' table as _G
+    "local pl = package.loaded; pl._G.engine.voiceOn(1)",
+    'package["loaded"]._G.engine.voiceOn(1)',
+    "local p = package; p.loaded._G.engine.voiceOn(1)",
+    'local q = require("package").loaded._G',
+    "local pl = package.loaded", "local G = package.loaded._ENV", "for k, v in pairs(package) do end",
   }
   local lua_sources, sc_source = read_lua_sources(), engine_sources()
   local missed = {}
@@ -109,7 +115,9 @@ test("sync_check fails on every way to the engine through the globals' table (#1
   local allowed = table.concat({ "-- _G.engine.voiceOff(0); _ENV.engine", 'local s = "_G.engine"; local t = "the _ENV"',
     "local u = my_G.engine; local v = _G_x; local w = _G.print; _G.answer = 1", "engine.voiceOff(0)",
     -- round 1: a field or key named _G is not the globals' table (but package.loaded's)
-    "x._G = 1; local y = t._G; local z = { _G = 1 }; local q = t : _G", "local fenv = my.getfenv; local o = { getfenv = 1 }" }, "\n")
+    "x._G = 1; local y = t._G; local z = { _G = 1 }; local q = t : _G", "local fenv = my.getfenv; local o = { getfenv = 1 }",
+    "local r = { package = 1 }; local s = t.package", "-- package.loaded._G",
+    'local grid_module = package.loaded["core/grid"]; local m = package . loaded [ [[core/midi]] ]; local x = package.loaded.lfo' }, "\n")
   local problems = sync_check.lua_reference_problems(allowed, "lib/x.lua")
   local reported = {}
   for _, entry in ipairs(problems) do reported[#reported + 1] = entry.line .. ": " .. entry.text end

@@ -20,10 +20,15 @@
 -- pass. Every way through the globals' table is an error too (#2037): _G
 -- or _ENV but as a field other than engine (_G.print passes; _G.engine,
 -- _G["engine"], rawget(_G, "engine"), local G = _G and a parameter named
--- _ENV fail), package.loaded._G, any use of getfenv or setfenv, and a
--- string literal whose whole text is "_G", "_ENV" or norns' engine module
--- "core/engine" (package.loaded["_G"], require("core/engine")); a field or
--- key named _G (x._G, { _G = 1 }) is not the globals' table and passes.
+-- _ENV fail), any use of getfenv or setfenv, any use of package but a
+-- module read by its name (package.loaded["core/grid"] passes;
+-- package.loaded._G, local pl = package.loaded and package["loaded"] fail),
+-- and a string literal whose whole text is "_G", "_ENV", "package" or
+-- norns' engine module "core/engine" (package.loaded["_G"],
+-- require("package"), require("core/engine")). A field or key named _G
+-- (x._G = 1, t._G, { _G = 1 }) passes: the one table that holds the
+-- globals' table under that name, package.loaded, cannot be reached but by
+-- a module's name.
 -- Each refusal says what it found, why, and what to write instead, and
 -- names the notes. A text scan cannot see a route built at run time: a
 -- name joined or escaped in a string ("core/" .. "engine", "\95G"), code
@@ -196,23 +201,32 @@ sync_check.COMMANDS_READER = "lib/engine_gate.lua"
 -- past a check that reads the global by its name
 sync_check.GLOBAL_TABLES = { "_G", "_ENV" }
 sync_check.ENVIRONMENT_FUNCTIONS = { "getfenv", "setfenv" }
+-- the module table that holds the globals' table as package.loaded._G:
+-- refusing every use of it but a module read by its name is what lets a
+-- field or key named _G pass (field_or_key)
+sync_check.MODULE_TABLES = { "package" }
 sync_check.ENGINE_ROUTE_STRINGS = {
   ["_G"] = "names the globals' table (package.loaded[\"_G\"], require(\"_G\")): name a global directly",
   ["_ENV"] = "names the globals' table: name a global directly",
   ["core/engine"] = "names norns' engine module (require(\"core/engine\")): call engine.<name>(...)",
+  ["package"] = "names the module table (require(\"package\")), whose loaded._G is the globals' table: name a global directly",
 }
 -- where every refusal of this rule points (a pointer in a message: the
 -- check reads no doc, as a docs test holds)
 sync_check.ROUTE_NOTES = "docs/notes/test-harness/engine-stub-and-sync.md, Must not break"
 
 -- Whether the name from start to finish is a field (x._G, x:_G) or a table
--- constructor's key ({ _G = 1 }), not the global; package.loaded._G is the
--- globals' table itself, so it is not
+-- constructor's key ({ _G = 1 }), not the global. A field or key named _G
+-- passes because the one table that holds the globals' table under that
+-- name, package.loaded, cannot be reached: every use of package but a
+-- module read by its name (package.loaded["core/grid"], package.loaded.x,
+-- the name not _G or _ENV, the string checked as every string is) and the
+-- string "package" are refused, so package.loaded._G, an alias of
+-- package.loaded (local pl = package.loaded; pl._G) and package["loaded"]._G
+-- fail at package, and x._G = 1, t._G and { _G = 1 } pass
 local function field_or_key(sanitized, start, finish)
   local before = sanitized:sub(math.max(1, start - 300), start - 1)
-  if before:match("[%.:]%s*$") and not before:match("%.%.%s*$") then
-    return not before:match("%f[%w_]package%s*%.%s*loaded%s*%.%s*$")
-  end
+  if before:match("[%.:]%s*$") and not before:match("%.%.%s*$") then return true end
   local after = sanitized:sub(finish + 1, finish + 40)
   return before:match("[{,;]%s*$") ~= nil and after:match("^%s*=") ~= nil and not after:match("^%s*==")
     and innermost_open_bracket(sanitized, start) == "{"
@@ -245,6 +259,18 @@ local function global_table_problems(sanitized, lua_source, problem)
         problem(start, table_name .. " used other than as a field (an alias, an argument, an index, a parameter) hands "
           .. "on the globals' table past the check: name a global directly, and call engine.<name>(...)" .. notes)
       end
+    end)
+  end
+  for _, module_table in ipairs(sync_check.MODULE_TABLES) do
+    each_name(module_table, function(start, finish)
+      local rest = sanitized:sub(finish + 1, finish + 200)
+      local read_field = rest:match("^%s*%.%s*loaded%s*%.%s*([%a_][%w_]*)")
+      if rest:match("^%s*%.%s*loaded%s*%[%s*[\"']") or (read_field and read_field ~= "_G" and read_field ~= "_ENV") then
+        return
+      end
+      problem(start, module_table .. " used other than to read a module by its name (package.loaded[\"core/grid\"]) "
+        .. "reaches package.loaded, whose _G is the globals' table, past the check: read the module by its name, name a "
+        .. "global directly, and call engine.<name>(...)" .. notes)
     end)
   end
   for _, function_name in ipairs(sync_check.ENVIRONMENT_FUNCTIONS) do
