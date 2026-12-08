@@ -1832,7 +1832,10 @@ end
 
 -- Each unit file's weight for the shards and the parallel run's order: its
 -- seconds run alone (`lua test/run.lua <name>`, Lua 5.3, rounded, at least
--- 1; measured at 3.8's package x5 with several files running at once).
+-- 1; measured at 3.8's package x5 with several files running at once, and
+-- a later line with its own figures, machine and load). Local seconds,
+-- never a CI job's time (a whole shard on a 4-core runner, other files
+-- included, 1.25 to 1.6 times slower: another unit, #2085).
 -- A line is optional: a file with none runs as every file does, weighing
 -- UNIT_FILE_DEFAULT_SECONDS, and a line only improves the balance, so a
 -- heavy new file (over ten seconds alone, say) is worth one. A line naming
@@ -1850,7 +1853,8 @@ local UNIT_FILE_SECONDS = {
   ["data_files_test.lua"] = 3,  -- gs-4a: 12 MB texts (1.8 s alone at its base, 3.4 after)
   ["delay_sync_test.lua"] = 2,
   -- #2085: the rig's whole Python suite, 269, 289 and 252 s alone (Lua 5.3,
-  -- a 32-thread machine with other workers' suites running, 2026-12-07)
+  -- a 32-thread machine at a load of 5 to 12, other workers' suites
+  -- running, 2026-12-07; 768 s alone there at a load of about 117)
   ["device_rig_test.lua"] = 270,
   ["docs_test.lua"] = 29,
   ["engine_sync_test.lua"] = 3,
