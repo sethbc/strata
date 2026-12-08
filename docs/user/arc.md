@@ -118,7 +118,7 @@ While the **slice editor** is open (K3 on BUFFER's `slices` field; see the [BUFF
 - **Ring 3** - The slice count (in equal mode) or the sensitivity (in transients mode), its range in a full turn; it cuts the slices again, as E3 does
 - **Ring 4** - The file's tempo, 20-300 BPM in a full turn in 0.1 steps (dark while the file has none)
 
-Rings 1, 3 and 4 light one LED at their first value (the first slice, the smallest count, sensitivity 0, 20 BPM), so only a file with no tempo leaves ring 4 dark.
+Rings 1, 3 and 4 light one LED at their first value (the first slice, the smallest count, sensitivity 0, 20 BPM) and keep it lit above it, so only a file with no tempo leaves ring 4 dark. Each count and sensitivity looks different on the ring; the tempo moves in tenths finer than the ring can show, so about three neighboring tenths look alike.
 
 On the **SCENES** page:
 

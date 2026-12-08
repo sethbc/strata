@@ -10,16 +10,23 @@ local load_strata, find_upvalue, local_value, next_frame = h.load_strata, h.find
 local finish_startup, PAGE_TITLES, show_page = h.finish_startup, h.PAGE_TITLES, h.show_page
 local read_lua_sources, hint_text = h.read_lua_sources, h.hint_text
 
+-- The angle a whole-step position ring's fill ends at for fraction
+-- (arc_ring_fill_position): LED 1 is the first position, the other 63 LEDs
+-- the range
+local function position_angle(fraction)
+  return (1 + fraction * 63) / 64 * math.pi * 2
+end
+
 test("arc rings follow the page; MAIN mapping unchanged", function()
   local context = load_strata(); finish_startup(context)
   local device = context.arc.plug(1)
   context.arc.turn(1, 1, 20); assert_true(params:get("master_density") > 1.0, "ring 1 density on MAIN")
-  -- rings drawn (with at least one segment) on each page: SETUP none,
-  -- SCENES three (ring 1 at its first slot lights an LED, not a segment);
-  -- SEQ's rings 1, 2 and 4 at their first position likewise, and VOICE's
-  -- type row at the first type (#1952); BUFFER's scan ring (bipolar, at 0)
-  -- lights one LED without a segment; MOD's four macros
-  local expected_rings = { MAIN = 4, VOICE = 3, SEQ = 1, FX = 4, LFO = 4, MOD = 4, BUFFER = 3, SCENES = 3, SETUP = 0, IO = 4 }
+  -- rings drawn (with at least one segment) on each page: SETUP none;
+  -- a position ring at its first position is a segment over LED 1 (SEQ's
+  -- rings, SCENES ring 1, VOICE's type row, #1952's round 1); BUFFER's
+  -- scan ring (bipolar, at 0) lights one LED without a segment; MOD's
+  -- four macros
+  local expected_rings = { MAIN = 4, VOICE = 4, SEQ = 4, FX = 4, LFO = 4, MOD = 4, BUFFER = 3, SCENES = 4, SETUP = 0, IO = 4 }
   for page = 1, #PAGE_TITLES do
     show_page(page); arc_redraw()
     local drawn = 0
@@ -265,7 +272,7 @@ test("arc FX ring 3 turns the delay's division while it is synced, and shows it"
   assert_true(device:get_led(3, 1) > 0, "LED 1")
   params:set("delay_division", 7)
   next_frame(context)
-  assert_near(device.segments[3].to, (6 / 11) * math.pi * 2, 1e-9, "the ring shows the division's place")
+  assert_near(device.segments[3].to, position_angle(6 / 11), 1e-9, "the ring shows the division's place")
   params:set("delay_sync", 0)
   context.arc.turn(1, 3, 100)
   next_frame(context)
@@ -582,7 +589,7 @@ test("arc LFO page: rings 1-3 the window's depths, ring 4 the selected LFO's rat
   context.arc.turn(1, 4, -40)
   assert_equal(params:get("strata_lfo2_division"), division - 2, "ring 4: the division, 20 ticks a step")
   next_frame(context)
-  assert_near(device.segments[4].to, param_fraction("strata_lfo2_division") * math.pi * 2, 1e-9)
+  assert_near(device.segments[4].to, position_angle(param_fraction("strata_lfo2_division")), 1e-9)
   -- LFO 5 selected: the window is LFOs 4-6, and so are rings 1-3
   for _ = 1, 3 do key(3, 1); key(3, 0) end
   assert_equal(local_value("selected_lfo"), 5)
@@ -637,6 +644,7 @@ end
 
 -- A ring drawn from 0 to fraction of a turn (arc_ring_fill)
 -- position: a whole-step position ring, whose first position lights LED 1
+-- and whose fill ends at position_angle(fraction)
 local function assert_ring_fraction(device, ring, fraction, where, position)
   if fraction <= 0 and position then
     assert_equal(lit(device, ring), 1, where .. ": only LED 1 at the first position")
@@ -648,7 +656,8 @@ local function assert_ring_fraction(device, ring, fraction, where, position)
   else
     assert_true(device.segments[ring], where .. ": drawn")
     assert_near(device.segments[ring].from, 0, 1e-9, where .. ": from the top")
-    assert_near(device.segments[ring].to, fraction * math.pi * 2, 1e-9, where .. ": to fraction " .. fraction)
+    local angle = position and position_angle(fraction) or fraction * math.pi * 2
+    assert_near(device.segments[ring].to, angle, 1e-9, where .. ": to fraction " .. fraction)
   end
 end
 
@@ -929,12 +938,12 @@ test("VOICE's type-row ring shows the pending choice while it turns, dim, then t
   assert_equal(S.lib.types.pending(1), 3, "two types on, pending")
   assert_equal(params:get("v1_type"), 1, "the param unchanged")
   arc_redraw()
-  assert_ring_fraction(device, 1, param_value_fraction("v1_type", 3), "before the settle: at the pending type")
+  assert_ring_fraction(device, 1, param_value_fraction("v1_type", 3), "before the settle: at the pending type", true)
   assert_equal(device.segments[1].level, ARC_VOICE.pending_level, "dim, as the screen dims the pending name")
   context.clock.run_for(S.lib.types.TYPES.settle_seconds)
   assert_equal(params:get("v1_type"), 3, "applied once at rest")
   arc_redraw()
-  assert_ring_fraction(device, 1, param_fraction("v1_type"), "after the settle: at the applied type")
+  assert_ring_fraction(device, 1, param_fraction("v1_type"), "after the settle: at the applied type", true)
   assert_equal(device.segments[1].level, ARC_VOICE.cursor_level, "at the cursor row's level again")
 end)
 
@@ -1172,15 +1181,15 @@ test("SEQ and SCENES rings draw their position fractions", function()
   arc_redraw()
   assert_ring_fraction(device, 1, 1, "SEQ ring 1 at the last step")
   assert_ring_fraction(device, 2, 1, "SEQ ring 2 at level 15")
-  assert_ring_fraction(device, 3, param_fraction("tempo"), "SEQ ring 3 tempo")
+  assert_ring_fraction(device, 3, param_fraction("tempo"), "SEQ ring 3 tempo", true)
   assert_ring_fraction(device, 4, 0, "SEQ ring 4 at voice 1", true)
   S.cursors.seq_step = 9
   S.selected_voice = 4
   S.patterns[4][9] = 5
   arc_redraw()
-  assert_ring_fraction(device, 1, 8 / (C.PATTERN_LENGTH - 1), "SEQ ring 1 at step 9")
-  assert_ring_fraction(device, 2, 5 / C.MAX_STEP_LEVEL, "SEQ ring 2 at level 5")
-  assert_ring_fraction(device, 4, 3 / (C.NUM_VOICES - 1), "SEQ ring 4 at voice 4")
+  assert_ring_fraction(device, 1, 8 / (C.PATTERN_LENGTH - 1), "SEQ ring 1 at step 9", true)
+  assert_ring_fraction(device, 2, 5 / C.MAX_STEP_LEVEL, "SEQ ring 2 at level 5", true)
+  assert_ring_fraction(device, 4, 3 / (C.NUM_VOICES - 1), "SEQ ring 4 at voice 4", true)
   show_page("SCENES")
   local stops = C.NUM_SCENES + #C.SCENES_FIELDS
   assert_equal(stops, 23, "ring 1 runs over the sixteen slots and the seven fields")
@@ -1189,10 +1198,10 @@ test("SEQ and SCENES rings draw their position fractions", function()
   assert_ring_fraction(device, 1, 1, "SCENES ring 1 at the last field")
   assert_ring_fraction(device, 2, param_fraction("scene_transition_time"), "SCENES ring 2 transition time")
   assert_ring_fraction(device, 3, param_fraction("morph"), "SCENES ring 3 the morph")
-  assert_ring_fraction(device, 4, param_fraction("morph_b"), "SCENES ring 4 morph B")
+  assert_ring_fraction(device, 4, param_fraction("morph_b"), "SCENES ring 4 morph B", true)
   S.cursors.scene = 4
   arc_redraw()
-  assert_ring_fraction(device, 1, 3 / (stops - 1), "SCENES ring 1 at slot 4")
+  assert_ring_fraction(device, 1, 3 / (stops - 1), "SCENES ring 1 at slot 4", true)
   S.cursors.scene = 1
   arc_redraw()
   assert_ring_fraction(device, 1, 0, "SCENES ring 1 at slot 1", true)
@@ -1261,7 +1270,7 @@ test("SCENES ring 1 runs over 23 stops, ring 2 is the transition time, the butto
   context.arc.turn(1, 1, 1000)
   assert_equal(S.cursors.scene, 23, "and the last of the 23 stops")
   S.lib.pages_scenes.move_cursor(9); arc_redraw()
-  assert_ring_fraction(device, 1, 8 / 22, "slot 9 is 8/22 of the way")
+  assert_ring_fraction(device, 1, 8 / 22, "slot 9 is 8/22 of the way", true)
   assert_ring_fraction(device, 2, param_fraction("scene_transition_time"), "ring 2 the transition time")
   capture_scene(9)
   local scheduled = {}
@@ -1462,6 +1471,9 @@ test("a whole-step position ring at its first position lights at least one LED",
   params:set("tempo", min_tempo)
   show_page("SEQ"); arc_redraw()
   at_first(3, "SEQ ring 3 at the slowest tempo")
+  local slowest = device:get_led(3, 1)
+  params:set("tempo", min_tempo + 1); arc_redraw()
+  assert_equal(device:get_led(3, 1), slowest, "SEQ ring 3 a BPM above the slowest: LED 1 no dimmer (round 1)")
   -- VOICE: the type row (an option of its own), an option row and a number row
   show_page("VOICE")
   local function voice_ring(param_id)
@@ -1555,8 +1567,8 @@ test("the step editor's rings edit pos, pitch, size and prob, and with ALT ratch
   assert_near(device.segments[1].to, 0.5 * math.pi * 2, 1e-9, "pos off: at the stored 0.5")
   assert_equal(device.segments[1].level, 4, "and dim")
   key(1, 1); arc_redraw()
-  assert_near(device.segments[3].to, (2 - 1) / (4 - 1) * math.pi * 2, 1e-9, "ALT ring 3: bookmark 2 of 1-4")
-  assert_near(device.segments[4].to, 5 / 15 * math.pi * 2, 1e-9, "ALT ring 4: level 5 of 15")
+  assert_near(device.segments[3].to, position_angle((2 - 1) / (4 - 1)), 1e-9, "ALT ring 3: bookmark 2 of 1-4")
+  assert_near(device.segments[4].to, position_angle(5 / 15), 1e-9, "ALT ring 4: level 5 of 15")
   key(1, 0)
   S.lib.pages_seq.close_step_editor(1)
 end)
@@ -1844,7 +1856,7 @@ test("SCENES ring 3 sweeps morph and ring 4 steps morph_b", function()
   assert_equal(params:get("morph_b"), local_value("S").constants.NUM_SCENES, "stops at the last scene")
   params:set("morph", 0.25); params:set("morph_b", 5); arc_redraw()
   assert_ring_fraction(device, 3, param_fraction("morph"), "ring 3 shows the morph")
-  assert_ring_fraction(device, 4, param_fraction("morph_b"), "ring 4 morph B")
+  assert_ring_fraction(device, 4, param_fraction("morph_b"), "ring 4 morph B", true)
   -- a page change forgets ring 4's ticks
   context.arc.turn(1, 4, 15)
   show_page("FX"); show_page("SCENES")
@@ -1889,7 +1901,7 @@ test("the step editor's ALT ring 2 turns the note under the cursor", function()
   assert_equal(seq.step_attr(2, 7, "notes")[2], 5, "twenty fresh ticks on note 2")
   -- the ring draws that note: 5 of -14..14
   arc_redraw()
-  assert_near(device.segments[2].to, (5 + 14) / 28 * math.pi * 2, 1e-9)
+  assert_near(device.segments[2].to, position_angle((5 + 14) / 28), 1e-9)
   key(1, 0)
   S.lib.pages_seq.close_step_editor(1)
 end)
@@ -1982,10 +1994,10 @@ test("with the editor open the four rings pick, nudge, turn the amount and the t
   local turn = math.pi * 2
   -- (count 5 made five equal slices: markers 0, 19200, ...)
   assert_equal(table.concat(fake.markers[1], " "), "0 19200 38400 57600 76800")
-  assert_near(device.segments[1].to, 1 / 4 * turn, 1e-9, "ring 1: marker 2 of 5")
+  assert_near(device.segments[1].to, position_angle(1 / 4), 1e-9, "ring 1: marker 2 of 5")
   assert_near(device.segments[2].to, 19200 / 96000 * turn, 1e-6, "ring 2: the marker's place in the slot")
-  assert_near(device.segments[3].to, 3 / 62 * turn, 1e-9, "ring 3: count 5 of 2-64")
-  assert_near(device.segments[4].to, 103 / 280 * turn, 1e-9, "ring 4: 123 BPM of 20-300")
+  assert_near(device.segments[3].to, position_angle(3 / 62), 1e-9, "ring 3: count 5 of 2-64")
+  assert_near(device.segments[4].to, position_angle(103 / 280), 1e-9, "ring 4: 123 BPM of 20-300")
   -- closed: BUFFER's rings again
   editor.close()
   context.arc.turn(1, 1, 64)
@@ -2017,9 +2029,27 @@ test("the slice editor's amount and tempo rings light LED 1 at their first value
   arc_redraw()
   assert_equal(lit(3), 1, "count 2, the least: one LED"); assert_equal(device:get_led(3, 1), 15, "LED 1")
   assert_equal(lit(4), 1, "20 BPM, the least: one LED"); assert_equal(device:get_led(4, 1), 15, "LED 1")
+  -- round 1: a value above the first is never dark or dimmer, and the
+  -- next count (62 steps, fewer than the LEDs) looks different
+  local function leds(ring)
+    local levels = {}
+    for led = 1, 64 do levels[led] = device:get_led(ring, led) end
+    return table.concat(levels, " ")
+  end
+  local count_2 = leds(3)
+  settings.count = SAMPLES.count_min + 1
+  settings.tempo = SAMPLES.tempo_min + 0.1
+  arc_redraw()
+  assert_true(leds(3) ~= count_2, "count 3 looks different from count 2")
+  assert_equal(device:get_led(3, 1), 15, "count 3: LED 1 at full")
+  assert_equal(device:get_led(4, 1), 15, "20.1 BPM: LED 1 at full, not dark")
   settings.mode, settings.sensitivity = 3, 0
   arc_redraw()
   assert_equal(lit(3), 1, "sensitivity 0, the least: one LED")
+  settings.sensitivity = 1
+  arc_redraw()
+  assert_equal(device:get_led(3, 1), 15, "sensitivity 1: LED 1 at full, as at 0")
+  assert_true(lit(3) > 1, "sensitivity 1 looks different from 0")
   settings.tempo = nil
   arc_redraw()
   assert_equal(lit(4), 0, "no tempo: dark")
