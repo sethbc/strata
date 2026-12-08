@@ -431,8 +431,13 @@ def tier_window(rig, what):
     refusal, with one open before anything but the window check reaches the
     device, so `step proof6` never runs its benchmark and CPU windows first
     and neither step writes anything."""
-    kept = rig.read_json(ORIGINAL, None)
-    legacy = legacy_original_text(rig, kept) if isinstance(kept, dict) and "window" not in kept else None
+    try:
+        kept = rig.read_json(ORIGINAL, None)
+    except (OSError, ValueError) as error:  # corrupt or unreadable: named, never guessed at (round 1 of #2121's fix)
+        kept, legacy = None, ("tier-original.json in %s could not be read (%s): nothing is forced or put back; look "
+                              "at it, then move it aside (rename it and keep it; never delete it)" % (rig.out, error))
+    else:
+        legacy = legacy_original_text(rig, kept) if isinstance(kept, dict) and "window" not in kept else None
     try:
         name = norns.require_window(rig, what)
     except norns.RigError as refusal:

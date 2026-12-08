@@ -1,6 +1,8 @@
 ### Fixed
 - Device rig: with no set-aside window open, every step that needs one refuses saying what it writes or replaces on the device (`step tier` and `step proof6`: Strata's `performance.data`), where all gave the set loads' and slot writes' reason; the notes' session order runs `step proof6` after `step first_run` opens the window, and the Steps table marks every step that needs the window (#2120).
 - Device rig: `step tier` (with or without arguments) and `step proof6` finding a `tier-original.json` kept before #2049 name the file and give its by-hand line at once, writing nothing to the device: with no window open in their refusal, and with one open before `step proof6` runs its benchmark and CPU windows (#2121).
+- Device rig: `step first_run`, `step backups_and_restore` and `step record_load`, which set the player's folder aside themselves, refuse while a set-aside window is open and record no verdict, where `first_run` and `backups_and_restore` recorded a false 17.9 or #1389 FAILED; `step restore` with no window open refuses and records no 17.3; `step transients_time` checks the window before it reads the device; the notes' session order runs `record_load` and `backups_and_restore` after `step restore`, and the Steps table marks the steps that need no window (#2120).
+- Device rig: a corrupt or unreadable `tier-original.json` stops `step tier` and `step proof6` with a refusal naming the file, writing nothing, where it raised a JSON traceback (#2121).
 
 ### Changed
 - Device rig notes: the put-back's window check names the calls `norns.put_back_files` makes (`open_window_identity` and `same_window`, as `kept_here` does); it changes no behavior (#2139).
