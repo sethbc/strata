@@ -451,8 +451,9 @@ test.("record: a full tree waiting room ends no take (#1810)", {
             node = take[\synth].nodeID;
             h.waitFor({ take[\started] and: { engine.takeMayHaveEnded(slot) } }, 2);
             timer = take[\check];
-            pending = timer.notNil;
             saved = fill.value;
+            // read once the room is full: the same check, not yet run
+            pending = timer.notNil and: { take[\check] === timer };
             protect {
                 ranInRoom = pending and: { h.waitFor({ take[\check] !== timer }, 2) };
                 0.2.wait;
