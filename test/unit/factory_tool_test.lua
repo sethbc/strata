@@ -1794,6 +1794,41 @@ test("rules: a scene's number entry holding a fraction, and a whole-step control
   assert_true(not names(problems, "tempo") and not names(problems, "v1_grain_density"), "whole values pass:\n" .. listed(problems))
 end)
 
+test("every problem verify.rules can report names its rule, a RULES key or a RULE_NAMES name (#2135)", function()
+  -- read from the rules' own source: each call of problem, tour_problem or
+  -- step_problem after the rules' heading opens with its rule's name, so a
+  -- rule added without one fails here, whether or not a case reaches it
+  local verify = tool("verify")
+  local known = {[verify.TOOL_ERROR] = true}
+  for key in pairs(verify.RULES) do known[key] = true end
+  for _, name in ipairs(verify.RULE_NAMES) do
+    assert_true(name ~= verify.TOOL_ERROR, "the tool's own errors are no rule")
+    known[name] = true
+  end
+  local source = file_text(TOOL .. "verify.lua")
+  local from = assert(source:find("\n%-%- verify%.rules\n"), "the rules' heading")
+  local section = source:sub(from)
+  local calls, unnamed = 0, {}
+  for start, name, rest in section:gmatch("()([%w_]*problem)%(([^\n]*)") do
+    if section:sub(start - #"function ", start - 1) ~= "function " then
+      calls = calls + 1
+      local rule = rest:match('^"([%w_]+)"')
+      -- a wrapper (tour_problem, step_problem) passes its own rule on, and
+      -- the calls of the wrapper are read like the others
+      local passed_on = rest:match("^rule, ") ~= nil
+      if not passed_on and not (rule and known[rule]) then unnamed[#unnamed + 1] = name .. "(" .. rest end
+    end
+  end
+  assert_true(calls >= 30, "the rules' calls found: " .. calls)
+  assert_equal(#unnamed, 0, "calls naming no rule verify lists:\n" .. table.concat(unnamed, "\n"))
+  -- and each problem comes back with its rule's name beside it
+  local dir = built_copy("rule-names")
+  set_line(dir, "probe", "v1_amp", "loud")
+  local ok, problems, rules = verify.rules(dir, "probe", verify.index(dir))
+  assert_true(not ok and type(rules) == "table" and #rules == #problems, "a rule a problem:\n" .. listed(problems))
+  assert_equal(rules[1], "line_number", "the no-number line's rule: " .. tostring(rules[1]))
+end)
+
 test("verify's read-back on the standard tier lifts only an exempt line's range: within it the line is read back (#2125)", function()
   -- v1_amp exempt for the test: scene 1 holds 0.25 where set.params holds
   -- 0.4, inside the standard range, so the standard tier reads it back too

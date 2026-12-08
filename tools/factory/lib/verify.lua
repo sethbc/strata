@@ -46,9 +46,11 @@ local RULES = {
 }
 verify.RULES = RULES
 
--- The rules verify.rules checks that have no value in RULES (#1362): a
--- rule added without a value is named here, and the shipped-sets test
--- needs a case that breaks each
+-- The rules verify.rules checks that have no value in RULES (#1362): every
+-- problem it reports names its rule, a RULES key or one of these, or
+-- TOOL_ERROR (#2135: the factory tool's test reads each call from this
+-- file's rules, so a rule added without a name fails it), and the
+-- shipped-sets test needs a case that breaks each name alone
 verify.RULE_NAMES = {
   "rig_line",             -- a set.params line naming a rig param
   "params_file",          -- set.params missing or unreadable
@@ -61,7 +63,19 @@ verify.RULE_NAMES = {
   "index",                -- an index.data the loader refuses (#1357)
   "sounds",               -- a scene with no voice that sounds with nothing plugged in (#1360)
   "scene_range",          -- a scene's value outside the standard tier's range (#1362)
+  "line_range",           -- a set.params line outside the standard tier's range (#1362)
+  "line_number",          -- a set.params line of a param with a range holding no number (#1905)
+  "line_whole",           -- a whole-number param's line holding a fraction or a value off its step (#1906, #2136)
+  "line_discrete",        -- an option's line not whole, a binary's not 0 or 1 (#2083)
+  "scene_discrete",       -- an option's scene entry not whole, a binary's not 0 or 1 (#2091)
+  "scene_whole",          -- a whole-number param's scene entry holding a fraction or a value off its step (#2136)
+  "exempt_range",         -- a line or entry RULES.standard_exempt names outside the high tier's range (#2131)
 }
+
+-- The name a problem carries when it is no rule of the set but an error of
+-- the rules' own session or of the tool (an error the session claimed, a
+-- tour not walked, the high tier's ranges unread): no case can break it
+verify.TOOL_ERROR = "error"
 
 local TIERS = {"standard", "high"}
 
@@ -433,7 +447,7 @@ local function check_sounding(S, scenes, lines, problem)
         any = any or sounds(S, voices, voice, filled, {[voice] = true})
       end
       if not any then
-        problem("scene " .. slot .. " \"" .. tostring(scene.name) .. "\" can sound only with something plugged in: no"
+        problem("sounds", "scene " .. slot .. " \"" .. tostring(scene.name) .. "\" can sound only with something plugged in: no"
           .. " active, unmuted voice with an amp above 0 plays its synth, a buffer slot the set fills, or a voice that does")
       end
     end
@@ -444,7 +458,7 @@ end
 local function check_scenes(S, set_dir, problem)
   local value, why = S.lib.data_files.read(set_dir .. files(S).scenes)
   if type(value) ~= "table" or type(value.scenes) ~= "table" then
-    problem(files(S).scenes .. " cannot be read (" .. tostring(why) .. ")")
+    problem("scenes_file", files(S).scenes .. " cannot be read (" .. tostring(why) .. ")")
     return {}
   end
   local count = 0
@@ -454,16 +468,19 @@ local function check_scenes(S, set_dir, problem)
       count = count + 1
       local name = tostring(scene.name or "")
       if #name > RULES.name_max then
-        problem("scene " .. slot .. "'s name \"" .. name .. "\" is " .. #name .. " characters, at most " .. RULES.name_max)
+        problem("name_max", "scene " .. slot .. "'s name \"" .. name .. "\" is " .. #name .. " characters, at most " .. RULES.name_max)
       end
       local extra = extra_notes(S, scene)
       if extra > RULES.extra_notes then
-        problem("scene " .. slot .. " has " .. extra .. " extra notes, at most " .. RULES.extra_notes)
+        problem("extra_notes", "scene " .. slot .. " has " .. extra .. " extra notes, at most " .. RULES.extra_notes)
       end
     end
   end
-  if count < RULES.min_scenes or count > RULES.max_scenes then
-    problem(count .. " scenes, " .. RULES.min_scenes .. " to " .. RULES.max_scenes .. " allowed")
+  local counted = count .. " scenes, " .. RULES.min_scenes .. " to " .. RULES.max_scenes .. " allowed"
+  if count < RULES.min_scenes then
+    problem("min_scenes", counted)
+  elseif count > RULES.max_scenes then
+    problem("max_scenes", counted)
   end
   return value.scenes
 end
@@ -494,12 +511,12 @@ local function high_tier_ranges()
   return ranges
 end
 
--- The range a value of id is held to in the rules and its name: an exempt
--- id's the high tier's (wide, high_tier_ranges'), else the standard tier's
--- (low, high, this session's)
+-- The range a value of id is held to in the rules, its name and whether
+-- it is the exempt one: an exempt id's the high tier's (wide,
+-- high_tier_ranges'), else the standard tier's (low, high, this session's)
 local function rule_range(id, low, high, wide)
-  if exempt(id) and wide and wide[id] then return wide[id][1], wide[id][2], "the high tier's range" end
-  return low, high, "the standard tier's range"
+  if exempt(id) and wide and wide[id] then return wide[id][1], wide[id][2], "the high tier's range", true end
+  return low, high, "the standard tier's range", false
 end
 
 -- What norns would change in a value of an option or binary param, as the
@@ -539,7 +556,7 @@ end
 local function check_params(S, set_dir, problem, wide)
   local text = read_bytes(set_dir .. files(S).params)
   if not text then
-    problem(files(S).params .. " cannot be read")
+    problem("params_file", files(S).params .. " cannot be read")
     return {}
   end
   local lines = S.lib.factory.parse_params(text)
@@ -547,7 +564,7 @@ local function check_params(S, set_dir, problem, wide)
   for id in pairs(lines) do ids[#ids + 1] = id end
   table.sort(ids)
   for _, id in ipairs(ids) do
-    if S.lib.factory.is_rig(id) then problem("a rig line: " .. id) end
+    if S.lib.factory.is_rig(id) then problem("rig_line", "a rig line: " .. id) end
     local param = params.lookup[id] and params:lookup_param(id)
     local low, high
     if param then low, high = range_of(param) end
@@ -555,20 +572,23 @@ local function check_params(S, set_dir, problem, wide)
     -- range in place of the standard tier's (#2131), every other rule the
     -- same (#2125)
     if low then
-      local in_low, in_high, range_name = rule_range(id, low, high, wide)
+      local in_low, in_high, range_name, exempt_range = rule_range(id, low, high, wide)
       local raw = lines[id]
       local value = tonumber(raw) or (raw == "inf" and math.huge) or (raw == "-inf" and -math.huge) or nil
+      local outside = value and (value < in_low or value > in_high) and ("the line " .. id .. " = " .. tostring(raw)
+        .. " is outside " .. range_name .. " (" .. in_low .. " to " .. in_high .. ")")
       if value == nil then
         -- the loader skips it (#1905): no number, not a number out of range
-        problem("the line " .. id .. " = " .. tostring(raw) .. " holds no number")
-      elseif value < in_low or value > in_high then
-        problem("the line " .. id .. " = " .. tostring(lines[id]) .. " is outside " .. range_name .. " ("
-          .. in_low .. " to " .. in_high .. ")")
+        problem("line_number", "the line " .. id .. " = " .. tostring(raw) .. " holds no number")
+      elseif outside and exempt_range then
+        problem("exempt_range", outside)
+      elseif outside then
+        problem("line_range", outside)
       elseif whole_fault(param, value, true) then
         -- the set would play another value (#1906, #2136)
-        problem("the line " .. id .. " = " .. tostring(lines[id]) .. " " .. whole_fault(param, value, true))
+        problem("line_whole", "the line " .. id .. " = " .. tostring(lines[id]) .. " " .. whole_fault(param, value, true))
       elseif discrete_fault(param, value) then
-        problem("the line " .. id .. " = " .. tostring(lines[id]) .. " " .. discrete_fault(param, value))
+        problem("line_discrete", "the line " .. id .. " = " .. tostring(lines[id]) .. " " .. discrete_fault(param, value))
       end
     end
   end
@@ -592,16 +612,21 @@ local function check_scene_ranges(S, scenes, problem, wide)
         local param = type(entry.id) == "string" and params.lookup[entry.id] and params:lookup_param(entry.id)
         local low, high
         if param and type(entry.value) == "number" then low, high = range_of(param) end
-        local in_low, in_high, range_name
-        if low then in_low, in_high, range_name = rule_range(entry.id, low, high, wide) end
+        local in_low, in_high, range_name, exempt_range, outside
+        if low then in_low, in_high, range_name, exempt_range = rule_range(entry.id, low, high, wide) end
         if low and (entry.value < in_low or entry.value > in_high) then
-          problem("scene " .. slot .. "'s " .. entry.id .. " = " .. exact_text(entry.value) .. " is outside "
-            .. range_name .. " (" .. in_low .. " to " .. in_high .. ")")
+          outside = "scene " .. slot .. "'s " .. entry.id .. " = " .. exact_text(entry.value) .. " is outside "
+            .. range_name .. " (" .. in_low .. " to " .. in_high .. ")"
+        end
+        if outside and exempt_range then
+          problem("exempt_range", outside)
+        elseif outside then
+          problem("scene_range", outside)
         elseif low and whole_fault(param, entry.value, false) then
-          problem("scene " .. slot .. "'s " .. entry.id .. " = " .. exact_text(entry.value) .. " "
+          problem("scene_whole", "scene " .. slot .. "'s " .. entry.id .. " = " .. exact_text(entry.value) .. " "
             .. whole_fault(param, entry.value, false))
         elseif low and discrete_fault(param, entry.value) then
-          problem("scene " .. slot .. "'s " .. entry.id .. " = " .. exact_text(entry.value) .. " "
+          problem("scene_discrete", "scene " .. slot .. "'s " .. entry.id .. " = " .. exact_text(entry.value) .. " "
             .. discrete_fault(param, entry.value))
         end
       end
@@ -613,7 +638,7 @@ local function check_audio(S, set_dir, problem)
   local value, why = S.lib.data_files.read(set_dir .. files(S).samples)
   if value == nil and why == "missing" then return {} end
   if type(value) ~= "table" or type(value.files) ~= "table" then
-    problem(files(S).samples .. " cannot be read (" .. tostring(why) .. ")")
+    problem("samples_file", files(S).samples .. " cannot be read (" .. tostring(why) .. ")")
     return {}
   end
   local names, bytes = {}, 0
@@ -623,21 +648,25 @@ local function check_audio(S, set_dir, problem)
     local path = set_dir .. files(S).audio .. name
     local where = files(S).audio .. name
     local info, reason = wav.info(path)
-    if not info then
-      problem(where .. ": " .. tostring(reason))
+    if not info and tostring(reason):match("^not " .. RULES.bits .. "%-bit ") then
+      -- the reader takes only RULES.bits-bit PCM: its refusal of another
+      -- depth is the bits rule's, not a missing or unreadable file's (#2135)
+      problem("bits", where .. ": " .. tostring(reason))
+    elseif not info then
+      problem("sample", where .. ": " .. tostring(reason))
     else
       bytes = bytes + #(read_bytes(path) or "")
-      if info.rate ~= RULES.rate then problem(where .. " is " .. info.rate .. " Hz, not " .. RULES.rate) end
-      if info.bits ~= RULES.bits then problem(where .. " is " .. info.bits .. "-bit, not " .. RULES.bits) end
-      if info.channels > RULES.max_channels then problem(where .. " has " .. info.channels .. " channels") end
+      if info.rate ~= RULES.rate then problem("rate", where .. " is " .. info.rate .. " Hz, not " .. RULES.rate) end
+      if info.bits ~= RULES.bits then problem("bits", where .. " is " .. info.bits .. "-bit, not " .. RULES.bits) end
+      if info.channels > RULES.max_channels then problem("max_channels", where .. " has " .. info.channels .. " channels") end
       local seconds = info.frames / info.rate
       if seconds > RULES.max_seconds + RULES.seconds_tolerance then
-        problem(string.format("%s is %.1f s, at most %d", where, seconds, RULES.max_seconds))
+        problem("max_seconds", string.format("%s is %.1f s, at most %d", where, seconds, RULES.max_seconds))
       end
-      if info.peak > RULES.peak then problem(string.format("%s has peak %.3f, at most %.3f", where, info.peak, RULES.peak)) end
+      if info.peak > RULES.peak then problem("peak", string.format("%s has peak %.3f, at most %.3f", where, info.peak, RULES.peak)) end
     end
   end
-  if bytes > RULES.max_bytes then problem("the audio is " .. bytes .. " bytes, at most " .. RULES.max_bytes) end
+  if bytes > RULES.max_bytes then problem("max_bytes", "the audio is " .. bytes .. " bytes, at most " .. RULES.max_bytes) end
   return names
 end
 
@@ -703,11 +732,12 @@ end
 -- is clean
 local function check_tour(s, dir, key, index, problem)
   local S = s.S
-  local function tour_problem(text) problem("tour " .. text) end
+  local function tour_problem(rule, text) problem(rule, "tour " .. text) end
   local faulty = {}  -- every chance kind that allows a step holding a problem
+  local cut = false  -- whether a step holds a cut (the closing line's rule: a cut's, else a fade's)
   local why = install_set(s, dir, key, find_entry(index, key) or {name = key, version = 1})
-  if why then return tour_problem("not walked: " .. why) end
-  if not S.lib.factory.load(key) then return tour_problem("not walked: the set did not load") end
+  if why then return tour_problem("error", "not walked: " .. why) end
+  if not S.lib.factory.load(key) then return tour_problem("error", "not walked: the set did not load") end
   s:settle()
   params:set("scene_sequencer_enabled", 0)  -- the walk makes every recall itself
   local slots = S.lib.scenes.playable_slots(1, params:get("scene_sequence_length"))
@@ -717,21 +747,22 @@ local function check_tour(s, dir, key, index, problem)
     local from, to = step.from, step.to
     recall_scene(from, 0)
     local label = scene_label(S, from) .. " -> " .. scene_label(S, to) .. " (" .. step.chance.label .. "): "
-    local function step_problem(text)
+    local function step_problem(rule, text)
       for kind in pairs(step.allowed) do faulty[kind] = true end
-      tour_problem(label .. text)
+      cut = cut or rule == "tour_cut"
+      tour_problem(rule, label .. text)
     end
     local before, after = S.scenes[from].data.voices, S.scenes[to].data.voices
     local targets = scene_transition_targets(S.scenes[to].data)
     for voice = 1, S.constants.NUM_VOICES do
       local was, will = before[voice].active == true, after[voice].active == true
       if was and will and before[voice].type ~= after[voice].type then
-        step_problem("voice " .. voice .. " changes type while it runs (" .. tostring(before[voice].type)
+        step_problem("tour_cut", "voice " .. voice .. " changes type while it runs (" .. tostring(before[voice].type)
           .. " -> " .. tostring(after[voice].type) .. "): it is cut at the fade's end")
       elseif was and not will then
         for _, target in ipairs(targets) do
           if target.voice == voice and differ(target.start, target.target) then
-            step_problem("voice " .. voice .. " runs only in S" .. from .. ": " .. target.id .. " fades from "
+            step_problem("tour_epsilon", "voice " .. voice .. " runs only in S" .. from .. ": " .. target.id .. " fades from "
               .. exact_text(target.start) .. " to " .. exact_text(target.target))
           end
         end
@@ -743,23 +774,32 @@ local function check_tour(s, dir, key, index, problem)
     for _, chance in ipairs(TOUR_CHANCES) do
       if faulty[chance.kind] then names[#names + 1] = chance.param end
     end
-    problem("every tour problem is on a step only " .. table.concat(names, " or ") .. " allows: with "
-      .. (#names > 1 and "them" or "it") .. " at 0 the forward tour is clean")
+    local closing = "every tour problem is on a step only " .. table.concat(names, " or ") .. " allows: with "
+      .. (#names > 1 and "them" or "it") .. " at 0 the forward tour is clean"
+    if cut then problem("tour_cut", closing) else problem("tour_epsilon", closing) end
   end
 end
 
 function verify.rules(dir, key, index)
   dir = folder(dir)
   local problems = {}
-  local function problem(text) problems[#problems + 1] = key .. ": " .. text end
+  local rules, known = {}, {[verify.TOOL_ERROR] = true}
+  for name in pairs(RULES) do known[name] = true end
+  for _, name in ipairs(verify.RULE_NAMES) do known[name] = true end
+  -- each problem beside its rule's name (#2135), one verify lists
+  local function problem(rule, text)
+    if not known[rule] then error("verify.rules: a problem of a rule verify does not list: " .. tostring(rule), 2) end
+    problems[#problems + 1] = key .. ": " .. text
+    rules[#rules + 1] = rule
+  end
   local set_dir = dir .. key .. "/"
   -- read before the rules' session: one session at a time
   local wide, wide_why = high_tier_ranges()
-  if wide_why then problem(wide_why) end
+  if wide_why then problem("error", wide_why) end
   local ok, failure = in_session("standard", function(s)
     local S = s.S
     local _, index_why = read_index(s, dir)  -- the real file, as the loader reads it (#1357)
-    if index_why then problem(index_why) end
+    if index_why then problem("index", index_why) end
     local scenes = check_scenes(S, set_dir, problem)
     local lines = check_params(S, set_dir, problem, wide)
     check_scene_ranges(S, scenes, problem, wide)
@@ -768,19 +808,19 @@ function verify.rules(dir, key, index)
     -- the sequencer's line as the loader takes it (a number: "1.0" turns it on too, #1362)
     local toured = tonumber(lines.scene_sequencer_enabled) == 1
     if type(index) == "table" and index.first_run == key then
-      if #audio > 0 then problem("the first-run set has audio") end
-      if not toured then problem("the first-run set leaves the scene sequencer off") end
+      if #audio > 0 then problem("first_run_audio", "the first-run set has audio") end
+      if not toured then problem("first_run_sequencer", "the first-run set leaves the scene sequencer off") end
     end
     if toured then check_tour(s, dir, key, index, problem) end
     -- the errors the session claimed (the tour's load, settles and recalls
     -- among them), which no other check reads (#1362)
-    for _, err in ipairs(s:take_errors()) do problem("the rules' session: " .. err) end
+    for _, err in ipairs(s:take_errors()) do problem("error", "the rules' session: " .. err) end
     return true
   end)
   if not ok then
-    for _, text in ipairs(failure) do problem(text) end
+    for _, text in ipairs(failure) do problem("error", text) end
   end
-  return #problems == 0, problems
+  return #problems == 0, problems, rules
 end
 
 package.loaded[REGISTRY_KEY] = verify

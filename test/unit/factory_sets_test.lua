@@ -11,7 +11,9 @@
 -- proves the rule checker itself, on the tool's fixture set broken once a
 -- rule, each case breaking its own rule only. It takes the rules with a
 -- value from verify.RULES and those without one from verify.RULE_NAMES: a
--- case must break each, so a rule left untested fails it. Lines are written with
+-- case must break each, so a rule left untested fails it, and every problem
+-- a case raises must carry one of the case's rules (verify.rules' third
+-- result, #2135), so each breaks its own alone. Lines are written with
 -- io.write, never print (#1321).
 -- Run alone: lua test/run.lua factory_sets
 
@@ -263,7 +265,7 @@ local BROKEN = {
     local path = dir .. KEY .. "/set.params"
     write_text(path, file_text(path) .. '"tempo": 96\n')
   end, names = function() return {"a rig line: tempo"} end},
-  {name = "standard-range", rules = {"standard_exempt"}, change = function(dir)
+  {name = "standard-range", rules = {"standard_exempt", "line_range"}, change = function(dir)
     set_line(dir, "v1_amp", 99)
     set_line(dir, "v1_freeze_mode", 2)  -- spectral: outside the standard tier's options, and exempt
   end, names = function() return {"the line v1_amp = 99 is outside the standard tier's range"} end,
@@ -277,6 +279,44 @@ local BROKEN = {
     end)
   end, names = function() return {"scene 3's v1_amp = 99 is outside the standard tier's range"} end,
   spares = function() return {"freeze_mode"} end},
+  {name = "exempt-range", rules = {"exempt_range"}, change = function(dir)
+    -- a freeze mode past every tier's options, on its line and in scene 2
+    set_line(dir, "v1_freeze_mode", 99)
+    change_scenes(dir, function(scenes) scenes[2].data.voices[1].values.freeze_mode = 99 end)
+  end, names = function()
+    return {"the line v1_freeze_mode = 99 is outside the high tier's range", "scene 2's v1_freeze_mode = 99 is outside the high tier's range"}
+  end},
+  {name = "line-number", rules = {"line_number"}, change = function(dir) set_line(dir, "v1_amp", "loud") end,
+  names = function() return {"the line v1_amp = loud holds no number"} end},
+  {name = "line-whole", rules = {"line_whole"}, change = function(dir)
+    -- a number param's fraction, and a whole-step control's value off its step
+    set_line(dir, "scene_sequence_length", 4.5)
+    set_line(dir, "v1_grain_density", 10.5)
+  end, names = function()
+    return {"the line scene_sequence_length = 4.5 is not a whole number", "the line v1_grain_density = 10.5 is not a multiple of its step"}
+  end},
+  {name = "line-discrete", rules = {"line_discrete"}, change = function(dir)
+    set_line(dir, "filter_type", 1.5)
+    set_line(dir, "delay_bypass", 0.5)
+  end, names = function()
+    return {"the line filter_type = 1.5 is not a whole number (an option param", "the line delay_bypass = 0.5 is not 0 or 1"}
+  end},
+  {name = "scene-whole", rules = {"scene_whole"}, change = function(dir)
+    change_scenes(dir, function(scenes)
+      scenes[2].data.tempo = 120.5
+      scenes[2].data.voices[1].values.grain_density = 10.5
+    end)
+  end, names = function()
+    return {"scene 2's tempo = 120.5 is not a whole number", "scene 2's v1_grain_density = 10.5 is not a multiple of its step"}
+  end},
+  {name = "scene-discrete", rules = {"scene_discrete"}, change = function(dir)
+    change_scenes(dir, function(scenes)
+      scenes[2].data.filter_type = 1.5
+      scenes[2].data.voices[1].values.mute = 0.5
+    end)
+  end, names = function()
+    return {"scene 2's filter_type = 1.5 is not a whole number (an option param", "scene 2's v1_mute = 0.5 is not 0 or 1"}
+  end},
   {name = "rate", rules = {"rate"}, change = function(dir, rules)
     write_sample(dir, {frames = 4800, peak = 0.5, rate = rules.rate - 3900})
   end, names = function(rules) return {"is " .. (rules.rate - 3900) .. " Hz, not " .. rules.rate} end},
@@ -419,7 +459,15 @@ test("the rule checker fails a fixture that breaks each rule", function()
   for _, case in ipairs(BROKEN) do
     local copy = fixture_copy(case.name)
     local index = case.change(copy, verify.RULES) or verify.index(copy)
-    ok, problems = verify.rules(copy, KEY, index)
+    local rules
+    ok, problems, rules = verify.rules(copy, KEY, index)
+    -- each problem's own rule (#2135), one of the case's: it breaks them alone
+    assert_true(type(rules) == "table" and #rules == #problems, case.name .. ": a rule a problem")
+    for position, rule in ipairs(rules) do
+      local own_rule = false
+      for _, wanted in ipairs(case.rules) do own_rule = own_rule or wanted == rule end
+      assert_true(own_rule, case.name .. ": a problem of the rule " .. tostring(rule) .. ": " .. tostring(problems[position]))
+    end
     if case.passes then
       assert_true(ok, case.name .. ": the rules pass at the edge:\n" .. listed(problems))
     else
