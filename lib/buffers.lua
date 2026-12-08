@@ -2053,9 +2053,16 @@ return function(S)
       local unshown = S.lib.record.unshown_take(slot)
       if unshown and unshown == S.lib.record.state(slot) and not buffer.finishing then unshown = nil end
       local stands_for = buffer.kept_state or (unshown and unshown.previous and M.weigh_load_in_flight(slot, unshown.previous)) or buffer
+      local before = stands_for ~= buffer and stands_for ~= buffer.kept_state and unshown.number or nil
+      -- (#2107) a finishing take whose slot names no file (a late ended
+      -- receipt: lib/record.lua's adopt_recording_audio) saves what the
+      -- slot's last settled state saves until its own length settles it
+      if stands_for == buffer and buffer.finishing and buffer.path == nil and buffer.missing_path == nil
+        and buffer.last_settled_state then
+        stands_for, before = buffer.last_settled_state, buffer.records_sent
+      end
       paths[slot], starts[slot], own_path = saved_of(stands_for)
-      settings[slot] = S.lib.samples.stored_own(slot, own_path or false,
-        stands_for ~= buffer and stands_for ~= buffer.kept_state and unshown.number or nil)
+      settings[slot] = S.lib.samples.stored_own(slot, own_path or false, before)
     end
     return {version = BUFFER_DATA_VERSION, paths = paths, starts = starts, settings = settings}
   end
