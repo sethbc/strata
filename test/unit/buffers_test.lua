@@ -791,12 +791,14 @@ end
 -- lost. `spec.before`: "good" (good.wav, 4 s, settled), "empty", "clear"
 -- (good.wav, then a clear) or "take" (good.wav, then a recording);
 -- `spec.loads`: {name, seconds (nil: not readable), lost} in order;
--- `spec.held`: the length the engine reports for what it holds. The gate
--- resends the newest load, which the engine refuses
+-- `spec.held`: the length the engine reports for what it holds; `spec.cap`:
+-- the slot length Lua reads meanwhile. The gate resends the newest load,
+-- which the engine refuses
 local function lost_loads(context, spec)
   local S = local_value("S")
   local buffer = S.buffers[2]
   local rate = S.constants.NORNS_SAMPLE_RATE
+  if spec.cap then S.performance.buffer_seconds = spec.cap end
   context.audio.register("/tmp/good.wav", {channels = 2, frames = 4 * rate, rate = rate})
   for _, load in ipairs(spec.loads) do
     if load[2] then context.audio.register("/tmp/" .. load[1], {channels = 2, frames = load[2] * rate, rate = rate}) end
@@ -887,6 +889,27 @@ for _, case in ipairs({
     assert_equal(S.lib.buffers.status(2), "unsettled", "periodic reports leave it")
   end)
 end
+
+-- The engine caps a load at its own slot length, which Lua learns from the
+-- poll and which only ever lowers Lua's (docs/notes/lua/performance.md):
+-- until then a length the cap decides could be any from the standard
+-- slot's to Lua's. Here the engine's slots hold 24 s while Lua still reads
+-- 30: b.wav (40 s) gives 24 s as a.wav (24 s) does, and the slot never
+-- takes a.wav for it, before the poll lowers Lua's length or after
+test("a refused resend's length match allows every slot length the engine may still have (#2064)", function()
+  local subdir = "lost-loads-cap-" .. math.random(1, 1e9)
+  local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  lost_loads(context, {before = "good", cap = 30, loads = {{"a.wav", 24, true}, {"b.wav", 40}}, held = 24})
+  assert_equal(buffer.path, nil, "never a.wav, whose length the engine's cap may give b.wav too")
+  assert_equal(S.lib.buffers.status(2), "unsettled")
+  S.performance.buffer_seconds = 24   -- the poll's slot length, later
+  for _ = 1, 3 do context.clock.run_for(1); state_report(context, 2, buffer.loads_sent, 24) end
+  assert_equal(buffer.path, nil, "nor after Lua's slot length lowers")
+  assert_equal(S.lib.buffers.status(2), "unsettled")
+end)
 
 -- #2064: when the arrived load was refused too (under the engine's lower
 -- number, before the check), both orders leave the engine with what it
