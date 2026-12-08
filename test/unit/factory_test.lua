@@ -1786,12 +1786,24 @@ test("a link to nothing at a kept scenes name is no first run", function()
   os.remove(first.data_dir .. "strata/scenes.data")  -- the one cleanup wrote
   local link = first.data_dir .. "strata/scenes.data.kept"
   os.execute("ln -s " .. shell_quote(first.data_dir .. "strata/nothing-here") .. " " .. shell_quote(link))
-  assert_true(io.open(link, "rb") == nil, "the link opens to no file")
-  local context, S = session({ first_run = true, unstarted = true, data_subdir = folder_of(first) })
+  assert_true(io.open(link, "rb") == nil, "the link opens to no file")  local context, S = session({ first_run = true, unstarted = true, data_subdir = folder_of(first) })
   assert_equal(S.scene_file.start_outcome, "missing", "no live scenes file")
   assert_true(not factory().loading(), "no load")
   assert_equal(factory().first_run(), "none")
   assert_equal(marker(context).pending, nil, "nothing pending")
+end)
+
+-- FACTORY.scenes_file repeats the live file's name, which lib/scenes.lua
+-- keeps local: the file the scenes module writes must be the one the
+-- loader looks beside, so a rename of either alone fails here
+test("FACTORY.scenes_file names the file the scenes module writes", function()
+  load_strata()
+  local S = local_value("S")
+  local name = S.lib.scenes.scene_data_dir .. factory().FACTORY.scenes_file
+  os.remove(name)
+  assert_true(not util.file_exists(name), "no file under FACTORY's name")
+  assert_true(save_scenes_to_disk(), "the scenes module writes its live file")
+  assert_true(util.file_exists(name), "under FACTORY's name")
 end)
 
 -- a pin: the voices start as before 4.0
