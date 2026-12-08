@@ -563,6 +563,9 @@ class SetAsideWindow(unittest.TestCase):
                         self.assertIn("records no window", text)
                         self.assertIn("rig.log lines read:", text)
                         self.assertNotIn("remove the file", text)  # never deleted: the record is kept aside
+                        # a file kept with no window open holds what SETUP had then, which an earlier run may have
+                        # forced: no text says outright that it holds the player's own setting
+                        self.assertNotIn("holds the player's own setting", text)
                         if expected in ("inside", "warned", "outside"):
                             # it quotes the checks it read (their time, text, date and kept-folder line), the gap
                             # it measured and its run's `tier forced` line
@@ -582,6 +585,10 @@ class SetAsideWindow(unittest.TestCase):
                         elif expected == "outside":
                             self.assertIn("set them back", text)
                             self.assertNotIn("set nothing in SETUP", text)
+                            self.assertIn("kept by a run with no window open, so it holds what SETUP had when that "
+                                          "run began", text)
+                            self.assertIn("the player's own setting unless an earlier run had already changed it, "
+                                          "and the rig cannot tell which", text)
                         else:
                             # the rig cannot tell: both cases, how to tell them apart, nothing written unless shown
                             self.assertIn("cannot tell", text)
