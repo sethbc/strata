@@ -1532,6 +1532,48 @@ test("#2017: a morph crossing between equal rates on two roots re-pitches the he
   assert_near(params:get("v1_buf_rate"), 2 ^ ((HELD.chord[1] - 60) / 12), 1e-9, "A3 against root 60")
 end)
 
+-- #2071: a PSET load keeps a physically held own key's pitch, as a recall
+-- does: the read sets the PSET's rate, then its hook sets the key's
+-- against the root in force after the read, in either note off mode and
+-- on a silent read too; the extra notes keep theirs. A PSET that puts the
+-- voice on another buffer pitches the key against that buffer's root; one
+-- that puts it on its synth leaves the PSET's stored rate (the own param
+-- is then freq). Buffer 1 at key 60, buffer 2 at key 64; key 64 held
+for _, mode in ipairs({"release", "latch"}) do
+  for _, silent in ipairs({false, true}) do
+    test("#2071: a " .. (silent and "silent " or "") .. "PSET load keeps the held own key's pitch (" .. mode .. ")", function()
+      local context = load_strata(); finish_startup(context)
+      local S = local_value("S")
+      held_setup(context, S)
+      if not S.voices[1].active then toggle_voice(1) end
+      params:set("midi_note_off", mode == "release" and 2 or 1)
+      local cases = {
+        {"same buffer", function() params:set("v1_source", 2); params:set("v1_buf_rate", 2) end, 2 ^ (4 / 12)},
+        {"other buffer", function() params:set("v1_source", 3); params:set("v1_buf_rate", 2) end, 1},
+        {"synth", function() params:set("v1_source", 1); params:set("v1_buf_rate", 2) end, 2},
+      }
+      for index, case in ipairs(cases) do
+        case[2]()
+        params:write(index)
+        params:set("v1_source", 2); params:set("v1_buf_rate", 1)
+        midi_event({144, 64, 90})
+        context.clock.run_for(0.3)
+        assert_near(params:get("v1_buf_rate"), 2 ^ (4 / 12), 1e-9, case[1] .. ": the key's rate before")
+        context.clear_engine_calls()
+        params:read(index, silent)
+        context.clock.run_for(0.5)
+        assert_true(S.midi_state.held[1][128 + 64] == true, case[1] .. ": the key is still down")
+        assert_near(params:get("v1_buf_rate"), case[3], 1e-9, case[1] .. ": the rate after the read")
+        if case[1] ~= "synth" then
+          assert_near(last_own_rate_sent(context), case[3], 1e-6, case[1] .. ": the last rate sent")
+        end
+        midi_event({128, 64, 0})
+        context.clock.run_for(0.3)
+      end
+    end)
+  end
+end
+
 test("a quantized voice's MIDI notes snap to the scale, in its freq or buffer rate", function()
   local context = load_strata(); finish_startup(context)
   params:set("scale", option_index("scale", "Minor Pentatonic"))  -- C, Eb, F, G, Bb

@@ -1139,6 +1139,9 @@ return function(S)
     for _, entry in ipairs(read) do
       if params:get(entry.id) ~= entry.value then params:set(entry.id, entry.value) end
     end
+    -- #2071: then a held MIDI own key's pitch, as a read with actions
+    -- leaves it (lib/midi_in.lua's own hook, after such a read)
+    S.lib.midi_in.keep_held_pitch()
   end})
 
   -- Per record name: how many params its add_first added for the voice

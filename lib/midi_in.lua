@@ -306,6 +306,24 @@ return function(S)
     end
   end})
 
+  -- #2071: a PSET read keeps a held own key's pitch, as a recall does
+  -- (#1888): once the read has set the PSET's values (its own rate among
+  -- them), each voice whose own note MIDI holds with its key still down
+  -- takes the key's pitch again against the reference in force after the
+  -- read (follow_reference, switched); a voice whose rate no longer
+  -- follows (on its synth, sliced) keeps the PSET's. A read with actions
+  -- has set them before its hooks: this hook, after the routing hook (whose
+  -- reset lets go of the keys a silent read's mode change ends). A silent
+  -- read sets the per-voice params through lib/params_setup.lua's
+  -- voice_params hook, the last, which calls M.keep_held_pitch when its
+  -- replay is done
+  function M.keep_held_pitch()
+    for voice = 1, NUM_VOICES do M.follow_reference(voice, true) end
+  end
+  S.register_pset_hook({name = "midi_held_own", read = function(_, _, _, silent)
+    if not silent then M.keep_held_pitch() end
+  end})
+
   -- All notes off (CC 123) and all sound off (CC 120): release every held
   -- note and stop every voice a MIDI note started and left running (held or
   -- not), in either note off mode (#529)
