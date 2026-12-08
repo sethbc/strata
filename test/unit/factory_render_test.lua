@@ -148,6 +148,12 @@ test("wav.samples reads frames as -1..1 from a frame on, cut at the end", functi
   assert_equal(#wav().samples(path, 4, 1), 0, "from the end on: no frames")
   local none, why = wav().samples(path, -1, 1)
   assert_true(none == nil and type(why) == "string", "a negative first frame is refused")
+  -- a fraction or a non-finite number is no frame: refused, never read across two samples (#2084)
+  for _, range in ipairs({ { 1.5, 2 }, { 0.5, 1 }, { 1, 1.5 }, { 0, 0.5 }, { math.huge, 1 }, { 0, math.huge }, { 0 / 0, 1 } }) do
+    none, why = wav().samples(path, range[1], range[2])
+    assert_true(none == nil and type(why) == "string" and why:find("not a frame range", 1, true) ~= nil,
+      "frames " .. tostring(range[1]) .. ", " .. tostring(range[2]) .. " are refused: " .. tostring(why))
+  end
   none, why = wav().samples(path .. ".missing", 0, 1)
   assert_true(none == nil and type(why) == "string", "a missing file is refused")
 end)
