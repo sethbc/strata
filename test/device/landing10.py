@@ -501,10 +501,22 @@ def backups_and_restore(rig):
         listing = rig.device.ssh("ls -A %s" % DATA)
         status, text = rig_module.restore_window(rig)
         rig.log("restore (%d):\n%s" % (status, text))
-        left = rig.device.ssh("ls -d dust/data/strata-kept-* 2>/dev/null || true").split()
-        if not left:
+        # the reads after the restore are guarded (#2146): one that raises leaves its value unread (None), so
+        # #1385 and #1389 are still judged from what the step holds, #1389 NOT YET where it needs the read
+        try:
+            left = rig.device.ssh("ls -d dust/data/strata-kept-* 2>/dev/null || true").split()
+        except Exception as error:  # noqa: BLE001 - the kept folders unread: kept_left None, NOT YET
+            left = None
+            rig.log("backups_and_restore: the kept folders could not be listed after the restore (%s)" % error)
+        if left == [] or (left is None and status == 0):
+            # device.sh restore exits 0 only once the kept folder is renamed back: closed, even if unread
             rig.set_aside_window(None)
-        sums_restored = section17.data_sums(rig)
+        try:
+            sums_restored = section17.data_sums(rig)
+        except Exception as error:  # noqa: BLE001 - the checksums unread: sums_restored None, NOT YET
+            sums_restored = None
+            rig.log("backups_and_restore: the data folder's checksums could not be read after the restore (%s)"
+                    % error)
     rig.save_json(SECTION, "backups", {"trials": trials, "listing_before_restore": listing.split(),
                                        "matron": paths[0] if paths else None})
     rig.verdict("#1385", *judge.backups_gave_way(trials), evidence="L10/backups.json, L10/matron-*.txt")

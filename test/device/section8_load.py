@@ -428,13 +428,23 @@ def restore_original(rig, folder, identity, opened):
     message = ""
     try:
         if owned_data(rig, original):
+            status = None
             try:
                 status, message = rig_module.restore_window(rig)
                 if status:
                     message = "restore exit %s: %s" % (status, message)
             except (OSError, norns.RigError, subprocess.TimeoutExpired) as error:
                 message = str(error)
-            if owned_data(rig, original):
+            try:
+                still = owned_data(rig, original)
+            except (OSError, norns.RigError, subprocess.TimeoutExpired) as error:
+                if status != 0:
+                    raise
+                # device.sh restore exits 0 only once the kept folder is renamed back: the window is closed
+                # whatever this read says, so the scratch folder goes back and expected.json is cleared (#2146)
+                still = None
+                rig.log("record_load: the data folders could not be read after the restore (%s)" % error)
+            if still:
                 raise norns.RigError("original data directory is still set aside")
         elif not opened:
             if rig.device.lua_value("norns.state.name") == "none":

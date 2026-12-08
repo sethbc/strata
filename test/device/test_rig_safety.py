@@ -731,6 +731,93 @@ class SetAsideWindow(unittest.TestCase):
                     self.assertEqual(section17.restore(rig), 0)
                 self.assertIsNone(rig.read_json("expected.json", {}).get("set_aside"))
 
+    def backups_stand_in(self, out, restore_answer, kept_read, sums_after):
+        """backups_and_restore's rig: set-aside opens WINDOW, the trials and
+        loads stand in, `restore_answer` is device.sh restore's, and the
+        kept folders' read and the restored checksums answer `kept_read` and
+        `sums_after` (an exception raises)."""
+        rig = self.own_window_stand_in(out, None, (0, "the engine is freed, and no write of its is left in dust/data/"
+                                                      "strata\ndust/data/strata set aside as dust/data/%s; run restore "
+                                                      "before the session ends" % WINDOW))
+        listing = rig.device.ssh.side_effect
+
+        def ssh(command, check=True, **kwargs):
+            if command.startswith("ls -A "):
+                return "scenes.data\n"
+            if command.startswith("ls -d dust/data/strata-kept-*"):
+                if isinstance(kept_read, Exception):
+                    raise kept_read
+                return kept_read
+            return listing(command, check=check, **kwargs)
+        rig.device.ssh.side_effect = ssh
+        rig.listen, rig.load_script, rig.quiet = Mock(return_value=["L10/matron.txt"]), Mock(), Mock()
+        rig.status = Mock(return_value={"first_run": "recalled"})
+        sums = iter([{"scenes.data": "1"}, sums_after])
+
+        def data_sums(rig, folder=None):
+            value = next(sums)
+            if isinstance(value, Exception):
+                raise value
+            return value
+        return rig, data_sums, restore_answer
+
+    def test_backups_and_restore_survives_its_reads_after_the_restore_failing(self):
+        # #2146 (fourth follow-up): backups_and_restore's reads after device.sh restore (the kept folders, the
+        # restored checksums) were unguarded: one raising after a successful restore lost #1385 and #1389 and left
+        # expected.json naming the closed window. Each is guarded: both verdicts are recorded from what the step
+        # holds, #1389 NOT YET where it needs the read (never FAILED on a read that failed), and expected.json no
+        # longer names the window once device.sh restore succeeded (it still does after a restore that stopped)
+        import judge
+        import landing10
+        import section17
+        lost = norns.RigError("connection lost")
+        cases = (("kept read raises", (0, "renamed back"), lost, {"scenes.data": "1"}, None),
+                 ("checksums raise", (0, "renamed back"), "", lost, None),
+                 ("restore stopped, kept read raises", (1, "device.sh: could not list dust/data/strata; nothing was "
+                                                           "touched"), lost, {"scenes.data": "1"}, WINDOW))
+        for label, answer, kept_read, sums_after, window_after in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as out:
+                rig, data_sums, restore_answer = self.backups_stand_in(out, answer, kept_read, sums_after)
+                with patch.object(landing10, "gave_way_trial", return_value={"trial": 1}), \
+                        patch.object(landing10.judge, "backups_gave_way", return_value=("PASSED", "trials")), \
+                        patch.object(section17, "load_set", lambda rig, key: None), \
+                        patch.object(section17, "data_sums", data_sums), \
+                        patch.object(landing10.time, "sleep", lambda seconds: None), \
+                        patch.object(rig_module, "restore_window", return_value=restore_answer), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(landing10.backups_and_restore(rig), 0)
+                verdicts = {c[0][0]: c[0][1] for c in rig.verdict.call_args_list}
+                self.assertEqual(verdicts.get("#1385"), "PASSED")
+                self.assertEqual(verdicts.get("#1389"), judge.NOT_YET, rig.verdict.call_args_list)
+                self.assertEqual(rig.read_json("expected.json", {}).get("set_aside"), window_after)
+
+    def test_record_load_s_restore_survives_its_read_after_the_restore_failing(self):
+        # #2146 (fourth follow-up): record_load's restore_original read the data folders again after device.sh
+        # restore; that read raising after a successful restore made the step "restoration pending", leaving
+        # expected.json naming the closed window and skipping the scratch folder's return and 8.1/8.2. After a
+        # successful restore it is closed whatever the read says; after one that stopped, still pending
+        import section8_load
+        identity = {"original_data_id": "1:2", "original_scratch_id": "absent"}
+        for status, pending in ((0, False), (1, True)):
+            with self.subTest(restore_status=status), tempfile.TemporaryDirectory() as out:
+                rig = self.own_window_stand_in(out, None, (0, ""))
+                rig.set_aside_window(WINDOW)
+                rig.load_script = Mock()
+                scratch = Mock()
+                with patch.object(section8_load, "owned_data",
+                                  side_effect=[WINDOW, norns.RigError("connection lost")]), \
+                        patch.object(rig_module, "restore_window", return_value=(status, "restore answer")), \
+                        patch.object(section8_load, "restore_scratch", scratch):
+                    if pending:
+                        with self.assertRaises(norns.RigError):
+                            section8_load.restore_original(rig, "8/record-load-x", identity, True)
+                        self.assertEqual(rig.read_json("expected.json", {}).get("set_aside"), WINDOW)
+                    else:
+                        section8_load.restore_original(rig, "8/record-load-x", identity, True)
+                        self.assertIsNone(rig.read_json("expected.json", {}).get("set_aside"))
+                        scratch.assert_called_once()
+                        rig.load_script.assert_called_once()
+
     def test_restore_judges_17_3_only_for_the_window_first_run_opened(self):
         # #2146 (second follow-up): #1389's NOT YET sends the operator to `step restore` to close a window
         # backups_and_restore opened; restore judges 17.3 only for the window first_run opened (its name and

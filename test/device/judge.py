@@ -2526,8 +2526,10 @@ def restore_after_sets(out):
     kept = out.get("kept_left")
     if isinstance(kept, list) and kept:
         problems.append("a kept folder left: %s" % kept)
-    before, restored = out.get("sums_before") or {}, out.get("sums_restored") or {}
-    changed = sorted(k for k in set(before) | set(restored) if before.get(k) != restored.get(k))
+    before, restored = out.get("sums_before") or {}, out.get("sums_restored")
+    # checksums not read after the restore (a read that raised, #2146): nothing compared, NOT YET below
+    changed = [] if restored is None else sorted(
+        k for k in set(before) | set(restored) if before.get(k) != restored.get(k))
     if changed:
         problems.append("files differ from before set-aside: %s" % ", ".join(
             "%s: %s then %s" % (k, before.get(k), restored.get(k)) for k in changed[:6]))
@@ -2540,6 +2542,9 @@ def restore_after_sets(out):
         return NOT_YET, "kept folder directory not read (rerun `step backups_and_restore`). " + what
     if not before:
         return NOT_YET, "no checksums of the data folder from before set-aside: nothing compared. " + what
+    if restored is None:
+        return NOT_YET, ("no checksums of the data folder after the restore, so nothing compared (rerun `step "
+                         "backups_and_restore`). " + what)
     if out.get("status") is None:
         return NOT_YET, "restore's exit status not read (rerun the step). " + what
     return PASSED, what
