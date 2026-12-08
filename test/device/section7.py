@@ -142,12 +142,68 @@ def setting(rig):
     return {"performance": found[-1][0], "buffer_seconds": int(found[-1][1])} if found else None
 
 
-# tier-original.json kept by a rig before #2049, with no window: it may be the player's own setting, forced into
-# their folder, so it is never replaced or applied
-LEGACY_ORIGINAL = (
-    "tier-original.json in %s records no window: a rig before #2049 kept it, perhaps from the player's own folder, "
-    "so nothing is forced or put back. By hand: with the player's folder in place (no window open), compare SETUP's "
-    "tier and slot length with the file's %s and set them back in SETUP if they differ; then remove the file")
+# tier-original.json kept by a rig before #2049, with no window: it is never replaced or applied. The old `step
+# tier` ran unwindowed, so inside another step's window too, where the file holds that window's first-run folder's
+# setting; with no window open it holds the player's own. rig.log tells which: the start-up checks, logged before
+# every step, list the kept folder while a window is open, and force_tier logs `tier forced` once it has kept the file
+LEGACY_CHECK = re.compile(r"no kept data folder but the rig's own open window \(the data is not left set aside\): (.*)$")
+LEGACY_OPEN = re.compile(r"set aside by the rig's first run \((strata-kept-[0-9-]+)\)")
+LEGACY_FORCED = re.compile(r"^\d\d:\d\d:\d\d tier forced: ")
+LEGACY_ORIGINAL = "tier-original.json in %s records no window: a rig before #2049 kept it, so nothing is forced or put back. "
+LEGACY_INSIDE = (
+    "rig.log shows every `tier forced` line written inside a set-aside window (%s), so the file holds a first-run "
+    "folder's setting (%s), not the player's: their own setting came back with their folder and is on SETUP's page. "
+    "By hand: remove the file, and set nothing in SETUP")
+LEGACY_OUTSIDE = (
+    "rig.log shows the tier forced only with no window open (the start-up checks before each `tier forced` line list "
+    "no kept folder), so the file holds the player's own setting (%s), from before the rig forced it in their folder. "
+    "By hand: with the player's folder in place (no window open), compare SETUP's tier and slot length with it and "
+    "set them back in SETUP if they differ; then remove the file")
+LEGACY_UNKNOWN = (
+    "The rig cannot tell from rig.log whether it was kept inside a window (%s). The player's own setting is on SETUP's "
+    "page: write nothing over it unless the first case below is shown. In rig.log, read the start-up checks before "
+    "the first `tier forced` line after the last `step tier` put-back. (1) If its `no kept data folder` line lists no "
+    "strata-kept folder (no window open, expected.json's set_aside empty), the file holds the player's own setting "
+    "(%s): with their folder in place, compare SETUP's tier and slot length with it and set them back in SETUP if "
+    "they differ, then remove the file. (2) If it reads `set aside by the rig's first run`, the file holds a "
+    "first-run folder's setting: just remove the file")
+
+
+def legacy_forced_windows(path):
+    """The window each `tier forced` line of rig.log (at `path`) was written
+    under, from the last start-up checks before it: the kept folder's name,
+    "" for none open, None for no check before it. None for no rig.log."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return None
+    window, found = None, []
+    for line in lines:
+        check = LEGACY_CHECK.search(line)
+        if check:
+            # a failed check (a window that differs from expected.json's, or one left open) tells nothing
+            opened = LEGACY_OPEN.search(check.group(1))
+            window = None if line.startswith("FAIL") else opened.group(1) if opened else ""
+        elif LEGACY_FORCED.search(line):
+            found.append(window)
+    return found
+
+
+def legacy_original_text(rig, kept):
+    """What to do by hand with a tier-original.json kept before #2049: the
+    case rig.log shows, or both cases and how to tell them apart."""
+    values = {key: kept.get(key) for key in ("performance", "buffer_seconds")}
+    windows = legacy_forced_windows(rig.log_path)
+    head = LEGACY_ORIGINAL % rig.out
+    if windows and all(windows):
+        return head + LEGACY_INSIDE % (", ".join(sorted(set(windows))), values)
+    if windows and all(window == "" for window in windows):
+        return head + LEGACY_OUTSIDE % values
+    why = ("no rig.log in this folder" if windows is None else "no `tier forced` line in it" if not windows
+           else "a `tier forced` line with no start-up checks before it" if None in windows
+           else "the tier was forced both with and without a window open")
+    return head + LEGACY_UNKNOWN % (why, values)
 
 
 def tier_window(rig, what):
@@ -173,7 +229,7 @@ def force_tier(rig, choice, seconds, what="tier"):
     window = tier_window(rig, what)
     kept = rig.read_json(ORIGINAL, None)
     if kept is not None and "window" not in kept:
-        raise norns.RigError(LEGACY_ORIGINAL % (rig.out, kept))
+        raise norns.RigError(legacy_original_text(rig, kept))
     if kept is not None and not norns.same_window(kept, *window):
         import rig as rig_module
         moved = rig_module.keep_earlier(os.path.join(rig.out, ORIGINAL))
@@ -463,7 +519,7 @@ def tier(rig, choice=None, seconds=None):
             rig.log("no tier-original.json: the setting was never forced")
             return 0
         if "window" not in original:
-            raise norns.RigError(LEGACY_ORIGINAL % (rig.out, original))
+            raise norns.RigError(legacy_original_text(rig, original))
         if not norns.same_window(original, *window):
             raise norns.RigError(
                 "tier-original.json was kept in the set-aside window %s, not the one open now (%s): nothing put "
