@@ -1548,6 +1548,40 @@ for _, synced in ipairs({false, true}) do
   end)
 end
 
+-- #2133: the same, but the gate gives its checks up (three unanswered)
+-- and nothing more is sent: the take awaiting the verdict makes the next
+-- check due itself, so once the engine answers the verdict ends the take
+-- within a few check periods, never "finishing" until the next command
+test("a lost load and its lost take, the gate's checks given up, nothing sent after: the verdict still comes (#2133)", function()
+  local context = load_strata({ data_subdir = "given-up-" .. math.random(1, 1e9), paced_engine = true })
+  finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  local GATE = S.constants.ENGINE_GATE
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  context.clear_engine_calls()
+  context.engine_answers_checks = false
+  context.lose_engine_call("loadBuffer"); load_buffer(2, "/tmp/corrupt.wav")
+  context.lose_engine_call("recordBufferAfterLoad"); record_buffer(2); context.clock.run_for(0.2)
+  record_buffer(2)   -- K3
+  context.clock.run_for(GATE.check_seconds + (GATE.check_retries + 1) * GATE.reply_seconds + 0.5)
+  assert_true(table.concat(context.printed, "\n"):find("checks wait for the next command", 1, true) ~= nil, "the gate gave up")
+  assert_equal(S.lib.buffers.status(2), "finishing")
+  local given_up = #context.calls_named("checkCommands")
+  context.engine_answers_checks = true   -- the engine answers from now on; nothing else is sent
+  context.clock.run_for(2 * GATE.check_seconds + 1)
+  assert_true(#context.calls_named("checkCommands") > given_up, "the waiting take made a check due")
+  assert_equal(S.lib.record.state(2), nil, "whose verdict ended the take")
+  for _ = 1, 3 do context.clock.run_for(2.25); state_report(context, 2, buffer.loads_sent, 4) end
+  assert_equal(S.lib.record.state(2), nil, "the verdict ended the take")
+  assert_equal(buffer.name, "good.wav", "the file the engine plays")
+  assert_equal(S.lib.buffers.status(2), "loaded")
+  context.clock.run_for(0.5)
+  assert_equal(saved_path(context, 2), "/tmp/good.wav")
+end)
+
 -- #2101: a take whose reports arrived (its own recordState, or a length
 -- report under it) settles from the fallback as before, the check held or not
 for _, heard_by in ipairs({"recordState", "length"}) do

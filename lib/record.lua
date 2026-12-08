@@ -149,6 +149,7 @@ return function(S)
     M.run_slot_clock(slot, role, seconds, function()
       local take = takes[slot]
       if awaits_verdict(slot, take) then
+        S.lib.engine_gate.check_for_take()  -- #2133: a check given up is due again
         after_verdict(slot, role, S.constants.ENGINE_GATE.check_seconds, settle)
         return
       end

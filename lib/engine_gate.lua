@@ -496,6 +496,17 @@ return function(S)
     return false
   end
 
+  -- #2133: a take waits for a check's verdict (S.lib.record's fallback):
+  -- with no check due or outstanding (none since a check was given up,
+  -- check_retries unanswered), one becomes due check_seconds from now, as
+  -- after a counted command, so the take's wait ends at an answer and never
+  -- waits for the player's next command
+  function M.check_for_take()
+    if not M.checked() or check.due ~= nil or check.outstanding ~= nil then return end
+    check.due = util.time() + GATE.check_seconds
+    ensure_check_clock()
+  end
+
   -- #1929: whether the engine holds voice's own scan as Lua models it: the
   -- last send of each command that restarts or moves it (SCAN_GRAIN_KEYS,
   -- SCAN_COMMANDS), both halves of the own region among them, went to the

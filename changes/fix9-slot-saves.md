@@ -2,6 +2,7 @@
 - After a file was loaded over another and settled, a slot whose later loads were lost no longer saves in buffers.data the file it held before, which the next start would have loaded: it saves the file it holds (#2112).
 - A take stopped with K3 whose ended report came late no longer leaves the slot empty in buffers.data until the take's length arrives: a quit in that moment keeps the file or take the slot held before (#2107).
 - A recording canceled before it started while five to seven quick file loads into its buffer were unconfirmed no longer leaves the buffer naming no file for good: the length the engine reports names the file it plays, as with fewer loads (#2132).
+- A take stopped with K3 whose start was lost on its way to the engine no longer stays `REC` until the next command once the engine has missed three checks: Strata keeps asking while the take waits, and the engine's answer ends it (#2133).
 
 ### Changed
 - BUFFER's page and the buffers notes now say what the next start loads after a resent file the engine refused while an earlier load was unresolved: the file loaded just before it, which the buffer may never have played; no behavior changes (#2113).
