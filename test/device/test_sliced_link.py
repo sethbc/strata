@@ -477,6 +477,39 @@ class SlicedLink(unittest.TestCase):
                     self.assertEqual(entry.get("engine_broken"), broken)
                     self.assertIn(record["capture"], entry["evidence"])
 
+    def test_a_stub_in_the_newest_pi4_capture_s_minute_counts_as_newer_and_a_cm3_break_leaves_the_pi4_row(self):
+        # #2031, review round 1: two mutations no test caught. A stub dated the same minute as the newest Pi 4
+        # capture cannot be shown older, so 12.2 rests on it; and the row keeps the chosen capture's own probe,
+        # never the run's (a live CM3 run whose engine broke is not the Pi 4's evidence: the controller's ruling)
+        import rig as rigmod
+        import sliced_link as s
+        from unittest.mock import patch
+
+        pi4, cm3 = "Raspberry Pi 4 Model B Rev 1.5", "Raspberry Pi Compute Module 3 Plus Rev 1.0"
+        broken = ["sclang", "Crone.engine is nil"]
+        with patch.object(s, "evaluate", side_effect=lambda f, data, run: (
+                ("PASSED", "observed", []) if data.get("model") == pi4 else ("NOT YET", "no capture", []))):
+            with tempfile.TemporaryDirectory() as td:
+                rig = rigmod.Rig("offline.invalid", td)
+                old = dict(capture="a" * 32, model=pi4, hardware="h" * 64, date="2026-12-04 08:00", commit="aaaaaaa")
+                rig.save_json("12/sliced-link/" + "a" * 32, "final", old, run=old)
+                stub = dict(commit="bbbbbbb", date="2026-12-04 08:00", capture="b" * 32, mode="sliced")
+                live = rig.save_json("12/sliced-link/" + "b" * 32, "final", stub, run=stub)
+                s.judgment(rig, live)
+                entry = rig.read_json("verdicts.json", {})["12.2"]
+                self.assertEqual((entry["verdict"], entry["commit"]), ("NOT YET", "bbbbbbb"), entry["what"])
+            with tempfile.TemporaryDirectory() as td:
+                rig = rigmod.Rig("offline.invalid", td)
+                rig.save_json("12/sliced-link/" + "a" * 32, "final", old, run=old)
+                s.judgment(rig)
+                rig.engine_broken = tuple(broken)
+                board = dict(capture="c" * 32, model=cm3, hardware="c" * 64, date="2026-12-05 08:00",
+                             commit="ccccccc", engine_broken=list(broken))
+                s.judgment(rig, rig.save_json("12/sliced-link/" + "c" * 32, "final", board, run=board))
+                entry = rig.read_json("verdicts.json", {})["12.2"]
+                self.assertEqual((entry["verdict"], entry["commit"]), ("PASSED", "aaaaaaa"), entry["what"])
+                self.assertNotIn("engine_broken", entry)
+
     def test_an_unreadable_newer_final_is_dated_by_its_run_and_never_lets_an_older_build_pass(self):
         # #2031, review round 1: save_json is a plain write, so a stub final.json can be truncated or empty;
         # runs.json still holds the run's commit, date and broken engine
