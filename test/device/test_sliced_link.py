@@ -629,6 +629,37 @@ class SlicedLink(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "incomplete or malformed"):
                 s.read_take_wav(folder, receipt, 3)
 
+    def test_a_final_with_no_run_record_never_lets_an_older_pass_stand(self):
+        # #2031 follow-up: a final.json whose entry runs.json lacks cannot be dated or identified, so it cannot be
+        # shown older than the Pi 4 capture: 12.2 reads NOT YET naming it, live and on a rejudge
+        import json
+        import rejudge
+        import rig as rigmod
+        import sliced_link as s
+        from unittest.mock import patch
+
+        pi4 = "Raspberry Pi 4 Model B Rev 1.5"
+        stub = dict(commit="bbbbbbb", date="2026-12-05 08:00", capture="b" * 32, mode="sliced",
+                    engine_broken=["sclang", "Crone.engine is nil"])
+        for body in (json.dumps(stub), json.dumps(dict(stub, date="2026-12-01 08:00")), '{"commit": "bb', ""):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as td:
+                rig = rigmod.Rig("offline.invalid", td)
+                old = dict(capture="a" * 32, model=pi4, hardware="h" * 64, date="2026-12-04 08:00", commit="aaaaaaa")
+                rig.save_json("12/sliced-link/" + "a" * 32, "final", old, run=old)
+                orphan = new_evidence(Path(td, "12/sliced-link", "b" * 32, "final.json"))
+                orphan.parent.mkdir()
+                orphan.write_text(body, encoding="utf-8")
+                with patch.object(s, "evaluate", side_effect=lambda f, data, run: (
+                        ("PASSED", "observed", []) if data.get("model") == pi4 else ("NOT YET", "no capture", []))):
+                    s.judgment(rig, str(orphan))
+                    for replay in (False, True):
+                        if replay:
+                            rejudge.rejudge(rigmod.Rig("offline.invalid", td), only=["12.2"])
+                        entry = rig.read_json("verdicts.json", {})["12.2"]
+                        self.assertEqual(entry["verdict"], "NOT YET", entry["what"])
+                        self.assertIn("12/sliced-link/%s/final.json" % ("b" * 32), entry["what"])
+                        self.assertIn("no entry in runs.json", entry["what"])
+
     def test_unreadable_finals_cannot_override_an_independently_measured_capture(self):
         from unittest.mock import patch
         import rig as rigmod
