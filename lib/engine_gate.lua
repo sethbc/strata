@@ -533,7 +533,7 @@ return function(S)
     local loads, takes = {}, {}
     for slot = 1, NUM_BUFFERS do
       loads[slot] = S.buffers[slot].loads_sent % GATE.count_modulus
-      takes[slot] = S.lib.record.state(slot)
+      takes[slot] = S.lib.record.judged_take(slot)
     end
     local retries = check.outstanding and check.outstanding.retries + 1 or 0
     check.outstanding = {number = check.number, sent_at = util.time(), total = check.total,
@@ -646,7 +646,7 @@ return function(S)
           or (command.name == bound_record and command.args[11] == 1))
         and command.args[10] == S.buffers[slot].records_sent then
         ended[slot] = true
-        if takes[slot] and takes[slot] == S.lib.record.state(slot) then S.lib.record.recording_lost(slot) end
+        if takes[slot] and takes[slot] == S.lib.record.judged_take(slot) then S.lib.record.recording_lost(slot) end
       elseif slot and last_slot_change[slot] == command and command.name == "clearBuffer" then
         engine.clearBuffer(slot - 1)
       elseif slot and last_slot_change[slot] == command and command.name == "stopRecord" then

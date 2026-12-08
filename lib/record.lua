@@ -126,30 +126,67 @@ return function(S)
   -- known length: the file back while the slot still reads its audio,
   -- empty once the engine had emptied it. Never the scratch path of a take
   -- that was not written (#904 settles an armed dub the same way)
-  -- A replace take the engine never reported (no recordState of its own, no
-  -- length report since it was sent) while a check may still say it never
-  -- arrived (#2101): canceled, its kept state waiting for the engine's
-  -- next length (never the last known one), so buffers.data keeps the last
-  -- settled file meanwhile and a late verdict leaves what the engine holds
+  -- Either fallback (this one and a playable recording's, below) settles
+  -- nothing while the take may never have reached the engine (#2101): no
+  -- report shows that it arrived (`arrival_shown`) and the gate's check may
+  -- still say it was lost (`S.lib.engine_gate.take_unchecked`). It looks
+  -- again each ENGINE_GATE.check_seconds: a lost verdict ends the take as
+  -- lost (recording_lost), a clean one leaves the fallback to settle as
+  -- before. A length report proves nothing: the engine's periodic one
+  -- repeats what the slot held
   local cancel_recording
+  -- What shows that a take reached the engine: a recordState report of its
+  -- own number (`heard`: a delayed or threshold take reports "armed" at its
+  -- command, every take "recording" at its start), or for a replace take
+  -- the 0 s report of its preparation, never one a load in flight sent
+  -- (`prepared`, M.slot_reported). An overdub or loop recording empties no
+  -- slot that holds audio, so only its recordState shows it
+  local function arrival_shown(take) return take.heard or (take.kind == "take" and take.prepared) end
+  local function awaits_verdict(slot, take)
+    return take ~= nil and not arrival_shown(take) and S.lib.engine_gate.take_unchecked(slot, take.number)
+  end
+  local function after_verdict(slot, role, seconds, settle)
+    M.run_slot_clock(slot, role, seconds, function()
+      local take = takes[slot]
+      if awaits_verdict(slot, take) then
+        after_verdict(slot, role, S.constants.ENGINE_GATE.check_seconds, settle)
+        return
+      end
+      settle(take)
+    end)
+  end
+  -- The take the gate's check judges (#1391, #2101): the slot's newest
+  -- recording, or the one a length report or a fallback settled while no
+  -- report showed it arrived (a provisional settle, #1694: the periodic
+  -- report repeats what the slot held). Nil for a slot with neither
+  function M.judged_take(slot)
+    local take = takes[slot]
+    if take then return take end
+    take = settled_takes[slot]
+    if take and not take.lost and not arrival_shown(take) and take.number == S.buffers[slot].records_sent then
+      return take
+    end
+    return nil
+  end
+  -- The judged take while it awaits the verdict, else nil: buffers.data
+  -- saves what it would leave if it never arrived (lib/buffers.lua)
+  function M.unshown_take(slot)
+    local take = M.judged_take(slot)
+    if awaits_verdict(slot, take) then return take end
+    return nil
+  end
   local function finish_buffer_take(slot)
     local buffer = S.buffers[slot]
     buffer.finishing = true
     buffer.confirm_since = util.time()
-    M.run_slot_clock(slot, "fallback", BUFFER_SETTLE.fallback_seconds, function()
+    after_verdict(slot, "fallback", BUFFER_SETTLE.fallback_seconds, function(take)
       if not buffer.finishing then return end
-      local take = takes[slot]
       if take and take.phase == "armed" then
         local seconds = buffer.seconds
         cancel_recording(slot, take)
         buffer.seconds = seconds
         S.lib.scan.slot_length_changed(slot)  -- #1336
         S.lib.buffers.settle_kept_state(slot)
-        take.stop_estimated = true
-        settled_takes[slot] = take
-      elseif take and take.kind == "take" and not take.heard and not take.slot_heard
-        and S.lib.engine_gate.take_unchecked(slot, take.number) then
-        cancel_recording(slot, take)
         take.stop_estimated = true
         settled_takes[slot] = take
       else
@@ -328,9 +365,9 @@ return function(S)
   -- the fallback waits leaves it as it is
   start_playable_fallback = function(slot, take)
     if M.clock_role(slot) == "fallback" then return end
-    M.run_slot_clock(slot, "fallback", BUFFER_SETTLE.fallback_seconds, function()
+    after_verdict(slot, "fallback", BUFFER_SETTLE.fallback_seconds, function(current)
       -- (a take is the slot's exactly while the slot records it, #903)
-      if takes[slot] ~= take then return end
+      if current ~= take then return end
       if take.phase == "armed" then
         take.stop_estimated = true
         if take.previous and take.previous.take_number then
@@ -570,9 +607,14 @@ return function(S)
   -- canceled, a replace take's slot back to what the engine still holds),
   -- with "buf <n> rec lost" in the header. True when it ended one
   function M.recording_lost(slot)
-    local buffer, take = S.buffers[slot], takes[slot]
+    local buffer, take = S.buffers[slot], M.judged_take(slot)
     if not buffer or not take or take.heard or take.number ~= buffer.records_sent then return false end
-    if not buffer.recording and not buffer.finishing then return false end
+    local settled = takes[slot] ~= take
+    if not settled and not buffer.recording and not buffer.finishing then return false end
+    -- (#2101) one settled with no report showing it arrived is taken back
+    -- as a canceled replace take is: the slot as before it, decided by the
+    -- next length (an overdub's slot too: stop_estimated, cancel_recording)
+    if settled then take.stop_estimated = true end
     take.lost_seconds = buffer.seconds
     -- If the gate provisionally lost this start, the preceding readable
     -- file's own pre-command length can still settle its existing selection.
@@ -716,7 +758,6 @@ return function(S)
       end
     end
     if not state then return false end
-    state.slot_heard = true  -- (#2101: the engine reports the slot under it)
     local buffer = S.buffers[slot]
     local changed = S.lib.buffers.update_recovered_arm(slot, state)
     -- a replace take's slot emptied: its old audio no longer plays

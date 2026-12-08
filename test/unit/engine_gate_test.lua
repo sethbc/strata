@@ -769,6 +769,42 @@ test("a slot loaded again after the check is not reloaded by the check's answer:
   assert_equal(printed_with(context, "last load never arrived"), 0, "and no line")
 end)
 
+-- #2101: take_unchecked(slot, number) is true while the slot's take of
+-- that number waits in the queue or went out in a span no answer has
+-- covered; only that slot's take of that number (recordBufferRequest, or a
+-- numbered bound record); false once an answer covers it, and while the
+-- commands go unchecked or unpaced
+test("take_unchecked follows a take queued, on the wire and answered, and nothing else (#2101)", function()
+  local context, S, gate = gate_state()
+  local per_window = S.constants.ENGINE_GATE.commands_per_window
+  settle_checks(context, S)
+  mid_window(context, S)
+  for _ = 1, per_window do engine.setGrainParam(0, "grainProb", 0.25) end
+  engine.recordBufferRequest(1, 4, 1, 0, 0, 0, 0, 0, 0, 7)   -- slot 2's take 7, queued
+  assert_true(gate.waiting() > 0, "the take waits")
+  assert_true(gate.take_unchecked(2, 7), "a queued take is unchecked")
+  assert_true(not gate.take_unchecked(2, 8), "another number")
+  assert_true(not gate.take_unchecked(3, 7), "another slot")
+  context.clock.run_for(S.constants.ENGINE_GATE.window_seconds)
+  assert_equal(gate.waiting(), 0, "on the wire")
+  assert_true(gate.take_unchecked(2, 7), "on the wire, no answer yet")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+  answer(context, last_check(context)[1], 0, 0)
+  assert_true(not gate.take_unchecked(2, 7), "an answer covered it")
+  -- a numbered bound record counts, a legacy one (namespace 0) never
+  engine.recordBufferAfterLoad(1, 4, 1, 0, 0, 0, 0, 0, 0, 9, 1, 0)
+  assert_true(gate.take_unchecked(2, 9), "a numbered bound record")
+  engine.recordBufferAfterLoad(1, 4, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+  assert_true(not gate.take_unchecked(2, 0), "a legacy bound record (0, 0) carries no number of Lua's")
+  -- unchecked, then unpaced: no verdict can come
+  gate.settings.checks = false
+  assert_true(not gate.take_unchecked(2, 9), "checks off")
+  gate.settings.checks = true
+  assert_true(gate.take_unchecked(2, 9), "checks on again")
+  gate.uninstall()
+  assert_true(not gate.take_unchecked(2, 9), "unpaced")
+end)
+
 test("a lost buffer command is named on the console, never sent again (#1391)", function()
   local context, S, gate = gate_state()
   settle_checks(context, S)
