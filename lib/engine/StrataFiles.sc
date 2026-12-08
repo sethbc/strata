@@ -1198,6 +1198,14 @@
         };
         path = path.standardizePath;
         if ((wavPreparations >= this.wavWorkLimit) or: { this.wavPrivatePath(path) }) { done.value(false); ^this };
+        // the part's mover markers (moverFailPath, the longest) need legal
+        // names, or no poll could read the rename's result (#2115): the
+        // token this write will get, before any server write
+        if (this.moverNamesFit(path ++ "." ++ this.wavPartToken(writeCount + 1) ++ ".part").not) {
+            postln("strata: cannot write % (its name leaves its part's files no name of at most % bytes)".format(path, this.fileNameLimit));
+            done.value(false);
+            ^this
+        };
         if (this.reserveTempWrite.not) { done.value(false); ^this };
         parent = try { this.wavParent(path.dirname) };
         if (parent.isNil) { this.releaseTempWrite; done.value(false); ^this };
@@ -1338,6 +1346,11 @@
     // The longest path libsndfile opens whole: it copies a path into a
     // 1024-byte buffer and opens a longer one cut to 1023 bytes, or refuses it
     sndfilePathLimit { ^1023 }
+
+    // The longest file name (bytes) the file systems a norns writes take
+    // (NAME_MAX: ext4, tmpfs, FAT's long names): a longer one cannot be made,
+    // and sclang's File.type throws on it (#2115)
+    fileNameLimit { ^255 }
 
     // Called inside a routine. Returns false (and writes nothing more) as
     // soon as keepGoing is false, i.e. a newer write to the same path began,
