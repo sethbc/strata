@@ -1344,8 +1344,10 @@ return function(S)
   -- beat, which a late tick can pull back; the live beat stands in only for
   -- a sync that returns none, and norns' always returns it). The live beat
   -- is also read before each sync (the checks above, and a target already
-  -- passed, below), by jumped_forward at the wake, and by the callers'
-  -- tests after it (docs/notes/lua/sequencer.md's wake rule names them).
+  -- passed, below), by jumped_forward at the wake, by play.keep_count
+  -- wherever this clock keeps the count, and by the callers' tests after
+  -- it: docs/notes/lua/sequencer.md's wake rule lists every live-beat read
+  -- of the clocks, and at_beat's comment says what each is for.
   -- The on-time test:
   -- - from SEQ.wake_tolerance before the hop's beat to under
   --   SEQ.late_beats after it, it is on time and the step plays, late or
@@ -1573,7 +1575,19 @@ return function(S)
   -- already passed syncs not at all, so only the live beat shows a link the
   -- delay crossed (the target would leave the link to the voice's next
   -- step, off its phase: #1190's tests, #1996). Every live-beat read of
-  -- the clocks is listed in docs/notes/lua/sequencer.md's wake rule
+  -- the clocks is listed in docs/notes/lua/sequencer.md's wake rule, and
+  -- none judges whether a wake was on time: each asks where the clock is
+  -- now. They are the tests (wait_for's before each sync, jumped_forward
+  -- at the wake, rule 4's skip_due_ticks, due_hit and the transport's
+  -- 16ths, skip_before_link, and this delayed-delivery link with its
+  -- re-wait); play.keep_count's, which sets the offset from where the beat
+  -- is now once a jump has moved it (wait_for calls it before a sync and
+  -- at a wake); resume_may_be_posted's, which asks whether an ended clock's
+  -- resume may be pending (the transport reaches it at a division reset's
+  -- bar, through restart_voice and end_clock); the beat each clock seeds
+  -- its state.last_sync with as it starts, before its first sync; and the
+  -- beat stamped on each hit's event (hit_event in a voice clock,
+  -- replay_hit in a roll's clock), the moment its outputs hear it
   local function at_beat(beat)
     local linked_at = nil
     if chain.next_beat and beat >= chain.next_beat - SEQ.beat_tolerance then
