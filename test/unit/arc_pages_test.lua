@@ -258,6 +258,11 @@ test("arc FX ring 3 turns the delay's division while it is synced, and shows it"
   context.arc.turn(1, 3, -40 * 11)
   next_frame(context)
   assert_equal(params:get("delay_division"), 1, "turned back to the first")
+  -- #1960: the first division is a position, lighting LED 1 (#510), never dark
+  local first_lit = 0
+  for led = 1, 64 do if device:get_led(3, led) > 0 then first_lit = first_lit + 1 end end
+  assert_equal(first_lit, 1, "the first division lights one LED")
+  assert_true(device:get_led(3, 1) > 0, "LED 1")
   params:set("delay_division", 7)
   next_frame(context)
   assert_near(device.segments[3].to, (6 / 11) * math.pi * 2, 1e-9, "the ring shows the division's place")
@@ -658,6 +663,15 @@ local function place_voice_cursor(index)
   local_value("S").lib.pages_voice.place_cursor(index)
 end
 
+-- A ring file's constants table, an upvalue of one of its functions
+local function upvalue_of(fn, wanted)
+  for index = 1, math.huge do
+    local name, value = debug.getupvalue(fn, index)
+    if name == nil then return nil end
+    if name == wanted then return value end
+  end
+end
+
 -- 3.4's touch hooks (S.register_param_touch) name an arc ring's edit "arc",
 -- the whole-step rings' too (they call delta_with_detent with opts.source)
 test("an arc ring's whole-step turn is an arc touch", function()
@@ -909,13 +923,7 @@ test("VOICE's type-row ring shows the pending choice while it turns, dim, then t
   show_page("VOICE")
   place_voice_cursor(1)
   params:set("v1_type", 1)
-  local ARC_VOICE
-  local redraw_fn = S.registry.pages[S.constants.UI_PAGES.index.VOICE].arc_redraw
-  for index = 1, math.huge do
-    local name, value = debug.getupvalue(redraw_fn, index)
-    if name == nil then break end
-    if name == "ARC_VOICE" then ARC_VOICE = value end
-  end
+  local ARC_VOICE = upvalue_of(S.registry.pages[S.constants.UI_PAGES.index.VOICE].arc_redraw, "ARC_VOICE")
   assert_true(ARC_VOICE, "VOICE's ring constants")
   context.arc.turn(1, 1, 45)
   assert_equal(S.lib.types.pending(1), 3, "two types on, pending")
@@ -1567,6 +1575,32 @@ test("the step editor's bookmark ring is dark and ignored without a set bookmark
   S.lib.pages_seq.close_step_editor(1)
 end)
 
+-- #1960: an off attribute's ring dim, a set one bright, on the whole-step
+-- rings (prob, and with ALT ratchet) as on the locks
+test("the step editor's whole-step rings are drawn dim while off and bright while set", function()
+  local context = load_strata(); finish_startup(context)
+  local device = context.arc.plug(1)
+  local S = local_value("S")
+  local ARC_SEQ = upvalue_of(S.lib.pages_seq.step_editor_owner.arc_redraw, "ARC_SEQ")
+  assert_true(ARC_SEQ, "SEQ's ring constants")
+  assert_true(ARC_SEQ.editor_off_level ~= ARC_SEQ.editor_set_level, "two levels to tell apart")
+  assert_true(S.lib.pages_seq.open_step_editor(1, 3, 1))
+  arc_redraw()
+  assert_equal(device.segments[4].level, ARC_SEQ.editor_off_level, "prob off (100 %): dim")
+  context.arc.turn(1, 4, -205)
+  assert_equal(S.lib.sequencer.step_attr(1, 3, "prob"), 80)
+  arc_redraw()
+  assert_equal(device.segments[4].level, ARC_SEQ.editor_set_level, "prob set: bright")
+  key(1, 1); arc_redraw()
+  assert_equal(device:get_led(1, 1), ARC_SEQ.editor_off_level, "ratchet off: LED 1, dim")
+  context.arc.turn(1, 1, 20)
+  assert_equal(S.lib.sequencer.step_attr(1, 3, "ratchet"), 2)
+  arc_redraw()
+  assert_equal(device.segments[1].level, ARC_SEQ.editor_set_level, "ratchet set: bright")
+  key(1, 0)
+  S.lib.pages_seq.close_step_editor(1)
+end)
+
 test("the step editor's carried ticks belong to its step", function()
   local context = load_strata(); finish_startup(context)
   context.arc.plug(1)
@@ -1763,6 +1797,35 @@ test("MOD's routing ring cancels learn armed for the routing it leaves", functio
   assert_equal(matrix.learning(), nil, "R1's learn is canceled")
   delta_with_detent("v2_grain_size", 1, { source = "arc" })
   assert_equal(matrix.routing(1).dest, "", "a touch then sets nothing")
+end)
+
+-- #1960: the views keep their own rings with ALT (only the list view has
+-- the morph and scatter rings)
+test("MOD's routing view keeps its rings with ALT: ring 2 steps the source, morph and scatter stay", function()
+  local context, _, S = mod_with_arc("routing:2")
+  tap(3)                                       -- the routing view of R2
+  assert_equal(S.lib.pages_mod.view(), "routing")
+  local matrix = S.lib.matrix
+  local morph, depth = params:get("morph"), params:get("scatter_depth")
+  key(1, 1)
+  context.arc.turn(1, 1, 256)
+  context.arc.turn(1, 2, 20)
+  key(1, 0)
+  assert_equal(params:get("matrix_2_depth"), 50, "ALT ring 1 the routing's depth")
+  assert_equal(matrix.routing(2).source, S.lib.mod_sources.list()[1].key, "ALT ring 2 steps the source")
+  assert_equal(params:get("morph"), morph, "morph is left alone")
+  assert_equal(params:get("scatter_depth"), depth, "and the scatter depth")
+end)
+
+-- #1960: the routing ring's carry leaves out the routing it steps, so a
+-- slow turn steps evenly
+test("MOD's routing ring keeps its part-turn across the routing it moves to", function()
+  local context, _, S = mod_with_arc("routing:1")
+  tap(3)
+  context.arc.turn(1, 4, 30)
+  assert_equal(S.lib.pages_mod.routing(), 2, "30 ticks: one routing, 10 carried")
+  context.arc.turn(1, 4, 15)
+  assert_equal(S.lib.pages_mod.routing(), 3, "15 more and the 10 carried: a second routing")
 end)
 
 test("SCENES ring 3 sweeps morph and ring 4 steps morph_b", function()
