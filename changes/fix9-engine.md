@@ -3,3 +3,6 @@
 - A save to a very long path whose temporary file the engine could not unlink after its renamer stopped no longer leaves that temporary file (as large as the saved WAV) beside the destination for good: it is removed when the save reports failed (#2116).
 - A save, scratch take or waveform file whose rename waited on an engine file mover that had stopped answering is reported within 30 seconds (failed, its temporary file removed, unless the file had already landed); before, it could wait for the rest of the session. Later saves keep working through a fallback (#2106).
 - An engine LFO whose shape and rate change together just after a move (within its 21 ms fade, as a scene recall or morph can send them) keeps the phase the LFO page shows; before, it started up to a large part of a cycle off (0.42 of a cycle from 0.5 to 20 Hz) until its next sync (#2118).
+
+### Changed
+- The engine's modulation notes say a held shape change's new LFO node rises from 0 in a 20 ms line, as the code does; this changes no behavior (#2119).
