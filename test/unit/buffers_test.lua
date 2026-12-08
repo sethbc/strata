@@ -2643,8 +2643,11 @@ end)
 -- pinned by a test below that fails when the branch is removed or inverted.
 -- #1880 named a fourth, buffer_load_failed's emptied refused-file clause:
 -- its fix removed that clause as unreachable, so no test pins it. #2065
--- removed a third, settle_refused_arm dropping a complete arm's rollback:
--- no sequence showed or saved anything different without it
+-- removed a third, settle_refused_arm dropping a complete arm's rollback.
+-- The applied rollback it keeps also stops note_settled (#2112) until the
+-- next load, clear or recording: last_settled_state keeps what was noted
+-- before the arm, which in every sequence tried is the predecessor the
+-- settle shows, so nothing saved differed; no test pins that either
 local function slot_one_report(context, seconds)
   context.polls.fire("bufferState", context.polls.buffer_state_value(1, local_value("S").buffers[1].loads_sent, seconds))
 end
