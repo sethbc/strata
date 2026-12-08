@@ -487,7 +487,7 @@ checkStretchMoveSettle = {
 // glide has ended, then no longer
 checkStretchSettleKept = {
     var lag = engine.scatterGainLagSeconds, settle = engine.areaState[\positions][\stretchSettle], mod = engine.areaState[\modulation];
-    var routes = engine.areaState[\envelopes][\routes], left, during, after, gone, start;
+    var routes = engine.areaState[\envelopes][\routes], left, during, duringAt, after, afterAt, gone, start;
     command.(\setFastEnv, 1, 0, 0, 0, 0.5, 0.01, 0.1, 0.8, 1.0, 0.0, 1);
     command.(\setFastLfo, 1, 0, 1, 3, 0.003, 0.0, 0.5);
     command.(\setScatter, 0.5, 0.1, 1, 1);
@@ -499,16 +499,20 @@ checkStretchSettleKept = {
     left = settle[0] - start;
     (lag / 2).wait;
     during = engine.stretchModulated(0);
+    duringAt = engine.envNow - start;
     ((lag / 2) + 0.1).wait;
     after = engine.stretchModulated(0);
+    afterAt = engine.envNow - start;
     command.(\stopFastEnv, 1);
     command.(\stopFastLfo, 1);
     command.(\setScatter, 0, 0.1, 1, 0);
     gone = h.waitFor({ routes[1].isNil and: { mod[\lfos][1].isNil } and: { mod[\scatter].isNil } }, 3);
     h.awaitSync;
-    check.((left > (lag - 0.01)) and: { during } and: { after.not } and: { gone },
+    // (the read halfway binds only when it came before the glide's end: a
+    // wake that late reads it from the settle, left, alone)
+    check.((left > (lag - 0.01)) and: { during or: { duringAt >= lag } } and: { after.not } and: { afterAt >= lag } and: { gone },
         "positions: an envelope route's and an engine LFO's move off a voice settling after it left scatter's mask keep its settle to the glide's end (#2021; the settle left % of %, modulated % s on %, % s on %; ended %)"
-            .format(left.round(0.0001), lag, lag / 2, during, lag + 0.1, after, gone));
+            .format(left.round(0.0001), lag, duringAt.round(0.001), during, afterAt.round(0.001), after, gone));
 };
 
 // prepareStretch's arguments (#1784): an out-of-range size or density is
