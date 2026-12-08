@@ -80,16 +80,19 @@ return function(S)
   -- the old audio's (one sent before the load reached the engine) and
   -- settles nothing (#401). false otherwise.
   -- undecided (#2064): while the slot is unverified after a refused resend
-  -- that could not tell which of two files the engine holds, {named, earlier,
-  -- saved}: the two candidates' states, and the file buffers.data keeps
-  -- (undecided_of; a load, clear or recording ends it). nil otherwise.
+  -- that could not tell which state the engine holds, {states, saved}:
+  -- every candidate (unresolved_states and the named file), and the file
+  -- buffers.data keeps (undecided_of; a load, clear or recording ends it).
+  -- nil otherwise. unsure and loads_boundary: what the last clear or
+  -- recording kept of the states the engine could hold, and loads_sent
+  -- then (unresolved_before_change).
   S.buffers = {}
   for slot = 1, NUM_BUFFERS do
     S.buffers[slot] = {name = "empty", loaded = false, recording = false, finishing = false, restoring = false,
       settled_empty = false, seconds = 0, path = nil, confirm_since = nil, missing_path = nil,
       loads_sent = 0, loads_resolved = 0, pending_loads = {}, saves_sent = 0, pending_saves = {}, records_sent = 0,
       checking_from = nil, checking_load = nil, start = 0, sent_start = 0, sample_rate = nil, file_seconds = nil,
-      kept_state = nil, take_unsaved = false, awaiting_zero = false, undecided = nil}
+      kept_state = nil, take_unsaved = false, awaiting_zero = false, undecided = nil, unsure = nil, loads_boundary = 0}
   end
   -- the engine's bufferState, bufferLoadFailed, bufferSaveResult and
   -- takeWriteFailed polls (nil if missing)
@@ -724,16 +727,58 @@ return function(S)
     return slot_read_frames(frames, rate, start) > S.constants.NORNS_SAMPLE_RATE * standard_seconds
   end
 
-  -- (#2064) The length in hundredths the engine reports for a state's file
+  -- (#2064) The length in hundredths the engine reports for a state
   -- (bufferState's seconds, frames over the file's rate rounded to the
-  -- hundredth): what loadSlot reads, as above. nil for a state that is no
-  -- file, or a file whose rate or length norns could not read
+  -- hundredth): for a file what loadSlot reads, as above; 0 for a settled
+  -- empty slot (a clear's, an empty start's). nil for any other state (a
+  -- take's, one awaiting a report, a file whose rate or length norns could
+  -- not read): its length is not known
   local function reported_hundredths(state)
+    if state.after_cancel or state.unknown or state.take_number ~= nil or state.confirm_since ~= nil and not state.loaded
+      or state.checking_load ~= nil then return nil end
+    if not state.loaded then
+      if state.settled_empty == false and state.path == nil then return 0 end
+      return nil
+    end
     local rate, file_seconds = state.sample_rate, state.file_seconds
-    if state.after_cancel or state.path == nil or not state.loaded or type(rate) ~= "number"
-      or type(file_seconds) ~= "number" or rate <= 0 then return nil end
+    if state.path == nil or type(rate) ~= "number" or type(file_seconds) ~= "number" or rate <= 0 then return nil end
     local frames = math.floor(file_seconds * rate + 0.5)
     return math.floor(slot_read_frames(frames, rate, state.start or 0) / rate * 100 + 0.5)
+  end
+
+  -- (#2064) Every state the engine could hold at a resend of the slot's
+  -- load `lost` that Lua cannot place: the state before each change sent
+  -- since the last one the engine is known to have reached
+  -- (loads_resolved), from the tracked loads' entries back to the last
+  -- clear or recording (loads_boundary), and what that clear or recording
+  -- kept (unsure, unresolved_before_change). A load no longer tracked adds
+  -- {unknown = true}: its state could be any. More states only leave the
+  -- slot undecided more often; a missing one could settle it wrongly
+  local function unresolved_states(buffer, lost)
+    local states = {}
+    for _, state in ipairs(buffer.unsure or {}) do states[#states + 1] = state end
+    local expected = math.max(buffer.loads_resolved, buffer.loads_boundary) + 1
+    for _, load in ipairs(buffer.pending_loads) do
+      if load.number >= expected and load.number <= lost then
+        if load.number ~= expected then break end
+        states[#states + 1] = load.previous
+        expected = expected + 1
+      end
+    end
+    if expected <= lost then states[#states + 1] = {unknown = true} end
+    return states
+  end
+
+  -- (#2064) A clear or recording empties the slot's tracked loads: the
+  -- states the engine could still hold until a load after it is reported
+  -- (the change itself could be lost), its own state before it included,
+  -- are kept in `unsure`, at most BUFFER_SETTLE.tracked_loads + 2 of them
+  function M.unresolved_before_change(slot)
+    local buffer = S.buffers[slot]
+    local states = unresolved_states(buffer, buffer.loads_sent)
+    states[#states + 1] = M.shown_state(slot)
+    if #states > BUFFER_SETTLE.tracked_loads + 2 then states = {{unknown = true}} end
+    buffer.unsure, buffer.loads_boundary = states, buffer.loads_sent
   end
 
   -- A file's sample rate and length in seconds (audio.file_info), or nil, nil
@@ -840,28 +885,28 @@ return function(S)
       -- (#2064) The gate names the newest load whichever was lost, and
       -- until a check adopts Lua's count the engine numbers the one that
       -- arrived as the load before it. While a load before the named one
-      -- is unresolved, Lua cannot tell whether the engine holds the named
-      -- file or an earlier one: a refusal gives back a slot that says so,
-      -- holding both candidates (the named file as the slot shows it now,
-      -- and the state it replaced) for the length the engine then reports
-      -- to tell apart (decide_undecided). Meanwhile buffers.data keeps the
-      -- earlier file, which the refusal did not name, or, when that state
-      -- is no file (a load over an armed take), what the rollback's
-      -- settled state saves
+      -- is unresolved, Lua cannot tell which state the engine holds: a
+      -- refusal gives back a slot that says so, holding every candidate
+      -- (unresolved_states, and the named file as the slot shows it now)
+      -- for the length the engine then reports to tell apart
+      -- (decide_undecided). Meanwhile buffers.data keeps the earlier file,
+      -- the state the named one replaced, or, when that state is no file
+      -- (a load over an armed take), what the rollback's settled state saves
       if lost - 1 > buffer.loads_resolved then
         local named = M.shown_state(slot)
-        if named.path ~= latest.path then
-          named = {path = latest.path, loaded = true, start = start}
-          named.sample_rate, named.file_seconds = file_length(latest.path)
+        if named.path ~= path or named.take_number ~= nil then
+          named = {path = path, loaded = true, start = start}
+          named.sample_rate, named.file_seconds = file_length(path)
         end
-        local earlier = latest.previous
-        local kept = earlier
-        if earlier.path == nil or earlier.after_cancel then
+        local states = unresolved_states(buffer, lost)
+        states[#states + 1] = named
+        local kept = latest.previous
+        if kept.path == nil or kept.after_cancel then
           kept = rollback and rollback.previous or {}
           if kept.confirm_since ~= nil or kept.checking_load ~= nil or kept.after_cancel then kept = {} end
         end
         previous = empty_buffer_state("unverified")
-        previous.undecided = {named = named, earlier = earlier,
+        previous.undecided = {states = states,
           saved = {path = kept.path or kept.missing_path or "", start = kept.start or 0}}
       end
       table.remove(buffer.pending_loads)
@@ -967,6 +1012,7 @@ return function(S)
   function clear_buffer(slot)
     slot = slot_index(slot)
     if not slot then return end
+    M.unresolved_before_change(slot)  -- #2064 (before anything here changes the slot)
     S.lib.record.end_take(slot)
     cancel_start_reload(slot)
     engine.clearBuffer(slot - 1)
@@ -1371,21 +1417,24 @@ return function(S)
   end
 
   -- (#2064) A length report under the slot's newest load while it is
-  -- undecided: the engine holds the candidate whose file gives that length
-  -- (reported_hundredths: its rate, its start and the slot's cap, compared
-  -- in the report's hundredths as #1691 compares a take's). One match
-  -- settles the slot on that file, as loaded; two, or none, or a candidate
-  -- whose length is unknown leave it undecided. True when it settled
+  -- undecided: the engine holds the candidate that gives that length
+  -- (reported_hundredths: a file's rate, its start and the slot's cap, or
+  -- 0 s for an empty slot, compared in the report's hundredths as #1691
+  -- compares a take's). One match settles the slot on that state (the same
+  -- file from the same start, or an empty slot, counted once); two, or
+  -- none, or a candidate whose length is unknown leave it undecided. True
+  -- when it settled
   local function decide_undecided(slot, seconds)
     local candidates = S.buffers[slot].undecided
     local reported = math.floor(seconds * 100 + 0.5)
-    local match
-    for _, state in ipairs({candidates.named, candidates.earlier}) do
+    local match, match_key
+    for _, state in ipairs(candidates.states) do
       local predicted = reported_hundredths(state)
       if predicted == nil then return false end
       if predicted == reported then
-        if match then return false end
-        match = state
+        local key = state.loaded and (state.path .. "\0" .. tostring(state.start or 0)) or "empty"
+        if match and key ~= match_key then return false end
+        match, match_key = state, key
       end
     end
     if not match then return false end
@@ -1471,6 +1520,8 @@ return function(S)
     local newest = buffer.pending_loads[#buffer.pending_loads]
     if newest and newest.number == buffer.loads_sent then newest.reported = true end
     buffer.loads_resolved = buffer.loads_sent
+    -- (#2064) a load after the last clear or recording reported: what it kept is past
+    if buffer.loads_sent > buffer.loads_boundary then buffer.unsure = nil end
     if (buffer.finishing or settled_replacement(buffer)) and not S.lib.record.accepts_finishing_length(slot, seconds) then return end
     if buffer.load_rollback then
       buffer.load_rollback.seconds = seconds
@@ -1549,7 +1600,7 @@ return function(S)
       and (has_audio or util.time() - buffer.confirm_since >= BUFFER_SETTLE.confirm_seconds) then
       settle_buffer_slot(slot)
       changed = true
-    elseif has_audio and undecided_of(buffer) then
+    elseif undecided_of(buffer) then
       if decide_undecided(slot, seconds) then changed = true end
     elseif has_audio and buffer.settled_empty and buffer.settled_empty ~= "unverified" then
       confirm_buffer_audio(slot, settled_replacement(buffer))

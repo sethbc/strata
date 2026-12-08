@@ -647,6 +647,7 @@ local function two_loads_one_lost(context, lost, arrived_reports, files)
   local S = local_value("S")
   local buffer = S.buffers[2]
   local rate = S.constants.NORNS_SAMPLE_RATE
+  context.audio.register("/tmp/good.wav", {channels = 2, frames = 4 * rate, rate = rate})
   for _, name in ipairs({"a", "b"}) do
     if files[name] then context.audio.register(dir .. name .. ".wav", {channels = 2, frames = files[name] * rate, rate = rate}) end
   end
@@ -782,6 +783,108 @@ for _, ending in ipairs({"load", "clear", "recording"}) do
     end
     save_buffers_to_disk()
     assert_equal(saved_path(context, 2), expected, "buffers.data follows what replaced it")
+  end)
+end
+
+-- #2064: every state the engine could hold is a candidate: the state Lua
+-- last knew it reached and each change sent since, whichever of them were
+-- lost. `spec.before`: "good" (good.wav, 4 s, settled), "empty", "clear"
+-- (good.wav, then a clear) or "take" (good.wav, then a recording);
+-- `spec.loads`: {name, seconds (nil: not readable), lost} in order;
+-- `spec.held`: the length the engine reports for what it holds. The gate
+-- resends the newest load, which the engine refuses
+local function lost_loads(context, spec)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  local rate = S.constants.NORNS_SAMPLE_RATE
+  context.audio.register("/tmp/good.wav", {channels = 2, frames = 4 * rate, rate = rate})
+  for _, load in ipairs(spec.loads) do
+    if load[2] then context.audio.register("/tmp/" .. load[1], {channels = 2, frames = load[2] * rate, rate = rate}) end
+  end
+  if spec.before ~= "empty" then
+    load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  end
+  context.clock.run_for(4)
+  if spec.before == "clear" then clear_buffer(2); context.clock.run_for(0.1) end
+  if spec.before == "take" then record_buffer(2); context.clock.run_for(0.1) end
+  context.clear_engine_calls()
+  for _, load in ipairs(spec.loads) do
+    if load[3] then context.lose_engine_call("loadBuffer") end
+    load_buffer(2, "/tmp/" .. load[1])
+    context.clock.run_for(0.1)
+  end
+  context.clock.run_for(0.4)
+  -- what arrived takes effect, reported under the engine's own count
+  local engine_count = context.engine_commands_area.loads[1]
+  state_report(context, 2, engine_count, 0); state_report(context, 2, engine_count, spec.held)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+  local loads = context.calls_named("loadBuffer")
+  assert_equal(loads[#loads].args[2], "/tmp/" .. spec.loads[#spec.loads][1], "the gate sent the newest load again")
+  state_report(context, 2, buffer.loads_sent, spec.held)
+  context.polls.fire("bufferLoadFailed", load_failed_value(2, buffer.loads_sent))
+  context.clock.run_for(2)
+  state_report(context, 2, buffer.loads_sent, spec.held)
+end
+
+for _, case in ipairs({
+  {name = "x arrives, a and b lost, x the only length that fits", plays = "x.wav", seconds = 5,
+    spec = {before = "good", loads = {{"x.wav", 5}, {"a.wav", 3, true}, {"b.wav", 6, true}}, held = 5}},
+  {name = "w and x arrive, a and b lost, x the only length that fits", plays = "x.wav", seconds = 5,
+    spec = {before = "good", loads = {{"w.wav", 2}, {"x.wav", 5}, {"a.wav", 3, true}, {"b.wav", 6, true}}, held = 5}},
+  {name = "every load lost, the earlier file the only length that fits", plays = "good.wav", seconds = 4,
+    spec = {before = "good", loads = {{"a.wav", 3, true}, {"b.wav", 6, true}}, held = 4}},
+  {name = "after a clear, a arrives, b lost", plays = "a.wav", seconds = 3,
+    spec = {before = "clear", loads = {{"a.wav", 3}, {"b.wav", 6, true}}, held = 3}},
+  {name = "after a clear, every load lost: 0 s is the cleared slot", plays = nil, seconds = 0,
+    spec = {before = "clear", loads = {{"a.wav", 3, true}, {"b.wav", 6, true}}, held = 0}},
+  {name = "from an empty slot, every load lost: 0 s is the empty slot", plays = nil, seconds = 0,
+    spec = {before = "empty", loads = {{"a.wav", 3, true}, {"b.wav", 6, true}}, held = 0}},
+}) do
+  test("a refused resend settles on the one state of every unresolved one that gives the length: " .. case.name .. " (#2064)", function()
+    local subdir = "lost-loads-" .. math.random(1, 1e9)
+    local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    lost_loads(context, case.spec)
+    if case.plays then
+      assert_equal(buffer.path, "/tmp/" .. case.plays, "the file the engine plays")
+      assert_equal(buffer.name, case.plays)
+      assert_equal(S.lib.buffers.status(2), "loaded")
+    else
+      assert_equal(buffer.path, nil, "no file")
+      assert_equal(S.lib.buffers.status(2), "empty", "the empty slot the engine has")
+    end
+    assert_equal(buffer.seconds, case.seconds)
+    save_buffers_to_disk()
+    assert_equal(saved_path(context, 2), case.plays and ("/tmp/" .. case.plays) or "", "buffers.data names what plays")
+  end)
+end
+
+for _, case in ipairs({
+  {name = "x arrives, a and b lost, a as long as x",
+    spec = {before = "good", loads = {{"x.wav", 3}, {"a.wav", 3, true}, {"b.wav", 6, true}}, held = 3}},
+  {name = "w and x arrive, a and b lost, a as long as x",
+    spec = {before = "good", loads = {{"w.wav", 2}, {"x.wav", 3}, {"a.wav", 3, true}, {"b.wav", 6, true}}, held = 3}},
+  -- v (1 s) arrives and the five after it are lost: v's state is no longer
+  -- tracked, so w, as long as v, cannot be taken for it
+  {name = "more unresolved loads than the slot tracks",
+    spec = {before = "good", loads = {{"v.wav", 1}, {"w.wav", 1, true}, {"x.wav", 5, true}, {"y.wav", 7, true},
+      {"a.wav", 3, true}, {"b.wav", 6, true}}, held = 1}},
+  {name = "a recording among them",
+    spec = {before = "take", loads = {{"a.wav", 3}, {"b.wav", 6, true}}, held = 3}},
+}) do
+  test("a refused resend stays undecided when its unresolved states cannot be told apart: " .. case.name .. " (#2064)", function()
+    local subdir = "lost-loads-undecided-" .. math.random(1, 1e9)
+    local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    lost_loads(context, case.spec)
+    assert_equal(buffer.path, nil, "no file named")
+    assert_equal(S.lib.buffers.status(2), "unsettled", "the slot says it is not known")
+    for _ = 1, 3 do context.clock.run_for(1); state_report(context, 2, buffer.loads_sent, case.spec.held) end
+    assert_equal(S.lib.buffers.status(2), "unsettled", "periodic reports leave it")
   end)
 end
 
