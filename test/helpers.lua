@@ -1332,6 +1332,35 @@ local function maintained_docs()
   return docs
 end
 
+-- The tracked files `git ls-files -- <pathspecs>` lists under `root` (the
+-- repo root by default), as paths from it in git's order, less those gone
+-- from the tree (#2075). A file deleted without `git rm` (a plain `rm`, or
+-- a release that deletes the changes/ fragments before its `git rm`) is
+-- still in the index, but a scan of the files' text skips it: a deleted
+-- file holds no British spelling, no bare sync and no unguarded delete,
+-- and the deletion's commit takes it out of the listing anyway. A listing
+-- git cannot make raises, with git's message
+local TRACKED_LISTED = ":tracked files listed:"
+local function tracked_files(pathspecs, root)
+  root = root or repo_root
+  local quoted = {}
+  for _, spec in ipairs(pathspecs) do quoted[#quoted + 1] = shell_quote(spec) end
+  local listing = assert(io.popen("git -C " .. shell_quote(root) .. " ls-files -- " .. table.concat(quoted, " ")
+    .. " 2>&1 && echo " .. shell_quote(TRACKED_LISTED)))
+  local text = listing:read("*a"); listing:close()
+  -- LuaJIT's close reports no exit status, so a line after git's tells
+  local paths, listed = {}, false
+  for path in text:gmatch("[^\n]+") do
+    if path == TRACKED_LISTED then listed = true
+    else
+      local file = io.open(root .. "/" .. path, "r")
+      if file then file:close(); paths[#paths + 1] = path end
+    end
+  end
+  if not listed then error("git ls-files could not list the tracked files in " .. root .. ": " .. text, 2) end
+  return paths
+end
+
 -- The script's Lua files: strata.lua first, then every lib/**/*.lua, as
 -- { path = "strata.lua" | "lib/...", text = source }
 local function read_lua_sources() return sync_check.lua_sources(repo_root) end
@@ -2089,6 +2118,7 @@ return {
   write_text = write_text,
   watch_writes = watch_writes,
   maintained_docs = maintained_docs,
+  tracked_files = tracked_files,
   read_lua_sources = read_lua_sources,
   patched_script = patched_script,
   doc_paths_missing = doc_paths_missing,

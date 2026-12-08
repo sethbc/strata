@@ -4060,28 +4060,27 @@ test("recursive deletes happen only at the guarded sites", function()
       'rm "$x" && ls -R', 'rm "$x" | grep -r y' }) do
     assert_true(not recursive_delete(line), "allowed: " .. line)
   end
-  local listing = assert(io.popen("cd '" .. repo_root .. "' && git ls-files")):read("*a")
   local seen = {}
-  for path in listing:gmatch("[^\n]+") do
+  -- the tracked files present: h.tracked_files leaves out one deleted
+  -- without `git rm`, which holds no delete (#2075)
+  for _, path in ipairs(h.tracked_files({})) do
     -- this file is skipped: its samples above are what the scan looks for
     if path ~= "test/unit/structure_test.lua" and (path:match("%.lua$") or path:match("%.sc$")
         or path:match("%.scd$") or path:match("%.sh$") or path:match("%.py$") or path:match("%.yml$")
         or path:match("%.in$") or path:match("Dockerfile$")) then
-      local file = io.open(repo_root .. "/" .. path, "r")
-      if file then
-        local number = 0
-        for line in file:lines() do
-          number = number + 1
-          local stripped = line:gsub("^%s+", ""):gsub("%s+$", "")
-          if recursive_delete(line) and not stripped:match("^%-%-") and not stripped:match("^//") and not stripped:match("^#") then
-            local allowed = GUARDED_RECURSIVE_DELETES[path]
-            assert_true(allowed ~= nil and line:find(allowed, 1, true) ~= nil,
-              path .. ":" .. number .. " deletes recursively outside the guarded sites: " .. stripped)
-            seen[path] = true
-          end
+      local file = assert(io.open(repo_root .. "/" .. path, "r"))
+      local number = 0
+      for line in file:lines() do
+        number = number + 1
+        local stripped = line:gsub("^%s+", ""):gsub("%s+$", "")
+        if recursive_delete(line) and not stripped:match("^%-%-") and not stripped:match("^//") and not stripped:match("^#") then
+          local allowed = GUARDED_RECURSIVE_DELETES[path]
+          assert_true(allowed ~= nil and line:find(allowed, 1, true) ~= nil,
+            path .. ":" .. number .. " deletes recursively outside the guarded sites: " .. stripped)
+          seen[path] = true
         end
-        file:close()
       end
+      file:close()
     end
   end
   for path in pairs(GUARDED_RECURSIVE_DELETES) do assert_true(seen[path], "the guarded delete in " .. path .. " is still there") end
@@ -5371,14 +5370,13 @@ local function waits_after_teardown_unbarred(text)
 end
 
 test("engine area teardown barriers use the bounded sync (#1119)", function()
-  local files = assert(io.popen("git -C " .. h.shell_quote(repo_root) .. " ls-files 'test/engine_check/*.scd'"))
   local unbounded = {}
-  for path in files:lines() do
+  -- the tracked files present (h.tracked_files: a file deleted without `git rm` holds no sync, #2075)
+  for _, path in ipairs(h.tracked_files({ "test/engine_check/*.scd" })) do
     if waits_after_teardown_unbarred(read_repo_text(path)) then
       table.insert(unbounded, path)
     end
   end
-  assert_true(files:close(), "could not list the engine check areas")
   assert_equal(#unbounded, 0, "unbounded teardown sync in " .. table.concat(unbounded, ", "))
   local wrong_scans = {}
   for _, case in ipairs({
@@ -5461,14 +5459,13 @@ local function bare_syncs(path, text)
 end
 
 test("every engine check area and the runner sync only through h.awaitSync (#1348, #1353)", function()
-  local files = assert(io.popen("git -C " .. h.shell_quote(repo_root)
-    .. " ls-files 'test/engine_check.scd' 'test/engine_check/*.scd' 'test/engine_check/fixtures/*.scd'"))
   local found, scanned = {}, 0
-  for path in files:lines() do
+  -- the tracked files present (#2075)
+  for _, path in ipairs(h.tracked_files({ "test/engine_check.scd", "test/engine_check/*.scd",
+      "test/engine_check/fixtures/*.scd" })) do
     scanned = scanned + 1
     for _, where in ipairs(bare_syncs(path)) do table.insert(found, where) end
   end
-  assert_true(files:close(), "could not list the engine check's files")
   assert_true(scanned > 20, "the runner and every area are scanned (" .. scanned .. " files)")
   assert_equal(#found, 0, "a bare sync (Server's own, unbounded) at " .. table.concat(found, ", ", 1, math.min(#found, 12))
     .. (#found > 12 and (" and " .. (#found - 12) .. " more") or ""))
@@ -5503,14 +5500,13 @@ local function class_library_syncs(path, text)
 end
 
 test("no engine check file reads a buffer through a class-library method that syncs on its own (#1855)", function()
-  local files = assert(io.popen("git -C " .. h.shell_quote(repo_root)
-    .. " ls-files 'test/engine_check.scd' 'test/engine_check/*.scd' 'test/engine_check/**/*.scd'"))
   local found, scanned = {}, 0
-  for path in files:lines() do
+  -- the tracked files present (#2075)
+  for _, path in ipairs(h.tracked_files({ "test/engine_check.scd", "test/engine_check/*.scd",
+      "test/engine_check/**/*.scd" })) do
     scanned = scanned + 1
     for _, where in ipairs(class_library_syncs(path)) do found[#found + 1] = where end
   end
-  assert_true(files:close(), "could not list the engine check's files")
   assert_true(scanned > 25, "the runner, every area and the helpers are scanned (" .. scanned .. " files)")
   assert_equal(#found, 0, "a class-library call that waits on Server's own sync at " .. table.concat(found, ", ", 1, math.min(#found, 12))
     .. (#found > 12 and (" and " .. (#found - 12) .. " more") or ""))
@@ -5636,12 +5632,11 @@ local function unmeasured_passes(text)
 end
 
 test("a check that did not measure says so on an unmeasured line, never an ok one (#1375)", function()
-  local files = assert(io.popen("git -C " .. h.shell_quote(repo_root) .. " ls-files 'test/engine_check.scd' 'test/engine_check/*.scd'"))
   local found = {}
-  for path in files:lines() do
+  -- the tracked files present (#2075)
+  for _, path in ipairs(h.tracked_files({ "test/engine_check.scd", "test/engine_check/*.scd" })) do
     for _, message in ipairs(unmeasured_passes(read_repo_text(path))) do found[#found + 1] = path .. ": " .. message end
   end
-  assert_true(files:close(), "could not list the engine check's files")
   assert_equal(table.concat(found, " | "), "", "a check that did not measure posts an ok or a bare line")
   for _, case in ipairs({ { 'check.(true, "(skipped: still searchable here, as root)");', 1 },
       { 'h.check(true, "x: not measured, sclang ran late");', 1 }, { '"x: the flush check is skipped".postln;', 1 },
