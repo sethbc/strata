@@ -8,6 +8,7 @@ import json
 import os
 import re
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -405,39 +406,97 @@ class SetAsideWindow(unittest.TestCase):
                     self.assertIsNone(rig.read_json(section7.ORIGINAL, None))
                 self.assertEqual(state["folders"]["player"], player)
 
-    def test_a_legacy_tier_file_s_line_says_from_rig_log_which_folder_it_holds(self):
-        # round 2 of #2049: a tier-original.json a rig before #2049 kept records no window. The old `step tier` ran
-        # unwindowed, so inside another step's window too: then the file holds a first-run folder's auto, and setting
-        # SETUP back to it would write over the player's own choice. rig.log's start-up checks (logged before every
-        # step) say whether a window was open when each `tier forced` line was written
-        import rig as rig_module
+    def test_a_legacy_tier_file_s_line_says_where_it_was_kept_only_on_conclusive_evidence(self):
+        # #2049, rounds 2 and 3: a tier-original.json a rig before #2049 kept records no window. "Set SETUP back"
+        # writes the file over the player's tier and "remove it" loses the player's only record of it, so each is
+        # given only when the file's time and rig.log settle where it was kept; anything else cannot tell. The old
+        # force_tier kept the file, then set, loaded and only then logged `tier forced`, so a refusal or a kill
+        # between leaves no line: each row of the report's table is a case here, in the old code's order
         import section7
         import startup
-
-        def checks(set_aside):
-            lines = ["dust/data/" + set_aside] if set_aside else ["dust/data/strata"]
-            ok, detail, advice = startup.kept_check(lines, set_aside)
-            # as Rig.check logs them
-            return ["start-up checks (startup/startup-100000.txt):\n" + startup.format_checks([{
-                "ok": ok, "detail": detail, "advice": advice,
-                "name": "no kept data folder but the rig's own open window (the data is not left set aside)"}])]
-        forced = ["tier forced: setting standard 16 s, running standard with 16 s slots"]  # as force_tier logs it
+        other = "strata-kept-2026-11-30"
+        base = time.mktime((2026, 12, 1, 9, 0, 0, 0, 0, -1))
         legacy = {"performance": "auto", "buffer_seconds": 60}
-        logs = {"inside": checks(WINDOW) + forced + checks(WINDOW) + forced,
-                "outside": checks(None) + forced,
-                "both": checks(None) + forced + checks(WINDOW) + forced,
-                "no force logged": checks(WINDOW),
-                "no rig.log": None,
-                "a failed check before the force": [checks(WINDOW)[0].replace("ok  ", "FAIL")] + forced,
-                "a force before any check": forced + checks(WINDOW) + forced}
-        for case, log in logs.items():
+
+        def C(window, failed=False, dated=True, name=None, at=None):  # one run's preflight start-up checks
+            return ("checks", window, failed, dated, name, at)
+        F = ("forced",)  # `tier forced`, logged only after set_setting, load_script and status
+        R = ("refused",)  # set_setting refused: the run's error, no `tier forced`
+        K = ("keep",)  # tier-original.json written (force_tier with no file yet)
+        cases = {
+            "the reviewer's: forced and put back with no window, then kept in a window and refused":
+                ([C(None), F, C(None), F, C(WINDOW), K, R, C(WINDOW)], "inside"),
+            "kept with no window and refused": ([C(None), K, R], "outside"),
+            "kept with no window, killed after the set or the load": ([C(None), K], "outside"),
+            "kept and forced with no window": ([C(None), K, F], "outside"),
+            "kept and forced in a window": ([C(WINDOW), K, F], "inside"),
+            "kept in a window, killed, the log ending before the file": ([C(None), F, C(WINDOW), K], "inside"),
+            "kept with no window, then forced in a window over it": ([C(None), K, F, C(WINDOW), F], "outside"),
+            "kept with no window, then a window run with no force": ([C(None), K, F, C(WINDOW)], "unknown"),
+            "kept with no window, then a failed check after the last line": ([C(None), K, F, C(None, failed=True)],
+                                                                              "unknown"),
+            "kept in a window and refused, then forced with no window": ([C(WINDOW), K, R, C(None), F], "warned"),
+            "the put-back killed before its remove": ([C(None), K, F, C(None), F], "outside"),
+            "a put-back that removed it, then a keep in a window": ([C(None), F, C(None), F, C(other), K], "inside"),
+            "the file older than every check": ([K, C(None), F], "unknown"),
+            "its own checks' evidence gone": ([C(None), C(WINDOW, dated=False), K], "unknown"),
+            "the next checks' evidence gone": ([C(None), K, C(WINDOW, dated=False)], "unknown"),
+            # only the guard on the next checks' date stands between these and a wrong answer
+            "a window run's evidence gone, kept and forced in it": ([C(None), C(WINDOW, dated=False), K, F], "unknown"),
+            "a run with no window, its evidence gone, kept in it": ([C(WINDOW), C(None, dated=False), K], "unknown"),
+            "a failed check before it": ([C(WINDOW, failed=True), K], "unknown"),
+            "one evidence file named by two entries": ([C(None, name="startup-1.txt"), K,
+                                                        C(WINDOW, name="startup-1.txt")], "unknown"),
+            "the checks' times out of order": ([C(None, at=900), C(WINDOW), K], "unknown"),
+            "no rig.log": ([K], "unknown"),
+            # copied without its times (cp -r): every file's time is the copy's, in copy order; the truth here is
+            # "inside", and dated by the copy the checks with no window would come last before the file
+            "the folder copied without its times": ([C(WINDOW), K, F, C(None)], "unknown"),
+            "its time unread": ([C(None), K], "unread"),
+        }
+        for case, (events, expected) in cases.items():
             with self.subTest(case=case), tempfile.TemporaryDirectory() as out:
                 rig = rig_module.Rig("offline", out)
                 rig.write_json_atomic("expected.json", {"commit": "0d3804bc", "set_aside": WINDOW})
-                rig.write_json_atomic("tier-original.json", legacy)
+                clock = 0
+                real_strftime = time.strftime
+
+                def log_at(text, at):  # rig.log's time of day, as the run would have written it
+                    with patch.object(rig_module.time, "strftime",
+                                      lambda form, when=None: real_strftime(form, time.localtime(at))):
+                        rig.log(text)
                 with contextlib.redirect_stdout(io.StringIO()):
-                    for entry in log or []:
-                        rig.log(entry)
+                    for event in events:
+                        clock += 60
+                        if event[0] == "checks":
+                            _, window, failed, dated, name, at = event
+                            lines = ["dust/data/" + window] if window else ["dust/data/strata"]
+                            ok, detail, advice = startup.kept_check(lines, window)
+                            name = name or "startup-%06d.txt" % clock
+                            path = os.path.join(out, "startup", name)
+                            if dated and not os.path.exists(path):
+                                path = rig.write_evidence("startup", name, "checks\n")
+                                stamp = base + (at if at is not None else clock)
+                                os.utime(path, (stamp, stamp))
+                            log_at("start-up checks (%s):\n%s" % (path, startup.format_checks([{
+                                "ok": ok and not failed, "detail": detail, "advice": advice,
+                                "name": "no kept data folder but the rig's own open window (the data is not left "
+                                        "set aside)"}])), base + (at if at is not None else clock))  # as Rig.check
+                        elif event[0] == "forced":
+                            log_at("tier forced: setting standard 16 s, running standard with 16 s slots",
+                                   base + clock)
+                        elif event[0] == "refused":
+                            log_at("the setting standard 16 was refused: 'rig-set false'", base + clock)
+                        else:
+                            rig.write_json_atomic("tier-original.json", legacy)
+                            os.utime(os.path.join(out, "tier-original.json"), (base + clock, base + clock))
+                if case == "the folder copied without its times":
+                    copied = base + 86400 * 3
+                    for offset, name in ((1, "startup/startup-000060.txt"), (3, "tier-original.json"),
+                                         (2, "startup/startup-000240.txt")):
+                        os.utime(os.path.join(out, name), (copied + offset, copied + offset))
+                if case == "no rig.log":
+                    self.assertFalse(os.path.exists(rig.log_path))
                 sent = []
 
                 def ssh(command, **_):
@@ -448,27 +507,37 @@ class SetAsideWindow(unittest.TestCase):
                         return "%s 49:7:100.0\nrig-window-listing 0\n" % WINDOW
                     raise AssertionError(command)
                 rig.device = Mock(ssh=Mock(side_effect=ssh), lua=Mock(side_effect=Sent("lua")))
-                for call in (lambda: section7.tier(rig), lambda: section7.tier(rig, "standard", 16)):
-                    with self.assertRaises(norns.RigError) as caught:
-                        call()
-                    text = str(caught.exception)
-                    self.assertIn("records no window", text)
-                    self.assertIn("SETUP", text)
-                    if case == "inside":
-                        self.assertIn("set nothing in SETUP", text)
-                        self.assertIn(WINDOW, text)
-                        self.assertNotIn("set them back", text)
-                    elif case == "outside":
-                        self.assertIn("set them back", text)
-                        self.assertNotIn("set nothing in SETUP", text)
-                    else:
-                        # the rig cannot tell: both cases, how to tell them apart, and nothing written unless shown
-                        self.assertIn("cannot tell", text)
-                        self.assertIn("set aside by the rig's first run", text)
-                        self.assertIn("write nothing over it", text)
-                        self.assertIn("just remove", text)
-                        self.assertIn("set them back", text)
-                self.assertEqual(rig.read_json(section7.ORIGINAL, None), legacy)
+                unread = patch.object(section7, "legacy_kept_time", return_value=None) if expected == "unread" \
+                    else contextlib.nullcontext()
+                with unread, contextlib.redirect_stdout(io.StringIO()):
+                    for call in (lambda: section7.tier(rig), lambda: section7.tier(rig, "standard", 16)):
+                        with self.assertRaises(norns.RigError) as caught:
+                            call()
+                        text = str(caught.exception)
+                        self.assertIn("records no window", text)
+                        self.assertIn("rig.log lines read:", text)
+                        if expected in ("inside", "warned"):
+                            self.assertIn("set nothing in SETUP", text)
+                            self.assertNotIn("set them back", text)
+                            self.assertIn(other if "put-back" in case else WINDOW, text)
+                            # it quotes the checks it read: their time, text, date and kept-folder line
+                            self.assertRegex(text, r"\d\d:\d\d:\d\d start-up checks \(.*\): \[dated 2026-12-01")
+                            self.assertIn("set aside by the rig's first run", text)
+                            self.assertEqual("forced with no window open after it was kept" in text,
+                                             expected == "warned", text)
+                        elif expected == "outside":
+                            self.assertIn("set them back", text)
+                            self.assertNotIn("set nothing in SETUP", text)
+                            self.assertRegex(text, r"\d\d:\d\d:\d\d start-up checks \(.*\): \[dated 2026-12-01")
+                        else:
+                            # the rig cannot tell: both cases, how to tell them apart, nothing written unless shown
+                            self.assertIn("cannot tell", text)
+                            self.assertIn("set aside by the rig's first run", text)
+                            self.assertIn("write nothing over it", text)
+                            self.assertIn("keep the file", text)
+                            self.assertIn("just remove", text)
+                            self.assertIn("set them back", text)
+                self.assertEqual(rig.read_json("tier-original.json", None), legacy)
                 self.assertFalse(any("set_setting" in c for c in sent), sent)
 
     def test_a_window_listing_that_does_not_parse_is_never_taken_as_a_window(self):
