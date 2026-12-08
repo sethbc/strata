@@ -718,22 +718,28 @@ def judgment(rig, live_path=None):
         else:
             verdict, what, arms = evaluate(path.parent, data, runs.get(relative))
         origin = runs.get(relative)
-        header = data if (
-            isinstance(origin, dict)
-            and data.get("capture") == path.parent.name
-            and all(isinstance(data.get(k), str) and data[k] == origin.get(k)
-                    for k in ("capture", "commit", "date", "hardware", "model"))
-        ) else {}
+
+        def identified(keys):
+            return data if (
+                isinstance(origin, dict)
+                and data.get("capture") == path.parent.name
+                and all(isinstance(data.get(k), str) and data[k] == origin.get(k) for k in keys)
+            ) else {}
+        # the run's identity (a stub final, written when the run ended before capture.json, has no more),
+        # then the board's on top of it
+        run = identified(("capture", "commit", "date"))
+        header = identified(("capture", "commit", "date", "hardware", "model"))
         receipt = dict(
             path=relative,
-            capture=header.get("capture"),
+            capture=run.get("capture"),
             board=board(header.get("model")),
-            date=header.get("date", ""),
-            commit=header.get("commit"),
+            date=run.get("date", ""),
+            commit=run.get("commit"),
             hardware=header.get("hardware"),
             verdict=verdict,
             what=what,
-            engine_broken=list(header["engine_broken"]) if recorded_break(header.get("engine_broken")) else None,
+            # the run's own probe, recorded in its final.json whatever its header (#2031)
+            engine_broken=list(run["engine_broken"]) if recorded_break(run.get("engine_broken")) else None,
         )
         records.append(receipt)
         if live_path is not None and Path(live_path) == path:
@@ -762,14 +768,25 @@ def judgment(rig, live_path=None):
     def newest(rows):
         return max(rows, key=lambda r: (r["date"], r["path"]))
     latest = newest(pi4)
-    build = [r for r in pi4 if r["commit"] == latest["commit"] and r["hardware"] == latest["hardware"]]
-    failed = [r for r in build if r["verdict"] == "FAILED"]
-    measured = [r for r in build if r["verdict"] != "NOT YET"]
-    chosen = newest(failed or measured or build)
+    # A run's capture without the board's identity (the stub final of a run that ended before capture.json)
+    # cannot be told from a Pi 4 run's: one not older than every Pi 4 capture is the run's own evidence, and
+    # 12.2 rests on it, FAILED or NOT YET, never on an older build's capture (#2031)
+    unboarded = [r for r in records if r["board"] is None and r["capture"] and r["date"] >= latest["date"]]
+    if unboarded:
+        chosen = newest([r for r in unboarded if r["verdict"] == "FAILED"] or unboarded)
+        verdict = "FAILED" if chosen["verdict"] == "FAILED" else "NOT YET"
+        what = ("the newest capture has no board identity, so 12.2 rests on it, never on an older Pi 4 "
+                "capture (rerun `step link_clock sliced`): " + chosen["what"])
+    else:
+        build = [r for r in pi4 if r["commit"] == latest["commit"] and r["hardware"] == latest["hardware"]]
+        failed = [r for r in build if r["verdict"] == "FAILED"]
+        measured = [r for r in build if r["verdict"] != "NOT YET"]
+        chosen = newest(failed or measured or build)
+        verdict, what = chosen["verdict"], chosen["what"]
     rig.verdict(
         "12.2",
-        chosen["verdict"],
-        chosen["what"],
+        verdict,
+        what,
         chosen["path"],
         judged_from=[chosen["path"]],
         capture_ids=[chosen["capture"]],
