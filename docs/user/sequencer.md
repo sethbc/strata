@@ -48,7 +48,7 @@ The condition is checked first and the probability drawn only if it holds. The p
 
 If a step fails to play one of Strata's own voices (a bug), the patterns stop, show stopped, and the error appears in maiden. Other things a step plays through (MIDI out, crow, the ii instruments and nb: see [IO](pages/io.md#voice-routes)) never stop the patterns: one that fails is named in maiden once and left out until the patterns start again, and SEQ's status line names it until then (`[targets off]`).
 
-Steps are sent to the engine through a gate that paces its messages: a step just behind a seven-voice scene recall can land up to 0.3 s late, and steps needing more than about 40 messages every 20 ms land late, later the longer they last (see [the engine gate](technical.md#engine-messages-the-engine-gate)).
+Steps are sent to the engine through a gate that paces its messages: a step just behind a seven-voice scene recall can land up to 0.32 s late, and steps needing more than about 40 messages every 20 ms land late, later the longer they last (see [the engine gate](technical.md#engine-messages-the-engine-gate)).
 
 ## Step modes
 
