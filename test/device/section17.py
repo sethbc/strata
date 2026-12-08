@@ -1003,7 +1003,7 @@ def first_scene_active(rig):
 
 
 def load_set(rig, key, limit=180):
-    rig_module.norns.require_window(rig, "a set load (%s)" % key)
+    rig_module.norns.require_window(rig, "a set load (%s)" % key, rig_module.norns.WINDOW_SET_LOAD)
     began = time.time()
     rig.report('rig.state().lib.factory.load("%s"); rig.status()' % key, "status")
     for _ in range(limit * 2):

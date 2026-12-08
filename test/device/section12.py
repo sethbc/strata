@@ -741,7 +741,7 @@ def transients_time(rig):
     )
     if seconds not in DURATIONS or out["tier"] != "high" or "Raspberry Pi 4" not in out["model"]:
         raise norns.RigError("12.3 requires a Pi 4 already running high/16 or high/300")
-    norns.require_window(rig, "transients_time (12.3)")
+    norns.require_window(rig, "transients_time")
     if (
         rig.device.lua_value("type(rig.file_start_slot)..' '..type(rig.release_file_start_samples)")
         != "function function"

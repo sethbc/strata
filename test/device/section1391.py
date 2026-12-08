@@ -319,7 +319,7 @@ def switch_workload(rig, fast, repair_read=False):
 
 def factory_workload(rig, key):
     import section17
-    norns.require_window(rig, "a set load (%s)" % key)
+    norns.require_window(rig, "a set load (%s)" % key, norns.WINDOW_SET_LOAD)
     expected = section17.first_scene_name(rig, key)
     text = ('local f=rig.state().lib.factory; local ok=f.load("%s"); print("rig-load-accepted "..tostring(ok)); '
             'clock.run(function() for i=1,360 do if not f.loading() then break end; clock.sleep(.5) end; '

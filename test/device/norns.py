@@ -40,17 +40,62 @@ class RigError(Exception):
 KEPT_FOLDER = re.compile(r"strata-kept-\d{4}-\d{2}-\d{2}")
 
 
-# why a step needs the window, as its refusal says it: a set load or a slot write makes Strata rewrite the live
-# data folder; a step that writes other data in it names that instead (section7.TIER_WRITES, #2120)
-WINDOW_WRITES = "loads a factory set or replaces a buffer slot"
+# Why each step that needs the window needs it, as its refusal says it (#2120): what it writes or replaces on the
+# device, in Strata's live data folder or its session (sections.WINDOWED, the two steps that check the window
+# themselves, and the soak; a test holds the keys to them). A set load's own call gives its reason
+WINDOW_SLOT_8 = "loads and clears buffer slot 8 (its buffers.data entry and peaks file with it)"
+WINDOW_CUTS = "loads the factory set cuts (its scenes, settings and samples written into Strata's data folder)"
+WINDOW_WRITES = {
+    "take_save": "records a take into buffer slot 8 and saves it as a new WAV",
+    "pitch_44k": "loads its 44.1 and 48 kHz tones into buffer slot 7",
+    "long_save": "loads the long file into buffer slot 6 and saves it as a new WAV",
+    "save_latency": "loads buffer slots 1 to 4 and saves them as new WAVs",
+    "tour_stop": "loads a touring factory set (its scenes, settings and samples written into Strata's data folder)",
+    "each_set": "loads each factory set it names (their scenes, settings and samples written into Strata's data "
+                "folder)",
+    "drops_by_event": "loads, records into or saves buffer slot 8, or loads a factory set, for the events that write",
+    "preset_reload": "saves, loads and removes a PSET (97, 98 or 99) with its side files and pset-last.txt, replacing "
+                     "the session's patterns, params and scenes",
+    "cm3": "loads the long file into buffer slot 1",
+    "save_take": "records a 16 s take into buffer slot 8 and saves it as a new WAV",
+    "halo": "loads the factory set mirror (its scenes, settings and samples written into Strata's data folder)",
+    "load_xruns": "loads the long file into buffer slot 8",
+    "socket_trace": "loads the factory set cuts for a cuts trace (its scenes, settings and samples written into "
+                    "Strata's data folder)",
+    "gated": "loads a factory set for a set load event (its scenes, settings and samples written into Strata's data "
+             "folder)",
+    "raw_loss": WINDOW_CUTS,
+    "unpaced": WINDOW_CUTS,
+    "late_load_start": WINDOW_SLOT_8,
+    "late_take": "records into and clears buffer slot 8 (its buffers.data entry and peaks file with it)",
+    "freeze_hold": WINDOW_SLOT_8,
+    "loop_region": WINDOW_SLOT_8,
+    "variation": WINDOW_SLOT_8,
+    "filter_sends": WINDOW_SLOT_8,
+    "load_steps": WINDOW_SLOT_8,
+    "load_steps_proof": WINDOW_SLOT_8,
+    "load_gaps": WINDOW_SLOT_8,
+    "soak_after_reload": "loads the factory set tide (its scenes, settings and samples written into Strata's data "
+                         "folder)",
+    "soak": "loads its factory set, or loads and saves buffer slot 8",
+    "tier": "writes Strata's performance.data (the tier setting), in the window's first-run folder and never the "
+            "player's",
+    "proof6": "writes Strata's performance.data (the tier setting), in the window's first-run folder and never the "
+              "player's",
+    "transients_time": "loads the long file into a free buffer slot (its peaks and onsets files, buffers.data and "
+                       "samples.data with it)",
+    "proof5": "attaches a stand-in grid or arc whose keys change Strata's patterns, params and screen pages",
+}
+WINDOW_SET_LOAD = "loads a factory set (its scenes, settings and samples written into Strata's data folder)"
 
 
-def require_window(rig, what, writes=WINDOW_WRITES):
+def require_window(rig, what, writes=None):
     """The kept folder of the rig's open set-aside window (#1792), or a
-    refusal: `what` writes Strata's live data folder (`writes` says how:
-    by default a set load or a slot write), so it runs only while
-    expected.json names the folder `device.sh set-aside` kept and that
+    refusal: `what` writes Strata's live data folder or session (`writes`
+    says what, by default WINDOW_WRITES' entry for `what`), so it runs only
+    while expected.json names the folder `device.sh set-aside` kept and that
     folder and the first-run data folder are both on the device."""
+    writes = WINDOW_WRITES[what] if writes is None else writes
     window = (rig.read_json("expected.json", {}) or {}).get("set_aside")
     if not isinstance(window, str) or not KEPT_FOLDER.fullmatch(window):
         raise RigError("%s %s: it runs only inside the rig's set-aside window (open one with `step first_run`; "
