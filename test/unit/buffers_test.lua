@@ -734,6 +734,75 @@ test("the gate's verdict on a lost load reaches a stopped take sent right after 
   assert_equal(context.tab.load(context.data_dir .. "strata/buffers.data").paths[2], "/tmp/good.wav")
 end)
 
+-- #2090: two loads in one check span, a.wav then b.wav, the plain take
+-- bound to b.wav lost, then K3. The check's slot bit says only that some
+-- load in the span was lost: the slot weighs every state the engine could
+-- hold (good.wav, a.wav, b.wav) by the length it reports next, and names no
+-- file while the lengths cannot tell; buffers.data keeps good.wav, the
+-- last settled state, until then
+local function saved_file(context, slot)
+  return context.tab.load(context.data_dir .. "strata/buffers.data").paths[slot]
+end
+local function two_loads_take_then_stop(context, spec)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  local rate = S.constants.NORNS_SAMPLE_RATE
+  for name, seconds in pairs({["good.wav"] = 4, ["a.wav"] = spec.a, ["b.wav"] = spec.b}) do
+    context.audio.register("/tmp/" .. name, {channels = 2, frames = seconds * rate, rate = rate})
+  end
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  context.clear_engine_calls()
+  if spec.lost ~= "b" then context.lose_engine_call("loadBuffer") end
+  load_buffer(2, "/tmp/a.wav"); context.clock.run_for(0.05)
+  if spec.lost ~= "a" then context.lose_engine_call("loadBuffer") end
+  load_buffer(2, "/tmp/b.wav"); context.clock.run_for(0.05)
+  context.lose_engine_call("recordBufferAfterLoad")
+  record_buffer(2); context.clock.run_for(0.2)
+  record_buffer(2)   -- K3
+  local loads = #context.calls_named("loadBuffer")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+  assert_equal(#context.calls_named("loadBuffer"), loads, "no load is sent again after the stop")
+  save_buffers_to_disk()
+  assert_equal(saved_file(context, 2), "/tmp/good.wav", "buffers.data keeps the last settled file meanwhile")
+  for _ = 1, 3 do context.clock.run_for(1); state_report(context, 2, buffer.loads_sent, spec.held) end
+end
+for _, case in ipairs({
+  {name = "a.wav lost, b.wav arrived: b.wav", plays = "b.wav", spec = {lost = "a", a = 3, b = 6, held = 6}},
+  {name = "a.wav arrived, b.wav lost: a.wav", plays = "a.wav", spec = {lost = "b", a = 3, b = 6, held = 3}},
+  {name = "both lost: good.wav", plays = "good.wav", spec = {lost = "both", a = 3, b = 6, held = 4}},
+}) do
+  test("two loads in a check span, the take bound to the newer lost, a stop: " .. case.name .. " (#2090)", function()
+    local context = load_strata({ data_subdir = "two-loads-stop-" .. math.random(1, 1e9), paced_engine = true })
+    finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    two_loads_take_then_stop(context, case.spec)
+    assert_equal(buffer.name, case.plays, "the file the engine plays")
+    assert_equal(buffer.path, "/tmp/" .. case.plays)
+    assert_true(buffer.loaded, "loaded")
+    assert_equal(S.lib.buffers.status(2), "loaded")
+    assert_equal(S.lib.record.state(2), nil, "no take left")
+    assert_equal(S.lib.record.clock_role(2), nil, "no record clock left")
+    context.clock.run_for(0.5)
+    assert_equal(saved_file(context, 2), "/tmp/" .. case.plays, "buffers.data keeps it")
+  end)
+end
+
+test("two loads of one length in a check span, the take lost, a stop: the slot names no file (#2090)", function()
+  local context = load_strata({ data_subdir = "two-loads-equal-" .. math.random(1, 1e9), paced_engine = true })
+  finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  two_loads_take_then_stop(context, {lost = "a", a = 6, b = 6, held = 6})
+  assert_equal(buffer.path, nil, "a.wav and b.wav cannot be told apart")
+  assert_equal(S.lib.buffers.status(2), "unsettled")
+  context.clock.run_for(0.5)
+  assert_equal(saved_file(context, 2), "/tmp/good.wav", "buffers.data keeps the last settled file")
+end)
+
 -- #1875: of two loads in one check span the gate resends the newest even
 -- when only the older was lost. A newest load the engine has reported
 -- under its own number reached it, so its resend is a plain reload: a
