@@ -123,6 +123,8 @@ DATA_WRITERS = {
     "section12.py transients_time": "window (checked by the step itself)",
     "section12.py restore_fixture": "window (transients_time checks it itself)",
     "section3.py TURNS_DURING_SAVE": "window (sent by long_save and section7's save_take)",
+    "sections.py SOAK_SAVE_SEND": "window (sent by the soak's soak_save, #2050)",
+    "sections.py soak_save": "window (called only by the soak, which refuses outside it)",
     "section8_timing.py SYNC_ARM": "an empty slot 8 only, its files kept (record_timing)",
     "section8_timing.py sync_capture": "an empty slot 8 only, its files kept (record_timing)",
     # an engine method called directly in sent text (#1792 round 3)

@@ -2459,8 +2459,54 @@ class Judges(unittest.TestCase):
         return {"console_coverage": observed_consoles(), "pids": {"sclang": ["1"], "scsynth": ["2"], "matron": ["3"]}, "faults": [],
                 "listens": [{"silent": [False, False], "clicks": [0, 0], "dropouts": [0, 0], "zero_runs": [0, 0]}],
                 "xruns": {"strata": 0, "rig": 4, "reads": 190, "failed_reads": 0},
-                "events": [{"t": t, "load_s": 4.0, "loaded": [16.0, "loaded"], "save_s": 1.3} for t in (320, 960, 1600)],
+                "events": [{"t": t, "load_s": 4.0, "loaded": [16.0, "loaded"], "save_s": 1.3,
+                            "save": {"sent": True, "number": n, "path": "/home/we/dust/audio/strata/x-buf8-%d.wav" % n,
+                                     "file": True}} for n, t in enumerate((320, 960, 1600), 1)],
                 "minutes": 32.0, "rss_growth_kb": {"matron_lua": 10}}
+
+    def test_the_soak_s_save_counts_only_one_it_saw_pending_and_then_written(self):
+        # #2050: Strata refuses some saves at once (never pending, so `pending_saves` reads 0 at the first look),
+        # and a failed save leaves pending_saves too; only a save seen pending, ended, and its file there counts
+        from unittest.mock import Mock, patch
+        path = "/home/we/dust/audio/strata/20261207-120000-buf8.wav"
+        for sent, pending, exists, problem in (
+                ("sent 3 " + path, ["pending", "pending", "ended"], "true", None),
+                ("refused loading", [], None, "save refused: loading"),
+                ("refused save queue full", [], None, "save refused: save queue full"),
+                ("sent 3 " + path, ["pending", "ended"], "false", "save 3 of buffer 8 failed: no file at " + path),
+                ("sent 3 " + path, ["pending"] * 5, None, None)):
+            with self.subTest(sent=sent, pending=pending, exists=exists):
+                calls, answers = [], iter(pending)
+
+                def lua_value(expression):
+                    calls.append(expression)
+                    if "save_buffer(8)" in expression:
+                        return sent
+                    if "pending_saves" in expression:
+                        self.assertIn("s.number == 3", expression)
+                        return next(answers, "pending")
+                    if "util.file_exists" in expression:
+                        self.assertIn(path, expression)
+                        return exists
+                    raise AssertionError(expression)
+                rig = Mock()
+                rig.device.lua_value.side_effect = lua_value
+                with patch("sections.time.sleep"):
+                    event = sections.soak_save(rig, polls=5)
+                self.assertEqual(sum("save_buffer(8)" in c for c in calls), 1)
+                self.assertEqual(event.get("problem"), problem)
+                save = event["save"]
+                self.assertEqual(save["sent"], sent.startswith("sent"))
+                if sent.startswith("sent"):
+                    self.assertEqual((save["number"], save["path"]), (3, path))
+                if exists is None:
+                    self.assertNotIn("file", save)
+                    self.assertFalse(any("util.file_exists" in c for c in calls))
+                if pending == ["pending"] * 5:
+                    self.assertIsNone(event["save_s"])  # never seen ending: not done, as before
+                done = dict(event, loaded=[16.0, "loaded"])
+                self.assertEqual(judge.soak_load_done(done) and not done.get("problem"), problem is None and
+                                 event["save_s"] is not None)
 
     def test_soak_reports_each_absent_process_from_the_sampler(self):
         import rig as rig_module
@@ -2545,7 +2591,15 @@ class Judges(unittest.TestCase):
                 ({"events": []}, "0 long loads and saves completed"),
                 ({"events": [done, dict(done, save_s=None)]}, "1 long loads and saves completed"),
                 ({"events": [done, dict(done, loaded=None)]}, "1 long loads and saves completed"),
-                ({"events": [done, dict(done, loaded=[0.0, "loaded"])]}, "1 long loads and saves completed")):
+                ({"events": [done, dict(done, loaded=[0.0, "loaded"])]}, "1 long loads and saves completed"),
+                # #2050: a save Strata refused (never pending, its time near 0), one the engine failed (no file),
+                # and one whose outcome was never read (a soak saved before the outcome was kept) never count
+                ({"events": [done, dict(done, save={"sent": False, "why": "loading"}, save_s=0.05)]},
+                 "1 long loads and saves completed"),
+                ({"events": [done, dict(done, save=dict(done["save"], file=False))]}, "1 long loads and saves completed"),
+                ({"events": [done, {k: v for k, v in done.items() if k != "save"}]}, "1 long loads and saves completed"),
+                ({"events": [done, dict(done, save=dict(done["save"], number=None))]},
+                 "1 long loads and saves completed")):
             with self.subTest(change=change):
                 summary = dict(whole, **change)
                 if change.get("minutes", 0) is None:

@@ -179,6 +179,42 @@ def proof(rig, commit=None, drafts=None):
     return 0 if all(v.get("proved", True) for v in out.values()) else 1
 
 
+# save_buffer(8) and, in the same Lua turn, what it did: "sent <number> <path>" (the save it queued, the newest of
+# pending_saves) or "refused <why>" (Strata refused it, so nothing was queued and no engine command went)
+SOAK_SAVE_SEND = ('(function() local ok, why = save_buffer(8); local b = rig.state().buffers[8]; '
+                  'local last = b.pending_saves[#b.pending_saves]; '
+                  'if ok and last then return "sent " .. last.number .. " " .. last.path end; '
+                  'return "refused " .. tostring(why) end)()')
+SOAK_SAVE_PENDING = ('(function() for _, s in ipairs(rig.state().buffers[8].pending_saves) do '
+                     'if s.number == %d then return "pending" end end; return "ended" end)()')
+
+
+def soak_save(rig, polls=240):
+    """6.1's long save of slot 8 (#2050): {"save": what the soak saw,
+    "save_s": seconds until it ended, or None}, and a `problem` when Strata
+    refused it (never pending) or it ended with no file at its path (the
+    engine failed it: a failed save writes nothing, and its path was new
+    when it was sent). Only a save seen pending, then ended with its file
+    there, counts as done (judge.soak_load_done)."""
+    began = time.time()
+    reply = rig.device.lua_value(SOAK_SAVE_SEND)
+    kind, _, rest = reply.partition(" ")
+    if kind != "sent":
+        why = rest or reply
+        return {"save": {"sent": False, "why": why}, "save_s": None, "problem": "save refused: %s" % why}
+    number, _, path = rest.partition(" ")
+    save = {"sent": True, "number": int(number), "path": path}
+    for _ in range(polls):
+        if rig.device.lua_value(SOAK_SAVE_PENDING % save["number"]) == "ended":
+            out = {"save": save, "save_s": round(time.time() - began, 2)}
+            save["file"] = rig.device.lua_value("util.file_exists(%s)" % norns.lua_quote(path)) == "true"
+            if not save["file"]:
+                out["problem"] = "save %d of buffer 8 failed: no file at %s" % (save["number"], path)
+            return out
+        time.sleep(0.25)
+    return {"save": save, "save_s": None}
+
+
 def soak(rig, minutes, loads=3, section="6", set_key="tide", sample_every=10.0, listen_every=300.0,
          reload_capture_id=None):
     """A soak (section 6; technique 7): the set `set_key` loaded (its scene
@@ -227,14 +263,7 @@ def soak(rig, minutes, loads=3, section="6", set_key="tide", sample_every=10.0, 
             try:
                 loaded = section3.wait_loaded(rig, 8, limit=120)
                 load_s = round(time.time() - began, 2)
-                rig.report("save_buffer(8); rig.status()", "status")
-                saved = None
-                for _ in range(240):
-                    if rig.device.lua_value("#rig.state().buffers[8].pending_saves") == "0":
-                        saved = round(time.time() - began - load_s, 2)
-                        break
-                    time.sleep(0.25)
-                events.append({"t": round(began - start), "load_s": load_s, "loaded": loaded, "save_s": saved})
+                events.append(dict({"t": round(began - start), "load_s": load_s, "loaded": loaded}, **soak_save(rig)))
             except Exception as problem:  # noqa: BLE001 - recorded as the soak's event
                 events.append({"t": round(began - start), "problem": str(problem)[:200]})
             rig.log("soak: load and save %s" % events[-1])

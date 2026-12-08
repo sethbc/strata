@@ -934,12 +934,17 @@ def soak_minutes(summary):
 
 def soak_load_done(event):
     """A long load and save that completed: the slot loaded with audio
-    (sections.soak's `loaded`, [seconds, "loaded"]) and the save's time read."""
+    (sections.soak's `loaded`, [seconds, "loaded"]), and the save seen
+    pending under its own number, then ended with its file written
+    (sections.soak_save's `save`) in a time read. A save Strata refused, or
+    the engine failed, or whose outcome was never read is not one (#2050)."""
     loaded = event.get("loaded")
     held = loaded is True or (isinstance(loaded, (list, tuple)) and len(loaded) == 2 and late_number(loaded[0])
                               and loaded[0] > 0 and loaded[1] == "loaded")
-    save = event.get("save_s")
-    return held and late_number(save) and save >= 0
+    seconds, save = event.get("save_s"), event.get("save")
+    written = (isinstance(save, dict) and save.get("sent") is True and type(save.get("number")) is int
+               and save["number"] > 0 and save.get("file") is True)
+    return held and written and late_number(seconds) and seconds >= 0
 
 
 def soak_loads(summary):

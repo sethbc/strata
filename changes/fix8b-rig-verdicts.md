@@ -4,3 +4,4 @@
 - Device rig: 6.1 counts the xruns of a soak's first interval, and a failed read at the soak's start leaves the xruns unread (#2051, #2032).
 - Device rig: 7.5 judges only a take its step saw ending in slot 8, never audio the slot held before. It fails only on a canceled take, or when sclang answers after the take's expected end with no report for it. A saved 7.5 reads NOT YET until `step save_take` runs again (#2033).
 - Device rig notes: the saved evidence that now reads NOT YET (17.1, 7.5, 6.1, 12.2) is listed as owed on the device with the step to run again for each (#2034).
+- Device rig: 6.1 counts a long save only when the soak saw it queued and then written, never one Strata refused or the engine failed (#2050).
