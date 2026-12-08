@@ -7,3 +7,4 @@
 - The test suite's engine stub reads `prepareStretch`'s size and density limits from the engine source, so it follows the engine if they change (#2086).
 - A test of the engine stub's check answers replays only states the engine can be in, so a more faithful stub no longer fails it (#2063).
 - A test runs the modulation walk's own "fade crossed" step and fails if it stops reading the envelope times before its recall (#2068).
+- The unit test runner's shards weigh the factory tool's three slow test files at their measured times (#2089).
