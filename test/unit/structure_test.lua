@@ -125,6 +125,38 @@ test("no data file is written in place: strata.lua and lib/ never use tab.save (
   assert_equal(#found, 0, table.concat(found, "; "))
 end)
 
+-- #2073: AGENTS.md's source-test rule: a source is tested positively
+-- (voice_uses_synth, voice_uses_buffer, voice_uses_input,
+-- voice_uses_voice), never as not voice_uses_synth, which takes in the
+-- input and voice sources too. Every such negation in the script's Lua
+-- files, comments and strings left out
+local function negated_synth_tests(sources)
+  local found = {}
+  for _, source in ipairs(sources) do
+    local sanitized = sync_check.sanitize_lua(source.text)
+    for start in sanitized:gmatch("()%f[%w_]not%s*%(?%s*[%w_%.:]*%f[%w_]voice_uses_synth%f[^%w_]") do
+      local line = select(2, sanitized:sub(1, start - 1):gsub("\n", "")) + 1
+      table.insert(found, source.path .. ":" .. line .. " not voice_uses_synth")
+    end
+  end
+  return found
+end
+
+test("no source is tested as not voice_uses_synth (#2073)", function()
+  -- the scanner itself
+  local found = negated_synth_tests({ { path = "lib/x.lua", text = table.concat({
+    "if not voice_uses_synth(v) then return end",
+    "local b = not S.lib.voices.voice_uses_synth(v)",
+    "local c = not (voice_uses_synth(v))",
+    '-- not voice_uses_synth(v) in a comment; "not voice_uses_synth(v)" in a string',
+    "if voice_uses_synth(v) then end; local d = not voice_uses_buffer(v); local e = not my_voice_uses_synth(v)",
+  }, "\n") } })
+  assert_equal(table.concat(found, "; "), "lib/x.lua:1 not voice_uses_synth; lib/x.lua:2 not voice_uses_synth; "
+    .. "lib/x.lua:3 not voice_uses_synth", "each negation is found; comments, strings and other tests are not")
+  found = negated_synth_tests(read_lua_sources())
+  assert_equal(#found, 0, table.concat(found, "; "))
+end)
+
 -- #1380: norns strokes on half pixels, a pixel up and left of the layout,
 -- so lines and outlines are drawn through lib/ui/text.lua's helpers
 -- (filled one-pixel rects; the polyline helper the one stroke). Every

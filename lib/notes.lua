@@ -1407,9 +1407,10 @@ return function(S)
   -- reference while frozen, the freq's note after)
   S.register_freeze_change(function(voice, frozen)
     refresh_reference(voice, frozen and S.voices[voice].active)  -- a stopped voice's start takes it
-    if not voice_uses_synth(voice) then return end
-    if frozen then cut_extras(voice) end
-    S.lib.variation.send_scale_note(voice, S.lib.engine_sync.engine_base_value("v" .. voice .. "_freq"))
+    if voice_uses_synth(voice) then
+      if frozen then cut_extras(voice) end
+      S.lib.variation.send_scale_note(voice, S.lib.engine_sync.engine_base_value("v" .. voice .. "_freq"))
+    end
   end)
 
   -- A slot record's problem (nil: whole)
