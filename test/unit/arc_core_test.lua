@@ -201,6 +201,47 @@ test("the arc button calls the page's arc_button", function()
   assert_equal(presses, 1)
 end)
 
+-- #1957: an owner without arc_key ignores the button, and the page under it
+-- never gets it (SEQ's step editor, BUFFER's slice editor)
+test("the arc button never reaches the page while a modal owner without arc_key is pushed", function()
+  local context = load_strata(); finish_startup(context)
+  context.arc.plug(1)
+  local S = local_value("S")
+  local fx = S.registry.pages[S.constants.UI_PAGES.index.FX]
+  local presses = 0
+  fx.arc_button = function() presses = presses + 1 end
+  show_page("FX")
+  local owner = {name = "PROBE", draw = function() end}
+  owner.close = function() S.lib.ui_modal.pop(owner) end
+  S.lib.ui_modal.push(owner)
+  context.arc.push(1, 1, 1); context.arc.push(1, 1, 0)
+  assert_equal(presses, 0, "the page's arc_button does not run under the owner")
+  S.lib.ui_modal.pop(owner)
+  context.arc.push(1, 1, 1); context.arc.push(1, 1, 0)
+  assert_equal(presses, 1, "with the owner gone the page has the button again")
+end)
+
+-- #1957: arc_delta asks for a redraw after every turn, so a ring whose
+-- handler asks for none (SEQ ring 1 moves the cursor through
+-- S.lib.ui_cursors.move) is drawn moved on the next frame
+test("a ring turn asks for a redraw: SEQ's cursor ring is drawn moved on the next frame", function()
+  local context = load_strata(); finish_startup(context)
+  local device = context.arc.plug(1)
+  local S = local_value("S")
+  S.selected_voice = 1
+  show_page("SEQ")
+  S.cursors.seq_step = 1
+  next_frame(context)
+  local refreshes = device.refresh_count
+  next_frame(context)
+  assert_equal(device.refresh_count, refreshes, "nothing asks for a draw before the turn")
+  context.arc.turn(1, 1, 10)
+  assert_equal(S.cursors.seq_step, 2, "ring 1 moved the cursor")
+  next_frame(context)
+  assert_equal(device.refresh_count, refreshes + 1, "the turn's request draws the rings")
+  assert_near(device.segments[1].to, 1 / (S.constants.PATTERN_LENGTH - 1) * math.pi * 2, 1e-9, "ring 1 at step 2")
+end)
+
 test("Strata follows one arc: any port, the first one plugged, removal of that one disconnects", function()
   local function screen_has(context, text)
     for _, entry in ipairs(context.screen.texts) do

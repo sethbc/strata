@@ -85,13 +85,13 @@ The invariant `"arc connection"` holds outside the norns menu: `S.arc_connected`
 ## Dispatch
 
 The arc follows the screen page (`S.ui_page`):
-- `arc_delta(n, delta)` calls the current page record's `arc_delta(ring, delta)` (`S.registry.pages[S.ui_page]`), then requests a redraw.
+- `arc_delta(n, delta)` calls the current page record's `arc_delta(ring, delta)` (`S.registry.pages[S.ui_page]`), then requests a redraw: a ring handler need not ask for one (SEQ ring 1's `S.lib.ui_cursors.move` does not), and a test turns SEQ ring 1 and sees the ring drawn moved on the next frame (#1957).
 - `arc_redraw` runs `S.lib.ui_cursors.clamp_all()`, clears the rings, calls the record's `arc_redraw(S.arc_device)` and refreshes.
 - While ALT is held (`S.alt_held`), both use the record's `arc_alt_delta`/`arc_alt_redraw` instead, when it has them; a page without ALT rings keeps its plain ones under ALT (`page_ring_handler`). K1 requests a redraw, so the rings switch at once. MAIN and BUFFER have ALT rings (`lib/arc/main.lua`, `lib/arc/buffer.lua`, `docs/notes/lua/arc-pages.md`); BUFFER's also hold the voice's scan from the first ring 1 turn and let go through an ALT-release hook (`S.register_alt_release`), so a page adding ALT rings that hold something follows BUFFER, not MAIN.
 - A record without ring handlers ignores turns and leaves the rings off (and `arc_delta` still requests a redraw).
 - A page change (`set_ui_page` in `lib/ui/keys.lua`) forgets every carried tick (`forget_arc_ticks()`), so ticks turned on one page never step a param on another.
 - `enc` calls `request_redraw()`, which marks the arc dirty too, so changing page redraws the rings.
-- While a modal owner is pushed (`S.lib.ui_modal.top()`, 3.4; `docs/notes/lua/ui/pages-and-dispatch.md`, The modal owner), `arc_delta`, `arc_key` and `arc_redraw` go to the owner's `arc_delta(n, d)`, `arc_key(n, z)` (presses and releases) and `arc_redraw(S.arc_device)` instead of the page's, ALT or not; an owner without one ignores that input (no `arc_redraw`: the rings stay off).
+- While a modal owner is pushed (`S.lib.ui_modal.top()`, 3.4; `docs/notes/lua/ui/pages-and-dispatch.md`, The modal owner), `arc_delta`, `arc_key` and `arc_redraw` go to the owner's `arc_delta(n, d)`, `arc_key(n, z)` (presses and releases) and `arc_redraw(S.arc_device)` instead of the page's, ALT or not; an owner without one ignores that input (no `arc_redraw`: the rings stay off; no `arc_key`: the button reaches neither the owner nor the page under it, which a test pins, #1957).
 
 `arc_key(n, s)` handles the button (2025 arc models):
 - A press calls the shown page record's `arc_button()` and requests a redraw, on whichever page is up; a release does nothing, and so does a press on a page whose record has no `arc_button`.
