@@ -215,16 +215,22 @@ command.(\stopRecord, 7);
 command.(\voiceOff, 2);
 
 // a writer starts from the frame on its phase bus (a writer that replaces
-// another carries on where it was)
-scratchRing = Buffer.alloc(server, sampleRate, 1);
+// another carries on where it was): a ring of 2 s with its bus set to
+// half of it (a second of frames), read 0.1 s after the start, is past
+// that frame by under half a second of frames. A writer that ignored the
+// bus and started at frame 0 reads about 0.1 s of frames plus the reply's
+// latency, under the frame set (#1991: with the bus at 1000 and a window of
+// half a second above it, such a writer passed)
+scratchRing = Buffer.alloc(server, 2 * sampleRate, 1);
 phaseBus = Bus.control(server, 1);
-phaseBus.set(1000); h.awaitSync;
+phaseBus.set(sampleRate); h.awaitSync;
 writer = Synth(\strataRingWrite, [\in, quietBus, \bufL, scratchRing, \bufR, scratchRing, \phaseOut, phaseBus], probeGroup);
 h.awaitSync; 0.1.wait;
 readings = h.readBusValue(phaseBus);
 writer.free; h.awaitSync;
-check.(readings.notNil and: { readings > 1000 } and: { readings < (1000 + (0.5 * sampleRate)) },
-    "rings: a writer starts from the frame on its phase bus (1000; read % 0.1 s later)".format(readings));
+check.(readings.notNil and: { readings > sampleRate } and: { readings < (1.5 * sampleRate) },
+    "rings: a writer starts from the frame on its phase bus (% of a ring of %; read % 0.1 s later, wanted above it by under half a second of frames)".format(
+        sampleRate, 2 * sampleRate, readings));
 
 // a NaN input writes zeros into the ring: 50 ms of inf and NaN into a
 // stopped voice's bus
