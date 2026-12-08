@@ -5,3 +5,4 @@
 - AGENTS.md and the engine-sync notes name every send that reaches a stopped voice: the mute and solo's `voiceMute`, and every path of the sliced Stretch's `prepareStretch` (the scan's `settle` among them).
 - AGENTS.md's buffer memory rule names the high tier's FFT buffers.
 - The state-and-voices notes say every live source change of a running voice pitches a held MIDI own key again before its sync, not only a switch between two buffers.
+- The engine notes' `setVoiceType` row says a note already `\stream` before the switch is left, and a `\voice` note restarted under a hold freeze becomes `\stream`.
