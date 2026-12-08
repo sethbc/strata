@@ -50,6 +50,11 @@ def validate_record(record):
     window = record.get("window")
     if window is not None and not (isinstance(window, str) and re.fullmatch(r"strata-kept-\d{4}-\d{2}-\d{2}", window)):
         raise ValueError("invalid set-aside window")
+    # the window's kept folder's filesystem, inode and change time (#2042), only with a window
+    window_id = record.get("window_id")
+    if window_id is not None and not (window is not None and isinstance(window_id, str)
+                                      and re.fullmatch(r"\d+:\d+:\d+(?:\.\d+)?", window_id)):
+        raise ValueError("invalid set-aside window identity")
     files = record.get("files")
     if not isinstance(files, list):
         raise ValueError("invalid file list")
@@ -230,6 +235,8 @@ def command(root, action, args):
             record = {"token": token, "owner": args["owner"], "files": files}
             if "window" in args:  # the data folder these were kept from (None: the player's own)
                 record["window"] = args["window"]
+            if "window_id" in args:  # that window's kept folder's identity (#2042; None: no window)
+                record["window_id"] = args["window_id"]
             # An interrupted copy is confined to the unpublished group. Its
             # exact indexed name is already in the cleanup plan. Only the
             # final hard link makes this group eligible for activation.

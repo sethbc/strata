@@ -535,6 +535,20 @@ with patch.object(f.norns,'home',return_value=str(home)), patch.object(f,'invoke
     if action=='another-step':  # a later step's recovery discards the backup before the fixture's own
         f.norns.recover_files(rig, f.norns.file_transaction(rig,'inspect'))
         sys.exit(0)
+    if action=='reopen':  # #2042: a new window the same day, so its kept folder has window A's name and inode
+        data.rename(kept); data.mkdir()
+        for name in ('buf8.peaks','buf8.onsets'): (data/name).write_text('window B first run')
+        sys.exit(0)
+    if action in ('recover-in-b','after-another-in-b'):
+        restoration=f.recover(rig)
+        assert restoration and restoration['verified'] and restoration['files']=='discarded', restoration
+        assert f.read_owner(rig.device) is None, 'the owner file was left behind'
+        held={p.name: p.read_text() for p in data.iterdir()}
+        assert held=={'buf8.peaks':'window B first run','buf8.onsets':'window B first run'}, held
+        assert action=='after-another-in-b' or any('discarded' in line and 'strata-kept-2026-12-06' in line
+                                                   for line in logged), logged
+        assert f.norns.file_transaction(rig,'inspect') is None
+        sys.exit(0)
     # the fixture's recovery ends cleanly (#1795 round 3): its owner file and Matron's receipt retired
     restoration=f.recover(rig)
     assert restoration and restoration['verified'] and restoration['files']=='discarded', restoration
@@ -549,7 +563,11 @@ with patch.object(f.norns,'home',return_value=str(home)), patch.object(f,'invoke
     assert f.norns.file_transaction(rig,'inspect') is None
 """
         for stages in ((("begin", 73), ("by-hand", 0), ("recover", 0)),
-                       (("begin", 73), ("by-hand", 0), ("another-step", 0), ("after-another", 0))):
+                       (("begin", 73), ("by-hand", 0), ("another-step", 0), ("after-another", 0)),
+                       # #2042: window B opened the same day before any recovery: nothing of A's goes into B
+                       (("begin", 73), ("by-hand", 0), ("reopen", 0), ("recover-in-b", 0)),
+                       (("begin", 73), ("by-hand", 0), ("reopen", 0), ("another-step", 0),
+                        ("after-another-in-b", 0))):
             with tempfile.TemporaryDirectory() as home:
                 for phase, code in stages:
                     p = subprocess.run([sys.executable, "-B", "-c", body, home, phase], cwd=DRIVER.parent,

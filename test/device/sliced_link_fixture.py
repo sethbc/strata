@@ -365,8 +365,10 @@ class Fixture:
             # the window the side files were kept in, when it has closed since (#1795 round 3): their
             # backup is then discarded, here or by an earlier step's recovery, and the files are the
             # player's again, never compared with the first run's
-            kept_in = (record if record is not None else self._kept_record(origin)).get("window")
-            closed = kept_in is not None and kept_in != norns.open_window(rig)
+            # (#2042: the same window by its kept folder's identity, so one reopened the same day is closed)
+            kept_record = record if record is not None else self._kept_record(origin)
+            kept_in = kept_record.get("window")
+            closed = kept_in is not None and not norns.same_window(kept_record, *norns.open_window_identity(rig))
             if record is not None:
                 require(record.get("owner") == [socket.gethostname(), str(origin.parent)]
                         and [row[:2] for row in record["files"]] == [list(r) for r in ENTRIES],
