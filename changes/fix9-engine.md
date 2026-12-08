@@ -9,4 +9,5 @@
 - The engine's modulation notes say a held shape change's new LFO node rises from 0 in a 20 ms line, as the code does; this changes no behavior (#2119).
 - The engine's memory notes give the UGen counts the grain defs, the voice stage and the engine LFOs have now (196, 296, 178 and 32-44), with the older ones marked by release; this changes no behavior (#2117).
 - The engine's waveform notes name the check that drives each row of the mover's state table, and list the rows no check drives; this changes no behavior (#2141).
+- A docs test now finds every statement of a full engine check run's minutes in the tree and holds each to the area times' sum, and another holds each area time the engine notes quote to the workflow's table (#2134).
 - The engine's modulation, reverb, shimmer, delay, envelopes and structure notes quote the workflow's area times; the envelopes notes no longer misstate the table (#2142).
