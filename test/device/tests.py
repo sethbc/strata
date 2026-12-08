@@ -4523,7 +4523,7 @@ for v = 1, 7 do params:set("v" .. v .. "_attack", v + 1) end
         out = {"tier": "standard", "cpu_limited": True, "take_seconds": "16.0", "patterns_on": "true",
                "flashes": ["seen=0.00:hints:none|0.40:hints:saving_buf_8|0.90:hints:saved_buf_8"],
                "save_polled_done_s": 0.9, "gaps": ["at_s=0.3 max_ms=20.1 wakes=300"],
-               "e2_turns_during_save": ["1:8>7", "1:7>6"], "faults": []}
+               "e2_turns_during_save": ["1:8>7", "1:7>6"], "faults": [], "take": self.TAKE_SEEN}
         verdict, what = judge.cm3_save(out)
         self.assertEqual(verdict, "NOT YET")
         self.assertIn("PROXY", what)
@@ -4538,7 +4538,7 @@ for v = 1, 7 do params:set("v" .. v .. "_attack", v + 1) end
                "flashes": ["seen=0.00:hints:none|0.40:hints:saving_buf_8|0.90:hints:saved_buf_8"],
                "save_polled_done_s": 0.9, "gaps": ["at_s=0.3 max_ms=20.1 wakes=300"],
                "e2_turns_during_save": ["1:%d>%d" % (8 - i, 7 - i) for i in range(judge.MIN_SAVE_TURNS)],
-               "faults": [], "midi_during_save": {"sent": 10, "answered": 10}}
+               "faults": [], "midi_during_save": {"sent": 10, "answered": 10}, "take": self.TAKE_SEEN}
         verdict, what = judge.cm3_save(out)
         self.assertEqual(verdict, judge.PROXY, what)
         self.assertNotIn("long file", what)
@@ -4556,6 +4556,105 @@ for v = 1, 7 do params:set("v" .. v .. "_attack", v + 1) end
         self.assertEqual(judge.cm3_save(dict(out, midi_during_save={"sent": 10, "answered": 9}))[0], judge.FAILED)
         # 3.3 still owes its long file
         self.assertIn("the slot's length not read", judge.long_save(out, slot=8)[1])
+
+    # 7.5's take as save_take observes it (#2033): slot 8 before the press, then the take's own engine reports
+    TAKE_SEEN = {"before": {"status": "loaded", "seconds": "16.0"}, "number": 4, "states": ["recording", "ended"],
+                 "answered": 70}
+
+    def test_7_5_judges_only_a_take_it_saw_recorded_never_the_slot_s_earlier_audio(self):
+        # #2033: a slot 8 that already held the long file's 16 s satisfied the step's poll with no take recorded
+        out = {"console_coverage": observed_consoles(), "tier": "standard", "cpu_limited": True,
+               "take_seconds": "16.0", "patterns_on": "true",
+               "flashes": ["seen=0.00:hints:none|0.40:hints:saving_buf_8|0.90:hints:saved_buf_8"],
+               "save_polled_done_s": 0.9, "gaps": ["at_s=0.3 max_ms=20.1 wakes=300"],
+               "e2_turns_during_save": ["1:%d>%d" % (8 - i, 7 - i) for i in range(judge.MIN_SAVE_TURNS)],
+               "faults": [], "midi_during_save": {"sent": 10, "answered": 10}}
+        seen = self.TAKE_SEEN
+        self.assertEqual(judge.cm3_save(dict(out, take=seen))[0], judge.PROXY)
+        # a clean save of a slot never seen recording: the observation missing or unread is NOT YET
+        for take in (None, {}, dict(seen, before=None), dict(seen, number=None), dict(seen, number=0),
+                     dict(seen, states=None), dict(seen, answered=None), dict(seen, states=[], answered=0),
+                     dict(seen, states=["armed", "recording"])):
+            with self.subTest(take=take):
+                verdict, what = judge.cm3_save(dict(out, take=take) if take is not None else out)
+                self.assertEqual(verdict, judge.NOT_YET, what)
+                self.assertIn("rerun `step save_take`", what)
+        # sclang answered and the take's number never recorded, or the take was canceled: FAILED
+        for states in ([], ["armed"], ["recording", "canceled"], ["armed", "canceled"]):
+            with self.subTest(states=states):
+                verdict, what = judge.cm3_save(dict(out, take=dict(seen, states=states)))
+                self.assertEqual(verdict, judge.FAILED, what)
+                self.assertIn("slot 8 never recorded the take", what)
+        verdict, what = judge.cm3_save(dict(out, take=dict(seen, states=["armed", "recording", "ended"])))
+        self.assertEqual(verdict, judge.PROXY, what)
+        self.assertIn("loaded with 16.0 s before the press", what)
+
+    def test_save_take_reads_slot_8_before_its_press_and_records_the_take_s_own_engine_reports(self):
+        # #2033: what the step reads on the device, in order; nothing is cleared, deleted or restarted for it
+        from unittest.mock import Mock, patch
+
+        class Clock:
+            now = 0
+
+            def monotonic(self):
+                return self.now
+
+            def sleep(self, seconds):
+                self.now += seconds
+
+        for reports, states, verdict in ((["0", "-143", "-143", "-151"], ["recording", "ended"], judge.NOT_YET),
+                                         (["0"], [], judge.FAILED)):
+            with self.subTest(states=states), tempfile.TemporaryDirectory() as folder:
+                calls = []
+                console = os.path.join(folder, "matron.txt")
+                with open(console, "w", encoding="utf-8") as handle:
+                    handle.write("rig: gaps at_s=0.3 max_ms=20.1 wakes=300\n"
+                                 "rig: flashes seen=0.00:hints:none|0.40:hints:saving_buf_8|0.90:hints:saved_buf_8\n")
+                answers = iter(reports)
+
+                def lua_value(expression):
+                    calls.append(("lua_value", expression))
+                    if "records_sent" in expression:
+                        return "3"
+                    if "buffers.status(8)" in expression:
+                        return "loaded"
+                    if "buffers[8].seconds" in expression:
+                        return "16.0"
+                    if "pending_saves" in expression:
+                        return "0"
+                    return "true"
+
+                def sc_value(expression, wait):
+                    calls.append(("sc_value", expression))
+                    return next(answers, reports[-1])
+
+                rig = Mock()
+                rig.status.return_value = {"tier": "standard"}
+                rig.device.lua_value.side_effect = lua_value
+                rig.device.sc_value.side_effect = sc_value
+                rig.device.lua.return_value = "rig-turns 1:8>7"
+                rig.report.side_effect = lambda text, kind: calls.append(("report", text))
+                rig.quiet.return_value = ([console], [])
+                with patch.object(section7, "limit_cpus", return_value=True), \
+                        patch.object(section7, "cpus_limited", return_value=True), \
+                        patch.object(section7.norns, "require_window"), \
+                        patch.object(section7.section3, "saved_paths_before", return_value=set()), \
+                        patch.object(section7.section3, "remove_new_saves", return_value=[]), \
+                        patch.object(section7.time, "sleep"), patch.object(section17, "time", Clock()):
+                    self.assertEqual(section7.save_take(rig), 0)
+                (section, name, out), _ = rig.save_json.call_args
+                self.assertEqual((section, name), ("7", "save-take"))
+                take = out["take"]
+                self.assertEqual(take["before"], {"status": "loaded", "seconds": "16.0"})
+                self.assertEqual((take["number"], take["states"]), (4, states))
+                self.assertGreater(take["answered"], 0)
+                press = calls.index(("report", "rig.press(3); rig.status()"))
+                before = [c for c in calls[:press] if c[0] == "lua_value"]
+                self.assertTrue(any("buffers.status(8)" in c[1] for c in before), before)
+                self.assertTrue(any("records_sent" in c[1] for c in before), before)
+                self.assertFalse(any(c[0] == "sc_value" for c in calls[:press]))
+                self.assertFalse(any("clear_buffer" in c[1] for c in calls if c[0] == "report"))
+                self.assertEqual(rig.verdict.call_args[0][1], verdict)  # no MIDI half: at best NOT YET
 
     def karplus_out(self):
         reading = {"loudest": {"start_s": 3.1, "rms_db": -20.0, "peak_db": -12.0}, "rms_1s_db": -22.0, "peak_db": -12.0}

@@ -573,11 +573,16 @@ def halo(rig):
     return 0
 
 
+SAVE_TAKE_WAIT_S = 30.0  # the 16 s take's start and end, as long as the loaded poll after it (120 x 0.25 s)
+
+
 def save_take(rig):
     """7.5 under the CM3 proxy: the patterns playing (K2 on SEQ), a 16 s
     take recorded into buffer 8 from the master before its effects (K3 on
     BUFFER), then saved with ALT+K3 while E2 turns every 100 ms; matron's
-    longest clock wait and the hint row's flashes watched in matron."""
+    longest clock wait and the hint row's flashes watched in matron. The
+    slot's state before the press and the take's own engine reports are
+    kept (`take`, #2033): only a take seen recording and ending is judged."""
     norns.require_window(rig, "save_take")
     if not limit_cpus(rig):
         raise norns.RigError("the 600 MHz limit did not hold")
@@ -592,7 +597,19 @@ def save_take(rig):
                'rig.status()', "status")
     out["patterns_on"] = rig.device.lua_value("rig.state().pattern_playing")
     time.sleep(2)
+    # #2033: slot 8 as the press finds it, and the take's own engine reports (its number's start and end, as
+    # 17.8's take reads them), since a slot already holding 16 s satisfies the poll below with no take made
+    import section17
+    take = out["take"] = {"before": {"status": rig.device.lua_value("rig.state().lib.buffers.status(8)"),
+                                     "seconds": rig.device.lua_value("rig.state().buffers[8].seconds")}}
+    try:
+        take["number"] = (int(rig.device.lua_value("rig.state().buffers[8].records_sent"))
+                          % section17.MAX_RECORD_NUMBER + 1)
+    except (ValueError, norns.RigError):
+        take["number"] = None
     rig.report("rig.press(3); rig.status()", "status")
+    take["states"], take["answered"] = (section17.record_states(rig, 8, take["number"], SAVE_TAKE_WAIT_S)
+                                        if take["number"] else ([], 0))
     for _ in range(120):
         if (rig.device.lua_value("rig.state().lib.buffers.status(8)") == "loaded"
                 and float(rig.device.lua_value("rig.state().buffers[8].seconds")) > 15):
