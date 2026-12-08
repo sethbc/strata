@@ -1587,10 +1587,12 @@ return function(S)
   -- a followed transport start's, all_posted; a clock reaches it at the
   -- transport's division reset bar, through restart_voice, at a pattern
   -- clock's failed step, through guarded, pattern_clock_stop and
-  -- end_clocks, at a roll clock's failed hit, through lib/loop_roll.lua's
-  -- pattern_clock_stop, and in the quantizer's clock, through a waiting
-  -- start's start_patterns; the play key's stop, IO's patterns action,
-  -- the transport's stop handler and cleanup reach it outside the pattern
+  -- end_clocks (for the other clocks: guarded's forget has dropped the
+  -- failed one), and at a roll clock's failed hit, through
+  -- lib/loop_roll.lua's pattern_clock_stop; a start the quantizer's clock
+  -- runs finds no clock running, since it waits only while the patterns
+  -- are stopped; the play key's stop, IO's patterns stop, the
+  -- transport's stop handler and cleanup reach it outside the pattern
   -- clocks); the beat each clock seeds
   -- its state.last_sync with as it starts, before its first sync; and the
   -- beat stamped on each hit's event (hit_event in a voice clock,
