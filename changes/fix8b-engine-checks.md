@@ -3,3 +3,4 @@
 - `setReverb` ignores a call with a non-finite level, size, damping or delay to reverb, with one console line, on both tiers: a NaN size or damping no longer silences the reverb until a bypass, and a NaN level no longer reaches the output (#2028).
 - The engine no longer keeps the memory folder's unused `budget` field, which nothing has read since #1827, and the files notes no longer describe it (#2022).
 - Two engine comments say what the code does: the stage's dry baseline is set whenever the voice is silent, and a type switch restarts each extra note as the voice's kind of note (a ring stream under a hold freeze) (#2030).
+- The lifecycle notes give the engine's start and free reply counts at one commit, with the 128 sliced Stretch tables (332 buffers each way) and the syncs, so the rows sum to the totals (#2029).
