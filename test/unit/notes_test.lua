@@ -137,6 +137,28 @@ test("an unusable notes.data is set aside before the pool writes a new one", fun
   assert_equal(h.file_text(notes_path(context)), "return {", "and cleanup leaves it")
 end)
 
+-- #2011: a pool set before the start step notes_load read notes.data (init
+-- stopped at an earlier step, and SETUP still answers) holds for the
+-- session only and leaves the saved file byte for byte, with one line
+test("a pool set before notes_load read notes.data leaves the saved file as it was (#2011)", function()
+  local path, saved_context
+  local loaded = pcall(load_strata, { before_init = function(c)
+    with_notes_file({ version = 1, pool = 11 })(c)
+    path, saved_context = notes_path(c), c
+    local S = local_value("S")
+    S.register_start(S.constants.START_ORDER.notes_load - 0.5, function() error("probe: a start step fails") end)
+  end })
+  assert_equal(loaded, false, "init stopped before notes_load")
+  local notes = local_value("S").lib.notes
+  local before = h.file_text(path)
+  assert_equal(notes.set_pool(3), true, "the pool holds")
+  assert_equal(notes.pool(), 3, "for this session")
+  assert_equal(h.file_text(path), before, "the saved file as it was: pool 11 kept")
+  local lines = notes_lines(saved_context)
+  assert_equal(#lines, 1, "one line: " .. table.concat(lines, " | "))
+  assert_true(lines[1]:find("^strata: notes.data not saved: it was not read at the start") ~= nil, lines[1])
+end)
+
 test("note_values gives a note, its frequency and its rate", function()
   load_strata()
   local notes = local_value("S").lib.notes

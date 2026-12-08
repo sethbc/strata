@@ -56,8 +56,9 @@ return function(S)
   local pool_setting = nil
   -- notes.data's state: blocked, it could be neither used nor set aside at
   -- the start, so it is never written over this session (#590's rule,
-  -- #2001); refused_told, the refused save's one line printed
-  local pool_file = {blocked = false, refused_told = false}
+  -- #2001); read, the start step read it (no set writes before, #2011);
+  -- refused_told, the refused save's one line printed
+  local pool_file = {blocked = false, read = false, refused_told = false}
 
   -- Per voice: slots[v][s] the note in slot s (nil: free); ended[v][s] when
   -- the slot's last note ended (nil: never used); sent[v][s] the expression
@@ -1123,17 +1124,18 @@ return function(S)
   -- written first, so a write that fails sets nothing (false), as
   -- S.lib.grid_core.set_rotation does. Then the newest held extra notes past
   -- a smaller pool are released and the engine gets setNotePool; true.
-  -- false for anything but a whole number. A blocked notes.data is not
-  -- written: the pool holds for this session only, the refused save said
-  -- in one line a session
+  -- false for anything but a whole number. A blocked notes.data, or one
+  -- the start step has not read (#2011), is not written: the pool holds
+  -- for this session only, the refused save said in one line a session
   function M.set_pool(n)
     if not finite(n) or n % 1 ~= 0 then return false end
     n = util.clamp(n, 0, NOTE_POOL.max)
-    if pool_file.blocked then
+    if pool_file.blocked or not pool_file.read then
       if not pool_file.refused_told then
         pool_file.refused_told = true
-        print("strata: " .. NOTES.file .. " not saved: it could not be read or moved aside at the start, so the "
-          .. "pool holds for this session only")
+        print("strata: " .. NOTES.file .. " not saved: "
+          .. (pool_file.read and "it could not be read or moved aside at the start" or "it was not read at the start")
+          .. ", so the pool holds for this session only")
       end
     else
       util.make_dir(_path.data .. "strata/")
@@ -1249,7 +1251,7 @@ return function(S)
   -- LFO clock's step hooks (after those registered at include time)
   S.register_start(S.constants.START_ORDER.notes_load, function()
     pool_setting = nil
-    pool_file.blocked, pool_file.refused_told = false, false
+    pool_file.blocked, pool_file.read, pool_file.refused_told = false, true, false
     local path = notes_path()
     local value, problem, why = S.lib.data_files.read(path)
     if type(value) == "table" and value.version == NOTES.version and whole_in(value.pool, 0, NOTE_POOL.max) then
