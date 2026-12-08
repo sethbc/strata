@@ -746,6 +746,8 @@ def judgment(rig, live_path=None):
             what=what,
             # the run's own probe, recorded in its final.json whatever its header (#2031)
             engine_broken=list(run["engine_broken"]) if recorded_break(run.get("engine_broken")) else None,
+            # no entry in runs.json: its run can be neither dated nor identified (#2031)
+            unrecorded=not isinstance(origin, dict),
         )
         records.append(receipt)
         if live_path is not None and Path(live_path) == path:
@@ -791,12 +793,22 @@ def judgment(rig, live_path=None):
         measured = [r for r in build if r["verdict"] != "NOT YET"]
         chosen = newest(failed or measured or build)
         verdict, what = chosen["verdict"], chosen["what"]
+    # A final.json runs.json has no entry for cannot be shown older than the chosen capture: it never lets a
+    # pass stand (NOT YET, naming it), and never hides a failure (#2031)
+    unrecorded = sorted(r["path"] for r in records if r["unrecorded"] and r["path"] != chosen["path"])
+    if not unrecorded or verdict in ("FAILED", "NOT YET"):
+        unrecorded = []
+    else:
+        verdict = "NOT YET"
+        what = ("%s %s no entry in runs.json, so its run can be neither dated nor identified, and 12.2 cannot rest "
+                "on an older capture (rerun `step link_clock sliced`); the chosen capture read: %s" % (
+                    ", ".join(unrecorded), "has" if len(unrecorded) == 1 else "have", what))
     rig.verdict(
         "12.2",
         verdict,
         what,
         chosen["path"],
-        judged_from=[chosen["path"]],
+        judged_from=[chosen["path"]] + unrecorded,
         capture_ids=[chosen["capture"]],
         # the chosen capture's own probe, recorded in its final.json, live and on a rejudge
         kept={"engine_broken": chosen["engine_broken"], "probe_on_pass": True},
