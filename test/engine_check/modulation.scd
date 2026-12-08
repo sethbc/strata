@@ -30,7 +30,7 @@ var checkDefaults, checkVoicesLeft, checkOffsetNode, checkOffsetWrites, checkLfo
 var checkSync, checkScatter, checkReleases, checkPitch, checkGrainTaps, checkGrainChannels, checkStageTaps;
 var checkStageCutoff, checkStageAmp, checkEqual33, checkGates, checkGateEngine, checkMute, checkDefsSafe;
 var checkVelocity, checkStartStop, checkGateKept, checkRegateEnded, stageArgs, ringArgs, bufArgs;
-var checkScatterGlides, checkRestartPhase, checkGateLag, checkRegateSplit, checkGateFloor, checkLfoMove, checkRateAnchor;
+var checkScatterGlides, checkRestartPhase, checkGateLag, checkRegateSplit, checkGateFloor, checkLfoMove, checkRateAnchor, checkMovePhase;
 
 // [synths, groups] on the server, from one /status reply
 nodeCounts = {
@@ -1078,6 +1078,82 @@ checkRateAnchor = {
     resetModulation.value;
 };
 
+// After a move Lua's model of the LFO's phase and the engine's agree (#2026):
+// Lua sends syncFastLfo in the step of any shape change, and nothing with a
+// move or a rate change alone, whose phase goes on. A move with a new shape
+// holds its shape change for the fade of the channel it leaves, so the sync
+// comes before the new node exists: the new node must start at the synced
+// phase advanced by rate x the time since, and the channel left must fade
+// out on its old phase, never step to the synced one (the ramp's bound a
+// block). A shape change held by an earlier move's fade, synced at once,
+// must too. At depth 0.4 on the amp channels (u: up the phase, tri
+// 1 - |2 phase - 1|, sine 0.5 + 0.5 sin(2 pi phase)), each move 0.3 s after
+// the last; the engine's phase now (its anchor) must agree as well
+checkMovePhase = {
+    var depth = 0.4, limit = depth * blockSeconds / engine.fastLfoFadeSeconds * 1.05, trackBus = Bus.control(server, 5);
+    var u = [{ arg phase; 0.5 + (0.5 * (phase * 2pi).sin) }, { arg phase; 1 - ((phase * 2) - 1).abs }, nil, { arg phase; phase }];
+    var model, modelNow, rebase, results = List.new, move, track;
+    model = [0.3, 0, 0.003];
+    modelNow = { (model[0] + (model[2] * (Main.elapsedTime - model[1]))) % 1 };
+    rebase = { arg phase, rate; model = [phase ? modelNow.value, Main.elapsedTime, rate] };
+    // [label, voice, shape, rate, the sync (nil: none), the voice left (nil:
+    // none: a held shape change's channel is the one its sync steps), what
+    // runs just before (an earlier move)]. Every change with a sync is held
+    // (a move with a new shape, or a change inside a move's fade)
+    move = { arg label, voice, shape, rate, sync, left, first;
+        var held;
+        track.set(\in, engine.fastModChannel(left ? voice, 0, 4));
+        h.awaitSync;
+        first.value;
+        server.makeBundle(nil, {
+            track.set(\t_reset, 1);
+            command.(\setFastLfo, 0, voice, 4, shape, rate, depth, 0.0);
+            held = state[\heldLfos][0].notNil;
+            rebase.(nil, rate);
+            sync !? { command.(\syncFastLfo, 0, sync); rebase.(sync, rate) };
+        });
+        0.3.wait; h.awaitSync;
+        results.add([label, readChannel.(voice, 4), ((2 * u[shape].(modelNow.value)) - 1) * depth,
+            state[\lfos][0] !? { arg place; engine.fastLfoPhaseNow(place) }, modelNow.value,
+            if (left.notNil) { h.readBus(trackBus)[2] } { 0 }, held == sync.notNil]);
+    };
+    track = Synth(\strataCheckKrTrack, [\in, channelBus.(2, 4).index, \out, trackBus.index, \seconds, 0.1], engine.processGroup, \addToTail);
+    command.(\setFastLfo, 0, 2, 4, 3, 0.003, depth, 0.0);
+    h.awaitSync; 0.1.wait;
+    command.(\syncFastLfo, 0, 0.3);
+    rebase.(0.3, 0.003);
+    h.awaitSync; 0.2.wait;
+    move.("neither", 3, 3, 0.003, nil, 2);
+    move.("a new rate", 4, 3, 0.006, nil, 3);
+    move.("a new shape", 5, 1, 0.006, 0.6, 4);
+    move.("both", 6, 0, 0.003, 0.1, 5);
+    // a move with its own shape, then 5 ms later, inside its fade, a new
+    // shape and the sync
+    move.("a shape change held by a move's fade", 0, 3, 0.003, 0.8, nil, {
+        command.(\setFastLfo, 0, 0, 4, 0, 0.003, depth, 0.0);
+        rebase.(nil, 0.003);
+        0.005.wait;
+    });
+    // a move with a new shape, synced, then 5 ms later, inside its fade,
+    // the old shape back and a new sync: the node, which never stopped,
+    // takes the second sync when the held set moves it
+    move.("a new shape undone inside its move's fade", 1, 3, 0.003, 0.45, 0, {
+        command.(\setFastLfo, 0, 1, 4, 0, 0.003, depth, 0.0);
+        command.(\syncFastLfo, 0, 0.2);
+        rebase.(0.2, 0.003);
+        0.005.wait;
+    });
+    track.free;
+    trackBus.free;
+    check.(results.every({ arg each; ((each[1] - each[2]).abs < 0.01) and: { each[3].notNil and: { (each[3] - each[4]).abs < 0.01 } }
+        and: { each[5] <= limit } and: { each[6] } }) and: { results.size == 6 },
+        "modulation: after a move, with a new shape (synced at once, before its new node exists), a new rate, both or neither, and after a shape change held by a move's fade or undone inside one, the LFO plays the phase Lua's model has, the engine's anchor agrees, and the channel left never steps (#2026; [move, the channel, Lua's model's value, the engine's phase, Lua's, the channel left's largest step a block against %, held exactly when synced]: %)"
+            .format(limit.round(0.0001), results.collect({ arg each;
+                [each[0], each[1].round(0.0001), each[2].round(0.0001), each[3] !? { each[3].round(0.0001) }, each[4].round(0.0001),
+                    each[5].round(0.0001), each[6]] })));
+    resetModulation.value;
+};
+
 // Messages to LFO and scatter nodes during their releases (20 ms and
 // 0.5 s) go through sendToSynth: no /fail reply (the runner also fails on
 // the server's word for it, in capitals, anywhere in its output, so this
@@ -1950,6 +2026,7 @@ if (area.isNil or: { state.isNil }) {
     checkRegateEnded.value;
     checkRestartPhase.value;
     checkRateAnchor.value;
+    checkMovePhase.value;
     checkPitch.value;
     checkGrainTaps.value;
     checkStageTaps.value;
