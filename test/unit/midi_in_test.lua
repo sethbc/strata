@@ -1306,6 +1306,27 @@ end)
 -- #1932 (follow-up): a change of the note off or the channel mode
 -- releases every MIDI note, and the latched own note sounds on as
 -- nobody's: the carry goes on, and the next move does not jump
+-- #1932 (follow-up 2): a stop ends the carry where the voice stops, so a
+-- start before the morph's next apply finds none: a stop and a start with
+-- no key, then a move, writes the blend; so does a stop and a start inside
+-- one move, between the move and its apply
+test("#1932: a stop ends the carry even when the voice starts again before the next move", function()
+  local context = morph_latch(0.4)
+  carried_move(context, 0.5, "carried first")
+  toggle_voice(1); toggle_voice(1)
+  context.clock.run_for(0.2)
+  params:set("morph", 0.6)
+  context.clock.run_for(0.3)
+  assert_near(params:get("v1_buf_rate"), LATCHED.low + 0.6 * (LATCHED.high - LATCHED.low), 1e-9, "the blend")
+  context = morph_latch(0.4)
+  carried_move(context, 0.5, "carried first")
+  params:set("morph", 0.6)
+  toggle_voice(1); toggle_voice(1)
+  context.clock.run_for(0.3)
+  assert_near(params:get("v1_buf_rate"), LATCHED.low + 0.6 * (LATCHED.high - LATCHED.low), 1e-9,
+    "inside one move: the blend")
+end)
+
 test("#1932: a change of the note off or the channel mode keeps the carry while the note sounds", function()
   for _, change in ipairs({{"the note off", "midi_note_off", 2}, {"the channel mode", "midi_channel_mode", 2}}) do
     local context, S = morph_latch(0.4)
