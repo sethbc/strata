@@ -980,6 +980,41 @@ test("voice(port) for a port with no state is voice 1 and makes no state", funct
   assert_equal(S.lib.grid_core.existing_port_state(3), nil, "and still none")
 end)
 
+-- #1950's follow-up: M.pick's guard, one case a condition. A port with no
+-- grid gets no state made for it
+test("pick on a port with no grid makes no state", function()
+  load_strata()
+  local S = local_value("S")
+  assert_equal(S.grids[3], nil, "no grid on port 3")
+  S.lib.grid_pages_patterns.pick(3, 2)
+  assert_equal(S.lib.grid_core.existing_port_state(3), nil, "no state made for port 3")
+  assert_equal(S.lib.grid_pages_patterns.voice(3), 1, "and no pick")
+end)
+
+-- A port no grid can be on does nothing and raises nothing
+test("pick on a port out of range does nothing and raises nothing", function()
+  load_strata()
+  local S = local_value("S")
+  local ok, err = pcall(S.lib.grid_pages_patterns.pick, 99, 2)
+  assert_true(ok, "no error: " .. tostring(err))
+  assert_equal(S.lib.grid_core.existing_port_state(99), nil, "no state for port 99")
+end)
+
+-- A voice out of range leaves the port's pick as it was
+test("pick with a voice out of range keeps the port's picked voice", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  context.grid.plug(1, 16, 8)
+  local patterns = S.lib.grid_pages_patterns
+  patterns.pick(1, 3)
+  assert_equal(patterns.voice(1), 3, "voice 3 picked")
+  for _, voice_idx in ipairs({0, S.constants.NUM_VOICES + 1, 2.5}) do
+    patterns.pick(1, voice_idx)
+    assert_equal(patterns.voice(1), 3, "voice " .. voice_idx .. " refused: still voice 3")
+    assert_equal(S.lib.grid_pane.page_state(1, "patterns").voice, 3, "voice " .. voice_idx .. ": the state holds voice 3")
+  end
+end)
+
 -- The patterns LN machine: a 64 on port 1, its pane on patterns' side 2,
 -- left half; armed by a tap of LN; the lane key is (5, 2), lane A
 local function ln_enter(armed)
