@@ -639,12 +639,16 @@
     }
 
     // A running synth voice's type switch (switchVoiceType, in its bundle):
-    // each live extra note of kind \voice is cut and restarts on the
-    // voice's new def at its kept freq (startNoteSynth reads voiceDefFor),
-    // keeping its order, silent (ruling 45). A releasing note keeps its
-    // release on the old def, and a frozen voice's \stream notes (they read
-    // its ring and name no def) are left as they are. So a slot still holds
-    // one live or releasing synth and one cutting synth at most
+    // each live extra note of kind \voice is cut and restarts, keeping its
+    // order, silent (ruling 45), as the voice's kind of note
+    // (startNoteSynth's noteKindFor): unfrozen, a voice synth on the new
+    // def at its kept freq (startNoteSynth reads voiceDefFor); under a hold
+    // freeze, a \stream note reading the ring at its kept rate, on no def
+    // (Lua cuts the extra notes at a freeze, so only one it left held gets
+    // here). A releasing note keeps its release on the old def, and a
+    // frozen voice's \stream notes (they read its ring and name no def) are
+    // left as they are. So a slot still holds one live or releasing synth
+    // and one cutting synth at most
     restartVoiceNotes { arg voice;
         (1 .. (this.noteSlots - 1)).do({ arg slot;
             var record = this.noteRecord(voice, slot), order = record[\order];

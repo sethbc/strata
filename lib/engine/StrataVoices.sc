@@ -376,8 +376,9 @@
     // note's gate trigger, ruling 54), and 3.7's slot gain (slotGain, a
     // slot's: setSlotGain) and the scan's sync (t_scanSync, scanSyncPhase:
     // syncScan), and 4.0's stage dry baseline (initialDry, the mix area's:
-    // the dry level's first sample, set with dry only before a voice first
-    // plays, setStageDry, and at the stage's start, voiceMixArgs, #1729)
+    // the dry level's first sample, set with dry whenever the voice is
+    // silent, before its first start or once every synth of it has ended,
+    // setStageDry, and at the stage's start, voiceMixArgs, #1729, #1835)
     // and its fade flag (dryFading, the mix area's: the stage's flag
     // setStageDry sets with each dry edit, 1 while the voice sounds, so the
     // dry level fades over 50 ms, and 0 while it is silent, so the next
