@@ -1156,9 +1156,12 @@ checkMovePhase = {
     // clocks, so exact), and the node entered must be at the reference's
     // phase within 0.02 of a cycle (read from the two values, up's u, and
     // compared modulo 1, so a read late enough to meet a wrap counts the
-    // same; a bare 0.2 is 2 Hz x 21 ms = 0.043 of a cycle behind)
+    // same; a bare 0.2 is 2 Hz x 21 ms = 0.043 of a cycle behind), less the
+    // lead rate x the time from the sync to the bundle's send (sclang's own
+    // delay in building it, which the reference's sync waits for and the
+    // anchor does not)
     {
-        var syncAnchor, anchor, values, entered, reference, model, gap, apart, first = engine.fastModChannel(3, 0, 4);
+        var syncAnchor, anchor, values, entered, reference, model, gap, apart, sent, first = engine.fastModChannel(3, 0, 4);
         command.(\setFastLfo, 0, 2, 4, 1, 2.0, depth, 0.0);
         command.(\setFastLfo, 1, 5, 4, 3, 2.0, depth, 0.0);
         h.awaitSync; 0.3.wait;
@@ -1168,27 +1171,28 @@ checkMovePhase = {
             command.(\syncFastLfo, 1, 0.2);
             syncAnchor = state[\lfos][0][\anchor].copy;
         });
+        sent = Main.elapsedTime;
         0.15.wait; h.awaitSync;
         values = h.readBus(Bus.new(\control, first, engine.fastModChannel(5, 0, 4) - first + 1, server));
         entered = values.first;
         reference = values.last;
-        apart = (((((entered - reference) / depth) / 2) + 0.5) % 1) - 0.5;
+        apart = ((((((entered - reference) / depth) / 2) - (2.0 * (sent - syncAnchor[1]))) + 0.5) % 1) - 0.5;
         anchor = state[\lfos][0] !? { arg place; place[\anchor].copy };
         model = anchor !? { (syncAnchor[0] + (syncAnchor[2] * (anchor[1] - syncAnchor[1]))) % 1 };
         gap = anchor !? { (((anchor[0] - model) + 0.5) % 1) - 0.5 };
         check.(anchor.notNil and: { anchor[1] >= (syncAnchor[1] + engine.envChangeSeconds - 0.001) } and: { gap.abs < 1e-4 }
             and: { apart.abs < 0.02 },
-            "modulation: a move with a new shape synced at once starts its new node at the synced phase advanced by rate x the time since, at 2 Hz (#2026; the held replace's anchor % s after the sync, its phase % against Lua's model %; the node entered % and the reference %)"
+            "modulation: a move with a new shape synced at once starts its new node at the synced phase advanced by rate x the time since, at 2 Hz (#2026; the held replace's anchor % s after the sync, its phase % against Lua's model %; the node entered % and the reference %, % of a cycle apart after the send's lead)"
                 .format(anchor !? { (anchor[1] - syncAnchor[1]).round(0.0001) }, anchor !? { anchor[0].round(0.0001) },
-                    model !? { model.round(0.0001) }, entered.round(0.0001), reference.round(0.0001)));
+                    model !? { model.round(0.0001) }, entered.round(0.0001), reference.round(0.0001), apart.round(0.0001)));
     }.value;
     resetModulation.value;
 };
 
 // A sync while a shape change is held behind a move's fade (#2088): LFO 0
 // (up, 0.5 Hz, depth 0.4, synced to 0.1: -0.32) on voice 2's amp is moved to
-// voice 3's on its own shape, given tri there (held: the move's fade runs)
-// and synced to 0.6, in one turn, beside a reference LFO (tri, 0.5 Hz,
+// voice 3's on its own shape, given down there (held: the move's fade runs)
+// and synced to 0.6, in one turn, beside a reference LFO (down, 0.5 Hz,
 // never moved, on voice 5's amp) synced to 0.6 in the same bundle. The node
 // still plays the old shape on both channels: the channel left, fading
 // from -0.32, must step no more than the fade's ramp and the LFO's own
@@ -1196,14 +1200,14 @@ checkMovePhase = {
 // and the channel entered as well until the held replace (its first
 // 15 ms); the held replace must start at the synced phase advanced by
 // rate x the time since (its anchor against Lua's model at the anchor's
-// time, and the node entered against the reference), and the LFO keeps one
-// node
+// time, and the node entered at the reference's phase within 0.02 of a
+// cycle, less the send's lead as at 2 Hz above), and the LFO keeps one node
 checkHeldSync = {
-    var depth = 0.4, rate = 0.5, trackBus = Bus.control(server, 10), tracks, syncAnchor, anchor, model, gap, values, entered, reference;
+    var depth = 0.4, rate = 0.5, trackBus = Bus.control(server, 10), tracks, syncAnchor, anchor, model, gap, values, entered, reference, sent, apart;
     var slope = 2 * depth * rate * blockSeconds, limit = (depth * blockSeconds / engine.fastLfoFadeSeconds * 1.05) + slope, steps, nodes;
     var left = engine.fastModChannel(2, 0, 4), into = engine.fastModChannel(3, 0, 4), first = into;
     command.(\setFastLfo, 0, 2, 4, 3, rate, depth, 0.0);
-    command.(\setFastLfo, 1, 5, 4, 1, rate, depth, 0.0);
+    command.(\setFastLfo, 1, 5, 4, 4, rate, depth, 0.0);
     h.awaitSync; 0.1.wait;
     command.(\syncFastLfo, 0, 0.1);
     tracks = [[left, 0.1], [into, 0.015]].collect({ arg pair, index;
@@ -1212,16 +1216,19 @@ checkHeldSync = {
     server.makeBundle(nil, {
         tracks.do({ arg track; track.set(\t_reset, 1) });
         command.(\setFastLfo, 0, 3, 4, 3, rate, depth, 0.0);
-        command.(\setFastLfo, 0, 3, 4, 1, rate, depth, 0.0);
+        command.(\setFastLfo, 0, 3, 4, 4, rate, depth, 0.0);
         command.(\syncFastLfo, 0, 0.6);
         command.(\syncFastLfo, 1, 0.6);
         syncAnchor = state[\lfos][0][\anchor].copy;
     });
+    sent = Main.elapsedTime;
     0.15.wait; h.awaitSync;
     steps = h.readBus(trackBus);
     values = h.readBus(Bus.new(\control, first, engine.fastModChannel(5, 0, 4) - first + 1, server));
     entered = values.first;
     reference = values.last;
+    // (down: the phase is 1 less up's)
+    apart = (((((reference - entered) / depth) / 2) - (rate * (sent - syncAnchor[1])) + 0.5) % 1) - 0.5;
     nodes = lfoNodes.value.size;
     anchor = state[\lfos][0] !? { arg place; place[\anchor].copy };
     model = anchor !? { (syncAnchor[0] + (syncAnchor[2] * (anchor[1] - syncAnchor[1]))) % 1 };
@@ -1229,11 +1236,11 @@ checkHeldSync = {
     tracks.do(_.free);
     trackBus.free;
     check.((steps[2] <= limit) and: { steps[7] <= limit } and: { anchor.notNil } and: { gap.abs < 1e-4 }
-        and: { anchor[1] >= (syncAnchor[1] + engine.envChangeSeconds - 0.001) } and: { (entered - reference).abs < 0.02 }
-        and: { nodes == 2 } and: { state[\lfos][0] !? { arg place; place[\shape] == 1 } ? false },
-        "modulation: a sync while a shape change is held behind a move's fade steps neither channel of the node playing and starts the new node at the synced phase advanced (#2088; largest steps a block, the channel left % and the one entered % before the replace, against %; the replace's anchor % s after the sync, its phase % against Lua's model %; the node entered % and the reference %; % LFO nodes)"
+        and: { anchor[1] >= (syncAnchor[1] + engine.envChangeSeconds - 0.001) } and: { apart.abs < 0.02 }
+        and: { nodes == 2 } and: { state[\lfos][0] !? { arg place; place[\shape] == 4 } ? false },
+        "modulation: a sync while a shape change is held behind a move's fade steps neither channel of the node playing and starts the new node at the synced phase advanced (#2088; largest steps a block, the channel left % and the one entered % before the replace, against %; the replace's anchor % s after the sync, its phase % against Lua's model %; the node entered % and the reference %, % of a cycle apart after the send's lead; % LFO nodes)"
             .format(steps[2].round(0.0001), steps[7].round(0.0001), limit.round(0.0001), anchor !? { (anchor[1] - syncAnchor[1]).round(0.0001) },
-                anchor !? { anchor[0].round(0.0001) }, model !? { model.round(0.0001) }, entered.round(0.0001), reference.round(0.0001), nodes));
+                anchor !? { anchor[0].round(0.0001) }, model !? { model.round(0.0001) }, entered.round(0.0001), reference.round(0.0001), apart.round(0.0001), nodes));
     resetModulation.value;
 };
 
