@@ -338,7 +338,8 @@ class SetAsideWindow(unittest.TestCase):
                     if command.startswith("test -d"):
                         return ""
                     if command == norns.WINDOW_LISTING:
-                        return "%s %s\n" % (state["window"], state["identity"]) if state["window"] else ""
+                        return ("%s %s\n" % (state["window"], state["identity"]) if state["window"] else "") + \
+                            "rig-window-listing 0\n"
                     raise AssertionError(command)
 
                 def lua(text, **_):
@@ -444,7 +445,7 @@ class SetAsideWindow(unittest.TestCase):
                     if command.startswith("test -d"):
                         return ""
                     if command == norns.WINDOW_LISTING:
-                        return "%s 49:7:100.0\n" % WINDOW
+                        return "%s 49:7:100.0\nrig-window-listing 0\n" % WINDOW
                     raise AssertionError(command)
                 rig.device = Mock(ssh=Mock(side_effect=ssh), lua=Mock(side_effect=Sent("lua")))
                 for call in (lambda: section7.tier(rig), lambda: section7.tier(rig, "standard", 16)):
@@ -469,6 +470,60 @@ class SetAsideWindow(unittest.TestCase):
                         self.assertIn("set them back", text)
                 self.assertEqual(rig.read_json(section7.ORIGINAL, None), legacy)
                 self.assertFalse(any("set_setting" in c for c in sent), sent)
+
+    def test_a_window_listing_that_does_not_parse_is_never_taken_as_a_window(self):
+        # round 2 (cannot be verified offline): whatever the device's find prints, an answer that is not the
+        # listing's rows and its exit status 0 is never a match and never a window's identity: each step refuses,
+        # quoting it, before anything is kept, set or put back
+        import section7
+        bad = {"an empty answer": "",
+               "an error line": "bash: find: command not found\n",
+               "a find without -printf": "find: unrecognized: -printf\nrig-window-listing 1\n",
+               "a name with no identity": WINDOW + "\nrig-window-listing 0\n",
+               "an identity cut short": WINDOW + " 49:7\nrig-window-listing 0\n",
+               "a row after the status": "rig-window-listing 0\n" + WINDOW + " 49:7:100.0\n",
+               "a failed listing with a row": WINDOW + " 49:7:100.0\nrig-window-listing 1\n"}
+        good = {"no window": ("rig-window-listing 0\n", (None, None)),
+                "a window": (WINDOW + " 49:7:100.0\nrig-window-listing 0\n", (WINDOW, "49:7:100.0"))}
+
+        def stand(answer, out):
+            rig = rig_module.Rig("offline", out)
+            rig.write_json_atomic("expected.json", {"commit": "0d3804bc", "set_aside": WINDOW})
+
+            def ssh(command, **_):
+                if command == norns.WINDOW_LISTING:
+                    return answer
+                if command.startswith("test -d"):
+                    return ""
+                raise Sent(command)
+            rig.device = Mock(ssh=Mock(side_effect=ssh), lua=Mock(side_effect=Sent("lua")))
+            rig.log = Mock()
+            return rig
+        for case, (answer, expected) in good.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as out:
+                rig = stand(answer, out)
+                self.assertEqual(norns.open_window_identity(rig), expected)
+                # the identity read is logged, for the first run on a device to show
+                self.assertTrue(any(expected[1] is None or expected[1] in str(c) for c in rig.log.call_args_list),
+                                rig.log.call_args_list)
+        record = {"window": WINDOW, "window_id": "49:7:100.0", "token": "a" * 32}
+        for case, answer in bad.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as out:
+                rig = stand(answer, out)
+                with patch.object(norns, "file_transaction", side_effect=lambda rig, action, **_: (
+                        None if action == "inspect" else Sent(action))) as transaction:
+                    for name, call in (("identity", lambda: norns.open_window_identity(rig)),
+                                       ("same window", lambda: norns.kept_here(rig, record)),
+                                       ("keep_files", lambda: norns.keep_files(rig, [("dust/data/strata", "x")])),
+                                       ("force_tier", lambda: section7.tier(rig, "standard", 16)),
+                                       ("put back", lambda: section7.tier(rig))):
+                        with self.assertRaises(norns.RigError, msg=name) as caught:
+                            call()
+                        self.assertIn("cannot read the set-aside window", str(caught.exception), name)
+                        self.assertIn(repr(answer.strip()[-200:]), str(caught.exception), name)
+                    self.assertEqual([c.args[1] for c in transaction.call_args_list if c.args[1] != "inspect"], [])
+                rig.device.lua.assert_not_called()
+                self.assertFalse(os.path.exists(os.path.join(out, "tier-original.json")))
 
     def test_file_start_refuses_an_occupied_slot_before_keeping_or_loading_anything(self):
         import judge
