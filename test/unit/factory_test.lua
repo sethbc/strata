@@ -1527,6 +1527,31 @@ test("a pending set left by a refused marker write never loads over the player's
   assert_true(not util.file_exists(live_scenes(context) .. ".bak"), "no backup made")
 end)
 
+-- #2015: a name is the player's work too: a scenes file whose only content
+-- is a name on an empty slot (S.lib.scenes.set_name names a slot, empty or
+-- not, and autosaves) counts as scenes, so a pending set never loads over it
+test("a pending first run never loads over a scenes file holding only a named empty slot", function()
+  local first = session()
+  local S = local_value("S")
+  assert_true(S.lib.scenes.set_name(5, "mine"), "the player names an empty slot")
+  cleanup()
+  write_text(first.data_dir .. "strata/factory.data", h.tabutil_text({ version = 1, pending = "dusk", loaded = {} }))
+  local context
+  context, S = session({ first_run = true, unstarted = true, data_subdir = folder_of(first) })
+  assert_equal(S.scene_file.start_outcome, "loaded", "the start read the scenes file")
+  for slot = 1, S.constants.NUM_SCENES do
+    assert_true(not S.scenes[slot].populated, "slot " .. slot .. " holds no scene")
+    assert_equal(S.scenes[slot].name, slot == 5 and "mine" or "", "slot " .. slot .. "'s name")
+  end
+  assert_true(not factory().loading(), "no load")
+  assert_equal(factory().first_run(), "none", "no first run")
+  assert_equal(marker(context).pending, nil, "pending cleared")
+  finish_startup(context)
+  context.clock.run_for(2)
+  assert_equal(S.scenes[5].name, "mine", "the player's name stays")
+  assert_true(not util.file_exists(live_scenes(context) .. ".bak"), "no backup made")
+end)
+
 -- #1916, the re-review: a scenes file that reads as "unreadable" or "older"
 -- is a player's scenes, set aside: a pending first run on the card never
 -- loads over it, and the kept copy keeps its bytes
