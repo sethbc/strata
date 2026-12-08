@@ -461,9 +461,13 @@ def backups_and_restore(rig):
     (all distinct with the first unreadable: the oldest readable gives way;
     then all readable with .bak.4 a copy of .bak.7: .bak.4 gives way), a
     fourth set loaded, then device.sh restore and the folder compared with
-    what set-aside kept."""
+    what set-aside kept. With a kept folder on the device it refuses first,
+    recording nothing (the step's precondition, never #1389's verdict)."""
+    norns.require_no_window(rig, "backups_and_restore")
     status, text = rig.device_sh("set-aside", timeout=180)
     rig.log("set-aside (%d):\n%s" % (status, text))
+    if status != 0 and norns.KEPT_EXISTS in text:
+        raise norns.RigError(norns.no_window_text("backups_and_restore", "a kept folder") + ": " + text[-300:])
     if status != 0:
         rig.verdict("#1389", "FAILED", "device.sh set-aside refused: " + text[-300:], "L10/rig.log")
         return 1

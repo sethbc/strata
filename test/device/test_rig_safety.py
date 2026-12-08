@@ -314,6 +314,80 @@ class SetAsideWindow(unittest.TestCase):
         self.assertTrue(self.refused(lambda rig: sections.soak(rig, 1.0)).startswith(
             "soak %s:" % norns.WINDOW_WRITES["soak"]))
 
+    def own_window_stand_in(self, out, listing_row, set_aside_answer):
+        """A rig whose device lists `listing_row` (a kept folder, or None)
+        and whose device.sh answers set-aside with `set_aside_answer`; every
+        other use of the device raises Sent, and verdicts are recorded."""
+        rig = rig_module.Rig("offline", out)
+        rig.write_json_atomic("expected.json", {"commit": "0d3804bc", "set_aside": None})
+
+        def ssh(command, check=True, **_):
+            if command == norns.WINDOW_LISTING:
+                return ("%s\n" % listing_row if listing_row else "") + "rig-window-listing 0\n"
+            if command.startswith("test ! -e"):
+                return (0, "")
+            raise Sent(command)
+        rig.device = Mock(ssh=Mock(side_effect=ssh), lua=Mock(side_effect=Sent("lua")),
+                          sc=Mock(side_effect=Sent("sc")), lua_value=Mock(side_effect=Sent("lua_value")))
+        rig.device_sh = Mock(return_value=set_aside_answer)
+        rig.verdict = Mock()
+        rig.log = Mock()
+        return rig
+
+    def test_a_step_that_opens_its_own_window_refuses_one_open_and_records_nothing(self):
+        # round 1 of #2120's fix: a step that sets the player's folder aside itself (sections.OPENS_WINDOW) needs no
+        # kept folder on the device; with one there (a window open) device.sh set-aside refuses, and that refusal is
+        # the step's precondition, never a verdict on the device (#1389 FAILED, 17.9 FAILED). Each refuses first,
+        # naming the kept folder and `step restore`, before device.sh runs; and a set-aside that still answers "a
+        # kept folder exists already" (one made since the read) is refused the same way, recording nothing
+        import section17
+        import section8_load
+        exists = (1, "device.sh: a kept folder exists already: dust/data/%s (restore it first)" % WINDOW)
+        self.assertEqual(sections.OPENS_WINDOW, frozenset(("first_run", "backups_and_restore", "record_load")))
+        with patch.object(section17, "drops", return_value={}), \
+                patch.object(section17, "data_sums", return_value={}), \
+                patch.object(section8_load, "data_folders",
+                             return_value={"dust/data/strata": "1:2", "dust/data/" + WINDOW: "1:3"}):
+            for name in sorted(sections.OPENS_WINDOW):
+                for row, answer in (("%s 49:7:100.0" % WINDOW, exists), (None, exists)):
+                    with self.subTest(step=name, listed=row), tempfile.TemporaryDirectory() as out:
+                        if row is None and name == "record_load":
+                            continue  # its own read of the data folders refuses a kept folder before set-aside
+                        rig = self.own_window_stand_in(out, row, answer)
+                        with contextlib.redirect_stdout(io.StringIO()), \
+                                self.assertRaises(norns.RigError) as caught:
+                            sections.STEPS[name](rig)
+                        text = str(caught.exception)
+                        self.assertIn(WINDOW, text)
+                        self.assertIn("`step restore`", text)
+                        rig.verdict.assert_not_called()
+                        if row is not None:
+                            rig.device_sh.assert_not_called()
+
+    def test_restore_with_no_window_open_refuses_and_records_nothing(self):
+        # round 1 of #2120's fix: `step restore` closes a window; with no kept folder on the device device.sh
+        # restore answers "nothing was set aside", the step's precondition, never a 17.3 FAILED
+        import section17
+        with tempfile.TemporaryDirectory() as out:
+            rig = self.own_window_stand_in(out, None, (1, "device.sh: nothing was set aside: no "
+                                                          "dust/data/strata-kept-* folder"))
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(norns.RigError) as caught:
+                section17.restore(rig)
+            self.assertIn("no set-aside window is open", str(caught.exception))
+            rig.verdict.assert_not_called()
+            rig.device_sh.assert_not_called()
+
+    def test_transients_time_checks_the_window_before_it_reads_the_device(self):
+        # round 1 of #2120's fix: with no window open, transients_time refuses before its status and board reads
+        import section12
+        import section7
+        with tempfile.TemporaryDirectory() as out:
+            rig = stand_in(out, None)
+            with patch.object(section7, "board_model", side_effect=Sent("board_model")):
+                with self.assertRaises(norns.RigError) as caught:
+                    section12.transients_time(rig)
+            self.assertTrue(str(caught.exception).startswith("transients_time "), str(caught.exception))
+
     def test_the_tier_steps_refusal_names_what_they_write(self):
         # #2120: `step tier` and `step proof6` write Strata's performance.data (in the window's first-run folder),
         # never a set or a slot: their refusal says so, not the set loads' and slot writes' reason
@@ -1240,6 +1314,7 @@ class RemovedOnEveryExit(unittest.TestCase):
                               set_aside_window=lambda kept: None, save_json=lambda *a, **k: None,
                               record_start=lambda *a, **k: {}, load_script=load_script)
             with patch.object(section17, "drops", lambda rig: {}), \
+                    patch.object(norns, "require_no_window", lambda rig, what: None), \
                     patch.object(section17, "data_sums", lambda rig, folder=None: {}), \
                     patch.object(section17, "mark_offset", lambda rig, handle: 0.0), \
                     patch.object(section17.time, "sleep", lambda seconds: None):

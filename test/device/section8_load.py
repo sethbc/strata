@@ -365,6 +365,7 @@ def owned_data(rig, original):
 def record_load(rig):
     folder = os.path.join(SECTION, NAME + "-" + uuid.uuid4().hex)
     out = {"cases": {}, "folder": folder, "result_file": os.path.join(folder, "result.json")}
+    norns.require_no_window(rig, "record_load")  # the player's folder in place, no window open
     # The factory helper drains old engine writes before changing the data
     # folder. Keep the entire scratch directory by rename on the same disk:
     # a full disk cannot turn a failed backup copy into an "absent" file.
