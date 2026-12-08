@@ -1630,6 +1630,33 @@ test("rules: a set.params line of a whole-number param holding a fraction, which
   assert_true(not names(problems, "scene_sequence_length"), "a whole number passes:\n" .. listed(problems))
 end)
 
+test("rules: a set.params line of an option or binary param holding a fraction, which the loader changes, fails (#2083)", function()
+  local verify = tool("verify")
+  local dir = built_copy("fraction-discrete")
+  with_session({tier = "standard"}, function()
+    assert_equal(params:lookup_param("filter_type").t, params.tOPTION, "filter_type is an option")
+    assert_equal(params:lookup_param("delay_bypass").t, params.tBINARY, "delay_bypass is a binary")
+  end)
+  set_line(dir, "probe", "filter_type", "1.5")
+  set_line(dir, "probe", "delay_bypass", "0.5")
+  local ok, problems = verify.rules(dir, "probe", verify.index(dir))
+  local function count(text)
+    local found = 0
+    for _, problem in ipairs(problems) do
+      if problem:find(text, 1, true) then found = found + 1 end
+    end
+    return found
+  end
+  assert_true(not ok, "the rules fail:\n" .. listed(problems))
+  assert_equal(count("the line filter_type = 1.5 is not a whole number"), 1, "the option's line named once:\n" .. listed(problems))
+  assert_equal(count("the line delay_bypass = 0.5 is not 0 or 1"), 1, "the binary's line named once:\n" .. listed(problems))
+  set_line(dir, "probe", "filter_type", "2")
+  set_line(dir, "probe", "delay_bypass", "1")
+  ok, problems = verify.rules(dir, "probe", verify.index(dir))
+  assert_true(not names(problems, "filter_type") and not names(problems, "delay_bypass"),
+    "whole values in range pass:\n" .. listed(problems))
+end)
+
 test("verify reads back only the lines the load applied, and names a line with no number as such (#1905)", function()
   local verify = tool("verify")
   -- the set's audio file gone: the load skips its slot line, which the read-back must not blame

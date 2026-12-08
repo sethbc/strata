@@ -497,6 +497,14 @@ local function check_params(S, set_dir, problem)
         -- the loader rounds it: the set would play another value (#1906)
         problem("the line " .. id .. " = " .. tostring(lines[id]) .. " is not a whole number (a number param:"
           .. " the load rounds it)")
+      elseif param.t == params.tOPTION and value % 1 ~= 0 then
+        -- norns' Option:set floors it: another value again (#2083)
+        problem("the line " .. id .. " = " .. tostring(lines[id]) .. " is not a whole number (an option param:"
+          .. " the load floors it)")
+      elseif param.t == params.tBINARY and value ~= 0 and value ~= 1 then
+        -- norns' Binary:set makes any value above 0 a 1 (#2083)
+        problem("the line " .. id .. " = " .. tostring(lines[id]) .. " is not 0 or 1 (a binary param: the load"
+          .. " makes any value above 0 a 1)")
       end
     end
   end
