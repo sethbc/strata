@@ -4,4 +4,5 @@
 - The structure tests' `readData`, `tab.load`, `tab.save`, `clock.cancel` and `util.scandir` rules refuse every spelling of their call, and `docs/checks.md` names the scan rules that still read only some spellings (#2039).
 - AGENTS.md's Recordings rule again says only a slot's newest recording's reports act, newest counted per slot, as the record notes say (#2036).
 - AGENTS.md's, `docs/checks.md`'s and the harness notes' sync-check lines name the uses of `engine` the check allows besides a call (`engine.name`, the gate's `engine.commands`, a key or parameter named `engine`, `#engine`), instead of saying every other use fails (#2061).
+- The engine stub's notes cite `gateVoice` for the re-gate of a releasing voice, and say which of its synths the engine takes back unwatched and which it starts fresh and watched, as the stub's count assumes (#2062).
 - The command-loss reproduction's sessions start with no first run again, so its tide burst is a first load and its live switches carry no scene tour; its notes mark the 2026-12-07 figures as measured with the first run (#2040).
