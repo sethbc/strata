@@ -635,12 +635,21 @@ def first_run(rig, seconds="170"):
     if status != 0 and rig_module.norns.KEPT_EXISTS in text:
         raise rig_module.norns.RigError(rig_module.norns.no_window_text("first_run", "a kept folder") + ": "
                                         + text[-300:])
-    if status != 0:
-        rig.verdict("17.9", "FAILED", "device.sh set-aside refused: " + text[-300:], "17/set-aside.txt")
-        return 1
     unreadable = [line for line in text.splitlines() if "could not be read" in line]
     verdicts_path = os.path.join(rig.out, "verdicts.json")
     first = not (os.path.exists(verdicts_path) and "17.9" in json.load(open(verdicts_path, encoding="utf-8")))
+    if status != 0:
+        engine = [line for line in text.splitlines() if judge.SET_ASIDE_ENGINE_UNREAD in line]
+        if engine and first:
+            # 17.9's own failure, shown whatever stopped the set-aside after it
+            rig.verdict("17.9", "FAILED", "the fallback line: %s (then the set-aside stopped: %s)" % (
+                engine[0], text.splitlines()[-1][-200:]), "17/set-aside.txt")
+            return 1
+        # the connection, a listing or REPL it could not read, a precondition of the tool (#2146)
+        raise rig_module.norns.RigError(
+            "device.sh set-aside stopped (exit %d) before the window opened, so no verdict is recorded (17.9 and "
+            "17.1 did not run); what it said: %s. Act on its words, then rerun `step first_run` (17/set-aside.txt)"
+            % (status, " ".join(text.split())[-300:]))
     first and rig.verdict("17.9", "PASSED" if not unreadable else "FAILED",
                 ("the first set-aside read sclang's answer (`the engine is freed, and no write of its is left`): "
                  "no fallback line to copy" if not unreadable else "the fallback line: " + unreadable[0]),
@@ -909,6 +918,12 @@ def restore(rig):
     status, text = rig_module.restore_window(rig)
     rig.write_evidence(SECTION, "restore.txt", text + "\n")
     rig.log("restore (%d):\n%s" % (status, text))
+    if judge.device_sh_stopped_short(status, text, judge.RESTORE_REFUSES_FOLDER):
+        # the connection, a listing or REPL it could not read, a precondition of the tool: 17.3 never ran (#2146)
+        raise rig_module.norns.RigError(
+            "device.sh restore stopped (exit %d) before it judged the folder, so no 17.3 verdict is recorded (the "
+            "check did not run); what it said: %s. Act on its words, then rerun `step restore` (17/restore.txt)"
+            % (status, " ".join(text.split())[-300:]))
     if status != 0:
         rig.verdict("17.3", "FAILED", "device.sh restore refused: " + text[-300:], "17/restore.txt")
         return status

@@ -2484,11 +2484,33 @@ def backups_gave_way(trials):
     return PASSED, what
 
 
+# What tools/factory/device.sh prints when the behavior a check judges fails (#2146). It exits 1 for every stop,
+# so these lines, never the exit, tell the causes apart. restore's own refusals of the folder it was given are what
+# 17.3 and #1389 judge; any other stop of restore (the connection, a listing or REPL it could not read, a
+# precondition of the tool) came before it judged the folder: a check not made, never FAILED
+RESTORE_REFUSES_FOLDER = ("holds more than a first run writes", "still holds files that are not a first run's",
+                          "(is there a dust/data/strata again?)")
+# set-aside's fallback line, 17.9's failure, shown whatever stops the set-aside after it; no other line of
+# set-aside is a behavior any check judges
+SET_ASIDE_ENGINE_UNREAD = "sclang's answer about the engine could not be read"
+
+
+def device_sh_stopped_short(status, text, shows):
+    """A device.sh exit that stopped before the behavior under test showed:
+    non-zero, with none of the lines `shows` in its text (#2146)."""
+    return bool(status) and not any(line in (text or "") for line in shows)
+
+
 def restore_after_sets(out):
     """#1389: device.sh restore, after a set-aside session that loaded four
     sets, accepts the folder (the backups the loads made removed by name)
     and puts the data folder back as it was. The kept folders left need an
-    observed listing (a list), as 17.3's `restore` does (#1583, #1804)."""
+    observed listing (a list), as 17.3's `restore` does (#1583, #1804). A
+    restore that stopped before it judged the folder is NOT YET (#2146)."""
+    if device_sh_stopped_short(out.get("status"), out.get("text"), RESTORE_REFUSES_FOLDER):
+        return NOT_YET, ("device.sh restore stopped (exit %s) before it judged the folder, so #1389 was not checked: "
+                         "%s (close the window with `step restore`, then rerun `step backups_and_restore`)" % (
+                             out.get("status"), " ".join((out.get("text") or "").split())[-300:]))
     problems = []
     if out.get("status") is not None and out.get("status") != 0:
         problems.append("restore refused (%s): %s" % (out.get("status"), (out.get("text") or "")[-200:]))

@@ -377,6 +377,136 @@ class SetAsideWindow(unittest.TestCase):
             rig.verdict.assert_not_called()
             rig.device_sh.assert_not_called()
 
+    # #2146: what device.sh prints when it stops for a cause that is not the behavior under test, each quoted from
+    # tools/factory/device.sh (a test below holds every one to its text there): the connection, a listing or REPL it
+    # could not read, a precondition of the tool; and what it prints when the behavior under test fails
+    SET_ASIDE_STOPS = (
+        (1, "device.sh: could not list the kept folders on the device; nothing was set aside"),
+        (1, "device.sh: could not ask the device whether dust/data/strata is there"),
+        (1, "device.sh: no dust/data/strata to set aside"),
+        (1, "device.sh: matron's REPL did not answer the clear within 10 s; nothing was touched"),
+        (1, "the running script ended (norns.script.clear())\nthe engine is freed, and no write of its is left in "
+            "dust/data/strata\ndevice.sh: the connection dropped before dust/data/strata was renamed; nothing was set "
+            "aside"),
+        (1, "device.sh: could not rename dust/data/strata to dust/data/strata-kept-2026-12-08; nothing was set aside"),
+        (2, "usage: device.sh [host] <command> ..."),
+    )
+    ENGINE_UNREAD = ("the running script ended (norns.script.clear())\nsclang's answer about the engine could not be "
+                     "read (received: \"\"); waiting 5 s instead\ndevice.sh: could not rename dust/data/strata to "
+                     "dust/data/strata-kept-2026-12-08; nothing was set aside")
+    RESTORE_STOPS = (
+        (1, "device.sh: could not list the kept folders on the device; nothing was touched"),
+        (1, "device.sh: matron's REPL did not answer the clear within 10 s; nothing was touched"),
+        (1, "device.sh: could not list dust/data/strata; nothing was touched"),
+        (1, "device.sh: more than one kept folder, so none was restored: dust/data/strata-kept-2026-12-06"),
+        (1, "device.sh: restore stopped: the connection failed during the removal, so dust/data/strata may be as it "
+            "was\ndust/data/strata-kept-2026-12-06 still holds the data set aside; run restore again."),
+        (1, "device.sh: restore stopped: the connection dropped before dust/data/strata-kept-2026-12-06 was renamed "
+            "back\ndust/data/strata-kept-2026-12-06 still holds the data set aside; run restore again."),
+    )
+    RESTORE_REFUSALS = (
+        "dust/data/strata holds more than a first run writes, so nothing was removed and "
+        "dust/data/strata-kept-2026-12-06 stays.\nIt holds:\n  scenes.data\n  scenes.data.bak.3\nNot a first run's:\n"
+        "  scenes.data.bak.3",
+        "device.sh: restore stopped: dust/data/strata still holds files that are not a first run's (written since "
+        "the listing?):\n  scenes.data.bak.3\ndust/data/strata-kept-2026-12-06 still holds the data set aside; run "
+        "restore again.",
+        "device.sh: restore stopped: could not rename dust/data/strata-kept-2026-12-06 back to dust/data/strata (is "
+        "there a dust/data/strata again?)\ndust/data/strata-kept-2026-12-06 still holds the data set aside; run "
+        "restore again.",
+    )
+
+    def test_the_stand_ins_quote_device_sh_and_the_markers_are_its_own(self):
+        # #2146: the causes are told apart by lines device.sh already prints (it exits 1 for every one of them);
+        # each stand-in answer above and each marker the rig reads is held to tools/factory/device.sh's text
+        import judge
+        with open(os.path.join(HERE, "..", "..", "tools", "factory", "device.sh"), encoding="utf-8") as handle:
+            source = handle.read()
+        for marker in judge.RESTORE_REFUSES_FOLDER + (judge.SET_ASIDE_ENGINE_UNREAD,):
+            self.assertIn(marker, source)
+        quoted = [text for _, text in self.SET_ASIDE_STOPS + self.RESTORE_STOPS] + list(self.RESTORE_REFUSALS)
+        for text in quoted + [self.ENGINE_UNREAD]:
+            for line in text.splitlines():
+                line = line.removeprefix("device.sh: ").removeprefix("restore stopped: ").strip()
+                words = re.split(r"dust/data/strata-kept-\d{4}-\d{2}-\d{2}|dust/data/strata\b|10 s|5 s|\(received: \"\"\)|"
+                                 r"scenes\.data(?:\.bak\.3)?$|usage: device\.sh.*", line)
+                for word in words:
+                    word = word.strip(" :")
+                    if len(word) > 12:
+                        with self.subTest(line=line):
+                            self.assertIn(word, source)
+
+    def test_a_set_aside_that_stops_short_refuses_and_records_nothing(self):
+        # #2146: first_run and backups_and_restore turned any non-zero device.sh set-aside into 17.9 or #1389
+        # FAILED; one that stops for the connection, a listing or REPL it could not read, or a precondition of the
+        # tool never ran the check: the step refuses with device.sh's words and records no verdict
+        import section17
+        with patch.object(section17, "drops", return_value={}), \
+                patch.object(section17, "data_sums", return_value={}):
+            for name in ("first_run", "backups_and_restore"):
+                for answer in self.SET_ASIDE_STOPS:
+                    with self.subTest(step=name, answer=answer), tempfile.TemporaryDirectory() as out:
+                        rig = self.own_window_stand_in(out, None, answer)
+                        with contextlib.redirect_stdout(io.StringIO()), \
+                                self.assertRaises(norns.RigError) as caught:
+                            sections.STEPS[name](rig)
+                        self.assertIn(answer[1].splitlines()[-1][-120:], str(caught.exception))
+                        self.assertIn("no verdict", str(caught.exception))
+                        rig.verdict.assert_not_called()
+
+    def test_a_set_aside_that_could_not_read_sclang_still_fails_17_9_at_the_first(self):
+        # #2146: 17.9 is the first set-aside's own line about sclang's answer; a set-aside that printed the fallback
+        # line shows 17.9 failing whatever stopped it after: FAILED at the session's first set-aside; at a later one
+        # (17.9 recorded) and in backups_and_restore (no set-aside line is #1389's behavior) a refusal, no verdict
+        import section17
+        with patch.object(section17, "drops", return_value={}), \
+                patch.object(section17, "data_sums", return_value={}):
+            with tempfile.TemporaryDirectory() as out:
+                rig = self.own_window_stand_in(out, None, (1, self.ENGINE_UNREAD))
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(section17.first_run(rig), 1)
+                rig.verdict.assert_called_once()
+                item, verdict, what = rig.verdict.call_args[0][:3]
+                self.assertEqual((item, verdict), ("17.9", "FAILED"))
+                self.assertIn("sclang's answer about the engine could not be read", what)
+            for name, recorded in (("first_run", True), ("backups_and_restore", False)):
+                with self.subTest(step=name), tempfile.TemporaryDirectory() as out:
+                    rig = self.own_window_stand_in(out, None, (1, self.ENGINE_UNREAD))
+                    if recorded:
+                        rig.write_json_atomic("verdicts.json", {"17.9": {"verdict": "PASSED"}})
+                    with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(norns.RigError):
+                        sections.STEPS[name](rig)
+                    rig.verdict.assert_not_called()
+
+    def test_a_restore_that_stops_short_refuses_17_3_and_leaves_1389_not_yet(self):
+        # #2146: device.sh restore that stops before it judges the folder (the connection, a listing or REPL it
+        # could not read, a precondition of the tool) never ran 17.3's or #1389's check: `step restore` refuses
+        # with device.sh's words and records no 17.3; #1389 reads NOT YET. Its own refusals of the folder (what
+        # 17.3 and #1389 judge) still record FAILED
+        import judge
+        import section17
+        for answer in self.RESTORE_STOPS + tuple((1, text) for text in self.RESTORE_REFUSALS):
+            refused = answer[1] in self.RESTORE_REFUSALS
+            with self.subTest(answer=answer), tempfile.TemporaryDirectory() as out:
+                rig = self.own_window_stand_in(out, "%s 49:7:100.0" % WINDOW, answer)
+                with patch.object(rig_module, "settle_kept_files", lambda rig: None), \
+                        patch.object(section17, "scene_names", return_value=[]), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    if refused:
+                        self.assertEqual(section17.restore(rig), 1)
+                        self.assertEqual(rig.verdict.call_args[0][:2], ("17.3", "FAILED"))
+                    else:
+                        with self.assertRaises(norns.RigError) as caught:
+                            section17.restore(rig)
+                        self.assertIn(answer[1].splitlines()[0][-100:], str(caught.exception))
+                        self.assertIn("no 17.3 verdict", str(caught.exception))
+                        rig.verdict.assert_not_called()
+                judged = judge.restore_after_sets({"status": 1, "text": answer[1], "kept_left": [WINDOW],
+                                                   "sums_before": {"a": "1"}, "sums_restored": {}})
+                self.assertEqual(judged[0], judge.FAILED if refused else judge.NOT_YET, judged[1])
+                if not refused:
+                    self.assertIn(answer[1].splitlines()[0][-100:], judged[1])
+
     def test_transients_time_checks_the_window_before_it_reads_the_device(self):
         # round 1 of #2120's fix: with no window open, transients_time refuses before its status and board reads
         import section12

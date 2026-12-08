@@ -2809,7 +2809,11 @@ class EmptyEvidence(unittest.TestCase):
     def test_1389_with_nothing_read_is_not_yet(self):
         verdict, what = judge.restore_after_sets({})
         self.assertEqual(verdict, judge.NOT_YET, what)
-        self.assertEqual(judge.restore_after_sets({"status": 1, "text": "refused"})[0], judge.FAILED)
+        # #2146: a restore that refused the folder fails; one that stopped before it judged the folder is NOT YET
+        self.assertEqual(judge.restore_after_sets({"status": 1, "text": "dust/data/strata holds more than a first run "
+                                                   "writes, so nothing was removed"})[0], judge.FAILED)
+        self.assertEqual(judge.restore_after_sets({"status": 1, "text": "device.sh: could not list dust/data/strata; "
+                                                   "nothing was touched"})[0], judge.NOT_YET)
 
     def test_1384_s_resume_line_is_norns_own_only(self):
         own = "lua: /home/we/norns/lua/core/clock.lua:62: bad argument #1 to 'resume' (thread expected)"
@@ -6099,7 +6103,9 @@ class Landing10(unittest.TestCase):
         out = {"status": 0, "kept_left": [], "sums_before": {"a": "1"}, "sums_restored": {"a": "1"},
                "removed": ["scenes.data.bak", "scenes.data.bak.dropped"], "sets": ["tide", "cuts", "mirror", "chime"]}
         self.assertEqual(judge.restore_after_sets(out)[0], "PASSED")
-        self.assertEqual(judge.restore_after_sets(dict(out, status=1, text="refused: scenes.data.bak"))[0], "FAILED")
+        self.assertEqual(judge.restore_after_sets(dict(out, status=1, text="dust/data/strata holds more than a first "
+                                                       "run writes, so nothing was removed\n  scenes.data.bak"))[0],
+                         "FAILED")
         self.assertIn("a: 1 then 2", judge.restore_after_sets(dict(out, sums_restored={"a": "2"}))[1])
 
     def test_1389_with_the_kept_folder_listing_unread_is_not_yet_as_17_3_is(self):

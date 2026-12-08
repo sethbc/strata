@@ -469,8 +469,11 @@ def backups_and_restore(rig):
     if status != 0 and norns.KEPT_EXISTS in text:
         raise norns.RigError(norns.no_window_text("backups_and_restore", "a kept folder") + ": " + text[-300:])
     if status != 0:
-        rig.verdict("#1389", "FAILED", "device.sh set-aside refused: " + text[-300:], "L10/rig.log")
-        return 1
+        # no line of set-aside is #1385's or #1389's behavior: whatever stopped it, neither check ran (#2146)
+        raise norns.RigError(
+            "device.sh set-aside stopped (exit %d) before the window opened, so the backups were never tried and no "
+            "verdict is recorded (#1385 and #1389 did not run); what it said: %s. Act on its words, then rerun "
+            "`step backups_and_restore` (L10/rig.log)" % (status, " ".join(text.split())[-300:]))
     kept = re.search(r"strata-kept-\d{4}-\d{2}-\d{2}", text).group(0)
     rig.set_aside_window(kept)
     trials, sets, sums_kept, paths = [], [], {}, []
