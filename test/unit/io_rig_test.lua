@@ -167,16 +167,21 @@ test("cleanup after an init stopped before the rig's start step leaves io.data a
   for key, value in pairs(DEFAULTS) do values[key] = value end
   values.e16_port = 3
   local path
-  local loaded = pcall(load_strata, { before_init = function(context)
+  local loaded, problem = pcall(load_strata, { before_init = function(context)
     with_rig_file({ version = 1, values = values })(context)
     path = rig_path(context)
     local S = local_value("S")
     S.register_start(S.constants.START_ORDER.io_rig - 1, function() error("probe: a start step fails") end)
   end })
+  -- init really stopped there, and the rig never read the file (else
+  -- cleanup would write the same bytes and the test would prove nothing)
+  assert_equal(loaded, false, "init stopped")
+  assert_true(tostring(problem):find("probe: a start step fails", 1, true) ~= nil, "at the injected step: " .. tostring(problem))
+  assert_equal(local_value("S").lib.io_rig.get("e16_port"), 0, "the rig's start step never read io.data")
   local before = h.file_text(path)
   assert_true(before:find('"e16_port"%]=3') ~= nil, "the saved file holds port 3: " .. tostring(before))
   pcall(cleanup)
-  assert_equal(h.file_text(path), before, "cleanup wrote nothing (init loaded: " .. tostring(loaded) .. ")")
+  assert_equal(h.file_text(path), before, "cleanup wrote nothing")
 end)
 
 test("an unreadable or wrong-version io.data is set aside", function()
