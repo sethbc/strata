@@ -6,3 +6,4 @@
 - The tuning notes say the tuning table is one of the buffers `fixedBufferBytes` counts, as it has been since #1841 (#1979).
 - The variation notes no longer give stale sizes for the grain synths; they point to the memory notes, which keep the measured sizes and the room left (#1980).
 - The rings notes say who removes a `ringReaders` entry: `forgetGrainReader`, from a voice's grain synth's watcher and from an extra note's (#1992).
+- The output rings and freeze notes say a copy waits through the bounded `strataSync`, and that the start's check may start a missing output-ring writer again (#1993).
