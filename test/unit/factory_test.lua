@@ -1833,7 +1833,8 @@ test("a link to nothing at a kept scenes name is no first run", function()
   os.remove(first.data_dir .. "strata/scenes.data")  -- the one cleanup wrote
   local link = first.data_dir .. "strata/scenes.data.kept"
   os.execute("ln -s " .. shell_quote(first.data_dir .. "strata/nothing-here") .. " " .. shell_quote(link))
-  assert_true(io.open(link, "rb") == nil, "the link opens to no file")  local context, S = session({ first_run = true, unstarted = true, data_subdir = folder_of(first) })
+  assert_true(io.open(link, "rb") == nil, "the link opens to no file")
+  local context, S = session({ first_run = true, unstarted = true, data_subdir = folder_of(first) })
   assert_equal(S.scene_file.start_outcome, "missing", "no live scenes file")
   assert_true(not factory().loading(), "no load")
   assert_equal(factory().first_run(), "none")
