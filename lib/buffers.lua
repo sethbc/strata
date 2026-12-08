@@ -1808,6 +1808,23 @@ return function(S)
     local failed, left, heir
     if after then
       local state = emptied and empty_buffer_state(false) or resolve_previous(slot, after.previous)
+      if lost and load_number - 1 > buffer.loads_resolved then
+        -- (#2090) a load before this one is unresolved too: the check's bit
+        -- says only that some load in its span never arrived, so the slot
+        -- weighs every state the engine could hold (the take kept them in
+        -- `unsure`: each load's previous state and the newest file) by its
+        -- next length, and buffers.data keeps the last settled one
+        local states, kept = unresolved_states(buffer, load_number), {}
+        for index = #states, 1, -1 do
+          local candidate = states[index]
+          if not candidate.unknown and not candidate.after_cancel and candidate.confirm_since == nil
+            and candidate.checking_load == nil and candidate.undecided == nil then
+            kept = candidate
+            break
+          end
+        end
+        state = undecided_state(buffer, states, kept)
+      end
       if buffer.kept_state == take.previous then buffer.kept_state = state end
       take.previous, take.after_load = state, nil
     elseif found then
