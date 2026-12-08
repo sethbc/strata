@@ -1,3 +1,4 @@
 ### Fixed
 - The factory tool's `verify.rules` names a `set.params` line of a choice param holding a fraction, or of an on/off param holding anything but 0 or 1, which the load would change, instead of passing it to a read-back that blamed the set's first scene (#2083).
 - The factory tool's WAV reader refuses a first frame or frame count that is not a whole number, instead of returning values read across two samples (#2084).
+- The factory tool's test of its one range reader fails if `verify.lua` keeps a copy of `recipe.range_of`, however the copy is written (#2082).
