@@ -5370,13 +5370,15 @@ local function waits_after_teardown_unbarred(text)
 end
 
 test("engine area teardown barriers use the bounded sync (#1119)", function()
-  local unbounded = {}
+  local unbounded, scanned = {}, 0
   -- the tracked files present (h.tracked_files: a file deleted without `git rm` holds no sync, #2075)
   for _, path in ipairs(h.tracked_files({ "test/engine_check/*.scd" })) do
+    scanned = scanned + 1
     if waits_after_teardown_unbarred(read_repo_text(path)) then
       table.insert(unbounded, path)
     end
   end
+  assert_true(scanned > 20, "every area is scanned (" .. scanned .. " files)")
   assert_equal(#unbounded, 0, "unbounded teardown sync in " .. table.concat(unbounded, ", "))
   local wrong_scans = {}
   for _, case in ipairs({
@@ -5632,11 +5634,13 @@ local function unmeasured_passes(text)
 end
 
 test("a check that did not measure says so on an unmeasured line, never an ok one (#1375)", function()
-  local found = {}
+  local found, scanned = {}, 0
   -- the tracked files present (#2075)
   for _, path in ipairs(h.tracked_files({ "test/engine_check.scd", "test/engine_check/*.scd" })) do
+    scanned = scanned + 1
     for _, message in ipairs(unmeasured_passes(read_repo_text(path))) do found[#found + 1] = path .. ": " .. message end
   end
+  assert_true(scanned > 20, "the runner and every area are scanned (" .. scanned .. " files)")
   assert_equal(table.concat(found, " | "), "", "a check that did not measure posts an ok or a bare line")
   for _, case in ipairs({ { 'check.(true, "(skipped: still searchable here, as root)");', 1 },
       { 'h.check(true, "x: not measured, sclang ran late");', 1 }, { '"x: the flush check is skipped".postln;', 1 },
