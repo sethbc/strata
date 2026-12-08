@@ -1374,13 +1374,108 @@ test("a refusal after a synced take's cancel moves buffers.data to the file it g
   record_buffer(2); record_buffer(2)   -- a synced take right after it, then K3
   context.polls.fire("recordState", -((buffer.records_sent * 4 + 3) * 8 + 1))   -- canceled
   context.clock.run_for(0.5)   -- the cancel's own timed write
-  -- the cancel keeps the arm's verdict (#1880: whether x.wav arrived is
-  -- unknown, so the slot names no file), which either report settles on
-  assert_equal(saved_path(context, 2), "", "the kept state names no file")
+  -- (#2100) whether x.wav arrived is unknown: the kept state weighs
+  -- good.wav and x.wav, and buffers.data keeps good.wav, the last settled
+  assert_equal(saved_path(context, 2), "/tmp/good.wav", "the kept state saves the last settled file")
   context.polls.fire("bufferLoadFailed", load_failed_value(2, buffer.loads_sent))   -- x.wav's read failed late
   context.clock.run_for(0.5)   -- the timed write, before any length report
   assert_equal(saved_path(context, 2), "/tmp/good.wav", "the file the cancel now gives back")
 end)
+
+-- #2100: good.wav (4 s) settled, x.wav (5 s) sent, then a replace take
+-- canceled before it changed the slot, before x.wav's outcome is known.
+-- The engine holds x.wav if it arrived (it took effect before the take
+-- reached the engine, so its reports come first: a take sent during its
+-- read supersedes it), good.wav if it was refused, at once or after the
+-- cancel: the slot settles on the one the reported length gives, never an
+-- empty slot with a length. While no report of x.wav has come, buffers.data
+-- keeps good.wav, the last settled file. For a synced take, a threshold
+-- take and a plain one
+local function take_over_load(context, kind, outcome)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  local rate = S.constants.NORNS_SAMPLE_RATE
+  context.audio.register("/tmp/good.wav", {channels = 2, frames = 4 * rate, rate = rate})
+  context.audio.register("/tmp/x.wav", {channels = 2, frames = 5 * rate, rate = rate})
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  load_buffer(2, "/tmp/x.wav")
+  if kind == "synced" then params:set("record_sync", 3) end
+  if kind == "threshold" then params:set("record_threshold", 4) end
+  local function terminal(code) context.polls.fire("recordState", -((buffer.records_sent * 4 + code) * 8 + 1)) end
+  local function refused() context.polls.fire("bufferLoadFailed", load_failed_value(2, buffer.loads_sent)) end
+  record_buffer(2)
+  if outcome == "arrived" then
+    state_report(context, 2, buffer.loads_sent, 0); state_report(context, 2, buffer.loads_sent, 5)
+  elseif outcome == "refused at once" then
+    refused()
+  end
+  if kind ~= "plain" then terminal(0) end   -- armed
+  record_buffer(2)                          -- K3 before the take changed the slot
+  terminal(3)                               -- canceled
+  if outcome ~= "arrived" then
+    save_buffers_to_disk()
+    assert_equal(saved_path(context, 2), "/tmp/good.wav", "buffers.data keeps the last settled file meanwhile")
+  end
+  if outcome == "refused late" then refused() end
+  local held = outcome == "arrived" and 5 or 4
+  for _ = 1, 3 do state_report(context, 2, buffer.loads_sent, held); context.clock.run_for(1) end
+end
+for _, kind in ipairs({"synced", "threshold", "plain"}) do
+  for _, case in ipairs({{outcome = "arrived", plays = "x.wav", seconds = 5},
+      {outcome = "refused at once", plays = "good.wav", seconds = 4},
+      {outcome = "refused late", plays = "good.wav", seconds = 4}}) do
+    test("a " .. kind .. " take canceled before x.wav's outcome was known, x.wav " .. case.outcome .. ": "
+        .. case.plays .. " (#2100)", function()
+      local context = load_strata({ data_subdir = "take-over-load-" .. math.random(1, 1e9), paced_engine = true })
+      finish_startup(context)
+      context.clock.run_for(1)
+      local S = local_value("S")
+      local buffer = S.buffers[2]
+      take_over_load(context, kind, case.outcome)
+      assert_equal(buffer.name, case.plays, "the file the engine holds")
+      assert_equal(buffer.path, "/tmp/" .. case.plays)
+      assert_true(buffer.loaded, "loaded")
+      assert_equal(buffer.seconds, case.seconds)
+      assert_equal(S.lib.buffers.status(2), "loaded", "never empty with a length")
+      assert_equal(S.lib.record.state(2), nil, "no take left")
+      assert_equal(saved_path(context, 2), "/tmp/" .. case.plays, "buffers.data keeps it")
+    end)
+  end
+end
+
+-- #2100: two loads in flight, x.wav then y.wav, a synced take canceled,
+-- then y.wav's refusal: the engine holds x.wav or good.wav, which the
+-- length report tells apart; the refusal never leaves a slot that names
+-- no candidate (an empty slot with a length)
+for _, case in ipairs({{plays = "x.wav", seconds = 5}, {plays = "good.wav", seconds = 4}}) do
+  test("two loads in flight, a synced take canceled, the newer refused, " .. case.seconds .. " s: " .. case.plays
+      .. " (#2100)", function()
+    local context = load_strata({ data_subdir = "two-in-flight-" .. math.random(1, 1e9), paced_engine = true })
+    finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    local rate = S.constants.NORNS_SAMPLE_RATE
+    for name, seconds in pairs({["good.wav"] = 4, ["x.wav"] = 5, ["y.wav"] = 6}) do
+      context.audio.register("/tmp/" .. name, {channels = 2, frames = seconds * rate, rate = rate})
+    end
+    local function terminal(code) context.polls.fire("recordState", -((buffer.records_sent * 4 + code) * 8 + 1)) end
+    load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+    context.clock.run_for(4)
+    load_buffer(2, "/tmp/x.wav"); load_buffer(2, "/tmp/y.wav")
+    params:set("record_sync", 3)
+    record_buffer(2); terminal(0); record_buffer(2); terminal(3)   -- armed, K3, canceled
+    context.polls.fire("bufferLoadFailed", load_failed_value(2, buffer.loads_sent))   -- y.wav refused
+    context.clock.run_for(0.5)
+    assert_equal(saved_path(context, 2), "/tmp/good.wav", "buffers.data keeps the last settled file meanwhile")
+    for _ = 1, 3 do state_report(context, 2, buffer.loads_sent, case.seconds); context.clock.run_for(1) end
+    assert_equal(buffer.name, case.plays, "the file the engine holds")
+    assert_true(buffer.loaded, "loaded")
+    assert_equal(S.lib.buffers.status(2), "loaded", "never empty with a length")
+    assert_equal(saved_path(context, 2), "/tmp/" .. case.plays, "buffers.data keeps it")
+  end)
+end
 
 -- #2098: a clear sent while a load still reads, then a refused load: the
 -- slot is undecided (#2096) between good.wav, the loading x.wav and the

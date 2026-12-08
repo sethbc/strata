@@ -288,6 +288,9 @@ return function(S)
       S.lib.scan.slot_length_changed(slot)  -- #1336
       buffer.take_number = nil
       buffer.settled_empty = false
+      -- (#2100) over a load whose outcome is still unknown, the take leaves
+      -- that load's file or what it replaced: the length report weighs both
+      take.previous = S.lib.buffers.weigh_load_in_flight(slot, take.previous)
       buffer.kept_state = take.previous
       canceled_takes[slot] = take
       -- 0 s until that report: no mark of the replaced audio stays (#976;
