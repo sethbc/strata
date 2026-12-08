@@ -14,7 +14,8 @@
 -- <window or off>): sent, received, lost, drops, repairs, checks sent,
 -- answered, settled after <n> clean answers" ("not settled: <k> clean
 -- answers in a row of <n> in <s> s" when the bound came first) and the
--- engine's voices against Lua's. The session starts with no first run
+-- engine's voices against Lua's (every voice Lua holds needs a line in
+-- the read, #2047: a missing read or voice is reported). The session starts with no first run
 -- (run.sh's index names none, #2040), so no scene tour runs: it prints
 -- "first run: none" and stops on any other outcome. Needs Lua 5.3 and
 -- luasocket. Run from the
@@ -130,6 +131,44 @@ local function run(seconds)
     if ahead > 0 then socket.sleep(ahead) end
   end
 end
+-- the engine's voices against Lua's (send.py's comparison): lua_voices[v]
+-- = { source = the last setGrainSource sent or nil, running = bool } for
+-- every voice Lua holds. Every one needs a line in the read (#2047): a
+-- read that never came back, or lists no voice, is "voices: not read
+-- (...)", a voice it leaves out "voice <n> missing from the read", never
+-- "as Lua holds them"
+local NO_READ = "(no read)"
+local function voices_line(text, lua_voices)
+  local wrong, seen, any = {}, {}, false
+  for line in text:gmatch("[^\n]+") do
+    local voice, source, running, voice_synth, grain_synth =
+      line:match("^voice (%d+) source (%S+) running (%S+) voiceSynth (%S+) grainSynth (%S+)")
+    local v = voice and tonumber(voice) + 1
+    local want = v and lua_voices[v]
+    if v then any = true end
+    if v and not want then
+      wrong[#wrong + 1] = string.format("voice %d is not one Lua holds", v)
+    elseif want then
+      seen[v] = true
+      if want.source and tonumber(source) ~= want.source then
+        wrong[#wrong + 1] = string.format("voice %d source %s, Lua's %d", v, source, want.source)
+      end
+      if (running == "true") ~= want.running then
+        wrong[#wrong + 1] = string.format("voice %d running %s, Lua's %s", v, running, tostring(want.running))
+      end
+      if want.running and (grain_synth ~= "true" or (voice_synth == "true") ~= (source == "0")) then
+        wrong[#wrong + 1] = string.format("voice %d synths: voice %s grain %s on source %s", v, voice_synth, grain_synth, source)
+      end
+    end
+  end
+  if not any then
+    return "voices: not read (" .. (text == NO_READ and "no read came back" or "the read lists no voice") .. ")"
+  end
+  for v = 1, #lua_voices do
+    if not seen[v] then wrong[#wrong + 1] = string.format("voice %d missing from the read", v) end
+  end
+  return #wrong == 0 and "voices: as Lua holds them" or ("voices: " .. table.concat(wrong, "; "))
+end
 local function drops()
   for line in io.lines("/proc/net/udp") do
     local fields = {}
@@ -204,7 +243,7 @@ for _ = 1, 100 do
 end
 socket.sleep(0.2)
 local file = io.open(path)
-local text = file and file:read("*a") or "(no read)"
+local text = file and file:read("*a") or NO_READ
 if file then file:close() end
 local received = tonumber(text:match("count lua (%d+)")) or 0
 io.write(string.format("== live %s (gate %s): sent %d, received %d, lost %d, drops %s, repairs %d, checks %d sent, %d answered, %s\n",
@@ -214,28 +253,15 @@ io.write(string.format("== live %s (gate %s): sent %d, received %d, lost %d, dro
   settled and string.format("settled after %d clean answers", SETTLE.answers)
     or string.format("not settled: %d clean answers in a row of %d in %.0f s", clean_in_row, SETTLE.answers, settle_seconds)))
 io.write(text)
--- the engine's voices against Lua's (send.py's comparison)
-local wrong = {}
-for line in text:gmatch("[^\n]+") do
-  local voice, source, running, voice_synth, grain_synth =
-    line:match("^voice (%d+) source (%S+) running (%S+) voiceSynth (%S+) grainSynth (%S+)")
-  if voice then
-    local v = tonumber(voice) + 1
-    local want_source
-    for index = #context.engine_calls, 1, -1 do
-      local call = context.engine_calls[index]
-      if call.name == "setGrainSource" and call.args[1] == v - 1 then want_source = math.floor(call.args[2]); break end
-    end
-    if want_source and tonumber(source) ~= want_source then
-      wrong[#wrong + 1] = string.format("voice %d source %s, Lua's %d", v, source, want_source)
-    end
-    if (running == "true") ~= S.voices[v].active then
-      wrong[#wrong + 1] = string.format("voice %d running %s, Lua's %s", v, running, tostring(S.voices[v].active))
-    end
-    if S.voices[v].active and (grain_synth ~= "true" or (voice_synth == "true") ~= (source == "0")) then
-      wrong[#wrong + 1] = string.format("voice %d synths: voice %s grain %s on source %s", v, voice_synth, grain_synth, source)
-    end
+-- what Lua holds: each voice's last setGrainSource and whether it runs
+local lua_voices = {}
+for v = 1, S.constants.NUM_VOICES do
+  local want_source
+  for index = #context.engine_calls, 1, -1 do
+    local call = context.engine_calls[index]
+    if call.name == "setGrainSource" and call.args[1] == v - 1 then want_source = math.floor(call.args[2]); break end
   end
+  lua_voices[v] = { source = want_source, running = S.voices[v].active }
 end
-io.write(#wrong == 0 and "voices: as Lua holds them\n" or ("voices: " .. table.concat(wrong, "; ") .. "\n"))
+io.write(voices_line(text, lua_voices), "\n")
 s:close()
