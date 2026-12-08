@@ -542,6 +542,20 @@ with patch.object(f.norns,'home',return_value=str(home)), patch.object(f,'invoke
         data.rename(kept); data.mkdir()
         for name in ('buf8.peaks','buf8.onsets'): (data/name).write_text('window B first run')
         sys.exit(0)
+    if action=='reopen-next-day':  # #2044: another window, opened another day
+        data.rename(home/'dust/data/strata-kept-2026-12-07'); data.mkdir()
+        (data/'buf8.onsets').write_text('window C first run')
+        sys.exit(0)
+    if action=='recover-in-c':
+        restoration=f.recover(rig)
+        assert restoration and restoration['files']=='discarded', restoration
+        assert {p.name: p.read_text() for p in data.iterdir()}=={'buf8.onsets':'window C first run'}
+        lines=[line for line in logged if 'strata-kept-2026-12-06' in line]
+        assert len(lines)==2, logged
+        for line in lines:  # the live folder is the open window's first-run folder, never the player's
+            assert "player's folder holds" not in line and "holds the player's files" not in line, line
+            assert 'first-run folder' in line and 'strata-kept-2026-12-07' in line and 'step restore' in line, line
+        sys.exit(0)
     if action in ('recover-in-b','after-another-in-b'):
         restoration=f.recover(rig)
         assert restoration and restoration['verified'] and restoration['files']=='discarded', restoration
@@ -550,6 +564,9 @@ with patch.object(f.norns,'home',return_value=str(home)), patch.object(f,'invoke
         assert held=={'buf8.peaks':'window B first run','buf8.onsets':'window B first run'}, held
         assert action=='after-another-in-b' or any('discarded' in line and 'strata-kept-2026-12-06' in line
                                                    for line in logged), logged
+        for line in logged:  # #2044: window B is open, so the live folder is its first-run folder
+            assert "player's folder holds" not in line and "holds the player's files" not in line, line
+            assert 'first-run folder' in line and 'step restore' in line, line
         assert f.norns.file_transaction(rig,'inspect') is None
         sys.exit(0)
     # the fixture's recovery ends cleanly (#1795 round 3): its owner file and Matron's receipt retired
@@ -571,6 +588,8 @@ with patch.object(f.norns,'home',return_value=str(home)), patch.object(f,'invoke
                        (("begin", 73), ("by-hand", 0), ("reopen", 0), ("recover-in-b", 0)),
                        (("begin", 73), ("by-hand", 0), ("reopen", 0), ("another-step", 0),
                         ("after-another-in-b", 0)),
+                       # #2044: another window open, opened another day: both lines say what the live folder is
+                       (("begin", 73), ("by-hand", 0), ("reopen-next-day", 0), ("recover-in-c", 0)),
                        # #2045: the window the side files were kept from is known however early the kill came
                        (("begin", 73), ("kill-before-save-json", 0), ("by-hand", 0), ("recover", 0)),
                        (("begin", 73), ("kill-before-save-json", 0), ("by-hand", 0), ("another-step", 0),

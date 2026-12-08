@@ -132,6 +132,12 @@ def open_window(rig):
     return open_window_identity(rig)[0]
 
 
+def live_folder_text(name):
+    """What dust/data/strata is while the window `name` is open (#2044)."""
+    return ("The live dust/data/strata is the open window's first-run folder, not the player's: the player's files "
+            "are set aside in dust/data/%s until `step restore` brings them back" % name)
+
+
 def window_text(name, identity):
     return "%s (kept folder %s)" % (name, identity) if name else "the player's folder"
 
@@ -197,10 +203,12 @@ def recover_files(rig, previous):
                           now_id, previous.get("window_id") or "not recorded"))
         else:
             opened = " and %s is open" % now if now else ""
+        # what the live folder is: the player's with no window open, else the open window's first run (#2044)
+        check = (live_folder_text(now) if now else
+                 "Check that dust/data/strata holds the player's files and that no first-run folder is left")
         say(rig, "a file backup kept inside the set-aside window %s (token %s) was discarded, not put back: "
                  "that window is closed%s. It held the first run's copies; the player's files were set aside "
-                 "meanwhile, so nothing of theirs was changed or is changed now. Check that dust/data/strata "
-                 "holds the player's files and that no first-run folder is left" % (kept_in, token, opened))
+                 "meanwhile, so nothing of theirs was changed or is changed now. %s" % (kept_in, token, opened, check))
         return
     try:
         phase = journal.read_text()

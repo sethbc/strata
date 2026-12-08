@@ -378,7 +378,8 @@ class Fixture:
             # (#2042: the same window by its kept folder's identity, so one reopened the same day is closed)
             kept_record = record if record is not None else self._kept_record(origin)
             kept_in = kept_record.get("window")
-            closed = kept_in is not None and not norns.same_window(kept_record, *norns.open_window_identity(rig))
+            open_now = norns.open_window_identity(rig)
+            closed = kept_in is not None and not norns.same_window(kept_record, *open_now)
             if record is not None:
                 require(record.get("owner") == [socket.gethostname(), str(origin.parent)]
                         and [row[:2] for row in record["files"]] == [list(r) for r in ENTRIES],
@@ -397,9 +398,13 @@ class Fixture:
             if closed:
                 require(norns.file_transaction(rig, "inspect") is None, "side-file backup still pending")
                 self.restoration["files"] = "discarded"
+                # the live folder: the player's with no window open, else the open window's first run (#2044)
+                held = ("the side files are left as the open window's first-run folder holds them (not compared "
+                        "with the first run's). %s" % norns.live_folder_text(open_now[0]) if open_now[0] else
+                        "the side files are left as the player's folder holds them (not compared with the first "
+                        "run's)")
                 rig.log("sliced Link fixture %s: its side-file backup was kept inside the set-aside window %s, "
-                        "which has closed; the backup is discarded and the side files are left as the player's "
-                        "folder holds them (not compared with the first run's)" % (self.token, kept_in))
+                        "which has closed; the backup is discarded and %s" % (self.token, kept_in, held))
             else:
                 require(side_hashes(rig) == self.original["files"], "original side files differ")
                 self.restoration["files"] = True
