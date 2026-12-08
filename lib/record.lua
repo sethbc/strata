@@ -521,7 +521,7 @@ return function(S)
       buffer.pending_loads = {}  -- a failure reported for an earlier load changes nothing now
       buffer.restoring = false
       buffer.settled_empty = false
-      buffer.kept_state = nil
+      buffer.kept_state, buffer.undecided = nil, nil  -- (a canceled take's previous state keeps its own, #2064)
       buffer.confirm_since = nil
       buffer.missing_path = nil
       buffer.checking_from, buffer.checking_load = nil, nil
