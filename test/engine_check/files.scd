@@ -1379,6 +1379,47 @@ checkLongSave.value;
     if (File.exists(path)) { File.delete(path) };
 }.value;
 
+// A save's own part of 1002 to 1023 bytes makes its unlink line longer than
+// systemCmd runs, so unlinkMoverPart answers blocked (#2103). Here the
+// mover is stopped with the save queued, the destination becomes a folder
+// (so the subprocess rename after the timeout fails: its blocked unlink
+// leaves the result to the mover), and the mover is then killed: its exit
+// reports the save failed with its number, once, releases the credit and
+// leaves the part for deleteStaleParts.
+{
+    var dir = File.realpath(scratchRoot) +/+ "files-blocked-unlink", noBoard = scratchRoot +/+ "no-board-model";
+    var levels = List[dir], deep = dir, other, mover, path, part, n, save, reports, line;
+    File.mkdir(dir);
+    other = h.startEngine((settingsDir: dir, modelPath: noBoard));
+    mover = other.areaState[\waveform][\mover];
+    while { (964 - deep.size) > 230 } { deep = deep +/+ String.fill(200, $b); levels.add(deep) };
+    File.mkdir(deep);
+    path = deep +/+ String.fill(964 - deep.size - 1, $s);
+    h.commandTo(other, \loadBuffer, 0, stereoPath, 0); h.awaitLoad(0, other);
+    ("kill -STOP " ++ mover[\pid]).systemCmd;
+    n = saveResults.value.size;
+    h.commandTo(other, \saveBuffer, 0, path, 0, 1);
+    save = other.bufferSaves[0];
+    waitFor.({ mover[\pending] == 1 });
+    part = (path ++ ".*.part").pathMatch.first ? "";
+    line = "unlink " ++ part.shellQuote ++ " 2>/dev/null";
+    File.mkdir(path);
+    (other.peaksMoverTimeout + 1).wait;
+    ("kill -KILL " ++ mover[\pid]).systemCmd;
+    waitFor.({ mover[\exited] == true });
+    waitFor.({ saveReportsAfter.(n).notEmpty }, 3);
+    0.3.wait;
+    reports = saveReportsAfter.(n);
+    check.((line.size > other.systemCmdLimit) and: { part.size <= other.sndfilePathLimit } and: { reports == [[0, save, true]] }
+        and: { mover[\pending] == 0 } and: { File.exists(part) } and: { PathName(path).isFolder },
+        "files: a save whose own part cannot be unlinked (a % byte part, its unlink line % characters) after both renames fail is reported failed once when the mover exits, its credit released and its part left (#2103; got %, pending %, part %)".format(
+            part.size, line.size, reports, mover[\pending], File.exists(part)));
+    h.freeEngine(other);
+    if (part.size > 0 and: { File.exists(part) }) { File.delete(part) };
+    File.delete(path);
+    levels.reverse.do({ arg level; File.delete(level) });
+}.value;
+
 // Renames to one path land in write order whatever carries them: an older
 // save's rename waiting in a stopped mover, then the mover's backlog
 // filled by peaks writes, so a newer save to the same path cannot use the

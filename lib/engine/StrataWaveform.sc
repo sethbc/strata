@@ -272,7 +272,7 @@
     renameIntoPlace { arg partPath, path, finish, wav = false;
         var mover = areaState[\waveform][\mover], ackPath = this.peaksAckPath(partPath), started, finished = false;
         var failPath = this.moverFailPath(partPath);
-        var enqueued = false, fifoDone = false, fifoWritten = false, failedFallback = false, delivered = false;
+        var enqueued = false, fifoDone = false, fifoWritten = false, failedFallback = false, delivered = false, blockedAt;
         var complete = { arg written; if (delivered.not) { delivered = true; finish.(written) } };
         var endPending = {
             mover[\pending] = mover[\pending] - 1;
@@ -357,10 +357,19 @@
                 { mover[\exited] } {
                     // A killed shell can leave its mv child alive. On an
                     // ambiguous failure, retain the credit until revocation
-                    // or the child's successful rename is observable.
+                    // or the child's successful rename is observable. A part
+                    // the unlink cannot remove (blocked: its line too long for
+                    // systemCmd, or the unlink refused) is watched for
+                    // peaksMoverTimeout for the child's rename, then the save
+                    // fails and the part stays for deleteStaleParts (#2103)
                     if (failedFallback and: { delivered.not }) {
-                        var outcome = this.unlinkMoverPart(partPath);
-                        if (outcome != \blocked) { complete.(outcome == \gone) };
+                        var outcome = if (blockedAt.isNil) { this.unlinkMoverPart(partPath) } {
+                            if (try { File.type(partPath) } == \not_found) { \gone } { \blocked }
+                        };
+                        if (outcome == \blocked) {
+                            blockedAt = blockedAt ? Main.elapsedTime;
+                            if ((Main.elapsedTime - blockedAt) >= this.peaksMoverTimeout) { complete.(false) };
+                        } { complete.(outcome == \gone) };
                     };
                     if (finished.not and: { try { File.type(partPath) } == \not_found }) { complete.(true) };
                     if (delivered) { endPending.value; nil } { bySubprocess.value; this.peaksMoverSlowPollStep }
