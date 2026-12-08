@@ -1380,6 +1380,32 @@ test("an unusable grids.data is set aside before a rotation writes a new one", f
   assert_equal(h.file_text(path), "return {", "and cleanup leaves it")
 end)
 
+-- #2011: a rotation set before the grids' start step read grids.data (init
+-- stopped at an earlier step, and SETUP still answers) holds for the
+-- session only and leaves the saved file byte for byte, with one line
+test("a rotation set before the grids' start step read grids.data leaves the saved file as it was (#2011)", function()
+  local path, saved_context
+  local loaded = pcall(load_strata, { before_init = function(c)
+    os.execute("mkdir -p '" .. c.data_dir .. "strata'")
+    path, saved_context = c.data_dir .. "strata/grids.data", c
+    local S = local_value("S")
+    h.write_text(path, S.lib.data_files.encode({version = 1, rotation = {0, 3, 2, 1}}))
+    S.register_start(S.constants.START_ORDER.grids - 0.5, function() error("probe: a start step fails") end)
+  end })
+  assert_equal(loaded, false, "init stopped before the grids' start step")
+  local before = h.file_text(path)
+  assert_equal(grid_core().rotation(2), 0, "grids.data not read")
+  assert_equal(grid_core().set_rotation(1, 1), true, "the rotation holds")
+  assert_equal(grid_core().rotation(1), 1, "for this session")
+  assert_equal(h.file_text(path), before, "the saved file as it was: ports 2-4 kept")
+  local lines = {}
+  for _, line in ipairs(saved_context.printed) do
+    if line:find("grids.data", 1, true) then lines[#lines + 1] = line end
+  end
+  assert_equal(#lines, 1, "one line: " .. table.concat(lines, " | "))
+  assert_true(lines[1]:find("^strata: grids.data not saved: it was not read at the start") ~= nil, lines[1])
+end)
+
 test("a rotation that cannot be written is not set", function()
   local context = load_strata(); finish_startup(context)
   local core = grid_core()

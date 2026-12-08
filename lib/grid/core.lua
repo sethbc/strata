@@ -925,9 +925,10 @@ return function(S)
   -- attached or turned: one that reports another, turned outside Strata,
   -- starts over (follow_size). blocked: grids.data could be neither used
   -- nor set aside at the start, so it is never written over this session
-  -- (#590's rule, #2000); refused_told: the refused save's one line printed
+  -- (#590's rule, #2000); read: the start step read it (before that no set
+  -- writes it either, #2011); refused_told: the refused save's one line printed
   local GRID_ROTATION = {file = "grids.data", version = 1, last = 3, settings = {}, sizes = {}, backup_suffix = ".bak",
-    blocked = false, refused_told = false}
+    blocked = false, read = false, refused_told = false}
 
   local function rotation_path() return _path.data .. "strata/" .. GRID_ROTATION.file end
 
@@ -948,7 +949,7 @@ return function(S)
   -- cannot be set aside stays, never written over this session (blocked)
   local function read_rotations()
     local settings = {}
-    GRID_ROTATION.blocked, GRID_ROTATION.refused_told = false, false
+    GRID_ROTATION.blocked, GRID_ROTATION.read, GRID_ROTATION.refused_told = false, true, false
     local path = rotation_path()
     local value, problem, why = S.lib.data_files.read(path)
     if type(value) == "table" and value.version == GRID_ROTATION.version and type(value.rotation) == "table" then
@@ -1023,8 +1024,9 @@ return function(S)
   -- port is turned and the port starts over, as a grid plugged in does (its
   -- page, held keys, holds and layout state forgotten), and the grids and
   -- the screen redraw. false for a port or rotation out of range. A blocked
-  -- grids.data is not written: the rotation holds for this session only,
-  -- the refused save said in one line a session
+  -- grids.data, or one the start step has not read (#2011), is not written:
+  -- the rotation holds for this session only, the refused save said in one
+  -- line a session
   function M.set_rotation(port, rotation)
     if not whole_number_in(port, 1, S.MAX_GRID_PORTS) or not whole_number_in(rotation, 0, GRID_ROTATION.last) then
       return false
@@ -1033,11 +1035,12 @@ return function(S)
     local settings = {}
     for each_port = 1, S.MAX_GRID_PORTS do settings[each_port] = M.rotation(each_port) end
     settings[port] = rotation
-    if GRID_ROTATION.blocked then
+    if GRID_ROTATION.blocked or not GRID_ROTATION.read then
       if not GRID_ROTATION.refused_told then
         GRID_ROTATION.refused_told = true
-        print("strata: " .. GRID_ROTATION.file .. " not saved: it could not be read or moved aside at the start, so "
-          .. "the grid rotations hold for this session only")
+        print("strata: " .. GRID_ROTATION.file .. " not saved: "
+          .. (GRID_ROTATION.read and "it could not be read or moved aside at the start" or "it was not read at the start")
+          .. ", so the grid rotations hold for this session only")
       end
     else
       util.make_dir(_path.data .. "strata/")
