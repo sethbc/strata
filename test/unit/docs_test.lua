@@ -977,6 +977,37 @@ test("AGENTS.md stays within its word budget", function()
   assert_equal(stated and tonumber((stated:gsub(",", ""))), AGENTS_WORD_LIMIT, "the budget AGENTS.md states")
 end)
 
+-- #2081: the names the maintained docs write after `engine.` with no
+-- parenthesis that are not engine commands, each with its reason. Any other
+-- such `engine.<name>` must be a command, so a removed command named in
+-- prose fails as a call does. A mention whose `engine` follows a letter,
+-- digit, `_`, `.` or `/` is not norns' Lua global and is not read: sclang's
+-- `Crone.engine.isNil`, a path such as `lua/core/engine.lua`, and longer
+-- names (`engine_check.scd`, `engine_gate`, `engine-gate.md` never match
+-- `engine.` at all). A bare `name` in backticks is out of scope: it cannot
+-- be told from a param, a field or a SynthDef control of the same name
+local ENGINE_NON_COMMANDS = {
+  name = "norns' engine.name, the engine the script loads (read and set)",
+  commands = "norns' engine.commands table, which lib/engine_gate.lua alone reads",
+  voiceTypeDefs = "sclang: the engine's voiceTypeDefs method, which the engine check reads (types.md)",
+  masterSum = "sclang: the engine's masterSum method, the master's input the factory meter reads",
+  scd = "a file named engine.scd: test/command_loss/engine.scd",
+}
+
+-- The parenthesis-less `engine.<name>` mentions in `text` that name neither
+-- a command (a key of `commands`) nor one of ENGINE_NON_COMMANDS, in order;
+-- a call, `engine.<name>(`, is the command table test's own loop's
+local function stale_engine_mentions(text, commands)
+  local stale = {}
+  for start, name, finish in text:gmatch("()engine%.([%w_]+)()") do
+    local before, after = text:sub(start - 1, start - 1), text:sub(finish, finish)
+    if not before:match("[%w_%./]") and after ~= "(" and not commands[name] and not ENGINE_NON_COMMANDS[name] then
+      stale[#stale + 1] = "engine." .. name
+    end
+  end
+  return stale
+end
+
 test("AGENTS.md command table lists exactly the engine's commands", function()
   local file = assert(io.open(repo_root .. "/AGENTS.md", "r")); local doc = file:read("*a"); file:close()
   -- table rows: | `engine.<name>(<args>)` | `"<signature>"` | purpose |
@@ -1011,12 +1042,27 @@ test("AGENTS.md command table lists exactly the engine's commands", function()
     for _, doc_name in ipairs(doc_names) do listed = listed or doc_name == note end
     assert_true(listed, "the check reads " .. note)
   end
+  local prose_voice_ons = 0
   for _, doc_name in ipairs(doc_names) do
     file = assert(io.open(repo_root .. "/" .. doc_name, "r")); local text = file:read("*a"); file:close()
     for name in text:gmatch("engine%.(%w+)%(") do
       assert_true(signatures[name] ~= nil, doc_name .. " mentions engine." .. name .. ", which the engine does not have")
     end
+    for _, mention in ipairs(stale_engine_mentions(text, signatures)) do
+      fail(doc_name .. " mentions " .. mention .. ", which is neither an engine command nor a name ENGINE_NON_COMMANDS gives")
+    end
+    for _, mention in ipairs(stale_engine_mentions(text, {})) do
+      if mention == "engine.voiceOn" then prose_voice_ons = prose_voice_ons + 1 end
+    end
   end
+  assert_true(prose_voice_ons > 0, "the docs name engine.voiceOn without a parenthesis, which a removal of it would fail")
+  -- #2081: a removed command written without a parenthesis is refused too
+  local planted = stale_engine_mentions("The `engine.voiceOn` call, engine.removedCommand's purpose, `engine.name`, "
+    .. "norns' `engine.commands`, `Crone.engine.isNil`, `lua/core/engine.lua`, `engine.scd`, `engine_check.scd`, "
+    .. "`engine.<name>`, engine.retrigger. engine.alsoGone\nand engine.called(1)", signatures)
+  assert_equal(table.concat(planted, " "), "engine.removedCommand engine.alsoGone",
+    "a parenthesis-less mention of a name the engine does not have is caught; commands, the listed names, "
+      .. "sclang's Crone.engine, paths and calls (the loop above) are not")
   -- #1864: this test, not the sync check (which reads no doc), refuses a
   -- removed command in the maintained docs, and AGENTS.md says so
   file = assert(io.open(repo_root .. "/test/sync_check.lua", "r")); local sync_check = file:read("*a"); file:close()
