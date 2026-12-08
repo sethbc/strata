@@ -204,14 +204,9 @@
         var oldChannel, sourceChanged;
         if (state[\stopped] or: { this.pastStop }) { ^this };
         this.stretchFastRoute(voice, destination);
-        if (place.notNil and: { place[\channel] != channel }) {
-            numVoices.do({ arg previous;
-                var first = this.fastModBlock(previous, 0);
-                if (place[\channel].inclusivelyBetween(first, first + 2)) {
-                    areaState[\positions][\stretchSettle][previous] = this.envNow + this.envChangeSeconds;
-                };
-            });
-        };
+        // (the voice the move leaves settles for sliced Stretch over the
+        // fade, never shortening a standing settle: #2021)
+        if (place.notNil and: { place[\channel] != channel }) { this.stretchSettleLeft(place[\channel]) };
         if (place.isNil) {
             // a set that finds no place is the latest: a change held for a
             // place since forgotten is dropped
