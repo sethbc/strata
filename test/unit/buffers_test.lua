@@ -1573,6 +1573,39 @@ test("8 loads in flight, the last as long as the file before them, canceled: und
   assert_equal(saved_path(context, 2), "/tmp/l8.wav", "buffers.data keeps it")
 end)
 
+-- #2147: a candidate whose length Lua cannot know (a file audio.file_info
+-- cannot open) no longer keeps the slot undecided for good: the answered
+-- check with the slot's count agreed settles it on the load sent last
+test("loads in flight, one of unknown length, a synced take canceled: a check agrees, then the last file (#2147)", function()
+  local context = load_strata({ data_subdir = "unknown-length-" .. math.random(1, 1e9), paced_engine = true })
+  finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  local rate = S.constants.NORNS_SAMPLE_RATE
+  context.audio.register("/tmp/good.wav", {channels = 2, frames = 4 * rate, rate = rate})
+  for i = 1, 4 do
+    if i ~= 2 then context.audio.register("/tmp/l" .. i .. ".wav", {channels = 2, frames = (4 + i) * rate, rate = rate}) end
+  end
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  local function terminal(code) context.polls.fire("recordState", -((buffer.records_sent * 4 + code) * 8 + 1)) end
+  for i = 1, 4 do load_buffer(2, "/tmp/l" .. i .. ".wav") end
+  params:set("record_sync", 3)
+  record_buffer(2)
+  terminal(0); record_buffer(2); terminal(3)         -- armed, K3, canceled
+  state_report(context, 2, buffer.loads_sent, 8)     -- l4's length: l2's unknown one could give it too
+  assert_equal(S.lib.buffers.status(2), "unsettled", "before any check")
+  save_buffers_to_disk()
+  assert_equal(saved_path(context, 2), "/tmp/good.wav", "buffers.data keeps the last settled file meanwhile")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)   -- the check, answered
+  for _ = 1, 3 do context.clock.run_for(2.25); state_report(context, 2, buffer.loads_sent, 8) end
+  assert_equal(S.lib.buffers.status(2), "loaded", "the check ends the wait")
+  assert_equal(buffer.name, "l4.wav", "the load sent last")
+  save_buffers_to_disk()
+  assert_equal(saved_path(context, 2), "/tmp/l4.wav", "buffers.data keeps it")
+end)
+
 -- #2101: a load and the plain take bound to it lost, K3, and the gate's
 -- checks unanswered past the take's 5 s fallback. The engine never
 -- reported the take, so the fallback never settles it as a recorded take
