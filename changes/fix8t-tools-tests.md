@@ -3,3 +3,4 @@
 - The factory tool's WAV reader refuses a first frame or frame count that is not a whole number, instead of returning values read across two samples (#2084).
 - The factory tool's test of its one range reader fails if `verify.lua` keeps a copy of `recipe.range_of`, however the copy is written (#2082).
 - The cuts render test compares the shipped samples byte for byte only on sclang 3.14.1 itself, and skips that comparison on a release candidate or development build of it (#2078).
+- The unit test runner's shards weigh the device rig's test file at its measured time, so the shard that runs it no longer also takes half of the other files (#2085).
