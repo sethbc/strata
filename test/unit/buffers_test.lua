@@ -492,6 +492,49 @@ test("a lost long-file load the gate sends again and the engine refuses leaves t
   assert_equal(saved.paths[1], "/tmp/old.wav", "buffers.data keeps the file that plays")
 end)
 
+-- #2013: a recording sent after a load empties the slot's pending loads
+-- (lib/record.lua's record_buffer: a failure of an earlier load changes
+-- nothing now), so the gate's resend of a lost load a recording followed
+-- names no entry and is a plain load: it starts its own rollback, rooted in
+-- the slot as the recording left it, never the lost load's. Here both the
+-- load and the take bound to it were lost: the take settles as lost first
+-- (a canceled one), then the gate sends the load again
+test("the gate's resend of a lost load a recording followed is a plain load (#2013)", function()
+  local subdir = "lost-then-recorded-" .. math.random(1, 1e9)
+  local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  assert_equal(S.lib.buffers.status(2), "loaded")
+  context.clear_engine_calls()
+  context.lose_engine_call("loadBuffer")
+  load_buffer(2, "/tmp/corrupt.wav")
+  context.lose_engine_call("recordBufferAfterLoad")
+  record_buffer(2)
+  local lost = context.lost_engine_calls
+  assert_equal(lost[#lost].name, "recordBufferAfterLoad", "the take went bound to the lost load, and was lost")
+  assert_equal(#buffer.pending_loads, 0, "the recording leaves no pending load")
+  local at_resend
+  local reload_lost = S.lib.buffers.reload_lost
+  S.lib.buffers.reload_lost = function(...)
+    at_resend = S.lib.buffers.status(2)
+    return reload_lost(...)
+  end
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+  local loads = context.calls_named("loadBuffer")
+  assert_equal(#loads, 1, "the gate sent the lost load again")
+  assert_equal(loads[1].args[2], "/tmp/corrupt.wav")
+  assert_equal(at_resend, "empty", "after the lost take's cancel, as #311 shows a canceled replace take")
+  local rollback = buffer.load_rollback
+  assert_true(rollback ~= nil and rollback.first == buffer.loads_sent, "the resend starts its own rollback")
+  assert_equal(rollback.previous.name, "empty", "rooted in the slot as the canceled take left it")
+  assert_equal(#buffer.pending_loads, 1, "one entry: the resend's own")
+  assert_equal(buffer.pending_loads[1].previous.name, "empty", "never the state the lost load replaced")
+  cleanup()
+end)
+
 -- #1875: of two loads in one check span the gate resends the newest even
 -- when only the older was lost. A newest load the engine has reported
 -- under its own number reached it, so its resend is a plain reload: a
