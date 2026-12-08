@@ -105,7 +105,7 @@ A cycle starts where the phase falls (`HPZ1.kr(phase) < 0`: a wrap, or a sync ba
 | none | `stopFastLfo`, `syncFastLfo` | none | nothing |
 | running | `setFastLfo`, the same shape | running | the node set (`gate` 1 and the controls), re-anchored at its phase; a move crossfades the two channels over 20 ms (`leave`, `t_fade`, `entered`) |
 | running | `setFastLfo`, a new shape | running | `Synth.replace` (one server step), started and anchored at the phase now (synced in its bundle); with a move, the channel left faded out first (`out` on the sink, the place's channel meanwhile) and the replace, onto the channel entered, held for the fade |
-| any but none | `setFastLfo` with a move or a new shape inside a move's fade, or any `setFastLfo` while one is held | as it was | held (the latest wins), applied at the fade's end |
+| any but none | `setFastLfo` with a move or a new shape inside a move's fade, or any `setFastLfo` while one is held | as it was, a releasing node re-gated (`keepFastLfo`, #2087) | held (the latest wins), applied at the fade's end; a releasing node is re-gated and marked running at once, as an unheld set would, so its release's end never forgets the place and the held set is never applied as a fresh one at phase 0 ("modulation: a stop and a start inside a move's fade keep the LFO, at the last sync's phase, on one node") |
 | running | `stopFastLfo` | releasing | `gate` 0 (a 20 ms release) |
 | running | its node ends (`fastLfoEnded`) | running | a new node at `fastLfoPhaseNow`, synced in its bundle |
 | releasing | `setFastLfo`, the same shape | re-gated | the node re-gated with the new controls (it may have ended: its end then restarts it) |
