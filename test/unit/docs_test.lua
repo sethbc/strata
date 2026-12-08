@@ -4008,31 +4008,138 @@ test("every copy of the engine check's area times' whole states the workflow's s
   end
 end)
 
--- #1860: a full local run's time, in minutes ("about <n> minutes of areas",
--- or an older "about <n> minutes, near an hour"), is the workflow's sum
--- rounded to the minute, wherever it is stated
+-- #1860, #2134: a full local run's time, in minutes, is the workflow's sum
+-- rounded to the minute, in every copy the tree holds: each "about <n>
+-- minutes" of a tracked text file (outside the records of past releases:
+-- CHANGELOG.md, changes/, docs/history.md, docs/design/, docs/decisions/,
+-- test/fixtures/, and this file's planted examples) that is followed by
+-- " of areas" or ", near an hour", or stands in a sentence that states the
+-- areas' whole (stated_area_wholes, before or after it). Found from the
+-- tree, so a new copy cannot go unread; any other minutes (the Lua
+-- suite's full run, a CI job's, a device check's) are not read
+local MINUTES_HISTORY = { "^CHANGELOG%.md$", "^changes/", "^docs/history%.md$", "^docs/design/", "^docs/decisions/",
+  "^test/fixtures/", "^test/unit/docs_test%.lua$" }
 local function stated_area_minutes(text)
-  local found, minutes = {}, {}
-  for _, pattern in ipairs({ "()about (%d+) minutes of areas", "()about (%d+) minutes, near an hour" }) do
-    for offset, value in text:gmatch(pattern) do found[#found + 1] = { offset = offset, value = tonumber(value) } end
+  local minutes = {}
+  for offset, value in text:gmatch("()about (%d+) minutes") do
+    local after = text:sub(offset, offset + 80)
+    -- its sentence: from the last full stop and space before it to the next
+    local before, start = text:sub(math.max(1, offset - 600), offset - 1), 1
+    for stop in before:gmatch("()%.%s") do start = stop + 1 end
+    local rest = text:sub(offset, offset + 600)
+    local sentence = before:sub(start) .. rest:sub(1, (rest:find("%.%s") or #rest))
+    if after:match("^about %d+ minutes of areas") or after:match("^about %d+ minutes, near an hour")
+      or #stated_area_wholes(sentence) > 0 then
+      minutes[#minutes + 1] = tonumber(value)
+    end
   end
-  table.sort(found, function(a, b) return a.offset < b.offset end)
-  for _, entry in ipairs(found) do minutes[#minutes + 1] = entry.value end
   return minutes
 end
 
-test("every statement of a full run's minutes is the workflow's sum, rounded (#1860)", function()
+local function area_minutes_files()
+  local files = {}
+  for _, path in ipairs(h.tracked_files({})) do
+    local text_kind = path:match("%.md$") or path:match("%.sh$") or path:match("%.lua$") or path:match("%.scd?$")
+      or path:match("%.yml$") or path:match("%.py$") or path:match("%.in$")
+    local history = false
+    for _, pattern in ipairs(MINUTES_HISTORY) do history = history or path:match(pattern) ~= nil end
+    if text_kind and not history then files[#files + 1] = path end
+  end
+  return files
+end
+
+test("every statement of a full run's minutes in the tree is the workflow's sum, rounded (#1860, #2134)", function()
   local _, stated = h.workflow_area_times(read_repo_file(".github/workflows/test.yml"))
   local expected = math.floor(stated / 60 + 0.5)
-  assert_equal(table.concat(stated_area_minutes("about 35 minutes, near an hour; about 39 minutes of areas; about 4 minutes"), " "),
-    "35 39", "both forms are read, any other minutes are not")
-  for _, path in ipairs({ "docs/checks.md", "docs/notes/test-harness/engine-check-runner.md", "AGENTS.md" }) do
-    local minutes = stated_area_minutes(read_repo_file(path))
-    assert_true(#minutes > 0, path .. " states a full run's minutes")
-    for _, value in ipairs(minutes) do
-      assert_equal(value, expected, path .. " states a full run's minutes as the workflow's sum (" .. stated .. " s), rounded")
+  assert_equal(table.concat(stated_area_minutes("A full run of the suite took 775 s, about 10 minutes in CI. The areas sum to 2467 s, "
+    .. "about 41 minutes. A full run takes about 40 minutes on 3.13 (the areas sum to 2467 s). Then about 39 minutes of areas; "
+    .. "about 35 minutes, near an hour; about 4 minutes"), " "),
+    "41 40 39 35", "each form is read, any other minutes are not")
+  local found, wrong = {}, {}
+  for _, path in ipairs(area_minutes_files()) do
+    for _, value in ipairs(stated_area_minutes(read_repo_file(path))) do
+      found[path] = (found[path] or 0) + 1
+      if value ~= expected then wrong[#wrong + 1] = path .. ": " .. value end
     end
   end
+  -- a floor, so the scan cannot pass having read nothing: the copies known
+  -- at #2134
+  for _, path in ipairs({ "AGENTS.md", "docs/checks.md", "docs/notes/test-harness/engine-check-runner.md",
+      "docs/notes/engine/structure.md", "docs/status.md", "test/run_engine_check.sh" }) do
+    assert_true(found[path] ~= nil, path .. " states a full run's minutes")
+  end
+  assert_equal(table.concat(wrong, ", "), "", "every full run's minutes stated is the workflow's sum (" .. stated .. " s), rounded: " .. expected)
+end)
+
+-- #2134: each area's time in the workflow's table ("<area> <seconds>, ..."
+-- up to its "s in all"), as area = seconds
+local function workflow_area_table(workflow)
+  local block = workflow:match("Area times on [^\n]*\n(.-)s in all") or ""
+  local times = {}
+  for area, seconds in block:gmatch("(%a+) (%d+)") do times[area] = tonumber(seconds) end
+  return times
+end
+
+-- #2134, #2142: the area times an engine note states, as "<area> <seconds>"
+-- strings: in docs/notes/engine/<area>.md, its "runs in about <n> s" and its
+-- "`test/engine_check/<area>.scd` (about <n> s"; in structure.md, each
+-- area row's "about <n> s", and in the sentence that states the areas'
+-- whole, each "the <area> area takes <n> s" and "<area> <n> s". Any other
+-- seconds (a part of an area, a soak, a measurement of one check) are not
+-- read
+local function stated_area_times(path, text, areas)
+  local found = {}
+  local own = path:match("^docs/notes/engine/(%a+)%.md$")
+  if own and areas[own] then
+    for value in text:gmatch("[Rr]uns in about (%d+) s%f[^%w]") do found[#found + 1] = own .. " " .. value end
+    for value in text:gmatch("`test/engine_check/" .. own .. "%.scd` %(about (%d+) s%f[^%w]") do
+      found[#found + 1] = own .. " " .. value
+    end
+  end
+  if path == "docs/notes/engine/structure.md" then
+    for area, row in text:gmatch("\n| (%a+) | (`test/engine_check/[^\n]*)") do
+      if areas[area] then
+        for value in row:gmatch("about (%d+) s%f[^%w]") do found[#found + 1] = area .. " " .. value end
+      end
+    end
+    for offset in text:gmatch("()sums? to %d+ s%f[^%w]") do
+      local rest = text:sub(offset)
+      local sentence = rest:sub(1, rest:find("%.%s") or #rest)
+      for area, value in sentence:gmatch("the (%a+) area takes (%d+) s%f[^%w]") do
+        if areas[area] then found[#found + 1] = area .. " " .. value end
+      end
+      for area, value in sentence:gmatch("(%a+) (%d+) s%f[^%w]") do
+        if areas[area] then found[#found + 1] = area .. " " .. value end
+      end
+    end
+  end
+  return found
+end
+
+test("every area time an engine note states is the workflow's table's (#2134, #2142)", function()
+  local areas = workflow_area_table(read_repo_file(".github/workflows/test.yml"))
+  local count = 0
+  for _ in pairs(areas) do count = count + 1 end
+  assert_equal(count, 27, "the workflow's table gives the 27 areas' times")
+  local planted = stated_area_times("docs/notes/engine/structure.md", "\n| tuning | `test/engine_check/tuning.scd` | x | "
+    .. "y; about 9 s, in z |\nThe times sum to 2467 s: the lifecycle area takes 230 s, record 197 s and loops 2 s within 3 s. "
+    .. "Later, record 5 s.", { tuning = 9, lifecycle = 230, record = 197, loops = 139 })
+  assert_equal(table.concat(planted, ", "), "tuning 9, lifecycle 230, record 197, loops 2",
+    "a row's time and the whole's sentence's are read, nothing after it")
+  assert_equal(table.concat(stated_area_times("docs/notes/engine/delay.md", "It runs in about 28 s; a check takes about 3 s.",
+    { delay = 28 }), ", "), "delay 28", "an area note's own time is read, a check's is not")
+  local found, wrong = {}, {}
+  for _, path in ipairs(h.tracked_files({ "docs/notes/engine" })) do
+    for _, entry in ipairs(stated_area_times(path, read_repo_file(path), areas)) do
+      local area, value = entry:match("^(%a+) (%d+)$")
+      found[path] = true
+      if tonumber(value) ~= areas[area] then wrong[#wrong + 1] = path .. ": " .. area .. " " .. value .. " (the table: " .. areas[area] .. ")" end
+    end
+  end
+  for _, name in ipairs({ "structure", "modulation", "reverb", "shimmer", "delay", "envelopes", "tuning" }) do
+    assert_true(found["docs/notes/engine/" .. name .. ".md"], "docs/notes/engine/" .. name .. ".md states an area's time")
+  end
+  assert_equal(table.concat(wrong, ", "), "", "every area time an engine note states is the table's")
 end)
 
 -- #2038: the helper the runner's notes name where they say its check defs
