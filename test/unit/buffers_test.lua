@@ -566,8 +566,11 @@ test("the gate's resend of a reported newer load, refused, keeps the newer file 
   context.clock.run_for(4)
   lost_then_newer(context, 2, "/tmp/a.wav", "/tmp/b.wav")
   -- b.wav reaches the engine and takes effect, reported under its own
-  -- number (the engine counts a lost load's successors one lower until a
-  -- check adopts Lua's count: these stand for reports sent after that)
+  -- number. The engine counts a lost load's successors one lower until a
+  -- check adopts Lua's count and answers in the same handler, so this
+  -- order needs that answer lost and a later one carrying the retained
+  -- slot bit (#1551) to send the resend (#2064: the engine's own order is
+  -- the tests below)
   state_report(context, 2, 3, 0); state_report(context, 2, 3, 6)
   assert_equal(S.lib.buffers.status(2), "loaded")
   context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
@@ -585,6 +588,85 @@ test("the gate's resend of a reported newer load, refused, keeps the newer file 
   local saved = context.tab.load(context.data_dir .. "strata/buffers.data")
   assert_equal(saved.paths[2], "/tmp/b.wav", "buffers.data names the file that plays")
 end)
+
+-- #2064: the same two loads in the engine's own order. Whichever of the
+-- two is lost, the one that arrives is numbered as the older one until
+-- the check adopts Lua's count, and the check's answer sends the resend
+-- at once: Lua sees the same reports, the same answer and the same resend
+-- whether the engine holds a.wav (the newer lost) or b.wav (the older
+-- lost). A refusal of that resend therefore leaves the slot saying it
+-- does not know (unsettled, no file named, no length a report adopts),
+-- and buffers.data names no file, as for every slot whose audio is not
+-- known (#1712, #1737), never the older one
+local function two_loads_one_lost(context, lost, arrived_reports)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  context.clear_engine_calls()
+  if lost == "older" then context.lose_engine_call("loadBuffer") end
+  load_buffer(2, "/tmp/a.wav")
+  context.clock.run_for(0.1)
+  if lost == "newer" then context.lose_engine_call("loadBuffer") end
+  load_buffer(2, "/tmp/b.wav")
+  context.clock.run_for(0.5)
+  assert_equal(#context.lost_engine_calls, 1, "one load lost")
+  assert_equal(context.lost_engine_calls[1].args[2], lost == "older" and "/tmp/a.wav" or "/tmp/b.wav")
+  -- the arrived load under the engine's own count (one below Lua's)
+  arrived_reports(context.engine_commands_area.loads[1])
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+  local loads = context.calls_named("loadBuffer")
+  assert_equal(loads[#loads].args[2], "/tmp/b.wav", "the gate sent the newer load again")
+  -- the engine refuses it: the length it holds under the resend's number, then the failure
+  state_report(context, 2, buffer.loads_sent, 6)
+  context.polls.fire("bufferLoadFailed", load_failed_value(2, buffer.loads_sent))
+  context.clock.run_for(2)
+  state_report(context, 2, buffer.loads_sent, 6)   -- the next periodic report
+end
+
+for _, lost in ipairs({"older", "newer"}) do
+  test("a refused resend of two loads, the " .. lost .. " lost, in the engine's order, names no file (#2064)", function()
+    local subdir = "two-loads-" .. lost .. "-" .. math.random(1, 1e9)
+    local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    two_loads_one_lost(context, lost, function(number)
+      state_report(context, 2, number, 0); state_report(context, 2, number, 6)
+    end)
+    assert_true(buffer.path ~= "/tmp/a.wav", "never the older file, which the engine may not hold")
+    assert_equal(buffer.path, nil, "no file named")
+    assert_true(not buffer.loaded, "not shown loaded")
+    assert_equal(S.lib.buffers.status(2), "unsettled", "the slot says it is not known")
+    assert_true(not S.lib.buffers.is_free(2), "and the fill leaves it alone")
+    cleanup()
+    local saved = context.tab.load(context.data_dir .. "strata/buffers.data")
+    assert_equal(saved.paths[2], "", "buffers.data names no file it cannot vouch for, as for any slot not known (#1737)")
+  end)
+end
+
+-- #2064: when the arrived load was refused too (under the engine's lower
+-- number, before the check), both orders leave the engine with what it
+-- held before the two loads, which the slot shows again
+for _, lost in ipairs({"older", "newer"}) do
+  test("a refused resend after the arrived load's refusal, the " .. lost .. " lost, gives the earlier file back (#2064)", function()
+    local subdir = "two-loads-refused-" .. lost .. "-" .. math.random(1, 1e9)
+    local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    two_loads_one_lost(context, lost, function(number)
+      state_report(context, 2, number, 4)
+      context.polls.fire("bufferLoadFailed", load_failed_value(2, number))
+    end)
+    assert_equal(buffer.path, "/tmp/good.wav", "the file the engine still plays")
+    assert_equal(buffer.name, "good.wav")
+    assert_equal(S.lib.buffers.status(2), "loaded")
+    cleanup()
+    local saved = context.tab.load(context.data_dir .. "strata/buffers.data")
+    assert_equal(saved.paths[2], "/tmp/good.wav", "buffers.data names the file that plays")
+  end)
+end
 
 test("a rejected PARAMETERS file restores its PSET value and can be picked again (#1221)", function()
   local context = load_strata(); finish_startup(context)
