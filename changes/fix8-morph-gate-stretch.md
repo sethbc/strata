@@ -1,2 +1,3 @@
 ### Fixed
 - The engine gate confirms a voice's source only on a clean command check, never on one answered while the voice's start is still pending, so a source switch after such a check sends its full set again (#1933).
+- A scene fade or a morph that moves a sliced Stretch voice's grain size, density, master density or scan no longer asks the engine to prepare the voice's tables again every few steps: the voice is withheld (`stretch [mod]`) while the move lasts and prepared once when it ends (#1935).
