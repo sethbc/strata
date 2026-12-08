@@ -397,14 +397,26 @@ class Fixture:
                     norns.recover_files(rig, record)
             if closed:
                 require(norns.file_transaction(rig, "inspect") is None, "side-file backup still pending")
-                self.restoration["files"] = "discarded"
                 # the live folder: the player's with no window open, else the open window's first run (#2044)
                 held = ("the side files are left as the open window's first-run folder holds them (not compared "
                         "with the first run's). %s" % norns.live_folder_text(open_now[0]) if open_now[0] else
                         "the side files are left as the player's folder holds them (not compared with the first "
                         "run's)")
-                rig.log("sliced Link fixture %s: its side-file backup was kept inside the set-aside window %s, "
-                        "which has closed; the backup is discarded and %s" % (self.token, kept_in, held))
+                if record is not None or (origin.parent / "file-backup.json").exists():
+                    # a backup was kept: discarded here by recover_files, or by an earlier step's recovery
+                    self.restoration["files"] = "discarded"
+                    rig.log("sliced Link fixture %s: its side-file backup was kept inside the set-aside window %s, "
+                            "which has closed; the backup is discarded %s and %s" % (
+                                self.token, kept_in, "now" if record is not None else "(by an earlier step's recovery)",
+                                held))
+                else:
+                    # stopped before it saved its backup's record (#2045, round 2): from the workstation, one it
+                    # never kept and one an earlier step's recovery discarded (that recovery's line says so) look alike
+                    self.restoration["files"] = "none pending"
+                    rig.log("sliced Link fixture %s: its receipt names the set-aside window %s, which has closed, and "
+                            "no side-file backup of its is pending: it was stopped before it saved its backup's "
+                            "record, so it kept none, or an earlier step's recovery discarded it and logged that; %s"
+                            % (self.token, kept_in, held))
             else:
                 require(side_hashes(rig) == self.original["files"], "original side files differ")
                 self.restoration["files"] = True
