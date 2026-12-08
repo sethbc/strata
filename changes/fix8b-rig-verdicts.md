@@ -1,5 +1,6 @@
 ### Fixed
 - Device rig: a sliced Link run that ends before its capture records the board leaves 12.2 FAILED (its broken engine) or NOT YET, never an older build's PASSED (#2031).
 - Device rig: a soak whose in-band xrun reads failed leaves 6.1 NOT YET, naming the failed reads, live and on its rejudge, never "xruns 0" (#2032).
+- Device rig: 6.1 counts the xruns of a soak's first interval, and a failed read at the soak's start leaves the xruns unread (#2051, #2032).
 - Device rig: 7.5 judges only a take its step saw recording and ending in slot 8, never audio the slot held before; a saved 7.5 reads NOT YET until `step save_take` runs again (#2033).
 - Device rig notes: the saved evidence that now reads NOT YET (17.1, 7.5, 6.1, 12.2) is listed as owed on the device with the step to run again for each (#2034).
