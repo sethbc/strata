@@ -225,12 +225,12 @@ YAML
 # sclang never exits by itself when engine_check.scd or the class library
 # fails to compile: it waits at its prompt, holding the caller's lock (and
 # CI's job) for good. So the run is wrapped in timeout (sclang_timeout
-# seconds). The areas took 2313 s in landing 29's combined Docker 3.13 run on tree 75b4e4b2 on 2026-12-04 UTC,
-# about 39 minutes. At the local default of 3900 s, the check's own deadline
-# is 3870 s (30 s earlier), leaving 1557 s beyond the measured areas.
+# seconds). The areas took 2457 s in the workflow's area times (the larger of two whole Docker 3.13 runs at -j 2 on tree 9638b864 on 2026-12-08 UTC),
+# about 41 minutes. At the local default of 3900 s, the check's own deadline
+# is 3870 s (30 s earlier), leaving 1413 s beyond the measured areas.
 # A longer ENGINE_CHECK_TIMEOUT also extends the deadline for a longer soak.
 # The docs test requires the default to cover 1.5 times the area sum plus
-# 150 s (#816, #1296). That allows 187 s of area growth, to 2500 s.
+# 150 s (#816, #1296). That allows 43 s of area growth, to 2500 s.
 # CI passes ENGINE_CHECK_TIMEOUT=570 to keep each shard inside its 600 s.
 # The runner also stops sclang when it reports a compile error.
 # timeout signals the whole process group, the scsynth sclang booted
