@@ -359,7 +359,7 @@
         // larger expression can corrupt that expression in sclang)
         readBack = if (written) { try { File.readAllString(partPath) } { nil } };
         written = written and: { readBack == text };
-        written = written and: { ("mv -f " ++ partPath.shellQuote ++ " " ++ path.shellQuote).systemCmd == 0 };
+        written = written and: { this.boundedSystemCmd("mv -f " ++ partPath.shellQuote ++ " " ++ path.shellQuote) == 0 };
         try { if (File.exists(partPath)) { File.delete(partPath) } };
         // true only when the file Lua will read holds the decision
         readBack = if (written and: { File.exists(path) }) { try { File.readAllString(path) } { nil } };

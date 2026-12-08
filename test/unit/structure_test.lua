@@ -2555,6 +2555,52 @@ test("every engine readData reads into a fresh array (#131)", function()
   assert_true(total >= 3, "the engine's reads are found (" .. total .. ")")
 end)
 
+-- sclang's systemCmd cuts its line at 1022 characters without an error
+-- (#2095: a cut unlink can delete a truncated path): every engine
+-- systemCmd, in each spelling (sc_selector_calls), is boundedSystemCmd's
+-- one call, after its test of the line against systemCmdLimit (1022).
+-- { "path: method" } of each call elsewhere, and the guard's own count
+local function unbounded_system_cmds(files)
+  local found, guarded = {}, 0
+  for _, file in ipairs(files) do
+    for _, block in ipairs(sc_blocks(file.text)) do
+      for _, method in ipairs(block.methods) do
+        local calls = sc_selector_calls(method.body, "systemCmd")
+        if method.name == "boundedSystemCmd" and block.head:find("Engine_Strata", 1, true) and #calls == 1
+            and method.body:sub(1, calls[1].offset):find("if%s*%(%s*line%.size%s*>%s*this%.systemCmdLimit%s*%)") then
+          guarded = guarded + 1
+        else
+          for _ in ipairs(calls) do found[#found + 1] = file.path .. ": " .. method.name end
+        end
+      end
+    end
+  end
+  return found, guarded
+end
+
+test("every engine systemCmd goes through boundedSystemCmd (#2095)", function()
+  local guard = "+ Engine_Strata {\n    systemCmdLimit { ^1022 }\n    boundedSystemCmd { arg line;\n"
+    .. "        if (line.size > this.systemCmdLimit) { ^nil };\n        ^line.systemCmd\n    }\n"
+  local function check(body) return unbounded_system_cmds({ { path = "x.sc", text = guard .. body .. "}\n" } }) end
+  local found, guarded = check("    ok { ^this.boundedSystemCmd(\"unlink \" ++ part.shellQuote) == 0 }\n"
+    .. "    // (\"rm \" ++ path).systemCmd in a comment\n    text { ^\"never .systemCmd in a string\" }\n")
+  assert_equal(table.concat(found, " | "), "", "allowed: the guard's call, a comment and a string")
+  assert_equal(guarded, 1, "the guard itself is recognized")
+  for _, spelling in ipairs({ "(\"unlink \" ++ part.shellQuote).systemCmd == 0", "systemCmd(\"mkfifo \" ++ fifo)",
+      "line.perform(\\systemCmd)", "line. systemCmd" }) do
+    found = check("    unlinkPart { arg part; var line; ^" .. spelling .. " }\n")
+    assert_equal(table.concat(found, " | "), "x.sc: unlinkPart", "caught: " .. spelling)
+  end
+  found, guarded = unbounded_system_cmds({ { path = "x.sc", text = guard:gsub("if %(line%.size > this%.systemCmdLimit%) { %^nil };\n", "") .. "}\n" } })
+  assert_equal(guarded .. " " .. table.concat(found, " | "), "0 x.sc: boundedSystemCmd", "caught: a guard without its test")
+  local files = engine_files()
+  found, guarded = unbounded_system_cmds(files)
+  assert_equal(table.concat(found, " | "), "", "every engine systemCmd is boundedSystemCmd's")
+  assert_equal(guarded, 1, "the engine has the one guard")
+  local methods = engine_method_bodies(files)
+  assert_true((methods.systemCmdLimit or ""):match("^{%s*%^%s*1022%s*}$") ~= nil, "systemCmdLimit is 1022, sclang 3.13's and 3.14's")
+end)
+
 -- A per-sample sclang loop (a function called per sample or frame) piles
 -- up work for sclang's garbage collector until it fails (#131): the
 -- engine's sample paths use C primitives only. The body of method `name`

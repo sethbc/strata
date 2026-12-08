@@ -777,6 +777,106 @@ var checkSaveOntoFolder = {
         "files: and leaves the folder as it was, with no .part beside it (inside %, beside %)".format(inside, beside));
     File.delete(savePath +/+ "inside.txt"); File.delete(savePath);
 };
+// sclang's systemCmd cuts its line at 1022 characters without an error
+// (#2095): every engine systemCmd goes through boundedSystemCmd, which
+// refuses a longer line before a shell sees it. A stale writer's receipt
+// beside a save's destination makes the save, once interleaved, unlink that
+// writer's part through it. libsndfile opens a path of at most 1024 bytes,
+// so the save's own part stays under that and the apostrophes (each '\''
+// in the quoted line) carry the unlink line past the limit. Such a save is
+// refused (reported failed) and deletes nothing, with or without an
+// apostrophe at the cut (where the cut line would unlink the truncated
+// path: a decoy here). The same destination with no receipt saves.
+var checkLongSavePaths = {
+    var limit = engine.tryPerform(\systemCmdLimit) ? 1022, marker = scratchRoot +/+ "bounded-line-marker";
+    var touch = { arg size; var line = "touch " ++ marker.shellQuote; line ++ " ".dup(size - line.size).join };
+    var root = File.realpath(scratchRoot) +/+ "long-paths", dir = root, levels = List[root];
+    // a crashed writer's token; the stem holds 20 apostrophes
+    var token = "1000-7-0123456789ABCDEF0123456789ABCDEF", stem = "p'".dup(20).join ++ String.fill(80, $p);
+    var decoy, line, count;
+    var frames = { arg name; SoundFile.openRead(name) !? { arg sf; var n = sf.numFrames; sf.close; n } };
+    var ran = { arg size; var answer;
+        if (File.exists(marker)) { File.delete(marker) };
+        answer = engine.tryPerform(\boundedSystemCmd, touch.(size));
+        [answer, File.exists(marker)]
+    };
+    check.(engine.respondsTo(\boundedSystemCmd) and: { ran.(limit) == [0, true] } and: { ran.(limit + 1) == [nil, false] },
+        "files: boundedSystemCmd runs a line of % characters and refuses one longer, running nothing (#2095; got % and %)".format(
+            limit, ran.(limit), ran.(limit + 1)));
+    if (File.exists(marker)) { File.delete(marker) };
+    // the folder and stem take 951 bytes, 1011 quoted, so the unlink line's
+    // first 1022 characters end just after the next apostrophe's '\'
+    while { (951 - stem.size - 1 - dir.size) > 201 } { dir = dir +/+ String.fill(200, $d); levels.add(dir) };
+    dir = dir +/+ String.fill(951 - stem.size - 1 - dir.size - 1, $e); levels.add(dir);
+    File.mkdir(dir);
+    decoy = dir +/+ stem ++ "'";
+    File.use(decoy, "w", { arg f; f.write("decoy") });
+    [["without an apostrophe at the cut", stem ++ "y.wav"], ["with an apostrophe at the cut", stem ++ "'.wav"]].do({ arg pair;
+        var path = dir +/+ pair[1], receipt = engine.wavReceipt(path), part = path ++ "." ++ token ++ ".part", reports;
+        line = "unlink " ++ part.shellQuote ++ " 2>/dev/null";
+        File.copy(h.monoPath, path);
+        File.mkdir(receipt.dirname);
+        File.use(receipt, "w", { arg f; f.write(token) });
+        File.use(part, "w", { arg f; f.write("stale") });
+        count = saveResults.value.size;
+        command.(\saveBuffer, 4, path, 0, 1);
+        waitFor.({ saveReportsAfter.(count).notEmpty });
+        0.3.wait;
+        reports = saveReportsAfter.(count);
+        check.((line.size > limit) and: { reports == [[4, savesSent.(4), true]] } and: { File.exists(part) }
+            and: { File.exists(decoy) } and: { File.exists(receipt) } and: { frames.(path) == 4410 },
+            "files: a save whose stale part's unlink line passes the limit (% characters, %; a % byte path) is refused, reported failed and deletes nothing (got %; part %, decoy %, receipt %, % frames)".format(
+                line.size, pair[0], path.size, reports, File.exists(part), File.exists(decoy), File.exists(receipt), frames.(path)));
+        [part, receipt, receipt.dirname, path].do({ arg name; if (File.exists(name)) { File.delete(name) } });
+    });
+    {
+        var path = dir +/+ stem ++ "'.wav", reports;
+        count = saveResults.value.size;
+        command.(\saveBuffer, 4, path, 0, 1);
+        waitFor.({ saveReportsAfter.(count).notEmpty });
+        0.3.wait;
+        reports = saveReportsAfter.(count);
+        check.((reports == [[4, savesSent.(4), false]]) and: { frames.(path) == 11025 } and: { File.exists(decoy) },
+            "files: a save to the same % byte path with no earlier writer is written and reported written (got %, % frames)".format(
+                path.size, reports, frames.(path)));
+        if (File.exists(path)) { File.delete(path) };
+    }.value;
+    File.delete(decoy);
+    levels.reverse.do({ arg level; File.delete(level) });
+};
+// libsndfile keeps 1023 bytes of a path: given a 1024-byte part path it
+// writes the part one byte short, and the rename, finding no part, took it
+// for consumed and reported the save written with nothing in place. A save
+// whose part path libsndfile would cut is refused before it writes,
+// reported failed, and leaves no file; one byte shorter saves. Paths of
+// eight lengths, so one part path takes 1024 bytes whatever the token's
+// length (the fault hook names each part path at its interleave's start).
+var checkSndfilePathLimit = {
+    var root = File.realpath(scratchRoot) +/+ "sndfile-limit", dir = root, levels = List[root], seen = List.new, results = List.new;
+    var limit = engine.tryPerform(\sndfilePathLimit) ? 1023;
+    while { (975 - dir.size) > 230 } { dir = dir +/+ String.fill(200, $d); levels.add(dir) };
+    File.mkdir(dir);
+    engine.interleaveFaultHook = { arg part, stage; if (stage == \start) { seen.add(part.size) } };
+    (975..982).do({ arg size;
+        var path = dir +/+ String.fill(size - dir.size - 1, $f), count = saveResults.value.size, reports, left;
+        command.(\saveBuffer, 4, path, 0, 1);
+        waitFor.({ saveReportsAfter.(count).notEmpty });
+        0.3.wait;
+        reports = saveReportsAfter.(count);
+        left = PathName(dir).files.collect(_.fileName).reject({ arg name; name == path.basename }).collect(_.size);
+        results.add([size, seen.last, reports.collect(_.last), File.exists(path), left]);
+        if (File.exists(path)) { File.delete(path) };
+        PathName(dir).files.do({ arg each; File.delete(each.fullPath) });
+    });
+    engine.interleaveFaultHook = nil;
+    levels.reverse.do({ arg level; File.delete(level) });
+    // each [path bytes, part path bytes, failed, file in place, other names' lengths]
+    check.(results.collect({ arg each; each[1] }).includes(limit + 1) and: {
+        results.every({ arg each; var fits = each[1].notNil and: { each[1] <= limit };
+            (each[2] == [fits.not]) and: { each[3] == fits } and: { each[4].isEmpty } })
+    }, "files: a save whose part path libsndfile would cut (over % bytes) is refused and reported failed, leaving no file; a shorter one saves (got %)".format(
+        limit, results));
+};
 var tempFilesBefore = tempFloatFiles.value;
 
 // The fixture runs with the old writer's first server port taken as it is
@@ -1102,6 +1202,8 @@ checkFullMemoryFolder.value;
 checkWriteFault.(\start);
 checkWriteFault.(\open);
 checkSaveOntoFolder.value;
+checkLongSavePaths.value;
+checkSndfilePathLimit.value;
 checkLongTempRemoval.value;
 checkLongSave.value;
 

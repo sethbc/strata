@@ -194,7 +194,7 @@
         // a name left by an engine of an earlier sclang session (instanceTag
         // restarts with sclang)
         try { if (File.exists(fifo)) { File.delete(fifo) } };
-        if (("mkfifo -m 600 " ++ fifo.shellQuote).systemCmd != 0) {
+        if (this.boundedSystemCmd("mkfifo -m 600 " ++ fifo.shellQuote) != 0) {
             postln("strata: no mover (cannot make " ++ fifo ++ "); peaks files, saves and scratch takes rename by subprocess");
             ^this
         };
