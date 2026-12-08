@@ -893,8 +893,10 @@ test("a canceled replacement gives the displaced take its own scratch-write resu
   end
 end)
 
--- #1880: four branches of the refused-load and canceled-arm rollback, each
--- pinned by a test that fails when the branch is removed or inverted
+-- #1880: three branches of the refused-load and canceled-arm rollback, each
+-- pinned by a test below that fails when the branch is removed or inverted.
+-- #1880 named a fourth, buffer_load_failed's emptied refused-file clause:
+-- its fix removed that clause as unreachable, so no test pins it
 local function slot_one_report(context, seconds)
   context.polls.fire("bufferState", context.polls.buffer_state_value(1, local_value("S").buffers[1].loads_sent, seconds))
 end
