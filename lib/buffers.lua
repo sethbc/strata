@@ -2067,10 +2067,11 @@ return function(S)
       local stands_for = buffer.kept_state or (unshown and unshown.previous and M.weigh_load_in_flight(slot, unshown.previous)) or buffer
       local before = stands_for ~= buffer and stands_for ~= buffer.kept_state and unshown.number or nil
       -- (#2107) a finishing take whose slot names no file (a late ended
-      -- receipt: lib/record.lua's adopt_recording_audio) saves what the
-      -- slot's last settled state saves until its own length settles it
-      if stands_for == buffer and buffer.finishing and buffer.path == nil and buffer.missing_path == nil
-        and buffer.last_settled_state then
+      -- receipt: lib/record.lua's adopt_recording_audio), and (#2143) a
+      -- take kept with no length (#1701), save what the slot's last
+      -- settled state saves until the take's own length settles it
+      if stands_for == buffer and (buffer.finishing or buffer.settled_empty == "kept take")
+        and buffer.path == nil and buffer.missing_path == nil and buffer.last_settled_state then
         stands_for, before = buffer.last_settled_state, buffer.records_sent
       end
       paths[slot], starts[slot], own_path = saved_of(stands_for)
@@ -2132,7 +2133,7 @@ return function(S)
     local buffer = S.buffers[slot]
     local rollback = buffer.load_rollback
     if buffer.confirm_since == nil and buffer.checking_load == nil and not buffer.recording
-      and not buffer.finishing and buffer.kept_state == nil and undecided_of(buffer) == nil
+      and not buffer.finishing and buffer.settled_empty ~= "kept take" and buffer.kept_state == nil and undecided_of(buffer) == nil
       and not buffer.awaiting_zero and buffer.loads_resolved >= buffer.loads_sent
       and not (rollback and rollback.applied) and S.lib.record.unshown_take(slot) == nil then
       buffer.last_settled_state = M.shown_state(slot)

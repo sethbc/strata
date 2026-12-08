@@ -1809,6 +1809,46 @@ for _, over in ipairs({"a file", "a take"}) do
   end)
 end
 
+-- #2143: a take heard and ended by K3 whose length Lua never reads (a lost
+-- load before it, so its length comes under the engine's own count; or no
+-- length report at all): the fallback settles it "kept take" with no
+-- length (#1701), naming no file. A quit then saves what the slot's last
+-- settled state saves (good.wav), never "", and the next start loads it
+for _, case in ipairs({"a lost load before it", "no length report"}) do
+  test("a take kept with no length, " .. case .. ": a quit saves good.wav, which the next start loads (#2143)", function()
+    local subdir = "kept-take-quit-" .. math.random(1, 1e9)
+    local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    local function report(code) context.polls.fire("recordState", -((buffer.records_sent * 4 + code) * 8 + 1)) end
+    local good = context.audio_dir .. "good.wav"
+    util.make_dir(context.audio_dir); io.open(good, "w"):close()
+    load_buffer(2, good); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+    context.clock.run_for(4)
+    if case == "a lost load before it" then
+      context.engine_answers_checks = false
+      context.lose_engine_call("loadBuffer"); load_buffer(2, "/tmp/corrupt.wav")
+    end
+    record_buffer(2); context.clock.run_for(0.2)
+    report(1); context.clock.run_for(0.5)
+    record_buffer(2)   -- K3
+    if case == "a lost load before it" then state_report(context, 2, 1, 0.7) end   -- under the engine's count
+    report(2)   -- ended
+    context.clock.run_for(6.5)   -- past the fallback
+    assert_equal(buffer.settled_empty, "kept take", "kept with no length (#1701)")
+    assert_equal(buffer.path, nil, "naming no file")
+    assert_equal(saved_path(context, 2), good, "the timed write keeps the last settled file")
+    cleanup()
+    assert_equal(saved_path(context, 2), good, "and so does the quit's")
+    context = load_strata({ data_subdir = subdir }); finish_startup(context)
+    local loads = context.calls_named("loadBuffer")
+    assert_equal(#loads, 1, "the next start loads it")
+    assert_equal(loads[1].args[2], good)
+  end)
+end
+
+
 test("a plain take whose reports are lost, confirmed by a clean check: its row names it from the answer on (#2105)", function()
   local context, S, buffer = lone_lost_take("plain", "arrived")
   show_page("BUFFER")
