@@ -912,7 +912,7 @@ end)
 -- (docs/notes/lua/data-files.md, Each file's states): never written
 -- (macros.data, and grids.data since #2000), written by an explicit save
 -- (scenes.data: its own rows). Each has its row, and a change ends none
-test("an unusable file has a row under each of the three rules", function()
+test("an unusable file has a row under each rule, and a change ends none", function()
   local subdir = "setup-three-rules-" .. math.random(1, 1e9)
   local dir = h.data_root .. subdir .. "/strata/"
   for _, file in ipairs({ "macros.data", "scenes.data", "grids.data" }) do
@@ -927,7 +927,7 @@ test("an unusable file has a row under each of the three rules", function()
   local texts = status_texts()
   assert_true(texts:find("scenes file unreadable|not saved over", 1, true) ~= nil, "explicit save: " .. texts)
   assert_true(texts:find("macros file unreadable|left in place", 1, true) ~= nil, "never written: " .. texts)
-  assert_true(texts:find("grids file unreadable|left in place", 1, true) ~= nil, "next change: " .. texts)
+  assert_true(texts:find("grids file unreadable|left in place", 1, true) ~= nil, "never written: " .. texts)
   local _, scenes_rows = texts:gsub("scenes", "")
   assert_equal(scenes_rows, 1, "the scenes keep their one row: " .. texts)
   show_page("SETUP"); enc(2, 60); redraw()
