@@ -89,6 +89,8 @@ UI_PAGES.ARC_PORTS = 4  -- norns has four arc vports
 -- norns' Arc:segment reduces angles modulo 2*pi, so a full turn lights nothing;
 -- a ring's fill ends just below it (the margin is far below one LED's 2*pi/64)
 UI_PAGES.ARC_FULL_TURN_MARGIN = 1e-6
+-- An arc ring's LEDs (a position ring's first is its first position)
+UI_PAGES.ARC_RING_LEDS = 64
 
 -- The header every page shares (lib/ui/header.lua, y 8): one 2x2 px page
 -- dot per page (ten) from dots_x, dot_spacing apart (the current page's at

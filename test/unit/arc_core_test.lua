@@ -97,6 +97,41 @@ test("arc_ring_fill_param picks the bipolar fill for ranges through zero", funct
   if not ok then error(err, 0) end
 end)
 
+-- #1952's round 1: a position ring's every value lights LED 1 at its full
+-- level and no LED less than the value below it, and two neighboring steps
+-- look different wherever the ring's LEDs can tell them apart (fewer than
+-- 63 * level steps: LED 1 shows the first value and the other 63 the
+-- range, so each step moves the fill by a level or more)
+test("arc_ring_fill_position lights LED 1 at full from the first value, never dimmer above it, and tells neighboring steps apart", function()
+  local context = load_strata(); finish_startup(context)
+  local device = dark_arc(context)
+  local level = 12
+  local function leds_at(fraction)
+    device:all(0)
+    arc_ring_fill_position(device, 1, fraction, level)
+    local leds = {}
+    for led = 1, 64 do leds[led] = device.rings[1][led] end
+    return leds
+  end
+  for _, steps in ipairs({1, 6, 15, 62, 100, 299, 63 * level - 1}) do
+    local before
+    for step = 0, steps do
+      local leds = leds_at(step / steps)
+      assert_equal(leds[1], level, steps .. " steps, step " .. step .. ": LED 1 at full")
+      if before then
+        local differs = false
+        for led = 1, 64 do
+          assert_true(leds[led] >= before[led], steps .. " steps, step " .. step .. ": LED " .. led .. " no dimmer than a step below")
+          if leds[led] ~= before[led] then differs = true end
+        end
+        assert_true(differs, steps .. " steps: step " .. step .. " looks different from step " .. (step - 1))
+      end
+      before = leds
+    end
+    for led = 1, 64 do assert_equal(before[led], level, steps .. " steps: the last step lights LED " .. led) end
+  end
+end)
+
 test("carried arc ticks are kept per key and forgotten on a page change", function()
   local context = load_strata(); finish_startup(context)
   show_page("MAIN")
@@ -239,7 +274,9 @@ test("a ring turn asks for a redraw: SEQ's cursor ring is drawn moved on the nex
   assert_equal(S.cursors.seq_step, 2, "ring 1 moved the cursor")
   next_frame(context)
   assert_equal(device.refresh_count, refreshes + 1, "the turn's request draws the rings")
-  assert_near(device.segments[1].to, 1 / (S.constants.PATTERN_LENGTH - 1) * math.pi * 2, 1e-9, "ring 1 at step 2")
+  -- a position ring: LED 1 the first step, the other 63 LEDs the range
+  local fraction = 1 / (S.constants.PATTERN_LENGTH - 1)
+  assert_near(device.segments[1].to, (1 + fraction * 63) / 64 * math.pi * 2, 1e-9, "ring 1 at step 2")
 end)
 
 test("Strata follows one arc: any port, the first one plugged, removal of that one disconnects", function()
