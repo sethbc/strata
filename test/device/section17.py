@@ -500,27 +500,38 @@ def session_take(rig):
         rig.report('params:set("record_source", 2); params:set("record_duration", 4); params:set("record_feedback", 0); '
                    'params:set("record_loop", 1); params:set("record_threshold", 1); params:set("record_sync", 1); '
                    'rig.goto_page("BUFFER"); rig.buffer_goto(%d); rig.press(3); rig.status()' % slot, "status")
-        deadline = time.monotonic() + SESSION_TAKE_WAIT_S
-        while time.monotonic() < deadline:
-            try:
-                value = int(rig.device.sc_value("(Crone.engine.recordStatePoll.value ? 0).asInteger",
-                                                wait=SESSION_TAKE_POLL_S))
-            except (ValueError, rig_module.norns.RigError):
-                value = 0  # unread
-            # The magnitude carries the slot, phase and number. Only a numbered start reports negative values.
-            report, index = divmod(-value, RECORD_POLL_SLOTS)
-            reported_number, phase = divmod(report, len(RECORD_PHASES))
-            if value < 0 and index == slot - 1 and reported_number == number:
-                state = RECORD_PHASES[phase]
-                if not states or states[-1] != state:
-                    states.append(state)
-                if state in ("ended", "canceled"):
-                    break
-            time.sleep(SESSION_TAKE_POLL_S)
+        states, _ = record_states(rig, slot, number, SESSION_TAKE_WAIT_S)
     finally:
         rig.report("".join('params:set("%s", %s); ' % (k, v) for k, v in kept.items()) + 'rig.goto_page("MAIN"); '
                    'rig.status()', "status")
     return {"number": number, "states": states}
+
+
+def record_states(rig, slot, number, wait_s):
+    """The engine's recordState reports for recording `number` in `slot`,
+    each phase once in order, read from sclang every SESSION_TAKE_POLL_S
+    until it ends or is canceled or `wait_s` passes, and how many of the
+    reads sclang answered (17.8's take and 7.5's, #2033)."""
+    states, answered = [], 0
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        try:
+            value = int(rig.device.sc_value("(Crone.engine.recordStatePoll.value ? 0).asInteger",
+                                            wait=SESSION_TAKE_POLL_S))
+            answered += 1
+        except (ValueError, rig_module.norns.RigError):
+            value = 0  # unread
+        # The magnitude carries the slot, phase and number. Only a numbered start reports negative values.
+        report, index = divmod(-value, RECORD_POLL_SLOTS)
+        reported_number, phase = divmod(report, len(RECORD_PHASES))
+        if value < 0 and index == slot - 1 and reported_number == number:
+            state = RECORD_PHASES[phase]
+            if not states or states[-1] != state:
+                states.append(state)
+            if state in ("ended", "canceled"):
+                break
+        time.sleep(SESSION_TAKE_POLL_S)
+    return states, answered
 
 
 def session_freezes(rig):
