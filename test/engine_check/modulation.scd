@@ -31,7 +31,7 @@ var checkSync, checkScatter, checkReleases, checkPitch, checkGrainTaps, checkGra
 var checkStageCutoff, checkStageAmp, checkEqual33, checkGates, checkGateEngine, checkMute, checkDefsSafe;
 var checkVelocity, checkStartStop, checkGateKept, checkRegateEnded, stageArgs, ringArgs, bufArgs;
 var checkScatterGlides, checkRestartPhase, checkGateLag, checkRegateSplit, checkGateFloor, checkLfoMove, checkRateAnchor, checkMovePhase;
-var checkHeldSync, checkStopInMove;
+var checkHeldSync, checkStopInMove, checkShapeCarry;
 
 // [synths, groups] on the server, from one /status reply
 nodeCounts = {
@@ -685,11 +685,11 @@ checkLfoSums = {
 // entered 0.5, and the LFO has one node. The move with a new shape fades
 // the channel it leaves out on the old shape, writing nothing live, and
 // makes the shape change once the fade has ended, on the channel entered,
-// which then rises from 0 over the new node's 20 ms attack: no step there
-// larger than that attack's first block (curve -4: 0.119 of 0.5, which
-// every LFO start and shape change has always made; before, it was
-// stepped up on the old shape and back to 0 by the replace), and the LFO
-// ends on the new shape's node. Then (#1317's case
+// which then rises from 0 over 20 ms in a line (the new node carries 0,
+// the channel's level, #2052): no step there larger than the ramp's
+// (before #2052, the curve -4 attack's first block, 0.119 of 0.5; before
+// #1836, it was stepped up on the old shape and back to 0 by the
+// replace), and the LFO ends on the new shape's node. Then (#1317's case
 // for an LFO) a second move in the turn of the first, to voice 4's amp, the
 // first on its own shape or a new one: the first move's fade stays whole
 // (the second is held until it ends), no channel steps more than the
@@ -699,14 +699,13 @@ checkLfoSums = {
 checkLfoMove = {
     var limit = 0.5 * blockSeconds / engine.fastLfoFadeSeconds * 1.05;
     // a new node's first block (the 20 ms ASR attack's, curve -4), which
-    // any LFO start or shape change has always made: the bound for the
-    // channel a move with a new shape enters, which its new node's attack
-    // raises; and a stop's (its release's first block, with the fade's).
+    // any LFO start makes: the bound for a stop's (its release's first
+    // block, with the fade's).
     // EnvGen counts a segment in whole blocks and may round 20 ms (15
     // blocks at 48 kHz) down by one: 3.13 reads 0.1266 of 0.5, the first
     // block of 14, where 3.14.1 reads 0.1192, of 15; the bound takes 14
     var attack = Env.asr(engine.fastLfoFadeSeconds - blockSeconds, 1, engine.fastLfoFadeSeconds).at(blockSeconds);
-    var attackLimit = 0.5 * attack * 1.05, stopLimit = 0.5 * (attack + (blockSeconds / engine.fastLfoFadeSeconds)) * 1.05;
+    var stopLimit = 0.5 * (attack + (blockSeconds / engine.fastLfoFadeSeconds)) * 1.05;
     var steps = Bus.control(server, 6);
     var start = { command.(\setFastLfo, 0, 2, 4, 3, 0.003, 0.0, 0.5); h.awaitSync; 0.2.wait };
     var track = { arg channels, windows = #[1, 1, 1];
@@ -723,7 +722,7 @@ checkLfoMove = {
     h.awaitSync;
     [[3, 4, 3, "to another voice"], [2, 3, 3, "to another destination"], [3, 4, 2, "to another voice with a new shape"]].do({ arg move;
         var left = engine.fastModChannel(2, 0, 4), entered = engine.fastModChannel(move[0], 0, move[1]), tracker, values, nodes;
-        var node, enteredLimit = if (move[2] != 3) { attackLimit } { limit };
+        var node, enteredLimit = limit;
         start.value;
         // (the third channel: the entered one over the first move's fade
         // alone)
@@ -1288,6 +1287,45 @@ checkStopInMove = {
         "modulation: a stop and a start inside a move's fade keep the LFO, at the last sync's phase, on one node (#2087; the channel entered % and the reference %, % of a cycle apart after the send's lead, the channel left %; the engine's phase % of a cycle from the sync's advanced; % LFO nodes at most, % after; place %)"
             .format(entered.round(0.0001), reference.round(0.0001), apart.round(0.0001), left.round(0.0001), gap !? { gap.round(0.00001) }, maxNodes, nodes,
                 place !? { [place[\running], place[\shape], place[\channel] == first] }));
+    resetModulation.value;
+};
+
+// A shape change never steps the LFO's channel (#2052): the new shape's
+// first value differs from the old shape's last by nature, so the channel
+// glides from one to the other over the 20 ms the node's release takes,
+// never dropping to 0 for the new node's attack (an LFO on amp clicked).
+// LFO 0 (up, 0.003 Hz, depth 0.4, synced to 0.9: 0.32) on voice 2's amp is
+// given down (-0.32) while running, and again (back to up, then down)
+// while releasing (a stop and the shape change in one turn: the node is
+// freed and a new one started). No block may step more than a 20 ms
+// ramp's from the old value to the new, (|old| + |new|) x a block / 20 ms
+// with 5 % for rounding, plus the LFO's own slope a block; then the
+// channel reads the new shape's value and the LFO has one node
+checkShapeCarry = {
+    var depth = 0.4, rate = 0.003, trackBus = Bus.control(server, 5), track, results = List.new;
+    var limit = ((0.32 + 0.32) * blockSeconds / engine.fastLfoFadeSeconds * 1.05) + (2 * depth * rate * blockSeconds);
+    command.(\setFastLfo, 0, 2, 4, 3, rate, depth, 0.0);
+    h.awaitSync; 0.1.wait;
+    command.(\syncFastLfo, 0, 0.9);
+    track = Synth(\strataCheckKrTrack, [\in, channelBus.(2, 4).index, \out, trackBus.index, \seconds, 0.1], engine.processGroup, \addToTail);
+    h.awaitSync; 0.1.wait;
+    [["running", { }], ["releasing", { command.(\stopFastLfo, 0) }]].do({ arg pair;
+        var values;
+        if (pair[0] == "releasing") { command.(\setFastLfo, 0, 2, 4, 3, rate, depth, 0.0); command.(\syncFastLfo, 0, 0.9); h.awaitSync; 0.1.wait };
+        server.makeBundle(nil, {
+            track.set(\t_reset, 1);
+            pair[1].value;
+            command.(\setFastLfo, 0, 2, 4, 4, rate, depth, 0.0);
+        });
+        0.15.wait; h.awaitSync;
+        values = h.readBus(trackBus);
+        results.add([pair[0], values[2], values[0], lfoNodes.value.size]);
+    });
+    track.free;
+    trackBus.free;
+    check.(results.every({ arg each; (each[1] <= limit) and: { (each[2] + 0.32).abs < 0.002 } and: { each[3] == 1 } }),
+        "modulation: a shape change, running or releasing, glides the LFO's channel to the new shape over 20 ms, never stepping it (#2052; [the LFO, its largest step a block against %, the channel then, LFO nodes]: %)"
+            .format(limit.round(0.0001), results.collect({ arg each; [each[0], each[1].round(0.0001), each[2].round(0.0001), each[3]] })));
     resetModulation.value;
 };
 
@@ -2166,6 +2204,7 @@ if (area.isNil or: { state.isNil }) {
     checkMovePhase.value;
     checkHeldSync.value;
     checkStopInMove.value;
+    checkShapeCarry.value;
     checkPitch.value;
     checkGrainTaps.value;
     checkStageTaps.value;

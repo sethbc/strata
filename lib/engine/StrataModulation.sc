@@ -112,6 +112,7 @@
         state[\silentFastModBus].setAll(0);
         state[\lfos] = Array.newClear(this.numFastLfos);
         state[\lfoLeaveSink] = Bus.control(server, 1);
+        state[\lfoLevels] = Bus.control(server, this.numFastLfos);
         state[\heldLfos] = Array.newClear(this.numFastLfos);
         state[\scatter] = nil;
         state[\nodeChannels] = IdentityDictionary.new;
@@ -127,7 +128,7 @@
     // The area's buses (every node is gone by now)
     freeFastModBuses {
         var state = areaState[\modulation];
-        [\fastModBus, \silentFastModBus, \lfoLeaveSink].do({ arg name; state[name] !? { arg bus; bus.free } });
+        [\fastModBus, \silentFastModBus, \lfoLeaveSink, \lfoLevels].do({ arg name; state[name] !? { arg bus; bus.free } });
     }
 
     // fastModGroup, at the head of xg (before voiceGroup, so the offsets are
@@ -261,7 +262,7 @@
     // function, one def per shape), scatter and the offset node
     addFastModDefs {
         var state = areaState[\modulation], numChannels = state[\fastModBus].numChannels, fade = this.fastLfoFadeSeconds, offsets;
-        var sink = state[\lfoLeaveSink].index;
+        var sink = state[\lfoLeaveSink].index, silent = state[\silentFastModBus].index;
         // An engine LFO: a phase over 0-1 at rate Hz (one step per control
         // block), reset by t_sync to syncPhase; the shape's u (0-1) of it;
         // ((2u - 1) x depth + offset) on one channel, depth lagged and the
@@ -275,17 +276,28 @@
         // throughout, and out takes the output exactly as before (leave,
         // then the sink, lfoLeaveSink, takes 0). Five UGens for the fade
         // (#1836's review: the line gated by entered in one max, no
-        // complement)
+        // complement). The node writes its output to its LFO's level
+        // channel (lfoLevels, one per LFO) as well; a node that replaces
+        // another (a shape change, #2052) is made with carry 1: its ASR
+        // starts at 1, not 0, and its output glides in a line over
+        // fastLfoFadeSeconds from the level carryIn held at its first
+        // block (the node it replaces wrote it in the block before; the
+        // silent bus, 0, when the new node writes another channel) to its
+        // own, so the channel never steps. At carry 0 (a start, a restart)
+        // the line is 0 throughout and the output is exactly as before
         this.fastLfoShapeNames.do({ arg name, shape;
             SynthDef(this.fastLfoDefName(shape), { arg out, rate = 0.25, depth = 0, offset = 0, t_sync = 0, syncPhase = 0, gate = 1,
                 t_fade = 0, entered = 0;
+                var carry = \carry.ir(0), held = Latch.kr(In.kr(\carryIn.ir(silent)), Impulse.kr(0));
                 var phase = Phasor.kr(t_sync, rate * ControlDur.ir, 0, 1, syncPhase);
                 var u = this.fastLfoShape(shape, phase);
-                var env = EnvGen.kr(Env.asr(fade, 1, fade), this.openedGate(gate), doneAction: 2);
-                var sig = ((((2 * u) - 1) * depth.lag(fade)) + offset) * env;
-                var leaving = sig * (entered - Sweep.kr(t_fade, fade.reciprocal)).max(0);
+                var env = EnvGen.kr(Env([carry, 1, 0], [fade, fade], -4, 1), this.openedGate(gate), doneAction: 2);
+                var sig = ((((2 * u) - 1) * depth.lag(fade)) + offset) * env, leaving;
+                sig = sig + ((held - sig) * Line.kr(carry, 0, fade));
+                leaving = sig * (entered - Sweep.kr(t_fade, fade.reciprocal)).max(0);
                 Out.kr(out, sig - leaving);
                 Out.kr(\leave.kr(sink), leaving);
+                ReplaceOut.kr(\level.ir(sink), sig);
             }).add;
         });
         // Scatter: slow smooth noise on every channel, each at rate x its own
@@ -334,17 +346,30 @@
     }
 
     // A new node's leave: this engine's sink, never the def's default (a
-    // second engine on the server rebuilds the def with its own sink)
-    fastLfoLeavePairs { ^[\leave, areaState[\modulation][\lfoLeaveSink].index] }
+    // second engine on the server rebuilds the def with its own sink); its
+    // level: its LFO's channel of lfoLevels (#2052)
+    fastLfoNodePairs { arg lfo;
+        var state = areaState[\modulation];
+        ^[\leave, state[\lfoLeaveSink].index, \level, state[\lfoLevels].index + lfo]
+    }
+
+    // A replacing node's carry (#2052): from its LFO's level when it writes
+    // the channel the node it replaces wrote, else from 0 (the silent bus)
+    fastLfoCarryPairs { arg lfo, same;
+        var state = areaState[\modulation];
+        ^[\carry, 1, \carryIn, if (same) { state[\lfoLevels].index + lfo } { state[\silentFastModBus].index }]
+    }
 
     // An engine LFO's node from its place (shape, channel, controls), at the
     // tail of fastModGroup, watched until it ends. A fresh node: not released.
     // It starts at phase 0, or at phase when one is given (a restart,
     // fastLfoEnded: synced in the bundle that makes it, so its first block
-    // reads that phase); either way the place's anchor is that phase, now
-    startFastLfo { arg lfo, place, phase;
+    // reads that phase); either way the place's anchor is that phase, now.
+    // carry: the pairs of a node that takes over from one freed in the same
+    // bundle (a released node's shape change, #2052), else none
+    startFastLfo { arg lfo, place, phase, carry;
         var defName = this.fastLfoDefName(place[\shape]), group = areaState[\modulation][\fastModGroup], synth;
-        var args = place[\controls] ++ this.fastLfoLeavePairs;
+        var args = place[\controls] ++ this.fastLfoNodePairs(lfo) ++ (carry ? []);
         if (phase.isNil) {
             synth = Synth(defName, args, group, \addToTail);
         } {
@@ -413,6 +438,9 @@
     // starts at phase 0 (Lua syncs it), a shape change's node at the LFO's
     // phase now (the anchor: a sync that came while the change was held
     // holds, #2026); a set keeps the phase, re-anchored at the new rate.
+    // A shape change never steps the channel (#2052): the new node carries
+    // the LFO's level and glides from it to the new shape over 20 ms (from
+    // 0 when it writes another channel: fastLfoCarryPairs).
     // A move never steps a channel (#1836, as an envelope route's move,
     // #1315, #1316): the node itself crossfades the channel it leaves to 0
     // and the channel it enters up over 20 ms (t_fade, leave, entered;
@@ -420,7 +448,7 @@
     // out on the old shape with the node's out on this engine's sink (the
     // place's channel then, so nothing live is written), and holds the
     // shape change until the fade ends: its Synth.replace then starts the
-    // new shape's node on the channel entered, from 0 over its attack, so
+    // new shape's node on the channel entered, from 0 in a 20 ms line, so
     // neither channel steps (a released node's, which may have ended, is
     // freed and started anew on the new channel and shape at once, as
     // before, never re-gated). A move or a
@@ -497,7 +525,7 @@
         // function's frame, freed as it returns, #211)
         place[\synth] = if (place[\released].not) {
             context.server.makeBundle(nil, {
-                fresh = Synth.replace(old, this.fastLfoDefName(shape), controls ++ this.fastLfoLeavePairs);
+                fresh = Synth.replace(old, this.fastLfoDefName(shape), controls ++ this.fastLfoNodePairs(lfo) ++ this.fastLfoCarryPairs(lfo, oldChannel == channel));
                 this.sendToSynth(fresh.setMsg(\syncPhase, phase, \t_sync, 1));
             });
             place[\syncHeld] = false;
@@ -505,7 +533,7 @@
         } {
             context.server.makeBundle(nil, {
                 this.sendToSynth(old.freeMsg);
-                fresh = this.areaCall(\startFastLfo, lfo, place, phase);
+                fresh = this.areaCall(\startFastLfo, lfo, place, phase, this.fastLfoCarryPairs(lfo, oldChannel == channel));
             });
             fresh
         };
