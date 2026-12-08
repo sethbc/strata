@@ -1245,20 +1245,26 @@ checkHeldSync = {
 
 // A held change with a new rate, synced at once as Lua syncs a shape
 // change (#2118, #2027's anchor on the held path): LFO 0 (depth 0.4, at
-// 0.5 Hz) on voice 2's amp is moved to voice 3's on its own shape, and in
-// the same turn given a change held by the move's fade at 20 Hz, then
-// synced to 0.6, beside a reference LFO (down, 20 Hz, never moved, on voice
-// 5's amp) synced to 0.6 in the same bundle. The held change: a new shape
-// (down: its held replace starts at the anchor), a move on the node's own
-// shape (down throughout: \syncHeld syncs it at the release), and a shape
-// change at 5 Hz replaced after the sync by the same at 20 Hz (the latest
-// wins: Lua's model from the sync on is the last rate). The node must play
-// the synced phase advanced at the new rate (the reference's within 0.02 of
-// a cycle, less the send's lead), and the place's anchor agree with Lua's
-// model; at the old rate's anchor the node was (20 - 0.5) x 21 ms, 0.41 of a
-// cycle, behind
+// 20 Hz) on voice 2's amp is moved to voice 3's on its own shape, and in
+// the same turn given a change held by the move's fade at 0.25 Hz, then
+// synced to 0.6, beside a reference LFO (down, 0.25 Hz, never moved, on
+// voice 5's amp) synced to 0.6 in the same bundle. The held change: a new
+// shape (down: its held replace starts at the anchor), a move on the node's
+// own shape (down throughout: \syncHeld syncs it at the release), and a
+// shape change at 10 Hz replaced after the sync by the same at 0.25 Hz (the
+// latest wins: Lua's model from the sync on is the last rate). The node
+// must play the synced phase advanced at the new rate (the reference's
+// within 0.02 of a cycle, less the send's lead), and the place's anchor
+// agree with Lua's model; at the old rate's anchor the node was (20 - 0.25)
+// x 21 ms, 0.42 of a cycle, ahead (the replaced case's at 10 Hz, 0.21).
+// From fast to slow, not slow to fast: the fade (envChangeSeconds) is 1024
+// samples, one hardware buffer of the check's scsynth, which applies an
+// untimestamped message at a buffer's start, so the held release lands one
+// buffer before or after the sync's now and then; at a new rate of 20 Hz
+// that buffer was 0.43 of a cycle (a failure about one case in twelve), at
+// 0.25 Hz it is 0.005
 checkHeldRate = {
-    var depth = 0.4, before = 0.5, after = 20.0, results = List.new;
+    var depth = 0.4, before = 20.0, after = 0.25, results = List.new;
     [[\shape, 3], [\own, 4], [\replaced, 3]].do({ arg pair;
         var kind = pair[0], shape = pair[1], target = if (kind == \own) { 4 } { 3 };
         var first = engine.fastModChannel(target, 0, 4), syncAnchor, sent, values, entered, reference, apart, anchor, model, gap;
@@ -1267,7 +1273,7 @@ checkHeldRate = {
         h.awaitSync; 0.1.wait;
         server.makeBundle(nil, {
             command.(\setFastLfo, 0, 3, 4, shape, before, depth, 0.0);
-            command.(\setFastLfo, 0, target, 4, 4, if (kind == \replaced) { 5.0 } { after }, depth, 0.0);
+            command.(\setFastLfo, 0, target, 4, 4, if (kind == \replaced) { 10.0 } { after }, depth, 0.0);
             command.(\syncFastLfo, 0, 0.6);
             if (kind == \replaced) { command.(\setFastLfo, 0, target, 4, 4, after, depth, 0.0) };
             command.(\syncFastLfo, 1, 0.6);
@@ -1289,7 +1295,7 @@ checkHeldRate = {
     });
     // each [kind, cycles apart, the anchor's phase less Lua's model, the anchor's rate, the held change made]
     check.(results.every({ arg each; (each[1].abs < 0.02) and: { each[2].notNil and: { each[2].abs < 1e-3 } } and: { each[3] == after } and: { each[4] } }),
-        "modulation: a change held behind a move's fade with a new rate (0.5 to 20 Hz) and synced at once plays the synced phase advanced at the new rate, its anchor at Lua's model (#2118; got %)".format(results));
+        "modulation: a change held behind a move's fade with a new rate (20 to 0.25 Hz) and synced at once plays the synced phase advanced at the new rate, its anchor at Lua's model (#2118; got %)".format(results));
 };
 
 // A stop and a start inside a move's fade (#2087: edits a backed-up gate
