@@ -407,11 +407,13 @@ class SetAsideWindow(unittest.TestCase):
                 self.assertEqual(state["folders"]["player"], player)
 
     def test_a_legacy_tier_file_s_line_says_where_it_was_kept_only_on_conclusive_evidence(self):
-        # #2049, rounds 2 and 3: a tier-original.json a rig before #2049 kept records no window. "Set SETUP back"
-        # writes the file over the player's tier and "remove it" loses the player's only record of it, so each is
-        # given only when the file's time and rig.log settle where it was kept; anything else cannot tell. The old
-        # force_tier kept the file, then set, loaded and only then logged `tier forced`, so a refusal or a kill
-        # between leaves no line: each row of the report's table is a case here, in the old code's order
+        # #2049, rounds 2 to 4: a tier-original.json a rig before #2049 kept records no window. "Set SETUP back"
+        # writes the file over the player's tier and "remove it" lost the player's only record of it (the line now
+        # says to move it aside, never to delete it), so each is given only when the file's time is corroborated:
+        # dated within LEGACY_KEPT_WITHIN_S of the start-up checks logged last before it, and before its run's own
+        # `tier forced` line. The old force_tier kept the file, then set, loaded and only then logged `tier forced`,
+        # so a refusal or a kill leaves no line: each row of the report's table is a case here, in the old code's
+        # order, with the file's time moved later (touch, an editor, a copy) and earlier
         import section7
         import startup
         other = "strata-kept-2026-11-30"
@@ -423,43 +425,77 @@ class SetAsideWindow(unittest.TestCase):
         F = ("forced",)  # `tier forced`, logged only after set_setting, load_script and status
         R = ("refused",)  # set_setting refused: the run's error, no `tier forced`
         K = ("keep",)  # tier-original.json written (force_tier with no file yet)
+
+        def T(at=None):  # the file's time moved (touch, an editor, a copy): to this event's time, or to `at`
+            return ("touch", at)
+
+        def W(seconds):  # the next event comes this many seconds after the last (60 by default)
+            return ("wait", seconds)
+
+        def P(setting):  # proof6's `technique 6 proof` line, logged after its `tier forced`, with the setting found
+            return ("proof", setting)
         cases = {
-            "the reviewer's: forced and put back with no window, then kept in a window and refused":
-                ([C(None), F, C(None), F, C(WINDOW), K, R, C(WINDOW)], "inside"),
-            "kept with no window and refused": ([C(None), K, R], "outside"),
-            "kept with no window, killed after the set or the load": ([C(None), K], "outside"),
+            "the reviewer's (round 3): forced and put back with no window, then kept in a window and refused":
+                ([C(None), F, C(None), F, C(WINDOW), K, R, C(WINDOW)], "unknown"),
+            "kept with no window and refused": ([C(None), K, R], "unknown"),
+            "kept with no window, killed after the set or the load": ([C(None), K], "unknown"),
             "kept and forced with no window": ([C(None), K, F], "outside"),
             "kept and forced in a window": ([C(WINDOW), K, F], "inside"),
-            "kept in a window, killed, the log ending before the file": ([C(None), F, C(WINDOW), K], "inside"),
-            "kept with no window, then forced in a window over it": ([C(None), K, F, C(WINDOW), F], "outside"),
+            "kept in a window, killed, the log ending before the file": ([C(None), F, C(WINDOW), K], "unknown"),
+            "kept with no window, then forced in a window over it": ([C(None), K, F, C(WINDOW), F], "unknown"),
             "kept with no window, then a window run with no force": ([C(None), K, F, C(WINDOW)], "unknown"),
             "kept with no window, then a failed check after the last line": ([C(None), K, F, C(None, failed=True)],
                                                                               "unknown"),
-            "kept in a window and refused, then forced with no window": ([C(WINDOW), K, R, C(None), F], "warned"),
-            "the put-back killed before its remove": ([C(None), K, F, C(None), F], "outside"),
-            "a put-back that removed it, then a keep in a window": ([C(None), F, C(None), F, C(other), K], "inside"),
+            "kept in a window and refused, then forced with no window": ([C(WINDOW), K, R, C(None), F], "unknown"),
+            "kept and forced in a window, then forced with no window": ([C(WINDOW), K, F, C(None), F], "warned"),
+            "the put-back killed before its remove": ([C(None), K, F, C(None), F], "unknown"),
+            "a put-back that removed it, then a keep in a window": ([C(None), F, C(None), F, C(other), K, F],
+                                                                    "inside"),
             "the file older than every check": ([K, C(None), F], "unknown"),
-            "its own checks' evidence gone": ([C(None), C(WINDOW, dated=False), K], "unknown"),
+            "its own checks' evidence gone": ([C(None), C(WINDOW, dated=False), K, F], "unknown"),
             "the next checks' evidence gone": ([C(None), K, C(WINDOW, dated=False)], "unknown"),
-            # only the guard on the next checks' date stands between these and a wrong answer
             "a window run's evidence gone, kept and forced in it": ([C(None), C(WINDOW, dated=False), K, F], "unknown"),
-            "a run with no window, its evidence gone, kept in it": ([C(WINDOW), C(None, dated=False), K], "unknown"),
-            "a failed check before it": ([C(WINDOW, failed=True), K], "unknown"),
-            "one evidence file named by two entries": ([C(None, name="startup-1.txt"), K,
+            "a run with no window, its evidence gone, kept and forced in it": ([C(WINDOW), C(None, dated=False), K, F],
+                                                                               "unknown"),
+            "a failed check before it": ([C(WINDOW, failed=True), K, F], "unknown"),
+            "one evidence file named by two entries": ([C(None, name="startup-1.txt"), K, F,
                                                         C(WINDOW, name="startup-1.txt")], "unknown"),
-            "the checks' times out of order": ([C(None, at=900), C(WINDOW), K], "unknown"),
+            "the checks' times out of order": ([C(None, at=900), C(WINDOW), K, F], "unknown"),
             "no rig.log": ([K], "unknown"),
             # copied without its times (cp -r): every file's time is the copy's, in copy order; the truth here is
-            # "inside", and dated by the copy the checks with no window would come last before the file
-            "the folder copied without its times": ([C(WINDOW), K, F, C(None)], "unknown"),
-            "its time unread": ([C(None), K], "unread"),
+            # "inside" (warned), and dated by the copy the checks with no window, whose run forced, would come last
+            # before the file
+            "the folder copied without its times": ([C(WINDOW), K, F, C(None), F], "unknown"),
+            "its time unread": ([C(None), K, F], "unread"),
+            # round 4: the file's time is corroborated, not trusted alone
+            "the reviewer's (round 4): kept and forced in a window, closed by device.sh restore, a run with no "
+            "window, then the file touched": ([C(WINDOW), K, F, C(None), T()], "unknown"),
+            "the same, the window closed by step restore": ([C(WINDOW), K, F, C(WINDOW), C(None), T()], "unknown"),
+            "the same, the window never closed": ([C(WINDOW), K, F, C(WINDOW), T()], "unknown"),
+            "touched 30 s into a run with no window and no force": ([C(WINDOW), K, F, C(None), W(30), T()],
+                                                                    "unknown"),
+            "touched just after a run with no window forced over it": ([C(WINDOW), K, F, C(None), F, W(10), T()],
+                                                                       "unknown"),
+            "kept at the bound after its checks": ([C(None), W(section7.LEGACY_KEPT_WITHIN_S), K, F], "outside"),
+            "kept later than the bound after its checks": ([C(None), W(section7.LEGACY_KEPT_WITHIN_S + 1), K, F],
+                                                           "unknown"),
+            "moved earlier than every check (touch -d, a backup's time)": ([C(None), K, F, T(at=50)], "unknown"),
+            "moved earlier into another run, its checks the old file's": ([C(None), F, C(None), F, C(WINDOW), K, F,
+                                                                         T(at=70)], "unknown"),
+            "proof6's setting found as kept": ([C(None), K, F, P(legacy)], "outside"),
+            "proof6's setting found other than the file": ([C(None), K, F,
+                                                            P({"performance": "high", "buffer_seconds": 120})],
+                                                           "unknown"),
+            "the checks before midnight, the file and its line after": ([W(15 * 3600 - 60), C(None), W(90), K, F],
+                                                                       "outside"),
         }
         for case, (events, expected) in cases.items():
             with self.subTest(case=case), tempfile.TemporaryDirectory() as out:
                 rig = rig_module.Rig("offline", out)
                 rig.write_json_atomic("expected.json", {"commit": "0d3804bc", "set_aside": WINDOW})
-                clock = 0
+                clock, step = 0, 60
                 real_strftime = time.strftime
+                original = os.path.join(out, "tier-original.json")
 
                 def log_at(text, at):  # rig.log's time of day, as the run would have written it
                     with patch.object(rig_module.time, "strftime",
@@ -467,29 +503,39 @@ class SetAsideWindow(unittest.TestCase):
                         rig.log(text)
                 with contextlib.redirect_stdout(io.StringIO()):
                     for event in events:
-                        clock += 60
+                        if event[0] == "wait":
+                            step = event[1]
+                            continue
+                        clock, step = clock + step, 60
                         if event[0] == "checks":
                             _, window, failed, dated, name, at = event
+                            at = clock if at is None else at  # its own time; the next events go on from the clock
                             lines = ["dust/data/" + window] if window else ["dust/data/strata"]
                             ok, detail, advice = startup.kept_check(lines, window)
                             name = name or "startup-%06d.txt" % clock
                             path = os.path.join(out, "startup", name)
                             if dated and not os.path.exists(path):
                                 path = rig.write_evidence("startup", name, "checks\n")
-                                stamp = base + (at if at is not None else clock)
-                                os.utime(path, (stamp, stamp))
+                                os.utime(path, (base + at, base + at))
                             log_at("start-up checks (%s):\n%s" % (path, startup.format_checks([{
                                 "ok": ok and not failed, "detail": detail, "advice": advice,
                                 "name": "no kept data folder but the rig's own open window (the data is not left "
-                                        "set aside)"}])), base + (at if at is not None else clock))  # as Rig.check
+                                        "set aside)"}])), base + at)  # as Rig.check
                         elif event[0] == "forced":
                             log_at("tier forced: setting standard 16 s, running standard with 16 s slots",
                                    base + clock)
                         elif event[0] == "refused":
                             log_at("the setting standard 16 was refused: 'rig-set false'", base + clock)
-                        else:
+                        elif event[0] == "proof":
+                            log_at("technique 6 proof: %s" % json.dumps({"as_found": {
+                                "setting": event[1], "tier": "high", "slot_seconds": 60}, "proved": True}),
+                                base + clock)
+                        elif event[0] == "touch":
+                            moved = base + (event[1] if event[1] is not None else clock)
+                            os.utime(original, (moved, moved))
+                        elif not os.path.exists(original):  # once: the old force_tier never rewrote it
                             rig.write_json_atomic("tier-original.json", legacy)
-                            os.utime(os.path.join(out, "tier-original.json"), (base + clock, base + clock))
+                            os.utime(original, (base + clock, base + clock))
                 if case == "the folder copied without its times":
                     copied = base + 86400 * 3
                     for offset, name in ((1, "startup/startup-000060.txt"), (3, "tier-original.json"),
@@ -516,26 +562,33 @@ class SetAsideWindow(unittest.TestCase):
                         text = str(caught.exception)
                         self.assertIn("records no window", text)
                         self.assertIn("rig.log lines read:", text)
+                        self.assertNotIn("remove the file", text)  # never deleted: the record is kept aside
+                        if expected in ("inside", "warned", "outside"):
+                            # it quotes the checks it read (their time, text, date and kept-folder line), the gap
+                            # it measured and its run's `tier forced` line
+                            self.assertRegex(text, r"\d\d:\d\d:\d\d start-up checks \(.*\): \[dated 2026-12-0[12]")
+                            self.assertRegex(text, r"kept \d+ s after those checks \(at most %d s\)"
+                                             % section7.LEGACY_KEPT_WITHIN_S)
+                            self.assertRegex(text, r"its run's `tier forced` line logged \d+ s after it")
+                            self.assertRegex(text, r"\d\d:\d\d:\d\d tier forced: setting standard 16 s")
                         if expected in ("inside", "warned"):
                             self.assertIn("set nothing in SETUP", text)
+                            self.assertIn("move the file aside", text)
                             self.assertNotIn("set them back", text)
                             self.assertIn(other if "put-back" in case else WINDOW, text)
-                            # it quotes the checks it read: their time, text, date and kept-folder line
-                            self.assertRegex(text, r"\d\d:\d\d:\d\d start-up checks \(.*\): \[dated 2026-12-01")
                             self.assertIn("set aside by the rig's first run", text)
                             self.assertEqual("forced with no window open after it was kept" in text,
                                              expected == "warned", text)
                         elif expected == "outside":
                             self.assertIn("set them back", text)
                             self.assertNotIn("set nothing in SETUP", text)
-                            self.assertRegex(text, r"\d\d:\d\d:\d\d start-up checks \(.*\): \[dated 2026-12-01")
                         else:
                             # the rig cannot tell: both cases, how to tell them apart, nothing written unless shown
                             self.assertIn("cannot tell", text)
                             self.assertIn("set aside by the rig's first run", text)
                             self.assertIn("write nothing over it", text)
                             self.assertIn("keep the file", text)
-                            self.assertIn("just remove", text)
+                            self.assertIn("move the file aside", text)
                             self.assertIn("set them back", text)
                 self.assertEqual(rig.read_json("tier-original.json", None), legacy)
                 self.assertFalse(any("set_setting" in c for c in sent), sent)
