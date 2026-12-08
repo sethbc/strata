@@ -127,43 +127,63 @@ end)
 
 -- #1550, #1851: the engine negates its commandCheck answer while a voice
 -- Lua runs has a start not yet judged (StrataCommands.sc,
--- voiceStartPending); the stub does too, and its answer's magnitude stays
--- the shared vectors'. A start held unjudged on a voice the stub has
--- stopped keeps the vectors' running bits meaning what they say: only the
--- sign may change, and only at a step whose mask runs voice 1
+-- voiceStartPending), and the stub does too. Only states the engine can be
+-- in are replayed (#2063): no voice started, where the answers are the
+-- shared vectors'; and voice 1 started by a voiceOn, so running, its start
+-- held unjudged or judged at once. A start pending judgment is a live
+-- synth, so it runs as a judged one does (voiceRunDiffers): the unjudged
+-- start changes only the sign, negative exactly at a step whose mask runs
+-- voice 1, and every magnitude is the judged replay's
 test("the engine stub negates a check's answer while a voice Lua runs has an unjudged start (#1550, #1851)", function()
   local buckets, slots = engine_spec.num_voices + 2, engine_spec.num_buffers
-  local function replay(hold_voice_one)
+  -- start: nil (no voice started), "unjudged" or "judged" (voice 1 started)
+  local function replay(start)
     local context = stubs.install { signatures = signatures, engine_polls = engine_polls, engine_spec = engine_spec,
       data_dir = data_root .. "pending_start/", quiet = true }
     local area, fired = context.engine_commands_area, {}
     poll.set("commandCheck", function(value) fired[#fired + 1] = value end):start()
-    if hold_voice_one then
+    if start then
       context.engine_judges_starts = false
-      area.unjudged[0] = true
+      engine.voiceOn(0, 220, 0.5, 0, 0.1, 10, 1)
+      assert_true(area.running[0] and area.unjudged[0], "the voiceOn starts voice 1, its start unjudged")
+      if start == "judged" then context.judge_engine_start(0) end
     end
     local modulus = engine_spec.command_count_modulus
     local taken, loads = {}, {}
     for bucket = 0, buckets - 1 do taken[bucket] = area.taken[bucket] end
     for slot = 0, slots - 1 do loads[slot] = area.loads[slot] end
-    local negatives = 0
+    local magnitudes, signs = {}, {}
     for index, step in ipairs(h.command_check_vectors()) do
       local args = {step.number, step.ack, step.mask}
       for bucket = 0, buckets - 1 do args[#args + 1] = (taken[bucket] + step.counts[bucket + 1]) % modulus end
       for slot = 0, slots - 1 do args[#args + 1] = (loads[slot] + step.loads[slot + 1]) % modulus end
       engine.checkCommands((table.unpack or unpack)(args))
-      local wanted = step.number % (engine_spec.command_check_numbers + 1) * 2 ^ (buckets + slots)
-        + step.slots * 2 ^ buckets + step.buckets
-      local runs_one = math.floor(step.mask / 2 ^ buckets) % 2 == 1
-      local sign = (hold_voice_one and runs_one) and -1 or 1
-      if sign < 0 then negatives = negatives + 1 end
-      assert_equal(area.answer, wanted, "step " .. index .. "'s magnitude (" .. step.text .. ")")
-      assert_equal(fired[index], sign * wanted, "step " .. index .. "'s answer, signed (" .. step.text .. ")")
+      assert_equal(math.abs(fired[index]), area.answer, "step " .. index .. ": the poll carries the answer, signed")
+      magnitudes[index], signs[index] = area.answer, fired[index] < 0 and -1 or 1
+      if not start then
+        local wanted = step.number % (engine_spec.command_check_numbers + 1) * 2 ^ (buckets + slots)
+          + step.slots * 2 ^ buckets + step.buckets
+        assert_equal(area.answer, wanted, "no voice started: step " .. index .. "'s answer (" .. step.text .. ")")
+      end
     end
-    return negatives
+    return magnitudes, signs
   end
-  assert_equal(replay(false), 0, "no unjudged start: every answer is positive")
-  assert_true(replay(true) >= 2, "the steps that run voice 1 are answered negatively")
+  local vectors = h.command_check_vectors()
+  local _, signs = replay(nil)
+  for index = 1, #vectors do assert_equal(signs[index], 1, "no voice started: step " .. index .. " is positive") end
+  local judged, judged_signs = replay("judged")
+  local held, held_signs = replay("unjudged")
+  local negatives, positives = 0, 0
+  for index, step in ipairs(vectors) do
+    local runs_one = math.floor(step.mask / 2 ^ buckets) % 2 == 1
+    assert_equal(judged_signs[index], 1, "voice 1's start judged: step " .. index .. " is positive")
+    assert_equal(held[index], judged[index], "step " .. index .. "'s magnitude is the judged start's (" .. step.text .. ")")
+    assert_equal(held_signs[index], runs_one and -1 or 1,
+      "step " .. index .. " is negative exactly when its mask runs voice 1 (" .. step.text .. ")")
+    if runs_one then negatives = negatives + 1 else positives = positives + 1 end
+  end
+  assert_true(negatives >= 2 and positives >= 2, "the vectors run voice 1 at some steps and not at others: "
+    .. negatives .. " and " .. positives)
 end)
 
 -- #1851: a voiceOn that starts a stopped voice leaves its start unjudged;
