@@ -85,7 +85,7 @@ A block is a top-level part of a scene that a module owns (3.4: macro targets, s
 - After every param is set and the flag is cleared, each voice that is running and whose source or type changed gets one `sync_voice_values_to_engine`, then, when its source changed, `S.lib.notes.recall_switched(voice)`: its held extra notes are cut when the voice now is a frozen synth voice (rulings 58 and 59, `docs/notes/lua/notes.md`). A voice the recall starts is synced by `toggle_voice` instead.
 
 Order of voice changes (#46):
-- A voice the recall stops is stopped (`toggle_voice`) before its source and params are set, so its release tail keeps the outgoing scene's values (param actions reach the engine only while a voice is active).
+- A voice the recall stops is stopped (`toggle_voice`) before its source and params are set, so its release tail keeps the outgoing scene's values (param actions reach only active voices but for AGENTS.md's exceptions: the engine only records a stopped voice's source and type for its next start, and the slices' `prepareStretch` hint prepares that start), but for the mute: the new scene's mute reaches the stopped voice's stage and silences the tail when it mutes (`lib/voice_mix.lua`'s `changed_mutes`, running or not, #640).
 - A voice the recall starts is started after its params.
 - The engine only records a stopped voice's source, so a recall never builds a grain synth for the new source only to release it at once. Scenes on/synth, off/input, on/buffer recalled in quick succession used to leave the engine more synths than its real-time memory bound (see Real-time memory in `docs/notes/engine/memory.md`).
 
