@@ -8,3 +8,4 @@
 - The files notes' sweep rule names the onset pass's temporary float files beside a save's among what the stale sweep deletes (#2024).
 - The lifecycle notes say how a ring grain synth leaves `ringReaders`: `forgetGrainReader`, called by both of its watchers when it frees, `voiceSynthFreed` for a voice's own grain synth and `watchNoteSynth` for an extra note's (#2074).
 - The engine check's notes area asserts that the two never-started cutting synths the pool's cap leaves are forgotten at their judgment, where it waited and sent noteOffs that checked nothing (#2054).
+- The engine check's limit on the replies an engine's free sends sclang in one stretch is 130, down from 150, so the most an engine can hold at a free stays 23 replies under the lower estimate of the Pi 4's socket, more than the two estimates differ; the check and the lifecycle notes state the margin and its basis (#2056).
