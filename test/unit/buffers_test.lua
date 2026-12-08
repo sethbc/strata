@@ -1625,7 +1625,17 @@ test("a lost load and its lost take, the gate's checks given up, nothing sent af
   context.lose_engine_call("recordBufferAfterLoad"); record_buffer(2); context.clock.run_for(0.2)
   record_buffer(2)   -- K3
   context.clock.run_for(GATE.check_seconds + (GATE.check_retries + 1) * GATE.reply_seconds + 0.5)
-  assert_true(table.concat(context.printed, "\n"):find("checks wait for the next command", 1, true) ~= nil, "the gate gave up")
+  -- the gate gives up, saying what happens next, and asks again each cycle
+  -- while the take waits; the line comes once a wait, not once a cycle
+  context.clock.run_for(4 * (GATE.check_seconds + (GATE.check_retries + 1) * GATE.reply_seconds))
+  local lines = 0
+  for _, line in ipairs(context.printed) do
+    if line:find("engine check: no answer", 1, true) then
+      lines = lines + 1
+      assert_true(line:find("asked again while a take waits for its verdict", 1, true) ~= nil, "the line says what happens: " .. line)
+    end
+  end
+  assert_equal(lines, 1, "the gate gave up, once a wait")
   assert_equal(S.lib.buffers.status(2), "finishing")
   local given_up = #context.calls_named("checkCommands")
   context.engine_answers_checks = true   -- the engine answers from now on; nothing else is sent
@@ -2100,16 +2110,6 @@ test("seven lost loads over a file loaded over another, the take lost, K3: buffe
   never_wrong("at the end")
 end)
 
--- #2104: with nothing lost, fewer than BUFFER_STATE_LOADS loads since the
--- last answered check settle at their report as before; that many wait
--- for the check's answer, then settle at the next report
--- (unpaced, no check can answer: seven settle at once, as before)
-for _, case in ipairs({{6, true}, {7, true}, {7, false}}) do
-  local count, paced = case[1], case[2]
-  local waits = count >= 7 and paced
-  test(count .. " quick loads of one slot, nothing lost" .. (paced and "" or ", unpaced") .. ": "
-      .. (waits and "settled once the check answers" or "settled at once") .. " (#2104)", function()
-    local context = load_strata({ data_subdir = "quick-" .. count .. "-" .. math.random(1, 1e9), paced_engine = paced }); finish_startup(context)
 -- #2145, round 1 of #2112: mid.wav loaded over good.wav and settled, five
 -- loads (c1 to c5), the oldest of them pushed out of pending_loads, c2 to c5
 -- refused. Whether c1 took effect is the engine's: its own reports (0 s,
@@ -2183,6 +2183,16 @@ for _, count in ipairs({7, 8}) do
   end)
 end
 
+-- #2104: with nothing lost, fewer than BUFFER_STATE_LOADS loads since the
+-- last answered check settle at their report as before; that many wait
+-- for the check's answer, then settle at the next report
+-- (unpaced, no check can answer: seven settle at once, as before)
+for _, case in ipairs({{6, true}, {7, true}, {7, false}}) do
+  local count, paced = case[1], case[2]
+  local waits = count >= 7 and paced
+  test(count .. " quick loads of one slot, nothing lost" .. (paced and "" or ", unpaced") .. ": "
+      .. (waits and "settled once the check answers" or "settled at once") .. " (#2104)", function()
+    local context = load_strata({ data_subdir = "quick-" .. count .. "-" .. math.random(1, 1e9), paced_engine = paced }); finish_startup(context)
     context.clock.run_for(1)
     local S = local_value("S")
     local buffer = S.buffers[2]

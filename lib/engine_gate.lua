@@ -595,7 +595,19 @@ return function(S)
         elseif outstanding then
           if outstanding.retries >= GATE.check_retries then
             check.outstanding = nil
-            print("strata: engine check: no answer to " .. (outstanding.retries + 1) .. " checks; checks wait for the next command")
+            -- (#2133) while a take waits for its verdict its fallback asks
+            -- again each cycle: the line says so, once until an answer
+            local take_waits = false
+            for slot = 1, NUM_BUFFERS do
+              if S.lib.record.unshown_take(slot) then take_waits = true end
+            end
+            local count = "strata: engine check: no answer to " .. (outstanding.retries + 1) .. " checks; "
+            if not take_waits then
+              print(count .. "checks wait for the next command")
+            elseif not check.take_line then
+              check.take_line = true
+              print(count .. "asked again while a take waits for its verdict")
+            end
           else
             send_check()
           end
@@ -687,7 +699,7 @@ return function(S)
     local number, slots, differ = decode(math.abs(value))
     local outstanding = check.outstanding
     if not outstanding or number ~= outstanding.number then return end
-    check.outstanding = nil
+    check.outstanding, check.take_line = nil, nil
     -- A matching ack retires every slot bit. Wait for an answer covering
     -- the newer start before consuming any part of this older receipt.
     for slot = 1, NUM_BUFFERS do
