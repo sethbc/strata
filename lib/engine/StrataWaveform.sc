@@ -167,6 +167,13 @@
     peaksAckPath { arg partPath; ^partPath.drop(-5) ++ ".ack.part" }
     moverFailPath { arg partPath; ^partPath.drop(-5) ++ ".fail.part" }
 
+    // Whether a part's markers have names the file system takes: the
+    // failure file's, 5 bytes longer than the part's, is the longest. One
+    // that has none could never be read (File.type throws on it, so the
+    // poll would wait forever) and the mover, unable to make its
+    // acknowledgment, would exit (#2115)
+    moverNamesFit { arg partPath; ^this.moverFailPath(partPath).basename.size <= this.fileNameLimit }
+
     // The mover's process has ended (its exit action, or no /proc entry
     // for its pid where there is a /proc); a stopped or slow one has not
     peaksMoverGone { arg mover;
@@ -261,9 +268,10 @@
 
     // Rename partPath to path, then finish.(written), once: through the
     // mover when it is alive, holds fewer than peaksMoverBacklog renames
-    // and no path holds a newline (the lines would split), else by a
-    // subprocess. Through the mover, written is true once its
-    // acknowledgment is there, false once its failure file is. A write the
+    // and no path holds a newline (the lines would split) and its markers
+    // have names (moverNamesFit), else by a subprocess. Through the mover,
+    // written is true once its acknowledgment is there, false once its
+    // failure file is. A write the
     // mover has not done within peaksMoverTimeout renames by subprocess
     // instead (finish runs then, never again); the rename stays counted
     // until the mover acknowledges it (its late mv finds no .part and says
@@ -283,6 +291,7 @@
             mover.notNil and: { mover[\alive] } and: { mover[\pending] < this.peaksMoverBacklog }
                 and: { wav.not or: { wavMoverPending < this.wavWorkLimit } }
                 and: { [partPath, path, ackPath].every({ arg each; each.includes($\n).not }) }
+                and: { this.moverNamesFit(partPath) }
         } { nil };
         var bySubprocess = {
             if (finished.not) {

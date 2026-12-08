@@ -877,6 +877,57 @@ var checkSndfilePathLimit = {
     }, "files: a save whose part path libsndfile would cut (over % bytes) is refused and reported failed, leaving no file; a shorter one saves (got %)".format(
         limit, results));
 };
+// A save's mover markers sit beside its part, named from it: the
+// acknowledgment 4 bytes longer, the failure file 5 (#2115). A part name of
+// 251 bytes made a failure file's name the file system refuses (NAME_MAX,
+// 255): its poll could never inspect it and the save was never reported;
+// from 252 the mover could not make its acknowledgment and exited. Such a
+// save is refused before the server writes, reported failed once, and the
+// mover lives with nothing pending; a part name of 250 bytes saves. An
+// engine of its own, as the refusal's absence kills the mover.
+var checkMoverNameLimit = {
+    var dir = File.realpath(scratchRoot) +/+ "mover-name-limit", noBoard = scratchRoot +/+ "no-board-model", other, mover;
+    var limit = engine.tryPerform(\fileNameLimit) ? 255, results = List.new;
+    File.mkdir(dir);
+    other = h.startEngine((settingsDir: dir, modelPath: noBoard));
+    mover = other.areaState[\waveform][\mover];
+    h.commandTo(other, \loadBuffer, 0, stereoPath, 0); h.awaitLoad(0, other);
+    0.2.wait; h.awaitSync;
+    (250..255).do({ arg partName;
+        // the part's suffix as this save's token will give it
+        var suffix = ("." ++ other.wavPartToken(other.instVarAt(\writeCount) + 1) ++ ".part").size;
+        var path = dir +/+ String.fill(partName - suffix, $n), count = saveResults.value.size, reports, left;
+        h.commandTo(other, \saveBuffer, 0, path, 0, 1);
+        waitFor.({ saveReportsAfter.(count).notEmpty }, 2);
+        0.2.wait;
+        reports = saveReportsAfter.(count);
+        left = (path ++ ".*").pathMatch;
+        results.add([partName, reports.collect(_.last), File.exists(path), mover[\alive] and: { mover[\exited].not }, mover[\pending], left.size]);
+        ([path] ++ left).do({ arg name; if (File.exists(name)) { File.delete(name) } });
+    });
+    // each [part name bytes, failed per report, file in place, mover alive, pending, files left beside it]
+    check.(results.every({ arg each; var fits = (each[0] + 5) <= limit;
+        (each[1] == [fits.not]) and: { each[2] == fits } and: { each[3] } and: { each[4] == 0 } and: { each[5] == 0 }
+    }), "files: a save whose part's failure-file name would pass % bytes is refused, reported failed once, the mover alive with nothing pending; a part name of 250 bytes saves (#2115; got %)".format(
+        limit, results));
+    // A rename handed a part of that length by another way (renameIntoPlace
+    // itself) never goes to the mover, whose markers it could not name: it
+    // renames by subprocess and reports once, and nothing waits on markers
+    {
+        var target = dir +/+ String.fill(251 - 9, $r), part = target ++ ".1-2.part", calls = List.new(2);
+        File.copy(h.monoPath, part);
+        other.renameIntoPlace(part, target, { arg written; calls.add(written) });
+        waitFor.({ calls.notEmpty }, 2);
+        0.2.wait;
+        check.((calls.asArray == [true]) and: { File.exists(target) } and: { File.exists(part).not } and: { mover[\pending] == 0 }
+            and: { mover[\alive] and: { mover[\exited].not } },
+            "files: a rename whose part name (% bytes) leaves its mover markers no legal name goes by subprocess and reports once (#2115; got %, pending %, alive %)".format(
+                part.basename.size, calls, mover[\pending], mover[\alive]));
+        ([target, part] ++ (target ++ ".*").pathMatch).do({ arg name; if (File.exists(name)) { File.delete(name) } });
+    }.value;
+    h.freeEngine(other);
+    File.delete(dir);
+};
 var tempFilesBefore = tempFloatFiles.value;
 
 // The fixture runs with the old writer's first server port taken as it is
@@ -1204,6 +1255,7 @@ checkWriteFault.(\open);
 checkSaveOntoFolder.value;
 checkLongSavePaths.value;
 checkSndfilePathLimit.value;
+checkMoverNameLimit.value;
 checkLongTempRemoval.value;
 checkLongSave.value;
 
