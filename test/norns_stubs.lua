@@ -265,7 +265,7 @@ end
 --                             prepareStretchRegions: size.clip(low,
 --                             this.grainMaxSeconds), density.clip(low, high)
 --                             (#2086)
---   input_source             inputSource { ^numBuffers + N }
+--   input_source              inputSource { ^numBuffers + N }
 --   voice_source_first        voiceSourceFirst { ^numBuffers + N }: 3.8's first
 --                             voice source (setGrainSource takes up to it +
 --                             num_voices - 1)
