@@ -137,10 +137,12 @@ var checkFirstDry = {
 };
 
 // A restart's dry level (#1835), as start_voice sends it: the dry level
-// just before voiceOn, in one bundle. A voice that played at dry 1 and
-// whose sound has ended (no voice or grain synth of it running or
-// releasing) restarts at dry 0 from the first sample: the dry bus reads
-// nothing while the tap carries the voice; a dry edit after that restart
+// just before voiceOn, in one bundle. A voice that played at dry 1, was
+// given a dry edit to 0.5 while it sounded (so the stage's lag held a
+// difference from the baseline: without dryFading it would replay it at
+// the next start) and whose sound has ended (no voice or grain synth of it
+// running or releasing) restarts at dry 0 from the first sample: the dry
+// bus reads nothing while the tap carries the voice; a dry edit after that restart
 // still follows the 50 ms reference. A voice restarted inside its release
 // tail keeps the fade: its dry bus follows the 50 ms reference from 1 to
 // 0. Uses checkFirstDry's defs (a DC signal on the synth path, the probe
@@ -165,11 +167,18 @@ var checkRestartDry = {
         });
     };
     h.awaitSync;
-    // after a stop: the voice's sound over, then the restart at dry 0
+    // after a dry edit while it sounds and a stop: the voice's sound over,
+    // then the restart at dry 0
     {
-        var v = 3, signal, probe, ended, values, edited;
+        var v = 3, signal, probe, sounding, ended, values, edited;
         route.(v); h.awaitSync;
-        playThenStop.(v, 0.2);
+        h.commandTo(fresh, \voiceOn, v, 220, 0.5, 0, 0.1, 20, 1);
+        h.commandTo(fresh, \setVoiceParam, v, \releaseTime, 0.2);
+        h.awaitSync; 0.2.wait;
+        sounding = fresh.voiceSounding(v);
+        h.commandTo(fresh, \setGrainParam, v, \dry, 0.5);
+        h.awaitSync; 0.3.wait;
+        h.commandTo(fresh, \voiceOff, v);
         ended = h.waitFor({ fresh.voiceRunning(v).not and: { releasing.(v).not } }, 15);
         h.awaitSync; 0.2.wait;
         // the restart as start_voice sends it, with the signal and a probe
@@ -183,9 +192,9 @@ var checkRestartDry = {
         });
         0.08.wait;
         values = h.readBus(peaks);
-        check.(ended and: { values[0] < 1e-6 } and: { values[1] > 0.4 },
-            "mix: a voice restarted at dry 0 after its sound ended writes nothing to the dry bus from the first sample (#1835; sound ended %, max error %, tap peak %)".format(
-                ended, *values));
+        check.(sounding and: { ended } and: { values[0] < 1e-6 } and: { values[1] > 0.4 },
+            "mix: a voice given a dry edit while it sounded, then restarted at dry 0 after its sound ended, writes nothing to the dry bus from the first sample (#1835, #2025; sounding at the edit %, sound ended %, max error %, tap peak %)".format(
+                sounding, ended, *values));
         server.makeBundle(nil, {
             probe.set(\target, 1, \t_reset, 1);
             h.commandTo(fresh, \setGrainParam, v, \dry, 1);
