@@ -2843,6 +2843,40 @@ test("Stretch prewarm accepts ordered playable frame starts and a clear", functi
   assert_stub_refuses("markers", "prepareStretch", 0, 0, 96000, 1, 0.02, 100, table.concat(frames, ","))
 end)
 
+test("the stub reads prepareStretch's size and density limits from the engine source (#2086)", function()
+  -- the engine's prepareStretchRegions clips size.clip(0.001, this.grainMaxSeconds)
+  -- and density.clip(1, 200), with grainMaxSeconds { ^0.5 }
+  assert_equal(engine_spec.grain_max_seconds, 0.5, "grainMaxSeconds")
+  local limits = engine_spec.stretch_limits or {}
+  assert_true(limits.size and limits.size.low == 0.001 and limits.size.high == 0.5, "the size's clip, 0.001 to grainMaxSeconds")
+  assert_true(limits.density and limits.density.low == 1 and limits.density.high == 200, "the density's clip, 1 to 200")
+  local function install(source, name)
+    local spec = stubs.engine_spec_from_source(source)
+    stubs.install { signatures = signatures, engine_polls = engine_polls, engine_spec = spec,
+      data_dir = data_root .. name .. "/", quiet = true }
+  end
+  -- grainMaxSeconds lowered to 0.4 in a copy of the source: the stub follows
+  local lowered, count = h.engine_sources():gsub("grainMaxSeconds%s*{%s*%^%s*0%.5%s*}", "grainMaxSeconds { ^0.4 }")
+  assert_equal(count, 1, "the grainMaxSeconds patch applies")
+  install(lowered, "stretch_size_limit")
+  engine.prepareStretch(0, 0, 96000, 1, 0.4, 100, "0")
+  assert_stub_refuses("the engine clips it there", "prepareStretch", 0, 0, 96000, 1, 0.45, 100, "0")
+  -- raised to 0.6: a size the engine then takes is taken
+  local raised
+  raised, count = h.engine_sources():gsub("grainMaxSeconds%s*{%s*%^%s*0%.5%s*}", "grainMaxSeconds { ^0.6 }")
+  assert_equal(count, 1, "the raise applies")
+  install(raised, "stretch_size_raised")
+  engine.prepareStretch(0, 0, 96000, 1, 0.55, 100, "0")
+  -- the handler's density clip lowered to 150: the stub follows
+  local density
+  density, count = h.engine_sources():gsub("density%.clip%(%s*1%s*,%s*200%s*%)", "density.clip(1, 150)")
+  assert_equal(count, 1, "the density patch applies")
+  install(density, "stretch_density_limit")
+  engine.prepareStretch(0, 0, 96000, 1, 0.02, 150, "0")
+  assert_stub_refuses("the engine clips it there", "prepareStretch", 0, 0, 96000, 1, 0.02, 175, "0")
+  load_strata()
+end)
+
 test("the stub rejects seqGate 2 and voiceMute 2", function()
   local context = load_strata()
   assert_stub_refuses("seqGate 2 is outside 0..1", "setGrainParam", 0, "seqGate", 2)
