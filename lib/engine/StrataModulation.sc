@@ -444,10 +444,11 @@
             place[\synth] = this.areaCall(\startFastLfo, lfo, place);
             ^this
         };
-        if (state[\heldLfos][lfo].notNil) { state[\heldLfos][lfo] = held; ^this };
+        if (state[\heldLfos][lfo].notNil) { this.keepFastLfo(place); state[\heldLfos][lfo] = held; ^this };
         oldChannel = place[\channel];
         moved = oldChannel != channel;
         if ((moved or: { shape != place[\shape] }) and: { place[\fadeUntil].notNil } and: { this.envNow < place[\fadeUntil] }) {
+            this.keepFastLfo(place);
             state[\heldLfos][lfo] = held;
             this.areaCall(\holdFastLfo, lfo, place[\fadeUntil]);
             ^this
@@ -509,6 +510,21 @@
             fresh
         };
         place[\running] = true;
+    }
+
+    // A set held for a stopped LFO (a stop, then a start inside a move's
+    // fade, #2087) re-gates its node and marks it running, as an unheld set
+    // would: the place is kept when the node's release would have ended
+    // (fastLfoEnded forgets a place not running), so the held set goes to
+    // it, and a node that ended before the re-gate starts again at the
+    // phase now. The place stays released (the re-gate may have reached
+    // nothing), so a held shape change frees the node and starts the new
+    // one at the anchor, never a Synth.replace
+    keepFastLfo { arg place;
+        if (place[\running].not) {
+            place[\running] = true;
+            this.sendToSynth(place[\synth].setMsg(\gate, 1));
+        };
     }
 
     // The channel a move left (an engine LFO's, an envelope route's),

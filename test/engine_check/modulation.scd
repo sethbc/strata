@@ -31,7 +31,7 @@ var checkSync, checkScatter, checkReleases, checkPitch, checkGrainTaps, checkGra
 var checkStageCutoff, checkStageAmp, checkEqual33, checkGates, checkGateEngine, checkMute, checkDefsSafe;
 var checkVelocity, checkStartStop, checkGateKept, checkRegateEnded, stageArgs, ringArgs, bufArgs;
 var checkScatterGlides, checkRestartPhase, checkGateLag, checkRegateSplit, checkGateFloor, checkLfoMove, checkRateAnchor, checkMovePhase;
-var checkHeldSync;
+var checkHeldSync, checkStopInMove;
 
 // [synths, groups] on the server, from one /status reply
 nodeCounts = {
@@ -1244,6 +1244,53 @@ checkHeldSync = {
     resetModulation.value;
 };
 
+// A stop and a start inside a move's fade (#2087: edits a backed-up gate
+// queue sends together): LFO 0 (tri, 0.5 Hz, depth 0.4) on voice 2's amp
+// gets, in one turn, a move to voice 3's amp with a new shape (up) and a
+// sync to 0.3, a stop, the same set again (the start) and a sync to 0.7,
+// beside a reference LFO (up, 0.5 Hz, never moved, on voice 5's amp)
+// synced to 0.7 in the same bundle. The start must keep the LFO (never
+// forgotten when the stopped node's release ends, and so never started
+// anew at phase 0): it plays the last sync's phase on voice 3's amp (the
+// reference's within 0.02 of a cycle, less the send's lead, as above), its
+// place running on the new shape, the channel it left reads 0, and the
+// LFO never has more than one node (two with the reference's), sampled
+// through the fade and the release
+checkStopInMove = {
+    var depth = 0.4, rate = 0.5, maxNodes = 0, until, values, entered, reference, left, place, nodes, syncAnchor, gap, sent, apart;
+    var first = engine.fastModChannel(3, 0, 4);
+    command.(\setFastLfo, 0, 2, 4, 1, rate, depth, 0.0);
+    command.(\setFastLfo, 1, 5, 4, 3, rate, depth, 0.0);
+    h.awaitSync; 0.1.wait;
+    server.makeBundle(nil, {
+        command.(\setFastLfo, 0, 3, 4, 3, rate, depth, 0.0);
+        command.(\syncFastLfo, 0, 0.3);
+        command.(\stopFastLfo, 0);
+        command.(\setFastLfo, 0, 3, 4, 3, rate, depth, 0.0);
+        command.(\syncFastLfo, 0, 0.7);
+        command.(\syncFastLfo, 1, 0.7);
+        syncAnchor = state[\lfos][0][\anchor].copy;
+    });
+    sent = Main.elapsedTime;
+    until = Main.elapsedTime + 0.2;
+    while { Main.elapsedTime < until } { maxNodes = maxNodes.max(lfoNodes.value.size); 0.01.wait };
+    h.awaitSync;
+    values = h.readBus(Bus.new(\control, first, engine.fastModChannel(5, 0, 4) - first + 1, server));
+    entered = values.first;
+    reference = values.last;
+    apart = ((((((entered - reference) / depth) / 2) - (rate * (sent - syncAnchor[1]))) + 0.5) % 1) - 0.5;
+    left = readChannel.(2, 4);
+    nodes = lfoNodes.value.size;
+    place = state[\lfos][0];
+    gap = place !? { (((engine.fastLfoPhaseNow(place) - ((syncAnchor[0] + (syncAnchor[2] * (Main.elapsedTime - syncAnchor[1]))) % 1)) + 0.5) % 1) - 0.5 };
+    check.((maxNodes <= 2) and: { nodes == 2 } and: { apart.abs < 0.02 } and: { left == 0 } and: { gap.notNil and: { gap.abs < 1e-4 } }
+        and: { place.notNil and: { place[\running] } and: { place[\shape] == 3 } and: { place[\channel] == first } },
+        "modulation: a stop and a start inside a move's fade keep the LFO, at the last sync's phase, on one node (#2087; the channel entered % and the reference %, % of a cycle apart after the send's lead, the channel left %; the engine's phase % of a cycle from the sync's advanced; % LFO nodes at most, % after; place %)"
+            .format(entered.round(0.0001), reference.round(0.0001), apart.round(0.0001), left.round(0.0001), gap !? { gap.round(0.00001) }, maxNodes, nodes,
+                place !? { [place[\running], place[\shape], place[\channel] == first] }));
+    resetModulation.value;
+};
+
 // Messages to LFO and scatter nodes during their releases (20 ms and
 // 0.5 s) go through sendToSynth: no /fail reply (the runner also fails on
 // the server's word for it, in capitals, anywhere in its output, so this
@@ -2118,6 +2165,7 @@ if (area.isNil or: { state.isNil }) {
     checkRateAnchor.value;
     checkMovePhase.value;
     checkHeldSync.value;
+    checkStopInMove.value;
     checkPitch.value;
     checkGrainTaps.value;
     checkStageTaps.value;
