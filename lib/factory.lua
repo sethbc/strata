@@ -615,28 +615,36 @@ return function(S)
 
   -- Whether a scenes file set aside as unreadable or older is on the card:
   -- any of scenes.data.kept, .kept.2 ... (SCENE_LOAD.kept_suffix, the data
-  -- files' backup names), its name, or nil. A name is taken as set_aside
-  -- takes it (S.lib.data_files.name_is_free): only a lookup that finds no
-  -- such entry leaves it free, so a file, a folder, a link to nothing and
-  -- a lookup that fails all count, and a doubt keeps the player's (#2079)
+  -- files' backup names): nil when none, else why a first run is not run.
+  -- A name is taken as set_aside takes it (S.lib.data_files.name_is_free):
+  -- only a lookup that finds no such entry leaves it free. A name taken (a
+  -- file, a folder, a link to nothing) is scenes found; a lookup that
+  -- fails (a read-only mount answers every rename with EROFS) is named as
+  -- such, never as scenes found, and still refuses: a doubt keeps the
+  -- player's (#2079)
   local function scenes_kept()
     local live = S.lib.scenes.scene_data_dir .. FACTORY.scenes_file
     local suffix = S.lib.scenes.SCENE_LOAD.kept_suffix
     for number = 1, S.lib.data_files.DATA_FILES.backups do
       local name = live .. suffix .. (number > 1 and ("." .. number) or "")
-      if S.lib.data_files.name_is_free(name) ~= true then return name end
+      local free, problem = S.lib.data_files.name_is_free(name)
+      if free == false then return "scenes of the player's were found (" .. name .. ")" end
+      if free == nil then return name .. " could not be looked up (" .. tostring(problem) .. ")" end
     end
     return nil
   end
 
+  -- Whether the player has scenes, and why (the start step's line)
   local function player_has_scenes()
+    local found = "scenes of the player's were found"
     local outcome = S.scene_file.start_outcome
-    if outcome ~= "missing" and outcome ~= "loaded" then return true end  -- a scenes file set aside
-    if scenes_kept() then return true end  -- one set aside at an earlier start
+    if outcome ~= "missing" and outcome ~= "loaded" then return true, found end  -- a scenes file set aside
     for slot = 1, S.constants.NUM_SCENES do
       local scene = S.scenes[slot]
-      if scene and (scene.populated or (scene.name or "") ~= "") then return true end
+      if scene and (scene.populated or (scene.name or "") ~= "") then return true, found end
     end
+    local kept = scenes_kept()  -- one set aside at an earlier start
+    if kept then return true, kept end
     return false
   end
 
@@ -646,8 +654,9 @@ return function(S)
     local marker, found = read_marker()
     if not marker then return end
     if marker.pending and find_set(index, marker.pending) then
-      if player_has_scenes() then
-        print("factory: " .. marker.pending .. "'s first run is not run again: scenes of the player's were found")
+      local has_scenes, why = player_has_scenes()
+      if has_scenes then
+        print("factory: " .. marker.pending .. "'s first run is not run again: " .. why)
         write_marker({loaded = marker.loaded})
       elseif not load_first_run(marker.pending) then
         write_marker({loaded = marker.loaded})
@@ -669,7 +678,7 @@ return function(S)
         end
         return
       end
-      print("factory: " .. index.first_run .. "'s first run is not run: scenes of the player's were found (" .. kept .. ")")
+      print("factory: " .. index.first_run .. "'s first run is not run: " .. kept)
     end
     write_marker({loaded = {}})
   end)
