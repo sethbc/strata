@@ -1002,13 +1002,14 @@
     // (memoryStalePatterns): a crash leaves its snapshots there until a
     // reboot otherwise.
     // In scratchDir and its parent (the player's audio folder) only the
-    // names Strata's writes give (strataAudioPart, #1928): a player's own
-    // .part file there is never deleted.
+    // names Strata's writes give (strataAudioPart, #1928), and those 3.9.0's
+    // gave (strataOldPart, #2058): a player's own .part file there is never
+    // deleted.
     deleteStaleParts {
-        var audio = this.staleAudioDirs;
+        var audio = this.staleAudioDirs, scratch = this.staleAudioDirs(false).first;
         ^this.deleteStaleFiles(this.stalePartDirs.collect({ arg dir; dir +/+ "*.part" })
             ++ [Platform.defaultTempDir +/+ "strata-buf*-*.wav"] ++ this.memoryStalePatterns, { arg path;
-                audio.includesEqual(path.dirname).not or: { this.strataAudioPart(path.basename) }
+                audio.includesEqual(path.dirname).not or: { this.strataAudioPart(path.basename, path.dirname == scratch) }
             })
     }
 
@@ -1020,10 +1021,24 @@
     // and its mover acknowledgment and failure files (.ack.part,
     // .fail.part), and a load snapshot staged in scratchDir,
     // strata-load-<pid>-<instanceTag>.<slot>-<load>-L|R|LR.part. The peaks,
-    // onsets and performance parts go to the settings folder
-    strataAudioPart { arg name;
+    // onsets and performance parts go to the settings folder. inScratch: the
+    // name is in scratchDir, not its parent (strataOldPart)
+    strataAudioPart { arg name, inScratch = false;
         ^"^.+\\.[0-9]+-[0-9]+-[0-9A-F]{32}(\\.(ack|fail))?\\.part$".matchRegexp(name)
             or: { "^strata-load-[0-9]+-[0-9]+\\.[0-9]+-[0-9]+-(L|R|LR)\\.part$".matchRegexp(name) }
+            or: { this.strataOldPart(name, inScratch) }
+    }
+
+    // The part names 3.9.0's writes gave, before the wavTag (#2058): a
+    // save's in the audio folder, buffer_save_path's <date>-<time>-buf<n>
+    // [-loop][-<count>].wav then .<instanceTag>-<generation>.part, and a
+    // scratch take's in scratchDir, buf<n>.wav.<instanceTag>-
+    // <generation>.part; each only in its own folder, so a player's
+    // x.12-3.part still never matches
+    strataOldPart { arg name, inScratch;
+        ^if (inScratch) { "^buf[0-9]+\\.wav\\.[0-9]+-[0-9]+\\.part$".matchRegexp(name) } {
+            "^[0-9]{8}-[0-9]{6}-buf[0-9]+(-loop)?(-[0-9]+)?\\.wav\\.[0-9]+-[0-9]+\\.part$".matchRegexp(name)
+        }
     }
 
     // deleteStaleParts' rules over the files the patterns match; owned (nil,
