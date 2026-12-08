@@ -182,13 +182,12 @@ test("the modulation walk fails an envelope held above zero past the longest run
     "past the longest run seen since the hit: " .. table.concat(problems, "; "))
 end)
 
--- #1899's re-review: the walk's "fade crossed" op fades toward scene A,
--- runs part of the fade and recalls scene B at once, with no compare
--- between. A release raised by the fade and latched at the decay's end,
--- then cut back by B, is longer than any time a compare reads: the model
--- reads the times just before the instant recall (observe_envelopes), so
--- the latched release is still allowed
-test("the modulation walk allows a time a crossed fade raised, latched and cut back before a compare (#1899)", function()
+-- #1899's case, which the walk's "fade crossed" op can reach: voice 2's
+-- envelope (attack 5 ms, decay 1 s, sustain 0.5) hit at 100 s with its
+-- release at 0.2 s, scene 2 holding that release and scene 1 a release of
+-- 10 s, the model fed the hit and compared once. Returns the context, S,
+-- the model and the compare's problems (none yet)
+local function crossed_fade_case()
   local context = load_strata()
   finish_startup(context)
   local S = local_value("S")
@@ -206,6 +205,17 @@ test("the modulation walk allows a time a crossed fade raised, latched and cut b
   model:feed(calls)
   local problems = {}
   model:compare_envelopes(S, problems)
+  return context, S, model, problems
+end
+
+-- #1899's re-review: the walk's "fade crossed" op fades toward scene A,
+-- runs part of the fade and recalls scene B at once, with no compare
+-- between. A release raised by the fade and latched at the decay's end,
+-- then cut back by B, is longer than any time a compare reads: the model
+-- reads the times just before the instant recall (observe_envelopes), so
+-- the latched release is still allowed
+test("the modulation walk allows a time a crossed fade raised, latched and cut back before a compare (#1899)", function()
+  local context, S, model, problems = crossed_fade_case()
   recall_scene(1, 2)
   context.clock.run_for(1.5)
   assert_true(params:get("v2_env_release") > 5, "the fade raised the release: " .. params:get("v2_env_release"))
@@ -492,23 +502,7 @@ end
 -- next compare because the op reads the times just before its recall
 -- (observe_envelopes); without that call the compare fails it
 test("the walk's \"fade crossed\" op reads the times its fade raised before its recall cuts them back (#1899, #2068)", function()
-  local context = load_strata()
-  finish_startup(context)
-  local S = local_value("S")
-  local model = Model.new(S.constants, h.engine_spec)
-  local calls, call = call_list()
-  context.set_time(100)
-  params:set("v2_env_attack", 0.005); params:set("v2_env_decay", 1)
-  params:set("v2_env_sustain", 0.5); params:set("v2_env_release", 0.2)
-  capture_scene(2)
-  params:set("v2_env_release", 10)
-  capture_scene(1)
-  params:set("v2_env_release", 0.2)
-  S.lib.engine_sync.retrigger(2, 1, "step")
-  call("retrigger", 1, 1)
-  model:feed(calls)
-  local problems = {}
-  model:compare_envelopes(S, problems)
+  local context, S, model, problems = crossed_fade_case()
   local state = { S = S, context = context, model = model, scenes = 2, fade_seconds = 2, counts = {} }
   -- its draws: a fade toward scene 1 (the long release), run for 8/10 of
   -- its 2 s (past the decay's end at 1 s), then scene 2 recalled at once
