@@ -11,3 +11,4 @@
 - The engine's waveform notes name the check that drives each row of the mover's state table, and list the rows no check drives; this changes no behavior (#2141).
 - A docs test now finds every statement of a full engine check run's minutes in the tree and holds each to the area times' sum, and another holds each area time the engine notes quote to the workflow's table (#2134).
 - The engine's modulation, reverb, shimmer, delay, envelopes and structure notes quote the workflow's area times; the envelopes notes no longer misstate the table (#2142).
+- The engine check's area times are measured again with round 9's checks: 2480 s in all (2467 s before), the slowest CI shard 465 s, under its 570 s; the default timeout keeps its 3900 s (#2106, #2115, #2116, #2118, #2140).
