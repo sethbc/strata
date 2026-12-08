@@ -292,6 +292,11 @@ result = [
     "tier high\nbuffer_seconds 61\nmax_grains 128\nhistory_seconds 60\n",
     "tier high\nbuffer_seconds 60 s\nmax_grains 128\nhistory_seconds 60\n",
     "tier high\nbuffer_seconds 60.5\nmax_grains 128\nhistory_seconds 60\n",
+    // forms a number reader takes as exactly 60, a choice, which Lua's
+    // whole_number refuses by its end anchor (#1975)
+    "tier high\nbuffer_seconds 60.0\nmax_grains 128\nhistory_seconds 60\n",
+    "tier high\nbuffer_seconds 6e1\nmax_grains 128\nhistory_seconds 60\n",
+    "tier high\nbuffer_seconds 0x3C\nmax_grains 128\nhistory_seconds 60\n",
     "tier high\nbuffer_seconds 60\nmax_grains 64\nhistory_seconds 60\n",
     "tier high\nbuffer_seconds 60\nmax_grains 128\nhistory_seconds 16\n",
     "tier standard\nbuffer_seconds 60\nmax_grains 128\nhistory_seconds 16\n",
