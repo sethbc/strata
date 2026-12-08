@@ -500,25 +500,31 @@ def session_take(rig):
         rig.report('params:set("record_source", 2); params:set("record_duration", 4); params:set("record_feedback", 0); '
                    'params:set("record_loop", 1); params:set("record_threshold", 1); params:set("record_sync", 1); '
                    'rig.goto_page("BUFFER"); rig.buffer_goto(%d); rig.press(3); rig.status()' % slot, "status")
-        states, _ = record_states(rig, slot, number, SESSION_TAKE_WAIT_S)
+        states = record_states(rig, slot, number, SESSION_TAKE_WAIT_S)[0]
     finally:
         rig.report("".join('params:set("%s", %s); ' % (k, v) for k, v in kept.items()) + 'rig.goto_page("MAIN"); '
                    'rig.status()', "status")
     return {"number": number, "states": states}
 
 
-def record_states(rig, slot, number, wait_s):
+def record_states(rig, slot, number, wait_s, end_s=None):
     """The engine's recordState reports for recording `number` in `slot`,
     each phase once in order, read from sclang every SESSION_TAKE_POLL_S
-    until it ends or is canceled or `wait_s` passes, and how many of the
-    reads sclang answered (17.8's take and 7.5's, #2033)."""
-    states, answered = [], 0
-    deadline = time.monotonic() + wait_s
+    until it ends or is canceled or `wait_s` passes; how many of the reads
+    sclang answered; and how many of those were sent `end_s` or more after
+    the start, when the recording should have ended (17.8's take and 7.5's,
+    #2033)."""
+    states, answered, answered_after_end = [], 0, 0
+    start = time.monotonic()
+    deadline = start + wait_s
     while time.monotonic() < deadline:
+        sent = time.monotonic() - start
         try:
             value = int(rig.device.sc_value("(Crone.engine.recordStatePoll.value ? 0).asInteger",
                                             wait=SESSION_TAKE_POLL_S))
             answered += 1
+            if end_s is not None and sent >= end_s:
+                answered_after_end += 1
         except (ValueError, rig_module.norns.RigError):
             value = 0  # unread
         # The magnitude carries the slot, phase and number. Only a numbered start reports negative values.
@@ -531,7 +537,7 @@ def record_states(rig, slot, number, wait_s):
             if state in ("ended", "canceled"):
                 break
         time.sleep(SESSION_TAKE_POLL_S)
-    return states, answered
+    return states, answered, answered_after_end
 
 
 def session_freezes(rig):

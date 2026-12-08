@@ -1608,26 +1608,33 @@ TAKE_S = 16.0
 
 def take_recorded(take):
     """7.5's take as save_take saw it (#2033): (True, text) when the engine
-    reported the take's own number recording, then ended; (False, text)
-    when it never recorded (sclang answered and no `recording` report for
-    the number came, or it was canceled); (None, text) when that was not
-    observed (no slot state before the press, no number, the reports
-    unread, or its end not seen)."""
+    reported the take's own number ended (it recorded, whether or not its
+    `recording` was seen); (False, text) when it never recorded: canceled,
+    or no report for the number in a read sclang answered after the take's
+    expected end (`answered_after_end`, section7.SAVE_TAKE_END_S after the
+    press); (None, text) otherwise: no slot state before the press, no
+    number, the reports unread, sclang answering only before the take
+    could end, the take only armed, or its end not seen. A wrong FAILED is
+    as bad as a wrong PASSED (review round 1)."""
     if not isinstance(take, dict) or not isinstance(take.get("before"), dict):
         return None, "slot 8's state before the press not read"
     before = take["before"]
     seen = "slot 8 %s with %s s before the press" % (before.get("status"), before.get("seconds"))
-    number, states, answered = take.get("number"), take.get("states"), take.get("answered")
-    if (type(number) is not int or number <= 0 or not isinstance(states, list) or type(answered) is not int
-            or answered < 0):
+    number, states = take.get("number"), take.get("states")
+    answered, late = take.get("answered"), take.get("answered_after_end")
+    if (type(number) is not int or number <= 0 or not isinstance(states, list)
+            or not all(type(count) is int and count >= 0 for count in (answered, late))):
         return None, "the take's engine reports not read (%s)" % seen
-    if states[-2:] == ["recording", "ended"] and "canceled" not in states:
-        return True, "recording %d seen starting and ending (%s)" % (number, seen)
-    if "canceled" in states or ("recording" not in states and answered):
-        return False, "slot 8 never recorded the take: recording %d's engine states %s (%s)" % (
-            number, states or "none", seen)
+    if "canceled" in states:
+        return False, "slot 8 never recorded the take: recording %d canceled (engine states %s; %s)" % (
+            number, states, seen)
+    if "ended" in states:
+        return True, "recording %d seen ending (engine states %s; %s)" % (number, states, seen)
+    if not states and late:
+        return False, ("slot 8 never recorded the take: no report for recording %d in %d reads answered after "
+                       "its expected end (%s)" % (number, late, seen))
     return None, "recording %d's %s (%s)" % (
-        number, "end not seen" if "recording" in states else "engine state not read", seen)
+        number, "end not seen" if states else "engine state not read after its expected end", seen)
 
 
 def cm3_save(out):

@@ -574,6 +574,9 @@ def halo(rig):
 
 
 SAVE_TAKE_WAIT_S = 30.0  # the 16 s take's start and end, as long as the loaded poll after it (120 x 0.25 s)
+# when the take should have ended after the press: its 16 s (judge.TAKE_S) and 8 s more for its synced start; a
+# read sclang answered after it with no report for the take's number shows the take never recorded (#2033)
+SAVE_TAKE_END_S = 24.0
 
 
 def save_take(rig):
@@ -608,8 +611,9 @@ def save_take(rig):
     except (ValueError, norns.RigError):
         take["number"] = None
     rig.report("rig.press(3); rig.status()", "status")
-    take["states"], take["answered"] = (section17.record_states(rig, 8, take["number"], SAVE_TAKE_WAIT_S)
-                                        if take["number"] else ([], 0))
+    take["states"], take["answered"], take["answered_after_end"] = (
+        section17.record_states(rig, 8, take["number"], SAVE_TAKE_WAIT_S, end_s=SAVE_TAKE_END_S)
+        if take["number"] else ([], 0, 0))
     for _ in range(120):
         if (rig.device.lua_value("rig.state().lib.buffers.status(8)") == "loaded"
                 and float(rig.device.lua_value("rig.state().buffers[8].seconds")) > 15):
