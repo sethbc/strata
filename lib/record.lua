@@ -490,6 +490,14 @@ return function(S)
       local armed = delay > 0 or threshold > 0
       local previous, last_load
       if not playable or armed then previous, last_load = S.lib.buffers.state_before_take(slot) end
+      -- (#2041) The newest load's entry and rollback, which this take
+      -- supersedes: if both are lost, the gate's resend of the load takes
+      -- them over (S.lib.buffers' load_buffer, through load_before_take)
+      local newest_load = buffer.pending_loads[#buffer.pending_loads]
+      local load_rollback = buffer.load_rollback
+      local after_load = newest_load and newest_load.number == buffer.loads_sent and {number = newest_load.number,
+        previous = newest_load.previous,
+        rollback = load_rollback and not load_rollback.applied and not load_rollback.arm and load_rollback or nil} or nil
       -- last, the wall clock modulo 1000 s at the send (a float32 keeps
       -- about 61 us there): the engine starts a synced take delay after it,
       -- however long the command waits for a busy sclang (#565)
@@ -506,7 +514,7 @@ return function(S)
         tempo = synced_tempos[slot], phase = armed and "armed" or "recording", started_at = (not armed) and util.time() or nil,
         seconds = seconds, loop = loop, previous = previous, pending_file = pending_file,
         had_predecessor = pending_file or buffer.loaded or buffer.seconds > 0,
-        known_predecessor = not pending_file, previous_seconds = buffer.seconds}
+        known_predecessor = not pending_file, previous_seconds = buffer.seconds, after_load = after_load}
       S.lib.buffers.recording_started(slot, playable, not playable and delay > 0 and takes[slot], last_load)
       buffer.recording = true
       if not playable and delay <= 0 then take_started(slot, takes[slot]) end
@@ -580,6 +588,16 @@ return function(S)
   function M.state(slot)
     if not S.buffers[slot] or not S.buffers[slot].recording then return nil end
     return takes[slot]
+  end
+
+  -- (#2041) What the slot's load `number` left (its entry's previous state
+  -- and its rollback), kept by the slot's newest recording when it was sent
+  -- right after that load; nil otherwise. A load, a clear or a new
+  -- recording forgets the take, and with it this
+  function M.load_before_take(slot, number)
+    local take = takes[slot] or settled_takes[slot]
+    local after = take and take.number == S.buffers[slot].records_sent and take.after_load
+    if after and after.number == number then return after end
   end
 
   -- A file request ends local recording immediately. If its load is rejected,
