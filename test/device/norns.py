@@ -108,14 +108,32 @@ def owner_journal(record):
     return Path(folder) / (".kept-files-" + record["token"])
 
 
-def open_window(rig):
+# Each kept folder's name and identity: its filesystem, inode and change time. The name carries only the day, and
+# a window reopened the same day keeps the same folder (the player's, set aside again: same name, same inode), but
+# every rename sets the change time, so the identity tells two windows of one day apart (#2042). Nothing writes in
+# the kept folder while the window is open
+WINDOW_LISTING = "find dust/data -maxdepth 1 -name 'strata-kept-*' -printf '%f %D:%i:%C@\\n' 2>/dev/null || true"
+WINDOW_ID = re.compile(r"\d+:\d+:\d+(?:\.\d+)?")
+
+
+def open_window_identity(rig):
     """The set-aside window open on the device, read from the device itself:
-    its kept folder's name, or None when the player's folder is in place."""
-    listing = rig.device.ssh("ls -d dust/data/strata-kept-* 2>/dev/null || true")
-    names = [line.strip().rsplit("/", 1)[-1] for line in listing.splitlines() if line.strip()]
-    if len(names) > 1 or any(not KEPT_FOLDER.fullmatch(name) for name in names):
-        raise RigError("cannot tell which data folder is live: the kept folders are %r" % names)
-    return names[0] if names else None
+    (its kept folder's name, its identity), or (None, None) when the
+    player's folder is in place."""
+    rows = [line.strip().split(" ") for line in rig.device.ssh(WINDOW_LISTING).splitlines() if line.strip()]
+    if len(rows) > 1 or any(len(row) != 2 or not KEPT_FOLDER.fullmatch(row[0]) or not WINDOW_ID.fullmatch(row[1])
+                            for row in rows):
+        raise RigError("cannot tell which data folder is live: the kept folders are %r" % [row[0] for row in rows])
+    return (rows[0][0], rows[0][1]) if rows else (None, None)
+
+
+def open_window(rig):
+    """The open set-aside window's kept folder's name, or None."""
+    return open_window_identity(rig)[0]
+
+
+def window_text(name, identity):
+    return "%s (kept folder %s)" % (name, identity) if name else "the player's folder"
 
 
 def say(rig, text):
@@ -144,10 +162,19 @@ PLAYER_S_OWN_WAITS = (
     "in that run's output folder")
 
 
+def same_window(record, name, identity):
+    """Whether a backup's record names the window (name, identity): none
+    then and none now, or the same kept folder's name and identity (#2042:
+    a backup kept in a window without its identity is from another)."""
+    if "window" not in record or record["window"] != name:
+        return False
+    return name is None or record.get("window_id") == identity
+
+
 def kept_here(rig, record):
     """Whether a backup was kept from the data folder live now: the same
-    set-aside window, or none then and none now (#1792)."""
-    return "window" in record and record["window"] == open_window(rig)
+    set-aside window, or none then and none now (#1792, #2042)."""
+    return same_window(record, *open_window_identity(rig))
 
 
 def recover_files(rig, previous):
@@ -157,18 +184,23 @@ def recover_files(rig, previous):
         raise RigError(UNWINDOWED_BACKUP % (RIG_AUDIO, token, token))
     # a backup is put back only into the data folder it was kept from (#1792 review): one kept inside a
     # window is never applied once that window has closed, and the player's own wait for theirs to return
-    kept_in, now = previous["window"], open_window(rig)
-    if kept_in != now:
+    kept_in, now, now_id = previous["window"], *open_window_identity(rig)
+    if not same_window(previous, now, now_id):
         if kept_in is None:
             raise RigError(PLAYER_S_OWN_WAITS % (token, now, RIG_AUDIO, token))
         if file_transaction(rig, "discard", token=token) != token:
             raise RigError("discard of a closed window's backup was not confirmed")
         journal.unlink(missing_ok=True)
+        if now == kept_in:  # the same day's name, another window: its kept folder set aside again since
+            opened = (" and another window of the same name is open (kept folder %s, this backup's %s: the "
+                      "player's folder was put back and set aside again since)" % (
+                          now_id, previous.get("window_id") or "not recorded"))
+        else:
+            opened = " and %s is open" % now if now else ""
         say(rig, "a file backup kept inside the set-aside window %s (token %s) was discarded, not put back: "
                  "that window is closed%s. It held the first run's copies; the player's files were set aside "
                  "meanwhile, so nothing of theirs was changed or is changed now. Check that dust/data/strata "
-                 "holds the player's files and that no first-run folder is left" %
-            (kept_in, token, " and %s is open" % now if now else ""))
+                 "holds the player's files and that no first-run folder is left" % (kept_in, token, opened))
         return
     try:
         phase = journal.read_text()
@@ -219,10 +251,11 @@ def keep_files(rig, entries, defer_workload=False):
         recover_files(rig, previous)
     token = uuid.uuid4().hex
     owner = [socket.gethostname(), os.path.abspath(rig.out)]
-    window = open_window(rig)  # the data folder these files are kept from
-    record = file_transaction(rig, "prepare", token=token, owner=owner, entries=entries, window=window)
+    window, window_id = open_window_identity(rig)  # the data folder these files are kept from (#2042)
+    record = file_transaction(rig, "prepare", token=token, owner=owner, entries=entries, window=window,
+                              window_id=window_id)
     if (not isinstance(record, dict) or record.get("token") != token or record.get("owner") != owner
-            or "window" not in record or record["window"] != window
+            or "window" not in record or record["window"] != window or record.get("window_id") != window_id
             or not isinstance(record.get("files"), list) or len(record["files"]) != len(entries)
             or any(not isinstance(row, list) or len(row) != 3 or tuple(row[:2]) != entry or type(row[2]) is not bool
                    for row, entry in zip(record["files"], entries))):
@@ -257,11 +290,12 @@ def put_back_files(rig, kept, retain_original=False, entries=None):
         # every put-back, whoever asks for it, only into the data folder its files were kept from (#1792
         # round 2): across a window it puts back nothing and deletes nothing, and the backup stays for the
         # next step's recovery (recover_files), which discards or keeps it waiting, logged
-        if not kept_here(rig, kept.record):
+        now = open_window_identity(rig)
+        if not same_window(kept.record, *now):
             raise RigError("file backup %s was kept from %s, not the data folder live now (%s): nothing put back; "
                            "the next step that keeps files settles it" % (
-                               token, kept.record.get("window", "an unrecorded folder") or "the player's folder",
-                               open_window(rig) or "the player's folder"))
+                               token, window_text(kept.record["window"], kept.record.get("window_id") or "not recorded")
+                               if "window" in kept.record else "an unrecorded folder", window_text(*now)))
         indices = [list(kept).index(entry) for entry in entries] if entries is not None else list(range(len(kept)))
         if file_transaction(rig, "restore", token=token, indices=indices, retain=retain_original) != token:
             raise RigError("file restoration not acknowledged")

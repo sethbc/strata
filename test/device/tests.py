@@ -15066,6 +15066,58 @@ class DeviceFiles(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(data, "buf8.peaks")))  # absent before: removed by name
             self.assertEqual(os.listdir(audio), [])
 
+    def test_a_window_reopened_the_same_day_never_takes_the_last_window_s_backup(self):
+        # #2042: the kept folder's name carries only the day, and a reopen sets aside the same player's folder
+        # (same name, same inode); its identity (filesystem, inode, change time) differs, so nothing of window A's
+        # backup is put into window B's first-run folder, and the backup is discarded with a logged line
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as home:
+            data, kept_folder = Path(home, "dust/data/strata"), Path(home, "dust/data/strata-kept-2026-12-06")
+            audio = Path(home, norns.RIG_AUDIO)
+            audio.mkdir(parents=True)
+            data.mkdir(parents=True)
+            (data / "buffers.data").write_text("player")
+            data.rename(kept_folder)  # window A
+            data.mkdir()
+            (data / "buffers.data").write_text("window A first run")
+            logged = []
+
+            class Rig:
+                device = self.shell_device(home)
+                out = home
+                log = staticmethod(logged.append)
+            entries = [("dust/data/strata", "buffers.data")]
+            kept = norns.keep_files(Rig, entries)
+            self.assertEqual(kept.record["window"], "strata-kept-2026-12-06")
+            (data / "buffers.data").write_text("changed in window A")
+            # window A closed by hand, window B opened the same day
+            (data / "buffers.data").unlink()
+            data.rmdir()
+            kept_folder.rename(data)
+            data.rename(kept_folder)
+            data.mkdir()
+            (data / "buffers.data").write_text("window B first run")
+            self.assertEqual(norns.open_window(Rig), "strata-kept-2026-12-06")
+            self.assertFalse(norns.kept_here(Rig, kept.record))
+            with self.assertRaises(norns.RigError) as refused:
+                norns.put_back_files(Rig, kept)
+            self.assertIn("nothing put back", str(refused.exception))
+            self.assertEqual((data / "buffers.data").read_text(), "window B first run")
+            # the next step to keep files settles it: discarded, logged, nothing of A's in B
+            later = norns.keep_files(Rig, entries)
+            self.assertTrue(any("discarded" in line and "another window of the same name" in line for line in logged),
+                            logged)
+            self.assertEqual((data / "buffers.data").read_text(), "window B first run")
+            (data / "buffers.data").write_text("changed in window B")
+            norns.put_back_files(Rig, later)  # within window B, B's own backup goes back as ever
+            self.assertEqual((data / "buffers.data").read_text(), "window B first run")
+            self.assertEqual(list(audio.iterdir()), [])
+            self.assertEqual((kept_folder / "buffers.data").read_text(), "player")
+            self.assertTrue(norns.WINDOW_ID.fullmatch(kept.record["window_id"]), kept.record)
+            # a backup kept in a window before its identity was recorded is another window's: never applied
+            self.assertFalse(norns.same_window(dict(later.record, window_id=None), *norns.open_window_identity(Rig)))
+            self.assertTrue(norns.same_window({"window": None}, None, None))
+
     def test_file_backup_errors_do_not_allow_a_workload_or_delete_the_original(self):
         from pathlib import Path
         from unittest.mock import Mock
