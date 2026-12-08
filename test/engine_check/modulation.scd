@@ -31,7 +31,7 @@ var checkSync, checkScatter, checkReleases, checkPitch, checkGrainTaps, checkGra
 var checkStageCutoff, checkStageAmp, checkEqual33, checkGates, checkGateEngine, checkMute, checkDefsSafe;
 var checkVelocity, checkStartStop, checkGateKept, checkRegateEnded, stageArgs, ringArgs, bufArgs;
 var checkScatterGlides, checkRestartPhase, checkGateLag, checkRegateSplit, checkGateFloor, checkLfoMove, checkRateAnchor, checkMovePhase;
-var checkHeldSync, checkStopInMove, checkShapeCarry;
+var checkHeldSync, checkHeldRate, checkStopInMove, checkShapeCarry;
 
 // [synths, groups] on the server, from one /status reply
 nodeCounts = {
@@ -1243,6 +1243,55 @@ checkHeldSync = {
     resetModulation.value;
 };
 
+// A held change with a new rate, synced at once as Lua syncs a shape
+// change (#2118, #2027's anchor on the held path): LFO 0 (depth 0.4, at
+// 0.5 Hz) on voice 2's amp is moved to voice 3's on its own shape, and in
+// the same turn given a change held by the move's fade at 20 Hz, then
+// synced to 0.6, beside a reference LFO (down, 20 Hz, never moved, on voice
+// 5's amp) synced to 0.6 in the same bundle. The held change: a new shape
+// (down: its held replace starts at the anchor), a move on the node's own
+// shape (down throughout: \syncHeld syncs it at the release), and a shape
+// change at 5 Hz replaced after the sync by the same at 20 Hz (the latest
+// wins: Lua's model from the sync on is the last rate). The node must play
+// the synced phase advanced at the new rate (the reference's within 0.02 of
+// a cycle, less the send's lead), and the place's anchor agree with Lua's
+// model; at the old rate's anchor the node was (20 - 0.5) x 21 ms, 0.41 of a
+// cycle, behind
+checkHeldRate = {
+    var depth = 0.4, before = 0.5, after = 20.0, results = List.new;
+    [[\shape, 3], [\own, 4], [\replaced, 3]].do({ arg pair;
+        var kind = pair[0], shape = pair[1], target = if (kind == \own) { 4 } { 3 };
+        var first = engine.fastModChannel(target, 0, 4), syncAnchor, sent, values, entered, reference, apart, anchor, model, gap;
+        command.(\setFastLfo, 0, 2, 4, shape, before, depth, 0.0);
+        command.(\setFastLfo, 1, 5, 4, 4, after, depth, 0.0);
+        h.awaitSync; 0.1.wait;
+        server.makeBundle(nil, {
+            command.(\setFastLfo, 0, 3, 4, shape, before, depth, 0.0);
+            command.(\setFastLfo, 0, target, 4, 4, if (kind == \replaced) { 5.0 } { after }, depth, 0.0);
+            command.(\syncFastLfo, 0, 0.6);
+            if (kind == \replaced) { command.(\setFastLfo, 0, target, 4, 4, after, depth, 0.0) };
+            command.(\syncFastLfo, 1, 0.6);
+            syncAnchor = state[\lfos][0][\anchor].copy;
+        });
+        sent = Main.elapsedTime;
+        0.15.wait; h.awaitSync;
+        values = h.readBus(Bus.new(\control, first, engine.fastModChannel(5, 0, 4) - first + 1, server));
+        entered = values.first;
+        reference = values.last;
+        // (both down)
+        apart = (((((reference - entered) / depth) / 2) - (after * (sent - syncAnchor[1])) + 0.5) % 1) - 0.5;
+        anchor = state[\lfos][0] !? { arg place; place[\anchor].copy };
+        model = anchor !? { (syncAnchor[0] + (after * (anchor[1] - syncAnchor[1]))) % 1 };
+        gap = anchor !? { (((anchor[0] - model) + 0.5) % 1) - 0.5 };
+        results.add([kind, apart.round(0.0001), gap !? { gap.round(0.0001) }, anchor !? { anchor[2] },
+            anchor.notNil and: { anchor[1] >= (syncAnchor[1] + engine.envChangeSeconds - 0.001) }]);
+        resetModulation.value;
+    });
+    // each [kind, cycles apart, the anchor's phase less Lua's model, the anchor's rate, the held change made]
+    check.(results.every({ arg each; (each[1].abs < 0.02) and: { each[2].notNil and: { each[2].abs < 1e-3 } } and: { each[3] == after } and: { each[4] } }),
+        "modulation: a change held behind a move's fade with a new rate (0.5 to 20 Hz) and synced at once plays the synced phase advanced at the new rate, its anchor at Lua's model (#2118; got %)".format(results));
+};
+
 // A stop and a start inside a move's fade (#2087: edits a backed-up gate
 // queue sends together): LFO 0 (tri, 0.5 Hz, depth 0.4) on voice 2's amp
 // gets, in one turn, a move to voice 3's amp with a new shape (up) and a
@@ -2203,6 +2252,7 @@ if (area.isNil or: { state.isNil }) {
     checkRateAnchor.value;
     checkMovePhase.value;
     checkHeldSync.value;
+    checkHeldRate.value;
     checkStopInMove.value;
     checkShapeCarry.value;
     checkPitch.value;

@@ -473,7 +473,14 @@
             place[\synth] = this.areaCall(\startFastLfo, lfo, place);
             ^this
         };
-        if (state[\heldLfos][lfo].notNil) { this.keepFastLfo(place); state[\heldLfos][lfo] = held; ^this };
+        if (state[\heldLfos][lfo].notNil) {
+            this.keepFastLfo(place);
+            // a sync since the hold anchors Lua's model, not the node: it
+            // counts at the latest held rate from here (#2118)
+            if (place[\syncHeld] == true) { place[\anchor] = [this.fastLfoPhaseNow(place), Main.elapsedTime, rate] };
+            state[\heldLfos][lfo] = held;
+            ^this
+        };
         oldChannel = place[\channel];
         moved = oldChannel != channel;
         if ((moved or: { shape != place[\shape] }) and: { place[\fadeUntil].notNil } and: { this.envNow < place[\fadeUntil] }) {
@@ -611,11 +618,17 @@
     // sync sets the anchor alone, for the held change to start or sync its
     // node at, and never steps a channel the node plays or fades out on the
     // old shape: a held shape change's node starts at the anchor, a held
-    // set of the node's own shape syncs it (\syncHeld)
+    // set of the node's own shape syncs it (\syncHeld). That anchor counts
+    // at the held change's rate (and a later held change's, which re-anchors
+    // it), never the node's old one: Lua's model runs at the new rate from
+    // the sync (#2118, #2027's rule on the held path)
     syncFastLfo { arg lfo, phase;
         var state = areaState[\modulation];
         state[\lfos][lfo] !? { arg place;
             this.anchorFastLfo(place, phase);
+            // a held change's rate, as Lua's model counts from the sync on:
+            // the held set starts or syncs its node from this anchor (#2118)
+            state[\heldLfos][lfo] !? { arg held; place[\anchor][2] = held[3] };
             if ((place[\channel] == state[\lfoLeaveSink].index) or: { state[\heldLfos][lfo].notNil }) { place[\syncHeld] = true } {
                 this.sendToSynth(place[\synth].setMsg(\syncPhase, phase, \t_sync, 1));
             };
