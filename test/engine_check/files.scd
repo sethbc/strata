@@ -1550,6 +1550,60 @@ checkLongSave.value;
     };
 }.value;
 
+// An engine freed with a save queued whose own part cannot be unlinked
+// (its unlink line longer than systemCmd runs, as above, #2103) removes
+// the part (File.delete, as the rename path does) and its receipt, so the
+// next engine saves to that path (#2150). The mover is stopped with the
+// save queued, the engine freed, and the mover then killed by its pid (so
+// nothing renames the part); the next engine's save is called directly,
+// counting its calls.
+{
+    var dir = File.realpath(scratchRoot) +/+ "files-freed-blocked", noBoard = scratchRoot +/+ "no-board-model";
+    var levels = List[dir], deep = dir, first, next, mover, pid, path, part, receipt, line, held, partLeft, receiptLeft;
+    var result = (calls: 0, written: nil);
+    var running = { pid.notNil and: { ("kill -0 " ++ pid ++ " 2>/dev/null").systemCmd == 0 } };
+    File.mkdir(dir);
+    first = h.startEngine((settingsDir: dir, modelPath: noBoard));
+    mover = first.areaState[\waveform][\mover];
+    pid = mover[\pid];
+    while { (964 - deep.size) > 230 } { deep = deep +/+ String.fill(200, $b); levels.add(deep) };
+    File.mkdir(deep);
+    path = deep +/+ String.fill(964 - deep.size - 1, $s);
+    receipt = first.wavReceipt(path);
+    h.commandTo(first, \loadBuffer, 0, stereoPath, 0); h.awaitLoad(0, first);
+    0.2.wait; h.awaitSync;
+    protect {
+        ("kill -STOP " ++ pid).systemCmd;
+        h.commandTo(first, \saveBuffer, 0, path, 0, 1);
+        waitFor.({ mover[\pending] == 1 });
+        part = (path ++ ".*.part").pathMatch.first ? "";
+        line = "unlink " ++ part.shellQuote ++ " 2>/dev/null";
+        held = part.notEmpty and: { File.exists(receipt) };
+        h.freeEngine(first);
+        ("kill -KILL " ++ pid).systemCmd;
+        waitFor.({ mover[\exited] == true }, 3);
+        partLeft = part.notEmpty and: { File.exists(part) };
+        receiptLeft = File.exists(receipt);
+        next = h.startEngine((settingsDir: dir, modelPath: noBoard));
+        h.commandTo(next, \loadBuffer, 0, stereoPath, 0); h.awaitLoad(0, next);
+        0.2.wait; h.awaitSync;
+        next.writeSlot(0, path, { arg written; result[\calls] = result[\calls] + 1; result[\written] = written });
+        waitFor.({ result[\calls] > 0 }, 3);
+        0.2.wait;
+        check.((line.size > first.systemCmdLimit) and: { held } and: { partLeft.not } and: { receiptLeft.not }
+            and: { result[\calls] == 1 } and: { result[\written] == true } and: { File.exists(path) },
+            "files: an engine freed with a save queued whose part cannot be unlinked (its unlink line % characters) removes the part and its receipt, and the next engine saves to that path (#2150; part and receipt held before the free %, part left %, receipt left %, next save's calls % written %)".format(
+                line.size, held, partLeft, receiptLeft, result[\calls], result[\written]));
+    } {
+        if (running.value) { ("kill -KILL " ++ pid).systemCmd; waitFor.({ mover[\exited] }, 2) };
+        h.freeEngine(first);
+        next !? { h.freeEngine(next) };
+        ([path, receipt] ++ (path ++ ".*").pathMatch).do({ arg name; if (name.size > 0 and: { File.exists(name) }) { File.delete(name) } });
+        File.delete(receipt.dirname);
+        levels.reverse.do({ arg level; File.delete(level) });
+    };
+}.value;
+
 // Renames to one path land in write order whatever carries them: an older
 // save's rename waiting in a stopped mover, then the mover's backlog
 // filled by peaks writes, so a newer save to the same path cannot use the
