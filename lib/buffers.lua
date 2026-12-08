@@ -48,6 +48,12 @@ return function(S)
   -- engine counts them too and names one in its bufferLoadFailed report);
   -- pending_loads holds the newest of them, oldest first, each with the state
   -- it replaced, so a failed load can be undone (buffer_load_failed).
+  -- loads_resolved is the newest load up to which the engine's answers
+  -- leave no doubt which load the slot's audio came from: a report Lua
+  -- acts on names Lua's own count, so every load up to it arrived; a
+  -- tracked load's refusal naming the load just after it moves it on:
+  -- whether it is that load's or, that load lost, the next one's, the
+  -- slot holds what it held before both (#2064).
   -- saves_sent counts this session's tagged saveBufferRequest commands;
   -- the engine echoes their exact numbers in its receipt. pending_saves holds
   -- all unresolved saves, oldest first, each with its path, until the engine
@@ -77,7 +83,7 @@ return function(S)
   for slot = 1, NUM_BUFFERS do
     S.buffers[slot] = {name = "empty", loaded = false, recording = false, finishing = false, restoring = false,
       settled_empty = false, seconds = 0, path = nil, confirm_since = nil, missing_path = nil,
-      loads_sent = 0, pending_loads = {}, saves_sent = 0, pending_saves = {}, records_sent = 0,
+      loads_sent = 0, loads_resolved = 0, pending_loads = {}, saves_sent = 0, pending_saves = {}, records_sent = 0,
       checking_from = nil, checking_load = nil, start = 0, sent_start = 0, sample_rate = nil, file_seconds = nil,
       kept_state = nil, take_unsaved = false, awaiting_zero = false}
   end
@@ -790,6 +796,12 @@ return function(S)
     local previous
     if resent then
       previous = latest.previous
+      -- (#2064) The gate names the newest load whichever was lost, and
+      -- until a check adopts Lua's count the engine numbers the one that
+      -- arrived as the load before it. While a load before the named one
+      -- is unresolved, Lua cannot tell whether the engine holds the named
+      -- file or an earlier one: a refusal gives back a slot that says so
+      if lost - 1 > buffer.loads_resolved then previous = empty_buffer_state("unverified") end
       table.remove(buffer.pending_loads)
       rejected_load_span(rollback, buffer.loads_sent, latest.number, false)
       latest = nil
@@ -1369,6 +1381,7 @@ return function(S)
     -- lost load's: a plain reload (#1875)
     local newest = buffer.pending_loads[#buffer.pending_loads]
     if newest and newest.number == buffer.loads_sent then newest.reported = true end
+    buffer.loads_resolved = buffer.loads_sent
     if (buffer.finishing or settled_replacement(buffer)) and not S.lib.record.accepts_finishing_length(slot, seconds) then return end
     if buffer.load_rollback then
       buffer.load_rollback.seconds = seconds
@@ -1562,6 +1575,9 @@ return function(S)
       and next_load.previous.confirm_since ~= nil
     local failed, left, heir
     if found then
+      if load_number - 1 <= buffer.loads_resolved then
+        buffer.loads_resolved = math.max(buffer.loads_resolved, load_number)
+      end
       failed = table.remove(pending, found)
       left = emptied and empty_buffer_state(false) or resolve_previous(slot, failed.previous)
       heir = pending[found]
