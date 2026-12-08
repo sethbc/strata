@@ -953,6 +953,33 @@ test("the picked voice is what pane.state() holds", function()
   assert_equal(S.lib.grid_pages_patterns.voice(1), 3, "voice(port) reads pane.state()")
 end)
 
+-- #1950: a grid page reaches its state only through the pane engine
+-- (pane.state(), or S.lib.grid_pane.page_state with no pane in hand)
+test("no grid page names port_state, existing_port_state or a pages_key of its own", function()
+  local checked = 0
+  for _, source in ipairs(h.read_lua_sources()) do
+    if source.path:find("^lib/grid/pages/") then
+      checked = checked + 1
+      for _, name in ipairs({"port_state", "existing_port_state", "pages_key"}) do
+        assert_true(not source.text:find(name, 1, true), source.path .. " names " .. name)
+      end
+    end
+  end
+  assert_true(checked >= 7, "every grid page file is read, got " .. checked)
+end)
+
+-- #1950: with no pane in hand, voice(port) reads through the pane engine:
+-- a port with no state reads voice 1 and makes nothing
+test("voice(port) for a port with no state is voice 1 and makes no state", function()
+  load_strata()
+  local S = local_value("S")
+  assert_equal(S.lib.grid_core.existing_port_state(3), nil, "port 3 has no state")
+  assert_equal(S.lib.grid_pages_patterns.voice(3), 1, "voice 1 until a pick")
+  assert_equal(S.lib.grid_core.existing_port_state(3), nil, "the read made none")
+  assert_equal(S.lib.grid_pages_patterns.ln_armed(3, 1), false, "LN unarmed, read alike")
+  assert_equal(S.lib.grid_core.existing_port_state(3), nil, "and still none")
+end)
+
 -- The patterns LN machine: a 64 on port 1, its pane on patterns' side 2,
 -- left half; armed by a tap of LN; the lane key is (5, 2), lane A
 local function ln_enter(armed)
