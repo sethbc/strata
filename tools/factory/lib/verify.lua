@@ -6,10 +6,11 @@
 --     every line the load printed that is not one of verify.CLEAN_LINES (a
 --     refused param and a skipped line among them), and when the voices
 --     running after the load are not exactly its lowest-numbered scene's.
---   verify.rules(dir, key, index) -> ok, problems: the plan's Global
+--   verify.rules(dir, key, index) -> ok, problems, rules: the plan's Global
 --     Constraints a file can show (scene count and names, extra notes, the
 --     standard tier's ranges, each audio file's format, length and peak, the
---     first-run set's rule).
+--     first-run set's rule); rules[i] names problems[i]'s rule, a RULES key,
+--     a RULE_NAMES name or TOOL_ERROR (#2135).
 --   verify.index(dir) -> index | nil, why: dir/index.data, read by the
 --     script's own reader.
 --   verify.recall_problem(slot, scene, current, running) -> why | nil:
@@ -39,7 +40,7 @@ verify.CLEAN_LINES = {
 -- The rules' values (the plan's Global Constraints)
 local RULES = {
   min_scenes = 4, max_scenes = 8, name_max = 12, extra_notes = 4,
-  rate = 48000, bits = 16, max_seconds = 16, peak = 0.891, max_channels = 2, max_bytes = 8388608,
+  rate = 48000, bits = wav.BITS, max_seconds = 16, peak = 0.891, max_channels = 2, max_bytes = 8388608,
   standard_exempt = {"^v%d+_freeze_mode$"},
   seconds_tolerance = 1e-6,
   tour_epsilon = 1e-9,  -- a fade's start and end that differ by less are the same value
@@ -647,17 +648,17 @@ local function check_audio(S, set_dir, problem)
   for _, name in ipairs(names) do
     local path = set_dir .. files(S).audio .. name
     local where = files(S).audio .. name
-    local info, reason = wav.info(path)
-    if not info and tostring(reason):match("^not " .. RULES.bits .. "%-bit ") then
-      -- the reader takes only RULES.bits-bit PCM: its refusal of another
-      -- depth is the bits rule's, not a missing or unreadable file's (#2135)
+    local info, reason, refused = wav.info(path)
+    if not info and refused == wav.REFUSED_BITS then
+      -- the reader takes only its own depth (RULES.bits is wav.BITS): its
+      -- refusal of another, by its code, is the bits rule's, not a missing or
+      -- unreadable file's (#2135)
       problem("bits", where .. ": " .. tostring(reason))
     elseif not info then
       problem("sample", where .. ": " .. tostring(reason))
     else
       bytes = bytes + #(read_bytes(path) or "")
       if info.rate ~= RULES.rate then problem("rate", where .. " is " .. info.rate .. " Hz, not " .. RULES.rate) end
-      if info.bits ~= RULES.bits then problem("bits", where .. " is " .. info.bits .. "-bit, not " .. RULES.bits) end
       if info.channels > RULES.max_channels then problem("max_channels", where .. " has " .. info.channels .. " channels") end
       local seconds = info.frames / info.rate
       if seconds > RULES.max_seconds + RULES.seconds_tolerance then
@@ -736,8 +737,8 @@ local function check_tour(s, dir, key, index, problem)
   local faulty = {}  -- every chance kind that allows a step holding a problem
   local cut = false  -- whether a step holds a cut (the closing line's rule: a cut's, else a fade's)
   local why = install_set(s, dir, key, find_entry(index, key) or {name = key, version = 1})
-  if why then return tour_problem("error", "not walked: " .. why) end
-  if not S.lib.factory.load(key) then return tour_problem("error", "not walked: the set did not load") end
+  if why then return tour_problem(verify.TOOL_ERROR, "not walked: " .. why) end
+  if not S.lib.factory.load(key) then return tour_problem(verify.TOOL_ERROR, "not walked: the set did not load") end
   s:settle()
   params:set("scene_sequencer_enabled", 0)  -- the walk makes every recall itself
   local slots = S.lib.scenes.playable_slots(1, params:get("scene_sequence_length"))
@@ -795,7 +796,7 @@ function verify.rules(dir, key, index)
   local set_dir = dir .. key .. "/"
   -- read before the rules' session: one session at a time
   local wide, wide_why = high_tier_ranges()
-  if wide_why then problem("error", wide_why) end
+  if wide_why then problem(verify.TOOL_ERROR, wide_why) end
   local ok, failure = in_session("standard", function(s)
     local S = s.S
     local _, index_why = read_index(s, dir)  -- the real file, as the loader reads it (#1357)
@@ -814,11 +815,11 @@ function verify.rules(dir, key, index)
     if toured then check_tour(s, dir, key, index, problem) end
     -- the errors the session claimed (the tour's load, settles and recalls
     -- among them), which no other check reads (#1362)
-    for _, err in ipairs(s:take_errors()) do problem("error", "the rules' session: " .. err) end
+    for _, err in ipairs(s:take_errors()) do problem(verify.TOOL_ERROR, "the rules' session: " .. err) end
     return true
   end)
   if not ok then
-    for _, text in ipairs(failure) do problem("error", text) end
+    for _, text in ipairs(failure) do problem(verify.TOOL_ERROR, text) end
   end
   return #problems == 0, problems, rules
 end
