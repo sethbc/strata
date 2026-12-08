@@ -2110,6 +2110,79 @@ for _, case in ipairs({{6, true}, {7, true}, {7, false}}) do
   test(count .. " quick loads of one slot, nothing lost" .. (paced and "" or ", unpaced") .. ": "
       .. (waits and "settled once the check answers" or "settled at once") .. " (#2104)", function()
     local context = load_strata({ data_subdir = "quick-" .. count .. "-" .. math.random(1, 1e9), paced_engine = paced }); finish_startup(context)
+-- #2145, round 1 of #2112: mid.wav loaded over good.wav and settled, five
+-- loads (c1 to c5), the oldest of them pushed out of pending_loads, c2 to c5
+-- refused. Whether c1 took effect is the engine's: its own reports (0 s,
+-- then its 6 s, under its own number) show it did, and the slot settles on
+-- it; without them its next length decides between c1 and mid.wav, and
+-- buffers.data keeps mid.wav meanwhile, never "" (the engine holds audio)
+local function five_loads_over_mid(context, S, buffer, own_reports)
+  local rate = S.constants.NORNS_SAMPLE_RATE
+  for name, seconds in pairs({good = 4, mid = 5, c1 = 6}) do
+    context.audio.register("/tmp/" .. name .. ".wav", {channels = 2, frames = seconds * rate, rate = rate})
+  end
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  load_buffer(2, "/tmp/mid.wav"); context.clock.run_for(0.2); state_report(context, 2, 2, 0); state_report(context, 2, 2, 5)
+  context.clock.run_for(4)
+  for i = 1, 5 do load_buffer(2, "/tmp/c" .. i .. ".wav") end
+  context.clock.run_for(0.2)
+  if own_reports then state_report(context, 2, 3, 0); state_report(context, 2, 3, 6) end   -- c1's, under load 3
+  for n = 4, buffer.loads_sent do context.polls.fire("bufferLoadFailed", load_failed_value(2, n)) end   -- c2 to c5 refused
+  context.clock.run_for(2)
+end
+for _, own_reports in ipairs({true, false}) do
+  local case = own_reports and "its own reports" or "no report of its own"
+  test("an untracked load under refused ones, " .. case .. ": the slot settles on it, never saving \"\" (#2145)", function()
+    local context = load_strata({ data_subdir = "untracked-under-" .. math.random(1, 1e9), paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    five_loads_over_mid(context, S, buffer, own_reports)
+    local meanwhile = saved_path(context, 2)
+    if own_reports then
+      assert_equal(meanwhile, "/tmp/c1.wav", "c1 took effect: buffers.data keeps it")
+    else
+      assert_equal(meanwhile, "/tmp/mid.wav", "c1 unknown: buffers.data keeps the last settled file")
+    end
+    state_report(context, 2, 7, 6)   -- the engine's 6 s, under its count
+    context.clock.run_for(2)
+    assert_equal(S.lib.buffers.status(2), "loaded")
+    assert_equal(buffer.name, "c1.wav", "the file the engine plays")
+    assert_equal(saved_path(context, 2), "/tmp/c1.wav", "buffers.data keeps it")
+  end)
+end
+
+-- #2112, round 1: the same with c1 settled, then seven or eight lost
+-- loads, the take lost and K3: the last settled state is c1.wav, never a
+-- state Lua could not name, so buffers.data keeps c1.wav throughout
+for _, count in ipairs({7, 8}) do
+  test(count .. " lost loads over a file settled under refused loads, the take lost, K3: buffers.data keeps it (#2112)", function()
+    local context = load_strata({ data_subdir = "lost-over-c1-" .. math.random(1, 1e9), paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    five_loads_over_mid(context, S, buffer, true)
+    state_report(context, 2, 7, 6)
+    context.clock.run_for(4)
+    assert_equal(buffer.name, "c1.wav"); assert_equal(S.lib.buffers.status(2), "loaded")
+    context.engine_answers_checks = false
+    for n = 1, count do context.lose_engine_call("loadBuffer"); load_buffer(2, "/tmp/l" .. n .. ".wav"); context.clock.run_for(0.05) end
+    context.lose_engine_call("recordBufferAfterLoad"); record_buffer(2); context.clock.run_for(0.2)
+    record_buffer(2)   -- K3
+    local function never_wrong(when)
+      if S.lib.buffers.status(2) == "loaded" then assert_equal(buffer.name, "c1.wav", when .. ": only the file the engine holds") end
+      assert_equal(saved_path(context, 2), "/tmp/c1.wav", when .. ": buffers.data keeps the last settled file")
+    end
+    for _ = 1, 3 do context.clock.run_for(2.25); state_report(context, 2, 7, 6); never_wrong("before the check") end
+    context.engine_answers_checks = true
+    clear_buffer(5)   -- a counted command: the next check
+    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+    for _ = 1, 3 do context.clock.run_for(2.25); state_report(context, 2, buffer.loads_sent, 6) end
+    never_wrong("at the end")
+  end)
+end
+
     context.clock.run_for(1)
     local S = local_value("S")
     local buffer = S.buffers[2]
