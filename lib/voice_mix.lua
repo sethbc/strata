@@ -85,9 +85,9 @@ return function(S)
 
   -- Every voice whose answer changed gets it, running or not (#640): the
   -- stage is one persistent node per voice, so a stopped voice's release
-  -- still sounding goes silent within the mute's 20 ms (the one exception
-  -- to "param actions reach the engine only while a voice runs" besides
-  -- the source; it creates no node)
+  -- still sounding goes silent within the mute's 20 ms (an exception to
+  -- "param actions reach only active voices", with the source, the type
+  -- and the slices' prepareStretch hint; it creates no node)
   -- With no send, count the same changes for admission to the send budget.
   local function changed_mutes(send)
     local count = 0
