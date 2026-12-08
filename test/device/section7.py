@@ -430,8 +430,16 @@ TIER_WRITES = ("writes Strata's performance.data (the tier setting), in the wind
 def tier_window(rig, what):
     """The set-aside window the tier is forced in (#2049): its kept folder's
     name and identity. Strata's performance.data is written only in the
-    window's first-run folder, never the player's."""
-    name = norns.require_window(rig, what, TIER_WRITES)
+    window's first-run folder, never the player's. With no window open, a
+    tier-original.json kept before #2049 (no window) is named in the refusal
+    with its by-hand line, read from the output folder alone (#2121)."""
+    try:
+        name = norns.require_window(rig, what, TIER_WRITES)
+    except norns.RigError as refusal:
+        kept = rig.read_json(ORIGINAL, None)
+        if isinstance(kept, dict) and "window" not in kept:
+            raise norns.RigError("%s. %s" % (refusal, legacy_original_text(rig, kept))) from refusal
+        raise
     window = norns.open_window_identity(rig)
     if window[0] != name:
         raise norns.RigError("%s: expected.json names the window %s, but the device's kept folder is %s"

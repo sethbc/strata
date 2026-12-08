@@ -422,6 +422,35 @@ class SetAsideWindow(unittest.TestCase):
                     self.assertIsNone(rig.read_json(section7.ORIGINAL, None))
                 self.assertEqual(state["folders"]["player"], player)
 
+    def test_a_legacy_tier_file_is_named_with_its_by_hand_line_when_no_window_is_open(self):
+        # #2121: a tier-original.json a rig before #2049 kept (no window) may mean the player's own tier is still
+        # forced; the steps that would put it back or force it refuse with no window open, and that refusal gives
+        # the file's by-hand line (legacy_original_text), so the operator need not open a window to read it. Nothing
+        # reaches the device: the refusal and the line come from the output folder alone
+        import section7
+        legacy = {"performance": "high", "buffer_seconds": 120}
+        for window in (None, "../strata"):
+            for name, call in (("tier", lambda rig: section7.tier(rig)),
+                               ("tier", lambda rig: section7.tier(rig, "standard", 16)),
+                               ("proof6", section7.proof)):
+                with self.subTest(window=window, step=name, call=call), tempfile.TemporaryDirectory() as out:
+                    rig = rig_module.Rig("offline", out)
+                    rig.write_json_atomic("expected.json", {"commit": "0d3804bc", "set_aside": window})
+                    rig.write_json_atomic("tier-original.json", legacy)
+                    rig.device = Mock(ssh=Mock(side_effect=Sent("ssh")), lua=Mock(side_effect=Sent("lua")),
+                                      sc=Mock(side_effect=Sent("sc")))
+                    rig.log = Mock()
+                    with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(norns.RigError) as caught:
+                        call(rig)
+                    text = str(caught.exception)
+                    self.assertTrue(text.startswith(name + " writes Strata's performance.data"), text)
+                    self.assertIn(section7.legacy_original_text(rig, legacy), text)
+                    self.assertIn("tier-original.json in %s records no window" % out, text)
+                    self.assertIn("move the file aside", text)
+                    self.assertEqual(rig.device.mock_calls, [])
+                    self.assertEqual(rig.read_json(section7.ORIGINAL, None), legacy)
+                    self.assertEqual(sorted(os.listdir(out)), ["expected.json", section7.ORIGINAL])
+
     def test_a_legacy_tier_file_s_line_says_where_it_was_kept_only_on_conclusive_evidence(self):
         # #2049, rounds 2 to 4: a tier-original.json a rig before #2049 kept records no window. "Set SETUP back"
         # writes the file over the player's tier and "remove it" lost the player's only record of it (the line now
