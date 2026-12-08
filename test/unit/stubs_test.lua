@@ -2863,6 +2863,35 @@ test("Stretch prewarm accepts ordered playable frame starts and a clear", functi
   assert_stub_refuses("markers", "prepareStretch", 0, 0, 96000, 1, 0.02, 100, table.concat(frames, ","))
 end)
 
+-- The stub installed on a patched copy of the engine source (its data in
+-- a folder of data_root named name) while body runs, then the script loaded
+-- again on the real engine's stub whatever body does, its failure raised
+-- after
+local function with_patched_engine(source, name, body)
+  local ok, failure = pcall(function()
+    local spec = stubs.engine_spec_from_source(source)
+    stubs.install { signatures = signatures, engine_polls = engine_polls, engine_spec = spec,
+      data_dir = data_root .. name .. "/", quiet = true }
+    body()
+  end)
+  load_strata()
+  if not ok then error(failure, 0) end
+end
+
+test("a patched engine stub is replaced by the real one after its body, whatever the body does (#2086)", function()
+  load_strata()
+  local lowered, count = h.engine_sources():gsub("grainMaxSeconds%s*{%s*%^%s*0%.5%s*}", "grainMaxSeconds { ^0.4 }")
+  assert_equal(count, 1, "the patch applies")
+  local ok, failure = pcall(with_patched_engine, lowered, "patched_then_fails", function()
+    assert_stub_refuses("the engine clips it there", "prepareStretch", 0, 0, 96000, 1, 0.45, 100, "0")
+    error("a failing assertion")
+  end)
+  assert_true(not ok and tostring(failure):find("a failing assertion", 1, true) ~= nil, "the body's failure is raised: "
+    .. tostring(failure))
+  local taken = pcall(engine.prepareStretch, 0, 0, 96000, 1, 0.45, 100, "0")
+  assert_true(taken, "the real stub is back: 0.45, under the real grainMaxSeconds, is taken")
+end)
+
 test("the stub reads prepareStretch's size and density limits from the engine source (#2086)", function()
   -- the engine's prepareStretchRegions clips size.clip(0.001, this.grainMaxSeconds)
   -- and density.clip(1, 200), with grainMaxSeconds { ^0.5 }
@@ -2870,31 +2899,28 @@ test("the stub reads prepareStretch's size and density limits from the engine so
   local limits = engine_spec.stretch_limits or {}
   assert_true(limits.size and limits.size.low == 0.001 and limits.size.high == 0.5, "the size's clip, 0.001 to grainMaxSeconds")
   assert_true(limits.density and limits.density.low == 1 and limits.density.high == 200, "the density's clip, 1 to 200")
-  local function install(source, name)
-    local spec = stubs.engine_spec_from_source(source)
-    stubs.install { signatures = signatures, engine_polls = engine_polls, engine_spec = spec,
-      data_dir = data_root .. name .. "/", quiet = true }
-  end
   -- grainMaxSeconds lowered to 0.4 in a copy of the source: the stub follows
   local lowered, count = h.engine_sources():gsub("grainMaxSeconds%s*{%s*%^%s*0%.5%s*}", "grainMaxSeconds { ^0.4 }")
   assert_equal(count, 1, "the grainMaxSeconds patch applies")
-  install(lowered, "stretch_size_limit")
-  engine.prepareStretch(0, 0, 96000, 1, 0.4, 100, "0")
-  assert_stub_refuses("the engine clips it there", "prepareStretch", 0, 0, 96000, 1, 0.45, 100, "0")
+  with_patched_engine(lowered, "stretch_size_limit", function()
+    engine.prepareStretch(0, 0, 96000, 1, 0.4, 100, "0")
+    assert_stub_refuses("the engine clips it there", "prepareStretch", 0, 0, 96000, 1, 0.45, 100, "0")
+  end)
   -- raised to 0.6: a size the engine then takes is taken
   local raised
   raised, count = h.engine_sources():gsub("grainMaxSeconds%s*{%s*%^%s*0%.5%s*}", "grainMaxSeconds { ^0.6 }")
   assert_equal(count, 1, "the raise applies")
-  install(raised, "stretch_size_raised")
-  engine.prepareStretch(0, 0, 96000, 1, 0.55, 100, "0")
+  with_patched_engine(raised, "stretch_size_raised", function()
+    engine.prepareStretch(0, 0, 96000, 1, 0.55, 100, "0")
+  end)
   -- the handler's density clip lowered to 150: the stub follows
   local density
   density, count = h.engine_sources():gsub("density%.clip%(%s*1%s*,%s*200%s*%)", "density.clip(1, 150)")
   assert_equal(count, 1, "the density patch applies")
-  install(density, "stretch_density_limit")
-  engine.prepareStretch(0, 0, 96000, 1, 0.02, 150, "0")
-  assert_stub_refuses("the engine clips it there", "prepareStretch", 0, 0, 96000, 1, 0.02, 175, "0")
-  load_strata()
+  with_patched_engine(density, "stretch_density_limit", function()
+    engine.prepareStretch(0, 0, 96000, 1, 0.02, 150, "0")
+    assert_stub_refuses("the engine clips it there", "prepareStretch", 0, 0, 96000, 1, 0.02, 175, "0")
+  end)
 end)
 
 test("the stub rejects seqGate 2 and voiceMute 2", function()
