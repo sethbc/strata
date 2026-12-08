@@ -961,13 +961,26 @@ def soak_xruns(summary):
     """(Strata's xruns, the text, what is unread) from a soak's
     consoles.attribute_xruns: the counts measured only with both sides an
     integer and the counter read at two samples or more (`reads`); one
-    unread is never 0 xruns (#1799). Strata's count, when an integer, is
-    returned even so: a measured xrun fails whatever else is unread."""
+    unread is never 0 xruns (#1799). Every in-band read after the first
+    counted one must have answered (`failed_reads` 0, #2032): the counter
+    clears on a read, so a failed read lost the count since the read before
+    it, and no share of lost intervals is a measure of the soak (the long
+    loads, when a late reply is likeliest, are when #1388's xruns come).
+    Strata's count, when an integer, is returned even so: a measured xrun
+    fails whatever else is unread."""
     xruns = summary.get("xruns")
     xruns = xruns if isinstance(xruns, dict) else {}
-    strata, rig, reads = (xruns.get(key) for key in ("strata", "rig", "reads"))
+    strata, rig, reads, failed = (xruns.get(key) for key in ("strata", "rig", "reads", "failed_reads"))
     own = strata if type(strata) is int and strata >= 0 else None
     if own is not None and type(rig) is int and rig >= 0 and type(reads) is int and reads >= 2:
+        if type(failed) is not int or failed < 0:
+            unread = ("xruns not read over the whole soak (failed in-band xrun reads not recorded; Strata's %d, "
+                      "the recorder's %d)" % (own, rig))
+            return own, unread, unread
+        if failed:
+            unread = ("xruns not read over the whole soak: %d in-band xrun reads failed, each losing the count since "
+                      "the read before it (Strata's %d, the recorder's %d in the intervals read)" % (failed, own, rig))
+            return own, unread, unread
         return own, "xruns %d of Strata's own and %d charged to the recorder" % (own, rig), None
     unread = ("xruns not read (the counter read at %s samples, 2 needed; Strata's %s, the recorder's %s)" % (
         reads if type(reads) is int else "unrecorded", strata, rig))
