@@ -1855,6 +1855,40 @@ test("seven lost loads of one slot in one check span, the take lost, K3: never a
   assert_true(buffer.name ~= "take 2" and buffer.name ~= "l6.wav" and buffer.name ~= "l7.wav", "no file the engine never had")
 end)
 
+-- #2112: the same, from a slot where mid.wav was loaded over good.wav and
+-- settled (its 0 s, then its 5 s): the slot's last settled state is
+-- mid.wav, which buffers.data keeps throughout, never good.wav, a file the
+-- slot left a load before
+test("seven lost loads over a file loaded over another, the take lost, K3: buffers.data keeps the newer file (#2112)", function()
+  local context = load_strata({ data_subdir = "wrap-over-" .. math.random(1, 1e9), paced_engine = true }); finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  load_buffer(2, "/tmp/mid.wav"); context.clock.run_for(0.2); state_report(context, 2, 2, 0); state_report(context, 2, 2, 5)
+  context.clock.run_for(4)
+  assert_equal(S.lib.buffers.status(2), "loaded"); assert_equal(buffer.name, "mid.wav")
+  assert_equal(buffer.last_settled_state and buffer.last_settled_state.path, "/tmp/mid.wav", "the last settled state follows the slot")
+  context.engine_answers_checks = false
+  wrapped_loads(context, S, buffer, 7, true)
+  context.lose_engine_call("recordBufferAfterLoad"); record_buffer(2); context.clock.run_for(0.2)
+  record_buffer(2)   -- K3
+  local function never_wrong(when)
+    if S.lib.buffers.status(2) == "loaded" then assert_equal(buffer.name, "mid.wav", when .. ": only the file the engine holds") end
+    save_buffers_to_disk()
+    assert_equal(saved_path(context, 2), "/tmp/mid.wav", when .. ": buffers.data keeps the last settled file")
+  end
+  -- mid.wav's periodic 5 s, under the engine's count (2)
+  for _ = 1, 3 do context.clock.run_for(2.25); state_report(context, 2, 2, 5); never_wrong("before the check") end
+  context.engine_answers_checks = true
+  clear_buffer(5)   -- a counted command: the next check
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+  never_wrong("after the check")
+  for _ = 1, 3 do context.clock.run_for(2.25); state_report(context, 2, buffer.loads_sent, 5) end
+  never_wrong("at the end")
+end)
+
 -- #2104: with nothing lost, fewer than BUFFER_STATE_LOADS loads since the
 -- last answered check settle at their report as before; that many wait
 -- for the check's answer, then settle at the next report
