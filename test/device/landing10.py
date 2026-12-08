@@ -498,7 +498,13 @@ def backups_and_restore(rig):
         sets.append("chime")
         rig.quiet()
     finally:
-        listing = rig.device.ssh("ls -A %s" % DATA)
+        # guarded (#2146): raising here skipped the restore, lost the trials' #1385 and replaced any error of the
+        # body; the listing is evidence no verdict reads, saved unread (None)
+        try:
+            listing = rig.device.ssh("ls -A %s" % DATA)
+        except Exception as error:  # noqa: BLE001 - the listing unread: listing_before_restore None
+            listing = None
+            rig.log("backups_and_restore: the data folder could not be listed before the restore (%s)" % error)
         status, text = rig_module.restore_window(rig)
         rig.log("restore (%d):\n%s" % (status, text))
         # the reads after the restore are guarded (#2146): one that raises leaves its value unread (None), so
@@ -517,7 +523,7 @@ def backups_and_restore(rig):
             sums_restored = None
             rig.log("backups_and_restore: the data folder's checksums could not be read after the restore (%s)"
                     % error)
-    rig.save_json(SECTION, "backups", {"trials": trials, "listing_before_restore": listing.split(),
+    rig.save_json(SECTION, "backups", {"trials": trials, "listing_before_restore": listing.split() if listing is not None else None,
                                        "matron": paths[0] if paths else None})
     rig.verdict("#1385", *judge.backups_gave_way(trials), evidence="L10/backups.json, L10/matron-*.txt")
     removed = sorted(set(re.findall(r"(scenes\.data\.(?:bak|kept)\S*|\S+\.data\.bak\S*)", text)))

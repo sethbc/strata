@@ -791,6 +791,98 @@ class SetAsideWindow(unittest.TestCase):
                 self.assertEqual(verdicts.get("#1389"), judge.NOT_YET, rig.verdict.call_args_list)
                 self.assertEqual(rig.read_json("expected.json", {}).get("set_aside"), window_after)
 
+    def run_backups(self, rig, data_sums, restore_answer, trial=None):
+        """backups_and_restore on its stand-in; `trial` replaces gave_way_trial."""
+        import landing10
+        import section17
+        restore = Mock(return_value=restore_answer)
+        with patch.object(landing10, "gave_way_trial", trial or Mock(return_value={"trial": 1})), \
+                patch.object(landing10.judge, "backups_gave_way", return_value=("PASSED", "trials")), \
+                patch.object(section17, "load_set", lambda rig, key: None), \
+                patch.object(section17, "data_sums", data_sums), \
+                patch.object(landing10.time, "sleep", lambda seconds: None), \
+                patch.object(rig_module, "restore_window", restore), \
+                contextlib.redirect_stdout(io.StringIO()):
+            result = landing10.backups_and_restore(rig)
+        return result, restore
+
+    def test_backups_and_restore_s_listing_before_the_restore_failing_still_restores(self):
+        # #2146 (fifth follow-up): the data folder's listing before the restore (`ls -A`) was unguarded: raising,
+        # it skipped the restore (the window left open), lost the completed trials' #1385 and replaced any error
+        # of the step's body. Guarded, the restore runs and #1385 is recorded from the trials; the listing, which
+        # no verdict reads, is saved unread (None) and logged; an error of the body is the one raised
+        lost = norns.RigError("ls -A failed")
+        with tempfile.TemporaryDirectory() as out:
+            rig, data_sums, answer = self.backups_stand_in(out, (0, "renamed back"), "", {"scenes.data": "1"})
+            listing = rig.device.ssh.side_effect
+
+            def ssh(command, check=True, **kwargs):
+                if command.startswith("ls -A "):
+                    raise lost
+                return listing(command, check=check, **kwargs)
+            rig.device.ssh.side_effect = ssh
+            result, restore = self.run_backups(rig, data_sums, answer)
+            self.assertEqual(result, 0)
+            restore.assert_called_once()
+            verdicts = {c[0][0]: c[0][1] for c in rig.verdict.call_args_list}
+            self.assertEqual(verdicts.get("#1385"), "PASSED")
+            self.assertIn("#1389", verdicts)
+            self.assertIsNone(rig.read_json("L10/backups.json", {}).get("listing_before_restore", "missing"))
+            self.assertIsNone(rig.read_json("expected.json", {}).get("set_aside"))
+            self.assertTrue(any("ls -A failed" in c[0][0] for c in rig.log.call_args_list))
+        with tempfile.TemporaryDirectory() as out:  # the body's own error is the one raised
+            rig, data_sums, answer = self.backups_stand_in(out, (0, "renamed back"), "", {"scenes.data": "1"})
+            rig.device.ssh.side_effect = ssh
+            with self.assertRaisesRegex(ValueError, "the trial broke"):
+                self.run_backups(rig, data_sums, answer, trial=Mock(side_effect=ValueError("the trial broke")))
+            rig.verdict.assert_not_called()
+
+    def test_backups_and_restore_s_kept_checksums_failing_restores_and_records_nothing(self):
+        # #2146 (fifth follow-up, pinned as it is): the kept folder's checksums (inside the step's try, before any
+        # trial) raising: the finally restores, the window is closed and expected.json cleared, no verdict is
+        # recorded (no trial ran), and the read's own error is raised
+        with tempfile.TemporaryDirectory() as out:
+            rig, _, answer = self.backups_stand_in(out, (0, "renamed back"), "", {"scenes.data": "1"})
+            sums = iter([norns.RigError("kept sums failed"), {"scenes.data": "1"}])
+
+            def data_sums(rig, folder=None):
+                value = next(sums)
+                if isinstance(value, Exception):
+                    raise value
+                return value
+            with self.assertRaisesRegex(norns.RigError, "kept sums failed"):
+                self.run_backups(rig, data_sums, answer)
+            rig.verdict.assert_not_called()
+            self.assertIsNone(rig.read_json("expected.json", {}).get("set_aside"))
+
+    def test_first_run_s_kept_checksums_failing_leaves_the_window_open_and_named(self):
+        # #2146 (fifth follow-up, pinned as it is): first_run's checksums of the kept folder raising after a
+        # successful set-aside: 17.9 is already recorded, the window stays open and named in expected.json, no
+        # checksums file is written, the read's error is raised; `step restore` then closes the window with no
+        # 17.3 and the closed window's way out, which followed records a 17.3
+        import section17
+        with tempfile.TemporaryDirectory() as out, self.session_patches():
+            rig, state = self.simulated_session(out)
+
+            def data_sums(rig, folder=None):
+                if folder is not None:
+                    raise norns.RigError("kept sums failed")
+                return {"a": "1"}
+            with patch.object(section17, "data_sums", data_sums), contextlib.redirect_stdout(io.StringIO()), \
+                    self.assertRaisesRegex(norns.RigError, "kept sums failed"):
+                section17.first_run(rig)
+            self.assertEqual([c[0][:2] for c in rig.verdict.call_args_list], [("17.9", "PASSED")])
+            self.assertEqual(rig.read_json("expected.json", {}).get("set_aside"), WINDOW)
+            self.assertIsNotNone(state["window"])
+            self.assertIsNone(rig.read_json("17/data-sums-set-aside.json", None))
+            rig.verdict.reset_mock()
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                self.assertEqual(section17.restore(rig), 0)
+            rig.verdict.assert_not_called()
+            self.assertIn("`step first_run` recorded no window", printed.getvalue())
+            self.assertEqual(len(self.follow_way_out(rig, printed.getvalue())), 1)
+
     def test_record_load_s_restore_survives_its_read_after_the_restore_failing(self):
         # #2146 (fourth follow-up): record_load's restore_original read the data folders again after device.sh
         # restore; that read raising after a successful restore made the step "restoration pending", leaving
