@@ -635,78 +635,137 @@ end)
 -- the check adopts Lua's count, and the check's answer sends the resend
 -- at once: Lua sees the same reports, the same answer and the same resend
 -- whether the engine holds a.wav (the newer lost) or b.wav (the older
--- lost). A refusal of that resend therefore leaves the slot saying it
--- does not know (unsettled, no file named, no length a report adopts),
--- and buffers.data names no file, as for every slot whose audio is not
--- known (#1712, #1737), never the older one
-local function two_loads_one_lost(context, lost, arrived_reports)
+-- lost). Only the length the engine reports after refusing the resend
+-- tells them apart. `files` gives each file's length in seconds (nil: a
+-- file norns cannot inspect), `held` the length the engine reports (by
+-- default the file it holds; "slot": the slot's length), `b_start` the
+-- start b.wav loads from, `empty` starts from an empty slot, `dir` holds
+-- a.wav and b.wav (/tmp/ by default)
+local function two_loads_one_lost(context, lost, arrived_reports, files)
+  files = files or {}
+  local dir = files.dir or "/tmp/"
   local S = local_value("S")
   local buffer = S.buffers[2]
-  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  local rate = S.constants.NORNS_SAMPLE_RATE
+  for _, name in ipairs({"a", "b"}) do
+    if files[name] then context.audio.register(dir .. name .. ".wav", {channels = 2, frames = files[name] * rate, rate = rate}) end
+  end
+  local held = files.held or (lost == "older" and files.b or files.a) or 6
+  if held == "slot" then held = S.performance.buffer_seconds end
+  if not files.empty then
+    load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  end
   context.clock.run_for(4)
   context.clear_engine_calls()
   if lost == "older" then context.lose_engine_call("loadBuffer") end
-  load_buffer(2, "/tmp/a.wav")
+  load_buffer(2, dir .. "a.wav")
   context.clock.run_for(0.1)
   if lost == "newer" then context.lose_engine_call("loadBuffer") end
-  load_buffer(2, "/tmp/b.wav")
+  load_buffer(2, dir .. "b.wav", files.b_start)
   context.clock.run_for(0.5)
   assert_equal(#context.lost_engine_calls, 1, "one load lost")
-  assert_equal(context.lost_engine_calls[1].args[2], lost == "older" and "/tmp/a.wav" or "/tmp/b.wav")
+  assert_equal(context.lost_engine_calls[1].args[2], dir .. (lost == "older" and "a.wav" or "b.wav"))
   -- the arrived load under the engine's own count (one below Lua's)
-  arrived_reports(context.engine_commands_area.loads[1])
+  arrived_reports(context.engine_commands_area.loads[1], held)
   context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
   local loads = context.calls_named("loadBuffer")
-  assert_equal(loads[#loads].args[2], "/tmp/b.wav", "the gate sent the newer load again")
+  assert_equal(loads[#loads].args[2], dir .. "b.wav", "the gate sent the newer load again")
   -- the engine refuses it: the length it holds under the resend's number, then the failure
-  state_report(context, 2, buffer.loads_sent, 6)
+  state_report(context, 2, buffer.loads_sent, held)
   context.polls.fire("bufferLoadFailed", load_failed_value(2, buffer.loads_sent))
   context.clock.run_for(2)
-  state_report(context, 2, buffer.loads_sent, 6)   -- the next periodic report
+  state_report(context, 2, buffer.loads_sent, held)   -- the next periodic report
+end
+local function took_effect(context)
+  return function(number, held) state_report(context, 2, number, 0); state_report(context, 2, number, held) end
+end
+local function saved_path(context, slot)
+  return context.tab.load(context.data_dir .. "strata/buffers.data").paths[slot]
 end
 
-for _, lost in ipairs({"older", "newer"}) do
-  test("a refused resend of two loads, the " .. lost .. " lost, in the engine's order, names no file (#2064)", function()
-    local subdir = "two-loads-" .. lost .. "-" .. math.random(1, 1e9)
+-- the reported length matches one file's (its rate, start and the slot's
+-- cap): the slot shows, and buffers.data keeps, the file the engine plays
+for _, case in ipairs({
+  {lost = "older", files = {a = 3, b = 6}, plays = "b.wav", seconds = 6, name = "the older lost"},
+  {lost = "newer", files = {a = 3, b = 6}, plays = "a.wav", seconds = 3, name = "the newer lost"},
+  {lost = "older", files = {a = 3, b = 10, b_start = 4, held = 6}, plays = "b.wav", seconds = 6,
+    name = "the older lost, the newer loaded 4 s in"},
+  {lost = "older", files = {a = 3, b = 30, held = "slot"}, plays = "b.wav", seconds = "slot",
+    name = "the older lost, the newer longer than the slot holds"},
+}) do
+  test("a refused resend of two loads of different lengths, " .. case.name .. ", shows the file the engine plays (#2064)", function()
+    local subdir = "two-loads-" .. case.lost .. "-" .. math.random(1, 1e9)
     local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
     context.clock.run_for(1)
     local S = local_value("S")
     local buffer = S.buffers[2]
-    two_loads_one_lost(context, lost, function(number)
-      state_report(context, 2, number, 0); state_report(context, 2, number, 6)
-    end)
-    assert_true(buffer.path ~= "/tmp/a.wav", "never the older file, which the engine may not hold")
+    two_loads_one_lost(context, case.lost, took_effect(context), case.files)
+    local plays = "/tmp/" .. case.plays
+    assert_equal(buffer.path, plays, "the file the engine plays")
+    assert_equal(buffer.name, case.plays)
+    assert_equal(params:get("buf2_file"), plays)
+    assert_equal(buffer.seconds, case.seconds == "slot" and S.performance.buffer_seconds or case.seconds)
+    assert_equal(buffer.start, case.files.b_start and case.plays == "b.wav" and case.files.b_start or 0, "from its start")
+    assert_equal(S.lib.buffers.status(2), "loaded")
+    save_buffers_to_disk()
+    assert_equal(saved_path(context, 2), plays, "buffers.data names the file that plays")
+  end)
+end
+
+-- the length cannot tell them apart (equal lengths, or a length neither
+-- file gives): the slot names no file, and buffers.data names none
+for _, case in ipairs({
+  {lost = "older", files = {a = 6, b = 6}, name = "the older lost, equal lengths"},
+  {lost = "newer", files = {a = 6, b = 6}, name = "the newer lost, equal lengths"},
+  {lost = "older", files = {a = 3, b = 6, held = 5}, name = "a length neither file gives"},
+  {lost = "older", files = {a = 20, b = 30, held = "slot"}, name = "both longer than the slot holds"},
+}) do
+  test("a refused resend of two loads, " .. case.name .. ", names no file (#2064)", function()
+    local subdir = "two-loads-undecided-" .. math.random(1, 1e9)
+    local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    two_loads_one_lost(context, case.lost, took_effect(context), case.files)
     assert_equal(buffer.path, nil, "no file named")
     assert_true(not buffer.loaded, "not shown loaded")
     assert_equal(S.lib.buffers.status(2), "unsettled", "the slot says it is not known")
     assert_true(not S.lib.buffers.is_free(2), "and the fill leaves it alone")
-    cleanup()
-    local saved = context.tab.load(context.data_dir .. "strata/buffers.data")
-    assert_equal(saved.paths[2], "", "buffers.data names no file it cannot vouch for, as for any slot not known (#1737)")
+    for _ = 1, 5 do context.clock.run_for(1); state_report(context, 2, buffer.loads_sent, buffer.seconds) end
+    assert_equal(S.lib.buffers.status(2), "unsettled", "periodic reports leave it")
+    save_buffers_to_disk()
+    assert_equal(saved_path(context, 2), "", "buffers.data names no file it cannot vouch for (#1737)")
   end)
 end
 
 -- #2064: when the arrived load was refused too (under the engine's lower
 -- number, before the check), both orders leave the engine with what it
 -- held before the two loads, which the slot shows again
-for _, lost in ipairs({"older", "newer"}) do
-  test("a refused resend after the arrived load's refusal, the " .. lost .. " lost, gives the earlier file back (#2064)", function()
-    local subdir = "two-loads-refused-" .. lost .. "-" .. math.random(1, 1e9)
-    local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
-    context.clock.run_for(1)
-    local S = local_value("S")
-    local buffer = S.buffers[2]
-    two_loads_one_lost(context, lost, function(number)
-      state_report(context, 2, number, 4)
-      context.polls.fire("bufferLoadFailed", load_failed_value(2, number))
+for _, start in ipairs({"good.wav"}) do
+  for _, lost in ipairs({"older", "newer"}) do
+    test("a refused resend after the arrived load's refusal, the " .. lost .. " lost, gives back " .. start .. " (#2064)", function()
+      local subdir = "two-loads-refused-" .. lost .. "-" .. math.random(1, 1e9)
+      local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+      context.clock.run_for(1)
+      local S = local_value("S")
+      local buffer = S.buffers[2]
+      local empty = start == "an empty slot"
+      two_loads_one_lost(context, lost, function(number)
+        state_report(context, 2, number, empty and 0 or 4)
+        context.polls.fire("bufferLoadFailed", load_failed_value(2, number))
+      end, {empty = empty, held = empty and 0 or 4})
+      if empty then
+        assert_equal(buffer.path, nil)
+        assert_equal(S.lib.buffers.status(2), "empty", "the empty slot the engine still has")
+      else
+        assert_equal(buffer.path, "/tmp/good.wav", "the file the engine still plays")
+        assert_equal(buffer.name, "good.wav")
+        assert_equal(S.lib.buffers.status(2), "loaded")
+      end
+      save_buffers_to_disk()
+      assert_equal(saved_path(context, 2), empty and "" or "/tmp/good.wav", "buffers.data names what plays")
     end)
-    assert_equal(buffer.path, "/tmp/good.wav", "the file the engine still plays")
-    assert_equal(buffer.name, "good.wav")
-    assert_equal(S.lib.buffers.status(2), "loaded")
-    cleanup()
-    local saved = context.tab.load(context.data_dir .. "strata/buffers.data")
-    assert_equal(saved.paths[2], "/tmp/good.wav", "buffers.data names the file that plays")
-  end)
+  end
 end
 
 test("a rejected PARAMETERS file restores its PSET value and can be picked again (#1221)", function()
