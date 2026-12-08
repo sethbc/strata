@@ -54,6 +54,10 @@ return function(S)
 
   -- The pool notes.data holds (nil: none read or set, the tier's default)
   local pool_setting = nil
+  -- notes.data's state: blocked, it could be neither used nor set aside at
+  -- the start, so it is never written over this session (#590's rule,
+  -- #2001); refused_told, the refused save's one line printed
+  local pool_file = {blocked = false, refused_told = false}
 
   -- Per voice: slots[v][s] the note in slot s (nil: free); ended[v][s] when
   -- the slot's last note ended (nil: never used); sent[v][s] the expression
@@ -1119,15 +1123,25 @@ return function(S)
   -- written first, so a write that fails sets nothing (false), as
   -- S.lib.grid_core.set_rotation does. Then the newest held extra notes past
   -- a smaller pool are released and the engine gets setNotePool; true.
-  -- false for anything but a whole number
+  -- false for anything but a whole number. A blocked notes.data is not
+  -- written: the pool holds for this session only, the refused save said
+  -- in one line a session
   function M.set_pool(n)
     if not finite(n) or n % 1 ~= 0 then return false end
     n = util.clamp(n, 0, NOTE_POOL.max)
-    util.make_dir(_path.data .. "strata/")
-    local written, problem = S.lib.data_files.write(notes_path(), {version = NOTES.version, pool = n})
-    if not written then
-      print("strata: " .. NOTES.file .. " not saved: " .. tostring(problem))
-      return false
+    if pool_file.blocked then
+      if not pool_file.refused_told then
+        pool_file.refused_told = true
+        print("strata: " .. NOTES.file .. " not saved: it could not be read or moved aside at the start, so the "
+          .. "pool holds for this session only")
+      end
+    else
+      util.make_dir(_path.data .. "strata/")
+      local written, problem = S.lib.data_files.write(notes_path(), {version = NOTES.version, pool = n})
+      if not written then
+        print("strata: " .. NOTES.file .. " not saved: " .. tostring(problem))
+        return false
+      end
     end
     pool_setting = n
     while M.pool_used() > n do
@@ -1230,11 +1244,12 @@ return function(S)
   -- sets the pool; no file leaves the tier's default, and so does anything
   -- else (text that does not parse, another version, a bad pool), with one
   -- console line, and that file is set aside (notes.data.bak, ...) as
-  -- io.data is; one that cannot be set aside stays, and the next set_pool
-  -- writes over it. Then the engine gets the pool, and the flush joins the
+  -- io.data is; one that cannot be set aside stays, never written over
+  -- this session (pool_file.blocked). Then the engine gets the pool, and the flush joins the
   -- LFO clock's step hooks (after those registered at include time)
   S.register_start(S.constants.START_ORDER.notes_load, function()
     pool_setting = nil
+    pool_file.blocked, pool_file.refused_told = false, false
     local path = notes_path()
     local value, problem, why = S.lib.data_files.read(path)
     if type(value) == "table" and value.version == NOTES.version and whole_in(value.pool, 0, NOTE_POOL.max) then
@@ -1244,6 +1259,7 @@ return function(S)
       print("strata: " .. NOTES.file .. " not used (" .. tostring(why or "not a note pool setting")
         .. "): the pool is the tier's default, " .. tier_default() .. "; "
         .. (backup and ("kept as " .. backup:match("[^/]*$")) or ("not moved: " .. tostring(failure))))
+      pool_file.blocked = backup == nil
     end
     engine.setNotePool(M.pool())
     flush.stopped = false
