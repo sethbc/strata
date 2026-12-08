@@ -95,7 +95,8 @@ The events: `a rate set` (line 2's key 2 pressed: a roll at rate 2 by another ke
 - **`loop(voice) -> lo, hi | nil`**, **`armed(voice)`**, **`latched(voice)`**: reads, never writes; a dead loop is none.
 - **`set_loop(voice, a, b, still)`**: ordered, cut to the length; `still` a function of no argument. Anything out of range does nothing. It repaints the grid.
 - **`held_by(voice, still)`**: whether the voice's loop lives (latched, or its key held) and carries `still`, the very function `set_loop` was given (the final review's I1). It reads, never writes; false for a bad voice. The patterns page's side 1 returns it to the core as its loop key's keep (`docs/notes/lua/grid-core.md`, Step keys).
-- **`press_latch(voice)`**: repaints the grid. Nothing else ends a loop: its key's `still`, the latch or a length cut (`fit_length`) does, and a stop, a start, a recall or a chain link keeps it.
+- **`press_latch(voice)`**: repaints the grid.
+- **What ends a loop**: its key's `still` turning false (an unlatched loop), `press_latch` on a latched one, a length below its `lo` (`fit_length`) and a new `set_loop`, which replaces it; a stop, a start, a recall and a chain link keep it.
 - **`played_step(voice, step) -> step`**: with no loop the voice's own `step`; with one, the loop's own next step over `lo..hi` in the voice's direction (`v<i>_seq_direction`): forward from `lo` and wrapping, reverse from `hi`, ping-pong from `lo` turning at both ends (no end played twice; a loop of one step stays on it), random a draw inside. A misstep is the voice's own position's, never the loop's. A loop whose last step a cut left outside it starts again at the direction's first. It repaints nothing: the tick's own repaint (`finish_beat`) shows it, one a beat.
 - **`fit_length(voice, length)`**: the length's action (`lib/sequencer.lua`'s seq record).
 - **`start(voice)`**: `start_position`'s, the loop back to its first step.

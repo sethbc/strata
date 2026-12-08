@@ -85,7 +85,7 @@ end)
 
 -- #1982: two keys both past the length make no loop and change nothing, an
 -- armed latch included
-test("set_loop with both keys past the length leaves an armed latch armed", function()
+test("set_loop with both keys past the length leaves an armed latch armed and a latched loop latched", function()
   local _, S = setup()
   local loop_roll = S.lib.loop_roll
   params:set("v1_seq_length", 8)
@@ -94,6 +94,15 @@ test("set_loop with both keys past the length leaves an armed latch armed", func
   loop_roll.set_loop(1, 10, 12, (key()))
   assert_equal(loop_roll.loop(1), nil, "no loop")
   assert_true(loop_roll.armed(1), "the latch still armed")
+  -- and a latched loop stays latched, its key long let go
+  local still, release = key()
+  loop_roll.set_loop(1, 3, 6, still)
+  assert_true(loop_roll.latched(1), "the armed latch latched the loop 3 to 6")
+  release()
+  loop_roll.set_loop(1, 10, 12, (key()))
+  local lo, hi = loop_roll.loop(1)
+  assert_equal(lo, 3, "the latched loop stays: lo"); assert_equal(hi, 6, "hi")
+  assert_true(loop_roll.latched(1), "and stays latched")
 end)
 
 test("held_by is true only for the still the voice's live loop carries", function()
