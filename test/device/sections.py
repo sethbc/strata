@@ -561,7 +561,8 @@ COUNTED = frozenset(("first_run", "tour_stop", "each_set", "cm3", "halo", "prese
 WINDOWED = frozenset(("take_save", "pitch_44k", "long_save", "save_latency", "tour_stop", "each_set", "drops_by_event",
                       "preset_reload", "cm3", "save_take", "halo", "load_xruns", "socket_trace", "gated", "raw_loss",
                       "unpaced", "late_load_start", "late_take", "freeze_hold", "loop_region", "variation",
-                      "filter_sends", "load_steps", "load_steps_proof", "load_gaps", "soak_after_reload"))
+                      "filter_sends", "load_steps", "load_steps_proof", "load_gaps", "soak_after_reload",
+                      "tier", "proof6"))  # Strata's performance.data, in the first-run folder only (#2049)
 
 
 # The steps that measure sound: run with the scene tour and the patterns
