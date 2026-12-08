@@ -798,6 +798,44 @@ test("a tempo change or a step's size override during a fade or the morph that h
   end
 end)
 
+-- #2129's follow-up: the other way round, a base override held through a
+-- fade or the morph that moves the input's stored value keeps the value
+-- as sent still (a fade never clears an override: only a hand edit's
+-- touch does), so nothing changes for the engine: the voice stays
+-- prepared, with no send and no step reading mod
+test("a base override held through a fade or the morph moving the input's stored value keeps Stretch prepared (#2129)", function()
+  for _, case in ipairs({{"v1_grain_size", 0.1, 0.05}, {"v1_buf_scan", 0.5, 1}, {"v1_grain_size", 0.1, 0.05, true}}) do
+    local id, value, held, morph = case[1], case[2], case[3], case[4]
+    local what = id .. (morph and ", the morph" or ", a fade")
+    local context, S = input_scenes(id, value)
+    S.lib.engine_sync.set_base_override(id, held)
+    if morph then
+      params:set("morph_a", 1)
+      params:set("morph_b", 2)
+      params:set("morph", 0)
+      context.clock.run_for(0.5)
+    end
+    lfo_step(context, 4)
+    assert_equal(S.lib.slices.stretch_state(1), "prepared", what .. ": prepared under the override")
+    context.clear_engine_calls()
+    local moves, steps, mods = 48, 0, 0
+    local function moving() return S.scene_transition_active or (morph and (S.morph_clock ~= nil or moves > 0)) end
+    if not morph then recall_scene(2, 1) end
+    while moving() and steps < 400 do
+      if morph and moves > 0 then params:set("morph", (49 - moves) / 48); moves = moves - 1 end
+      context.clock.advance_until(S.lfo_clock)
+      steps = steps + 1
+      if select(2, S.lib.slices.stretch_state(1)) == "mod" then mods = mods + 1 end
+    end
+    lfo_step(context, 2)
+    assert_true(steps > 12 and not moving(), what .. ": it ran and ended")
+    assert_near(params:get(id), value, 1e-6, what .. ": the stored value moved to scene 2's")
+    assert_equal(mods, 0, what .. ": steps reading mod")
+    assert_equal(#context.calls_named("prepareStretch"), 0, what .. ": nothing sent")
+    assert_equal(S.lib.slices.stretch_state(1), "prepared", what .. ": prepared")
+  end
+end)
+
 -- #1935: a hand turn of a Stretch input during a fade cannot be told
 -- from the fade's moves. While the fade moves that input, the turn waits
 -- with the fade's moves until its end; while the fade holds it (the same
