@@ -908,11 +908,10 @@ test("a damaged gestures.data has a SETUP row naming its backup", function()
   assert_screen_layout(context, "SETUP a damaged gestures.data")
 end)
 
--- The three rules for a file that can be neither used nor set aside
+-- The rules for a file that can be neither used nor set aside
 -- (docs/notes/lua/data-files.md, Each file's states): never written
--- (macros.data), written by an explicit save (scenes.data: its own rows),
--- written at the next change (grids.data). Each has its row; the next
--- change's write ends the last one's, and nothing ends the first's
+-- (macros.data, and grids.data since #2000), written by an explicit save
+-- (scenes.data: its own rows). Each has its row, and a change ends none
 test("an unusable file has a row under each of the three rules", function()
   local subdir = "setup-three-rules-" .. math.random(1, 1e9)
   local dir = h.data_root .. subdir .. "/strata/"
@@ -933,13 +932,13 @@ test("an unusable file has a row under each of the three rules", function()
   assert_equal(scenes_rows, 1, "the scenes keep their one row: " .. texts)
   show_page("SETUP"); enc(2, 60); redraw()
   assert_screen_layout(context, "SETUP an unusable file under each rule")
-  -- the next change writes grids.data over (its row goes); macros.data is never written
+  -- a change writes neither (#2000: grids.data's rotation holds for the session only)
   context.grid.plug(1, 16, 8)
-  assert_true(S.lib.grid_core.set_rotation(1, 1), "the rotation is saved")
+  assert_true(S.lib.grid_core.set_rotation(1, 1), "the rotation holds")
   assert_true(S.lib.macros.set_target(1, 1, "filter_freq", 0, 1), "a change macros.data would hold")
   context.clock.run_for(1)
   texts = status_texts()
-  assert_true(not texts:find("grids file", 1, true), "the next change wrote grids.data: " .. texts)
+  assert_true(texts:find("grids file unreadable|left in place", 1, true) ~= nil, "grids.data not written: " .. texts)
   assert_true(texts:find("macros file unreadable|left in place", 1, true) ~= nil, "still in place: " .. texts)
 end)
 
