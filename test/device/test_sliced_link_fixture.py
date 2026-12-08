@@ -588,7 +588,8 @@ with patch.object(f.norns,'home',return_value=str(home)), patch.object(f,'invoke
         assert held=={'buf8.peaks':'window B first run','buf8.onsets':'window B first run'}, held
         assert action=='after-another-in-b' or any('discarded' in line and 'strata-kept-2026-12-06' in line
                                                    for line in logged), logged
-        for line in logged:  # #2044: window B is open, so the live folder is its first-run folder
+        # #2044: window B is open, so the live folder is its first-run folder (the identity read is logged too)
+        for line in [line for line in logged if not line.startswith("the device's set-aside window, as read")]:
             assert "player's folder holds" not in line and "holds the player's files" not in line, line
             assert 'first-run folder' in line and 'step restore' in line, line
         assert f.norns.file_transaction(rig,'inspect') is None

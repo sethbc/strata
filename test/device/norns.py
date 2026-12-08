@@ -111,20 +111,46 @@ def owner_journal(record):
 # Each kept folder's name and identity: its filesystem, inode and change time. The name carries only the day, and
 # a window reopened the same day keeps the same folder (the player's, set aside again: same name, same inode), but
 # every rename sets the change time, so the identity tells two windows of one day apart (#2042). Nothing writes in
-# the kept folder while the window is open
-WINDOW_LISTING = "find dust/data -maxdepth 1 -name 'strata-kept-*' -printf '%f %D:%i:%C@\\n' 2>/dev/null || true"
+# the kept folder while the window is open. The listing ends with find's exit status, so an answer that is not its
+# rows and status 0 (an error, a find without -printf, nothing at all) is never read as no window open (round 2)
+WINDOW_LISTING = ("if [ -d dust/data ]; then find dust/data -maxdepth 1 -name 'strata-kept-*' "
+                  "-printf '%f %D:%i:%C@\\n' 2>&1; echo \"rig-window-listing $?\"; "
+                  "else echo 'rig-window-listing 0'; fi")  # no dust/data: no kept folder, so no window
 WINDOW_ID = re.compile(r"\d+:\d+:\d+(?:\.\d+)?")
+WINDOW_LISTED = re.compile(r"rig-window-listing (\d+)")
 
 
 def open_window_identity(rig):
     """The set-aside window open on the device, read from the device itself:
     (its kept folder's name, its identity), or (None, None) when the
-    player's folder is in place."""
-    rows = [line.strip().split(" ") for line in rig.device.ssh(WINDOW_LISTING).splitlines() if line.strip()]
-    if len(rows) > 1 or any(len(row) != 2 or not KEPT_FOLDER.fullmatch(row[0]) or not WINDOW_ID.fullmatch(row[1])
-                            for row in rows):
+    player's folder is in place. An answer that does not parse as the
+    listing's rows and its exit status 0 is refused, quoted, so no step
+    keeps, moves or puts back anything on it. The identity read is logged
+    when it changes."""
+    answer = rig.device.ssh(WINDOW_LISTING)
+    answer = answer if isinstance(answer, str) else ""
+    lines = [line.strip() for line in answer.splitlines() if line.strip()]
+    listed = WINDOW_LISTED.fullmatch(lines[-1]) if lines else None
+    rows = [line.split(" ") for line in lines[:-1]]
+    if (listed is None or listed.group(1) != "0"
+            or any(len(row) != 2 or not KEPT_FOLDER.fullmatch(row[0]) or not WINDOW_ID.fullmatch(row[1])
+                   for row in rows)):
+        raise RigError("cannot read the set-aside window from the device: the listing answered %r, not a "
+                       "`strata-kept-<day> <device>:<inode>:<change time>` row for each kept folder and its exit "
+                       "status 0, so nothing is kept, moved or put back (the listing: %s)"
+                       % (answer.strip()[-200:], WINDOW_LISTING))
+    if len(rows) > 1:
         raise RigError("cannot tell which data folder is live: the kept folders are %r" % [row[0] for row in rows])
-    return (rows[0][0], rows[0][1]) if rows else (None, None)
+    identity = (rows[0][0], rows[0][1]) if rows else (None, None)
+    log = getattr(rig, "log", None)
+    if callable(log) and getattr(rig, "window_read", None) != identity:
+        try:
+            rig.window_read = identity
+        except AttributeError:
+            pass
+        log("the device's set-aside window, as read: %s" % (" ".join(rows[0]) if rows else
+                                                             "none open (the player's folder in place)"))
+    return identity
 
 
 def open_window(rig):
