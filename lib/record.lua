@@ -498,6 +498,7 @@ return function(S)
       local after_load = newest_load and newest_load.number == buffer.loads_sent and {number = newest_load.number,
         previous = newest_load.previous,
         rollback = load_rollback and not load_rollback.applied and not load_rollback.arm and load_rollback or nil} or nil
+      S.lib.buffers.unresolved_before_change(slot)  -- #2064, before the take changes the slot
       -- last, the wall clock modulo 1000 s at the send (a float32 keeps
       -- about 61 us there): the engine starts a synced take delay after it,
       -- however long the command waits for a busy sclang (#565)
