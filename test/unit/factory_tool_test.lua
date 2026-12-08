@@ -1867,12 +1867,46 @@ test("r.set refuses a value past a control's range by less than its step, and ta
   end)
 end)
 
+-- verify loaded afresh while recipe.range_of (the module table recipe and
+-- verify share through package.loaded) is stub, given to body; the reader
+-- and the shared verify put back after, whatever body does
+local function with_range_of(stub, body)
+  local recipe = tool("recipe")
+  local key = "factory_tool.verify"
+  local real, shared = recipe.range_of, package.loaded[key] or tool("verify")
+  recipe.range_of = stub
+  package.loaded[key] = nil
+  local ok, failure = pcall(function() body(dofile(TOOL .. "verify.lua")) end)
+  recipe.range_of = real
+  package.loaded[key] = shared
+  if not ok then error(failure, 0) end
+end
+
 test("r.set and the rules read a param's range through one function, and refuse the same value (#1904)", function()
   local recipe, verify = tool("recipe"), tool("verify")
   assert_equal(type(recipe.range_of), "function", "recipe exports its range reader")
-  local verify_source = file_text(TOOL .. "verify.lua")
-  assert_true(not verify_source:find("function range_of", 1, true), "verify keeps no copy of its own")
-  assert_true(verify_source:find("recipe.range_of", 1, true) ~= nil, "verify reads ranges through recipe.range_of")
+  -- verify reads recipe.range_of itself, not a copy (#2082): with the reader
+  -- narrowing v1_amp's range to its lower quarter, the rules refuse a line
+  -- in the real range's middle that the real reader passes
+  local low, high
+  with_session({tier = "standard"}, function()
+    low, high = recipe.range_of(params:lookup_param("v1_amp"))
+  end)
+  local middle, narrow_top = (low + high) / 2, low + (high - low) / 4
+  local dir = built_copy("narrowed-range")
+  set_line(dir, "probe", "v1_amp", tostring(middle))
+  local real_reader = recipe.range_of
+  local ok, problems = verify.rules(dir, "probe", verify.index(dir))
+  assert_true(not names(problems, "v1_amp"), "the real reader passes v1_amp = " .. middle .. ":\n" .. listed(problems))
+  with_range_of(function(param)
+    if param.id == "v1_amp" then return low, narrow_top end
+    return real_reader(param)
+  end, function(narrowed)
+    ok, problems = narrowed.rules(dir, "probe", narrowed.index(dir))
+  end)
+  assert_true(not ok and names(problems, "the line v1_amp = " .. tostring(middle) .. " is outside the standard tier's range ("
+    .. low .. " to " .. narrow_top .. ")"), "the rules read the narrowed range:\n" .. listed(problems))
+  assert_equal(recipe.range_of, real_reader, "the real reader is put back")
   local outside
   with_session({tier = "high"}, function(s)
     local amp = params:lookup_param("v1_amp").controlspec
