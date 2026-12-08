@@ -2605,13 +2605,23 @@ local frame_guard = {}
 -- DEFERRING_CALLS names a piece of code (comments, strings blanked) holds;
 -- a symbol (\fork) is not a call
 function frame_guard.deferring_names(code)
-  local names = {}
+  local names, original = {}, code
   code = code:gsub("\\[%a_][%w_]*", function(symbol) return (" "):rep(#symbol) end)
   for _, call in ipairs(DEFERRING_CALLS) do
     if code:find("%f[%w_]" .. call .. "%f[^%w_]") then names[#names + 1] = call end
   end
-  for arguments in code:gmatch("%.get%s*(%b())") do
-    if arguments:find("{") then names[#names + 1] = "get"; break end
+  -- a get with a function argument, in each spelling sc_selector_calls
+  -- reads (a dot with any space, the functional form, perform's with a
+  -- symbol: H06 follow-up), or with a trailing function (bus.get { ... })
+  for _, call in ipairs(sc_selector_calls(original, "get")) do
+    local arguments, trailing
+    if call.form == "dot" then
+      arguments = original:match("^%s*(%b())", call.after)
+      trailing = original:find("^%s*%b()%s*{", call.after) or original:find("^%s*{", call.after)
+    else
+      arguments = original:match("^%b()", call.form == "functional" and call.after or original:find("(", call.offset, true))
+    end
+    if trailing or (arguments and arguments:find("{")) then names[#names + 1] = "get"; break end
   end
   return names
 end
@@ -2768,6 +2778,18 @@ test("a command calls a method that hands a function on only through areaCall (#
   local symbol_chains = frame_guard.deferring_methods(frame_guard.engine_methods({ { path = "probe.sc", text =
     '+ Engine_Strata {\n    named { this.areaCall(\\fork, 1); ^\\onFree }\n    calls { arg x; x.fork({ 1 }) }\n}\n' } }))
   assert_true(symbol_chains.named == nil and symbol_chains.calls ~= nil, "a symbol \\fork marks no method, a call does")
+  -- #680, H06 follow-up: a get with a function argument in each spelling
+  -- (a dot with any space or line break, the functional form, perform's
+  -- with a symbol, a trailing function); a get with no function is none
+  local get_missed = {}
+  for _, spelling in ipairs({ "bus.get({ arg v; v.postln })", "bus. get({ arg v; })", "bus.get\n    ({ arg v; })",
+    "get(bus, { arg v; })", "bus.perform(\\get, { arg v; })", "bus.get { arg v; }", "bus .get (action, { 1 })" }) do
+    if table.concat(frame_guard.deferring_names(spelling), ",") ~= "get" then get_missed[#get_missed + 1] = spelling end
+  end
+  for _, spelling in ipairs({ "bus.get(\\key)", "synth.get(index); x.getn2(1)", "dict.get(key); target(get)", "\\get" }) do
+    if #frame_guard.deferring_names(spelling) > 0 then get_missed[#get_missed + 1] = "(not a deferring get) " .. spelling end
+  end
+  assert_equal(table.concat(get_missed, " | "), "", "a get with a function is found in each spelling, and only then")
   assert_true(deferring >= 20 and chains.startVoiceSynth and chains.startVoiceSynth:find("watchVoiceSynth", 1, true),
     "the fixed point finds the methods that hand a function on, startVoiceSynth through its tail call (" .. deferring .. ")")
 end)
