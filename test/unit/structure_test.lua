@@ -5369,10 +5369,17 @@ test("engine area teardown barriers use the bounded sync (#1119)", function()
     { "var close = { arg e; h.freeEngine(e); h.teardownSync(\"free\") };\nclose.(e); h.awaitSync;", false },
     { "var close = { arg e; h.freeEngine(e) };\nclose.(e); h.teardownSync(\"free\");", false },
     { "var tidy = { arg g; g.free };\ntidy.(group); h.awaitSync;", false },
+    -- the helper's other call forms are not read (docs/checks.md names the
+    -- three it reads)
+    { "var close = { arg e; h.freeEngine(e) };\nvalue(close, e); h.awaitSync;", false },
+    { "var close = { arg e; h.freeEngine(e) };\nclose.valueArray([e]); h.awaitSync;", false },
   }) do
     if waits_after_teardown_unbarred(case[1]) ~= case[2] then wrong_scans[#wrong_scans + 1] = case[1] end
   end
   assert_equal(table.concat(wrong_scans, " | "), "", "the scan on each case")
+  local checks = assert(io.open(repo_root .. "/docs/checks.md", "r")); local checks_text = checks:read("*a"); checks:close()
+  assert_true(checks_text:find("an area's own helper called as `name.(...)`, `name.value(...)` or `name.value`", 1, true) ~= nil,
+    "docs/checks.md names the three call forms of an area's own helper the #1119 rule reads (#2094)")
 end)
 
 -- #1348: Server's own sync waits for ever, and a /synced the kernel drops
