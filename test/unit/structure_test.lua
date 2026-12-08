@@ -96,35 +96,6 @@ test("no data file is run as Lua: strata.lua and lib/ never use tab.load or a ch
   assert_equal(#found, 0, table.concat(found, "; "))
 end)
 
--- Every mention of tab.save in the script's Lua files (a call, or the
--- function passed on): a data file is written by lib/data_files.lua, to a
--- checked .part file renamed into place, never rewritten in place (#301)
-local function tab_save_uses(sources)
-  local found = {}
-  for _, source in ipairs(sources) do
-    local sanitized = sync_check.sanitize_lua(source.text)
-    for start in sanitized:gmatch("()%f[%w_]tab%s*%.%s*save%f[^%w_]") do
-      local line = select(2, sanitized:sub(1, start - 1):gsub("\n", "")) + 1
-      table.insert(found, source.path .. ":" .. line .. " tab.save")
-    end
-  end
-  return found
-end
-
-test("no data file is written in place: strata.lua and lib/ never use tab.save (#301)", function()
-  -- the scanner itself
-  local found = tab_save_uses({ { path = "lib/x.lua", text = table.concat({
-    "tab.save(value, path)",
-    "local save = tab . save",
-    '-- tab.save(value, path) in a comment; "tab.save(x)" in a string',
-    "S.lib.data_files.write(path, value); params:save(1); mytab.save(x); tab.saved = 1",
-  }, "\n") } })
-  assert_equal(table.concat(found, "; "), "lib/x.lua:1 tab.save; lib/x.lua:2 tab.save",
-    "each use is found; comments, strings and other names are not")
-  found = tab_save_uses(read_lua_sources())
-  assert_equal(#found, 0, table.concat(found, "; "))
-end)
-
 -- #2073: AGENTS.md's source-test rule: a source is tested positively
 -- (voice_uses_synth, voice_uses_buffer, voice_uses_input,
 -- voice_uses_voice), never as not voice_uses_synth, which takes in the
@@ -205,6 +176,42 @@ local function lua_field_uses(text, name)
   table.sort(uses, function(a, b) return a.offset < b.offset end)
   return uses
 end
+
+-- Every mention of tab.save in the script's Lua files (a call, or the
+-- function passed on): a data file is written by lib/data_files.lua, to a
+-- checked .part file renamed into place, never rewritten in place (#301)
+-- (#2039: each spelling, as lua_field_uses reads it: tab.save, tab["save"],
+-- tab:save and a local alias of tab)
+local function tab_save_uses(sources)
+  local found = {}
+  for _, source in ipairs(sources) do
+    for _, use in ipairs(lua_field_uses(source.text, "tab")) do
+      if use.field == "save" then
+        local line = select(2, source.text:sub(1, use.offset - 1):gsub("\n", "")) + 1
+        table.insert(found, source.path .. ":" .. line .. " tab.save")
+      end
+    end
+  end
+  return found
+end
+
+test("no data file is written in place: strata.lua and lib/ never use tab.save (#301)", function()
+  -- the scanner itself
+  local found = tab_save_uses({ { path = "lib/x.lua", text = table.concat({
+    "tab.save(value, path)",
+    "local save = tab . save",
+    '-- tab.save(value, path) in a comment; "tab.save(x)" in a string',
+    "S.lib.data_files.write(path, value); params:save(1); mytab.save(x); tab.saved = 1",
+    -- #2039: a string index, a colon call and a local alias are the same calls
+    'tab["save"](t, path); tab:save(path)',
+    "local t = tab; t.save(x, path); t.load(path)",
+  }, "\n") } })
+  assert_equal(table.concat(found, "; "), "lib/x.lua:1 tab.save; lib/x.lua:2 tab.save; lib/x.lua:5 tab.save; "
+    .. "lib/x.lua:5 tab.save; lib/x.lua:6 tab.save",
+    "each use is found, a string index's, a colon call's and an alias's too; comments, strings and other names are not")
+  found = tab_save_uses(read_lua_sources())
+  assert_equal(#found, 0, table.concat(found, "; "))
+end)
 
 local function bare_stroke_uses(sources)
   local found = {}
@@ -2252,15 +2259,32 @@ end)
 -- Reusing a FloatArray across SoundFile readData calls makes sclang 3.13
 -- (norns) abort in its garbage collector (#131): every readData in the
 -- engine reads into an array freshReadArray made for it, in the same
--- statement or the line before
+-- statement or the line before. Each spelling of the call (#2039,
+-- sc_selector_calls): receiver.readData(array) with any space or line
+-- break, readData(receiver, array) and perform's (\readData, array); an
+-- array that is not one name (a list of arguments, an expression) is
+-- reported, since its freshness cannot be read
 local function stale_reads(text)
-  local stale, previous = {}, ""
-  for line in (stubs.strip_sc_comments(text) .. "\n"):gmatch("([^\n]*)\n") do
-    for target in line:gmatch("%.readData%(%s*([%w_]+)%s*%)") do
-      local fresh = target .. "%s*=%s*this%.freshReadArray%("
-      if not (line:match(fresh) or previous:match(fresh)) then table.insert(stale, target .. ": " .. line) end
+  local stale, code = {}, stubs.strip_sc_comments(text)
+  local blanked = sc_strings_blanked(code)
+  local lines = {}
+  for line in (code .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = line end
+  for _, call in ipairs(sc_selector_calls(code, "readData")) do
+    local target, finish
+    if call.form == "dot" then
+      target, finish = blanked:match("^%s*%(%s*([%w_]+)%s*%)()", call.after)
+    elseif call.form == "functional" then
+      target, finish = blanked:match("^%(%s*[^,()]-,%s*([%w_]+)%s*%)()", call.after)
+    else
+      target, finish = blanked:match("^%s*,%s*([%w_]+)%s*%)()", call.after)
     end
-    previous = line
+    local first = line_at(code, call.offset)
+    local span = table.concat(lines, "\n", math.max(1, first - 1), finish and line_at(code, finish - 1) or first)
+    if not target then
+      table.insert(stale, "readData: " .. lines[first])
+    elseif not span:match(target .. "%s*=%s*this%.freshReadArray%(") then
+      table.insert(stale, target .. ": " .. lines[first])
+    end
   end
   return stale
 end
@@ -2270,11 +2294,22 @@ test("every engine readData reads into a fresh array (#131)", function()
   assert_equal(#stale_reads("while { a = this.freshReadArray(8); f.readData(a); a.size > 0 } { }"), 0, "allowed: the same statement")
   assert_equal(#stale_reads("chunk = FloatArray.newClear(8);\nwhile { true } {\nfile.readData(chunk);\n}"), 1, "caught: reused")
   assert_equal(#stale_reads("file.readData(data); // this.freshReadArray("), 1, "caught: a comment is not an allocation")
+  -- #2039: each spelling sclang takes for the call (sc_selector_calls), reused or fresh
+  local reused, missed, flagged = "chunk = FloatArray.newClear(8);\nwhile { true } {\n", {}, {}
+  for _, spelling in ipairs({ "file.readData (chunk);", "file. readData(chunk);", "file.\n    readData(chunk);",
+      "readData(file, chunk);", "file.perform(\\readData, chunk);", "file.performList('readData', [chunk]);" }) do
+    if #stale_reads(reused .. spelling .. "\n}") ~= 1 then missed[#missed + 1] = spelling end
+    if #stale_reads("chunk = this.freshReadArray(8);\n" .. spelling) ~= 0 and not spelling:find("performList", 1, true) then
+      flagged[#flagged + 1] = spelling
+    end
+  end
+  assert_equal(table.concat(missed, " | "), "", "caught: a reused array in each spelling (a list of arguments is unread)")
+  assert_equal(table.concat(flagged, " | "), "", "allowed: a fresh array in each spelling")
   local total = 0
   for _, file in ipairs(engine_files()) do
     local stale = stale_reads(file.text)
     assert_equal(#stale, 0, file.path .. ": " .. table.concat(stale, "; "))
-    for _ in stubs.strip_sc_comments(file.text):gmatch("%.readData%(") do total = total + 1 end
+    total = total + #sc_selector_calls(stubs.strip_sc_comments(file.text), "readData")
   end
   assert_true(total >= 3, "the engine's reads are found (" .. total .. ")")
 end)
@@ -5404,11 +5439,26 @@ local function peak_scan_findings(text, name)
   return found
 end
 
-test("no script file lists a folder with util.scandir (#465)", function()
+-- Every use of util.scandir in sources { { path, text } }, in each
+-- spelling lua_field_uses reads (#2039): { "path:line" }
+local function scandir_uses(sources)
   local found = {}
-  for _, source in ipairs(read_lua_sources()) do
-    if sync_check.sanitize_lua(source.text):find("util%.scandir") then found[#found + 1] = source.path end
+  for _, source in ipairs(sources) do
+    for _, use in ipairs(lua_field_uses(source.text, "util")) do
+      if use.field == "scandir" then found[#found + 1] = source.path .. ":" .. line_at(source.text, use.offset) end
+    end
   end
+  return found
+end
+
+test("no script file lists a folder with util.scandir (#465)", function()
+  -- the scanner itself (#2039: each spelling of the call)
+  local probe = scandir_uses({ { path = "lib/x.lua", text = table.concat({ "util.scandir(dir)", "util . scandir(dir)",
+    'util["scandir"](dir); util:scandir(dir)', "local u = util; u.scandir(dir)",
+    '-- util.scandir(dir); "util.scandir"', "util.time(); myutil.scandir(dir); util.scandirs(dir)" }, "\n") } })
+  assert_equal(table.concat(probe, ", "), "lib/x.lua:1, lib/x.lua:2, lib/x.lua:3, lib/x.lua:3, lib/x.lua:4",
+    "each spelling is found; a comment, a string, another field and another table are not")
+  local found = scandir_uses(read_lua_sources())
   assert_equal(table.concat(found, ", "), "", "util.scandir puts the folder between double quotes: list through files.lua's list_folder")
 end)
 
