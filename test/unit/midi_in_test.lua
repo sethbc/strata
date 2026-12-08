@@ -1411,6 +1411,55 @@ end)
 -- key 60, scenes 1 and 2 on each at rate 1; key 64 held, the rate turned
 -- by hand under it (a live switch on one root keeps such a turn); the
 -- morph crosses from scene 1 to 2, writing no rate
+-- #2016: the input source's grain pitch, the same way: key 64 held on
+-- voice 1 reading the input (the rate root, no file's key); scene 16 has
+-- it on its synth with a stored grain pitch of 2; a recall of scene 16,
+-- then a hand switch back to the input
+test("#2016: a held own key takes its grain pitch back when a hand switch returns the voice to the input after a synth scene", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  held_setup(context, S)
+  local input = S.constants.SOURCE_INPUT
+  if not S.voices[1].active then toggle_voice(1) end
+  params:set("v1_source", input); params:set("v1_grain_pitch", 2)
+  params:set("v1_source", 1)
+  capture_scene(16)
+  params:set("v1_source", input); params:set("v1_grain_pitch", 1)
+  params:set("midi_note_off", 2)
+  midi_event({144, 64, 90})
+  context.clock.run_for(0.3)
+  local key_pitch = 2 ^ ((64 - S.lib.samples.rate_root(1)) / 12)
+  assert_near(params:get("v1_grain_pitch"), key_pitch, 1e-9, "the key's grain pitch")
+  recall_scene(16, 0)
+  context.clock.run_for(0.3)
+  assert_near(params:get("v1_grain_pitch"), 2, 1e-9, "the synth scene's stored grain pitch")
+  params:set("v1_source", input)
+  context.clock.run_for(0.3)
+  assert_near(params:get("v1_grain_pitch"), key_pitch, 1e-9, "the held key's grain pitch again")
+end)
+
+-- #2016: a rate set while the voice is on its synth (by hand here; a
+-- macro or LFO alike): key 64 held on buffer 1 (key 60), a hand switch to
+-- the synth, the buffer rate set to 2, a hand switch back to the buffer
+test("#2016: a held own key takes its pitch back after a rate set while its voice was on the synth", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  held_setup(context, S)
+  if not S.voices[1].active then toggle_voice(1) end
+  params:set("v1_source", 2); params:set("v1_buf_rate", 1)
+  params:set("midi_note_off", 2)
+  midi_event({144, 64, 90})
+  context.clock.run_for(0.3)
+  local key_rate = 2 ^ (4 / 12)
+  assert_near(params:get("v1_buf_rate"), key_rate, 1e-9, "the key's rate")
+  params:set("v1_source", 1)
+  params:set("v1_buf_rate", 2)
+  context.clock.run_for(0.3)
+  params:set("v1_source", 2)
+  context.clock.run_for(0.3)
+  assert_near(params:get("v1_buf_rate"), key_rate, 1e-9, "the held key's pitch again")
+end)
+
 test("#2016: a morph crossing to another buffer on one root re-pitches the held key, though it writes no rate", function()
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
