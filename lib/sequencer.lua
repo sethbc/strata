@@ -1339,9 +1339,12 @@ return function(S)
   -- meanwhile. A 16th or more above it (a late delivery: Lua was busy), the
   -- sync would land in the past. Either way, and after any count change
   -- (state.stale), a sleep first makes the scheduler count from now.
-  -- At each wake (ruling 54) the clock tests the beat its clock.sync
-  -- returned (the beat matron's tick fired it on; the live beat, which a late
-  -- tick can pull back, is never the test):
+  -- At each wake (ruling 54) the on-time test reads only the beat its
+  -- clock.sync returned (the beat matron's tick fired it on, never the live
+  -- beat, which a late tick can pull back). The live beat is read before
+  -- each sync (the checks above, and a target already passed, below), by
+  -- jumped_forward at the wake, and by the callers' tests after it
+  -- (docs/notes/lua/sequencer.md's wake rule names them). The on-time test:
   -- - from SEQ.wake_tolerance before the hop's beat to under
   --   SEQ.late_beats after it, it is on time and the step plays, late or
   --   not, whatever was kept meanwhile (a resume posted before a reset). If
