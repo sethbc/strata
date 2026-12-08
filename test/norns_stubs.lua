@@ -1775,6 +1775,8 @@ local function check_string(value, position, function_name)
   end
   return tostring(value)
 end
+-- the same checks for the stubs in files of their own (stub_softcut.lua, stub_crow.lua)
+stubs.check_number, stubs.check_integer, stubs.check_string = check_number, check_integer, check_string
 
 local function make_clock(util)
   -- events[coro_id] is the coroutine's scheduler event, as matron keeps it:

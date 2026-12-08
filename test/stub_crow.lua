@@ -44,6 +44,10 @@ setmetatable(quote_module, { __call = function(_, ...) return quote_module.quote
 -- script cannot send text through the proxy by accident
 local NOT_MODELED = "crow.public is not modeled by the crow stub (test/stub_crow.lua)"
 
+-- norns_stubs.lua's luaL_checkstring (it requires this file only inside its
+-- install, so it is loaded by then)
+local stubs = require("norns_stubs")
+
 return function()
   local quote = quote_module
   local helpers = { sent = {}, function_assignments = 0, resets = 0 }
@@ -55,12 +59,7 @@ return function()
   -- core/crow.lua's norns.crow; with a crow there, the line goes to matron's
   -- _crow_send (weaver.cc), which reads it with luaL_checkstring (#2004)
   norns_crow.send = function(cmd)
-    if norns_crow.dev then
-      if type(cmd) ~= "string" and type(cmd) ~= "number" then
-        error("bad argument #2 to 'crow_send' (string expected, got " .. type(cmd) .. ")", 0)
-      end
-      table.insert(helpers.sent, tostring(cmd))
-    end
+    if norns_crow.dev then table.insert(helpers.sent, stubs.check_string(cmd, 2, "crow_send")) end
   end
   function norns_crow.connected() return norns_crow.dev ~= nil end
 
