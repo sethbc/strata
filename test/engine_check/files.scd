@@ -420,15 +420,20 @@ var checkStaleParts = {
     // wavTag (#2058): <date>-<time>-buf<n>[-loop][-<count>].wav.<instanceTag>-
     // <generation>.part in the audio folder (buffer_save_path's names) and
     // buf<n>.wav.<instanceTag>-<generation>.part in scratchDir (a scratch
-    // take's). Old ones go; a near-miss of each, a name of one folder in the
-    // other and a fresh one stay
+    // take's), and the empty acknowledgment and failure files 3.9.0's mover
+    // left beside each (.ack.part, .fail.part, #2140). Old ones go; a
+    // near-miss of each, a name of one folder in the other and a fresh one stay
     {
         var scratch = info[0], audio = info[1];
         var old = [[audio, "20251125-101500-buf2.wav.1-17.part"], [audio, "20251125-101500-buf3-loop-2.wav.12-4.part"],
-            [audio, "20251125-101500-buf8-3.wav.1-5.part"], [scratch, "buf2.wav.1-17.part"]];
+            [audio, "20251125-101500-buf8-3.wav.1-5.part"], [scratch, "buf2.wav.1-17.part"],
+            [audio, "20251125-101500-buf2.wav.1-17.ack.part"], [audio, "20251125-101500-buf3-loop-2.wav.12-4.fail.part"],
+            [scratch, "buf2.wav.1-17.ack.part"], [scratch, "buf2.wav.1-17.fail.part"]];
         var near = [[audio, "20251125-1015-buf2.wav.1-17.part"], [audio, "20251125-101500-buf2.wav.17.part"],
             [audio, "20251125-101500-buf2-take.wav.1-17.part"], [audio, "buf2.wav.1-17.part"],
-            [scratch, "buf2.wav.1-17-3.part"], [scratch, "buf.wav.1-17.part"], [scratch, "20251125-101500-buf2.wav.1-17.part"]];
+            [scratch, "buf2.wav.1-17-3.part"], [scratch, "buf.wav.1-17.part"], [scratch, "20251125-101500-buf2.wav.1-17.part"],
+            [audio, "x.12-3.ack.part"], [audio, "20251125-101500-buf2.wav.1-17.done.part"], [scratch, "buf2.wav.1-17.ack.fail.part"],
+            [scratch, "buf2.wav.1-17.ack"], [audio, "buf2.wav.1-17.ack.part"], [scratch, "20251125-101500-buf2.wav.1-17.fail.part"]];
         var fresh = [audio, "20251125-101500-buf5.wav.1-3.part"];
         (old ++ near).do({ arg pair;
             File.use(pair[0] +/+ pair[1], "w", { arg text; text.write("stale") });
@@ -437,7 +442,7 @@ var checkStaleParts = {
         File.use(fresh[0] +/+ fresh[1], "w", { arg text; text.write("running") });
         engine.tryPerform(\deleteStaleParts);
         check.(old.every({ arg pair; File.exists(pair[0] +/+ pair[1]).not }),
-            "files: deleteStaleParts deletes 3.9.0's old save parts in the audio folder and scratch-take parts in scratchDir (#2058; left: %)".format(
+            "files: deleteStaleParts deletes 3.9.0's old save parts in the audio folder and scratch-take parts in scratchDir, and its mover's acknowledgment and failure files beside them (#2058, #2140; left: %)".format(
                 old.select({ arg pair; File.exists(pair[0] +/+ pair[1]) }).collect(_.at(1))));
         check.(near.every({ arg pair; File.exists(pair[0] +/+ pair[1]) }) and: { File.exists(fresh[0] +/+ fresh[1]) },
             "files: deleteStaleParts keeps near-misses of 3.9.0's part names, each folder's name in the other and a fresh one (#2058; gone: %)".format(

@@ -1051,11 +1051,12 @@
     // save's in the audio folder, buffer_save_path's <date>-<time>-buf<n>
     // [-loop][-<count>].wav then .<instanceTag>-<generation>.part, and a
     // scratch take's in scratchDir, buf<n>.wav.<instanceTag>-
-    // <generation>.part; each only in its own folder, so a player's
-    // x.12-3.part still never matches
+    // <generation>.part, and the empty acknowledgment and failure files
+    // 3.9.0's mover left beside each (.ack.part, .fail.part, #2140); each
+    // only in its own folder, so a player's x.12-3.part still never matches
     strataOldPart { arg name, inScratch;
-        ^if (inScratch) { "^buf[0-9]+\\.wav\\.[0-9]+-[0-9]+\\.part$".matchRegexp(name) } {
-            "^[0-9]{8}-[0-9]{6}-buf[0-9]+(-loop)?(-[0-9]+)?\\.wav\\.[0-9]+-[0-9]+\\.part$".matchRegexp(name)
+        ^if (inScratch) { "^buf[0-9]+\\.wav\\.[0-9]+-[0-9]+(\\.(ack|fail))?\\.part$".matchRegexp(name) } {
+            "^[0-9]{8}-[0-9]{6}-buf[0-9]+(-loop)?(-[0-9]+)?\\.wav\\.[0-9]+-[0-9]+(\\.(ack|fail))?\\.part$".matchRegexp(name)
         }
     }
 
