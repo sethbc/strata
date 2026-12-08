@@ -411,8 +411,9 @@ return function(S)
     if index <= recorder.next_index then recorder.next_index = recorder.next_index + 1 end
   end
 
-  -- Hand edits of control params (encoders, arc rings, grid faders; never a
-  -- recorder's playback) reach the recorder that records or overdubs
+  -- Hand edits of control params (encoders, arc rings, grid faders, the E16
+  -- and a box of faders; never a recorder's playback) reach the recorder
+  -- that records or overdubs
   S.register_param_touch(function(id)
     if S.gesture_playing or not params.lookup[id] or params:lookup_param(id).t ~= params.tCONTROL then return end
     for k, recorder in ipairs(S.gestures) do
