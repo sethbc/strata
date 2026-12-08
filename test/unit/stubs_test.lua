@@ -1615,7 +1615,8 @@ test("h.tracked_files leaves out a tracked file deleted from the tree without gi
     .. " add kept.md gone.md lib")
   assert_true(added == true or added == 0, "the planted repository is made")
   os.remove(root .. "/gone.md"); os.remove(root .. "/lib/io/gone.lua")
-  local listing = io.popen("git -C " .. h.shell_quote(root) .. " ls-files"):read("*a")
+  local pipe = io.popen("git -C " .. h.shell_quote(root) .. " ls-files")
+  local listing = pipe:read("*a"); pipe:close()
   assert_true(listing:find("gone.md", 1, true) ~= nil, "git still lists the deleted file: " .. listing)
   assert_equal(table.concat(h.tracked_files({}, root), " "), "kept.md lib/io/kept.lua lib/top.lua",
     "the files present, in git's order; the deleted ones are left out")
@@ -1624,6 +1625,19 @@ test("h.tracked_files leaves out a tracked file deleted from the tree without gi
   local real = h.tracked_files({ "test/engine_check/*.scd" })
   assert_true(#real > 20, "the repository's own files are listed by default (" .. #real .. ")")
   assert_true(not pcall(h.tracked_files, {}, root .. "/not-a-repository"), "a failed listing raises")
+  -- a present file whose name git quotes (non-ASCII, a quote, a backslash)
+  -- is listed as it is named, never dropped as if it were gone
+  local quoted = data_root .. "tracked-quoted"
+  os.execute("mkdir -p " .. h.shell_quote(quoted))
+  local names = { "caf\195\169.md", "a b.md", 'quo"te.md', "back\\slash.md", "plain.md" }
+  for _, name in ipairs(names) do
+    local file = assert(io.open(quoted .. "/" .. name, "w")); file:write("x\n"); file:close()
+  end
+  added = os.execute("git -C " .. h.shell_quote(quoted) .. " init -q && git -C " .. h.shell_quote(quoted) .. " add -A")
+  assert_true(added == true or added == 0, "the repository of quoted names is made")
+  local listed = h.tracked_files({}, quoted)
+  table.sort(listed); table.sort(names)
+  assert_equal(table.concat(listed, " | "), table.concat(names, " | "), "every present file, whatever its name")
 end)
 
 test("stub fileselect, musicutil, polls and audio path", function()

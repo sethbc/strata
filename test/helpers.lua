@@ -1332,32 +1332,41 @@ local function maintained_docs()
   return docs
 end
 
--- The tracked files `git ls-files -- <pathspecs>` lists under `root` (the
--- repo root by default), as paths from it in git's order, less those gone
--- from the tree (#2075). A file deleted without `git rm` (a plain `rm`, or
--- a release that deletes the changes/ fragments before its `git rm`) is
--- still in the index, but a scan of the files' text skips it: a deleted
--- file holds no British spelling, no bare sync and no unguarded delete,
--- and the deletion's commit takes it out of the listing anyway. A listing
--- git cannot make raises, with git's message
+-- The tracked files `git ls-files -z -- <pathspecs>` lists under `root`
+-- (the repo root by default), as paths from it in git's order, less those
+-- gone from the tree (#2075). A file deleted without `git rm` (a plain
+-- `rm`, or a release that deletes the changes/ fragments before its
+-- `git rm`) is still in the index, but a scan of the files' text skips it:
+-- a deleted file holds no British spelling, no bare sync and no unguarded
+-- delete, and the deletion's commit takes it out of the listing anyway.
+-- The paths are NUL-separated (`-z`), so a name git would quote (non-ASCII,
+-- a `"` or a backslash) is listed as it is named, never dropped as gone. A
+-- listing git cannot make raises, with git's message
 local TRACKED_LISTED = ":tracked files listed:"
 local function tracked_files(pathspecs, root)
   root = root or repo_root
   local quoted = {}
   for _, spec in ipairs(pathspecs) do quoted[#quoted + 1] = shell_quote(spec) end
-  local listing = assert(io.popen("git -C " .. shell_quote(root) .. " ls-files -- " .. table.concat(quoted, " ")
-    .. " 2>&1 && echo " .. shell_quote(TRACKED_LISTED)))
+  local listing_command = "git -C " .. shell_quote(root) .. " ls-files"
+  local specs = " -- " .. table.concat(quoted, " ")
+  -- LuaJIT's close reports no exit status, so a line after git's tells; on
+  -- a failure git runs again to give its message
+  local listing = assert(io.popen(listing_command .. " -z" .. specs .. " 2>/dev/null && echo " .. shell_quote(TRACKED_LISTED)
+    .. " || " .. listing_command .. specs .. " 2>&1"))
   local text = listing:read("*a"); listing:close()
-  -- LuaJIT's close reports no exit status, so a line after git's tells
-  local paths, listed = {}, false
-  for path in text:gmatch("[^\n]+") do
-    if path == TRACKED_LISTED then listed = true
-    else
-      local file = io.open(root .. "/" .. path, "r")
-      if file then file:close(); paths[#paths + 1] = path end
-    end
+  local marker = TRACKED_LISTED .. "\n"
+  if text:sub(-#marker) ~= marker then
+    error("git ls-files could not list the tracked files in " .. root .. ": " .. text, 2)
   end
-  if not listed then error("git ls-files could not list the tracked files in " .. root .. ": " .. text, 2) end
+  text = text:sub(1, -#marker - 1)
+  local paths, from = {}, 1
+  while from <= #text do
+    local nul = text:find("\0", from, true) or (#text + 1)
+    local path = text:sub(from, nul - 1)
+    from = nul + 1
+    local file = io.open(root .. "/" .. path, "r")
+    if file then file:close(); paths[#paths + 1] = path end
+  end
   return paths
 end
 
