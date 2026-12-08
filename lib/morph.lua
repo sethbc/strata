@@ -817,6 +817,23 @@ return function(S)
     start_clock()
   end
 
+  -- #1932: a MIDI key that held a voice's own rate (S.lib.midi_in's
+  -- held_own_value) was let go under latch. While it held, morph's writes
+  -- of that rate took the key's value, though morph recorded its blend, so
+  -- its next move would jump from the key's rate to the blend. When the
+  -- morph holds the state (a plan applied, current and not taken over) and
+  -- has set that param, the record becomes the param's value (the key's)
+  -- and the clock runs: its rest apply (rest_due) lands the rate on the
+  -- blend at the position where the morph stands, through set_value inside
+  -- deferrable, as every morph write goes. Anything else changes nothing
+  function M.hand_back(param_id)
+    local plan = state.plan
+    if state.applied.values[param_id] == nil or state.applied.corner == nil
+      or not (plan and plan.ready and plan_is_current(plan)) or taken_over() then return end
+    state.applied.values[param_id] = params:get(param_id)
+    start_clock()
+  end
+
   -- The morph's own params, in the group strata_morph (the menu record
   -- "morph" of lib/params_setup.lua adds them): the position's x, the four
   -- corners' scenes, the position's y. None is a scene field, an LFO

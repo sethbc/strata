@@ -368,13 +368,20 @@ return function(S)
     stop_pending[voice] = nil
   end
 
+  -- #1932: the own rate param a key holds on a voice (held_own_value's),
+  -- or nil (defined with it, below)
+  local held_own_param
   local function end_key(voice_idx, key)
     local current = S.midi_state.held[voice_idx][key] == true
+    local own_id = current and held_own_param(voice_idx, key)
     S.midi_state.held[voice_idx][key] = nil
     if not current then return end
     local last = not has_current_key(voice_idx) and S.voices[voice_idx].active
     if M.note_off_mode() ~= "release" then
       S.lib.expression.latch(voice_idx, MIDI.owner, key)
+      -- the latched note's rate goes back to the morph standing between
+      -- scenes, at the release, never at its next move (#1932)
+      if own_id then S.lib.morph.hand_back(own_id) end
     elseif last and not S.lib.notes.plays_to_end(voice_idx) then
       midi_note_off_for(voice_idx)
     else
@@ -650,6 +657,12 @@ return function(S)
   for i = 1, NUM_VOICES do
     own_ids["v" .. i .. "_buf_rate"], own_ids["v" .. i .. "_grain_pitch"] = i, i
   end
+  function held_own_param(voice, key)
+    local own = held_own(voice)
+    if own and own.key == key and rate_follows(voice) then return own_param(voice) end
+    return nil
+  end
+
   function M.held_own_value(param_id)
     local voice = own_ids[param_id]
     if not voice or not rate_follows(voice) or own_param(voice) ~= param_id then return nil end
