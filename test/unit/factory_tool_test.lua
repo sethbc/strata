@@ -1691,6 +1691,62 @@ test("rules: a scene entry of an option or binary param holding a fraction fails
     "whole values in range pass:\n" .. listed(problems))
 end)
 
+test("rules: the standard tier's exemption lifts only its range: a freeze mode's fraction fails, line and scene (#2125)", function()
+  local verify = tool("verify")
+  with_session({tier = "standard"}, function()
+    assert_equal(params:lookup_param("v1_freeze_mode").t, params.tOPTION, "v1_freeze_mode is an option")
+  end)
+  local function count(problems, text)
+    local found = 0
+    for _, problem in ipairs(problems) do
+      if problem:find(text, 1, true) then found = found + 1 end
+    end
+    return found
+  end
+  local dir = built_copy("exempt-fraction")
+  set_line(dir, "probe", "v1_freeze_mode", "1.5")
+  change_data(dir .. "probe/set.scenes.data", function(scenes) scenes[2].data.voices[1].values.freeze_mode = 1.5 end)
+  local ok, problems = verify.rules(dir, "probe", verify.index(dir))
+  assert_true(not ok, "the rules fail:\n" .. listed(problems))
+  assert_equal(count(problems, "the line v1_freeze_mode = 1.5 is not a whole number (an option param"), 1,
+    "the line named once:\n" .. listed(problems))
+  assert_equal(count(problems, "probe: scene 2's v1_freeze_mode = 1.5 is not a whole number (an option param"), 1,
+    "the scene's entry named once:\n" .. listed(problems))
+  -- a line holding no number is named so, as any other line's
+  set_line(dir, "probe", "v1_freeze_mode", "spectral")
+  ok, problems = verify.rules(dir, "probe", verify.index(dir))
+  assert_equal(count(problems, "the line v1_freeze_mode = spectral holds no number"), 1, "no number named:\n" .. listed(problems))
+  -- spectral (2), past the standard tier's one option, still passes, line and scene
+  set_line(dir, "probe", "v1_freeze_mode", "2")
+  change_data(dir .. "probe/set.scenes.data", function(scenes) scenes[2].data.voices[1].values.freeze_mode = 2 end)
+  ok, problems = verify.rules(dir, "probe", verify.index(dir))
+  assert_true(not names(problems, "freeze_mode"), "spectral passes:\n" .. listed(problems))
+end)
+
+test("verify's read-back on the standard tier lifts only an exempt line's range: within it the line is read back (#2125)", function()
+  -- v1_amp exempt for the test: scene 1 holds 0.25 where set.params holds
+  -- 0.4, inside the standard range, so the standard tier reads it back too
+  local verify = tool("verify")
+  local dir = built_copy("exempt-readback")
+  change_data(dir .. "probe/set.scenes.data", function(scenes) scenes[1].data.voices[1].values.amp = 0.25 end)
+  local exempt = verify.RULES.standard_exempt
+  exempt[#exempt + 1] = "^v1_amp$"
+  local ran, ok, problems = pcall(verify.set, dir, "probe")
+  exempt[#exempt] = nil
+  assert_true(ran, "verify.set ran: " .. tostring(ok))
+  assert_true(not ok and names(problems, "standard: the line v1_amp = 0.4 reads back as 0.25 after the load"),
+    "the standard tier reads the exempt line back:\n" .. listed(problems))
+  assert_true(names(problems, "high: the line v1_amp = 0.4 reads back as 0.25 after the load"),
+    "and the high tier:\n" .. listed(problems))
+  -- spectral (2) on line and scene 1: the standard tier clamps it to its
+  -- one option, which the read-back allows; the high tier holds it
+  local spectral = built_copy("exempt-readback-spectral")
+  set_line(spectral, "probe", "v1_freeze_mode", "2")
+  change_data(spectral .. "probe/set.scenes.data", function(scenes) scenes[1].data.voices[1].values.freeze_mode = 2 end)
+  ok, problems = verify.set(spectral, "probe")
+  assert_true(not names(problems, "freeze_mode"), "the clamped line is not blamed:\n" .. listed(problems))
+end)
+
 test("verify reads back only the lines the load applied, and names a line with no number as such (#1905)", function()
   local verify = tool("verify")
   -- the set's audio file gone: the load skips its slot line, which the read-back must not blame
