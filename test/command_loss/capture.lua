@@ -10,7 +10,9 @@
 -- it): one call a line, "time name signature args...", and
 -- <dir>/<burst>-lua.txt, what Lua holds at the burst's end: a line a voice,
 -- "voice <0-based> source <the last setGrainSource sent> running <0/1>".
--- Run from the repo root, after run.sh copied the sets into <dir>/factory:
+-- The session starts as a fresh start-up does, with no first run (run.sh's
+-- index names none, #2040): it prints "first run: none" and stops on any
+-- other outcome. Run from the repo root, after run.sh copied the sets into <dir>/factory:
 --   lua test/command_loss/capture.lua <dir>
 -- GATE_WINDOW=<n> sets the gate's commands_per_window (0: a window with
 -- room for any burst, Lua's stream before #1391); GATE_CHECKS=0 sends no check
@@ -19,6 +21,12 @@ local session = dofile("tools/factory/lib/session.lua")
 local s = session.open({tier = "standard", script_dir = dir .. "/"})
 local S, context = s.S, s.context
 local clock_api = context.clock
+-- #2040: run.sh's index names no first run, so tide's load below is a
+-- first load from the start-up state and no scene tour runs; a session
+-- that ran one (a folder copied otherwise) measures a reload, and stops
+local first_run = S.lib.factory.first_run()
+io.write("first run: ", first_run, "\n")
+assert(first_run == "none", "the session ran tide's first run (" .. first_run .. "): copy the sets with run.sh")
 -- the session opened the gate (the harness's settings): set it as asked
 local settings = S.lib.engine_gate.settings
 local window = tonumber(os.getenv("GATE_WINDOW") or tostring(S.constants.ENGINE_GATE.commands_per_window))

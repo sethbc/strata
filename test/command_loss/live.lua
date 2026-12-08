@@ -14,7 +14,10 @@
 -- <window or off>): sent, received, lost, drops, repairs, checks sent,
 -- answered, settled after <n> clean answers" ("not settled: <k> clean
 -- answers in a row of <n> in <s> s" when the bound came first) and the
--- engine's voices against Lua's. Needs Lua 5.3 and luasocket. Run from the
+-- engine's voices against Lua's. The session starts with no first run
+-- (run.sh's index names none, #2040), so no scene tour runs: it prints
+-- "first run: none" and stops on any other outcome. Needs Lua 5.3 and
+-- luasocket. Run from the
 -- repo root, after run.sh copied the sets and started the engine:
 --   lua test/command_loss/live.lua <dir> <cuts|switches>
 local dir, burst = assert(arg[1], "usage: live.lua <dir> <cuts|switches>"), arg[2] or "cuts"
@@ -33,6 +36,11 @@ local session = dofile("tools/factory/lib/session.lua")
 local s = session.open({tier = os.getenv("STRATA_LOSS_TIER") or "standard", script_dir = dir .. "/"})
 local S, context = s.S, s.context
 local clock_api = context.clock
+-- #2040: no first run (run.sh's index names none), so no scene tour runs
+-- through the switches and tide's load is a first load
+local first_run = S.lib.factory.first_run()
+io.write("first run: ", first_run, "\n")
+assert(first_run == "none", "the session ran tide's first run (" .. first_run .. "): copy the sets with run.sh")
 local window = tonumber(os.getenv("GATE_WINDOW") or "0")
 S.lib.engine_gate.settings.commands_per_window = window > 0 and window or math.huge
 S.lib.engine_gate.settings.checks = true

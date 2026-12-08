@@ -1,8 +1,8 @@
 #!/bin/sh
 # #1391's reproduction, on demand (docs/notes/test-harness/command-loss.md):
 # builds the SO_RCVBUF shim, copies the shipped factory sets (factory/,
-# tide's and cuts' among them, with cuts' audio), captures Lua's command
-# stream for three bursts
+# tide's and cuts' among them, with cuts' audio; its index without the
+# first run, #2040), captures Lua's command stream for three bursts
 # (capture.lua), then replays each on a fresh engine whose sclang socket
 # holds what norns' holds (rcvbuf.c), and prints what arrived and whether
 # the engine's voices are as Lua holds them. Then the live runs (live.lua):
@@ -43,6 +43,17 @@ chmod +x "$dir/sclang"
 mkdir -p "$dir/factory" "$dir/audio" || exit 1
 cp -R factory/. "$dir/factory/" || exit 1
 cp factory/cuts/audio/*.wav "$dir/audio/" || exit 1
+# The copy's index names no first run (#2040): the shipped one names
+# tide's, which a session over a fresh data folder runs at its start (its
+# first scene recalled, its scene tour on), so tide's load would be a
+# second load and the live switches would carry the tour's fades. The
+# capture measures tide's load from the start-up state, as a first load;
+# capture.lua and live.lua stop on a session that ran one anyway
+grep -v '^[[:space:]]*\["first_run"\]=' factory/index.data > "$dir/factory/index.data" || exit 1
+if grep -q 'first_run' "$dir/factory/index.data"; then
+  echo "the copied index still names a first run: $dir/factory/index.data" >&2
+  exit 1
+fi
 ( ulimit -v 4000000; GATE_WINDOW=${GATE_WINDOW:-100} lua test/command_loss/capture.lua "$dir" ) || exit 1
 
 # Stop the engine this run started, and only it (#1412: never a pattern
