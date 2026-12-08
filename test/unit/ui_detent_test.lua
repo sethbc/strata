@@ -220,20 +220,25 @@ test("no encoder or ring calls params:delta: every lib/ file scanned (#1959)", f
   -- call allowed is named by what it is, not by its file: the grid pane's
   -- tempo key (a key, not an encoder). A text scan cannot follow an alias
   -- (local p = params; p:delta(...)): that form is beyond this test
-  local ALLOWED_FILES = { ["lib/ui/detent.lua"] = true }
-  local ALLOWED_CALLS = { { path = "lib/grid/pane.lua", call = 'params:delta("tempo", n)' } }
+  -- The allowed calls are counted, so a pattern that matches nothing or a
+  -- second copy of the allowed call fails: the detent's own file at least
+  -- once, the tempo key exactly once
+  local ALLOWED_FILES = { ["lib/ui/detent.lua"] = { found = 0, at_least = 1 } }
+  local ALLOWED_CALLS = { { path = "lib/grid/pane.lua", call = 'params:delta("tempo", n)', found = 0, exactly = 1 } }
   local offenders, scanned = {}, {}
   for _, source in ipairs(h.read_lua_sources()) do
-    if source.path:find("^lib/") and not ALLOWED_FILES[source.path] then
+    if source.path:find("^lib/") then
       scanned[source.path] = true
       -- sanitize_lua keeps every character's place, so a match's position
       -- reads the same call in the source text
       local sanitized = h.sync_check.sanitize_lua(source.text)
       for start in sanitized:gmatch("()%f[%w_]params%s*[%.:]%s*delta%f[^%w_]") do
-        local allowed = false
+        local allowed = ALLOWED_FILES[source.path]
+        if allowed then allowed.found = allowed.found + 1 end
         for _, entry in ipairs(ALLOWED_CALLS) do
           if source.path == entry.path and source.text:sub(start, start + #entry.call - 1) == entry.call then
-            allowed = true
+            entry.found = entry.found + 1
+            allowed = entry
           end
         end
         if not allowed then
@@ -242,6 +247,12 @@ test("no encoder or ring calls params:delta: every lib/ file scanned (#1959)", f
         end
       end
     end
+  end
+  for path, allowed in pairs(ALLOWED_FILES) do
+    assert_true(allowed.found >= allowed.at_least, "the scan finds " .. path .. "'s own calls (" .. allowed.found .. ")")
+  end
+  for _, entry in ipairs(ALLOWED_CALLS) do
+    assert_equal(entry.found, entry.exactly, "the scan finds " .. entry.path .. "'s " .. entry.call .. " exactly once")
   end
   for _, path in ipairs({ "lib/pages/fx.lua", "lib/arc/core.lua", "lib/ui/zones.lua", "lib/ui/scale_editor.lua",
       "lib/ui/slice_editor.lua", "lib/ui/voice_picker.lua", "lib/ui/name_entry.lua", "lib/grid/pages/faders.lua",
