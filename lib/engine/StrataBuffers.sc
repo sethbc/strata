@@ -554,7 +554,7 @@
     // also makes the load's peaks (one FloatArray), which become the slot's
     // only if the load takes effect (applyLoad).
     loadSlot { arg index, path, start = 0, load, change;
-        var file, frames, sampleRate, decodes, damaged, startFrame, slotFrames, peaks, snapshot, canceled = false, decode, begin, checks, take;
+        var file, frames, sampleRate, decodes, damaged, startFrame, slotFrames, peaks, snapshot, canceled = false, decode, begin, checks, take, standard;
         var current = { if (change.isNil) { load > this.loadsSuperseded(index) } { slotChanges[index] == change } };
         var failedLoad = { arg reason;
             case
@@ -576,7 +576,16 @@
             // An already-ended predecessor still publishes its real frames.
             if (take.notNil and: { take[\queued].notNil }) { take[\queued][\loadPending] = true };
         };
-        file = SoundFile.openRead(path.standardizePath);
+        // libsndfile opens a 1024-byte path cut to its 1023-byte prefix (another
+        // file could load), and standardizePath cuts at 4095 bytes without an
+        // error: a path past sndfilePathLimit, before or after standardizing,
+        // is refused before anything opens (#2102)
+        standard = if (path.size > this.sndfilePathLimit) { path } { path.standardizePath };
+        if ((path.size > this.sndfilePathLimit) or: { standard.size > this.sndfilePathLimit }) {
+            ^failedLoad.("cannot read sound file %... (its path of % bytes passes the % a sound file can be opened at)".format(
+                path.keep(60), standard.size.max(path.size), this.sndfilePathLimit))
+        };
+        file = SoundFile.openRead(standard);
         if (file.isNil) { ^failedLoad.("cannot read sound file " ++ path) };
         sampleRate = file.sampleRate;
         slotFrames = [(sampleRate * bufferSeconds).floor.asInteger, buffersL[index].numFrames].minItem;

@@ -166,6 +166,42 @@ var checkLoadFailureReports = { arg textPath, stereoPath;
         "a good load reports no failure");
 };
 
+// libsndfile keeps 1023 bytes of a path (#2102): a load of a 1024-byte path
+// opened its 1023-byte prefix, so another file there loaded silently, and
+// sclang's open threw at 4096 bytes and over, in the command, reporting
+// nothing. A load whose path passes sndfilePathLimit is refused before
+// anything opens and reported on bufferLoadFailed with its number, the
+// slot unchanged, at every length past it; a 1023-byte path still loads.
+// Slot 4 holds the stereo file's 11025 frames; the prefix is the mono file
+// (4410 frames).
+var checkLoadPathLimit = { arg stereoPath;
+    var limit = engine.tryPerform(\sndfilePathLimit) ? 1023;
+    var root = File.realpath(scratchRoot) +/+ "load-paths", dir = root, levels = List[root], prefix, results = List.new;
+    var unchanged = { engine.bufferFrames[4] == 11025 and: { (bufferSample.(engine.buffersL[4], 100) - 0.5).abs < 0.001 } };
+    while { (limit - dir.size) > 230 } { dir = dir +/+ String.fill(200, $d); levels.add(dir) };
+    File.mkdir(dir);
+    prefix = dir +/+ String.fill(limit - dir.size - 1 - 4, $w) ++ ".wav";
+    File.copy(h.monoPath, prefix);
+    [limit + 1, limit + 2, 4095, 4096, 5000].do({ arg size;
+        var path = prefix ++ String.fill(size - prefix.size, $x), before = loadFailures.value.size, thrown = false, load;
+        try { command.(\loadBuffer, 4, path, 0) } { thrown = true };
+        load = engine.bufferLoads[4];
+        waitFor.({ loadFailures.value.size > before });
+        0.2.wait; h.awaitSync;
+        results.add([path.size, thrown, loadFailures.value.drop(before) == [(load * 2) * engine.numBuffers + 4], unchanged.value]);
+        if (unchanged.value.not) { command.(\loadBuffer, 4, stereoPath, 0); h.awaitLoad(4) };
+    });
+    // each [path bytes, thrown, reported once with its number, slot unchanged]
+    check.((prefix.size == limit) and: { results.every({ arg each; each.drop(1) == [false, true, true] }) },
+        "buffers: a load whose path passes % bytes is refused and reported with its number, the slot unchanged, no error thrown (#2102; got %)".format(
+            limit, results));
+    command.(\loadBuffer, 4, prefix, 0); h.awaitLoad(4);
+    check.(engine.bufferFrames[4] == 4410, "buffers: a load of a % byte path still loads (% frames)".format(prefix.size, engine.bufferFrames[4]));
+    command.(\loadBuffer, 4, stereoPath, 0); h.awaitLoad(4);
+    File.delete(prefix);
+    levels.reverse.do({ arg level; File.delete(level) });
+};
+
 // A file at another rate plays at its own pitch: a 1 kHz sine written at
 // 44.1 kHz, played by voice 7 (engine voice 6, reading slot 4) through
 // strataGrainBuf (every grain from one position, so overlapping grains stay
@@ -1773,6 +1809,7 @@ command.(\loadBuffer, 4, textPath, 0); 0.2.wait; h.awaitSync;
 check.(engine.bufferFrames[4] == 11025 and: { (bufferSample.(engine.buffersL[4], 100) - 0.5).abs < 0.001 },
     "a missing or unreadable file leaves the slot unchanged");
 checkLoadFailureReports.(textPath, stereoPath);
+checkLoadPathLimit.(stereoPath);
 checkReadFailureMatching.(stereoPath, monoPath);
 checkRejectedRead.(\left, false); checkRejectedRead.(\right, false); checkRejectedRead.(\right, true);
 checkBadLoadsDuringRecording.(textPath, stereoPath);
