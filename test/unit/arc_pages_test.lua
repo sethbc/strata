@@ -1858,6 +1858,31 @@ test("MOD's routing view keeps its rings with ALT: ring 2 steps the source, morp
   assert_equal(params:get("scatter_depth"), depth, "and the scatter depth")
 end)
 
+-- #1960's round 1: the redraw with ALT keeps the view's rings too
+test("MOD's routing view draws the same rings with ALT held as without", function()
+  local _, device, S = mod_with_arc("routing:2")
+  tap(3)
+  assert_equal(S.lib.pages_mod.view(), "routing")
+  params:set("morph", 0.75); params:set("morph_b", 5)
+  local function drawn()
+    arc_redraw()
+    local rings = {}
+    for ring = 1, 4 do
+      local levels = {}
+      for led = 1, 64 do levels[led] = device:get_led(ring, led) end
+      rings[ring] = table.concat(levels, " ")
+    end
+    return rings
+  end
+  local plain = drawn()
+  key(1, 1)
+  local held = drawn()
+  key(1, 0)
+  for ring = 1, 4 do
+    assert_equal(held[ring], plain[ring], "ring " .. ring .. ": the routing view's, not the list's ALT ring")
+  end
+end)
+
 -- #1960: the routing ring's carry leaves out the routing it steps, so a
 -- slow turn steps evenly
 test("MOD's routing ring keeps its part-turn across the routing it moves to", function()
