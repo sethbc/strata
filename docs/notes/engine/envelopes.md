@@ -65,7 +65,7 @@ A node takes 9.3 KB of the pool in the memory shard at 7a110d6e (#1340's fix, th
 
 ### The check (`test/engine_check/envelopes.scd`)
 
-It runs in about 34 s (34.0 s alone when #1837 measured it; the shard comment in `.github/workflows/test.yml`, which lists every area's time, has 34), in the `modulation,freeze,envelopes,tuning,reverb` CI shard. Its checks:
+It runs in about 37 s (the workflow's table in `.github/workflows/test.yml`, which lists every area's time, the larger of two whole Docker 3.13 runs at `-j 2`; 34.0 s alone when #1837 measured it), in the `modulation,freeze,envelopes,tuning,reverb` CI shard. Its checks:
 - the area's order (190), sixteen empty routes and no node at its start;
 - the two signatures; each valid call recorded with its clipped arguments (every bound met from both sides);
 - every bad index (route 16 and -1, source and voice 7 and -1, destination 5 and -1, loop 2 and -1, a fractional route; `stopFastEnv` 16, -1 and 0.5) and every continuous argument NaN or infinite: one line each, nothing recorded, no node, every channel at 0;
