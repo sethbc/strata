@@ -1751,6 +1751,49 @@ test("rules: an exempt param's value past the high tier's range fails, line and 
   assert_true(not names(problems, "freeze_mode"), "the high tier's last option passes:\n" .. listed(problems))
 end)
 
+test("rules: a scene's number entry holding a fraction, and a whole-step control off its step, line or entry, fail (#2136)", function()
+  local verify = tool("verify")
+  local step
+  with_session({tier = "standard"}, function()
+    assert_equal(params:lookup_param("tempo").t, params.tNUMBER, "tempo is a number param")
+    local density = params:lookup_param("v1_grain_density")
+    assert_equal(density.t, params.tCONTROL, "v1_grain_density is a control")
+    step = density.controlspec.step
+  end)
+  assert_true(step >= 1 and step % 1 == 0, "v1_grain_density steps by a whole number: " .. tostring(step))
+  local off, on = 10 * step + step / 2, 10 * step
+  local function count(problems, text)
+    local found = 0
+    for _, problem in ipairs(problems) do
+      if problem:find(text, 1, true) then found = found + 1 end
+    end
+    return found
+  end
+  local dir = built_copy("whole-scene")
+  set_line(dir, "probe", "v1_grain_density", verify.exact_text(off))
+  change_data(dir .. "probe/set.scenes.data", function(scenes)
+    scenes[2].data.tempo = 120.5
+    scenes[2].data.voices[1].values.grain_density = off
+  end)
+  local ok, problems = verify.rules(dir, "probe", verify.index(dir))
+  assert_true(not ok, "the rules fail:\n" .. listed(problems))
+  assert_equal(count(problems, "probe: scene 2's tempo = 120.5 is not a whole number (a number param"), 1,
+    "the scene's tempo named once:\n" .. listed(problems))
+  local stepped = " is not a multiple of its step, " .. step .. " (a control"
+  assert_equal(count(problems, "probe: scene 2's v1_grain_density = " .. verify.exact_text(off) .. stepped), 1,
+    "the scene's density named once:\n" .. listed(problems))
+  assert_equal(count(problems, "the line v1_grain_density = " .. verify.exact_text(off) .. stepped), 1,
+    "the density's line named once:\n" .. listed(problems))
+  -- whole values, on the step, pass
+  set_line(dir, "probe", "v1_grain_density", verify.exact_text(on))
+  change_data(dir .. "probe/set.scenes.data", function(scenes)
+    scenes[2].data.tempo = 120
+    scenes[2].data.voices[1].values.grain_density = on
+  end)
+  ok, problems = verify.rules(dir, "probe", verify.index(dir))
+  assert_true(not names(problems, "tempo") and not names(problems, "v1_grain_density"), "whole values pass:\n" .. listed(problems))
+end)
+
 test("verify's read-back on the standard tier lifts only an exempt line's range: within it the line is read back (#2125)", function()
   -- v1_amp exempt for the test: scene 1 holds 0.25 where set.params holds
   -- 0.4, inside the standard range, so the standard tier reads it back too
