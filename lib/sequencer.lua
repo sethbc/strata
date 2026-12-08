@@ -1583,8 +1583,15 @@ return function(S)
   -- re-wait); play.keep_count's, which sets the offset from where the beat
   -- is now once a jump has moved it (wait_for calls it before a sync and
   -- at a wake); resume_may_be_posted's, which asks whether an ended clock's
-  -- resume may be pending (the transport reaches it at a division reset's
-  -- bar, through restart_voice and end_clock); the beat each clock seeds
+  -- resume may be pending (end_clock reads it at every end of a clock but
+  -- a followed transport start's, all_posted; a clock reaches it at the
+  -- transport's division reset bar, through restart_voice, at a pattern
+  -- clock's failed step, through guarded, pattern_clock_stop and
+  -- end_clocks, at a roll clock's failed hit, through lib/loop_roll.lua's
+  -- pattern_clock_stop, and in the quantizer's clock, through a waiting
+  -- start's start_patterns; the play key's stop, IO's patterns action,
+  -- the transport's stop handler and cleanup reach it outside the pattern
+  -- clocks); the beat each clock seeds
   -- its state.last_sync with as it starts, before its first sync; and the
   -- beat stamped on each hit's event (hit_event in a voice clock,
   -- replay_hit in a roll's clock), the moment its outputs hear it
