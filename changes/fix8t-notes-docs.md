@@ -1,2 +1,5 @@
 ### Changed
-- A structure test now rejects a source tested as `not voice_uses_synth`, and the notes module's freeze and grain-restart hooks state their tests once each (no behavior change).
+- A structure test now rejects a source tested as `not voice_uses_synth`, and the notes module's freeze and grain-restart hooks state their tests once each, with tests that pin a repair's restart of the own note's pass (no behavior change).
+
+### Fixed
+- AGENTS.md and the engine-sync notes name every send that reaches a stopped voice: the mute and solo's `voiceMute`, and every path of the sliced Stretch's `prepareStretch` (the scan's `settle` among them).

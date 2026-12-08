@@ -168,7 +168,7 @@ Details, and how to register each kind of record: `docs/notes/lua/state-and-voic
 
 **Index conversion**: voices are 0-indexed in SC and 1-indexed in Lua, so always pass `voice_idx - 1`. Mod sources go through `engine_mod_source()` (Lua 0 = none / 1-7 → SC -1 / 0-6).
 
-**The `voices` table is the only source of values.** The engine holds no per-voice defaults: a start (`S.lib.engine_sync.start_voice`) sends every value; param actions reach the engine only while a voice is active, except `v<i>_source`, `v<i>_type` and the `S.lib.slices` `prepareStretch` hint, which also reach stopped voices. Order: `docs/notes/lua/engine-sync.md`.
+**The `voices` table is the only source of values.** The engine holds no per-voice defaults: a start (`S.lib.engine_sync.start_voice`) sends every value; param actions reach only active voices, except `v<i>_source`, `v<i>_type`, the mute and solo's `voiceMute` and the `S.lib.slices` `prepareStretch` hint, which also reach stopped voices. Order: `docs/notes/lua/engine-sync.md`.
 
 ### Invariants that are easy to break
 
