@@ -1,2 +1,3 @@
 ### Fixed
 - The engine check's mix area now edits a voice's dry level while it sounds before its stop and restart, so it fails if the stage's dry fade flag stops working (#2025).
+- `setReverb` ignores a call with a non-finite level, size, damping or delay to reverb, with one console line, on both tiers: a NaN size or damping no longer silences the reverb until a bypass, and a NaN level no longer reaches the output (#2028).

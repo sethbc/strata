@@ -29,7 +29,7 @@ var checkFilterCrossfade, checkEffectsGuard, checkEffectSendsReported, checkRout
 var checkDefaultBalance, checkEchoesWithoutReverb;
 var checkBypassFrees, checkBypassToggling, checkMixThroughZero, checkSetWhileBypassed;
 var allocLine, freeLine, lineMax, checkDelayLine, checkLiftStartsEmpty, checkLineAsDelayC;
-var releaseReverbGroup, checkReverbBypass, checkFdn, chainTail, delayNodes;
+var releaseReverbGroup, checkReverbBypass, checkReverbNonFinite, checkFdn, chainTail, delayNodes;
 var checkFreshDefaults, checkFilterTypes, checkCutoffStep, checkFilterAsBefore, checkMasterSteady, checkLiftStartsSmoothly;
 var checkBypassFreeTiming, echoPeaks, checkPingPong, checkPingPongKept, checkLongDelay;
 var sentBy, setsControl, setsNoBus;
@@ -1197,6 +1197,64 @@ checkReverbBypass = {
     h.awaitSync;
 };
 
+// A non-finite argument in any of setReverb's four places leaves the
+// reverb as it was, with one line each, as setDelay's (#2028): a NaN size
+// or damping stayed in FreeVerb2's combs or the FDN's lines, and the
+// output's zeroBadValues left the return silent until a bypass re-created
+// the node; a NaN level put NaN on the return and the master's output.
+// On target (the main engine or a high one, label), with a tone on its
+// filtered reverb send, each call standing 0.2 s (sent together, the four
+// reach the node in one block and none is heard): the node's controls and
+// the kept ones unchanged,
+// no NaN or inf on the return or the master's output from the tone's
+// start, and the return after the next finite setReverb at least half its
+// peak before (the peaks over a second, read on the server)
+checkReverbNonFinite = { arg target, label;
+    var nan = 0.0 / 0.0, bus = Bus.control(server, 5), node = target.synths[\reverb], lines = List.new;
+    var modulation = target.areaState[\modulation], previous = modulation[\postIgnored];
+    var controls = [\mix, \size, \damp, \delayToReverb], tone, probe, kept, before, after, sounding, values;
+    var peak = { probe.set(\t_peak, 1); h.awaitSync; 1.wait; h.readBus(bus) };
+    SynthDef(\strataCheckReverbTone, { arg out;
+        Out.ar(out, SinOsc.ar([440, 550], 0, 0.2) * Decay2.ar(Impulse.ar(4), 0.01, 0.1)) }).add;
+    // the return's peak (reset by t_peak), then whether a NaN or inf
+    // reached the return or the master's output, per channel (never reset)
+    SynthDef(\strataCheckReverbReturn, { arg in, master, out, t_peak = 0;
+        var sig = In.ar(in, 2), codes = CheckBadValues.ar(sig ++ In.ar(master, 2), 0, 0);
+        Out.kr(out, A2K.kr([Peak.ar(sig.abs.reduce(\max), T2A.ar(t_peak))]
+            ++ codes.collect({ arg code; RunningMax.ar((code > 0.5) * (code < 2.5)) })));
+    }).add;
+    h.commandTo(target, \setReverb, 0.43, 0.8, 0.5, 1);
+    h.awaitSync;
+    server.makeBundle(nil, {
+        tone = Synth(\strataCheckReverbTone, [\out, target.mixBus(\reverbSendPost).index], node, \addBefore);
+        probe = Synth(\strataCheckReverbReturn, [\in, target.reverbBus, \master, target.context.out_b.index, \out, bus.index],
+            target.context.xg, \addToTail);
+    });
+    1.wait;
+    sounding = peak.value[0];
+    kept = target.areaState[\effects][\controls][\reverb].copy;
+    before = controls.collect({ arg name; getControl.(node, name) });
+    modulation[\postIgnored] = { arg line; lines.add(line) };
+    {
+        [[nan, 0.8, 0.5, 1], [0.43, nan, 0.5, 1], [0.43, 0.8, nan, 1], [0.43, 0.8, 0.5, -inf]].do({ arg values;
+            h.commandTo(target, \setReverb, *values);
+            h.awaitSync; 0.2.wait;
+        });
+    }.protect({ modulation[\postIgnored] = previous });
+    after = controls.collect({ arg name; getControl.(node, name) });
+    h.commandTo(target, \setReverb, 0.43, 0.8, 0.5, 1);
+    h.awaitSync; 0.5.wait;
+    values = peak.value;
+    tone.free; probe.free; bus.free;
+    h.awaitSync;
+    check.((lines.size == 4) and: { lines.every({ arg line; line.beginsWith("strata: setReverb ignored: ") }) }
+        and: { after == before } and: { target.areaState[\effects][\controls][\reverb] == kept }
+        and: { target.synths[\reverb] === node } and: { sounding > 0.005 } and: { values[0] >= (sounding * 0.5) }
+        and: { values.copyRange(1, 4).every({ arg bad; bad == 0 }) },
+        "effects: on the % tier setReverb with a non-finite argument is ignored, one line each, and the reverb sounds after the next finite set (lines %; controls % then %; the return's peak % before, % after; bad values on the return and the master %)".format(
+            label, lines.asArray, before, after, sounding.round(0.0001), values[0].round(0.0001), values.copyRange(1, 4)));
+};
+
 releaseReverbGroup = { arg group, buffers, buses, stage;
     h.freeCheckedGroup(group, stage ++ " group freed");
     h.freeCheckedBuffers(buffers, stage ++ " buffers freed");
@@ -1364,6 +1422,7 @@ checkFdn = {
         h.commandTo(high, \setReverb, 0.43, 0.8, 0.5, 1);
         h.awaitSync;
     }.value;
+    checkReverbNonFinite.(high, "high");
     h.freeEngine(high);
     h.teardownSync("free high engine");
     check.([\delaySend, \reverbSend, \delaySendPost, \reverbSendPost].every({ arg name; high.mixBus(name).index.isNil }),
@@ -1476,6 +1535,7 @@ checkMixThroughZero.value;
 checkSetWhileBypassed.value;
 checkPingPongKept.value;
 checkReverbBypass.value;
+checkReverbNonFinite.(engine, "standard");
 checkLiftStartsSmoothly.(1);
 checkFdn.value;
 
