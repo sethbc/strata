@@ -187,33 +187,45 @@ return function(S)
     return value ~= macro_still[m]
   end
   -- #1935: a scene fade or the morph moving one of the voice's request
-  -- inputs itself (the size, the density times the master density, the
-  -- scan), no macro involved, is modulation while it moves, as #1895's
-  -- macro is. Per voice, the inputs as the request would carry them at the
-  -- last look while neither ran (taken at every LFO step, and in each
-  -- prepare that reaches them); while one runs, inputs that have left
-  -- those are moving, until the fade ends (S.scene_transition_active
-  -- cleared: its landing, a recall over it, a cancel) or the morph rests
-  -- (S.morph_clock cleared), so the voice is withdrawn at most once and
-  -- prepared once at the settled values by the next settle
-  local still_size, still_density, still_scan = {}, {}, {}
+  -- inputs itself (the size, the density, the master density, the scan),
+  -- no macro involved, is modulation while it moves, as #1895's macro is.
+  -- Per voice, their stored values at the last look while neither ran
+  -- (taken at every LFO step, and in each prepare that reaches them);
+  -- while one runs, values that have left those are moving, until the
+  -- fade ends (S.scene_transition_active cleared: its landing, a recall
+  -- over it, a cancel) or the morph rests (S.morph_clock cleared), so the
+  -- voice is withdrawn at most once and prepared once at the settled
+  -- values by the next settle. #2129: the stored values are the ones a
+  -- fade's step and the morph write (S.lib.scenes.set_value), never the
+  -- values as sent: those also move with the tempo follow's factor on the
+  -- scan and a step's base override, which a fade or the morph never
+  -- sets, so such a change during one is taken as it is with neither
+  -- running (one preparation)
+  local still_size, still_density, still_master, still_scan = {}, {}, {}, {}
   local function voice_inputs(prefix)
     return engine_param_value(prefix .. "grain_size"),
       engine_param_value(prefix .. "grain_density") * engine_param_value("master_density")
   end
-  local function inputs_moving(voice, size, density, scan)
+  local function stored_inputs(voice)
+    local prefix = "v" .. voice .. "_"
+    return params:get(prefix .. "grain_size"), params:get(prefix .. "grain_density"),
+      params:get("master_density"), params:get(prefix .. "buf_scan")
+  end
+  local function look_at_inputs(voice)
+    still_size[voice], still_density[voice], still_master[voice], still_scan[voice] = stored_inputs(voice)
+  end
+  local function inputs_moving(voice)
     if not macros_moving() or still_size[voice] == nil then
-      still_size[voice], still_density[voice], still_scan[voice] = size, density, scan
+      look_at_inputs(voice)
       return false
     end
-    return size ~= still_size[voice] or density ~= still_density[voice] or scan ~= still_scan[voice]
+    local size, density, master, scan = stored_inputs(voice)
+    return size ~= still_size[voice] or density ~= still_density[voice] or master ~= still_master[voice]
+      or scan ~= still_scan[voice]
   end
   local function look_at_macros()
     if macros_moving() then return end
-    for voice = 1, NUM_VOICES do
-      still_size[voice], still_density[voice] = voice_inputs("v" .. voice .. "_")
-      still_scan[voice] = S.lib.scan.stretch_scan(voice)
-    end
+    for voice = 1, NUM_VOICES do look_at_inputs(voice) end
     for m = 1, S.constants.NUM_MACROS do
       for _, row in ipairs(S.lib.macros.targets(m) or {}) do
         local main_voice = row.id:match("^v(%d+)_main$")
@@ -305,8 +317,8 @@ return function(S)
     local skew = math.floor((engine_param_value(prefix .. "grain_skew") + 1) * STRETCH.skew_middle + 0.5)
     if shape ~= STRETCH.hann_shape or skew ~= STRETCH.skew_middle then return false, "window" end
     if modulated(voice, prefix) then return false, "mod" end
+    if inputs_moving(voice) then return false, "mod" end
     local size, density = voice_inputs(prefix)
-    if inputs_moving(voice, size, density, scan) then return false, "mod" end
     if density < STRETCH.density_min or density > STRETCH.density_max then return false, "density" end
     local old = prepared[voice]
     local same = not force and old and old.slot == slot and old.generation == generations[slot]
