@@ -126,6 +126,11 @@ return function(S)
   -- known length: the file back while the slot still reads its audio,
   -- empty once the engine had emptied it. Never the scratch path of a take
   -- that was not written (#904 settles an armed dub the same way)
+  -- A replace take the engine never reported (no recordState of its own, no
+  -- length report since it was sent) while a check may still say it never
+  -- arrived (#2101): canceled, its kept state waiting for the engine's
+  -- next length (never the last known one), so buffers.data keeps the last
+  -- settled file meanwhile and a late verdict leaves what the engine holds
   local cancel_recording
   local function finish_buffer_take(slot)
     local buffer = S.buffers[slot]
@@ -140,6 +145,11 @@ return function(S)
         buffer.seconds = seconds
         S.lib.scan.slot_length_changed(slot)  -- #1336
         S.lib.buffers.settle_kept_state(slot)
+        take.stop_estimated = true
+        settled_takes[slot] = take
+      elseif take and take.kind == "take" and not take.heard and not take.slot_heard
+        and S.lib.engine_gate.take_unchecked(slot, take.number) then
+        cancel_recording(slot, take)
         take.stop_estimated = true
         settled_takes[slot] = take
       else
@@ -706,6 +716,7 @@ return function(S)
       end
     end
     if not state then return false end
+    state.slot_heard = true  -- (#2101: the engine reports the slot under it)
     local buffer = S.buffers[slot]
     local changed = S.lib.buffers.update_recovered_arm(slot, state)
     -- a replace take's slot emptied: its old audio no longer plays

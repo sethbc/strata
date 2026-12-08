@@ -475,6 +475,25 @@ return function(S)
   function M.repairs() return repairs end
   function M.paced() return gate.paced end
 
+  -- #2101: whether a check may still say slot's take `number` never
+  -- arrived: its command (recordBufferRequest, or the bound record it
+  -- became) still waits or went out in a span no answer has covered.
+  -- False while the commands go unpaced or unchecked: no verdict will come
+  function M.take_unchecked(slot, number)
+    if not (gate.paced and M.settings.checks) then return false end
+    local function is_take(item)
+      return item.slot == slot and item.args[10] == number
+        and (item.name == "recordBufferRequest" or (item.name == bound_record and item.args[11] == 1))
+    end
+    for index = queue.first, queue.last do
+      if is_take(queue[index]) then return true end
+    end
+    for _, item in ipairs(buffer_span) do
+      if is_take(item) then return true end
+    end
+    return false
+  end
+
   -- #1929: whether the engine holds voice's own scan as Lua models it: the
   -- last send of each command that restarts or moves it (SCAN_GRAIN_KEYS,
   -- SCAN_COMMANDS), both halves of the own region among them, went to the

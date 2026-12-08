@@ -1477,6 +1477,77 @@ for _, case in ipairs({{plays = "x.wav", seconds = 5}, {plays = "good.wav", seco
   end)
 end
 
+-- #2101: a load and the plain take bound to it lost, K3, and the gate's
+-- checks unanswered past the take's 5 s fallback. The engine never
+-- reported the take, so the fallback never settles it as a recorded take
+-- (`take <n>` on a scratch file never written): the slot is as before the
+-- take until the engine's length says otherwise, buffers.data keeps
+-- good.wav meanwhile, and the late check's verdict leaves the file the
+-- engine plays
+for _, synced in ipairs({false, true}) do
+  local kind = synced and "synced" or "plain"
+  test("a lost load and its lost " .. kind .. " take, the check held past the fallback: never a take (#2101)", function()
+    local context = load_strata({ data_subdir = "late-check-" .. kind .. "-" .. math.random(1, 1e9),
+      paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+    context.clock.run_for(4)
+    if synced then params:set("record_sync", 3) end
+    context.clear_engine_calls()
+    context.engine_answers_checks = false
+    context.lose_engine_call("loadBuffer"); load_buffer(2, "/tmp/corrupt.wav")
+    context.lose_engine_call("recordBufferAfterLoad"); record_buffer(2); context.clock.run_for(0.2)
+    record_buffer(2)   -- K3
+    context.clock.run_for(7)   -- past the fallback, no check answered
+    assert_true(buffer.name ~= "take 2", "the fallback settles no take the engine never reported")
+    save_buffers_to_disk()
+    assert_equal(saved_path(context, 2), "/tmp/good.wav", "buffers.data keeps the last settled file")
+    context.engine_answers_checks = true
+    clear_buffer(5)   -- a counted command: the next check
+    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+    for _ = 1, 3 do context.clock.run_for(2.25); state_report(context, 2, buffer.loads_sent, 4) end
+    assert_equal(buffer.name, "good.wav", "the file the engine plays")
+    assert_true(buffer.loaded, "loaded")
+    assert_equal(S.lib.buffers.status(2), "loaded")
+    assert_equal(S.lib.record.state(2), nil, "no take left")
+    context.clock.run_for(0.5)
+    assert_equal(saved_path(context, 2), "/tmp/good.wav", "buffers.data keeps it, never the scratch file")
+  end)
+end
+
+-- #2101: a take whose reports arrived (its own recordState, or a length
+-- report under it) settles from the fallback as before, the check held or not
+for _, heard_by in ipairs({"recordState", "length"}) do
+  test("a plain take the engine reported (" .. heard_by .. ") settles from its fallback as before (#2101)", function()
+    local context = load_strata({ data_subdir = "reported-fallback-" .. heard_by .. "-" .. math.random(1, 1e9),
+      paced_engine = true })
+    finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+    context.clock.run_for(4)
+    context.engine_answers_checks = false
+    record_buffer(2); context.clock.run_for(0.2)
+    if heard_by == "recordState" then
+      context.polls.fire("recordState", -((buffer.records_sent * 4 + 1) * 8 + 1))   -- recording
+    else
+      state_report(context, 2, buffer.loads_sent, 0)   -- the take emptied the slot
+    end
+    context.clock.run_for(1)
+    record_buffer(2)   -- K3; no further report
+    context.clock.run_for(7)
+    -- settled from its last known length (0 s: the take had emptied the slot)
+    assert_equal(S.lib.record.state(2), nil, "the fallback ended the take")
+    assert_true(not buffer.finishing, "settled")
+    assert_equal(buffer.kept_state, nil, "never put back as an unreported take is")
+    assert_equal(buffer.settled_empty, "take", "as before: the take's, 0 s")
+    assert_equal(buffer.name, "empty", "as before: the last known length, 0 s")
+  end)
+end
+
 -- #2098: a clear sent while a load still reads, then a refused load: the
 -- slot is undecided (#2096) between good.wav, the loading x.wav and the
 -- cleared slot. x.wav never settled, so buffers.data keeps good.wav, the
