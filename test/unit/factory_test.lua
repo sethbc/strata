@@ -720,6 +720,20 @@ test("a load that raises before its steps or in its finish flashes on the hint r
   assert_equal(marked(context), nil, "nothing marked")
 end)
 
+-- #2080: every text a load flashes on the hint row (#1900's three, and the
+-- list's loading) shows whole: the row cuts an ink of 128 px (hint_fits,
+-- #1879), so a longer wording fails here
+test("a load's flashes fit the hint row whole", function()
+  load_strata()
+  local S = local_value("S")
+  local texts = factory().FACTORY.texts
+  for _, key in ipairs({ "loading", "refused", "partial", "unmarked" }) do
+    local text = texts[key]
+    assert_true(type(text) == "string" and text ~= "", key .. " is a text")
+    assert_true(S.lib.ui_header.hint_fits(text), key .. ": '" .. text .. "' shows whole on the hint row")
+  end
+end)
+
 -- #859: a load ends a running scene fade before it sets the set's sound
 -- (step 4), so the fade's later steps and its landing never put the
 -- scene's values back: a set without scenes, and a load whose step 4 fails
