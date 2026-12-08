@@ -1327,7 +1327,7 @@ test("a refusal retracts its readable selection while an earlier load is undecid
     if arrival == "after cancel" then c.polls.fire("bufferLoadFailed", rejected) end
     assert_equal(S.lib.buffers.status(1), "unsettled")
     assert_equal(b.path, nil); assert_true(not S.lib.samples.is_bound(1))
-    save_buffers_to_disk(); assert_equal(c.tab.load(c.data_dir .. "strata/buffers.data").paths[1], "")
+    save_buffers_to_disk(); assert_equal(c.tab.load(c.data_dir .. "strata/buffers.data").paths[1], path)  -- (#2149: the last settled file, never "")
     c.polls.fire("bufferLoadFailed", rejected - 16)
     assert_equal(b.path, path); assert_equal(b.sent_start, 0.125); assert_true(S.lib.samples.is_bound(1))
   end
@@ -1355,6 +1355,39 @@ test("an unverified arm state is never the slot's last settled state (#2112)", f
   local settled = b.last_settled_state
   assert_true(settled ~= nil and settled.settled_empty ~= "unverified", "never the unverified state")
   assert_equal(settled.path, path, "the file the slot held")
+end)
+
+-- #2149: the same, with the gate's checks answered. While the earlier
+-- load's outcome is unknown the slot saves its last settled file, never ""
+-- (the engine holds audio); the check that agrees with the slot's count
+-- shows every load arrived, so the slot holds the newest load not refused,
+-- unconfirmed.wav, with no player action
+test("a refused arm's undecided slot saves its last settled file, and a check that agrees ends it (#2149)", function()
+  local c = load_strata({ data_subdir = "arm-check-" .. math.random(1, 1e9), paced_engine = true }); finish_startup(c)
+  c.clock.run_for(1)
+  local S = local_value("S"); local b = S.buffers[1]
+  local path, other = c.audio_dir .. "same.wav", c.audio_dir .. "unconfirmed.wav"
+  c.audio.files[path] = {2, 16 * 32000, 32000}
+  c.audio.files[other] = {2, 5 * 32000, 32000}
+  load_buffer(1, path, 0.125); c.clock.run_for(0.2); slot_report(c, 1, 0); slot_report(c, 1, 3)
+  c.clock.run_for(4)
+  load_buffer(1, other)
+  load_buffer(1, path, 0.375); slot_report(c, 1, 3)
+  params:set("record_sync", 3); params:set("record_threshold", 3)
+  record_buffer(1)
+  local rejected = b.loads_sent * 16
+  late_report(c, 1, 0)
+  record_buffer(1); late_report(c, 1, 3); slot_report(c, 1, 3)
+  c.polls.fire("bufferLoadFailed", rejected)
+  assert_equal(S.lib.buffers.status(1), "unsettled", "before any check")
+  save_buffers_to_disk()
+  assert_equal(c.tab.load(c.data_dir .. "strata/buffers.data").paths[1], path, "the last settled file, never \"\"")
+  c.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)   -- the check, answered
+  for _ = 1, 3 do c.clock.run_for(2.25); slot_report(c, 1, 5) end
+  assert_equal(S.lib.buffers.status(1), "loaded", "the check ends the wait")
+  assert_equal(b.path, other, "the newest load not refused")
+  save_buffers_to_disk()
+  assert_equal(c.tab.load(c.data_dir .. "strata/buffers.data").paths[1], other)
 end)
 
 test("a delayed replacement supersedes a long file check but still resolves earlier short loads (#1737)", function()
