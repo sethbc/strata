@@ -61,7 +61,7 @@ triggered:  dur' = min(dur, dur / (r - 1)),  D = margin + history + max(r - 1, 0
 Most of it reads a timecode: a check synth writes the seconds since it started (left) and 1 (right) into voice 1's bus and the input bus, and the same seconds to a private bus. A grain synth with a rectangular envelope (`envBuf`) and no pan wander or spread then plays left/right = the time its audio was written, so "now minus that" is how far back it reads, sample by sample, whatever its level. It checks:
 - the area's state, sizes and constants (the copy rings and their phase buses too), with no second record of the writers beside `synths` (#943); `ringBuffersFor` and `copyRingFor`;
 - one writer per voice plus the input writer at the tail of `voiceGroup` (with a voice and a recording running), each reading its bus into its ring, their keys among `effectKeys`;
-- a writer starts from the frame on its phase bus;
+- a writer starts from the frame on its phase bus: a ring of 2 s with its bus at half of it, read 0.1 s after the start above that frame by under half a second of frames, which a writer that ignored the bus and started at 0 fails (#1991: the old bus of 1000 and its window passed such a writer);
 - a NaN input writes zeros (the ring stays finite);
 - `GrainBuf` wraps forward across a buffer end and backward across frame 0 (on CI's SuperCollider 3.13, the recheck §2.1 of the design asked for);
 - no `PitchShift`, `DelayC` or other delay line in either grain SynthDef; `\strataGrainRing` runs two stereo `GrainBuf`s;
