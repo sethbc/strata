@@ -728,6 +728,12 @@ def judgment(rig, live_path=None):
         # the run's identity (a stub final, written when the run ended before capture.json, has no more),
         # then the board's on top of it
         run = identified(("capture", "commit", "date"))
+        if (not run and data.get("capture") is None and isinstance(origin, dict)
+                and origin.get("capture") == path.parent.name
+                and all(isinstance(origin.get(k), str) for k in ("commit", "date"))):
+            # a final.json unreadable, empty or without its capture (a plain write cut short): its run, as
+            # runs.json recorded it, dates it and keeps its broken engine (#2031)
+            run = origin
         header = identified(("capture", "commit", "date", "hardware", "model"))
         receipt = dict(
             path=relative,
@@ -773,10 +779,12 @@ def judgment(rig, live_path=None):
     # 12.2 rests on it, FAILED or NOT YET, never on an older build's capture (#2031)
     unboarded = [r for r in records if r["board"] is None and r["capture"] and r["date"] >= latest["date"]]
     if unboarded:
-        chosen = newest([r for r in unboarded if r["verdict"] == "FAILED"] or unboarded)
-        verdict = "FAILED" if chosen["verdict"] == "FAILED" else "NOT YET"
+        chosen = newest([r for r in unboarded if r["verdict"] == "FAILED" or r["engine_broken"]] or unboarded)
+        verdict = "FAILED" if chosen["verdict"] == "FAILED" or chosen["engine_broken"] else "NOT YET"
         what = ("the newest capture has no board identity, so 12.2 rests on it, never on an older Pi 4 "
                 "capture (rerun `step link_clock sliced`): " + chosen["what"])
+        if chosen["verdict"] != "FAILED" and chosen["engine_broken"]:
+            what += "; its run recorded the engine broken: %s (%s)" % tuple(chosen["engine_broken"])
     else:
         build = [r for r in pi4 if r["commit"] == latest["commit"] and r["hardware"] == latest["hardware"]]
         failed = [r for r in build if r["verdict"] == "FAILED"]
