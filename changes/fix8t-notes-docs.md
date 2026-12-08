@@ -7,3 +7,4 @@
 - The state-and-voices notes say every live source change of a running voice pitches a held MIDI own key again before its sync, not only a switch between two buffers.
 - The engine notes' `setVoiceType` row says a note already `\stream` before the switch is left, and a `\voice` note restarted under a hold freeze becomes `\stream`.
 - The technical and sequencer pages give the engine gate's bound for a step behind a seven-voice recall: up to 0.32 s late, not 0.3 s.
+- The technical page says when the engine gate asks for its counts: about a second after a burst's first message, once everything queued has gone, so after a long burst at its end.
