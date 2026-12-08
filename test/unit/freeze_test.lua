@@ -1134,14 +1134,13 @@ end)
 -- #1031: the freeze's quantizer key (freeze<v>) is built in one place, so
 -- its readers ask S.lib.freeze.waiting
 test("only lib/freeze.lua builds the freeze's quantizer key", function()
-  local listing = assert(io.popen("cd '" .. h.repo_root .. "' && git ls-files 'lib/*.lua' 'lib/**/*.lua' strata.lua"))
   local builders = {}
-  for path in listing:lines() do
+  -- the tracked files present (#2075: a file deleted without `git rm` holds no key)
+  for _, path in ipairs(h.tracked_files({ "lib/*.lua", "lib/**/*.lua", "strata.lua" })) do
     local file = assert(io.open(h.repo_root .. "/" .. path))
     local text = file:read("*a"); file:close()
     if text:find('"freeze" ..', 1, true) or text:find("'freeze' ..", 1, true) then builders[#builders + 1] = path end
   end
-  listing:close()
   assert_equal(table.concat(builders, ","), "lib/freeze.lua")
 end)
 

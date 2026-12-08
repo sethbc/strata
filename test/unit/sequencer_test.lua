@@ -6310,9 +6310,8 @@ do
       ["S.patterns = {}"] = true,
     }
     local files = {"strata.lua"}
-    local listing = io.popen("git -C '" .. h.repo_root .. "' ls-files 'lib/*.lua'")
-    for path in listing:lines() do files[#files + 1] = path end
-    listing:close()
+    -- the tracked files present (#2075: a file deleted without `git rm` writes nothing)
+    for _, path in ipairs(h.tracked_files({ "lib/*.lua" })) do files[#files + 1] = path end
     assert_true(#files > 20, "the lib files are listed")
     local found, seen = {}, {}
     for _, path in ipairs(files) do

@@ -4032,10 +4032,11 @@ local function british_hits(text, path)
   return hits
 end
 
+-- The tracked text files the scan reads: h.tracked_files leaves out one
+-- deleted without `git rm`, which holds no spelling (#2075)
 local function spelling_files()
-  local listing = assert(io.popen("cd '" .. repo_root .. "' && git ls-files")):read("*a")
   local files = {}
-  for path in listing:gmatch("[^\n]+") do
+  for _, path in ipairs(h.tracked_files({})) do
     local scanned = path == "strata.lua" or path == "README.md" or path == "AGENTS.md"
       or path == "CHANGELOG.md" or path:match("^lib/.*%.sc$")
       or path:match("^lib/.*%.lua$") or path:match("^test/.*%.lua$")

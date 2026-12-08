@@ -1602,6 +1602,30 @@ test("h.tabutil_text writes its scratch file below h.data_root and removes it on
   end
 end)
 
+-- #2075: h.tracked_files lists the tracked files present in the tree: a
+-- file deleted without `git rm` is still in the index (`git ls-files` names
+-- it) but is left out, so no scan raises on opening it
+test("h.tracked_files leaves out a tracked file deleted from the tree without git rm (#2075)", function()
+  local root = data_root .. "tracked-files"
+  os.execute("mkdir -p " .. h.shell_quote(root .. "/lib/io"))
+  for _, path in ipairs({ "kept.md", "gone.md", "lib/io/kept.lua", "lib/io/gone.lua", "lib/top.lua" }) do
+    local file = assert(io.open(root .. "/" .. path, "w")); file:write("x\n"); file:close()
+  end
+  local added = os.execute("git -C " .. h.shell_quote(root) .. " init -q && git -C " .. h.shell_quote(root)
+    .. " add kept.md gone.md lib")
+  assert_true(added == true or added == 0, "the planted repository is made")
+  os.remove(root .. "/gone.md"); os.remove(root .. "/lib/io/gone.lua")
+  local listing = io.popen("git -C " .. h.shell_quote(root) .. " ls-files"):read("*a")
+  assert_true(listing:find("gone.md", 1, true) ~= nil, "git still lists the deleted file: " .. listing)
+  assert_equal(table.concat(h.tracked_files({}, root), " "), "kept.md lib/io/kept.lua lib/top.lua",
+    "the files present, in git's order; the deleted ones are left out")
+  assert_equal(table.concat(h.tracked_files({ "lib/*.lua" }, root), " "), "lib/io/kept.lua lib/top.lua",
+    "a pathspec's glob reaches subfolders, as git's does")
+  local real = h.tracked_files({ "test/engine_check/*.scd" })
+  assert_true(#real > 20, "the repository's own files are listed by default (" .. #real .. ")")
+  assert_true(not pcall(h.tracked_files, {}, root .. "/not-a-repository"), "a failed listing raises")
+end)
+
 test("stub fileselect, musicutil, polls and audio path", function()
   local context = load_strata()
   local picked
