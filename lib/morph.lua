@@ -481,26 +481,33 @@ return function(S)
   -- direction meets the square's edge, by the move's share of the way
   -- there (a fade's hand-back, with the position in the place of the
   -- fade's time), so it lands on the blend as the morph arrives at the
-  -- edge, where the carry ends. Ended by: a recall or fade started since
-  -- (the takeover count), no note held in the own slot (S.lib.notes' slot
-  -- 1: a latched note reads held; a new key's release in release mode or
-  -- a stop lets it go, and a new key's latched release starts a new
-  -- carry), the voice's
-  -- source changed (a hand switch or a crossing), a new carry of the
-  -- param, a PSET load, the arrival
+  -- edge, where the carry ends. It ends at an event after which the rate
+  -- is someone else's, or when the note no longer sounds: a recall or fade
+  -- started since (the takeover count), any new own note (S.lib.notes'
+  -- slot 1 started: a key, a slice; the note hook below, at once), the
+  -- voice stopped, its source changed (a hand switch or a
+  -- crossing), a new carry of the param, a PSET load, the arrival. A
+  -- change of the note off or the channel mode drops the own note's record
+  -- (forget_owner) while the note sounds on as nobody's: the carry goes on
   local carried = {}
   local function live_carry(id)
     local carry = carried[id]
     if not carry then return nil end
     local voice = carry.voice
-    local own = S.lib.notes.slots(voice)[1]
     if S.lib.scenes.takeovers() ~= carry.takeovers or S.voices[voice].source ~= carry.source
-        or not (own and own.slot == 1 and own.held) then
+        or not S.voices[voice].active then
       carried[id] = nil
       return nil
     end
     return carry
   end
+  local function end_voice_carries(voice, slot)
+    if slot ~= 1 then return end
+    for id, carry in pairs(carried) do
+      if carry.voice == voice then carried[id] = nil end
+    end
+  end
+  S.register_note_hook({name = "morph carry", started = end_voice_carries})
 
   -- A carried rate's value at the position now, and whether the morph has
   -- reached the edge it moves toward (reach: the multiple of the move from
