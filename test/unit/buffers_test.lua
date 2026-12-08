@@ -787,8 +787,9 @@ end
 
 -- #2064: when the arrived load was refused too (under the engine's lower
 -- number, before the check), both orders leave the engine with what it
--- held before the two loads, which the slot shows again
-for _, start in ipairs({"good.wav"}) do
+-- held before the two loads, which the slot shows again: good.wav, or an
+-- empty slot (the refusal resolves the arrived load: loads_resolved)
+for _, start in ipairs({"good.wav", "an empty slot"}) do
   for _, lost in ipairs({"older", "newer"}) do
     test("a refused resend after the arrived load's refusal, the " .. lost .. " lost, gives back " .. start .. " (#2064)", function()
       local subdir = "two-loads-refused-" .. lost .. "-" .. math.random(1, 1e9)
