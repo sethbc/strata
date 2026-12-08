@@ -82,7 +82,8 @@ return function(S)
   -- undecided (#2064): while the slot is unverified after a refused resend
   -- that could not tell which state the engine holds, {states, saved}:
   -- every candidate (unresolved_states and the named file), and the file
-  -- buffers.data keeps (undecided_of; a load, clear or recording ends it).
+  -- buffers.data keeps (undecided_of; a load, clear or recording ends it,
+  -- or, with `last`, a check that agrees, M.loads_checked).
   -- nil otherwise. unsure and loads_boundary: what the last clear or
   -- recording kept of the states the engine could hold, and loads_sent
   -- then (unresolved_before_change).
@@ -798,6 +799,8 @@ return function(S)
   -- leave the slot undecided more often; a missing one could settle it
   -- wrongly
   local function add_state(states, state)
+    -- (#2147) candidates built over a loss (no `last`) make these so too
+    if state.undecided and state.undecided.last == nil then states.lost = true end
     for _, candidate in ipairs(state.undecided and state.undecided.states or {state}) do states[#states + 1] = candidate end
   end
   local function unresolved_states(buffer, lost)
@@ -871,7 +874,12 @@ return function(S)
     return buffer and buffer.last_settled_state or {}
   end
 
-  local function undecided_state(buffer, states, kept)
+  -- (#2147, #2148, #2149) `last`: the state the change sent last leaves
+  -- (a refused load counted as the one before it): the engine holds it
+  -- once a check answered with the slot's count agreed shows every load
+  -- arrived (M.loads_checked). nil where a loss is among the candidates:
+  -- the check's bit never says which load it was
+  local function undecided_state(buffer, states, kept, last)
     if kept.path == nil and kept.missing_path == nil and buffer.unsure_clear then
       for index = #buffer.unsure, 1, -1 do
         local state = buffer.unsure[index]
@@ -883,8 +891,24 @@ return function(S)
       end
     end
     local state = empty_buffer_state("unverified")
-    state.undecided = {states = states, saved = {path = kept.path or kept.missing_path or "", start = kept.start or 0}}
+    state.undecided = {states = states, saved = {path = kept.path or kept.missing_path or "", start = kept.start or 0},
+      last = not states.lost and last or nil}
     return state
+  end
+
+  -- (#2147) The state load `number` left, if it took effect: the next
+  -- load's entry's previous (pending_loads or untracked_loads), or `shown`
+  -- for the newest (`newest`); nil when no entry says
+  local function state_after(buffer, number, newest, shown)
+    if number == newest then return shown end
+    for _, list in ipairs({buffer.pending_loads, buffer.untracked_loads}) do
+      for _, load in ipairs(list) do
+        if load.number == number + 1 then
+          return load.previous.undecided and load.previous.undecided.last or load.previous
+        end
+      end
+    end
+    return nil
   end
 
   -- (#2096, #2097) The state the first change after a clear not known to
@@ -900,7 +924,9 @@ return function(S)
       and not state.after_cancel and state.undecided == nil then
       local states = unresolved_states(buffer, buffer.loads_sent)
       states[#states + 1] = state
-      return undecided_state(buffer, states, state)
+      local weighed = undecided_state(buffer, states, state, state)
+      weighed.undecided.clear = true  -- (its `last` once the clear is known to have arrived, M.clear_arrived)
+      return weighed
     end
     return state
   end
@@ -917,7 +943,9 @@ return function(S)
     for _, state in ipairs(undecided.states) do
       if state ~= undecided.load then states[#states + 1] = state end
     end
-    local narrowed = undecided_state(buffer, states, undecided.saved)
+    local last = undecided.last
+    if last == undecided.load then last = undecided.last_before end
+    local narrowed = undecided_state(buffer, states, undecided.saved, last)
     narrowed.undecided.weighed = true
     return narrowed
   end
@@ -933,8 +961,9 @@ return function(S)
       or buffer.loads_resolved >= buffer.loads_sent then return state end
     local states = unresolved_states(buffer, buffer.loads_sent)
     states[#states + 1] = state
-    local weighed = undecided_state(buffer, states, last_settled(states, buffer))
+    local weighed = undecided_state(buffer, states, last_settled(states, buffer), state)
     weighed.undecided.weighed, weighed.undecided.load = true, state
+    weighed.undecided.last_before = state_after(buffer, buffer.loads_sent - 1, nil, nil)
     return weighed
   end
 
@@ -1597,7 +1626,8 @@ return function(S)
   -- the engine may have, or 0 s for an empty slot, in the report's
   -- hundredths, which #1691 compares too). One match settles it on that state (the same
   -- file from the same start, or an empty slot, counted once); two, or
-  -- none, or a candidate whose length is unknown leave it undecided. True
+  -- none, or a candidate whose length is unknown leave it undecided (a
+  -- check that agrees ends it, M.loads_checked, #2147, #2148). True
   -- when it settled
   local function decide_undecided(slot, seconds)
     local candidates = S.buffers[slot].undecided
@@ -1862,6 +1892,30 @@ return function(S)
       apply_buffer_state(slot, refused.left)
       buffer_display_changed()
     end
+    -- (#2147, #2148, #2149) an undecided slot, or the state a canceled
+    -- take keeps (kept_state): a lost load makes its `last` unsure; the
+    -- slot's count agreed past every load shows each arrived, and a load or
+    -- clear sent later always wins in the engine (slotChanges), so the slot
+    -- holds `last` (a refusal still to come undoes it as any load's)
+    local kept = buffer.kept_state
+    for _, undecided in ipairs({undecided_of(buffer) and buffer.undecided or false,
+        kept and kept.undecided or false}) do
+      if undecided and not agreed then
+        undecided.last = nil
+      elseif undecided and undecided.last and not undecided.clear and count == buffer.loads_sent then
+        local state = {}
+        for key, value in pairs(undecided.last) do state[key] = value end
+        state.undecided, state.awaiting_zero, state.restoring = nil, false, false
+        if state.confirm_since ~= nil then state.confirm_since = util.time() end
+        if undecided == buffer.undecided then
+          apply_buffer_state(slot, state)
+        else
+          if buffer.arm_loads and buffer.arm_loads.take.previous == kept then buffer.arm_loads.take.previous = state end
+          buffer.kept_state = state
+        end
+        buffer_display_changed()
+      end
+    end
   end
 
   -- bufferLoadFailed poll: the engine could not use the file of one of the
@@ -2020,7 +2074,7 @@ return function(S)
         -- length, and buffers.data keeps the last settled one meanwhile
         local states = unresolved_states(buffer, load_number)
         states[#states + 1] = left
-        local weighed = undecided_state(buffer, states, last_settled(states, buffer))
+        local weighed = undecided_state(buffer, states, last_settled(states, buffer), left)
         local below = buffer.loads_resolved
         for _, load in ipairs(buffer.untracked_loads) do
           if load.number < load_number then below = math.max(below, load.number) end

@@ -1541,9 +1541,12 @@ end
 
 -- #2132, round 1: every load in flight stays a candidate, the oldest's
 -- included: with eight loads, the last as long as good.wav, the length
--- cannot tell them apart, so the slot stays undecided and buffers.data
--- keeps good.wav (#2064's rule), never the last file on a length both give
-test("8 loads in flight, the last as long as the file before them, canceled: the slot stays undecided (#2132)", function()
+-- cannot tell them apart, so the slot is undecided and buffers.data keeps
+-- good.wav (#2064's rule), never the last file on a length both give.
+-- #2148: the gate's check ends it: answered with the slot's count agreed,
+-- every load arrived, and the one sent last holds the slot (the engine's
+-- slotChanges), so the slot settles on l8.wav with no player action
+test("8 loads in flight, the last as long as the file before them, canceled: undecided until a check agrees, then the last file (#2132, #2148)", function()
   local context = load_strata({ data_subdir = "past-wrap-tie-" .. math.random(1, 1e9), paced_engine = true })
   finish_startup(context)
   context.clock.run_for(1)
@@ -1559,11 +1562,15 @@ test("8 loads in flight, the last as long as the file before them, canceled: the
   params:set("record_sync", 3)
   record_buffer(2)
   terminal(0); record_buffer(2); terminal(3)         -- armed, K3, canceled
-  clear_buffer(5)   -- a counted command: a check, answered
+  assert_equal(buffer.path, nil, "before any check: no file named")
+  save_buffers_to_disk()
+  assert_equal(saved_path(context, 2), "/tmp/good.wav", "buffers.data keeps the last settled file meanwhile")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)   -- the check, answered
   for _ = 1, 4 do context.clock.run_for(2.25); state_report(context, 2, buffer.loads_sent, 4) end
-  assert_equal(S.lib.buffers.status(2), "unsettled", "the length cannot tell good.wav from l8.wav")
-  assert_equal(buffer.path, nil, "no file named")
-  assert_equal(saved_path(context, 2), "/tmp/good.wav", "buffers.data keeps the last settled file")
+  assert_equal(S.lib.buffers.status(2), "loaded", "the check ends the wait")
+  assert_equal(buffer.name, "l8.wav", "the load sent last")
+  save_buffers_to_disk()
+  assert_equal(saved_path(context, 2), "/tmp/l8.wav", "buffers.data keeps it")
 end)
 
 -- #2101: a load and the plain take bound to it lost, K3, and the gate's
@@ -2129,7 +2136,6 @@ local function five_loads_over_mid(context, S, buffer, own_reports)
   context.clock.run_for(0.2)
   if own_reports then state_report(context, 2, 3, 0); state_report(context, 2, 3, 6) end   -- c1's, under load 3
   for n = 4, buffer.loads_sent do context.polls.fire("bufferLoadFailed", load_failed_value(2, n)) end   -- c2 to c5 refused
-  context.clock.run_for(2)
 end
 for _, own_reports in ipairs({true, false}) do
   local case = own_reports and "its own reports" or "no report of its own"
@@ -2139,12 +2145,12 @@ for _, own_reports in ipairs({true, false}) do
     local S = local_value("S")
     local buffer = S.buffers[2]
     five_loads_over_mid(context, S, buffer, own_reports)
-    local meanwhile = saved_path(context, 2)
-    if own_reports then
-      assert_equal(meanwhile, "/tmp/c1.wav", "c1 took effect: buffers.data keeps it")
-    else
-      assert_equal(meanwhile, "/tmp/mid.wav", "c1 unknown: buffers.data keeps the last settled file")
+    if not own_reports then
+      save_buffers_to_disk()
+      assert_equal(saved_path(context, 2), "/tmp/mid.wav", "c1 unknown: buffers.data keeps the last settled file")
     end
+    context.clock.run_for(2)   -- (#2147) the check, answered with the slot's count agreed: c1 was sent last
+    assert_equal(saved_path(context, 2), "/tmp/c1.wav", "c1 holds the slot: buffers.data keeps it")
     state_report(context, 2, 7, 6)   -- the engine's 6 s, under its count
     context.clock.run_for(2)
     assert_equal(S.lib.buffers.status(2), "loaded")
@@ -2197,6 +2203,7 @@ for _, count in ipairs({7, 8}) do
     local S = local_value("S")
     local buffer = S.buffers[2]
     five_loads_over_mid(context, S, buffer, true)
+    context.clock.run_for(2)
     state_report(context, 2, 7, 6)
     context.clock.run_for(4)
     assert_equal(buffer.name, "c1.wav"); assert_equal(S.lib.buffers.status(2), "loaded")
