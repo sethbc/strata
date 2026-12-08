@@ -532,8 +532,9 @@ class SlicedLink(unittest.TestCase):
                         stub["engine_broken"] = list(broken)
                     live = rig.save_json("12/sliced-link/" + "b" * 32, "final", stub, run={
                         k: stub.get(k) for k in ("commit", "date", "capture", "hardware", "model", "engine_broken")})
-                    with open(live, "w", encoding="utf-8") as handle:
-                        handle.write(body)
+                    # the cut-short write, in the stub's place (the saved one kept aside, as a rerun keeps it)
+                    cut = new_evidence(Path(live))
+                    cut.write_text(body, encoding="utf-8")
                     real = s.evaluate
                     with patch.object(s, "evaluate", side_effect=lambda f, data, run: (
                             ("PASSED", "observed", []) if data.get("capture") == "a" * 32 else real(f, data, run))):
