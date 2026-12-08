@@ -1696,6 +1696,54 @@ test("a plain take whose reports are late: - wait until its ended receipt, then 
   assert_equal(saves_sent(context), 1)
 end)
 
+-- #2107: from the late ended receipt to the take's own length the slot is
+-- finishing and names no file: the timed write in that window saves what
+-- the slot's last settled state saves (good.wav, or the take before with
+-- its record), never ""
+for _, over in ipairs({"a file", "a take"}) do
+  test("a plain take over " .. over .. " whose ended receipt is late: buffers.data keeps what the slot held while it finishes (#2107)", function()
+    local context = load_strata({ data_subdir = "late-ended-" .. math.random(1, 1e9), paced_engine = true })
+    finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    local function record_state(state) context.polls.fire("recordState", -(((buffer.records_sent * 4) + state) * 8 + 1)) end
+    load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+    context.clock.run_for(4)
+    local held, length = "/tmp/good.wav", 4
+    if over == "a take" then
+      params:set("record_duration", 2)
+      record_buffer(2); context.clock.run_for(0.2)
+      record_state(1); state_report(context, 2, buffer.loads_sent, 0)
+      context.clock.run_for(2.1)
+      state_report(context, 2, buffer.loads_sent, 2); record_state(2)
+      assert_equal(buffer.name, "take 2", "a take the engine reported")
+      assert_true(S.lib.samples.set(2, "tempo", 111))
+      held, length = scratch_take_path(2), 2
+      context.clock.run_for(4)
+    end
+    -- a plain take whose reports are late, K3, past the fallback
+    context.engine_answers_checks = false
+    record_buffer(2); context.clock.run_for(0.2)
+    context.clock.run_for(1); state_report(context, 2, buffer.loads_sent, length)   -- periodic
+    record_buffer(2)   -- K3
+    for _ = 1, 2 do context.clock.run_for(PERIODIC_SECONDS); state_report(context, 2, buffer.loads_sent, length) end
+    context.clock.run_for(2.2)
+    assert_equal(saved_path(context, 2), held, "before the receipt (#2101)")
+    record_state(2)   -- its numbered ended receipt
+    assert_equal(S.lib.buffers.status(2), "finishing")
+    assert_equal(buffer.path, nil, "the slot names no file")
+    context.clock.run_for(0.2)   -- the timed write
+    assert_equal(saved_path(context, 2), held, "what the slot held, never \"\"")
+    local settings = context.tab.load(context.data_dir .. "strata/buffers.data").settings[2]
+    assert_equal(type(settings) == "table" and settings.tempo or settings, over == "a take" and 111 or false, "with its record")
+    state_report(context, 2, buffer.loads_sent, 1.2)   -- its own length
+    context.clock.run_for(0.2)
+    assert_equal(S.lib.buffers.status(2), "loaded")
+    assert_equal(saved_path(context, 2), scratch_take_path(2), "then the take")
+  end)
+end
+
 test("a plain take whose reports are lost, confirmed by a clean check: its row names it from the answer on (#2105)", function()
   local context, S, buffer = lone_lost_take("plain", "arrived")
   show_page("BUFFER")
