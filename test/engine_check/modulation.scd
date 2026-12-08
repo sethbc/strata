@@ -689,10 +689,10 @@ checkLfoSums = {
 // every LFO start and shape change has always made; before, it was
 // stepped up on the old shape and back to 0 by the replace), and the LFO
 // ends on the new shape's node. Then (#1317's case
-// for an LFO) a second move 5 ms after the first, to voice 4's amp, the
+// for an LFO) a second move in the turn of the first, to voice 4's amp, the
 // first on its own shape or a new one: the first move's fade stays whole
 // (the second is held until it ends), no channel steps more than the
-// ramp's, and the LFO ends on voice 4's amp; and a stop 5 ms into a move
+// ramp's, and the LFO ends on voice 4's amp; and a stop in the turn of a move
 // with a new shape: the channel left steps no more than the stop's release
 // with the fade allows, the channel entered never, and nothing stays
 checkLfoMove = {
@@ -753,7 +753,6 @@ checkLfoMove = {
         start.value;
         tracker = track.([first, middle, last]);
         server.makeBundle(nil, { tracker.set(\t_reset, 1); command.(\setFastLfo, 0, 3, 4, firstMove[0], 0.003, 0.0, 0.5) });
-        0.005.wait;
         command.(\setFastLfo, 0, 4, 4, 3, 0.003, 0.0, 0.5);
         0.15.wait; h.awaitSync;
         values = h.readBus(steps);
@@ -763,27 +762,26 @@ checkLfoMove = {
         check.((values[0] <= limit) and: { values[1] <= limit } and: { values[2] <= limit } and: { values[3].abs < 1e-6 } and: { values[4].abs < 1e-6 }
             and: { (values[5] - 0.5).abs < 0.001 } and: { nodes.size == 1 } and: { node.notNil and: { node[\def] == lfoDefs[3] } }
             and: { place.notNil and: { place[\channel] == last } },
-            "modulation: an LFO moved twice 5 ms apart%, keeps each fade whole (#1836; largest steps a block on the three channels % against a ramp's %; then %, % node, of %, on the last channel %)"
+            "modulation: an LFO moved twice in one turn%, keeps each fade whole (#1836; largest steps a block on the three channels % against a ramp's %; then %, % node, of %, on the last channel %)"
                 .format(firstMove[1], values.keep(3).round(0.0001), limit.round(0.0001), values.drop(3).round(0.0001), nodes.size,
                     node !? { node[\def] }, place.notNil and: { place[\channel] == last }));
         tracker.free;
         resetModulation.value;
     });
-    // a stop 5 ms into a move with a new shape: the channel left fades out
+    // a stop in the turn of a move with a new shape: the channel left fades out
     // whole, the channel entered never steps, and no node or place stays
     {
         var left = engine.fastModChannel(2, 0, 4), entered = engine.fastModChannel(3, 0, 4), tracker, values, nodes;
         start.value;
         tracker = track.([left, entered, left]);
         server.makeBundle(nil, { tracker.set(\t_reset, 1); command.(\setFastLfo, 0, 3, 4, 2, 0.003, 0.0, 0.5) });
-        0.005.wait;
         command.(\stopFastLfo, 0);
         0.15.wait; h.awaitSync;
         values = h.readBus(steps);
         nodes = lfoNodes.value.size;
         check.((values[0] <= stopLimit) and: { values[1] <= limit } and: { values[3].abs < 1e-6 } and: { values[4].abs < 1e-6 }
             and: { nodes == 0 } and: { state[\lfos][0].isNil } and: { state[\heldLfos][0].isNil },
-            "modulation: an LFO stopped 5 ms into a move with a new shape releases the channel it leaves as a stop does, never steps the one it enters and leaves nothing (#1836; largest steps a block, left % against a stop's release and the fade, %, and entered % against a ramp's %; then % and %, % nodes, place %, held %)"
+            "modulation: an LFO stopped in the turn of a move with a new shape releases the channel it leaves as a stop does, never steps the one it enters and leaves nothing (#1836; largest steps a block, left % against a stop's release and the fade, %, and entered % against a ramp's %; then % and %, % nodes, place %, held %)"
                 .format(values[0].round(0.0001), stopLimit.round(0.0001), values[1].round(0.0001), limit.round(0.0001), values[3], values[4], nodes,
                     state[\lfos][0], state[\heldLfos][0]));
         tracker.free;
@@ -1127,21 +1125,19 @@ checkMovePhase = {
     move.("a new rate", 4, 3, 0.006, nil, 3);
     move.("a new shape", 5, 1, 0.006, 0.6, 4);
     move.("both", 6, 0, 0.003, 0.1, 5);
-    // a move with its own shape, then 5 ms later, inside its fade, a new
+    // a move with its own shape, then in the same turn, inside its fade, a new
     // shape and the sync
     move.("a shape change held by a move's fade", 0, 3, 0.003, 0.8, nil, {
         command.(\setFastLfo, 0, 0, 4, 0, 0.003, depth, 0.0);
         rebase.(nil, 0.003);
-        0.005.wait;
     });
-    // a move with a new shape, synced, then 5 ms later, inside its fade,
+    // a move with a new shape, synced, then in the same turn, inside its fade,
     // the old shape back and a new sync: the node, which never stopped,
     // takes the second sync when the held set moves it
     move.("a new shape undone inside its move's fade", 1, 3, 0.003, 0.45, 0, {
         command.(\setFastLfo, 0, 1, 4, 0, 0.003, depth, 0.0);
         command.(\syncFastLfo, 0, 0.2);
         rebase.(0.2, 0.003);
-        0.005.wait;
     });
     track.free;
     trackBus.free;
@@ -1156,11 +1152,12 @@ checkMovePhase = {
     // new shape (tri to up) synced to 0.2 in the bundle that syncs a
     // reference LFO (up, 2 Hz, never moved) to 0.2. The held replace's
     // anchor must be Lua's model at the anchor's own time (both sclang
-    // clocks, so exact), and the node entered must read the reference
-    // within 0.016 (0.02 of a cycle: a bare 0.2 is 2 Hz x 21 ms = 0.043 of
-    // a cycle behind, 0.034 lower)
+    // clocks, so exact), and the node entered must be at the reference's
+    // phase within 0.02 of a cycle (read from the two values, up's u, and
+    // compared modulo 1, so a read late enough to meet a wrap counts the
+    // same; a bare 0.2 is 2 Hz x 21 ms = 0.043 of a cycle behind)
     {
-        var syncAnchor, anchor, values, entered, reference, model, gap, first = engine.fastModChannel(3, 0, 4);
+        var syncAnchor, anchor, values, entered, reference, model, gap, apart, first = engine.fastModChannel(3, 0, 4);
         command.(\setFastLfo, 0, 2, 4, 1, 2.0, depth, 0.0);
         command.(\setFastLfo, 1, 5, 4, 3, 2.0, depth, 0.0);
         h.awaitSync; 0.3.wait;
@@ -1174,11 +1171,12 @@ checkMovePhase = {
         values = h.readBus(Bus.new(\control, first, engine.fastModChannel(5, 0, 4) - first + 1, server));
         entered = values.first;
         reference = values.last;
+        apart = (((((entered - reference) / depth) / 2) + 0.5) % 1) - 0.5;
         anchor = state[\lfos][0] !? { arg place; place[\anchor].copy };
         model = anchor !? { (syncAnchor[0] + (syncAnchor[2] * (anchor[1] - syncAnchor[1]))) % 1 };
         gap = anchor !? { (((anchor[0] - model) + 0.5) % 1) - 0.5 };
         check.(anchor.notNil and: { anchor[1] >= (syncAnchor[1] + engine.envChangeSeconds - 0.001) } and: { gap.abs < 1e-4 }
-            and: { (entered - reference).abs < 0.016 },
+            and: { apart.abs < 0.02 },
             "modulation: a move with a new shape synced at once starts its new node at the synced phase advanced by rate x the time since, at 2 Hz (#2026; the held replace's anchor % s after the sync, its phase % against Lua's model %; the node entered % and the reference %)"
                 .format(anchor !? { (anchor[1] - syncAnchor[1]).round(0.0001) }, anchor !? { anchor[0].round(0.0001) },
                     model !? { model.round(0.0001) }, entered.round(0.0001), reference.round(0.0001)));
