@@ -1303,6 +1303,44 @@ test("#1932: the arrival ends the carry: after it the morph moves as with no key
   assert_near(after_hand_turn(context), keyless, 1e-9, "as with no key")
 end)
 
+-- #1932 (follow-up): a change of the note off or the channel mode
+-- releases every MIDI note, and the latched own note sounds on as
+-- nobody's: the carry goes on, and the next move does not jump
+test("#1932: a change of the note off or the channel mode keeps the carry while the note sounds", function()
+  for _, change in ipairs({{"the note off", "midi_note_off", 2}, {"the channel mode", "midi_channel_mode", 2}}) do
+    local context, S = morph_latch(0.4)
+    carried_move(context, 0.5, change[1] .. ": carried first")
+    params:set(change[2], change[3])
+    context.clock.run_for(0.2)
+    assert_true(S.voices[1].active, change[1] .. ": the voice sounds on")
+    carried_move(context, 0.6, change[1] .. ": the next move")
+    carried_move(context, 1, change[1] .. ": on to the end")
+    assert_near(params:get("v1_buf_rate"), LATCHED.high, 1e-12, change[1] .. ": arrived on scene 2's rate")
+  end
+end)
+
+-- #1932 (follow-up): the carry ends at once when another note takes the
+-- own slot, a move of the latched note included (its key pressed again);
+-- a channel mode change after it leaves the note sounding, and the next move
+-- writes the blend. An extra note beside the latched one (a step's chord
+-- note) takes no rate: the carry goes on
+test("#1932: the latched key pressed again ends the carry; an extra note beside it does not", function()
+  local context, S = morph_latch(0.4)
+  carried_move(context, 0.5, "carried first")
+  midi_event({144, HELD.chord[1], 90})
+  params:set("midi_channel_mode", 2)
+  context.clock.run_for(0.2)
+  assert_true(S.voices[1].active, "the voice sounds on")
+  params:set("morph", 0.6)
+  context.clock.run_for(0.3)
+  assert_near(params:get("v1_buf_rate"), LATCHED.low + 0.6 * (LATCHED.high - LATCHED.low), 1e-9, "the blend")
+  context, S = morph_latch(0.4)
+  carried_move(context, 0.5, "carried first")
+  assert_equal(S.lib.notes.play(1, {owner = "seq", key = 1, pitch = 70, velocity = 0.5, extra_only = true,
+    set_own = function() end}), 2, "a step's chord note in slot 2")
+  carried_move(context, 0.6, "the next move, still carried")
+end)
+
 test("#1932: nothing is carried for a key let go in release mode or on a synth voice", function()
   local blend = LATCHED.low + 0.5 * (LATCHED.high - LATCHED.low)
   local context = morph_latch(0.4, {note_off = 2, keys = {HELD.chord[1], HELD.chord[2]}})
