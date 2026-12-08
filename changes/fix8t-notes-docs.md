@@ -8,3 +8,4 @@
 - The engine notes' `setVoiceType` row says a note already `\stream` before the switch is left, and a `\voice` note restarted under a hold freeze becomes `\stream`.
 - The technical and sequencer pages give the engine gate's bound for a step behind a seven-voice recall: up to 0.32 s late, not 0.3 s.
 - The technical page says when the engine gate asks for its counts: about a second after a burst's first message, once everything queued has gone, so after a long burst at its end.
+- The 4.0 decisions record the raised engine LFO and stage memory limits, why, and what they cost if wrong.
