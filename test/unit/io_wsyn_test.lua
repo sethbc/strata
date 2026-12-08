@@ -1,8 +1,11 @@
 -- test/unit/io_wsyn_test.lua
 -- W/ synth (lib/io/wsyn.lua, S.lib.io_wsyn): an ii device and a note target.
 -- Every command name and argument order is crow's descriptor's
--- (docs/design/3.6-facts/crow-ii.md §2, W/). S.lib.io_ii is a recording
--- double (plan-common.md, Doubles), since 2b's module is not on this branch.
+-- (docs/design/3.6-facts/crow-ii.md §2, W/). The tests that start through
+-- `started` stand a recording double (plan-common.md, Doubles) in for
+-- S.lib.io_ii, to switch leading on and off and record each send; the later
+-- tests run the real ii module (lib/io/ii.lua) with the crow stub, or take it
+-- away before init.
 -- Run alone: lua test/run.lua io_wsyn
 
 return function(h)

@@ -4,3 +4,4 @@
 - A test now holds that a scene recall sends no program change to a port a remote grid holds, the one message only `send`'s own check keeps off such a port (#1989).
 - The tape loop's start step is gone: nothing could turn `tape loop` on before it ran, since neither Strata nor norns reads a PSET at start, so it never started the loop; a PSET read or an edit still does (#1947).
 - The tape loop's page now points to PARAMETERS > SOFTCUT (`input adc`, `input engine`, `input tape`) for norns' softcut input levels, instead of LEVELS, whose `softcut` row only sets how loud the loop plays (#1946).
+- The W/ synth tests' header no longer says the ii module is missing: it says which tests use a recording double for it and which run the real module with the crow stub (#1990).
