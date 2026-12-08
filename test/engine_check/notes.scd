@@ -1869,10 +1869,10 @@ checkFreedLeaveWatchers = {
             left.size, kept.size));
     // the two never-started cutting synths go at their judgment (#1420,
     // #2054): out of unconfirmedStarts, never kept unjudged, and no longer
-    // their slots' cutting synths
-    kept.do({ arg synth;
-        awaitJudged.(synth, voice, (1 .. 7).detect({ arg slot; slotCutting.(voice, slot) === synth }),
-            "a never-started cutting synth the pool's cap left");
+    // their slots' cutting synths (each slot taken before any wait: both
+    // are judged in the first)
+    kept.collect({ arg synth; [synth, (1 .. 7).detect({ arg slot; slotCutting.(voice, slot) === synth })] }).do({ arg pair;
+        awaitJudged.(pair[0], voice, pair[1], "a never-started cutting synth the pool's cap left");
     });
     left = kept.select({ arg synth; (1 .. 7).any({ arg slot; slotCutting.(voice, slot) === synth }) });
     check.((kept.size == 2) and: { left.isEmpty },
