@@ -484,13 +484,37 @@ local function file_cksum(path)
   return line:match("^(%d+ %d+)")
 end
 
--- The version `sclang -v` reports ("3.14.1"), or nil: it prints its
--- version and exits, starting no interpreter and no server
+-- The whole version a `sclang -v` text reports, or nil: "3.14.1", and a
+-- tweak with it ("3.14.1-rc2", "3.14.1-dev": SuperCollider's version is
+-- major.minor.patch then the tweak), which is not 3.14.1 (#2078)
+local function sclang_version_in(text)
+  return text:match("sclang (%S+)")
+end
+
+-- The version `sclang -v` reports, or nil: it prints its version and
+-- exits, starting no interpreter and no server
 local function sclang_version()
   local pipe = io.popen("sclang -v 2>/dev/null")
   local text = pipe:read("*a"); pipe:close()
-  return text:match("sclang (%d+%.%d+%.%d+)")
+  return sclang_version_in(text)
 end
+
+test("the cuts comparison's version is the whole version sclang -v reports, so only 3.14.1 compares (#2078)", function()
+  local reports = {
+    ["sclang 3.14.1 (Built from tag 'Version-3.14.1')"] = "3.14.1",
+    ["sclang 3.14.1 (Built from  '' [na])"] = "3.14.1",
+    ["sclang 3.14.1-rc2 (Built from tag 'Version-3.14.1-rc2')"] = "3.14.1-rc2",
+    ["sclang 3.14.1-dev (Built from branch 'develop')"] = "3.14.1-dev",
+    ["sclang 3.14.10 (Built from tag 'Version-3.14.10')"] = "3.14.10",
+    ["sclang 3.13.0 (Built from tag 'Version-3.13.0')"] = "3.13.0",
+  }
+  for text, version in pairs(reports) do
+    assert_equal(sclang_version_in(text), version, "the version in: " .. text)
+    assert_equal(sclang_version_in(text) == CUTS_SC_VERSION, version == CUTS_SC_VERSION,
+      "compared byte for byte only on " .. CUTS_SC_VERSION .. ": " .. text)
+  end
+  assert_equal(sclang_version_in(""), nil, "no sclang: no version")
+end)
 
 -- The names (without extension) of a folder's files ending in `extension`, sorted
 local function names_in(dir, extension)
