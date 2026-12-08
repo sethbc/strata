@@ -10,8 +10,8 @@
 -- it): one call a line, "time name signature args...", and
 -- <dir>/<burst>-lua.txt, what Lua holds at the burst's end: a line a voice,
 -- "voice <0-based> source <the last setGrainSource sent> running <0/1>".
--- The session starts as a fresh start-up does, with no first run (run.sh's
--- index names none, #2040): it prints "first run: none" and stops on any
+-- The session is a start-up with no first run (run.sh's index names
+-- none, #2040; the shipped index would run tide's): it prints "first run: none" and stops on any
 -- other outcome. Run from the repo root, after run.sh copied the sets into <dir>/factory:
 --   lua test/command_loss/capture.lua <dir>
 -- GATE_WINDOW=<n> sets the gate's commands_per_window (0: a window with
