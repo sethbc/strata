@@ -3,3 +3,4 @@
 
 ### Fixed
 - AGENTS.md and the engine-sync notes name every send that reaches a stopped voice: the mute and solo's `voiceMute`, and every path of the sliced Stretch's `prepareStretch` (the scan's `settle` among them).
+- AGENTS.md's buffer memory rule names the high tier's FFT buffers.
