@@ -201,7 +201,11 @@ return function(S)
 
   -- FL: held, fill, held by the key's own still under its port's, pane's
   -- and line's holder (the controller's ruling for 5c's review: two panes'
-  -- FL keys never end each other's hold); only its own release ends it
+  -- or two lines' FL keys never end each other's hold). Its release ends
+  -- the hold, and so does whatever makes pane.still false: a page, side or
+  -- half change of its pane (end_pane_keys, the 64's chooser opening among
+  -- them) or the port's forget; fill stops counting it at once, and the
+  -- conditions' LFO step hook then drops it with no release
   local function fill_key(pane, x, voice_idx, z)
     local holder = "grid:" .. pane.port .. ":" .. pane.index .. ":" .. voice_idx
     if z == 1 then
