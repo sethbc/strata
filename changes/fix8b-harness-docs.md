@@ -1,3 +1,4 @@
 ### Fixed
 - The sync check now refuses every route to the engine through the globals' table (`_G.engine`, an alias of `_G`, `rawget(_G, "engine")`, `package.loaded["_G"]`, `require("core/engine")`), as its notes say, whatever the call's argument count (#2037).
 - The docs test for the engine check's defs helper reads the notes' current wording and fails when it finds no helper named, so a retired helper named again fails it (#2038).
+- The structure tests' `readData`, `tab.save` and `util.scandir` rules refuse every spelling of their call, as `docs/checks.md` says every scan rule does (#2039).
