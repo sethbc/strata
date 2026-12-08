@@ -1477,6 +1477,37 @@ for _, case in ipairs({{plays = "x.wav", seconds = 5}, {plays = "good.wav", seco
   end)
 end
 
+-- #2132: more loads in flight than the slot tracks (tracked_loads), none
+-- lost, then a synced take sent before any report came back, armed and
+-- canceled: each load's 0 s, the last load's length, and the slot settles
+-- on the file whose length the engine reports, as with fewer loads, never
+-- undecided for good
+for _, count in ipairs({4, 5, 7}) do
+  test(count .. " loads in flight, a synced take armed and canceled: the last file, by its length (#2132)", function()
+    local context = load_strata({ data_subdir = "many-in-flight-" .. math.random(1, 1e9), paced_engine = true })
+    finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    local rate = S.constants.NORNS_SAMPLE_RATE
+    context.audio.register("/tmp/good.wav", {channels = 2, frames = 4 * rate, rate = rate})
+    for i = 1, count do context.audio.register("/tmp/l" .. i .. ".wav", {channels = 2, frames = (4 + i) * rate, rate = rate}) end
+    load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+    context.clock.run_for(4)
+    local function terminal(code) context.polls.fire("recordState", -((buffer.records_sent * 4 + code) * 8 + 1)) end
+    for i = 1, count do load_buffer(2, "/tmp/l" .. i .. ".wav") end
+    params:set("record_sync", 3)
+    record_buffer(2)                                   -- sent before any report came back
+    for n = 2, count + 1 do state_report(context, 2, n, 0) end   -- each load's 0 s at its command
+    state_report(context, 2, count + 1, 4 + count)     -- the last load's length
+    terminal(0); record_buffer(2); terminal(3)         -- armed, K3, canceled
+    for _ = 1, 4 do state_report(context, 2, buffer.loads_sent, 4 + count); context.clock.run_for(1) end
+    assert_equal(buffer.name, "l" .. count .. ".wav", "the file the engine plays")
+    assert_equal(S.lib.buffers.status(2), "loaded")
+    assert_equal(saved_path(context, 2), "/tmp/l" .. count .. ".wav", "buffers.data keeps it")
+  end)
+end
+
 -- #2101: a load and the plain take bound to it lost, K3, and the gate's
 -- checks unanswered past the take's 5 s fallback. The engine never
 -- reported the take, so the fallback never settles it as a recorded take
