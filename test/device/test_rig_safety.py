@@ -380,16 +380,28 @@ class SetAsideWindow(unittest.TestCase):
     # #2146: what device.sh prints when it stops for a cause that is not the behavior under test, each quoted from
     # tools/factory/device.sh (a test below holds every one to its text there): the connection, a listing or REPL it
     # could not read, a precondition of the tool; and what it prints when the behavior under test fails
-    SET_ASIDE_STOPS = (
+    SET_ASIDE_STOPS = (  # each before set-aside asks sclang about the engine
         (1, "device.sh: could not list the kept folders on the device; nothing was set aside"),
         (1, "device.sh: could not ask the device whether dust/data/strata is there"),
         (1, "device.sh: no dust/data/strata to set aside"),
         (1, "device.sh: matron's REPL did not answer the clear within 10 s; nothing was touched"),
+        (1, "device.sh: a script is still loaded after the clear (strata); nothing was touched"),
+        (2, "usage: device.sh [host] <command> ..."),
+    )
+    ENGINE_STILL = ("the running script ended (norns.script.clear())\ndevice.sh: sclang answers that the engine is "
+                    "still there after 10 questions a second apart (Crone.engine.isNil: false); nothing was touched")
+    SET_ASIDE_ANSWERED = (  # each after sclang answered the engine question readably, no fallback line
         (1, "the running script ended (norns.script.clear())\nthe engine is freed, and no write of its is left in "
             "dust/data/strata\ndevice.sh: the connection dropped before dust/data/strata was renamed; nothing was set "
             "aside"),
-        (1, "device.sh: could not rename dust/data/strata to dust/data/strata-kept-2026-12-08; nothing was set aside"),
-        (2, "usage: device.sh [host] <command> ..."),
+        (1, "the running script ended (norns.script.clear())\nthe engine is freed, and no write of its is left in "
+            "dust/data/strata\ndevice.sh: could not rename dust/data/strata to dust/data/strata-kept-2026-12-08; "
+            "nothing was set aside"),
+        (1, "the running script ended (norns.script.clear())\ndust/data/strata still holds an engine write's .part, "
+            "left by a write cut short; nothing was touched.\nRemove each by hand, then run the command again:"),
+        (1, "the running script ended (norns.script.clear())\ndevice.sh: could not look for an engine write's .part "
+            "in dust/data/strata; nothing was touched"),
+        (1, ENGINE_STILL),
     )
     ENGINE_UNREAD = ("the running script ended (norns.script.clear())\nsclang's answer about the engine could not be "
                      "read (received: \"\"); waiting 5 s instead\ndevice.sh: could not rename dust/data/strata to "
@@ -422,14 +434,17 @@ class SetAsideWindow(unittest.TestCase):
         import judge
         with open(os.path.join(HERE, "..", "..", "tools", "factory", "device.sh"), encoding="utf-8") as handle:
             source = handle.read()
-        for marker in judge.RESTORE_REFUSES_FOLDER + (judge.SET_ASIDE_ENGINE_UNREAD,):
+        for marker in (judge.RESTORE_REFUSES_FOLDER + judge.SET_ASIDE_ENGINE_ANSWERED
+                       + (judge.SET_ASIDE_ENGINE_UNREAD, judge.ENGINE_STILL_THERE)):
             self.assertIn(marker, source)
-        quoted = [text for _, text in self.SET_ASIDE_STOPS + self.RESTORE_STOPS] + list(self.RESTORE_REFUSALS)
+        self.assertIn(judge.ENGINE_STILL_THERE, judge.SET_ASIDE_ENGINE_ANSWERED)
+        quoted = [text for _, text in self.SET_ASIDE_STOPS + self.SET_ASIDE_ANSWERED + self.RESTORE_STOPS] + list(
+            self.RESTORE_REFUSALS)
         for text in quoted + [self.ENGINE_UNREAD]:
             for line in text.splitlines():
                 line = line.removeprefix("device.sh: ").removeprefix("restore stopped: ").strip()
                 words = re.split(r"dust/data/strata-kept-\d{4}-\d{2}-\d{2}|dust/data/strata\b|10 s|5 s|\(received: \"\"\)|"
-                                 r"scenes\.data(?:\.bak\.3)?$|usage: device\.sh.*", line)
+                                 r"scenes\.data(?:\.bak\.3)?$|usage: device\.sh.*|10 questions|\(strata\)", line)
                 for word in words:
                     word = word.strip(" :")
                     if len(word) > 12:
@@ -440,11 +455,14 @@ class SetAsideWindow(unittest.TestCase):
         # #2146: first_run and backups_and_restore turned any non-zero device.sh set-aside into 17.9 or #1389
         # FAILED; one that stops for the connection, a listing or REPL it could not read, or a precondition of the
         # tool never ran the check: the step refuses with device.sh's words and records no verdict
+        # (backups_and_restore: whatever stopped it, as no set-aside line is #1385's or #1389's); a first_run
+        # stopped before set-aside asked sclang about the engine leaves 17.9 to the next set-aside, still the first
         import section17
         with patch.object(section17, "drops", return_value={}), \
                 patch.object(section17, "data_sums", return_value={}):
             for name in ("first_run", "backups_and_restore"):
-                for answer in self.SET_ASIDE_STOPS:
+                answers = self.SET_ASIDE_STOPS + (self.SET_ASIDE_ANSWERED if name == "backups_and_restore" else ())
+                for answer in answers:
                     with self.subTest(step=name, answer=answer), tempfile.TemporaryDirectory() as out:
                         rig = self.own_window_stand_in(out, None, answer)
                         with contextlib.redirect_stdout(io.StringIO()), \
@@ -453,6 +471,134 @@ class SetAsideWindow(unittest.TestCase):
                         self.assertIn(answer[1].splitlines()[-1][-120:], str(caught.exception))
                         self.assertIn("no verdict", str(caught.exception))
                         rig.verdict.assert_not_called()
+                        if name == "first_run":  # the next set-aside is still the first: it judges 17.9
+                            rig.device_sh.return_value = self.SET_ASIDE_ANSWERED[0]
+                            rig.verdict.side_effect = lambda item, verdict, *a, **k: rig.write_json_atomic(
+                                "verdicts.json", {item: {"verdict": verdict}})
+                            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(norns.RigError):
+                                sections.STEPS[name](rig)
+                            self.assertEqual(rig.verdict.call_args[0][:2], ("17.9", "PASSED"))
+
+    def test_a_first_set_aside_that_answered_then_stopped_passes_17_9_before_it_refuses(self):
+        # #2146 (second follow-up): 17.9 is judged from the session's first set-aside whenever it got past sclang's
+        # answer about the engine with no fallback line (it printed what set-aside prints only after that answer):
+        # PASSED, recorded before the step refuses for what stopped it after; at a later set-aside, nothing
+        import section17
+        with patch.object(section17, "drops", return_value={}), \
+                patch.object(section17, "data_sums", return_value={}):
+            for answer in self.SET_ASIDE_ANSWERED:
+                for recorded in (False, True):
+                    with self.subTest(answer=answer, recorded=recorded), tempfile.TemporaryDirectory() as out:
+                        rig = self.own_window_stand_in(out, None, answer)
+                        if recorded:
+                            rig.write_json_atomic("verdicts.json", {"17.9": {"verdict": "PASSED"}})
+                        with contextlib.redirect_stdout(io.StringIO()), \
+                                self.assertRaises(norns.RigError) as caught:
+                            section17.first_run(rig)
+                        self.assertIn("17.1", str(caught.exception))
+                        if recorded:
+                            rig.verdict.assert_not_called()
+                        else:
+                            rig.verdict.assert_called_once()
+                            self.assertEqual(rig.verdict.call_args[0][:2], ("17.9", "PASSED"))
+                            self.assertIn(answer[1].splitlines()[-1][-60:], rig.verdict.call_args[0][2])
+
+    def test_the_engine_still_there_is_named_a_suspected_fault_in_strata(self):
+        # #2146 (second follow-up, ruled): "sclang answers that the engine is still there" is neither the
+        # connection nor the tool: the engine still running after the script was cleared, a suspected fault in
+        # Strata that no item of the checklist judges; each step it stops says so in plain words, quoting the line
+        import section17
+        still = self.ENGINE_STILL.splitlines()[-1].removeprefix("device.sh: ")
+        with patch.object(section17, "drops", return_value={}), \
+                patch.object(section17, "data_sums", return_value={}), \
+                patch.object(rig_module, "settle_kept_files", lambda rig: None), \
+                patch.object(section17, "scene_names", return_value=[]):
+            for name, listed in (("first_run", None), ("backups_and_restore", None),
+                                 ("restore", "%s 49:7:100.0" % WINDOW)):
+                with self.subTest(step=name), tempfile.TemporaryDirectory() as out:
+                    rig = self.own_window_stand_in(out, listed, (1, self.ENGINE_STILL))
+                    rig.save_json("17", "data-sums-set-aside", {"kept": {}, "window": WINDOW, "window_id": "49:7:100.0"})
+                    with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(norns.RigError) as caught:
+                        sections.STEPS[name](rig)
+                    text = str(caught.exception)
+                    for words in ("not the connection or the tool", "still running after the script was cleared",
+                                  "suspected fault in Strata", still):
+                        self.assertIn(words, text)
+                    if name != "first_run":  # first_run records 17.9 PASSED: the answer was read
+                        rig.verdict.assert_not_called()
+
+    def window_restore_stand_in(self, out, kept_by_first_run):
+        """A rig whose device lists WINDOW as 49:7:100.0, whose device.sh
+        restore succeeds, with no kept folder after it; first_run's record of
+        its window (or none) saved as `kept_by_first_run`."""
+        rig = self.own_window_stand_in(out, "%s 49:7:100.0" % WINDOW, (0, "the running script ended\ndust/data/%s "
+                                                                          "renamed back to dust/data/strata" % WINDOW))
+        if kept_by_first_run is not None:
+            rig.save_json("17", "data-sums-set-aside", dict({"before": {"a": "1"}, "kept": {"a": "1"}},
+                                                            **kept_by_first_run))
+        listing = rig.device.ssh.side_effect
+
+        def ssh(command, check=True, **kwargs):
+            if command.startswith("find dust/data -maxdepth 1"):
+                return ""
+            return listing(command, check=check, **kwargs)
+        rig.device.ssh.side_effect = ssh
+        rig.load_script = Mock()
+        return rig
+
+    def test_first_run_records_its_window_s_identity_for_restore(self):
+        # #2146 (second follow-up): first_run records the name and identity of the window it opened beside its
+        # checksums, read from the device after set-aside, which is what `step restore` compares
+        import section17
+        with tempfile.TemporaryDirectory() as out:
+            rig = self.own_window_stand_in(out, None, (0, "the engine is freed, and no write of its is left in "
+                                                          "dust/data/strata\ndust/data/strata set aside as dust/data/"
+                                                          "%s; run restore before the session ends" % WINDOW))
+            listing = rig.device.ssh.side_effect
+
+            def ssh(command, check=True, **kwargs):
+                if command == norns.WINDOW_LISTING and rig.device_sh.called:
+                    return "%s 49:7:100.0\nrig-window-listing 0\n" % WINDOW
+                return listing(command, check=check, **kwargs)
+            rig.device.ssh.side_effect = ssh
+            rig.listen = Mock(side_effect=Sent("listen"))  # stop right after the record is saved
+            with patch.object(section17, "drops", return_value={}), \
+                    patch.object(section17, "data_sums", return_value={}), \
+                    contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Sent):
+                section17.first_run(rig)
+            saved = rig.read_json("17/data-sums-set-aside.json", {})
+            self.assertEqual((saved.get("window"), saved.get("window_id")), (WINDOW, "49:7:100.0"))
+
+    def test_restore_judges_17_3_only_for_the_window_first_run_opened(self):
+        # #2146 (second follow-up): #1389's NOT YET sends the operator to `step restore` to close a window
+        # backups_and_restore opened; restore judges 17.3 only for the window first_run opened (its name and
+        # identity, recorded with first_run's checksums), never against another window's or over the session's
+        # 17.3: another window, one first_run recorded no identity for, or none recorded, is closed with no verdict
+        import judge
+        import section17
+        ours = {"window": WINDOW, "window_id": "49:7:100.0"}
+        cases = (("first_run's", ours, True), ("another of the same name", dict(ours, window_id="49:9:300.0"), False),
+                 ("no identity recorded", {"window": WINDOW}, False), ("no first_run record", None, False))
+        for label, kept, judged in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as out:
+                rig = self.window_restore_stand_in(out, kept)
+                rig.write_json_atomic("expected.json", {"commit": "0d3804bc", "set_aside": WINDOW})
+                with patch.object(rig_module, "settle_kept_files", lambda rig: None), \
+                        patch.object(section17, "scene_names", return_value=[]), \
+                        patch.object(section17, "data_sums", return_value={"a": "1"}), \
+                        patch.object(section17.time, "sleep", lambda seconds: None), \
+                        patch.object(rig, "status", return_value={"first_run": "none"}, create=True), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(section17.restore(rig), 0)
+                rig.device_sh.assert_called_once()  # the window is closed either way
+                self.assertIsNone(rig.read_json("expected.json", {}).get("set_aside"))
+                if judged:
+                    self.assertEqual(rig.verdict.call_args[0][0], "17.3")
+                else:
+                    rig.verdict.assert_not_called()
+                    self.assertIsNone(rig.read_json("17/restore.json", None))
+        self.assertIn("`step restore`", judge.restore_after_sets({"status": 1, "text": "device.sh: could not list "
+                                                                  "dust/data/strata; nothing was touched"})[1])
 
     def test_a_set_aside_that_could_not_read_sclang_still_fails_17_9_at_the_first(self):
         # #2146: 17.9 is the first set-aside's own line about sclang's answer; a set-aside that printed the fallback
@@ -489,6 +635,7 @@ class SetAsideWindow(unittest.TestCase):
             refused = answer[1] in self.RESTORE_REFUSALS
             with self.subTest(answer=answer), tempfile.TemporaryDirectory() as out:
                 rig = self.own_window_stand_in(out, "%s 49:7:100.0" % WINDOW, answer)
+                rig.save_json("17", "data-sums-set-aside", {"kept": {}, "window": WINDOW, "window_id": "49:7:100.0"})
                 with patch.object(rig_module, "settle_kept_files", lambda rig: None), \
                         patch.object(section17, "scene_names", return_value=[]), \
                         contextlib.redirect_stdout(io.StringIO()):

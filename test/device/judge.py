@@ -2493,6 +2493,14 @@ RESTORE_REFUSES_FOLDER = ("holds more than a first run writes", "still holds fil
 # set-aside's fallback line, 17.9's failure, shown whatever stops the set-aside after it; no other line of
 # set-aside is a behavior any check judges
 SET_ASIDE_ENGINE_UNREAD = "sclang's answer about the engine could not be read"
+# What device.sh's settle_engine prints only once sclang has answered the engine question readably: its line
+# after the answer and the .part check, the .part refusal and failed look that come after the answer, and an
+# answer read as false at every try. With no fallback line, any of them is 17.9 shown passing at the session's
+# first set-aside, whatever stopped it after (#2146, second follow-up)
+ENGINE_STILL_THERE = "sclang answers that the engine is still there"
+SET_ASIDE_ENGINE_ANSWERED = ("the engine is freed, and no write of its is left",
+                             "still holds an engine write's .part", "could not look for an engine write's .part",
+                             ENGINE_STILL_THERE)
 
 
 def device_sh_stopped_short(status, text, shows):
@@ -2509,7 +2517,8 @@ def restore_after_sets(out):
     restore that stopped before it judged the folder is NOT YET (#2146)."""
     if device_sh_stopped_short(out.get("status"), out.get("text"), RESTORE_REFUSES_FOLDER):
         return NOT_YET, ("device.sh restore stopped (exit %s) before it judged the folder, so #1389 was not checked: "
-                         "%s (close the window with `step restore`, then rerun `step backups_and_restore`)" % (
+                         "%s (close the window with `step restore`, which judges 17.3 only for the window `step "
+                         "first_run` opened, then rerun `step backups_and_restore`)" % (
                              out.get("status"), " ".join((out.get("text") or "").split())[-300:]))
     problems = []
     if out.get("status") is not None and out.get("status") != 0:

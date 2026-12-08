@@ -473,7 +473,8 @@ def backups_and_restore(rig):
         raise norns.RigError(
             "device.sh set-aside stopped (exit %d) before the window opened, so the backups were never tried and no "
             "verdict is recorded (#1385 and #1389 did not run); what it said: %s. Act on its words, then rerun "
-            "`step backups_and_restore` (L10/rig.log)" % (status, " ".join(text.split())[-300:]))
+            "`step backups_and_restore` (L10/rig.log).%s" % (status, " ".join(text.split())[-300:],
+                                                              section17.engine_fault_text(text)))
     kept = re.search(r"strata-kept-\d{4}-\d{2}-\d{2}", text).group(0)
     rig.set_aside_window(kept)
     trials, sets, sums_kept, paths = [], [], {}, []
