@@ -1621,6 +1621,76 @@ for _, kind in ipairs({"plain", "dub"}) do
   end)
 end
 
+-- #2104: seven loads of one slot lost in one check span (BUFFER_STATE_LOADS
+-- of them) leave the engine's count a whole wrap behind Lua's, so its
+-- reports of good.wav (load 1) carry Lua's number again. With the take
+-- bound to the last load lost too and K3, the slot never settles on a
+-- file the engine does not hold: it ends on good.wav or undecided, naming
+-- no file, and buffers.data keeps good.wav throughout
+local function wrapped_loads(context, S, buffer, count, lost)
+  for n = 1, count do
+    if lost then context.lose_engine_call("loadBuffer") end
+    load_buffer(2, "/tmp/l" .. n .. ".wav"); context.clock.run_for(0.05)
+  end
+end
+test("seven lost loads of one slot in one check span, the take lost, K3: never a file the engine does not hold (#2104)", function()
+  local context = load_strata({ data_subdir = "wrap-" .. math.random(1, 1e9), paced_engine = true }); finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  context.engine_answers_checks = false
+  wrapped_loads(context, S, buffer, 7, true)
+  context.lose_engine_call("recordBufferAfterLoad"); record_buffer(2); context.clock.run_for(0.2)
+  record_buffer(2)   -- K3
+  local function never_wrong(when)
+    if S.lib.buffers.status(2) == "loaded" then assert_equal(buffer.name, "good.wav", when .. ": only the file the engine holds") end
+    save_buffers_to_disk()
+    assert_equal(saved_path(context, 2), "/tmp/good.wav", when .. ": buffers.data keeps the last settled file")
+  end
+  -- good.wav's periodic 4 s, under the engine's count (1): Lua's 8, wrapped
+  for _ = 1, 3 do context.clock.run_for(2.25); state_report(context, 2, 1, 4); never_wrong("before the check") end
+  context.engine_answers_checks = true
+  clear_buffer(5)   -- a counted command: the next check
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+  never_wrong("after the check")
+  for _ = 1, 3 do context.clock.run_for(2.25); state_report(context, 2, buffer.loads_sent, 4) end
+  never_wrong("at the end")
+  assert_true(buffer.name ~= "take 2" and buffer.name ~= "l6.wav" and buffer.name ~= "l7.wav", "no file the engine never had")
+end)
+
+-- #2104: with nothing lost, fewer than BUFFER_STATE_LOADS loads since the
+-- last answered check settle at their report as before; that many wait
+-- for the check's answer, then settle at the next report
+-- (unpaced, no check can answer: seven settle at once, as before)
+for _, case in ipairs({{6, true}, {7, true}, {7, false}}) do
+  local count, paced = case[1], case[2]
+  local waits = count >= 7 and paced
+  test(count .. " quick loads of one slot, nothing lost" .. (paced and "" or ", unpaced") .. ": "
+      .. (waits and "settled once the check answers" or "settled at once") .. " (#2104)", function()
+    local context = load_strata({ data_subdir = "quick-" .. count .. "-" .. math.random(1, 1e9), paced_engine = paced }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+    context.clock.run_for(4)
+    context.engine_answers_checks = false
+    wrapped_loads(context, S, buffer, count, false)
+    state_report(context, 2, buffer.loads_sent, 0); state_report(context, 2, buffer.loads_sent, 3)
+    if not waits then
+      assert_equal(buffer.name, "l" .. count .. ".wav"); assert_equal(S.lib.buffers.status(2), "loaded", "at once, as before")
+      return
+    end
+    assert_equal(S.lib.buffers.status(2), "loading", "a match may be a wrap: it waits for the check")
+    context.engine_answers_checks = true
+    clear_buffer(5)
+    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+    state_report(context, 2, buffer.loads_sent, 3)
+    assert_equal(buffer.name, "l7.wav"); assert_equal(S.lib.buffers.status(2), "loaded", "then at its report")
+  end)
+end
+
 -- #2098: a clear sent while a load still reads, then a refused load: the
 -- slot is undecided (#2096) between good.wav, the loading x.wav and the
 -- cleared slot. x.wav never settled, so buffers.data keeps good.wav, the

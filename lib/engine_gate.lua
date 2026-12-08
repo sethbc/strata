@@ -474,13 +474,15 @@ return function(S)
   end
   function M.repairs() return repairs end
   function M.paced() return gate.paced end
+  -- Whether a check can answer: paced, with checks on (#2104)
+  function M.checked() return gate.paced and M.settings.checks == true end
 
   -- #2101: whether a check may still say slot's take `number` never
   -- arrived: its command (recordBufferRequest, or the bound record it
   -- became) still waits or went out in a span no answer has covered.
   -- False while the commands go unpaced or unchecked: no verdict will come
   function M.take_unchecked(slot, number)
-    if not (gate.paced and M.settings.checks) then return false end
+    if not M.checked() then return false end
     local function is_take(item)
       return item.slot == slot and item.args[10] == number
         and (item.name == "recordBufferRequest" or (item.name == bound_record and item.args[11] == 1))
@@ -530,14 +532,16 @@ return function(S)
     check.number = check.number % GATE.check_numbers + 1
     -- After a wrap, the old ack must differ from this answer's own number.
     if check.number == check.ack.number then check.number = check.number % GATE.check_numbers + 1 end
-    local loads, takes = {}, {}
+    local loads, takes, loads_sent = {}, {}, {}
     for slot = 1, NUM_BUFFERS do
+      loads_sent[slot] = S.buffers[slot].loads_sent
       loads[slot] = S.buffers[slot].loads_sent % GATE.count_modulus
       takes[slot] = S.lib.record.judged_take(slot)
     end
     local retries = check.outstanding and check.outstanding.retries + 1 or 0
     check.outstanding = {number = check.number, sent_at = util.time(), total = check.total,
-      span_end = #buffer_span, one_shot_end = #one_shot_span, retries = retries, loads = loads, takes = takes}
+      span_end = #buffer_span, one_shot_end = #one_shot_span, retries = retries, loads = loads, takes = takes,
+      loads_sent = loads_sent}
     check.due = nil
     -- number, ack, ack mask with Lua's running voices above it (#1420: a
     -- voice the engine runs otherwise differs), the counts by bucket (the
@@ -683,6 +687,10 @@ return function(S)
         ensure_check_clock()
         return
       end
+    end
+    -- (#2104) the engine holds Lua's load counts as of this check now
+    for slot = 1, NUM_BUFFERS do
+      S.lib.buffers.loads_checked(slot, outstanding.loads_sent[slot], not bit(slots, slot))
     end
     for voice = 1, NUM_VOICES do
       if bit(differ, voice) then
