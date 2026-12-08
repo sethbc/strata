@@ -103,21 +103,26 @@ function wav.info(path)
   }
 end
 
--- Whether value is a frame number or count: a whole number, 0 or more, finite
--- (a fraction would read a sample's bytes across two samples, #2084)
-local function whole_frames(value)
-  return type(value) == "number" and value >= 0 and value < math.huge and value % 1 == 0
+-- What is wrong with value as the frame number or count name, or nil: a
+-- frame range is whole numbers, 0 or more, finite (a fraction would read a
+-- sample's bytes across two samples, #2084)
+local function frames_fault(name, value)
+  local shown = name .. " " .. tostring(value)
+  if type(value) ~= "number" then return shown .. " is not a number" end
+  if value ~= value or value == math.huge or value == -math.huge then return shown .. " is not finite" end
+  if value < 0 then return shown .. " is negative" end
+  if value % 1 ~= 0 then return shown .. " is a fraction (a frame range is whole frames)" end
+  return nil
 end
 
 -- `count` frames from frame `first_frame` on (0-based), each a list of its
 -- channels' samples over full scale (-1 to under 1); fewer where the file
 -- ends first. nil and why for a file wav.info refuses, or a first frame or
--- count that is not a whole number of 0 or more (negative, a fraction, not
--- finite)
+-- count that is not a whole number of 0 or more, the reason naming the
+-- argument and its fault (not a number, not finite, negative, a fraction)
 function wav.samples(path, first_frame, count)
-  if not whole_frames(first_frame) or not whole_frames(count) then
-    return nil, "not a frame range: " .. tostring(first_frame) .. ", " .. tostring(count)
-  end
+  local fault = frames_fault("first_frame", first_frame) or frames_fault("count", count)
+  if fault then return nil, "not a frame range: " .. fault end
   local pcm, reason = open_pcm(path)
   if not pcm then return nil, reason end
   local channels = pcm.channels
