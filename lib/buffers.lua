@@ -1723,15 +1723,9 @@ return function(S)
   -- after the fade and the read, a missing file at once), and the splice
   -- handles either order. A clear or a new recording forgets every tracked
   -- load, so it wins; a repeated report finds nothing. The BUFFER page
-  -- flashes the failure.
-  function buffer_load_failed(value)
-    if type(value) ~= "number" or value ~= value or value < 0 or value == math.huge
-      or value ~= math.floor(value) then return end
-    local slot = math.floor(value % NUM_BUFFERS) + 1
-    local load_and_emptied = math.floor(value / NUM_BUFFERS)
-    local emptied = load_and_emptied % 2 == 1
-    local load_number = math.floor(load_and_emptied / 2)
-    if not valid_buffer_slot(slot) then return end
+  -- flashes the failure. `lost`: the engine gate's verdict (M.load_lost,
+  -- #2090), with no console line or flash of a failure
+  local function load_refused(slot, load_number, emptied, lost)
     local buffer = S.buffers[slot]
     local rollback = buffer.load_rollback
     local arm = buffer.arm_loads or (rollback and rollback.arm)
@@ -1803,8 +1797,16 @@ return function(S)
     local next_load = pending[1]
     local below_oldest = not found and emptied and next_load ~= nil and next_load.number == load_number + 1
       and next_load.previous.confirm_since ~= nil
+    -- (#2090) the gate's verdict on a load a take was sent right after: the
+    -- take kept the load's entry (record_buffer emptied pending_loads)
+    local after, take
+    if not found and lost then after, take = S.lib.record.load_before_take(slot, load_number) end
     local failed, left, heir
-    if found then
+    if after then
+      local state = emptied and empty_buffer_state(false) or resolve_previous(slot, after.previous)
+      if buffer.kept_state == take.previous then buffer.kept_state = state end
+      take.previous, take.after_load = state, nil
+    elseif found then
       if load_number - 1 <= buffer.loads_resolved then
         buffer.loads_resolved = math.max(buffer.loads_resolved, load_number)
       end
@@ -1821,7 +1823,9 @@ return function(S)
     else
       return
     end
-    if heir then
+    if after then
+      failed = {path = after.path}
+    elseif heir then
       heir.previous = left
     else
       -- buffers_restored needs no undo: a restore loads into a slot that is empty at start, so no report of old audio counted it
@@ -1845,10 +1849,27 @@ return function(S)
       if buffer.checking_load then start_check_notice(slot, buffer.checking_load)
       elseif S.lib.record.clock_role(slot) == "notice" then cancel_buffer_recording_timer(slot) end
     end
-    print("buffer " .. slot .. ": cannot load " .. (failed and failed.path or "requested file") .. " (missing, unreadable, empty or damaged)"
-      .. (emptied and "; the buffer is now empty" or ""))
-    header_flash("buf " .. slot .. " load failed")  -- a failure: on every page (#878)
+    if not lost then
+      print("buffer " .. slot .. ": cannot load " .. (failed and failed.path or "requested file") .. " (missing, unreadable, empty or damaged)"
+        .. (emptied and "; the buffer is now empty" or ""))
+      header_flash("buf " .. slot .. " load failed")  -- a failure: on every page (#878)
+    end
     buffer_display_changed()
+  end
+  function buffer_load_failed(value)
+    if type(value) ~= "number" or value ~= value or value < 0 or value == math.huge
+      or value ~= math.floor(value) then return end
+    local slot = math.floor(value % NUM_BUFFERS) + 1
+    local load_and_emptied = math.floor(value / NUM_BUFFERS)
+    if valid_buffer_slot(slot) then load_refused(slot, math.floor(load_and_emptied / 2), load_and_emptied % 2 == 1) end
+  end
+
+  -- (#2090) The engine gate's verdict on the slot's load `number`: its
+  -- check showed the load never arrived, and a later change to the slot
+  -- means it is not sent again. The engine left the slot as the load found
+  -- it, as a refusal that changed nothing does
+  function M.load_lost(slot, number)
+    if valid_buffer_slot(slot) and type(number) == "number" then load_refused(slot_index(slot), number, false, true) end
   end
 
   -- Buffer disk persistence: buffers.data remembers, per slot, the loaded file

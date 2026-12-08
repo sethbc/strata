@@ -722,6 +722,38 @@ test("a slot whose load number the engine took from Lua gets its last load once 
   assert_equal(#named(context, "loadBuffer"), 0, "no load for a cleared slot")
 end)
 
+-- #2090: a load whose check shows it never arrived, after which the slot
+-- had a later change (a clear, or a stop of the take bound to it) is not
+-- sent again over that change: it is settled as never arrived, through
+-- the buffers' entry point naming it, with one console line
+for _, later in ipairs({"clear", "stop"}) do
+  test("a lost load a later " .. later .. " replaced is settled as never arrived, never loaded again (#2090)", function()
+    local context, S, gate = gate_state()
+    local path = h.test_dir .. "/fixtures/factory_tool/audio/tone.wav"
+    settle_checks(context, S)
+    load_buffer(3, path)
+    local sent = S.buffers[3].loads_sent
+    if later == "clear" then
+      clear_buffer(3)
+    else
+      record_buffer(3)
+      assert_equal(#named(context, "recordBufferAfterLoad"), 1, "the take bound to the load")
+      record_buffer(3)   -- K3
+    end
+    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.1)
+    local number = last_check(context)[1]
+    context.clear_engine_calls()
+    local verdicts, load_lost = {}, S.lib.buffers.load_lost
+    S.lib.buffers.load_lost = function(...) verdicts[#verdicts + 1] = {...}; return load_lost(...) end
+    answer(context, number, 4, 0)  -- slot 3
+    context.clock.run_for(0.2)
+    assert_equal(#named(context, "loadBuffer"), 0, "never loaded again")
+    assert_equal(#verdicts, 1, "one verdict")
+    assert_equal(verdicts[1][1], 3); assert_equal(verdicts[1][2], sent, "naming the lost load's number")
+    assert_equal(printed_with(context, "buffer 3's load never arrived; a later change replaced it"), 1, "one line")
+  end)
+end
+
 test("a slot loaded again after the check is not reloaded by the check's answer: its newest load is on its way (#1391)", function()
   local context, S, gate = gate_state()
   local path = h.test_dir .. "/fixtures/factory_tool/audio/tone.wav"

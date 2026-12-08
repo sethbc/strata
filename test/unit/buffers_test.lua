@@ -584,6 +584,156 @@ test("a lost load, a lost take bound to it and a refused resend give the earlier
   assert_equal(saved.paths[2], "/tmp/good.wav", "buffers.data keeps the file that plays")
 end)
 
+-- #2090: the same two lost commands, then K3 stops the take before the
+-- gate's check. The stop is the slot's latest change, so the gate does not
+-- resend the load (a resend after it could undo a take that did arrive:
+-- the stop erases the engine's mark of a take bound to the load); the
+-- check's slot bit still says the load never arrived, which settles it as
+-- a refusal that changed nothing would. The engine still plays good.wav,
+-- 4 s: the slot shows it and buffers.data keeps it, with no take or clock
+-- left, for a plain take and a synced one
+local function lost_load_take_then_stop(context, synced)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  if synced then params:set("record_sync", 3) end
+  context.clear_engine_calls()
+  context.lose_engine_call("loadBuffer")
+  load_buffer(2, "/tmp/corrupt.wav")
+  context.lose_engine_call("recordBufferAfterLoad")
+  record_buffer(2); context.clock.run_for(0.2)
+  assert_equal(#context.lost_engine_calls, 2, "the load and the take bound to it were lost")
+  record_buffer(2)   -- K3
+  assert_equal(#context.calls_named("stopRecord"), 1, "the stop reached the engine, which had no take to stop")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+  assert_equal(#context.calls_named("loadBuffer"), 0, "the load is not sent again after the stop")
+  -- the engine adopted Lua's count at the check and still holds good.wav
+  for _ = 1, 3 do context.clock.run_for(1); state_report(context, 2, buffer.loads_sent, 4) end
+end
+for _, synced in ipairs({false, true}) do
+  local kind = synced and "synced" or "plain"
+  test("a lost load, its lost " .. kind .. " take and a stop before the check give the earlier file back (#2090)", function()
+    local context = load_strata({ data_subdir = "lost-take-stopped-" .. kind .. "-" .. math.random(1, 1e9),
+      paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    lost_load_take_then_stop(context, synced)
+    assert_equal(buffer.name, "good.wav", "the name of the file the engine still plays")
+    assert_equal(buffer.path, "/tmp/good.wav", "and its path")
+    assert_equal(params:get("buf2_file"), "/tmp/good.wav", "and its file param")
+    assert_true(buffer.loaded, "loaded")
+    assert_equal(buffer.seconds, 4, "its length")
+    assert_equal(S.lib.buffers.status(2), "loaded")
+    assert_equal(S.lib.record.state(2), nil, "no take left")
+    assert_equal(S.lib.record.clock_role(2), nil, "no record clock left")
+    save_buffers_to_disk()
+    assert_equal(context.tab.load(context.data_dir .. "strata/buffers.data").paths[2], "/tmp/good.wav",
+      "buffers.data keeps the file that plays")
+  end)
+
+  test("after a lost load, its lost " .. kind .. " take and a stop, a later load and take work (#2090)", function()
+    local context = load_strata({ data_subdir = "lost-take-stopped-next-" .. kind .. "-" .. math.random(1, 1e9),
+      paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    lost_load_take_then_stop(context, synced)
+    params:set("record_sync", 1)
+    context.clear_engine_calls()
+    record_buffer(2)
+    assert_equal(#context.calls_named("recordBufferRequest"), 1, "a later take is sent, bound to no load")
+    local function report(code) context.polls.fire("recordState", -((buffer.records_sent * 4 + code) * 8 + 1)) end
+    report(1)   -- recording
+    assert_equal(S.lib.buffers.status(2), "recording", "and records")
+    record_buffer(2)   -- K3
+    state_report(context, 2, buffer.loads_sent, 2)
+    report(2)   -- ended
+    context.clock.run_for(1)
+    assert_equal(buffer.name, "take 2", "the take settles")
+    assert_equal(S.lib.record.state(2), nil, "and ends")
+    load_buffer(2, "/tmp/next.wav")
+    assert_equal(#context.calls_named("loadBuffer"), 1, "a later load is sent")
+    context.clock.run_for(0.2)
+    state_report(context, 2, buffer.loads_sent, 0); state_report(context, 2, buffer.loads_sent, 5)
+    assert_equal(buffer.name, "next.wav", "and settles")
+    assert_equal(S.lib.buffers.status(2), "loaded")
+    save_buffers_to_disk()
+    assert_equal(context.tab.load(context.data_dir .. "strata/buffers.data").paths[2], "/tmp/next.wav")
+  end)
+end
+
+-- #2090: the load lost and the take bound to it arrived, then the stop.
+-- The stop erased the engine's mark of the take, so the check's slot bit
+-- reads as when both were lost: the load is never sent again over the
+-- take, and what the take replaced is the file the engine played. A take
+-- that recorded settles on its own audio; one stopped before it started
+-- (its "canceled" before the check) gives the earlier file back
+for _, outcome in ipairs({"ended", "canceled"}) do
+  test("a lost load, its bound take that arrived and was " .. outcome .. ", and a stop: no resend over it (#2090)", function()
+    local context = load_strata({ data_subdir = "lost-load-take-" .. outcome .. "-" .. math.random(1, 1e9),
+      paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    local function report(code) context.polls.fire("recordState", -((buffer.records_sent * 4 + code) * 8 + 1)) end
+    load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+    context.clock.run_for(4)
+    context.clear_engine_calls()
+    context.lose_engine_call("loadBuffer")
+    load_buffer(2, "/tmp/corrupt.wav")
+    record_buffer(2)
+    assert_equal(#context.calls_named("recordBufferAfterLoad"), 1, "the take went bound to the lost load, and arrived")
+    if outcome == "ended" then
+      report(1)   -- recording
+      context.clock.run_for(0.5)
+      record_buffer(2)   -- K3
+      state_report(context, 2, 1, 0.5); report(2)   -- under the engine's count, one below Lua's
+    else
+      record_buffer(2)   -- K3 before the take started
+      report(3); state_report(context, 2, 1, 4)
+    end
+    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+    assert_equal(#context.calls_named("loadBuffer"), 0, "the load is never sent again over the take")
+    for _ = 1, 3 do context.clock.run_for(1); state_report(context, 2, buffer.loads_sent, outcome == "ended" and 0.5 or 4) end
+    local plays = outcome == "ended" and "take 2" or "good.wav"
+    assert_equal(buffer.name, plays, "what the engine plays")
+    assert_true(buffer.loaded, "loaded")
+    assert_equal(S.lib.record.state(2), nil, "no take left")
+    assert_equal(S.lib.record.clock_role(2), nil, "no record clock left")
+    save_buffers_to_disk()
+    assert_equal(context.tab.load(context.data_dir .. "strata/buffers.data").paths[2],
+      outcome == "ended" and scratch_take_path(2) or "/tmp/good.wav")
+  end)
+end
+
+-- #2090: the verdict can come while the take sent right after the load is
+-- still the slot's (stopped, its outcome not reported yet: a take sent to
+-- the server reports its cancel after a read). The take then gives back,
+-- at its cancel, what the load replaced
+test("the gate's verdict on a lost load reaches a stopped take sent right after it (#2090)", function()
+  local context = load_strata({ data_subdir = "lost-load-finishing-" .. math.random(1, 1e9),
+    paced_engine = true }); finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  load_buffer(2, "/tmp/corrupt.wav")
+  local lost = buffer.loads_sent
+  record_buffer(2); record_buffer(2)   -- the take, then K3
+  assert_true(S.lib.record.state(2) ~= nil, "the take is still the slot's")
+  S.lib.buffers.load_lost(2, lost)
+  assert_equal(S.lib.record.state(2).previous.path, "/tmp/good.wav", "it now gives back what the load replaced")
+  context.polls.fire("recordState", -((buffer.records_sent * 4 + 3) * 8 + 1))   -- canceled
+  state_report(context, 2, buffer.loads_sent, 4)
+  assert_equal(buffer.name, "good.wav", "the file the engine plays")
+  assert_true(buffer.loaded, "loaded")
+  save_buffers_to_disk()
+  assert_equal(context.tab.load(context.data_dir .. "strata/buffers.data").paths[2], "/tmp/good.wav")
+end)
+
 -- #1875: of two loads in one check span the gate resends the newest even
 -- when only the older was lost. A newest load the engine has reported
 -- under its own number reached it, so its resend is a plain reload: a

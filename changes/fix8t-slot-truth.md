@@ -1,0 +1,2 @@
+### Fixed
+- A buffer load and the recording sent right after it both lost on the way to the engine, then the recording stopped (K3) before the engine check, no longer leave the slot showing (and buffers.data saving) the lost file, or nameless, while the engine still plays the earlier file: the check settles the lost load as never arrived, never sending it again over the stop, and the slot shows and keeps the file the engine plays (#2090).

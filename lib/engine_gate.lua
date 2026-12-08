@@ -160,7 +160,10 @@ return function(S)
   local changes_slot = {loadBuffer = true, clearBuffer = true, stopRecord = true,
     recordBuffer = true, recordBufferRequest = true}
   local last_slot_change = {}
-  local selected_load = {} -- latest managed file per slot; pending until a covering answer
+  -- latest managed file per slot: pending (still the slot's selection, so
+  -- resent if lost) until a newer change or a covering answer, unanswered
+  -- until a covering answer says whether it arrived (#2090)
+  local selected_load = {}
   local bound_record = "recordBufferAfterLoad"
   changes_slot[bound_record] = true
   -- the global one-shots sent since the last check that covered them (names)
@@ -291,7 +294,7 @@ return function(S)
       local prior = selected_load[item.slot]
       last_slot_change[item.slot] = item
       if item.name == "loadBuffer" and S.buffers[item.slot].loads_sent ~= (prior and prior.load_number or 0) then
-        item.load_number, item.pending = S.buffers[item.slot].loads_sent, true
+        item.load_number, item.pending, item.unanswered = S.buffers[item.slot].loads_sent, true, true
         selected_load[item.slot] = item
       elseif item.name ~= bound_record and prior then
         prior.pending = false
@@ -716,19 +719,27 @@ return function(S)
     for index = outstanding.one_shot_end, 1, -1 do table.remove(one_shot_span, index) end
     for slot = 1, NUM_BUFFERS do
       local file, last = selected_load[slot], last_slot_change[slot]
-      if file and file.pending and file.wired_at and file.wired_at <= outstanding.total
+      if file and file.unanswered and file.wired_at and file.wired_at <= outstanding.total
         and file.load_number % GATE.count_modulus == outstanding.loads[slot] then
-        file.pending = false
+        local selected = file.pending
+        file.pending, file.unanswered = false, false
         if bit(slots, slot) then
           local path, start
-          if last == file then
+          if selected and last == file then
             path, start = S.buffers[slot].path, S.buffers[slot].start
-          elseif last.name == bound_record and last.args[12] == outstanding.loads[slot] then
+          elseif selected and last.name == bound_record and last.args[12] == outstanding.loads[slot] then
             path, start = file.args[2], file.args[3]
           end
           if path then
             print("strata: engine check: buffer " .. slot .. "'s last load never arrived; loading it again")
             S.lib.buffers.reload_lost(slot, path, start, file.load_number)
+          else
+            -- (#2090) a later stop, clear or take: a resend after it could
+            -- undo it (a stop erases the engine's mark of a take bound to
+            -- the load, so the bit cannot say that take never arrived).
+            -- The load is settled as never having arrived instead
+            print("strata: engine check: buffer " .. slot .. "'s load never arrived; a later change replaced it")
+            S.lib.buffers.load_lost(slot, file.load_number)
           end
         end
       end
