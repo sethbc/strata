@@ -455,6 +455,7 @@
         // the phase reached at the anchor's rate, re-anchored at the new
         // rate once the place has its new controls (#2027)
         phase = this.fastLfoPhaseNow(place);
+        if (moved) { this.stretchSettleLeft(oldChannel) };
         if (moved and: { shape != place[\shape] } and: { place[\released].not } and: { oldChannel != sink }) {
             // the move with a new shape: the channel left fades out, the
             // node writes the sink, and the shape change waits for the fade
@@ -508,6 +509,18 @@
             fresh
         };
         place[\running] = true;
+    }
+
+    // The channel an engine LFO's move left, which its node fades to 0
+    // over envChangeSeconds (as an envelope route's): the voice whose pitch,
+    // position or size it is stays modulated for sliced Stretch until then
+    // (#2020; stretchSettleUntil, never shortening a standing settle). The
+    // sink is no voice's
+    stretchSettleLeft { arg channel;
+        numVoices.do({ arg voice;
+            var first = this.fastModBlock(voice, 0);
+            if (channel.inclusivelyBetween(first, first + 2)) { this.stretchSettleUntil(voice, this.envChangeSeconds) };
+        });
     }
 
     // A held change (areaState[\modulation][\heldLfos], one place per LFO)

@@ -19,7 +19,7 @@ var saved = engine.grainControls[voice].copy;
 var compare, position, reading, slope, setGrain, hookReset, values, probe, moved, restarted, before, after, stepFrames, frames, grain;
 var levelBus, levelProbe, level, scanState, checkScanModes, checkOneShot, checkRetriggerRestart, checkSpeed, checkSyncScan;
 var checkRegionRestart, checkRegionHitOneRestart, checkScanControls, withIgnoredLines, nodeCount, checkSyncScanEdges, checkOneShotAgrees;
-var checkStretchScatter, checkPrepareStretchArgs;
+var checkStretchScatter, checkPrepareStretchArgs, checkStretchMoveSettle;
 var checkGapReaders, gapPath = h.tempDir +/+ "positions-gap.wav", noteVoice = 3, savedNote = engine.grainControls[noteVoice].copy;
 
 // 3.7's scan state (StrataPositions.sc) for a check def: the mode, the loop
@@ -443,6 +443,43 @@ checkStretchScatter = {
             .format(lag + 0.1, lag + 0.1, states.asArray));
 };
 
+// A move off a voice's pitch, position or size (#2020, #1838's rule): the
+// voice left counts as modulated for sliced Stretch while the channel it
+// left fades to 0 (envChangeSeconds, its settle), and no longer once the
+// fade has ended; an engine LFO's move with its own shape and with a new one
+// (whose node writes the sink until its held replace) as an envelope
+// route's move. Each from voice 0's pitch to voice 1's
+checkStretchMoveSettle = {
+    var fade = engine.envChangeSeconds, settle = engine.areaState[\positions][\stretchSettle];
+    var lfos = engine.areaState[\modulation][\lfos], routes = engine.areaState[\envelopes][\routes], results = List.new, measure;
+    var lfo = { arg voice, shape; command.(\setFastLfo, 0, voice, 0, shape, 0.003, 0.0, 0.5) };
+    var route = { arg voice; command.(\setFastEnv, 0, 0, voice, 0, 0.5, 0.01, 0.1, 0.8, 1.0, 0.0, 1) };
+    // [label, before the move, just after it, the settle left then (s), once
+    // the fade has ended]
+    measure = { arg label, start, move, stop, gone;
+        var before, after, left, later;
+        start.value;
+        h.awaitSync; 0.2.wait;
+        before = engine.stretchModulated(0);
+        move.value;
+        after = engine.stretchModulated(0);
+        left = settle[0] - engine.envNow;
+        (fade + 0.1).wait;
+        later = engine.stretchModulated(0);
+        stop.value;
+        h.waitFor(gone, 3);
+        h.awaitSync; 0.1.wait;
+        results.add([label, before, after, left.round(0.0001), later]);
+    };
+    measure.("an LFO's move", { lfo.(0, 3) }, { lfo.(1, 3) }, { command.(\stopFastLfo, 0) }, { lfos[0].isNil });
+    measure.("an LFO's move with a new shape", { lfo.(0, 3) }, { lfo.(1, 1) }, { command.(\stopFastLfo, 0) }, { lfos[0].isNil });
+    measure.("an envelope route's move", { route.(0) }, { route.(1) }, { command.(\stopFastEnv, 0) }, { routes[0].isNil });
+    check.(results.every({ arg each; each[1] and: { each[2] } and: { each[3] > (fade - 0.005) } and: { each[3] <= (fade + 0.001) }
+        and: { each[4].not } }) and: { results.size == 3 },
+        "positions: a voice an engine LFO's move or an envelope route's leaves on pitch counts as modulated for sliced Stretch until the fade of the channel it left has ended, then no longer (#2020; [move, modulated before it, just after it, the settle left then of %, % s later]: %)"
+            .format(fade.round(0.0001), fade + 0.1, results.asArray));
+};
+
 // prepareStretch's arguments (#1784): an out-of-range size or density is
 // clipped (0.001 to grainMaxSeconds, 1 to 200 Hz) and the scan, which no
 // table depends on, is taken as it is; a frame count other than the slot's,
@@ -732,6 +769,7 @@ checkSpeed.value;
 checkSyncScan.value;
 checkSyncScanEdges.value;
 checkStretchScatter.value;
+checkStretchMoveSettle.value;
 checkPrepareStretchArgs.value;
 checkRegionRestart.value;
 checkRegionHitOneRestart.value;
