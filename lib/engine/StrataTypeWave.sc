@@ -66,6 +66,28 @@
             { arg buffer, index; buffer.sine1Msg(amplitudes[index], false, true, true) });
     }
 
+    // The highest bank position a pitch may read (#1978): the tables are not
+    // band-limited, so the position is capped from the pitch, as the
+    // additive type mutes its partials, so that no harmonic a position from
+    // 0 to the cap reads (a table and the next) reaches additiveMuteRatio x
+    // the sample rate. freq is the oscillators' pitch (after bend, crossmod
+    // and the note's bend), and the top oscillator sits at freq x 1 + 2
+    // detune. With u the log2 of the limit over the top oscillator's
+    // frequency (the harmonics it leaves room for), the cap is the larger of
+    // u - 1 and 2u - 6, never under 0: two straight lines in the octave
+    // that meet the tables' highest harmonics (2, 4, 8, 15, 32, 12 and 64,
+    // waveBankSpectra) at or under each table where it must stop, and move
+    // with the pitch, never a table at a step. It reaches the bank's top
+    // position (waveBankSize - 1.001) half an octave under the brightest
+    // table's limit (the limit / 64 / sqrt 2: 238.6 Hz at 48 kHz, detune 0),
+    // so under that pitch the def is unchanged. Floats or UGens alike: the
+    // engine check evaluates it on Floats
+    waveBankCap { arg freq, detune, sampleRate;
+        var top = (freq.abs * (1 + (2 * detune.abs))).max(1);
+        var room = (sampleRate * this.additiveMuteRatio / top).log2;
+        ^((room - 1).max((2 * room) - 6)).max(0)
+    }
+
     freeWaveBank {
         (areaState[\typeWave][\bank] ? []).do({ arg buffer; if (buffer.bufnum.notNil) { buffer.free } });
     }
@@ -93,7 +115,7 @@
             modFreqAmt1=0, modFreqAmt2=0, modFreqAmt3=0,
             t_trig=0, velocity=1, bend=1, kill=0,
             noteGate=1, noteBend=1, noteAmp=1, noteMain=0, attackTime=3, releaseTime=6;
-            var env, modulation, modSig, modFreq, modAmp, position, sig;
+            var env, modulation, modSig, modFreq, modAmp, position, index, mute, sig;
 
             env = this.voiceEnvelope(gate, kill, noteGate, attackTime, releaseTime);
             // the accent, crossmod, bend and level every voice shares (voiceModulation)
@@ -105,12 +127,18 @@
 
             position = (this.noteMainValue(\strataWave, morph, noteMain) + (LFNoise1.kr(morphRate) * morphDepth)
                 + (modSig * 0.2)).clip(0, 1);
+            // the cap from the pitch (waveBankCap): above it the position is
+            // held at it; at or over the limit even the sine folds, so the
+            // voice is muted there, over additiveMuteLag, as the additive
+            // type mutes its fundamental
+            index = (position * span).min(this.waveBankCap(modFreq, detune, SampleRate.ir));
+            mute = ((modFreq.abs * (1 + (2 * detune.abs))) < (SampleRate.ir * this.additiveMuteRatio)).lag(this.additiveMuteLag);
             sig = [1, -1].collect({ arg side;
-                VOsc3.ar(base + (position * span), modFreq, modFreq * (1 + (detune * side)), modFreq * (1 + (2 * detune * side)))
+                VOsc3.ar(base + index, modFreq, modFreq * (1 + (detune * side)), modFreq * (1 + (2 * detune * side)))
             });
             sig = Balance2.ar(sig[0], sig[1], pan);
 
-            Out.ar(out, sig * env * modAmp * 0.3);
+            Out.ar(out, sig * env * modAmp * 0.3 * mute);
         }).add;
     }
 }
