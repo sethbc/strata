@@ -35,7 +35,9 @@ return function(S)
   -- unquoted, so a key holds nothing a shell splits), the copy's chunk, the
   -- PSET hooks a set's side files are read through (by name, in registry
   -- order; voice_presets reads no file: it clears the voices' preset names,
-  -- as at a PSET read, #861), the marker's backup suffix; the rig (the params a set never
+  -- as at a PSET read, #861), the marker's backup suffix, the live scenes
+  -- file (under S.lib.scenes.scene_data_dir: its kept copies are the
+  -- player's scenes to a first run, #2079); the rig (the params a set never
   -- moves: every param of these menu groups and every id these patterns
   -- match, ruling 52; the scene overwrite interval is the player's, #1291,
   -- and so are the action quantize and the scrub friction, #1910);
@@ -44,7 +46,7 @@ return function(S)
     folder = "factory/", index = "index.data", marker = "factory.data", data_folder = "strata/",
     params_file = "set.params", samples_file = "set.samples.data", side_base = "set", audio_folder = "audio/",
     install_folder = "strata/factory/", key_pattern = "^[%w_%-]+$", copy_chunk_bytes = 1048576,
-    backup_suffix = ".bak", pset_hooks = {"scenes", "macros", "morph", "gestures", "sequences", "matrix",
+    backup_suffix = ".bak", scenes_file = "scenes.data", pset_hooks = {"scenes", "macros", "morph", "gestures", "sequences", "matrix",
       "voice_presets"},
     rig = {
       groups = {"strata_midi", "strata_zones", "strata_out_midi", "strata_crow", "strata_out_ii", "strata_out_nb",
@@ -596,19 +598,41 @@ return function(S)
   -- any voice starts: with no index, nothing (and nothing is written). A
   -- marker holding pending (a set the index lists) runs that load again
   -- while the player has no scenes (below); no marker, no scenes file found at this
-  -- start and a first-run set write {pending = <key>, loaded = {}} and
-  -- start its load (not awaited); no marker otherwise writes {loaded = {}}.
+  -- start, no kept copy of one and a first-run set write {pending = <key>,
+  -- loaded = {}} and start its load (not awaited); no marker otherwise
+  -- writes {loaded = {}}.
   -- A pending load refused (its files unreadable: load's one line) clears
   -- pending, so it is not tried, and its line not printed, at every start
   -- (#847); so does one that ends in its clock without finishing (#1916):
   -- only a load cut short (cleanup mid-load) is run again. Whatever the
   -- marker says, pending loads only while the player has no scenes (the
-  -- scenes file missing, or read holding no populated or named scene): a
-  -- pending a refused write could not clear never loads over a player's
-  -- work (#1916); it is cleared, if it can be, with one line
+  -- scenes file missing, or read holding no populated or named scene, and
+  -- no copy of one kept aside): a pending a refused write could not clear
+  -- never loads over a player's work (#1916); it is cleared, if it can be,
+  -- with one line. The refusal is decided from the player's files at each
+  -- start (#2079): a scenes file set aside at one start is a kept copy at
+  -- the next, under the empty live file that start's cleanup wrote
+
+  -- Whether a scenes file set aside as unreadable or older is on the card:
+  -- any of scenes.data.kept, .kept.2 ... (SCENE_LOAD.kept_suffix, the data
+  -- files' backup names); a name whose open fails other than with no such
+  -- entry counts, so a doubt keeps the player's (#2079)
+  local function scenes_kept()
+    local live = S.lib.scenes.scene_data_dir .. FACTORY.scenes_file
+    local suffix = S.lib.scenes.SCENE_LOAD.kept_suffix
+    for number = 1, S.lib.data_files.DATA_FILES.backups do
+      local name = live .. suffix .. (number > 1 and ("." .. number) or "")
+      local file, _, errno = io.open(name, "rb")
+      if file then file:close() end
+      if file or errno ~= S.lib.data_files.ENOENT then return true end
+    end
+    return false
+  end
+
   local function player_has_scenes()
     local outcome = S.scene_file.start_outcome
     if outcome ~= "missing" and outcome ~= "loaded" then return true end  -- a scenes file set aside
+    if scenes_kept() then return true end  -- one set aside at an earlier start
     for slot = 1, S.constants.NUM_SCENES do
       local scene = S.scenes[slot]
       if scene and (scene.populated or (scene.name or "") ~= "") then return true end
@@ -634,7 +658,9 @@ return function(S)
       if marker.backed_up then write_marker(marker) end
       return
     end
-    if S.scene_file.start_outcome == "missing" and index.first_run then
+    -- a kept scenes copy is the player's too: a first run starts only where
+    -- the next start, finding it pending, would run it again (#2079)
+    if S.scene_file.start_outcome == "missing" and not scenes_kept() and index.first_run then
       if write_marker({pending = index.first_run, loaded = {}}) and not load_first_run(index.first_run) then
         write_marker({loaded = {}})
       end
