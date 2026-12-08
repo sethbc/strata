@@ -569,6 +569,168 @@ class SetAsideWindow(unittest.TestCase):
             saved = rig.read_json("17/data-sums-set-aside.json", {})
             self.assertEqual((saved.get("window"), saved.get("window_id")), (WINDOW, "49:7:100.0"))
 
+    def simulated_session(self, out):
+        """A rig over a simulated device: device.sh set-aside opens a window
+        (a new identity each time), restore closes it, the listing and the
+        kept folders' find answer from that state. state["unreadable"] reads
+        of the listing answer garbage first (open_window_identity refuses),
+        state["fail_restore"] restores stop short first, and
+        state["find_raises"] makes the kept folders' find raise."""
+        state = {"window": None, "opened": 0, "unreadable": 0, "unreadable_after_set_aside": 0,
+                 "fail_restore": 0, "find_raises": False}
+        rig = rig_module.Rig("offline", out)
+        rig.write_json_atomic("expected.json", {"commit": "0d3804bc", "set_aside": None})
+
+        def ssh(command, check=True, **_):
+            if command == norns.WINDOW_LISTING:
+                if state["unreadable"]:
+                    state["unreadable"] -= 1
+                    return "garbage"
+                return ("%s %s\n" % state["window"] if state["window"] else "") + "rig-window-listing 0\n"
+            if command.startswith("find dust/data -maxdepth 1"):
+                if state["find_raises"]:
+                    raise norns.RigError("directory unavailable")
+                return "dust/data/%s\n" % state["window"][0] if state["window"] else ""
+            if command.startswith("test ! -e"):
+                return (0, "")
+            raise Sent(command)
+
+        def device_sh(command, *arguments, **_):
+            if command == "set-aside":
+                state["opened"] += 1
+                state["window"] = (WINDOW, "49:%d:100.0" % state["opened"])
+                state["unreadable"] += state["unreadable_after_set_aside"]
+                state["unreadable_after_set_aside"] = 0
+                return 0, ("the engine is freed, and no write of its is left in dust/data/strata\ndust/data/strata set "
+                           "aside as dust/data/%s; run restore before the session ends" % WINDOW)
+            if command == "restore":
+                if state["fail_restore"]:
+                    state["fail_restore"] -= 1
+                    return 1, "device.sh: could not list dust/data/strata; nothing was touched"
+                state["window"] = None
+                return 0, "dust/data/%s renamed back to dust/data/strata" % WINDOW
+            raise Sent(command)
+
+        def verdict(item, verdict, *args, **kwargs):
+            verdicts = rig.read_json("verdicts.json", {}) or {}
+            verdicts[item] = {"verdict": verdict}
+            rig.write_json_atomic("verdicts.json", verdicts)
+        rig.device = Mock(ssh=Mock(side_effect=ssh), lua=Mock(side_effect=Sent("lua")),
+                          sc=Mock(side_effect=Sent("sc")), lua_value=Mock(side_effect=Sent("lua_value")))
+        rig.device_sh = Mock(side_effect=device_sh)
+        rig.verdict = Mock(side_effect=verdict)
+        rig.log = Mock()
+        rig.load_script = Mock()
+        rig.status = Mock(return_value={"first_run": "none"})
+        rig.listen = Mock(side_effect=Sent("listen"))  # first_run stops once its window and record are in place
+        return rig, state
+
+    @contextlib.contextmanager
+    def session_patches(self):
+        import section17
+        with patch.object(section17, "drops", return_value={}), \
+                patch.object(section17, "data_sums", return_value={"a": "1"}), \
+                patch.object(section17, "scene_names", return_value=[]), \
+                patch.object(section17.time, "sleep", lambda seconds: None), \
+                patch.object(rig_module, "settle_kept_files", lambda rig: None):
+            yield
+
+    def follow_way_out(self, rig, text):
+        """Run the steps a message's "Way out:" names, in order (first_run
+        stops at its listen, its window and record in place); returns the
+        17.3 verdicts recorded on the way."""
+        way = re.search(r"Way out[^:]*: (.*?)(?:\.(?:\s|$)|$)", text)
+        self.assertIsNotNone(way, text)
+        steps = re.findall(r"`step (\w+)`", way.group(1))
+        self.assertTrue(steps, text)
+        rig.verdict.reset_mock()
+        for name in steps:
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    sections.STEPS[name](rig)
+            except Sent:
+                self.assertEqual(name, "first_run")
+        return [c for c in rig.verdict.call_args_list if c[0][0] == "17.3"]
+
+    def test_first_run_s_unread_identity_names_a_way_out_that_gives_a_17_3(self):
+        # #2146 (third follow-up): a first_run that could not read its window's identity names the way out, and
+        # following it records a 17.3 (the first restore closes that window with none)
+        with tempfile.TemporaryDirectory() as out, self.session_patches():
+            rig, state = self.simulated_session(out)
+            state["unreadable_after_set_aside"] = 1
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Sent):
+                sections.STEPS["first_run"](rig)
+            line = next(c[0][0] for c in rig.log.call_args_list if "identity could not be read" in c[0][0])
+            judged = self.follow_way_out(rig, line)
+            self.assertEqual(len(judged), 1, line)
+            self.assertIsNone(state["window"])
+
+    def test_restore_on_another_window_names_a_way_out_that_gives_a_17_3(self):
+        # #2146 (third follow-up): restore closing a window first_run did not open names the way out to a 17.3,
+        # whether its restore succeeded or stopped short; following each records a 17.3
+        for fail in (0, 1):
+            with self.subTest(restore_stops_first=bool(fail)), tempfile.TemporaryDirectory() as out, \
+                    self.session_patches():
+                rig, state = self.simulated_session(out)
+                rig.save_json("17", "data-sums-set-aside", {"kept": {}, "window": WINDOW, "window_id": "49:9:100.0"})
+                state["window"], state["fail_restore"] = (WINDOW, "49:5:100.0"), fail
+                printed = io.StringIO()
+                if fail:
+                    with contextlib.redirect_stdout(printed), self.assertRaises(norns.RigError) as caught:
+                        sections.STEPS["restore"](rig)
+                    text = str(caught.exception)
+                else:
+                    with contextlib.redirect_stdout(printed):
+                        self.assertEqual(sections.STEPS["restore"](rig), 0)
+                    text = printed.getvalue()
+                rig.verdict.assert_not_called()
+                self.assertEqual(len(self.follow_way_out(rig, text)), 1, text)
+
+    def test_restore_reads_an_unreadable_listing_again_and_refuses_before_restoring(self):
+        # #2146 (third follow-up): an unreadable listing at restore is read again (bounded): once unreadable, the
+        # clean restore of first_run's window still judges 17.3; unreadable at every try, restore refuses before
+        # device.sh restore runs, the window left open and no verdict, and its way out records the 17.3
+        import section17
+        for unreadable, judged_now in ((1, True), (section17.WINDOW_READ_TRIES, False)):
+            with self.subTest(unreadable=unreadable), tempfile.TemporaryDirectory() as out, self.session_patches():
+                rig, state = self.simulated_session(out)
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Sent):
+                    sections.STEPS["first_run"](rig)
+                rig.verdict.reset_mock()
+                state["unreadable"] = unreadable
+                if judged_now:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(section17.restore(rig), 0)
+                    self.assertEqual(rig.verdict.call_args[0][0], "17.3")
+                    continue
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(norns.RigError) as caught:
+                    section17.restore(rig)
+                rig.verdict.assert_not_called()
+                self.assertNotIn(unittest.mock.call("restore", timeout=unittest.mock.ANY),
+                                 rig.device_sh.call_args_list)
+                self.assertIsNotNone(state["window"])  # left open
+                self.assertEqual(len(self.follow_way_out(rig, str(caught.exception))), 1)
+
+    def test_a_successful_restore_never_leaves_expected_json_naming_the_window(self):
+        # #2146 (third follow-up): after device.sh restore succeeds the window is closed (it exits 0 only once
+        # the kept folder is renamed back); a kept-folders read that raises never leaves expected.json naming it,
+        # on another window's restore and on first_run's
+        import section17
+        for ours in (False, True):
+            with self.subTest(first_runs_window=ours), tempfile.TemporaryDirectory() as out, self.session_patches():
+                rig, state = self.simulated_session(out)
+                if ours:
+                    with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Sent):
+                        sections.STEPS["first_run"](rig)
+                else:
+                    state["window"] = (WINDOW, "49:5:100.0")
+                    rig.set_aside_window(WINDOW)
+                self.assertEqual(rig.read_json("expected.json", {}).get("set_aside"), WINDOW)
+                state["find_raises"] = True
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(section17.restore(rig), 0)
+                self.assertIsNone(rig.read_json("expected.json", {}).get("set_aside"))
+
     def test_restore_judges_17_3_only_for_the_window_first_run_opened(self):
         # #2146 (second follow-up): #1389's NOT YET sends the operator to `step restore` to close a window
         # backups_and_restore opened; restore judges 17.3 only for the window first_run opened (its name and
