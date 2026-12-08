@@ -197,6 +197,7 @@ test("an engine slot length equal to the running one prints nothing and requests
   local redraws, real_request = 0, request_redraw
   request_redraw = function(...) redraws = redraws + 1; return real_request(...) end
   params:set("record_duration", 200)
+  local set_redraws = redraws  -- what a record_duration set requests by itself
   local function slot_lines()
     local count = 0
     for _, line in ipairs(context.printed) do
@@ -205,16 +206,19 @@ test("an engine slot length equal to the running one prints nothing and requests
     return count
   end
   local duration = params:lookup_param("record_duration")
-  redraws = 0  -- the duration's set above requests its own
+  redraws = 0
   for _ = 1, 2 do context.polls.fire("bufferState", context.polls.buffer_state_value(9, 0, 300)) end
   assert_equal(redraws, 0, "the running length, before a cap: no redraw requested")
   assert_equal(slot_lines(), 0, "and nothing printed")
   assert_equal(S.performance.buffer_seconds, 300)
   assert_equal(duration.controlspec.maxval, 300, "the record duration's maximum is unchanged")
   assert_equal(params:get("record_duration"), 200, "and the duration")
+  redraws = 0
   context.polls.fire("bufferState", context.polls.buffer_state_value(9, 0, 60))  -- the cap
   assert_equal(slot_lines(), 1, "the cap's one line")
-  assert_true(redraws > 0, "the cap requests a redraw, so the count sees this path")
+  -- the cap's duration set requests its own; engine_slot_seconds adds one,
+  -- so the count sees the code's own request on this path
+  assert_equal(redraws, set_redraws + 1, "the cap requests one redraw beside its duration set's")
   params:set("record_duration", 45)
   redraws = 0
   for _ = 1, 2 do context.polls.fire("bufferState", context.polls.buffer_state_value(9, 0, 60)) end
