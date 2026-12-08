@@ -1854,7 +1854,7 @@ checkFailedStartRoom = {
 // have it (a synth that never started sends none). A pool of 2 on the
 // buffer voice, five starts that never reach the server, each cut at once:
 // the three the cap freed are in neither, the two still a slot's cutting
-// synth are
+// synth are, until their judgment forgets them
 checkFreedLeaveWatchers = {
     var voice = 1, watcher = NodeWatcher.newFrom(server), churned, kept, left;
     startBufferVoice.(voice);
@@ -1867,10 +1867,17 @@ checkFreedLeaveWatchers = {
     check.((kept.size == 2) and: { left.asSet == kept.asSet },
         "notes: a note synth freed in its kill fade leaves unconfirmedStarts and the NodeWatcher (% of 5 still listed, % still a slot's cutting synth)".format(
             left.size, kept.size));
-    (engine.startConfirmWait + 0.1).wait;
-    // (the two never-started cutting synths go at their judgment, #1420; the
-    // noteOffs find their slots empty and forget nothing)
-    (1 .. 5).do({ arg slot; command.(\noteOff, voice, slot, 1) });
+    // the two never-started cutting synths go at their judgment (#1420,
+    // #2054): out of unconfirmedStarts, never kept unjudged, and no longer
+    // their slots' cutting synths
+    kept.do({ arg synth;
+        awaitJudged.(synth, voice, (1 .. 7).detect({ arg slot; slotCutting.(voice, slot) === synth }),
+            "a never-started cutting synth the pool's cap left");
+    });
+    left = kept.select({ arg synth; (1 .. 7).any({ arg slot; slotCutting.(voice, slot) === synth }) });
+    check.((kept.size == 2) and: { left.isEmpty },
+        "notes: the never-started cutting synths the pool's cap left are no longer their slots' cutting synths once judged (#1420, #2054; % kept, % still cutting)".format(
+            kept.size, left.size));
     h.stopAllVoices;
 };
 

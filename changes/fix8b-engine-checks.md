@@ -7,3 +7,4 @@
 - The memory notes' buffer memory total on standard is about 92.6 MB, the sum of the slots, the rings, the input ring and the fixed sets the same sentence lists (#2023).
 - The files notes' sweep rule names the onset pass's temporary float files beside a save's among what the stale sweep deletes (#2024).
 - The lifecycle notes say how a ring grain synth leaves `ringReaders`: `forgetGrainReader`, called by both of its watchers when it frees, `voiceSynthFreed` for a voice's own grain synth and `watchNoteSynth` for an extra note's (#2074).
+- The engine check's notes area asserts that the two never-started cutting synths the pool's cap leaves are forgotten at their judgment, where it waited and sent noteOffs that checked nothing (#2054).
