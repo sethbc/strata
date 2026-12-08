@@ -31,6 +31,7 @@ var checkSync, checkScatter, checkReleases, checkPitch, checkGrainTaps, checkGra
 var checkStageCutoff, checkStageAmp, checkEqual33, checkGates, checkGateEngine, checkMute, checkDefsSafe;
 var checkVelocity, checkStartStop, checkGateKept, checkRegateEnded, stageArgs, ringArgs, bufArgs;
 var checkScatterGlides, checkRestartPhase, checkGateLag, checkRegateSplit, checkGateFloor, checkLfoMove, checkRateAnchor, checkMovePhase;
+var checkHeldSync;
 
 // [synths, groups] on the server, from one /status reply
 nodeCounts = {
@@ -1184,6 +1185,58 @@ checkMovePhase = {
     resetModulation.value;
 };
 
+// A sync while a shape change is held behind a move's fade (#2088): LFO 0
+// (up, 0.5 Hz, depth 0.4, synced to 0.1: -0.32) on voice 2's amp is moved to
+// voice 3's on its own shape, given tri there (held: the move's fade runs)
+// and synced to 0.6, in one turn, beside a reference LFO (tri, 0.5 Hz,
+// never moved, on voice 5's amp) synced to 0.6 in the same bundle. The node
+// still plays the old shape on both channels: the channel left, fading
+// from -0.32, must step no more than the fade's ramp and the LFO's own
+// slope allow in a block (where a sync reaching the node stepped it by 0.4),
+// and the channel entered as well until the held replace (its first
+// 15 ms); the held replace must start at the synced phase advanced by
+// rate x the time since (its anchor against Lua's model at the anchor's
+// time, and the node entered against the reference), and the LFO keeps one
+// node
+checkHeldSync = {
+    var depth = 0.4, rate = 0.5, trackBus = Bus.control(server, 10), tracks, syncAnchor, anchor, model, gap, values, entered, reference;
+    var slope = 2 * depth * rate * blockSeconds, limit = (depth * blockSeconds / engine.fastLfoFadeSeconds * 1.05) + slope, steps, nodes;
+    var left = engine.fastModChannel(2, 0, 4), into = engine.fastModChannel(3, 0, 4), first = into;
+    command.(\setFastLfo, 0, 2, 4, 3, rate, depth, 0.0);
+    command.(\setFastLfo, 1, 5, 4, 1, rate, depth, 0.0);
+    h.awaitSync; 0.1.wait;
+    command.(\syncFastLfo, 0, 0.1);
+    tracks = [[left, 0.1], [into, 0.015]].collect({ arg pair, index;
+        Synth(\strataCheckKrTrack, [\in, pair[0], \out, trackBus.index + (5 * index), \seconds, pair[1]], engine.processGroup, \addToTail) });
+    h.awaitSync; 0.05.wait;
+    server.makeBundle(nil, {
+        tracks.do({ arg track; track.set(\t_reset, 1) });
+        command.(\setFastLfo, 0, 3, 4, 3, rate, depth, 0.0);
+        command.(\setFastLfo, 0, 3, 4, 1, rate, depth, 0.0);
+        command.(\syncFastLfo, 0, 0.6);
+        command.(\syncFastLfo, 1, 0.6);
+        syncAnchor = state[\lfos][0][\anchor].copy;
+    });
+    0.15.wait; h.awaitSync;
+    steps = h.readBus(trackBus);
+    values = h.readBus(Bus.new(\control, first, engine.fastModChannel(5, 0, 4) - first + 1, server));
+    entered = values.first;
+    reference = values.last;
+    nodes = lfoNodes.value.size;
+    anchor = state[\lfos][0] !? { arg place; place[\anchor].copy };
+    model = anchor !? { (syncAnchor[0] + (syncAnchor[2] * (anchor[1] - syncAnchor[1]))) % 1 };
+    gap = anchor !? { (((anchor[0] - model) + 0.5) % 1) - 0.5 };
+    tracks.do(_.free);
+    trackBus.free;
+    check.((steps[2] <= limit) and: { steps[7] <= limit } and: { anchor.notNil } and: { gap.abs < 1e-4 }
+        and: { anchor[1] >= (syncAnchor[1] + engine.envChangeSeconds - 0.001) } and: { (entered - reference).abs < 0.02 }
+        and: { nodes == 2 } and: { state[\lfos][0] !? { arg place; place[\shape] == 1 } ? false },
+        "modulation: a sync while a shape change is held behind a move's fade steps neither channel of the node playing and starts the new node at the synced phase advanced (#2088; largest steps a block, the channel left % and the one entered % before the replace, against %; the replace's anchor % s after the sync, its phase % against Lua's model %; the node entered % and the reference %; % LFO nodes)"
+            .format(steps[2].round(0.0001), steps[7].round(0.0001), limit.round(0.0001), anchor !? { (anchor[1] - syncAnchor[1]).round(0.0001) },
+                anchor !? { anchor[0].round(0.0001) }, model !? { model.round(0.0001) }, entered.round(0.0001), reference.round(0.0001), nodes));
+    resetModulation.value;
+};
+
 // Messages to LFO and scatter nodes during their releases (20 ms and
 // 0.5 s) go through sendToSynth: no /fail reply (the runner also fails on
 // the server's word for it, in capitals, anywhere in its output, so this
@@ -2057,6 +2110,7 @@ if (area.isNil or: { state.isNil }) {
     checkRestartPhase.value;
     checkRateAnchor.value;
     checkMovePhase.value;
+    checkHeldSync.value;
     checkPitch.value;
     checkGrainTaps.value;
     checkStageTaps.value;
