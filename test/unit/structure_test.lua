@@ -56,46 +56,6 @@ test("only strata.lua includes, once per module, by lib/ paths", function()
     .. "lib/a.lua:1 includes outside strata.lua", "each bad include is reported, comments and strings are not")
 end)
 
--- The places the script's Lua files could run a data file as Lua (#464):
--- every mention of tab.load (a call, or passed to pcall), and every call of
--- loadfile, dofile, loadstring or load. A data file is parsed by
--- lib/data_files.lua, never run
-local function chunk_loader_uses(sources)
-  local found = {}
-  for _, source in ipairs(sources) do
-    local sanitized = sync_check.sanitize_lua(source.text)
-    local function report(start, what)
-      local line = select(2, sanitized:sub(1, start - 1):gsub("\n", "")) + 1
-      table.insert(found, source.path .. ":" .. line .. " " .. what)
-    end
-    for start in sanitized:gmatch("()%f[%w_]tab%s*%.%s*load%f[^%w_]") do report(start, "tab.load") end
-    for start, name in sanitized:gmatch("()%f[%w_]([%a_][%w_]*)%s*%(") do
-      local before = sanitized:sub(1, start - 1)
-      local loader = name == "loadfile" or name == "dofile" or name == "loadstring" or name == "load"
-      if loader and not before:match("[%.:]%s*$") and not before:match("function%s+$") then report(start, name) end
-    end
-  end
-  return found
-end
-
-test("no data file is run as Lua: strata.lua and lib/ never use tab.load or a chunk loader (#464)", function()
-  -- the scanner itself
-  local found = chunk_loader_uses({ { path = "lib/x.lua", text = table.concat({
-    "local a = tab.load(path)",
-    "local b = pcall(tab . load, path)",
-    "local c = loadfile(path) or dofile(path) or loadstring(text) or load(text)",
-    '-- tab.load(path) in a comment; "loadfile(x)" in a string',
-    "local d = params:load(1) or S.lib.data_files.read(path) or x.load(y) or reload(z) or load_buffer(1)",
-    "local function load(x) end",
-    "for index, load in ipairs(loads) do if load.slot then end end",
-  }, "\n") } })
-  assert_equal(table.concat(found, "; "), "lib/x.lua:1 tab.load; lib/x.lua:2 tab.load; lib/x.lua:3 loadfile; "
-    .. "lib/x.lua:3 dofile; lib/x.lua:3 loadstring; lib/x.lua:3 load",
-    "each use is found; comments, strings, methods, other tables' load, definitions and locals are not")
-  found = chunk_loader_uses(read_lua_sources())
-  assert_equal(#found, 0, table.concat(found, "; "))
-end)
-
 -- #2073: AGENTS.md's source-test rule: a source is tested positively
 -- (voice_uses_synth, voice_uses_buffer, voice_uses_input,
 -- voice_uses_voice), never as not voice_uses_synth, which takes in the
@@ -144,13 +104,6 @@ test("no source is tested as not voice_uses_synth (#2073)", function()
   assert_equal(#found, 0, table.concat(found, "; "))
 end)
 
--- #1380: norns strokes on half pixels, a pixel up and left of the layout,
--- so lines and outlines are drawn through lib/ui/text.lua's helpers
--- (filled one-pixel rects; the polyline helper the one stroke). Every
--- mention of screen.stroke, screen.line or screen.line_rel in the script's
--- Lua files outside that file, comments and strings left out
-local DRAWING_HELPERS_FILE = "lib/ui/text.lua"
-
 -- #1861: every use of a field of the table `name` in Lua code, as
 -- name.field, name:field or name["field"] (or ['field']), where name is the table's
 -- own name (also as a field: S.lib.ui_text) or a local alias of it (local
@@ -176,6 +129,58 @@ local function lua_field_uses(text, name)
   table.sort(uses, function(a, b) return a.offset < b.offset end)
   return uses
 end
+
+-- The places the script's Lua files could run a data file as Lua (#464):
+-- every mention of tab.load (a call, or passed to pcall), and every call of
+-- loadfile, dofile, loadstring or load. A data file is parsed by
+-- lib/data_files.lua, never run. tab.load in each spelling lua_field_uses
+-- reads (#2039: tab["load"], tab:load, a local alias of tab); a loader by
+-- its direct call only (a loader passed on or aliased is not read)
+local function chunk_loader_uses(sources)
+  local found = {}
+  for _, source in ipairs(sources) do
+    local sanitized, uses = sync_check.sanitize_lua(source.text), {}
+    for _, use in ipairs(lua_field_uses(source.text, "tab")) do
+      if use.field == "load" then uses[#uses + 1] = { offset = use.offset, what = "tab.load" } end
+    end
+    for start, name in sanitized:gmatch("()%f[%w_]([%a_][%w_]*)%s*%(") do
+      local before = sanitized:sub(1, start - 1)
+      local loader = name == "loadfile" or name == "dofile" or name == "loadstring" or name == "load"
+      if loader and not before:match("[%.:]%s*$") and not before:match("function%s+$") then
+        uses[#uses + 1] = { offset = start, what = name }
+      end
+    end
+    table.sort(uses, function(a, b) return a.offset < b.offset end)
+    for _, use in ipairs(uses) do
+      local line = select(2, sanitized:sub(1, use.offset - 1):gsub("\n", "")) + 1
+      table.insert(found, source.path .. ":" .. line .. " " .. use.what)
+    end
+  end
+  return found
+end
+
+test("no data file is run as Lua: strata.lua and lib/ never use tab.load or a chunk loader (#464)", function()
+  -- the scanner itself
+  local found = chunk_loader_uses({ { path = "lib/x.lua", text = table.concat({
+    "local a = tab.load(path)",
+    "local b = pcall(tab . load, path)",
+    "local c = loadfile(path) or dofile(path) or loadstring(text) or load(text)",
+    '-- tab.load(path) in a comment; "loadfile(x)" in a string',
+    "local d = params:load(1) or S.lib.data_files.read(path) or x.load(y) or reload(z) or load_buffer(1)",
+    "local function load(x) end",
+    "for index, load in ipairs(loads) do if load.slot then end end",
+    -- #2039: tab.load's string index, colon call and a local alias of tab
+    'local e = tab["load"](path) or tab:load(path)',
+    "local tt = tab; local f = tt.load(path); local g = tt.loaded",
+  }, "\n") } })
+  assert_equal(table.concat(found, "; "), "lib/x.lua:1 tab.load; lib/x.lua:2 tab.load; lib/x.lua:3 loadfile; "
+    .. "lib/x.lua:3 dofile; lib/x.lua:3 loadstring; lib/x.lua:3 load; lib/x.lua:8 tab.load; lib/x.lua:8 tab.load; "
+    .. "lib/x.lua:9 tab.load",
+    "each use is found, tab.load's string index, colon call and alias too; comments, strings, methods, other "
+    .. "tables' load, definitions and locals are not")
+  found = chunk_loader_uses(read_lua_sources())
+  assert_equal(#found, 0, table.concat(found, "; "))
+end)
 
 -- Every mention of tab.save in the script's Lua files (a call, or the
 -- function passed on): a data file is written by lib/data_files.lua, to a
@@ -212,6 +217,13 @@ test("no data file is written in place: strata.lua and lib/ never use tab.save (
   found = tab_save_uses(read_lua_sources())
   assert_equal(#found, 0, table.concat(found, "; "))
 end)
+
+-- #1380: norns strokes on half pixels, a pixel up and left of the layout,
+-- so lines and outlines are drawn through lib/ui/text.lua's helpers
+-- (filled one-pixel rects; the polyline helper the one stroke). Every
+-- mention of screen.stroke, screen.line or screen.line_rel in the script's
+-- Lua files outside that file, comments and strings left out
+local DRAWING_HELPERS_FILE = "lib/ui/text.lua"
 
 local function bare_stroke_uses(sources)
   local found = {}
@@ -320,13 +332,14 @@ local EDGE_CANCEL_FILES = {
 local CLOCK_HELPER_FILE = "lib/clocks.lua"
 
 -- Every mention of clock.cancel in the script's Lua files (a call, or the
--- function passed on), counted by file, comments and strings left out
+-- function passed on), in each spelling lua_field_uses reads (#2039:
+-- clock["cancel"], clock:cancel, a local alias of clock), counted by file,
+-- comments and strings left out
 local function clock_cancel_counts(sources)
   local counts = {}
   for _, source in ipairs(sources) do
-    local sanitized = sync_check.sanitize_lua(source.text)
-    for _ in sanitized:gmatch("%f[%w_]clock%s*%.%s*cancel%f[^%w_]") do
-      counts[source.path] = (counts[source.path] or 0) + 1
+    for _, use in ipairs(lua_field_uses(source.text, "clock")) do
+      if use.field == "cancel" then counts[source.path] = (counts[source.path] or 0) + 1 end
     end
   end
   return counts
@@ -339,8 +352,12 @@ test("clock.cancel is called only in lib/clocks.lua and the listed files, as oft
     "local cancel = clock . cancel",
     '-- clock.cancel(id) in a comment; "clock.cancel(x)" in a string',
     "S.lib.clocks.cancel(handle); myclock.cancel(x); clock.canceled = 1",
+    -- #2039: a string index, a colon call and a local alias of clock
+    'clock["cancel"](id); clock:cancel(id)',
+    "local c = clock; c.cancel(id); c.run(f)",
   }, "\n") } })
-  assert_equal(counts["lib/x.lua"], 2, "a call and a reference are found; comments, strings and other names are not")
+  assert_equal(counts["lib/x.lua"], 5, "a call and a reference are found, a string index's, a colon call's and an "
+    .. "alias's too; comments, strings and other names are not")
   local problems = {}
   for path in pairs(BARE_CANCEL_FILES) do
     if EDGE_CANCEL_FILES[path] then table.insert(problems, path .. " is in both lists") end
