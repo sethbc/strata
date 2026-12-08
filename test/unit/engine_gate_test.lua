@@ -408,6 +408,59 @@ test("a lost source-sync value still sends, is repaired and can be reused after 
   assert_equal(#grain_writes(context, 1, "grainProb"), 0, "a clean check confirms retained setters again")
 end)
 
+-- #1933: a check answered while a start is unjudged (negative, #1550)
+-- confirms no source: only a clean (non-negative) answer moves the gate's
+-- confirmation. Voice 1 switches from the synth to slot 1, its checks
+-- answered by hand from then on
+local function switch_answered(context, S, negative)
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 0.05)
+  local number = last_check(context)[1] * 131072
+  context.polls.fire("commandCheck", negative and -number or number)
+end
+
+test("a check answered while a start is unjudged confirms no source: the switch back sends its full sync (#1933)", function()
+  local context, S, gate = switch_hit_fixture()
+  context.engine_answers_checks = false
+  local synth = S.constants.SOURCE_SYNTH
+  params:set("v1_source", synth + 1)
+  switch_answered(context, S, true)
+  assert_true(not gate.source_confirmed(1, synth), "a pending answer confirms no source")
+  context.clear_engine_calls()
+  params:set("v1_source", synth)
+  assert_equal(#grain_writes(context, 1, "grainProb"), 1, "the switch back sends the inherited value again")
+end)
+
+test("a pending answer, then a clean one, confirms every source sent before both (#1933)", function()
+  local context, S, gate = switch_hit_fixture()
+  context.engine_answers_checks = false
+  local synth = S.constants.SOURCE_SYNTH
+  params:set("v1_source", synth + 1)
+  switch_answered(context, S, true)
+  switch_answered(context, S, false)
+  assert_true(gate.source_confirmed(1, synth), "the clean answer confirms what the pending one covered")
+  context.clear_engine_calls()
+  params:set("v1_source", synth)
+  assert_equal(#grain_writes(context, 1, "grainProb"), 0, "the confirmed inherited value need not be set")
+end)
+
+test("starts pending for many checks in a row: each answer asks for another a check_seconds later, and a switch sends its full sync at once (#1933)", function()
+  local context, S, gate = switch_hit_fixture()
+  context.engine_answers_checks = false
+  local synth = S.constants.SOURCE_SYNTH
+  params:set("v1_source", synth + 1)
+  local checks = #named(context, "checkCommands")
+  for round = 1, 6 do
+    switch_answered(context, S, true)
+    assert_equal(#named(context, "checkCommands"), checks + round, "one check a round, never more")
+    assert_true(gate.state().due ~= nil, "a pending answer asks for another check")
+    assert_true(not gate.source_confirmed(1, synth), "still unconfirmed after " .. round .. " pending answers")
+  end
+  context.clear_engine_calls()
+  params:set("v1_source", synth)
+  assert_equal(#named(context, "setGrainSource"), 1, "the switch goes at once")
+  assert_equal(#grain_writes(context, 1, "grainProb"), 1, "with its full sync: nothing waits for a confirmation")
+end)
+
 test("an idle gate refills to the burst and never past it (#1391)", function()
   local context, S, gate = gate_state()
   local burst = S.constants.ENGINE_GATE.commands_per_window

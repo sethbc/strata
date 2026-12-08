@@ -666,15 +666,17 @@ return function(S)
       if bit(differ, voice) then
         inherited[voice] = {}
         confirmed_through[voice] = nil
-      else
+      elseif value >= 0 then
+        -- Only a clean (non-negative) answer confirms. A negative one
+        -- (#1550) means a start is unjudged: the engine may yet drop its
+        -- synths. Its counts agree all the same, so the clean answer that
+        -- follows confirms the same span; until then the source sync and
+        -- the scan's resend send in full (#1929, #1933)
         confirmed_through[voice] = outstanding.total
         -- #1929: the engine's count of this voice's commands equals Lua's
         -- since the bucket's last acknowledgment, so every one wired in
-        -- that span arrived. Not while a start is unjudged (a negative
-        -- answer, #1550): the engine may yet drop its synths, and the
-        -- repair's voiceOn start a new grain synth at 0. The clean answer
-        -- that follows holds the same span
-        if value >= 0 then hold_scan_sends(voice, acked_through[voice], outstanding.total) end
+        -- that span arrived
+        hold_scan_sends(voice, acked_through[voice], outstanding.total)
       end
     end
     local ack, done, left = 0, 0, false
