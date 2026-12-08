@@ -6,3 +6,4 @@
 - AGENTS.md's buffer memory rule names the high tier's FFT buffers.
 - The state-and-voices notes say every live source change of a running voice pitches a held MIDI own key again before its sync, not only a switch between two buffers.
 - The engine notes' `setVoiceType` row says a note already `\stream` before the switch is left, and a `\voice` note restarted under a hold freeze becomes `\stream`.
+- The technical and sequencer pages give the engine gate's bound for a step behind a seven-voice recall: up to 0.32 s late, not 0.3 s.
