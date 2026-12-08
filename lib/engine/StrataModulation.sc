@@ -560,17 +560,18 @@
 
     // syncFastLfo: the LFO's phase now (a releasing node too), and its
     // anchor (kept for a restart, even when the node has just ended). No-op
-    // without a node. While a move with a new shape fades out the channel
-    // it left (the node writes the sink, its new node not made yet, #2026)
-    // the sync sets the anchor alone, for the new node to start at, and
-    // never steps the channel fading out on the old shape; were the shape
-    // change undone meanwhile, the held set syncs the node itself
-    // (\syncHeld)
+    // without a node. While a change waits for a move's fade (held: a move
+    // with a new shape, whose node writes the sink, its new node not made
+    // yet, #2026; or any change inside an earlier move's fade, #2088) the
+    // sync sets the anchor alone, for the held change to start or sync its
+    // node at, and never steps a channel the node plays or fades out on the
+    // old shape: a held shape change's node starts at the anchor, a held
+    // set of the node's own shape syncs it (\syncHeld)
     syncFastLfo { arg lfo, phase;
         var state = areaState[\modulation];
         state[\lfos][lfo] !? { arg place;
             this.anchorFastLfo(place, phase);
-            if (place[\channel] == state[\lfoLeaveSink].index) { place[\syncHeld] = true } {
+            if ((place[\channel] == state[\lfoLeaveSink].index) or: { state[\heldLfos][lfo].notNil }) { place[\syncHeld] = true } {
                 this.sendToSynth(place[\synth].setMsg(\syncPhase, phase, \t_sync, 1));
             };
         };
