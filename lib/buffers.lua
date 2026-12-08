@@ -832,6 +832,17 @@ return function(S)
   -- one the refused file replaced), or, when that is a clear's empty slot,
   -- what the settled state before the clear saves: its file, or a take's
   -- scratch file once the engine reported the take (take_seconds)
+  -- (#2090, #2100) The last of `states` the engine had settled (no load in
+  -- flight, no check, no candidates of its own), or {} (it saves "")
+  local function last_settled(states)
+    for index = #states, 1, -1 do
+      local state = states[index]
+      if not state.unknown and not state.after_cancel and state.confirm_since == nil
+        and state.checking_load == nil and state.undecided == nil then return state end
+    end
+    return {}
+  end
+
   local function undecided_state(buffer, states, kept)
     if kept.path == nil and kept.missing_path == nil and buffer.unsure_clear then
       for index = #buffer.unsure, 1, -1 do
@@ -864,6 +875,39 @@ return function(S)
       return undecided_state(buffer, states, state)
     end
     return state
+  end
+
+  -- (#2100) A take's candidates (weigh_load_in_flight's: `weighed`, and
+  -- `load`, the load in flight's own state) once a load before the take is
+  -- refused: without the load's state when it is the newest (`newest`),
+  -- else the same; nil when the take kept no such candidates
+  local function narrowed_candidates(buffer, previous, newest)
+    local undecided = previous.undecided
+    if undecided == nil or not undecided.weighed then return nil end
+    if not newest or not undecided.load then return previous end
+    local states = {}
+    for _, state in ipairs(undecided.states) do
+      if state ~= undecided.load then states[#states + 1] = state end
+    end
+    local narrowed = undecided_state(buffer, states, undecided.saved)
+    narrowed.undecided.weighed = true
+    return narrowed
+  end
+
+  -- (#2100) What a replace take sent while the slot's newest load is in
+  -- flight (no report of it acted on) replaces: canceled before it changed
+  -- the slot, it leaves the load's file if that arrived, or what the load
+  -- replaced if it was refused, so the slot weighs every unresolved state
+  -- by the engine's next length, and buffers.data keeps the last settled one
+  function M.weigh_load_in_flight(slot, state)
+    local buffer = S.buffers[slot]
+    if state.undecided ~= nil or not state.loaded or state.confirm_since == nil
+      or buffer.loads_resolved >= buffer.loads_sent then return state end
+    local states = unresolved_states(buffer, buffer.loads_sent)
+    states[#states + 1] = state
+    local weighed = undecided_state(buffer, states, last_settled(states))
+    weighed.undecided.weighed, weighed.undecided.load = true, state
+    return weighed
   end
 
   -- A file's sample rate and length in seconds (audio.file_info), or nil, nil
@@ -1517,7 +1561,8 @@ return function(S)
       local lowest, highest = reported_hundredths(state)
       if lowest == nil then return false end
       if lowest <= reported and reported <= highest then
-        local key = state.loaded and (state.path .. "\0" .. tostring(state.start or 0)) or "empty"
+        local key = state.loaded and ((state.path or ("take " .. tostring(state.take_number))) .. "\0"
+          .. tostring(state.start or 0)) or "empty"
         if match and key ~= match_key then return false end
         match, match_key = state, key
       end
@@ -1743,6 +1788,7 @@ return function(S)
       if returned or file or refused_file then
         local ending = returned and returned.take
         local state = (returned and not ending and returned.previous) or (file and file.state)
+          or narrowed_candidates(buffer, arm.take.previous, load_number == arm.last_load)
           or empty_buffer_state("unverified")
         arm.file_number, arm.reported_file = file and file.number, nil
         local kept_changed = buffer.kept_state ~= nil and buffer.kept_state == arm.take.previous
@@ -1814,16 +1860,8 @@ return function(S)
         -- weighs every state the engine could hold (the take kept them in
         -- `unsure`: each load's previous state and the newest file) by its
         -- next length, and buffers.data keeps the last settled one
-        local states, kept = unresolved_states(buffer, load_number), {}
-        for index = #states, 1, -1 do
-          local candidate = states[index]
-          if not candidate.unknown and not candidate.after_cancel and candidate.confirm_since == nil
-            and candidate.checking_load == nil and candidate.undecided == nil then
-            kept = candidate
-            break
-          end
-        end
-        state = undecided_state(buffer, states, kept)
+        local states = unresolved_states(buffer, load_number)
+        state = undecided_state(buffer, states, last_settled(states))
       end
       if buffer.kept_state == take.previous then buffer.kept_state = state end
       take.previous, take.after_load = state, nil
@@ -2348,7 +2386,10 @@ return function(S)
         if not buffer.checking_load and buffer.load_reported_audio and take.previous.sample_rate then
           arm.reported_file = take.previous
         end
-        take.previous = empty_buffer_state("unverified")
+        -- (#2100) the owner is not known: a load still in flight leaves its
+        -- candidates (weigh_load_in_flight), else the slot says it is not known
+        take.previous = M.weigh_load_in_flight(slot, take.previous)
+        if take.previous.undecided == nil then take.previous = empty_buffer_state("unverified") end
       end
       arm.complete = returned ~= nil
       if loads.take and not arm.known then
