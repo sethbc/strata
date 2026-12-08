@@ -404,11 +404,17 @@
 
         // msg: mix (the return's level), size, damp, delayToReverb. All four
         // kept for a bypassed reverb's next node; while bypassed the level
-        // sent stays 0
+        // sent stays 0. A non-finite argument is ignored with one line, as
+        // setDelay's (fastModValuesFinite, #2028): a NaN size or damping
+        // stays in FreeVerb2's combs or the FDN's lines, leaving the return
+        // silent until a bypass, and a NaN level reaches the master's output
         this.addCommand(\setReverb, "ffff", { arg msg;
-            this.keepEffectControls(\reverb, (mix: msg[1], size: msg[2], damp: msg[3], delayToReverb: msg[4]));
-            this.setSynth(\reverb, \mix, msg[1] * this.effectLive(\reverb), \size, msg[2], \damp, msg[3],
-                \delayToReverb, msg[4]);
+            if (this.fastModValuesFinite(\setReverb, [[\mix, msg[1]], [\size, msg[2]], [\damp, msg[3]],
+                [\delayToReverb, msg[4]]])) {
+                this.keepEffectControls(\reverb, (mix: msg[1], size: msg[2], damp: msg[3], delayToReverb: msg[4]));
+                this.setSynth(\reverb, \mix, msg[1] * this.effectLive(\reverb), \size, msg[2], \damp, msg[3],
+                    \delayToReverb, msg[4]);
+            };
         });
 
         // msg: freq, res, filterType (0 lowpass, 1 highpass, 2 bandpass), mix;
