@@ -489,25 +489,26 @@ end)
 
 -- #1948: a port a departure's hook releases and a device then moves onto in
 -- the same menu close is queued by both tellings; it settles once, in the
--- place its release gave it
-test("a reconcile settles a port that a departure releases and an arrival reaches once", function()
+-- place its release gave it: port 5, released, settles before port 3, though
+-- 3's arrival is told before 5's
+test("a reconcile settles a port that a departure releases and an arrival reaches once, where its release queued it", function()
   local context = load_strata()
   local ports = local_value("S").lib.io_ports
-  context.midi.plug(3, "synth a")
+  context.midi.plug(5, "synth a")
   context.midi.plug(2, "synth b")
-  ports.claim(3, "probe")
+  ports.claim(5, "probe")
   local heard = {}
   ports.on_change("releaser", function(port, name)
-    if port == 3 and name == nil then ports.release(3, "probe") end
+    if port == 5 and name == nil then ports.release(5, "probe") end
   end)
   ports.on_settled("hook", function(port) heard[#heard + 1] = "settled " .. port .. " " .. tostring(ports.device(port)) end)
   _menu.set_mode(true)
-  context.midi.reassign(3, 5)
-  context.midi.reassign(2, 3)
+  context.midi.reassign(5, 3)
+  context.midi.reassign(2, 5)
   _menu.set_mode(false)
-  assert_equal(ports.owner(3), nil, "the departure's hook released port 3")
-  assert_equal(table.concat(heard, ", "), "settled 3 synth b, settled 5 synth a",
-    "port 3 settles once, where its release queued it, naming the device moved onto it")
+  assert_equal(ports.owner(5), nil, "the departure's hook released port 5")
+  assert_equal(table.concat(heard, ", "), "settled 5 synth b, settled 3 synth a",
+    "port 5 settles once, where its release queued it (before port 3's arrival), naming the device moved onto it")
 end)
 
 test("a release inside a departure's hooks settles once, after every change hook", function()
