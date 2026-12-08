@@ -269,10 +269,11 @@ end
 -- in the writes' wait: the first set.params line (in the file's order, the
 -- first of an id) of a param the loader sets whose param does not hold the
 -- line's value, as a problem; or nil. A file line holds the bare name its
--- installed path ends in; on the standard tier the lines the rules exempt
--- from its ranges are not read back (it clamps them), nor are the lines
--- the load did not apply (skipped, load_skipped's: #1905, nothing to
--- compare)
+-- installed path ends in; on the standard tier a line the rules exempt
+-- from its ranges is compared as its range clamps it (the tier's own
+-- clamp: the exemption lifts the range alone, #2125); the lines the load
+-- did not apply are not read back (skipped, load_skipped's: #1905, nothing
+-- to compare)
 local function readback_problem(S, text, tier, slot, skipped)
   local seen = {}
   for line in text:gmatch("[^\n]+") do
@@ -280,7 +281,7 @@ local function readback_problem(S, text, tier, slot, skipped)
     local param = id and not seen[id] and params.lookup[id] and params:lookup_param(id)
     if id then seen[id] = true end
     if param and (skipped.ids[id] or (param.t == params.tFILE and skipped.files[raw])) then param = nil end
-    if param and S.lib.factory.sound_param(param) and not (tier == "standard" and exempt(id)) then
+    if param and S.lib.factory.sound_param(param) then
       local now, same = params:get(id), false
       if param.t == params.tFILE then
         same = type(now) == "string" and now:match("[^/]*$") == raw
@@ -289,6 +290,8 @@ local function readback_problem(S, text, tier, slot, skipped)
       else
         local value = tonumber(raw) or (raw == "inf" and math.huge) or (raw == "-inf" and -math.huge) or nil
         if value and param.t == params.tNUMBER then value = util.round(value) end
+        local low, high = recipe.range_of(param)
+        if value and low and tier == "standard" and exempt(id) then value = util.clamp(value, low, high) end
         same = value ~= nil and type(now) == "number" and not differ(value, now)
       end
       if not same then
@@ -497,13 +500,15 @@ local function check_params(S, set_dir, problem)
     local param = params.lookup[id] and params:lookup_param(id)
     local low, high
     if param then low, high = range_of(param) end
-    if low and not exempt(id) then
+    -- an exempt line (RULES.standard_exempt) skips the range alone, every
+    -- other rule still holds for it (#2125)
+    if low then
       local raw = lines[id]
       local value = tonumber(raw) or (raw == "inf" and math.huge) or (raw == "-inf" and -math.huge) or nil
       if value == nil then
         -- the loader skips it (#1905): no number, not a number out of range
         problem("the line " .. id .. " = " .. tostring(raw) .. " holds no number")
-      elseif value < low or value > high then
+      elseif (value < low or value > high) and not exempt(id) then
         problem("the line " .. id .. " = " .. tostring(lines[id]) .. " is outside the standard tier's range ("
           .. low .. " to " .. high .. ")")
       elseif param.t == params.tNUMBER and value % 1 ~= 0 then
@@ -522,7 +527,8 @@ end
 -- set.params is only the first scene's state): every number entry the
 -- script lists for the scene (S.lib.scenes.scene_entries) whose param has
 -- a range, but those RULES.standard_exempt names, and an option's or a
--- binary's entry a value norns would not change (discrete_fault, #2091); a
+-- binary's entry a value norns would not change (discrete_fault, #2091),
+-- an exempt entry's too (the exemption lifts the range alone, #2125); a
 -- problem each
 local function check_scene_ranges(S, scenes, problem)
   for slot = 1, S.constants.NUM_SCENES do
@@ -532,8 +538,8 @@ local function check_scene_ranges(S, scenes, problem)
       for _, entry in ipairs(ran and entries or {}) do
         local param = type(entry.id) == "string" and params.lookup[entry.id] and params:lookup_param(entry.id)
         local low, high
-        if param and type(entry.value) == "number" and not exempt(entry.id) then low, high = range_of(param) end
-        if low and (entry.value < low or entry.value > high) then
+        if param and type(entry.value) == "number" then low, high = range_of(param) end
+        if low and (entry.value < low or entry.value > high) and not exempt(entry.id) then
           problem("scene " .. slot .. "'s " .. entry.id .. " = " .. exact_text(entry.value) .. " is outside the standard"
             .. " tier's range (" .. low .. " to " .. high .. ")")
         elseif low and discrete_fault(param, entry.value) then
