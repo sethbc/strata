@@ -2,7 +2,9 @@
 -- A small RIFF reader for the factory tool's samples: what a 16-bit PCM
 -- WAV holds and its peak. Loaded with dofile (the tool and the tests):
 --   local wav = dofile("tools/factory/lib/wav.lua")
---   wav.info(path) -> {channels, rate, bits, frames, peak} | nil, reason
+--   wav.info(path) -> {channels, rate, bits, frames, peak} | nil, reason, code
+--   wav.BITS (the one depth it reads), wav.REFUSED_BITS (the code of a
+--   refusal for another depth: verify's bits rule reads it, not the words)
 --   wav.samples(path, first_frame, count) -> {{left, right}, ...} | nil, reason
 -- peak is linear, the largest absolute sample over full scale (32768).
 -- string.unpack on Lua 5.3 (the tool's); byte arithmetic where there is
@@ -13,6 +15,8 @@ local wav = {}
 local PCM = 1
 local EXTENSIBLE = 0xFFFE
 local BITS = 16
+wav.BITS = BITS
+wav.REFUSED_BITS = "bits"
 local FULL_SCALE = 32768
 local CHUNK_HEADER = 8
 local FMT_MIN_BYTES = 16
@@ -70,7 +74,8 @@ local function chunks(bytes)
   return fmt, data
 end
 
--- A 16-bit PCM WAV's channels, rate, bits and data chunk, or nil and why
+-- A 16-bit PCM WAV's channels, rate, bits and data chunk, or nil, why and,
+-- for another depth, wav.REFUSED_BITS
 local function open_pcm(path)
   local file, problem = io.open(path, "rb")
   if not file then return nil, "cannot open: " .. tostring(problem) end
@@ -85,14 +90,14 @@ local function open_pcm(path)
   if format == EXTENSIBLE and #fmt >= EXTENSIBLE_FMT_BYTES then format = unsigned(fmt, SUBFORMAT_AT + 1, 2) end
   local channels, rate, bits = unsigned(fmt, 3, 2), unsigned(fmt, 5, 4), unsigned(fmt, 15, 2)
   if format ~= PCM then return nil, "not PCM (format " .. format .. ")" end
-  if bits ~= BITS then return nil, "not 16-bit (" .. bits .. " bits)" end
+  if bits ~= BITS then return nil, "not " .. BITS .. "-bit (" .. bits .. " bits)", wav.REFUSED_BITS end
   if channels < 1 then return nil, "no channels" end
   return { channels = channels, rate = rate, bits = bits, data = data }
 end
 
 function wav.info(path)
-  local pcm, reason = open_pcm(path)
-  if not pcm then return nil, reason end
+  local pcm, reason, code = open_pcm(path)
+  if not pcm then return nil, reason, code end
   local samples = math.floor(#pcm.data / 2)
   return {
     channels = pcm.channels,

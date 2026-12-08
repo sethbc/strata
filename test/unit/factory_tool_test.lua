@@ -50,6 +50,15 @@ end
 
 local function listed(problems) return table.concat(problems or {}, "\n") end
 
+-- How many of the problems hold text (plain)
+local function count(problems, text)
+  local found = 0
+  for _, problem in ipairs(problems or {}) do
+    if tostring(problem):find(text, 1, true) then found = found + 1 end
+  end
+  return found
+end
+
 -- fn(session) inside an open session, closed on every path
 local function with_session(opts, fn)
   local s = tool("session").open(opts)
@@ -1696,13 +1705,6 @@ test("rules: the standard tier's exemption lifts only its range: a freeze mode's
   with_session({tier = "standard"}, function()
     assert_equal(params:lookup_param("v1_freeze_mode").t, params.tOPTION, "v1_freeze_mode is an option")
   end)
-  local function count(problems, text)
-    local found = 0
-    for _, problem in ipairs(problems) do
-      if problem:find(text, 1, true) then found = found + 1 end
-    end
-    return found
-  end
   local dir = built_copy("exempt-fraction")
   set_line(dir, "probe", "v1_freeze_mode", "1.5")
   change_data(dir .. "probe/set.scenes.data", function(scenes) scenes[2].data.voices[1].values.freeze_mode = 1.5 end)
@@ -1728,13 +1730,6 @@ test("rules: an exempt param's value past the high tier's range fails, line and 
   local options
   with_session({tier = "high"}, function() options = params:lookup_param("v1_freeze_mode").count end)
   local past = options + 1
-  local function count(problems, text)
-    local found = 0
-    for _, problem in ipairs(problems) do
-      if problem:find(text, 1, true) then found = found + 1 end
-    end
-    return found
-  end
   local dir = built_copy("exempt-past-high")
   set_line(dir, "probe", "v1_freeze_mode", tostring(past))
   change_data(dir .. "probe/set.scenes.data", function(scenes) scenes[2].data.voices[1].values.freeze_mode = past end)
@@ -1762,13 +1757,6 @@ test("rules: a scene's number entry holding a fraction, and a whole-step control
   end)
   assert_true(step >= 1 and step % 1 == 0, "v1_grain_density steps by a whole number: " .. tostring(step))
   local off, on = 10 * step + step / 2, 10 * step
-  local function count(problems, text)
-    local found = 0
-    for _, problem in ipairs(problems) do
-      if problem:find(text, 1, true) then found = found + 1 end
-    end
-    return found
-  end
   local dir = built_copy("whole-scene")
   set_line(dir, "probe", "v1_grain_density", verify.exact_text(off))
   change_data(dir .. "probe/set.scenes.data", function(scenes)
@@ -1794,6 +1782,22 @@ test("rules: a scene's number entry holding a fraction, and a whole-step control
   assert_true(not names(problems, "tempo") and not names(problems, "v1_grain_density"), "whole values pass:\n" .. listed(problems))
 end)
 
+test("the bits rule reads the WAV reader's own depth and refusal code, never its words (#2135)", function()
+  local verify, wav = tool("verify"), tool("wav")
+  assert_true(type(wav.BITS) == "number" and verify.RULES.bits == wav.BITS, "the rules' depth is the reader's: "
+    .. tostring(verify.RULES.bits) .. ", " .. tostring(wav.BITS))
+  local path = fresh_folder("bits") .. "deep.wav"
+  write_wav(path, 4800, 0.5)
+  local bytes = file_text(path)
+  -- the fmt chunk's bits per sample (bytes 35 and 36) made two bytes wider
+  write_text(path, bytes:sub(1, 34) .. little_endian(wav.BITS + 8, 2) .. bytes:sub(37))
+  local info, reason, refused = wav.info(path)
+  assert_true(info == nil and type(reason) == "string", "the reader refuses it: " .. tostring(reason))
+  assert_true(refused ~= nil and refused == wav.REFUSED_BITS, "with its depth's code: " .. tostring(refused))
+  local _, _, other = wav.info(path .. ".missing")
+  assert_true(other ~= wav.REFUSED_BITS, "a missing file is not the depth's refusal")
+end)
+
 test("every problem verify.rules can report names its rule, a RULES key or a RULE_NAMES name (#2135)", function()
   -- read from the rules' own source: each call of problem, tour_problem or
   -- step_problem after the rules' heading opens with its rule's name, so a
@@ -1812,11 +1816,15 @@ test("every problem verify.rules can report names its rule, a RULES key or a RUL
   for start, name, rest in section:gmatch("()([%w_]*problem)%(([^\n]*)") do
     if section:sub(start - #"function ", start - 1) ~= "function " then
       calls = calls + 1
-      local rule = rest:match('^"([%w_]+)"')
+      -- the call's shape: its rule's name in quotes, then a comma and its
+      -- text (a lone name, which would raise when it runs, fails here), or
+      -- verify.TOOL_ERROR then its text
+      local rule = rest:match('^"([%w_]+)", ')
+      local tool_error = rest:match("^verify%.TOOL_ERROR, ") ~= nil
       -- a wrapper (tour_problem, step_problem) passes its own rule on, and
       -- the calls of the wrapper are read like the others
       local passed_on = rest:match("^rule, ") ~= nil
-      if not passed_on and not (rule and known[rule]) then unnamed[#unnamed + 1] = name .. "(" .. rest end
+      if not (passed_on or tool_error or (rule and known[rule])) then unnamed[#unnamed + 1] = name .. "(" .. rest end
     end
   end
   assert_true(calls >= 30, "the rules' calls found: " .. calls)
