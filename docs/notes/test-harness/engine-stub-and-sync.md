@@ -2,7 +2,7 @@
 
 - Every engine command needs an entry in the stub's `engine_argument_checks` (an empty one when it takes no index or enumerated value), so a new command fails until its limits are decided.
 - Every parser of the engine source runs `stubs.strip_sc_comments` first, so commented-out code is never counted.
-- Call engine commands only as `engine.<name>(...)`. Any other use of the global `engine` fails the sync check, which cannot see what it calls; the one exception is `lib/engine_gate.lua`'s read of `engine.commands` (`sync_check.COMMANDS_READER`).
+- Call engine commands only as `engine.<name>(...)`. Any other use of the global `engine` fails the sync check, which cannot see what it calls; the one exception is `lib/engine_gate.lua`'s read of `engine.commands` (`sync_check.COMMANDS_READER`). So does every route through the globals' table (#2037): `_G` or `_ENV` but as a field other than `engine` (`_G.engine`, `_G["engine"]`, `rawget(_G, "engine")`, an alias `local G = _G`), and a string literal that is exactly `"_G"`, `"_ENV"` or `"core/engine"` (`package.loaded["_G"]`, `require("core/engine")`); a docs test plants each (`sync_check fails on every way to the engine through the globals' table`). A text scan cannot see a route built at run time: a name joined or escaped in a string, `load`, or the debug library.
 
 Besides the pending commands, the sync check lets exactly two retained external commands go uncalled, each only with its own signature: the four-argument `saveBuffer` (`isff`) and the nine-argument `recordBuffer` (`ifffififf`). External controllers still send them; the script sends their numbered requests instead (`saveBufferRequest` with its own session token and request number, `recordBufferRequest` and `recordBufferAfterLoad`).
 
