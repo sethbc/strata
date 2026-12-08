@@ -1351,8 +1351,11 @@ return function(S)
   -- confirm the own scan), the engine restarted its own scan there, so
   -- the own note's pass restarts over that region; otherwise it goes on
   S.register_grain_restart(function(voice, reason)
-    if reason ~= "repair" then refresh_reference(voice, true) end
-    if reason == "repair" and repair_resent[voice] then restart_own_pass(voice, own_regions[voice]) end
+    if reason == "repair" then
+      if repair_resent[voice] then restart_own_pass(voice, own_regions[voice]) end
+    else
+      refresh_reference(voice, true)
+    end
     -- 3.7: a running voice's source switch: its regions were the old
     -- slot's (the sync that follows sends the own region's clear)
     if reason == "source" then
