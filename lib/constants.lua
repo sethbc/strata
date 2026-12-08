@@ -188,7 +188,6 @@ local START_ORDER = {
   io_controllers = 94,   -- lib/io/controllers.lua: the E16's and the faders' ports, listeners and echo clock (3.6)
   io_remote = 95,        -- lib/io/remote.lua: the remote ports claimed and asked for their hello, midigrid (3.6)
   io_osc = 96,           -- lib/io/osc.lua: osc.event, the OSC addresses and feedback (3.6)
-  io_tape = 97,          -- lib/io/tape.lua: a tape param restored on starts the loop (3.6)
   scenes_load = 100,     -- lib/scenes.lua: the registered scene fields, then scenes.data (sets S.scenes_loaded)
   macros_load = 105,     -- lib/macros.lua: macros.data (3.4)
   gestures_load = 107,   -- lib/gestures.lua: gestures.data (3.4)

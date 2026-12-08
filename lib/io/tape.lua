@@ -214,12 +214,6 @@ return function(S)
     end
   end})
 
-  -- init's start step: a tape already on (a restored param) is started;
-  -- with the default, nothing
-  S.register_start(S.constants.START_ORDER.io_tape, function()
-    if params.lookup.tapeloop and params:get("tapeloop") == 1 then start() end
-  end)
-
   S.register_cleanup(S.constants.CLEANUP_ORDER.io_tape, function()
     M.stop()
   end)

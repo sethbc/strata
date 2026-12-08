@@ -12,7 +12,7 @@
 
 ## Owns
 
-- `lib/io/tape.lua` (`S.lib.io_tape`): `TAPE` (every tunable), `add_params()` (group `strata_tape`, 7), `stop()`, `is_on()`; the four senders, the four macro targets, IO's `tape` section (seven param rows, no status; `layout_states` tape off, tape on); the start step (`START_ORDER.io_tape`, 97: starts the loop only if `tapeloop` is already on) and the cleanup step (`CLEANUP_ORDER.io_tape`, 149: `stop()`).
+- `lib/io/tape.lua` (`S.lib.io_tape`): `TAPE` (every tunable), `add_params()` (group `strata_tape`, 7), `stop()`, `is_on()`; the four senders, the four macro targets, IO's `tape` section (seven param rows, no status; `layout_states` tape off, tape on); the cleanup step (`CLEANUP_ORDER.io_tape`, 149: `stop()`). No start step: init adds `tapeloop` at its default (off) and neither Strata nor norns reads a PSET at init, so only the param's action (a player's edit, a PSET read with actions) or the `io_tape` PSET hook ever starts the loop (#1947).
 - `lib/arc/io.lua` (`S.lib.arc_io`): IO's four rings (`docs/notes/lua/arc-pages.md`).
 - Tests: `test/unit/io_tape_test.lua` against `context.softcut` and `context.audio.levels`.
 - User page: `docs/user/io/tape.md`.
