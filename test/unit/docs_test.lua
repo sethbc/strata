@@ -1124,16 +1124,45 @@ local function fragment_problem(text)
   if not found then return "no bullet under ### Added, ### Changed or ### Fixed" end
 end
 
-test("every changelog fragment has a heading and a bullet under it", function()
-  local listing = io.popen('ls -1 "' .. repo_root .. '/changes" 2>/dev/null')
+-- A fragment is one file named for its package's branch, `<branch>.md`
+-- (changes/README.md, #2003). A tree cannot show which branch added it, so
+-- the check holds what it can: an entry of `ls -1Ap` (a folder ends in /)
+-- is a .md file whose name a branch could have, in the repo's branch
+-- characters (letters, digits, ., _ and -, from a letter or digit) and by
+-- git's rules (no "..", no end in "." or ".lock"). A landing branch's name
+-- has a slash and so no fragment. Returns the problem, or nil
+local function fragment_name_problem(entry)
+  if entry:sub(-1) == "/" then
+    return "a folder; a fragment is one file named for its package's branch, and a branch with a slash has none"
+  end
+  local branch = entry:match("^(.+)%.md$")
+  if not branch then return "not a .md file" end
+  if not branch:match("^[%w][%w._-]*$") or branch:find("..", 1, true) or branch:match("%.$")
+      or branch:match("%.lock$") then
+    return "not named as a package's branch (letters, digits, ., _ and -, from a letter or digit)"
+  end
+end
+
+test("every changelog fragment is one file named as a branch, with a heading and a bullet under it (#2003)", function()
+  local listing = io.popen('ls -1Ap "' .. repo_root .. '/changes" 2>/dev/null')
   for name in listing:read("*a"):gmatch("[^\n]+") do
     if name ~= "README.md" then
-      local file = assert(io.open(repo_root .. "/changes/" .. name, "r")); local text = file:read("*a"); file:close()
-      local problem = fragment_problem(text)
+      local problem = fragment_name_problem(name)
+      if not problem then
+        local file = assert(io.open(repo_root .. "/changes/" .. name, "r")); local text = file:read("*a"); file:close()
+        problem = fragment_problem(text)
+      end
       if problem then fail("changes/" .. name .. ": " .. problem) end
     end
   end
   listing:close()
+  for _, name in ipairs({ "fix8-harness-stubs.md", "3.1-2a-main.md", "fix-review-engine_files.md" }) do
+    assert_true(fragment_name_problem(name) == nil, name .. " is a branch's fragment")
+  end
+  for _, name in ipairs({ "land/", "notes.txt", "fix stubs.md", ".hidden.md", "-x.md", "a..b.md", "a.md.md.",
+    "x.lock.md", "x..md", "Fix~1.md", ".md" }) do
+    assert_true(fragment_name_problem(name) ~= nil, name .. " is refused")
+  end
   assert_true(fragment_problem("### Added\n- one\n") == nil, "a valid fragment passes")
   assert_true(fragment_problem("Added some things\n- one\n") ~= nil, "no heading fails")
   assert_true(fragment_problem("### Added\nno bullet\n") ~= nil, "no bullet fails")
