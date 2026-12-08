@@ -85,7 +85,7 @@
     // folder and, near the RAM limit, measures its live files (#1422).
     // areaState[\files][\memory]: root, candidate (the folder's path),
     // folder (the path with a trailing slash once the shell found it this
-    // user's own, else nil), room and held (bytes, Floats: the budget the
+    // user's own, else nil), room and held (bytes, Floats: the room the
     // last measurement found and what live files hold of it), measures (the
     // shell's runs) and measured (the last one answered), swept, short (a
     // temporary file there came out missing or short: every file stages on
@@ -139,7 +139,6 @@
         memory[\root] = root;
         memory[\folder] = nil;
         memory[\room] = 0.0;
-        memory[\budget] = nil;
         memory[\swept] = false;
         memory[\short] = false;
         memory[\retryAt] = nil;
@@ -207,7 +206,6 @@
         if (kb.isNil) {
             memory[\folder] = nil;
             memory[\room] = 0.0;
-            memory[\budget] = nil;
             if (code == 4) {
                 postln("strata: " ++ memory[\candidate] ++ " is not a folder of this user's own; load snapshots and temporary files stay on storage");
             };
@@ -215,7 +213,6 @@
         };
         room = (kb * 1024) - this.memoryScratchReserveBytes;
         memory[\room] = room.max(0);
-        memory[\budget] = memory[\room];
         if (memory[\room] > 0) { memory[\short] = false };
         memory[\folder] = memory[\candidate].withTrailingSlash;
         memory[\marker] !? { arg old; if (old != markerPath) { try { File.delete(old) } } };
@@ -323,7 +320,6 @@
         postln("strata: the memory folder " ++ memory[\folder] ++ " is gone or not the one accepted; staging on storage while it is checked again");
         memory[\folder] = nil;
         memory[\room] = 0.0;
-        memory[\budget] = nil;
         this.areaCall(\measureMemoryScratch);
     }
 
