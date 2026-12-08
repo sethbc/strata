@@ -1325,6 +1325,17 @@ test("#1932: a stop ends the carry even when the voice starts again before the n
   context.clock.run_for(0.3)
   assert_near(params:get("v1_buf_rate"), LATCHED.low + 0.6 * (LATCHED.high - LATCHED.low), 1e-9,
     "inside one move: the blend")
+  -- K3 on MAIN (the page the script starts on, voice 1 selected), twice
+  context = morph_latch(0.4)
+  carried_move(context, 0.5, "carried first")
+  assert_equal(local_value("ui_page"), 1, "on MAIN")
+  key(3, 1); key(3, 0)
+  assert_true(not local_value("voices")[1].active, "K3 stopped voice 1")
+  key(3, 1); key(3, 0)
+  assert_true(local_value("voices")[1].active, "K3 started it again")
+  params:set("morph", 0.6)
+  context.clock.run_for(0.3)
+  assert_near(params:get("v1_buf_rate"), LATCHED.low + 0.6 * (LATCHED.high - LATCHED.low), 1e-9, "K3: the blend")
 end)
 
 test("#1932: a change of the note off or the channel mode keeps the carry while the note sounds", function()
