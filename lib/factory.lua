@@ -615,8 +615,9 @@ return function(S)
 
   -- Whether a scenes file set aside as unreadable or older is on the card:
   -- any of scenes.data.kept, .kept.2 ... (SCENE_LOAD.kept_suffix, the data
-  -- files' backup names); a name whose open fails other than with no such
-  -- entry counts, so a doubt keeps the player's (#2079)
+  -- files' backup names); a name whose open does not fail with no such
+  -- entry (one that opens, or fails any other way) counts, so a doubt
+  -- keeps the player's (#2079)
   local function scenes_kept()
     local live = S.lib.scenes.scene_data_dir .. FACTORY.scenes_file
     local suffix = S.lib.scenes.SCENE_LOAD.kept_suffix
