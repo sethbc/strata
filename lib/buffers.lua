@@ -80,9 +80,9 @@ return function(S)
   -- the old audio's (one sent before the load reached the engine) and
   -- settles nothing (#401). false otherwise.
   -- undecided (#2064): while the slot is unverified after a refused resend
-  -- that could not tell which of two files the engine holds, {named,
-  -- earlier}: the two candidates' states (undecided_of; a load, clear or
-  -- recording ends it). nil otherwise.
+  -- that could not tell which of two files the engine holds, {named, earlier,
+  -- saved}: the two candidates' states, and the file buffers.data keeps
+  -- (undecided_of; a load, clear or recording ends it). nil otherwise.
   S.buffers = {}
   for slot = 1, NUM_BUFFERS do
     S.buffers[slot] = {name = "empty", loaded = false, recording = false, finishing = false, restoring = false,
@@ -844,15 +844,25 @@ return function(S)
       -- file or an earlier one: a refusal gives back a slot that says so,
       -- holding both candidates (the named file as the slot shows it now,
       -- and the state it replaced) for the length the engine then reports
-      -- to tell apart (decide_undecided)
+      -- to tell apart (decide_undecided). Meanwhile buffers.data keeps the
+      -- earlier file, which the refusal did not name, or, when that state
+      -- is no file (a load over an armed take), what the rollback's
+      -- settled state saves
       if lost - 1 > buffer.loads_resolved then
         local named = M.shown_state(slot)
         if named.path ~= latest.path then
           named = {path = latest.path, loaded = true, start = start}
           named.sample_rate, named.file_seconds = file_length(latest.path)
         end
+        local earlier = latest.previous
+        local kept = earlier
+        if earlier.path == nil or earlier.after_cancel then
+          kept = rollback and rollback.previous or {}
+          if kept.confirm_since ~= nil or kept.checking_load ~= nil or kept.after_cancel then kept = {} end
+        end
         previous = empty_buffer_state("unverified")
-        previous.undecided = {named = named, earlier = latest.previous}
+        previous.undecided = {named = named, earlier = earlier,
+          saved = {path = kept.path or kept.missing_path or "", start = kept.start or 0}}
       end
       table.remove(buffer.pending_loads)
       rejected_load_span(rollback, buffer.loads_sent, latest.number, false)
@@ -1739,8 +1749,9 @@ return function(S)
   local function remembered_buffers()
     local paths, starts, settings = {}, {}, {}
     for slot = 1, NUM_BUFFERS do
-      paths[slot] = S.buffers[slot].path or S.buffers[slot].missing_path or ""
-      starts[slot] = S.buffers[slot].start or 0
+      local undecided = undecided_of(S.buffers[slot])  -- #2064
+      paths[slot] = undecided and undecided.saved.path or S.buffers[slot].path or S.buffers[slot].missing_path or ""
+      starts[slot] = undecided and undecided.saved.start or S.buffers[slot].start or 0
       settings[slot] = S.lib.samples.stored_own(slot)
     end
     return {version = BUFFER_DATA_VERSION, paths = paths, starts = starts, settings = settings}

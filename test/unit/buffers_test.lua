@@ -713,14 +713,15 @@ for _, case in ipairs({
 end
 
 -- the length cannot tell them apart (equal lengths, or a length neither
--- file gives): the slot names no file, and buffers.data names none
+-- file gives): the slot names no file, and buffers.data keeps the older
+-- one, the file the refusal did not name, so a restart still loads one
 for _, case in ipairs({
   {lost = "older", files = {a = 6, b = 6}, name = "the older lost, equal lengths"},
   {lost = "newer", files = {a = 6, b = 6}, name = "the newer lost, equal lengths"},
   {lost = "older", files = {a = 3, b = 6, held = 5}, name = "a length neither file gives"},
   {lost = "older", files = {a = 20, b = 30, held = "slot"}, name = "both longer than the slot holds"},
 }) do
-  test("a refused resend of two loads, " .. case.name .. ", names no file (#2064)", function()
+  test("a refused resend of two loads, " .. case.name .. ", names no file and keeps the older in buffers.data (#2064)", function()
     local subdir = "two-loads-undecided-" .. math.random(1, 1e9)
     local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
     context.clock.run_for(1)
@@ -734,7 +735,53 @@ for _, case in ipairs({
     for _ = 1, 5 do context.clock.run_for(1); state_report(context, 2, buffer.loads_sent, buffer.seconds) end
     assert_equal(S.lib.buffers.status(2), "unsettled", "periodic reports leave it")
     save_buffers_to_disk()
-    assert_equal(saved_path(context, 2), "", "buffers.data names no file it cannot vouch for (#1737)")
+    assert_equal(saved_path(context, 2), "/tmp/a.wav", "buffers.data keeps the older file")
+  end)
+end
+
+test("a restart after an undecided refused resend loads the older file (#2064)", function()
+  local subdir = "two-loads-restart-" .. math.random(1, 1e9)
+  local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+  context.clock.run_for(1)
+  util.make_dir(context.audio_dir)
+  for _, name in ipairs({"a.wav", "b.wav"}) do io.open(context.audio_dir .. name, "w"):close() end
+  two_loads_one_lost(context, "older", took_effect(context), {a = 6, b = 6, dir = context.audio_dir})
+  cleanup()
+  context = load_strata({ data_subdir = subdir })
+  local loads = context.calls_named("loadBuffer")
+  assert_equal(#loads, 1, "one slot restored")
+  assert_equal(loads[1].args[1], 1); assert_equal(loads[1].args[2], context.audio_dir .. "a.wav", "the older file")
+end)
+
+-- a load, a clear or a recording ends the undecided state: the slot and
+-- buffers.data then follow what replaced it
+for _, ending in ipairs({"load", "clear", "recording"}) do
+  test("a " .. ending .. " ends an undecided refused resend's state (#2064)", function()
+    local subdir = "two-loads-end-" .. ending .. "-" .. math.random(1, 1e9)
+    local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    two_loads_one_lost(context, "newer", took_effect(context), {a = 6, b = 6})
+    assert_equal(S.lib.buffers.status(2), "unsettled")
+    local expected
+    if ending == "load" then
+      load_buffer(2, "/tmp/c.wav"); context.clock.run_for(0.2)
+      state_report(context, 2, buffer.loads_sent, 0); state_report(context, 2, buffer.loads_sent, 2)
+      assert_equal(S.lib.buffers.status(2), "loaded"); assert_equal(buffer.name, "c.wav")
+      expected = "/tmp/c.wav"
+    elseif ending == "clear" then
+      clear_buffer(2); context.clock.run_for(0.2)
+      state_report(context, 2, buffer.loads_sent, 0)
+      assert_equal(S.lib.buffers.status(2), "empty")
+      expected = ""
+    else
+      record_buffer(2); context.clock.run_for(0.2)
+      assert_equal(S.lib.buffers.status(2), "recording")
+      expected = ""
+    end
+    save_buffers_to_disk()
+    assert_equal(saved_path(context, 2), expected, "buffers.data follows what replaced it")
   end)
 end
 
