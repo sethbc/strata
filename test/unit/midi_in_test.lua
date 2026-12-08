@@ -1315,6 +1315,92 @@ test("#1932: nothing is carried for a key let go in release mode or on a synth v
   assert_near(params:get("v1_buf_rate"), blend, 1e-9, "a synth voice: the blend")
 end)
 
+-- #2016: key 64 held (release mode) on voice 1, buffer 1 at key 60; scene
+-- 16 has the voice on its synth with a stored buffer rate of 2, scene 15
+-- on buffer 1 at rate 1. A recall of scene 16 writes the stored rate (the
+-- own param is then freq, so the key does not stand in for it); back on
+-- the buffer, by hand or by a recall, the held key's pitch comes back
+local function held_synth_scene(context, S)
+  held_setup(context, S)
+  if not S.voices[1].active then toggle_voice(1) end
+  params:set("v1_source", 2); params:set("v1_buf_rate", 1)
+  capture_scene(15)
+  params:set("v1_buf_rate", 2); params:set("v1_source", 1)
+  capture_scene(16)
+  params:set("v1_source", 2); params:set("v1_buf_rate", 1)
+  params:set("midi_note_off", 2)
+  midi_event({144, 64, 90})
+  context.clock.run_for(0.3)
+  local key_rate = 2 ^ (4 / 12)
+  assert_near(params:get("v1_buf_rate"), key_rate, 1e-9, "the key's rate")
+  recall_scene(16, 0)
+  context.clock.run_for(0.3)
+  assert_equal(params:get("v1_source"), 1, "on the synth")
+  assert_near(params:get("v1_buf_rate"), 2, 1e-9, "the synth scene's stored rate")
+  context.clear_engine_calls()
+  return key_rate
+end
+local function last_own_rate_sent(context)
+  local last
+  for _, call in ipairs(context.calls_named("setGrainParam")) do
+    if call.args[1] == 0 and call.args[2] == "bufRate" then last = call.args[3] end
+  end
+  return last
+end
+
+test("#2016: a held own key takes its pitch back when a hand switch returns the voice to its buffer after a synth scene", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  local key_rate = held_synth_scene(context, S)
+  params:set("v1_source", 2)
+  context.clock.run_for(0.3)
+  assert_near(params:get("v1_buf_rate"), key_rate, 1e-9, "the held key's pitch against root 60")
+  assert_near(last_own_rate_sent(context), key_rate, 1e-6, "and the last rate sent")
+end)
+
+test("#2016: a held own key takes its pitch back when a fade returns the voice to its buffer after a synth scene", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  local key_rate = held_synth_scene(context, S)
+  recall_scene(15, 0.5)
+  context.clock.run_for(1.5)
+  assert_near(params:get("v1_buf_rate"), key_rate, 1e-9, "the held key's pitch after the fade's landing")
+  assert_near(last_own_rate_sent(context), key_rate, 1e-6, "and the last rate sent")
+end)
+
+-- #2016: a recall's switch re-pitches the held key even on one root and
+-- with no rate written (follow_reference's switched): buffers 1 and 2 at
+-- key 60, scenes 1 and 2 on each at rate 1; key 64 held, the rate turned
+-- by hand under it (a live switch on one root keeps such a turn); the
+-- morph crosses from scene 1 to 2, writing no rate
+test("#2016: a morph crossing to another buffer on one root re-pitches the held key, though it writes no rate", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  for slot = 1, 2 do
+    local file = context.audio_dir .. "one-root-" .. slot .. ".wav"
+    context.audio.register(file, {channels = 2, frames = 192000, rate = 48000})
+    load_buffer(slot, file)
+    context.polls.fire("bufferState", context.polls.buffer_state_value(slot, S.buffers[slot].loads_sent, 4))
+    assert_true(S.lib.samples.set(slot, "key", 60))
+  end
+  params:set("scene_sequencer_enabled", 0)
+  params:set("midi_channel_mode", 1)
+  if not S.voices[1].active then toggle_voice(1) end
+  params:set("v1_buf_rate", 1)
+  params:set("v1_source", 3); capture_scene(2)
+  params:set("v1_source", 2); capture_scene(1)
+  params:set("midi_note_off", 2)
+  midi_event({144, 64, 90})
+  context.clock.run_for(0.3)
+  params:set("v1_buf_rate", 0.75)
+  for _, position in ipairs({0.2, 0.6, 0.9}) do
+    params:set("morph", position)
+    context.clock.run_for(0.5)
+  end
+  assert_equal(params:get("v1_source"), 3, "crossed to buffer 2")
+  assert_near(params:get("v1_buf_rate"), 2 ^ (4 / 12), 1e-9, "the held key's pitch")
+end)
+
 test("a quantized voice's MIDI notes snap to the scale, in its freq or buffer rate", function()
   local context = load_strata(); finish_startup(context)
   params:set("scale", option_index("scale", "Minor Pentatonic"))  -- C, Eb, F, G, Bb

@@ -642,6 +642,11 @@ return function(S)
   -- nothing
   function M.follow_reference(voice, switched)
     if type(voice) ~= "number" or voice < 1 or voice > NUM_VOICES or voice % 1 ~= 0 then return end
+    -- #2016: a voice whose rate does not follow the key (a synth voice, a
+    -- sliced one) leaves its rate param to whatever writes it (a scene's
+    -- stored rate, a macro): the key pitched against nothing, so the next
+    -- change that makes it follow again pitches the key afresh
+    if not rate_follows(voice) then pitched_against[voice] = nil; return end
     if pitched_against[voice] == own_reference(voice) and not switched then return end
     local own = held_own(voice)
     if own and rate_follows(voice) then own_setters[voice](own.pitch) end
