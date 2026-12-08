@@ -8,3 +8,4 @@
 
 ### Changed
 - BUFFER's page and the buffers notes now say what the next start loads after a resent file the engine refused while an earlier load was unresolved: the file loaded just before it, which the buffer may never have played; no behavior changes (#2113).
+- BUFFER's page and the buffers notes say what the next start loads after a quit while a recording ends, when the buffer was cleared while a file was still loading: the file from before the clear, since Strata cannot yet tell whether the clear reached the engine; no behavior changes (#2107).
