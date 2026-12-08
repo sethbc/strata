@@ -361,7 +361,9 @@
                     // the unlink cannot remove (blocked: its line too long for
                     // systemCmd, or the unlink refused) is watched for
                     // peaksMoverTimeout for the child's rename, then the save
-                    // fails and the part stays for deleteStaleParts (#2103)
+                    // fails and the part stays beside its destination, where
+                    // no sweep looks (#2103); a surviving child may still
+                    // rename it after the failed report
                     if (failedFallback and: { delivered.not }) {
                         var outcome = if (blockedAt.isNil) { this.unlinkMoverPart(partPath) } {
                             if (try { File.type(partPath) } == \not_found) { \gone } { \blocked }
