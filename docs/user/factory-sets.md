@@ -25,7 +25,7 @@ The first time Strata starts on a card with no data of its own yet (no scenes of
 - **To stop the tour** and stay on the scene that is playing, turn `seq` off on SCENES (E3 to the left on the `seq` field).
 - **To load another set**, open SETUP's **factory sets** list and load it as above.
 
-If the set cannot load, voices 1 and 2 start as usual, and Strata does not try it again at the next start. A first run happens only once: after it, and for anyone who already has scenes, Strata never loads a set by itself. Only a first run cut short by a restart while it loads runs again at the next start, and only while you still have no scenes. A scenes file Strata could not read, kept aside as `scenes.data.kept` (or `.kept.2`, ...), counts as your scenes for as long as it is in the data folder.
+If the set cannot load, voices 1 and 2 start as usual, and Strata does not try it again at the next start. A first run happens only once: after it, and for anyone who already has scenes, Strata never loads a set by itself. Only a first run cut short by a restart while it loads runs again at the next start, and only while you still have no scenes. A scenes file Strata could not read or use (one from an older Strata too), kept aside as `scenes.data.kept` (or `.kept.2`, ...), counts as your scenes, so it stops the first run. Once Strata has noted that, the first run does not come back, even if you delete the copy: to hear `tide`, load it from SETUP's **factory sets** list.
 
 ## The sets
 
