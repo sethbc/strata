@@ -1508,6 +1508,64 @@ for _, count in ipairs({4, 5, 7}) do
   end)
 end
 
+-- #2132, round 1: past BUFFER_STATE_LOADS loads in flight the reports wait
+-- for the gate's check (#2104); once it answers and every load is
+-- resolved, the length settles the slot on the file the engine plays
+for _, count in ipairs({8, 9}) do
+  test(count .. " loads in flight, a synced take armed and canceled, a check answered: the last file (#2132)", function()
+    local context = load_strata({ data_subdir = "past-wrap-" .. math.random(1, 1e9), paced_engine = true })
+    finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    local rate = S.constants.NORNS_SAMPLE_RATE
+    context.audio.register("/tmp/good.wav", {channels = 2, frames = 4 * rate, rate = rate})
+    for i = 1, count do context.audio.register("/tmp/l" .. i .. ".wav", {channels = 2, frames = (4 + i) * rate, rate = rate}) end
+    load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+    context.clock.run_for(4)
+    local function terminal(code) context.polls.fire("recordState", -((buffer.records_sent * 4 + code) * 8 + 1)) end
+    for i = 1, count do load_buffer(2, "/tmp/l" .. i .. ".wav") end
+    params:set("record_sync", 3)
+    record_buffer(2)
+    for n = 2, count + 1 do state_report(context, 2, n, 0) end
+    state_report(context, 2, count + 1, 4 + count)
+    terminal(0); record_buffer(2); terminal(3)         -- armed, K3, canceled
+    for _ = 1, 4 do state_report(context, 2, buffer.loads_sent, 4 + count); context.clock.run_for(1) end
+    clear_buffer(5)   -- a counted command: a check, answered
+    for _ = 1, 4 do context.clock.run_for(2.25); state_report(context, 2, buffer.loads_sent, 4 + count) end
+    assert_equal(buffer.name, "l" .. count .. ".wav", "the file the engine plays")
+    assert_equal(S.lib.buffers.status(2), "loaded")
+    assert_equal(saved_path(context, 2), "/tmp/l" .. count .. ".wav", "buffers.data keeps it")
+  end)
+end
+
+-- #2132, round 1: every load in flight stays a candidate, the oldest's
+-- included: with eight loads, the last as long as good.wav, the length
+-- cannot tell them apart, so the slot stays undecided and buffers.data
+-- keeps good.wav (#2064's rule), never the last file on a length both give
+test("8 loads in flight, the last as long as the file before them, canceled: the slot stays undecided (#2132)", function()
+  local context = load_strata({ data_subdir = "past-wrap-tie-" .. math.random(1, 1e9), paced_engine = true })
+  finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  local rate = S.constants.NORNS_SAMPLE_RATE
+  context.audio.register("/tmp/good.wav", {channels = 2, frames = 4 * rate, rate = rate})
+  for i = 1, 8 do context.audio.register("/tmp/l" .. i .. ".wav", {channels = 2, frames = (i == 8 and 4 or 4 + i) * rate, rate = rate}) end
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  local function terminal(code) context.polls.fire("recordState", -((buffer.records_sent * 4 + code) * 8 + 1)) end
+  for i = 1, 8 do load_buffer(2, "/tmp/l" .. i .. ".wav") end
+  params:set("record_sync", 3)
+  record_buffer(2)
+  terminal(0); record_buffer(2); terminal(3)         -- armed, K3, canceled
+  clear_buffer(5)   -- a counted command: a check, answered
+  for _ = 1, 4 do context.clock.run_for(2.25); state_report(context, 2, buffer.loads_sent, 4) end
+  assert_equal(S.lib.buffers.status(2), "unsettled", "the length cannot tell good.wav from l8.wav")
+  assert_equal(buffer.path, nil, "no file named")
+  assert_equal(saved_path(context, 2), "/tmp/good.wav", "buffers.data keeps the last settled file")
+end)
+
 -- #2101: a load and the plain take bound to it lost, K3, and the gate's
 -- checks unanswered past the take's 5 s fallback. The engine never
 -- reported the take, so the fallback never settles it as a recorded take

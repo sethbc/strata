@@ -575,7 +575,7 @@ return function(S)
       S.lib.buffers.recording_started(slot, playable, not playable and delay > 0 and takes[slot], last_load)
       buffer.recording = true
       if not playable and delay <= 0 then take_started(slot, takes[slot]) end
-      buffer.pending_loads = {}  -- a failure reported for an earlier load changes nothing now
+      buffer.pending_loads, buffer.untracked_loads = {}, {}  -- a failure reported for an earlier load changes nothing now
       buffer.restoring = false
       buffer.settled_empty = false
       buffer.kept_state, buffer.undecided = nil, nil  -- (a canceled take's previous state keeps its own, #2064)
