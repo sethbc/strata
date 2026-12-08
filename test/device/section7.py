@@ -144,7 +144,7 @@ def setting(rig):
 
 # tier-original.json kept by a rig before #2049, with no window: it is never replaced or applied. The old `step
 # tier` ran unwindowed, so inside another step's window too, where the file holds that window's first-run folder's
-# setting; with no window open it holds the player's own.
+# setting; with no window open it holds what SETUP had then, the player's own unless an earlier run had changed it.
 #
 # "Set SETUP back to it" is the answer that can harm (it writes a first-run folder's value over the player's tier),
 # and deleting it would lose the player's only record of their tier when it was theirs, so the line never says to
@@ -169,7 +169,9 @@ def setting(rig):
 # after it and cannot tell: neither answer is safe there, since a file moved into any run that never forced looks
 # the same. A window there: the file holds that window's first-run folder's setting (set nothing, move it aside).
 # None there, that run's `tier forced` the last in rig.log (a later one may be a put-back, after which this file
-# is a later keep's, moved), and no start-up check after it shows a window or a failure: it holds the player's own.
+# is a later keep's, moved), and no start-up check after it shows a window or a failure: it was kept with no window
+# open, so it holds what SETUP had when that run began, the player's own unless an earlier run had already changed
+# it (an old no-window run that forced while another file existed), which the rig cannot tell.
 LEGACY_CHECK = re.compile(r"no kept data folder but the rig's own open window \(the data is not left set aside\): (.*)$")
 LEGACY_OPEN = re.compile(r"set aside by the rig's first run \((strata-kept-[0-9-]+)\)")
 LEGACY_ENTRY = re.compile(r"^(\d\d:\d\d:\d\d) (.*)$")
@@ -200,10 +202,11 @@ LEGACY_FORCED_AFTER = (
     "and their earlier setting was kept nowhere, so check SETUP's tier with the player")
 LEGACY_OUTSIDE = (
     "The start-up checks logged last before it passed and list no kept folder; it was %s, that line is the last "
-    "`tier forced` in rig.log, and no start-up check after it shows a window or a failure, so it holds the player's "
-    "own setting (%s), from before the rig forced it in their folder. By hand: with the player's folder in place (no "
-    "window open), note SETUP's tier and slot length, compare them with it and set them back in SETUP if they "
-    "differ; then move the file aside (rename it and keep it)")
+    "`tier forced` in rig.log, and no start-up check after it shows a window or a failure: it was kept by a run with "
+    "no window open, so it holds what SETUP had when that run began (%s), which is the player's own setting unless "
+    "an earlier run had already changed it, and the rig cannot tell which. By hand: with the player's folder in "
+    "place (no window open), note SETUP's tier and slot length, compare them with it and set them back in SETUP if "
+    "they differ; then move the file aside (rename it and keep it)")
 LEGACY_MEASURED = ("kept %d s after those checks (at most %d s) at %s, and its run's `tier forced` line logged %d s "
                    "after it")
 LEGACY_UNKNOWN = (
@@ -213,10 +216,12 @@ LEGACY_UNKNOWN = (
     "is theirs only if it is dated at most %d s after them and their run logged `tier forced` after the file's time "
     "(a file whose time was moved by a touch, an editor or a copy is not). (1) If they passed, their `no kept data "
     "folder` line lists no strata-kept folder, their `tier forced` line is the last in rig.log, and no start-up "
-    "check after it lists one or failed, the file holds the player's own setting (%s): with their folder in place, "
-    "note SETUP's tier and slot length, compare them with it and set them back in SETUP if they differ, then move "
-    "the file aside. (2) If they read `set aside by the rig's first run`, it holds that window's first-run folder's "
-    "setting: set nothing, and move the file aside (never delete it). Otherwise leave it and SETUP as they are")
+    "check after it lists one or failed, the file was kept by a run with no window open and holds what SETUP had "
+    "when that run began (%s), the player's own setting unless an earlier run had already changed it, which the rig "
+    "cannot tell: with their folder in place, note SETUP's tier and slot length, compare them with it and set them "
+    "back in SETUP if they differ, then move the file aside. (2) If they read `set aside by the rig's first run`, it "
+    "holds that window's first-run folder's setting: set nothing, and move the file aside (never delete it). "
+    "Otherwise leave it and SETUP as they are")
 
 
 def legacy_log(rig):
