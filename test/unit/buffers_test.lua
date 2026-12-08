@@ -1216,6 +1216,150 @@ test("a lost clear, then a refused load, names no file until the engine's report
   assert_equal(buffer.path, "/tmp/good.wav", "the report's 4 s is good.wav's")
 end)
 
+-- #2098: a provisional state, one the engine's next length report decides
+-- (a canceled take's kept state, #311; an undecided slot, #2064), saves
+-- what the settled state it stands for would: a write inside the window,
+-- forced here, or the script's exit there, keeps it, and the write after
+-- the report saves what the report settled
+for _, case in ipairs({
+  {held = 4, after = "/tmp/good.wav", name = "the engine kept good.wav"},
+  {held = 0, after = "", name = "the take had emptied the slot"},
+}) do
+  test("a canceled take keeps the earlier file in buffers.data until the length report: " .. case.name .. " (#2098)", function()
+    local context = load_strata({ data_subdir = "canceled-window-" .. case.held .. "-" .. math.random(1, 1e9),
+      paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+    context.clock.run_for(4)
+    params:set("record_sync", 3)
+    record_buffer(2); record_buffer(2)   -- a synced take, then K3 while it waits
+    context.polls.fire("recordState", -((buffer.records_sent * 4 + 3) * 8 + 1))   -- canceled
+    assert_equal(buffer.path, nil, "the slot shows empty until the report")
+    save_buffers_to_disk()
+    assert_equal(saved_path(context, 2), "/tmp/good.wav", "a write inside the window keeps the earlier file")
+    state_report(context, 2, buffer.loads_sent, case.held)
+    context.clock.run_for(0.5)   -- the timed write, not forced
+    assert_equal(saved_path(context, 2), case.after, "the write after the report saves what it settled")
+  end)
+end
+
+test("a script exit inside a canceled take's window saves the earlier file (#2098)", function()
+  local context = load_strata({ data_subdir = "canceled-exit-" .. math.random(1, 1e9), paced_engine = true })
+  finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  params:set("record_sync", 3)
+  record_buffer(2); record_buffer(2)
+  context.polls.fire("recordState", -((buffer.records_sent * 4 + 3) * 8 + 1))   -- canceled
+  cleanup()
+  assert_equal(saved_path(context, 2), "/tmp/good.wav", "the exit keeps the earlier file")
+end)
+
+-- #2098: the kept state is a take with its own settings: a write inside the
+-- window keeps the take's scratch path and its settings
+test("a canceled take over a take keeps the take and its settings in buffers.data until the report (#2098)", function()
+  local context = load_strata({ data_subdir = "canceled-over-take-" .. math.random(1, 1e9), paced_engine = true })
+  finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  local function terminal(code) context.polls.fire("recordState", -((buffer.records_sent * 4 + code) * 8 + 1)) end
+  record_buffer(2); terminal(1); context.clock.run_for(1.5); record_buffer(2)
+  state_report(context, 2, buffer.loads_sent, 1.5); terminal(2)
+  context.clock.run_for(3)
+  local take_path = buffer.path
+  assert_true(take_path ~= nil and buffer.loaded, "a settled take on its scratch path")
+  assert_true(S.lib.samples.set(2, "tempo", 96), "the take's own settings")
+  params:set("record_sync", 3)
+  record_buffer(2); record_buffer(2)   -- a synced take, then K3 while it waits
+  terminal(3)                          -- canceled
+  save_buffers_to_disk()
+  local saved = context.tab.load(context.data_dir .. "strata/buffers.data")
+  assert_equal(saved.paths[2], take_path, "the take's scratch path")
+  assert_equal(saved.settings[2] and saved.settings[2].tempo, 96, "with its settings")
+  state_report(context, 2, buffer.loads_sent, 1.5)
+  context.clock.run_for(0.5)
+  saved = context.tab.load(context.data_dir .. "strata/buffers.data")
+  assert_equal(saved.paths[2], take_path, "the report kept the take")
+  assert_equal(saved.settings[2] and saved.settings[2].tempo, 96, "and its settings")
+end)
+
+-- #2098: a refusal of a file sent before a synced take, arriving after the
+-- take's cancel, changes what the cancel kept: buffers.data follows it at
+-- once (the timed write), before the length report
+test("a refusal after a synced take's cancel moves buffers.data to the file it gives back (#2098)", function()
+  local context = load_strata({ data_subdir = "cancel-then-refusal-" .. math.random(1, 1e9), paced_engine = true })
+  finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  load_buffer(2, "/tmp/x.wav")
+  params:set("record_sync", 3)
+  record_buffer(2); record_buffer(2)   -- a synced take right after it, then K3
+  context.polls.fire("recordState", -((buffer.records_sent * 4 + 3) * 8 + 1))   -- canceled
+  context.clock.run_for(0.5)   -- the cancel's own timed write
+  -- the cancel keeps the arm's verdict (#1880: whether x.wav arrived is
+  -- unknown, so the slot names no file), which either report settles on
+  assert_equal(saved_path(context, 2), "", "the kept state names no file")
+  context.polls.fire("bufferLoadFailed", load_failed_value(2, buffer.loads_sent))   -- x.wav's read failed late
+  context.clock.run_for(0.5)   -- the timed write, before any length report
+  assert_equal(saved_path(context, 2), "/tmp/good.wav", "the file the cancel now gives back")
+end)
+
+-- #2098: a clear sent while a load still reads, then a refused load: the
+-- slot is undecided (#2096) between good.wav, the loading x.wav and the
+-- cleared slot. x.wav never settled, so buffers.data keeps good.wav, the
+-- settled file before the clear, never the loading file's name
+local function clear_during_load(context)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  local rate = S.constants.NORNS_SAMPLE_RATE
+  context.audio.register("/tmp/good.wav", {channels = 2, frames = 4 * rate, rate = rate})
+  context.audio.register("/tmp/x.wav", {channels = 2, frames = 3 * rate, rate = rate})
+  context.audio.register("/tmp/y.wav", {channels = 2, frames = 5 * rate, rate = rate})
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  load_buffer(2, "/tmp/x.wav")
+  clear_buffer(2); context.clock.run_for(0.1)
+  load_buffer(2, "/tmp/y.wav"); context.clock.run_for(0.2)
+  -- the engine read x.wav, cleared the slot and refused y.wav: its length
+  -- under y.wav's number, then the refusal
+  state_report(context, 2, buffer.loads_sent, 0)
+  context.polls.fire("bufferLoadFailed", load_failed_value(2, buffer.loads_sent))
+  assert_equal(S.lib.buffers.status(2), "unsettled", "undecided until the next report")
+end
+
+test("a clear during a load, then a refused load, keeps the settled file in buffers.data meanwhile (#2098)", function()
+  local context = load_strata({ data_subdir = "clear-during-load-" .. math.random(1, 1e9), paced_engine = true })
+  finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  clear_during_load(context)
+  save_buffers_to_disk()
+  assert_equal(saved_path(context, 2), "/tmp/good.wav", "never the loading file's name")
+  state_report(context, 2, buffer.loads_sent, 0)   -- the next periodic report: the cleared slot
+  assert_equal(S.lib.buffers.status(2), "empty")
+  context.clock.run_for(0.5)
+  assert_equal(saved_path(context, 2), "", "the write after the report saves the cleared slot")
+end)
+
+test("a script exit inside a clear-during-load window saves the settled file (#2098)", function()
+  local context = load_strata({ data_subdir = "clear-during-load-exit-" .. math.random(1, 1e9), paced_engine = true })
+  finish_startup(context)
+  context.clock.run_for(1)
+  clear_during_load(context)
+  cleanup()
+  assert_equal(saved_path(context, 2), "/tmp/good.wav", "the exit keeps the settled file")
+end)
+
 -- #2096: a lost clear alone is the slot's latest change, which the gate
 -- sends again (docs/notes/lua/engine-gate.md): the slot shows it empty
 -- throughout and the engine gets the clear

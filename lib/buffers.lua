@@ -836,7 +836,8 @@ return function(S)
     if kept.path == nil and kept.missing_path == nil and buffer.unsure_clear then
       for index = #buffer.unsure, 1, -1 do
         local state = buffer.unsure[index]
-        if state.path ~= nil and not state.after_cancel and (state.take_number == nil or state.take_seconds ~= nil) then
+        if state.path ~= nil and not state.after_cancel and (state.take_number == nil or state.take_seconds ~= nil)
+          and state.confirm_since == nil and state.checking_load == nil then  -- (#2098: settled, never a load in flight)
           kept = state
           break
         end
@@ -1634,7 +1635,8 @@ return function(S)
     -- it right after "canceled") says what the take left: audio means it had
     -- not prepared the slot, which is as it was before the take
     if buffer.kept_state ~= nil then
-      if settle_kept_state(slot, has_audio) then changed = true end
+      settle_kept_state(slot, has_audio)
+      changed = true  -- (#2098: what buffers.data saves follows it either way)
     elseif buffer.arm_loads and buffer.arm_loads.restored and resolve_ending_take(slot, buffer.arm_loads) then
       apply_buffer_state(slot, buffer.arm_loads.take.previous)
       buffer.arm_loads = nil
@@ -1743,7 +1745,8 @@ return function(S)
         local state = (returned and not ending and returned.previous) or (file and file.state)
           or empty_buffer_state("unverified")
         arm.file_number, arm.reported_file = file and file.number, nil
-        if buffer.kept_state == arm.take.previous then buffer.kept_state = state end
+        local kept_changed = buffer.kept_state ~= nil and buffer.kept_state == arm.take.previous
+        if kept_changed then buffer.kept_state = state end
         arm.take.previous = state
         arm.known, arm.complete = (returned ~= nil and not ending) or file ~= nil, returned ~= nil
         if rollback and rollback.arm == arm then
@@ -1757,6 +1760,7 @@ return function(S)
           if M.update_recovered_arm(slot, arm.take) then buffer_display_changed() end
         end
         if returned and arm.known then buffer.arm_loads = nil end
+        if kept_changed then buffer_display_changed() end  -- (#2098: buffers.data saves the kept state)
       end
       return
     end
@@ -1906,13 +1910,29 @@ return function(S)
   -- remembered file that was missing on start is kept: it may be on a drive
   -- that is mounted again later), "" for none, the start, and (3.7) a
   -- take's settings, or false
+  -- (#2098) A provisional state, which the engine's next length report
+  -- decides (a canceled take's kept_state, #311; an undecided slot, #2064),
+  -- saves what the settled state it stands for saves: so does a write in
+  -- its window, at the script's exit too, a take's settings included.
+  -- `state`: the slot itself or the state it keeps (both have the fields
+  -- read here, and the kept one is applied as it is: settle_kept_state).
+  -- Returns the path, the start and the path whose take settings go along
+  local function saved_of(state)
+    local undecided = undecided_of(state)
+    if undecided then return undecided.saved.path, undecided.saved.start, undecided.saved.path end
+    return state.path or state.missing_path or "", state.start or 0, state.path
+  end
   local function remembered_buffers()
     local paths, starts, settings = {}, {}, {}
     for slot = 1, NUM_BUFFERS do
-      local undecided = undecided_of(S.buffers[slot])  -- #2064
-      paths[slot] = undecided and undecided.saved.path or S.buffers[slot].path or S.buffers[slot].missing_path or ""
-      starts[slot] = undecided and undecided.saved.start or S.buffers[slot].start or 0
+      local buffer = S.buffers[slot]
+      local own_path
+      paths[slot], starts[slot], own_path = saved_of(buffer.kept_state or buffer)
+      -- (S.lib.samples.stored_own reads the slot's path: shown the saved one)
+      local shown = buffer.path
+      buffer.path = own_path
       settings[slot] = S.lib.samples.stored_own(slot)
+      buffer.path = shown
     end
     return {version = BUFFER_DATA_VERSION, paths = paths, starts = starts, settings = settings}
   end
