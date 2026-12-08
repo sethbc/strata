@@ -252,16 +252,16 @@ return function(S)
     S.lib.ui_flash.start("hints", IO_PAGE.texts.not_saved, nil, UI_PAGES.index.IO)
   end
 
-  -- E3 on a param or rig row (fine: ALT+E3 on a rig row): a binary param
-  -- is set to 1 or 0 (set_binary_param, which echoes it to a MIDI map);
-  -- any other through enc_param_delta (ALT+E3 turns it finely there); a
-  -- rig setting steps, and a write that fails flashes on the hint row
   -- Whether ALT+E3 turns a row finely: a rig row (its fine step) or a
   -- control param (enc_param_delta); a number or option param steps whole
   local function turns_finely(row)
     return row.kind == "rig" or (row.kind == "param" and params:lookup_param(row.param_id).t == params.tCONTROL)
   end
 
+  -- E3 on a param or rig row (fine: ALT+E3 on a rig row): a binary param
+  -- is set to 1 or 0 (set_binary_param, which echoes it to a MIDI map);
+  -- any other through enc_param_delta (ALT+E3 turns it finely there); a
+  -- rig setting steps, and a write that fails flashes on the hint row
   local function edit(row, d, fine)
     if row.kind == "param" then
       if is_binary(row) then
