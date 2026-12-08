@@ -708,8 +708,7 @@ return function(S)
   -- note: the start counts, so both sides agree). norns' audio.file_info
   -- gives its frames and rate; a file it cannot open (0 frames) is rejected
   -- at once, unchecked
-  local function slot_read_frames(frames, rate, start)
-    local seconds = S.performance.buffer_seconds
+  local function slot_read_frames(frames, rate, start, seconds)
     local slot_frames = math.min(math.floor(rate * seconds), S.constants.NORNS_SAMPLE_RATE * seconds)
     local start_frame = start * rate
     if start_frame >= frames then
@@ -724,26 +723,34 @@ return function(S)
     if S.performance.buffer_seconds <= standard_seconds or not (audio and audio.file_info) then return false end
     local inspected, _, frames, rate = pcall(audio.file_info, path)
     if not inspected or type(frames) ~= "number" or type(rate) ~= "number" or rate <= 0 then return false end
-    return slot_read_frames(frames, rate, start) > S.constants.NORNS_SAMPLE_RATE * standard_seconds
+    return slot_read_frames(frames, rate, start, S.performance.buffer_seconds) > S.constants.NORNS_SAMPLE_RATE * standard_seconds
   end
 
-  -- (#2064) The length in hundredths the engine reports for a state
+  -- (#2064) The lengths in hundredths the engine may report for a state
   -- (bufferState's seconds, frames over the file's rate rounded to the
-  -- hundredth): for a file what loadSlot reads, as above; 0 for a settled
-  -- empty slot (a clear's, an empty start's). nil for any other state (a
-  -- take's, one awaiting a report, a file whose rate or length norns could
-  -- not read): its length is not known
+  -- hundredth), lowest and highest: for a file what loadSlot reads, as
+  -- above, capped at the engine's slot length, which Lua's
+  -- buffer_seconds only meets once the poll's slot length has lowered it
+  -- (docs/notes/lua/performance.md): any from the standard slot's to
+  -- Lua's. 0 for a settled empty slot (a clear's, an empty start's). nil
+  -- for any other state (a take's, one awaiting a report, a file whose rate
+  -- or length norns could not read): its length is not known
   local function reported_hundredths(state)
-    if state.after_cancel or state.unknown or state.take_number ~= nil or state.confirm_since ~= nil and not state.loaded
-      or state.checking_load ~= nil then return nil end
+    if state.after_cancel or state.unknown or state.take_number ~= nil or state.confirm_since ~= nil and not state.loaded then
+      return nil
+    end
     if not state.loaded then
-      if state.settled_empty == false and state.path == nil then return 0 end
+      if state.settled_empty == false and state.path == nil then return 0, 0 end
       return nil
     end
     local rate, file_seconds = state.sample_rate, state.file_seconds
     if state.path == nil or type(rate) ~= "number" or type(file_seconds) ~= "number" or rate <= 0 then return nil end
     local frames = math.floor(file_seconds * rate + 0.5)
-    return math.floor(slot_read_frames(frames, rate, state.start or 0) / rate * 100 + 0.5)
+    local function at(seconds)
+      return math.floor(slot_read_frames(frames, rate, state.start or 0, seconds) / rate * 100 + 0.5)
+    end
+    local most = S.performance.buffer_seconds
+    return at(math.min(S.constants.STANDARD_BUFFER_SECONDS, most)), at(most)
   end
 
   -- (#2064) Every state the engine could hold at a resend of the slot's
@@ -1418,9 +1425,9 @@ return function(S)
 
   -- (#2064) A length report under the slot's newest load while it is
   -- undecided: the engine holds the candidate that gives that length
-  -- (reported_hundredths: a file's rate, its start and the slot's cap, or
-  -- 0 s for an empty slot, compared in the report's hundredths as #1691
-  -- compares a take's). One match settles the slot on that state (the same
+  -- (reported_hundredths: a file's rate, its start and every slot length
+  -- the engine may have, or 0 s for an empty slot, in the report's
+  -- hundredths, which #1691 compares too). One match settles it on that state (the same
   -- file from the same start, or an empty slot, counted once); two, or
   -- none, or a candidate whose length is unknown leave it undecided. True
   -- when it settled
@@ -1429,9 +1436,9 @@ return function(S)
     local reported = math.floor(seconds * 100 + 0.5)
     local match, match_key
     for _, state in ipairs(candidates.states) do
-      local predicted = reported_hundredths(state)
-      if predicted == nil then return false end
-      if predicted == reported then
+      local lowest, highest = reported_hundredths(state)
+      if lowest == nil then return false end
+      if lowest <= reported and reported <= highest then
         local key = state.loaded and (state.path .. "\0" .. tostring(state.start or 0)) or "empty"
         if match and key ~= match_key then return false end
         match, match_key = state, key
