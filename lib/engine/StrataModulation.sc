@@ -354,6 +354,7 @@
             });
         };
         place[\released] = false;
+        place[\syncHeld] = false;
         this.anchorFastLfo(place, phase ? 0);
         ^this.areaCall(\watchFastLfo, lfo, synth, place[\channel])
     }
@@ -408,9 +409,10 @@
     // yet in sclang, even after a re-gate, which then reached nothing: a
     // Synth.replace of it would be refused and make no node, and the place
     // would keep a synth that never started. So its shape change frees it
-    // (quietly) and starts a new node, in one bundle. A new node starts at
-    // phase 0 (Lua syncs it); a set keeps the phase, re-anchored at the new
-    // rate.
+    // (quietly) and starts a new node, in one bundle. A new place's node
+    // starts at phase 0 (Lua syncs it), a shape change's node at the LFO's
+    // phase now (the anchor: a sync that came while the change was held
+    // holds, #2026); a set keeps the phase, re-anchored at the new rate.
     // A move never steps a channel (#1836, as an envelope route's move,
     // #1315, #1316): the node itself crossfades the channel it leaves to 0
     // and the channel it enters up over 20 ms (t_fade, leave, entered;
@@ -473,25 +475,35 @@
         if (shape == place[\shape]) {
             place[\running] = true;
             state[\nodeChannels][place[\synth]] = channel;
+            // (a sync held while the node wrote the sink reaches it now)
             this.sendToSynth(place[\synth].setMsg(\gate, 1,
-                *(controls ++ (if (moved) { [\leave, oldChannel, \t_fade, 1, \entered, 1] } { [] }))));
+                *(controls ++ (if (moved) { [\leave, oldChannel, \t_fade, 1, \entered, 1] } { [] })
+                    ++ (if (place[\syncHeld] == true) { [\syncPhase, phase, \t_sync, 1] } { [] }))));
+            place[\syncHeld] = false;
             if (moved) { place[\fadeUntil] = this.envNow + this.envChangeSeconds };
             ^this
         };
         place[\shape] = shape;
         old = place[\synth];
+        // The new shape's node starts at the LFO's phase now, the anchor's
+        // (#2026), synced in the bundle that makes it: a sync that came
+        // while the change was held (Lua sends one with every shape change)
+        // holds on it.
         // (watchFastLfo and startFastLfo through areaCall: the node's
         // onFree keeps the frame watching it, which, called directly,
         // would keep this method's frame and its caller, maybe a
         // function's frame, freed as it returns, #211)
         place[\synth] = if (place[\released].not) {
-            this.anchorFastLfo(place, 0);
-            this.areaCall(\watchFastLfo, lfo, Synth.replace(old, this.fastLfoDefName(shape), controls ++ this.fastLfoLeavePairs),
-                channel)
+            context.server.makeBundle(nil, {
+                fresh = Synth.replace(old, this.fastLfoDefName(shape), controls ++ this.fastLfoLeavePairs);
+                this.sendToSynth(fresh.setMsg(\syncPhase, phase, \t_sync, 1));
+            });
+            place[\syncHeld] = false;
+            this.areaCall(\watchFastLfo, lfo, fresh, channel)
         } {
             context.server.makeBundle(nil, {
                 this.sendToSynth(old.freeMsg);
-                fresh = this.areaCall(\startFastLfo, lfo, place);
+                fresh = this.areaCall(\startFastLfo, lfo, place, phase);
             });
             fresh
         };
@@ -535,11 +547,19 @@
 
     // syncFastLfo: the LFO's phase now (a releasing node too), and its
     // anchor (kept for a restart, even when the node has just ended). No-op
-    // without a node
+    // without a node. While a move with a new shape fades out the channel
+    // it left (the node writes the sink, its new node not made yet, #2026)
+    // the sync sets the anchor alone, for the new node to start at, and
+    // never steps the channel fading out on the old shape; were the shape
+    // change undone meanwhile, the held set syncs the node itself
+    // (\syncHeld)
     syncFastLfo { arg lfo, phase;
-        areaState[\modulation][\lfos][lfo] !? { arg place;
+        var state = areaState[\modulation];
+        state[\lfos][lfo] !? { arg place;
             this.anchorFastLfo(place, phase);
-            this.sendToSynth(place[\synth].setMsg(\syncPhase, phase, \t_sync, 1));
+            if (place[\channel] == state[\lfoLeaveSink].index) { place[\syncHeld] = true } {
+                this.sendToSynth(place[\synth].setMsg(\syncPhase, phase, \t_sync, 1));
+            };
         };
     }
 
