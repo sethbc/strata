@@ -171,10 +171,13 @@ end
 -- outside the loop) and the code after the end read the global. Blocks are
 -- counted by their keywords in the sanitized text (comments and strings
 -- blanked): function, do (a for's and a while's too), if and repeat open
--- one; end and until close it. Returns the bodies { { from, to } } and the
--- offsets of the header's names
+-- one; end and until close it. A loop whose header (from for to its first
+-- do) holds a function, the only way a block gets into an expression, is
+-- refused instead and hides nothing, so no do in that function is taken
+-- for the loop's. Returns the bodies { { from, to } }, the offsets of the
+-- header's names and those of the refused loops' names
 local function lua_for_scopes(sanitized, name)
-  local scopes, headers, stack, pending = {}, {}, {}, false
+  local scopes, headers, refused, stack, pending = {}, {}, {}, {}, false
   for start, word, finish in sanitized:gmatch("()([%a_][%w_]*)()") do
     local field = sanitized:sub(math.max(1, start - 20), start - 1):match("[%.:]%s*$")
     if field then
@@ -190,12 +193,16 @@ local function lua_for_scopes(sanitized, name)
     elseif word == "for" then
       local header = sanitized:match("^(.-)%f[%w_]do%f[^%w_]", finish) or ""
       local names = header:match("^(.-)%f[%w_]in%f[^%w_]") or header:match("^([^=]*)=") or ""
+      local holds_function = header:find("%f[%w_]function%f[^%w_]") ~= nil
       for offset, each in names:gmatch("()([%a_][%w_]*)") do
-        if each == name then headers[finish + offset - 1] = true; pending = true end
+        if each == name then
+          headers[finish + offset - 1] = true
+          if holds_function then refused[#refused + 1] = finish + offset - 1 else pending = true end
+        end
       end
     end
   end
-  return scopes, headers
+  return scopes, headers, refused
 end
 
 -- #2092 (fix round 2): every declaration of a loader's name in a Lua text
@@ -241,12 +248,13 @@ end
 -- parameter or a function named like a loader is refused (fix round 2), so
 -- none hides a use of the global loader, and every use of the name in its
 -- file is reported beside it; only a for variable of that name hides the
--- loader, in the loop's body (lua_for_scopes: lib/buffers.lua's loops over
--- pending loads). A field, a method and a table key named like a loader
--- are not loaders
+-- loader, in the loop's body, unless its header holds a function
+-- (lua_for_scopes: lib/buffers.lua's loops over pending loads). A field,
+-- a method and a table key named like a loader are not loaders
 local LOADERS = { loadfile = true, dofile = true, loadstring = true, load = true }
 local LOADER_DECLARED = " declared: pick another name, since a local, parameter or function of a loader's name hides the loader"
 local LOADER_BESIDE = " beside a declaration of its name: rename that declaration"
+local LOADER_HEADER_FUNCTION = " for variable with a function in its header: pick another name for the variable"
 local function chunk_loader_uses(sources)
   local found = {}
   for _, source in ipairs(sources) do
@@ -259,7 +267,11 @@ local function chunk_loader_uses(sources)
       uses[#uses + 1] = { offset = offset, what = name .. LOADER_DECLARED }
       declared_names[name] = true
     end
-    for name in pairs(LOADERS) do scopes[name], headers[name] = lua_for_scopes(sanitized, name) end
+    for name in pairs(LOADERS) do
+      local refused
+      scopes[name], headers[name], refused = lua_for_scopes(sanitized, name)
+      for _, offset in ipairs(refused) do uses[#uses + 1] = { offset = offset, what = name .. LOADER_HEADER_FUNCTION } end
+    end
     for start, name, finish in sanitized:gmatch("()%f[%w_]([%a_][%w_]*)()") do
       if LOADERS[name] and not declarations[start] and not headers[name][start] then
         local before, after = sanitized:sub(math.max(1, start - 200), start - 1), sanitized:sub(finish, finish + 40)
@@ -337,6 +349,25 @@ test("no data file is run as Lua: strata.lua and lib/ never use tab.load or a ch
   assert_equal(table.concat(found, "; "), "lib/z.lua:1 load passed on; lib/z.lua:2 load passed on; "
     .. "lib/z.lua:3 load passed on; lib/z.lua:6 load passed on; lib/z.lua:7 dofile passed on; lib/z.lua:8 load passed on",
     "a for variable hides the loader from its do to its end only")
+  -- a loader-named for variable whose header holds a function (the only
+  -- way a block gets into an expression) is refused and hides nothing, so
+  -- a block in that function is never taken for the loop's body
+  local header_function = " for variable with a function in its header: pick another name for the variable"
+  found = chunk_loader_uses({ { path = "lib/v.lua", text = table.concat({
+    "for _, load in f(function() do return load end end) do end",
+    "for _, load in f(function() return load end) do local q = load end",
+    "for _, load in f(function() while x do y() end; return load end) do end",
+    "for _, load in f(function() repeat until load end) do end",
+    "for _, load in f(function() if x then return load end end) do end",
+    "for _, load in f(",
+    "  function() do return load end end) do end",
+  }, "\n") } })
+  assert_equal(table.concat(found, "; "), table.concat({ "lib/v.lua:1 load" .. header_function, "lib/v.lua:1 load passed on",
+    "lib/v.lua:2 load" .. header_function, "lib/v.lua:2 load passed on", "lib/v.lua:2 load passed on",
+    "lib/v.lua:3 load" .. header_function, "lib/v.lua:3 load passed on", "lib/v.lua:4 load" .. header_function,
+    "lib/v.lua:4 load passed on", "lib/v.lua:5 load" .. header_function, "lib/v.lua:5 load passed on",
+    "lib/v.lua:6 load" .. header_function, "lib/v.lua:7 load passed on" }, "; "),
+    "a loader-named for variable with a function in its header is refused, and every use in that loop is found")
   -- #2092, fix round 2: a local, a parameter or a function named like a
   -- loader is refused, so none can hide a use of the global one (a local's
   -- own initializer included, on any line); each use of the name in that
