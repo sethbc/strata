@@ -631,20 +631,23 @@ var checkRefusedEnding = {
 // - the greatest common divisor of the differences between the sends'
 //   chunk counts is 1 (a pass that yields every n chunks gives n: 2 under
 //   a pass yielding every second chunk);
-// - no message waits more than a tenth of the pass's chunks
+// - no message waits more than a twentieth of the pass's chunks
 //   (backstopShare), a latency backstop only. A 300 s pass counts about
 //   879 chunks whatever the load, so this is in effect a fixed bound of
-//   about 87 chunks (8 until #1930), written as a share only so it follows
-//   the pass's length. It still catches a yield whose gap is too short for
-//   sclang's network thread, which lets the routine in now and then but
-//   holds its messages for much of the pass (a commandGap of 1 us: one
-//   waiting 525 chunks once, 264 in #1930's run, three to six times the
-//   bound; the cadence and the sends during the chunks catch it too). It
-//   no longer catches a gap that holds messages 9 to 87 chunks, which the
-//   old bound of 8 did. Measured: 1 on an idle machine, 15 at a load
-//   average of 99, 13 and 21 at 117 and 145 (the last two failed the old
-//   bound on unchanged code): the bound is four times the most seen
-//   under load.
+//   about 43 chunks (87 from #1930 until #2009, 8 before #1930), written
+//   as a share only so it follows the pass's length. It still catches a
+//   yield whose gap is too short for sclang's network thread, which lets
+//   the routine in now and then but holds its messages for much of the
+//   pass (a commandGap of 1 us: one waiting 525 chunks once, 264 in
+//   #1930's run, six to twelve times the bound; the cadence and the sends
+//   during the chunks catch it too), and a gap that holds messages 44 to
+//   87 chunks, which the bound of 87 passed. It does not catch one that
+//   holds them 9 to 43 chunks, which the old bound of 8 did. Measured: 1 on
+//   an idle machine, 7 at a load average of about 25, 15 at 99, 13 and 21
+//   at 117 and 145 (the last two failed the bound of 8 on unchanged code),
+//   and 0 to 1 in three runs at once of its shard on each version in
+//   Docker at a load average of 4 to 10 (#2009): the bound is twice the
+//   most seen under load.
 // Why not the waits themselves: a message is mostly handled in the very
 // gap it was sent in, whatever the cadence, and waits longer only when
 // sclang's network thread misses a gap, which is thread scheduling.
@@ -679,7 +682,7 @@ var checkLong = {
     var period = [0.9] ++ Array.fill(999, 0), write, standardRun, longRun, highEngine, slot = 0;
     var shortPath = scratchRoot +/+ "onsets-16.wav", longPath = highRoot +/+ "onsets-300.wav";
     var capacity = 20000, sentAt = Array.newClear(capacity), latency = Signal.newClear(capacity), sent = 0, heard = 0, ping;
-    var sentChunk = Array.newClear(capacity), heardChunks = Array.newClear(capacity), chunksOf, firstChunk, lastChunk, during, sends, cadence, most, backstopShare = 0.1, backstop;
+    var sentChunk = Array.newClear(capacity), heardChunks = Array.newClear(capacity), chunksOf, firstChunk, lastChunk, during, sends, cadence, most, backstopShare = 0.05, backstop;
     write = { arg path, seconds;
         var file = SoundFile.new.headerFormat_("WAV").sampleFormat_("int16").numChannels_(2).sampleRate_(rate);
         file.openWrite(path);
@@ -730,7 +733,7 @@ var checkLong = {
         backstop = ((lastChunk - firstChunk) * backstopShare).floor.asInteger;
         check.((longRun[\failed] == false) and: { heard == sent } and: { sent > 10 } and: { during > 0 } and: { cadence == 1 } and: { most <= backstop }
             and: { onsetFrames.(readOnsets.(onsetsFile.(highEngine, slot))).size == engine.onsetCandidates },
-            "onsets: a 300 s slot's pass yields to commands after every chunk, read from its sends (#964; % s, % chunks; % messages, % sent during the chunks, % heard; the sends' cadence % (1 wanted), the most chunks a message waited % (at most %, a tenth of the pass's chunks); the slowest handled in % ms)".format(
+            "onsets: a 300 s slot's pass yields to commands after every chunk, read from its sends (#964; % s, % chunks; % messages, % sent during the chunks, % heard; the sends' cadence % (1 wanted), the most chunks a message waited % (at most %, a twentieth of the pass's chunks); the slowest handled in % ms)".format(
                 longRun[\seconds] !? { arg each; each.round(0.01) }, lastChunk - firstChunk, sent, during, heard,
                 cadence, most, backstop, (latency.copyRange(0, (sent - 1).max(0)).peak * 1000).round(0.01)));
         h.commandTo(highEngine, \clearBuffer, slot); h.awaitSync;
