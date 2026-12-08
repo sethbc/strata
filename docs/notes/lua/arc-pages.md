@@ -1,7 +1,7 @@
 ## Must not break
 
 - Each `lib/arc/<page>.lua` sets only the arc fields (`arc_delta`, `arc_redraw`, `arc_alt_delta`, `arc_alt_redraw`) on `S.registry.pages[UI_PAGES.index.<PAGE>]`, never another field of the record (the page file owns those, `arc_button` included; tests check both). Avoid page field names (`key`, `name`, `enter`, ...) as keys in a ring file's own tables: the ownership tests read every `<field> =` in the file. A second test watches the includes as the script loads: each page file sets no arc field, and each arc file sets only arc fields, only on its own page's record (which exists before it loads), and removes none (`test/unit/ui_pages_test.lua`).
-- Every ring is drawn through `arc_ring_fill` or `arc_ring_fill_bipolar`. A ring showing a param draws from `param_fraction(id)` (`arc_ring_fill_param` picks the bipolar fill for a range through 0), so a changed param range moves the ring (a test swaps the controlspec to check). A ring showing a cursor or a step level draws exactly these fractions:
+- Every ring is drawn through `arc_ring_fill`, `arc_ring_fill_position` or `arc_ring_fill_bipolar`. A ring showing a param draws from `param_fraction(id)` (`arc_ring_fill_param` picks the bipolar fill for a range through 0), so a changed param range moves the ring (a test swaps the controlspec to check). A ring showing a cursor or a step level draws exactly these fractions:
   - SEQ ring 1: `(S.cursors.seq_step - 1) / (PATTERN_LENGTH - 1)` (these position rings and SCENES ring 1 draw through `arc_ring_fill_position`: the first position, fraction 0, lights LED 1 at the ring's level instead of nothing, #510);
   - SEQ ring 2: `S.patterns[S.selected_voice][step] / MAX_STEP_LEVEL`;
   - SEQ ring 4: `(S.selected_voice - 1) / (NUM_VOICES - 1)`;
@@ -25,7 +25,7 @@
 ## Owns
 
 - `lib/arc/main.lua`, `lib/arc/voice.lua`, `lib/arc/seq.lua`, `lib/arc/fx.lua`, `lib/arc/lfo.lua`, `lib/arc/mod.lua`, `lib/arc/buffer.lua`, `lib/arc/scenes.lua`, `lib/arc/io.lua` (`S.lib.arc_main`, ...): each page's rings. `strata.lua` includes them after every page file. SETUP has no arc file (no ring fields on its record).
-- `ARC_MAIN_ALT_KEYS` and `ARC_MAIN_LEVELS` (`lib/arc/main.lua`), `ARC_VOICE` (`lib/arc/voice.lua`), `ARC_SEQ` (`lib/arc/seq.lua`), `ARC_FX_RINGS` and `ARC_FX_ALT_RINGS` (`lib/arc/fx.lua`), `ARC_LFO` (`lib/arc/lfo.lua`), `ARC_MOD` (`lib/arc/mod.lua`), `ARC_BUFFER_RINGS` (`lib/arc/buffer.lua`), `ARC_SCENES` (`lib/arc/scenes.lua`), `ARC_IO_RINGS` (`lib/arc/io.lua`).
+- `ARC_MAIN_ALT_KEYS` and `ARC_MAIN_LEVELS` (`lib/arc/main.lua`), `ARC_VOICE` (`lib/arc/voice.lua`), `ARC_SEQ` (`lib/arc/seq.lua`), `ARC_FX_RINGS`, `ARC_FX_ALT_RINGS` and `ARC_FX` (`lib/arc/fx.lua`), `ARC_LFO` (`lib/arc/lfo.lua`), `ARC_MOD` (`lib/arc/mod.lua`), `ARC_BUFFER_RINGS`, `ARC_BUFFER_ALT_RINGS`, `ARC_BUFFER_LEVELS` (also `S.lib.arc_buffer.ARC_BUFFER_LEVELS`) and `ARC_SLICE_EDITOR` (`lib/arc/buffer.lua`), `ARC_SCENES` (`lib/arc/scenes.lua`), `ARC_IO_RINGS` and `ARC_IO_LEVEL` (`lib/arc/io.lua`).
 - Unit tests: `test/unit/arc_pages_test.lua`. The dispatch, fills, carried ticks and button are `lib/arc/core.lua`'s (`docs/notes/lua/arc-core.md`).
 
 ## Rings per page
@@ -46,10 +46,10 @@ VOICE (`arc_voice_delta`/`arc_voice_redraw`):
 
 SEQ (`arc_seq_delta`/`arc_seq_redraw`, `ARC_SEQ`), in the pattern view and the edit view alike (the edit view's step is the cursor's):
 - Ring 1: the step cursor, `S.lib.ui_cursors.move("seq_step", steps)` (clamped at 1 and `PATTERN_LENGTH`).
-- Ring 2: the cursor step's level on the selected voice's pattern (`S.patterns[v][step]`, clamped to 0..`MAX_STEP_LEVEL`), written directly as the SEQ page's E3 does, then `grid_redraw()`. The carry is forgotten when the target `"<voice>:<step>"` changes.
+- Ring 2: the cursor step's level on the selected voice's pattern (`S.patterns[v][step]`, clamped to 0..`MAX_STEP_LEVEL`), written through the sequencer's one writer of a level, `S.lib.sequencer.set_level(voice, step, level)` (as the SEQ page's E3 and the grid do), which also ends the voice's pattern undo, resends the gate rule when its answer moves and redraws the grid; a ring never writes `S.patterns` itself. The carry is forgotten when the target `"<voice>:<step>"` changes.
 - Ring 3: `tempo` (a number param), `delta_with_detent("tempo", steps)`.
 - Ring 4: the voice row, `S.lib.ui_keys.select_voice_by(steps)` (as ALT+E2 on SEQ and E2 on MAIN: the voice list and an omni pitchbend follow).
-- Rings 1-2 at 15, rings 3-4 at 12. Ring 1 at step 1, ring 2 at level 0 and ring 4 at voice 1 light nothing (fraction 0).
+- Rings 1-2 at 15, rings 3-4 at 12. Ring 1 at step 1, ring 2 at level 0 and ring 4 at voice 1 light LED 1 (fraction 0, through `arc_ring_fill_position`, #510), and ring 3 at the slowest tempo too (a number param, #1952).
 
 SEQ's step editor (`editor_delta`/`editor_redraw`, `ARC_SEQ.editor_rings`, `ARC_SEQ.editor_alt_rings`; design 8.7), on the editor's voice and step (`S.lib.pages_seq.step_editor()`), over any page:
 - Rings 1-3: the step's locks `pos`, `pitch` and `size`, each `turn_step(voice, step, key, nil, {raw = delta / ARC_TICKS_PER_SWEEP})`: a full turn sweeps the lock's param's range (`v<i>_buf_pos`, `v<i>_grain_pitch`, `v<i>_grain_size`, following its controlspec); from `off` at the param's stored value, past the range's start `off` again. Ticks finer than size's 0.01 step add up (the lock keeps its raw place, `docs/notes/lua/pages/seq.md`).
@@ -61,7 +61,7 @@ SEQ's step editor (`editor_delta`/`editor_redraw`, `ARC_SEQ.editor_rings`, `ARC_
 FX (`arc_fx_delta`/`arc_fx_redraw`, with ALT `arc_fx_alt_delta`/`arc_fx_alt_redraw`; `ARC_FX_RINGS`, `{param_id, synced?}` per ring; `ARC_FX` holds the level and the steps' ticks):
 - ring 1 `filter_freq`, ring 2 `filter_res`, ring 3 `delay_time`, ring 4 `delay_mix`;
 - each drawn at level 12 to `param_fraction(param_id)` of a turn, so the exp params (filter freq, delay time) follow their controlspec warp.
-- 3.7: while the delay plays a division (`S.lib.delay_sync.playing()`), ring 3 steps `delay_division` (its `synced`) one division per 20 ticks (`ARC_FX.ticks_per_step`) through `arc_whole_steps("fx:3", ...)` and `delay_with_detent`, drawn through `arc_ring_fill_position` at the division's place among the twelve; `delay_time` is left alone. A turn while unsynced forgets the carry.
+- 3.7: while the delay plays a division (`S.lib.delay_sync.playing()`), ring 3 steps `delay_division` (its `synced`) one division per 20 ticks (`ARC_FX.ticks_per_step`) through `arc_whole_steps("fx:3", ...)` and `delta_with_detent`, drawn through `arc_ring_fill_position` at the division's place among the twelve; `delay_time` is left alone. A turn while unsynced forgets the carry.
 - 3.8, with ALT (`arc_alt_delta`/`arc_alt_redraw`, `ARC_FX_ALT_RINGS`, design §7.6): ring 1 `delay_feedback`, ring 2 `reverb_mix` (the reverb's level), ring 3 `shimmer_delay`, ring 4 `shimmer_reverb`, each a control param swept through `arc_sweep_param` and drawn at level 12 (`ARC_FX.level`) through `arc_ring_fill` to `param_fraction(param_id)`. No ALT ring is synced or carries ticks.
 
 IO (`ARC_IO_RINGS`, `{param_id}` per ring; 3.6):
@@ -99,7 +99,7 @@ SCENES (`arc_scenes_delta`/`arc_scenes_redraw`, `ARC_SCENES`):
 - Ring 2: `scene_transition_time` through `arc_sweep_param`.
 - The button is the page's `arc_button` (`lib/pages/scenes.lua`): an instant recall of the cursor's slot through `S.lib.quantize.schedule("scene", ...)`, as K3.
 - Ring 3 (3.4, design §9.4): `morph` through `arc_sweep_param`. Ring 4: `morph_b`, `ARC_SCENES.ticks_per_scene` (20) ticks a scene under `"scenes:4"`, `delta_with_detent("morph_b", steps, {source = "arc"})`. Both drawn through `arc_ring_fill_param`.
-- Every ring at 12; ring 1 at slot 1 lights LED 1.
+- Every ring at 12; ring 1 at slot 1 and ring 4 at scene 1 light LED 1.
 
 MOD (`arc_mod_delta`/`arc_mod_redraw`, with ALT `arc_mod_alt_delta`/`arc_mod_alt_redraw`, `ARC_MOD`; 3.4, design §10 and §10.2):
 - The list view: rings 1-4 the shown bank's four macros (`S.lib.macros.bank_macros(S.lib.macros.bank())`: `macro_1`-`macro_4` on bank 1, `macro_13`-`macro_16` on bank 4) through `arc_sweep_param`; with the cursor on a routing, the depths of the four routings around it (R1-R4, R5-R8, R9-R12, R13-R16, `matrix_<k>_depth`), bipolar through `arc_ring_fill_param`. A bank change from any surface (E3 or K3 on the bank row, ALT+E2, the button, a grid's bank keys) moves the rings at once.
@@ -117,7 +117,7 @@ SETUP: no rings.
   - ring 1 (density): 15 always;
   - ring 2 (the main param): 15 active, 4 stopped;
   - rings 3-4 and every ALT ring: 12 active, 3 stopped.
-- Each level table is a named constant of its file (`ARC_MAIN_LEVELS`, `ARC_VOICE`, `ARC_SEQ.levels`, `ARC_SCENES.level`, `ARC_FX_LEVEL`, `ARC_LFO.levels`, `ARC_BUFFER_LEVELS`, `ARC_MOD.levels`), and `test/unit/arc_pages_test.lua` (`ring brightness: ...`) pins every state below (MOD's list, ALT, matrix with an off and an incomplete routing, routing view and target view) through `device.segments[ring].level` (#439), plus the menu-close redraw of `reconcile()`.
+- Each level table is a named constant of its file (`ARC_MAIN_LEVELS`, `ARC_VOICE`, `ARC_SEQ.levels` and its `editor_set_level` and `editor_off_level`, `ARC_SCENES.level`, `ARC_FX.level`, `ARC_IO_LEVEL`, `ARC_LFO.levels`, `ARC_BUFFER_LEVELS`, `ARC_SLICE_EDITOR.level`, `ARC_MOD.levels`), and `test/unit/arc_pages_test.lua` (`ring brightness: ...`) pins MAIN's, VOICE's, SEQ's, SCENES', FX's, LFO's, BUFFER's and MOD's states below (MOD's list, ALT, matrix with an off and an incomplete routing, routing view and target view) through each ring's level (#439), plus the menu-close redraw of `reconcile()`; the step editor's levels have a test of their own (#1960), and VOICE's pending type ring is pinned with the type row (#1953).
 - VOICE: the cursor row's ring 15, the others 12, the type row's at 4 while its choice is pending. SEQ: rings 1-2 at 15, 3-4 at 12; its step editor's set attributes and the level at 15, the off ones at 4. SCENES at 12.
-- FX rings at 12. BUFFER rings at 15 (buffer source) or 4, ALT ring 4 at 12, ALT ring 1 at 8 while the scan is held. LFO depth rings at 15 (running) or 4, ring 4 at 12.
+- FX and IO rings at 12. BUFFER rings at 15 (buffer source) or 4, ALT ring 4 at 12, ALT ring 1 at 8 while the scan is held. LFO depth rings at 15 (running) or 4, ring 4 at 12.
 - MOD rings at 12 (`ARC_MOD.levels.ring`), a routing's depth ring at 4 while the routing does not play (off, at depth 0, incomplete: `S.lib.pages_mod.routing_plays`, the matrix's `status`; `ARC_MOD.levels.dim`).
