@@ -177,26 +177,47 @@ return function(S)
   ---------------------------------------------------------------------------
 
   -- pending_before: the value from before a 14-bit move whose high byte has
-  -- set the macro and whose low byte has not come yet (its touch waits)
+  -- set the macro and whose low byte has not come yet (its touch waits);
+  -- pending_aged: a tick has passed since (the next one runs the touch)
   local function new_fader()
-    return {high = nil, low = nil, previous = nil, picked = false, last_set = nil, pending_before = nil}
+    return {high = nil, low = nil, previous = nil, picked = false, last_set = nil, pending_before = nil,
+      pending_aged = false}
+  end
+
+  -- Whether the param is still where fader m left it
+  local function holds_value(m)
+    local state = faders[m]
+    return math.abs(params:get(macro_param(m)) - state.last_set) <= FRAME.pickup_epsilon
   end
 
   -- A fader's move is a hand edit, as an E16 turn or a grid fader is
   -- (#1938): the touch hooks run once a move, from midi, with the value
   -- from before it. A waiting 14-bit move's touch runs here when its low
-  -- byte does not come (a high byte alone: the next byte, the next tick or
-  -- a reset)
+  -- byte does not come (a high byte alone: the next byte, the second tick
+  -- or a reset), and only while the param holds what the fader set: a
+  -- move something else overtook (a scene, an E16 turn) is no touch of
+  -- the fader's
   local function flush_touch(m)
     local state = faders[m]
     local before = state and state.pending_before
     if before == nil then return end
-    state.pending_before = nil
-    S.lib.ui_detent.run_touch_hooks(macro_param(m), "midi", before)
+    state.pending_before, state.pending_aged = nil, false
+    if holds_value(m) then S.lib.ui_detent.run_touch_hooks(macro_param(m), "midi", before) end
   end
 
   local function flush_touches()
     for m = 1, NUM_MACROS do flush_touch(m) end
+  end
+
+  -- The tick runs a touch that has waited a whole tick, so a low byte a
+  -- tick happened to fall before still completes its move
+  local function flush_aged_touches()
+    for m = 1, NUM_MACROS do
+      local state = faders[m]
+      if state.pending_before ~= nil then
+        if state.pending_aged then flush_touch(m) else state.pending_aged = true end
+      end
+    end
   end
 
   local function reset_faders()
@@ -205,12 +226,6 @@ return function(S)
     for m = 1, NUM_MACROS do faders[m] = new_fader() end
   end
   reset_faders()
-
-  -- Whether the param is still where fader m left it
-  local function holds_value(m)
-    local state = faders[m]
-    return math.abs(params:get(macro_param(m)) - state.last_set) <= FRAME.pickup_epsilon
-  end
 
   -- Whether fader m has the macro: picked up, and the param still where the
   -- fader left it. A query only (it runs while IO draws); drop_stale makes
@@ -255,7 +270,7 @@ return function(S)
       -- high byte began, with the value from before that high byte
       local before = state.pending_before
       if before == nil then before = params:get(id) end
-      state.pending_before = nil
+      state.pending_before, state.pending_aged = nil, false
       params:set(id, value)
       state.last_set = params:get(id)
       if awaits_low then
@@ -364,7 +379,7 @@ return function(S)
   -- All of a tick's work is contained: a failure prints one line and the clock goes on
   local function tick_work()
     drop_stale()
-    flush_touches()  -- a 14-bit high byte whose low byte did not come
+    flush_aged_touches()  -- a 14-bit high byte whose low byte did not come
     echo_tick()
     local strip = strip_text()
     if strip ~= last_strip then
