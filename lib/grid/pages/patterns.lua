@@ -13,7 +13,8 @@
 -- last value, a second key sets the held cell from its place) and the
 -- utility line (the mode, LN, the targets, B and the seven voices).
 -- The picked voice, the lanes' last values and LN's arming are the port's
--- page state (pane.state()'s table). Written in pane coordinates
+-- page state, reached only through the pane engine (pane.state(), or
+-- S.lib.grid_pane.page_state for a lookup by port). Written in pane coordinates
 -- (lib/grid/pane.lua), so it is the same on every layout. See
 -- docs/notes/lua/grid/pages/patterns.md
 
@@ -29,8 +30,7 @@ return function(S)
   -- lines 2-6 S.lib.lanes.LANES), the utility line and its keys (x 1-3
   -- the modes, LN, the four targets from first_target_x in
   -- S.lib.lanes.TARGETS' order, B, the voices from first_voice_x), B's
-  -- key role, the port state's key pane.state() keeps its pages under,
-  -- what a tap gives an empty cell before any value is set on the lane
+  -- key role, what a tap gives an empty cell before any value is set on the lane
   -- (chance: 8 of 15 keys, round(8 * 100 / 15); gate: the voice's gate
   -- length), the lights
   local LANE_SIDE = {
@@ -40,7 +40,6 @@ return function(S)
     modes = {"pulse", "move", "accent"},
     ln_x = 4, first_target_x = 5, b_x = 9, first_voice_x = 10,
     b_role = "patterns B",
-    pages_key = "pages",
     tap_first = {a = MAX_STEP_LEVEL, b = MAX_STEP_LEVEL, chance = 53, repeats = 2},
     max_prob = 100, max_repeats = 4,
     levels = {
@@ -75,36 +74,40 @@ return function(S)
     return (S.voices[voice_idx].values or {}).seq_length or PATTERN_LENGTH
   end
 
-  -- The port's state of this page, pane.state()'s table
-  -- (port_state(port).pages.patterns): made with `create`, else nil while
-  -- the port has none
-  local function page_state(port, create)
-    local core = S.lib.grid_core
-    local port_state = create and core.port_state(port) or core.existing_port_state(port)
-    if port_state == nil then return nil end
-    local name = GRID_PAGES.names[GRID_PAGES.patterns]
-    if create then
-      port_state[LANE_SIDE.pages_key] = port_state[LANE_SIDE.pages_key] or {}
-      port_state[LANE_SIDE.pages_key][name] = port_state[LANE_SIDE.pages_key][name] or {}
-    end
-    local pages = port_state[LANE_SIDE.pages_key]
-    return pages and pages[name]
+  -- The page's state goes only through the pane engine (#1950): a write
+  -- with a pane in hand through pane.state(), which makes it; a read, or a
+  -- write by port, through its page_state (made with `create`; else nil
+  -- while the port has none, so a read, a draw's among them, makes nothing)
+  local PAGE_NAME = GRID_PAGES.names[GRID_PAGES.patterns]
+  local function port_page_state(port, create)
+    return S.lib.grid_pane.page_state(port, PAGE_NAME, create)
   end
 
   -- The port's picked voice (side 2 shows its lanes): 1 until a pick
   function M.voice(port)
-    local state = page_state(port)
+    local state = port_page_state(port)
     local voice_idx = state and state.voice
     if valid_voice(voice_idx) then return voice_idx end
     return 1
+  end
+
+  -- Pick a voice into a page state, and redraw the grid
+  local function pick_into(state, voice_idx)
+    state.voice = voice_idx
+    grid_redraw()
   end
 
   -- Pick the port's voice (a press on side 1, a voice key of side 2). A
   -- port with no grid or a voice out of range does nothing
   function M.pick(port, voice_idx)
     if S.grids[port] == nil or not valid_voice(voice_idx) then return end
-    page_state(port, true).voice = voice_idx
-    grid_redraw()
+    pick_into(port_page_state(port, true), voice_idx)
+  end
+
+  -- A pick from the pane's own keys, through pane.state()
+  local function pane_pick(pane, voice_idx)
+    if S.grids[pane.port] == nil or not valid_voice(voice_idx) then return end
+    pick_into(pane.state(), voice_idx)
   end
 
   -- Values ------------------------------------------------------------------
@@ -249,13 +252,13 @@ return function(S)
 
   -- Whether LN is armed on the port's pane
   function M.ln_armed(port, pane_index)
-    local state = page_state(port)
+    local state = port_page_state(port)
     local ln = state and state.ln
     return ln ~= nil and ln.pane == pane_index and ln.changes == S.lib.grid_core.page_changes(port, pane_index)
   end
 
-  local function disarm(port)
-    local state = page_state(port)
+  local function disarm(pane)
+    local state = port_page_state(pane.port)
     if state then state.ln = nil end
   end
 
@@ -269,7 +272,7 @@ return function(S)
       local lanes = S.lib.lanes
       lanes.set_length(voice_idx, lane, lanes.length(voice_idx, lane) ~= x and x or nil)
     end
-    disarm(pane.port)
+    disarm(pane)
   end
 
   -- Side 2's keys -------------------------------------------------------------
@@ -277,13 +280,13 @@ return function(S)
   -- A tap on a lane's cell: a cell that holds a value is cleared; an empty
   -- one takes the value last set on the lane on this port (before any:
   -- tap_first, gate the voice's gate length)
-  local function tap_cell(port, voice_idx, lane, cell)
+  local function tap_cell(pane, voice_idx, lane, cell)
     local seq, key = S.lib.sequencer, S.lib.lanes.STEP_KEYS[lane]
     if seq.step_attr(voice_idx, cell, key) ~= nil then
       seq.set_step_attr(voice_idx, cell, key, nil)
       return
     end
-    local state = page_state(port)
+    local state = port_page_state(pane.port)
     local value = state and state.last and state.last[lane]
     if value == nil then
       value = LANE_SIDE.tap_first[lane] or params:get(voice_param(voice_idx, "seq_gate_length"))
@@ -294,19 +297,18 @@ return function(S)
 
   -- Set a step's cell from a key's position and keep the value as the
   -- port's last for the lane (a second key of side 2; a bar of the step view)
-  local function set_and_remember(port, voice_idx, lane, cell, position, positions)
+  local function set_and_remember(pane, voice_idx, lane, cell, position, positions)
     local value = M.set_from_position(voice_idx, lane, cell, position, positions)
     if value == nil then return end
-    local state = page_state(port, true)
+    local state = pane.state()
     state.last = state.last or {}
     state.last[lane] = value
   end
 
   local function press_cell(pane, voice_idx, lane, x, y, z)
-    local port = pane.port
     pane.cell_key(x, y, z, "patterns " .. voice_idx .. " " .. lane, x,
-      function(cell) tap_cell(port, voice_idx, lane, cell) end,
-      function(cell, position, positions) set_and_remember(port, voice_idx, lane, cell, position, positions) end)
+      function(cell) tap_cell(pane, voice_idx, lane, cell) end,
+      function(cell, position, positions) set_and_remember(pane, voice_idx, lane, cell, position, positions) end)
   end
 
   -- The hits line's second key: the held step's level (value A in move)
@@ -327,10 +329,9 @@ return function(S)
       lanes.choose_mode(voice_idx, LANE_SIDE.modes[x])
     elseif x == LANE_SIDE.ln_x then
       if M.ln_armed(pane.port, pane.index) then
-        disarm(pane.port)
+        disarm(pane)
       else
-        page_state(pane.port, true).ln = {pane = pane.index,
-          changes = S.lib.grid_core.page_changes(pane.port, pane.index)}
+        pane.state().ln = {pane = pane.index, changes = S.lib.grid_core.page_changes(pane.port, pane.index)}
       end
     elseif target and x < LANE_SIDE.b_x then
       if pane.pressed_as(LANE_SIDE.b_x, line, LANE_SIDE.b_role) then
@@ -341,7 +342,7 @@ return function(S)
     elseif x == LANE_SIDE.b_x then
       pane.press_as(x, line, LANE_SIDE.b_role)
     elseif x >= LANE_SIDE.first_voice_x then
-      M.pick(pane.port, x - LANE_SIDE.first_voice_x + 1)
+      pane_pick(pane, x - LANE_SIDE.first_voice_x + 1)
     end
   end
 
@@ -479,7 +480,7 @@ return function(S)
       S.lib.sequencer.set_step_attr(voice_idx, step, S.lib.lanes.STEP_KEYS[lane], nil)
       return
     end
-    set_and_remember(pane.port, voice_idx, lane, step, position, pane.width)
+    set_and_remember(pane, voice_idx, lane, step, position, pane.width)
   end
 
   -- Side 1 -------------------------------------------------------------------
@@ -536,7 +537,7 @@ return function(S)
         end
         return
       end
-      if z == 1 then M.pick(pane.port, y) end
+      if z == 1 then pane_pick(pane, y) end
       pane.step_key(x, y, z, y, x, loop_second(pane))
     end,
     redraw = function(pane, led)

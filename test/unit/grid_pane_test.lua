@@ -659,6 +659,44 @@ test("a page's state() is per port and page, never the positions module's record
   assert_true(S.lib.grid_core.port_state(2).pages.positions == states[2], "the other grid keeps its own")
 end)
 
+-- #1950: one path to a page's state, page_state(port, name, create), which
+-- pane.state() is built on, for a page's lookups with no pane in hand
+test("page_state is pane.state()'s table, made only with create, and refuses a bad port or an unknown page", function()
+  local context = load_bare()
+  local S = S_table()
+  local pages = PAGES()
+  local engine_pane = S.lib.grid_pane
+  local seen
+  local probe = probe_grid_page(pages.positions)
+  probe.press = function(pane, _, _, z)
+    if z == 1 then seen = pane.state() end
+  end
+  local top = grid_pane(context, "256 top")
+  top.show(pages.positions)
+  -- a read makes nothing: no port state, no page table
+  assert_equal(engine_pane.page_state(3, "positions"), nil, "a port with no state reads nil")
+  assert_equal(S.lib.grid_core.existing_port_state(3), nil, "and the read made no port state")
+  local made = engine_pane.page_state(3, "positions", true)
+  assert_equal(type(made), "table", "create makes the page's table")
+  assert_equal(S.lib.grid_core.port_state(3).pages.positions, made, "at port_state(port).pages[name]")
+  assert_equal(engine_pane.page_state(3, "positions"), made, "and a later read finds it")
+  top.tap(2, 1)
+  assert_true(seen ~= nil, "the probe's press read its state")
+  assert_equal(engine_pane.page_state(1, "positions"), seen, "pane.state() is page_state's table")
+  assert_equal(engine_pane.page_state(1, "fx"), nil, "another page's table is not made by a read")
+  -- a port out of range is refused (nil), and nothing is made for it
+  for _, port in ipairs({0, -1, 99, 1.5, "1"}) do
+    assert_equal(engine_pane.page_state(port, "positions", true), nil, "port " .. tostring(port) .. " refused")
+  end
+  assert_equal(S.lib.grid_core.existing_port_state(0), nil, "no state made for port 0")
+  -- a virtual grid's port is a port
+  assert_equal(type(engine_pane.page_state(S.constants.GRID_PORTS.remote, "positions", true)), "table",
+    "the remote grid's port")
+  -- an unknown page name is an error naming it
+  raises_naming(function() engine_pane.page_state(1, "nopage", true) end, "nopage", "an unknown page")
+  raises_naming(function() engine_pane.page_state(1, nil) end, "nil", "no page name")
+end)
+
 -- The controller's ruling on C2: a page's faders and signature run contained
 test("a page whose faders or signature raises is contained: no fader lines, an unchanged signature, the tick goes on", function()
   local context = load_bare()

@@ -119,6 +119,46 @@ return function(S)
     return physical_of(geometry, index, x, y, half)
   end
 
+  -- Whether port is one a grid can be on: norns' 1..S.MAX_GRID_PORTS or a
+  -- virtual grid's (S.constants.GRID_PORTS)
+  local function grid_port(port)
+    if type(port) ~= "number" or port % 1 ~= 0 then return false end
+    if port >= 1 and port <= S.MAX_GRID_PORTS then return true end
+    for _, virtual in pairs(S.constants.GRID_PORTS) do
+      if port == virtual then return true end
+    end
+    return false
+  end
+
+  -- Whether name is a grid page's (GRID_PAGES.names)
+  local function page_name(name)
+    for _, each in ipairs(GRID_PAGES.names) do
+      if name == each then return true end
+    end
+    return false
+  end
+
+  -- The one path to a page's per-port state (#1950):
+  -- port_state(port).pages[name], never a key of port_state itself (where
+  -- lib/positions.lua keeps its record). Made with `create`; else nil while
+  -- the port or the page has none, and a read makes nothing. pane.state()
+  -- is this with the pane's page; a page with no pane in hand (a lookup by
+  -- port) calls it. A port no grid can be on reads nil; an unknown page
+  -- name is an error
+  function M.page_state(port, name, create)
+    if not page_name(name) then error("S.lib.grid_pane.page_state: no grid page " .. tostring(name), 2) end
+    if not grid_port(port) then return nil end
+    local port_state = create and grid_core.port_state(port) or grid_core.existing_port_state(port)
+    if port_state == nil then return nil end
+    if create then
+      port_state[PANE.pages_key] = port_state[PANE.pages_key] or {}
+      local pages = port_state[PANE.pages_key]
+      pages[name] = pages[name] or {}
+    end
+    local pages = port_state[PANE.pages_key]
+    return pages and pages[name]
+  end
+
   -- The pane object a page's press and redraw get: what the pane shows and
   -- the core's key helpers in pane coordinates
   local function pane_object(geometry, port, index)
@@ -128,15 +168,10 @@ return function(S)
       width = width, offset = offset, turned = geometry.turned == true}
     local function at(x, y) return physical_of(geometry, index, x, y, half) end
     function pane.shows(x) return type(x) == "number" and x > offset and x <= offset + width end
-    -- the page's per-port state, port_state(port).pages[name] (never a
-    -- key of port_state itself, where lib/positions.lua keeps its record)
+    -- the page's per-port state, made when first asked for: M.page_state's
+    -- table for the pane's page (the one path to it)
     function pane.state()
-      local name = GRID_PAGES.names[pane.page]
-      local port_state = grid_core.port_state(port)
-      port_state[PANE.pages_key] = port_state[PANE.pages_key] or {}
-      local pages = port_state[PANE.pages_key]
-      pages[name] = pages[name] or {}
-      return pages[name]
+      return M.page_state(port, GRID_PAGES.names[pane.page], true)
     end
     -- the core's helper fn at the physical key of (x, y), or nil off the pane
     local function wrap(fn)
