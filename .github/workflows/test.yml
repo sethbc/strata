@@ -298,19 +298,19 @@ jobs:
   # groups are balanced from the per-area times the check prints ("area
   # <name>: <seconds> s"); every area is in exactly one shard
   # (test/unit/docs_test.lua checks it). Rebalance when an area grows.
-  # Area times on SuperCollider 3.13 (s, rounded to the nearest second; landing 29's combined Docker 3.13 run on tree 75b4e4b2 on 2026-12-04 UTC):
-  # lifecycle 230, record 180, types 176, memory 147, variation 136, effects 131, buffers 116,
-  # reverb 104, loops 102, voices 98, modulation 92, files 90, notes 90, outrings 90, freeze 73, mix 73,
-  # rings 70, grains 49, waveform 45, shimmer 44, structure 42, envelopes 34, positions 30, delay 28,
-  # performance 20, onsets 14, tuning 9: 2313 s in all.
-  # The slowest shard is lifecycle, files, positions and notes, about 440 s
-  # of areas, under each shard's 570 s. The remaining shard totals are
-  # buffers, loops and types (394 s),
-  # mix, variation, grains, structure and performance (320 s),
-  # effects, voices and outrings (319 s),
-  # modulation, freeze, envelopes, tuning and reverb (312 s),
-  # record, waveform, onsets, delay and shimmer (311 s),
-  # memory and rings (217 s).
+  # Area times on SuperCollider 3.13 (s, the larger of two whole Docker 3.13 runs at -j 2 on tree 9638b864 on 2026-12-08 UTC, rounded to the nearest second):
+  # lifecycle 230, record 197, types 188, memory 149, effects 141, loops 139, variation 136,
+  # buffers 124, modulation 111, reverb 104, voices 98, files 95, notes 90, outrings 90, mix 81, freeze 74,
+  # rings 70, grains 49, waveform 46, shimmer 44, structure 44, envelopes 37, positions 36, performance 33,
+  # delay 28, onsets 14, tuning 9: 2457 s in all.
+  # The slowest shards are buffers, loops and types and lifecycle, files,
+  # positions and notes, about 451 s of areas each, under each shard's 570 s.
+  # The remaining shard totals are
+  # mix, variation, grains, structure and performance (343 s),
+  # modulation, freeze, envelopes, tuning and reverb (335 s),
+  # effects, voices and outrings (329 s),
+  # record, waveform, onsets, delay and shimmer (329 s),
+  # memory and rings (219 s).
   # memory runs first in its shard (areaOrder), so CI's memory figures are the area's alone.
   # Since #652 the areas no longer depend on each other's order, so the grouping is a
   # choice for the times alone; files and structure share no shard only because this
