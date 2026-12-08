@@ -30,7 +30,7 @@ var checkDefaults, checkVoicesLeft, checkOffsetNode, checkOffsetWrites, checkLfo
 var checkSync, checkScatter, checkReleases, checkPitch, checkGrainTaps, checkGrainChannels, checkStageTaps;
 var checkStageCutoff, checkStageAmp, checkEqual33, checkGates, checkGateEngine, checkMute, checkDefsSafe;
 var checkVelocity, checkStartStop, checkGateKept, checkRegateEnded, stageArgs, ringArgs, bufArgs;
-var checkScatterGlides, checkRestartPhase, checkGateLag, checkRegateSplit, checkGateFloor, checkLfoMove;
+var checkScatterGlides, checkRestartPhase, checkGateLag, checkRegateSplit, checkGateFloor, checkLfoMove, checkRateAnchor;
 
 // [synths, groups] on the server, from one /status reply
 nodeCounts = {
@@ -1043,6 +1043,41 @@ checkRestartPhase = {
     resetModulation.value;
 };
 
+// A set with a new rate (the same shape and channel) re-anchors the LFO at
+// the phase it has reached, at the new rate (#2027), so a node restarted
+// after it with no sync since (fastLfoEnded; here its node freed behind
+// sclang's back) starts at the phase the old node had reached. Up (u = the
+// phase) at depth 0.4 on voice 3's amp, synced to 0 at 0.5 Hz, then at once
+// at 0.003 Hz: 1 s later the node is near phase 0.003 (-0.3975), where an
+// anchor left at 0.5 Hz says 0.5 and the restarted node read 0.02
+checkRateAnchor = {
+    var place, anchorRate, placeRate, before, nodePhase, phaseNow, old, restarted, after, nodes;
+    command.(\setFastLfo, 0, 2, 4, 3, 0.5, 0.4, 0.0);
+    h.awaitSync; 0.1.wait;
+    command.(\syncFastLfo, 0, 0.0);
+    command.(\setFastLfo, 0, 2, 4, 3, 0.003, 0.4, 0.0);
+    place = state[\lfos][0];
+    anchorRate = place !? { place[\anchor] !? { arg anchor; anchor[2] } };
+    placeRate = place !? { engine.fastLfoRate(place) };
+    h.awaitSync; 1.0.wait;
+    before = readChannel.(2, 4);
+    nodePhase = ((before / 0.4) + 1) / 2;
+    phaseNow = place !? { engine.fastLfoPhaseNow(place) };
+    old = place !? { place[\synth] };
+    old !? { server.sendMsg('/n_free', old.nodeID) };
+    restarted = h.waitFor({ placeSynth.(0) !? { arg synth; synth !== old } ? false }, 2);
+    h.awaitSync; 0.1.wait;
+    after = readChannel.(2, 4);
+    nodes = lfoNodes.value.size;
+    check.(anchorRate.notNil and: { (anchorRate - 0.003).abs < 1e-6 } and: { anchorRate == placeRate }
+        and: { phaseNow.notNil and: { (phaseNow - nodePhase).abs < 0.01 } }
+        and: { restarted } and: { nodes == 1 } and: { (after - before).abs < 0.01 },
+        "modulation: a set with a new rate re-anchors the LFO at the new rate, so a node restarted with no sync since continues the phase the old one had (#2027; the anchor's rate % of the place's %; the node's phase % and the engine's %; restarted %, % node, the channel % before and % after)"
+            .format(anchorRate, placeRate, nodePhase.round(0.0001), phaseNow !? { phaseNow.round(0.0001) }, restarted, nodes,
+                before.round(0.0001), after.round(0.0001)));
+    resetModulation.value;
+};
+
 // Messages to LFO and scatter nodes during their releases (20 ms and
 // 0.5 s) go through sendToSynth: no /fail reply (the runner also fails on
 // the server's word for it, in capitals, anywhere in its output, so this
@@ -1914,6 +1949,7 @@ if (area.isNil or: { state.isNil }) {
     checkReleases.value;
     checkRegateEnded.value;
     checkRestartPhase.value;
+    checkRateAnchor.value;
     checkPitch.value;
     checkGrainTaps.value;
     checkStageTaps.value;

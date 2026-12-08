@@ -450,13 +450,15 @@
             this.areaCall(\holdFastLfo, lfo, place[\fadeUntil]);
             ^this
         };
+        // the phase reached at the anchor's rate, re-anchored at the new
+        // rate once the place has its new controls (#2027)
         phase = this.fastLfoPhaseNow(place);
-        this.anchorFastLfo(place, phase);
         if (moved and: { shape != place[\shape] } and: { place[\released].not } and: { oldChannel != sink }) {
             // the move with a new shape: the channel left fades out, the
             // node writes the sink, and the shape change waits for the fade
             place[\channel] = sink;
             place[\controls] = [\out, sink] ++ controls.drop(2);
+            this.anchorFastLfo(place, phase);
             place[\running] = true;
             state[\nodeChannels][place[\synth]] = sink;
             this.sendToSynth(place[\synth].setMsg(\gate, 1, *(place[\controls] ++ [\leave, oldChannel, \t_fade, 1, \entered, 1])));
@@ -467,6 +469,7 @@
         };
         place[\channel] = channel;
         place[\controls] = controls;
+        this.anchorFastLfo(place, phase);
         if (shape == place[\shape]) {
             place[\running] = true;
             state[\nodeChannels][place[\synth]] = channel;
