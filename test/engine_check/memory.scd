@@ -245,15 +245,16 @@ var checkOutRingWriterSize = {
 // the eight engine LFO defs, scatter and the offset node, twenty of each
 // writing a private control bus, each under its kind's limit (#615):
 // 2.5-2.9 KB, about three of the probes' 0.85 KB steps, over the kind's
-// largest reading (8.4, 42.1 and 11.0 KB; one def can read a step higher
+// largest reading (10.1, 42.1 and 11.0 KB; one def can read a step higher
 // from one run to the next), so a def that grows by more than about two
 // steps fails here, where only the worst cases' floors guarded it before
-// (docs/notes/engine/memory.md). An engine LFO is under 11 KB since 4.0's
-// #1836 (the move's crossfade: smooth and drunk 8.4 KB, from 6.7; 9 KB
+// (docs/notes/engine/memory.md). An engine LFO is under 13 KB since 4.0's
+// #2052 (a shape change's carry: s&h, smooth and drunk 10.1 KB, from 8.4;
+// 11 KB from #1836's move crossfade, which took them from 6.7; 9 KB
 // before), the worst cases' floors re-measured with it. 3.7's envelope
 // node (\strataEnvelope, the envelopes area's) is measured beside them,
 // under 13 KB
-var modulationLimitsKB = (lfo: 11, strataScatter: 45, strataFastOffsets: 13.5, strataEnvelope: 13);
+var modulationLimitsKB = (lfo: 13, strataScatter: 45, strataFastOffsets: 13.5, strataEnvelope: 13);
 var checkModulationSizes = {
     var group = Group.after(engine.processGroup), controlBus = Bus.control(server, 40);
     var shapes = [\Sine, \Tri, \Square, \Up, \Down, \Sah, \Smooth, \Drunk];
