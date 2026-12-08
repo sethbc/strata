@@ -2106,13 +2106,16 @@ return function(S)
   -- the newest state; never inside a poll callback (the writer's save)
   -- (#2104) The slot's own state while nothing about it is provisional:
   -- what an undecided slot keeps when its candidates no longer hold a
-  -- settled one (last_settled)
+  -- settled one (last_settled). (#2112) A load rollback stays past its
+  -- loads' settle, for a refusal still to come (#1716), until a load over an
+  -- applied one, a clear or a recording: only an applied one shows its guess
   local function note_settled(slot)
     local buffer = S.buffers[slot]
+    local rollback = buffer.load_rollback
     if buffer.confirm_since == nil and buffer.checking_load == nil and not buffer.recording
       and not buffer.finishing and buffer.kept_state == nil and undecided_of(buffer) == nil
       and not buffer.awaiting_zero and buffer.loads_resolved >= buffer.loads_sent
-      and buffer.load_rollback == nil and S.lib.record.unshown_take(slot) == nil then
+      and not (rollback and rollback.applied) and S.lib.record.unshown_take(slot) == nil then
       buffer.last_settled_state = M.shown_state(slot)
     end
   end
