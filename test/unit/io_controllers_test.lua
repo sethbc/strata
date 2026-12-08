@@ -368,6 +368,47 @@ test("a fader's move is a touch from midi, with the value before it, and a recor
   assert_true(S.gestures[1].pattern.count > count, "the recording recorder took the fader's move")
 end)
 
+test("a 14-bit fader's move is one touch, with the final value; a high byte alone touches at the next tick (#1938)", function()
+  local context, S = loaded()
+  local rig = rig_with(context, S, {e16 = false, faders = true})
+  assert_true(rig.set("faders_hires", "on"))
+  local touched = {}
+  S.register_param_touch(function(id, source, before)
+    touched[#touched + 1] = {id = id, source = source, before = before, value = params:get(id)}
+  end)
+  params:set("macro_1", 0.5)
+  cc(context, FADERS_PORT, 32, 64)  -- no low byte seen yet: a 7-bit move, one touch at once
+  assert_equal(#touched, 1, "a high byte before any low byte is a whole move")
+  cc(context, FADERS_PORT, 64, 10)
+  assert_equal(#touched, 2, "a low byte alone is a whole move")
+  touched = {}
+  local before = params:get("macro_1")
+  cc(context, FADERS_PORT, 32, 70)  -- the high byte: its low byte follows
+  cc(context, FADERS_PORT, 64, 5)
+  assert_equal(#touched, 1, "the pair is one touch")
+  assert_equal(touched[1].id, "macro_1"); assert_equal(touched[1].source, "midi")
+  assert_near(touched[1].before, before, 1e-9, "with the value from before the high byte")
+  assert_near(touched[1].value, (70 * 128 + 5) / 16383, 1e-9, "and the final value, never the high byte's dip")
+  touched = {}
+  before = params:get("macro_1")
+  cc(context, FADERS_PORT, 32, 72)  -- a high byte alone (its low byte 0, MIDI 1.0)
+  assert_near(params:get("macro_1"), 72 * 128 / 16383, 1e-9, "the param moves at once")
+  assert_equal(#touched, 0, "its touch waits for a low byte")
+  context.clock.run_for(0.1)  -- the next tick
+  assert_equal(#touched, 1, "no low byte came: the tick runs its touch once")
+  assert_near(touched[1].before, before, 1e-9, "with the value from before it")
+  assert_near(touched[1].value, 72 * 128 / 16383, 1e-9)
+  context.clock.run_for(0.2)
+  assert_equal(#touched, 1, "and only once")
+  touched = {}
+  cc(context, FADERS_PORT, 32, 74)
+  cc(context, FADERS_PORT, 32, 76)  -- a second high byte alone first ends the first move
+  assert_equal(#touched, 1, "the first high byte's move is touched before the second sets")
+  assert_near(touched[1].value, 74 * 128 / 16383, 1e-9, "with its own value")
+  context.clock.run_for(0.1)
+  assert_equal(#touched, 2, "then the second's at the tick")
+end)
+
 test("hires uses the low byte once one has come, and a 7-bit box still reaches both ends", function()
   local context, S = loaded()
   local rig = rig_with(context, S, {e16 = false, faders = true})
