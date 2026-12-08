@@ -1124,71 +1124,195 @@ test("#1888: a key let go during a fade hands the own note to the fade without a
   assert_near(params:get("v1_buf_rate"), 1, 1e-9, "the landing: the scene's rate, the keys up")
 end)
 
--- #1932: under latch, A3 held on voice 1 (buffer 2, key 64) while the
--- morph stands at 0.4 between scene 1 (rate 0.5) and scene 2 (rate 2):
--- the key holds its rate. Let go, the rate is handed back to the morph's
--- blend at the release (the morph clock's next apply), so the morph's next
--- small move changes it by that move's share of the blend alone, never a
--- jump from the key's rate to the blend
-test("#1932: a key let go mid-morph hands the own rate back to the morph at the release, so its next move does not jump", function()
+-- #1932: voice 1 on buffer 2 (key 64), scene 1 (the morph's A) at rate
+-- 0.5 and scene 2 (B) at rate 2; under latch (or the note off given) A3
+-- is held, the morph moved to at (nil: never moved) and the key let go.
+-- Letting go changes nothing heard: the rate stays the key's. From then
+-- on each morph move carries the rate on a line from where it is toward
+-- the scene the morph moves to, on that scene's rate when it arrives
+local LATCHED = {low = 0.5, high = 2, key = 2 ^ ((HELD.chord[1] - 64) / 12)}
+local function own_rate_sends(context)
+  local count = 0
+  for _, call in ipairs(context.calls_named("setGrainParam")) do
+    if call.args[1] == 0 and call.args[2] == "bufRate" then count = count + 1 end
+  end
+  return count
+end
+local function morph_latch(at, options)
+  options = options or {}
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
   held_setup(context, S)
-  held_from(S, 3)
+  held_from(S, options.from or 3)
   if not S.voices[1].active then toggle_voice(1) end
-  local low, high = 0.5, 2
+  local low, high = LATCHED.low, options.high or LATCHED.high
   params:set("v1_buf_rate", low)
   capture_scene(1)
   params:set("v1_buf_rate", high)
   capture_scene(2)
   params:set("v1_buf_rate", low)
-  params:set("midi_note_off", 1)
-  midi_event({144, HELD.chord[1], 90})
+  params:set("midi_note_off", options.note_off or 1)
+  for _, key in ipairs(options.keys or {HELD.chord[1]}) do midi_event({144, key, 90}) end
   context.clock.run_for(0.2)
-  local key_rate = 2 ^ ((HELD.chord[1] - 64) / 12)
-  params:set("morph", 0.4)
-  context.clock.run_for(0.5)
-  assert_near(params:get("v1_buf_rate"), key_rate, 1e-9, "the key held at morph 0.4: its rate")
+  if at then
+    params:set("morph", at)
+    context.clock.run_for(0.5)
+  end
+  if not options.from then assert_near(params:get("v1_buf_rate"), LATCHED.key, 1e-9, "the key held: its rate") end
+  context.clear_engine_calls()
   midi_event({128, HELD.chord[1], 0})
   context.clock.run_for(0.3)
-  local blend = low + 0.4 * (high - low)
-  local released = params:get("v1_buf_rate")
-  assert_near(released, blend, 1e-6, "let go: the rate handed back to the morph's blend at the release")
-  assert_true(S.lib.notes.slots(1)[1] ~= nil, "the latched note sounds on")
-  params:set("morph", 0.41)
-  context.clock.run_for(0.5)
-  local moved = params:get("v1_buf_rate")
-  local cents = math.abs(1200 * math.log(moved / released) / math.log(2))
-  local share = 1200 * math.log((low + 0.41 * (high - low)) / blend) / math.log(2)
-  assert_true(cents <= share + 1e-6, "the next move changes the rate by its share of the blend alone: "
-    .. string.format("%.1f cents, the blend's %.1f", cents, share))
+  return context, S
+end
+-- One morph move to x: the rate changes by the move's share of the
+-- distance from the rate before it to the rate of the scene it moves
+-- toward, on the line there; returns the rate after
+local function carried_move(context, x, label)
+  local from = params:get("morph")
+  local before = params:get("v1_buf_rate")
+  local toward = x > from and LATCHED.high or LATCHED.low
+  local share = math.abs(x - from) / (x > from and 1 - from or from)
+  params:set("morph", x)
+  context.clock.run_for(0.3)
+  local after = params:get("v1_buf_rate")
+  assert_true(math.abs(after - before) <= share * math.abs(toward - before) + 1e-9,
+    label .. ": no more than its share (" .. before .. " to " .. after .. ")")
+  assert_near(after, before + (toward - before) * share, 1e-9, label .. ": on the line toward the scene it moves to")
+  return after
+end
+
+test("#1932: a key let go mid-morph changes nothing heard; each move then carries the rate toward the scene it moves to", function()
+  local context = morph_latch(0.4)
+  assert_near(params:get("v1_buf_rate"), LATCHED.key, 1e-9, "let go: the key's rate stays")
+  assert_equal(own_rate_sends(context), 0, "nothing sent at the release")
+  carried_move(context, 0.41, "the next move")
+  for step = 9, 20 do carried_move(context, step / 20, "the sweep to 1, at " .. step / 20) end
+  assert_near(params:get("v1_buf_rate"), LATCHED.high, 1e-12, "arrived at 1: scene 2's rate")
+  carried_move(context, 0.5, "after the arrival, the blend again")
+  assert_near(params:get("v1_buf_rate"), LATCHED.low + 0.5 * (LATCHED.high - LATCHED.low), 1e-9, "on the blend")
 end)
 
--- #1932: a recall after the morph's last apply holds the sound, so a key
--- let go then hands nothing back to the morph: the rate stays the key's,
--- as after any recall, and the morph's clock does not start
-test("#1932: a key let go after a recall over the morph leaves the own rate as the recall left it", function()
+test("#1932: a key let go at the morph's ends changes nothing heard, and the moves then carry the rate", function()
+  local context = morph_latch(nil)
+  assert_near(params:get("v1_buf_rate"), LATCHED.key, 1e-9, "never moved, let go: the key's rate")
+  assert_equal(own_rate_sends(context), 0, "nothing sent at the release")
+  carried_move(context, 0.1, "from 0")
+  carried_move(context, 0.2, "on from 0.1")
+  context = morph_latch(1)
+  assert_near(params:get("v1_buf_rate"), LATCHED.key, 1e-9, "at 1, let go: the key's rate")
+  assert_equal(own_rate_sends(context), 0, "nothing sent at the release")
+  carried_move(context, 0.9, "from 1")
+  carried_move(context, 0.5, "on toward 0")
+  carried_move(context, 0, "to 0")
+  assert_near(params:get("v1_buf_rate"), LATCHED.low, 1e-12, "arrived at 0: scene 1's rate")
+end)
+
+-- #1932: an entry equal in both scenes is no part of the morph's plan:
+-- the morph moves no rate, so the key's stays, as a rate set by hand does
+test("#1932: with both scenes at one rate the morph moves no rate, and the key's stays", function()
+  local context = morph_latch(0.4, {high = LATCHED.low})
+  params:set("morph", 1)
+  context.clock.run_for(0.3)
+  assert_near(params:get("v1_buf_rate"), LATCHED.key, 1e-9, "the key's rate")
+  assert_equal(own_rate_sends(context), 0, "no rate sent")
+end)
+
+test("#1932: a reversal carries the rate on from where it is toward the other end; many small moves never step past their share", function()
+  local context = morph_latch(0.4)
+  carried_move(context, 0.6, "toward 1")
+  carried_move(context, 0.5, "the reversal, toward 0")
+  carried_move(context, 0.55, "back toward 1")
+  context = morph_latch(0.4)
+  for step = 41, 80 do carried_move(context, step / 100, "small move " .. step) end
+  for step = 79, 60, -1 do carried_move(context, step / 100, "small move back " .. step) end
+end)
+
+test("#1932: the next key takes the rate and ends the carry; its own release starts a new one", function()
+  local context = morph_latch(0.4)
+  carried_move(context, 0.5, "carried")
+  midi_event({144, 59, 90})
+  context.clock.run_for(0.2)
+  local key = 2 ^ ((59 - 64) / 12)
+  assert_near(params:get("v1_buf_rate"), key, 1e-9, "the new key's rate")
+  params:set("morph", 0.6)
+  context.clock.run_for(0.3)
+  assert_near(params:get("v1_buf_rate"), key, 1e-9, "held: the key's rate through the move")
+  midi_event({128, 59, 0})
+  context.clock.run_for(0.3)
+  assert_near(params:get("v1_buf_rate"), key, 1e-9, "let go: nothing heard")
+  carried_move(context, 0.7, "carried on from the new key's rate")
+end)
+
+test("#1932: a recall, a fade, a stop, a source switch or a PSET load ends the carry: the next move writes the blend", function()
+  local blend = LATCHED.low + 0.6 * (LATCHED.high - LATCHED.low)
+  for _, case in ipairs({
+    {"an instant recall", function() recall_scene(1, 0) end},
+    {"a fade", function(context) recall_scene(2, 0.5); context.clock.run_for(1) end},
+    {"a stop", function() toggle_voice(1) end},
+    {"a source switch", function() params:set("v1_source", 2) end},
+    {"a PSET load", function() params:write(1); params:read(1) end},
+  }) do
+    local context = morph_latch(0.4)
+    carried_move(context, 0.5, case[1] .. ": carried first")
+    case[2](context)
+    context.clock.run_for(0.2)
+    params:set("morph", 0.6)
+    context.clock.run_for(0.3)
+    assert_near(params:get("v1_buf_rate"), blend, 1e-9, case[1] .. ": the blend")
+  end
+end)
+
+-- #1932: a new key ends the carry even when no morph move came while it
+-- was held: let go in release mode with another key down, the morph's
+-- next move writes the blend
+test("#1932: a new key let go in release mode before any move ends the carry", function()
+  local context = morph_latch(0.4)
+  params:set("midi_note_off", 2)
+  midi_event({144, 59, 90}); midi_event({144, 62, 90})
+  midi_event({128, 59, 0})
+  context.clock.run_for(0.2)
+  params:set("morph", 0.5)
+  context.clock.run_for(0.3)
+  assert_near(params:get("v1_buf_rate"), LATCHED.low + 0.5 * (LATCHED.high - LATCHED.low), 1e-9, "the blend")
+end)
+
+-- #1932: arrived at an end, the carry is over: a hand turn of the rate
+-- then meets the morph's next move as it would with no key ever held
+test("#1932: the arrival ends the carry: after it the morph moves as with no key", function()
+  local function after_hand_turn(context)
+    params:set("morph", 1)
+    context.clock.run_for(0.3)
+    params:set("v1_buf_rate", 1)
+    params:set("morph", 0.5)
+    context.clock.run_for(0.3)
+    return params:get("v1_buf_rate")
+  end
   local context = load_strata(); finish_startup(context)
   local S = local_value("S")
   held_setup(context, S)
   held_from(S, 3)
   if not S.voices[1].active then toggle_voice(1) end
-  params:set("v1_buf_rate", 0.5)
+  params:set("v1_buf_rate", LATCHED.low)
   capture_scene(1)
-  params:set("v1_buf_rate", 2)
+  params:set("v1_buf_rate", LATCHED.high)
   capture_scene(2)
-  params:set("midi_note_off", 1)
-  midi_event({144, HELD.chord[1], 90})
   params:set("morph", 0.4)
   context.clock.run_for(0.5)
-  recall_scene(2, 0)
-  context.clock.run_for(0.2)
-  local key_rate = 2 ^ ((HELD.chord[1] - 64) / 12)
-  assert_near(params:get("v1_buf_rate"), key_rate, 1e-9, "the recall keeps the held key's rate")
-  midi_event({128, HELD.chord[1], 0})
-  assert_equal(S.morph_clock, nil, "the morph's clock does not start")
+  local keyless = after_hand_turn(context)
+  context = morph_latch(0.4)
+  assert_near(after_hand_turn(context), keyless, 1e-9, "as with no key")
+end)
+
+test("#1932: nothing is carried for a key let go in release mode or on a synth voice", function()
+  local blend = LATCHED.low + 0.5 * (LATCHED.high - LATCHED.low)
+  local context = morph_latch(0.4, {note_off = 2, keys = {HELD.chord[1], HELD.chord[2]}})
+  params:set("morph", 0.5)
   context.clock.run_for(0.3)
-  assert_near(params:get("v1_buf_rate"), key_rate, 1e-9, "the latched note keeps the key's rate")
+  assert_near(params:get("v1_buf_rate"), blend, 1e-9, "release mode: the blend")
+  context = morph_latch(0.4, {from = "synth"})
+  params:set("morph", 0.5)
+  context.clock.run_for(0.3)
+  assert_near(params:get("v1_buf_rate"), blend, 1e-9, "a synth voice: the blend")
 end)
 
 test("a quantized voice's MIDI notes snap to the scale, in its freq or buffer rate", function()

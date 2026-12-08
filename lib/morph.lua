@@ -351,8 +351,7 @@ return function(S)
   -- such factors share by the product of their others (along a far edge
   -- 1 - x and x, as along the near one; equal shares only at a corner
   -- point of two diagonal corners). Every one 0 with no valid corner
-  local function weights_of(plan)
-    local x, y = params:get("morph"), params:get("morph_y")
+  local function weights_at(plan, x, y)
     local factors = {a = {1 - x, 1 - y}, b = {x, 1 - y}, c = {1 - x, y}, d = {x, y}}
     local zeros, products, fewest = {}, {}, nil
     for _, corner in ipairs(plan.corners) do
@@ -372,6 +371,9 @@ return function(S)
       weights[corner] = (plan.valid[corner] and zeros[corner] == fewest) and products[corner] / total or 0
     end
     return weights
+  end
+  local function weights_of(plan)
+    return weights_at(plan, params:get("morph"), params:get("morph_y"))
   end
 
   -- The weights at the position now, a, b, c, d
@@ -470,6 +472,73 @@ return function(S)
     return rounded(item, value)
   end
 
+  -- #1932: the own rates carried from a MIDI key let go under latch
+  -- (M.carry_own), by param id: {voice, source, takeovers, x, y}: the
+  -- voice's source and the scenes' takeover count when the key was let go,
+  -- and the position the morph last wrote the rate at (the release's
+  -- position until the first move). While a carry lives, each apply takes
+  -- the rate on from the value it has toward the blend where the move's
+  -- direction meets the square's edge, by the move's share of the way
+  -- there (a fade's hand-back, with the position in the place of the
+  -- fade's time), so it lands on the blend as the morph arrives at the
+  -- edge, where the carry ends. Ended by: a recall or fade started since
+  -- (the takeover count), no note held in the own slot (S.lib.notes' slot
+  -- 1: a latched note reads held; a new key's release in release mode or
+  -- a stop lets it go, and a new key's latched release starts a new
+  -- carry), the voice's
+  -- source changed (a hand switch or a crossing), a new carry of the
+  -- param, a PSET load, the arrival
+  local carried = {}
+  local function live_carry(id)
+    local carry = carried[id]
+    if not carry then return nil end
+    local voice = carry.voice
+    local own = S.lib.notes.slots(voice)[1]
+    if S.lib.scenes.takeovers() ~= carry.takeovers or S.voices[voice].source ~= carry.source
+        or not (own and own.slot == 1 and own.held) then
+      carried[id] = nil
+      return nil
+    end
+    return carry
+  end
+
+  -- A carried rate's value at the position now, and whether the morph has
+  -- reached the edge it moves toward (reach: the multiple of the move from
+  -- the carry's position that meets the edge, 1 when it is there)
+  local function carried_value(plan, item, carry)
+    local x, y = params:get("morph"), params:get("morph_y")
+    local dx, dy = x - carry.x, y - carry.y
+    local value = params:get(item.id)
+    if dx == 0 and dy == 0 then return value, false end
+    local reach = math.huge
+    if dx ~= 0 then reach = math.min(reach, ((dx > 0 and 1 or 0) - carry.x) / dx) end
+    if dy ~= 0 then reach = math.min(reach, ((dy > 0 and 1 or 0) - carry.y) / dy) end
+    local edge = weights_at(plan, carry.x + reach * dx, carry.y + reach * dy)
+    local toward = blend_value(item, edge, counting_corners(plan, edge, nil))
+    if reach <= 1 + MORPH.epsilon then return toward, true end
+    return value + (toward - value) / reach, false
+  end
+
+  -- What an apply writes for an item at these weights: its carried value
+  -- while a carry of it lives, else its blend; and whether a carry arrives
+  local function target_value(plan, item, weights, counting)
+    local carry = live_carry(item.id)
+    if carry then return carried_value(plan, item, carry) end
+    return blend_value(item, weights, counting), false
+  end
+
+  -- A carried item written: the carry moves to the position now, or ends
+  -- where it arrived
+  local function carry_written(id, arrived)
+    local carry = carried[id]
+    if not carry then return end
+    if arrived then
+      carried[id] = nil
+    else
+      carry.x, carry.y = params:get("morph"), params:get("morph_y")
+    end
+  end
+
   -- Whether an entry joins an apply (ruling 87): the morph set it before
   -- (it follows its blend back to an edge), or it differs among the
   -- counting corners
@@ -560,17 +629,20 @@ return function(S)
     end
     local units, cursor = plan.continuous, state.applied.cursor
     for _ = 1, #units do
-      local unit, values, unit_due, joins = units[cursor], {}, false, false
+      local unit, values, arrived, unit_due, joins = units[cursor], {}, {}, false, false
       for _, item in ipairs(unit.members) do joins = joins or item_active(item, counting) end
       if joins then
         for index, item in ipairs(unit.members) do
-          values[index] = blend_value(item, weights, counting)
+          values[index], arrived[index] = target_value(plan, item, weights, counting)
           unit_due = unit_due or due(item, values[index], exact)
         end
       end
       if unit_due then
         if #writes + #unit.members > MORPH.max_values_per_apply then more = true; break end
-        for index, item in ipairs(unit.members) do add(item, values[index]) end
+        for index, item in ipairs(unit.members) do
+          add(item, values[index])
+          carry_written(item.id, arrived[index])
+        end
       end
       cursor = cursor % #units + 1
     end
@@ -618,7 +690,9 @@ return function(S)
     end
     for _, unit in ipairs(plan.continuous) do
       for _, item in ipairs(unit.members) do
-        if item_active(item, counting) and due(item, blend_value(item, weights, counting), true) then return true end
+        if item_active(item, counting) and due(item, (target_value(plan, item, weights, counting)), true) then
+          return true
+        end
       end
     end
     return false
@@ -817,21 +891,15 @@ return function(S)
     start_clock()
   end
 
-  -- #1932: a MIDI key that held a voice's own rate (S.lib.midi_in's
-  -- held_own_value) was let go under latch. While it held, morph's writes
-  -- of that rate took the key's value, though morph recorded its blend, so
-  -- its next move would jump from the key's rate to the blend. When the
-  -- morph holds the state (a plan applied, current and not taken over) and
-  -- has set that param, the record becomes the param's value (the key's)
-  -- and the clock runs: its rest apply (rest_due) lands the rate on the
-  -- blend at the position where the morph stands, through set_value inside
-  -- deferrable, as every morph write goes. Anything else changes nothing
-  function M.hand_back(param_id)
-    local plan = state.plan
-    if state.applied.values[param_id] == nil or state.applied.corner == nil
-      or not (plan and plan.ready and plan_is_current(plan)) or taken_over() then return end
-    state.applied.values[param_id] = params:get(param_id)
-    start_clock()
+  -- #1932: a MIDI key that held voice's own rate param (S.lib.midi_in's
+  -- held_own_value) was let go under latch: nothing is written now (the
+  -- release changes nothing heard), and from the next apply the morph
+  -- carries the rate on from the key's value (carried, above)
+  function M.carry_own(voice, param_id)
+    if type(voice) ~= "number" or voice % 1 ~= 0 or voice < 1 or voice > S.constants.NUM_VOICES
+      or params.lookup[param_id] == nil then return end
+    carried[param_id] = {voice = voice, source = S.voices[voice].source,
+      takeovers = S.lib.scenes.takeovers(), x = params:get("morph"), y = params:get("morph_y")}
   end
 
   -- The morph's own params, in the group strata_morph (the menu record
@@ -857,6 +925,7 @@ return function(S)
   -- a resume already posted ends it without an apply), and the next move
   -- starts again from the loaded state
   S.register_pset_hook({name = "morph", read = function()
+    carried = {}
     stop_clock(false)
     forget_applied()
   end})

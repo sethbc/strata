@@ -379,9 +379,9 @@ return function(S)
     local last = not has_current_key(voice_idx) and S.voices[voice_idx].active
     if M.note_off_mode() ~= "release" then
       S.lib.expression.latch(voice_idx, MIDI.owner, key)
-      -- the latched note's rate goes back to the morph standing between
-      -- scenes, at the release, never at its next move (#1932)
-      if own_id then S.lib.morph.hand_back(own_id) end
+      -- the latched note keeps the key's rate; the morph's later moves
+      -- carry it on from there toward the scene each moves to (#1932)
+      if own_id then S.lib.morph.carry_own(voice_idx, own_id) end
     elseif last and not S.lib.notes.plays_to_end(voice_idx) then
       midi_note_off_for(voice_idx)
     else
