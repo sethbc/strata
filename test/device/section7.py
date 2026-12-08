@@ -142,13 +142,47 @@ def setting(rig):
     return {"performance": found[-1][0], "buffer_seconds": int(found[-1][1])} if found else None
 
 
-def force_tier(rig, choice, seconds):
-    """Strata's own setting (SETUP's set_setting) written, then Strata
-    loaded again so the engine allocates on it; the setting as found kept
-    once (tier-original.json) for `step tier` to put back. Returns the
-    running tier (rig.status)."""
-    if rig.read_json(ORIGINAL, None) is None:
-        rig.write_json_atomic(ORIGINAL, setting(rig))
+# tier-original.json kept by a rig before #2049, with no window: it may be the player's own setting, forced into
+# their folder, so it is never replaced or applied
+LEGACY_ORIGINAL = (
+    "tier-original.json in %s records no window: a rig before #2049 kept it, perhaps from the player's own folder, "
+    "so nothing is forced or put back. By hand: with the player's folder in place (no window open), compare SETUP's "
+    "tier and slot length with the file's %s and set them back in SETUP if they differ; then remove the file")
+
+
+def tier_window(rig, what):
+    """The set-aside window the tier is forced in (#2049): its kept folder's
+    name and identity. Strata's performance.data is written only in the
+    window's first-run folder, never the player's."""
+    name = norns.require_window(rig, what)
+    window = norns.open_window_identity(rig)
+    if window[0] != name:
+        raise norns.RigError("%s: expected.json names the window %s, but the device's kept folder is %s"
+                             % (what, name, window[0]))
+    return window
+
+
+def force_tier(rig, choice, seconds, what="tier"):
+    """Strata's own setting (SETUP's set_setting) written in the open
+    window's first-run folder, then Strata loaded again so the engine
+    allocates on it; the setting as found kept once per window
+    (tier-original.json, with the window's name and identity) for `step
+    tier` to put back. One kept in another window, whose first-run folder
+    went with it, is moved aside (keep_earlier) and this window's kept in
+    its place. Returns the running tier (rig.status)."""
+    window = tier_window(rig, what)
+    kept = rig.read_json(ORIGINAL, None)
+    if kept is not None and "window" not in kept:
+        raise norns.RigError(LEGACY_ORIGINAL % (rig.out, kept))
+    if kept is not None and not norns.same_window(kept, *window):
+        import rig as rig_module
+        moved = rig_module.keep_earlier(os.path.join(rig.out, ORIGINAL))
+        rig.log("tier-original.json was kept in another window (%s); its first-run folder is gone, so it is kept "
+                "aside as %s and this window's setting kept in its place" % (norns.window_text(
+                    kept["window"], kept.get("window_id")), moved))
+        kept = None
+    if kept is None:
+        rig.write_json_atomic(ORIGINAL, dict(setting(rig), window=window[0], window_id=window[1]))
     reply = rig.device.lua('local p = rig.state().lib.performance print("rig-set " .. tostring('
                            'p.set_setting("performance", "%s")) .. " " .. tostring(p.set_setting("buffer_seconds", %d)))'
                            % (choice, int(seconds)), wait=3, until="rig-set")
@@ -388,7 +422,9 @@ def proof(rig):
     standard-tier check must fail; on the cores as found, the limit check
     must fail; then the limit set (the busy loop slower by more than two)
     and the standard tier forced (both checks pass). 7.1 is judged from
-    the board and auto's choice as found."""
+    the board and auto's choice as found. Only inside the set-aside window,
+    whose first-run folder the tier is forced in (#2049)."""
+    tier_window(rig, "proof6")
     out = {"model": board_model(rig)}
     found = rig.status()
     original = setting(rig)
@@ -401,7 +437,7 @@ def proof(rig):
     out["benchmark_limited_s"] = benchmark_s(rig)
     out["jack_cpu_limited"] = window(rig, 10)
     out["slowdown"] = round(out["benchmark_limited_s"] / out["benchmark_full_s"], 2)
-    status = force_tier(rig, "standard", 16)
+    status = force_tier(rig, "standard", 16, "proof6")
     out["tier_check_passes_forced"] = tier_running(status, "standard", 16)
     out["forced"] = {"tier": status.get("tier"), "slot_seconds": status.get("slot_seconds")}
     out["proved"] = (out["tier_check_fails_unforced"] and out["limit_check_fails_unlimited"] and out["limit_holds"]
@@ -417,16 +453,29 @@ def proof(rig):
 
 
 def tier(rig, choice=None, seconds=None):
-    """The tier setting forced (`step tier standard 16`), or with no
-    arguments put back to tier-original.json's (then that file removed)."""
+    """The tier setting forced in the open window's first-run folder (`step
+    tier standard 16`), or with no arguments put back to tier-original.json's
+    (then that file removed), only in the window it was kept in (#2049)."""
     if choice is None:
+        window = tier_window(rig, "tier")
         original = rig.read_json(ORIGINAL, None)
         if original is None:
             rig.log("no tier-original.json: the setting was never forced")
             return 0
+        if "window" not in original:
+            raise norns.RigError(LEGACY_ORIGINAL % (rig.out, original))
+        if not norns.same_window(original, *window):
+            raise norns.RigError(
+                "tier-original.json was kept in the set-aside window %s, not the one open now (%s): nothing put "
+                "back. Its setting belonged to that window's first-run folder, which went with it; the player's own "
+                "setting is never forced (the tier is forced only inside a window). Remove %s/tier-original.json "
+                "by hand, or force the tier in this window, which keeps it aside" % (
+                    norns.window_text(original["window"], original.get("window_id")), norns.window_text(*window),
+                    rig.out))
         force_tier(rig, original["performance"], original["buffer_seconds"])
         os.remove(os.path.join(rig.out, ORIGINAL))
-        return 0 if setting(rig) == original else 1
+        found = setting(rig)
+        return 0 if found == {k: original[k] for k in ("performance", "buffer_seconds")} else 1
     force_tier(rig, choice, int(seconds))
     return 0
 

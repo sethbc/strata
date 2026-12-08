@@ -268,6 +268,94 @@ class SetAsideWindow(unittest.TestCase):
                         self.assertIn("set-aside window", str(caught.exception))
                         self.assertIn(name, str(caught.exception))
 
+    def test_the_forced_tier_and_its_put_back_stay_in_one_window(self):
+        # #2049: Strata's performance.data is written only in a window's first-run folder, and tier-original.json
+        # goes back only into the window it was kept in; the player's file is never written
+        import rig as rig_module
+        import section7
+        player = {"performance": "high", "buffer_seconds": 120}
+        for order in ("forced, restored, put back", "forced, reopened the same day, put back",
+                      "forced with the player's folder", "legacy original"):
+            with self.subTest(order=order), tempfile.TemporaryDirectory() as out:
+                rig = rig_module.Rig("offline", out)
+                state = {"window": WINDOW, "identity": "49:7:100.0", "folders": {"player": dict(player)}}
+                state["folders"][state["identity"]] = {"performance": "auto", "buffer_seconds": 60}
+                sent = []
+
+                def live():
+                    return state["folders"][state["identity"] if state["window"] else "player"]
+
+                def ssh(command, **_):
+                    sent.append(command)
+                    if command.startswith("test -d"):
+                        return ""
+                    if command == norns.WINDOW_LISTING:
+                        return "%s %s\n" % (state["window"], state["identity"]) if state["window"] else ""
+                    raise AssertionError(command)
+
+                def lua(text, **_):
+                    sent.append(text)
+                    if "rig-setting" in text:
+                        return "rig-setting %(performance)s %(buffer_seconds)d" % live()
+                    choice = re.search(r'set_setting\("performance", "(\w+)"\).*set_setting\("buffer_seconds", (\d+)\)',
+                                       text)
+                    live().update(performance=choice.group(1), buffer_seconds=int(choice.group(2)))
+                    return "rig-set true true"
+                rig.device = Mock(ssh=Mock(side_effect=ssh), lua=Mock(side_effect=lua))
+                rig.load_script = Mock()
+                rig.status = Mock(return_value={"tier": "standard", "slot_seconds": 16})
+                rig.log = Mock()
+
+                def window(name, identity=None):
+                    state.update(window=name, identity=identity)
+                    if name:
+                        state["folders"].setdefault(identity, {"performance": "auto", "buffer_seconds": 60})
+                    rig.write_json_atomic("expected.json", {"commit": "0d3804bc", "set_aside": name})
+                window(WINDOW, "49:7:100.0")
+                if order == "forced with the player's folder":
+                    window(None)
+                    with self.assertRaises(norns.RigError) as caught:
+                        section7.tier(rig, "standard", 16)
+                    self.assertIn("set-aside window", str(caught.exception))
+                    self.assertFalse(any("set_setting" in c for c in sent), sent)
+                    self.assertEqual(state["folders"]["player"], player)
+                    continue
+                if order == "legacy original":
+                    # kept by a rig before #2049 (no window): perhaps the player's own, so never replaced or applied
+                    rig.write_json_atomic("tier-original.json", {"performance": "high", "buffer_seconds": 120})
+                    for call in (lambda: section7.tier(rig, "standard", 16), lambda: section7.tier(rig)):
+                        with self.assertRaises(norns.RigError) as caught:
+                            call()
+                        self.assertIn("records no window", str(caught.exception))
+                    self.assertEqual(rig.read_json(section7.ORIGINAL, None), {"performance": "high", "buffer_seconds": 120})
+                    self.assertFalse(any("set_setting" in c for c in sent), sent)
+                    continue
+                section7.tier(rig, "standard", 16)
+                kept = rig.read_json(section7.ORIGINAL, None)
+                self.assertEqual((kept["performance"], kept["window"], kept["window_id"]),
+                                 ("auto", WINDOW, "49:7:100.0"))
+                self.assertEqual(state["folders"]["player"], player)
+                if order == "forced, restored, put back":
+                    window(None)
+                else:
+                    window(WINDOW, "49:7:200.0")  # the same day's name, another window
+                del sent[:]
+                with self.assertRaises(norns.RigError) as caught:
+                    section7.tier(rig)
+                self.assertFalse(any("set_setting" in c for c in sent), sent)
+                self.assertEqual(state["folders"]["player"], player)
+                self.assertEqual(rig.read_json(section7.ORIGINAL, None), kept)
+                if order == "forced, reopened the same day, put back":
+                    self.assertIn("not the one open now", str(caught.exception))
+                    # forcing again in the new window keeps the old one aside and records this window's own
+                    section7.tier(rig, "standard", 16)
+                    self.assertEqual(rig.read_json(section7.ORIGINAL, None)["window_id"], "49:7:200.0")
+                    self.assertTrue(any(name.startswith("tier-original-") for name in os.listdir(out)), os.listdir(out))
+                    section7.tier(rig)
+                    self.assertEqual(state["folders"]["49:7:200.0"], {"performance": "auto", "buffer_seconds": 60})
+                    self.assertIsNone(rig.read_json(section7.ORIGINAL, None))
+                self.assertEqual(state["folders"]["player"], player)
+
     def test_file_start_refuses_an_occupied_slot_before_keeping_or_loading_anything(self):
         import judge
         import section8
