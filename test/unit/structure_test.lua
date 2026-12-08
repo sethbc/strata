@@ -128,15 +128,27 @@ end)
 -- #2073: AGENTS.md's source-test rule: a source is tested positively
 -- (voice_uses_synth, voice_uses_buffer, voice_uses_input,
 -- voice_uses_voice), never as not voice_uses_synth, which takes in the
--- input and voice sources too. Every such negation in the script's Lua
--- files, comments and strings left out
+-- input and voice sources too. In the script's Lua files, comments and
+-- strings left out, it finds `not` before a call of voice_uses_synth
+-- (bare, as a field, or in parentheses) and a call of it compared with
+-- == or ~= (`== false`, `~= true`, ...); it does not find a result held
+-- in a local first, an aliased function, or a comparison written with
+-- the call on its right
 local function negated_synth_tests(sources)
   local found = {}
   for _, source in ipairs(sources) do
     local sanitized = sync_check.sanitize_lua(source.text)
+    local hits = {}
     for start in sanitized:gmatch("()%f[%w_]not%s*%(?%s*[%w_%.:]*%f[%w_]voice_uses_synth%f[^%w_]") do
-      local line = select(2, sanitized:sub(1, start - 1):gsub("\n", "")) + 1
-      table.insert(found, source.path .. ":" .. line .. " not voice_uses_synth")
+      hits[#hits + 1] = {start, "not voice_uses_synth"}
+    end
+    for start in sanitized:gmatch("()%f[%w_]voice_uses_synth%s*%b()%s*[=~]=") do
+      hits[#hits + 1] = {start, "voice_uses_synth compared"}
+    end
+    table.sort(hits, function(a, b) return a[1] < b[1] end)
+    for _, hit in ipairs(hits) do
+      local line = select(2, sanitized:sub(1, hit[1] - 1):gsub("\n", "")) + 1
+      table.insert(found, source.path .. ":" .. line .. " " .. hit[2])
     end
   end
   return found
@@ -150,9 +162,13 @@ test("no source is tested as not voice_uses_synth (#2073)", function()
     "local c = not (voice_uses_synth(v))",
     '-- not voice_uses_synth(v) in a comment; "not voice_uses_synth(v)" in a string',
     "if voice_uses_synth(v) then end; local d = not voice_uses_buffer(v); local e = not my_voice_uses_synth(v)",
+    "if voice_uses_synth(v) == false then return end",
+    "local f = S.lib.voices.voice_uses_synth(voice_idx(1)) ~= true",
+    "local g = voice_uses_buffer(v) == false; local h = my_voice_uses_synth(v) ~= true",
   }, "\n") } })
   assert_equal(table.concat(found, "; "), "lib/x.lua:1 not voice_uses_synth; lib/x.lua:2 not voice_uses_synth; "
-    .. "lib/x.lua:3 not voice_uses_synth", "each negation is found; comments, strings and other tests are not")
+    .. "lib/x.lua:3 not voice_uses_synth; lib/x.lua:6 voice_uses_synth compared; lib/x.lua:7 voice_uses_synth compared",
+    "each negation and comparison is found; comments, strings and other tests are not")
   found = negated_synth_tests(read_lua_sources())
   assert_equal(#found, 0, table.concat(found, "; "))
 end)
