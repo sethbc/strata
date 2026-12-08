@@ -789,37 +789,36 @@ return function(S)
   -- (#2064) Every state the engine could hold at a resend of the slot's
   -- load `lost` that Lua cannot place: the state before each change sent
   -- since the last one the engine is known to have reached
-  -- (loads_resolved), from the tracked loads' entries (and, #2132, the
-  -- untracked_loads the bound dropped) back to the last clear or recording
-  -- (loads_boundary), and what that clear or recording kept (unsure,
-  -- unresolved_before_change). A load past them adds {unknown = true}: its
-  -- state could be any. More states only leave the
-  -- slot undecided more often; a missing one could settle it wrongly
+  -- (loads_resolved), from the loads' entries (pending_loads and, #2132,
+  -- the untracked_loads the bound dropped there), in load order, back to
+  -- the last clear or recording (loads_boundary), and what that clear or
+  -- recording kept (unsure, unresolved_before_change). Every load in flight
+  -- has an entry in one of the two, so a number with none was refused, its
+  -- state spliced into the next load's (load_refused). More states only
+  -- leave the slot undecided more often; a missing one could settle it
+  -- wrongly
   local function add_state(states, state)
     for _, candidate in ipairs(state.undecided and state.undecided.states or {state}) do states[#states + 1] = candidate end
   end
   local function unresolved_states(buffer, lost)
     local states = {}
     for _, state in ipairs(buffer.unsure or {}) do add_state(states, state) end
-    local expected = math.max(buffer.loads_resolved, buffer.loads_boundary) + 1
+    local after, loads = math.max(buffer.loads_resolved, buffer.loads_boundary), {}
     for _, list in ipairs({buffer.untracked_loads, buffer.pending_loads}) do
       for _, load in ipairs(list) do
-        if load.number >= expected and load.number <= lost then
-          if load.number ~= expected then break end
-          add_state(states, load.previous)
-          expected = expected + 1
-        end
+        if load.number > after and load.number <= lost then loads[#loads + 1] = load end
       end
     end
-    if expected <= lost then states[#states + 1] = {unknown = true} end
+    table.sort(loads, function(a, b) return a.number < b.number end)
+    for _, load in ipairs(loads) do add_state(states, load.previous) end
     return states
   end
 
   -- (#2064) A clear or recording empties the slot's tracked loads: the
   -- states the engine could still hold until a load after it is reported
   -- (the change itself could be lost), its own state before it included,
-  -- are kept in `unsure`, at most BUFFER_STATE_LOADS + 1 of them (#2132:
-  -- each load's in flight, untracked_loads' included, and the shown state).
+  -- are kept in `unsure` (#2132: each load's in flight, untracked_loads'
+  -- included, and the shown state).
   -- (#2096) unsure_clear: a clear is among those changes and the engine
   -- may still hold a state other than the cleared slot (one predicting more
   -- than 0 s, or not known). A recording's arrival shows in its reports and
@@ -837,7 +836,6 @@ return function(S)
     local buffer = S.buffers[slot]
     local states = unresolved_states(buffer, buffer.loads_sent)
     add_state(states, M.shown_state(slot))
-    if #states > BUFFER_STATE_LOADS + 1 then states = {{unknown = true}} end
     if clear then
       local differs = false
       for _, state in ipairs(states) do
@@ -1099,13 +1097,16 @@ return function(S)
       if others < BUFFER_SETTLE.tracked_loads then break end
       local dropped = table.remove(buffer.pending_loads, oldest)
       -- (#2132) what it replaced stays a candidate while its outcome is
-      -- unresolved (unresolved_states), as many as make BUFFER_STATE_LOADS
-      -- with the tracked ones: past that the engine's count may wrap (#2104)
-      local untracked = buffer.untracked_loads
-      if dropped.number > math.max(buffer.loads_resolved, buffer.loads_boundary) then
-        untracked[#untracked + 1] = {number = dropped.number, previous = dropped.previous}
-        if #untracked > BUFFER_STATE_LOADS - BUFFER_SETTLE.tracked_loads then table.remove(untracked, 1) end
+      -- unresolved (unresolved_states), however many loads are in flight:
+      -- the bound limits what is tracked in detail, never whether a wait
+      -- ends. Entries the engine has since reached are dropped here, and a
+      -- clear or recording drops them all (they are past its boundary)
+      local after, untracked = math.max(buffer.loads_resolved, buffer.loads_boundary), {}
+      for _, load in ipairs(buffer.untracked_loads) do
+        if load.number > after then untracked[#untracked + 1] = load end
       end
+      if dropped.number > after then untracked[#untracked + 1] = {number = dropped.number, previous = dropped.previous} end
+      buffer.untracked_loads = untracked
     end
     local take = S.lib.record.replacement_before_load(slot)
     local settled = previous.loaded and not previous.confirm_since and not previous.checking_load
@@ -1202,7 +1203,7 @@ return function(S)
     buffer.missing_path = nil
     buffer.checking_from, buffer.checking_load = nil, nil
     buffer.start, buffer.sent_start, buffer.sample_rate, buffer.file_seconds = 0, 0, nil, nil
-    buffer.pending_loads = {}  -- a failure reported for an earlier load changes nothing now
+    buffer.pending_loads, buffer.untracked_loads = {}, {}  -- a failure reported for an earlier load changes nothing now
     S.lib.samples.drop_own(slot)  -- 3.7: a take's settings go with it
     S.lib.samples.unbind(slot)
     -- no overview, and no mark of a load it superseded (#976)
