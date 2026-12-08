@@ -200,28 +200,38 @@ return function(S)
   -- values as sent: those also move with the tempo follow's factor on the
   -- scan and a step's base override, which a fade or the morph never
   -- sets, so such a change during one is taken as it is with neither
-  -- running (one preparation)
-  local still_size, still_density, still_master, still_scan = {}, {}, {}, {}
+  -- running (one preparation). And the other way round: a base override
+  -- held while a fade or the morph moves the stored value keeps the value
+  -- as sent still, so an input counts only when its base as sent
+  -- (engine_base_value: the override, else the stored value; the factor
+  -- and the offsets left out, the factor being #2129's tempo and the
+  -- offsets modulated's) has moved with its stored value
+  local input_ids, still_stored, still_base, looked = {}, {}, {}, {}
+  for voice = 1, NUM_VOICES do
+    local prefix = "v" .. voice .. "_"
+    input_ids[voice] = {prefix .. "grain_size", prefix .. "grain_density", "master_density", prefix .. "buf_scan"}
+    still_stored[voice], still_base[voice] = {}, {}
+  end
   local function voice_inputs(prefix)
     return engine_param_value(prefix .. "grain_size"),
       engine_param_value(prefix .. "grain_density") * engine_param_value("master_density")
   end
-  local function stored_inputs(voice)
-    local prefix = "v" .. voice .. "_"
-    return params:get(prefix .. "grain_size"), params:get(prefix .. "grain_density"),
-      params:get("master_density"), params:get(prefix .. "buf_scan")
-  end
   local function look_at_inputs(voice)
-    still_size[voice], still_density[voice], still_master[voice], still_scan[voice] = stored_inputs(voice)
+    for n, id in ipairs(input_ids[voice]) do
+      still_stored[voice][n], still_base[voice][n] = params:get(id), S.lib.engine_sync.engine_base_value(id)
+    end
+    looked[voice] = true
   end
   local function inputs_moving(voice)
-    if not macros_moving() or still_size[voice] == nil then
+    if not macros_moving() or not looked[voice] then
       look_at_inputs(voice)
       return false
     end
-    local size, density, master, scan = stored_inputs(voice)
-    return size ~= still_size[voice] or density ~= still_density[voice] or master ~= still_master[voice]
-      or scan ~= still_scan[voice]
+    for n, id in ipairs(input_ids[voice]) do
+      if params:get(id) ~= still_stored[voice][n]
+        and S.lib.engine_sync.engine_base_value(id) ~= still_base[voice][n] then return true end
+    end
+    return false
   end
   local function look_at_macros()
     if macros_moving() then return end
