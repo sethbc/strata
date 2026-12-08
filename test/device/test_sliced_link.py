@@ -394,6 +394,54 @@ class SlicedLink(unittest.TestCase):
                 s.judgment(rig)
                 self.assertEqual(row(rig), ("FAILED", "bbbbbbb"))
 
+    def test_a_newer_capture_without_its_board_identity_never_lets_an_older_build_pass(self):
+        # #2031: a run that failed before capture.json saves the stub final (commit, date, capture, mode, no
+        # hardware or model); newer than every Pi 4 capture, it is the run's own evidence: FAILED when it
+        # records the broken engine, else NOT YET, live and on a rejudge, never the older build's PASSED
+        import rejudge
+        import rig as rigmod
+        import sliced_link as s
+        from unittest.mock import patch
+
+        pi4 = "Raspberry Pi 4 Model B Rev 1.5"
+        broken = ["sclang", "Crone.engine is nil"]
+        for recorded, expected in ((True, "FAILED"), (False, "NOT YET")):
+            with self.subTest(recorded=recorded), tempfile.TemporaryDirectory() as td:
+                rig = rigmod.Rig("offline.invalid", td)
+                old = dict(capture="a" * 32, model=pi4, hardware="h" * 64, date="2026-12-04 08:00", commit="aaaaaaa")
+                rig.save_json("12/sliced-link/" + "a" * 32, "final", old, run=old)
+                real = s.evaluate
+                with patch.object(s, "evaluate", side_effect=lambda f, data, run: (
+                        ("PASSED", "observed", []) if data.get("capture") == "a" * 32 else real(f, data, run))):
+                    s.judgment(rig)
+                    self.assertEqual(rig.read_json("verdicts.json", {})["12.2"]["verdict"], "PASSED")
+                    rig.engine_broken = tuple(broken) if recorded else None
+                    stub = dict(commit="bbbbbbb", date="2026-12-05 08:00", capture="b" * 32, mode="sliced",
+                                fixture_restoration={}, error="fixture failed")
+                    if recorded:
+                        stub["engine_broken"] = list(broken)
+                    live = rig.save_json("12/sliced-link/" + "b" * 32, "final", stub, run={
+                        k: stub.get(k) for k in ("commit", "date", "capture", "hardware", "model", "engine_broken")})
+                    s.judgment(rig, live)
+                    for replay in (False, True):
+                        if replay:
+                            rejudge.rejudge(rigmod.Rig("offline.invalid", td), only=["12.2"])
+                        entry = rig.read_json("verdicts.json", {})["12.2"]
+                        self.assertEqual((entry["verdict"], entry["commit"]), (expected, "bbbbbbb"), entry["what"])
+                        self.assertIn("b" * 32, entry["evidence"])
+                        self.assertIn("no board identity", entry["what"])
+                        if recorded:
+                            self.assertEqual(entry.get("engine_broken"), broken)
+                            self.assertIn("Crone.engine is nil", entry["what"])
+                # a capture without identity older than the Pi 4 capture leaves the Pi 4 build's verdict
+                with patch.object(s, "evaluate", side_effect=lambda f, data, run: (
+                        ("PASSED", "observed", []) if data.get("capture") == "c" * 32 else real(f, data, run))):
+                    new = dict(old, capture="c" * 32, date="2026-12-06 08:00", commit="ccccccc")
+                    rig.engine_broken = None
+                    s.judgment(rig, rig.save_json("12/sliced-link/" + "c" * 32, "final", new, run=new))
+                    entry = rig.read_json("verdicts.json", {})["12.2"]
+                    self.assertEqual((entry["verdict"], entry["commit"]), ("PASSED", "ccccccc"), entry["what"])
+
     def test_a_capture_that_saw_the_engine_break_fails_and_keeps_it_across_a_rejudge(self):
         # #1806: as #1612 and #1674 require of their groups
         import rejudge
