@@ -496,9 +496,10 @@ end)
 -- (lib/record.lua's record_buffer: a failure of an earlier load changes
 -- nothing now), so the gate's resend of a lost load a recording followed
 -- names no entry and is a plain load: it starts its own rollback, rooted in
--- the slot as the recording left it, never the lost load's. Here both the
--- load and the take bound to it were lost: the take settles as lost first
--- (a canceled one), then the gate sends the load again
+-- the slot as the recording left it (whatever that is: what a lost take's
+-- cancel leaves is #2041's, not this rule's), never the lost load's. Here
+-- both the load and the take bound to it were lost: the take settles as
+-- lost first (a canceled one), then the gate sends the load again
 test("the gate's resend of a lost load a recording followed is a plain load (#2013)", function()
   local subdir = "lost-then-recorded-" .. math.random(1, 1e9)
   local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
@@ -516,22 +517,29 @@ test("the gate's resend of a lost load a recording followed is a plain load (#20
   local lost = context.lost_engine_calls
   assert_equal(lost[#lost].name, "recordBufferAfterLoad", "the take went bound to the lost load, and was lost")
   assert_equal(#buffer.pending_loads, 0, "the recording leaves no pending load")
+  -- the slot as the recording left it, at the moment of the resend
   local at_resend
   local reload_lost = S.lib.buffers.reload_lost
   S.lib.buffers.reload_lost = function(...)
-    at_resend = S.lib.buffers.status(2)
+    at_resend = {name = buffer.name, path = buffer.path, loaded = buffer.loaded}
     return reload_lost(...)
   end
   context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
   local loads = context.calls_named("loadBuffer")
   assert_equal(#loads, 1, "the gate sent the lost load again")
   assert_equal(loads[1].args[2], "/tmp/corrupt.wav")
-  assert_equal(at_resend, "empty", "after the lost take's cancel, as #311 shows a canceled replace take")
+  assert_true(at_resend ~= nil, "through reload_lost")
+  local function as_at_resend(state, what)
+    assert_equal(state.name, at_resend.name, what .. ": the name")
+    assert_equal(state.path, at_resend.path, what .. ": the path")
+    assert_equal(state.loaded, at_resend.loaded, what .. ": loaded")
+  end
   local rollback = buffer.load_rollback
   assert_true(rollback ~= nil and rollback.first == buffer.loads_sent, "the resend starts its own rollback")
-  assert_equal(rollback.previous.name, "empty", "rooted in the slot as the canceled take left it")
-  assert_equal(#buffer.pending_loads, 1, "one entry: the resend's own")
-  assert_equal(buffer.pending_loads[1].previous.name, "empty", "never the state the lost load replaced")
+  as_at_resend(rollback.previous, "its rollback is rooted in the slot as the recording left it")
+  local entry = buffer.pending_loads[#buffer.pending_loads]
+  assert_equal(entry.number, buffer.loads_sent, "the newest entry is the resend's own")
+  as_at_resend(entry.previous, "its entry gives back the slot as the recording left it, not the lost load's")
   cleanup()
 end)
 
