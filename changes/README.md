@@ -27,7 +27,9 @@ CHANGELOG.md under the new version and deletes them. `docs/status.md` changes
 only at a release or when a pull request closes an open item, so fragments
 never conflict there.
 
-`test/unit/docs_test.lua` checks every entry in changes/ (this file excepted):
+`test/unit/docs_test.lua` checks every tracked entry in changes/ (this file
+excepted; `git add` a new fragment before a suite, and an untracked file such
+as an editor's swap file is not read):
 it is one `.md` file, not a folder, whose name a branch could have (letters,
 digits, `.`, `_` and `-`, starting with a letter or digit), with a heading and
 a bullet under it. A tree cannot show which branch added a fragment or how
