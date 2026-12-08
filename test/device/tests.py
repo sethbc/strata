@@ -15887,6 +15887,24 @@ class Portable(unittest.TestCase):
         for step in sections.OFFLINE:
             self.assertRegex(table, r"\| `%s` \|[^\n]*\| Offline" % step)
 
+    def test_the_notes_say_which_steps_need_the_window_and_run_them_inside_it(self):
+        # #2120: the Steps table marks every step that runs only inside the set-aside window (sections.WINDOWED,
+        # and the two that check it themselves), and the session order opens the window before the first of them
+        with open(os.path.join(NOTES), encoding="utf-8") as handle:
+            text = handle.read()
+        table = text.split("### Steps", 1)[1].split("\n\n", 3)[2]
+        rows = dict(re.findall(r"^\| `([a-z0-9_]+)` \|(?:[^|\n]|\\\|)*\| ([^\n]*)$", table, re.M))
+        self.assertEqual(set(rows), set(sections.STEPS))
+        needs = sections.WINDOWED | {"transients_time", "proof5"}
+        for step in sorted(rows):
+            self.assertEqual(rows[step].startswith("Window"), step in needs, "%s: %s" % (step, rows[step]))
+        order = text.split("## Running it from a checkout", 1)[1].split("\n## ", 1)[0]
+        opened = order.index("`step first_run` opens the set-aside window")
+        for step in sorted(needs):
+            for mention in re.finditer(r"`(?:rig\.sh )?step %s\b" % step, order):
+                self.assertGreater(mention.start(), opened, "%s comes before the window opens" % step)
+        self.assertIn("`step proof6`", order[opened:])
+
     def test_no_rig_file_names_a_host_a_home_or_a_workstation_path(self):
         for name in sorted(os.listdir(HERE)):
             if not name.endswith((".py", ".sh", ".lua", ".scd")) or name == "tests.py":
