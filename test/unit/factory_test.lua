@@ -1552,6 +1552,32 @@ test("a pending first run never loads over a scenes file holding only a named em
   assert_true(not util.file_exists(live_scenes(context) .. ".bak"), "no backup made")
 end)
 
+-- #2015, the other half: a populated scene with no name counts as scenes
+-- too (the #1916 tests above capture and name theirs)
+test("a pending first run never loads over a scenes file holding only an unnamed scene", function()
+  local first = session()
+  local S = local_value("S")
+  run_voices({ 5 })
+  capture_scene(5)
+  S.lib.scenes.autosave()
+  cleanup()
+  write_text(first.data_dir .. "strata/factory.data", h.tabutil_text({ version = 1, pending = "dusk", loaded = {} }))
+  local context
+  context, S = session({ first_run = true, unstarted = true, data_subdir = folder_of(first) })
+  assert_equal(S.scene_file.start_outcome, "loaded", "the start read the scenes file")
+  for slot = 1, S.constants.NUM_SCENES do
+    assert_equal(S.scenes[slot].populated and true or false, slot == 5, "slot " .. slot .. " holds a scene")
+    assert_equal(S.scenes[slot].name, "", "slot " .. slot .. " has no name")
+  end
+  assert_true(not factory().loading(), "no load")
+  assert_equal(factory().first_run(), "none", "no first run")
+  assert_equal(marker(context).pending, nil, "pending cleared")
+  finish_startup(context)
+  context.clock.run_for(2)
+  assert_true(S.scenes[5].populated, "the player's scene stays")
+  assert_true(not util.file_exists(live_scenes(context) .. ".bak"), "no backup made")
+end)
+
 -- #1916, the re-review: a scenes file that reads as "unreadable" or "older"
 -- is a player's scenes, set aside: a pending first run on the card never
 -- loads over it, and the kept copy keeps its bytes
