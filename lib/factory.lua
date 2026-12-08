@@ -615,19 +615,18 @@ return function(S)
 
   -- Whether a scenes file set aside as unreadable or older is on the card:
   -- any of scenes.data.kept, .kept.2 ... (SCENE_LOAD.kept_suffix, the data
-  -- files' backup names); a name whose open does not fail with no such
-  -- entry (one that opens, or fails any other way) counts, so a doubt
-  -- keeps the player's (#2079)
+  -- files' backup names), its name, or nil. A name is taken as set_aside
+  -- takes it (S.lib.data_files.name_is_free): only a lookup that finds no
+  -- such entry leaves it free, so a file, a folder, a link to nothing and
+  -- a lookup that fails all count, and a doubt keeps the player's (#2079)
   local function scenes_kept()
     local live = S.lib.scenes.scene_data_dir .. FACTORY.scenes_file
     local suffix = S.lib.scenes.SCENE_LOAD.kept_suffix
     for number = 1, S.lib.data_files.DATA_FILES.backups do
       local name = live .. suffix .. (number > 1 and ("." .. number) or "")
-      local file, _, errno = io.open(name, "rb")
-      if file then file:close() end
-      if file or errno ~= S.lib.data_files.ENOENT then return true end
+      if S.lib.data_files.name_is_free(name) ~= true then return name end
     end
-    return false
+    return nil
   end
 
   local function player_has_scenes()

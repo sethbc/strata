@@ -500,6 +500,7 @@ return function(S)
     if errno == ENOENT then return true end
     return nil, problem
   end
+  M.name_is_free = name_is_free  -- lib/factory.lua takes a kept scenes name as set_aside does (#2079)
   local ALL_TAKEN = "every backup name is taken"
   local function free_backup_name(path, suffix)
     for number = 1, DATA_FILES.backups do
