@@ -1486,6 +1486,43 @@ test("a repair that resent the region settles what was lost: a later repair leav
   assert_true(math.abs(S.lib.playheads.phase(1) - before) < 1e-9, "the playhead goes on")
 end)
 
+-- #2018: a bucket given up on (GATE.give_up repairs in a row, then a
+-- differing answer acknowledged without one) moves its acknowledgment mark
+-- to the check's total: the engine restarts its count there, so a later
+-- clean answer proves only what went to the wire after it. A syncScan
+-- wired before the give-up stays unconfirmed (own_scan_confirmed false)
+-- though the region sent after it is held, until the voice's start sends
+-- everything again
+test("a clean answer after a give-up confirms only what was wired after it (#2018)", function()
+  local context, S, gate = paced_buffer_voice("wrap")
+  local GATE = S.constants.ENGINE_GATE
+  local function check_answered(differ)
+    context.clock.run_for(GATE.check_seconds + 0.05)
+    answer(context, last_check(context)[1], 0, differ)
+    context.clock.run_for(0.05)
+  end
+  for _ = 1, GATE.give_up do
+    context.lose_engine_call("setGrainParam")
+    engine.setGrainParam(0, "grainProb", 0.5)
+    check_answered(1)
+  end
+  local repairs = gate.repairs()
+  engine.syncScan(0, 0.5)
+  check_answered(1)
+  assert_equal(gate.repairs(), repairs, "given up: no repair")
+  S.lib.notes.set_own_region(1, {0.25, 0.5})
+  check_answered(0)
+  assert_true(not gate.own_scan_confirmed(1), "what was wired before the give-up (the syncScan, the last repair's resends) is not confirmed")
+  -- the voice stopped and started: everything sent again (the last
+  -- repair's resends, its start and source were wired before the give-up
+  -- too), then the syncScan
+  toggle_voice(1); toggle_voice(1)
+  engine.syncScan(0, 0.5)
+  context.clock.run_for(1)
+  check_answered(0)
+  assert_true(gate.own_scan_confirmed(1), "everything wired after the give-up is confirmed")
+end)
+
 test("a lost arpeggio list is sent again by its voice's repair (#1391)", function()
   local context, S, gate = gate_state(true)
   if not S.voices[1].active then S.lib.engine_sync.start_voice(1) end
