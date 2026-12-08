@@ -1882,13 +1882,14 @@ end
 -- a later line with its own figures, machine and load). Local seconds,
 -- never a CI job's time (a whole shard on a 4-core runner, other files
 -- included, 1.25 to 1.6 times slower: another unit, #2085).
--- A line is optional: a file with none runs as every file does, weighing
--- UNIT_FILE_DEFAULT_SECONDS, and a line only improves the balance, so a
--- heavy new file (over ten seconds alone, say) is worth one. A line naming
--- no unit file is stale, and a test in stubs_test.lua fails on it, as one
--- does if a file measured slow loses its line (its WEIGHED_UNIT_FILES:
--- device_rig_test.lua, the heaviest by far, #2085, without which the shard
--- holding the rig took half the other files too; the factory files, #2089)
+-- A file with no line runs as every file does, weighing
+-- UNIT_FILE_DEFAULT_SECONDS, and a line only improves the balance, but a
+-- file measured slow keeps its line: a test in stubs_test.lua fails if one
+-- of its WEIGHED_UNIT_FILES loses it (device_rig_test.lua, the heaviest by
+-- far, #2085, without which the shard holding the rig took half the other
+-- files too; the factory files, #2089), so a new slow file (over ten
+-- seconds alone, say) gets a line and its name there. A line naming no
+-- unit file is stale, and a test in stubs_test.lua fails on it too
 local UNIT_FILE_SECONDS = {
   ["arc_core_test.lua"] = 1,
   ["arc_pages_test.lua"] = 3,
