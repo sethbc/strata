@@ -369,17 +369,22 @@
                     // or the child's successful rename is observable. A part
                     // the unlink cannot remove (blocked: its line too long for
                     // systemCmd, or the unlink refused) is watched for
-                    // peaksMoverTimeout for the child's rename, then the save
-                    // fails and the part stays beside its destination, where
-                    // no sweep looks (#2103); a surviving child may still
-                    // rename it after the failed report
+                    // peaksMoverTimeout for the child's rename, then the part
+                    // goes (File.delete has no line limit, and the result no
+                    // longer hangs on telling a removal from a rename: no
+                    // sweep reaches a part beside its destination, #2116) and
+                    // the save fails (#2103); a surviving child may still
+                    // rename it in between, after the watch
                     if (failedFallback and: { delivered.not }) {
                         var outcome = if (blockedAt.isNil) { this.unlinkMoverPart(partPath) } {
                             if (try { File.type(partPath) } == \not_found) { \gone } { \blocked }
                         };
                         if (outcome == \blocked) {
                             blockedAt = blockedAt ? Main.elapsedTime;
-                            if ((Main.elapsedTime - blockedAt) >= this.peaksMoverTimeout) { complete.(false) };
+                            if ((Main.elapsedTime - blockedAt) >= this.peaksMoverTimeout) {
+                                try { File.delete(partPath) };
+                                complete.(false)
+                            };
                         } { complete.(outcome == \gone) };
                     };
                     if (finished.not and: { try { File.type(partPath) } == \not_found }) { complete.(true) };
