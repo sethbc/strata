@@ -582,7 +582,7 @@ var checkMemoryScratch = {
     // container's, below) gets a 1 MB budget for them
     var budget = { arg engineToBudget;
         engineToBudget.areaState[\files][\memory] !? { arg state;
-            if (state[\folder].notNil and: { state[\room] < 1048576 }) { state[\room] = 1048576.0; state[\budget] = 1048576.0 };
+            if (state[\folder].notNil and: { state[\room] < 1048576 }) { state[\room] = 1048576.0 };
         };
     };
     var restart = { arg engineToStart, memoryRoot;
@@ -611,7 +611,6 @@ var checkMemoryScratch = {
                 measured = "% B measured, a 1 MB budget for these checks; /dev/shm: %".format(
                     state[\room], "df -Pk /dev/shm | tail -n 1".unixCmdGetStdOut.stripWhiteSpace);
                 state[\room] = 1048576.0;
-                state[\budget] = 1048576.0;
             };
         };
         reads = readsOf.(other, 0, monoPath);
@@ -651,7 +650,6 @@ var checkMemoryScratch = {
             var available = { arg kb; File.use(meminfo, "w", { arg f; f.write("MemAvailable: % kB\n".format(kb)) }) };
             var snapshots, extra = 0, bytes = other.tempFloatBytes(14400000), one, admitted, writes;
             var out = scratchRoot +/+ "claimed-save.wav", measuredRoom = scratchRoot +/+ "claims-room";
-            var budgetBefore = memory[\budget];
             protect {
                 Engine_Strata.meminfoPath = meminfo;
                 memory[\room] = 3000000000.0;
@@ -676,7 +674,7 @@ var checkMemoryScratch = {
                 File.use(measuredRoom, "w", { arg f; f.write("20480\n") }); // 20 MiB free, 16 MiB reserve
                 other.finishMemoryMeasure(memory[\measures], 0, measuredRoom, memory[\marker]);
                 check.(memory[\room] == 4194304, "buffers: a fresh filesystem measurement cannot add unwritten reservations to free space (#1422)");
-                memory[\room] = room; memory[\budget] = budgetBefore;
+                memory[\room] = room;
                 snapshots.do({ arg snap; other.closeLoadSnapshot(snap); other.removeLoadSnapshot(snap[\path]) });
                 available.(1024);
                 one = other.openLoadSnapshot(0, 101, 1, 48000, false, 102400);
@@ -687,7 +685,7 @@ var checkMemoryScratch = {
                 check.(one[\memory] and: { admitted.notNil }, "buffers: materialized snapshot bytes leave the remaining half-RAM budget usable (#1422)");
                 admitted !? { other.memoryScratchRelease(100000) };
                 other.removeLoadSnapshot(one[\path]);
-            } { Engine_Strata.meminfoPath = saved; memory[\room] = room; memory[\budget] = budgetBefore; File.delete(meminfo) };
+            } { Engine_Strata.meminfoPath = saved; memory[\room] = room; File.delete(meminfo) };
         }.value;
         // engine free removes a live snapshot at once
         snapshot = other.openLoadSnapshot(3, 99, 2, server.sampleRate, true, 4800);

@@ -235,7 +235,6 @@ var checkMemoryOrphans = {
                 }
             };
             var beforeHeld = memory[\held], room = memory[\room], n = saveResults.value.size;
-            var budget = memory[\budget];
             var placeholder = (write: { arg self, filename; late = filename });
             protect {
                 memory[\room] = 1000000;
@@ -264,7 +263,7 @@ var checkMemoryOrphans = {
                 engine.buffersL[4] = left; engine.buffersR[4] = right;
                 engine.syncGiveUpSeconds = nil;
                 expire.value;
-                late !? { File.delete(late) }; memory[\room] = room; memory[\budget] = budget;
+                late !? { File.delete(late) }; memory[\room] = room;
             };
         });
         {
@@ -600,7 +599,7 @@ var checkFullMemoryFolder = {
             budget = {
                 var need = engine.tempFloatBytes(left.numFrames + 4096) + 1048576;
                 if (memory[\room] < need) {
-                    memory[\room] = need; memory[\budget] = need;
+                    memory[\room] = need;
                     memory[\short] = false;
                 };
             };
