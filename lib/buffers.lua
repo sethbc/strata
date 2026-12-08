@@ -86,7 +86,9 @@ return function(S)
   -- or, with `last`, a check that agrees, M.loads_checked).
   -- nil otherwise. unsure and loads_boundary: what the last clear or
   -- recording kept of the states the engine could hold, and loads_sent
-  -- then (unresolved_before_change).
+  -- then (unresolved_before_change). clears_sent, and cleared_loads and
+  -- cleared_records (loads_sent and records_sent at the last clear): the
+  -- clear the gate's check can show arrived (M.clear_arrived, #2107).
   S.buffers = {}
   for slot = 1, NUM_BUFFERS do
     S.buffers[slot] = {name = "empty", loaded = false, recording = false, finishing = false, restoring = false,
@@ -94,7 +96,8 @@ return function(S)
       loads_sent = 0, loads_resolved = 0, pending_loads = {}, saves_sent = 0, pending_saves = {}, records_sent = 0,
       checking_from = nil, checking_load = nil, start = 0, sent_start = 0, sample_rate = nil, file_seconds = nil,
       kept_state = nil, take_unsaved = false, awaiting_zero = false, undecided = nil, unsure = nil, unsure_clear = false, clear_proof = false, loads_boundary = 0,
-      loads_proven = 0, reports_held = false, last_settled_state = nil, untracked_loads = {}}
+      loads_proven = 0, reports_held = false, last_settled_state = nil, untracked_loads = {},
+      clears_sent = 0, cleared_loads = 0, cleared_records = 0}
   end
   -- the engine's bufferState, bufferLoadFailed, bufferSaveResult and
   -- takeWriteFailed polls (nil if missing)
@@ -834,7 +837,8 @@ return function(S)
   -- since (a load, numbered anew; a recording, which can empty the slot)
   -- ends the proof. Over a load still reading, the engine itself may still
   -- report 0 s (a load over audio reports 0 s as it takes effect), so a 0 s
-  -- proves nothing then, and only a later load's report does
+  -- proves nothing then, and only a later load's report does, or (#2107) the
+  -- gate's check answered with the buffers' count clean (M.clear_arrived)
   function M.unresolved_before_change(slot, clear)
     local buffer = S.buffers[slot]
     local states = unresolved_states(buffer, buffer.loads_sent)
@@ -925,7 +929,7 @@ return function(S)
       local states = unresolved_states(buffer, buffer.loads_sent)
       states[#states + 1] = state
       local weighed = undecided_state(buffer, states, state, state)
-      weighed.undecided.clear = true  -- (its `last` once the clear is known to have arrived, M.clear_arrived)
+      weighed.undecided.clear = buffer.clears_sent  -- (its `last` once that clear is known to have arrived, M.clear_arrived)
       return weighed
     end
     return state
@@ -1222,9 +1226,11 @@ return function(S)
     M.unresolved_before_change(slot, true)  -- #2064, #2096 (before anything here changes the slot)
     S.lib.record.end_take(slot)
     cancel_start_reload(slot)
+    local buffer = S.buffers[slot]
+    buffer.clears_sent = buffer.clears_sent + 1  -- (before the command: the gate numbers it, #2107)
+    buffer.cleared_loads, buffer.cleared_records = buffer.loads_sent, buffer.records_sent
     engine.clearBuffer(slot - 1)
     set_buffer_file_param(slot, _path.audio)
-    local buffer = S.buffers[slot]
     buffer.arm_loads, buffer.load_rollback = nil, nil
     buffer.name = "empty"
     buffer.loaded = false
@@ -1864,6 +1870,24 @@ return function(S)
     remember()  -- a take that settled has its scratch path now
   end
 
+  -- (#2147, #2148, #2107) An undecided state's `last` holds the slot: the
+  -- slot's own undecided state takes it, or the state a canceled take keeps
+  local function settle_on_last(slot, undecided)
+    local buffer = S.buffers[slot]
+    local state = {}
+    for key, value in pairs(undecided.last) do state[key] = value end
+    state.undecided, state.awaiting_zero, state.restoring = nil, false, false
+    if state.confirm_since ~= nil then state.confirm_since = util.time() end
+    if undecided == buffer.undecided then
+      apply_buffer_state(slot, state)
+    else
+      local kept = buffer.kept_state
+      if buffer.arm_loads and buffer.arm_loads.take.previous == kept then buffer.arm_loads.take.previous = state end
+      buffer.kept_state = state
+    end
+    buffer_display_changed()
+  end
+
   -- (#2104) A check the engine answered covered the slot's loads up to
   -- `count`: the engine holds Lua's count from there (proven). A report
   -- held back meanwhile named a count that cannot be told (the newest
@@ -1910,19 +1934,42 @@ return function(S)
       if undecided and not agreed then
         undecided.last = nil
       elseif undecided and undecided.last and not undecided.clear and count == buffer.loads_sent then
-        local state = {}
-        for key, value in pairs(undecided.last) do state[key] = value end
-        state.undecided, state.awaiting_zero, state.restoring = nil, false, false
-        if state.confirm_since ~= nil then state.confirm_since = util.time() end
-        if undecided == buffer.undecided then
-          apply_buffer_state(slot, state)
-        else
-          if buffer.arm_loads and buffer.arm_loads.take.previous == kept then buffer.arm_loads.take.previous = state end
-          buffer.kept_state = state
-        end
-        buffer_display_changed()
+        settle_on_last(slot, undecided)
       end
     end
+  end
+
+  -- (#2107) The gate's check answered with the buffers' count clean after
+  -- the slot's clear `number` was sent: it arrived, and every load before
+  -- it can no longer change the slot (a later change always wins)
+  function M.clear_arrived(slot, number)
+    local buffer = S.buffers[slot]
+    if not buffer or number ~= buffer.clears_sent then return end
+    -- every state weighing this clear: the slot's, a canceled take's, a
+    -- take's own previous and a load's entry's
+    local kept, take = buffer.kept_state, S.lib.record.state(slot)
+    for _, undecided in ipairs({undecided_of(buffer) and buffer.undecided or false, kept and kept.undecided or false}) do
+      if undecided and undecided.clear == number and undecided.last then settle_on_last(slot, undecided) end
+    end
+    local function decided(state)
+      if not (state and state.undecided and state.undecided.clear == number and state.undecided.last) then return state end
+      local last = {}
+      for key, value in pairs(state.undecided.last) do last[key] = value end
+      last.undecided = nil
+      return last
+    end
+    if take then take.previous = decided(take.previous) end
+    for _, list in ipairs({buffer.pending_loads, buffer.untracked_loads}) do
+      for _, load in ipairs(list) do load.previous = decided(load.previous) end
+    end
+    buffer.unsure, buffer.unsure_clear, buffer.clear_proof = nil, false, false
+    buffer.loads_resolved = math.max(buffer.loads_resolved, buffer.cleared_loads)
+    -- with nothing sent since but a take still to settle, the slot last
+    -- settled on what the clear left
+    if buffer.loads_sent == buffer.cleared_loads and buffer.records_sent <= buffer.cleared_records + 1 then
+      buffer.last_settled_state = empty_buffer_state(false)
+    end
+    buffer_display_changed()
   end
 
   -- bufferLoadFailed poll: the engine could not use the file of one of the
@@ -2181,7 +2228,8 @@ return function(S)
       -- (#2107) a finishing take whose slot names no file (a late ended
       -- receipt: lib/record.lua's adopt_recording_audio), and (#2143) a
       -- take kept with no length (#1701), save what the slot's last
-      -- settled state saves until the take's own length settles it
+      -- settled state saves until the take's own length settles it (after
+      -- a clear the gate's check showed arrived, the cleared slot, #2107)
       if stands_for == buffer and (buffer.finishing or buffer.settled_empty == "kept take")
         and buffer.path == nil and buffer.missing_path == nil and buffer.last_settled_state then
         stands_for, before = buffer.last_settled_state, buffer.records_sent

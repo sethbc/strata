@@ -1242,6 +1242,34 @@ for _, case in ipairs({
   end)
 end
 
+-- #2107, round 2: a clear sent while x.wav (of a length Lua cannot know)
+-- was loading, then a load refused: the slot weighs the cleared slot
+-- against what the clear may not have replaced, and the unknown length
+-- keeps any length from deciding. The check answered with the buffers'
+-- count clean covers the clear, which then holds the slot: empty, with no
+-- player action
+test("a clear over a loading file, then a refused load: undecided until a check shows the clear arrived (#2107)", function()
+  local context = load_strata({ data_subdir = "clear-proof-" .. math.random(1, 1e9), paced_engine = true }); finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  local rate = S.constants.NORNS_SAMPLE_RATE
+  context.audio.register("/tmp/a.wav", {channels = 2, frames = 3 * rate, rate = rate})
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  load_buffer(2, "/tmp/x.wav"); context.clock.run_for(0.1)   -- x.wav: no length Lua can read
+  clear_buffer(2); context.clock.run_for(0.1)
+  load_buffer(2, "/tmp/a.wav"); context.clock.run_for(0.1)
+  context.polls.fire("bufferLoadFailed", load_failed_value(2, buffer.loads_sent))
+  state_report(context, 2, buffer.loads_sent, 0)
+  assert_equal(S.lib.buffers.status(2), "unsettled", "before the check")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)   -- the check, answered
+  for _ = 1, 3 do context.clock.run_for(1); state_report(context, 2, buffer.loads_sent, 0) end
+  assert_equal(S.lib.buffers.status(2), "empty", "the clear holds the slot")
+  save_buffers_to_disk()
+  assert_equal(saved_path(context, 2), "", "buffers.data names none")
+end)
+
 -- #2096: a refused file is never a candidate, even when it gives the
 -- earlier file's length: the engine holds good.wav or the cleared slot
 for _, load in ipairs({"lost", "refused"}) do
@@ -1914,6 +1942,43 @@ for _, over in ipairs({"a file", "a take"}) do
     context.clock.run_for(0.2)
     assert_equal(S.lib.buffers.status(2), "loaded")
     assert_equal(saved_path(context, 2), scratch_take_path(2), "then the take")
+  end)
+end
+
+-- #2107, round 2: a take finishing (K3, its length not in) after a clear
+-- sent while x.wav was still loading. Until a check answers, Lua cannot tell whether the clear reached
+-- the engine, so the finishing take saves good.wav, the slot's last settled
+-- file; a check answered with the buffers' count clean covers the clear,
+-- which then holds the slot (a later change always wins), so the take
+-- saves what the clear left: ""
+for _, answered in ipairs({false, true}) do
+  test("a take finishing after a clear over a loading file: buffers.data keeps "
+      .. (answered and "the cleared slot once a check answered" or "good.wav before any check") .. " (#2107)", function()
+    local context = load_strata({ data_subdir = "clear-over-load-" .. math.random(1, 1e9), paced_engine = true })
+    finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    local function record_state(state) context.polls.fire("recordState", -(((buffer.records_sent * 4) + state) * 8 + 1)) end
+    local rate = S.constants.NORNS_SAMPLE_RATE
+    context.audio.register("/tmp/x.wav", {channels = 2, frames = 6 * rate, rate = rate})
+    load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+    context.clock.run_for(4)
+    if not answered then context.engine_answers_checks = false end
+    load_buffer(2, "/tmp/x.wav"); context.clock.run_for(0.1)
+    clear_buffer(2)
+    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)   -- the check, answered or not
+    context.engine_answers_checks = false
+    params:set("record_duration", 2)
+    record_buffer(2); context.clock.run_for(0.2)
+    record_state(1); state_report(context, 2, buffer.loads_sent, 0)   -- recording, its 0 s
+    context.clock.run_for(0.5)
+    record_buffer(2)   -- K3: finishing until its length
+    assert_equal(S.lib.buffers.status(2), "finishing")
+    assert_equal(buffer.path, nil, "the slot names no file")
+    context.clock.run_for(0.2)   -- the timed write
+    assert_equal(saved_path(context, 2), answered and "" or "/tmp/good.wav",
+      answered and "the clear arrived: what it left" or "the clear unknown: the last settled file")
   end)
 end
 
