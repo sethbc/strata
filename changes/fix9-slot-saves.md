@@ -5,6 +5,7 @@
 - A buffer whose newer file loads all failed while an older one was unconfirmed no longer saves an empty buffer in buffers.data: it keeps the last file it settled on until the engine's next length (or that older file's own reports, once Strata's check confirms them) shows what plays (#2145).
 - A take stopped with K3 whose start was lost on its way to the engine no longer stays `REC` until the next command once the engine has missed three checks: Strata keeps asking while the take waits, and the engine's answer ends it (#2133).
 - A buffer Strata could not name after a canceled recording, its candidate files of one length or of a length Strata cannot read, no longer waits for the player to load, clear or record: when nothing was lost, Strata's next check with the engine settles it on the file loaded last (#2147, #2148).
+- A synced recording armed and canceled over file loads Strata could not yet place no longer saves an empty buffer in buffers.data while the engine holds audio: it keeps the last file the buffer settled on, and Strata's next check with the engine settles the buffer on the newest file not refused (#2149).
 - A take that ended with no length Strata could read (shown waiting) no longer leaves the buffer empty in buffers.data: a quit then keeps the file or take the buffer held before, and the next start loads it (#2143).
 
 ### Changed

@@ -967,6 +967,13 @@ return function(S)
     return weighed
   end
 
+  -- (#2149) A refused arm's slot whose owner Lua cannot name (its file
+  -- retracted by its own refusal): no candidate, so no length decides it,
+  -- and buffers.data keeps the slot's last settled state, never ""
+  local function unverified_arm(buffer)
+    return undecided_state(buffer, {}, last_settled({}, buffer))
+  end
+
   -- A file's sample rate and length in seconds (audio.file_info), or nil, nil
   -- for a file it cannot open
   local function file_length(path)
@@ -1959,7 +1966,7 @@ return function(S)
         local ending = returned and returned.take
         local state = (returned and not ending and returned.previous) or (file and file.state)
           or narrowed_candidates(buffer, arm.take.previous, load_number == arm.last_load)
-          or empty_buffer_state("unverified")
+          or unverified_arm(buffer)
         arm.file_number, arm.reported_file = file and file.number, nil
         local kept_changed = buffer.kept_state ~= nil and buffer.kept_state == arm.take.previous
         if kept_changed then buffer.kept_state = state end
@@ -2619,8 +2626,19 @@ return function(S)
         end
         -- (#2100) the owner is not known: a load still in flight leaves its
         -- candidates (weigh_load_in_flight), else the slot says it is not known
-        take.previous = M.weigh_load_in_flight(slot, take.previous)
-        if take.previous.undecided == nil then take.previous = empty_buffer_state("unverified") end
+        -- (#2149) or it weighs what each unresolved load left: the newest
+        -- not refused (first - 1) holds the slot once a check agrees, and
+        -- buffers.data keeps the last settled state meanwhile, never ""
+        local shown = take.previous
+        take.previous = M.weigh_load_in_flight(slot, shown)
+        if take.previous.undecided == nil then
+          local states = unresolved_states(buffer, last_load)
+          add_state(states, shown)
+          take.previous = undecided_state(buffer, states, last_settled(states, buffer),
+            state_after(buffer, first - 1, last_load, shown))
+          take.previous.undecided.weighed, take.previous.undecided.load = true, shown
+          take.previous.undecided.last_before = state_after(buffer, first - 2, last_load, shown)
+        end
       end
       arm.complete = returned ~= nil
       if loads.take and not arm.known then
