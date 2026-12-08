@@ -3,3 +3,4 @@
 - The docs test for the engine check's defs helper reads the notes' current wording and fails when it finds no helper named, so a retired helper named again fails it (#2038).
 - The structure tests' `readData`, `tab.save` and `util.scandir` rules refuse every spelling of their call, as `docs/checks.md` says every scan rule does (#2039).
 - AGENTS.md's Recordings rule again says only a slot's newest recording's reports act, newest counted per slot, as the record notes say (#2036).
+- The command-loss reproduction's sessions start with no first run again, so its tide burst is a first load and its live switches carry no scene tour; its notes mark the 2026-12-07 figures as measured with the first run (#2040).
