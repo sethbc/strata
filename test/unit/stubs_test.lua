@@ -2361,6 +2361,22 @@ test("the unit files' shards are a partition balanced by weight, a file with no 
   assert_equal(found, 1, "a unit file with no weight is in exactly one shard")
 end)
 
+-- The unit files measured slow enough to need a weight: each keeps its
+-- line, above the default a file with none weighs (#2085, #2089)
+local WEIGHED_UNIT_FILES = { "device_rig_test.lua", "factory_tool_test.lua", "factory_render_test.lua", "factory_sets_test.lua" }
+
+test("each unit file measured slow keeps its weight in UNIT_FILE_SECONDS (#2085, #2089)", function()
+  local names = {}
+  for _, name in ipairs(unit_files(repo_root .. "/test/unit")) do names[name] = true end
+  for _, name in ipairs(WEIGHED_UNIT_FILES) do
+    assert_true(names[name], name .. " is a unit file")
+    local seconds = h.UNIT_FILE_SECONDS[name]
+    assert_true(type(seconds) == "number" and seconds > h.UNIT_FILE_DEFAULT_SECONDS,
+      "UNIT_FILE_SECONDS (test/helpers.lua) has " .. name .. "'s measured seconds alone, above the default "
+      .. h.UNIT_FILE_DEFAULT_SECONDS .. ": " .. tostring(seconds))
+  end
+end)
+
 test("the device rig's file has its weight, so its shard of two carries the smaller share of the other files (#2085)", function()
   local names = unit_files(repo_root .. "/test/unit")
   local rig = "device_rig_test.lua"

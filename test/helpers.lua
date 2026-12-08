@@ -1840,8 +1840,9 @@ end
 -- UNIT_FILE_DEFAULT_SECONDS, and a line only improves the balance, so a
 -- heavy new file (over ten seconds alone, say) is worth one. A line naming
 -- no unit file is stale, and a test in stubs_test.lua fails on it, as one
--- does if device_rig_test.lua, the heaviest by far, loses its line (#2085:
--- without it the shard holding the rig took half the other files too)
+-- does if a file measured slow loses its line (its WEIGHED_UNIT_FILES:
+-- device_rig_test.lua, the heaviest by far, #2085, without which the shard
+-- holding the rig took half the other files too; the factory files, #2089)
 local UNIT_FILE_SECONDS = {
   ["arc_core_test.lua"] = 1,
   ["arc_pages_test.lua"] = 3,
@@ -1860,6 +1861,14 @@ local UNIT_FILE_SECONDS = {
   ["engine_sync_test.lua"] = 3,
   ["envelopes_test.lua"] = 1,
   ["expression_test.lua"] = 1,
+  -- #2089, each three runs alone under Lua 5.3 on a 32-thread machine with
+  -- other workers' suites running (2026-12-07): the factory tool's 64, 57
+  -- and 52 s (loads 23, 17 and 11); the render file's 16.4 s each without
+  -- sclang on the path, as CI runs it (26.0 s with sclang 3.14.1, whose
+  -- seven renders CI skips), at a load of about 6; the sets' 7.6, 8.0 and 8.1 s
+  ["factory_render_test.lua"] = 16,
+  ["factory_sets_test.lua"] = 8,
+  ["factory_tool_test.lua"] = 58,
   ["files_test.lua"] = 4,
   ["freeze_test.lua"] = 13,
   ["gestures_test.lua"] = 4,
