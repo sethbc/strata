@@ -1730,9 +1730,10 @@ end)
 
 -- every write in the data folder refused (a read-only card): the unreadable
 -- file cannot be moved, so each start reads it again and refuses
-test("a pending first run over an unreadable scenes file never loads in a read-only data folder", function()
-  local first = pending_over_scenes("garbage")
-  local folder = first.data_dir .. "strata/"
+-- fn run while every write, rename and remove in folder is refused as on
+-- a read-only mount (EROFS, 30: a rename of a name to itself too, so no
+-- lookup there finds no such entry); put back after, an error included
+local function read_only_folder(folder, fn)
   local inside = function(name) return tostring(name):sub(1, #folder) == folder end
   local real_open, real_rename, real_remove = io.open, os.rename, os.remove
   io.open = function(name, mode)
@@ -1747,7 +1748,15 @@ test("a pending first run over an unreadable scenes file never loads in a read-o
     if inside(name) then return nil, name .. ": Read-only file system", 30 end
     return real_remove(name)
   end
-  local ran, failure = pcall(function()
+  local ran, failure = pcall(fn)
+  io.open, os.rename, os.remove = real_open, real_rename, real_remove
+  if not ran then error(failure, 0) end
+end
+
+test("a pending first run over an unreadable scenes file never loads in a read-only data folder", function()
+  local first = pending_over_scenes("garbage")
+  local folder = first.data_dir .. "strata/"
+  read_only_folder(folder, function()
     local did
     for start = 1, 3 do
       did = start_over(first, did and did.dir)
@@ -1756,10 +1765,38 @@ test("a pending first run over an unreadable scenes file never loads in a read-o
       assert_equal(did.pending, "dusk", "start " .. start .. ": pending as it was")
     end
   end)
-  io.open, os.rename, os.remove = real_open, real_rename, real_remove
-  if not ran then error(failure, 0) end
   assert_equal(file_text(folder .. "scenes.data"), "garbage", "the player's file as it was")
 end)
+
+-- a kept name whose lookup fails (a read-only mount answers every rename
+-- with EROFS) still refuses, but its line names the failed lookup, never
+-- scenes found: a fresh card (no scenes file, no marker) and a pending set
+-- over the empty scenes file a cleanup wrote
+for _, case in ipairs({ { why = "a fresh card", said = "'s first run is not run: " },
+  { why = "a pending set", pending = true, said = "'s first run is not run again: " } }) do
+  test("a kept name whose lookup fails is named as such in a read-only data folder: " .. case.why, function()
+    local first = load_strata()
+    cleanup()
+    local folder = first.data_dir .. "strata/"
+    if case.pending then
+      write_text(folder .. "factory.data", h.tabutil_text({ version = 1, pending = "dusk", loaded = {} }))
+    else
+      os.remove(folder .. "scenes.data")  -- the one cleanup wrote
+    end
+    local context, S
+    read_only_folder(folder, function()
+      context, S = session({ first_run = true, unstarted = true, data_subdir = folder_of(first) })
+    end)
+    assert_equal(S.scene_file.start_outcome, case.pending and "loaded" or "missing", case.why .. ": the live file")
+    assert_true(not factory().loading(), case.why .. ": no load")
+    assert_equal(#lines_with(context, "were found"), 0, case.why .. ": no scenes said found")
+    local said = lines_with(context, "first run is not run")
+    assert_equal(#said, 1, case.why .. ": one line")
+    assert_equal(said[1], "factory: dusk" .. case.said .. folder .. "scenes.data.kept could not be looked up ("
+      .. folder .. "scenes.data.kept: Read-only file system)", case.why .. ": naming the failed lookup")
+    assert_true(not util.file_exists(folder .. "scenes.data.kept"), case.why .. ": no such file")
+  end)
+end
 
 -- a first run never starts where a start finding it pending would refuse it:
 -- a kept scenes copy is the player's scenes, the live file missing or not
