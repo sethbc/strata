@@ -1385,7 +1385,8 @@ checkLongSave.value;
 // (so the subprocess rename after the timeout fails: its blocked unlink
 // leaves the result to the mover), and the mover is then killed: its exit
 // reports the save failed with its number, once, releases the credit and
-// leaves the part for deleteStaleParts.
+// leaves the part beside its destination, where no sweep looks
+// (deleteStaleParts reads only scratchDir, its parent and the settings folder).
 {
     var dir = File.realpath(scratchRoot) +/+ "files-blocked-unlink", noBoard = scratchRoot +/+ "no-board-model";
     var levels = List[dir], deep = dir, other, mover, path, part, n, save, reports, line;
