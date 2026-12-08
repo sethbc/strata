@@ -477,6 +477,49 @@ class SlicedLink(unittest.TestCase):
                     self.assertEqual(entry.get("engine_broken"), broken)
                     self.assertIn(record["capture"], entry["evidence"])
 
+    def test_a_live_run_records_its_broken_engine_in_final_json_and_12_2_fails_on_it(self):
+        # #2035: the record `run` writes is the only way a live run's broken engine reaches 12.2 (#1806)
+        import rejudge
+        import rig as rigmod
+        import sliced_link as s
+        import sliced_link_fixture
+        from unittest.mock import MagicMock, patch
+
+        broken = ["sclang", "Crone.engine is nil"]
+        record = self.joined_capture()
+        record.update(date="2026-12-05 08:00", source=dict(name="source.wav", sha256=s.SOURCE_SHA256), takes=[])
+        fixture = MagicMock()
+        fixture.__enter__.return_value = fixture
+
+        def make_fixture(rig, ident, **_):
+            fixture.restoration = dict(record["fixture_restoration"], capture_id=ident)
+            return fixture
+
+        def clock(rig, mode, *, run_id, capture, clock_owner, observe):
+            # a capture that reads PASSED but for its broken engine: qualified, restored, its arms clean
+            data = dict(record, capture=run_id, fixture_restoration=dict(fixture.restoration))
+            rig.save_json("12/sliced-link/" + run_id, "capture", data,
+                          run={k: data[k] for k in ("commit", "date", "capture", "hardware", "model")})
+
+        with tempfile.TemporaryDirectory() as td:
+            rig = rigmod.Rig("offline.invalid", td)
+            rig.engine_broken = tuple(broken)
+            with (patch("link_clock.link_binary"), patch.object(sliced_link_fixture, "recover"),
+                  patch.object(sliced_link_fixture, "Fixture", side_effect=make_fixture),
+                  patch.object(s, "verified_path"), patch.object(s, "measure_takes", return_value=[]),
+                  patch.object(s, "combine_arms", return_value=("PASSED", "four clean arms"))):
+                self.assertEqual(s.run(rig, clock), 0)
+                final, = Path(td).glob("12/sliced-link/*/final.json")
+                saved = rig.read_json(final.relative_to(td).as_posix(), {})
+                self.assertEqual(saved.get("engine_broken"), broken)
+                for replay in (False, True):
+                    if replay:
+                        rejudge.rejudge(rigmod.Rig("offline.invalid", td), only=["12.2"])
+                    entry = rig.read_json("verdicts.json", {})["12.2"]
+                    self.assertEqual(entry["verdict"], "FAILED", (replay, entry["what"]))
+                    self.assertIn("Crone.engine is nil", entry["what"])
+                    self.assertIn(final.parent.name, entry["evidence"])
+
     def test_a_channel_timing_fault_cannot_hide_a_missing_slice_on_its_sibling(self):
         import sliced_link as s
         from unittest.mock import patch
