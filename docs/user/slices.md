@@ -14,7 +14,7 @@ With Stretch follow and a file tempo, Strata can keep a steady pitched slice in 
 
 Every one of these conditions must hold, or the voice's slices play the original granular sound. VOICE's `follow` row then reads `stretch [<cause>]` with the first condition that fails ([VOICE](pages/voice.md)):
 
-- `peaks`: the slot's waveform (its peaks file) has been read. Just after a load this lasts a moment; a slot whose waveform could not be written stays here and is never stretched.
+- `peaks`: the slot's waveform (its peaks file) has been read. Just after a load this lasts a moment. A slot whose waveform could not be written stays here and is never stretched: BUFFER shows no waveform for it, and maiden's console names the file (`strata: cannot write <path>`, `buf<n>.peaks` in `~/dust/data/strata/`). Loading the file into the slot again writes the waveform again, as recording into the slot does (a new take or an overdub); saving the buffer does not. If the write failed because the card is full, free some space first.
 
 - `tempo`: the file has a tempo and the clock gives one.
 - `scan`: `scan mode` is `one shot`, the scan runs forward, and it follows the tempo: not a scan set to cancel the follow, nor one other than `1.00x` while the clock runs at the file's tempo.
