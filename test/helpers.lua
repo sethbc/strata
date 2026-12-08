@@ -1341,7 +1341,8 @@ end
 -- delete, and the deletion's commit takes it out of the listing anyway.
 -- The paths are NUL-separated (`-z`), so a name git would quote (non-ASCII,
 -- a `"` or a backslash) is listed as it is named, never dropped as gone. A
--- listing git cannot make raises, with git's message
+-- listing git cannot make raises, with git's message, and so does one with
+-- no file present: no scan built on it passes having read nothing
 local TRACKED_LISTED = ":tracked files listed:"
 local function tracked_files(pathspecs, root)
   root = root or repo_root
@@ -1359,13 +1360,20 @@ local function tracked_files(pathspecs, root)
     error("git ls-files could not list the tracked files in " .. root .. ": " .. text, 2)
   end
   text = text:sub(1, -#marker - 1)
-  local paths, from = {}, 1
+  local paths, from, listed = {}, 1, 0
   while from <= #text do
     local nul = text:find("\0", from, true) or (#text + 1)
     local path = text:sub(from, nul - 1)
     from = nul + 1
+    listed = listed + 1
     local file = io.open(root .. "/" .. path, "r")
     if file then file:close(); paths[#paths + 1] = path end
+  end
+  -- no caller can rightly get nothing, so a scan never passes having read
+  -- no file (a pathspec gone stale, a copy git does not track)
+  if #paths == 0 then
+    error("no tracked file is present in " .. root .. " for " .. (#pathspecs > 0 and table.concat(pathspecs, " ")
+      or "the whole tree") .. (listed == 0 and " (none is listed)" or (" (" .. listed .. " listed, each gone from the tree)")), 2)
   end
   return paths
 end

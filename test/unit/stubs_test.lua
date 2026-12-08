@@ -1625,6 +1625,17 @@ test("h.tracked_files leaves out a tracked file deleted from the tree without gi
   local real = h.tracked_files({ "test/engine_check/*.scd" })
   assert_true(#real > 20, "the repository's own files are listed by default (" .. #real .. ")")
   assert_true(not pcall(h.tracked_files, {}, root .. "/not-a-repository"), "a failed listing raises")
+  -- a listing that names nothing present raises, so no scan passes having
+  -- read no file: a pathspec matching nothing, a folder with nothing
+  -- tracked in it (an untracked copy inside a repository), only gone files
+  os.execute("mkdir -p " .. h.shell_quote(root .. "/untracked"))
+  for _, case in ipairs({ { { "nothing/*.x" }, root, "nothing/*.x" }, { {}, root .. "/untracked", "untracked" },
+      { { "gone.md" }, root, "gone.md" } }) do
+    local ok, message = pcall(h.tracked_files, case[1], case[2])
+    assert_true(not ok and tostring(message):find("no tracked file", 1, true) ~= nil
+      and tostring(message):find(case[3], 1, true) ~= nil, "an empty listing raises, naming " .. case[3] .. ": "
+      .. tostring(message))
+  end
   -- a present file whose name git quotes (non-ASCII, a quote, a backslash)
   -- is listed as it is named, never dropped as if it were gone
   local quoted = data_root .. "tracked-quoted"
