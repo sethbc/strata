@@ -1151,6 +1151,38 @@ checkMovePhase = {
             .format(limit.round(0.0001), results.collect({ arg each;
                 [each[0], each[1].round(0.0001), each[2].round(0.0001), each[3] !? { each[3].round(0.0001) }, each[4].round(0.0001),
                     each[5].round(0.0001), each[6]] })));
+    // The advance, at 2 Hz (#2026's review: at 0.003-0.006 Hz the hold's 21
+    // ms is 0.0001 of a cycle, under every tolerance above): a move with a
+    // new shape (tri to up) synced to 0.2 in the bundle that syncs a
+    // reference LFO (up, 2 Hz, never moved) to 0.2. The held replace's
+    // anchor must be Lua's model at the anchor's own time (both sclang
+    // clocks, so exact), and the node entered must read the reference
+    // within 0.016 (0.02 of a cycle: a bare 0.2 is 2 Hz x 21 ms = 0.043 of
+    // a cycle behind, 0.034 lower)
+    {
+        var syncAnchor, anchor, values, entered, reference, model, gap, first = engine.fastModChannel(3, 0, 4);
+        command.(\setFastLfo, 0, 2, 4, 1, 2.0, depth, 0.0);
+        command.(\setFastLfo, 1, 5, 4, 3, 2.0, depth, 0.0);
+        h.awaitSync; 0.3.wait;
+        server.makeBundle(nil, {
+            command.(\setFastLfo, 0, 3, 4, 3, 2.0, depth, 0.0);
+            command.(\syncFastLfo, 0, 0.2);
+            command.(\syncFastLfo, 1, 0.2);
+            syncAnchor = state[\lfos][0][\anchor].copy;
+        });
+        0.15.wait; h.awaitSync;
+        values = h.readBus(Bus.new(\control, first, engine.fastModChannel(5, 0, 4) - first + 1, server));
+        entered = values.first;
+        reference = values.last;
+        anchor = state[\lfos][0] !? { arg place; place[\anchor].copy };
+        model = anchor !? { (syncAnchor[0] + (syncAnchor[2] * (anchor[1] - syncAnchor[1]))) % 1 };
+        gap = anchor !? { (((anchor[0] - model) + 0.5) % 1) - 0.5 };
+        check.(anchor.notNil and: { anchor[1] >= (syncAnchor[1] + engine.envChangeSeconds - 0.001) } and: { gap.abs < 1e-4 }
+            and: { (entered - reference).abs < 0.016 },
+            "modulation: a move with a new shape synced at once starts its new node at the synced phase advanced by rate x the time since, at 2 Hz (#2026; the held replace's anchor % s after the sync, its phase % against Lua's model %; the node entered % and the reference %)"
+                .format(anchor !? { (anchor[1] - syncAnchor[1]).round(0.0001) }, anchor !? { anchor[0].round(0.0001) },
+                    model !? { model.round(0.0001) }, entered.round(0.0001), reference.round(0.0001)));
+    }.value;
     resetModulation.value;
 };
 
