@@ -1086,6 +1086,76 @@ test("a lost clear with nothing after it is sent again and the slot stays empty 
   assert_equal(saved_path(context, 2), "")
 end)
 
+-- #2096: slot 2 settled on `kind`: "file" (good.wav, 4 s), "take" (a take
+-- the engine reported at 1.5 s) or "empty"; returns the length it reports
+local function settled_slot(context, kind)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  local rate = S.constants.NORNS_SAMPLE_RATE
+  context.audio.register("/tmp/good.wav", {channels = 2, frames = 4 * rate, rate = rate})
+  context.audio.register("/tmp/a.wav", {channels = 2, frames = 3 * rate, rate = rate})
+  local function record_report(state)
+    context.polls.fire("recordState", -((buffer.records_sent * 4 + state) * 8 + 1))
+  end
+  if kind == "file" then
+    load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+    context.clock.run_for(4)
+    return 4
+  elseif kind == "take" then
+    record_buffer(2); context.clock.run_for(0.2); record_report(1)
+    record_buffer(2); context.clock.run_for(0.2); record_report(2)
+    state_report(context, 2, buffer.loads_sent, 1.5); context.clock.run_for(6); state_report(context, 2, buffer.loads_sent, 1.5)
+    assert_equal(S.lib.buffers.status(2), "loaded", "the take settled")
+    return 1.5
+  end
+  context.clock.run_for(4)
+  return 0
+end
+
+-- With nothing lost, a clear whose 0 s report arrived is one the engine
+-- made: a refused load after it reads empty at once, over a file, a take
+-- or an empty slot
+for _, kind in ipairs({"file", "take", "empty"}) do
+  test("a clear whose report arrived, over " .. kind .. ", then a refused load, reads empty at once (#2096)", function()
+    local subdir = "clear-reported-" .. kind .. "-" .. math.random(1, 1e9)
+    local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    settled_slot(context, kind)
+    clear_buffer(2); context.clock.run_for(0.2)
+    state_report(context, 2, buffer.loads_sent, 0)   -- the clear's
+    context.clock.run_for(1)
+    load_buffer(2, "/tmp/missing.wav"); context.clock.run_for(0.2)
+    context.polls.fire("bufferLoadFailed", load_failed_value(2, buffer.loads_sent))
+    assert_equal(buffer.path, nil)
+    assert_equal(S.lib.buffers.status(2), "empty", "at once, no wait")
+    save_buffers_to_disk()
+    assert_equal(saved_path(context, 2), "")
+  end)
+end
+
+-- A take the engine reported has a known length, its last reported one:
+-- among a lost clear's candidates it is told from the cleared slot
+test("a lost clear over a settled take, then a refused load, settles on the take (#2096)", function()
+  local subdir = "lost-clear-take-" .. math.random(1, 1e9)
+  local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  settled_slot(context, "take")
+  local take_path = buffer.path
+  context.lose_engine_call("clearBuffer")
+  clear_buffer(2); context.clock.run_for(0.1)
+  load_buffer(2, "/tmp/a.wav"); context.clock.run_for(0.3)
+  state_report(context, 2, buffer.loads_sent, 1.5)
+  context.polls.fire("bufferLoadFailed", load_failed_value(2, buffer.loads_sent))
+  for _ = 1, 3 do context.clock.run_for(1); state_report(context, 2, buffer.loads_sent, 1.5) end
+  assert_equal(S.lib.buffers.status(2), "loaded", "the take the engine plays")
+  assert_equal(buffer.path, take_path)
+  assert_equal(buffer.name, "take 2")
+end)
+
 -- #2064: when the arrived load was refused too (under the engine's lower
 -- number, before the check), both orders leave the engine with what it
 -- held before the two loads, which the slot shows again: good.wav, or an
