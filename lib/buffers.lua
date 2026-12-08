@@ -517,7 +517,8 @@ return function(S)
   -- length identify what survived only once the pre-arm files also resolve.
   -- (#2065) A complete settle with audio leaves the rollback in place:
   -- every later report finds the same state, and the next load, clear or
-  -- recording replaces it, so dropping it here changed nothing shown
+  -- recording replaces it. Applied, it also stops note_settled (#2112)
+  -- until then, so last_settled_state keeps what was noted before the arm
   local function settle_refused_arm(slot, rollback)
     local arm = rollback.arm
     local state
