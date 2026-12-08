@@ -612,11 +612,29 @@
         })
     }
 
+    // sclang's systemCmd copies its line into a 1024-byte buffer and cuts it
+    // at 1022 characters without an error (prString_System, 3.13 and
+    // 3.14.1): a cut line can run another command, such as an unlink of a
+    // truncated path (#2095). Every engine systemCmd goes through here: a
+    // longer line is refused before a shell sees it, with one console line,
+    // and answers nil, which no caller takes for an exit status of 0.
+    systemCmdLimit { ^1022 }
+    boundedSystemCmd { arg line;
+        if (line.size > this.systemCmdLimit) {
+            postln("strata: a shell line of % characters refused (systemCmd runs at most %): %".format(
+                line.size, this.systemCmdLimit, line.keep(60)));
+            ^nil
+        };
+        ^line.systemCmd
+    }
+
     // Only a successful rename removes a live mover source outside this
     // method. A missing source after a failed unlink means the rename won.
+    // An unlink line too long for systemCmd is refused: the part stays, so
+    // the replacement is blocked and its save reports failed.
     unlinkMoverPart { arg part;
         var type = try { File.type(part) };
-        if (type == \regular and: { ("unlink " ++ part.shellQuote ++ " 2>/dev/null").systemCmd == 0 }) { ^\removed };
+        if (type == \regular and: { this.boundedSystemCmd("unlink " ++ part.shellQuote ++ " 2>/dev/null") == 0 }) { ^\removed };
         if (try { File.type(part) } == \not_found) { ^\gone };
         ^\blocked
     }
@@ -1317,6 +1335,10 @@
     interleaveFaultHook { ^areaState[\files][\interleaveFaultHook] }
     interleaveFaultHook_ { arg hook; areaState[\files][\interleaveFaultHook] = hook }
 
+    // The longest path libsndfile opens whole: it copies a path into a
+    // 1024-byte buffer and opens a longer one cut to 1023 bytes, or refuses it
+    sndfilePathLimit { ^1023 }
+
     // Called inside a routine. Returns false (and writes nothing more) as
     // soon as keepGoing is false, i.e. a newer write to the same path began,
     // or when the output cannot be written. frames is the length written (of
@@ -1334,6 +1356,13 @@
 
         openFiles = openFiles ?? { List.new };
         this.interleaveFaultHook.value(path, \start, openFiles);  // the engine check's fault, before any file opens
+        // libsndfile keeps sndfilePathLimit bytes of a path: a longer part
+        // would be written under a cut name, its rename find no part and
+        // take it for consumed, and the save report written with nothing in place
+        if (path.size > this.sndfilePathLimit) {
+            postln("strata: cannot write % (its path passes the % bytes a sound file can be opened at)".format(path, this.sndfilePathLimit));
+            ^false
+        };
         sources = sourcePaths.collect({ arg sourcePath; opened.(SoundFile.openRead(sourcePath)) });
         if (sources.includes(nil) or: { sources.any({ arg source; source.numFrames < frames }) }) {
             if (sources.includes(nil)) {
