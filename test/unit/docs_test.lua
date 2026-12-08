@@ -994,14 +994,18 @@ local ENGINE_NON_COMMANDS = {
   scd = "a file named engine.scd: test/command_loss/engine.scd",
 }
 
--- The parenthesis-less `engine.<name>` mentions in `text` that name neither
--- a command (a key of `commands`) nor one of ENGINE_NON_COMMANDS, in order;
--- a call, `engine.<name>(`, is the command table test's own loop's
+-- The `engine.<name>` mentions in `text` that name no command (a key of
+-- `commands`), in order, a name of letters, digits and `_`: a call,
+-- `engine.<name>(`, wherever it is written, as `engine.<name>(`; any other
+-- mention, as `engine.<name>`, unless ENGINE_NON_COMMANDS gives the name or
+-- it is not norns' global (the rule above)
 local function stale_engine_mentions(text, commands)
   local stale = {}
   for start, name, finish in text:gmatch("()engine%.([%w_]+)()") do
     local before, after = text:sub(start - 1, start - 1), text:sub(finish, finish)
-    if not before:match("[%w_%./]") and after ~= "(" and not commands[name] and not ENGINE_NON_COMMANDS[name] then
+    if after == "(" then
+      if not commands[name] then stale[#stale + 1] = "engine." .. name .. "(" end
+    elseif not before:match("[%w_%./]") and not commands[name] and not ENGINE_NON_COMMANDS[name] then
       stale[#stale + 1] = "engine." .. name
     end
   end
@@ -1045,11 +1049,9 @@ test("AGENTS.md command table lists exactly the engine's commands", function()
   local prose_voice_ons = 0
   for _, doc_name in ipairs(doc_names) do
     file = assert(io.open(repo_root .. "/" .. doc_name, "r")); local text = file:read("*a"); file:close()
-    for name in text:gmatch("engine%.(%w+)%(") do
-      assert_true(signatures[name] ~= nil, doc_name .. " mentions engine." .. name .. ", which the engine does not have")
-    end
     for _, mention in ipairs(stale_engine_mentions(text, signatures)) do
-      fail(doc_name .. " mentions " .. mention .. ", which is neither an engine command nor a name ENGINE_NON_COMMANDS gives")
+      fail(doc_name .. " mentions " .. mention .. ", which the engine does not have"
+        .. (mention:sub(-1) == "(" and "" or " (nor is it a name ENGINE_NON_COMMANDS gives)"))
     end
     for _, mention in ipairs(stale_engine_mentions(text, {})) do
       if mention == "engine.voiceOn" then prose_voice_ons = prose_voice_ons + 1 end
@@ -1059,10 +1061,11 @@ test("AGENTS.md command table lists exactly the engine's commands", function()
   -- #2081: a removed command written without a parenthesis is refused too
   local planted = stale_engine_mentions("The `engine.voiceOn` call, engine.removedCommand's purpose, `engine.name`, "
     .. "norns' `engine.commands`, `Crone.engine.isNil`, `lua/core/engine.lua`, `engine.scd`, `engine_check.scd`, "
-    .. "`engine.<name>`, engine.retrigger. engine.alsoGone\nand engine.called(1)", signatures)
-  assert_equal(table.concat(planted, " "), "engine.removedCommand engine.alsoGone",
-    "a parenthesis-less mention of a name the engine does not have is caught; commands, the listed names, "
-      .. "sclang's Crone.engine, paths and calls (the loop above) are not")
+    .. "`engine.<name>`, engine.retrigger. engine.alsoGone\nand engine.called(1), engine.voiceOff(0), "
+    .. "engine.set_old(1) and `engine.set_old`", signatures)
+  assert_equal(table.concat(planted, " "), "engine.removedCommand engine.alsoGone engine.called( engine.set_old( "
+    .. "engine.set_old", "a mention, called or not, of a name the engine does not have is caught, an underscore "
+      .. "in it too; commands, the listed names, sclang's Crone.engine and paths are not")
   -- #1864: this test, not the sync check (which reads no doc), refuses a
   -- removed command in the maintained docs, and AGENTS.md says so
   file = assert(io.open(repo_root .. "/test/sync_check.lua", "r")); local sync_check = file:read("*a"); file:close()
