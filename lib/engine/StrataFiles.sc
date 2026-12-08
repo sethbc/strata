@@ -642,7 +642,11 @@
     // Exactly one live sclang owns the norns engine. After a crash its OS
     // carriers may still run. The receipt names their only rename source.
     // At most one exceptional fork: unlink(1), unlike SC's File.delete,
-    // distinguishes removal from ENOENT when the rename races it.
+    // distinguishes removal from ENOENT when the rename races it. At free,
+    // where no result hangs on that, a part the unlink cannot remove
+    // (blocked) goes by File.delete, which has no line limit (#2150); one
+    // still there (its folder refuses) keeps its receipt, and refuses the
+    // next engine's saves to the path while its unlink answers blocked.
     retireWavPublication { arg path;
         var receipt = this.wavReceipt(path), record = this.pathRenames[path], type, token, part, outcome;
         type = File.type(receipt);
@@ -653,6 +657,10 @@
         if (record.notNil and: { record[\token] != token }) { ^false };
         part = path ++ "." ++ token ++ ".part";
         outcome = this.unlinkMoverPart(part);
+        if ((outcome == \blocked) and: { areaState[\files][\retired] == true }) {
+            try { File.delete(part) };
+            if (try { File.type(part) } == \not_found) { outcome = \removed };
+        };
         if (outcome == \blocked) { ^false };
         if (record.notNil) {
             this.pathRenames.removeAt(path);
@@ -733,7 +741,9 @@
             this.pathRenames.keys.asArray.do({ arg path;
                 if (this.pathRenames[path].isKindOf(Event)) {
                     try { this.retireWavPublication(path) };
-                    // A failed unlink keeps its receipt on disk for the next engine.
+                    // One it cannot retire (a part neither the unlink nor
+                    // File.delete removes, or a receipt it cannot read)
+                    // keeps its receipt on disk for the next engine.
                     this.pathRenames.removeAt(path);
                     File.delete(this.wavReceipt(path).dirname);
                 };
