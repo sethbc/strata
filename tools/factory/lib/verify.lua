@@ -515,6 +515,27 @@ local function discrete_fault(param, value)
   return nil
 end
 
+-- What the script would round, or count and show otherwise, in a value of
+-- a whole-number param, as the rest of a problem's text, or nil (#1906,
+-- #2136): every number param is whole (the script's code counts it and
+-- norns' Number steps it by 1; the load rounds a line, while a recall plays
+-- a scene's fraction: a tempo of 120.5 runs the clock at 120.5 and SEQ
+-- shows 121), and a control whose spec steps by a whole number holds only
+-- multiples of it (ControlSpec rounds the rest). A control stepping by a
+-- fraction rounds too, to a value that plays and shows alike: not checked.
+-- line: the value is a set.params line's (else a scene's entry)
+local function whole_fault(param, value, line)
+  if param.t == params.tNUMBER and value % 1 ~= 0 then
+    if line then return "is not a whole number (a number param: the load rounds it)" end
+    return "is not a whole number (a number param: a recall plays the fraction, which the script shows and counts whole)"
+  end
+  local step = param.t == params.tCONTROL and param.controlspec and param.controlspec.step or 0
+  if step >= 1 and step % 1 == 0 and value % step ~= 0 then
+    return "is not a multiple of its step, " .. step .. " (a control: norns rounds it to its step)"
+  end
+  return nil
+end
+
 local function check_params(S, set_dir, problem, wide)
   local text = read_bytes(set_dir .. files(S).params)
   if not text then
@@ -543,10 +564,9 @@ local function check_params(S, set_dir, problem, wide)
       elseif value < in_low or value > in_high then
         problem("the line " .. id .. " = " .. tostring(lines[id]) .. " is outside " .. range_name .. " ("
           .. in_low .. " to " .. in_high .. ")")
-      elseif param.t == params.tNUMBER and value % 1 ~= 0 then
-        -- the loader rounds it: the set would play another value (#1906)
-        problem("the line " .. id .. " = " .. tostring(lines[id]) .. " is not a whole number (a number param:"
-          .. " the load rounds it)")
+      elseif whole_fault(param, value, true) then
+        -- the set would play another value (#1906, #2136)
+        problem("the line " .. id .. " = " .. tostring(lines[id]) .. " " .. whole_fault(param, value, true))
       elseif discrete_fault(param, value) then
         problem("the line " .. id .. " = " .. tostring(lines[id]) .. " " .. discrete_fault(param, value))
       end
@@ -561,7 +581,8 @@ end
 -- a range, but those RULES.standard_exempt names, held to the high tier's
 -- range instead (wide, #2131), and an option's or a binary's entry a value
 -- norns would not change (discrete_fault, #2091), an exempt entry's too
--- (#2125); a problem each
+-- (#2125), and a whole-number param's entry whole (whole_fault, #2136); a
+-- problem each
 local function check_scene_ranges(S, scenes, problem, wide)
   for slot = 1, S.constants.NUM_SCENES do
     local scene = scenes[slot]
@@ -576,6 +597,9 @@ local function check_scene_ranges(S, scenes, problem, wide)
         if low and (entry.value < in_low or entry.value > in_high) then
           problem("scene " .. slot .. "'s " .. entry.id .. " = " .. exact_text(entry.value) .. " is outside "
             .. range_name .. " (" .. in_low .. " to " .. in_high .. ")")
+        elseif low and whole_fault(param, entry.value, false) then
+          problem("scene " .. slot .. "'s " .. entry.id .. " = " .. exact_text(entry.value) .. " "
+            .. whole_fault(param, entry.value, false))
         elseif low and discrete_fault(param, entry.value) then
           problem("scene " .. slot .. "'s " .. entry.id .. " = " .. exact_text(entry.value) .. " "
             .. discrete_fault(param, entry.value))
