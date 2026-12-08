@@ -275,6 +275,8 @@ return function(S)
 
   local function submit(item)
     if item.bucket == BUFFER_BUCKET then item.slot = buffer_slot(item.args[1]) end
+    -- (#2107) the slot's clear it is (a resend of the latest is the same)
+    if item.name == "clearBuffer" and item.slot then item.clear_number = S.buffers[item.slot].clears_sent end
     if queue.first <= queue.last then drain() end
     if queue.first > queue.last and room() > 0 then
       wire(item)
@@ -714,6 +716,17 @@ return function(S)
     -- (#2104) the engine holds Lua's load counts as of this check now
     for slot = 1, NUM_BUFFERS do
       S.lib.buffers.loads_checked(slot, outstanding.loads_sent[slot], not bit(slots, slot))
+    end
+    -- (#2107) the buffers' count clean: every buffer command this answer
+    -- covers arrived (each answer covers the span since the last), a clear
+    -- among them included
+    if not bit(differ, BUFFER_BUCKET) then
+      for index = 1, outstanding.span_end do
+        local command = buffer_span[index]
+        if command.name == "clearBuffer" and command.clear_number then
+          S.lib.buffers.clear_arrived(command.slot, command.clear_number)
+        end
+      end
     end
     for voice = 1, NUM_VOICES do
       if bit(differ, voice) then
