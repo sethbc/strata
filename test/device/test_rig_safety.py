@@ -388,6 +388,40 @@ class SetAsideWindow(unittest.TestCase):
                     section12.transients_time(rig)
             self.assertTrue(str(caught.exception).startswith("transients_time "), str(caught.exception))
 
+    def test_an_unreadable_tier_file_refuses_the_tier_steps_naming_it(self):
+        # round 1 of #2121's fix: tier-original.json is read before the window check; a corrupt or unreadable one
+        # is refused, named and said unreadable, with or without a window open, and nothing is written
+        import section7
+        for window in (None, WINDOW):
+            for name, call in (("tier", lambda rig: section7.tier(rig)),
+                               ("tier", lambda rig: section7.tier(rig, "standard", 16)),
+                               ("proof6", section7.proof)):
+                with self.subTest(window=window, step=name, call=call), tempfile.TemporaryDirectory() as out:
+                    rig = rig_module.Rig("offline", out)
+                    rig.write_json_atomic("expected.json", {"commit": "0d3804bc", "set_aside": window})
+                    rig.write_json_atomic("tier-original.json", {"performance": "high", "buffer_seconds": 120})
+                    os.truncate(os.path.join(out, "tier-original.json"), 10)  # cut short: no longer JSON
+                    with open(os.path.join(out, "tier-original.json"), "rb") as handle:
+                        corrupt = handle.read()
+
+                    def ssh(command, **_):
+                        if command.startswith("test -d"):
+                            return ""
+                        if command == norns.WINDOW_LISTING:
+                            return "%s 49:7:100.0\nrig-window-listing 0\n" % WINDOW
+                        raise Sent(command)
+                    rig.device = Mock(ssh=Mock(side_effect=ssh), lua=Mock(side_effect=Sent("lua")),
+                                      lua_value=Mock(side_effect=Sent("lua_value")))
+                    rig.log = Mock()
+                    with patch.object(section7, "board_model", side_effect=Sent("board_model")), \
+                            self.assertRaises(norns.RigError) as caught:
+                        call(rig)
+                    text = str(caught.exception)
+                    self.assertIn("tier-original.json in %s could not be read" % out, text)
+                    rig.device.lua.assert_not_called()
+                    with open(os.path.join(out, "tier-original.json"), "rb") as handle:
+                        self.assertEqual(handle.read(), corrupt)
+
     def test_the_tier_steps_refusal_names_what_they_write(self):
         # #2120: `step tier` and `step proof6` write Strata's performance.data (in the window's first-run folder),
         # never a set or a slot: their refusal says so, not the set loads' and slot writes' reason
