@@ -1126,10 +1126,11 @@ end
 
 -- A fragment is one file named for its package's branch, `<branch>.md`
 -- (changes/README.md, #2003). A tree cannot show which branch added it, so
--- the check holds what it can: an entry (a folder ends in /) is a .md file whose name a branch could have, in the repo's branch
--- characters (letters, digits, ., _ and -, from a letter or digit) and by
--- git's rules (no "..", no end in "." or ".lock"). A landing branch's name
--- has a slash and so no fragment. Returns the problem, or nil
+-- the check holds what it can: an entry (a folder ends in /) is a .md file
+-- whose name a branch could have, in the repo's branch characters (letters,
+-- digits, ., _ and -, from a letter or digit) and by git's rules (no "..",
+-- no end in "." or ".lock"). A landing branch's name has a slash and so no
+-- fragment. Returns the problem, or nil
 local function fragment_name_problem(entry)
   if entry:sub(-1) == "/" then
     return "a folder; a fragment is one file named for its package's branch, and a branch with a slash has none"
@@ -1163,8 +1164,11 @@ test("every changelog fragment is one file named as a branch, with a heading and
   for _, name in ipairs(fragment_entries(tracked)) do
     if name ~= "README.md" then
       local problem = fragment_name_problem(name)
-      if not problem then
-        local file = assert(io.open(repo_root .. "/changes/" .. name, "r")); local text = file:read("*a"); file:close()
+      -- a tracked fragment gone from the tree is being removed, as the
+      -- release removes them (changes/README.md), so it is skipped
+      local file = not problem and io.open(repo_root .. "/changes/" .. name, "r")
+      if file then
+        local text = file:read("*a"); file:close()
         problem = fragment_problem(text)
       end
       if problem then fail("changes/" .. name .. ": " .. problem) end
