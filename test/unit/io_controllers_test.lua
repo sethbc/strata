@@ -368,7 +368,7 @@ test("a fader's move is a touch from midi, with the value before it, and a recor
   assert_true(S.gestures[1].pattern.count > count, "the recording recorder took the fader's move")
 end)
 
-test("a 14-bit fader's move is one touch, with the final value; a high byte alone touches at the next tick (#1938)", function()
+test("a 14-bit fader's move is one touch, with the final value; a high byte alone touches once it has waited a whole tick (#1938)", function()
   local context, S = loaded()
   local rig = rig_with(context, S, {e16 = false, faders = true})
   assert_true(rig.set("faders_hires", "on"))
@@ -394,8 +394,8 @@ test("a 14-bit fader's move is one touch, with the final value; a high byte alon
   cc(context, FADERS_PORT, 32, 72)  -- a high byte alone (its low byte 0, MIDI 1.0)
   assert_near(params:get("macro_1"), 72 * 128 / 16383, 1e-9, "the param moves at once")
   assert_equal(#touched, 0, "its touch waits for a low byte")
-  context.clock.run_for(0.1)  -- the next tick
-  assert_equal(#touched, 1, "no low byte came: the tick runs its touch once")
+  context.clock.run_for(0.2)  -- the second tick after it
+  assert_equal(#touched, 1, "no low byte came: a tick runs its touch once it has waited a whole tick")
   assert_near(touched[1].before, before, 1e-9, "with the value from before it")
   assert_near(touched[1].value, 72 * 128 / 16383, 1e-9)
   context.clock.run_for(0.2)
@@ -405,8 +405,56 @@ test("a 14-bit fader's move is one touch, with the final value; a high byte alon
   cc(context, FADERS_PORT, 32, 76)  -- a second high byte alone first ends the first move
   assert_equal(#touched, 1, "the first high byte's move is touched before the second sets")
   assert_near(touched[1].value, 74 * 128 / 16383, 1e-9, "with its own value")
-  context.clock.run_for(0.1)
-  assert_equal(#touched, 2, "then the second's at the tick")
+  context.clock.run_for(0.2)
+  assert_equal(#touched, 2, "then the second's at a later tick")
+end)
+
+-- A 14-bit fader picked up on macro 1, a low byte seen, and a touch recorder
+local function hires_fader_touches(context, S)
+  local rig = rig_with(context, S, {e16 = false, faders = true})
+  assert_true(rig.set("faders_hires", "on"))
+  params:set("macro_1", 0.5)
+  cc(context, FADERS_PORT, 32, 64)
+  cc(context, FADERS_PORT, 64, 0)
+  local touched = {}
+  S.register_param_touch(function(id, source, before)
+    touched[#touched + 1] = {id = id, before = before, value = params:get(id)}
+  end)
+  return rig, touched
+end
+
+test("a 14-bit touch still waiting when the faders' mapping changes is touched once (#1938)", function()
+  local context, S = loaded()
+  local rig, touched = hires_fader_touches(context, S)
+  cc(context, FADERS_PORT, 32, 72)  -- a high byte alone: its touch waits
+  assert_equal(#touched, 0)
+  assert_true(rig.set("faders_channel", 2))  -- a reset of every fader
+  assert_equal(#touched, 1, "the reset runs the waiting touch")
+  assert_near(touched[1].value, 72 * 128 / 16383, 1e-9, "with the fader's value")
+  context.clock.run_for(0.3)
+  assert_equal(#touched, 1, "and only once")
+end)
+
+test("a 14-bit touch is dropped when something else sets the macro while it waits (#1938)", function()
+  local context, S = loaded()
+  local _, touched = hires_fader_touches(context, S)
+  cc(context, FADERS_PORT, 32, 72)
+  params:set("macro_1", 0.1)  -- a scene, a morph or an E16 turn sets it first
+  context.clock.run_for(0.3)
+  assert_equal(#touched, 0, "the fader's move was overtaken: no touch reports another's value as the fader's")
+end)
+
+test("a tick between a high byte and its low byte splits no 14-bit move (#1938)", function()
+  local context, S = loaded()
+  local _, touched = hires_fader_touches(context, S)
+  cc(context, FADERS_PORT, 32, 70)
+  context.clock.advance_until(S.lib.io_controllers.clock_id())  -- one tick falls between the two bytes
+  assert_equal(#touched, 0, "a touch that has not waited a whole tick still waits")
+  cc(context, FADERS_PORT, 64, 5)
+  assert_equal(#touched, 1, "the low byte completes the move: one touch")
+  assert_near(touched[1].value, (70 * 128 + 5) / 16383, 1e-9, "at the final value, never the dip")
+  context.clock.run_for(0.3)
+  assert_equal(#touched, 1)
 end)
 
 test("hires uses the low byte once one has come, and a 7-bit box still reaches both ends", function()
