@@ -10,3 +10,4 @@
 - Device rig: a sliced Link fixture killed before it saved its file backup's record no longer leaves its owner file stuck: its receipt records the window first (#2045).
 - Device rig: with another set-aside window open, the file backup recovery's two log lines call the live folder that window's first-run folder, never the player's (#2044).
 - Device rig: writers the safety sweep cannot see are listed by hand in their own table, and `link_clock`'s two empty-slot refusals are pinned by a test (#2046).
+- Device rig: the safety test's labels for #1388's probe name both steps that send it, `load_steps` and `load_steps_proof` (#2043).

@@ -128,8 +128,8 @@ DATA_WRITERS = {
     "section8_timing.py SYNC_ARM": "an empty slot 8 only, its files kept (record_timing)",
     "section8_timing.py sync_capture": "an empty slot 8 only, its files kept (record_timing)",
     # an engine method called directly in sent text (#1792 round 3)
-    "load-steps.scd (chunk)": "window (load_steps_proof)",
-    "section1388.py probe_text": "window (load_steps_proof)",
+    "load-steps.scd (chunk)": "window (load_steps and load_steps_proof, each checking it itself)",
+    "section1388.py probe_text": "window (load_steps and load_steps_proof, each checking it itself)",
 }
 # Writers the sweep cannot see (a call of a writing Python function in another module, a write built at run time,
 # a constant imported or reached through an alias or a class attribute), listed by hand with what keeps the player's
@@ -512,6 +512,26 @@ class DataWriters(unittest.TestCase):
         with patch.object(link_clock, "link_binary", return_value="linkhut"), \
                 patch.object(link_clock, "read", side_effect=Sent("read")), self.assertRaises(Sent):
             link_clock.run_clock(rig, "record")
+
+    def test_the_load_steps_probe_s_labels_name_every_step_that_sends_it(self):
+        # #2043: section1388.probe_text (which reads load-steps.scd) is sent by each step that calls it, and each
+        # checks the window itself; the labels name them all
+        with open(os.path.join(HERE, "section1388.py"), encoding="utf-8") as handle:
+            tree = ast.parse(handle.read())
+        senders = set()
+        for function in tree.body:
+            if not isinstance(function, ast.FunctionDef):
+                continue
+            calls = [node for node in ast.walk(function) if isinstance(node, ast.Call)]
+            if any(isinstance(c.func, ast.Name) and c.func.id == "probe_text" for c in calls):
+                for call in calls:
+                    if isinstance(call.func, ast.Attribute) and call.func.attr == "require_window":
+                        senders.add(call.args[1].value)
+        self.assertEqual(senders, {"load_steps", "load_steps_proof"})
+        for entry in ("load-steps.scd (chunk)", "section1388.py probe_text"):
+            for step in senders:
+                self.assertRegex(DATA_WRITERS[entry], r"\b%s\b" % step, entry)
+                self.assertIn(step, sections.WINDOWED)
 
     def test_a_planted_writer_in_a_module_constant_or_an_sclang_string_is_found(self):
         """The next writer cannot slip past in Python: a module-level Lua
