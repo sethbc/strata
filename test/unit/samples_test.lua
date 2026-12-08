@@ -186,6 +186,23 @@ test("a take's settings stay with its slot until it is cleared or recorded over"
   assert_equal(samples().tempo(2), nil, "a clear drops it")
 end)
 
+-- #2098: buffers.data's write asks for the record of the path it saves (a
+-- provisional state's, which the slot does not show): `path` stands for
+-- the slot's own, and the slot is left as it was
+test("stored_own gives a take's record for the path asked, the slot's own path untouched (#2098)", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  settle_take(context, 2, 4)
+  assert_true(samples().set(2, "tempo", 100))
+  local take_path = S.buffers[2].path
+  S.buffers[2].path = nil   -- as a canceled take's slot shows it until the length report
+  assert_equal(samples().stored_own(2), false, "the slot's own path: none")
+  assert_equal(samples().stored_own(2, take_path).tempo, 100, "the take's path asked for: its record")
+  assert_equal(samples().stored_own(2, false), false, "no path asked for")
+  assert_equal(samples().stored_own(2, context.audio_dir .. "a.wav"), false, "a file's path: no take record")
+  assert_equal(S.buffers[2].path, nil, "the slot's path is left alone")
+end)
+
 test("an overdub of a file makes a take that starts with the file's settings and leaves the file's alone",
     function()
   local context = load_strata(); finish_startup(context)
