@@ -2179,7 +2179,10 @@ return function(S)
     local buffer = S.buffers[slot]
     buffer.arm_loads = nil
     local loads = buffer.load_rollback
-    if delayed_take and loads and not loads.arm and not loads.applied and loads.first <= last_load then
+    -- (#2064) an undecided slot has no load in flight (any load ends it):
+    -- the take keeps the state it replaced, candidates and all, to give back
+    if delayed_take and loads and not loads.arm and not loads.applied and loads.first <= last_load
+      and not undecided_of(buffer) then
       local take = delayed_take
       -- A short file may already have been refused at the engine when the
       -- new command is sent. Its optimistic selection is no proof of audio.

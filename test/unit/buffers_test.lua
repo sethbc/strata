@@ -786,6 +786,37 @@ for _, ending in ipairs({"load", "clear", "recording"}) do
   end)
 end
 
+-- a recording canceled before it changed the slot (a synced take armed,
+-- K3 before its start) leaves the engine as it was: the slot is undecided
+-- again with its candidates, and buffers.data keeps the older file
+for _, synced in ipairs({false, true}) do
+  test("a " .. (synced and "synced " or "") .. "take canceled before it prepared the slot gives an undecided state back (#2064)", function()
+    local subdir = "two-loads-canceled-" .. math.random(1, 1e9)
+    local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    two_loads_one_lost(context, "newer", took_effect(context), {a = 6, b = 6})
+    assert_equal(S.lib.buffers.status(2), "unsettled")
+    local function record_report(state)
+      context.polls.fire("recordState", -((buffer.records_sent * 4 + state) * 8 + 1))
+    end
+    if synced then params:set("record_sync", 3) else params:set("record_threshold", 3) end
+    record_buffer(2)
+    record_report(0)   -- armed
+    assert_equal(S.lib.buffers.status(2), "armed")
+    record_buffer(2)   -- K3 before it starts
+    record_report(3)   -- canceled
+    state_report(context, 2, buffer.loads_sent, 6)   -- the slot as it was
+    context.clock.run_for(6)
+    state_report(context, 2, buffer.loads_sent, 6)
+    assert_equal(buffer.path, nil, "no file named")
+    assert_equal(S.lib.buffers.status(2), "unsettled", "undecided again")
+    save_buffers_to_disk()
+    assert_equal(saved_path(context, 2), "/tmp/a.wav", "buffers.data keeps the older file")
+  end)
+end
+
 -- #2064: every state the engine could hold is a candidate: the state Lua
 -- last knew it reached and each change sent since, whichever of them were
 -- lost. `spec.before`: "good" (good.wav, 4 s, settled), "empty", "clear"
